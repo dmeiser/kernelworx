@@ -8,7 +8,7 @@ first approval — not a fixture that happens to look like them.
 
 from __future__ import annotations
 
-from typing import Any, Dict, List
+from typing import Any, Dict, List, cast
 
 import pytest
 
@@ -25,14 +25,26 @@ from tests.unit.show_sell_fixtures import (
     unit_operation_event,
 )
 from tests.unit.test_show_and_sell_finalization import (
+    _assign,
     _cash,
     _ended,
     _finalize,
     _rows,
     _two_shares,
 )
-from tests.unit.test_show_and_sell_finalization_preview import A_SCOUT, B_SCOUT, ENDED_EVENT, _sell
-from tests.unit.test_show_and_sell_sales import AVERY, _offer_products, _stored_event
+from tests.unit.test_show_and_sell_finalization_preview import A_SCOUT, B_SCOUT, C_SCOUT, ENDED_EVENT, _sell
+from tests.unit.test_show_and_sell_sales import (
+    AVERY,
+    ENDED_END,
+    ENDED_START,
+    OTHER_PRODUCT,
+    PRODUCT,
+    _offer_products,
+    _seed_signup,
+    _stored_event,
+)
+
+_WORK_SLOT = "slot-budget"
 
 
 @pytest.fixture
@@ -263,7 +275,7 @@ def test_a_missing_approved_version_refuses_without_suspending_anything(
     assert _unchanged_rows(world) == before
 
 
-def test_reopen_replays_the_suspended_answer_from_an_unbackfilled_marker(world: Dict[str, Any]) -> None:
+def test_reopen_replays_the_suspended_answer_without_a_marker_payload(world: Dict[str, Any]) -> None:
     """A process that died between commit and marker back-fill still answers a retry."""
     approved = _approved(world)
     version = int(_stored_event(world["show_and_sells"], ENDED_EVENT)[ssm.VERSION_ATTRIBUTE])
@@ -274,9 +286,7 @@ def test_reopen_replays_the_suspended_answer_from_an_unbackfilled_marker(world: 
         scope=ENDED_EVENT,
         idempotency_key="reopen-1",
     )
-    world["show_and_sells"].update_item(
-        Key={"pk": marker.pk, "sk": marker.sk}, UpdateExpression="REMOVE resultPayload"
-    )
+    world["show_and_sells"].update_item(Key={"pk": marker.pk, "sk": marker.sk}, UpdateExpression="REMOVE resultPayload")
     assert _reopen(world, version=version) == answer
     assert answer["finalization"]["finalizationId"] == approved["finalization"]["finalizationId"]
 
@@ -316,3 +326,251 @@ def test_a_non_admin_cannot_reopen_another_units_event(world: Dict[str, Any]) ->
     assert _stored_event(world["show_and_sells"], ENDED_EVENT)[ssm.STATUS_ATTRIBUTE] == ssm.STATUS_FINALIZED
     assert fm.finalization_rows(ENDED_EVENT)[0][fm.STATUS_ATTRIBUTE] == fm.FINALIZATION_STATUS_APPROVED
     assert _unchanged_rows(world) == before
+
+
+# --- §5.3.2: corrections made while the event is reopened are drafts ------------------
+
+
+def _version_of(world: Dict[str, Any]) -> int:
+    return int(_stored_event(world["show_and_sells"], ENDED_EVENT)[ssm.VERSION_ATTRIBUTE])
+
+
+def _first_sale(world: Dict[str, Any]) -> Dict[str, Any]:
+    sales = _rows(world["show_and_sells"], sm.SALE_ENTITY_TYPE)
+    assert len(sales) == 1, "the approved version rests on exactly one sale"
+    return sales[0]
+
+
+def _approved_rows(world: Dict[str, Any]) -> Dict[str, List[Dict[str, Any]]]:
+    """Everything the approved version published, which a reopened draft may not rewrite."""
+    return _unchanged_rows(world) | {
+        kind: [dict(row) for row in _rows(world["show_and_sells"], kind)]
+        for kind in (
+            sm.SALE_REVISION_ENTITY_TYPE,
+            fm.FINALIZATION_ENTITY_TYPE,
+            fm.SALE_SNAPSHOT_ENTITY_TYPE,
+            fm.WORK_SNAPSHOT_ENTITY_TYPE,
+            fm.RETURN_LINE_ENTITY_TYPE,
+            fm.CREDIT_ENTITY_TYPE,
+        )
+    }
+
+
+def _assert_frozen(
+    world: Dict[str, Any], before: Dict[str, List[Dict[str, Any]]], *, except_kinds: tuple[str, ...] = ()
+) -> None:
+    """Every row an approved version published, compared row-for-row after a draft write."""
+    after = _approved_rows(world)
+    for kind, rows in after.items():
+        if kind in except_kinds:
+            continue
+        assert rows == before[kind], f"a reopened draft moved {kind} rows; §8.6 defers them to re-finalization"
+
+
+def _call(field: str, payload: Dict[str, Any]) -> Any:
+    return handle_unit_operation(unit_operation_event(field, "Avery", input=payload), None)
+
+
+def _correct_sale(
+    world: Dict[str, Any],
+    *,
+    sale_id: str,
+    lines: List[Dict[str, Any]],
+    revision: int = 1,
+    key: str = "correct-draft",
+) -> Any:
+    return _call(
+        uo.CORRECT_SALE_FIELD,
+        {
+            "showAndSellId": ENDED_EVENT,
+            "saleId": sale_id,
+            "reason": "the count was one box short",
+            "lineItems": lines,
+            "saleVersion": {"expectedVersion": revision},
+            "version": {"expectedVersion": _version_of(world)},
+            "idempotency": {"idempotencyKey": key},
+        },
+    )
+
+
+def _void_sale(world: Dict[str, Any], *, sale_id: str, revision: int = 1, key: str = "void-draft") -> Any:
+    return _call(
+        uo.VOID_SALE_FIELD,
+        {
+            "showAndSellId": ENDED_EVENT,
+            "saleId": sale_id,
+            "reason": "the buyer never paid",
+            "saleVersion": {"expectedVersion": revision},
+            "version": {"expectedVersion": _version_of(world)},
+            "idempotency": {"idempotencyKey": key},
+        },
+    )
+
+
+def _confirm_work(world: Dict[str, Any], *, profile_id: str, minutes: int, key: str = "work-draft") -> Any:
+    return _call(
+        uo.CONFIRM_WORK_FIELD,
+        {
+            "showAndSellId": ENDED_EVENT,
+            "work": [{"slotId": _WORK_SLOT, "profileId": profile_id, "actualMinutes": minutes}],
+            "version": {"expectedVersion": _version_of(world)},
+            "idempotency": {"idempotencyKey": key},
+        },
+    )
+
+
+def _draft_rounding(world: Dict[str, Any], assignments: List[Dict[str, Any]], key: str = "rounding-draft") -> Any:
+    return _call(
+        uo.UPDATE_ROUNDING_DRAFT_FIELD,
+        {
+            "showAndSellId": ENDED_EVENT,
+            "assignments": assignments,
+            "version": {"expectedVersion": _version_of(world)},
+            "idempotency": {"idempotencyKey": key},
+        },
+    )
+
+
+def _seed_work_slot(world: Dict[str, Any]) -> str:
+    """The slot the seeded signups name, so a work correction addresses a real shift."""
+    event = dict(_stored_event(world["show_and_sells"], ENDED_EVENT))
+    world["show_and_sells"].put_item(
+        Item=ssm.build_show_and_sell_slot_item(
+            event=event,
+            slot_id=_WORK_SLOT,
+            start_at=ENDED_START,
+            end_at=ENDED_END,
+            capacity=4,
+            active_signup_count=len(_rows(world["show_and_sells"], ssm.ENTITY_TYPE_SIGNUP)),
+            version=1,
+            label="Whole event",
+            now_iso=ENDED_START,
+        )
+    )
+    return _WORK_SLOT
+
+
+def _approved_three_way(world: Dict[str, Any]) -> Dict[str, Any]:
+    """$100 three ways: one cent is assigned by rounding, so a reopened draft has a cent to move."""
+    _ended(world, boxes=20)
+    for scout in (A_SCOUT, B_SCOUT, C_SCOUT):
+        _seed_signup(world["show_and_sells"], ENDED_EVENT, minutes=10, profile_id=scout)
+    _sell(world, boxes=20, key="pool-100-reopen")
+    return _ok(_finalize(world, cash=_cash(10000), rounding=[_assign(A_SCOUT, 1)]))
+
+
+def test_a_reopened_sale_correction_archives_its_revision_and_defers_every_effect(world: Dict[str, Any]) -> None:
+    """§8.6: the previous revision is kept whole, and only the draft plus the event version move."""
+    _approved(world)
+    _ok(_reopen(world))
+    sale = _first_sale(world)
+    sale_id = str(sale[sm.SALE_ID_ATTRIBUTE])
+    kept_line = str(cast(List[Dict[str, Any]], sale[sm.LINE_ITEMS_ATTRIBUTE])[0][sm.LINE_ITEM_ID_ATTRIBUTE])
+    before = _approved_rows(world)
+    version = _version_of(world)
+
+    answer = _ok(
+        _correct_sale(
+            world,
+            sale_id=sale_id,
+            lines=[
+                {"lineItemId": kept_line, "productId": PRODUCT, "immediateQty": 10, "weOweQty": 0},
+                {"productId": OTHER_PRODUCT, "immediateQty": 1, "weOweQty": 0},
+            ],
+        )
+    )
+
+    assert answer["draftOnly"] is True
+    assert answer["allocations"] == [] and answer["inventoryPositions"] == []
+    assert answer["obligations"] == [], "a draft correction writes no obligation"
+    assert answer["sale"][sm.REVISION_ATTRIBUTE] == 2
+    assert len(answer["sale"][sm.LINE_ITEMS_ATTRIBUTE]) == 2
+
+    revisions = _rows(world["show_and_sells"], sm.SALE_REVISION_ENTITY_TYPE)
+    assert [row[sm.REVISION_ATTRIBUTE] for row in revisions] == [1], "the whole revision before this one is archived"
+    assert revisions[0][sm.REASON_ATTRIBUTE] == "the count was one box short"
+    assert revisions[0][sm.CORRECTED_BY_ATTRIBUTE] == AVERY
+    assert sum(int(line[sm.IMMEDIATE_QTY_ATTRIBUTE]) for line in revisions[0][sm.LINE_ITEMS_ATTRIBUTE]) == 12
+
+    event = _stored_event(world["show_and_sells"], ENDED_EVENT)
+    assert event[ssm.VERSION_ATTRIBUTE] == version + 1
+    assert sorted(event[ssm.PRODUCT_IDS_ATTRIBUTE]) == sorted([PRODUCT, OTHER_PRODUCT])
+    assert dict(event[ssm.ALLOCATION_DRAFT_ATTRIBUTE]) == {OTHER_PRODUCT: 0}, (
+        "a genuinely new product takes the zero-baseline draft entry (§8.6)"
+    )
+
+    _assert_frozen(world, before, except_kinds=(sm.SALE_ENTITY_TYPE, sm.SALE_REVISION_ENTITY_TYPE))
+    after = _approved_rows(world)
+    assert {row[fm.STATUS_ATTRIBUTE] for row in after[fm.CREDIT_ENTITY_TYPE]} == {fm.ALLOCATION_STATUS_SUSPENDED}
+    assert sum(int(row[fm.APPROVED_AMOUNT_CENTS_ATTRIBUTE]) for row in _totals(world)) == 0
+
+
+def test_a_reopened_void_keeps_the_sale_it_voids_and_hands_the_stock_back_later(world: Dict[str, Any]) -> None:
+    _approved(world)
+    _ok(_reopen(world))
+    sale_id = str(_first_sale(world)[sm.SALE_ID_ATTRIBUTE])
+    before = _approved_rows(world)
+    version = _version_of(world)
+
+    answer = _ok(_void_sale(world, sale_id=sale_id))
+
+    assert answer["draftOnly"] is True
+    assert answer["sale"][sm.STATUS_ATTRIBUTE] == sm.SALE_STATUS_VOIDED
+    assert answer["sale"][sm.REVISION_ATTRIBUTE] == 2
+    assert answer["allocations"] == [] and answer["inventoryPositions"] == [] and answer["obligations"] == []
+    assert [row[sm.REVISION_ATTRIBUTE] for row in _rows(world["show_and_sells"], sm.SALE_REVISION_ENTITY_TYPE)] == [1]
+    assert _stored_event(world["show_and_sells"], ENDED_EVENT)[ssm.VERSION_ATTRIBUTE] == version + 1
+    _assert_frozen(world, before, except_kinds=(sm.SALE_ENTITY_TYPE, sm.SALE_REVISION_ENTITY_TYPE))
+
+
+def test_confirming_work_while_reopened_writes_only_the_signup_and_the_version(world: Dict[str, Any]) -> None:
+    """§8.6 with §3.4.3: a corrected minute count is an input to the next version, not a credit."""
+    approved = _approved(world)
+    _ok(_reopen(world))
+    _seed_work_slot(world)
+    before = _approved_rows(world)
+    version = _version_of(world)
+
+    answer = _ok(_confirm_work(world, profile_id=A_SCOUT, minutes=120))
+
+    assert answer["preview"]["eventVersion"] == version + 1
+    assert answer["preview"]["totalConfirmedMinutes"] == 240, "240 was approved; 120 + 120 is what the draft now says"
+    signups = _rows(world["show_and_sells"], ssm.ENTITY_TYPE_SIGNUP)
+    assert {str(row["profileId"]): int(row[ssm.ACTUAL_MINUTES_ATTRIBUTE]) for row in signups} == {
+        A_SCOUT: 120,
+        B_SCOUT: 120,
+    }
+    assert _stored_event(world["show_and_sells"], ENDED_EVENT)[ssm.VERSION_ATTRIBUTE] == version + 1
+
+    _assert_frozen(world, before, except_kinds=(sm.SALE_ENTITY_TYPE,))
+    after = _approved_rows(world)
+    credits = {
+        str(row[fm.PROFILE_ID_ATTRIBUTE]): int(row[fm.AMOUNT_CENTS_ATTRIBUTE]) for row in after[fm.CREDIT_ENTITY_TYPE]
+    }
+    assert credits == {A_SCOUT: 4000, B_SCOUT: 2000}, "credit is recomputed at re-finalization, not here"
+    assert sum(int(row[fm.APPROVED_AMOUNT_CENTS_ATTRIBUTE]) for row in _totals(world)) == 0
+    assert fm.read_finalization(ENDED_EVENT, approved["finalization"]["finalizationId"])[fm.STATUS_ATTRIBUTE] == (
+        fm.FINALIZATION_STATUS_SUSPENDED
+    )
+
+
+def test_a_reopened_rounding_draft_is_an_input_and_not_a_credit(world: Dict[str, Any]) -> None:
+    """The cent the first version assigned to one Scout can be re-drafted without approving anything."""
+    _approved_three_way(world)
+    _ok(_reopen(world))
+    before = _approved_rows(world)
+    version = _version_of(world)
+
+    answer = _ok(_draft_rounding(world, [_assign(B_SCOUT, 1)]))
+
+    assert answer["wholePoolCents"] == 10000
+    assert answer["unassignedCents"] == 1
+    assert answer["issues"] == []
+    event = _stored_event(world["show_and_sells"], ENDED_EVENT)
+    assert dict(event[ssm.ROUNDING_DRAFT_ATTRIBUTE]) == {B_SCOUT: 1}
+    assert int(event[ssm.VERSION_ATTRIBUTE]) == version + 1
+
+    _assert_frozen(world, before)
+    after = _approved_rows(world)
+    assert len(after[fm.CREDIT_ENTITY_TYPE]) == 3
+    assert sum(int(row[fm.APPROVED_AMOUNT_CENTS_ATTRIBUTE]) for row in _totals(world)) == 0
