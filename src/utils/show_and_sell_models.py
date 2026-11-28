@@ -1553,6 +1553,43 @@ def release_allocation_action(
     )
 
 
+def re_finalize_allocation_action(
+    *,
+    allocation: Mapping[str, Any],
+    sold_qty: int,
+    released_total: int,
+    updated_at: str,
+) -> Tuple[str, Dict[str, Any]]:
+    """Rewrite a released allocation's targets when a reopened event is approved again (§8.7).
+
+    Re-finalization does not release an allocation a second time — ``RELEASED`` is already
+    the state first finalization wrote, and §9.2 gives no path back to ``OPEN``. What the
+    new version owns is the *target* triple: ``soldQty`` and ``releasedQty`` are written
+    straight from the corrected sale set, ``remainingQty`` stays at the zero a released
+    allocation has, and the stock consequence of the difference is one net adjustment
+    movement beside the row. The row is therefore pinned to ``RELEASED`` rather than to
+    ``OPEN``, so a version published over an allocation some other workflow reopened or
+    cancelled cancels whole instead of rewriting it.
+    """
+    current_version = normalize_required_version(allocation.get(VERSION_ATTRIBUTE, 1))
+    return _conditioned_update(
+        {"pk": str(allocation["pk"]), "sk": str(allocation["sk"])},
+        tables.inventory.table_name,
+        expected_version=current_version,
+        sets={
+            SOLD_QTY: sold_qty,
+            RELEASED_QTY: released_total,
+            REMAINING_QTY: 0,
+            VERSION_ATTRIBUTE: current_version + 1,
+            UPDATED_AT_ATTRIBUTE: updated_at,
+        },
+        extra_conditions=(
+            (":releasedCondition", "#status = :releasedCondition", ALLOCATION_RELEASED),
+            (":guardSold", "#allocatedQty >= :guardSold", sold_qty),
+        ),
+    )
+
+
 def event_release_movement_action(
     *,
     event: Mapping[str, Any],

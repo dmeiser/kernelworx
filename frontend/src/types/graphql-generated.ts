@@ -876,11 +876,11 @@ export type GqlFinalizeShowAndSellInput = {
   cash: GqlFinalizationCashInput;
   /** Idempotency for the mutation. */
   idempotency: GqlIdempotencyInput;
-  /** One actual count for every allocated product. */
+  /** One actual count for every product of the version being approved: allocated for a first approval, listed for a re-approval of a reopened event. */
   returns: Array<GqlProductReturnInput>;
   /** The complete assignment of every unassigned cent; unique eligible participants only. */
   roundingAssignments: Array<GqlRoundingDraftAssignmentInput>;
-  /** The ended event being approved. */
+  /** The ended event taking its first approval, or the reopened event taking the next one. */
   showAndSellId: Scalars['ID']['input'];
   /** The event version the caller last read (optimistic concurrency). */
   version: GqlVersionedInput;
@@ -1243,7 +1243,7 @@ export type GqlMutation = {
   deleteShowAndSellSlot: Scalars['Boolean']['output'];
   /** Remove a Unit payment method's QR image and reference. Unit Admin; sale history is unchanged. */
   deleteUnitPaymentMethodQrCode: GqlUnitPaymentMethod;
-  /** Approve an ended event in one atomic write: freeze the sale/work/return inputs, publish Scout credit and scoped totals, release this event's remaining allocation, reconcile returned stock, reduce later open allocations by earlier-event priority, and move the event to FINALIZED with approved/latest pointers. Every return, every leftover cent, the counted cash and its explanations, and the read event version are required; a stale source fails the whole plan. Unit Admin for the event's Unit. */
+  /** Approve an ended event in one atomic write: freeze the sale/work/return inputs, publish Scout credit and scoped totals, release this event's remaining allocation, reconcile returned stock, reduce later open allocations by earlier-event priority, and move the event to FINALIZED with approved/latest pointers. Every return, every leftover cent, the counted cash and its explanations, and the read event version are required; a stale source fails the whole plan. The same mutation approves a REOPENED event (§5.3.3): the version the reopen suspended and its Scout credit are superseded, the new version's allocation targets are written from the corrected sale set, and stock and later allocations move by the net difference against that version's return baseline only — never by a second full reallocation. Unit Admin for the event's Unit. */
   finalizeShowAndSell: GqlFinalizationResult;
   /** Fulfill part or all of one individual Order line from Kernel stock or an external Council supply. Unit Admin for the Order's immutable originating Unit. Kernel stock is taken only for KERNEL_STOCK, and never more than the line still owes (§5.19). */
   fulfillIndividualOrderLine: GqlFulfillIndividualOrderLinePayload;

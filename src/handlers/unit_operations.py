@@ -7429,7 +7429,7 @@ def _reduction_rows(
 def _later_reduction_plans(
     event_row: Mapping[str, Any],
     balances: Mapping[str, Tuple[Optional[Dict[str, Any]], int]],
-    return_plans: Sequence[Mapping[str, Any]],
+    stock_deltas: Mapping[str, int],
     finalization_id: str,
     caller_id: str,
     idempotency_key: str,
@@ -7443,13 +7443,14 @@ def _later_reduction_plans(
     touched products, so a concurrent change to any competing event's version
     cancels the whole approval instead of letting one Kernel reduce a stock picture
     another Kernel just changed.
+
+    ``stock_deltas`` is what this version leaves the Unit per product — the return
+    quantity of a first approval, the net adjustment of a re-finalization (§8.7).
     """
     campaign_id = str(event_row[show_and_sell_models.UNIT_CAMPAIGN_ID_ATTRIBUTE])
     sections = inventory_models.campaign_product_sections(campaign_id, list(balances))
     later, event_rows, earlier = _competing_allocations(event_row, balances, sections)
-    returned_delta = {
-        str(plan["productId"]): int(plan["movement"][inventory_models.KERNEL_PHYSICAL_DELTA]) for plan in return_plans
-    }
+    returned_delta = dict(stock_deltas)
     remaining = {
         product_id: max(
             0,
@@ -7480,6 +7481,282 @@ def _later_reduction_plans(
         ),
         event_rows,
     )
+
+
+def _suspended_prior_version(event_row: Mapping[str, Any]) -> Dict[str, Any]:
+    """The version a reopened event must retire before a new one is published (§8.7).
+
+    A reopen leaves ``latestFinalizationId`` pointing at the version it suspended and
+    clears only the approved pointer, so this read is the whole lookup. Anything else —
+    no pointer, a version a concurrent approval already retired — means this request
+    read a state with no version left to supersede, and publishing anyway would put a
+    second APPROVED version beside one and pay the same work twice.
+    """
+    fm = show_and_sell_finalization_models
+    event_id = str(event_row[show_and_sell_models.SHOW_AND_SELL_ID_ATTRIBUTE])
+    prior_id = event_row.get(show_and_sell_models.LATEST_FINALIZATION_ID_ATTRIBUTE)
+    if not prior_id:
+        raise AppError(
+            ErrorCode.CONFLICT,
+            "this reopened event has no approved version to supersede",
+            details={"subcode": "FINALIZATION_STATE_INVALID", "showAndSellId": event_id},
+        )
+    row = fm.read_finalization(event_id, str(prior_id))
+    if row is None or str(row.get(fm.STATUS_ATTRIBUTE)) != fm.FINALIZATION_STATUS_SUSPENDED:
+        raise AppError(
+            ErrorCode.CONFLICT,
+            "the version this event was reopened from is no longer suspended",
+            details={
+                "subcode": "FINALIZATION_STATE_INVALID",
+                "showAndSellId": event_id,
+                "finalizationId": str(prior_id),
+            },
+        )
+    return dict(row)
+
+
+def _sold_qty_by_product(active_sales: Sequence[Mapping[str, Any]]) -> Dict[str, int]:
+    """Immediate quantity per product across the sale set this version approves.
+
+    A reopened event's sales never touched ``soldQty`` (§8.6): the draft corrections
+    wrote the sale rows and nothing else. So the approved sale set, not the allocation
+    row, is where the new version's sold quantity lives.
+    """
+    totals: Dict[str, int] = {}
+    for sale in active_sales:
+        for product_id, qty in show_and_sell_sale_models.sale_line_quantities(
+            sale.get(show_and_sell_sale_models.LINE_ITEMS_ATTRIBUTE) or []
+        ).items():
+            totals[product_id] = totals.get(product_id, 0) + int(qty)
+    return totals
+
+
+def _re_finalization_plans(
+    event_row: Mapping[str, Any],
+    prior_version: Mapping[str, Any],
+    returns: Mapping[str, Tuple[int, Optional[str]]],
+    active_sales: Sequence[Mapping[str, Any]],
+    finalization_id: str,
+    caller_id: str,
+    idempotency_key: str,
+    now_iso: str,
+) -> Tuple[List[Dict[str, Any]], Dict[str, Tuple[Optional[Dict[str, Any]], int]]]:
+    """One product's new-version allocation target, return line and net adjustment (§8.7).
+
+    The unit of a re-finalization is the *change* between what the suspended version
+    settled and what this one settles, measured per product against that version's
+    return lines:
+
+    ``physical = (actual - allocated) - (previousActual - previousAllocated)``
+    ``assigned = previousExpected - expected``
+
+    Every term comes from a stored row — the prior version's return line for the old
+    numbers, this version's allocation and approved sale set for the new ones — so an
+    unchanged re-approval computes zero on both sides and leaves each balance at its own
+    version. A product that joins the event while reopened has no prior line, which is
+    exactly the zero baseline §8.6 makes the draft allocation entry carry: its whole
+    effect is new, and the quantity its draft sales sold is the smallest allocation that
+    can hold them.
+
+    The shortage check runs before anything is staged. A negative adjustment the Unit
+    cannot cover is refused with ``INSUFFICIENT_STOCK`` so a Kernel reconciles stock,
+    rather than a transaction that cancels on the §4.1 floor with no explanation of
+    which product moved.
+    """
+    fm = show_and_sell_finalization_models
+    event_id = str(event_row[show_and_sell_models.SHOW_AND_SELL_ID_ATTRIBUTE])
+    campaign_id = str(event_row[show_and_sell_models.UNIT_CAMPAIGN_ID_ATTRIBUTE])
+    product_ids = show_and_sell_models.normalize_product_ids(event_row.get(show_and_sell_models.PRODUCT_IDS_ATTRIBUTE))
+    baseline = {
+        str(line[fm.PRODUCT_ID_ATTRIBUTE]): line
+        for line in fm.finalization_return_line_rows(event_id, str(prior_version[fm.FINALIZATION_ID_ATTRIBUTE]))
+    }
+    sold_by_product = _sold_qty_by_product(active_sales)
+    draft_targets = event_row.get(show_and_sell_models.ALLOCATION_DRAFT_ATTRIBUTE) or {}
+    sections = inventory_models.campaign_product_sections(campaign_id, product_ids)
+    plans: List[Dict[str, Any]] = []
+    balances: Dict[str, Tuple[Optional[Dict[str, Any]], int]] = {}
+    for product_id in product_ids:
+        if product_id not in returns:
+            raise AppError(
+                ErrorCode.INVALID_INPUT,
+                f"returns must name every product of the new version; {product_id} is missing",
+                details={"subcode": "RETURN_INPUT_INCOMPLETE", "productId": product_id},
+            )
+        section = sections[product_id]
+        allocation = _event_allocation_row(section["allocations"], event_id)
+        actual, reason = returns[product_id]
+        sold = sold_by_product.get(product_id, 0)
+        previous = baseline.get(product_id)
+        previous_allocated = int(previous[fm.ALLOCATED_QTY_ATTRIBUTE]) if previous else 0
+        previous_expected = int(previous[fm.EXPECTED_QTY_ATTRIBUTE]) if previous else 0
+        previous_actual = int(previous[fm.ACTUAL_QTY_ATTRIBUTE]) if previous else 0
+        if allocation is not None:
+            allocated = int(allocation[inventory_models.ALLOCATED_QTY])
+        else:
+            allocated = max(int(draft_targets.get(product_id, 0)), sold)
+        if sold > allocated:
+            raise AppError(
+                ErrorCode.CONFLICT,
+                f"{product_id}: the corrected sales sell {sold} of a product this event holds {allocated} for",
+                details={
+                    "subcode": show_and_sell_sale_models.INSUFFICIENT_EVENT_STOCK,
+                    "productId": product_id,
+                    "showAndSellId": event_id,
+                },
+            )
+        expected = allocated - sold
+        physical_delta = (actual - allocated) - (previous_actual - previous_allocated)
+        assigned_delta = previous_expected - expected
+        balance = _section_balance(section)
+        balance_version = int(balance["version"]) + 1 if balance is not None else 1
+        balances[product_id] = (balance, balance_version)
+        if physical_delta < 0 and -physical_delta > inventory_models.sellable_kernel_qty(balance):
+            raise AppError(
+                ErrorCode.CONFLICT,
+                f"{product_id}: re-finalizing needs {int(-physical_delta)} more {product_id} than this Unit holds",
+                details={
+                    "subcode": "INSUFFICIENT_STOCK",
+                    "productId": product_id,
+                    "showAndSellId": event_id,
+                },
+            )
+        movement = None
+        if physical_delta or assigned_delta:
+            movement = cast(
+                Dict[str, Any],
+                inventory_models.build_inventory_movement_item(
+                    movement_id=inventory_models.new_inventory_movement_id(),
+                    unit_campaign_id=campaign_id,
+                    product_id=product_id,
+                    movement_type=inventory_models.EVENT_RE_FINALIZE_ADJUST,
+                    actor_account_id=caller_id,
+                    occurred_at=now_iso,
+                    idempotency_key=idempotency_key,
+                    kernel_physical_delta=physical_delta,
+                    assigned_delta=assigned_delta,
+                    show_and_sell_id=event_id,
+                    finalization_id=finalization_id,
+                    inventory_version=balance_version if balance is not None else None,
+                ),
+            )
+        variance = actual - expected
+        plans.append(
+            {
+                "productId": product_id,
+                "allocation": allocation,
+                "allocatedQty": allocated,
+                "soldQty": sold,
+                "releasedQty": expected,
+                "physicalDelta": physical_delta,
+                "movement": movement,
+                "allocationRow": (
+                    None
+                    if allocation is not None
+                    else inventory_models.build_event_inventory_allocation_item(
+                        unit_campaign_id=campaign_id,
+                        product_id=product_id,
+                        show_and_sell_id=event_id,
+                        start_at=event_row["startAt"],
+                        end_at=event_row["endAt"],
+                        allocated_qty=allocated,
+                        status=inventory_models.ALLOCATION_RELEASED,
+                        sold_qty=sold,
+                        released_qty=expected,
+                        now_iso=now_iso,
+                    )
+                ),
+                # The line states this version's own arithmetic; the stock consequence it
+                # had is the net adjustment beside it, so the variance is informational
+                # here in the way §5.3 says it is, and never a second stock move.
+                "line": fm.build_return_line_row(
+                    show_and_sell_id=event_id,
+                    finalization_id=finalization_id,
+                    product_id=product_id,
+                    allocated_qty=allocated,
+                    expected_qty=expected,
+                    actual_qty=actual,
+                    reason=reason if variance else None,
+                    informational_variance=True,
+                ),
+            }
+        )
+    return plans, balances
+
+
+def _stage_superseded_version(plan: Any, event_id: str, prior_version: Mapping[str, Any], now_iso: str) -> None:
+    """Retire the suspended version and every credit it published, in this same transaction.
+
+    Both writes are guarded by the state a reopen alone can write, so two approvals of
+    one reopened event cannot both publish: whichever commits first turns the version
+    SUPERSEDED and its credits SUPERSEDED, and the other's plan cancels on that. The
+    projected totals need no reversal here — the reopen already took the suspended
+    credits back, and this transaction adds only the new version's cents.
+    """
+    fm = show_and_sell_finalization_models
+    plan.add(*fm.supersede_finalization_action(prior_version))
+    for credit in fm.finalization_credit_rows(event_id, str(prior_version[fm.FINALIZATION_ID_ATTRIBUTE])):
+        plan.add(*fm.supersede_credit_action(credit, updated_at=now_iso))
+
+
+def _stage_re_finalization_products(
+    plan: Any,
+    campaign_id: str,
+    product_plans: Sequence[Mapping[str, Any]],
+    balances: Mapping[str, Tuple[Optional[Dict[str, Any]], int]],
+    now_iso: str,
+) -> None:
+    """Write the new version's allocation targets, return lines and net stock adjustment.
+
+    Only the net delta touches a balance (§8.7): the boxes an earlier version already
+    sold, returned and released are not moved again, and a product whose adjustment is
+    zero leaves its balance at the version this request read — pinned as a condition so
+    the answer still describes the stock picture it was computed from. A product with no
+    allocation row is a draft correction's new product: it joins the table already
+    RELEASED, because the version that first acknowledges it is this one.
+    """
+    for entry in product_plans:
+        allocation = entry["allocation"]
+        if allocation is None:
+            plan.add(*_put_new_row(tables.inventory.table_name, entry["allocationRow"]))
+        else:
+            plan.add(
+                *show_and_sell_models.re_finalize_allocation_action(
+                    allocation=allocation,
+                    sold_qty=int(entry["soldQty"]),
+                    released_total=int(entry["releasedQty"]),
+                    updated_at=now_iso,
+                )
+            )
+        plan.add(*_put_new_row(tables.show_and_sells.table_name, entry["line"]))
+        if entry["movement"] is not None:
+            plan.add(*inventory_models.put_inventory_movement_action(entry["movement"]))
+    for product_id, (balance, _) in balances.items():
+        if balance is None:
+            continue
+        delta = next(
+            (int(entry["physicalDelta"]) for entry in product_plans if str(entry["productId"]) == product_id),
+            0,
+        )
+        if delta:
+            plan.add(
+                *inventory_models.inventory_balance_delta_action(
+                    unit_campaign_id=campaign_id,
+                    product_id=product_id,
+                    existing=balance,
+                    expected_version=int(balance["version"]),
+                    kernel_physical_delta=delta,
+                    now_iso=now_iso,
+                )
+            )
+        else:
+            plan.add(
+                *_version_check(
+                    tables.inventory.table_name,
+                    inventory_models.balance_key(campaign_id, product_id),
+                    int(balance["version"]),
+                )
+            )
 
 
 def _finalization_warnings(reductions: Sequence[Mapping[str, Any]]) -> List[Dict[str, Any]]:
@@ -7628,6 +7905,8 @@ def _finalization_rows(
     rounding: Mapping[str, int],
     active_sales: Sequence[Mapping[str, Any]],
     warnings: Sequence[Mapping[str, Any]],
+    version_number: int = 1,
+    previous_finalization_id: Optional[str] = None,
 ) -> Tuple[Dict[str, Any], List[Dict[str, Any]], List[Dict[str, Any]], List[Dict[str, Any]]]:
     """Build the immutable version, its credit set, and the two input snapshots."""
     fm = show_and_sell_finalization_models
@@ -7636,11 +7915,11 @@ def _finalization_rows(
         show_and_sell_id=event_id,
         unit_campaign_id=str(event_row[show_and_sell_models.UNIT_CAMPAIGN_ID_ATTRIBUTE]),
         finalization_id=finalization_id,
-        version_number=1,
+        version_number=version_number,
         whole_pool_cents=whole_pool,
         split_method=str(event_row[show_and_sell_models.SPLIT_METHOD_ATTRIBUTE]),
         cash=cash,
-        previous_finalization_id=None,
+        previous_finalization_id=previous_finalization_id,
         approved_by_account_id=caller_id,
         approved_at=now_iso,
         source_event_version=expected_version,
@@ -7880,6 +8159,10 @@ def _finalize_show_and_sell(event: Dict[str, Any], caller_id: str) -> Dict[str, 
     versions are conditions on the one transaction, so a change to any source cancels
     the whole approval — there is no path that publishes half a version, and no second
     write owner for the approved pointer.
+
+    A reopened event takes the same mutation (§5.3.3): the version the reopen suspended
+    is superseded, its credits are retired, and only the net difference between that
+    version's settlement and this one moves stock, allocations and later events.
     """
     log = get_logger(__name__)
     payload = _require_input(event)
@@ -7901,20 +8184,46 @@ def _finalize_show_and_sell(event: Dict[str, Any], caller_id: str) -> Dict[str, 
 
     _require_read_version(event_row, expected_version)
     state = show_and_sell_models.derive_event_status(event_row)
-    if state != show_and_sell_models.STATUS_ENDED:
+    if state not in (show_and_sell_models.STATUS_ENDED, show_and_sell_models.STATUS_REOPENED):
         raise AppError(
             ErrorCode.CONFLICT,
-            "only an ended event can take its first finalization",
+            "only an ended or a reopened event has a finalization to approve",
             details={"subcode": "FINALIZATION_STATE_INVALID", "status": state},
         )
+    re_finalizing = state == show_and_sell_models.STATUS_REOPENED
+    prior_version: Dict[str, Any] = _suspended_prior_version(event_row) if re_finalizing else {}
 
     now_iso = utc_now_iso()
     finalization_id = result_id.partition(":")[2]
     active_sales, returns, cash, rounding, minutes, campaigns = _finalization_sources(event_id, payload)
     whole_pool, shares = _approved_shares(event_row, active_sales, minutes, rounding)
-    return_plans, balances = _return_plans(event_row, returns, finalization_id, caller_id, key, now_iso)
+    if re_finalizing:
+        return_plans, balances = _re_finalization_plans(
+            event_row,
+            prior_version,
+            returns,
+            active_sales,
+            finalization_id,
+            caller_id,
+            key,
+            now_iso,
+        )
+        stock_deltas = {str(plan["productId"]): int(plan["physicalDelta"]) for plan in return_plans}
+        fm = show_and_sell_finalization_models
+        version_number = int(prior_version[fm.VERSION_NUMBER_ATTRIBUTE]) + 1
+        previous_finalization_id: Optional[str] = str(prior_version[fm.FINALIZATION_ID_ATTRIBUTE])
+    else:
+        return_plans, balances = _return_plans(event_row, returns, finalization_id, caller_id, key, now_iso)
+        stock_deltas = {
+            str(plan["productId"]): int(plan["movement"][inventory_models.KERNEL_PHYSICAL_DELTA])
+            if plan["movement"] is not None
+            else 0
+            for plan in return_plans
+        }
+        version_number = 1
+        previous_finalization_id = None
     reductions, later_events = _later_reduction_plans(
-        event_row, balances, return_plans, finalization_id, caller_id, key, now_iso
+        event_row, balances, stock_deltas, finalization_id, caller_id, key, now_iso
     )
     warnings = _finalization_warnings(reductions)
     finalization, credits, sale_snapshots, work_snapshots = _finalization_rows(
@@ -7931,6 +8240,8 @@ def _finalize_show_and_sell(event: Dict[str, Any], caller_id: str) -> Dict[str, 
         rounding=rounding,
         active_sales=active_sales,
         warnings=warnings,
+        version_number=version_number,
+        previous_finalization_id=previous_finalization_id,
     )
     obligations = [
         row
@@ -7943,11 +8254,18 @@ def _finalize_show_and_sell(event: Dict[str, Any], caller_id: str) -> Dict[str, 
     # not against a parallel estimate that can drift whenever a write is added.
     plan = WritePlan(max_actions=MAX_TRANSACTION_ACTIONS)
     runner.stage_marker(plan, keys, fingerprint=fingerprint, result_id=result_id)
+    if re_finalizing:
+        _stage_superseded_version(plan, event_id, prior_version, now_iso)
     _stage_documents(plan, finalization, sale_snapshots, work_snapshots)
     _stage_source_checks(plan, event_id, active_sales, obligations)
-    _stage_returns(
-        plan, str(event_row[show_and_sell_models.UNIT_CAMPAIGN_ID_ATTRIBUTE]), return_plans, balances, now_iso
-    )
+    if re_finalizing:
+        _stage_re_finalization_products(
+            plan, str(event_row[show_and_sell_models.UNIT_CAMPAIGN_ID_ATTRIBUTE]), return_plans, balances, now_iso
+        )
+    else:
+        _stage_returns(
+            plan, str(event_row[show_and_sell_models.UNIT_CAMPAIGN_ID_ATTRIBUTE]), return_plans, balances, now_iso
+        )
     _stage_reductions(plan, reductions, later_events, caller_id, now_iso)
     _stage_credits_and_totals(plan, credits, totals, now_iso)
     plan.add(*_finalization_event_action(event_id, expected_version, finalization_id, caller_id, now_iso))
