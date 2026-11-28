@@ -1263,6 +1263,8 @@ export type GqlMutation = {
   redeemUnitInvite: GqlUnitAccessGrant;
   /** Remove a Scout from a Unit Campaign roster (sets REMOVED). Unit Admin for the parent Unit. */
   removeUnitCampaignMembership: GqlUnitCampaignMembership;
+  /** Reopen a finalized event so it can be corrected and approved again (§5.3.1): suspend the standing version and its Scout credit, subtract that credit from the Unit-Campaign-scoped totals, clear the approved pointer while retaining the latest/history pointer, and move the event to REOPENED with an incremented version. The reason is required and stays on the suspended version forever. No stock, allocation, sale, signup, work, or We Owe row moves — corrections take effect only at re-finalization. Unit Admin for the event's Unit. */
+  reopenShowAndSell: GqlReopenShowAndSellResult;
   /** Get pre-signed S3 credentials to upload a QR code for one of the caller's payment methods. */
   requestPaymentMethodQRCodeUpload: GqlS3UploadInfo;
   /** Pre-sign a scoped S3 POST for one payment method's shared QR image. Unit Admin; PNG/JPEG/WebP up to 5 MB. */
@@ -1582,6 +1584,11 @@ export type GqlMutation_RedeemUnitInviteArgs = {
 /** The root mutation object for the KernelWorx API. */
 export type GqlMutation_RemoveUnitCampaignMembershipArgs = {
   input: GqlRemoveUnitCampaignMembershipInput;
+};
+
+/** The root mutation object for the KernelWorx API. */
+export type GqlMutation_ReopenShowAndSellArgs = {
+  input: GqlReopenShowAndSellInput;
 };
 
 /** The root mutation object for the KernelWorx API. */
@@ -2696,6 +2703,29 @@ export type GqlRemoveUnitCampaignMembershipInput = {
   idempotency: GqlIdempotencyInput;
   /** The Unit Campaign the membership is on. */
   unitCampaignId: Scalars['ID']['input'];
+};
+
+/** Input for reopenShowAndSell. A finalized event can be corrected only after saying why; the reason is kept on the suspended version forever. */
+export type GqlReopenShowAndSellInput = {
+  /** Idempotency for the mutation. */
+  idempotency: GqlIdempotencyInput;
+  /** Why the approved version is being set aside; preserved on that version. */
+  reason: Scalars['String']['input'];
+  /** The finalized event being reopened. */
+  showAndSellId: Scalars['ID']['input'];
+  /** The event version the caller last read (optimistic concurrency). */
+  version: GqlVersionedInput;
+};
+
+/** The reopened event, the version it suspended, and that version's now-suspended Scout credits. Returned stock, sales, work and obligations are untouched (REOPEN-02). */
+export type GqlReopenShowAndSellResult = {
+  __typename?: 'ReopenShowAndSellResult';
+  /** The event as it now stands: REOPENED with its approved pointer cleared and its history pointer retained. */
+  event: GqlShowAndSellAdmin;
+  /** The suspended version, carrying the reopen actor, instant and reason. */
+  finalization: GqlShowAndSellFinalization;
+  /** The suspended Scout allocations of that version; no longer part of approved totals. */
+  scoutAllocations: Array<GqlScoutSalesAllocation>;
 };
 
 /** Input for requestUnitPaymentMethodQrUpload. Reuses the existing QR validation: PNG/JPEG/WebP, 5 MB maximum. */

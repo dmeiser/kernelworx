@@ -476,6 +476,30 @@ def test_suspend_transform_requires_approval_and_a_reason() -> None:
         )
 
 
+def test_lifecycle_transition_actions_pin_the_state_they_retire() -> None:
+    """§5.3's writes carry the model's state guard into DynamoDB, not just the builder."""
+    suspended = fm.mark_finalization_suspended(
+        _finalization_row(),
+        suspended_by_account_id=ACCOUNT,
+        suspended_at=NOW,
+        suspension_reason="cash count was wrong",
+    )
+    kind, action = fm.supersede_finalization_action(suspended)
+    assert kind == "Update"
+    assert action["ConditionExpression"] == "#status = :fromStatus"
+    assert action["ExpressionAttributeValues"][":fromStatus"] == {"S": "SUSPENDED"}
+    assert action["ExpressionAttributeValues"][":toStatus"] == {"S": "SUPERSEDED"}
+    with pytest.raises(AppError) as exc:
+        fm.supersede_finalization_action(_finalization_row())
+    assert _subcode(exc.value) == fm.FINALIZATION_STATE_INVALID
+
+    credit_kind, credit_action = fm.supersede_credit_action(_credit_row(), updated_at=NOW)
+    assert credit_kind == "Update"
+    assert credit_action["ConditionExpression"] == "#status = :fromStatus"
+    assert credit_action["ExpressionAttributeValues"][":fromStatus"] == {"S": "SUSPENDED"}
+    assert credit_action["ExpressionAttributeValues"][":toStatus"] == {"S": "SUPERSEDED"}
+
+
 def test_supersede_retires_only_a_suspended_version_and_keeps_the_reopen_audit() -> None:
     """§8.7/§9.1: the road to SUPERSEDED runs through SUSPENDED — a FINALIZED event is
     reopened (which suspends the standing version with its actor, time and reason)

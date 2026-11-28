@@ -1883,9 +1883,9 @@ def stage_three_ledger_invariants(
 # every one of those states an acceptance criterion, with the section closing:
 # "A missing required fixture makes the scenario blocked; it does not justify
 # skipping its security assertion."  ``finalizeShowAndSell`` and
-# ``reopenShowAndSell`` are §5's mutations and are absent from this SDL, so the
-# states cannot be reached through a public write *yet* — which is a reason to
-# build them with the documented fixture builder (smoke plan FIX-AC-04's
+# ``reopenShowAndSell`` are §5's mutations: the first is live from §5.2 and the
+# second from §5.3, but a fixture is a deterministic row, not a workflow run, so
+# these states are still built with the documented fixture builder (smoke plan FIX-AC-04's
 # "documented test fixtures"), never a reason to drop them from the tree.
 #
 # :mod:`tests.e2e.utils.show_sell_stage3_scenario` is that builder: it renders the
@@ -1897,8 +1897,8 @@ def stage_three_ledger_invariants(
 # reports ``BLOCKED <table>: <action> is not granted to this identity`` rather than
 # treating a denied scan as an empty table.
 
-#: The §3.6.2 states this SDL has no public write for.  They are fixture-builder
-#: states, not absent ones: a lane that cannot build one reports it blocked.
+#: The §3.6.2 states a lane builds as fixtures instead of running a workflow.  They are
+#: fixture-builder states, not absent ones: a lane that cannot build one reports it blocked.
 STAGE_THREE_BUILDER_ONLY_STATE_FIXTURES: tuple[str, ...] = (
     show_and_sell_models.STATUS_FINALIZED,
     show_and_sell_models.STATUS_REOPENED,
@@ -1906,10 +1906,10 @@ STAGE_THREE_BUILDER_ONLY_STATE_FIXTURES: tuple[str, ...] = (
 
 #: Why a builder is needed, in the words the evidence record needs.
 BUILDER_ONLY_STATE_FIXTURE_NOTE = (
-    "FINALIZED and REOPENED need §5's finalizeShowAndSell/reopenShowAndSell, which this SDL does not "
-    "declare: §3.6.2 and API-FIX-01 still require the fixture, so the lane writes the row with the "
-    "documented DynamoDB fixture builder and reports BLOCKED naming the grant it is denied — it never "
-    "fakes the state and never drops it"
+    "FINALIZED and REOPENED are §5's finalizeShowAndSell/reopenShowAndSell states, but §3.6.2 and "
+    "API-FIX-01 need a deterministic fixture rather than a workflow run: the lane writes the row with "
+    "the documented DynamoDB fixture builder and reports BLOCKED naming the grant it is denied — it "
+    "never fakes the state and never drops it"
 )
 
 #: The aggregate table every Stage 3 row lives in.  The physical name is the

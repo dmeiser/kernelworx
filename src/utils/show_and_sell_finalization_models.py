@@ -51,6 +51,7 @@ from typing import Any, Dict, List, Mapping, NoReturn, Optional, Sequence, Tuple
 from . import inventory_models
 from .dynamodb import tables
 from .errors import AppError, ErrorCode
+from .mutations import wire_key, wire_value
 from .pagination import query_all_items
 from .show_and_sell_models import (
     CREDIT_SK_PREFIX,
@@ -951,6 +952,136 @@ def mark_finalization_superseded(row: Mapping[str, Any]) -> Dict[str, Any]:
     updated[STATUS_ATTRIBUTE] = FINALIZATION_STATUS_SUPERSEDED
     _require_row_shape(updated, FINALIZATION_ROW_ATTRIBUTES)
     return updated
+
+
+def _status_transition_action(
+    key: Mapping[str, str],
+    *,
+    from_status: str,
+    to_status: str,
+    sets: Mapping[str, Any],
+) -> Tuple[str, Dict[str, Any]]:
+    """One lifecycle write on a finalization-family row, guarded by the state it left.
+
+    These rows carry no ``version`` attribute (§5.16, §5.17): a version's business
+    values never move, so the only concurrency question is *which state was this row
+    in*, and the answer is the status itself. Pinning ``status`` rather than a counter
+    is what makes two reopening admins resolve on the row — the loser's condition
+    finds ``SUSPENDED`` where it expected ``APPROVED`` and its whole transaction
+    cancels — and it is also what stops a supersede from retiring a version a reopen
+    never suspended.
+    """
+    names: Dict[str, str] = {"#status": STATUS_ATTRIBUTE}
+    values: Dict[str, Any] = {":fromStatus": from_status, ":toStatus": to_status}
+    set_parts = ["#status = :toStatus"]
+    for attribute, value in sets.items():
+        names[f"#{attribute}"] = attribute
+        values[f":{attribute}"] = value
+        set_parts.append(f"#{attribute} = :{attribute}")
+    return (
+        "Update",
+        {
+            "TableName": tables.show_and_sells.table_name,
+            "Key": wire_key(dict(key)),
+            "UpdateExpression": "SET " + ", ".join(set_parts),
+            "ConditionExpression": "#status = :fromStatus",
+            "ExpressionAttributeNames": names,
+            "ExpressionAttributeValues": {name: wire_value(value) for name, value in values.items()},
+            "ReturnValuesOnConditionCheckFailure": "ALL_OLD",
+        },
+    )
+
+
+def suspend_finalization_action(
+    *,
+    row: Mapping[str, Any],
+    suspended_by_account_id: Any,
+    suspended_at: Any,
+    suspension_reason: Any,
+) -> Tuple[str, Dict[str, Any]]:
+    """The commit half of :func:`mark_finalization_suspended` (§5.3.1).
+
+    The row transform decides *what* the suspended version says; this writes exactly
+    those fields and nothing else, so the immutability rule §5.16 states — business
+    values frozen, only the lifecycle status moves — holds at the write and not only
+    in the builder. The condition is the transform's own guard re-stated in the
+    database: a second reopen, or a reopen racing a re-finalization's supersede,
+    cancels instead of double-suspending a version and reversing its credit twice.
+    """
+    updated = mark_finalization_suspended(
+        row,
+        suspended_by_account_id=suspended_by_account_id,
+        suspended_at=suspended_at,
+        suspension_reason=suspension_reason,
+    )
+    return _status_transition_action(
+        finalization_key(str(row[SHOW_AND_SELL_ID_ATTRIBUTE]), str(row[FINALIZATION_ID_ATTRIBUTE])),
+        from_status=FINALIZATION_STATUS_APPROVED,
+        to_status=FINALIZATION_STATUS_SUSPENDED,
+        sets={
+            SUSPENDED_BY_ATTRIBUTE: updated[SUSPENDED_BY_ATTRIBUTE],
+            SUSPENDED_AT_ATTRIBUTE: updated[SUSPENDED_AT_ATTRIBUTE],
+            SUSPENSION_REASON_ATTRIBUTE: updated[SUSPENSION_REASON_ATTRIBUTE],
+        },
+    )
+
+
+def supersede_finalization_action(row: Mapping[str, Any]) -> Tuple[str, Dict[str, Any]]:
+    """The commit half of :func:`mark_finalization_superseded` (§5.3.3).
+
+    Retiring the prior version is part of the re-finalization transaction, so the
+    condition that it is still the suspended one is what proves this approval follows
+    a reopen rather than racing a second approval of the same version.
+    """
+    mark_finalization_superseded(row)
+    return _status_transition_action(
+        finalization_key(str(row[SHOW_AND_SELL_ID_ATTRIBUTE]), str(row[FINALIZATION_ID_ATTRIBUTE])),
+        from_status=FINALIZATION_STATUS_SUSPENDED,
+        to_status=FINALIZATION_STATUS_SUPERSEDED,
+        sets={},
+    )
+
+
+def _credit_status_action(
+    row: Mapping[str, Any], *, from_status: str, to_status: str, updated_at: Any
+) -> Tuple[str, Dict[str, Any]]:
+    """Move one credit row with its version (§5.17's paired lifecycle).
+
+    The credit's ``status`` is deliberately not derived from its finalization at read
+    time — a report that showed APPROVED credit under a SUSPENDED version would be a
+    torn read wearing two different answers — so the version's own transaction writes
+    both rows, and the ``from_status`` pin is what keeps them paired.
+    """
+    return _status_transition_action(
+        credit_key(
+            str(row[SHOW_AND_SELL_ID_ATTRIBUTE]),
+            str(row[FINALIZATION_ID_ATTRIBUTE]),
+            str(row[PROFILE_ID_ATTRIBUTE]),
+        ),
+        from_status=from_status,
+        to_status=to_status,
+        sets={UPDATED_AT_ATTRIBUTE: updated_at},
+    )
+
+
+def suspend_credit_action(row: Mapping[str, Any], *, updated_at: Any) -> Tuple[str, Dict[str, Any]]:
+    """Suspend one Scout's credit for a reopened event (§5.3.1, SPLIT-07)."""
+    return _credit_status_action(
+        row,
+        from_status=ALLOCATION_STATUS_APPROVED,
+        to_status=ALLOCATION_STATUS_SUSPENDED,
+        updated_at=updated_at,
+    )
+
+
+def supersede_credit_action(row: Mapping[str, Any], *, updated_at: Any) -> Tuple[str, Dict[str, Any]]:
+    """Retire one suspended credit when a revised version replaces it (§5.3.3, REOPEN-03)."""
+    return _credit_status_action(
+        row,
+        from_status=ALLOCATION_STATUS_SUSPENDED,
+        to_status=ALLOCATION_STATUS_SUPERSEDED,
+        updated_at=updated_at,
+    )
 
 
 def _require_row_shape(row: Mapping[str, Any], allowed: frozenset[str]) -> None:

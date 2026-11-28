@@ -158,6 +158,7 @@ CREATE_SHOW_AND_SELL_FIELD = "createShowAndSell"
 UPDATE_SHOW_AND_SELL_FIELD = "updateShowAndSell"
 UPDATE_ROUNDING_DRAFT_FIELD = "updateShowAndSellRoundingDraft"
 FINALIZE_SHOW_AND_SELL_FIELD = "finalizeShowAndSell"
+REOPEN_SHOW_AND_SELL_FIELD = "reopenShowAndSell"
 CANCEL_SHOW_AND_SELL_FIELD = "cancelShowAndSell"
 SHOW_AND_SELL_FIELD = "showAndSell"
 SHOW_AND_SELLS_FIELD = "showAndSells"
@@ -7985,6 +7986,200 @@ def _finalize_show_and_sell(event: Dict[str, Any], caller_id: str) -> Dict[str, 
     return answer
 
 
+def _reopen_total_entries(credits: Sequence[Mapping[str, Any]], now_iso: str) -> List[Dict[str, Any]]:
+    """One projected-total reversal per Scout Campaign, built from this version's credits.
+
+    The arithmetic walks every approved credit of the suspended version through
+    :func:`show_and_sell_finalization_models.reverse_approved_credit`, so the cents
+    taken back are the exact cents that were published, scoped by the credit's own
+    ``unitCampaignId`` rather than a scope the caller supplied. One Update is staged
+    per campaign even when several Scouts belong to it: the transaction budget of a
+    reopen must be about the credit rows it suspends, not an extra write per row.
+    """
+    fm = show_and_sell_finalization_models
+    by_scope: Dict[Tuple[str, str], List[Mapping[str, Any]]] = {}
+    for credit in credits:
+        if str(credit.get(fm.STATUS_ATTRIBUTE)) != fm.ALLOCATION_STATUS_APPROVED:
+            raise AppError(
+                ErrorCode.INTERNAL_ERROR,
+                "a reopen can only subtract credit that is still approved",
+                details={"allocationId": str(credit.get(fm.ALLOCATION_ID_ATTRIBUTE))},
+            )
+        scope = (
+            str(credit[fm.UNIT_CAMPAIGN_ID_ATTRIBUTE]),
+            str(credit[fm.CAMPAIGN_ID_ATTRIBUTE]),
+        )
+        by_scope.setdefault(scope, []).append(credit)
+    entries: List[Dict[str, Any]] = []
+    for (unit_campaign_id, campaign_id), group in by_scope.items():
+        existing = fm.load_campaign_total(unit_campaign_id, campaign_id)
+        if existing is None:
+            raise AppError(
+                ErrorCode.INTERNAL_ERROR,
+                "the approved credit has no scoped total to suspend",
+                details={"unitCampaignId": unit_campaign_id, "campaignId": campaign_id},
+            )
+        total: Optional[Dict[str, Any]] = existing
+        for credit in group:
+            total = fm.reverse_approved_credit(
+                total, amount_cents=credit[fm.AMOUNT_CENTS_ATTRIBUTE], updated_at=now_iso
+            )
+        entries.append({"existing": existing, "total": total})
+    return entries
+
+
+def _reopen_answer(
+    event_id: str, finalization_id: str, *, committed: Optional[Mapping[str, Any]] = None
+) -> Dict[str, Any]:
+    """The reopen result: the event, the suspended version and its suspended credits.
+
+    The first caller has the rows this transaction wrote, so an eventually consistent
+    replica cannot cost it its own audit fields; a replay reads the same rows back by
+    the result id stored on its marker.
+    """
+    fm = show_and_sell_finalization_models
+    if committed is None:
+        event_row = dict(show_and_sell_models.load_show_and_sell_or_not_found(event_id))
+        row = fm.read_finalization(event_id, finalization_id)
+        if row is None:  # pragma: no cover - the marker only exists after the version was approved
+            raise AppError(ErrorCode.INTERNAL_ERROR, "the suspended finalization is missing after its commit")
+        credits = fm.finalization_credit_rows(event_id, finalization_id)
+    else:
+        event_row = dict(committed["eventRow"])
+        row = dict(committed["finalization"])
+        credits = list(committed["credits"])
+    return {
+        "event": show_and_sell_models.event_admin_payload(event_row),
+        "finalization": fm.finalization_detail_payload(row),
+        "scoutAllocations": [fm.finalization_credit_payload(credit) for credit in credits],
+    }
+
+
+def _load_reopen_answer(stored_id: str) -> Dict[str, Any]:
+    """Rebuild the reopen answer from its ``eventId:finalizationId`` marker handle."""
+    event_id, _, finalization_id = stored_id.partition(":")
+    return _reopen_answer(event_id, finalization_id)
+
+
+def _reopen_show_and_sell(event: Dict[str, Any], caller_id: str) -> Dict[str, Any]:
+    """Suspend an approved version and return its event to the draft window (§5.3.1).
+
+    The marker is consulted before any domain guard, so an identical retry after the
+    commit succeeds is answered from the row it first wrote even though the event no
+    longer has an approved pointer to read. Every source — event, approved version,
+    its credits and each scoped total — is read before a single action is staged, and
+    their own state/version conditions ride the one transaction: a second Kernel or a
+    concurrent draft that moved any of them cancels the whole plan rather than taking
+    the same cents out of a total twice.
+
+    REOPEN-02 is a negative rule this write obeys literally: no allocation, balance,
+    movement, sale, signup, work or obligation row appears in this plan. Returned
+    stock stays where the first approval put it, and the effect of any correction is
+    deferred until the revised version is approved.
+    """
+    fm = show_and_sell_finalization_models
+    payload = _require_input(event)
+    key = _idempotency_key(payload)
+    fingerprint = _update_fingerprint(payload)
+    event_id = _resource_id(payload, SHOW_AND_SELL_ID_ARGUMENT)
+    expected_version = _expected_version(payload)
+    reason = show_and_sell_sale_models.normalize_sale_reason(payload.get("reason"))
+    event_row = show_and_sell_models.load_show_and_sell_or_not_found(event_id)
+    unit_auth.require_unit_admin(caller_id, str(event_row[show_and_sell_models.UNIT_ID_ATTRIBUTE]))
+
+    runner = IdempotentMutationRunner()
+    keys = _show_and_sell_marker(
+        caller_id=caller_id, operation=REOPEN_SHOW_AND_SELL_FIELD, scope=event_id, idempotency_key=key
+    )
+    approved_id = event_row.get(show_and_sell_models.APPROVED_FINALIZATION_ID_ATTRIBUTE)
+    result_id = f"{event_id}:{approved_id}"
+    replayed = _replay(runner, keys, fingerprint, REOPEN_SHOW_AND_SELL_FIELD, _load_reopen_answer)
+    if replayed is not None:
+        return replayed
+
+    _require_read_version(event_row, expected_version)
+    state = show_and_sell_models.derive_event_status(event_row)
+    if state != show_and_sell_models.STATUS_FINALIZED:
+        raise AppError(
+            ErrorCode.CONFLICT,
+            "only a finalized event can be reopened",
+            details={"subcode": "FINALIZATION_STATE_INVALID", "status": state},
+        )
+    finalization = fm.read_finalization(event_id, str(approved_id))
+    if finalization is None or str(finalization.get(fm.STATUS_ATTRIBUTE)) != fm.FINALIZATION_STATUS_APPROVED:
+        raise AppError(
+            ErrorCode.CONFLICT,
+            "the event's approved finalization is missing or no longer approved",
+            details={"subcode": "FINALIZATION_STATE_INVALID"},
+        )
+    credits = fm.finalization_credit_rows(event_id, str(approved_id))
+    now_iso = utc_now_iso()
+    totals = _reopen_total_entries(credits, now_iso)
+    suspended = fm.mark_finalization_suspended(
+        finalization, suspended_by_account_id=caller_id, suspended_at=now_iso, suspension_reason=reason
+    )
+    suspended_credits = [
+        dict(credit, **{fm.STATUS_ATTRIBUTE: fm.ALLOCATION_STATUS_SUSPENDED, fm.UPDATED_AT_ATTRIBUTE: now_iso})
+        for credit in credits
+    ]
+    reopened_row = dict(event_row)
+    reopened_row[show_and_sell_models.STATUS_ATTRIBUTE] = show_and_sell_models.STATUS_REOPENED
+    reopened_row.pop(show_and_sell_models.APPROVED_FINALIZATION_ID_ATTRIBUTE, None)
+    reopened_row[show_and_sell_models.VERSION_ATTRIBUTE] = expected_version + 1
+    reopened_row[show_and_sell_models.UPDATED_BY_ATTRIBUTE] = caller_id
+    reopened_row[show_and_sell_models.UPDATED_AT_ATTRIBUTE] = now_iso
+
+    plan = WritePlan(max_actions=MAX_TRANSACTION_ACTIONS)
+    runner.stage_marker(plan, keys, fingerprint=fingerprint, result_id=result_id)
+    plan.add(
+        *fm.suspend_finalization_action(
+            row=finalization,
+            suspended_by_account_id=caller_id,
+            suspended_at=now_iso,
+            suspension_reason=reason,
+        )
+    )
+    for credit in credits:
+        plan.add(*fm.suspend_credit_action(credit, updated_at=now_iso))
+    for entry in totals:
+        plan.add(*_total_update_action(entry["total"], entry["existing"], now_iso))
+    plan.add(
+        *show_and_sell_models.reopen_event_action(
+            show_and_sell_id=event_id,
+            expected_version=expected_version,
+            updated_by_account_id=caller_id,
+            updated_at=now_iso,
+        )
+    )
+    build_result = _once(
+        lambda: _reopen_answer(
+            event_id,
+            str(approved_id),
+            committed={"eventRow": reopened_row, "finalization": suspended, "credits": suspended_credits},
+        )
+    )
+    committed_result = runner.execute(
+        keys,
+        plan,
+        operation=REOPEN_SHOW_AND_SELL_FIELD,
+        fingerprint=fingerprint,
+        result_id=result_id,
+        load_result=_load_reopen_answer,
+        result_payload=build_result,
+    )
+    if not isinstance(committed_result, str):
+        return dict(committed_result)
+    answer = build_result()
+    get_logger(__name__).info(
+        "Show & Sell reopened",
+        show_and_sell_id=event_id,
+        finalization_id=str(approved_id),
+        credits=len(credits),
+        planned_actions=plan.action_count,
+    )
+    return answer
+
+
 def _show_and_sell_finalizations(event: Dict[str, Any], caller_id: str) -> Dict[str, Any]:
     """One event's finalization history, paginated (§5.1.4).
 
@@ -10866,6 +11061,7 @@ _RESOLVERS: Dict[str, Callable[[Dict[str, Any], str], Any]] = {
     UPDATE_SHOW_AND_SELL_FIELD: _update_show_and_sell,
     UPDATE_ROUNDING_DRAFT_FIELD: _update_rounding_draft,
     FINALIZE_SHOW_AND_SELL_FIELD: _finalize_show_and_sell,
+    REOPEN_SHOW_AND_SELL_FIELD: _reopen_show_and_sell,
     CANCEL_SHOW_AND_SELL_FIELD: _cancel_show_and_sell,
     SHOW_AND_SELL_FIELD: _show_and_sell,
     SHOW_AND_SELLS_FIELD: _show_and_sells,

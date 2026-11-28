@@ -2317,6 +2317,18 @@ input FinalizeShowAndSellInput {
   idempotency: IdempotencyInput!
 }
 
+"""Input for reopenShowAndSell. A finalized event can be corrected only after saying why; the reason is kept on the suspended version forever."""
+input ReopenShowAndSellInput {
+  """The finalized event being reopened."""
+  showAndSellId: ID!
+  """Why the approved version is being set aside; preserved on that version."""
+  reason: String!
+  """The event version the caller last read (optimistic concurrency)."""
+  version: VersionedInput!
+  """Idempotency for the mutation."""
+  idempotency: IdempotencyInput!
+}
+
 """Input for cancelShowAndSell. Legal only before startAt, and the reason is required: a state change that releases stock and cancels Scouts has to say why."""
 input CancelShowAndSellInput {
   """The event to cancel."""
@@ -2371,6 +2383,16 @@ type FinalizationResult {
   inventoryPositions: [InventoryPosition!]!
   """Automatic reductions applied to later events, in start-time order."""
   warnings: [AllocationWarning!]!
+}
+
+"""The reopened event, the version it suspended, and that version's now-suspended Scout credits. Returned stock, sales, work and obligations are untouched (REOPEN-02)."""
+type ReopenShowAndSellResult {
+  """The event as it now stands: REOPENED with its approved pointer cleared and its history pointer retained."""
+  event: ShowAndSellAdmin!
+  """The suspended version, carrying the reopen actor, instant and reason."""
+  finalization: ShowAndSellFinalization!
+  """The suspended Scout allocations of that version; no longer part of approved totals."""
+  scoutAllocations: [ScoutSalesAllocation!]!
 }
 
 """A save that was allowed and said: the campaign holds less than its open allocations promise. Reported, never clamped, and never a refusal — a campaign may hold a morning and an afternoon event against the same four Kernels (spec ALLOC-03)."""
@@ -3867,6 +3889,11 @@ type Mutation {
     """The approval."""
     input: FinalizeShowAndSellInput!
   ): FinalizationResult!
+  """Reopen a finalized event so it can be corrected and approved again (§5.3.1): suspend the standing version and its Scout credit, subtract that credit from the Unit-Campaign-scoped totals, clear the approved pointer while retaining the latest/history pointer, and move the event to REOPENED with an incremented version. The reason is required and stays on the suspended version forever. No stock, allocation, sale, signup, work, or We Owe row moves — corrections take effect only at re-finalization. Unit Admin for the event's Unit."""
+  reopenShowAndSell(
+    """The reopen request."""
+    input: ReopenShowAndSellInput!
+  ): ReopenShowAndSellResult!
   """Cancel an event before it starts, in one atomic workflow: the event goes CANCELLED with its reason and actor, every open allocation is cancelled with its remainder released, signups and their commitment projections are cancelled, slot counters go to zero, and each Scout's commitment guard moves. An event that has started is finished by finalizing it, not by cancelling it. Unit Admin for the event's Unit."""
   cancelShowAndSell(
     """The cancellation."""

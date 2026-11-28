@@ -1356,6 +1356,49 @@ def update_event_settings_action(
     )
 
 
+def reopen_event_action(
+    *,
+    show_and_sell_id: str,
+    expected_version: int,
+    updated_by_account_id: str,
+    updated_at: str,
+) -> Tuple[str, Dict[str, Any]]:
+    """Move a finalized event back to ``REOPENED``, clearing only the approved pointer (§5.3.1).
+
+    Two pointers, two different jobs, and this write says one thing about each.
+    ``approvedFinalizationId`` is REMOVEd rather than nulled: §5.10's invariant is that
+    a ``REOPENED`` event has it cleared, and a removed attribute and an empty one read
+    the same way, which is what "no version stands approved right now" means. The §5.10
+    state check refuses to store a ``REOPENED`` row that still names an approved
+    version, so leaving it set would be an event no later read can answer for.
+
+    ``latestFinalizationId`` is deliberately absent from the expression. It is the
+    history pointer — the row every reopening and re-finalization scenario follows back
+    through the version chain — and API-FIX-01 asserts exactly this: an update that
+    "says nothing about it". Reopening keeps the prior version auditable; it is the new
+    approval that moves the pointer, and writing it here would strand the chain.
+
+    No stock, allocation, sale, signup or obligation row is touched: REOPEN-02 says
+    reopening reclaims nothing, and the inventory effect of every correction belongs to
+    re-finalization. The version pin is what makes two Kernels reopening the same event
+    resolve on this row — the loser's whole transaction cancels rather than suspending
+    one version's credit against the same totals twice.
+    """
+    return _conditioned_update(
+        event_metadata_key(show_and_sell_id),
+        tables.show_and_sells.table_name,
+        expected_version=expected_version,
+        sets={
+            STATUS_ATTRIBUTE: STATUS_REOPENED,
+            VERSION_ATTRIBUTE: expected_version + 1,
+            UPDATED_BY_ATTRIBUTE: updated_by_account_id,
+            UPDATED_AT_ATTRIBUTE: updated_at,
+        },
+        removes=(APPROVED_FINALIZATION_ID_ATTRIBUTE,),
+        extra_conditions=((":finalizedCondition", "#status = :finalizedCondition", STATUS_FINALIZED),),
+    )
+
+
 def update_rounding_draft_action(
     *,
     show_and_sell_id: str,
