@@ -577,68 +577,6 @@ def test_supersede_retires_only_a_suspended_version_and_keeps_the_reopen_audit()
     assert _subcode(exc.value) == fm.FINALIZATION_STATE_INVALID
 
 
-def test_a_cash_correction_restores_only_a_suspended_version_and_audits_itself() -> None:
-    """§8.10's recovery is the one business-value change an approved version can take.
-
-    It runs through the suspended version — never an APPROVED or SUPERSEDED one — and it
-    keeps the reopen's own audit beside the correction's actor, instant and reason, so the
-    record answers both "why was this taken off approval" and "what was changed after".
-    """
-    suspended = fm.mark_finalization_suspended(
-        _finalization_row(), suspended_by_account_id=ACCOUNT, suspended_at=NOW, suspension_reason="cash was double-counted"
-    )
-    corrected = fm.mark_finalization_cash_corrected(
-        suspended,
-        cash=_cash(actual_cash_cents=9_500, discrepancy_explanation="one fifty-cent coin was counted twice"),
-        corrected_by_account_id=ACCOUNT,
-        corrected_at=NOW,
-        correction_reason="one fifty-cent coin was counted twice",
-    )
-
-    assert corrected[fm.STATUS_ATTRIBUTE] == fm.FINALIZATION_STATUS_APPROVED
-    assert corrected[fm.VERSION_NUMBER_ATTRIBUTE] == suspended[fm.VERSION_NUMBER_ATTRIBUTE]
-    assert corrected[fm.CASH_ATTRIBUTE][fm.ACTUAL_CASH_CENTS_ATTRIBUTE] == 9_500
-    assert corrected[fm.CASH_CORRECTION_REASON_ATTRIBUTE] == "one fifty-cent coin was counted twice"
-    assert corrected[fm.SUSPENSION_REASON_ATTRIBUTE] == "cash was double-counted"
-    assert suspended[fm.CASH_ATTRIBUTE][fm.ACTUAL_CASH_CENTS_ATTRIBUTE] == _cash()[fm.ACTUAL_CASH_CENTS_ATTRIBUTE]
-
-    for not_suspended in (_finalization_row(), fm.mark_finalization_superseded(suspended)):
-        with pytest.raises(AppError) as exc:
-            fm.mark_finalization_cash_corrected(
-                not_suspended,
-                cash=_cash(),
-                corrected_by_account_id=ACCOUNT,
-                corrected_at=NOW,
-                correction_reason="count was wrong",
-            )
-        assert _subcode(exc.value) == fm.FINALIZATION_STATE_INVALID
-
-
-def test_a_restored_version_and_credit_pin_the_suspended_state_they_leave() -> None:
-    """The recovery's writes are the suspend/supersede writes in reverse, equally guarded."""
-    suspended = fm.mark_finalization_suspended(
-        _finalization_row(), suspended_by_account_id=ACCOUNT, suspended_at=NOW, suspension_reason="cash was double-counted"
-    )
-    kind, action = fm.restore_finalization_action(
-        row=suspended,
-        cash=_cash(actual_cash_cents=9_500, discrepancy_explanation="one fifty-cent coin was counted twice"),
-        corrected_by_account_id=ACCOUNT,
-        corrected_at=NOW,
-        correction_reason="one fifty-cent coin was counted twice",
-    )
-    assert kind == "Update"
-    assert action["ConditionExpression"] == "#status = :fromStatus"
-    assert action["ExpressionAttributeValues"][":fromStatus"] == {"S": "SUSPENDED"}
-    assert action["ExpressionAttributeValues"][":toStatus"] == {"S": "APPROVED"}
-    assert "#cash" in action["ExpressionAttributeNames"]
-    assert f"#{fm.CASH_CORRECTION_REASON_ATTRIBUTE}" in action["ExpressionAttributeNames"]
-
-    credit_kind, credit_action = fm.restore_credit_action(_credit_row(), updated_at=NOW)
-    assert credit_kind == "Update"
-    assert credit_action["ExpressionAttributeValues"][":fromStatus"] == {"S": "SUSPENDED"}
-    assert credit_action["ExpressionAttributeValues"][":toStatus"] == {"S": "APPROVED"}
-
-
 def test_a_hand_written_row_missing_a_declared_attribute_is_refused() -> None:
     # The row-shape guard is the §5.10 discipline: a stored row that does not carry
     # every attribute the model declares is refused on the way back out, rather than

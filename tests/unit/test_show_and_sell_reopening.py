@@ -383,6 +383,21 @@ def _call(field: str, payload: Dict[str, Any]) -> Any:
     return handle_unit_operation(unit_operation_event(field, "Avery", input=payload), None)
 
 
+def _receive_more(world: Dict[str, Any], *, quantity: int, key: str) -> Dict[str, Any]:
+    """Stock arriving for the Unit, so a later event's claim has a funded pool behind it."""
+    return _ok(
+        _call(
+            uo.RECORD_RECEIPT_FIELD,
+            {
+                "unitCampaignId": _stored_event(world["show_and_sells"], ENDED_EVENT)[ssm.UNIT_CAMPAIGN_ID_ATTRIBUTE],
+                "productId": PRODUCT,
+                "quantity": quantity,
+                "idempotency": {"idempotencyKey": key},
+            },
+        )
+    )
+
+
 def _correct_sale(
     world: Dict[str, Any],
     *,
@@ -1597,6 +1612,105 @@ def test_a_zero_target_releases_the_remainder_without_taking_back_what_was_sold(
     assert [(int(m[inv.KERNEL_PHYSICAL_DELTA]), int(m[inv.ASSIGNED_DELTA])) for m in _adjustments(world)] == [(0, 2)]
 
 
+def test_a_zero_target_cannot_assign_new_draft_sales_past_the_published_target(
+    world: Dict[str, Any],
+) -> None:
+    """Zero releases the unsold remainder; it does not authorize boxes nobody assigned.
+
+    The event already sold 12 of its 14 and a draft adds a 13th sale. Saving zero must
+    keep the 12 sold — not cut them — but it cannot publish an allocation of 13 on a
+    published target of 12: the draft has to raise the assignment instead.
+    """
+    _ended(world, boxes=14, split="TIME_WORKED")
+    _two_shares(world)
+    _sell(world, boxes=12, key="reopen-sale")
+    _ok(_assign_target(world, [{"productId": PRODUCT, "quantity": 12}], key="published-12"))
+    _ok(_finalize(world, returns=[_return(actual=0)], cash=_cash(6000)))
+    assert _quantities(_allocation_of(world)) == (12, 12, 0, 0)
+    _ok(_reopen(world))
+    sale_id = str(_first_sale(world)[sm.SALE_ID_ATTRIBUTE])
+    _ok(
+        _correct_sale(
+            world,
+            sale_id=sale_id,
+            lines=[
+                {
+                    "lineItemId": _sale_line_id(world),
+                    "productId": PRODUCT,
+                    "immediateQty": 13,
+                    "weOweQty": 0,
+                }
+            ],
+            key="one-more-box",
+        )
+    )
+    _ok(_assign_target(world, [{"productId": PRODUCT, "quantity": 0}], key="target-zero"))
+
+    refused = assert_is_error(
+        _finalize(
+            world,
+            returns=[_return(actual=1)],
+            cash=_cash(6500),
+            rounding=[_assign(A_SCOUT, 1)],
+            key="approve-2",
+        ),
+        "CONFLICT",
+    )
+    assert "sell 13" in refused["message"] and "holds 12" in refused["message"], refused["message"]
+    assert _quantities(_allocation_of(world)) == (12, 12, 0, 0), "the refusal writes nothing"
+
+    _ok(_assign_target(world, [{"productId": PRODUCT, "quantity": 13}], key="target-thirteen"))
+    approved = _ok(
+        _finalize(
+            world,
+            returns=[_return(actual=0)],
+            cash=_cash(6500),
+            rounding=[_assign(A_SCOUT, 1)],
+            key="approve-3",
+        )
+    )
+    line = _line_for(world, str(approved["finalization"]["finalizationId"]), PRODUCT)
+    assert (line[fm.ALLOCATED_QTY_ATTRIBUTE], line[fm.EXPECTED_QTY_ATTRIBUTE]) == (13, 0)
+    assert _quantities(_allocation_of(world)) == (13, 13, 0, 0)
+
+
+def test_a_net_zero_change_to_the_return_and_target_is_published_on_the_new_version(
+    world: Dict[str, Any],
+) -> None:
+    """No stock moves, but the new version must still say what the Kernel corrected.
+
+    Allocation 14 -> 12 and return 2 -> 0 with the same 12 sold nets to zero physical
+    stock. The approval can only be accepted if it publishes those inputs on a NEW
+    version; keeping the old return line and target would make the corrected answers
+    unreadable while reporting success.
+    """
+    _ended(world, boxes=14, split="TIME_WORKED")
+    _two_shares(world)
+    _sell(world, boxes=12, key="reopen-sale")
+    first = _ok(
+        _finalize(
+            world,
+            returns=[_return(actual=2, reason="two boxes stayed on the table")],
+            cash=_cash(6000),
+        )
+    )
+    first_id = str(first["finalization"]["finalizationId"])
+    _ok(_reopen(world))
+    _ok(_assign_target(world, [{"productId": PRODUCT, "quantity": 12}], key="target-12"))
+
+    second = _ok(_finalize(world, returns=[_return(actual=0)], cash=_cash(6000), key="approve-2"))
+    second_id = str(second["finalization"]["finalizationId"])
+    assert second_id != first_id
+    old_line = _line_for(world, first_id, PRODUCT)
+    new_line = _line_for(world, second_id, PRODUCT)
+    assert (old_line[fm.ALLOCATED_QTY_ATTRIBUTE], old_line[fm.ACTUAL_QTY_ATTRIBUTE]) == (14, 2)
+    assert (new_line[fm.ALLOCATED_QTY_ATTRIBUTE], new_line[fm.ACTUAL_QTY_ATTRIBUTE]) == (12, 0)
+    assert _quantities(_allocation_of(world)) == (12, 12, 0, 0)
+    assert [(int(m[inv.KERNEL_PHYSICAL_DELTA]), int(m[inv.ASSIGNED_DELTA])) for m in _adjustments(world)] == [(0, 2)], (
+        "only the released assignment moves; the return correction nets to zero physical stock"
+    )
+
+
 def test_an_approval_consumes_the_targets_it_published(world: Dict[str, Any]) -> None:
     """A target belongs to the version that approves it; the next reopen starts from the row.
 
@@ -1750,6 +1864,7 @@ def test_a_physical_loss_and_a_freed_reservation_cancel_in_one_approval(world: D
     from tests.unit.test_show_and_sell_sales import FUTURE_END, FUTURE_START
 
     _approved_we_owe(world, immediate=8, we_owe=4)
+    _receive_more(world, quantity=2, key="fund-the-later-claim")
     sale_id = str(_first_sale(world)[sm.SALE_ID_ATTRIBUTE])
     _seed_we_owe_state(
         world["show_and_sells"],
@@ -1770,6 +1885,7 @@ def test_a_physical_loss_and_a_freed_reservation_cancel_in_one_approval(world: D
     _seed_allocation(world["inventory"], LATER_EVENT, PRODUCT, allocated=2, start_at=FUTURE_START, end_at=FUTURE_END)
     sellable_before = _sellable_of(world)
     physical_before = _physical_of(world)
+    assert sellable_before == 2, "the later claim starts funded: the loss alone would cut it"
     later_version = int(_stored_event(world["show_and_sells"], LATER_EVENT)[ssm.VERSION_ATTRIBUTE])
 
     _ok(_reopen(world))
@@ -2169,196 +2285,116 @@ def test_a_boundary_event_reopens_then_recovers_by_releasing_a_later_claim(world
     )
 
 
-# --- §8.10: an atomic recovery when the event's own shape cannot afford a version -----
+# --- §8.10: a reopened event's approval is measured against the plan it really writes --
+
+
+_SCOUTS_AT_THE_CEILING = 18
+
+
+def _plan_sizes(world: Dict[str, Any], monkeypatch: Any) -> List[int]:
+    """Record the real ``WritePlan`` size of every mutation the test runs next."""
+    sizes: List[int] = []
+    real_execute = uo.IdempotentMutationRunner.execute
+
+    def measured(self: Any, keys: Any, plan: Any, **kwargs: Any) -> Any:
+        sizes.append(plan.action_count)
+        return real_execute(self, keys, plan, **kwargs)
+
+    monkeypatch.setattr(uo.IdempotentMutationRunner, "execute", measured)
+    return sizes
 
 
 def _approval_at_the_write_ceiling(world: Dict[str, Any]) -> Dict[str, Any]:
-    """One product, one mixed sale, one obligation and 20 Scouts: a 90-action approval.
+    """An 18-Scout event across two Scout Campaigns, approved inside the real budget.
 
-    Three baseline writes, four for the product, two for the sale, two for each of the
-    20 work snapshots, two for each of the 20 credits, and one for the obligation leave
-    no room for a second version's supersede writes — with no later event to release.
+    The plan is measured, not estimated: one product, one mixed sale with one We Owe
+    obligation, and confirmed work for 18 Scouts split across two Scout Campaigns (so two
+    scoped total rows) is what this event's first approval writes — and what its
+    re-approval writes again, plus the version and the 18 credits it retires.
     """
     from tests.unit.test_show_and_sell_sales import _seed_signup
 
-    _ended(world, boxes=1, split="TIME_WORKED")
-    for index in range(20):
+    _ended(world, boxes=18, split="TIME_WORKED")
+    for index in range(_SCOUTS_AT_THE_CEILING):
         _seed_signup(world["show_and_sells"], ENDED_EVENT, minutes=1, profile_id=f"PROFILE#ceiling-{index:02d}")
-    _sell(world, boxes=1, we_owe=1, buyerName=_BUYER, key="ceiling-sale")
-    assert (
-        uo._re_approval_action_floor(
-            product_count=1,
-            sale_count=1,
-            work_row_count=20,
-            scout_count=20,
-            obligation_count=1,
-            retired_credit_count=None,
-        )
-        == 90
-    ), "the first approval sits exactly on the §8.10 ceiling"
-    return _ok(_finalize(world, cash=_cash(1000)))
-
-
-def test_a_cash_only_correction_at_the_write_ceiling_restores_the_approved_version(
-    world: Dict[str, Any],
-) -> None:
-    """Recovery keeps the sale, work, stock, obligations and credit that cannot be republished.
-
-    Reopening this event is legal, but no re-approval can fit: publishing a second
-    version would have to supersede 20 credits as well as the old version. A correction
-    that changes only the counted cash therefore restores the suspended version with the
-    corrected count in one transaction, instead of stranding an approved event in a
-    REOPENED state it can never leave.
-    """
-    first = _approval_at_the_write_ceiling(world)
-    original_id = str(first["finalization"]["finalizationId"])
-    totals_before = sorted((row["pk"], int(row[fm.APPROVED_AMOUNT_CENTS_ATTRIBUTE])) for row in _totals(world))
-    untouched = _unchanged_rows(world)
-    sale_before = [dict(row) for row in _rows(world["show_and_sells"], sm.SALE_ENTITY_TYPE)]
-    _ok(_reopen(world, reason="the till was counted twice"))
-
-    assert (
-        uo._re_approval_action_floor(
-            product_count=1,
-            sale_count=1,
-            work_row_count=20,
-            scout_count=20,
-            obligation_count=1,
-            retired_credit_count=20,
-        )
-        > 90
-    ), "this event's own shape can never publish a second version"
-    read_version = _version_of(world)
-    restored = _ok(
+    _split_scout_campaign(world)
+    _sell(world, boxes=9, we_owe=9, buyerName=_BUYER, key="ceiling-sale")
+    return _ok(
         _finalize(
-            world,
-            cash=_cash(950, discrepancyExplanation="one fifty-cent coin was counted twice"),
-            key="approve-2",
+            world, returns=[_return(actual=0, reason="all eighteen boxes went out with the Scouts")], cash=_cash(9000)
         )
     )
 
-    assert restored["finalization"]["finalizationId"] == original_id, "the same version is approved again"
-    assert restored["finalization"]["versionNumber"] == 1, "no second version was published"
-    assert restored["finalization"]["status"] == fm.FINALIZATION_STATUS_APPROVED
-    assert restored["finalization"]["cash"]["actualCashCents"] == 950
-    assert restored["finalization"]["cash"]["discrepancyCents"] == -50
-    assert len(restored["scoutAllocations"]) == 20
-    assert sum(int(row["amountCents"]) for row in restored["scoutAllocations"]) == 1000
-    assert [row[fm.STATUS_ATTRIBUTE] for row in fm.finalization_credit_rows(ENDED_EVENT, original_id)] == [
-        fm.ALLOCATION_STATUS_APPROVED
-    ] * 20
-    assert restored["finalization"]["cashCorrectedByAccountId"] == AVERY
-    assert restored["finalization"]["cashCorrectionReason"] == "one fifty-cent coin was counted twice"
-    row = fm.read_finalization(ENDED_EVENT, original_id)
-    assert row is not None
-    assert row[fm.CASH_CORRECTION_REASON_ATTRIBUTE] == "one fifty-cent coin was counted twice"
-    assert row[fm.SUSPENSION_REASON_ATTRIBUTE] == "the till was counted twice", "the reopen stays auditable"
-    event = _stored_event(world["show_and_sells"], ENDED_EVENT)
-    assert event[ssm.STATUS_ATTRIBUTE] == ssm.STATUS_FINALIZED
-    assert event[ssm.APPROVED_FINALIZATION_ID_ATTRIBUTE] == original_id
-    assert event[ssm.LATEST_FINALIZATION_ID_ATTRIBUTE] == original_id
-    assert len(_rows(world["show_and_sells"], fm.FINALIZATION_ENTITY_TYPE)) == 1
-    assert _unchanged_rows(world) == untouched, "stock, allocations and movements were not rewritten"
-    assert [dict(row) for row in _rows(world["show_and_sells"], sm.SALE_ENTITY_TYPE)] == sale_before
-    assert sorted((row["pk"], int(row[fm.APPROVED_AMOUNT_CENTS_ATTRIBUTE])) for row in _totals(world)) == totals_before
 
-    retry = _ok(
-        _finalize(
-            world,
-            cash=_cash(950, discrepancyExplanation="one fifty-cent coin was counted twice"),
-            version=read_version,
-            key="approve-2",
-        )
-    )
-    assert retry == restored, "an identical retry replays the recovery rather than restoring twice"
+def _split_scout_campaign(world: Dict[str, Any]) -> None:
+    """Move the second half of the roster into its own Scout Campaign: two scoped totals."""
+    signups = [row for row in _rows(world["show_and_sells"], ssm.ENTITY_TYPE_SIGNUP)]
+    for row in signups[len(signups) // 2 :]:
+        row[ssm.CAMPAIGN_ID_ATTRIBUTE] = "SC#ceiling-b"
+        world["show_and_sells"].put_item(Item=row)
 
 
-def test_a_stored_row_and_a_built_row_say_the_same_thing_in_either_encoding(
-    world: Dict[str, Any],
-) -> None:
-    """The recovery's equality test reads storage's wire forms and the builder's Python forms alike.
-
-    A count read back as ``{"N": "1"}`` and a count written as ``1`` are one fact; if the
-    comparison could not see that, every recovery would be refused as a change.
-    """
-    stored = {
-        "pk": {"S": "SSE#x"},
-        "sk": {"S": "FINALIZATION#y"},
-        "count": {"N": "3"},
-        "flag": {"BOOL": True},
-        "absent": {"NULL": True},
-        "names": {"SS": ["b", "a"]},
-        "line": {"M": {"qty": {"N": "2"}, "note": {"S": "two"}}},
-        "list": {"L": [{"S": "z"}, {"N": "4"}]},
-    }
-    built = {
-        "pk": "SSE#x",
-        "sk": "FINALIZATION#y",
-        "count": 3,
-        "flag": True,
-        "absent": None,
-        "names": {"a", "b"},
-        "line": {"qty": 2, "note": "two"},
-        "list": ["z", 4],
-    }
-    assert uo._frozen_rows_fingerprint([stored], generated=frozenset()) == uo._frozen_rows_fingerprint(
-        [built], generated=frozenset()
-    )
-    assert uo._frozen_rows_fingerprint([stored], generated=frozenset()) != uo._frozen_rows_fingerprint(
-        [{**built, "count": 4}], generated=frozenset()
-    ), "a real difference still reads as one"
-    assert uo._frozen_rows_fingerprint([stored], generated=frozenset({"count"})) == uo._frozen_rows_fingerprint(
-        [{**built, "count": 4}], generated=frozenset({"count"})
-    ), "and a key the version regenerates is not a difference"
-
-
-def test_a_recovery_that_loses_the_marker_race_returns_the_winning_recovery(
+def test_a_cash_only_correction_at_the_write_ceiling_publishes_a_second_version(
     world: Dict[str, Any], monkeypatch: Any
 ) -> None:
-    """Two Kernels recover the same event at once: one commits, the other is answered by the marker.
+    """§8.10 measured, not estimated: the re-approval fits, so REOPEN-03 still holds.
 
-    The loser read the pre-recovery state, so every guard on its own writes — the version
-    still SUSPENDED, the credits still SUSPENDED, the totals still short — conflicts. The
-    runner's second replay check returns the committed answer rather than a torn one.
+    An approval that changes only the till count still publishes a NEW version: the
+    suspended version goes SUPERSEDED with its original count readable by its own id, and
+    the corrected count lands on the new one. The transaction is measured against the
+    actions it really stages, so the ceiling this event sits at is the DynamoDB limit, not
+    an estimate's arithmetic.
     """
+    sizes = _plan_sizes(world, monkeypatch)
     first = _approval_at_the_write_ceiling(world)
-    original_id = str(first["finalization"]["finalizationId"])
+    first_id = str(first["finalization"]["finalizationId"])
+    first_plan = sizes[-1]
+    assert first_plan <= uo.MAX_TRANSACTION_ACTIONS, "the first approval fits the real budget"
+
     _ok(_reopen(world, reason="the till was counted twice"))
-    stale_event = dict(_stored_event(world["show_and_sells"], ENDED_EVENT))
-    stale_version = int(stale_event[ssm.VERSION_ATTRIBUTE])
-    suspended = fm.read_finalization(ENDED_EVENT, original_id)
-    correction = _cash(950, discrepancyExplanation="one fifty-cent coin was counted twice")
-    restored = _ok(_finalize(world, cash=correction, key="approve-2"))
-
-    monkeypatch.setattr(uo, "_replay", lambda *args, **kwargs: None)
-    real_load = ssm.load_show_and_sell_or_not_found
-
-    def stale(event_id: str) -> Dict[str, Any]:
-        return stale_event if event_id == ENDED_EVENT else real_load(event_id)
-
-    monkeypatch.setattr(ssm, "load_show_and_sell_or_not_found", stale)
-    monkeypatch.setattr(uo, "_suspended_prior_version", lambda event_row: dict(suspended or {}))
-
-    loser = _ok(_finalize(world, cash=correction, version=stale_version, key="approve-2"))
-    assert loser == restored, "the racing recovery is answered, not repeated"
-    assert _stored_event(world["show_and_sells"], ENDED_EVENT)[ssm.VERSION_ATTRIBUTE] == stale_version + 1, (
-        "the event moved once, not twice"
-    )
-
-
-def test_a_non_cash_correction_at_the_write_ceiling_still_refuses(world: Dict[str, Any]) -> None:
-    """The recovery is not a back door: changed sales still need a version that can fit."""
-    _approval_at_the_write_ceiling(world)
-    _ok(_reopen(world, reason="the till was counted twice"))
-
-    denied = assert_is_error(
+    second = _ok(
         _finalize(
             world,
-            returns=[_return(actual=1, reason="one box came back unsold")],
-            cash=_cash(950, discrepancyExplanation="one fifty-cent coin was counted twice"),
+            returns=[_return(actual=0, reason="all eighteen boxes went out with the Scouts")],
+            cash=_cash(8820, discrepancyExplanation="the till held eighteen dollars less than the sales"),
             key="approve-2",
-        ),
-        "CONFLICT",
+        )
     )
-    assert "too large" in denied["message"], denied["message"]
-    assert _stored_event(world["show_and_sells"], ENDED_EVENT)[ssm.STATUS_ATTRIBUTE] == ssm.STATUS_REOPENED
+    second_plan = sizes[-1]
+
+    assert second_plan <= uo.MAX_TRANSACTION_ACTIONS, (
+        f"a re-approval retires {first_plan} actions' worth of work and still fits: {second_plan}"
+    )
+    print("MEASURED PLANS", first_plan, second_plan)
+    assert second_plan > first_plan, "the second version pays for the version and credits it retires"
+
+    second_id = str(second["finalization"]["finalizationId"])
+    assert second_id != first_id, "REOPEN-03: a new approved version, not a rewritten old one"
+    assert second["finalization"]["versionNumber"] == 2
+    assert second["finalization"]["cash"]["actualCashCents"] == 8820
+
+    old = fm.read_finalization(ENDED_EVENT, first_id)
+    assert old is not None and old[fm.STATUS_ATTRIBUTE] == fm.FINALIZATION_STATUS_SUPERSEDED
+    assert int(old[fm.CASH_ATTRIBUTE][fm.ACTUAL_CASH_CENTS_ATTRIBUTE]) == 9000, (
+        "the first approval's count stays readable by its own version id"
+    )
+    assert int(old[fm.WHOLE_POOL_CENTS_ATTRIBUTE]) == int(second["finalization"]["wholePoolCents"])
+
+    event = _stored_event(world["show_and_sells"], ENDED_EVENT)
+    assert event[ssm.STATUS_ATTRIBUTE] == ssm.STATUS_FINALIZED
+    assert event[ssm.APPROVED_FINALIZATION_ID_ATTRIBUTE] == second_id
+    assert event[ssm.LATEST_FINALIZATION_ID_ATTRIBUTE] == second_id
+
+    statuses = {
+        fid: {row[fm.STATUS_ATTRIBUTE] for row in fm.finalization_credit_rows(ENDED_EVENT, fid)}
+        for fid in (first_id, second_id)
+    }
+    assert statuses[first_id] == {fm.ALLOCATION_STATUS_SUPERSEDED}
+    assert statuses[second_id] == {fm.ALLOCATION_STATUS_APPROVED}
+    assert len(fm.finalization_credit_rows(ENDED_EVENT, second_id)) == _SCOUTS_AT_THE_CEILING
+
+    totals = _totals(world)
+    assert len(totals) == 2, "two Scout Campaigns, two scoped totals"
+    assert sum(int(row[fm.APPROVED_AMOUNT_CENTS_ATTRIBUTE]) for row in totals) == sum(
+        int(row["amountCents"]) for row in second["scoutAllocations"]
+    )

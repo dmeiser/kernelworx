@@ -2337,9 +2337,6 @@ describe("Show & Sell Wave 6.1 finalization history SDL (schema.graphql)", () =>
       "suspendedByAccountId",
       "suspendedAt",
       "suspensionReason",
-      "cashCorrectedByAccountId",
-      "cashCorrectedAt",
-      "cashCorrectionReason",
       "sourceEventVersion",
     ]);
     expect([...fieldNameSet(definition("ShowAndSellCashReconciliation"))]).toEqual([
@@ -2415,11 +2412,6 @@ describe("Show & Sell Wave 6.1 finalization history SDL (schema.graphql)", () =>
     expect(scalar("ShowAndSellFinalization", "approvedAt")).toMatch(/approvedAt\s*:\s*AWSDateTime!/);
     expect(scalar("ShowAndSellFinalization", "suspendedByAccountId")).toMatch(/suspendedByAccountId\s*:\s*ID(?!!)/);
     expect(scalar("ShowAndSellFinalization", "suspendedAt")).toMatch(/suspendedAt\s*:\s*AWSDateTime(?!!)/);
-    // §8.10's recovery audit: present only on the version a cash correction restored, so
-    // an optional scalar is the whole shape — and it is an ID/AWSDateTime like every other
-    // actor-and-instant pair here, not a free-form string.
-    expect(scalar("ShowAndSellFinalization", "cashCorrectedByAccountId")).toMatch(/cashCorrectedByAccountId\s*:\s*ID(?!!)/);
-    expect(scalar("ShowAndSellFinalization", "cashCorrectedAt")).toMatch(/cashCorrectedAt\s*:\s*AWSDateTime(?!!)/);
     expect(scalar("ShowAndSellFinalizationSummary", "approvedAt")).toMatch(/approvedAt\s*:\s*AWSDateTime!/);
     expect(scalar("ScoutSalesAllocation", "createdAt")).toMatch(/createdAt\s*:\s*AWSDateTime!/);
     expect(scalar("ScoutSalesAllocation", "updatedAt")).toMatch(/updatedAt\s*:\s*AWSDateTime!/);

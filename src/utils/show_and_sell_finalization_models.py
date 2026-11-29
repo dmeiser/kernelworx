@@ -10,9 +10,7 @@ two different money questions:
 
 - **The finalization version** (:func:`build_finalization_row`): one row per approved
   version at ``FINALIZATION#<finalizationId>``. Business values are immutable after
-  approval; only the lifecycle status moves (APPROVED → SUSPENDED or SUPERSEDED), with
-  the one §8.10 exception :func:`mark_finalization_cash_corrected` writes — a corrected
-  cash count on a suspended version being restored, always with its own audit,
+  approval; only the lifecycle status moves (APPROVED → SUSPENDED or SUPERSEDED), and
   :func:`mark_finalization_suspended` / :func:`mark_finalization_superseded` are row
   transforms, not transitions — committing one is the reopen resolver's transaction
   (§5.3, a later card), which is why nothing here touches storage.
@@ -137,12 +135,6 @@ APPROVED_AT_ATTRIBUTE = "approvedAt"
 SUSPENDED_BY_ATTRIBUTE = "suspendedByAccountId"
 SUSPENDED_AT_ATTRIBUTE = "suspendedAt"
 SUSPENSION_REASON_ATTRIBUTE = "suspensionReason"
-#: The cash-only recovery of §8.10 puts a corrected till count back on the version the
-#: reopen suspended. The three fields say who changed the count, when, and why — the
-#: reopen's own reason stays on the row as the history of why it was taken off approval.
-CASH_CORRECTED_BY_ATTRIBUTE = "cashCorrectedByAccountId"
-CASH_CORRECTED_AT_ATTRIBUTE = "cashCorrectedAt"
-CASH_CORRECTION_REASON_ATTRIBUTE = "cashCorrectionReason"
 SOURCE_EVENT_VERSION_ATTRIBUTE = "sourceEventVersion"
 #: The approval-time automatic-reduction facts, frozen with the version they
 #: produced. Recovery of a committed answer must never recompute them from a
@@ -207,9 +199,6 @@ FINALIZATION_ROW_ATTRIBUTES: frozenset[str] = frozenset(
         SUSPENDED_BY_ATTRIBUTE,
         SUSPENDED_AT_ATTRIBUTE,
         SUSPENSION_REASON_ATTRIBUTE,
-        CASH_CORRECTED_BY_ATTRIBUTE,
-        CASH_CORRECTED_AT_ATTRIBUTE,
-        CASH_CORRECTION_REASON_ATTRIBUTE,
         SOURCE_EVENT_VERSION_ATTRIBUTE,
         WARNINGS_ATTRIBUTE,
     }
@@ -933,9 +922,6 @@ def build_finalization_row(
         SUSPENDED_BY_ATTRIBUTE: None,
         SUSPENDED_AT_ATTRIBUTE: None,
         SUSPENSION_REASON_ATTRIBUTE: None,
-        CASH_CORRECTED_BY_ATTRIBUTE: None,
-        CASH_CORRECTED_AT_ATTRIBUTE: None,
-        CASH_CORRECTION_REASON_ATTRIBUTE: None,
         SOURCE_EVENT_VERSION_ATTRIBUTE: inventory_models.normalize_quantity(
             source_event_version, SOURCE_EVENT_VERSION_ATTRIBUTE, minimum=1
         ),
@@ -1129,85 +1115,6 @@ def supersede_credit_action(row: Mapping[str, Any], *, updated_at: Any) -> Tuple
         from_status=ALLOCATION_STATUS_SUSPENDED,
         to_status=ALLOCATION_STATUS_SUPERSEDED,
         updated_at=updated_at,
-    )
-
-
-def restore_credit_action(row: Mapping[str, Any], *, updated_at: Any) -> Tuple[str, Dict[str, Any]]:
-    """Put one suspended Scout credit back on approval (§8.10's cash-only recovery).
-
-    The counterpart of :func:`suspend_credit_action`: the same paired lifecycle, in
-    reverse. A credit cannot go from SUPERSEDED back to APPROVED, so a recovery that
-    races a re-finalization's supersede cancels on this row's condition.
-    """
-    return _credit_status_action(
-        row,
-        from_status=ALLOCATION_STATUS_SUSPENDED,
-        to_status=ALLOCATION_STATUS_APPROVED,
-        updated_at=updated_at,
-    )
-
-
-def mark_finalization_cash_corrected(
-    row: Mapping[str, Any],
-    *,
-    cash: Mapping[str, Any],
-    corrected_by_account_id: Any,
-    corrected_at: Any,
-    correction_reason: Any,
-) -> Dict[str, Any]:
-    """The row transform that restores a suspended version with a corrected till count.
-
-    §8.10's recovery changes one business value — the counted cash — and nothing else:
-    sales, work, returns, allocations, obligations and the credit split stay exactly as
-    the suspended version froze them. The corrected cash still goes through CASH-01..04,
-    so an unexplained discrepancy cannot hide behind the recovery, and the correction
-    audit is written beside the reopen audit rather than erasing it. The version number
-    does not move: this is the same version returning to approval, not a new one.
-    """
-    current = normalize_finalization_status(row[STATUS_ATTRIBUTE])
-    if current != FINALIZATION_STATUS_SUSPENDED:
-        _refuse(
-            FINALIZATION_STATE_INVALID,
-            "only a SUSPENDED finalization can be restored with a corrected cash count",
-            finalizationId=row[FINALIZATION_ID_ATTRIBUTE],
-            status=current,
-        )
-    updated = dict(row)
-    updated[STATUS_ATTRIBUTE] = FINALIZATION_STATUS_APPROVED
-    updated[CASH_ATTRIBUTE] = validate_cash_reconciliation(cash)
-    updated[CASH_CORRECTED_BY_ATTRIBUTE] = corrected_by_account_id
-    updated[CASH_CORRECTED_AT_ATTRIBUTE] = corrected_at
-    updated[CASH_CORRECTION_REASON_ATTRIBUTE] = correction_reason
-    _require_row_shape(updated, FINALIZATION_ROW_ATTRIBUTES)
-    return updated
-
-
-def restore_finalization_action(
-    *,
-    row: Mapping[str, Any],
-    cash: Mapping[str, Any],
-    corrected_by_account_id: Any,
-    corrected_at: Any,
-    correction_reason: Any,
-) -> Tuple[str, Dict[str, Any]]:
-    """The commit half of :func:`mark_finalization_cash_corrected` (§8.10)."""
-    updated = mark_finalization_cash_corrected(
-        row,
-        cash=cash,
-        corrected_by_account_id=corrected_by_account_id,
-        corrected_at=corrected_at,
-        correction_reason=correction_reason,
-    )
-    return _status_transition_action(
-        finalization_key(str(row[SHOW_AND_SELL_ID_ATTRIBUTE]), str(row[FINALIZATION_ID_ATTRIBUTE])),
-        from_status=FINALIZATION_STATUS_SUSPENDED,
-        to_status=FINALIZATION_STATUS_APPROVED,
-        sets={
-            CASH_ATTRIBUTE: updated[CASH_ATTRIBUTE],
-            CASH_CORRECTED_BY_ATTRIBUTE: updated[CASH_CORRECTED_BY_ATTRIBUTE],
-            CASH_CORRECTED_AT_ATTRIBUTE: updated[CASH_CORRECTED_AT_ATTRIBUTE],
-            CASH_CORRECTION_REASON_ATTRIBUTE: updated[CASH_CORRECTION_REASON_ATTRIBUTE],
-        },
     )
 
 
@@ -1718,9 +1625,6 @@ def finalization_detail_payload(row: Mapping[str, Any]) -> Dict[str, Any]:
         SUSPENDED_BY_ATTRIBUTE: _text(row.get(SUSPENDED_BY_ATTRIBUTE)),
         SUSPENDED_AT_ATTRIBUTE: _text(row.get(SUSPENDED_AT_ATTRIBUTE)),
         SUSPENSION_REASON_ATTRIBUTE: _text(row.get(SUSPENSION_REASON_ATTRIBUTE)),
-        CASH_CORRECTED_BY_ATTRIBUTE: _text(row.get(CASH_CORRECTED_BY_ATTRIBUTE)),
-        CASH_CORRECTED_AT_ATTRIBUTE: _text(row.get(CASH_CORRECTED_AT_ATTRIBUTE)),
-        CASH_CORRECTION_REASON_ATTRIBUTE: _text(row.get(CASH_CORRECTION_REASON_ATTRIBUTE)),
         SOURCE_EVENT_VERSION_ATTRIBUTE: _whole(row[SOURCE_EVENT_VERSION_ATTRIBUTE]),
     }
 
