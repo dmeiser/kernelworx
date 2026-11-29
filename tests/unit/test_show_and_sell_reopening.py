@@ -1562,6 +1562,41 @@ def test_a_saved_target_below_what_the_drafts_sold_refuses_the_approval(world: D
     assert _quantities(_allocation_of(world)) == (12, 12, 0, 0)
 
 
+def test_a_zero_target_releases_the_remainder_without_taking_back_what_was_sold(
+    world: Dict[str, Any],
+) -> None:
+    """§5.8: `allocatedQty: 0` is the release answer, not a cap below the sold quantity.
+
+    The event sold 12 of the 14 it held. Saving zero must release the two unsold boxes
+    and leave the 12 that belong to completed sales exactly where they are — refusing
+    the approval because 12 > 0 would make the documented release impossible for every
+    event that has already sold anything.
+    """
+    _ended(world, boxes=14, split="TIME_WORKED")
+    _two_shares(world)
+    _sell(world, boxes=12, key="reopen-sale")
+    version = int(_stored_event(world["show_and_sells"], ENDED_EVENT)[ssm.VERSION_ATTRIBUTE])
+    _ok(
+        _finalize(
+            world,
+            returns=[_return(actual=2, reason="two boxes stayed on the table")],
+            cash=_cash(6000),
+            version=version,
+        )
+    )
+    assert _quantities(_allocation_of(world)) == (14, 12, 2, 0)
+    _ok(_reopen(world))
+    balance_before = _balance_of(world)
+    _ok(_assign_target(world, [{"productId": PRODUCT, "quantity": 0}], key="target-zero"))
+
+    second = _ok(_finalize(world, returns=[_return(actual=0)], cash=_cash(6000), key="approve-2"))
+    line = _line_for(world, str(second["finalization"]["finalizationId"]), PRODUCT)
+    assert (line[fm.ALLOCATED_QTY_ATTRIBUTE], line[fm.EXPECTED_QTY_ATTRIBUTE]) == (12, 0)
+    assert _quantities(_allocation_of(world)) == (12, 12, 0, 0), "the unsold remainder is released"
+    assert _balance_of(world) == balance_before, "physical stock does not move when an allocation is released"
+    assert [(int(m[inv.KERNEL_PHYSICAL_DELTA]), int(m[inv.ASSIGNED_DELTA])) for m in _adjustments(world)] == [(0, 2)]
+
+
 def test_an_approval_consumes_the_targets_it_published(world: Dict[str, Any]) -> None:
     """A target belongs to the version that approves it; the next reopen starts from the row.
 
@@ -1816,33 +1851,33 @@ def test_a_re_approval_that_moves_no_stock_leaves_a_later_shortage_it_did_not_ca
     """An unchanged re-approval writes zero deltas, so it cuts nothing — not an old shortfall.
 
     The later event here was already holding one box more than the Unit could fund before
-    this event was ever touched. The re-approval's own delta is zero, so the earlier
-    version's shortage stays exactly where the earlier approval left it: re-finalization
-    settles the change this version made, and the audit trail for the old shortfall is the
-    movement that old version already wrote.
+    this event was ever touched — on the SAME product this event re-approves, which is the
+    only product whose sellable stock this approval can change. The re-approval's own
+    delta is zero, so the earlier version's shortage stays exactly where the earlier
+    approval left it: re-finalization settles the change this version made, and the audit
+    trail for the old shortfall is the movement that old version already wrote.
     """
     from tests.unit.test_show_and_sell_finalization import LATER_EVENT, _seed_allocation, _seed_event
     from tests.unit.test_show_and_sell_sales import FUTURE_END, FUTURE_START
 
     _approved(world)
-    _seed_balance(world["inventory"], OTHER_PRODUCT, physical=8)
     _seed_event(
         world["show_and_sells"],
         LATER_EVENT,
         start_at=FUTURE_START,
         end_at=FUTURE_END,
-        product_ids=[OTHER_PRODUCT],
+        product_ids=[PRODUCT],
         version=1,
     )
-    _seed_allocation(world["inventory"], LATER_EVENT, OTHER_PRODUCT, allocated=9, sold=0)
+    _seed_allocation(world["inventory"], LATER_EVENT, PRODUCT, allocated=15, sold=0)
     before = int(_stored_event(world["show_and_sells"], LATER_EVENT)[ssm.VERSION_ATTRIBUTE])
 
     _ok(_reopen(world))
     _ok(_finalize(world, returns=[_return(actual=0)], cash=_cash(6000), key="approve-2"))
 
     assert _movements(world, inv.EVENT_AUTO_REDUCE) == [], "zero delta takes nothing from a later event"
-    later = [row for row in _allocation_rows(world, OTHER_PRODUCT) if row.get("showAndSellId") == LATER_EVENT]
-    assert [int(row[inv.ALLOCATED_QTY]) for row in later] == [9]
+    later = [row for row in _allocation_rows(world, PRODUCT) if row.get("showAndSellId") == LATER_EVENT]
+    assert [int(row[inv.ALLOCATED_QTY]) for row in later] == [15]
     assert int(_stored_event(world["show_and_sells"], LATER_EVENT)[ssm.VERSION_ATTRIBUTE]) == before
 
 
@@ -1960,6 +1995,7 @@ def test_a_sale_joined_while_reopened_pays_for_the_re_approval_it_brought(world:
     assert _stored_event(world["show_and_sells"], ENDED_EVENT)[ssm.STATUS_ATTRIBUTE] == ssm.STATUS_REOPENED
     assert len(_rows(world["show_and_sells"], sm.SALE_ENTITY_TYPE)) == 36, "the refused sale wrote nothing"
 
+
 def test_a_boundary_event_reopens_then_recovers_by_releasing_a_later_claim(world: Dict[str, Any]) -> None:
     """Reopen never strands an approved event: the ceiling bites at approval, where a lever exists.
 
@@ -2058,3 +2094,198 @@ def test_a_boundary_event_reopens_then_recovers_by_releasing_a_later_claim(world
     assert [int(row[inv.ALLOCATED_QTY]) for row in later] == [0, 0, 0], (
         "the later claims this event no longer needs are released"
     )
+
+
+# --- §8.10: an atomic recovery when the event's own shape cannot afford a version -----
+
+
+def _approval_at_the_write_ceiling(world: Dict[str, Any]) -> Dict[str, Any]:
+    """One product, one mixed sale, one obligation and 20 Scouts: a 90-action approval.
+
+    Three baseline writes, four for the product, two for the sale, two for each of the
+    20 work snapshots, two for each of the 20 credits, and one for the obligation leave
+    no room for a second version's supersede writes — with no later event to release.
+    """
+    from tests.unit.test_show_and_sell_sales import _seed_signup
+
+    _ended(world, boxes=1, split="TIME_WORKED")
+    for index in range(20):
+        _seed_signup(world["show_and_sells"], ENDED_EVENT, minutes=1, profile_id=f"PROFILE#ceiling-{index:02d}")
+    _sell(world, boxes=1, we_owe=1, buyerName=_BUYER, key="ceiling-sale")
+    assert (
+        uo._re_approval_action_floor(
+            product_count=1,
+            sale_count=1,
+            work_row_count=20,
+            scout_count=20,
+            obligation_count=1,
+            retired_credit_count=None,
+        )
+        == 90
+    ), "the first approval sits exactly on the §8.10 ceiling"
+    return _ok(_finalize(world, cash=_cash(1000)))
+
+
+def test_a_cash_only_correction_at_the_write_ceiling_restores_the_approved_version(
+    world: Dict[str, Any],
+) -> None:
+    """Recovery keeps the sale, work, stock, obligations and credit that cannot be republished.
+
+    Reopening this event is legal, but no re-approval can fit: publishing a second
+    version would have to supersede 20 credits as well as the old version. A correction
+    that changes only the counted cash therefore restores the suspended version with the
+    corrected count in one transaction, instead of stranding an approved event in a
+    REOPENED state it can never leave.
+    """
+    first = _approval_at_the_write_ceiling(world)
+    original_id = str(first["finalization"]["finalizationId"])
+    totals_before = sorted((row["pk"], int(row[fm.APPROVED_AMOUNT_CENTS_ATTRIBUTE])) for row in _totals(world))
+    untouched = _unchanged_rows(world)
+    sale_before = [dict(row) for row in _rows(world["show_and_sells"], sm.SALE_ENTITY_TYPE)]
+    _ok(_reopen(world, reason="the till was counted twice"))
+
+    assert (
+        uo._re_approval_action_floor(
+            product_count=1,
+            sale_count=1,
+            work_row_count=20,
+            scout_count=20,
+            obligation_count=1,
+            retired_credit_count=20,
+        )
+        > 90
+    ), "this event's own shape can never publish a second version"
+    read_version = _version_of(world)
+    restored = _ok(
+        _finalize(
+            world,
+            cash=_cash(950, discrepancyExplanation="one fifty-cent coin was counted twice"),
+            key="approve-2",
+        )
+    )
+
+    assert restored["finalization"]["finalizationId"] == original_id, "the same version is approved again"
+    assert restored["finalization"]["versionNumber"] == 1, "no second version was published"
+    assert restored["finalization"]["status"] == fm.FINALIZATION_STATUS_APPROVED
+    assert restored["finalization"]["cash"]["actualCashCents"] == 950
+    assert restored["finalization"]["cash"]["discrepancyCents"] == -50
+    assert len(restored["scoutAllocations"]) == 20
+    assert sum(int(row["amountCents"]) for row in restored["scoutAllocations"]) == 1000
+    assert [row[fm.STATUS_ATTRIBUTE] for row in fm.finalization_credit_rows(ENDED_EVENT, original_id)] == [
+        fm.ALLOCATION_STATUS_APPROVED
+    ] * 20
+    assert restored["finalization"]["cashCorrectedByAccountId"] == AVERY
+    assert restored["finalization"]["cashCorrectionReason"] == "one fifty-cent coin was counted twice"
+    row = fm.read_finalization(ENDED_EVENT, original_id)
+    assert row is not None
+    assert row[fm.CASH_CORRECTION_REASON_ATTRIBUTE] == "one fifty-cent coin was counted twice"
+    assert row[fm.SUSPENSION_REASON_ATTRIBUTE] == "the till was counted twice", "the reopen stays auditable"
+    event = _stored_event(world["show_and_sells"], ENDED_EVENT)
+    assert event[ssm.STATUS_ATTRIBUTE] == ssm.STATUS_FINALIZED
+    assert event[ssm.APPROVED_FINALIZATION_ID_ATTRIBUTE] == original_id
+    assert event[ssm.LATEST_FINALIZATION_ID_ATTRIBUTE] == original_id
+    assert len(_rows(world["show_and_sells"], fm.FINALIZATION_ENTITY_TYPE)) == 1
+    assert _unchanged_rows(world) == untouched, "stock, allocations and movements were not rewritten"
+    assert [dict(row) for row in _rows(world["show_and_sells"], sm.SALE_ENTITY_TYPE)] == sale_before
+    assert sorted((row["pk"], int(row[fm.APPROVED_AMOUNT_CENTS_ATTRIBUTE])) for row in _totals(world)) == totals_before
+
+    retry = _ok(
+        _finalize(
+            world,
+            cash=_cash(950, discrepancyExplanation="one fifty-cent coin was counted twice"),
+            version=read_version,
+            key="approve-2",
+        )
+    )
+    assert retry == restored, "an identical retry replays the recovery rather than restoring twice"
+
+
+def test_a_stored_row_and_a_built_row_say_the_same_thing_in_either_encoding(
+    world: Dict[str, Any],
+) -> None:
+    """The recovery's equality test reads storage's wire forms and the builder's Python forms alike.
+
+    A count read back as ``{"N": "1"}`` and a count written as ``1`` are one fact; if the
+    comparison could not see that, every recovery would be refused as a change.
+    """
+    stored = {
+        "pk": {"S": "SSE#x"},
+        "sk": {"S": "FINALIZATION#y"},
+        "count": {"N": "3"},
+        "flag": {"BOOL": True},
+        "absent": {"NULL": True},
+        "names": {"SS": ["b", "a"]},
+        "line": {"M": {"qty": {"N": "2"}, "note": {"S": "two"}}},
+        "list": {"L": [{"S": "z"}, {"N": "4"}]},
+    }
+    built = {
+        "pk": "SSE#x",
+        "sk": "FINALIZATION#y",
+        "count": 3,
+        "flag": True,
+        "absent": None,
+        "names": {"a", "b"},
+        "line": {"qty": 2, "note": "two"},
+        "list": ["z", 4],
+    }
+    assert uo._frozen_rows_fingerprint([stored], generated=frozenset()) == uo._frozen_rows_fingerprint(
+        [built], generated=frozenset()
+    )
+    assert uo._frozen_rows_fingerprint([stored], generated=frozenset()) != uo._frozen_rows_fingerprint(
+        [{**built, "count": 4}], generated=frozenset()
+    ), "a real difference still reads as one"
+    assert uo._frozen_rows_fingerprint([stored], generated=frozenset({"count"})) == uo._frozen_rows_fingerprint(
+        [{**built, "count": 4}], generated=frozenset({"count"})
+    ), "and a key the version regenerates is not a difference"
+
+
+def test_a_recovery_that_loses_the_marker_race_returns_the_winning_recovery(
+    world: Dict[str, Any], monkeypatch: Any
+) -> None:
+    """Two Kernels recover the same event at once: one commits, the other is answered by the marker.
+
+    The loser read the pre-recovery state, so every guard on its own writes — the version
+    still SUSPENDED, the credits still SUSPENDED, the totals still short — conflicts. The
+    runner's second replay check returns the committed answer rather than a torn one.
+    """
+    first = _approval_at_the_write_ceiling(world)
+    original_id = str(first["finalization"]["finalizationId"])
+    _ok(_reopen(world, reason="the till was counted twice"))
+    stale_event = dict(_stored_event(world["show_and_sells"], ENDED_EVENT))
+    stale_version = int(stale_event[ssm.VERSION_ATTRIBUTE])
+    suspended = fm.read_finalization(ENDED_EVENT, original_id)
+    correction = _cash(950, discrepancyExplanation="one fifty-cent coin was counted twice")
+    restored = _ok(_finalize(world, cash=correction, key="approve-2"))
+
+    monkeypatch.setattr(uo, "_replay", lambda *args, **kwargs: None)
+    real_load = ssm.load_show_and_sell_or_not_found
+
+    def stale(event_id: str) -> Dict[str, Any]:
+        return stale_event if event_id == ENDED_EVENT else real_load(event_id)
+
+    monkeypatch.setattr(ssm, "load_show_and_sell_or_not_found", stale)
+    monkeypatch.setattr(uo, "_suspended_prior_version", lambda event_row: dict(suspended or {}))
+
+    loser = _ok(_finalize(world, cash=correction, version=stale_version, key="approve-2"))
+    assert loser == restored, "the racing recovery is answered, not repeated"
+    assert _stored_event(world["show_and_sells"], ENDED_EVENT)[ssm.VERSION_ATTRIBUTE] == stale_version + 1, (
+        "the event moved once, not twice"
+    )
+
+
+def test_a_non_cash_correction_at_the_write_ceiling_still_refuses(world: Dict[str, Any]) -> None:
+    """The recovery is not a back door: changed sales still need a version that can fit."""
+    _approval_at_the_write_ceiling(world)
+    _ok(_reopen(world, reason="the till was counted twice"))
+
+    denied = assert_is_error(
+        _finalize(
+            world,
+            returns=[_return(actual=1, reason="one box came back unsold")],
+            cash=_cash(950, discrepancyExplanation="one fifty-cent coin was counted twice"),
+            key="approve-2",
+        ),
+        "CONFLICT",
+    )
+    assert "too large" in denied["message"], denied["message"]
+    assert _stored_event(world["show_and_sells"], ENDED_EVENT)[ssm.STATUS_ATTRIBUTE] == ssm.STATUS_REOPENED

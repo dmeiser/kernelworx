@@ -7623,16 +7623,24 @@ def _re_finalization_targets(
 
     A product the event already held carries a target, and the approval publishes the
     target the drafts saved for it — or the released row's own target when the drafts
-    never answered. Either way that target is a CAP: an approval may not sell past what
-    the event holds, so a corrected sale set that outgrows the saved target is refused
-    and the Kernel raises the target or corrects the sale (§5.11). A product that only
-    joined while the event was reopened has no allocation row at all, and §8.6 seeds its
-    draft entry at zero: that zero is the absence of a target, not one the Kernel chose,
-    so its allocation is the larger of that baseline and what its own draft sales sold.
+    never answered. A positive target is a CAP: an approval may not sell past what the
+    event holds, so a corrected sale set that outgrows the saved target is refused and
+    the Kernel raises the target or corrects the sale (§5.11). Zero is the documented
+    release answer (§5.8, `allocatedQty`): it releases the unsold remainder and keeps
+    exactly the quantity the event already sold, so it never takes stock back from a
+    sale. A product that only joined while the event was reopened has no allocation row
+    at all, and §8.6 seeds its draft entry at zero: that zero is again the absence of a
+    target, so its allocation is what its own draft sales sold.
     """
     draft = draft_targets.get(product_id)
     if allocation is not None:
-        allocated = int(draft) if draft is not None else int(allocation[inventory_models.ALLOCATED_QTY])
+        row_target = int(allocation[inventory_models.ALLOCATED_QTY])
+        if draft is None:
+            allocated = row_target
+        elif int(draft) == 0:
+            allocated = sold
+        else:
+            allocated = int(draft)
     elif draft:
         allocated = int(draft)
     else:
@@ -8539,6 +8547,346 @@ def _stage_credits_and_totals(
             plan.add(*_total_update_action(total, existing, now_iso))
 
 
+def _canonical_wire_map(members: Mapping[str, Any]) -> Any:
+    return {str(key): _canonical_row_value(item) for key, item in members.items()}
+
+
+#: How each DynamoDB AttributeValue form reads back as the Python value it encodes.
+_WIRE_VALUE_READERS: dict[str, Callable[[Any], Any]] = {
+    "N": str,
+    "S": str,
+    "BOOL": bool,
+    "NULL": lambda _payload: None,
+    "SS": lambda members: sorted(str(member) for member in members),
+    "M": _canonical_wire_map,
+    "L": lambda members: [_canonical_row_value(item) for item in members],
+}
+
+
+def _canonical_attribute_value(value: Mapping[str, Any]) -> Any:
+    """One DynamoDB AttributeValue in the shape of the Python value it encodes.
+
+    A one-key map named after a wire type is an encoded value; any other map is a nested
+    map of the same kind, read key by key. Without this, an ``{"N": "1"}`` read back from
+    storage and the ``1`` a builder wrote are two different answers to one question.
+    """
+    kind = next(iter(value), None)
+    if len(value) == 1 and kind in _WIRE_VALUE_READERS:
+        return _WIRE_VALUE_READERS[str(kind)](value[kind])
+    return _canonical_wire_map(value)
+
+
+def _canonical_row_value(value: Any) -> Any:
+    """One stored value in the same shape as the Python value a builder would write.
+
+    The DynamoDB client hands back raw AttributeValues, where a count is ``{"N": "1"}``
+    rather than ``1``. Comparing a freshly built row with a stored one has to read both
+    through the same lens, or the recovery would see a difference that is only an
+    encoding of the same fact.
+    """
+    if isinstance(value, Mapping):
+        return _canonical_attribute_value(value)
+    if isinstance(value, (list, tuple)):
+        return [_canonical_row_value(item) for item in value]
+    if isinstance(value, (set, frozenset)):
+        return sorted(str(item) for item in value)
+    if isinstance(value, bool):
+        return value
+    return str(value) if isinstance(value, (int, Decimal)) else value
+
+
+def _frozen_rows_fingerprint(rows: Sequence[Mapping[str, Any]], *, generated: frozenset[str]) -> frozenset[str]:
+    """What a family of rows says, ignoring the keys a new version must generate afresh."""
+    return frozenset(
+        json.dumps(
+            _canonical_row_value({key: value for key, value in row.items() if key not in generated}),
+            sort_keys=True,
+            default=str,
+        )
+        for row in rows
+    )
+
+
+def _cash_only_re_approval(
+    *,
+    event_id: str,
+    prior_version: Mapping[str, Any],
+    sale_snapshots: Sequence[Dict[str, Any]],
+    work_snapshots: Sequence[Dict[str, Any]],
+    credits: Sequence[Dict[str, Any]],
+    stock_deltas: Mapping[str, int],
+    reservation_releases: Mapping[str, int],
+    obligation_updates: Sequence[Any],
+    new_obligations: Sequence[Any],
+) -> bool:
+    """Does this approval change nothing but the counted cash of the version it replaces?
+
+    The recovery in :func:`_finalize_show_and_sell` is only for the §8.10 corner where an
+    event's shape cannot publish a new version inside one transaction. It is deliberately
+    narrow: every sale, work row, return, allocation, obligation, reservation and credit
+    this approval would freeze must be exactly what the suspended version already froze.
+    A single changed input keeps the ordinary re-finalization — and its refusal at the
+    budget — instead of silently applying a correction to the wrong version.
+    """
+    fm = show_and_sell_finalization_models
+    if any(stock_deltas.values()) or reservation_releases or obligation_updates or new_obligations:
+        return False
+    prior_id = str(prior_version[fm.FINALIZATION_ID_ATTRIBUTE])
+    keys = frozenset({"pk", "sk", fm.FINALIZATION_ID_ATTRIBUTE})
+    credit_keys = keys | frozenset(
+        {fm.ALLOCATION_ID_ATTRIBUTE, fm.STATUS_ATTRIBUTE, fm.CREATED_AT_ATTRIBUTE, fm.UPDATED_AT_ATTRIBUTE}
+    )
+    return (
+        _frozen_rows_fingerprint(sale_snapshots, generated=keys)
+        == _frozen_rows_fingerprint(fm.finalization_sale_snapshot_rows(event_id, prior_id), generated=keys)
+        and _frozen_rows_fingerprint(work_snapshots, generated=keys)
+        == _frozen_rows_fingerprint(fm.finalization_work_snapshot_rows(event_id, prior_id), generated=keys)
+        and _frozen_rows_fingerprint(credits, generated=credit_keys)
+        == _frozen_rows_fingerprint(fm.finalization_credit_rows(event_id, prior_id), generated=credit_keys)
+    )
+
+
+def _re_approval_action_floor(
+    *,
+    product_count: int,
+    sale_count: int,
+    work_row_count: int,
+    scout_count: int,
+    obligation_count: int,
+    retired_credit_count: int,
+) -> int:
+    """The smallest transaction this event's next approval can possibly need (§8.10).
+
+    A floor above the budget proves the ordinary re-approval cannot fit, whatever the
+    caller does with its write set — so a cash-only correction may take the recovery.
+    """
+    return int(
+        allocation_models.minimum_finalization_action_count(
+            product_count,
+            confirmed_work_rows=work_row_count,
+            participating_scouts=scout_count,
+            sale_count=sale_count,
+            we_owe_count=obligation_count,
+            re_approval_credit_count=retired_credit_count,
+        )
+    )
+
+
+def _attempt_cash_only_recovery(
+    *,
+    runner: Any,
+    keys: Any,
+    fingerprint: str,
+    event_row: Mapping[str, Any],
+    expected_version: int,
+    prior_version: Mapping[str, Any],
+    cash: Mapping[str, Any],
+    caller_id: str,
+    now_iso: str,
+    return_plans: Sequence[Any],
+    active_sales: Sequence[Any],
+    sale_snapshots: Sequence[Dict[str, Any]],
+    work_snapshots: Sequence[Dict[str, Any]],
+    credits: Sequence[Dict[str, Any]],
+    obligations: Sequence[Any],
+    new_obligations: Sequence[Any],
+    stock_deltas: Mapping[str, int],
+    reservation_releases: Mapping[str, int],
+    obligation_updates: Sequence[Any],
+) -> Optional[Dict[str, Any]]:
+    """The §8.10 recovery when this event's own shape cannot afford a second version.
+
+    Both gates have to hold: the floor must prove no ordinary re-approval fits, and the
+    correction must be the counted cash alone. Anything else keeps the ordinary approval
+    path and its refusal at the budget, where §8.10's other levers still apply.
+    """
+    fm = show_and_sell_finalization_models
+    if not prior_version:
+        return None
+    event_id = str(event_row[show_and_sell_models.SHOW_AND_SELL_ID_ATTRIBUTE])
+    if (
+        _re_approval_action_floor(
+            product_count=len(return_plans),
+            sale_count=len(active_sales),
+            work_row_count=len(work_snapshots),
+            scout_count=len(credits),
+            obligation_count=len(obligations) + len(new_obligations),
+            retired_credit_count=len(
+                fm.finalization_credit_rows(event_id, str(prior_version[fm.FINALIZATION_ID_ATTRIBUTE]))
+            ),
+        )
+        <= MAX_TRANSACTION_ACTIONS
+    ):
+        return None
+    if not _cash_only_re_approval(
+        event_id=event_id,
+        prior_version=prior_version,
+        sale_snapshots=sale_snapshots,
+        work_snapshots=work_snapshots,
+        credits=credits,
+        stock_deltas=stock_deltas,
+        reservation_releases=reservation_releases,
+        obligation_updates=obligation_updates,
+        new_obligations=new_obligations,
+    ):
+        return None
+    return _restore_approval_with_corrected_cash(
+        runner=runner,
+        keys=keys,
+        fingerprint=fingerprint,
+        event_row=event_row,
+        expected_version=expected_version,
+        prior_version=prior_version,
+        cash=cash,
+        caller_id=caller_id,
+        now_iso=now_iso,
+    )
+
+
+def _restore_approval_with_corrected_cash(
+    *,
+    runner: Any,
+    keys: Any,
+    fingerprint: str,
+    event_row: Mapping[str, Any],
+    expected_version: int,
+    prior_version: Mapping[str, Any],
+    cash: Mapping[str, Any],
+    caller_id: str,
+    now_iso: str,
+) -> Dict[str, Any]:
+    """Restore a suspended version with the corrected till count, atomically (§8.10).
+
+    The event's own shape cannot afford a second version, but suspending and restoring
+    the first one can: one version write, one write per suspended credit, one per scoped
+    total, the event, and the marker. No sale, work, return, allocation, obligation or
+    movement row is touched, so the counts, the credits and the stock the first approval
+    published are exactly the ones that stand approved again. The cash still passes
+    CASH-01..04, and the correction's actor, time and reason are frozen on the version.
+    """
+    fm = show_and_sell_finalization_models
+    event_id = str(event_row[show_and_sell_models.SHOW_AND_SELL_ID_ATTRIBUTE])
+    prior_id = str(prior_version[fm.FINALIZATION_ID_ATTRIBUTE])
+    suspended_credits = fm.finalization_credit_rows(event_id, prior_id)
+    correction_reason = str(
+        cash.get(fm.DISCREPANCY_EXPLANATION_ATTRIBUTE) or cash.get(fm.MANUAL_ADJUSTMENT_REASON_ATTRIBUTE) or ""
+    )
+    restored = fm.mark_finalization_cash_corrected(
+        prior_version,
+        cash=cash,
+        corrected_by_account_id=caller_id,
+        corrected_at=now_iso,
+        correction_reason=correction_reason,
+    )
+    committed_event = _finalized_event_row(event_row, expected_version, prior_id, caller_id, now_iso)
+    committed = {
+        "eventRow": committed_event,
+        "finalization": restored,
+        "credits": [
+            dict(credit, **{fm.STATUS_ATTRIBUTE: fm.ALLOCATION_STATUS_APPROVED, fm.UPDATED_AT_ATTRIBUTE: now_iso})
+            for credit in suspended_credits
+        ],
+        "warnings": [dict(entry) for entry in prior_version.get(fm.WARNINGS_ATTRIBUTE) or []],
+    }
+    build_result = _once(lambda: _finalization_answer(event_id, prior_id, committed=committed))
+    plan = WritePlan(max_actions=MAX_TRANSACTION_ACTIONS)
+    runner.stage_marker(
+        plan,
+        keys,
+        fingerprint=fingerprint,
+        result_id=f"{event_id}:{prior_id}",
+        result_payload=json.dumps(build_result()),
+    )
+    plan.add(
+        *fm.restore_finalization_action(
+            row=prior_version,
+            cash=cash,
+            corrected_by_account_id=caller_id,
+            corrected_at=now_iso,
+            correction_reason=correction_reason,
+        )
+    )
+    for credit in suspended_credits:
+        plan.add(*fm.restore_credit_action(credit, updated_at=now_iso))
+    for entry in _scoped_totals(list(suspended_credits), now_iso):
+        plan.add(*_total_update_action(entry["total"], entry["existing"], now_iso))
+    plan.add(
+        *show_and_sell_models.restore_event_action(
+            show_and_sell_id=event_id,
+            expected_version=expected_version,
+            approved_finalization_id=prior_id,
+            updated_by_account_id=caller_id,
+            updated_at=now_iso,
+        )
+    )
+    committed_result = runner.execute(
+        keys,
+        plan,
+        operation=FINALIZE_SHOW_AND_SELL_FIELD,
+        fingerprint=fingerprint,
+        result_id=f"{event_id}:{prior_id}",
+        load_result=_load_finalization_answer,
+        result_payload=build_result,
+    )
+    if not isinstance(committed_result, str):
+        return dict(committed_result)
+    get_logger(__name__).info(
+        "Show & Sell approval restored with a corrected cash count",
+        show_and_sell_id=event_id,
+        finalization_id=prior_id,
+        credits=len(suspended_credits),
+        planned_actions=plan.action_count,
+    )
+    return build_result()
+
+
+def _stage_finalization_products(
+    *,
+    plan: Any,
+    re_finalizing: bool,
+    event_row: Mapping[str, Any],
+    return_plans: Sequence[Any],
+    balances: Mapping[str, Any],
+    reservation_releases: Mapping[str, int],
+    obligation_updates: Sequence[Any],
+    new_obligations: Sequence[Any],
+    reductions: Sequence[Any],
+    later_events: Mapping[str, Any],
+    credits: Sequence[Dict[str, Any]],
+    totals: Sequence[Dict[str, Any]],
+    event_id: str,
+    expected_version: int,
+    finalization_id: str,
+    caller_id: str,
+    now_iso: str,
+    idempotency_key: str,
+) -> None:
+    """Stage the product, obligation, reduction, credit and event writes of one approval.
+
+    The first approval releases its returns against the balance it read; a re-approval
+    writes only the net difference against the version it replaces. Both end with the
+    same projections — later claims, Scout credit, scoped totals and the event pointer —
+    so the rest of the approval has one shape whatever version it publishes.
+    """
+    campaign_id = str(event_row[show_and_sell_models.UNIT_CAMPAIGN_ID_ATTRIBUTE])
+    if re_finalizing:
+        produced_balances = _stage_re_finalization_products(
+            plan,
+            campaign_id,
+            return_plans,
+            balances,
+            reservation_releases,
+            now_iso,
+        )
+        _stage_obligation_writes(plan, obligation_updates, new_obligations, now_iso)
+        _stage_sale_release_writes(plan, obligation_updates, produced_balances, caller_id, now_iso, idempotency_key)
+    else:
+        _stage_returns(plan, campaign_id, return_plans, balances, now_iso)
+    _stage_reductions(plan, reductions, later_events, caller_id, now_iso)
+    _stage_credits_and_totals(plan, credits, totals, now_iso)
+    plan.add(*_finalization_event_action(event_id, expected_version, finalization_id, caller_id, now_iso))
+
+
 def _finalize_show_and_sell(event: Dict[str, Any], caller_id: str) -> Dict[str, Any]:
     """Approve an ended event in one atomic transaction (§5.2).
 
@@ -8551,7 +8899,10 @@ def _finalize_show_and_sell(event: Dict[str, Any], caller_id: str) -> Dict[str, 
 
     A reopened event takes the same mutation (§5.3.3): the version the reopen suspended
     is superseded, its credits are retired, and only the net difference between that
-    version's settlement and this one moves stock, allocations and later events.
+    version's settlement and this one moves stock, allocations and later events. The one
+    exception is §8.10's recovery: when the event cannot afford a second version at all
+    and nothing but the till count changed, the suspended version is restored with the
+    corrected count instead of a new version being published.
     """
     log = get_logger(__name__)
     payload = _require_input(event)
@@ -8639,6 +8990,35 @@ def _finalize_show_and_sell(event: Dict[str, Any], caller_id: str) -> Dict[str, 
     )
     totals = _scoped_totals(credits, now_iso)
 
+    # §8.10's corner: this event's own shape cannot publish a second version in one
+    # transaction. If nothing but the till count changed, restore the suspended version
+    # with the corrected cash instead of refusing a correction that has no other remedy
+    # (voiding a valid sale or clearing confirmed work is not one). Every other correction
+    # keeps the ordinary re-finalization and its full budget check below.
+    recovered = _attempt_cash_only_recovery(
+        runner=runner,
+        keys=keys,
+        fingerprint=fingerprint,
+        event_row=event_row,
+        expected_version=expected_version,
+        prior_version=prior_version,
+        cash=cash,
+        caller_id=caller_id,
+        now_iso=now_iso,
+        return_plans=return_plans,
+        active_sales=active_sales,
+        sale_snapshots=sale_snapshots,
+        work_snapshots=work_snapshots,
+        credits=credits,
+        obligations=obligations,
+        new_obligations=new_obligations,
+        stock_deltas=stock_deltas,
+        reservation_releases=reservation_releases,
+        obligation_updates=obligation_updates,
+    )
+    if recovered is not None:
+        return recovered
+
     # The budget is checked against the actions the transaction will really send,
     # not against a parallel estimate that can drift whenever a write is added.
     plan = WritePlan(max_actions=MAX_TRANSACTION_ACTIONS)
@@ -8647,24 +9027,26 @@ def _finalize_show_and_sell(event: Dict[str, Any], caller_id: str) -> Dict[str, 
         _stage_superseded_version(plan, event_id, prior_version, now_iso)
     _stage_documents(plan, finalization, sale_snapshots, work_snapshots)
     _stage_source_checks(plan, event_id, active_sales, _obligations_to_pin(obligations, obligation_updates))
-    if re_finalizing:
-        produced_balances = _stage_re_finalization_products(
-            plan,
-            str(event_row[show_and_sell_models.UNIT_CAMPAIGN_ID_ATTRIBUTE]),
-            return_plans,
-            balances,
-            reservation_releases,
-            now_iso,
-        )
-        _stage_obligation_writes(plan, obligation_updates, new_obligations, now_iso)
-        _stage_sale_release_writes(plan, obligation_updates, produced_balances, caller_id, now_iso, key)
-    else:
-        _stage_returns(
-            plan, str(event_row[show_and_sell_models.UNIT_CAMPAIGN_ID_ATTRIBUTE]), return_plans, balances, now_iso
-        )
-    _stage_reductions(plan, reductions, later_events, caller_id, now_iso)
-    _stage_credits_and_totals(plan, credits, totals, now_iso)
-    plan.add(*_finalization_event_action(event_id, expected_version, finalization_id, caller_id, now_iso))
+    _stage_finalization_products(
+        plan=plan,
+        re_finalizing=re_finalizing,
+        event_row=event_row,
+        return_plans=return_plans,
+        balances=balances,
+        reservation_releases=reservation_releases,
+        obligation_updates=obligation_updates,
+        new_obligations=new_obligations,
+        reductions=reductions,
+        later_events=later_events,
+        credits=credits,
+        totals=totals,
+        event_id=event_id,
+        expected_version=expected_version,
+        finalization_id=finalization_id,
+        caller_id=caller_id,
+        now_iso=now_iso,
+        idempotency_key=key,
+    )
     planned_actions = plan.action_count
     committed = {
         "eventRow": _finalized_event_row(event_row, expected_version, finalization_id, caller_id, now_iso),

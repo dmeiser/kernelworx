@@ -509,7 +509,7 @@ No responsible-person or delivery-assignment field exists. Multiple partial fulf
 
 ### 5.16 `ShowAndSellFinalization`
 
-One versioned record per approved/superseded/suspended version. Business values are immutable after approval; only the lifecycle status changes during reopen/supersession. Cash is embedded; return, sale, and per-slot work inputs are immutable child records so large versions remain queryable and prior-version reports never depend on mutable current drafts.
+One versioned record per approved/superseded/suspended version. Business values are immutable after approval; only the lifecycle status changes during reopen/supersession. The single exception is the Section 8.10 recovery: an event whose own write set cannot fit a second version may have its counted cash corrected on the suspended version as that version is restored, and that correction carries its own actor, instant, and reason. Cash is embedded; return, sale, and per-slot work inputs are immutable child records so large versions remain queryable and prior-version reports never depend on mutable current drafts.
 
 | Field | Type | Notes |
 | --- | --- | --- |
@@ -527,6 +527,8 @@ One versioned record per approved/superseded/suspended version. Business values 
 | `approvedByAccountId` / `approvedAt` | ID/timestamp | Approval audit |
 | `suspendedByAccountId` / `suspendedAt` | ID/timestamp/null | Reopen actor/time for the suspended version |
 | `suspensionReason` | string/null | Required reopen reason preserved on the suspended version |
+| `cashCorrectedByAccountId` / `cashCorrectedAt` | ID/timestamp/null | Actor/time of the Section 8.10 cash-count recovery, when one restored this version |
+| `cashCorrectionReason` | string/null | Why the counted cash was corrected; null unless a recovery restored this version |
 | `sourceEventVersion` | Version | Optimistic event-state check |
 
 `ReturnReconciliationLine`:
@@ -863,6 +865,8 @@ Reopening:
 
 Re-finalization supersedes the old version and publishes a new one using the delta rule above. Section 8.10 defines transaction sizing for the actual order shapes.
 
+The one exception is an event whose own shape cannot fit a second version at all. When the minimum write set of a re-approval already exceeds the 90-action ceiling and the approval changes nothing but the counted cash — identical sale, work, return, allocation, obligation, reservation and credit sets to the suspended version — the approval restores that suspended version instead: `SUSPENDED -> APPROVED` with the corrected cash record, its credit rows reactivated, the Scout total projections re-added, and the event back to `FINALIZED` with `approvedFinalizationId` pointing at the restored version. No new version is published, no stock, sale, work, allocation or obligation row is written, and the corrected count still satisfies the CASH-01..04 rules. Any other correction keeps the ordinary re-finalization and its refusal at the ceiling.
+
 ### 8.8 Pre-start cancellation
 
 Cancellation is one versioned workflow, not independent UI updates:
@@ -880,7 +884,7 @@ Every mutation in Sections 8.1–8.8 includes a caller-scoped idempotency marker
 
 ### 8.10 Transaction sizing and direct-Council mega orders
 
-Expected Show & Sell sales are small: most contain one or two items, large sales contain about five, and unusually large sales contain roughly 10–15. There is no fixed 15-line or 90-line sale cap. Each mutation computes its complete write plan, including all balance, allocation, movement, We Owe, snapshot, credit, and idempotency-marker actions, and is limited to 90 transaction actions. Typical immediate-sale capacity is about 29 products (`3 + 3P`); worst-case mixed We Owe capacity is about 21 (`3 + 4P`), with lower capacity when other writes are present. Larger orders are split into independently atomic sales. If the complete write plan exceeds 90, it fails before any write with `CONFLICT`/`OPERATION_TOO_LARGE`; field-level maxima are not independently composable and no partial commit is permitted. Every source mutation that increases signups, confirmed participants, sales, products, or later-event adjustments also preflights the minimum resulting finalization write set, so it cannot create an event that is no longer legally finalizable within the limit. Unit Admins can reduce the set through allowed signup/work corrections (`actualMinutes = 0`), sale correction/void, or allocation reduction before finalization.
+Expected Show & Sell sales are small: most contain one or two items, large sales contain about five, and unusually large sales contain roughly 10–15. There is no fixed 15-line or 90-line sale cap. Each mutation computes its complete write plan, including all balance, allocation, movement, We Owe, snapshot, credit, and idempotency-marker actions, and is limited to 90 transaction actions. Typical immediate-sale capacity is about 29 products (`3 + 3P`); worst-case mixed We Owe capacity is about 21 (`3 + 4P`), with lower capacity when other writes are present. Larger orders are split into independently atomic sales. If the complete write plan exceeds 90, it fails before any write with `CONFLICT`/`OPERATION_TOO_LARGE`; field-level maxima are not independently composable and no partial commit is permitted. Every source mutation that increases signups, confirmed participants, sales, products, or later-event adjustments also preflights the minimum resulting finalization write set, so it cannot create an event that is no longer legally finalizable within the limit. Unit Admins can reduce the set through allowed signup/work corrections (`actualMinutes = 0`), sale correction/void, or allocation reduction before finalization. For a reopened event whose minimum re-approval write set — the new version's writes plus superseding the suspended version and every credit it published — already exceeds 90, those levers would destroy valid committed work. There the cash-count correction alone is recovered in place: the suspended version is restored to `APPROVED` with the corrected `CashReconciliation`, its credit rows and Scout totals are reactivated, and no second version is published (Section 8.7).
 
 Mega orders in which the Scout goes directly to Council use a different route altogether. They are not oversized Show & Sell sales and do not require a coordinated-operation subsystem or any special model here. No `CoordinatedOperation`, operation-lock generation, multi-stage sale status, or standalone idempotency table is part of this design.
 
@@ -893,6 +897,7 @@ SCHEDULED -> ACTIVE -> ENDED -> FINALIZED -> REOPENED -> FINALIZED
 SCHEDULED -> CANCELLED        (Unit Admin, before startAt only)
 FINALIZED  -> REOPENED         (clears approved credit, preserves history)
 REOPENED   -> FINALIZED        (new version; old version superseded)
+REOPENED   -> FINALIZED        (cash-count recovery only: same version restored, Section 8.10)
 ```
 
 There is no `RESCHEDULED` state and no start/end update operation.

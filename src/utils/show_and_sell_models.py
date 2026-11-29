@@ -1399,6 +1399,38 @@ def reopen_event_action(
     )
 
 
+def restore_event_action(
+    *,
+    show_and_sell_id: str,
+    expected_version: int,
+    approved_finalization_id: str,
+    updated_by_account_id: str,
+    updated_at: str,
+) -> Tuple[str, Dict[str, Any]]:
+    """Put a reopened event back on ``FINALIZED`` after a cash-only recovery (§8.10).
+
+    The approved pointer names the version the reopen suspended — the same one this
+    transaction restores — and ``latestFinalizationId`` is left alone for the same reason
+    a reopen leaves it alone: the history chain is unchanged when no new version is
+    published. The status pin resolves two Kernels racing the same recovery: one restores
+    the suspended version and credits; the other's condition finds FINALIZED and cancels.
+    """
+    return _conditioned_update(
+        event_metadata_key(show_and_sell_id),
+        tables.show_and_sells.table_name,
+        expected_version=expected_version,
+        sets={
+            STATUS_ATTRIBUTE: STATUS_FINALIZED,
+            APPROVED_FINALIZATION_ID_ATTRIBUTE: approved_finalization_id,
+            VERSION_ATTRIBUTE: expected_version + 1,
+            UPDATED_BY_ATTRIBUTE: updated_by_account_id,
+            UPDATED_AT_ATTRIBUTE: updated_at,
+        },
+        removes=(ALLOCATION_DRAFT_ATTRIBUTE,),
+        extra_conditions=((":reopenedCondition", "#status = :reopenedCondition", STATUS_REOPENED),),
+    )
+
+
 def update_rounding_draft_action(
     *,
     show_and_sell_id: str,
