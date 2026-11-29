@@ -775,7 +775,7 @@ def test_work_confirmation_after_sales_is_budget_checked(world: Dict[str, Any]) 
 
     _offer_products(world["catalogs"], 1)
     _seed_event(world["show_and_sells"], ACTIVE_EVENT)
-    _seed_stock(world, physical=40, allocated=40)
+    _seed_stock(world, physical=90, allocated=90)
     _seed_slot(
         world["show_and_sells"],
         event_id=ACTIVE_EVENT,
@@ -788,9 +788,11 @@ def test_work_confirmation_after_sales_is_budget_checked(world: Dict[str, Any]) 
     signup = _seed_signup(world["show_and_sells"], ACTIVE_EVENT, minutes=0)
     profile_id = str(signup[ssm.PROFILE_ID_ATTRIBUTE])
 
-    # Forty sales of one product fit the sale preflight at 87 actions. Confirming the
-    # signed-up Scout afterwards must see those sales, not just the product count.
-    for index in range(40):
+    # Eighty-one sales of one product fit the sale preflight at 88 actions — each sale is
+    # one snapshot write, since §8.7 has the event's own version pin carry the source
+    # guard. Confirming the signed-up Scout afterwards must see those sales, not just the
+    # product count, and that one work row is what crosses the budget.
+    for index in range(81):
         _ok(_create(lines=[_line(PRODUCT)], version=index + 1, key=f"sale-before-work-{index}"))
     stored_event = _stored_event(world["show_and_sells"])
     event_version = int(stored_event[ssm.VERSION_ATTRIBUTE])
@@ -809,7 +811,7 @@ def test_work_confirmation_after_sales_is_budget_checked(world: Dict[str, Any]) 
     assert "91 actions" in error["message"], error["message"]
     assert ssm.read_signup(ACTIVE_EVENT, "slot-budget", profile_id) == signup, "the signup was untouched"
     assert _stored_event(world["show_and_sells"]) == stored_event, "the event version was untouched"
-    assert len(_sale_rows(world["show_and_sells"])) == 40, "the refusal added no work write"
+    assert len(_sale_rows(world["show_and_sells"])) == 81, "the refusal added no work write"
 
 
 def test_sale_m_01_02_a_line_batch_over_the_action_budget_is_refused_and_splits_into_two_sales(

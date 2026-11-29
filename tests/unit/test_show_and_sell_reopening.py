@@ -9,9 +9,11 @@ actually wrote at first approval — not a fixture that happens to look like the
 
 from __future__ import annotations
 
-from typing import Any, Dict, List, Optional, cast
+from typing import Any, Dict, List, Optional, Sequence, cast
 
+import botocore.client
 import pytest
+from botocore.exceptions import ClientError
 
 from src.handlers import unit_operations as uo
 from src.handlers.unit_operations import REOPEN_SHOW_AND_SELL_FIELD, handle_unit_operation
@@ -19,12 +21,14 @@ from src.utils import inventory_models as inv
 from src.utils import show_and_sell_finalization_models as fm
 from src.utils import show_and_sell_models as ssm
 from src.utils import show_and_sell_sale_models as sm
+from src.utils.dynamodb import get_dynamodb_client
 from tests.unit.show_sell_fixtures import (
     account_id,
     assert_is_error,
     seed_show_sell_fixtures,
     unit_operation_event,
 )
+from tests.unit.test_show_and_sell_events import _seed_slot
 from tests.unit.test_show_and_sell_finalization import (
     _assign,
     _cash,
@@ -87,6 +91,13 @@ def world(
         "units": units_table,
         "unit_campaigns": unit_campaigns_table,
     }
+
+
+def _stored_signup_minutes(world: Dict[str, Any], profile_id: str) -> int:
+    """The minutes one Scout's signup row now carries."""
+    row = ssm.read_signup(ENDED_EVENT, _WORK_SLOT, profile_id)
+    assert row is not None
+    return int(row[ssm.ACTUAL_MINUTES_ATTRIBUTE])
 
 
 def _approved(world: Dict[str, Any]) -> Dict[str, Any]:
@@ -2162,12 +2173,12 @@ def test_a_sale_joined_while_reopened_pays_for_the_re_approval_it_brought(world:
     it past the ceiling — so it is refused here, while every §8.10 remedy is still in the
     Kernel's hands, instead of at an approval that can no longer fit.
     """
-    _ended(world, boxes=40)
+    _ended(world, boxes=_SALES_JOINED_WHILE_ENDED + 5)
     _two_shares(world)
-    for index in range(35):
+    for index in range(_SALES_JOINED_WHILE_ENDED - 1):
         _sell(world, boxes=1, key=f"joined-{index}")
     _ok(_sell(world, boxes=1, key="joined-while-ended"))
-    _ok(_finalize(world, returns=[_return(actual=4)], cash=_cash(36 * 500)))
+    _ok(_finalize(world, returns=[_return(actual=5)], cash=_cash(_SALES_JOINED_WHILE_ENDED * 500)))
     _ok(_reopen(world, reason="the pool was split wrong"))
 
     denied = assert_is_error(
@@ -2182,7 +2193,9 @@ def test_a_sale_joined_while_reopened_pays_for_the_re_approval_it_brought(world:
     )
     assert "actions to finalize" in denied["message"], denied["message"]
     assert _stored_event(world["show_and_sells"], ENDED_EVENT)[ssm.STATUS_ATTRIBUTE] == ssm.STATUS_REOPENED
-    assert len(_rows(world["show_and_sells"], sm.SALE_ENTITY_TYPE)) == 36, "the refused sale wrote nothing"
+    assert len(_rows(world["show_and_sells"], sm.SALE_ENTITY_TYPE)) == _SALES_JOINED_WHILE_ENDED, (
+        "the refused sale wrote nothing"
+    )
 
 
 def test_a_boundary_event_reopens_then_recovers_by_releasing_a_later_claim(world: Dict[str, Any]) -> None:
@@ -2190,20 +2203,20 @@ def test_a_boundary_event_reopens_then_recovers_by_releasing_a_later_claim(world
 
     This event's first approval fits under the 90-action budget, and it does so while the
     Unit is already over-claimed, so one later event's stock claim is reduced to make
-    that fit. The Kernel reopens to correct its allocation, and the corrected approval
-    needs three more actions than the budget — the two it spends retiring the version it
-    replaces, plus the guard it now owes the later events whose stock this event is
-    taking. Nothing on this event is wrong, so nothing on it is given up: the Kernel
-    releases the later events' claims, which is §8.10's other lever, and the same
-    approval fits.
+    that fit. The Kernel reopens to correct its allocation, and the corrected approval no
+    longer fits — it pays for the version and the five credits it retires, and it owes a
+    guard to the later events whose stock the corrected allocation now takes. Nothing on
+    this event is wrong, so nothing on it is given up: the Kernel releases the later
+    events' claims, which is §8.10's other lever, and the same approval fits at 89.
     """
     from tests.unit.test_show_and_sell_finalization import LAST_EVENT, LATER_EVENT, _seed_allocation, _seed_event
     from tests.unit.test_show_and_sell_sales import FUTURE_END, FUTURE_START
 
     third_later = f"{CATALOG_ID}#prod-9"
     _ended(world, boxes=102, allocated=100)
-    _seed_signup(world["show_and_sells"], ENDED_EVENT, minutes=60, profile_id=A_SCOUT)
-    for index in range(35):
+    for index in range(_SCOUTS_AT_THE_BOUNDARY):
+        _seed_signup(world["show_and_sells"], ENDED_EVENT, minutes=60, profile_id=f"PROFILE#boundary-{index}")
+    for index in range(_SALES_AT_THE_BOUNDARY):
         _sell(world, boxes=1, key=f"boundary-{index}")
     _sell(world, boxes=1, we_owe=1, buyerName=_BUYER, key="boundary-owe")
     for later_id in (LATER_EVENT, third_later, LAST_EVENT):
@@ -2225,7 +2238,11 @@ def test_a_boundary_event_reopens_then_recovers_by_releasing_a_later_claim(world
             end_at=FUTURE_END,
         )
     first = _ok(
-        _finalize(world, returns=[_return(actual=0, reason="every box stayed in the trailer")], cash=_cash(37 * 500))
+        _finalize(
+            world,
+            returns=[_return(actual=0, reason="every box stayed in the trailer")],
+            cash=_cash((_SALES_AT_THE_BOUNDARY + 2) * 500),
+        )
     )
     assert [(m["productId"], int(m[inv.ASSIGNED_DELTA])) for m in _movements(world, inv.EVENT_AUTO_REDUCE)] == [
         (PRODUCT, -1)
@@ -2237,7 +2254,7 @@ def test_a_boundary_event_reopens_then_recovers_by_releasing_a_later_claim(world
         _finalize(
             world,
             returns=[_return(actual=0, reason="every box stayed in the trailer")],
-            cash=_cash(37 * 500),
+            cash=_cash((_SALES_AT_THE_BOUNDARY + 2) * 500),
             key="approve-2",
         ),
         "CONFLICT",
@@ -2267,18 +2284,20 @@ def test_a_boundary_event_reopens_then_recovers_by_releasing_a_later_claim(world
         _finalize(
             world,
             returns=[_return(actual=0, reason="every box stayed in the trailer")],
-            cash=_cash(37 * 500),
+            cash=_cash((_SALES_AT_THE_BOUNDARY + 2) * 500),
             key="approve-3",
         )
     )
 
     assert second["finalization"]["versionNumber"] == 2
     assert second["finalization"]["previousFinalizationId"] == str(first["finalization"]["finalizationId"])
-    assert _quantities(_allocation_of(world)) == (101, 36, 65, 0), "the corrected allocation is what approves"
-    assert len(_rows(world["show_and_sells"], sm.SALE_ENTITY_TYPE)) == 36, (
+    assert _quantities(_allocation_of(world)) == (101, _SALES_AT_THE_BOUNDARY + 1, 40, 0), (
+        "the corrected allocation is what approves"
+    )
+    assert len(_rows(world["show_and_sells"], sm.SALE_ENTITY_TYPE)) == _SALES_AT_THE_BOUNDARY + 1, (
         "the road back under the ceiling cost this event none of the sales it had taken"
     )
-    assert sum(int(row["amountCents"]) for row in second["scoutAllocations"]) == 37 * 500
+    assert sum(int(row["amountCents"]) for row in second["scoutAllocations"]) == (_SALES_AT_THE_BOUNDARY + 2) * 500
     later = [row for row in _allocation_rows(world, PRODUCT) if row.get("showAndSellId") != ENDED_EVENT]
     assert [int(row[inv.ALLOCATED_QTY]) for row in later] == [0, 0, 0], (
         "the later claims this event no longer needs are released"
@@ -2288,7 +2307,19 @@ def test_a_boundary_event_reopens_then_recovers_by_releasing_a_later_claim(world
 # --- §8.10: a reopened event's approval is measured against the plan it really writes --
 
 
-_SCOUTS_AT_THE_CEILING = 18
+#: Sales this event takes while ENDED. §8.10's preflight prices each at the one snapshot
+#: approval stages for it, so this is the count that lands the first approval on the
+#: 90-action budget and leaves the next sale no room to join.
+_SALES_JOINED_WHILE_ENDED = 77
+
+#: The same arithmetic for the boundary event that recovers by releasing later claims.
+#: The boundary event's order size: 60 sales and five confirmed Scouts put its first
+#: approval at 85 staged actions, and its re-approval at 91 once it owes a guard to the
+#: later events whose stock the corrected allocation takes.
+_SALES_AT_THE_BOUNDARY = 60
+_SCOUTS_AT_THE_BOUNDARY = 5
+
+_SCOUTS_AT_THE_CEILING = 20
 
 
 def _plan_sizes(world: Dict[str, Any], monkeypatch: Any) -> List[int]:
@@ -2305,19 +2336,19 @@ def _plan_sizes(world: Dict[str, Any], monkeypatch: Any) -> List[int]:
 
 
 def _approval_at_the_write_ceiling(world: Dict[str, Any]) -> Dict[str, Any]:
-    """An 18-Scout event across two Scout Campaigns, approved inside the real budget.
+    """The largest order §8.10 admits: one product, one mixed sale, 20 Scouts in 20 campaigns.
 
-    The plan is measured, not estimated: one product, one mixed sale with one We Owe
-    obligation, and confirmed work for 18 Scouts split across two Scout Campaigns (so two
+    One allocated product, one mixed sale with one We Owe obligation that no correction
+    touches, and confirmed work for 20 Scouts each in their own Scout Campaign (so 20
     scoped total rows) is what this event's first approval writes — and what its
-    re-approval writes again, plus the version and the 18 credits it retires.
+    re-approval writes again, plus the version and the 20 credits it retires.
     """
     from tests.unit.test_show_and_sell_sales import _seed_signup
 
     _ended(world, boxes=18, split="TIME_WORKED")
     for index in range(_SCOUTS_AT_THE_CEILING):
         _seed_signup(world["show_and_sells"], ENDED_EVENT, minutes=1, profile_id=f"PROFILE#ceiling-{index:02d}")
-    _split_scout_campaign(world)
+    _one_campaign_per_scout(world)
     _sell(world, boxes=9, we_owe=9, buyerName=_BUYER, key="ceiling-sale")
     return _ok(
         _finalize(
@@ -2326,11 +2357,11 @@ def _approval_at_the_write_ceiling(world: Dict[str, Any]) -> Dict[str, Any]:
     )
 
 
-def _split_scout_campaign(world: Dict[str, Any]) -> None:
-    """Move the second half of the roster into its own Scout Campaign: two scoped totals."""
+def _one_campaign_per_scout(world: Dict[str, Any]) -> None:
+    """Give every Scout on the roster their own Scout Campaign: one scoped total each."""
     signups = [row for row in _rows(world["show_and_sells"], ssm.ENTITY_TYPE_SIGNUP)]
-    for row in signups[len(signups) // 2 :]:
-        row[ssm.CAMPAIGN_ID_ATTRIBUTE] = "SC#ceiling-b"
+    for index, row in enumerate(signups):
+        row[ssm.CAMPAIGN_ID_ATTRIBUTE] = f"SC#ceiling-{index:02d}"
         world["show_and_sells"].put_item(Item=row)
 
 
@@ -2343,15 +2374,18 @@ def test_a_cash_only_correction_at_the_write_ceiling_publishes_a_second_version(
     suspended version goes SUPERSEDED with its original count readable by its own id, and
     the corrected count lands on the new one. The transaction is measured against the
     actions it really stages, so the ceiling this event sits at is the DynamoDB limit, not
-    an estimate's arithmetic.
+    an estimate's arithmetic — 69 actions at the first approval, 43 at the reopen, and 89
+    at the re-approval that retires the version and its twenty credits.
     """
     sizes = _plan_sizes(world, monkeypatch)
     first = _approval_at_the_write_ceiling(world)
     first_id = str(first["finalization"]["finalizationId"])
     first_plan = sizes[-1]
     assert first_plan <= uo.MAX_TRANSACTION_ACTIONS, "the first approval fits the real budget"
+    assert first_plan == 69, "measured: 3 + 4 + 1 sale + 20 work snapshots + 20 credits + 20 totals + 1 obligation"
 
     _ok(_reopen(world, reason="the till was counted twice"))
+    reopen_plan = sizes[-1]
     second = _ok(
         _finalize(
             world,
@@ -2361,11 +2395,11 @@ def test_a_cash_only_correction_at_the_write_ceiling_publishes_a_second_version(
         )
     )
     second_plan = sizes[-1]
+    assert reopen_plan == 43, "the reopen suspends the version and its 20 credits, and moves no stock"
 
     assert second_plan <= uo.MAX_TRANSACTION_ACTIONS, (
         f"a re-approval retires {first_plan} actions' worth of work and still fits: {second_plan}"
     )
-    print("MEASURED PLANS", first_plan, second_plan)
     assert second_plan > first_plan, "the second version pays for the version and credits it retires"
 
     second_id = str(second["finalization"]["finalizationId"])
@@ -2394,7 +2428,180 @@ def test_a_cash_only_correction_at_the_write_ceiling_publishes_a_second_version(
     assert len(fm.finalization_credit_rows(ENDED_EVENT, second_id)) == _SCOUTS_AT_THE_CEILING
 
     totals = _totals(world)
-    assert len(totals) == 2, "two Scout Campaigns, two scoped totals"
+    assert len(totals) == _SCOUTS_AT_THE_CEILING, "one Scout Campaign per Scout, one scoped total each"
     assert sum(int(row[fm.APPROVED_AMOUNT_CENTS_ATTRIBUTE]) for row in totals) == sum(
         int(row["amountCents"]) for row in second["scoutAllocations"]
     )
+
+
+# --- §8.7: the event's own version pin is what loses a source race ----------------
+
+
+class _StagedTransaction:
+    """Run a resolver for real and keep its ``TransactWriteItems`` without committing it.
+
+    The approval is stopped at its own DynamoDB call, so what races in the test is the
+    transaction the deployed resolver would have issued — pins, marker and all — rather
+    than a hand-written imitation of it.
+    """
+
+    def __init__(self, monkeypatch: Any) -> None:
+        self._armed = False
+        self._captured: Optional[List[Dict[str, Any]]] = None
+        original = botocore.client.BaseClient._make_api_call
+        harness = self
+
+        def intercept(client: Any, operation_name: str, params: Any) -> Any:
+            if harness._armed and operation_name == "TransactWriteItems":
+                harness._captured = [dict(item) for item in params.get("TransactItems", [])]
+                raise ClientError(
+                    {
+                        "Error": {
+                            "Code": "TransactionCanceledException",
+                            "Message": "staged for the race; nothing committed",
+                        }
+                    },
+                    operation_name,
+                )
+            return original(client, operation_name, params)
+
+        monkeypatch.setattr(botocore.client.BaseClient, "_make_api_call", intercept)
+
+    def stage(self, turn: Any) -> List[Dict[str, Any]]:
+        self._captured = None
+        self._armed = True
+        try:
+            turn()
+        finally:
+            self._armed = False
+        assert self._captured is not None, "the approval staged no transaction"
+        return self._captured
+
+
+def _staged_row_keys(plan: Sequence[Dict[str, Any]]) -> List[str]:
+    """Every sort key the staged transaction names, in the order it named them."""
+    keys: List[str] = []
+    for item in plan:
+        for shape in ("ConditionCheck", "Update", "Delete"):
+            row = item.get(shape)
+            if row is not None:
+                keys.append(str(row["Key"]["sk"]["S"]))
+                break
+        else:
+            keys.append(str(item["Put"]["Item"]["sk"]["S"]))
+    return keys
+
+
+def test_a_sale_corrected_while_the_approval_was_planned_cancels_the_publication(
+    world: Dict[str, Any], monkeypatch: Any
+) -> None:
+    """§8.7's source-mutation invariant, tested where spending it would be invisible.
+
+    The approval copies sale rows into immutable snapshots without pinning each sale's own
+    revision: §8.7 makes the event row's version the guard, because every writer that moves
+    a sale or a confirmed signup moves that version too, in the same transaction. This case
+    proves the guard bites: the approval plans against one answer, a correction commits
+    against the same event after that read, and the pinned event write cancels the whole
+    publication — no version row, no snapshot, no credit, no total, no marker.
+    """
+    _approved(world)
+    _ok(_reopen(world, reason="the buyer handed a box back"))
+    sale_id = str(_first_sale(world)[sm.SALE_ID_ATTRIBUTE])
+    staged = _StagedTransaction(monkeypatch)
+
+    plan = staged.stage(lambda: _finalize(world, returns=[_return(actual=0)], cash=_cash(6000), key="approve-race"))
+    assert not [key for key in _staged_row_keys(plan) if key.startswith("SALE#")], (
+        "the plan pins the event aggregate, not each sale row it copied"
+    )
+
+    _ok(_correct_sale(world, sale_id=sale_id, lines=[_line(PRODUCT, immediate=11, we_owe=0)], key="race-correction"))
+
+    with pytest.raises(ClientError) as caught:
+        get_dynamodb_client().transact_write_items(TransactItems=[dict(item) for item in plan])
+    response = caught.value.response
+    assert str(response["Error"]["Code"]) == "TransactionCanceledException"
+    reasons = list(response.get("CancellationReasons") or [])
+    failed = [
+        key
+        for (key, reason) in zip(_staged_row_keys(plan), reasons)
+        if "ConditionalCheckFailed" in str(reason.get("Code") or "")
+    ]
+    assert failed == [ssm.METADATA_SK], "the event row's version pin is the guard that lost the race"
+
+    event = _stored_event(world["show_and_sells"], ENDED_EVENT)
+    assert event[ssm.STATUS_ATTRIBUTE] == ssm.STATUS_REOPENED, "the cancelled approval left the event reopened"
+    assert [row[fm.STATUS_ATTRIBUTE] for row in _rows(world["show_and_sells"], fm.FINALIZATION_ENTITY_TYPE)] == [
+        fm.FINALIZATION_STATUS_SUSPENDED
+    ], "the cancelled approval published no version"
+    assert {
+        str(row[fm.FINALIZATION_ID_ATTRIBUTE]) for row in _rows(world["show_and_sells"], fm.SALE_SNAPSHOT_ENTITY_TYPE)
+    } == {str(event[ssm.LATEST_FINALIZATION_ID_ATTRIBUTE])}, "and it published no snapshot of its own"
+    assert int(_first_sale(world)[sm.REVISION_ATTRIBUTE]) == 2, "the correction that won the race is the answer"
+    assert len(fm.finalization_credit_rows(ENDED_EVENT, str(event[ssm.LATEST_FINALIZATION_ID_ATTRIBUTE]))) == 2, (
+        "the suspended version's credit is still the only credit on the event"
+    )
+
+    # The marker rode inside the cancelled transaction, so the refused key is not stranded:
+    # it re-plans against the answer that won the race and publishes.
+    second = _ok(
+        _finalize(
+            world,
+            returns=[_return(actual=1)],
+            cash=_cash(5500),
+            rounding=[_assign(A_SCOUT, 1)],
+            key="approve-race",
+        )
+    )
+    assert second["finalization"]["versionNumber"] == 2
+    assert second["finalization"]["cash"]["actualCashCents"] == 5500
+    assert _stored_event(world["show_and_sells"], ENDED_EVENT)[ssm.STATUS_ATTRIBUTE] == ssm.STATUS_FINALIZED
+
+
+def test_confirmed_work_moved_while_the_approval_was_planned_cancels_it_too(
+    world: Dict[str, Any], monkeypatch: Any
+) -> None:
+    """The same pin carries the signup half: a confirmed row cannot move under a plan.
+
+    Work confirmation stages its signup write and the event's ``version`` bump in one
+    transaction (§8.9), so the approval's work snapshot cannot be describing minutes that
+    no longer stand — and it pays no second condition per signup row for that guard.
+    """
+    _approved(world)
+    event = _stored_event(world["show_and_sells"], ENDED_EVENT)
+    _seed_slot(
+        world["show_and_sells"],
+        ENDED_EVENT,
+        _WORK_SLOT,
+        active=2,
+        start_at=str(event[ssm.START_AT_ATTRIBUTE]),
+        end_at=str(event[ssm.END_AT_ATTRIBUTE]),
+    )
+    _ok(_reopen(world, reason="one Scout's minutes were entered twice"))
+    staged = _StagedTransaction(monkeypatch)
+
+    plan = staged.stage(
+        lambda: _finalize(world, returns=[_return(actual=0)], cash=_cash(6000), key="approve-work-race")
+    )
+    assert not [key for key in _staged_row_keys(plan) if key.startswith("SIGNUP#")], (
+        "the plan pins the event aggregate, not each confirmed signup row"
+    )
+
+    _ok(_confirm_work(world, profile_id=A_SCOUT, minutes=200, key="race-work"))
+
+    with pytest.raises(ClientError) as caught:
+        get_dynamodb_client().transact_write_items(TransactItems=[dict(item) for item in plan])
+    response = caught.value.response
+    reasons = list(response.get("CancellationReasons") or [])
+    failed = [
+        key
+        for (key, reason) in zip(_staged_row_keys(plan), reasons)
+        if "ConditionalCheckFailed" in str(reason.get("Code") or "")
+    ]
+    assert str(response["Error"]["Code"]) == "TransactionCanceledException"
+    assert failed == [ssm.METADATA_SK], "the event row's version pin lost this race as well"
+    event = _stored_event(world["show_and_sells"], ENDED_EVENT)
+    assert event[ssm.STATUS_ATTRIBUTE] == ssm.STATUS_REOPENED
+    assert [row[fm.STATUS_ATTRIBUTE] for row in _rows(world["show_and_sells"], fm.FINALIZATION_ENTITY_TYPE)] == [
+        fm.FINALIZATION_STATUS_SUSPENDED
+    ]
+    assert int(_stored_signup_minutes(world, A_SCOUT)) == 200, "the confirmation that won the race is the answer"

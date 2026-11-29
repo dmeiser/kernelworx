@@ -106,19 +106,22 @@ FINALIZATION_ACTIONS_PER_ALLOCATED_PRODUCT = 4
 #: work-confirmation resolvers own the two counts; this module owns the arithmetic, so the
 #: preflight a Kernel is refused by and the budget finalization is planned against are one
 #: formula rather than two that happen to agree today.
-#: One confirmed signup costs two actions at approval: the immutable work snapshot
-#: and the version condition that pins the signup it copied. Pricing it at one lets
-#: a work confirmation admit an event that approval then refuses at the ceiling.
-FINALIZATION_ACTIONS_PER_CONFIRMED_SIGNUP = 2
+#: One confirmed signup costs one action at approval: the immutable work snapshot.
+#: The signup row it copied is not pinned by its own condition — §8.7 states that every
+#: source mutation increments the event version, and the signup, cancellation, slot-move
+#: and work-confirmation writes all do so in the transaction that moves the row, so the
+#: event row's version pin at approval is what loses that race. Pricing the pin again
+#: here would charge the ceiling for a guard the aggregate write already carries.
+FINALIZATION_ACTIONS_PER_CONFIRMED_SIGNUP = 1
 FINALIZATION_ACTIONS_PER_PARTICIPATING_SCOUT = 2
 #: §9's ``O`` term: each We Owe row is condition-checked so a frozen answer cannot
 #: describe an obligation that was fulfilled or cancelled while approval was planned.
 FINALIZATION_ACTIONS_PER_WE_OWE_OBLIGATION = 1
-#: §9's ``S`` term: each ACTIVE sale costs two actions at approval, not one — an
-#: immutable sale snapshot and the version condition that pins the sale it copied.
-#: Pricing a sale at one action lets the assignment preflight admit a batch that
-#: finalization then refuses at the 90-action ceiling.
-FINALIZATION_ACTIONS_PER_SALE = 2
+#: §9's ``S`` term: each ACTIVE sale costs one action at approval — the immutable sale
+#: snapshot. As with confirmed work, the sale's own version condition is not staged:
+#: the create, correct and void writes each bump the event version beside the sale row
+#: (§8.4, §8.7), so the event pin at approval already refuses a plan whose sale moved.
+FINALIZATION_ACTIONS_PER_SALE = 1
 # A re-finalization retires the suspended version AND every credit that version
 # published, on top of publishing the new ones the estimate already counts (§5.3.3).
 RE_FINALIZATION_ACTIONS_PER_VERSION = 1
@@ -648,10 +651,11 @@ def minimum_finalization_action_count(
 
     The source terms are supplied by the callers that move them, because they are domain
     facts rather than allocation arithmetic: ``confirmed_work_rows`` is the signups whose
-    work a Kernel confirmed (each becomes a work snapshot AND its source version check),
-    ``participating_scouts`` is the distinct Scouts the event counts (each becomes a credit
-    record and a Scout-total projection), ``sale_count`` is the active sales the event must
-    snapshot (a sale snapshot and its version condition — §9's ``S``), and ``we_owe_count``
+    work a Kernel confirmed (each becomes one work snapshot; §8.7's event version pin is
+    what refuses a plan whose signup moved), ``participating_scouts`` is the distinct
+    Scouts the event counts (each becomes a credit record and a Scout-total projection),
+    ``sale_count`` is the active sales the event must snapshot (one snapshot each — §9's
+    ``S``), and ``we_owe_count``
     is every obligation finalization must condition-check, including rows the pending write
     creates. All default to zero, which is what a mutation that only adds stock may assume.
     ``re_approval_credit_count`` is the same kind of fact: omitted for an event whose

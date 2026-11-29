@@ -8386,34 +8386,26 @@ def _stage_documents(
         plan.add(*_put_new_row(tables.show_and_sells.table_name, snapshot))
 
 
-def _stage_source_checks(
-    plan: Any,
-    event_id: str,
-    active_sales: Sequence[Mapping[str, Any]],
-    obligations: Sequence[Mapping[str, Any]],
-) -> None:
-    """Pin every source the snapshots copied, so no frozen answer describes a moved row."""
-    for sale in active_sales:
-        plan.add(
-            *_version_check(
-                tables.show_and_sells.table_name,
-                show_and_sell_sale_models.sale_key(event_id, str(sale[show_and_sell_sale_models.SALE_ID_ATTRIBUTE])),
-                int(sale[show_and_sell_sale_models.REVISION_ATTRIBUTE]),
-                attribute=show_and_sell_sale_models.REVISION_ATTRIBUTE,
-            )
-        )
-    for signup in show_and_sell_models.event_signup_rows(event_id):
-        if (
-            str(signup.get(show_and_sell_models.STATUS_ATTRIBUTE)) == show_and_sell_models.SIGNUP_ACTIVE
-            and int(signup.get(show_and_sell_models.ACTUAL_MINUTES_ATTRIBUTE) or 0) > 0
-        ):
-            plan.add(
-                *_version_check(
-                    tables.show_and_sells.table_name,
-                    {"pk": str(signup["pk"]), "sk": str(signup["sk"])},
-                    int(signup["version"]),
-                )
-            )
+def _stage_source_checks(plan: Any, obligations: Sequence[Mapping[str, Any]]) -> None:
+    """Pin the sources whose row the approval does NOT write beside the event.
+
+    The frozen snapshots describe sale rows, confirmed work and obligations, and any of
+    them moving while the plan is built must cancel the publication. §8.7 settles the
+    first two: "every source mutation increments the event version", and the audit of the
+    writers holds — a sale create/correct/void stages its ``version`` bump beside the sale
+    row it writes, and signup, cancellation, slot-move and work-confirmation each stage a
+    conditional ``version`` bump beside the signup they touch. So the event row's version
+    pin on this same transaction is the guard for sales and work: a source that moved
+    leaves the event one version ahead, the event write's condition fails, and DynamoDB
+    cancels the whole transaction — no snapshot, credit or total publishes against a moved
+    answer. Keeping a per-row condition for each would spend 21 actions of the 90-action
+    budget re-stating it, and an event at the ceiling (§8.10) would then have no approval
+    at all.
+
+    We Owe obligations are different: an external-Council fulfillment or reversal writes
+    the obligation row without touching the event, so each obligation this approval
+    conditions on keeps its own version check.
+    """
     for obligation in obligations:
         plan.add(
             *_version_check(
@@ -8612,10 +8604,9 @@ def _finalize_show_and_sell(event: Dict[str, Any], caller_id: str) -> Dict[str, 
 
     A reopened event takes the same mutation (§5.3.3): the version the reopen suspended
     is superseded, its credits are retired, and only the net difference between that
-    version's settlement and this one moves stock, allocations and later events. The one
-    exception is §8.10's recovery: when the event cannot afford a second version at all
-    and nothing but the till count changed, the suspended version is restored with the
-    corrected count instead of a new version being published.
+    version's settlement and this one moves stock, allocations and later events. It
+    publishes a NEW version either way — an approval never rewrites the answers an earlier
+    version already published, and §8.10's budget leaves no exception to that.
     """
     log = get_logger(__name__)
     payload = _require_input(event)
@@ -8710,7 +8701,7 @@ def _finalize_show_and_sell(event: Dict[str, Any], caller_id: str) -> Dict[str, 
     if re_finalizing:
         _stage_superseded_version(plan, event_id, prior_version, now_iso)
     _stage_documents(plan, finalization, sale_snapshots, work_snapshots)
-    _stage_source_checks(plan, event_id, active_sales, _obligations_to_pin(obligations, obligation_updates))
+    _stage_source_checks(plan, _obligations_to_pin(obligations, obligation_updates))
     _stage_finalization_products(
         plan=plan,
         re_finalizing=re_finalizing,
