@@ -614,6 +614,41 @@ def expected_return_qty(allocated_qty: Any, sold_qty: Any) -> int:
     return allocated - sold
 
 
+def _validate_stock_adjustment_link(
+    *,
+    product_id: Any,
+    variance: int,
+    prior_variance: int,
+    informational_variance: bool,
+    movement_id: Optional[str],
+    line_reason: Optional[str],
+) -> None:
+    """FIN-03's three rules over one return line (INV-02, INV-03).
+
+    A line whose arithmetic says a count varied — this version's own variance, or the
+    variance of the version it is correcting — may only change stock through a linked
+    stock-only adjustment, and that adjustment has to be explained. A line with no
+    variance on either side may not link one: the link would claim a stock move with
+    nothing behind it. And a link with no reason is a movement the audit cannot read.
+    """
+    varied = variance != 0 or prior_variance != 0
+    if not informational_variance and movement_id is None and varied:
+        _refuse(
+            RETURN_VARIANCE_UNADJUSTED,
+            "a return variance changes stock only through a linked stock-only adjustment with a reason (FIN-03)",
+            productId=product_id,
+            varianceQty=variance,
+        )
+    if (movement_id is not None or line_reason is not None) and not varied:
+        _refuse(
+            STOCK_ADJUSTMENT_WITHOUT_VARIANCE,
+            "a stock-only adjustment requires a nonzero return variance",
+            productId=product_id,
+        )
+    if movement_id is not None and line_reason is None:
+        raise _invalid(REASON_ATTRIBUTE, "is required with a stock-only adjustment (INV-03)")
+
+
 def build_return_line_row(
     *,
     show_and_sell_id: str,
@@ -625,16 +660,22 @@ def build_return_line_row(
     reconciliation_movement_id: Any = None,
     reason: Any = None,
     informational_variance: bool = False,
+    prior_variance_qty: Any = 0,
 ) -> Dict[str, Any]:
     """One immutable ``FINALIZATION#<id>#RETURN#<product>`` line (§5.16, §6.4).
 
     ``varianceQty`` and ``netStockEffectQty`` are derived, never supplied: variance is
-    ``actual - expected`` (informational on a re-finalization version, where the stock
-    delta is computed against the previous approved baseline by §5.3 instead), and the
-    net physical effect the version had on the Unit is ``actual - allocated``. A first
-    version's variance may only change stock through the linked stock-only adjustment
-    (FIN-03, INV-02/INV-03): variance without one is refused, and an adjustment linked
-    where the arithmetic says nothing moved is refused too.
+    ``actual - expected``, and the net physical effect the version had on the Unit is
+    ``actual - allocated``. A version's variance may only change stock through the linked
+    stock-only adjustment (FIN-03, INV-02/INV-03): variance without one is refused, and an
+    adjustment linked where the arithmetic says nothing moved is refused too.
+
+    ``prior_variance_qty`` is that rule's one re-finalization concession: the version being
+    superseded recorded a variance for this product, and correcting the count that
+    recorded it reverses a stock move that version made. A reversal moves stock with this
+    version's own variance at zero, so the baseline variance counts as the variance the
+    adjustment answers to. It is zero for a first version, which is why the first
+    version's rule reads unchanged.
     """
     allocated = inventory_models.normalize_quantity(allocated_qty, ALLOCATED_QTY_ATTRIBUTE)
     expected = inventory_models.normalize_quantity(expected_qty, EXPECTED_QTY_ATTRIBUTE)
@@ -645,21 +686,14 @@ def build_return_line_row(
         reconciliation_movement_id, RECONCILIATION_MOVEMENT_ID_ATTRIBUTE, MAX_ID_LENGTH
     )
     line_reason = normalize_optional_text(reason, REASON_ATTRIBUTE, MAX_SALE_REASON_LENGTH)
-    if variance != 0 and not informational_variance and movement_id is None:
-        _refuse(
-            RETURN_VARIANCE_UNADJUSTED,
-            "a return variance changes stock only through a linked stock-only adjustment with a reason (FIN-03)",
-            productId=product_id,
-            varianceQty=variance,
-        )
-    if (movement_id is not None or line_reason is not None) and variance == 0:
-        _refuse(
-            STOCK_ADJUSTMENT_WITHOUT_VARIANCE,
-            "a stock-only adjustment requires a nonzero return variance",
-            productId=product_id,
-        )
-    if movement_id is not None and line_reason is None:
-        raise _invalid(REASON_ATTRIBUTE, "is required with a stock-only adjustment (INV-03)")
+    _validate_stock_adjustment_link(
+        product_id=product_id,
+        variance=variance,
+        prior_variance=int(prior_variance_qty),
+        informational_variance=informational_variance,
+        movement_id=movement_id,
+        line_reason=line_reason,
+    )
     return {
         "pk": show_and_sell_pk(show_and_sell_id),
         "sk": return_line_sk(finalization_id, product_id),

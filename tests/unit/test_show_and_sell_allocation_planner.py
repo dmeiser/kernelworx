@@ -610,12 +610,14 @@ def test_an_event_that_could_no_longer_finalize_is_refused_within_the_same_budge
 def test_a_reopened_event_is_priced_with_the_version_and_credits_it_must_retire() -> None:
     """§5.3.3: a re-approval retires the suspended version and each of its credits.
 
-    The estimate is what every source mutation is checked against the preflight estimate of, so a draft saved
+    The estimate is the number every source mutation is checked against, so a draft saved
     under a suspended version has to pay for the supersede writes its own approval owes.
-    Two credits means two extra credit writes PLUS the version row: one more than the
-    first approval, because the retired version is written but never re-published.
+    ``None`` means there is no version to retire; ``0`` means a version that paid nobody,
+    which is still a row to write — the difference that decides whether a boundary event
+    can be reopened at all.
     """
-    assert am.minimum_finalization_action_count(21, re_approval_credit_count=0) == 87
+    assert am.minimum_finalization_action_count(21, re_approval_credit_count=None) == 87
+    assert am.minimum_finalization_action_count(21, re_approval_credit_count=0) == 88
     assert am.minimum_finalization_action_count(21, re_approval_credit_count=1) == 89
     assert am.minimum_finalization_action_count(21, re_approval_credit_count=2) == 90
     assert am.minimum_finalization_action_count(21, re_approval_credit_count=3) == 91

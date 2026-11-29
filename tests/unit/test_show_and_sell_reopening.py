@@ -1543,17 +1543,48 @@ def test_a_listed_product_with_no_draft_and_no_allocation_answers_zero(world: Di
     assert _adjustments(world) == []
 
 
-def test_a_saved_target_below_what_the_drafts_sold_cannot_shrink_the_event_below_its_sales(
-    world: Dict[str, Any],
-) -> None:
-    """A target under the sold quantity is a Kernel error; the approval keeps the sold floor."""
+def test_a_saved_target_below_what_the_drafts_sold_refuses_the_approval(world: Dict[str, Any]) -> None:
+    """A saved target is a cap, not a floor: the approval cannot quietly sell past it."""
     _approved(world)
     _ok(_reopen(world))
     _ok(_assign_target(world, [{"productId": PRODUCT, "quantity": 11}], key="target-11"))
-    second = _ok(_finalize(world, returns=[_return(actual=0)], cash=_cash(6000), key="approve-2"))
+
+    refused = assert_is_error(
+        _finalize(world, returns=[_return(actual=1)], cash=_cash(6000), key="approve-2"), "CONFLICT"
+    )
+    assert "sell 12" in refused["message"] and "holds 11" in refused["message"], refused["message"]
+    assert _quantities(_allocation_of(world)) == (12, 12, 0, 0), "the refusal writes nothing"
+
+    _ok(_assign_target(world, [{"productId": PRODUCT, "quantity": 12}], key="target-12"))
+    second = _ok(_finalize(world, returns=[_return(actual=0)], cash=_cash(6000), key="approve-3"))
     line = _line_for(world, str(second["finalization"]["finalizationId"]), PRODUCT)
     assert (line[fm.ALLOCATED_QTY_ATTRIBUTE], line[fm.EXPECTED_QTY_ATTRIBUTE]) == (12, 0)
     assert _quantities(_allocation_of(world)) == (12, 12, 0, 0)
+
+
+def test_an_approval_consumes_the_targets_it_published(world: Dict[str, Any]) -> None:
+    """A target belongs to the version that approves it; the next reopen starts from the row.
+
+    Without this, a second reopen would inherit the first one's saved draft and the
+    Kernel's corrected sale set would be capped — or authorized — by a number that has
+    been published and settled already.
+    """
+    _approved(world)
+    _ok(_reopen(world))
+    _ok(_assign_target(world, [{"productId": PRODUCT, "quantity": 14}], key="target-14"))
+    _ok(_finalize(world, returns=[_return(actual=2)], cash=_cash(6000), key="approve-2"))
+
+    published = _stored_event(world["show_and_sells"], ENDED_EVENT)
+    assert ssm.ALLOCATION_DRAFT_ATTRIBUTE not in published, "the drafts were consumed by the approval"
+    assert _quantities(_allocation_of(world)) == (14, 12, 2, 0)
+
+    _ok(_reopen(world, reason="the count needs one more pass", key="reopen-2"))
+    _ok(_new_sale(world, [_line(PRODUCT, immediate=3, we_owe=0)], key="third-sale"))
+    refused = assert_is_error(
+        _finalize(world, returns=[_return(actual=2)], cash=_cash(7500), key="approve-3"),
+        "CONFLICT",
+    )
+    assert "sell 15" in refused["message"] and "holds 14" in refused["message"], refused["message"]
 
 
 def test_a_returned_box_of_a_product_with_no_stock_row_creates_that_row(world: Dict[str, Any]) -> None:
@@ -1561,6 +1592,7 @@ def test_a_returned_box_of_a_product_with_no_stock_row_creates_that_row(world: D
     _approved(world)
     _ok(_reopen(world))
     assert _balance_row(world, OTHER_PRODUCT) is None
+    product_balance_version = int(_balance_row(world, PRODUCT)[inv.VERSION_ATTRIBUTE])
     _ok(
         _correct_sale(
             world,
@@ -1591,6 +1623,13 @@ def test_a_returned_box_of_a_product_with_no_stock_row_creates_that_row(world: D
         (str(m["productId"]), int(m[inv.KERNEL_PHYSICAL_DELTA]))
         for m in sorted(_adjustments(world), key=lambda row: str(row["productId"]))
     ] == [(PRODUCT, 2), (OTHER_PRODUCT, 1)]
+    by_product = {str(m["productId"]): m for m in _adjustments(world)}
+    assert int(by_product[OTHER_PRODUCT][inv.INVENTORY_VERSION_ATTRIBUTE]) == 1, (
+        "the movement names version 1 — the row this approval created — not a version it never held"
+    )
+    assert int(by_product[PRODUCT][inv.INVENTORY_VERSION_ATTRIBUTE]) == product_balance_version + 1, (
+        "and for an updated row it names the version that update produced"
+    )
     assert _physical_of(world) == 2
     assert len(fm.finalization_return_line_rows(ENDED_EVENT, str(second["finalization"]["finalizationId"]))) == 2
 
@@ -1600,8 +1639,10 @@ def test_a_reopened_event_is_priced_with_the_re_approval_it_is_about_to_commit(w
     _approved(world)
     estimate = uo._re_approval_credit_count(_stored_event(world["show_and_sells"], ENDED_EVENT))
     _ok(_reopen(world))
-    assert estimate == 0, "a FINALIZED event has no version to retire"
-    assert uo._re_approval_credit_count(_stored_event(world["show_and_sells"], ENDED_EVENT)) == 2
+    assert estimate is None, "a FINALIZED event prices its approval as a first approval"
+    assert uo._re_approval_credit_count(_stored_event(world["show_and_sells"], ENDED_EVENT)) == 2, (
+        "a reopened event is priced with the version and the credits its approval retires"
+    )
 
 
 # --- §5.3.3 + §8.7: a freed reservation is stock a later event can keep --------------
@@ -1736,9 +1777,11 @@ def test_a_sale_added_while_reopened_is_validated_when_the_version_is_approved(w
         "no variance, so no stock-only adjustment to name"
     )
     later = [row for row in _allocation_rows(world, OTHER_PRODUCT) if row.get("showAndSellId") == LATER_EVENT]
-    assert [int(row[inv.ALLOCATED_QTY]) for row in later] == [4], "the new sale's box comes out of the later claim"
+    assert [int(row[inv.ALLOCATED_QTY]) for row in later] == [5], (
+        "only the box this approval took is this approval's to cut; the later claim was already one short"
+    )
     assert [(m["productId"], int(m[inv.ASSIGNED_DELTA])) for m in _movements(world, inv.EVENT_AUTO_REDUCE)] == [
-        (OTHER_PRODUCT, -2)
+        (OTHER_PRODUCT, -1)
     ]
     assert len(fm.finalization_sale_snapshot_rows(ENDED_EVENT, second_id)) == 2, "both sales are this version's inputs"
     assert sum(int(row["amountCents"]) for row in second["scoutAllocations"]) == 6500
@@ -1764,66 +1807,127 @@ def test_a_sale_added_while_reopened_cannot_sell_past_the_stock_a_new_product_ho
     assert _allocation_rows(world, OTHER_PRODUCT) == []
 
 
-# --- §8.10: an event at the write ceiling still has a road back to APPROVED ----------
+# --- §8.7: only the shortage a re-approval causes is a re-approval's to cut ----------
 
 
-def test_a_boundary_event_reopens_then_recovers_by_shrinking_its_write_set(world: Dict[str, Any]) -> None:
-    """Reopen never strands an approved event: the ceiling bites at approval, where the levers are open.
+def test_a_re_approval_that_moves_no_stock_leaves_a_later_shortage_it_did_not_cause(
+    world: Dict[str, Any],
+) -> None:
+    """An unchanged re-approval writes zero deltas, so it cuts nothing — not an old shortfall.
 
-    This event's first approval fits the 90-action budget exactly. Its re-approval needs
-    two more, because it also retires the suspended version and that version's credit, so
-    it is refused whole. §8.10's remedy — void a sale — is a draft operation a REOPENED
-    event accepts, which is the road back: pay the actions back, approve again.
+    The later event here was already holding one box more than the Unit could fund before
+    this event was ever touched. The re-approval's own delta is zero, so the earlier
+    version's shortage stays exactly where the earlier approval left it: re-finalization
+    settles the change this version made, and the audit trail for the old shortfall is the
+    movement that old version already wrote.
     """
-    from tests.unit.test_show_and_sell_finalization import LAST_EVENT, LATER_EVENT, _seed_allocation, _seed_event
+    from tests.unit.test_show_and_sell_finalization import LATER_EVENT, _seed_allocation, _seed_event
     from tests.unit.test_show_and_sell_sales import FUTURE_END, FUTURE_START
 
-    _ended(world, boxes=100, allocated=100)
-    _seed_signup(world["show_and_sells"], ENDED_EVENT, minutes=60, profile_id=A_SCOUT)
-    for index in range(37):
-        _sell(world, boxes=1, key=f"boundary-{index}")
-    _sell(world, boxes=1, we_owe=1, buyerName=_BUYER, key="boundary-owe")
-    for later_id in (LATER_EVENT, LAST_EVENT):
-        _seed_event(
-            world["show_and_sells"],
-            later_id,
-            start_at=FUTURE_START,
-            end_at=FUTURE_END,
-            product_ids=[PRODUCT],
-            version=1,
-        )
-        _seed_allocation(world["inventory"], later_id, PRODUCT, allocated=1, start_at=FUTURE_START, end_at=FUTURE_END)
+    _approved(world)
+    _seed_balance(world["inventory"], OTHER_PRODUCT, physical=8)
+    _seed_event(
+        world["show_and_sells"],
+        LATER_EVENT,
+        start_at=FUTURE_START,
+        end_at=FUTURE_END,
+        product_ids=[OTHER_PRODUCT],
+        version=1,
+    )
+    _seed_allocation(world["inventory"], LATER_EVENT, OTHER_PRODUCT, allocated=9, sold=0)
+    before = int(_stored_event(world["show_and_sells"], LATER_EVENT)[ssm.VERSION_ATTRIBUTE])
+
+    _ok(_reopen(world))
+    _ok(_finalize(world, returns=[_return(actual=0)], cash=_cash(6000), key="approve-2"))
+
+    assert _movements(world, inv.EVENT_AUTO_REDUCE) == [], "zero delta takes nothing from a later event"
+    later = [row for row in _allocation_rows(world, OTHER_PRODUCT) if row.get("showAndSellId") == LATER_EVENT]
+    assert [int(row[inv.ALLOCATED_QTY]) for row in later] == [9]
+    assert int(_stored_event(world["show_and_sells"], LATER_EVENT)[ssm.VERSION_ATTRIBUTE]) == before
+
+
+# --- FIN-03: a re-count that reverses a recorded variance is a linked adjustment ------
+
+
+def test_a_recount_that_undoes_a_recorded_variance_moves_stock_back_with_a_link(world: Dict[str, Any]) -> None:
+    """The first version adjusted stock for a variance; correcting that count is the mirror image.
+
+    The new version's own variance is zero — the count is right now — but a box leaves
+    the shelf to undo the adjustment the retired version made. Classified against this
+    version alone it would look like an unexplained stock move; classified against the
+    baseline it corrects, it is a stock-only adjustment, and FIN-03 wants its reason and
+    its movement link.
+    """
+    _ended(world, boxes=12, split="TIME_WORKED")
+    _two_shares(world)
+    _sell(world, boxes=12, key="link-sale")
     first = _ok(
-        _finalize(world, returns=[_return(actual=61, reason="one box stayed in the trailer")], cash=_cash(39 * 500))
+        _finalize(
+            world,
+            returns=[_return(actual=1, reason="one box never made it to the table")],
+            cash=_cash(6000),
+            key="approve-1",
+        )
     )
+    first_line = _line_for(world, str(first["finalization"]["finalizationId"]), PRODUCT)
+    assert first_line[fm.VARIANCE_QTY_ATTRIBUTE] == 1, "the first version's variance moved stock"
 
-    _ok(_reopen(world, reason="one return line was miscounted"))
-    denied = assert_is_error(
-        _finalize(world, returns=[_return(actual=61)], cash=_cash(39 * 500), key="approve-2"),
-        "CONFLICT",
+    _ok(_reopen(world, reason="the box was on the table after all"))
+    refused = assert_is_error(
+        _finalize(world, returns=[_return(actual=0)], cash=_cash(6000), key="approve-2"), "INVALID_INPUT"
     )
-    assert "too large" in denied["message"], denied["message"]
-    assert _stored_event(world["show_and_sells"], ENDED_EVENT)[ssm.STATUS_ATTRIBUTE] == ssm.STATUS_REOPENED
-    assert [row[fm.STATUS_ATTRIBUTE] for row in _rows(world["show_and_sells"], fm.FINALIZATION_ENTITY_TYPE)] == [
-        fm.FINALIZATION_STATUS_SUSPENDED
-    ], "the ceiling is enforced before a single write, so the suspended version is intact"
+    assert "stock-only adjustment" in refused["message"], refused["message"]
 
-    victim = sorted(
-        _rows(world["show_and_sells"], sm.SALE_ENTITY_TYPE), key=lambda row: str(row[sm.SALE_ID_ATTRIBUTE])
-    )[0]
-    _ok(_void_sale(world, sale_id=str(victim[sm.SALE_ID_ATTRIBUTE]), key="void-one"))
     second = _ok(
         _finalize(
             world,
-            returns=[_return(actual=61, reason="the recount found one box still in the trailer")],
-            cash=_cash(38 * 500),
+            returns=[_return(actual=0, reason="the recount found the box on the table")],
+            cash=_cash(6000),
             key="approve-3",
         )
     )
+    line = _line_for(world, str(second["finalization"]["finalizationId"]), PRODUCT)
+    adjustments = [m for m in _movements(world) if m.get("movementType") == inv.EVENT_RE_FINALIZE_ADJUST]
+    assert line[fm.VARIANCE_QTY_ATTRIBUTE] == 0, "this version's own count is clean"
+    assert line[fm.REASON_ATTRIBUTE] == "the recount found the box on the table"
+    assert line[fm.RECONCILIATION_MOVEMENT_ID_ATTRIBUTE] in {str(m["movementId"]) for m in adjustments}
+    assert [(m["productId"], int(m[inv.KERNEL_PHYSICAL_DELTA])) for m in adjustments] == [(PRODUCT, -1)]
 
-    assert second["finalization"]["versionNumber"] == 2
-    assert second["finalization"]["previousFinalizationId"] == str(first["finalization"]["finalizationId"])
-    assert sum(int(row["amountCents"]) for row in second["scoutAllocations"]) == 38 * 500
+
+# --- §5.18: the movement names the balance version its own write produced -------------
+
+
+def test_a_re_approval_moving_stock_names_the_balance_version_that_write_produced(
+    world: Dict[str, Any],
+) -> None:
+    """An update write produces the next version, an insert produces 1, a bare check produces none.
+
+    The movement is the audit record of the balance row, so the version it carries has to
+    be the one that row held after this write — not the one this request read, which
+    points at the state before the movement, and which does not exist at all for a row
+    this approval created.
+    """
+    _approved(world)
+    _ok(_reopen(world))
+    balance = _balance_row(world, PRODUCT)
+    assert balance is not None
+    read_version = int(balance[inv.VERSION_ATTRIBUTE])
+
+    _ok(_assign_target(world, [{"productId": PRODUCT, "quantity": 14}], key="target-14"))
+    second = _ok(_finalize(world, returns=[_return(actual=2)], cash=_cash(6000), key="approve-2"))
+
+    adjustments = [m for m in _movements(world) if m.get("movementType") == inv.EVENT_RE_FINALIZE_ADJUST]
+    assert [(m["productId"], int(m[inv.KERNEL_PHYSICAL_DELTA]), int(m[inv.ASSIGNED_DELTA])) for m in adjustments] == [
+        (PRODUCT, 0, -2)
+    ], "the target moved; the shelf did not"
+    assert [m.get(inv.INVENTORY_VERSION_ATTRIBUTE) for m in adjustments] == [None], (
+        "a version-check-only balance write has no new version to name"
+    )
+    assert int(_balance_row(world, PRODUCT)[inv.VERSION_ATTRIBUTE]) == read_version
+    assert int(second["finalization"]["versionNumber"]) == 2
+
+
+# --- §8.10: an event at the write ceiling still has a road back to APPROVED ----------
 
 
 def test_a_sale_joined_while_reopened_pays_for_the_re_approval_it_brought(world: Dict[str, Any]) -> None:
@@ -1855,3 +1959,102 @@ def test_a_sale_joined_while_reopened_pays_for_the_re_approval_it_brought(world:
     assert "actions to finalize" in denied["message"], denied["message"]
     assert _stored_event(world["show_and_sells"], ENDED_EVENT)[ssm.STATUS_ATTRIBUTE] == ssm.STATUS_REOPENED
     assert len(_rows(world["show_and_sells"], sm.SALE_ENTITY_TYPE)) == 36, "the refused sale wrote nothing"
+
+def test_a_boundary_event_reopens_then_recovers_by_releasing_a_later_claim(world: Dict[str, Any]) -> None:
+    """Reopen never strands an approved event: the ceiling bites at approval, where a lever exists.
+
+    This event's first approval fits under the 90-action budget, and it does so while the
+    Unit is already over-claimed, so one later event's stock claim is reduced to make
+    that fit. The Kernel reopens to correct its allocation, and the corrected approval
+    needs three more actions than the budget — the two it spends retiring the version it
+    replaces, plus the guard it now owes the later events whose stock this event is
+    taking. Nothing on this event is wrong, so nothing on it is given up: the Kernel
+    releases the later events' claims, which is §8.10's other lever, and the same
+    approval fits.
+    """
+    from tests.unit.test_show_and_sell_finalization import LAST_EVENT, LATER_EVENT, _seed_allocation, _seed_event
+    from tests.unit.test_show_and_sell_sales import FUTURE_END, FUTURE_START
+
+    third_later = f"{CATALOG_ID}#prod-9"
+    _ended(world, boxes=102, allocated=100)
+    _seed_signup(world["show_and_sells"], ENDED_EVENT, minutes=60, profile_id=A_SCOUT)
+    for index in range(35):
+        _sell(world, boxes=1, key=f"boundary-{index}")
+    _sell(world, boxes=1, we_owe=1, buyerName=_BUYER, key="boundary-owe")
+    for later_id in (LATER_EVENT, third_later, LAST_EVENT):
+        _seed_event(
+            world["show_and_sells"],
+            later_id,
+            start_at=FUTURE_START,
+            end_at=FUTURE_END,
+            product_ids=[PRODUCT],
+            version=1,
+        )
+        _seed_allocation(
+            world["inventory"],
+            later_id,
+            PRODUCT,
+            allocated=1,
+            sold=0,
+            start_at=FUTURE_START,
+            end_at=FUTURE_END,
+        )
+    first = _ok(
+        _finalize(world, returns=[_return(actual=0, reason="every box stayed in the trailer")], cash=_cash(37 * 500))
+    )
+    assert [(m["productId"], int(m[inv.ASSIGNED_DELTA])) for m in _movements(world, inv.EVENT_AUTO_REDUCE)] == [
+        (PRODUCT, -1)
+    ], "the first approval already had to take a later event's box to fit"
+
+    _ok(_reopen(world, reason="the allocation was one box short of what the drafts sold"))
+    _ok(_assign_target(world, [{"productId": PRODUCT, "quantity": 101}], key="target-101"))
+    denied = assert_is_error(
+        _finalize(
+            world,
+            returns=[_return(actual=0, reason="every box stayed in the trailer")],
+            cash=_cash(37 * 500),
+            key="approve-2",
+        ),
+        "CONFLICT",
+    )
+    assert "too large" in denied["message"], denied["message"]
+    assert _stored_event(world["show_and_sells"], ENDED_EVENT)[ssm.STATUS_ATTRIBUTE] == ssm.STATUS_REOPENED
+    assert [row[fm.STATUS_ATTRIBUTE] for row in _rows(world["show_and_sells"], fm.FINALIZATION_ENTITY_TYPE)] == [
+        fm.FINALIZATION_STATUS_SUSPENDED
+    ], "the ceiling is enforced before a single write, so the suspended version is intact"
+
+    for later_id in (LATER_EVENT, third_later, LAST_EVENT):
+        _ok(
+            _call(
+                uo.ASSIGN_SHOW_AND_SELL_INVENTORY_FIELD,
+                {
+                    "showAndSellId": later_id,
+                    "items": [{"productId": PRODUCT, "quantity": 0}],
+                    "version": {
+                        "expectedVersion": int(_stored_event(world["show_and_sells"], later_id)[ssm.VERSION_ATTRIBUTE])
+                    },
+                    "idempotency": {"idempotencyKey": f"release-{later_id}"},
+                },
+            )
+        )
+
+    second = _ok(
+        _finalize(
+            world,
+            returns=[_return(actual=0, reason="every box stayed in the trailer")],
+            cash=_cash(37 * 500),
+            key="approve-3",
+        )
+    )
+
+    assert second["finalization"]["versionNumber"] == 2
+    assert second["finalization"]["previousFinalizationId"] == str(first["finalization"]["finalizationId"])
+    assert _quantities(_allocation_of(world)) == (101, 36, 65, 0), "the corrected allocation is what approves"
+    assert len(_rows(world["show_and_sells"], sm.SALE_ENTITY_TYPE)) == 36, (
+        "the road back under the ceiling cost this event none of the sales it had taken"
+    )
+    assert sum(int(row["amountCents"]) for row in second["scoutAllocations"]) == 37 * 500
+    later = [row for row in _allocation_rows(world, PRODUCT) if row.get("showAndSellId") != ENDED_EVENT]
+    assert [int(row[inv.ALLOCATED_QTY]) for row in later] == [0, 0, 0], (
+        "the later claims this event no longer needs are released"
+    )

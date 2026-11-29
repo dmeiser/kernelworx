@@ -632,7 +632,7 @@ def minimum_finalization_action_count(
     participating_scouts: int = 0,
     sale_count: int = 0,
     we_owe_count: int = 0,
-    re_approval_credit_count: int = 0,
+    re_approval_credit_count: Optional[int] = None,
 ) -> int:
     """The smallest write set the finalization of this event will need (§8.10).
 
@@ -654,14 +654,16 @@ def minimum_finalization_action_count(
     snapshot (a sale snapshot and its version condition — §9's ``S``), and ``we_owe_count``
     is every obligation finalization must condition-check, including rows the pending write
     creates. All default to zero, which is what a mutation that only adds stock may assume.
-    ``re_approval_credit_count`` is the number of credits the suspended version published:
-    zero for a first approval, and for a reopened event the extra writes that retire that
-    version and its credits. It is supplied wherever the event's own state is known, so a
-    draft saved while REOPENED is priced by the approval it will actually get.
+    ``re_approval_credit_count`` is the same kind of fact: omitted for an event whose
+    next approval is its first, and supplied — including as ``0`` — when the event is
+    REOPENED and that approval retires a suspended version. Retiring the version row is
+    a write whether or not that version paid anybody, so the re-approval's price is the
+    version plus one per credit it published. A draft saved while REOPENED is therefore
+    priced by the approval it will actually get.
     """
     re_approval = (
         RE_FINALIZATION_ACTIONS_PER_VERSION + RE_FINALIZATION_ACTIONS_PER_CREDIT * re_approval_credit_count
-        if re_approval_credit_count
+        if re_approval_credit_count is not None
         else 0
     )
     return (
@@ -683,7 +685,7 @@ def require_finalization_feasible(
     participating_scouts: int = 0,
     sale_count: int = 0,
     we_owe_count: int = 0,
-    re_approval_credit_count: int = 0,
+    re_approval_credit_count: Optional[int] = None,
 ) -> None:
     """Refuse a write that would leave an event no longer finalizable inside the budget.
 
