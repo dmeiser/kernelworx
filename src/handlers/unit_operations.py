@@ -7575,6 +7575,7 @@ def _re_finalization_adjustment(
     balance_version: int,
     physical_delta: int,
     assigned_delta: int,
+    reservation_released: int,
     finalization_id: str,
     caller_id: str,
     idempotency_key: str,
@@ -7583,11 +7584,15 @@ def _re_finalization_adjustment(
     """The version's one stock record for one product, or ``None`` when nothing moved.
 
     The shortage is refused here rather than on the §4.1 floor at commit time, so the
-    Kernel who has to reconcile stock is told which product is short. A version whose
-    deltas are both zero writes no movement at all: the ledger then says what it means,
-    which is that this approval changed nothing.
+    Kernel who has to reconcile stock is told which product is short. The floor counts
+    the reservation this same approval frees: a correction that cancels a We Owe quantity
+    hands back the units that quantity was holding, and those units are as available to
+    the new sale set as any other box in the Kernel. A version whose deltas are both zero
+    writes no movement at all: the ledger then says what it means, which is that this
+    approval changed nothing.
     """
-    if physical_delta < 0 and -physical_delta > inventory_models.sellable_kernel_qty(balance):
+    available = inventory_models.sellable_kernel_qty(balance) + reservation_released
+    if physical_delta < 0 and -physical_delta > available:
         raise AppError(
             ErrorCode.CONFLICT,
             f"{product_id}: re-finalizing needs {int(-physical_delta)} more {product_id} than this Unit holds",
@@ -7623,6 +7628,7 @@ def _re_finalization_plan(
     returns: Mapping[str, Tuple[int, Optional[str]]],
     sold: int,
     draft_targets: Mapping[str, Any],
+    reservation_released: int,
     finalization_id: str,
     caller_id: str,
     idempotency_key: str,
@@ -7679,6 +7685,7 @@ def _re_finalization_plan(
             balance_version=balance_version,
             physical_delta=physical_delta,
             assigned_delta=previous_expected - expected,
+            reservation_released=reservation_released,
             finalization_id=finalization_id,
             caller_id=caller_id,
             idempotency_key=idempotency_key,
@@ -7719,6 +7726,7 @@ def _re_finalization_plans(
     prior_version: Mapping[str, Any],
     returns: Mapping[str, Tuple[int, Optional[str]]],
     active_sales: Sequence[Mapping[str, Any]],
+    reservation_releases: Mapping[str, int],
     finalization_id: str,
     caller_id: str,
     idempotency_key: str,
@@ -7729,6 +7737,9 @@ def _re_finalization_plans(
     The suspended version's return lines are its own settlement, read once and keyed by
     product: they are the baseline every delta is measured from, and the only record of
     what the retired version said about a product that has since joined the event.
+    ``reservation_releases`` comes from the We Owe reconciliation this same commit makes:
+    a product whose reservation is being freed has those units available to its own
+    re-finalization delta.
     """
     fm = show_and_sell_finalization_models
     event_id = str(event_row[show_and_sell_models.SHOW_AND_SELL_ID_ATTRIBUTE])
@@ -7740,6 +7751,7 @@ def _re_finalization_plans(
     }
     sold_by_product = _sold_qty_by_product(active_sales)
     draft_targets = event_row.get(show_and_sell_models.ALLOCATION_DRAFT_ATTRIBUTE) or {}
+    releases = dict(reservation_releases)
     sections = inventory_models.campaign_product_sections(campaign_id, product_ids)
     plans: List[Dict[str, Any]] = []
     balances: Dict[str, Tuple[Optional[Dict[str, Any]], int]] = {}
@@ -7752,6 +7764,7 @@ def _re_finalization_plans(
             returns=returns,
             sold=sold_by_product.get(product_id, 0),
             draft_targets=draft_targets,
+            reservation_released=releases.get(product_id, 0),
             finalization_id=finalization_id,
             caller_id=caller_id,
             idempotency_key=idempotency_key,
@@ -7767,6 +7780,7 @@ def _approval_plans(
     prior_version: Mapping[str, Any],
     returns: Mapping[str, Tuple[int, Optional[str]]],
     active_sales: Sequence[Mapping[str, Any]],
+    reservation_releases: Mapping[str, int],
     finalization_id: str,
     caller_id: str,
     idempotency_key: str,
@@ -7781,7 +7795,8 @@ def _approval_plans(
     quantity each product leaves the Unit — which is what lets later overlapping
     allocations, totals and warnings be computed by one path instead of two that can
     drift apart. A first approval therefore passes an empty mapping: having no version
-    to retire is the whole difference between the two baselines.
+    to retire, and no deferred reservation to free, is the whole difference between the
+    two baselines.
     """
     if not prior_version:
         plans, balances = _return_plans(event_row, returns, finalization_id, caller_id, idempotency_key, now_iso)
@@ -7797,6 +7812,7 @@ def _approval_plans(
         prior_version,
         returns,
         active_sales,
+        reservation_releases,
         finalization_id,
         caller_id,
         idempotency_key,
@@ -7826,21 +7842,147 @@ def _stage_superseded_version(plan: Any, event_id: str, prior_version: Mapping[s
         plan.add(*fm.supersede_credit_action(credit, updated_at=now_iso))
 
 
+def _re_finalization_obligations(
+    event_id: str, active_sales: Sequence[Mapping[str, Any]], now_iso: str
+) -> Tuple[List[Tuple[Dict[str, Any], show_and_sell_sale_models.WeOweTarget]], List[Dict[str, Any]], Dict[str, int]]:
+    """The We Owe reconciliation a re-finalization commits (§8.6.1 through §8.7).
+
+    A correction or a void made while the event was reopened wrote its new sale row and
+    nothing else: the obligations still say what the approved version settled against. So
+    each sale's obligations are read against the sale row as it stands now and the same
+    target equations run that a live correction uses — an original obligation only ever
+    comes down to what its line now owes, a fulfilled quantity is never rewritten, a
+    reservation shrinks only by what no longer has anything owed under it, and an added
+    We Owe line arrives as its own supplemental obligation instead of a bigger number on
+    the old one. A sale voided while reopened is the degenerate case of that same rule:
+    every one of its lines now owes zero.
+
+    Nothing is written here. These are targets the approval commits, and the guard that a
+    line cannot be taken back below its fulfilled quantity fires before a single action is
+    staged, so an impossible correction costs the whole approval rather than half of one.
+    """
+    corrected_lines = {
+        str(sale[show_and_sell_sale_models.SALE_ID_ATTRIBUTE]): cast(
+            Sequence[Mapping[str, Any]], sale[show_and_sell_sale_models.LINE_ITEMS_ATTRIBUTE]
+        )
+        for sale in active_sales
+    }
+    updates: List[Tuple[Dict[str, Any], show_and_sell_sale_models.WeOweTarget]] = []
+    created: List[Dict[str, Any]] = []
+    releases: Dict[str, int] = {}
+    for sale_row in show_and_sell_sale_models.event_sale_rows(event_id):
+        sale_id = str(sale_row[show_and_sell_sale_models.SALE_ID_ATTRIBUTE])
+        line_items = corrected_lines.get(sale_id, [])
+        sale_updates, sale_releases = _correction_obligation_plan(sale_row, line_items)
+        updates.extend((row, target) for row, target in sale_updates if target.changed or target.release_qty)
+        for product_id, qty in sale_releases.items():
+            releases[product_id] = releases.get(product_id, 0) + qty
+        if sale_id not in corrected_lines:
+            continue
+        created.extend(
+            _supplemental_obligations(
+                sale_row,
+                line_items,
+                sale_row.get(show_and_sell_sale_models.BUYER_NAME_ATTRIBUTE),
+                sale_updates,
+                now_iso,
+            )
+        )
+    return updates, created, releases
+
+
+def _obligations_to_pin(
+    obligations: Sequence[Mapping[str, Any]],
+    updates: Sequence[Tuple[Mapping[str, Any], show_and_sell_sale_models.WeOweTarget]],
+) -> List[Mapping[str, Any]]:
+    """Which obligations a version pin guards, and which already carry their own guard.
+
+    An obligation this approval rewrites is written with its read version in the update
+    condition; asking for a ``ConditionCheck`` on that item as well is not a second guard,
+    it is a transaction DynamoDB refuses, because two actions name one item.
+    """
+    rewritten = {str(target.we_owe_id) for _row, target in updates}
+    return [row for row in obligations if str(row[show_and_sell_sale_models.WE_OWE_ID_ATTRIBUTE]) not in rewritten]
+
+
+def _re_finalization_balance_writes(
+    plan: Any,
+    campaign_id: str,
+    product_plans: Sequence[Mapping[str, Any]],
+    balances: Mapping[str, Tuple[Optional[Dict[str, Any]], int]],
+    releases: Mapping[str, int],
+    now_iso: str,
+) -> Dict[str, int]:
+    """Move each product's balance by the net stock difference and the reservation it frees.
+
+    §8.7 moves only the net delta: the boxes an earlier version already sold, returned and
+    released are not moved again. A reservation a draft correction cancelled is the other
+    half of the same write — the units it held in ``soldInPossessionQty`` come back to the
+    Kernel exactly once, in the one balance write this transaction makes for that product.
+    A product neither moves leaves its balance at the version this request read, pinned as a
+    condition so the answer still describes the stock picture it was computed from.
+    """
+    produced: Dict[str, int] = {}
+    for product_id, (balance, _) in balances.items():
+        released = releases.get(product_id, 0)
+        if balance is None:
+            if released:
+                raise AppError(
+                    ErrorCode.CONFLICT,
+                    f"{product_id}: a We Owe reservation is being released with no Unit stock row to return it to",
+                    details={
+                        "subcode": "INVENTORY_BALANCE_MISSING",
+                        "productId": product_id,
+                        "releasedQty": released,
+                    },
+                )
+            continue
+        delta = next(
+            (int(entry["physicalDelta"]) for entry in product_plans if str(entry["productId"]) == product_id),
+            0,
+        )
+        released = releases.get(product_id, 0)
+        if delta or released:
+            plan.add(
+                *inventory_models.inventory_balance_delta_action(
+                    unit_campaign_id=campaign_id,
+                    product_id=product_id,
+                    existing=balance,
+                    expected_version=int(balance["version"]),
+                    kernel_physical_delta=delta,
+                    sold_possession_delta=-released,
+                    now_iso=now_iso,
+                )
+            )
+            produced[product_id] = int(balance["version"]) + 1
+        else:
+            plan.add(
+                *_version_check(
+                    tables.inventory.table_name,
+                    inventory_models.balance_key(campaign_id, product_id),
+                    int(balance["version"]),
+                )
+            )
+    return produced
+
+
 def _stage_re_finalization_products(
     plan: Any,
     campaign_id: str,
     product_plans: Sequence[Mapping[str, Any]],
     balances: Mapping[str, Tuple[Optional[Dict[str, Any]], int]],
+    releases: Mapping[str, int],
     now_iso: str,
-) -> None:
+) -> Dict[str, int]:
     """Write the new version's allocation targets, return lines and net stock adjustment.
 
-    Only the net delta touches a balance (§8.7): the boxes an earlier version already
-    sold, returned and released are not moved again, and a product whose adjustment is
-    zero leaves its balance at the version this request read — pinned as a condition so
-    the answer still describes the stock picture it was computed from. A product with no
-    allocation row is a draft correction's new product: it joins the table already
-    RELEASED, because the version that first acknowledges it is this one.
+    The allocation rows carry this version's own sold/returned/expected targets, the return
+    line states its own arithmetic, and only the net difference touches a balance
+    (:func:`_re_finalization_balance_writes`). A product with no allocation row is a draft
+    correction's new product: it joins the table already ``RELEASED``, because the version
+    that first acknowledges it is this one. The balance versions this staged are returned:
+    the reservation releases that belong to a corrected We Owe obligation are written
+    against the version this transaction is producing, not the one it read.
     """
     for entry in product_plans:
         allocation = entry["allocation"]
@@ -7858,32 +8000,7 @@ def _stage_re_finalization_products(
         plan.add(*_put_new_row(tables.show_and_sells.table_name, entry["line"]))
         if entry["movement"] is not None:
             plan.add(*inventory_models.put_inventory_movement_action(entry["movement"]))
-    for product_id, (balance, _) in balances.items():
-        if balance is None:
-            continue
-        delta = next(
-            (int(entry["physicalDelta"]) for entry in product_plans if str(entry["productId"]) == product_id),
-            0,
-        )
-        if delta:
-            plan.add(
-                *inventory_models.inventory_balance_delta_action(
-                    unit_campaign_id=campaign_id,
-                    product_id=product_id,
-                    existing=balance,
-                    expected_version=int(balance["version"]),
-                    kernel_physical_delta=delta,
-                    now_iso=now_iso,
-                )
-            )
-        else:
-            plan.add(
-                *_version_check(
-                    tables.inventory.table_name,
-                    inventory_models.balance_key(campaign_id, product_id),
-                    int(balance["version"]),
-                )
-            )
+    return _re_finalization_balance_writes(plan, campaign_id, product_plans, balances, releases, now_iso)
 
 
 def _finalization_warnings(reductions: Sequence[Mapping[str, Any]]) -> List[Dict[str, Any]]:
@@ -8324,8 +8441,28 @@ def _finalize_show_and_sell(event: Dict[str, Any], caller_id: str) -> Dict[str, 
     finalization_id = result_id.partition(":")[2]
     active_sales, returns, cash, rounding, minutes, campaigns = _finalization_sources(event_id, payload)
     whole_pool, shares = _approved_shares(event_row, active_sales, minutes, rounding)
+    obligations = [
+        row
+        for row in show_and_sell_models.event_we_owe_rows(event_id)
+        if str(row.get("entityType")) == show_and_sell_sale_models.WE_OWE_ENTITY_TYPE
+    ]
+    # A correction or a void made while the event was reopened wrote its sale row and
+    # deferred the obligation half to this commit (§8.6.1), and the units its freed
+    # reservations hold count as stock this version may sell. The refusal for an
+    # impossible correction arrives before a single action is staged.
+    obligation_updates, new_obligations, reservation_releases = (
+        _re_finalization_obligations(event_id, active_sales, now_iso) if re_finalizing else ([], [], {})
+    )
     return_plans, balances, stock_deltas, version_number, previous_finalization_id = _approval_plans(
-        event_row, prior_version, returns, active_sales, finalization_id, caller_id, key, now_iso
+        event_row,
+        prior_version,
+        returns,
+        active_sales,
+        reservation_releases,
+        finalization_id,
+        caller_id,
+        key,
+        now_iso,
     )
     reductions, later_events = _later_reduction_plans(
         event_row, balances, stock_deltas, finalization_id, caller_id, key, now_iso
@@ -8348,11 +8485,6 @@ def _finalize_show_and_sell(event: Dict[str, Any], caller_id: str) -> Dict[str, 
         version_number=version_number,
         previous_finalization_id=previous_finalization_id,
     )
-    obligations = [
-        row
-        for row in show_and_sell_models.event_we_owe_rows(event_id)
-        if str(row.get("entityType")) == show_and_sell_sale_models.WE_OWE_ENTITY_TYPE
-    ]
     totals = _scoped_totals(credits, now_iso)
 
     # The budget is checked against the actions the transaction will really send,
@@ -8362,11 +8494,18 @@ def _finalize_show_and_sell(event: Dict[str, Any], caller_id: str) -> Dict[str, 
     if re_finalizing:
         _stage_superseded_version(plan, event_id, prior_version, now_iso)
     _stage_documents(plan, finalization, sale_snapshots, work_snapshots)
-    _stage_source_checks(plan, event_id, active_sales, obligations)
+    _stage_source_checks(plan, event_id, active_sales, _obligations_to_pin(obligations, obligation_updates))
     if re_finalizing:
-        _stage_re_finalization_products(
-            plan, str(event_row[show_and_sell_models.UNIT_CAMPAIGN_ID_ATTRIBUTE]), return_plans, balances, now_iso
+        produced_balances = _stage_re_finalization_products(
+            plan,
+            str(event_row[show_and_sell_models.UNIT_CAMPAIGN_ID_ATTRIBUTE]),
+            return_plans,
+            balances,
+            reservation_releases,
+            now_iso,
         )
+        _stage_obligation_writes(plan, obligation_updates, new_obligations, now_iso)
+        _stage_sale_release_writes(plan, obligation_updates, produced_balances, caller_id, now_iso, key)
     else:
         _stage_returns(
             plan, str(event_row[show_and_sell_models.UNIT_CAMPAIGN_ID_ATTRIBUTE]), return_plans, balances, now_iso

@@ -38,14 +38,20 @@ from tests.unit.test_show_and_sell_finalization import (
 from tests.unit.test_show_and_sell_finalization_preview import A_SCOUT, B_SCOUT, C_SCOUT, ENDED_EVENT, _sell
 from tests.unit.test_show_and_sell_sales import (
     AVERY,
+    CAMPAIGN,
     CATALOG_ID,
     ENDED_END,
+    ENDED_SALE_AT,
     ENDED_START,
     OTHER_PRODUCT,
+    PRICE_CENTS,
     PRODUCT,
+    _create,
+    _line,
     _offer_products,
     _seed_balance,
     _seed_signup,
+    _seed_we_owe_state,
     _stored_event,
 )
 
@@ -631,7 +637,9 @@ def _refused(payload: Any, fragment: str, *, names: Optional[str] = None) -> Dic
 
 
 def _line_for(world: Dict[str, Any], finalization_id: str, product: str) -> Dict[str, Any]:
-    lines = [row for row in fm.finalization_return_line_rows(ENDED_EVENT, finalization_id) if row["productId"] == product]
+    lines = [
+        row for row in fm.finalization_return_line_rows(ENDED_EVENT, finalization_id) if row["productId"] == product
+    ]
     assert len(lines) == 1, f"version {finalization_id} must answer {product} exactly once"
     return lines[0]
 
@@ -687,7 +695,13 @@ def test_a_corrected_sale_moves_only_the_difference_between_the_two_versions(wor
     _approved(world)
     _ok(_reopen(world))
     sale_id = str(_first_sale(world)[sm.SALE_ID_ATTRIBUTE])
-    _ok(_correct_sale(world, sale_id=sale_id, lines=[{"lineItemId": _sale_line_id(world), "productId": PRODUCT, "immediateQty": 10, "weOweQty": 0}]))
+    _ok(
+        _correct_sale(
+            world,
+            sale_id=sale_id,
+            lines=[{"lineItemId": _sale_line_id(world), "productId": PRODUCT, "immediateQty": 10, "weOweQty": 0}],
+        )
+    )
     balance_before = _balance_of(world)
 
     second = _ok(
@@ -708,7 +722,11 @@ def test_a_corrected_sale_moves_only_the_difference_between_the_two_versions(wor
     assert _quantities(_allocation_of(world)) == (12, 10, 2, 0), "the targets come from the new sale set (§8.7)"
 
     line = _line_for(world, second_id, PRODUCT)
-    assert (line[fm.ALLOCATED_QTY_ATTRIBUTE], line[fm.EXPECTED_QTY_ATTRIBUTE], line[fm.ACTUAL_QTY_ATTRIBUTE]) == (12, 2, 2)
+    assert (line[fm.ALLOCATED_QTY_ATTRIBUTE], line[fm.EXPECTED_QTY_ATTRIBUTE], line[fm.ACTUAL_QTY_ATTRIBUTE]) == (
+        12,
+        2,
+        2,
+    )
     assert sum(int(row["amountCents"]) for row in second["scoutAllocations"]) == 5000, (
         "the money follows the corrected sale, exactly once"
     )
@@ -776,7 +794,11 @@ def test_a_product_that_joined_while_reopened_carries_only_its_own_effect(world:
     ] == [(PRODUCT, 1, -1), (OTHER_PRODUCT, -1, 0)], "each product's delta is its own, never the whole event"
 
     line = _line_for(world, second_id, OTHER_PRODUCT)
-    assert (line[fm.ALLOCATED_QTY_ATTRIBUTE], line[fm.EXPECTED_QTY_ATTRIBUTE], line[fm.ACTUAL_QTY_ATTRIBUTE]) == (1, 0, 0)
+    assert (line[fm.ALLOCATED_QTY_ATTRIBUTE], line[fm.EXPECTED_QTY_ATTRIBUTE], line[fm.ACTUAL_QTY_ATTRIBUTE]) == (
+        1,
+        0,
+        0,
+    )
     assert line[fm.VARIANCE_QTY_ATTRIBUTE] == 0
 
 
@@ -835,7 +857,14 @@ def test_a_re_finalization_variance_is_informational_and_moves_stock_once(world:
     _ok(_reopen(world))
     balance_before = _balance_of(world)
 
-    second = _ok(_finalize(world, returns=[_return(actual=1, reason="one box was left in the trailer")], cash=_cash(6000), key="approve-2"))
+    second = _ok(
+        _finalize(
+            world,
+            returns=[_return(actual=1, reason="one box was left in the trailer")],
+            cash=_cash(6000),
+            key="approve-2",
+        )
+    )
     second_id = str(second["finalization"]["finalizationId"])
 
     line = _line_for(world, second_id, PRODUCT)
@@ -864,7 +893,9 @@ def test_a_re_finalization_that_forgets_a_product_of_the_new_version_is_refused(
         )
     )
 
-    denied = assert_is_error(_finalize(world, returns=[_return(PRODUCT, actual=1)], cash=_cash(6000), key="approve-2"), "INVALID_INPUT")
+    denied = assert_is_error(
+        _finalize(world, returns=[_return(PRODUCT, actual=1)], cash=_cash(6000), key="approve-2"), "INVALID_INPUT"
+    )
     assert "must name every product of the new version" in denied["message"], denied["message"]
     assert _stored_event(world["show_and_sells"], ENDED_EVENT)[ssm.STATUS_ATTRIBUTE] == ssm.STATUS_REOPENED
     assert _adjustments(world) == []
@@ -910,7 +941,9 @@ def test_a_product_the_drafts_stopped_selling_keeps_its_place_in_the_new_version
 
     assert _quantities(_allocation_of(world, _THIRD_PRODUCT)) == (0, 0, 0, 0)
     assert _adjustments(world) == []
-    assert (_line_for(world, str(second["finalization"]["finalizationId"]), _THIRD_PRODUCT))[fm.ACTUAL_QTY_ATTRIBUTE] == 0
+    assert (_line_for(world, str(second["finalization"]["finalizationId"]), _THIRD_PRODUCT))[
+        fm.ACTUAL_QTY_ATTRIBUTE
+    ] == 0
 
 
 def test_a_reopened_event_with_no_version_to_retire_is_refused(world: Dict[str, Any]) -> None:
@@ -947,14 +980,26 @@ def test_reopening_and_approving_again_keeps_every_version_the_ledger_answers_wi
     first = _approved(world)
     first_id = str(first["finalization"]["finalizationId"])
     _ok(_reopen(world, reason="the count came back one box short"))
-    second = _ok(_finalize(world, returns=[_return(actual=1, reason="one box was left in the trailer")], cash=_cash(6000), key="approve-2"))
+    second = _ok(
+        _finalize(
+            world,
+            returns=[_return(actual=1, reason="one box was left in the trailer")],
+            cash=_cash(6000),
+            key="approve-2",
+        )
+    )
     second_id = str(second["finalization"]["finalizationId"])
     # A third approval without a second reopen has nothing to supersede, and says so.
     third = _finalize(world, returns=[_return(actual=1)], cash=_cash(6000), key="approve-3")
     _refused(third, "only an ended or a reopened event")
 
-    versions = sorted(_rows(world["show_and_sells"], fm.FINALIZATION_ENTITY_TYPE), key=lambda row: row[fm.VERSION_NUMBER_ATTRIBUTE])
-    assert [row[fm.STATUS_ATTRIBUTE] for row in versions] == [fm.FINALIZATION_STATUS_SUPERSEDED, fm.FINALIZATION_STATUS_APPROVED]
+    versions = sorted(
+        _rows(world["show_and_sells"], fm.FINALIZATION_ENTITY_TYPE), key=lambda row: row[fm.VERSION_NUMBER_ATTRIBUTE]
+    )
+    assert [row[fm.STATUS_ATTRIBUTE] for row in versions] == [
+        fm.FINALIZATION_STATUS_SUPERSEDED,
+        fm.FINALIZATION_STATUS_APPROVED,
+    ]
     assert versions[0][fm.SUSPENSION_REASON_ATTRIBUTE] == "the count came back one box short"
     assert versions[0][fm.SUSPENDED_BY_ATTRIBUTE] == AVERY
     assert versions[1][fm.VERSION_NUMBER_ATTRIBUTE] == 2
@@ -966,3 +1011,378 @@ def test_reopening_and_approving_again_keeps_every_version_the_ledger_answers_wi
     assert len(fm.finalization_sale_snapshot_rows(ENDED_EVENT, first_id)) == 1
     assert len(fm.finalization_work_snapshot_rows(ENDED_EVENT, second_id)) == 2
     assert sum(int(row[fm.APPROVED_AMOUNT_CENTS_ATTRIBUTE]) for row in _totals(world)) == 6000
+
+
+# --- §5.3.4: the We Owe reconciliation the drafts deferred ---------------------------
+
+_BUYER = "Buyer Bee"
+
+
+def _approved_we_owe(world: Dict[str, Any], *, immediate: int = 8, we_owe: int = 4) -> Dict[str, Any]:
+    """An approved version resting on a live We Owe obligation: 8 handed over, 4 owed.
+
+    The pool is the same $60 the plain approved version settles, so a test that moves
+    only the We Owe half can also assert the Scout money did not move.
+    """
+    _ended(world, boxes=immediate + we_owe, split="TIME_WORKED")
+    _two_shares(world)
+    _ok(
+        _create(
+            event_id=ENDED_EVENT,
+            version=_version_of(world),
+            sale_at=ENDED_SALE_AT,
+            lines=[_line(PRODUCT, immediate=immediate, we_owe=we_owe)],
+            key="owe-sale",
+            buyerName=_BUYER,
+        )
+    )
+    return _ok(_finalize(world, returns=[_return(actual=we_owe)], cash=_cash(6000)))
+
+
+def _approved_two_line_we_owe(world: Dict[str, Any]) -> Dict[str, Any]:
+    """One sale, two lines, so two obligations have to be reconciled in one commit."""
+    _ended(world, boxes=12, split="TIME_WORKED")
+    _two_shares(world)
+    _ok(
+        _create(
+            event_id=ENDED_EVENT,
+            version=_version_of(world),
+            sale_at=ENDED_SALE_AT,
+            lines=[_line(PRODUCT, immediate=5, we_owe=2), _line(PRODUCT, immediate=3, we_owe=2)],
+            key="owe-sale-two",
+            buyerName=_BUYER,
+        )
+    )
+    return _ok(_finalize(world, returns=[_return(actual=4)], cash=_cash(6000)))
+
+
+def _obligations(world: Dict[str, Any]) -> List[Dict[str, Any]]:
+    """This event's obligations, in the order of the lines that created them."""
+    return sorted(
+        _rows(world["show_and_sells"], sm.WE_OWE_ENTITY_TYPE),
+        key=lambda row: str(row[sm.LINE_ITEM_ID_ATTRIBUTE]),
+    )
+
+
+def _obligation_of(world: Dict[str, Any], line_index: int = 0) -> Dict[str, Any]:
+    return _obligations(world)[line_index]
+
+
+def _obligation_numbers(row: Dict[str, Any]) -> tuple[int, int, int, int, int, int, str]:
+    """``(original, fulfilled, cancelled, remaining, reserved, uncovered, status)``."""
+    return (
+        int(row[sm.ORIGINAL_QTY_ATTRIBUTE]),
+        int(row[sm.FULFILLED_QTY_ATTRIBUTE]),
+        int(row[sm.CANCELLED_QTY_ATTRIBUTE]),
+        int(row[sm.REMAINING_QTY_ATTRIBUTE]),
+        int(row[sm.RESERVED_QTY_ATTRIBUTE]),
+        int(row[sm.UNCOVERED_QTY_ATTRIBUTE]),
+        str(row[sm.STATUS_ATTRIBUTE]),
+    )
+
+
+def _releases(world: Dict[str, Any]) -> List[Dict[str, Any]]:
+    return _movements(world, inv.WE_OWE_RELEASE)
+
+
+def _possession_of(world: Dict[str, Any]) -> int:
+    return int(_balance_of(world)[inv.SOLD_IN_POSSESSION_QTY])
+
+
+def _physical_of(world: Dict[str, Any]) -> int:
+    return int(_balance_of(world)[inv.KERNEL_PHYSICAL_QTY])
+
+
+def test_a_cancelled_we_owe_quantity_releases_only_the_reservation_it_no_longer_owes(
+    world: Dict[str, Any],
+) -> None:
+    """§8.6.1 through §8.7: three units were reserved against four owed; two are now owed."""
+    _approved_we_owe(world)
+    sale_id = str(_first_sale(world)[sm.SALE_ID_ATTRIBUTE])
+    _seed_we_owe_state(world["show_and_sells"], world["inventory"], ENDED_EVENT, sale_id, fulfilled=1, reserved=3)
+    _ok(_reopen(world))
+    _ok(
+        _correct_sale(
+            world,
+            sale_id=sale_id,
+            lines=[
+                {
+                    "lineItemId": _sale_line_id(world),
+                    "productId": PRODUCT,
+                    "immediateQty": 10,
+                    "weOweQty": 2,
+                }
+            ],
+        )
+    )
+    obligation_before = _obligation_of(world)
+    balance_before = _balance_of(world)
+    possession_before = _possession_of(world)
+    assert _obligation_numbers(obligation_before) == (4, 1, 0, 3, 3, 0, sm.WE_OWE_STATUS_OPEN), (
+        "the draft correction rewrote the sale and nothing else"
+    )
+
+    second = _ok(_finalize(world, returns=[_return(actual=2)], cash=_cash(6000), key="approve-2"))
+
+    after = _obligation_of(world)
+    assert _obligation_numbers(after) == (4, 1, 2, 1, 1, 0, sm.WE_OWE_STATUS_OPEN)
+    assert after[sm.VERSION_ATTRIBUTE] == int(obligation_before[sm.VERSION_ATTRIBUTE]) + 1
+    assert sm.CLOSE_REASON_ATTRIBUTE not in after and sm.CLOSED_AT_ATTRIBUTE not in after
+    releases = _releases(world)
+    assert len(releases) == 1, "one obligation lost reservation, so one release record"
+    assert releases[0][inv.WE_OWE_ID_ATTRIBUTE] == after[sm.WE_OWE_ID_ATTRIBUTE]
+    assert int(releases[0][inv.SOLD_POSSESSION_DELTA]) == -2, "one unit stays owed and stays held"
+    balance = _balance_of(world)
+    assert _possession_of(world) == possession_before - 2
+    assert int(balance[inv.VERSION_ATTRIBUTE]) == int(balance_before[inv.VERSION_ATTRIBUTE]) + 1, (
+        "the stock difference and the freed reservation are one write, not two"
+    )
+    assert len(_adjustments(world)) == 1
+    assert {
+        str(row[fm.PROFILE_ID_ATTRIBUTE]): int(row[fm.AMOUNT_CENTS_ATTRIBUTE])
+        for row in fm.finalization_credit_rows(ENDED_EVENT, str(second["finalization"]["finalizationId"]))
+    } == {A_SCOUT: 4000, B_SCOUT: 2000}, "twelve units sold either way, so the pool is the pool"
+
+
+def test_an_added_we_owe_line_arrives_as_its_own_supplemental_obligation(world: Dict[str, Any]) -> None:
+    """§8.6.1: an increase is never a bigger number on the old obligation."""
+    _approved_we_owe(world)
+    sale_id = str(_first_sale(world)[sm.SALE_ID_ATTRIBUTE])
+    kept_line = _sale_line_id(world)
+    _seed_we_owe_state(world["show_and_sells"], world["inventory"], ENDED_EVENT, sale_id, fulfilled=1, reserved=2)
+    _ok(_reopen(world))
+    _ok(
+        _correct_sale(
+            world,
+            sale_id=sale_id,
+            lines=[
+                {"lineItemId": kept_line, "productId": PRODUCT, "immediateQty": 8, "weOweQty": 4},
+                {"productId": PRODUCT, "immediateQty": 0, "weOweQty": 2},
+            ],
+        )
+    )
+    original_before = _obligation_of(world)
+
+    _ok(
+        _finalize(
+            world,
+            returns=[_return(actual=4)],
+            cash=_cash(7000),
+            rounding=[_assign(A_SCOUT, 1)],
+            key="approve-2",
+        )
+    )
+
+    rows = _obligations(world)
+    assert len(rows) == 2
+    original = next(row for row in rows if str(row[sm.LINE_ITEM_ID_ATTRIBUTE]) == kept_line)
+    assert _obligation_numbers(original) == (4, 1, 0, 3, 2, 1, sm.WE_OWE_STATUS_OPEN)
+    assert original[sm.VERSION_ATTRIBUTE] == int(original_before[sm.VERSION_ATTRIBUTE]), (
+        "the line that did not change is not rewritten by the line that did"
+    )
+    supplemental = next(row for row in rows if str(row[sm.LINE_ITEM_ID_ATTRIBUTE]) != kept_line)
+    assert _obligation_numbers(supplemental) == (2, 0, 0, 2, 0, 2, sm.WE_OWE_STATUS_OPEN), (
+        "a new obligation starts unreserved: the Kernel prioritizes that separately"
+    )
+    assert supplemental[sm.SALE_ID_ATTRIBUTE] == sale_id
+    assert supplemental[sm.BUYER_NAME_ATTRIBUTE] == _BUYER
+    assert int(supplemental[sm.VALUE_CENTS_SNAPSHOT_ATTRIBUTE]) == 2 * PRICE_CENTS
+    assert _releases(world) == []
+    assert _adjustments(world) == [], "no immediate quantity moved, so no stock moved"
+
+
+def test_a_sale_voided_while_reopened_closes_its_obligations_at_re_finalization(
+    world: Dict[str, Any],
+) -> None:
+    """The draft void touched no obligation; this approval is where the debt and the hold end."""
+    _approved_we_owe(world)
+    sale_id = str(_first_sale(world)[sm.SALE_ID_ATTRIBUTE])
+    _seed_we_owe_state(world["show_and_sells"], world["inventory"], ENDED_EVENT, sale_id, reserved=3)
+    _ok(_reopen(world))
+    _ok(_void_sale(world, sale_id=sale_id))
+    obligation_before = _obligation_of(world)
+    balance_before = _balance_of(world)
+    physical_before = int(balance_before[inv.KERNEL_PHYSICAL_QTY])
+
+    second = _ok(_finalize(world, returns=[_return(actual=12)], cash=_cash(0), key="approve-2"))
+
+    after = _obligation_of(world)
+    assert _obligation_numbers(after) == (4, 0, 4, 0, 0, 0, sm.WE_OWE_STATUS_CLOSED)
+    assert after[sm.CLOSE_REASON_ATTRIBUTE] == sm.WE_OWE_CLOSE_CANCELLED
+    assert after[sm.CLOSED_AT_ATTRIBUTE]
+    assert after[sm.VERSION_ATTRIBUTE] == int(obligation_before[sm.VERSION_ATTRIBUTE]) + 1
+    assert len(_releases(world)) == 1
+    assert int(_releases(world)[0][inv.SOLD_POSSESSION_DELTA]) == -3
+    assert _possession_of(world) == 0
+    assert _physical_of(world) == physical_before + 8, "the eight boxes that sale took come back, once"
+    assert int(_balance_of(world)[inv.VERSION_ATTRIBUTE]) == int(balance_before[inv.VERSION_ATTRIBUTE]) + 1
+    assert {int(row["amountCents"]) for row in second["scoutAllocations"]} == {0}, "no sale, so no pool to split"
+    assert sum(int(row[fm.APPROVED_AMOUNT_CENTS_ATTRIBUTE]) for row in _totals(world)) == 0
+
+
+def test_an_obligation_taken_back_to_nothing_closes_with_no_reservation_left(world: Dict[str, Any]) -> None:
+    """§8.6.1's hard edge: remaining zero and reserved zero, or the write does not happen."""
+    _approved_we_owe(world)
+    sale_id = str(_first_sale(world)[sm.SALE_ID_ATTRIBUTE])
+    _seed_we_owe_state(world["show_and_sells"], world["inventory"], ENDED_EVENT, sale_id, fulfilled=1, reserved=3)
+    _ok(_reopen(world))
+    _ok(
+        _correct_sale(
+            world,
+            sale_id=sale_id,
+            lines=[
+                {
+                    "lineItemId": _sale_line_id(world),
+                    "productId": PRODUCT,
+                    "immediateQty": 11,
+                    "weOweQty": 1,
+                }
+            ],
+        )
+    )
+
+    _ok(_finalize(world, returns=[_return(actual=1)], cash=_cash(6000), key="approve-2"))
+
+    after = _obligation_of(world)
+    assert _obligation_numbers(after) == (4, 1, 3, 0, 0, 0, sm.WE_OWE_STATUS_CLOSED)
+    assert after[sm.CLOSE_REASON_ATTRIBUTE] == sm.WE_OWE_CLOSE_CANCELLED
+    assert after[sm.CLOSED_AT_ATTRIBUTE] == after[sm.UPDATED_AT_ATTRIBUTE]
+    assert len(_releases(world)) == 1
+    assert int(_releases(world)[0][inv.SOLD_POSSESSION_DELTA]) == -3
+    assert _possession_of(world) == 0, "no reservation survives a remainder of zero"
+
+
+def test_a_we_owe_reduction_below_a_fulfilled_quantity_refuses_the_re_finalization(
+    world: Dict[str, Any],
+) -> None:
+    """A fulfillment that landed after the draft outranks it: the buyer still holds those units."""
+    _approved_we_owe(world)
+    sale_id = str(_first_sale(world)[sm.SALE_ID_ATTRIBUTE])
+    _ok(_reopen(world))
+    _ok(
+        _correct_sale(
+            world,
+            sale_id=sale_id,
+            lines=[
+                {
+                    "lineItemId": _sale_line_id(world),
+                    "productId": PRODUCT,
+                    "immediateQty": 10,
+                    "weOweQty": 2,
+                }
+            ],
+        )
+    )
+    _seed_we_owe_state(world["show_and_sells"], world["inventory"], ENDED_EVENT, sale_id, fulfilled=3)
+    obligation_before = _obligation_of(world)
+    balance_before = _balance_of(world)
+    movements_before = _movements(world)
+
+    error = _finalize(world, returns=[_return(actual=2)], cash=_cash(6000), key="approve-2")
+    _refused(error, "already has 3 fulfilled")
+
+    assert _obligation_of(world)[sm.VERSION_ATTRIBUTE] == int(obligation_before[sm.VERSION_ATTRIBUTE])
+    assert _balance_of(world) == balance_before
+    assert _movements(world) == movements_before
+    assert len(_rows(world["show_and_sells"], fm.FINALIZATION_ENTITY_TYPE)) == 1
+    assert _stored_event(world["show_and_sells"], ENDED_EVENT)[ssm.STATUS_ATTRIBUTE] == ssm.STATUS_REOPENED
+
+
+def test_a_reservation_landing_mid_commit_rolls_back_the_whole_we_owe_reconciliation(
+    world: Dict[str, Any], monkeypatch: Any
+) -> None:
+    """Two obligations, one commit: a lost version race leaves neither half written."""
+    _approved_two_line_we_owe(world)
+    sale_id = str(_first_sale(world)[sm.SALE_ID_ATTRIBUTE])
+    _seed_we_owe_state(world["show_and_sells"], world["inventory"], ENDED_EVENT, sale_id, line_index=0, reserved=2)
+    _seed_we_owe_state(world["show_and_sells"], world["inventory"], ENDED_EVENT, sale_id, line_index=1, reserved=1)
+    _ok(_reopen(world))
+    line_ids = [
+        str(row[sm.LINE_ITEM_ID_ATTRIBUTE])
+        for row in cast(List[Dict[str, Any]], _first_sale(world)[sm.LINE_ITEMS_ATTRIBUTE])
+    ]
+    _ok(
+        _correct_sale(
+            world,
+            sale_id=sale_id,
+            lines=[
+                {"lineItemId": line_ids[0], "productId": PRODUCT, "immediateQty": 3, "weOweQty": 1},
+                {"lineItemId": line_ids[1], "productId": PRODUCT, "immediateQty": 1, "weOweQty": 1},
+            ],
+            key="correct-two",
+        )
+    )
+    obligations_before = _obligations(world)
+    balance_before = _balance_of(world)
+    real_execute = uo.IdempotentMutationRunner.execute
+
+    def reserve_both(runner: Any, keys: Any, plan: Any, **kwargs: Any) -> Any:
+        """A Scout reserves units on both obligations after this approval read them."""
+        for row, extra in zip(_obligations(world), (1, 1)):
+            world["show_and_sells"].update_item(
+                Key={"pk": str(row["pk"]), "sk": str(row["sk"])},
+                UpdateExpression="SET #reserved = :reserved, #version = :version",
+                ExpressionAttributeNames={"#reserved": sm.RESERVED_QTY_ATTRIBUTE, "#version": sm.VERSION_ATTRIBUTE},
+                ExpressionAttributeValues={
+                    ":reserved": int(row[sm.RESERVED_QTY_ATTRIBUTE]) + extra,
+                    ":version": int(row[sm.VERSION_ATTRIBUTE]) + 1,
+                },
+            )
+        return real_execute(runner, keys, plan, **kwargs)
+
+    monkeypatch.setattr(uo.IdempotentMutationRunner, "execute", reserve_both)
+
+    error = _finalize(world, returns=[_return(actual=8)], cash=_cash(3000), key="approve-2")
+    assert_is_error(error, "CONFLICT")
+
+    assert len(_rows(world["show_and_sells"], fm.FINALIZATION_ENTITY_TYPE)) == 1
+    assert [int(row[sm.RESERVED_QTY_ATTRIBUTE]) for row in _obligations(world)] == [3, 2], (
+        "the reservations that won the race are the rows on the table"
+    )
+    assert [int(row[sm.CANCELLED_QTY_ATTRIBUTE]) for row in _obligations(world)] == [0, 0], (
+        "not one corrected quantity was written"
+    )
+    assert [
+        int(row[sm.VERSION_ATTRIBUTE]) - int(before[sm.VERSION_ATTRIBUTE])
+        for row, before in zip(_obligations(world), obligations_before)
+    ] == [1, 1], "each row moved once: the reservation, never this approval"
+    assert _releases(world) == []
+    assert _adjustments(world) == []
+    assert _balance_of(world) == balance_before
+    assert _stored_event(world["show_and_sells"], ENDED_EVENT)[ssm.STATUS_ATTRIBUTE] == ssm.STATUS_REOPENED
+
+
+def test_a_released_reservation_with_no_stock_row_refuses_the_whole_approval(world: Dict[str, Any]) -> None:
+    """A hold the Unit cannot hand back is named, not swallowed by a missing row."""
+    _approved_we_owe(world)
+    sale_id = str(_first_sale(world)[sm.SALE_ID_ATTRIBUTE])
+    _seed_we_owe_state(world["show_and_sells"], world["inventory"], ENDED_EVENT, sale_id, fulfilled=1, reserved=3)
+    _ok(_reopen(world))
+    _ok(
+        _correct_sale(
+            world,
+            sale_id=sale_id,
+            lines=[
+                {
+                    "lineItemId": _sale_line_id(world),
+                    "productId": PRODUCT,
+                    "immediateQty": 8,
+                    "weOweQty": 2,
+                }
+            ],
+        )
+    )
+    world["inventory"].delete_item(Key=inv.balance_key(CAMPAIGN, PRODUCT))
+
+    error = _finalize(
+        world,
+        returns=[_return(actual=4)],
+        cash=_cash(5000),
+        rounding=[_assign(A_SCOUT, 1)],
+        key="approve-2",
+    )
+    _refused(error, "no Unit stock row to return it to", names=PRODUCT)
+
+    assert len(_rows(world["show_and_sells"], fm.FINALIZATION_ENTITY_TYPE)) == 1
+    assert _obligation_of(world)[sm.RESERVED_QTY_ATTRIBUTE] == 3
+    assert _releases(world) == []
