@@ -5995,6 +5995,26 @@ def _event_work_counts(event_id: str) -> Tuple[int, int]:
     return confirmed, len(scouts)
 
 
+def _re_approval_credit_count(event_row: Mapping[str, Any]) -> int:
+    """How many credits a re-approval of this event's suspended version must retire.
+
+    ``latestFinalizationId`` still names the suspended version after a reopen — the
+    approved pointer is the one that is cleared — so the credit rows of that version
+    are exactly the extra supersede writes the next approval carries. A FINALIZED
+    event has no version to retire and prices zero; the source mutations that run
+    while REOPENED call this so their §8.10 preflight reserves that headroom.
+    """
+    fm = show_and_sell_finalization_models
+    if show_and_sell_models.derive_event_status(event_row) != show_and_sell_models.STATUS_REOPENED:
+        return 0
+    prior_id = event_row.get(show_and_sell_models.LATEST_FINALIZATION_ID_ATTRIBUTE)
+    return (
+        len(fm.finalization_credit_rows(str(event_row[show_and_sell_models.SHOW_AND_SELL_ID_ATTRIBUTE]), str(prior_id)))
+        if prior_id
+        else 0
+    )
+
+
 def _require_event_finalization_feasible(
     event_row: Mapping[str, Any],
     product_count: int,
@@ -6024,6 +6044,7 @@ def _require_event_finalization_feasible(
         participating_scouts=default_scouts if participating_scouts is None else participating_scouts,
         sale_count=_event_sale_count(event_id) + sale_delta,
         we_owe_count=_event_obligation_count(event_id) + obligation_delta,
+        re_approval_credit_count=_re_approval_credit_count(event_row),
     )
 
 
@@ -6494,6 +6515,7 @@ def _work_preview(event_row: Mapping[str, Any], rows: Sequence[Mapping[str, Any]
             participating_scouts=len(scouts),
             sale_count=_event_sale_count(event_id),
             we_owe_count=_event_obligation_count(event_id),
+            re_approval_credit_count=_re_approval_credit_count(event_row),
         ),
     }
 
@@ -7426,10 +7448,22 @@ def _reduction_rows(
     return reductions
 
 
+def _sellable_stock_deltas(stock_deltas: Mapping[str, int], reservation_releases: Mapping[str, int]) -> Dict[str, int]:
+    """What each product's change adds to the stock a later event may claim (§5.3.3, §8.7).
+
+    A We Owe reservation this approval releases is stock the reopened event returns, and
+    a competing later event is served from that larger pool. The balance row still shows
+    the old reservation when the later claims are planned — the release is a write of
+    this same transaction — so the release is added to the physical delta here rather
+    than left for the balance read that already happened.
+    """
+    return {product_id: delta + reservation_releases.get(product_id, 0) for product_id, delta in stock_deltas.items()}
+
+
 def _later_reduction_plans(
     event_row: Mapping[str, Any],
     balances: Mapping[str, Tuple[Optional[Dict[str, Any]], int]],
-    stock_deltas: Mapping[str, int],
+    sellable_deltas: Mapping[str, int],
     finalization_id: str,
     caller_id: str,
     idempotency_key: str,
@@ -7444,13 +7478,16 @@ def _later_reduction_plans(
     cancels the whole approval instead of letting one Kernel reduce a stock picture
     another Kernel just changed.
 
-    ``stock_deltas`` is what this version leaves the Unit per product — the return
-    quantity of a first approval, the net adjustment of a re-finalization (§8.7).
+    ``sellable_deltas`` is what this version leaves sellable per product: the net
+    physical effect of the first approval or re-finalization (§8.7) PLUS the We Owe
+    reservation it frees. A correction that cancels an obligation hands those units
+    back to the Unit in the same transaction, so a later event must be served from
+    that larger pool, not from the smaller number the physical delta alone describes.
     """
     campaign_id = str(event_row[show_and_sell_models.UNIT_CAMPAIGN_ID_ATTRIBUTE])
     sections = inventory_models.campaign_product_sections(campaign_id, list(balances))
     later, event_rows, earlier = _competing_allocations(event_row, balances, sections)
-    returned_delta = dict(stock_deltas)
+    returned_delta = dict(sellable_deltas)
     remaining = {
         product_id: max(
             0,
@@ -7540,19 +7577,22 @@ def _re_finalization_targets(
 ) -> Tuple[int, int]:
     """What the new version allocates and expects to hand back for one product (§8.7).
 
-    An existing allocation carries its own target: a reopen does not touch allocation
-    rows, and re-finalization does not silently re-allocate the event's own claim. A
-    product that only joined while the event was reopened has no allocation row, and
-    §8.6 seeds its draft entry at zero — so its allocation is the larger of that draft
-    answer and what its draft sales actually sold, which is the smallest target that can
-    hold the sale. The guard beside it is §5.11 still binding after a reopen: the drafts
-    may say anything, an approval may not sell past what the event holds.
+    The allocation's saved target is only the baseline: a Kernel may save a different
+    target for a product the event already held while it was reopened (§8.6), and the
+    version that approves those drafts owns the target it actually publishes. A product
+    that only joined while the event was reopened has no allocation row, and §8.6 seeds
+    its draft entry at zero — so its allocation is the larger of that draft answer and
+    what its draft sales actually sold, which is the smallest target that can hold the
+    sale. The guard beside all three cases is §5.11 still binding after a reopen: the
+    drafts may say anything, an approval may not sell past what the event holds.
     """
-    allocated = (
-        int(allocation[inventory_models.ALLOCATED_QTY])
-        if allocation is not None
-        else max(int(draft_targets.get(product_id, 0)), sold)
-    )
+    draft = draft_targets.get(product_id)
+    if draft is not None:
+        allocated = max(int(draft), sold)
+    elif allocation is not None:
+        allocated = int(allocation[inventory_models.ALLOCATED_QTY])
+    else:
+        allocated = sold
     if sold > allocated:
         raise AppError(
             ErrorCode.CONFLICT,
@@ -7579,6 +7619,7 @@ def _re_finalization_adjustment(
     finalization_id: str,
     caller_id: str,
     idempotency_key: str,
+    movement_id: str,
     now_iso: str,
 ) -> Optional[Dict[str, Any]]:
     """The version's one stock record for one product, or ``None`` when nothing moved.
@@ -7603,7 +7644,7 @@ def _re_finalization_adjustment(
     return cast(
         Dict[str, Any],
         inventory_models.build_inventory_movement_item(
-            movement_id=inventory_models.new_inventory_movement_id(),
+            movement_id=movement_id,
             unit_campaign_id=campaign_id,
             product_id=product_id,
             movement_type=inventory_models.EVENT_RE_FINALIZE_ADJUST,
@@ -7647,9 +7688,11 @@ def _re_finalization_plan(
     no prior line has a previous effect of exactly zero, which is what makes its whole
     effect new without counting the boxes the first version already sold twice.
 
-    The return line states this version's own arithmetic, so its variance is
-    informational in the way §5.3 says it is — the stock consequence lives in the net
-    adjustment beside it, never in a second adjustment row.
+    The return line states this version's own arithmetic. A variance that nets to a
+    real stock change is a stock-only adjustment (FIN-03): the line then carries its
+    reason and the movement id, so the audit trail can walk from the number to the
+    movement that made it true. A variance that nets to zero is informational, because
+    the stock consequence lives in the net adjustment beside it, never in a second row.
     """
     fm = show_and_sell_finalization_models
     event_id = str(event_row[show_and_sell_models.SHOW_AND_SELL_ID_ATTRIBUTE])
@@ -7670,6 +7713,12 @@ def _re_finalization_plan(
     balance = _section_balance(section)
     balance_version = int(balance["version"]) + 1 if balance is not None else 1
     variance = actual - expected
+    # A net stock change is not informational: it is a stock-only adjustment, and
+    # FIN-03 requires the return line that explains it to carry a reason and the
+    # movement id of that adjustment. A variance that nets to zero (or a delta with
+    # no variance) is informational on this version and never claims a link.
+    linked = variance != 0 and physical_delta != 0
+    movement_id = inventory_models.new_inventory_movement_id()
     plan_entry = {
         "productId": product_id,
         "allocation": allocation,
@@ -7689,6 +7738,7 @@ def _re_finalization_plan(
             finalization_id=finalization_id,
             caller_id=caller_id,
             idempotency_key=idempotency_key,
+            movement_id=movement_id,
             now_iso=now_iso,
         ),
         "allocationRow": (
@@ -7714,8 +7764,9 @@ def _re_finalization_plan(
             allocated_qty=allocated,
             expected_qty=expected,
             actual_qty=actual,
-            reason=reason if variance else None,
-            informational_variance=True,
+            reason=reason if linked else None,
+            reconciliation_movement_id=movement_id if linked else None,
+            informational_variance=not linked,
         ),
     }
     return plan_entry, (balance, balance_version)
@@ -7919,11 +7970,19 @@ def _re_finalization_balance_writes(
     released are not moved again. A reservation a draft correction cancelled is the other
     half of the same write — the units it held in ``soldInPossessionQty`` come back to the
     Kernel exactly once, in the one balance write this transaction makes for that product.
-    A product neither moves leaves its balance at the version this request read, pinned as a
-    condition so the answer still describes the stock picture it was computed from.
+    A product that joins the event with no Unit stock row yet gets one, created by the
+    same conditional first-write path a receipt uses, so a positive adjustment reaches
+    the ledger AND the balance rather than only one of them. A negative adjustment for
+    such a product was already refused upstream: there is nothing on the shelf to take.
+    A product neither moves leaves its balance at the version this request read, pinned
+    as a condition so the answer still describes the stock picture it was computed from.
     """
     produced: Dict[str, int] = {}
     for product_id, (balance, _) in balances.items():
+        delta = next(
+            (int(entry["physicalDelta"]) for entry in product_plans if str(entry["productId"]) == product_id),
+            0,
+        )
         released = releases.get(product_id, 0)
         if balance is None:
             if released:
@@ -7936,12 +7995,20 @@ def _re_finalization_balance_writes(
                         "releasedQty": released,
                     },
                 )
+            if delta <= 0:
+                continue
+            plan.add(
+                *inventory_models.put_inventory_balance_action(
+                    inventory_models.build_inventory_balance_item(
+                        unit_campaign_id=campaign_id,
+                        product_id=product_id,
+                        kernel_physical_qty=delta,
+                        now_iso=now_iso,
+                    )
+                )
+            )
+            produced[product_id] = 1
             continue
-        delta = next(
-            (int(entry["physicalDelta"]) for entry in product_plans if str(entry["productId"]) == product_id),
-            0,
-        )
-        released = releases.get(product_id, 0)
         if delta or released:
             plan.add(
                 *inventory_models.inventory_balance_delta_action(
@@ -7992,6 +8059,7 @@ def _stage_re_finalization_products(
             plan.add(
                 *show_and_sell_models.re_finalize_allocation_action(
                     allocation=allocation,
+                    allocated_qty=int(entry["allocatedQty"]),
                     sold_qty=int(entry["soldQty"]),
                     released_total=int(entry["releasedQty"]),
                     updated_at=now_iso,
@@ -8465,7 +8533,13 @@ def _finalize_show_and_sell(event: Dict[str, Any], caller_id: str) -> Dict[str, 
         now_iso,
     )
     reductions, later_events = _later_reduction_plans(
-        event_row, balances, stock_deltas, finalization_id, caller_id, key, now_iso
+        event_row,
+        balances,
+        _sellable_stock_deltas(stock_deltas, reservation_releases),
+        finalization_id,
+        caller_id,
+        key,
+        now_iso,
     )
     warnings = _finalization_warnings(reductions)
     finalization, credits, sale_snapshots, work_snapshots = _finalization_rows(
@@ -8638,6 +8712,14 @@ def _reopen_show_and_sell(event: Dict[str, Any], caller_id: str) -> Dict[str, An
     movement, sale, signup, work or obligation row appears in this plan. Returned
     stock stays where the first approval put it, and the effect of any correction is
     deferred until the revised version is approved.
+
+    §8.10 prices a source mutation by the finalization it leaves behind, and a source
+    mutation made while REOPENED is priced by the RE-approval, supersede writes included
+    (:func:`_re_approval_credit_count`). The reopen itself is deliberately not that guard:
+    a FINALIZED event has no draft levers at all, so refusing a reopen on write-set size
+    would strand an event that fits its first approval but not its second. The refusal
+    belongs at the approval, where §8.10's remedies — void a sale, clear confirmed work,
+    shrink an allocation target — are all operations a reopened event accepts.
     """
     fm = show_and_sell_finalization_models
     payload = _require_input(event)
@@ -8692,7 +8774,21 @@ def _reopen_show_and_sell(event: Dict[str, Any], caller_id: str) -> Dict[str, An
     reopened_row[show_and_sell_models.UPDATED_AT_ATTRIBUTE] = now_iso
 
     plan = WritePlan(max_actions=MAX_TRANSACTION_ACTIONS)
-    runner.stage_marker(plan, keys, fingerprint=fingerprint, result_id=result_id)
+    build_result = _once(
+        lambda: _reopen_answer(
+            event_id,
+            str(approved_id),
+            committed={"eventRow": reopened_row, "finalization": suspended, "credits": suspended_credits},
+        )
+    )
+    # This answer describes the rows as this reopen leaves them. A later approval
+    # rewrites the event, the version and its credits, so a replay that rebuilt the
+    # answer from those rows would answer the retry with a different verdict. Put
+    # the answer on the marker in the SAME transaction as the suspension: a retry
+    # that finds no back-filled payload still replays exactly what the caller got.
+    runner.stage_marker(
+        plan, keys, fingerprint=fingerprint, result_id=result_id, result_payload=json.dumps(build_result())
+    )
     plan.add(
         *fm.suspend_finalization_action(
             row=finalization,
@@ -8711,13 +8807,6 @@ def _reopen_show_and_sell(event: Dict[str, Any], caller_id: str) -> Dict[str, An
             expected_version=expected_version,
             updated_by_account_id=caller_id,
             updated_at=now_iso,
-        )
-    )
-    build_result = _once(
-        lambda: _reopen_answer(
-            event_id,
-            str(approved_id),
-            committed={"eventRow": reopened_row, "finalization": suspended, "credits": suspended_credits},
         )
     )
     committed_result = runner.execute(

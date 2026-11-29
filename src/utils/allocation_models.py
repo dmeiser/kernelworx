@@ -119,6 +119,10 @@ FINALIZATION_ACTIONS_PER_WE_OWE_OBLIGATION = 1
 #: Pricing a sale at one action lets the assignment preflight admit a batch that
 #: finalization then refuses at the 90-action ceiling.
 FINALIZATION_ACTIONS_PER_SALE = 2
+# A re-finalization retires the suspended version AND every credit that version
+# published, on top of publishing the new ones the estimate already counts (§5.3.3).
+RE_FINALIZATION_ACTIONS_PER_VERSION = 1
+RE_FINALIZATION_ACTIONS_PER_CREDIT = 1
 
 #: The movement type a target change of this sign is audited as (§5.8): an increase is an
 #: assignment, a decrease is a manual reduction. A zero delta writes nothing, so it has
@@ -628,6 +632,7 @@ def minimum_finalization_action_count(
     participating_scouts: int = 0,
     sale_count: int = 0,
     we_owe_count: int = 0,
+    re_approval_credit_count: int = 0,
 ) -> int:
     """The smallest write set the finalization of this event will need (§8.10).
 
@@ -649,7 +654,16 @@ def minimum_finalization_action_count(
     snapshot (a sale snapshot and its version condition — §9's ``S``), and ``we_owe_count``
     is every obligation finalization must condition-check, including rows the pending write
     creates. All default to zero, which is what a mutation that only adds stock may assume.
+    ``re_approval_credit_count`` is the number of credits the suspended version published:
+    zero for a first approval, and for a reopened event the extra writes that retire that
+    version and its credits. It is supplied wherever the event's own state is known, so a
+    draft saved while REOPENED is priced by the approval it will actually get.
     """
+    re_approval = (
+        RE_FINALIZATION_ACTIONS_PER_VERSION + RE_FINALIZATION_ACTIONS_PER_CREDIT * re_approval_credit_count
+        if re_approval_credit_count
+        else 0
+    )
     return (
         FINALIZATION_OVERHEAD_ACTIONS
         + FINALIZATION_ACTIONS_PER_ALLOCATED_PRODUCT * allocated_product_count
@@ -657,6 +671,7 @@ def minimum_finalization_action_count(
         + FINALIZATION_ACTIONS_PER_PARTICIPATING_SCOUT * participating_scouts
         + FINALIZATION_ACTIONS_PER_SALE * sale_count
         + FINALIZATION_ACTIONS_PER_WE_OWE_OBLIGATION * we_owe_count
+        + re_approval
     )
 
 
@@ -668,6 +683,7 @@ def require_finalization_feasible(
     participating_scouts: int = 0,
     sale_count: int = 0,
     we_owe_count: int = 0,
+    re_approval_credit_count: int = 0,
 ) -> None:
     """Refuse a write that would leave an event no longer finalizable inside the budget.
 
@@ -683,6 +699,7 @@ def require_finalization_feasible(
         participating_scouts=participating_scouts,
         sale_count=sale_count,
         we_owe_count=we_owe_count,
+        re_approval_credit_count=re_approval_credit_count,
     )
     if planned <= max_actions:
         return

@@ -1556,6 +1556,7 @@ def release_allocation_action(
 def re_finalize_allocation_action(
     *,
     allocation: Mapping[str, Any],
+    allocated_qty: int,
     sold_qty: int,
     released_total: int,
     updated_at: str,
@@ -1564,12 +1565,15 @@ def re_finalize_allocation_action(
 
     Re-finalization does not release an allocation a second time — ``RELEASED`` is already
     the state first finalization wrote, and §9.2 gives no path back to ``OPEN``. What the
-    new version owns is the *target* triple: ``soldQty`` and ``releasedQty`` are written
-    straight from the corrected sale set, ``remainingQty`` stays at the zero a released
-    allocation has, and the stock consequence of the difference is one net adjustment
-    movement beside the row. The row is therefore pinned to ``RELEASED`` rather than to
-    ``OPEN``, so a version published over an allocation some other workflow reopened or
-    cancelled cancels whole instead of rewriting it.
+    new version owns is the *target* triple: ``allocatedQty`` is the target the drafts
+    saved (or the released row's own target when they did not change it), ``soldQty`` and
+    ``releasedQty`` come from the corrected sale set, and ``remainingQty`` stays at the
+    zero a released allocation has. The stock consequence of the difference is one net
+    adjustment movement beside the row. The row is pinned by its own version plus
+    ``RELEASED``, which is the whole concurrency story: the version condition means the
+    targets this write replaces are the ones it read, so a target an earlier workflow
+    lowered cannot survive here — and §5.11's "never sell past what the event holds" is
+    decided before staging, where the refusal can name the product.
     """
     current_version = normalize_required_version(allocation.get(VERSION_ATTRIBUTE, 1))
     return _conditioned_update(
@@ -1577,16 +1581,14 @@ def re_finalize_allocation_action(
         tables.inventory.table_name,
         expected_version=current_version,
         sets={
+            ALLOCATED_QTY: allocated_qty,
             SOLD_QTY: sold_qty,
             RELEASED_QTY: released_total,
             REMAINING_QTY: 0,
             VERSION_ATTRIBUTE: current_version + 1,
             UPDATED_AT_ATTRIBUTE: updated_at,
         },
-        extra_conditions=(
-            (":releasedCondition", "#status = :releasedCondition", ALLOCATION_RELEASED),
-            (":guardSold", "#allocatedQty >= :guardSold", sold_qty),
-        ),
+        extra_conditions=((":releasedCondition", "#status = :releasedCondition", ALLOCATION_RELEASED),),
     )
 
 

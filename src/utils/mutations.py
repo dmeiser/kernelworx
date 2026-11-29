@@ -379,15 +379,18 @@ def build_marker_item(
     result_id: Optional[str] = None,
     status: str = MARKER_STATUS_IN_FLIGHT,
     now_epoch: Optional[int] = None,
+    result_payload: Optional[str] = None,
 ) -> dict[str, Any]:
     """Render the marker item in DynamoDB wire form.
 
     The marker is an implementation detail, not a domain model (data model
     §8.9): it carries only the fingerprint, the status, and the original result
-    reference a completed retry replays. The staged item carries no
-    ``resultPayload`` because at staging time there is no result to store: the
-    payload rides the flip to COMPLETED (``complete_marker``), which is the point
-    the mutation's answer exists.
+    reference a completed retry replays. Normally the staged item carries no
+    ``resultPayload`` because there is no result to store yet: the payload rides the
+    flip to COMPLETED (``complete_marker``), which is the point the answer exists. A
+    caller whose answer will no longer be readable from its source rows after a later
+    write can pass the pre-built payload here instead, so it is committed atomically
+    with the business rows and survives a missing back-fill.
     """
     item: dict[str, Any] = {
         "pk": {"S": keys.pk},
@@ -398,6 +401,8 @@ def build_marker_item(
     }
     if result_id is not None:
         item["resultId"] = {"S": result_id}
+    if result_payload is not None:
+        item["resultPayload"] = {"S": result_payload}
     return item
 
 
@@ -976,7 +981,15 @@ class IdempotentMutationRunner:
             )
         return result_id
 
-    def stage_marker(self, plan: WritePlan, keys: MarkerKeys, *, fingerprint: str, result_id: str) -> None:
+    def stage_marker(
+        self,
+        plan: WritePlan,
+        keys: MarkerKeys,
+        *,
+        fingerprint: str,
+        result_id: str,
+        result_payload: Optional[str] = None,
+    ) -> None:
         """Stage the marker's conditional insert as the plan's first action.
 
         The condition is what makes the marker insertion the uniqueness guard,
@@ -991,6 +1004,11 @@ class IdempotentMutationRunner:
         the back-fill; a marker without a result reference would leave the
         caller unable to answer its own retry for seven days, and re-running the
         mutation would double-apply it.
+
+        ``result_payload`` is the pre-built answer for a mutation whose source rows
+        will no longer describe that answer after a later write. Storing it with the
+        insert makes a retry replay what the first call returned even when the process
+        died before the COMPLETED back-fill.
         """
         if not isinstance(result_id, str) or not result_id.strip():
             raise AppError(ErrorCode.INVALID_INPUT, "an idempotency marker needs its result id before writing")
@@ -998,7 +1016,9 @@ class IdempotentMutationRunner:
             "Put",
             {
                 "TableName": keys.table_name,
-                "Item": build_marker_item(keys, fingerprint=fingerprint, result_id=result_id),
+                "Item": build_marker_item(
+                    keys, fingerprint=fingerprint, result_id=result_id, result_payload=result_payload
+                ),
                 "ConditionExpression": MARKER_PUT_CONDITION,
                 "ExpressionAttributeNames": {"#pk": MARKER_GUARD_ATTRIBUTE},
                 "ReturnValuesOnConditionCheckFailure": "ALL_OLD",

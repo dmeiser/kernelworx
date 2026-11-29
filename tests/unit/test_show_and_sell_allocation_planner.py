@@ -607,6 +607,27 @@ def test_an_event_that_could_no_longer_finalize_is_refused_within_the_same_budge
     assert "Reduce" in refused.value.message or "reduce" in refused.value.message
 
 
+def test_a_reopened_event_is_priced_with_the_version_and_credits_it_must_retire() -> None:
+    """§5.3.3: a re-approval retires the suspended version and each of its credits.
+
+    The estimate is what every source mutation is checked against the preflight estimate of, so a draft saved
+    under a suspended version has to pay for the supersede writes its own approval owes.
+    Two credits means two extra credit writes PLUS the version row: one more than the
+    first approval, because the retired version is written but never re-published.
+    """
+    assert am.minimum_finalization_action_count(21, re_approval_credit_count=0) == 87
+    assert am.minimum_finalization_action_count(21, re_approval_credit_count=1) == 89
+    assert am.minimum_finalization_action_count(21, re_approval_credit_count=2) == 90
+    assert am.minimum_finalization_action_count(21, re_approval_credit_count=3) == 91
+
+    am.require_finalization_feasible(21, 90, re_approval_credit_count=2)
+    with pytest.raises(AppError) as refused:
+        am.require_finalization_feasible(21, 90, re_approval_credit_count=3)
+    assert refused.value.details is not None
+    assert refused.value.details["subcode"] == ErrorCode.OPERATION_TOO_LARGE
+    assert refused.value.details["plannedActions"] == 91
+
+
 def test_a_movement_row_s_assigned_delta_is_readable_for_reconciliation() -> None:
     """The audit sums are proved against the staged row, not against the plan's arithmetic."""
     action = ssm.event_assignment_movement_action(
