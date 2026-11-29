@@ -1737,6 +1737,79 @@ def test_a_reservation_the_correction_frees_is_stock_a_later_event_keeps(world: 
     assert len(_releases(world)) == 1
 
 
+def test_a_physical_loss_and_a_freed_reservation_cancel_in_one_approval(world: Dict[str, Any]) -> None:
+    """Two boxes went missing and two held boxes stopped being owed: the later event is untroubled.
+
+    The re-approval's physical count falls by two while the same approval releases a
+    reservation of two and hands those boxes back to the pool. A later event is served
+    from the net of those moves, so its claim is neither cut for the loss nor grown for
+    the release, and both halves of the offset sit in the ledger — the net adjustment for
+    the loss, the We Owe release for the hold.
+    """
+    from tests.unit.test_show_and_sell_finalization import LATER_EVENT, _seed_allocation, _seed_event
+    from tests.unit.test_show_and_sell_sales import FUTURE_END, FUTURE_START
+
+    _approved_we_owe(world, immediate=8, we_owe=4)
+    sale_id = str(_first_sale(world)[sm.SALE_ID_ATTRIBUTE])
+    _seed_we_owe_state(
+        world["show_and_sells"],
+        world["inventory"],
+        ENDED_EVENT,
+        sale_id,
+        fulfilled=0,
+        reserved=4,
+    )
+    _seed_event(
+        world["show_and_sells"],
+        LATER_EVENT,
+        start_at=FUTURE_START,
+        end_at=FUTURE_END,
+        product_ids=[PRODUCT],
+        version=1,
+    )
+    _seed_allocation(world["inventory"], LATER_EVENT, PRODUCT, allocated=2, start_at=FUTURE_START, end_at=FUTURE_END)
+    sellable_before = _sellable_of(world)
+    physical_before = _physical_of(world)
+    later_version = int(_stored_event(world["show_and_sells"], LATER_EVENT)[ssm.VERSION_ATTRIBUTE])
+
+    _ok(_reopen(world))
+    _ok(
+        _correct_sale(
+            world,
+            sale_id=sale_id,
+            lines=[
+                {
+                    "lineItemId": _sale_line_id(world),
+                    "productId": PRODUCT,
+                    "immediateQty": 10,
+                    "weOweQty": 2,
+                }
+            ],
+        )
+    )
+    _ok(
+        _finalize(
+            world,
+            returns=[_return(actual=2, reason="two boxes were lost in transit")],
+            cash=_cash(6000),
+            key="approve-2",
+        )
+    )
+
+    assert [(int(m[inv.KERNEL_PHYSICAL_DELTA]), int(m[inv.ASSIGNED_DELTA])) for m in _adjustments(world)] == [
+        (-2, 2)
+    ], "the loss is one net adjustment; the freed hold rides the release row"
+    assert len(_releases(world)) == 1
+    assert int(_releases(world)[0][inv.SOLD_POSSESSION_DELTA]) == -2
+    assert _physical_of(world) == physical_before - 2
+    assert _possession_of(world) == 2
+    assert _sellable_of(world) == sellable_before, "a loss and a release of two cancel out"
+    assert _movements(world, inv.EVENT_AUTO_REDUCE) == []
+    later = [row for row in _allocation_rows(world, PRODUCT) if row.get("showAndSellId") == LATER_EVENT]
+    assert [int(row[inv.ALLOCATED_QTY]) for row in later] == [2]
+    assert int(_stored_event(world["show_and_sells"], LATER_EVENT)[ssm.VERSION_ATTRIBUTE]) == later_version
+
+
 # --- §5.3.1/§8.9: the reopen answer is stored where a later approval cannot move it --
 
 
