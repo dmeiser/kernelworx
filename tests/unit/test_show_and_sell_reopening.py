@@ -33,6 +33,7 @@ from tests.unit.test_show_and_sell_finalization import (
     _assign,
     _cash,
     _ended,
+    _ended_over_products,
     _finalize,
     _movements,
     _return,
@@ -2172,19 +2173,22 @@ def test_a_re_approval_moving_stock_names_the_balance_version_that_write_produce
 def test_a_sale_joined_while_reopened_pays_for_the_re_approval_it_brought(world: Dict[str, Any]) -> None:
     """§8.10 preflight: a draft saved under a suspended version is priced by that approval.
 
-    This event was built up to the last sale its approval can carry, and reopening spends
-    none of that budget on the estimate: the version row and one supersede per credit have
-    been reserved since before the event was finalized, which is what keeps an admitted
-    event re-finalizable. The draft that would take the re-approval past the ceiling is
-    therefore refused here — while every §8.10 remedy is still in the Kernel's hands —
-    instead of at an approval that can no longer fit.
+    Nineteen allocated products (3 + 4 each = 79), two confirmed Scouts (one work snapshot,
+    one credit and one scoped total each) and two sales put this event's approval at 87
+    actions, and the estimate that admitted the second sale stood at exactly 90. Reopening
+    spends none of that budget on the estimate: the version row and one supersede per credit
+    have been reserved since before the event was finalized, which is what keeps an admitted
+    event re-finalizable. The third draft sale, which would take the re-approval to 91, is
+    therefore refused while every §8.10 remedy is still in the Kernel's hands — instead of at
+    an approval that can no longer fit.
     """
-    _ended(world, boxes=_SALES_JOINED_WHILE_ENDED + 5)
+    products = _offer_products(world["catalogs"], _PRODUCTS_JOINED_WHILE_ENDED)
+    _ended_over_products(world, products)
     _two_shares(world)
-    for index in range(_SALES_JOINED_WHILE_ENDED - 1):
-        _sell(world, boxes=1, key=f"joined-{index}")
+    _ok(_sell(world, boxes=1, key="joined-first"))
     _ok(_sell(world, boxes=1, key="joined-while-ended"))
-    _ok(_finalize(world, returns=[_return(actual=5)], cash=_cash(_SALES_JOINED_WHILE_ENDED * 500)))
+    answers = [_return(product_id, actual=0 if product_id == PRODUCT else 2) for product_id in products]
+    _ok(_finalize(world, returns=answers, cash=_cash(2 * PRICE_CENTS)))
     _ok(_reopen(world, reason="the pool was split wrong"))
 
     denied = assert_is_error(
@@ -2198,10 +2202,9 @@ def test_a_sale_joined_while_reopened_pays_for_the_re_approval_it_brought(world:
         "CONFLICT",
     )
     assert "actions to finalize" in denied["message"], denied["message"]
+    assert "91 actions" in denied["message"], denied["message"]
     assert _stored_event(world["show_and_sells"], ENDED_EVENT)[ssm.STATUS_ATTRIBUTE] == ssm.STATUS_REOPENED
-    assert len(_rows(world["show_and_sells"], sm.SALE_ENTITY_TYPE)) == _SALES_JOINED_WHILE_ENDED, (
-        "the refused sale wrote nothing"
-    )
+    assert len(_rows(world["show_and_sells"], sm.SALE_ENTITY_TYPE)) == 2, "the refused sale wrote nothing"
 
 
 def test_a_boundary_event_reopens_then_recovers_by_releasing_a_later_claim(world: Dict[str, Any]) -> None:
@@ -2316,7 +2319,7 @@ def test_a_boundary_event_reopens_then_recovers_by_releasing_a_later_claim(world
 #: Sales this event takes while ENDED. §8.10's preflight prices each at the one snapshot
 #: approval stages for it, so this is the count that lands the first approval on the
 #: 90-action budget and leaves the next sale no room to join.
-_SALES_JOINED_WHILE_ENDED = 74
+_PRODUCTS_JOINED_WHILE_ENDED = 19
 
 #: The same arithmetic for the boundary event that recovers by releasing later claims.
 #: The boundary event's order size: 60 sales and five confirmed Scouts put its first

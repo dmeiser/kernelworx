@@ -722,7 +722,27 @@ def test_a_total_edited_between_read_and_commit_rolls_back_the_whole_approval(
     assert (int(total[fm.APPROVED_AMOUNT_CENTS_ATTRIBUTE]), int(total["version"])) == (275, 8)
 
 
-_SALES_AT_NINETY = 78
+_PRODUCTS_AT_NINETY = 21
+
+
+def _ended_over_products(world: Dict[str, Any], products: List[str], *, boxes: int = 2) -> None:
+    """An ENDED event with one open allocation per product, written as fixture rows.
+
+    Every allocated product costs finalization four writes, so a plan of a chosen size is
+    a handful of seeded rows rather than dozens of sale mutations. The sale-side budget
+    tests sell for real; this one is about the plan the approval stages.
+    """
+    _seed_event(
+        world["show_and_sells"],
+        ENDED_EVENT,
+        start_at=ENDED_START,
+        end_at=ENDED_END,
+        product_ids=products,
+        splitMethod="EQUAL",
+    )
+    for product_id in products:
+        _seed_balance(world["inventory"], product_id, physical=boxes)
+        _seed_allocation(world["inventory"], ENDED_EVENT, product_id, allocated=boxes)
 
 
 def _seed_later_guard(world: Dict[str, Any], later_id: str) -> None:
@@ -755,20 +775,17 @@ def test_the_preflight_prices_a_sale_at_the_snapshot_it_leaves_behind() -> None:
 
 
 def test_a_ninety_action_approval_commits_and_a_ninety_first_refuses(world: Dict[str, Any], monkeypatch: Any) -> None:
-    """The ceiling is measured against real staged actions, not a parallel estimate."""
+    """The ceiling is measured against real staged actions, not a parallel estimate.
 
-    _ended(world, boxes=100, allocated=100)
+    Twenty-one allocated products (3 baseline + 4 each = 87) and one confirmed Scout
+    (one work snapshot, one credit, one scoped total) stage exactly 90 actions. Neither a
+    sale nor a signup pays a second time for a version condition: §8.7 has the event row's
+    own pin carry every source mutation, and this approval stages that pin.
+    """
+
+    products = _offer_products(world["catalogs"], _PRODUCTS_AT_NINETY)
+    _ended_over_products(world, products)
     _seed_signup(world["show_and_sells"], ENDED_EVENT, minutes=60, profile_id=A_SCOUT)
-    for index in range(_SALES_AT_NINETY):
-        _sell(world, boxes=1, key=f"boundary-{index}")
-    # An unaffected later event contributes one guard each: one sale snapshot each,
-    # one confirmed work row, one Scout ×2 (credit plus its scoped total), one product
-    # ×4, three baseline writes and the version row a reopen would later have to retire
-    # stage exactly 90 actions. Neither a sale nor a signup pays a second time for a
-    # version condition: §8.7 has the event row's own pin carry every source mutation,
-    # and this approval stages that pin.
-    _seed_later_guard(world, LATER_EVENT)
-    _seed_later_guard(world, LAST_EVENT)
     real_plan = uo.WritePlan
     plans: List[Any] = []
 
@@ -778,14 +795,15 @@ def test_a_ninety_action_approval_commits_and_a_ninety_first_refuses(world: Dict
             plans.append(self)
 
     monkeypatch.setattr(uo, "WritePlan", RecordingPlan)
-    answer = _ok(_finalize(world, returns=[_return(actual=100 - _SALES_AT_NINETY)], cash=_cash(_SALES_AT_NINETY * 500)))
+    answers = [_return(product_id, actual=2) for product_id in products]
+    answer = _ok(_finalize(world, returns=answers, cash=_cash()))
     assert plans[0].action_count == 90
     assert answer["warnings"] == []
-    assert int(_stored_event(world["show_and_sells"], ENDED_EVENT)[ssm.VERSION_ATTRIBUTE]) == _SALES_AT_NINETY + 2
+    assert int(_stored_event(world["show_and_sells"], ENDED_EVENT)[ssm.VERSION_ATTRIBUTE]) == 2
 
 
 def test_a_ninety_first_action_approval_is_refused_before_any_write(world: Dict[str, Any], monkeypatch: Any) -> None:
-    """78 sales, one Scout, one product and three later guards stage 91 actions."""
+    """One more allocated product is four more writes: 3 + 4 × 22 = 91, and nothing lands."""
     seen: List[int] = []
     real_error = uo.WritePlan.too_large_error
 
@@ -795,16 +813,10 @@ def test_a_ninety_first_action_approval_is_refused_before_any_write(world: Dict[
 
     monkeypatch.setattr(uo.WritePlan, "too_large_error", staticmethod(record_size))
 
-    _ended(world, boxes=100, allocated=100)
-    _seed_signup(world["show_and_sells"], ENDED_EVENT, minutes=60, profile_id=A_SCOUT)
-    for index in range(_SALES_AT_NINETY):
-        _sell(world, boxes=1, key=f"boundary-{index}")
-    for later_id in (LATER_EVENT, LAST_EVENT, "SSE#third-later"):
-        _seed_later_guard(world, later_id)
-    error = assert_is_error(
-        _finalize(world, returns=[_return(actual=100 - _SALES_AT_NINETY)], cash=_cash(_SALES_AT_NINETY * 500)),
-        "CONFLICT",
-    )
+    products = _offer_products(world["catalogs"], _PRODUCTS_AT_NINETY + 1)
+    _ended_over_products(world, products)
+    answers = [_return(product_id, actual=2) for product_id in products]
+    error = assert_is_error(_finalize(world, returns=answers, cash=_cash()), "CONFLICT")
     assert "too large" in error["message"]
     assert seen == [91]
     assert _rows(world["show_and_sells"], fm.FINALIZATION_ENTITY_TYPE) == []
