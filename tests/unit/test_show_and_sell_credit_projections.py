@@ -76,6 +76,7 @@ AVERY_CAMPAIGN = "CAMPAIGN#camp-avery-fixture"
 ADMIN_FIELDS = {
     "allocationId",
     "finalizationId",
+    "versionNumber",
     "showAndSellId",
     "unitCampaignId",
     "campaignId",
@@ -247,6 +248,15 @@ def test_the_admin_read_returns_every_credit_status_across_the_campaign(world: D
         (ENDED_EVENT, "fin-first", A_SCOUT, "APPROVED"),
         (ENDED_EVENT, "fin-first", B_SCOUT, "APPROVED"),
         (ENDED_EVENT, "fin-second", A_SCOUT, "SUPERSEDED"),
+    ]
+    # §5.4.2 names the version among the facts an admin row carries. The credit row itself
+    # stores only finalizationId, so a report that wanted the version had to join back to
+    # the version by hand — and a reopen puts two versions in one page.
+    assert [(row["finalizationId"], row["versionNumber"]) for row in rows] == [
+        ("fin-third", 3),
+        ("fin-first", 1),
+        ("fin-first", 1),
+        ("fin-second", 2),
     ]
     assert all(set(row) == ADMIN_FIELDS for row in rows)
     assert all(row["amountCents"] == row["baseAmountCents"] + row["roundingCreditCents"] for row in rows)
@@ -465,14 +475,30 @@ def test_pending_becomes_approved_then_suspended_then_approved_again(world: Dict
     _ok(_finalize(world, returns=[_return(actual=0)], cash=_cash(6000), version=version, key="approve-2"))
     assert _pending_rows("Avery", SCOUT_CAMPAIGN, unitCampaignId=CAMPAIGN) == []
     credit = _scout_rows("Avery", SCOUT_CAMPAIGN, unitCampaignId=CAMPAIGN)
-    # The superseded first version's rows stay readable as history; only one version of
-    # each Scout's credit is APPROVED, and that is the set the totals sum.
+    # §5.4.3: the participant's credit read answers APPROVED and SUSPENDED only. The
+    # retired version's rows are not absent from the books — they are administrative
+    # history, read from the event's version list where the version that retired them is
+    # named beside them — and a Scout screen that received them would show a credit the
+    # browser cannot tell apart from a live one.
     assert sorted((row["profileId"], row["creditState"]) for row in credit) == [
         (A_SCOUT, "APPROVED"),
-        (A_SCOUT, "SUPERSEDED"),
         (B_SCOUT, "APPROVED"),
-        (B_SCOUT, "SUPERSEDED"),
     ]
+    # The retired rows are still there for the Admin, named by the version they belong to.
+    assert sorted((row["versionNumber"], row["status"]) for row in _admin_rows()) == [
+        (1, "SUPERSEDED"),
+        (1, "SUPERSEDED"),
+        (2, "APPROVED"),
+        (2, "APPROVED"),
+    ]
+    refused = _query(
+        SCOUT_CAMPAIGN_CREDIT_ALLOCATIONS_FIELD,
+        "Avery",
+        campaignId=SCOUT_CAMPAIGN,
+        unitCampaignId=CAMPAIGN,
+        creditState="SUPERSEDED",
+    )
+    assert_is_error(refused, "INVALID_INPUT")
     approved = [row for row in credit if row["creditState"] == "APPROVED"]
     assert [(row["profileId"], row["amountCents"]) for row in approved] == [(A_SCOUT, 4000), (B_SCOUT, 2000)]
     assert len({row["eventVersion"] for row in approved}) == 1
@@ -589,7 +615,9 @@ def test_a_credit_row_that_cannot_name_its_own_identity_is_skipped(world: Dict[s
         }
     )
     assert len(_admin_rows()) == 4
-    assert len(_scout_rows("Avery", SCOUT_CAMPAIGN, unitCampaignId=CAMPAIGN)) == 4
+    # Three, not four: the torn row is dropped, and the SUPERSEDED row of the seeded
+    # history is administrative state the participant read does not answer (§5.4.3).
+    assert len(_scout_rows("Avery", SCOUT_CAMPAIGN, unitCampaignId=CAMPAIGN)) == 3
 
 
 def test_a_named_scope_the_caller_has_no_relation_to_is_refused_not_emptied(world: Dict[str, Any]) -> None:

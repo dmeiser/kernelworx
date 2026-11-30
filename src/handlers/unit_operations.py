@@ -6807,7 +6807,7 @@ def _finalization_preview_for_row(event_row: Dict[str, Any]) -> Dict[str, Any]:
     }
     base_allocations, applied_draft = _preview_base_allocations(shares, campaign_by_profile, minutes_by_profile, draft)
     issues = _preview_issues(state, whole_pool, shares, draft, applied_draft, unassigned)
-    return_lines = _preview_return_lines(event_row)
+    return_lines = _preview_return_lines(event_row, state, active_sales)
     return {
         "wholePoolCents": whole_pool,
         "baseAllocations": base_allocations,
@@ -6937,8 +6937,29 @@ def _preview_issues(
     return issues
 
 
-def _preview_return_lines(event_row: Dict[str, Any]) -> List[Dict[str, Any]]:
-    """Expected returns from the event's own OPEN allocations, ordered by product."""
+def _preview_return_lines(
+    event_row: Dict[str, Any], state: str, active_sales: Sequence[Mapping[str, Any]]
+) -> List[Dict[str, Any]]:
+    """The return count approval will demand, computed by approval's own product rules.
+
+    A preview whose return lines do not match what ``finalizeShowAndSell`` will require
+    is a form that cannot be filled in: the Kernel counts the products the preview names,
+    sends exactly those, and is refused ``RETURN_INPUT_INCOMPLETE`` for the ones the
+    preview never mentioned. So the two answer through the same rules.
+
+    - **An in-progress or ended event** answers from its OPEN allocations — the only rows
+      a first approval releases, read through ``productIds`` rather than the index
+      (SEC-06).
+    - **A reopened event** answers for *every* product of the new version, because a
+      re-approval demands a count for each of them (§8.7). Its allocation rows are
+      already ``RELEASED``, the target a product holds is the draft target saved while
+      the event was open again, and the quantity that sold lives in the sale rows this
+      version approves, not in the allocation row the retired version settled. A product
+      that joined while reopened has no allocation row at all, and it still needs a box
+      count.
+    """
+    if state == show_and_sell_models.STATUS_REOPENED:
+        return _re_finalization_preview_returns(event_row, active_sales)
     return_lines: List[Dict[str, Any]] = []
     for row in show_and_sell_models.event_allocations(event_row):
         if str(row.get(inventory_models.STATUS_ATTRIBUTE)) != inventory_models.ALLOCATION_OPEN:
@@ -6952,6 +6973,34 @@ def _preview_return_lines(event_row: Dict[str, Any]) -> List[Dict[str, Any]]:
                 "soldQty": sold,
                 "expectedQty": show_and_sell_finalization_models.expected_return_qty(allocated, sold),
             }
+        )
+    return_lines.sort(key=lambda line: line["productId"])
+    return return_lines
+
+
+def _re_finalization_preview_returns(
+    event_row: Dict[str, Any], active_sales: Sequence[Mapping[str, Any]]
+) -> List[Dict[str, Any]]:
+    """One return line per product of the new version, on the targets that version publishes.
+
+    The same ``_re_finalization_targets`` the plan calls, so the numbers the Kernel sees
+    before approving are the numbers the plan settles with afterwards — and a sale set
+    that outgrows a product's published target refuses here exactly as it refuses at
+    approval, instead of previewing a picture approval will not accept.
+    """
+    event_id = str(event_row[show_and_sell_models.SHOW_AND_SELL_ID_ATTRIBUTE])
+    campaign_id = str(event_row[show_and_sell_models.UNIT_CAMPAIGN_ID_ATTRIBUTE])
+    product_ids = show_and_sell_models.normalize_product_ids(event_row.get(show_and_sell_models.PRODUCT_IDS_ATTRIBUTE))
+    sold_by_product = _sold_qty_by_product(active_sales)
+    draft_targets = event_row.get(show_and_sell_models.ALLOCATION_DRAFT_ATTRIBUTE) or {}
+    sections = inventory_models.campaign_product_sections(campaign_id, product_ids)
+    return_lines: List[Dict[str, Any]] = []
+    for product_id in product_ids:
+        allocation = _event_allocation_row(sections[product_id]["allocations"], event_id)
+        sold = sold_by_product.get(product_id, 0)
+        allocated, expected = _re_finalization_targets(product_id, event_id, allocation, draft_targets, sold)
+        return_lines.append(
+            {"productId": product_id, "allocatedQty": allocated, "soldQty": sold, "expectedQty": int(expected)}
         )
     return_lines.sort(key=lambda line: line["productId"])
     return return_lines
@@ -8221,7 +8270,9 @@ def _finalization_answer(
     return {
         "event": show_and_sell_models.event_admin_payload(event_row),
         "finalization": fm.finalization_detail_payload(row),
-        "scoutAllocations": [fm.finalization_credit_payload(credit) for credit in credits],
+        "scoutAllocations": [
+            fm.finalization_credit_payload(credit, int(row[fm.VERSION_NUMBER_ATTRIBUTE])) for credit in credits
+        ],
         "inventoryPositions": [
             _position_payload(campaign_id, product_id, sections[product_id]) for product_id in product_ids
         ],
@@ -8827,7 +8878,9 @@ def _reopen_answer(
     return {
         "event": show_and_sell_models.event_admin_payload(event_row),
         "finalization": fm.finalization_detail_payload(row),
-        "scoutAllocations": [fm.finalization_credit_payload(credit) for credit in credits],
+        "scoutAllocations": [
+            fm.finalization_credit_payload(credit, int(row[fm.VERSION_NUMBER_ATTRIBUTE])) for credit in credits
+        ],
     }
 
 
@@ -9097,14 +9150,29 @@ def _show_and_sell_finalization_return_lines(event: Dict[str, Any], caller_id: s
 
 def _show_and_sell_finalization_credits(event: Dict[str, Any], caller_id: str) -> Dict[str, Any]:
     """The version's credit rows (§5.17) — amounts with the version's own status, never a live re-derivation."""
+    event_id, finalization_id = _finalization_address(event, caller_id)
+    version = _finalization_version_number(event_id, finalization_id)
     return _finalization_child_page(
         event,
         caller_id,
         field=FINALIZATION_CREDITS_FIELD,
         load_rows=show_and_sell_finalization_models.finalization_credit_rows,
-        payload=show_and_sell_finalization_models.finalization_credit_payload,
+        payload=lambda row: show_and_sell_finalization_models.finalization_credit_payload(row, version),
         sort_key=lambda row: str(row[show_and_sell_finalization_models.PROFILE_ID_ATTRIBUTE]),
     )
+
+
+def _finalization_version_number(event_id: str, finalization_id: str) -> int:
+    """Which approval produced this version, for a read that must name it (§5.4.2).
+
+    A credit row carries ``finalizationId`` and never the version number: the number
+    belongs to the version, and a report that guessed it from a row's order would be
+    wrong the first time a reopen produced two versions.
+    """
+    record = show_and_sell_finalization_models.read_finalization(event_id, finalization_id)
+    if record is None:
+        raise AppError(ErrorCode.NOT_FOUND, "Show & Sell finalization not found")
+    return int(record[show_and_sell_finalization_models.VERSION_NUMBER_ATTRIBUTE])
 
 
 # --- Credit projections across scopes (§5.4.2-§5.4.4) ------------------------------
@@ -9178,8 +9246,27 @@ def _unit_campaign_credit_allocations(event: Dict[str, Any], caller_id: str) -> 
             rows, f"{UNIT_CAMPAIGN_CREDIT_ALLOCATIONS_FIELD}#{unit_campaign_id}#{token}", _page_argument(event)
         )
     )
-    page["items"] = [show_and_sell_finalization_models.finalization_credit_payload(row) for row in page["items"]]
+    versions: Dict[str, int] = {}
+    page["items"] = [
+        show_and_sell_finalization_models.finalization_credit_payload(row, _credit_version_number(row, versions))
+        for row in page["items"]
+    ]
     return page
+
+
+def _credit_version_number(row: Mapping[str, Any], cache: Dict[str, int]) -> int:
+    """The version number behind one credit row, read once per version per page.
+
+    A page of credit rows spans the versions that produced it, so the version is looked
+    up by ``finalizationId`` and reused: an admin walking a hundred Scouts across ten
+    approvals pays for ten version reads, not a hundred.
+    """
+    finalization_id = str(row[show_and_sell_finalization_models.FINALIZATION_ID_ATTRIBUTE])
+    if finalization_id not in cache:
+        cache[finalization_id] = _finalization_version_number(
+            str(row[show_and_sell_finalization_models.SHOW_AND_SELL_ID_ATTRIBUTE]), finalization_id
+        )
+    return cache[finalization_id]
 
 
 def _scout_campaign_read_scope(event: Dict[str, Any], caller_id: str) -> Tuple[str, Optional[str], Optional[set[str]]]:
@@ -9251,14 +9338,30 @@ def _credit_event_version(row: Mapping[str, Any], cache: Dict[Tuple[str, str], i
     return cache[key]
 
 
+#: The credit states a Scout may ask about. Superseded credit is not a participant
+#: state: it is the record of an approval this Scout no longer holds, and it is read
+#: through the event's version history, where the version that retired it is named
+#: beside it (§5.4.3). A participant read that answered it would hand back a credit the
+#: browser cannot tell apart from a live one.
+_PARTICIPANT_CREDIT_STATES: Tuple[str, ...] = (
+    show_and_sell_finalization_models.ALLOCATION_STATUS_APPROVED,
+    show_and_sell_finalization_models.ALLOCATION_STATUS_SUSPENDED,
+)
+
+
 def _credit_state_argument(event: Dict[str, Any]) -> Optional[str]:
-    """The ``creditState`` filter, normalized once, or None meaning every state."""
+    """The ``creditState`` filter a participant read accepts: approved or suspended only."""
     raw_state = _optional_argument(event, "creditState")
-    return (
-        None
-        if raw_state is None
-        else str(show_and_sell_finalization_models.normalize_allocation_status(raw_state, "creditState"))
-    )
+    if raw_state is None:
+        return None
+    state = str(show_and_sell_finalization_models.normalize_allocation_status(raw_state, "creditState"))
+    if state not in _PARTICIPANT_CREDIT_STATES:
+        raise AppError(
+            ErrorCode.INVALID_INPUT,
+            "creditState must be APPROVED or SUSPENDED; a superseded version is read from the event's history",
+            details={"subcode": "CREDIT_STATE_NOT_VISIBLE", "creditState": state},
+        )
+    return state
 
 
 def _credit_rows_in_scope(
@@ -9275,6 +9378,8 @@ def _credit_rows_in_scope(
 
 def _credit_row_in_scope(row: Dict[str, Any], unit_campaign_id: Optional[str], profiles: Optional[set[str]]) -> bool:
     scoped = show_and_sell_finalization_models.UNIT_CAMPAIGN_ID_ATTRIBUTE
+    if str(row.get(show_and_sell_finalization_models.STATUS_ATTRIBUTE) or "") not in _PARTICIPANT_CREDIT_STATES:
+        return False
     if unit_campaign_id is not None and str(row.get(scoped) or "") != unit_campaign_id:
         return False
     profile = str(row.get(show_and_sell_finalization_models.PROFILE_ID_ATTRIBUTE) or "")

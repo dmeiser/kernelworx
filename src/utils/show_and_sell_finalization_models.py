@@ -1682,16 +1682,20 @@ def finalization_work_snapshot_payload(row: Mapping[str, Any]) -> Dict[str, Any]
     }
 
 
-def finalization_credit_payload(row: Mapping[str, Any]) -> Dict[str, Any]:
-    """One credit as the SDL's ``ScoutSalesAllocation`` (§5.17).
+def finalization_credit_payload(row: Mapping[str, Any], version_number: int) -> Dict[str, Any]:
+    """One credit as the SDL's ``ScoutSalesAllocation`` (§5.17, §5.4.2).
 
     ``amountCents`` is read, never recomputed here — the row's own invariant is that
     base plus rounding equals total, and a read that re-added it would quietly agree
-    with a torn row instead of exposing one.
+    with a torn row instead of exposing one. ``versionNumber`` is supplied rather than
+    looked up: the credit row stores its ``finalizationId``, and the number an admin
+    report has to name lives on the version, so the caller that already holds the
+    version hands it over instead of this function reaching for a table.
     """
     return {
         ALLOCATION_ID_ATTRIBUTE: str(row[ALLOCATION_ID_ATTRIBUTE]),
         FINALIZATION_ID_ATTRIBUTE: str(row[FINALIZATION_ID_ATTRIBUTE]),
+        VERSION_NUMBER_ATTRIBUTE: normalize_version_number(version_number),
         SHOW_AND_SELL_ID_ATTRIBUTE: str(row[SHOW_AND_SELL_ID_ATTRIBUTE]),
         UNIT_CAMPAIGN_ID_ATTRIBUTE: str(row[UNIT_CAMPAIGN_ID_ATTRIBUTE]),
         CAMPAIGN_ID_ATTRIBUTE: str(row[CAMPAIGN_ID_ATTRIBUTE]),

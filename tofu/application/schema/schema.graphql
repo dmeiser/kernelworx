@@ -2658,6 +2658,8 @@ type ScoutSalesAllocation {
   allocationId: ID!
   """The finalization version that approved this credit."""
   finalizationId: ID!
+  """Which approval of this event produced the version: 1, 2, 3 ... (§5.4.2). A credit row names its version by id; the number a report sorts and prints lives on the version itself."""
+  versionNumber: Int!
   """The event finalized."""
   showAndSellId: ID!
   """The Unit Campaign the credit belongs to."""
