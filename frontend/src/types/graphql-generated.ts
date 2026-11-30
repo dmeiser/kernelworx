@@ -3545,7 +3545,7 @@ export type GqlShowAndSellWorkPreview = {
   confirmedWorkRows: Scalars['Int']['output'];
   /** The event version this preview was computed against, moved by this batch. */
   eventVersion: Scalars['Int']['output'];
-  /** The minimum actions finalization will need for this event's product and work set; the feasibility answer this same batch checks before it stages a write. */
+  /** The actions finalization will need for this event's product and work set, including the writes a reopen would owe to retire this approval; the feasibility answer this same batch checks before it stages a write. */
   minimumFinalizationActions: Scalars['Int']['output'];
   /** Confirmed minutes across the whole event, all Scouts summed. */
   totalConfirmedMinutes: Scalars['Int']['output'];

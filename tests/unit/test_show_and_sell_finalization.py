@@ -722,41 +722,53 @@ def test_a_total_edited_between_read_and_commit_rolls_back_the_whole_approval(
     assert (int(total[fm.APPROVED_AMOUNT_CENTS_ATTRIBUTE]), int(total["version"])) == (275, 8)
 
 
-_SALES_AT_NINETY = 79
+_SALES_AT_NINETY = 78
 
 
-def test_the_preflight_prices_a_sale_at_the_snapshot_it_leaves_behind() -> None:
-    """A sale admitted by the assignment preflight must fit what approval stages."""
-    from src.utils import allocation_models as am
-
-    assert am.minimum_finalization_action_count(0) == 3
-    assert am.minimum_finalization_action_count(0, sale_count=1) == 4
-    assert am.minimum_finalization_action_count(0, confirmed_work_rows=1) == 4
-    assert am.minimum_finalization_action_count(0, we_owe_count=1) == 4
-
-
-def test_a_ninety_action_approval_commits_and_a_ninety_first_refuses(world: Dict[str, Any], monkeypatch: Any) -> None:
-    """The ceiling is measured against real staged actions, not a parallel estimate."""
+def _seed_later_guard(world: Dict[str, Any], later_id: str) -> None:
+    """Seed an unaffected later event whose only cost at approval is one guard."""
     from tests.unit.test_show_and_sell_sales import FUTURE_END, FUTURE_START
 
-    _ended(world, boxes=100, allocated=100)
-    _seed_signup(world["show_and_sells"], ENDED_EVENT, minutes=60, profile_id=A_SCOUT)
-    for index in range(_SALES_AT_NINETY):
-        _sell(world, boxes=1, key=f"boundary-{index}")
-    # An unaffected later event contributes the last guard: one sale snapshot each,
-    # one confirmed work row, one Scout ×2 (credit plus its scoped total), one product
-    # ×4 and three baseline writes stage exactly 90 actions. Neither a sale nor a
-    # signup pays a second time for a version condition: §8.7 has the event row's own
-    # pin carry every source mutation, and this approval stages that pin.
     _seed_event(
         world["show_and_sells"],
-        LATER_EVENT,
+        later_id,
         start_at=FUTURE_START,
         end_at=FUTURE_END,
         product_ids=[PRODUCT],
         version=1,
     )
-    _seed_allocation(world["inventory"], LATER_EVENT, PRODUCT, allocated=1, start_at=FUTURE_START, end_at=FUTURE_END)
+    _seed_allocation(world["inventory"], later_id, PRODUCT, allocated=1, start_at=FUTURE_START, end_at=FUTURE_END)
+
+
+def test_the_preflight_prices_a_sale_at_the_snapshot_it_leaves_behind() -> None:
+    """A sale admitted by the assignment preflight must fit what approval stages.
+
+    The baseline is three writes plus the version row a reopen would retire: an event that
+    is approved today is one reopen away from an approval that supersedes it.
+    """
+    from src.utils import allocation_models as am
+
+    assert am.minimum_finalization_action_count(0) == 4
+    assert am.minimum_finalization_action_count(0, sale_count=1) == 5
+    assert am.minimum_finalization_action_count(0, confirmed_work_rows=1) == 5
+    assert am.minimum_finalization_action_count(0, we_owe_count=1) == 5
+
+
+def test_a_ninety_action_approval_commits_and_a_ninety_first_refuses(world: Dict[str, Any], monkeypatch: Any) -> None:
+    """The ceiling is measured against real staged actions, not a parallel estimate."""
+
+    _ended(world, boxes=100, allocated=100)
+    _seed_signup(world["show_and_sells"], ENDED_EVENT, minutes=60, profile_id=A_SCOUT)
+    for index in range(_SALES_AT_NINETY):
+        _sell(world, boxes=1, key=f"boundary-{index}")
+    # An unaffected later event contributes one guard each: one sale snapshot each,
+    # one confirmed work row, one Scout ×2 (credit plus its scoped total), one product
+    # ×4, three baseline writes and the version row a reopen would later have to retire
+    # stage exactly 90 actions. Neither a sale nor a signup pays a second time for a
+    # version condition: §8.7 has the event row's own pin carry every source mutation,
+    # and this approval stages that pin.
+    _seed_later_guard(world, LATER_EVENT)
+    _seed_later_guard(world, LAST_EVENT)
     real_plan = uo.WritePlan
     plans: List[Any] = []
 
@@ -773,7 +785,7 @@ def test_a_ninety_action_approval_commits_and_a_ninety_first_refuses(world: Dict
 
 
 def test_a_ninety_first_action_approval_is_refused_before_any_write(world: Dict[str, Any], monkeypatch: Any) -> None:
-    """80 sales, one Scout, one product and two later guards stage 91 actions."""
+    """78 sales, one Scout, one product and three later guards stage 91 actions."""
     seen: List[int] = []
     real_error = uo.WritePlan.too_large_error
 
@@ -782,24 +794,15 @@ def test_a_ninety_first_action_approval_is_refused_before_any_write(world: Dict[
         return real_error(planned_actions)
 
     monkeypatch.setattr(uo.WritePlan, "too_large_error", staticmethod(record_size))
-    from tests.unit.test_show_and_sell_sales import FUTURE_END, FUTURE_START
 
     _ended(world, boxes=100, allocated=100)
     _seed_signup(world["show_and_sells"], ENDED_EVENT, minutes=60, profile_id=A_SCOUT)
-    for index in range(_SALES_AT_NINETY + 1):
+    for index in range(_SALES_AT_NINETY):
         _sell(world, boxes=1, key=f"boundary-{index}")
-    for later_id in (LATER_EVENT, LAST_EVENT):
-        _seed_event(
-            world["show_and_sells"],
-            later_id,
-            start_at=FUTURE_START,
-            end_at=FUTURE_END,
-            product_ids=[PRODUCT],
-            version=1,
-        )
-        _seed_allocation(world["inventory"], later_id, PRODUCT, allocated=1, start_at=FUTURE_START, end_at=FUTURE_END)
+    for later_id in (LATER_EVENT, LAST_EVENT, "SSE#third-later"):
+        _seed_later_guard(world, later_id)
     error = assert_is_error(
-        _finalize(world, returns=[_return(actual=100 - _SALES_AT_NINETY - 1)], cash=_cash((_SALES_AT_NINETY + 1) * 500)),
+        _finalize(world, returns=[_return(actual=100 - _SALES_AT_NINETY)], cash=_cash(_SALES_AT_NINETY * 500)),
         "CONFLICT",
     )
     assert "too large" in error["message"]

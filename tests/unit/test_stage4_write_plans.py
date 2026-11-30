@@ -376,6 +376,7 @@ def test_the_largest_sale_the_budget_allows_lands_and_one_product_more_writes_no
         am.FINALIZATION_OVERHEAD_ACTIONS
         + 22 * am.FINALIZATION_ACTIONS_PER_ALLOCATED_PRODUCT
         + 2 * am.FINALIZATION_ACTIONS_PER_SALE
+        + am.reopen_retirement_actions(0)
     )
     assert f"{expected_actions} actions" in refused["message"], refused["message"]
     assert expected_actions > MAX_TRANSACTION_ACTIONS
@@ -451,8 +452,9 @@ def test_a_sale_whose_new_we_owe_rows_cross_the_budget_is_refused_before_any_wri
             )
         )
 
-    # 19 products ×4 + 5 sales + 5 obligations = 89; the sixth sale adds one of
-    # each, taking the same estimate to 91. The filter is the obligation term.
+    # 19 products ×4 + 5 sales + 5 obligations + the version row a reopen retires = 90;
+    # the sixth sale adds one sale and one obligation, taking the same estimate to 92. The
+    # filter is the obligation term.
     plan.reset()
     refused = assert_is_error(
         _create(
@@ -463,7 +465,7 @@ def test_a_sale_whose_new_we_owe_rows_cross_the_budget_is_refused_before_any_wri
         ),
         "CONFLICT",
     )
-    assert "91 actions" in refused["message"], refused["message"]
+    assert "92 actions" in refused["message"], refused["message"]
     assert plan.transactions == []
     assert plan.solo == []
     assert len(_sale_rows(world["show_and_sells"])) == 5

@@ -578,13 +578,15 @@ def test_the_finalization_floor_is_the_documented_three_baseline_plus_four_per_p
 
     The expectations are the documented numbers written out, not arithmetic on the
     implementation's constants — a formula checked against itself catches nothing, and the
-    boundary it decides is how many products a Kernel may put on one event.
+    boundary it decides is how many products a Kernel may put on one event. The extra one
+    is the version row: a finalized event can always be reopened, and the approval that
+    closes a reopen retires the suspended version, so the floor reserves that write.
     """
-    assert am.minimum_finalization_action_count(0) == 3
-    assert am.minimum_finalization_action_count(1) == 7
-    assert am.minimum_finalization_action_count(16) == 67
-    assert am.minimum_finalization_action_count(21) == 87
-    assert am.minimum_finalization_action_count(22) == 91
+    assert am.minimum_finalization_action_count(0) == 4
+    assert am.minimum_finalization_action_count(1) == 8
+    assert am.minimum_finalization_action_count(16) == 68
+    assert am.minimum_finalization_action_count(21) == 88
+    assert am.minimum_finalization_action_count(22) == 92
 
 
 def test_an_event_that_could_no_longer_finalize_is_refused_within_the_same_budget() -> None:
@@ -592,18 +594,19 @@ def test_an_event_that_could_no_longer_finalize_is_refused_within_the_same_budge
 
     Same verdict and subcode as the plan-size guard, and the same remedy named, because the
     Kernel who is refused has to know which lever to pull. The numbers are the documented
-    estimate written out: 3 baseline writes plus 4 for every touched product.
+    estimate written out: 3 baseline writes plus 4 for every touched product, plus the
+    version row a reopen would retire.
     """
-    am.require_finalization_feasible(21, 90)  # 3 + 4 * 21 = 87 actions, inside the budget
+    am.require_finalization_feasible(21, 90)  # 3 + 4 * 21 + 1 reopen headroom = 88, inside the budget
 
     with pytest.raises(AppError) as refused:
-        am.require_finalization_feasible(22, 90)  # 3 + 4 * 22 = 91, one over
+        am.require_finalization_feasible(22, 90)  # 3 + 4 * 22 + 1 = 92, over
     assert refused.value.error_code == ErrorCode.CONFLICT
     assert refused.value.details is not None
     assert refused.value.details["subcode"] == ErrorCode.OPERATION_TOO_LARGE
-    assert refused.value.details["plannedActions"] == 91
+    assert refused.value.details["plannedActions"] == 92
     assert refused.value.details["maxActions"] == 90
-    assert "91" in refused.value.message and "90" in refused.value.message
+    assert "92" in refused.value.message and "90" in refused.value.message
     assert "Reduce" in refused.value.message or "reduce" in refused.value.message
 
 
@@ -612,11 +615,12 @@ def test_a_reopened_event_is_priced_with_the_version_and_credits_it_must_retire(
 
     The estimate is the number every source mutation is checked against, so a draft saved
     under a suspended version has to pay for the supersede writes its own approval owes.
-    ``None`` means there is no version to retire; ``0`` means a version that paid nobody,
-    which is still a row to write — the difference that decides whether a boundary event
-    can be reopened at all.
+    ``None`` means there is no version suspended yet: the headroom is still owed, because
+    the event is one reopen away from retiring the version this approval publishes.
+    ``0`` means a version that paid nobody, which is still a row to write — the difference
+    that decides whether a boundary event can be reopened at all.
     """
-    assert am.minimum_finalization_action_count(21, re_approval_credit_count=None) == 87
+    assert am.minimum_finalization_action_count(21, re_approval_credit_count=None) == 88
     assert am.minimum_finalization_action_count(21, re_approval_credit_count=0) == 88
     assert am.minimum_finalization_action_count(21, re_approval_credit_count=1) == 89
     assert am.minimum_finalization_action_count(21, re_approval_credit_count=2) == 90

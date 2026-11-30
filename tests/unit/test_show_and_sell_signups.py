@@ -895,8 +895,13 @@ def test_a_roster_row_from_another_scout_campaign_is_refused(world: Dict[str, An
 
 
 def test_a_signup_the_finalization_budget_can_still_carry_is_allowed(world: Dict[str, Any]) -> None:
-    """The §8.10 preflight runs, and the answer is still yes: 21 rows, 22 Scouts, 89 actions."""
-    _crowd(world, 21)
+    """The §8.10 preflight runs, and the answer is still yes: 19 rows, 20 Scouts, 87 actions.
+
+    Nineteen confirmed rows plus the Scout joining are 3 + 4 + 19 + 2 × 20, and the event
+    still has to be able to re-open, so the estimate adds the version row and one supersede
+    per credit it would publish — 87 of the 90 a single transaction allows.
+    """
+    _crowd(world, 19)
     _ok(_signup("Avery", slot_id="slot-9", key="signup-fits"))
     assert _stored_signup(world["show_and_sells"], slot_id="slot-9") is not None
 
@@ -1131,7 +1136,7 @@ def test_a_batch_confirms_two_signups_and_totals_the_event(world: Dict[str, Any]
         "totalConfirmedMinutes": 190,
         "confirmedWorkRows": 2,
         "confirmedParticipants": 2,
-        "minimumFinalizationActions": 3 + 2 + 4,
+        "minimumFinalizationActions": 3 + 2 + 4 + 1 + 2,
     }
     assert _stored_signup(world["show_and_sells"])["actualMinutes"] == 75
     assert _stored_signup(world["show_and_sells"], slot_id="slot-2", persona="Emery")[
@@ -1246,7 +1251,7 @@ def test_the_work_batch_is_bounded_by_the_finalization_budget_it_frees(
     ]
     answer = _ok(_confirm("Avery", work=cleared, key="work-freed"))
     assert answer["preview"]["confirmedWorkRows"] == 20
-    assert answer["preview"]["minimumFinalizationActions"] == 3 + 20 + 2 * 20 <= 90
+    assert answer["preview"]["minimumFinalizationActions"] == 3 + 20 + 2 * 20 + 1 + 20 <= 90
 
 
 def test_a_confirmation_racing_a_cancellation_loses_on_the_row_itself(world: Dict[str, Any]) -> None:

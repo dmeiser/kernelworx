@@ -2168,10 +2168,12 @@ def test_a_re_approval_moving_stock_names_the_balance_version_that_write_produce
 def test_a_sale_joined_while_reopened_pays_for_the_re_approval_it_brought(world: Dict[str, Any]) -> None:
     """§8.10 preflight: a draft saved under a suspended version is priced by that approval.
 
-    The same sale joins this event legally while ENDED. Once the event is reopened the
-    estimate gains the supersede writes the next approval owes, and this draft would push
-    it past the ceiling — so it is refused here, while every §8.10 remedy is still in the
-    Kernel's hands, instead of at an approval that can no longer fit.
+    This event was built up to the last sale its approval can carry, and reopening spends
+    none of that budget on the estimate: the version row and one supersede per credit have
+    been reserved since before the event was finalized, which is what keeps an admitted
+    event re-finalizable. The draft that would take the re-approval past the ceiling is
+    therefore refused here — while every §8.10 remedy is still in the Kernel's hands —
+    instead of at an approval that can no longer fit.
     """
     _ended(world, boxes=_SALES_JOINED_WHILE_ENDED + 5)
     _two_shares(world)
@@ -2310,7 +2312,7 @@ def test_a_boundary_event_reopens_then_recovers_by_releasing_a_later_claim(world
 #: Sales this event takes while ENDED. §8.10's preflight prices each at the one snapshot
 #: approval stages for it, so this is the count that lands the first approval on the
 #: 90-action budget and leaves the next sale no room to join.
-_SALES_JOINED_WHILE_ENDED = 77
+_SALES_JOINED_WHILE_ENDED = 74
 
 #: The same arithmetic for the boundary event that recovers by releasing later claims.
 #: The boundary event's order size: 60 sales and five confirmed Scouts put its first
@@ -2363,6 +2365,57 @@ def _one_campaign_per_scout(world: Dict[str, Any]) -> None:
     for index, row in enumerate(signups):
         row[ssm.CAMPAIGN_ID_ATTRIBUTE] = f"SC#ceiling-{index:02d}"
         world["show_and_sells"].put_item(Item=row)
+
+
+_SCOUTS_PAST_THE_CEILING = 27
+
+
+def test_an_event_too_wide_to_re_open_is_refused_while_it_is_still_editable(world: Dict[str, Any]) -> None:
+    """§8.10 prices the reopen an admitted event can always be pushed into.
+
+    Twenty-seven confirmed Scouts in twenty-seven Scout Campaigns, one allocated product,
+    one mixed sale carrying one We Owe obligation: the first approval stages
+    3 + 4 + 1 + 1 + 27 × 3 = 90 actions and fits. The reopen spends 57 and suspends every
+    credit. The cash-only re-approval then owes the version row plus one supersede per
+    credit on top of the same 90 — 117 actions, over the limit, with nothing left to
+    release and no lever that is not a correction to the money or the work themselves.
+    Admitting that shape is what strands the credit, so the source-admission preflight
+    charges the retirement writes it can foresee, and the sale that would have made the
+    event finalizable is refused before a version exists.
+    """
+    _ended(world, boxes=18, split="TIME_WORKED")
+    for index in range(_SCOUTS_PAST_THE_CEILING):
+        _seed_signup(world["show_and_sells"], ENDED_EVENT, minutes=1, profile_id=f"PROFILE#wide-{index:02d}")
+    _one_campaign_per_scout(world)
+
+    refused = _create(
+        event_id=ENDED_EVENT,
+        version=_version_of(world),
+        sale_at=ENDED_SALE_AT,
+        lines=[_line(PRODUCT, immediate=9, we_owe=9)],
+        buyerName=_BUYER,
+        key="over-wide-sale",
+    )
+    error = assert_is_error(refused, "CONFLICT")
+    assert "118 actions" in error["message"], error["message"]
+    assert _rows(world["show_and_sells"], sm.SALE_ENTITY_TYPE) == []
+    assert _rows(world["show_and_sells"], fm.FINALIZATION_ENTITY_TYPE) == []
+    event = _stored_event(world["show_and_sells"], ENDED_EVENT)
+    assert ssm.derive_event_status(event) == ssm.STATUS_ENDED
+    assert not event.get(ssm.LATEST_FINALIZATION_ID_ATTRIBUTE)
+
+    # The refusal names the lever, and pulling it works: clearing confirmed work drops
+    # that Scout's snapshot, credit and scoped total at once, and the twenty-Scout shape
+    # that is left is the one the ceiling test re-approves in 89 actions.
+    for row in [
+        row
+        for row in _rows(world["show_and_sells"], ssm.ENTITY_TYPE_SIGNUP)
+        if row.get(ssm.SHOW_AND_SELL_ID_ATTRIBUTE) == ENDED_EVENT
+    ][:7]:
+        row[ssm.ACTUAL_MINUTES_ATTRIBUTE] = 0
+        world["show_and_sells"].put_item(Item=row)
+    _ok(_sell(world, boxes=9, we_owe=9, buyerName=_BUYER, key="wide-sale-after-clearing"))
+    assert len(_rows(world["show_and_sells"], sm.SALE_ENTITY_TYPE)) == 1
 
 
 def test_a_cash_only_correction_at_the_write_ceiling_publishes_a_second_version(

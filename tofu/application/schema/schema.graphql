@@ -2852,7 +2852,7 @@ type ShowAndSellWorkPreview {
   confirmedWorkRows: Int!
   """Distinct Scouts behind those rows."""
   confirmedParticipants: Int!
-  """The minimum actions finalization will need for this event's product and work set; the feasibility answer this same batch checks before it stages a write."""
+  """The actions finalization will need for this event's product and work set, including the writes a reopen would owe to retire this approval; the feasibility answer this same batch checks before it stages a write."""
   minimumFinalizationActions: Int!
 }
 

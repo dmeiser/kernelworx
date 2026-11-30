@@ -6486,8 +6486,10 @@ def _work_preview(event_row: Mapping[str, Any], rows: Sequence[Mapping[str, Any]
     The preview is the same arithmetic the preflight below refuses on, run over the rows as
     this batch leaves them: a Kernel who sees a budget number in the answer can trust it is
     the number the next write was checked against. ``minimumFinalizationActions`` is a
-    lower bound, and the answer says nothing about credit — approving credit is
-    finalization's decision, not this read's.
+    lower bound on the next approval and the admission budget for the event's whole life —
+    it reserves the version row and per-credit supersedes a reopen would owe — and the
+    answer says nothing about credit: approving credit is finalization's decision, not this
+    read's.
     """
     event_id = str(event_row[show_and_sell_models.SHOW_AND_SELL_ID_ATTRIBUTE])
     batch = {(str(row["slotId"]), str(row["profileId"])): int(row["actualMinutes"]) for row in rows}

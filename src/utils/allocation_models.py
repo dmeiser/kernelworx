@@ -124,6 +124,8 @@ FINALIZATION_ACTIONS_PER_WE_OWE_OBLIGATION = 1
 FINALIZATION_ACTIONS_PER_SALE = 1
 # A re-finalization retires the suspended version AND every credit that version
 # published, on top of publishing the new ones the estimate already counts (§5.3.3).
+# These two are also what an event that has never been approved still has to afford: see
+# :func:`reopen_retirement_actions`, whose headroom is charged before any version exists.
 RE_FINALIZATION_ACTIONS_PER_VERSION = 1
 RE_FINALIZATION_ACTIONS_PER_CREDIT = 1
 
@@ -628,6 +630,21 @@ def sequential_warning(
 # --- Finalization feasibility (§8.10) ---------------------------------------------
 
 
+def reopen_retirement_actions(participating_scouts: int) -> int:
+    """The writes a reopen forces an approval to add: retire the suspended version, and
+    retire each credit that version published — one per participating Scout (§5.3.3).
+
+    An event that has never been approved is charged the same set as headroom. A
+    ``FINALIZED`` event can always be reopened, and the approval that closes the reopen
+    owes exactly these writes, so an event admitted at exactly the budget would otherwise
+    strand the reopen: the spend already made, every credit suspended, and no lever that
+    is not a correction to the money or the work themselves. §8.10's preflight exists so a
+    source mutation cannot create an event "no longer legally finalizable within the
+    limit"; finalizable includes finalizable again.
+    """
+    return RE_FINALIZATION_ACTIONS_PER_VERSION + RE_FINALIZATION_ACTIONS_PER_CREDIT * participating_scouts
+
+
 def minimum_finalization_action_count(
     allocated_product_count: int,
     *,
@@ -646,8 +663,10 @@ def minimum_finalization_action_count(
     event/status/version + finalization metadata) plus ``4P``, one return snapshot,
     allocation release, balance, and movement for every touched product — ``P`` counting
     every product finalization touches, exactly as §9 states. Every term the estimate
-    leaves out can only add actions, so this is a true lower bound: an event whose floor
-    already busts the budget has no finalization that fits it.
+    leaves out can only add actions, so this is a true lower bound on the next approval:
+    an event whose floor already busts the budget has no finalization that fits it. It is
+    also the admission budget for the event's whole life, because the retirement term is
+    priced whether or not a version is suspended yet — see the reopen headroom below.
 
     The source terms are supplied by the callers that move them, because they are domain
     facts rather than allocation arithmetic: ``confirmed_work_rows`` is the signups whose
@@ -664,12 +683,18 @@ def minimum_finalization_action_count(
     a write whether or not that version paid anybody, so the re-approval's price is the
     version plus one per credit it published. A draft saved while REOPENED is therefore
     priced by the approval it will actually get.
+
+    An event that is not REOPENED is not exempt from that term — it is one reopen away
+    from it. Reopening is always available to a Unit Admin once the event is finalized, so
+    when no version is suspended yet the retirement cost is charged as headroom against
+    the credits this approval would publish, one per participating Scout plus the version
+    row. Without it the source-admission preflight admits events whose first approval lands
+    on the budget and whose re-approval cannot: 27 confirmed Scouts in 27 Scout Campaigns
+    with one product, one mixed sale and one obligation approves in 90 actions, spends 57
+    on the reopen, and then needs 117 to put the credit back.
     """
-    re_approval = (
-        RE_FINALIZATION_ACTIONS_PER_VERSION + RE_FINALIZATION_ACTIONS_PER_CREDIT * re_approval_credit_count
-        if re_approval_credit_count is not None
-        else 0
-    )
+    credits_to_retire = re_approval_credit_count if re_approval_credit_count is not None else participating_scouts
+    re_approval = reopen_retirement_actions(credits_to_retire)
     return (
         FINALIZATION_OVERHEAD_ACTIONS
         + FINALIZATION_ACTIONS_PER_ALLOCATED_PRODUCT * allocated_product_count

@@ -775,9 +775,10 @@ def test_evt_m_04_03_a_sixteenth_product_assigned_in_a_second_batch_leaves_the_f
         current = next(item for item in _allocations(world["inventory"]) if str(item["sk"]) == sk)
         assert current == row, f"the second batch moved a row it never named: {sk}"
     for product_id in first_fifteen:
-        assert _stored_balance(world["inventory"], product_id)[inv.VERSION_ATTRIBUTE] == before_balance_versions[
-            product_id
-        ], f"the second batch re-touched {product_id}'s balance"
+        assert (
+            _stored_balance(world["inventory"], product_id)[inv.VERSION_ATTRIBUTE]
+            == before_balance_versions[product_id]
+        ), f"the second batch re-touched {product_id}'s balance"
 
     stored = _stored_event(world["show_and_sells"])
     assert sorted(stored[ssm.PRODUCT_IDS_ATTRIBUTE]) == sorted(products)
@@ -807,12 +808,14 @@ def test_21_allocated_products_are_the_most_the_event_can_still_finalize(world: 
 def test_evt_m_04_03_a_batch_the_event_could_no_longer_finalize_is_refused_first(
     world: Dict[str, Any],
 ) -> None:
-    """§8.10: 22 products would need 3 + 4*22 = 91 writes to finalize, one over the budget.
+    """§8.10: 22 products would need 3 + 4*22 + 1 = 92 writes to finalize, over the budget.
 
-    The preflight runs before a single action is staged, so the refusal leaves no
-    allocation, no movement, no marker and no moved version, and names what to reduce. The
-    assignment's own plan is only 68 actions here: what the event can still finalize is the
-    binding limit, not the size of this request.
+    The extra one is the version row: a reopened event's approval supersedes the version it
+    suspended, so the estimate reserves that write before the event is ever approved. The
+    preflight runs before a single action is staged, so the refusal leaves no allocation, no
+    movement, no marker and no moved version, and names what to reduce. The assignment's
+    own plan is only 68 actions here: what the event can still finalize is the binding
+    limit, not the size of this request.
     """
     products = _offer_products(world["catalogs"], 22)
     _seed_event(world["show_and_sells"], MORNING)
@@ -821,10 +824,10 @@ def test_evt_m_04_03_a_batch_the_event_could_no_longer_finalize_is_refused_first
 
     refused = _assign(items=[_target(1, product_id) for product_id in products])
 
-    assert 3 + 4 * 22 == 91 > MAX_TRANSACTION_ACTIONS
+    assert 3 + 4 * 22 + 1 == 92 > MAX_TRANSACTION_ACTIONS
     error = assert_is_error(refused, "CONFLICT")
     assert "finalize" in error["message"]
-    assert "91" in error["message"], "the refusal states the write count the event can no longer reach"
+    assert "92" in error["message"], "the refusal states the write count the event can no longer reach"
     assert _allocations(world["inventory"]) == []
     assert _movements(world["inventory"]) == []
     assert _marker_rows(world["show_and_sells"]) == []
