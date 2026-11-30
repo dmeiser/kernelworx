@@ -1768,17 +1768,26 @@ def _scoped_credit_rows(index: str, scope_attribute: str, scope_id: str, status:
         rows.append,
         consistent_read=True,
     )
-    filtered = [row for row in rows if row.get("entityType") == CREDIT_ENTITY_TYPE]
-    if status is not None:
-        wanted = normalize_allocation_status(status)
-        filtered = [row for row in filtered if str(row.get(STATUS_ATTRIBUTE) or "") == wanted]
-    return sorted(
-        filtered,
-        key=lambda row: (
-            str(row.get(SHOW_AND_SELL_ID_ATTRIBUTE) or ""),
-            str(row.get(FINALIZATION_ID_ATTRIBUTE) or ""),
-            str(row.get(PROFILE_ID_ATTRIBUTE) or ""),
-        ),
+    return _credit_rows_at_status(rows, status)
+
+
+def _credit_rows_at_status(rows: List[Dict[str, Any]], status: Optional[str]) -> List[Dict[str, Any]]:
+    """The credit rows among these, at one status when a status was asked for."""
+    wanted = None if status is None else normalize_allocation_status(status)
+    credited = [row for row in rows if row.get("entityType") == CREDIT_ENTITY_TYPE and _at_status(row, wanted)]
+    return sorted(credited, key=_credit_identity)
+
+
+def _at_status(row: Mapping[str, Any], wanted: Optional[str]) -> bool:
+    """Whether this row carries the status asked for, when one was asked for."""
+    return wanted is None or str(row.get(STATUS_ATTRIBUTE) or "") == wanted
+
+
+def _credit_identity(row: Mapping[str, Any]) -> Tuple[str, str, str]:
+    return (
+        str(row.get(SHOW_AND_SELL_ID_ATTRIBUTE) or ""),
+        str(row.get(FINALIZATION_ID_ATTRIBUTE) or ""),
+        str(row.get(PROFILE_ID_ATTRIBUTE) or ""),
     )
 
 

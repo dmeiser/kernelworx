@@ -9251,6 +9251,36 @@ def _credit_event_version(row: Mapping[str, Any], cache: Dict[Tuple[str, str], i
     return cache[key]
 
 
+def _credit_state_argument(event: Dict[str, Any]) -> Optional[str]:
+    """The ``creditState`` filter, normalized once, or None meaning every state."""
+    raw_state = _optional_argument(event, "creditState")
+    return (
+        None
+        if raw_state is None
+        else str(show_and_sell_finalization_models.normalize_allocation_status(raw_state, "creditState"))
+    )
+
+
+def _credit_rows_in_scope(
+    rows: List[Dict[str, Any]], unit_campaign_id: Optional[str], profiles: Optional[set[str]]
+) -> List[Dict[str, Any]]:
+    """Narrow credit rows to the named Unit Campaign and to the caller's own profiles.
+
+    A Scout Campaign whose credit spans Unit Campaigns answers each scope on its own, and
+    a participant caller sees only the rows under their own profile — never another
+    Scout's, and never one merged total across scopes (§5.4.3, DATA-Q-04).
+    """
+    return [row for row in rows if _credit_row_in_scope(row, unit_campaign_id, profiles)]
+
+
+def _credit_row_in_scope(row: Dict[str, Any], unit_campaign_id: Optional[str], profiles: Optional[set[str]]) -> bool:
+    scoped = show_and_sell_finalization_models.UNIT_CAMPAIGN_ID_ATTRIBUTE
+    if unit_campaign_id is not None and str(row.get(scoped) or "") != unit_campaign_id:
+        return False
+    profile = str(row.get(show_and_sell_finalization_models.PROFILE_ID_ATTRIBUTE) or "")
+    return profiles is None or profile in profiles
+
+
 def _scout_campaign_credit_allocations(event: Dict[str, Any], caller_id: str) -> Dict[str, Any]:
     """This Scout Campaign's own approved and suspended credit, participant-shaped (§5.4.3).
 
@@ -9269,22 +9299,10 @@ def _scout_campaign_credit_allocations(event: Dict[str, Any], caller_id: str) ->
     reconciles against, and it is deliberately not that total.
     """
     campaign_id, unit_campaign_id, profiles = _scout_campaign_read_scope(event, caller_id)
-    raw_state = _optional_argument(event, "creditState")
-    status = (
-        None
-        if raw_state is None
-        else show_and_sell_finalization_models.normalize_allocation_status(raw_state, "creditState")
+    status = _credit_state_argument(event)
+    rows = _credit_rows_in_scope(
+        show_and_sell_finalization_models.campaign_credit_rows(campaign_id, status=status), unit_campaign_id, profiles
     )
-    rows = show_and_sell_finalization_models.campaign_credit_rows(campaign_id, status=status)
-    rows = [
-        row
-        for row in rows
-        if (
-            unit_campaign_id is None
-            or str(row.get(show_and_sell_finalization_models.UNIT_CAMPAIGN_ID_ATTRIBUTE) or "") == unit_campaign_id
-        )
-        and (profiles is None or str(row.get(show_and_sell_finalization_models.PROFILE_ID_ATTRIBUTE) or "") in profiles)
-    ]
     token = f"{unit_campaign_id or ''}#{status or ''}"
     page = dict(
         paginate_page(
