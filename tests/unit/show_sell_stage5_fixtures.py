@@ -23,15 +23,18 @@ signup mutations accept ``SCHEDULED`` only and every scenario finalizes a past e
 is the same exception ``show_sell_stage4_fixtures`` documents. No finalization, snapshot,
 credit, total or movement row is hand-built.
 
-**Lane cleanup.** :func:`clean_finalization_lane` deletes this lane's Unit, Unit Campaigns,
-catalog, event partitions and inventory rows, addressed by the lane's own ids. Its canary
-is a second Unit Campaign on the same Unit that no scenario writes to: the sweep touches
-only the ids this lane created, so the canary surviving row-for-row is proof the delete was
-scoped and not account-wide.
+**Lane cleanup.** :func:`clean_finalization_lane` deletes this lane's Unit, Unit Campaigns
+(both of them, the canary included), their join-code pointers, catalog, event partitions and
+inventory rows, addressed by the lane's own ids. The canary is a second Unit Campaign on the
+same Unit that no scenario writes to, so it collects rows a scenario never touches — a
+balance, a marker — and is the sweep's own hardest case: it must go entirely, or the run
+leaves an inventory partition with no campaign behind it. What must survive is a lane this
+lane did not write, asserted row-for-row by ``test_two_attempts_of_one_scenario_do_not_share_a_pointer``.
 """
 
 from __future__ import annotations
 
+import hashlib
 import uuid
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
@@ -171,8 +174,16 @@ DEFAULT_LANE = FinalizationLane(data_id="fin6lane", t0=datetime(2026, 11, 7, 8, 
 
 
 def _join_code(campaign_id: str, lane: FinalizationLane) -> str:
-    """The exactly-16-character code each of this lane's campaigns carries (§6.6)."""
-    return f"{campaign_id[-8:]}{lane.data_id[-8:]}"
+    """The exactly-16-character code each of this lane's campaigns carries (§6.2, §6.6).
+
+    Derived from the whole scope, not from its ends. A code built from suffixes repeats:
+    the campaign tail is the same word on every attempt ("finalizing"), and a scenario
+    longer than eight characters makes the lane tail constant too, so a second attempt at
+    the same scenario claims the first attempt's ``JOIN_CODE#`` pointer and the seed fails
+    as a collision rather than as a fresh run. One digest over the campaign id — which
+    already carries the run's own ``data_id`` — gives every attempt its own pointer.
+    """
+    return hashlib.sha256(f"join-code|{campaign_id}".encode()).hexdigest()[:16]
 
 
 def seed_finalization_lane(
@@ -202,7 +213,7 @@ def seed_finalization_lane(
     written["units"].append(grant)
 
     for campaign_id, campaign_name in lane.unit_campaigns.items():
-        code = f"{campaign_id[-8:]}{lane.data_id[-8:]}"
+        code = _join_code(campaign_id, lane)
         item = unit_campaign_item(
             campaign_id,
             unit_id=lane.pack,
@@ -1030,9 +1041,11 @@ def clean_finalization_lane(
     Order is the data model's: the event partitions first (events, slots, signups, sales,
     obligations, finalizations, snapshots, credit rows — all of them live under one event
     key), then this lane's ``IDEM#`` markers, then the campaign's inventory partition
-    (allocations, custody, movements, balance), then the Unit Campaign rows, the Unit rows
-    and the catalog. The canary campaign is never named, so it survives by construction —
-    which is the proof that the sweep is scoped and not account-wide.
+    (allocations, custody, movements, balance), then the Unit Campaign rows and their
+    join-code pointers, the Unit rows and the catalog. Both Unit Campaigns this lane seeded
+    are deleted, the canary included: it is the lane's own row, so leaving its inventory
+    behind would be a half-removed scope. What must survive is anything this lane did not
+    write — a second lane, seeded with its own ids — and the tests assert exactly that.
     """
     removed = {"eventRows": 0, "markers": 0, "inventory": 0, "unitCampaigns": 0, "units": 0, "catalogs": 0}
     event_ids = [str(row[ssm.SHOW_AND_SELL_ID_ATTRIBUTE]) for row in ssm.list_campaign_events(lane.lane_campaign)]
@@ -1046,15 +1059,6 @@ def clean_finalization_lane(
             removed["eventRows"] += 1
     removed["markers"] += _delete_markers(show_and_sells_table, [lane.lane_campaign, *event_ids])
 
-    for row in _paged(
-        inventory_table,
-        KeyConditionExpression="pk = :pk",
-        ExpressionAttributeValues={":pk": inv.inventory_pk(lane.lane_campaign)},
-    ):
-        inventory_table.delete_item(Key={"pk": row["pk"], "sk": row["sk"]})
-        removed["inventory"] += 1
-    removed["markers"] += _delete_markers(inventory_table, [lane.lane_campaign])
-
     for campaign_id in (lane.lane_campaign, lane.canary_campaign):
         for row in _paged(
             unit_campaigns_table,
@@ -1063,7 +1067,22 @@ def clean_finalization_lane(
         ):
             unit_campaigns_table.delete_item(Key={"pk": row["pk"], "sk": row["sk"]})
             removed["unitCampaigns"] += 1
-        unit_campaigns_table.delete_item(Key={"pk": f"JOIN_CODE#{_join_code(campaign_id, lane)}", "sk": "JOIN_CODE"})
+        # The pointer is the campaign's own row under a different partition key, and it is
+        # written at ``POINTER``: a sweep that deletes some other key leaves the code
+        # claimed forever, so the next attempt at this scenario reads a live collision.
+        unit_campaigns_table.delete_item(Key={"pk": f"JOIN_CODE#{_join_code(campaign_id, lane)}", "sk": "POINTER"})
+        removed["unitCampaigns"] += 1
+        # Both campaigns this lane seeded are fixture-owned, including the canary's
+        # inventory partition. Leaving its balance rows behind while removing the campaign
+        # row is the half-deleted scope that makes a later run's inventory read lie.
+        for row in _paged(
+            inventory_table,
+            KeyConditionExpression="pk = :pk",
+            ExpressionAttributeValues={":pk": inv.inventory_pk(campaign_id)},
+        ):
+            inventory_table.delete_item(Key={"pk": row["pk"], "sk": row["sk"]})
+            removed["inventory"] += 1
+        removed["markers"] += _delete_markers(inventory_table, [campaign_id])
     for row in _paged(
         units_table, KeyConditionExpression="pk = :pk", ExpressionAttributeValues={":pk": f"UNIT#{lane.pack}"}
     ):

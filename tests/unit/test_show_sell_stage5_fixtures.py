@@ -25,6 +25,7 @@ from tests.unit.show_sell_stage5_fixtures import (
     SCOUT_B,
     SCOUT_C,
     FinalizationLane,
+    _join_code,
     added_and_voided_sales,
     campaign_balances,
     clean_finalization_lane,
@@ -255,14 +256,18 @@ def test_a_snapshot_that_lost_a_row_would_not_match_the_stored_picture(lane_worl
     )
 
 
-def test_cleanup_removes_one_lane_and_leaves_the_canary_and_the_other_lane(lane_world) -> None:
-    """The sweep is addressed by lane ids: the canary campaign and a second lane survive row-for-row."""
+def test_cleanup_removes_every_row_the_lane_wrote_and_leaves_another_lane(lane_world) -> None:
+    """The sweep is addressed by lane ids: this lane goes entirely, a second lane row-for-row.
+
+    The canary is not exempt. It is a Unit Campaign this lane seeded, and a scenario gives
+    it a balance row and an idempotency marker of its own, so a sweep that removed the
+    campaign row and left the inventory partition behind would half-delete a scope — the
+    next run would read a campaign-less balance and call it inventory.
+    """
     lane, world = lane_world
     out = rounding_garage(lane)
     event_id = out["event"]
 
-    # The canary: the same Unit's other Unit Campaign, with a receipt of its own through the
-    # product, so it has a balance row and an idempotency marker of its own to lose.
     handle_unit_operation(
         unit_operation_event(
             RECORD_RECEIPT_FIELD,
@@ -294,17 +299,70 @@ def test_cleanup_removes_one_lane_and_leaves_the_canary_and_the_other_lane(lane_
     )
     assert removed["eventRows"] > 0 and removed["inventory"] > 0, removed
 
-    assert campaign_balances(lane.canary_campaign) == canary_before, "the canary's rows moved"
+    assert campaign_balances(lane.lane_campaign) == {}, campaign_balances(lane.lane_campaign)
+    assert campaign_balances(lane.canary_campaign) == {}, "the canary's inventory survived its campaign"
+    assert _campaign_row(world["unit_campaigns"], lane.canary_campaign) is None
+    for campaign_id in (lane.lane_campaign, lane.canary_campaign):
+        assert _join_pointer(world["unit_campaigns"], _join_code(campaign_id, lane)) is None, campaign_id
+
     assert campaign_balances(other.lane_campaign) == other_balances_before, "another lane's rows moved"
     assert _stored_event(world["show_and_sells"], other_out["event"])[ssm.STATUS_ATTRIBUTE] == ssm.STATUS_FINALIZED
     assert world["show_and_sells"].get_item(Key=ssm.event_metadata_key(event_id)).get("Item") is None
-    assert campaign_balances(lane.lane_campaign) == {}, campaign_balances(lane.lane_campaign)
+    for campaign_id in (other.lane_campaign, other.canary_campaign):
+        assert _join_pointer(world["unit_campaigns"], _join_code(campaign_id, other)) is not None, campaign_id
     markers = [
         row
         for row in world["show_and_sells"].scan()["Items"]
         if str(row.get("pk", "")).startswith("IDEM#") and lane.data_id in str(row.get("pk", ""))
     ]
     assert markers == [], markers
+
+
+def test_two_attempts_of_one_scenario_do_not_share_a_join_pointer(lane_world) -> None:
+    """Two runs of the same scenario each claim their own pointer; cleaning one leaves the other.
+
+    A join code derived from the ends of the ids repeats whenever the scenario name is
+    longer than the tail it samples — which is every scenario in this module — so the second
+    attempt's seed overwrites the first attempt's pointer and the lane reads as a code
+    collision. Deriving the code from the whole scope keeps attempts apart, and the cleanup
+    of one attempt can then be proven against a live second attempt of the same scenario.
+    """
+    world = lane_world[1]
+    first = FinalizationLane.new("rounding-garage")
+    second = FinalizationLane.new("rounding-garage")
+    seed_finalization_lane(world["units"], world["unit_campaigns"], world["catalogs"], lane=first)
+    seed_finalization_lane(world["units"], world["unit_campaigns"], world["catalogs"], lane=second)
+
+    codes = {
+        _join_code(campaign_id, lane): (lane, campaign_id)
+        for lane in (first, second)
+        for campaign_id in (lane.lane_campaign, lane.canary_campaign)
+    }
+    assert len(codes) == 4, "two attempts of one scenario produced the same join code"
+    for code, (lane, campaign_id) in codes.items():
+        pointer = _join_pointer(world["unit_campaigns"], code)
+        assert pointer is not None, code
+        assert pointer["unitCampaignId"] == campaign_id, code
+
+    clean_finalization_lane(
+        world["units"],
+        world["unit_campaigns"],
+        world["catalogs"],
+        world["show_and_sells"],
+        world["inventory"],
+        lane=first,
+    )
+    for campaign_id in (second.lane_campaign, second.canary_campaign):
+        assert _campaign_row(world["unit_campaigns"], campaign_id) is not None, campaign_id
+        assert _join_pointer(world["unit_campaigns"], _join_code(campaign_id, second)) is not None, campaign_id
+
+
+def _campaign_row(unit_campaigns_table: Any, campaign_id: str) -> Any:
+    return unit_campaigns_table.get_item(Key={"pk": f"UNIT_CAMPAIGN#{campaign_id}", "sk": "METADATA"}).get("Item")
+
+
+def _join_pointer(unit_campaigns_table: Any, code: str) -> Any:
+    return unit_campaigns_table.get_item(Key={"pk": f"JOIN_CODE#{code}", "sk": "POINTER"}).get("Item")
 
 
 def _stored_event(show_and_sells_table: Any, event_id: str) -> Dict[str, Any]:
