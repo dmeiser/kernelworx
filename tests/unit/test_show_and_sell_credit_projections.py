@@ -264,20 +264,35 @@ def test_each_credit_filter_narrows_the_same_scope_without_widening_it(world: Di
     assert {row["showAndSellId"] for row in _admin_rows(showAndSellId=SECOND_EVENT)} == {SECOND_EVENT}
     assert _admin_rows(campaignId=EMPTY_CAMPAIGN) == []
     assert {row["profileId"] for row in _admin_rows(campaignId=SCOUT_CAMPAIGN, status="APPROVED")} == {A_SCOUT, B_SCOUT}
-    assert_is_error(_query(UNIT_CAMPAIGN_CREDIT_ALLOCATIONS_FIELD, "Avery", unitCampaignId=CAMPAIGN, status=""), "INVALID_INPUT")
+    assert_is_error(
+        _query(UNIT_CAMPAIGN_CREDIT_ALLOCATIONS_FIELD, "Avery", unitCampaignId=CAMPAIGN, status=""), "INVALID_INPUT"
+    )
 
 
 def test_a_credit_cursor_only_continues_the_filtered_read_it_came_from(world: Dict[str, Any]) -> None:
     """PAGE-01: the filters are part of the cursor scope, so a page cannot escape them."""
     _seed_credit_history(world)
     filtered = _ok(
-        _query(UNIT_CAMPAIGN_CREDIT_ALLOCATIONS_FIELD, "Avery", unitCampaignId=CAMPAIGN, profileId=A_SCOUT, page={"limit": 1})
+        _query(
+            UNIT_CAMPAIGN_CREDIT_ALLOCATIONS_FIELD,
+            "Avery",
+            unitCampaignId=CAMPAIGN,
+            profileId=A_SCOUT,
+            page={"limit": 1},
+        )
     )
     cursor = filtered["pageInfo"]["endCursor"]
     assert cursor is not None
-    assert [row["profileId"] for row in _admin_rows(profileId=A_SCOUT, page={"limit": 1, "cursor": cursor})] == [A_SCOUT]
+    assert [row["profileId"] for row in _admin_rows(profileId=A_SCOUT, page={"limit": 1, "cursor": cursor})] == [
+        A_SCOUT
+    ]
     assert_is_error(
-        _query(UNIT_CAMPAIGN_CREDIT_ALLOCATIONS_FIELD, "Avery", unitCampaignId=CAMPAIGN, page={"limit": 1, "cursor": cursor}),
+        _query(
+            UNIT_CAMPAIGN_CREDIT_ALLOCATIONS_FIELD,
+            "Avery",
+            unitCampaignId=CAMPAIGN,
+            page={"limit": 1, "cursor": cursor},
+        ),
         "INVALID_INPUT",
     )
 
@@ -351,7 +366,9 @@ def test_a_unit_admin_must_name_an_authorized_scope_and_gets_only_that_scope(wor
         _query(SCOUT_CAMPAIGN_CREDIT_ALLOCATIONS_FIELD, "Avery", campaignId=DEVON_CAMPAIGN),
         "FORBIDDEN",
     )
-    assert [row["profileId"] for row in _scout_rows("Avery", DEVON_CAMPAIGN, unitCampaignId=CAMPAIGN)] == [DEVON_PROFILE]
+    assert [row["profileId"] for row in _scout_rows("Avery", DEVON_CAMPAIGN, unitCampaignId=CAMPAIGN)] == [
+        DEVON_PROFILE
+    ]
     # Avery admins Crew 529 as well; naming that campaign answers nothing about Pack 3149's credit.
     assert _scout_rows("Avery", DEVON_CAMPAIGN, unitCampaignId="uc-crew-529-spring-2027") == []
 
@@ -419,18 +436,26 @@ def test_pending_becomes_approved_then_suspended_then_approved_again(world: Dict
     approved = _ok(_finalize(world, returns=[_return(actual=0)], cash=_cash(6000), version=version))
     assert approved["scoutAllocations"]
     assert _pending_rows("Avery", SCOUT_CAMPAIGN, unitCampaignId=CAMPAIGN) == []
-    assert [(row["profileId"], row["amountCents"], row["creditState"]) for row in _scout_rows("Avery", SCOUT_CAMPAIGN, unitCampaignId=CAMPAIGN)] == [
+    assert [
+        (row["profileId"], row["amountCents"], row["creditState"])
+        for row in _scout_rows("Avery", SCOUT_CAMPAIGN, unitCampaignId=CAMPAIGN)
+    ] == [
         (A_SCOUT, 4000, "APPROVED"),
         (B_SCOUT, 2000, "APPROVED"),
     ]
 
     reopened = _ok(_reopen(world, key="reopen-life"))
     assert reopened["finalization"]["status"] == "SUSPENDED"
-    assert [(row["profileId"], row["creditState"]) for row in _scout_rows("Avery", SCOUT_CAMPAIGN, unitCampaignId=CAMPAIGN)] == [
+    assert [
+        (row["profileId"], row["creditState"]) for row in _scout_rows("Avery", SCOUT_CAMPAIGN, unitCampaignId=CAMPAIGN)
+    ] == [
         (A_SCOUT, "SUSPENDED"),
         (B_SCOUT, "SUSPENDED"),
     ]
-    assert [(row["profileId"], row["pendingAmountCents"]) for row in _pending_rows("Avery", SCOUT_CAMPAIGN, unitCampaignId=CAMPAIGN)] == [
+    assert [
+        (row["profileId"], row["pendingAmountCents"])
+        for row in _pending_rows("Avery", SCOUT_CAMPAIGN, unitCampaignId=CAMPAIGN)
+    ] == [
         (A_SCOUT, 4000),
         (B_SCOUT, 2000),
     ]
@@ -564,3 +589,60 @@ def test_a_credit_row_that_cannot_name_its_own_identity_is_skipped(world: Dict[s
     )
     assert len(_admin_rows()) == 4
     assert len(_scout_rows("Avery", SCOUT_CAMPAIGN, unitCampaignId=CAMPAIGN)) == 4
+
+
+def test_a_named_scope_the_caller_has_no_relation_to_is_refused_not_emptied(world: Dict[str, Any]) -> None:
+    """A Scout Campaign the caller is not in, named inside a Unit Campaign they are not Admin of.
+
+    A wrong guess here answers ``[]`` and looks like "no credit yet", which is a different
+    truth than "you may not read this". Both participant reads answer the same way, and the
+    Admin's raw read refuses for the same reason: the scope named is not the caller's to read.
+    """
+
+    def denied(field: str, **arguments: Any) -> None:
+        answer = _query(field, "Morgan", **arguments)
+        # The denial is NOT_FOUND, not FORBIDDEN: §3.3 and AUTH-U-02/05 answer a caller
+        # with no grant on the Unit exactly like a caller who named a Unit that does not
+        # exist, so a denial never confirms that the scope is real.
+        assert_is_error(answer, "NOT_FOUND")
+
+    denied(SCOUT_CAMPAIGN_CREDIT_ALLOCATIONS_FIELD, campaignId=SCOUT_CAMPAIGN, unitCampaignId=CAMPAIGN)
+    denied(SCOUT_CAMPAIGN_PENDING_ALLOCATIONS_FIELD, campaignId=SCOUT_CAMPAIGN, unitCampaignId=CAMPAIGN)
+    denied(UNIT_CAMPAIGN_CREDIT_ALLOCATIONS_FIELD, unitCampaignId=CAMPAIGN)
+
+
+def test_a_scout_reading_pending_sees_only_its_own_share_of_a_shared_preview(world: Dict[str, Any]) -> None:
+    """Three confirmed Scouts, one preview, one row each — and the rows never mix.
+
+    Devon reads the same preview the Admin's screen shows, and the two other Scouts' shares
+    in it are skipped rather than returned nameless: the pool and the other shares stay
+    behind the preview, so a Scout cannot reconstruct them from what comes back.
+    """
+    _ended(world, boxes=12, split="TIME_WORKED")
+    _two_shares(world)
+    from tests.unit.test_show_and_sell_sales import _seed_signup
+
+    _seed_signup(world["show_and_sells"], ENDED_EVENT, minutes=60, profile_id=DEVON_PROFILE)
+    world["unit_campaigns"].put_item(
+        Item=unit_campaign_membership_item(
+            unit_campaign_id=CAMPAIGN,
+            unit_id=PACK_3149,
+            campaign_id=SCOUT_CAMPAIGN,
+            profile_id=DEVON_PROFILE,
+            joined_by="Devon",
+        )
+    )
+    _sell(world, boxes=12, key="pending-shared")
+
+    preview = _ok(_query("showAndSellFinalizationPreview", "Avery", showAndSellId=ENDED_EVENT))
+    assert {str(share["profileId"]) for share in preview["baseAllocations"]} == {A_SCOUT, B_SCOUT, DEVON_PROFILE}
+
+    rows = _pending_rows("Devon", SCOUT_CAMPAIGN)
+    assert [(row["profileId"], row["campaignId"]) for row in rows] == [(DEVON_PROFILE, SCOUT_CAMPAIGN)], rows
+    assert set(rows[0]) == PENDING_FIELDS
+    assert rows[0]["pendingAmountCents"] < sum(int(share["amountCents"]) for share in preview["baseAllocations"]), (
+        "a Scout's pending figure is a share, not the pool"
+    )
+
+    admin_rows = _pending_rows("Avery", SCOUT_CAMPAIGN, unitCampaignId=CAMPAIGN)
+    assert sorted(row["profileId"] for row in admin_rows) == sorted([A_SCOUT, B_SCOUT, DEVON_PROFILE]), admin_rows
