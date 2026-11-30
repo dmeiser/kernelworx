@@ -38,6 +38,7 @@ from src.utils import show_and_sell_finalization_models as fm
 from src.utils import show_and_sell_models as ssm
 from tests.unit.show_sell_fixtures import (
     PACK_3149,
+    PACK_3149_OLD,
     PROFILES,
     account_id,
     assert_is_error,
@@ -646,3 +647,46 @@ def test_a_scout_reading_pending_sees_only_its_own_share_of_a_shared_preview(wor
 
     admin_rows = _pending_rows("Avery", SCOUT_CAMPAIGN, unitCampaignId=CAMPAIGN)
     assert sorted(row["profileId"] for row in admin_rows) == sorted([A_SCOUT, B_SCOUT, DEVON_PROFILE]), admin_rows
+
+
+def test_a_scout_naming_its_own_unit_campaign_scope_keeps_only_its_own_rows(world: Dict[str, Any]) -> None:
+    """A participant may narrow its own read to one Unit Campaign; narrowing is not widening.
+
+    The scope argument is the Admin's authorization, not the Scout's. A Scout that names a
+    Unit Campaign it belongs to gets its own credit inside that scope — and still never
+    another Scout's row, which is what a shared family profile would otherwise expose. And
+    a scope it has no credit in answers empty rather than reaching across.
+    """
+    for scout in ("Devon", "Avery"):
+        world["unit_campaigns"].put_item(
+            Item=unit_campaign_membership_item(
+                unit_campaign_id=CAMPAIGN,
+                unit_id=PACK_3149,
+                campaign_id=SCOUT_CAMPAIGN,
+                profile_id=str(PROFILES[scout]["profileId"]),
+                joined_by=scout,
+            )
+        )
+    version = _seed_finalization(world, "fin-scoped", version_number=1)
+    _seed_credit(world, version, DEVON_PROFILE, base=1500, campaign_id=SCOUT_CAMPAIGN)
+    _seed_credit(world, version, AVERY_PROFILE, base=900, campaign_id=SCOUT_CAMPAIGN)
+
+    scoped = _ok(
+        _query(SCOUT_CAMPAIGN_CREDIT_ALLOCATIONS_FIELD, "Devon", campaignId=SCOUT_CAMPAIGN, unitCampaignId=CAMPAIGN)
+    )
+    assert [(row["profileId"], row["amountCents"]) for row in scoped["items"]] == [(DEVON_PROFILE, 1500)], scoped
+    assert set(scoped["items"][0]) == PARTICIPANT_FIELDS
+
+    # The same call aimed at a Unit Campaign this Scout's credit is not in answers empty:
+    # the scope narrows the rows, and a wrong scope is not a window.
+    elsewhere = _ok(
+        _query(
+            SCOUT_CAMPAIGN_CREDIT_ALLOCATIONS_FIELD, "Devon", campaignId=SCOUT_CAMPAIGN, unitCampaignId=PACK_3149_OLD
+        )
+    )
+    assert elsewhere["items"] == [], elsewhere
+
+    pending = _ok(
+        _query(SCOUT_CAMPAIGN_PENDING_ALLOCATIONS_FIELD, "Devon", campaignId=SCOUT_CAMPAIGN, unitCampaignId=CAMPAIGN)
+    )
+    assert pending["items"] == [], pending
