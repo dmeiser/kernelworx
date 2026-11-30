@@ -8,7 +8,7 @@ one is built once, here, and the numbers are stated once too.
 | scenario | what it fixes |
 | --- | --- |
 | ``rounding_garage`` | a pool that does not divide: ``$100`` across three confirmed Scouts leaves one cent, so approval is blocked until the Kernel assigns it (SPLIT-10) |
-| ``unchanged_refinalization`` | approving the same facts twice moves nothing: no stock adjustment, no sale effect (FIN-06) |
+| ``unchanged_re_finalization`` | approving the same facts twice moves nothing: no stock adjustment, no sale effect (FIN-06) |
 | ``added_and_voided_sales`` | a sale added and a sale voided between versions apply only their delta against the previous approved baseline |
 | ``new_product_zero_baseline`` | a product that appears for the first time in a re-finalization has a zero baseline, not a missing one |
 | ``reopened_mixed_we_owe`` | We Owe fulfilled across a reopen: fulfilled history is kept, corrected remaining applied, reservation released only for the excess |
@@ -593,7 +593,7 @@ def rounding_garage(lane: FinalizationLane = DEFAULT_LANE) -> Dict[str, Any]:
     }
 
 
-def unchanged_refinalization(lane: FinalizationLane = DEFAULT_LANE) -> Dict[str, Any]:
+def unchanged_re_finalization(lane: FinalizationLane = DEFAULT_LANE) -> Dict[str, Any]:
     """Approve, reopen, approve the identical facts: the second version changes nothing."""
     event_id = create_past_event(lane, label="unchanged")
     receive_stock(lane, product_a=4)
@@ -672,27 +672,27 @@ def added_and_voided_sales(lane: FinalizationLane = DEFAULT_LANE) -> Dict[str, A
 
 def new_product_zero_baseline(lane: FinalizationLane = DEFAULT_LANE) -> Dict[str, Any]:
     """A product that only appears at the second approval starts from a zero baseline."""
-    event_id = create_past_event(lane, label="newproduct")
+    event_id = create_past_event(lane, label="new-product")
     receive_stock(lane, product_a=4, product_b=3)
-    assign(event_id, {lane.product_a: 4}, lane=lane, label="newproduct-assign-a")
-    arrange_confirmed_work(event_id, {SCOUT_A: 60, SCOUT_B: 60}, lane=lane, label="newproduct")
-    sell(event_id, [(lane.product_a, 2, 0)], lane=lane, label="newproduct-sale-a")
+    assign(event_id, {lane.product_a: 4}, lane=lane, label="new-product-assign-a")
+    arrange_confirmed_work(event_id, {SCOUT_A: 60, SCOUT_B: 60}, lane=lane, label="new-product")
+    sell(event_id, [(lane.product_a, 2, 0)], lane=lane, label="new-product-sale-a")
     first = approve(
         event_id,
         lane=lane,
         returns=[(lane.product_a, 2)],
         actual_cash_cents=expected_cash(event_id),
-        label="newproduct-approve-1",
+        label="new-product-approve-1",
     )
-    reopen(event_id, lane=lane, label="newproduct-reopen")
-    assign(event_id, {lane.product_a: 4, lane.product_b: 3}, lane=lane, label="newproduct-assign-b")
-    sell(event_id, [(lane.product_b, 1, 0)], lane=lane, label="newproduct-sale-b")
+    reopen(event_id, lane=lane, label="new-product-reopen")
+    assign(event_id, {lane.product_a: 4, lane.product_b: 3}, lane=lane, label="new-product-assign-b")
+    sell(event_id, [(lane.product_b, 1, 0)], lane=lane, label="new-product-sale-b")
     second = approve(
         event_id,
         lane=lane,
         returns=[(lane.product_a, 2), (lane.product_b, 2)],
         actual_cash_cents=expected_cash(event_id),
-        label="newproduct-approve-2",
+        label="new-product-approve-2",
     )
     return {
         "event": event_id,

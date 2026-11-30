@@ -34,7 +34,7 @@ from tests.unit.show_sell_stage5_fixtures import (
     return_variance,
     rounding_garage,
     seed_finalization_lane,
-    unchanged_refinalization,
+    unchanged_re_finalization,
     version_snapshot,
 )
 
@@ -119,7 +119,7 @@ def test_rounding_garage_is_blocked_at_one_cent_and_then_divides_exactly(lane_wo
 def test_an_unchanged_re_finalization_moves_stock_nothing_and_credits_the_same(lane_world) -> None:
     """Approving the same facts twice is a new version, not a second adjustment (FIN-06)."""
     lane, _ = lane_world
-    out = unchanged_refinalization(lane)
+    out = unchanged_re_finalization(lane)
     first, second = out["first"], out["second"]
     assert (first["versionNumber"], second["versionNumber"]) == (1, 2)
     assert second["previousFinalizationId"] == _finalization_id(first)
