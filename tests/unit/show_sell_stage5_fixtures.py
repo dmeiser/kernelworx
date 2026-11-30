@@ -878,9 +878,6 @@ def obligation_rows(event_id: str) -> List[Dict[str, Any]]:
 
 
 def version_snapshot(event_id: str, finalization_id: str) -> Dict[str, Any]:
-    import json as _json
-
-    print("SNAP ROWS", _json.dumps(fm.finalization_sale_snapshot_rows(event_id, finalization_id), default=str)[:900])
     """A version's complete frozen picture: sales, work, returns and credit, as one count set.
 
     "Complete" is the point: a snapshot set that dropped a row would still let a report

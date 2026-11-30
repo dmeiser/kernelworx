@@ -166,6 +166,53 @@ def _scout_rows(caller: Any = "Devon", campaign_id: str = DEVON_CAMPAIGN, **argu
     return list(answer["items"])
 
 
+def test_a_revoked_share_stops_answering_pending_credit_too(world: Dict[str, Any]) -> None:
+    """The pending read rides the same door, and it is the harder case.
+
+    Its figure is computed from the preview on the spot, so an authorization that outlived
+    the share row would not merely return a stale row — it would run the other Scout's
+    preview and hand back a number that was never the caller's to see. With the share gone
+    the scope is not the caller's, and the answer is the one a scope that does not exist
+    gets (§5.4.4, AUTH-U-02/05).
+    """
+    _ended(world, boxes=12, split="TIME_WORKED")
+    _two_shares(world)
+    _sell(world, boxes=12, key="revoke-pending")
+    world["profiles"].put_item(
+        Item={
+            "ownerAccountId": f"ACCOUNT#{account_id('Avery')}",
+            "profileId": A_SCOUT,
+            "sellerName": "Work6 Scout A Fixture",
+            "createdAt": "2026-11-01T00:00:00+00:00",
+            "updatedAt": "2026-11-01T00:00:00+00:00",
+        }
+    )
+    world["unit_campaigns"].put_item(
+        Item=unit_campaign_membership_item(
+            unit_campaign_id=CAMPAIGN,
+            unit_id=PACK_3149,
+            campaign_id=SCOUT_CAMPAIGN,
+            profile_id=A_SCOUT,
+            joined_by="Riley",
+        )
+    )
+    world["shares"].put_item(
+        Item={"profileId": A_SCOUT, "targetAccountId": f"ACCOUNT#{account_id('Riley')}", "permissions": ["READ"]}
+    )
+    assert [row["profileId"] for row in _pending_rows("Riley", SCOUT_CAMPAIGN, unitCampaignId=CAMPAIGN)] == [A_SCOUT]
+
+    world["shares"].delete_item(Key={"profileId": A_SCOUT, "targetAccountId": f"ACCOUNT#{account_id('Riley')}"})
+    assert_is_error(
+        _query(SCOUT_CAMPAIGN_PENDING_ALLOCATIONS_FIELD, "Riley", campaignId=SCOUT_CAMPAIGN, unitCampaignId=CAMPAIGN),
+        "NOT_FOUND",
+    )
+
+
+def _pending_rows_error(caller: Any = "Avery", campaign_id: str = SCOUT_CAMPAIGN, **arguments: Any) -> Dict[str, Any]:
+    answer = _query(SCOUT_CAMPAIGN_PENDING_ALLOCATIONS_FIELD, caller, campaignId=campaign_id, **arguments)
+    return assert_is_error(answer, "NOT_FOUND")
+
+
 def _pending_rows(caller: Any = "Avery", campaign_id: str = SCOUT_CAMPAIGN, **arguments: Any) -> List[Dict[str, Any]]:
     answer = _ok(_query(SCOUT_CAMPAIGN_PENDING_ALLOCATIONS_FIELD, caller, campaignId=campaign_id, **arguments))
     return list(answer["items"])
@@ -390,6 +437,10 @@ def test_a_revoked_share_stops_answering_the_moment_the_share_row_is_gone(world:
     assert [row["profileId"] for row in _scout_rows("Riley", AVERY_CAMPAIGN)] == [AVERY_PROFILE]
     world["shares"].delete_item(Key={"profileId": AVERY_PROFILE, "targetAccountId": f"ACCOUNT#{account_id('Riley')}"})
     assert_is_error(_query(SCOUT_CAMPAIGN_CREDIT_ALLOCATIONS_FIELD, "Riley", campaignId=AVERY_CAMPAIGN), "FORBIDDEN")
+    assert_is_error(
+        _query(SCOUT_CAMPAIGN_PENDING_ALLOCATIONS_FIELD, "Riley", campaignId=SCOUT_CAMPAIGN, unitCampaignId=CAMPAIGN),
+        "NOT_FOUND",
+    )
 
 
 def test_two_scout_campaigns_answer_two_row_sets_and_never_one_merged_total(world: Dict[str, Any]) -> None:
@@ -502,6 +553,50 @@ def test_pending_becomes_approved_then_suspended_then_approved_again(world: Dict
     approved = [row for row in credit if row["creditState"] == "APPROVED"]
     assert [(row["profileId"], row["amountCents"]) for row in approved] == [(A_SCOUT, 4000), (B_SCOUT, 2000)]
     assert len({row["eventVersion"] for row in approved}) == 1
+
+
+def test_a_credit_row_without_its_version_row_answers_not_found(world: Dict[str, Any]) -> None:
+    """The version number a credit page prints is read from the version, never inferred.
+
+    A credit row names the version by id; the number a report sorts and prints lives on
+    the version row. With that row gone there is nothing to read the number from, and
+    inventing one — from the row's order on the page, or from the event's current
+    version — would print a number the books never approved.
+    """
+    _seed_credit_history(world)
+    assert sorted(row["versionNumber"] for row in _admin_rows()) == [1, 1, 2, 3]
+
+    world["show_and_sells"].delete_item(
+        Key={"pk": fm.show_and_sell_pk(ENDED_EVENT), "sk": fm.finalization_sk("fin-second")}
+    )
+    assert_is_error(_query(UNIT_CAMPAIGN_CREDIT_ALLOCATIONS_FIELD, "Avery", unitCampaignId=CAMPAIGN), "NOT_FOUND")
+
+
+def test_the_state_filter_narrows_a_scout_s_own_credit(world: Dict[str, Any]) -> None:
+    """``creditState`` selects which of the Scout's own rows come back; it never invents a state.
+
+    An empty page for a state the scope holds no rows in is the correct answer — the read
+    is not free to widen the filter to make the page look useful, and it is not free to
+    answer SUPERSEDED here (that version is read from the event's history).
+    """
+    _ended(world, boxes=12, split="TIME_WORKED")
+    _two_shares(world)
+    _sell(world, boxes=12, key="filter-life")
+
+    version = int(_stored_event(world["show_and_sells"], ENDED_EVENT)[ssm.VERSION_ATTRIBUTE])
+    _ok(_finalize(world, returns=[_return(actual=0)], cash=_cash(6000), version=version, key="approve-filter"))
+    assert [
+        (row["profileId"], row["creditState"])
+        for row in _scout_rows("Avery", SCOUT_CAMPAIGN, unitCampaignId=CAMPAIGN, creditState="APPROVED")
+    ] == [(A_SCOUT, "APPROVED"), (B_SCOUT, "APPROVED")]
+    assert _scout_rows("Avery", SCOUT_CAMPAIGN, unitCampaignId=CAMPAIGN, creditState="SUSPENDED") == []
+
+    _ok(_reopen(world, key="reopen-filter"))
+    assert [
+        (row["profileId"], row["creditState"])
+        for row in _scout_rows("Avery", SCOUT_CAMPAIGN, unitCampaignId=CAMPAIGN, creditState="SUSPENDED")
+    ] == [(A_SCOUT, "SUSPENDED"), (B_SCOUT, "SUSPENDED")]
+    assert _scout_rows("Avery", SCOUT_CAMPAIGN, unitCampaignId=CAMPAIGN, creditState="APPROVED") == []
 
 
 def test_a_pending_row_is_the_preview_s_share_and_nothing_else(world: Dict[str, Any]) -> None:
@@ -705,14 +800,22 @@ def test_a_scout_naming_its_own_unit_campaign_scope_keeps_only_its_own_rows(worl
     assert [(row["profileId"], row["amountCents"]) for row in scoped["items"]] == [(DEVON_PROFILE, 1500)], scoped
     assert set(scoped["items"][0]) == PARTICIPANT_FIELDS
 
-    # The same call aimed at a Unit Campaign this Scout's credit is not in answers empty:
-    # the scope narrows the rows, and a wrong scope is not a window.
-    elsewhere = _ok(
-        _query(
-            SCOUT_CAMPAIGN_CREDIT_ALLOCATIONS_FIELD, "Devon", campaignId=SCOUT_CAMPAIGN, unitCampaignId=PACK_3149_OLD
-        )
+    # A Unit Campaign this Scout has no relation to is not a scope it may read, and the
+    # answer is the one a scope that does not exist gets. An empty page would say "no
+    # credit here", which is a different fact than "not yours to read" — and it would tell
+    # the caller that the scope is real (AUTH-U-02/05).
+    unrelated = _query(
+        SCOUT_CAMPAIGN_CREDIT_ALLOCATIONS_FIELD, "Devon", campaignId=SCOUT_CAMPAIGN, unitCampaignId=PACK_3149_OLD
     )
-    assert elsewhere["items"] == [], elsewhere
+    nonexistent = _query(
+        SCOUT_CAMPAIGN_CREDIT_ALLOCATIONS_FIELD,
+        "Devon",
+        campaignId=SCOUT_CAMPAIGN,
+        unitCampaignId="uc-pack-3149-never-created",
+    )
+    assert_is_error(unrelated, "NOT_FOUND")
+    assert_is_error(nonexistent, "NOT_FOUND")
+    assert _pending_rows_error("Devon", SCOUT_CAMPAIGN, unitCampaignId=PACK_3149_OLD)["errorCode"] == "NOT_FOUND"
 
     pending = _ok(
         _query(SCOUT_CAMPAIGN_PENDING_ALLOCATIONS_FIELD, "Devon", campaignId=SCOUT_CAMPAIGN, unitCampaignId=CAMPAIGN)

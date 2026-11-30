@@ -2383,6 +2383,9 @@ describe("Show & Sell Wave 6.1 finalization history SDL (schema.graphql)", () =>
     expect([...fieldNameSet(definition("ScoutSalesAllocation"))]).toEqual([
       "allocationId",
       "finalizationId",
+      // The version the row belongs to is named by id and by number: a Scout's credit
+      // read prints "approved at version 2" without the caller reading a second type.
+      "versionNumber",
       "showAndSellId",
       "unitCampaignId",
       "campaignId",

@@ -9149,15 +9149,21 @@ def _show_and_sell_finalization_return_lines(event: Dict[str, Any], caller_id: s
 
 
 def _show_and_sell_finalization_credits(event: Dict[str, Any], caller_id: str) -> Dict[str, Any]:
-    """The version's credit rows (§5.17) — amounts with the version's own status, never a live re-derivation."""
-    event_id, finalization_id = _finalization_address(event, caller_id)
-    version = _finalization_version_number(event_id, finalization_id)
+    """The version's credit rows (§5.17) — amounts with the version's own status, never a live re-derivation.
+
+    The version number is asked for per row through the page's cache rather than looked up
+    before the page runs: the child-page gate is what answers an id that names nothing, and
+    reading the version row first would answer that gate's question with a different error.
+    """
+    versions: Dict[str, int] = {}
     return _finalization_child_page(
         event,
         caller_id,
         field=FINALIZATION_CREDITS_FIELD,
         load_rows=show_and_sell_finalization_models.finalization_credit_rows,
-        payload=lambda row: show_and_sell_finalization_models.finalization_credit_payload(row, version),
+        payload=lambda row: show_and_sell_finalization_models.finalization_credit_payload(
+            row, _credit_version_number(row, versions)
+        ),
         sort_key=lambda row: str(row[show_and_sell_finalization_models.PROFILE_ID_ATTRIBUTE]),
     )
 
@@ -9296,10 +9302,8 @@ def _scout_campaign_read_scope(event: Dict[str, Any], caller_id: str) -> Tuple[s
         if raw_unit_campaign is None
         else inventory_models.normalize_inventory_id(raw_unit_campaign, "unitCampaignId")
     )
-    roster = unit_campaign_models.list_memberships_for_campaign(campaign_id)
-    profile_ids = sorted({str(row["profileId"]) for row in roster})
-    accessible = batch_check_profile_access(caller_id, profile_ids, "READ") if profile_ids else set()
     if unit_campaign_id is None:
+        accessible = _campaign_roster_access(campaign_id, caller_id)
         if not accessible:
             raise AppError(
                 ErrorCode.FORBIDDEN,
@@ -9310,9 +9314,42 @@ def _scout_campaign_read_scope(event: Dict[str, Any], caller_id: str) -> Tuple[s
     campaign = dict(unit_campaign_models.load_unit_campaign_or_not_found(unit_campaign_id))
     if unit_auth.is_unit_admin(caller_id, str(campaign["unitId"])):
         return campaign_id, unit_campaign_id, None
+    accessible = _campaign_roster_access(campaign_id, caller_id, within_unit_campaign=unit_campaign_id)
     if not accessible:
-        unit_auth.require_unit_admin(caller_id, str(campaign["unitId"]))
+        # The named scope is not the caller's to read, and the answer is the same one a
+        # scope that does not exist gets. A caller with membership somewhere else in this
+        # Scout Campaign is not authorized here: access to one Unit Campaign's credit is
+        # not a window onto another Unit's money, and an empty page would say "no credit
+        # in this scope" — a different fact than "you may not read this one" (AUTH-U-02/05).
+        raise AppError(
+            ErrorCode.NOT_FOUND,
+            "Unit campaign not found",
+            details={"subcode": "SCOPE_NOT_AUTHORIZED", "unitCampaignId": unit_campaign_id},
+        )
     return campaign_id, unit_campaign_id, accessible
+
+
+def _campaign_roster_access(
+    campaign_id: str, caller_id: str, *, within_unit_campaign: Optional[str] = None
+) -> set[str]:
+    """Which of this Scout Campaign's profiles the caller may read, in one scope if named.
+
+    The profiles come from the roster, never from a ``profileId`` the caller typed, and a
+    REMOVED membership counts: the credit a Scout earned while they were in the campaign
+    stays theirs after they leave, and the profile's own access grant — not the
+    membership — is what expires (§5.4.3). Naming a Unit Campaign narrows the roster to
+    that scope before any operational row is read, so an unrelated scope is refused rather
+    than answered with an empty page or somebody else's previews.
+    """
+    roster = unit_campaign_models.list_memberships_for_campaign(campaign_id)
+    profile_ids = sorted(
+        {
+            str(row["profileId"])
+            for row in roster
+            if within_unit_campaign is None or str(row.get("unitCampaignId") or "") == within_unit_campaign
+        }
+    )
+    return batch_check_profile_access(caller_id, profile_ids, "READ") if profile_ids else set()
 
 
 def _credit_event_version(row: Mapping[str, Any], cache: Dict[Tuple[str, str], int]) -> int:
