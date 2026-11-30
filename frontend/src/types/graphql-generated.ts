@@ -3028,6 +3028,8 @@ export type GqlScoutSalesAllocation = {
   unitCampaignId: Scalars['ID']['output'];
   /** When the credit last moved with its version. */
   updatedAt: Scalars['AWSDateTime']['output'];
+  /** Which approval of this event produced the version: 1, 2, 3 ... (§5.4.2). A credit row names its version by id; the number a report sorts and prints lives on the version itself. */
+  versionNumber: Scalars['Int']['output'];
 };
 
 /** Paginated ScoutSalesAllocation collection. */
@@ -8557,8 +8559,11 @@ export type GqlShowAndSellFinalizationFieldsFragment = {
     __typename?: 'ShowAndSellCashReconciliation';
     calculatedExpectedCents: number;
     manualAdjustmentCents: number;
+    manualAdjustmentReason?: string | null | undefined;
+    adjustedExpectedCents: number;
     actualCashCents: number;
     discrepancyCents: number;
+    discrepancyExplanation?: string | null | undefined;
   };
 };
 
@@ -8663,8 +8668,11 @@ export type GqlGetShowAndSellFinalizationQuery = {
           __typename?: 'ShowAndSellCashReconciliation';
           calculatedExpectedCents: number;
           manualAdjustmentCents: number;
+          manualAdjustmentReason?: string | null | undefined;
+          adjustedExpectedCents: number;
           actualCashCents: number;
           discrepancyCents: number;
+          discrepancyExplanation?: string | null | undefined;
         };
       }
     | null
@@ -8738,8 +8746,11 @@ export type GqlFinalizeShowAndSellMutation = {
         __typename?: 'ShowAndSellCashReconciliation';
         calculatedExpectedCents: number;
         manualAdjustmentCents: number;
+        manualAdjustmentReason?: string | null | undefined;
+        adjustedExpectedCents: number;
         actualCashCents: number;
         discrepancyCents: number;
+        discrepancyExplanation?: string | null | undefined;
       };
     };
     scoutAllocations: Array<{
@@ -8786,8 +8797,11 @@ export type GqlReopenShowAndSellMutation = {
         __typename?: 'ShowAndSellCashReconciliation';
         calculatedExpectedCents: number;
         manualAdjustmentCents: number;
+        manualAdjustmentReason?: string | null | undefined;
+        adjustedExpectedCents: number;
         actualCashCents: number;
         discrepancyCents: number;
+        discrepancyExplanation?: string | null | undefined;
       };
     };
     scoutAllocations: Array<{

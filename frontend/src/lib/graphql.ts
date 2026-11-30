@@ -2506,8 +2506,11 @@ export const SHOW_AND_SELL_FINALIZATION_FRAGMENT = gql`
     cash {
       calculatedExpectedCents
       manualAdjustmentCents
+      manualAdjustmentReason
+      adjustedExpectedCents
       actualCashCents
       discrepancyCents
+      discrepancyExplanation
     }
   }
 `;

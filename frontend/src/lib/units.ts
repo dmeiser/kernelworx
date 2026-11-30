@@ -112,6 +112,31 @@ export function isStaleVersionError(error: unknown): boolean {
 }
 
 /**
+ * True when a `CONFLICT` is the write-budget refusal rather than a stale version.
+ *
+ * Both arrive as `CONFLICT`, and they want opposite answers: a stale version is
+ * answered by re-reading the row and entering the answer against the new version, while
+ * an oversized write is answered by shrinking the request — re-reading changes nothing,
+ * and telling the admin their figures are out of date sends them to fix numbers that are
+ * fine. The subcode (`OPERATION_TOO_LARGE` in `AppError.details`) is read where it
+ * exists, and the sentence the server sent is what works today, the same compromise
+ * `isPaymentMethodTakenError` documents.
+ */
+export function isOversizedWriteError(error: unknown): boolean {
+  return (
+    graphQLErrorCode(error) === 'CONFLICT' &&
+    (namesOversizedWrite(error) || TOO_LARGE_SENTENCE.test(errorMessage(error)))
+  );
+}
+
+const TOO_LARGE_SENTENCE = /too large for one atomic write/i;
+
+function namesOversizedWrite(error: unknown): boolean {
+  const details = firstExtensions(error)?.['details'] as { subcode?: string } | undefined;
+  return details?.subcode === 'OPERATION_TOO_LARGE';
+}
+
+/**
  * True when a `CONFLICT` on a payment-method write is the name or capacity rule,
  * not a stale version.
  *
@@ -125,7 +150,9 @@ export function isStaleVersionError(error: unknown): boolean {
  * re-reading the row.
  */
 export function isPaymentMethodTakenError(error: unknown): boolean {
-  return graphQLErrorCode(error) === 'CONFLICT' && (namesTakenMethod(error) || TAKEN_SENTENCE.test(errorMessage(error)));
+  return (
+    graphQLErrorCode(error) === 'CONFLICT' && (namesTakenMethod(error) || TAKEN_SENTENCE.test(errorMessage(error)))
+  );
 }
 
 const TAKEN_SUBCODES = ['DUPLICATE_PAYMENT_METHOD_NAME', 'PAYMENT_METHOD_LIMIT_REACHED'];

@@ -38,7 +38,7 @@ import {
 } from '../src/lib/graphql';
 import { FinalizationPanel } from '../src/components/showSell/FinalizationPanel';
 import { SHOW_AND_SELL_PAGE_SIZE } from '../src/lib/showSell';
-import { focusByTab, scrollContainerOf, typeInto, withViewport } from './helpers/unitUi';
+import { clearAndType, focusByTab, scrollContainerOf, typeInto, withViewport } from './helpers/unitUi';
 import type {
   GqlFinalizationBaseAllocationFieldsFragment,
   GqlFinalizationPreviewFieldsFragment,
@@ -105,7 +105,9 @@ function returnLineOf(productId: string, expectedQty: number): GqlFinalizationRe
   };
 }
 
-function previewOf(overrides: Partial<GqlFinalizationPreviewFieldsFragment> = {}): GqlFinalizationPreviewFieldsFragment {
+function previewOf(
+  overrides: Partial<GqlFinalizationPreviewFieldsFragment> = {},
+): GqlFinalizationPreviewFieldsFragment {
   return {
     __typename: 'FinalizationPreview',
     wholePoolCents: 10000,
@@ -152,7 +154,11 @@ function eventOf(overrides: Partial<GqlShowAndSellAdminFieldsFragment> = {}): Gq
   } as GqlShowAndSellAdminFieldsFragment;
 }
 
-function summaryOf(versionNumber: number, status: string, overrides: Partial<GqlShowAndSellFinalizationSummaryFieldsFragment> = {}): GqlShowAndSellFinalizationSummaryFieldsFragment {
+function summaryOf(
+  versionNumber: number,
+  status: string,
+  overrides: Partial<GqlShowAndSellFinalizationSummaryFieldsFragment> = {},
+): GqlShowAndSellFinalizationSummaryFieldsFragment {
   return {
     __typename: 'ShowAndSellFinalizationSummary',
     finalizationId: `FIN#v${versionNumber}`,
@@ -164,7 +170,9 @@ function summaryOf(versionNumber: number, status: string, overrides: Partial<Gql
   };
 }
 
-function detailOf(overrides: Partial<GqlShowAndSellFinalizationFieldsFragment> = {}): GqlShowAndSellFinalizationFieldsFragment {
+function detailOf(
+  overrides: Partial<GqlShowAndSellFinalizationFieldsFragment> = {},
+): GqlShowAndSellFinalizationFieldsFragment {
   return {
     __typename: 'ShowAndSellFinalization',
     finalizationId: VERSION_DETAIL_ID,
@@ -185,8 +193,11 @@ function detailOf(overrides: Partial<GqlShowAndSellFinalizationFieldsFragment> =
       __typename: 'ShowAndSellCashReconciliation',
       calculatedExpectedCents: 10000,
       manualAdjustmentCents: 0,
+      manualAdjustmentReason: null,
+      adjustedExpectedCents: 10000,
       actualCashCents: 10000,
       discrepancyCents: 0,
+      discrepancyExplanation: null,
     },
     ...overrides,
   };
@@ -351,11 +362,19 @@ function renderPanel(mocks: unknown[], event: GqlShowAndSellAdminFieldsFragment 
 }
 
 /** The two reads every render needs, plus whatever writes the case exercises. */
-function mocksFor(read: () => GqlFinalizationPreviewFieldsFragment, versions: GqlShowAndSellFinalizationSummaryFieldsFragment[], writes: unknown[] = []) {
+function mocksFor(
+  read: () => GqlFinalizationPreviewFieldsFragment,
+  versions: GqlShowAndSellFinalizationSummaryFieldsFragment[],
+  writes: unknown[] = [],
+) {
   return [previewMock(read), historyMock(versions), ...writes];
 }
 
-const CLEAN = previewOf({ unassignedCents: 1, issues: [], baseAllocations: [shareOf(AVERY), shareOf(BRIDGE, 1), shareOf(CHEN)] });
+const CLEAN = previewOf({
+  unassignedCents: 1,
+  issues: [],
+  baseAllocations: [shareOf(AVERY), shareOf(BRIDGE, 1), shareOf(CHEN)],
+});
 
 describe('the pending picture', () => {
   it('prints the server’s preview and refuses approval while a cent is unplaced', async () => {
@@ -382,7 +401,9 @@ describe('the pending picture', () => {
     await user.keyboard('{Enter}');
 
     expect(toggle).toHaveAttribute('aria-expanded', 'true');
-    expect(screen.getByTestId('rounding-help-text').textContent).toContain('$100.00 across three Scouts is $33.33 each with one cent unplaced');
+    expect(screen.getByTestId('rounding-help-text').textContent).toContain(
+      '$100.00 across three Scouts is $33.33 each with one cent unplaced',
+    );
   });
 });
 
@@ -554,7 +575,12 @@ describe('a picture that moved under the screen', () => {
   it('names a CONFLICT as a stale read and offers no approval until it is re-read', async () => {
     const user = userEvent.setup();
     const conflict = new GraphQLError('version condition failed', { extensions: { code: 'CONFLICT' } });
-    const expected = { returns: [], cash: { actualCashCents: 10000 }, roundingAssignments: [{ profileId: BRIDGE, cents: 1 }], key: 'test-idem-1' };
+    const expected = {
+      returns: [],
+      cash: { actualCashCents: 10000 },
+      roundingAssignments: [{ profileId: BRIDGE, cents: 1 }],
+      key: 'test-idem-1',
+    };
     renderPanel(mocksFor(frozen(CLEAN), [], [finalizeFailure(expected, conflict)]));
     await screen.findByTestId('cash-actual');
 
@@ -567,6 +593,311 @@ describe('a picture that moved under the screen', () => {
     expect(screen.queryByTestId('approved-notice')).toBeNull();
   });
 });
+
+describe('the version the screen writes against', () => {
+  it('approves against the version the displayed picture was computed for', async () => {
+    // The event row and the preview are two reads. Binding the write to the event's own
+    // version would let the screen print one picture and approve a newer row beside it;
+    // the write names the version the picture was computed against.
+    const user = userEvent.setup();
+    const atNine = { ...CLEAN, eventVersion: 9 };
+    const expected = {
+      returns: [],
+      cash: { actualCashCents: 10000 },
+      roundingAssignments: [{ profileId: BRIDGE, cents: 1 }],
+      key: 'test-idem-1',
+    };
+    renderPanel(mocksFor(frozen(atNine), [], [finalizeAt(9, expected)]) as unknown as never[], eventOf({ version: 7 }));
+    await screen.findByTestId('finalization-preview');
+
+    await typeInto('cash-actual', '10000', user);
+    await user.click(screen.getByTestId('finalize-event'));
+
+    await waitFor(() => expect(sent.finalize).toHaveLength(1));
+    expect((sent.finalize[0].input as Record<string, unknown>).version).toEqual({ expectedVersion: 9 });
+  });
+
+  it('refuses approval while the picture is older than the event it describes', async () => {
+    renderPanel(mocksFor(frozen(CLEAN), []), eventOf({ version: 9 }));
+
+    expect((await screen.findByTestId('finalization-picture-stale-note')).textContent).toContain(
+      'computed against event version 7, and the event is now at version 9',
+    );
+    expect(screen.getByTestId('finalize-event')).toBeDisabled();
+  });
+
+  it('throws away the typed answer after a version conflict and re-keys the retry at the new version', async () => {
+    const user = userEvent.setup();
+    const conflict = new GraphQLError('version condition failed', { extensions: { code: 'CONFLICT' } });
+    const atEight = previewOf({ eventVersion: 8, unassignedCents: 2 });
+    // The refusal re-reads the picture, so this case hands the read a second answer: the
+    // event moved to version 8 and a second cent appeared while the screen held version 7.
+    renderPanel(
+      [
+        previewMock(frozen(previewOf())),
+        historyMock([]),
+        draftFailure(7, 'test-idem-1', conflict),
+        previewMock(frozen(atEight)),
+        draftSaved(8, 'test-idem-2', 2),
+      ],
+      eventOf({ version: 7 }),
+    );
+    await screen.findByTestId('finalization-preview');
+
+    await typeInto(`rounding-cents-${BRIDGE}`, '1', user);
+    await user.click(screen.getByTestId('save-rounding-draft'));
+
+    expect((await screen.findByTestId('finalization-stale-note')).textContent).toContain('have been cleared');
+
+    // The re-read picture is on the screen now — two cents to place instead of one — and
+    // the box holds no answer: the cent this screen typed is gone, because it was an
+    // answer to figures that no longer exist.
+    await waitFor(() => expect(screen.getByTestId('rounding-remaining').textContent).toContain('2 cents to place'));
+    expect((screen.getByTestId(`rounding-cents-${BRIDGE}`) as HTMLInputElement).value).toBe('0');
+
+    await typeInto(`rounding-cents-${BRIDGE}`, '2', user);
+    await user.click(screen.getByTestId('save-rounding-draft'));
+
+    await waitFor(() => expect(sent.rounding).toHaveLength(1));
+    expect(sent.rounding[0]).toEqual({
+      input: {
+        showAndSellId: SSE,
+        assignments: [{ profileId: BRIDGE, cents: 2 }],
+        version: { expectedVersion: 8 },
+        idempotency: { idempotencyKey: 'test-idem-2' },
+      },
+    });
+  });
+
+  it('names an oversized write as the event being too big, and keeps the answer typed', async () => {
+    // The same CONFLICT, the opposite answer: re-reading does not shrink the event, and a
+    // notice that blamed the figures would send the Kernel to fix numbers that are right.
+    const user = userEvent.setup();
+    const tooLarge = new GraphQLError(
+      'This request is too large for one atomic write. Split it into smaller independent requests.',
+      {
+        extensions: { code: 'CONFLICT' },
+      },
+    );
+    renderPanel(mocksFor(frozen(previewOf()), [], [draftFailure(7, 'test-idem-1', tooLarge)]));
+    await screen.findByTestId('finalization-preview');
+
+    await typeInto(`rounding-cents-${BRIDGE}`, '1', user);
+    const typed = (screen.getByTestId(`rounding-cents-${BRIDGE}`) as HTMLInputElement).value;
+    await user.click(screen.getByTestId('save-rounding-draft'));
+
+    expect((await screen.findByTestId('finalization-oversized-note')).textContent).toContain(
+      'too large for one atomic transaction',
+    );
+    expect(screen.queryByTestId('finalization-stale-note')).toBeNull();
+    expect((screen.getByTestId(`rounding-cents-${BRIDGE}`) as HTMLInputElement).value).toBe(typed);
+  });
+});
+
+describe('a reopened event counts every product of the new version', () => {
+  it('asks for a count for a product that joined while the event was open again', async () => {
+    // The first approval released this event's allocations, so a preview drawn from OPEN
+    // allocation rows would name no products at all. The form asks for a count for each
+    // product the re-approval will demand one for — including one that joined while open.
+    const user = userEvent.setup();
+    const joined = 'PROD#cider';
+    const preview = previewOf({
+      issues: [],
+      baseAllocations: [shareOf(AVERY, 1), shareOf(BRIDGE), shareOf(CHEN)],
+      returnLines: [returnLineOf(CARAMEL, 2), returnLineOf(joined, 0)],
+    });
+    const expected = {
+      returns: [
+        { productId: CARAMEL, actualQty: 2 },
+        { productId: joined, actualQty: 0 },
+      ],
+      cash: { actualCashCents: 10000 },
+      roundingAssignments: [{ profileId: AVERY, cents: 1 }],
+      key: 'test-idem-1',
+    };
+    renderPanel(mocksFor(frozen(preview), [], [finalizeMock(expected)]), eventOf({ status: 'REOPENED' }));
+    await screen.findByTestId('return-card');
+
+    expect(screen.getByTestId(`return-actual-${joined}`)).toBeTruthy();
+    await typeInto('cash-actual', '10000', user);
+    await typeInto(`return-actual-${CARAMEL}`, '2', user);
+    await typeInto(`return-actual-${joined}`, '0', user);
+    await user.click(screen.getByTestId('finalize-event'));
+
+    await waitFor(() => expect(sent.finalize).toHaveLength(1));
+    expect((sent.finalize[0].input as Record<string, unknown>).returns).toEqual([
+      { productId: CARAMEL, actualQty: 2 },
+      { productId: joined, actualQty: 0 },
+    ]);
+  });
+});
+
+describe('the screen stays mounted through the write', () => {
+  it('lists the version the approval just produced, without a reload', async () => {
+    const user = userEvent.setup();
+    const expected = {
+      returns: [],
+      cash: { actualCashCents: 10000 },
+      roundingAssignments: [{ profileId: BRIDGE, cents: 1 }],
+      key: 'test-idem-1',
+    };
+    renderPanel([
+      previewMock(frozen(CLEAN)),
+      historyMock([]),
+      historyMock([summaryOf(1, 'APPROVED')]),
+      finalizeMock(expected),
+    ] as unknown as never[]);
+    await screen.findByTestId('finalization-preview');
+
+    await user.click(screen.getByTestId('finalization-history-tab'));
+    await screen.findByTestId('history-empty');
+    await user.click(screen.getByTestId('finalization-approval-section'));
+
+    await typeInto('cash-actual', '10000', user);
+    await user.click(screen.getByTestId('finalize-event'));
+
+    await waitFor(() => expect(sent.finalize).toHaveLength(1));
+    await user.click(screen.getByTestId('finalization-history-tab'));
+    expect((await screen.findByTestId('history-state-1')).textContent).toBe('Approved');
+    expect(screen.getByTestId('finalization-state-chip').textContent).toBe('Approved');
+  });
+
+  it('relabels the version a reopen suspended, in the history already on screen', async () => {
+    const user = userEvent.setup();
+    const suspended = detailOf({ status: 'SUSPENDED' });
+    renderPanel(
+      [
+        historyMock([summaryOf(1, 'APPROVED')]),
+        historyMock([summaryOf(1, 'SUSPENDED')]),
+        reopenMock('Counted the returned boxes twice', suspended),
+      ] as unknown as never[],
+      eventOf({ status: 'FINALIZED' }),
+    );
+    expect((await screen.findByTestId('history-state-1')).textContent).toBe('Approved');
+
+    await typeInto('reopen-reason', 'Counted the returned boxes twice', user);
+    await user.click(screen.getByTestId('reopen-request'));
+    await user.click(screen.getByTestId('reopen-confirm-yes'));
+
+    await waitFor(() => expect(sent.reopen).toHaveLength(1));
+    await waitFor(() => expect(screen.getByTestId('history-state-1').textContent).toBe('Suspended'));
+    expect(screen.getByTestId('finalization-state-chip').textContent).toBe('Pending');
+  });
+
+  it('says the history failed instead of saying the event has no versions', async () => {
+    const user = userEvent.setup();
+    renderPanel([
+      previewMock(frozen(CLEAN)),
+      {
+        request: { query: LIST_SHOW_AND_SELL_FINALIZATIONS, variables: HISTORY_VARIABLES },
+        error: new GraphQLError('read failed'),
+      },
+    ] as unknown as never[]);
+    await screen.findByTestId('finalization-preview');
+    await user.click(screen.getByTestId('finalization-history-tab'));
+
+    expect(screen.getByTestId('finalization-approval-section')).toBeTruthy();
+    expect((await screen.findAllByText("Could not read this event's version history.")).length).toBeGreaterThan(0);
+    expect(screen.queryByTestId('history-empty')).toBeNull();
+  });
+
+  it('reads the adjusted cash, its reason and the difference off the version record', async () => {
+    const user = userEvent.setup();
+    const versions = [summaryOf(1, 'APPROVED')];
+    const adjusted = detailOf({
+      cash: {
+        __typename: 'ShowAndSellCashReconciliation',
+        calculatedExpectedCents: 10000,
+        manualAdjustmentCents: -500,
+        manualAdjustmentReason: 'Two refunds were already out of the till',
+        adjustedExpectedCents: 9500,
+        actualCashCents: 9500,
+        discrepancyCents: 0,
+        discrepancyExplanation: null,
+      },
+    });
+    renderPanel(mocksFor(frozen(previewOf()), versions, [detailMock(adjusted)]));
+    await screen.findByTestId('finalization-preview');
+    await user.click(screen.getByTestId('finalization-history-tab'));
+    await user.click(screen.getByTestId('history-select-1'));
+
+    const record = await screen.findByTestId('version-record-1');
+    expect(record.textContent).toContain('adjustment -$5.00 to $95.00 · counted $95.00');
+    expect(screen.getByTestId('version-cash-reason-1').textContent).toContain(
+      'Adjustment reason: Two refunds were already out of the till',
+    );
+    expect(screen.queryByTestId('version-cash-explanation-1')).toBeNull();
+  });
+});
+
+/** The same approval the frozen picture answers, but against a named event version. */
+function finalizeAt(expectedVersion: number, expected: ExpectedApproval) {
+  return {
+    request: {
+      query: FINALIZE_SHOW_AND_SELL,
+      variables: {
+        input: {
+          showAndSellId: SSE,
+          returns: expected.returns,
+          cash: expected.cash,
+          roundingAssignments: expected.roundingAssignments,
+          version: { expectedVersion },
+          idempotency: { idempotencyKey: expected.key },
+        },
+      },
+    },
+    result: (variables: Record<string, unknown>) => {
+      sent.finalize.push(variables);
+      return {
+        data: {
+          finalizeShowAndSell: {
+            __typename: 'FinalizationResult',
+            finalization: detailOf(),
+            scoutAllocations: [],
+            warnings: [],
+          },
+        },
+      };
+    },
+  };
+}
+
+function draftFailure(expectedVersion: number, key: string, error: GraphQLError, cents = 1) {
+  return {
+    request: {
+      query: UPDATE_SHOW_AND_SELL_ROUNDING_DRAFT,
+      variables: {
+        input: {
+          showAndSellId: SSE,
+          assignments: [{ profileId: BRIDGE, cents }],
+          version: { expectedVersion },
+          idempotency: { idempotencyKey: key },
+        },
+      },
+    },
+    error,
+  };
+}
+
+function draftSaved(expectedVersion: number, key: string, cents = 1) {
+  return {
+    request: {
+      query: UPDATE_SHOW_AND_SELL_ROUNDING_DRAFT,
+      variables: {
+        input: {
+          showAndSellId: SSE,
+          assignments: [{ profileId: BRIDGE, cents }],
+          version: { expectedVersion },
+          idempotency: { idempotencyKey: key },
+        },
+      },
+    },
+    result: (variables: Record<string, unknown>) => {
+      sent.rounding.push(variables);
+      return { data: { updateShowAndSellRoundingDraft: { ...CLEAN, eventVersion: expectedVersion } } };
+    },
+  };
+}
 
 describe('reopening a finalized event', () => {
   const finalized = eventOf({ status: 'FINALIZED' });
@@ -582,7 +913,10 @@ describe('reopening a finalized event', () => {
       suspendedAt: '2026-03-28T20:00:00.000Z',
       suspensionReason: 'One sale was entered against the wrong Scout',
     });
-    renderPanel(mocksFor(frozen(previewOf()), versions, [reopenMock('One sale was entered against the wrong Scout', suspended)]), finalized);
+    renderPanel(
+      mocksFor(frozen(previewOf()), versions, [reopenMock('One sale was entered against the wrong Scout', suspended)]),
+      finalized,
+    );
     await screen.findByTestId('history-row-2');
 
     expect(screen.getByTestId('reopen-request')).toBeDisabled();
@@ -610,7 +944,10 @@ describe('reopening a finalized event', () => {
       suspendedAt: '2026-03-28T20:00:00.000Z',
       suspensionReason: 'One sale was entered against the wrong Scout',
     });
-    renderPanel(mocksFor(frozen(previewOf()), versions, [reopenMock('One sale was entered against the wrong Scout', suspended)]), finalized);
+    renderPanel(
+      mocksFor(frozen(previewOf()), versions, [reopenMock('One sale was entered against the wrong Scout', suspended)]),
+      finalized,
+    );
     await screen.findByTestId('history-row-2');
 
     await typeInto('reopen-reason', 'One sale was entered against the wrong Scout', user);
@@ -667,7 +1004,9 @@ describe('the version history', () => {
 
     const record = await screen.findByTestId('version-record-1');
     expect(record.textContent).toContain('Pool $100.00 split by TIME_WORKED');
-    expect(record.textContent).toContain('Expected $100.00 · adjustment $0.00 · counted $100.00 · difference $0.00');
+    expect(record.textContent).toContain(
+      'Expected $100.00 · adjustment $0.00 to $100.00 · counted $100.00 · difference $0.00',
+    );
     expect(record.textContent).toContain('Approved by ACCOUNT#casey');
   });
 
@@ -730,7 +1069,10 @@ describe('a phone at the sales desk', () => {
     await withViewport(390, async () => {
       renderPanel(mocksFor(frozen(previewOf()), []));
       const table = await screen.findByRole('table', { name: 'Rounding draft for this event' });
-      expect(scrollContainerOf(table), 'a phone would cut off the rounding column with nothing to scroll').not.toBeNull();
+      expect(
+        scrollContainerOf(table),
+        'a phone would cut off the rounding column with nothing to scroll',
+      ).not.toBeNull();
     });
   });
 });
