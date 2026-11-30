@@ -632,7 +632,8 @@ def sequential_warning(
 
 def reopen_retirement_actions(participating_scouts: int) -> int:
     """The writes a reopen forces an approval to add: retire the suspended version, and
-    retire each credit that version published — one per participating Scout (§5.3.3).
+    retire each credit that version published — one per credit, and the credit set counts
+    twice across a reopen's history (§5.3.3).
 
     An event that has never been approved is charged the same set as headroom. A
     ``FINALIZED`` event can always be reopened, and the approval that closes the reopen
@@ -640,7 +641,7 @@ def reopen_retirement_actions(participating_scouts: int) -> int:
     strand the reopen: the spend already made, every credit suspended, and no lever that
     is not a correction to the money or the work themselves. §8.10's preflight exists so a
     source mutation cannot create an event "no longer legally finalizable within the
-    limit"; finalizable includes finalizable again.
+    limit"; finalizable includes finalizable again, and finalizable a third time.
     """
     return RE_FINALIZATION_ACTIONS_PER_VERSION + RE_FINALIZATION_ACTIONS_PER_CREDIT * participating_scouts
 
@@ -682,18 +683,25 @@ def minimum_finalization_action_count(
     REOPENED and that approval retires a suspended version. Retiring the version row is
     a write whether or not that version paid anybody, so the re-approval's price is the
     version plus one per credit it published. A draft saved while REOPENED is therefore
-    priced by the approval it will actually get.
+    priced by the approval it will actually get — and by the reopen that approval itself
+    would invite, which is what the ``max`` below decides.
 
     An event that is not REOPENED is not exempt from that term — it is one reopen away
     from it. Reopening is always available to a Unit Admin once the event is finalized, so
-    when no version is suspended yet the retirement cost is charged as headroom against
-    the credits this approval would publish, one per participating Scout plus the version
-    row. Without it the source-admission preflight admits events whose first approval lands
-    on the budget and whose re-approval cannot: 27 confirmed Scouts in 27 Scout Campaigns
-    with one product, one mixed sale and one obligation approves in 90 actions, spends 57
-    on the reopen, and then needs 117 to put the credit back.
+    the term is charged against the larger of the two credit sets the approval touches:
+    the version it suspends today, and the one it publishes for the next reopen to retire.
+    Either side alone leaves a hole. Charging only the published credits admits events
+    whose first approval lands on the budget and whose re-approval cannot — 27 confirmed
+    Scouts in 27 Scout Campaigns with one product, one mixed sale and one obligation
+    approves in 90 actions, spends 57 on the reopen, and then needs 117 to put the credit
+    back. Charging only the suspended credits lets a reopened event grow its roster past
+    what its own successor can retire: 18 confirmed Scouts suspended, three more confirmed
+    under the reopen, version 2 published to 21 credits, and the next cash-only approval at
+    92 actions with nothing left to release.
     """
-    credits_to_retire = re_approval_credit_count if re_approval_credit_count is not None else participating_scouts
+    credits_to_retire = participating_scouts
+    if re_approval_credit_count is not None:
+        credits_to_retire = max(credits_to_retire, re_approval_credit_count)
     re_approval = reopen_retirement_actions(credits_to_retire)
     return (
         FINALIZATION_OVERHEAD_ACTIONS

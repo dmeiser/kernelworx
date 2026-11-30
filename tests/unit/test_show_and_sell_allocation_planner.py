@@ -634,6 +634,26 @@ def test_a_reopened_event_is_priced_with_the_version_and_credits_it_must_retire(
     assert refused.value.details["plannedActions"] == 91
 
 
+def test_a_reopened_event_is_priced_against_the_larger_of_the_credit_sets_it_touches() -> None:
+    """A re-approval retires one credit set and publishes another; both can outlive it.
+
+    The version it suspends is not the version its own successor must retire: a reopened
+    event can grow its roster before the approval runs. Pricing only the suspended set lets
+    the larger set be published, and the reopen after that one is the dead end — so the
+    estimate takes the larger of the two.
+    """
+    # 3 products' baseline is 3 + 4×21 = 87, and each Scout the event counts is a credit
+    # plus its scoped total: 3 Scouts costs 6, so the retirement term is what moves here.
+    assert am.minimum_finalization_action_count(21, participating_scouts=1, re_approval_credit_count=3) == 93
+    assert am.minimum_finalization_action_count(21, participating_scouts=3, re_approval_credit_count=3) == 97
+    assert am.minimum_finalization_action_count(21, participating_scouts=3, re_approval_credit_count=1) == 97
+
+    with pytest.raises(AppError) as refused:
+        am.require_finalization_feasible(21, 90, participating_scouts=3, re_approval_credit_count=1)
+    assert refused.value.details is not None
+    assert refused.value.details["plannedActions"] == 97
+
+
 def test_a_movement_row_s_assigned_delta_is_readable_for_reconciliation() -> None:
     """The audit sums are proved against the staged row, not against the plan's arithmetic."""
     action = ssm.event_assignment_movement_action(

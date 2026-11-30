@@ -506,8 +506,12 @@ def _balance_row(world: Dict[str, Any], product: str) -> Optional[Dict[str, Any]
     return None
 
 
-def _seed_work_slot(world: Dict[str, Any]) -> str:
-    """The slot the seeded signups name, so a work correction addresses a real shift."""
+def _seed_work_slot(world: Dict[str, Any], *, capacity: int = 4) -> str:
+    """The slot the seeded signups name, so a work correction addresses a real shift.
+
+    ``capacity`` covers a fixture whose roster is wider than the one-shift-four-Scouts
+    default; the slot invariants count the signups that are already on the event.
+    """
     event = dict(_stored_event(world["show_and_sells"], ENDED_EVENT))
     world["show_and_sells"].put_item(
         Item=ssm.build_show_and_sell_slot_item(
@@ -515,7 +519,7 @@ def _seed_work_slot(world: Dict[str, Any]) -> str:
             slot_id=_WORK_SLOT,
             start_at=ENDED_START,
             end_at=ENDED_END,
-            capacity=4,
+            capacity=capacity,
             active_signup_count=len(_rows(world["show_and_sells"], ssm.ENTITY_TYPE_SIGNUP)),
             version=1,
             label="Whole event",
@@ -2416,6 +2420,76 @@ def test_an_event_too_wide_to_re_open_is_refused_while_it_is_still_editable(worl
         world["show_and_sells"].put_item(Item=row)
     _ok(_sell(world, boxes=9, we_owe=9, buyerName=_BUYER, key="wide-sale-after-clearing"))
     assert len(_rows(world["show_and_sells"], sm.SALE_ENTITY_TYPE)) == 1
+
+
+_SCOUTS_IN_THE_GROWING_ORDER = 21
+_WORK_CONFIRMED_BEFORE_THE_REOPEN = 18
+
+
+def test_a_reopened_event_cannot_confirm_work_past_the_credit_set_its_successor_must_retire(
+    world: Dict[str, Any],
+) -> None:
+    """§8.10 prices both credit sets a re-approval touches: the one it retires, the one it leaves.
+
+    One allocated product, one immediate sale of eighteen boxes, twenty-one signups each in
+    its own Scout Campaign, eighteen of them confirmed. The first approval fits and so does
+    the re-approval after one reopen — that one stages no stock movement at all. Confirming
+    the last three under the reopen publishes twenty-one credits over eighteen suspended,
+    and the cash-only approval after that owes the same set plus a version row and twenty-
+    one supersedes: 93 actions, no competing claim to release, and no way back that is not a
+    correction to valid sales or valid work. So the estimate takes the larger of the two
+    sets, and the confirmation is refused where the Kernel can still answer it.
+    """
+    _ended(world, boxes=18, split="TIME_WORKED")
+    for index in range(_SCOUTS_IN_THE_GROWING_ORDER):
+        _seed_signup(
+            world["show_and_sells"],
+            ENDED_EVENT,
+            minutes=1 if index < _WORK_CONFIRMED_BEFORE_THE_REOPEN else 0,
+            profile_id=f"PROFILE#grow-{index:02d}",
+        )
+    _one_campaign_per_scout(world)
+    _seed_work_slot(world, capacity=_SCOUTS_IN_THE_GROWING_ORDER)
+    _sell(world, boxes=18, key="grow-sale")
+    _ok(_finalize(world, returns=[_return(actual=0)], cash=_cash(9000), key="grow-approve-1"))
+    assert len(_rows(world["show_and_sells"], fm.CREDIT_ENTITY_TYPE)) == _WORK_CONFIRMED_BEFORE_THE_REOPEN
+
+    _ok(_reopen(world, reason="three more Scouts turned up after the pool closed"))
+
+    refused = _call(
+        uo.CONFIRM_WORK_FIELD,
+        {
+            "showAndSellId": ENDED_EVENT,
+            "work": [
+                {"slotId": _WORK_SLOT, "profileId": f"PROFILE#grow-{index:02d}", "actualMinutes": 1}
+                for index in range(_WORK_CONFIRMED_BEFORE_THE_REOPEN, _SCOUTS_IN_THE_GROWING_ORDER)
+            ],
+            "version": {"expectedVersion": _version_of(world)},
+            "idempotency": {"idempotencyKey": "grow-the-roster"},
+        },
+    )
+    error = assert_is_error(refused, "CONFLICT")
+    assert "93 actions" in error["message"], error["message"]
+    confirmed = [
+        row
+        for row in _rows(world["show_and_sells"], ssm.ENTITY_TYPE_SIGNUP)
+        if int(row.get(ssm.ACTUAL_MINUTES_ATTRIBUTE) or 0) > 0
+    ]
+    assert len(confirmed) == _WORK_CONFIRMED_BEFORE_THE_REOPEN, "the refused batch wrote no work row"
+    assert [row[fm.STATUS_ATTRIBUTE] for row in _rows(world["show_and_sells"], fm.FINALIZATION_ENTITY_TYPE)] == [
+        fm.FINALIZATION_STATUS_SUSPENDED
+    ], "and it published no version either"
+
+    # Nothing was stranded by the refusal: the event still closes, and the credit for the
+    # work that was actually confirmed comes back as version 2.
+    second = _ok(_finalize(world, returns=[_return(actual=0)], cash=_cash(9000), key="grow-approve-2"))
+    assert second["finalization"]["versionNumber"] == 2
+    approved = [
+        row
+        for row in _rows(world["show_and_sells"], fm.CREDIT_ENTITY_TYPE)
+        if row[fm.STATUS_ATTRIBUTE] == fm.ALLOCATION_STATUS_APPROVED
+    ]
+    assert len(approved) == _WORK_CONFIRMED_BEFORE_THE_REOPEN
 
 
 def test_a_cash_only_correction_at_the_write_ceiling_publishes_a_second_version(
