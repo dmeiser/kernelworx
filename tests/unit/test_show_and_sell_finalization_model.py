@@ -289,6 +289,60 @@ def test_return_line_derives_variance_and_net_effect() -> None:
     assert zero[fm.RECONCILIATION_MOVEMENT_ID_ATTRIBUTE] is None
 
 
+def test_a_recount_that_undoes_a_recorded_variance_is_a_linked_adjustment() -> None:
+    """FIN-03 read against the retired version's baseline (§5.3): the reversal IS the adjustment.
+
+    The re-count's own variance is zero — that is what makes it a correction — but it
+    moves stock back across the line the prior version drew. Classified against this
+    version alone the move would be an unexplained stock change or an unexplained
+    adjustment, so the baseline variance is the variance the adjustment answers to.
+    """
+    reversal = fm.build_return_line_row(
+        show_and_sell_id=EVENT,
+        finalization_id=FID,
+        product_id=PRODUCT,
+        allocated_qty=10,
+        expected_qty=10,
+        actual_qty=10,
+        reconciliation_movement_id="mov-fin-4",
+        reason="the recount found the box on the table",
+        prior_variance_qty=1,
+    )
+    assert reversal[fm.VARIANCE_QTY_ATTRIBUTE] == 0
+    assert reversal[fm.RECONCILIATION_MOVEMENT_ID_ATTRIBUTE] == "mov-fin-4"
+    assert reversal[fm.REASON_ATTRIBUTE] == "the recount found the box on the table"
+
+    # The same baseline makes an unlinked, non-informational line a refusal: a version
+    # that says it moved the count has to say which adjustment did it.
+    with pytest.raises(AppError) as exc:
+        fm.build_return_line_row(
+            show_and_sell_id=EVENT,
+            finalization_id=FID,
+            product_id=PRODUCT,
+            allocated_qty=10,
+            expected_qty=10,
+            actual_qty=10,
+            informational_variance=False,
+            prior_variance_qty=-1,
+        )
+    assert _subcode(exc.value) == fm.RETURN_VARIANCE_UNADJUSTED
+
+    # And with no variance on either side, the link stays refused: nothing moved to explain.
+    with pytest.raises(AppError) as exc:
+        fm.build_return_line_row(
+            show_and_sell_id=EVENT,
+            finalization_id=FID,
+            product_id=PRODUCT,
+            allocated_qty=10,
+            expected_qty=10,
+            actual_qty=10,
+            reconciliation_movement_id="mov-fin-5",
+            reason="a move with nothing behind it",
+            prior_variance_qty=0,
+        )
+    assert _subcode(exc.value) == fm.STOCK_ADJUSTMENT_WITHOUT_VARIANCE
+
+
 def test_first_version_variance_needs_its_adjustment_link() -> None:
     with pytest.raises(AppError) as exc:
         fm.build_return_line_row(
@@ -474,6 +528,30 @@ def test_suspend_transform_requires_approval_and_a_reason() -> None:
         fm.mark_finalization_suspended(
             _finalization_row(), suspended_by_account_id=ACCOUNT, suspended_at=NOW, suspension_reason="  "
         )
+
+
+def test_lifecycle_transition_actions_pin_the_state_they_retire() -> None:
+    """§5.3's writes carry the model's state guard into DynamoDB, not just the builder."""
+    suspended = fm.mark_finalization_suspended(
+        _finalization_row(),
+        suspended_by_account_id=ACCOUNT,
+        suspended_at=NOW,
+        suspension_reason="cash count was wrong",
+    )
+    kind, action = fm.supersede_finalization_action(suspended)
+    assert kind == "Update"
+    assert action["ConditionExpression"] == "#status = :fromStatus"
+    assert action["ExpressionAttributeValues"][":fromStatus"] == {"S": "SUSPENDED"}
+    assert action["ExpressionAttributeValues"][":toStatus"] == {"S": "SUPERSEDED"}
+    with pytest.raises(AppError) as exc:
+        fm.supersede_finalization_action(_finalization_row())
+    assert _subcode(exc.value) == fm.FINALIZATION_STATE_INVALID
+
+    credit_kind, credit_action = fm.supersede_credit_action(_credit_row(), updated_at=NOW)
+    assert credit_kind == "Update"
+    assert credit_action["ConditionExpression"] == "#status = :fromStatus"
+    assert credit_action["ExpressionAttributeValues"][":fromStatus"] == {"S": "SUSPENDED"}
+    assert credit_action["ExpressionAttributeValues"][":toStatus"] == {"S": "SUPERSEDED"}
 
 
 def test_supersede_retires_only_a_suspended_version_and_keeps_the_reopen_audit() -> None:

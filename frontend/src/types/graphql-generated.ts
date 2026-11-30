@@ -876,11 +876,11 @@ export type GqlFinalizeShowAndSellInput = {
   cash: GqlFinalizationCashInput;
   /** Idempotency for the mutation. */
   idempotency: GqlIdempotencyInput;
-  /** One actual count for every allocated product. */
+  /** One actual count for every product of the version being approved: allocated for a first approval, listed for a re-approval of a reopened event. */
   returns: Array<GqlProductReturnInput>;
   /** The complete assignment of every unassigned cent; unique eligible participants only. */
   roundingAssignments: Array<GqlRoundingDraftAssignmentInput>;
-  /** The ended event being approved. */
+  /** The ended event taking its first approval, or the reopened event taking the next one. */
   showAndSellId: Scalars['ID']['input'];
   /** The event version the caller last read (optimistic concurrency). */
   version: GqlVersionedInput;
@@ -1243,7 +1243,7 @@ export type GqlMutation = {
   deleteShowAndSellSlot: Scalars['Boolean']['output'];
   /** Remove a Unit payment method's QR image and reference. Unit Admin; sale history is unchanged. */
   deleteUnitPaymentMethodQrCode: GqlUnitPaymentMethod;
-  /** Approve an ended event in one atomic write: freeze the sale/work/return inputs, publish Scout credit and scoped totals, release this event's remaining allocation, reconcile returned stock, reduce later open allocations by earlier-event priority, and move the event to FINALIZED with approved/latest pointers. Every return, every leftover cent, the counted cash and its explanations, and the read event version are required; a stale source fails the whole plan. Unit Admin for the event's Unit. */
+  /** Approve an ended event in one atomic write: freeze the sale/work/return inputs, publish Scout credit and scoped totals, release this event's remaining allocation, reconcile returned stock, reduce later open allocations by earlier-event priority, and move the event to FINALIZED with approved/latest pointers. Every return, every leftover cent, the counted cash and its explanations, and the read event version are required; a stale source fails the whole plan. A return line whose variance changes stock is a stock-only adjustment (FIN-03): it carries the required reason and names the movement that moved the stock. The same mutation approves a REOPENED event (§5.3.3): the version the reopen suspended and its Scout credits are superseded, the new version's allocation targets are written from the corrected sale set AND from any allocation target the drafts saved for a product the event already held, and stock and later allocations move by the net difference against that version's return baseline only — never by a second full reallocation. Stock that difference frees includes a We Owe reservation the drafts cancelled, and a later event is served from that larger pool. A positive net difference for a product this Unit has no stock row for creates that row. That same approval writes the We Owe reconciliation the drafts deferred (§5.3.4): corrected, cancelled and closed quantities, the reservation no longer owed released against the corrected remainder, and a supplemental obligation for any added quantity — a fulfilled quantity is never rewritten. Unit Admin for the event's Unit. */
   finalizeShowAndSell: GqlFinalizationResult;
   /** Fulfill part or all of one individual Order line from Kernel stock or an external Council supply. Unit Admin for the Order's immutable originating Unit. Kernel stock is taken only for KERNEL_STOCK, and never more than the line still owes (§5.19). */
   fulfillIndividualOrderLine: GqlFulfillIndividualOrderLinePayload;
@@ -1263,6 +1263,8 @@ export type GqlMutation = {
   redeemUnitInvite: GqlUnitAccessGrant;
   /** Remove a Scout from a Unit Campaign roster (sets REMOVED). Unit Admin for the parent Unit. */
   removeUnitCampaignMembership: GqlUnitCampaignMembership;
+  /** Reopen a finalized event so it can be corrected and approved again (§5.3.1): suspend the standing version and its Scout credit, subtract that credit from the Unit-Campaign-scoped totals, clear the approved pointer while retaining the latest/history pointer, and move the event to REOPENED with an incremented version. The reason is required and stays on the suspended version forever. No stock, allocation, sale, signup, work, or We Owe row moves — corrections take effect only at re-finalization. Unit Admin for the event's Unit. */
+  reopenShowAndSell: GqlReopenShowAndSellResult;
   /** Get pre-signed S3 credentials to upload a QR code for one of the caller's payment methods. */
   requestPaymentMethodQRCodeUpload: GqlS3UploadInfo;
   /** Pre-sign a scoped S3 POST for one payment method's shared QR image. Unit Admin; PNG/JPEG/WebP up to 5 MB. */
@@ -1582,6 +1584,11 @@ export type GqlMutation_RedeemUnitInviteArgs = {
 /** The root mutation object for the KernelWorx API. */
 export type GqlMutation_RemoveUnitCampaignMembershipArgs = {
   input: GqlRemoveUnitCampaignMembershipInput;
+};
+
+/** The root mutation object for the KernelWorx API. */
+export type GqlMutation_ReopenShowAndSellArgs = {
+  input: GqlReopenShowAndSellInput;
 };
 
 /** The root mutation object for the KernelWorx API. */
@@ -2698,6 +2705,29 @@ export type GqlRemoveUnitCampaignMembershipInput = {
   unitCampaignId: Scalars['ID']['input'];
 };
 
+/** Input for reopenShowAndSell. A finalized event can be corrected only after saying why; the reason is kept on the suspended version forever. */
+export type GqlReopenShowAndSellInput = {
+  /** Idempotency for the mutation. */
+  idempotency: GqlIdempotencyInput;
+  /** Why the approved version is being set aside; preserved on that version. */
+  reason: Scalars['String']['input'];
+  /** The finalized event being reopened. */
+  showAndSellId: Scalars['ID']['input'];
+  /** The event version the caller last read (optimistic concurrency). */
+  version: GqlVersionedInput;
+};
+
+/** The reopened event, the version it suspended, and that version's now-suspended Scout credits. Returned stock, sales, work and obligations are untouched (REOPEN-02). */
+export type GqlReopenShowAndSellResult = {
+  __typename?: 'ReopenShowAndSellResult';
+  /** The event as it now stands: REOPENED with its approved pointer cleared and its history pointer retained. */
+  event: GqlShowAndSellAdmin;
+  /** The suspended version, carrying the reopen actor, instant and reason. */
+  finalization: GqlShowAndSellFinalization;
+  /** The suspended Scout allocations of that version; no longer part of approved totals. */
+  scoutAllocations: Array<GqlScoutSalesAllocation>;
+};
+
 /** Input for requestUnitPaymentMethodQrUpload. Reuses the existing QR validation: PNG/JPEG/WebP, 5 MB maximum. */
 export type GqlRequestUnitPaymentMethodQrUploadInput = {
   /** The image content type the browser uploads: image/png, image/jpeg, or image/webp. */
@@ -3515,7 +3545,7 @@ export type GqlShowAndSellWorkPreview = {
   confirmedWorkRows: Scalars['Int']['output'];
   /** The event version this preview was computed against, moved by this batch. */
   eventVersion: Scalars['Int']['output'];
-  /** The minimum actions finalization will need for this event's product and work set; the feasibility answer this same batch checks before it stages a write. */
+  /** The actions finalization will need for this event's product and work set, including the writes a reopen would owe to retire this approval; the feasibility answer this same batch checks before it stages a write. */
   minimumFinalizationActions: Scalars['Int']['output'];
   /** Confirmed minutes across the whole event, all Scouts summed. */
   totalConfirmedMinutes: Scalars['Int']['output'];

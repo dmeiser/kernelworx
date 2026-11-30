@@ -1011,7 +1011,7 @@ def _state_fixture_plan(
         "requiredActions": STATE_FIXTURE_REQUIRED_ACTIONS,
         "attestation": (
             f"{state} was produced by the documented Stage 3 fixture builder, not by {state.lower() + 'ShowAndSell'}: "
-            f"§5's mutation is absent from this SDL. The builder changed only status, the approved finalization "
+            f"§5's workflow was not run: the builder changed only status, the approved finalization "
             "pointer, the version and updatedAt of the row createShowAndSell wrote, and wrote no FINALIZATION# row — "
             "that row family is §5's, so a Stage 3 lane reading finalization detail from this fixture is reading a "
             "fixture, not a finalization."

@@ -250,16 +250,16 @@ def test_the_introspection_gate_reports_what_the_deployed_api_answers() -> None:
 # ---------------------------------------------------------------------------
 
 
-def test_finalize_is_live_and_reopen_remains_a_builder_fixture() -> None:
-    """§5.2 now writes FINALIZED; §5.3 remains unshipped, so REOPENED is still a labelled fixture.
+def test_finalize_and_reopen_are_live_and_both_remain_builder_fixtures() -> None:
+    """§5.2 writes FINALIZED and §5.3 now writes REOPENED; both remain labelled fixtures.
 
     The two states are both in the fixture set (§3.6.2 and API-FIX-01). The note says out loud
-    how they were made, which is what lets a reviewer tell a builder-produced fixture apart
-    from a finalization the product actually ran.
+    that the fixture is written by the builder rather than by running a workflow, which is what
+    lets a reviewer tell a builder-produced fixture apart from a state the product actually ran.
     """
     sdl = _sdl()
     assert stage2._field_exists(sdl, "Mutation", "finalizeShowAndSell")
-    assert not stage2._field_exists(sdl, "Mutation", "reopenShowAndSell")
+    assert stage2._field_exists(sdl, "Mutation", "reopenShowAndSell")
     assert stage3.STAGE_THREE_BUILDER_ONLY_STATE_FIXTURES == (
         show_and_sell_models.STATUS_FINALIZED,
         show_and_sell_models.STATUS_REOPENED,

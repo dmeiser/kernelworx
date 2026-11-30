@@ -2303,14 +2303,26 @@ input FinalizationCashInput {
 
 """Input for finalizeShowAndSell. One complete approval: every return, every leftover cent, the counted cash, and the event version they were read against."""
 input FinalizeShowAndSellInput {
-  """The ended event being approved."""
+  """The ended event taking its first approval, or the reopened event taking the next one."""
   showAndSellId: ID!
-  """One actual count for every allocated product."""
+  """One actual count for every product of the version being approved: allocated for a first approval, listed for a re-approval of a reopened event."""
   returns: [ProductReturnInput!]!
   """The counted cash and its required explanations."""
   cash: FinalizationCashInput!
   """The complete assignment of every unassigned cent; unique eligible participants only."""
   roundingAssignments: [RoundingDraftAssignmentInput!]!
+  """The event version the caller last read (optimistic concurrency)."""
+  version: VersionedInput!
+  """Idempotency for the mutation."""
+  idempotency: IdempotencyInput!
+}
+
+"""Input for reopenShowAndSell. A finalized event can be corrected only after saying why; the reason is kept on the suspended version forever."""
+input ReopenShowAndSellInput {
+  """The finalized event being reopened."""
+  showAndSellId: ID!
+  """Why the approved version is being set aside; preserved on that version."""
+  reason: String!
   """The event version the caller last read (optimistic concurrency)."""
   version: VersionedInput!
   """Idempotency for the mutation."""
@@ -2371,6 +2383,16 @@ type FinalizationResult {
   inventoryPositions: [InventoryPosition!]!
   """Automatic reductions applied to later events, in start-time order."""
   warnings: [AllocationWarning!]!
+}
+
+"""The reopened event, the version it suspended, and that version's now-suspended Scout credits. Returned stock, sales, work and obligations are untouched (REOPEN-02)."""
+type ReopenShowAndSellResult {
+  """The event as it now stands: REOPENED with its approved pointer cleared and its history pointer retained."""
+  event: ShowAndSellAdmin!
+  """The suspended version, carrying the reopen actor, instant and reason."""
+  finalization: ShowAndSellFinalization!
+  """The suspended Scout allocations of that version; no longer part of approved totals."""
+  scoutAllocations: [ScoutSalesAllocation!]!
 }
 
 """A save that was allowed and said: the campaign holds less than its open allocations promise. Reported, never clamped, and never a refusal — a campaign may hold a morning and an afternoon event against the same four Kernels (spec ALLOC-03)."""
@@ -2830,7 +2852,7 @@ type ShowAndSellWorkPreview {
   confirmedWorkRows: Int!
   """Distinct Scouts behind those rows."""
   confirmedParticipants: Int!
-  """The minimum actions finalization will need for this event's product and work set; the feasibility answer this same batch checks before it stages a write."""
+  """The actions finalization will need for this event's product and work set, including the writes a reopen would owe to retire this approval; the feasibility answer this same batch checks before it stages a write."""
   minimumFinalizationActions: Int!
 }
 
@@ -3862,11 +3884,16 @@ type Mutation {
     """The complete draft."""
     input: UpdateShowAndSellRoundingDraftInput!
   ): FinalizationPreview!
-  """Approve an ended event in one atomic write: freeze the sale/work/return inputs, publish Scout credit and scoped totals, release this event's remaining allocation, reconcile returned stock, reduce later open allocations by earlier-event priority, and move the event to FINALIZED with approved/latest pointers. Every return, every leftover cent, the counted cash and its explanations, and the read event version are required; a stale source fails the whole plan. Unit Admin for the event's Unit."""
+  """Approve an ended event in one atomic write: freeze the sale/work/return inputs, publish Scout credit and scoped totals, release this event's remaining allocation, reconcile returned stock, reduce later open allocations by earlier-event priority, and move the event to FINALIZED with approved/latest pointers. Every return, every leftover cent, the counted cash and its explanations, and the read event version are required; a stale source fails the whole plan. A return line whose variance changes stock is a stock-only adjustment (FIN-03): it carries the required reason and names the movement that moved the stock. The same mutation approves a REOPENED event (§5.3.3): the version the reopen suspended and its Scout credits are superseded, the new version's allocation targets are written from the corrected sale set AND from any allocation target the drafts saved for a product the event already held, and stock and later allocations move by the net difference against that version's return baseline only — never by a second full reallocation. Stock that difference frees includes a We Owe reservation the drafts cancelled, and a later event is served from that larger pool. A positive net difference for a product this Unit has no stock row for creates that row. That same approval writes the We Owe reconciliation the drafts deferred (§5.3.4): corrected, cancelled and closed quantities, the reservation no longer owed released against the corrected remainder, and a supplemental obligation for any added quantity — a fulfilled quantity is never rewritten. Unit Admin for the event's Unit."""
   finalizeShowAndSell(
     """The approval."""
     input: FinalizeShowAndSellInput!
   ): FinalizationResult!
+  """Reopen a finalized event so it can be corrected and approved again (§5.3.1): suspend the standing version and its Scout credit, subtract that credit from the Unit-Campaign-scoped totals, clear the approved pointer while retaining the latest/history pointer, and move the event to REOPENED with an incremented version. The reason is required and stays on the suspended version forever. No stock, allocation, sale, signup, work, or We Owe row moves — corrections take effect only at re-finalization. Unit Admin for the event's Unit."""
+  reopenShowAndSell(
+    """The reopen request."""
+    input: ReopenShowAndSellInput!
+  ): ReopenShowAndSellResult!
   """Cancel an event before it starts, in one atomic workflow: the event goes CANCELLED with its reason and actor, every open allocation is cancelled with its remainder released, signups and their commitment projections are cancelled, slot counters go to zero, and each Scout's commitment guard moves. An event that has started is finished by finalizing it, not by cancelling it. Unit Admin for the event's Unit."""
   cancelShowAndSell(
     """The cancellation."""

@@ -715,7 +715,7 @@ def test_sale_m_01_02_a_sale_outside_the_event_and_a_stale_event_version_write_n
 def test_sale_m_01_02_the_largest_transaction_safe_batch_lands_and_a_bigger_one_is_refused(
     world: Dict[str, Any],
 ) -> None:
-    """AC-42's ceiling: 21 products finalize in 89 actions; a 22nd asks 95 of the second sale."""
+    """AC-42's ceiling: 21 products finalize in 89 actions; a 22nd asks 94 of the second sale."""
     products = _offer_products(world["catalogs"], 22)
     _seed_event(world["show_and_sells"], ACTIVE_EVENT)
     for product_id in products:
@@ -732,9 +732,10 @@ def test_sale_m_01_02_the_largest_transaction_safe_batch_lands_and_a_bigger_one_
 
     error = assert_is_error(refused, "CONFLICT")
     assert "finalize" in error["message"], error["message"]
-    assert f"{22 * PER_PRODUCT + OVERHEAD + 2 * am.FINALIZATION_ACTIONS_PER_SALE} actions" in error["message"], error[
-        "message"
-    ]
+    assert (
+        f"{22 * PER_PRODUCT + OVERHEAD + 2 * am.FINALIZATION_ACTIONS_PER_SALE + am.reopen_retirement_actions(0)} actions"
+        in error["message"]
+    ), error["message"]
     assert len(_sale_rows(world["show_and_sells"])) == 1, "the refusal adds no second sale"
     assert sorted(_stored_event(world["show_and_sells"])[ssm.PRODUCT_IDS_ATTRIBUTE]) == sorted(products[:21])
 
@@ -752,7 +753,8 @@ def test_sale_m_01_02_confirmed_work_shrinks_the_finalization_budget_a_sale_may_
 
     largest = _ok(_create(lines=[_line(product_id) for product_id in products], key="sale-21"))
     assert len(largest["inventoryPositions"]) == 21, (
-        f"an unconfirmed signup costs the budget nothing: {OVERHEAD} + 21×{PER_PRODUCT} + 1 sale fits"
+        f"an unconfirmed signup costs the budget nothing: {OVERHEAD} + 21×{PER_PRODUCT} + 1 sale + the reopen "
+        "headroom fit"
     )
 
     _seed_signup(world["show_and_sells"], ACTIVE_EVENT, minutes=30)
@@ -762,7 +764,7 @@ def test_sale_m_01_02_confirmed_work_shrinks_the_finalization_budget_a_sale_may_
     error = assert_is_error(refused, "CONFLICT")
     assert "finalize" in error["message"], error["message"]
     assert (
-        f"{OVERHEAD + 21 * PER_PRODUCT + am.FINALIZATION_ACTIONS_PER_CONFIRMED_SIGNUP + am.FINALIZATION_ACTIONS_PER_PARTICIPATING_SCOUT + 2 * am.FINALIZATION_ACTIONS_PER_SALE} actions"
+        f"{OVERHEAD + 21 * PER_PRODUCT + am.FINALIZATION_ACTIONS_PER_CONFIRMED_SIGNUP + am.FINALIZATION_ACTIONS_PER_PARTICIPATING_SCOUT + 2 * am.FINALIZATION_ACTIONS_PER_SALE + am.reopen_retirement_actions(1)} actions"
         in error["message"]
     ), error["message"]
     assert len(_sale_rows(world["show_and_sells"])) == 1, "the refusal adds no second sale"
@@ -775,7 +777,7 @@ def test_work_confirmation_after_sales_is_budget_checked(world: Dict[str, Any]) 
 
     _offer_products(world["catalogs"], 1)
     _seed_event(world["show_and_sells"], ACTIVE_EVENT)
-    _seed_stock(world, physical=40, allocated=40)
+    _seed_stock(world, physical=90, allocated=90)
     _seed_slot(
         world["show_and_sells"],
         event_id=ACTIVE_EVENT,
@@ -788,9 +790,12 @@ def test_work_confirmation_after_sales_is_budget_checked(world: Dict[str, Any]) 
     signup = _seed_signup(world["show_and_sells"], ACTIVE_EVENT, minutes=0)
     profile_id = str(signup[ssm.PROFILE_ID_ATTRIBUTE])
 
-    # Forty sales of one product fit the sale preflight at 87 actions. Confirming the
-    # signed-up Scout afterwards must see those sales, not just the product count.
-    for index in range(40):
+    # Eighty-one sales of one product fit the sale preflight at 89 actions — each sale is
+    # one snapshot write, since §8.7 has the event's own version pin carry the source
+    # guard, plus the version row a reopen would later retire. Confirming the signed-up
+    # Scout afterwards must see those sales, not just the product count, and that one work
+    # row is what crosses the budget.
+    for index in range(81):
         _ok(_create(lines=[_line(PRODUCT)], version=index + 1, key=f"sale-before-work-{index}"))
     stored_event = _stored_event(world["show_and_sells"])
     event_version = int(stored_event[ssm.VERSION_ATTRIBUTE])
@@ -806,10 +811,10 @@ def test_work_confirmation_after_sales_is_budget_checked(world: Dict[str, Any]) 
         },
     )
     error = assert_is_error(refused, "CONFLICT")
-    assert "91 actions" in error["message"], error["message"]
+    assert "93 actions" in error["message"], error["message"]
     assert ssm.read_signup(ACTIVE_EVENT, "slot-budget", profile_id) == signup, "the signup was untouched"
     assert _stored_event(world["show_and_sells"]) == stored_event, "the event version was untouched"
-    assert len(_sale_rows(world["show_and_sells"])) == 40, "the refusal added no work write"
+    assert len(_sale_rows(world["show_and_sells"])) == 81, "the refusal added no work write"
 
 
 def test_sale_m_01_02_a_line_batch_over_the_action_budget_is_refused_and_splits_into_two_sales(

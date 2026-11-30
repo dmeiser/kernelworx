@@ -376,6 +376,7 @@ def test_the_largest_sale_the_budget_allows_lands_and_one_product_more_writes_no
         am.FINALIZATION_OVERHEAD_ACTIONS
         + 22 * am.FINALIZATION_ACTIONS_PER_ALLOCATED_PRODUCT
         + 2 * am.FINALIZATION_ACTIONS_PER_SALE
+        + am.reopen_retirement_actions(0)
     )
     assert f"{expected_actions} actions" in refused["message"], refused["message"]
     assert expected_actions > MAX_TRANSACTION_ACTIONS
@@ -440,7 +441,7 @@ def test_a_sale_whose_new_we_owe_rows_cross_the_budget_is_refused_before_any_wri
     _seed_event(world["show_and_sells"], ACTIVE_EVENT, product_ids=products)
     _shelf(world, products)
 
-    for index in range(3):
+    for index in range(5):
         plan.reset()
         _ok(
             _create(
@@ -451,23 +452,24 @@ def test_a_sale_whose_new_we_owe_rows_cross_the_budget_is_refused_before_any_wri
             )
         )
 
-    # 19 products + 3 sales + 3 obligations = 88; the fourth sale adds one of
-    # each, taking the same estimate to 91. The filter is the obligation term.
+    # 19 products ×4 + 5 sales + 5 obligations + the version row a reopen retires = 90;
+    # the sixth sale adds one sale and one obligation, taking the same estimate to 92. The
+    # filter is the obligation term.
     plan.reset()
     refused = assert_is_error(
         _create(
             lines=_lines(products[:1], immediate=0, we_owe=1),
             buyerName="Buyer Bee",
-            version=4,
+            version=6,
             key="owe-over-budget",
         ),
         "CONFLICT",
     )
-    assert "91 actions" in refused["message"], refused["message"]
+    assert "92 actions" in refused["message"], refused["message"]
     assert plan.transactions == []
     assert plan.solo == []
-    assert len(_sale_rows(world["show_and_sells"])) == 3
-    assert len(_obligation_rows(world["show_and_sells"])) == 3
+    assert len(_sale_rows(world["show_and_sells"])) == 5
+    assert len(_obligation_rows(world["show_and_sells"])) == 5
 
 
 # --- Splitting an order that is too large for one request ------------------------

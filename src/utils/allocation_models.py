@@ -106,19 +106,28 @@ FINALIZATION_ACTIONS_PER_ALLOCATED_PRODUCT = 4
 #: work-confirmation resolvers own the two counts; this module owns the arithmetic, so the
 #: preflight a Kernel is refused by and the budget finalization is planned against are one
 #: formula rather than two that happen to agree today.
-#: One confirmed signup costs two actions at approval: the immutable work snapshot
-#: and the version condition that pins the signup it copied. Pricing it at one lets
-#: a work confirmation admit an event that approval then refuses at the ceiling.
-FINALIZATION_ACTIONS_PER_CONFIRMED_SIGNUP = 2
+#: One confirmed signup costs one action at approval: the immutable work snapshot.
+#: The signup row it copied is not pinned by its own condition — §8.7 states that every
+#: source mutation increments the event version, and the signup, cancellation, slot-move
+#: and work-confirmation writes all do so in the transaction that moves the row, so the
+#: event row's version pin at approval is what loses that race. Pricing the pin again
+#: here would charge the ceiling for a guard the aggregate write already carries.
+FINALIZATION_ACTIONS_PER_CONFIRMED_SIGNUP = 1
 FINALIZATION_ACTIONS_PER_PARTICIPATING_SCOUT = 2
 #: §9's ``O`` term: each We Owe row is condition-checked so a frozen answer cannot
 #: describe an obligation that was fulfilled or cancelled while approval was planned.
 FINALIZATION_ACTIONS_PER_WE_OWE_OBLIGATION = 1
-#: §9's ``S`` term: each ACTIVE sale costs two actions at approval, not one — an
-#: immutable sale snapshot and the version condition that pins the sale it copied.
-#: Pricing a sale at one action lets the assignment preflight admit a batch that
-#: finalization then refuses at the 90-action ceiling.
-FINALIZATION_ACTIONS_PER_SALE = 2
+#: §9's ``S`` term: each ACTIVE sale costs one action at approval — the immutable sale
+#: snapshot. As with confirmed work, the sale's own version condition is not staged:
+#: the create, correct and void writes each bump the event version beside the sale row
+#: (§8.4, §8.7), so the event pin at approval already refuses a plan whose sale moved.
+FINALIZATION_ACTIONS_PER_SALE = 1
+# A re-finalization retires the suspended version AND every credit that version
+# published, on top of publishing the new ones the estimate already counts (§5.3.3).
+# These two are also what an event that has never been approved still has to afford: see
+# :func:`reopen_retirement_actions`, whose headroom is charged before any version exists.
+RE_FINALIZATION_ACTIONS_PER_VERSION = 1
+RE_FINALIZATION_ACTIONS_PER_CREDIT = 1
 
 #: The movement type a target change of this sign is audited as (§5.8): an increase is an
 #: assignment, a decrease is a manual reduction. A zero delta writes nothing, so it has
@@ -621,6 +630,22 @@ def sequential_warning(
 # --- Finalization feasibility (§8.10) ---------------------------------------------
 
 
+def reopen_retirement_actions(participating_scouts: int) -> int:
+    """The writes a reopen forces an approval to add: retire the suspended version, and
+    retire each credit that version published — one per credit, and the credit set counts
+    twice across a reopen's history (§5.3.3).
+
+    An event that has never been approved is charged the same set as headroom. A
+    ``FINALIZED`` event can always be reopened, and the approval that closes the reopen
+    owes exactly these writes, so an event admitted at exactly the budget would otherwise
+    strand the reopen: the spend already made, every credit suspended, and no lever that
+    is not a correction to the money or the work themselves. §8.10's preflight exists so a
+    source mutation cannot create an event "no longer legally finalizable within the
+    limit"; finalizable includes finalizable again, and finalizable a third time.
+    """
+    return RE_FINALIZATION_ACTIONS_PER_VERSION + RE_FINALIZATION_ACTIONS_PER_CREDIT * participating_scouts
+
+
 def minimum_finalization_action_count(
     allocated_product_count: int,
     *,
@@ -628,6 +653,7 @@ def minimum_finalization_action_count(
     participating_scouts: int = 0,
     sale_count: int = 0,
     we_owe_count: int = 0,
+    re_approval_credit_count: Optional[int] = None,
 ) -> int:
     """The smallest write set the finalization of this event will need (§8.10).
 
@@ -638,18 +664,45 @@ def minimum_finalization_action_count(
     event/status/version + finalization metadata) plus ``4P``, one return snapshot,
     allocation release, balance, and movement for every touched product — ``P`` counting
     every product finalization touches, exactly as §9 states. Every term the estimate
-    leaves out can only add actions, so this is a true lower bound: an event whose floor
-    already busts the budget has no finalization that fits it.
+    leaves out can only add actions, so this is a true lower bound on the next approval:
+    an event whose floor already busts the budget has no finalization that fits it. It is
+    also the admission budget for the event's whole life, because the retirement term is
+    priced whether or not a version is suspended yet — see the reopen headroom below.
 
     The source terms are supplied by the callers that move them, because they are domain
     facts rather than allocation arithmetic: ``confirmed_work_rows`` is the signups whose
-    work a Kernel confirmed (each becomes a work snapshot AND its source version check),
-    ``participating_scouts`` is the distinct Scouts the event counts (each becomes a credit
-    record and a Scout-total projection), ``sale_count`` is the active sales the event must
-    snapshot (a sale snapshot and its version condition — §9's ``S``), and ``we_owe_count``
+    work a Kernel confirmed (each becomes one work snapshot; §8.7's event version pin is
+    what refuses a plan whose signup moved), ``participating_scouts`` is the distinct
+    Scouts the event counts (each becomes a credit record and a Scout-total projection),
+    ``sale_count`` is the active sales the event must snapshot (one snapshot each — §9's
+    ``S``), and ``we_owe_count``
     is every obligation finalization must condition-check, including rows the pending write
     creates. All default to zero, which is what a mutation that only adds stock may assume.
+    ``re_approval_credit_count`` is the same kind of fact: omitted for an event whose
+    next approval is its first, and supplied — including as ``0`` — when the event is
+    REOPENED and that approval retires a suspended version. Retiring the version row is
+    a write whether or not that version paid anybody, so the re-approval's price is the
+    version plus one per credit it published. A draft saved while REOPENED is therefore
+    priced by the approval it will actually get — and by the reopen that approval itself
+    would invite, which is what the ``max`` below decides.
+
+    An event that is not REOPENED is not exempt from that term — it is one reopen away
+    from it. Reopening is always available to a Unit Admin once the event is finalized, so
+    the term is charged against the larger of the two credit sets the approval touches:
+    the version it suspends today, and the one it publishes for the next reopen to retire.
+    Either side alone leaves a hole. Charging only the published credits admits events
+    whose first approval lands on the budget and whose re-approval cannot — 27 confirmed
+    Scouts in 27 Scout Campaigns with one product, one mixed sale and one obligation
+    approves in 90 actions, spends 57 on the reopen, and then needs 117 to put the credit
+    back. Charging only the suspended credits lets a reopened event grow its roster past
+    what its own successor can retire: 18 confirmed Scouts suspended, three more confirmed
+    under the reopen, version 2 published to 21 credits, and the next cash-only approval at
+    92 actions with nothing left to release.
     """
+    credits_to_retire = participating_scouts
+    if re_approval_credit_count is not None:
+        credits_to_retire = max(credits_to_retire, re_approval_credit_count)
+    re_approval = reopen_retirement_actions(credits_to_retire)
     return (
         FINALIZATION_OVERHEAD_ACTIONS
         + FINALIZATION_ACTIONS_PER_ALLOCATED_PRODUCT * allocated_product_count
@@ -657,6 +710,7 @@ def minimum_finalization_action_count(
         + FINALIZATION_ACTIONS_PER_PARTICIPATING_SCOUT * participating_scouts
         + FINALIZATION_ACTIONS_PER_SALE * sale_count
         + FINALIZATION_ACTIONS_PER_WE_OWE_OBLIGATION * we_owe_count
+        + re_approval
     )
 
 
@@ -668,6 +722,7 @@ def require_finalization_feasible(
     participating_scouts: int = 0,
     sale_count: int = 0,
     we_owe_count: int = 0,
+    re_approval_credit_count: Optional[int] = None,
 ) -> None:
     """Refuse a write that would leave an event no longer finalizable inside the budget.
 
@@ -683,6 +738,7 @@ def require_finalization_feasible(
         participating_scouts=participating_scouts,
         sale_count=sale_count,
         we_owe_count=we_owe_count,
+        re_approval_credit_count=re_approval_credit_count,
     )
     if planned <= max_actions:
         return
