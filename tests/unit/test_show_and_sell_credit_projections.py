@@ -1,0 +1,566 @@
+"""Wave 6.4 — the credit projections an admin reports over and a Scout sees (§5.4.2-§5.4.4).
+
+Resolver-level cases for the three scoped credit reads:
+
+- ``unitCampaignCreditAllocations`` — the Unit Admin's raw credit dataset across every
+  event the campaign finalized: APPROVED, SUSPENDED and SUPERSEDED rows with their
+  filters and their cursor, no server-side aggregation, and never a pending share
+  (SPLIT-06, DATA-Q-02);
+- ``scoutCampaignCreditAllocations`` — the same rows narrowed to one Scout Campaign and
+  projected to the participant type: no finalization identity, actor, cash, return or
+  buyer field, and no other Scout's row for a participant caller (DATA-Q-04). The four
+  doors are the four the checklist names — owner, READ share, WRITE share, Unit Admin
+  with an authorized scope — and a revoked share stops answering the moment it is gone;
+- ``scoutCampaignPendingAllocations`` — the pending figure, computed from the preview on
+  every call and stored nowhere, so the real lifecycle (pending → approved → suspended →
+  new approved) is what moves it, and a re-finalization retires the stale pending rows
+  without deleting anything (§5.17, DATA-Q-04A).
+
+The approved, suspended and superseded rows of the two credit reads are written through
+the model layer, because what is under test is the read; the pending read's lifecycle is
+driven through the real ``finalizeShowAndSell`` and ``reopenShowAndSell`` mutations, so
+the credit it suspends and replaces is the credit the product actually wrote.
+"""
+
+from __future__ import annotations
+
+from typing import Any, Dict, List, Optional
+
+import pytest
+
+from src.handlers.unit_operations import (
+    SCOUT_CAMPAIGN_CREDIT_ALLOCATIONS_FIELD,
+    SCOUT_CAMPAIGN_PENDING_ALLOCATIONS_FIELD,
+    UNIT_CAMPAIGN_CREDIT_ALLOCATIONS_FIELD,
+    handle_unit_operation,
+)
+from src.utils import show_and_sell_finalization_models as fm
+from src.utils import show_and_sell_models as ssm
+from tests.unit.show_sell_fixtures import (
+    PACK_3149,
+    PROFILES,
+    account_id,
+    assert_is_error,
+    seed_show_sell_fixtures,
+    unit_campaign_membership_item,
+    unit_operation_event,
+)
+from tests.unit.test_show_and_sell_finalization import (
+    _cash,
+    _ended,
+    _finalize,
+    _ok,
+    _return,
+    _two_shares,
+)
+from tests.unit.test_show_and_sell_finalization_preview import (
+    A_SCOUT,
+    B_SCOUT,
+    ENDED_EVENT,
+    SCOUT_CAMPAIGN,
+    _sell,
+)
+from tests.unit.test_show_and_sell_reopening import _reopen
+from tests.unit.test_show_and_sell_sales import CAMPAIGN, OTHER_PRODUCT, _offer_products, _stored_event
+
+#: A second event under the same Unit Campaign, so a scoped read proves it spans events.
+SECOND_EVENT = "SSE#credit-second"
+#: A Scout Campaign with no credit at all, for the empty-scope answer.
+EMPTY_CAMPAIGN = "CAMPAIGN#camp-nobody-fixture"
+DEVON_PROFILE = PROFILES["Devon"]["profileId"]
+DEVON_CAMPAIGN = "CAMPAIGN#camp-devon-fixture"
+AVERY_PROFILE = PROFILES["Avery"]["profileId"]
+AVERY_CAMPAIGN = "CAMPAIGN#camp-avery-fixture"
+
+ADMIN_FIELDS = {
+    "allocationId",
+    "finalizationId",
+    "showAndSellId",
+    "unitCampaignId",
+    "campaignId",
+    "profileId",
+    "actualMinutes",
+    "baseAmountCents",
+    "roundingCreditCents",
+    "amountCents",
+    "status",
+    "createdAt",
+    "updatedAt",
+}
+PARTICIPANT_FIELDS = {
+    "showAndSellId",
+    "unitCampaignId",
+    "campaignId",
+    "profileId",
+    "actualMinutes",
+    "amountCents",
+    "creditState",
+    "eventVersion",
+    "updatedAt",
+}
+PENDING_FIELDS = {
+    "showAndSellId",
+    "unitCampaignId",
+    "campaignId",
+    "profileId",
+    "pendingAmountCents",
+    "eventVersion",
+    "computedAt",
+}
+
+
+@pytest.fixture
+def world(
+    units_table: Any,
+    unit_campaigns_table: Any,
+    catalogs_table: Any,
+    profiles_table: Any,
+    campaigns_table: Any,
+    shares_table: Any,
+    inventory_table: Any,
+    show_and_sells_table: Any,
+) -> Dict[str, Any]:
+    """The Stage 1 persona world plus the event aggregate the credit rows live on."""
+    seed_show_sell_fixtures(
+        units_table,
+        unit_campaigns_table=unit_campaigns_table,
+        catalogs_table=catalogs_table,
+        profiles_table=profiles_table,
+        campaigns_table=campaigns_table,
+        shares_table=shares_table,
+    )
+    _offer_products(catalogs_table, 4)
+    unit_campaigns_table.put_item(
+        Item=unit_campaign_membership_item(
+            unit_campaign_id=CAMPAIGN,
+            unit_id=PACK_3149,
+            campaign_id=AVERY_CAMPAIGN,
+            profile_id=AVERY_PROFILE,
+            joined_by="Avery",
+        )
+    )
+    return {
+        "show_and_sells": show_and_sells_table,
+        "inventory": inventory_table,
+        "catalogs": catalogs_table,
+        "units": units_table,
+        "unit_campaigns": unit_campaigns_table,
+        "profiles": profiles_table,
+        "shares": shares_table,
+    }
+
+
+def _query(field: str, caller: Any = "Avery", **arguments: Any) -> Any:
+    return handle_unit_operation(unit_operation_event(field, caller, arguments=arguments), None)
+
+
+def _admin_rows(caller: Any = "Avery", **arguments: Any) -> List[Dict[str, Any]]:
+    answer = _ok(_query(UNIT_CAMPAIGN_CREDIT_ALLOCATIONS_FIELD, caller, unitCampaignId=CAMPAIGN, **arguments))
+    return list(answer["items"])
+
+
+def _scout_rows(caller: Any = "Devon", campaign_id: str = DEVON_CAMPAIGN, **arguments: Any) -> List[Dict[str, Any]]:
+    answer = _ok(_query(SCOUT_CAMPAIGN_CREDIT_ALLOCATIONS_FIELD, caller, campaignId=campaign_id, **arguments))
+    return list(answer["items"])
+
+
+def _pending_rows(caller: Any = "Avery", campaign_id: str = SCOUT_CAMPAIGN, **arguments: Any) -> List[Dict[str, Any]]:
+    answer = _ok(_query(SCOUT_CAMPAIGN_PENDING_ALLOCATIONS_FIELD, caller, campaignId=campaign_id, **arguments))
+    return list(answer["items"])
+
+
+def _seed_finalization(
+    world: Dict[str, Any],
+    finalization_id: str,
+    *,
+    version_number: int,
+    event_id: str = ENDED_EVENT,
+    previous: Optional[str] = None,
+) -> Dict[str, Any]:
+    """One approved version row, written through the model layer."""
+    row = fm.build_finalization_row(
+        show_and_sell_id=event_id,
+        unit_campaign_id=CAMPAIGN,
+        finalization_id=finalization_id,
+        version_number=version_number,
+        whole_pool_cents=1500,
+        split_method="EQUAL",
+        cash=fm.cash_reconciliation(calculated_expected_cents=1500, actual_cash_cents=1500),
+        previous_finalization_id=previous,
+        approved_by_account_id=account_id("Avery"),
+        approved_at=f"2026-11-0{version_number}T12:00:00+00:00",
+        source_event_version=version_number + 3,
+    )
+    world["show_and_sells"].put_item(Item=row)
+    return row
+
+
+def _seed_credit(
+    world: Dict[str, Any],
+    finalization: Dict[str, Any],
+    profile_id: str,
+    *,
+    base: int,
+    rounding: int = 0,
+    minutes: int = 120,
+    status: str = fm.ALLOCATION_STATUS_APPROVED,
+    campaign_id: str = SCOUT_CAMPAIGN,
+) -> Dict[str, Any]:
+    """One credit row under that version, in the status the version reached."""
+    row = fm.build_credit_row(
+        finalization=finalization,
+        campaign_id=campaign_id,
+        profile_id=profile_id,
+        actual_minutes=minutes,
+        base_amount_cents=base,
+        rounding_credit_cents=rounding,
+        created_at="2026-11-01T12:00:00+00:00",
+        updated_at="2026-11-02T12:00:00+00:00",
+        status=status,
+    )
+    world["show_and_sells"].put_item(Item=row)
+    return row
+
+
+def _seed_credit_history(world: Dict[str, Any]) -> Dict[str, str]:
+    """Two events, three versions, every credit status the lifecycle reaches."""
+    first = _seed_finalization(world, "fin-first", version_number=1)
+    second = _seed_finalization(world, "fin-second", version_number=2, previous="fin-first")
+    third = _seed_finalization(world, "fin-third", version_number=3, previous="fin-second", event_id=SECOND_EVENT)
+    _seed_credit(world, first, A_SCOUT, base=900, rounding=100)
+    _seed_credit(world, first, B_SCOUT, base=500)
+    _seed_credit(world, second, A_SCOUT, base=700, status=fm.ALLOCATION_STATUS_SUPERSEDED)
+    _seed_credit(world, third, B_SCOUT, base=1000, status=fm.ALLOCATION_STATUS_SUSPENDED, minutes=90)
+    return {"first": "fin-first", "second": "fin-second", "third": "fin-third"}
+
+
+# --- §5.4.2 — the Unit Admin's raw credit dataset --------------------------------
+
+
+def test_the_admin_read_returns_every_credit_status_across_the_campaign(world: Dict[str, Any]) -> None:
+    """APPROVED, SUSPENDED and SUPERSEDED rows come back raw, with no server-side rollup."""
+    _seed_credit_history(world)
+    rows = _admin_rows()
+    assert [(row["showAndSellId"], row["finalizationId"], row["profileId"], row["status"]) for row in rows] == [
+        (SECOND_EVENT, "fin-third", B_SCOUT, "SUSPENDED"),
+        (ENDED_EVENT, "fin-first", A_SCOUT, "APPROVED"),
+        (ENDED_EVENT, "fin-first", B_SCOUT, "APPROVED"),
+        (ENDED_EVENT, "fin-second", A_SCOUT, "SUPERSEDED"),
+    ]
+    assert all(set(row) == ADMIN_FIELDS for row in rows)
+    assert all(row["amountCents"] == row["baseAmountCents"] + row["roundingCreditCents"] for row in rows)
+    # DATA-Q-02: the browser composes the seller summary; this answer is rows plus pageInfo.
+    assert set(_ok(_query(UNIT_CAMPAIGN_CREDIT_ALLOCATIONS_FIELD, "Avery", unitCampaignId=CAMPAIGN))) == {
+        "items",
+        "pageInfo",
+    }
+
+
+def test_each_credit_filter_narrows_the_same_scope_without_widening_it(world: Dict[str, Any]) -> None:
+    """Scout Campaign, Scout, status and event each cut the answer; a blank filter is refused."""
+    _seed_credit_history(world)
+    assert {row["profileId"] for row in _admin_rows(profileId=A_SCOUT)} == {A_SCOUT}
+    assert {row["finalizationId"] for row in _admin_rows(status="SUSPENDED")} == {"fin-third"}
+    assert {row["showAndSellId"] for row in _admin_rows(showAndSellId=SECOND_EVENT)} == {SECOND_EVENT}
+    assert _admin_rows(campaignId=EMPTY_CAMPAIGN) == []
+    assert {row["profileId"] for row in _admin_rows(campaignId=SCOUT_CAMPAIGN, status="APPROVED")} == {A_SCOUT, B_SCOUT}
+    assert_is_error(_query(UNIT_CAMPAIGN_CREDIT_ALLOCATIONS_FIELD, "Avery", unitCampaignId=CAMPAIGN, status=""), "INVALID_INPUT")
+
+
+def test_a_credit_cursor_only_continues_the_filtered_read_it_came_from(world: Dict[str, Any]) -> None:
+    """PAGE-01: the filters are part of the cursor scope, so a page cannot escape them."""
+    _seed_credit_history(world)
+    filtered = _ok(
+        _query(UNIT_CAMPAIGN_CREDIT_ALLOCATIONS_FIELD, "Avery", unitCampaignId=CAMPAIGN, profileId=A_SCOUT, page={"limit": 1})
+    )
+    cursor = filtered["pageInfo"]["endCursor"]
+    assert cursor is not None
+    assert [row["profileId"] for row in _admin_rows(profileId=A_SCOUT, page={"limit": 1, "cursor": cursor})] == [A_SCOUT]
+    assert_is_error(
+        _query(UNIT_CAMPAIGN_CREDIT_ALLOCATIONS_FIELD, "Avery", unitCampaignId=CAMPAIGN, page={"limit": 1, "cursor": cursor}),
+        "INVALID_INPUT",
+    )
+
+
+def test_a_pending_preview_never_enters_the_admin_credit_rows(world: Dict[str, Any]) -> None:
+    """SPLIT-06: pending shares are computed by the preview, and this read answers none of them."""
+    _ended(world, boxes=12, split="TIME_WORKED")
+    _two_shares(world)
+    _sell(world, boxes=12, key="pending-preview")
+    answer = _ok(_query("showAndSellFinalizationPreview", "Avery", showAndSellId=ENDED_EVENT))
+    assert answer["baseAllocations"]
+    assert _admin_rows() == []
+
+
+def test_auth_u_credit_rows_are_answered_only_to_the_admin_of_the_owning_unit_campaign(world: Dict[str, Any]) -> None:
+    """AUTH-U: tenancy is the campaign row's own Unit, never the id in the request."""
+    _seed_credit_history(world)
+    # Riley admins Crew 529, not Pack 3149; Devon is a Scout of it; both get the same answer
+    # as a nonexistent campaign.
+    assert_is_error(
+        _query(UNIT_CAMPAIGN_CREDIT_ALLOCATIONS_FIELD, "Riley", unitCampaignId=CAMPAIGN),
+        "NOT_FOUND",
+    )
+    assert_is_error(
+        _query(UNIT_CAMPAIGN_CREDIT_ALLOCATIONS_FIELD, "Devon", unitCampaignId=CAMPAIGN),
+        "NOT_FOUND",
+    )
+    assert_is_error(
+        _query(UNIT_CAMPAIGN_CREDIT_ALLOCATIONS_FIELD, None, unitCampaignId=CAMPAIGN),
+        "UNAUTHORIZED",
+    )
+
+
+# --- §5.4.3 — the Scout's own credit, participant-shaped -------------------------
+
+
+def _seed_participant_credit(world: Dict[str, Any]) -> None:
+    """Credit for Devon's Scout Campaign and for Avery's, in the same Unit Campaign."""
+    first = _seed_finalization(world, "fin-participant", version_number=1)
+    _seed_credit(world, first, DEVON_PROFILE, base=1200, rounding=300, campaign_id=DEVON_CAMPAIGN, minutes=180)
+    _seed_credit(
+        world,
+        first,
+        AVERY_PROFILE,
+        base=800,
+        campaign_id=AVERY_CAMPAIGN,
+        status=fm.ALLOCATION_STATUS_SUSPENDED,
+    )
+
+
+def test_the_profile_owner_reads_own_credit_and_no_other_scout_s_row(world: Dict[str, Any]) -> None:
+    _seed_participant_credit(world)
+    rows = _scout_rows("Devon")
+    assert [(row["profileId"], row["amountCents"], row["creditState"]) for row in rows] == [
+        (DEVON_PROFILE, 1500, "APPROVED")
+    ]
+    assert set(rows[0]) == PARTICIPANT_FIELDS
+
+
+def test_a_read_share_and_a_write_share_each_open_the_same_credit_read(world: Dict[str, Any]) -> None:
+    """Riley holds READ on Avery; Taylor holds WRITE on Devon; both read that Scout's credit."""
+    _seed_participant_credit(world)
+    assert [row["profileId"] for row in _scout_rows("Riley", AVERY_CAMPAIGN)] == [AVERY_PROFILE]
+    assert [row["profileId"] for row in _scout_rows("Taylor", DEVON_CAMPAIGN)] == [DEVON_PROFILE]
+
+
+def test_a_unit_admin_must_name_an_authorized_scope_and_gets_only_that_scope(world: Dict[str, Any]) -> None:
+    """The admin door needs the Unit Campaign it is reading for; naming it does not open another Unit's."""
+    _seed_participant_credit(world)
+    assert_is_error(
+        _query(SCOUT_CAMPAIGN_CREDIT_ALLOCATIONS_FIELD, "Avery", campaignId=DEVON_CAMPAIGN),
+        "FORBIDDEN",
+    )
+    assert [row["profileId"] for row in _scout_rows("Avery", DEVON_CAMPAIGN, unitCampaignId=CAMPAIGN)] == [DEVON_PROFILE]
+    # Avery admins Crew 529 as well; naming that campaign answers nothing about Pack 3149's credit.
+    assert _scout_rows("Avery", DEVON_CAMPAIGN, unitCampaignId="uc-crew-529-spring-2027") == []
+
+
+def test_a_revoked_share_stops_answering_the_moment_the_share_row_is_gone(world: Dict[str, Any]) -> None:
+    """Nothing about this read is cached across requests: the share row decides."""
+    _seed_participant_credit(world)
+    assert [row["profileId"] for row in _scout_rows("Riley", AVERY_CAMPAIGN)] == [AVERY_PROFILE]
+    world["shares"].delete_item(Key={"profileId": AVERY_PROFILE, "targetAccountId": f"ACCOUNT#{account_id('Riley')}"})
+    assert_is_error(_query(SCOUT_CAMPAIGN_CREDIT_ALLOCATIONS_FIELD, "Riley", campaignId=AVERY_CAMPAIGN), "FORBIDDEN")
+
+
+def test_two_scout_campaigns_answer_two_row_sets_and_never_one_merged_total(world: Dict[str, Any]) -> None:
+    """§5.18: a scope-spanning view reconciles each scoped projection itself; this read merges nothing."""
+    _seed_participant_credit(world)
+    devon = _scout_rows("Devon")
+    avery = _scout_rows("Riley", AVERY_CAMPAIGN)
+    assert [row["campaignId"] for row in devon] == [DEVON_CAMPAIGN]
+    assert [row["campaignId"] for row in avery] == [AVERY_CAMPAIGN]
+    assert sum(row["amountCents"] for row in devon) == 1500
+    assert sum(row["amountCents"] for row in avery) == 800
+
+
+def test_the_participant_projection_carries_no_administrative_fact(world: Dict[str, Any]) -> None:
+    """DATA-Q-04: no finalization identity, actor, cash, return, or buyer field is reachable here."""
+    _seed_participant_credit(world)
+    rows = _scout_rows("Avery", DEVON_CAMPAIGN, unitCampaignId=CAMPAIGN)
+    assert rows
+    forbidden = {"finalizationId", "allocationId", "baseAmountCents", "roundingCreditCents", "createdAt"}
+    for row in rows:
+        assert set(row) == PARTICIPANT_FIELDS
+        assert not forbidden & set(row)
+        assert row["eventVersion"] == 4
+        assert row["creditState"] in {"APPROVED", "SUSPENDED"}
+
+
+def test_anonymous_and_cross_tenant_callers_get_no_participant_credit(world: Dict[str, Any]) -> None:
+    """The API-key path never reaches a participant read, and another Unit's admin gets nothing."""
+    _seed_participant_credit(world)
+    assert_is_error(_query(SCOUT_CAMPAIGN_CREDIT_ALLOCATIONS_FIELD, None, campaignId=DEVON_CAMPAIGN), "UNAUTHORIZED")
+    assert_is_error(
+        _query(SCOUT_CAMPAIGN_CREDIT_ALLOCATIONS_FIELD, "Blake", campaignId=DEVON_CAMPAIGN, unitCampaignId=CAMPAIGN),
+        "NOT_FOUND",
+    )
+    assert _scout_rows("Avery", EMPTY_CAMPAIGN, unitCampaignId=CAMPAIGN) == []
+
+
+# --- §5.4.4 — pending credit, computed and never stored --------------------------
+
+
+def test_pending_becomes_approved_then_suspended_then_approved_again(world: Dict[str, Any]) -> None:
+    """The lifecycle the checklist names, driven through the real writers.
+
+    The pending rows come and go with the event's state; the approved credit is a
+    different read, and nothing is deleted behind the transitions.
+    """
+    _ended(world, boxes=12, split="TIME_WORKED")
+    _two_shares(world)
+    _sell(world, boxes=12, key="pending-life")
+    pending = _pending_rows("Avery", SCOUT_CAMPAIGN, unitCampaignId=CAMPAIGN)
+    assert [(row["profileId"], row["pendingAmountCents"]) for row in pending] == [(A_SCOUT, 4000), (B_SCOUT, 2000)]
+    assert set(pending[0]) == PENDING_FIELDS
+
+    version = int(_stored_event(world["show_and_sells"], ENDED_EVENT)[ssm.VERSION_ATTRIBUTE])
+    approved = _ok(_finalize(world, returns=[_return(actual=0)], cash=_cash(6000), version=version))
+    assert approved["scoutAllocations"]
+    assert _pending_rows("Avery", SCOUT_CAMPAIGN, unitCampaignId=CAMPAIGN) == []
+    assert [(row["profileId"], row["amountCents"], row["creditState"]) for row in _scout_rows("Avery", SCOUT_CAMPAIGN, unitCampaignId=CAMPAIGN)] == [
+        (A_SCOUT, 4000, "APPROVED"),
+        (B_SCOUT, 2000, "APPROVED"),
+    ]
+
+    reopened = _ok(_reopen(world, key="reopen-life"))
+    assert reopened["finalization"]["status"] == "SUSPENDED"
+    assert [(row["profileId"], row["creditState"]) for row in _scout_rows("Avery", SCOUT_CAMPAIGN, unitCampaignId=CAMPAIGN)] == [
+        (A_SCOUT, "SUSPENDED"),
+        (B_SCOUT, "SUSPENDED"),
+    ]
+    assert [(row["profileId"], row["pendingAmountCents"]) for row in _pending_rows("Avery", SCOUT_CAMPAIGN, unitCampaignId=CAMPAIGN)] == [
+        (A_SCOUT, 4000),
+        (B_SCOUT, 2000),
+    ]
+
+    version = int(_stored_event(world["show_and_sells"], ENDED_EVENT)[ssm.VERSION_ATTRIBUTE])
+    _ok(_finalize(world, returns=[_return(actual=0)], cash=_cash(6000), version=version, key="approve-2"))
+    assert _pending_rows("Avery", SCOUT_CAMPAIGN, unitCampaignId=CAMPAIGN) == []
+    credit = _scout_rows("Avery", SCOUT_CAMPAIGN, unitCampaignId=CAMPAIGN)
+    # The superseded first version's rows stay readable as history; only one version of
+    # each Scout's credit is APPROVED, and that is the set the totals sum.
+    assert sorted((row["profileId"], row["creditState"]) for row in credit) == [
+        (A_SCOUT, "APPROVED"),
+        (A_SCOUT, "SUPERSEDED"),
+        (B_SCOUT, "APPROVED"),
+        (B_SCOUT, "SUPERSEDED"),
+    ]
+    approved = [row for row in credit if row["creditState"] == "APPROVED"]
+    assert [(row["profileId"], row["amountCents"]) for row in approved] == [(A_SCOUT, 4000), (B_SCOUT, 2000)]
+    assert len({row["eventVersion"] for row in approved}) == 1
+
+
+def test_a_pending_row_is_the_preview_s_share_and_nothing_else(world: Dict[str, Any]) -> None:
+    """The pool, the cash, the returns, the blockers, and other Scouts' shares stay behind the preview."""
+    _ended(world, boxes=12, split="TIME_WORKED")
+    _two_shares(world)
+    _sell(world, boxes=12, key="pending-shape")
+    preview = _ok(_query("showAndSellFinalizationPreview", "Avery", showAndSellId=ENDED_EVENT))
+    rows = _pending_rows("Avery", SCOUT_CAMPAIGN, unitCampaignId=CAMPAIGN)
+    assert set(rows[0]) == PENDING_FIELDS
+    assert rows[0]["pendingAmountCents"] == preview["baseAllocations"][0]["amountCents"]
+    assert rows[0]["eventVersion"] == preview["eventVersion"]
+    for forbidden in ("wholePoolCents", "unassignedCents", "cashPreview", "returnLines", "issues"):
+        assert forbidden not in rows[0]
+
+
+def _seed_signup_pair(world: Dict[str, Any]) -> None:
+    """The same two confirmed Scouts on the second event, so paging crosses events."""
+    from tests.unit.test_show_and_sell_sales import _seed_signup
+
+    _seed_signup(world["show_and_sells"], SECOND_EVENT, minutes=60, profile_id=A_SCOUT)
+    _seed_signup(world["show_and_sells"], SECOND_EVENT, minutes=30, profile_id=B_SCOUT)
+
+
+def test_the_pending_read_pages_and_its_cursor_is_scoped_to_the_scout_campaign(world: Dict[str, Any]) -> None:
+    """PAGE-01 at this surface: the cursor continues one campaign's computed rows."""
+    _ended(world, boxes=12, split="TIME_WORKED")
+    _two_shares(world)
+    _sell(world, boxes=12, key="page-a")
+    _ended(world, boxes=4, event_id=SECOND_EVENT, product=OTHER_PRODUCT)
+    _seed_signup_pair(world)
+    first = _ok(
+        _query(
+            SCOUT_CAMPAIGN_PENDING_ALLOCATIONS_FIELD,
+            "Avery",
+            campaignId=SCOUT_CAMPAIGN,
+            unitCampaignId=CAMPAIGN,
+            page={"limit": 2},
+        )
+    )
+    assert {row["showAndSellId"] for row in first["items"]} == {SECOND_EVENT}
+    cursor = first["pageInfo"]["endCursor"]
+    assert cursor is not None
+    second = _ok(
+        _query(
+            SCOUT_CAMPAIGN_PENDING_ALLOCATIONS_FIELD,
+            "Avery",
+            campaignId=SCOUT_CAMPAIGN,
+            unitCampaignId=CAMPAIGN,
+            page={"limit": 2, "cursor": cursor},
+        )
+    )
+    assert {row["showAndSellId"] for row in second["items"]} == {ENDED_EVENT}
+    assert_is_error(
+        _query(
+            SCOUT_CAMPAIGN_PENDING_ALLOCATIONS_FIELD,
+            "Avery",
+            campaignId=DEVON_CAMPAIGN,
+            unitCampaignId=CAMPAIGN,
+            page={"limit": 2, "cursor": cursor},
+        ),
+        "INVALID_INPUT",
+    )
+
+
+def test_pending_rows_are_refused_cross_tenant_and_for_an_api_key_caller(world: Dict[str, Any]) -> None:
+    """A Unit Admin of another Unit, and an unauthenticated caller, compute nothing."""
+    _ended(world, boxes=12, split="TIME_WORKED")
+    _two_shares(world)
+    _sell(world, boxes=12, key="pending-deny")
+    assert_is_error(
+        _query(SCOUT_CAMPAIGN_PENDING_ALLOCATIONS_FIELD, "Riley", campaignId=SCOUT_CAMPAIGN, unitCampaignId=CAMPAIGN),
+        "NOT_FOUND",
+    )
+    assert_is_error(_query(SCOUT_CAMPAIGN_PENDING_ALLOCATIONS_FIELD, None, campaignId=SCOUT_CAMPAIGN), "UNAUTHORIZED")
+    assert_is_error(_query(SCOUT_CAMPAIGN_PENDING_ALLOCATIONS_FIELD, "Avery", campaignId=SCOUT_CAMPAIGN), "FORBIDDEN")
+
+
+def test_the_credit_detail_reconciles_with_the_scoped_total_it_sums_to(world: Dict[str, Any]) -> None:
+    """DM-AC-08: the read is the detail the scoped total is checked against, not a second total."""
+    _ended(world, boxes=12, split="TIME_WORKED")
+    _two_shares(world)
+    _sell(world, boxes=12, key="reconcile")
+    version = int(_stored_event(world["show_and_sells"], ENDED_EVENT)[ssm.VERSION_ATTRIBUTE])
+    _ok(_finalize(world, returns=[_return(actual=0)], cash=_cash(6000), version=version, key="approve-reconcile"))
+    admin_rows = [row for row in _admin_rows() if row["status"] == "APPROVED"]
+    total = fm.load_campaign_total(CAMPAIGN, SCOUT_CAMPAIGN)
+    assert total is not None
+    assert sum(row["amountCents"] for row in admin_rows) == int(total[fm.APPROVED_AMOUNT_CENTS_ATTRIBUTE])
+    fm.reconcile_total_with_credits(total, admin_rows)
+    scout_rows = _scout_rows("Avery", SCOUT_CAMPAIGN, unitCampaignId=CAMPAIGN)
+    assert sum(row["amountCents"] for row in scout_rows) == int(total[fm.APPROVED_AMOUNT_CENTS_ATTRIBUTE])
+
+
+def test_a_credit_row_that_cannot_name_its_own_identity_is_skipped(world: Dict[str, Any]) -> None:
+    """A projected row missing an identity part is dropped — not answered, not fatal.
+
+    The index is discovery and the base table is authority (SEC-06), so a row that
+    reached the index without the three parts its key is built from contributes
+    nothing rather than a page item with a null Scout on it.
+    """
+    _seed_credit_history(world)
+    world["show_and_sells"].put_item(
+        Item={
+            "pk": ssm.show_and_sell_pk(ENDED_EVENT),
+            "sk": "CREDIT#fin-torn",
+            "entityType": fm.CREDIT_ENTITY_TYPE,
+            "unitCampaignId": CAMPAIGN,
+            "campaignId": SCOUT_CAMPAIGN,
+            "status": "APPROVED",
+        }
+    )
+    assert len(_admin_rows()) == 4
+    assert len(_scout_rows("Avery", SCOUT_CAMPAIGN, unitCampaignId=CAMPAIGN)) == 4
