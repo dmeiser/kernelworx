@@ -93,8 +93,8 @@ def _shapes(lines: List[Dict[str, Any]]) -> List[Tuple[str, int, int, int]]:
     return [(line["productId"], line["allocatedQty"], line["soldQty"], line["expectedQty"]) for line in lines]
 
 
-def test_a_reopened_preview_names_every_product_the_reapproval_must_count(world: Dict[str, Any]) -> None:
-    """Every listed product gets a line, on the target the reapproval publishes.
+def test_a_reopened_preview_names_every_product_the_re_approval_must_count(world: Dict[str, Any]) -> None:
+    """Every listed product gets a line, on the target the re-approval publishes.
 
     The released row's own target is the target when no draft raised it, so the twelve
     boxes that sold are allocated twelve and expect nothing back; a product that joined
