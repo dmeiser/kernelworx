@@ -1,0 +1,1069 @@
+/**
+ * The finalization screen: what the approval would do, the Kernel's answer to it,
+ * and the versions it has already produced (§5.4.1, on §5.1-§5.2 and §5.17).
+ *
+ * The pending picture at the top is the server's, read on every call and approved by
+ * nothing (SPLIT-06). This screen never re-computes a share, a return expectation or
+ * an expected-cash figure: it shows the preview's numbers beside the Kernel's inputs,
+ * so the difference between "expected" and "counted" is visible as a difference and
+ * not averaged away — and that difference is what has to be explained before approval
+ * (FIN-04, CASH-03, CASH-04).
+ *
+ * Three rules decide the shape of the form:
+ *
+ * - **Every input is complete or nothing is sent.** One return line typed as `1.5`,
+ *   or one product left uncounted, refuses the whole approval in the browser, and the
+ *   other fields stay exactly as they were typed. The server's write is one atomic
+ *   transaction, and a partially-sent answer would read as a saved one.
+ * - **A leftover cent blocks approval, and the fix is on this screen.** `$100.00 / 3`
+ *   leaves one cent the round-down cannot place; the preview names it as a blocker and
+ *   the rounding table is where the Kernel places it (SPLIT-10). The draft is its own
+ *   write, so the placement survives walking away and comes back on reload.
+ * - **A finalized event is not edited, it is reopened.** Reopen takes a reason because
+ *   the reason is kept on the suspended version forever, so the screen asks for it
+ *   twice: once to type it, once to confirm what typing it does.
+ *
+ * Help texts are focusable buttons that toggle, not hover tooltips: a keyboard or
+ * touch admin at a phone width has to be able to read why a field was refused.
+ */
+
+import React, { useState } from 'react';
+import { useMutation, useQuery } from '@apollo/client/react';
+import {
+  Alert,
+  Box,
+  Button,
+  Card,
+  CardContent,
+  Chip,
+  Stack,
+  Table,
+  TableBody,
+  TableCell,
+  TableHead,
+  TableRow,
+  TextField,
+  Typography,
+} from '@mui/material';
+import {
+  FINALIZE_SHOW_AND_SELL,
+  GET_SHOW_AND_SELL_FINALIZATION,
+  GET_SHOW_AND_SELL_FINALIZATION_PREVIEW,
+  LIST_SHOW_AND_SELL_FINALIZATIONS,
+  REOPEN_SHOW_AND_SELL,
+  UPDATE_SHOW_AND_SELL_ROUNDING_DRAFT,
+} from '../../lib/graphql';
+import {
+  MAX_CASH_CENTS,
+  approvalIssues,
+  cashPlan,
+  centsLabel,
+  finalizationStateLabel,
+  emptyReturnOf,
+  returnPlan,
+  roundingPlan,
+  type CashDraft,
+  type ReturnDraft,
+} from '../../lib/finalization';
+import { SHOW_AND_SELL_PAGE_SIZE, formatInstant } from '../../lib/showSell';
+import { createWriteIntent, isStaleVersionError, refreshQuery } from '../../lib/units';
+import { ConnectionRestNotice } from '../ConnectionRestNotice';
+import { ErrorAlert, ErrorNote } from '../ErrorAlert';
+import { LoadingState } from '../LoadingState';
+import { QueryGate } from '../QueryGate';
+import { useCompleteConnection } from '../../hooks/useCompleteConnection';
+import type {
+  GqlFinalizationPreviewFieldsFragment,
+  GqlFinalizeShowAndSellMutation,
+  GqlFinalizeShowAndSellMutationVariables,
+  GqlGetShowAndSellFinalizationPreviewQuery,
+  GqlUpdateShowAndSellRoundingDraftMutation,
+  GqlListShowAndSellFinalizationsQuery,
+  GqlReopenShowAndSellMutation,
+  GqlReopenShowAndSellMutationVariables,
+  GqlShowAndSellAdminFieldsFragment,
+  GqlShowAndSellFinalizationFieldsFragment,
+  GqlShowAndSellFinalizationSummaryFieldsFragment,
+  GqlShowAndSellStatus,
+} from '../../types/graphql-generated';
+
+type Event = GqlShowAndSellAdminFieldsFragment;
+type Preview = GqlFinalizationPreviewFieldsFragment;
+type Share = Preview['baseAllocations'][number];
+type Version = GqlShowAndSellFinalizationSummaryFieldsFragment;
+type VersionDetail = GqlShowAndSellFinalizationFieldsFragment;
+type Failure = (message: string | null) => void;
+
+/** The two halves of the screen: approving the pending picture, and reading approved ones. */
+type FinalizationSection = 'approval' | 'history';
+
+interface PanelProps {
+  event: Event;
+  timezone: string;
+  onChanged: () => Promise<unknown>;
+}
+
+const historyVariables = (showAndSellId: string) => ({
+  showAndSellId,
+  page: { limit: SHOW_AND_SELL_PAGE_SIZE },
+});
+
+/** Approval is only offered while the event can still be written to. */
+function approvalIsOpen(status: GqlShowAndSellStatus): boolean {
+  return status !== 'FINALIZED' && status !== 'CANCELLED';
+}
+
+export const FinalizationPanel: React.FC<PanelProps> = ({ event, timezone, onChanged }) => {
+  const [section, setSection] = useState<FinalizationSection>('approval');
+  const open = approvalIsOpen(event.status);
+  const preview = usePreview(event, open);
+  const versions = useVersionHistory(event.showAndSellId);
+  return (
+    <Box sx={{ pt: 2 }}>
+      <SectionTabs section={section} open={open} onSection={setSection} />
+      <CurrentApproval versions={versions.rest.items} />
+      <ReopenOrApproval
+        event={event}
+        open={open}
+        preview={preview}
+        versions={versions}
+        section={section}
+        timezone={timezone}
+        onChanged={onChanged}
+      />
+    </Box>
+  );
+};
+
+/** The preview read: skipped once the event is finished, because there is nothing pending. */
+function usePreview(event: Event, open: boolean) {
+  return useQuery<GqlGetShowAndSellFinalizationPreviewQuery>(GET_SHOW_AND_SELL_FINALIZATION_PREVIEW, {
+    variables: { showAndSellId: event.showAndSellId },
+    skip: !open,
+    fetchPolicy: 'network-only',
+  });
+}
+
+/** Every version the event has produced, with the cursor walked to the end (PAGE-01). */
+function useVersionHistory(showAndSellId: string) {
+  const variables = historyVariables(showAndSellId);
+  const query = useQuery<GqlListShowAndSellFinalizationsQuery>(LIST_SHOW_AND_SELL_FINALIZATIONS, { variables });
+  const rest = useCompleteConnection<Version>(query.data?.showAndSellFinalizations, {
+    query: LIST_SHOW_AND_SELL_FINALIZATIONS,
+    field: 'showAndSellFinalizations',
+    limit: SHOW_AND_SELL_PAGE_SIZE,
+    variables,
+  });
+  return { query, rest };
+}
+
+const SectionTabs: React.FC<{
+  section: FinalizationSection;
+  open: boolean;
+  onSection: (section: FinalizationSection) => void;
+}> = ({ section, open, onSection }) => (
+  <Stack direction="row" spacing={1} sx={{ mb: 2 }} flexWrap="wrap" useFlexGap>
+    <Button
+      variant={section === 'approval' ? 'contained' : 'outlined'}
+      onClick={() => onSection('approval')}
+      disabled={!open}
+      data-testid="finalization-approval-section"
+    >
+      Approve
+    </Button>
+    <Button
+      variant={section === 'history' ? 'contained' : 'outlined'}
+      onClick={() => onSection('history')}
+      data-testid="finalization-history-tab"
+    >
+      Version history
+    </Button>
+  </Stack>
+);
+
+/**
+ * Where the event stands right now.
+ *
+ * Pending is not a stored state — it is what an event with no current approval is,
+ * and it is the state every event begins in. The three stored labels come off the
+ * approved version itself, and a reopen changes that chip to Suspended the moment its
+ * read arrives.
+ */
+const CurrentApproval: React.FC<{ versions: readonly Version[] }> = ({ versions }) => {
+  const current = versions.find((version) => version.status === 'APPROVED');
+  return <Chip sx={{ mb: 2 }} label={finalizationStateLabel(current?.status)} data-testid="finalization-state-chip" />;
+};
+
+/** A finalized event shows the reopen card and its history; an open one shows the approval. */
+const ReopenOrApproval: React.FC<
+  PanelProps & {
+    open: boolean;
+    preview: ReturnType<typeof usePreview>;
+    versions: ReturnType<typeof useVersionHistory>;
+    section: FinalizationSection;
+  }
+> = ({ event, open, preview, versions, section, timezone, onChanged }) => {
+  if (!open) return <FinishedEvent event={event} versions={versions} timezone={timezone} onChanged={onChanged} />;
+  if (section === 'history') return <FinalizationHistory event={event} versions={versions} timezone={timezone} />;
+  return (
+    <QueryGate
+      query={preview}
+      loading={<LoadingState minHeight="240px" />}
+      failure={<ErrorAlert message="Could not load the pending finalization picture for this event." />}
+    >
+      <ApprovalForm
+        event={event}
+        preview={preview.data?.showAndSellFinalizationPreview as Preview}
+        onChanged={onChanged}
+        refetchPreview={preview.refetch}
+      />
+    </QueryGate>
+  );
+};
+
+/** What a finished event offers: the reopen write, and the history under it. */
+const FinishedEvent: React.FC<PanelProps & { versions: ReturnType<typeof useVersionHistory> }> = ({
+  event,
+  versions,
+  timezone,
+  onChanged,
+}) => (
+  <>
+    <ReopenFinalization event={event} versions={versions.rest.items} onChanged={onChanged} />
+    <FinalizationHistory event={event} versions={versions} timezone={timezone} />
+  </>
+);
+
+/**
+ * The approval: the pending picture, the Kernel's answers, and the one write that
+ * turns them into an approved version.
+ */
+const ApprovalForm: React.FC<{
+  event: Event;
+  preview: Preview;
+  onChanged: () => Promise<unknown>;
+  refetchPreview: () => Promise<unknown>;
+}> = ({ event, preview, onChanged, refetchPreview }) => {
+  const [returnDrafts, setReturnDrafts] = useState<Map<string, ReturnDraft>>(new Map());
+  const [roundingDrafts, setRoundingDrafts] = useState<Map<string, string>>(new Map());
+  const [cash, setCash] = useState<CashDraft>({ actual: '', adjustment: '', adjustmentReason: '', explanation: '' });
+  const [error, setError] = useState<string | null>(null);
+  const [stale, setStale] = useState(false);
+  const [approved, setApproved] = useState<VersionDetail | null>(null);
+  // The draft mutation answers with the new picture. Show it at once instead of
+  // waiting for the round trip: the blocker has to disappear in the same interaction
+  // in which the Kernel placed the last cent (SPLIT-10).
+  const [picture, setPicture] = useState<Preview>(preview);
+  const intent = React.useRef(createWriteIntent());
+  const [saveRounding, { loading: roundingSaving }] = useMutation(UPDATE_SHOW_AND_SELL_ROUNDING_DRAFT);
+  const [finalize, { loading: approving }] = useMutation<GqlFinalizeShowAndSellMutation, GqlFinalizeShowAndSellMutationVariables>(
+    FINALIZE_SHOW_AND_SELL,
+  );
+  const plans = useApprovalPlans(picture, returnDrafts, roundingDrafts, cash);
+
+  const saveDraft = async (): Promise<void> => {
+    if (plans.rounding.error !== null) {
+      setError(plans.rounding.error);
+      return;
+    }
+    await write(
+      () =>
+        saveRounding({
+          variables: {
+            input: {
+              showAndSellId: event.showAndSellId,
+              assignments: plans.rounding.assignments,
+              version: { expectedVersion: event.version },
+              idempotency: { idempotencyKey: intent.current.keyFor(plans.rounding.assignments) },
+            },
+          },
+        }),
+      setError,
+      setStale,
+      'Could not save the rounding draft.',
+      (result) => setPicture(savedPictureOf(result)),
+    );
+    await reloadAfter(onChanged, refetchPreview);
+  };
+
+  const approve = async (): Promise<void> => {
+    if (plans.problem !== null) {
+      // One unusable field refuses the whole approval, and nothing is sent: a partial
+      // approval would be a version nobody read.
+      setError(plans.problem);
+      return;
+    }
+    await write(
+      () =>
+        finalize({
+          variables: {
+            input: {
+              showAndSellId: event.showAndSellId,
+              returns: plans.returns.returns,
+              cash: plans.cash.cash,
+              roundingAssignments: plans.rounding.assignments,
+              version: { expectedVersion: event.version },
+              idempotency: { idempotencyKey: intent.current.keyFor({ ...plans.cash.cash, returns: plans.returns.returns }) },
+            },
+          },
+        }),
+      setError,
+      setStale,
+      'Could not finalize this event.',
+      (result) => setApproved(approvedVersionOf(result)),
+    );
+    await reloadAfter(onChanged, refetchPreview);
+  };
+
+  return (
+    <Stack spacing={2}>
+      <PreviewSummary preview={picture} />
+      <IssueList issues={plans.blockers} />
+      <StaleNotice show={stale} version={event.version} />
+      <RoundingTable
+        shares={picture.baseAllocations}
+        unassignedCents={picture.unassignedCents}
+        drafts={roundingDrafts}
+        remainingCents={plans.rounding.remainingCents}
+        saving={roundingSaving}
+        onDraft={(profileId, value) => setRoundingDrafts((current) => new Map(current).set(profileId, value))}
+        onSave={() => void saveDraft()}
+      />
+      <ReturnTable
+        lines={picture.returnLines}
+        drafts={returnDrafts}
+        onDraft={(productId, draft) => setReturnDrafts((current) => new Map(current).set(productId, draft))}
+      />
+      <CashForm
+        expectedCents={picture.cashPreview.calculatedExpectedCents}
+        draft={cash}
+        discrepancyCents={plans.cash.discrepancyCents}
+        onDraft={setCash}
+      />
+      <ErrorNote message={error ?? plans.problem} />
+      <ApprovedNotice version={approved} onDismiss={() => setApproved(null)} />
+      <ApproveButton approving={approving} blocked={plans.blockers.length > 0} onApprove={() => void approve()} />
+    </Stack>
+  );
+};
+
+/** The three answers, recomputed on every keystroke so the guidance is never one edit behind. */
+function useApprovalPlans(preview: Preview, returnDrafts: Map<string, ReturnDraft>, roundingDrafts: Map<string, string>, cash: CashDraft) {
+  const returns = returnPlan(preview.returnLines, returnDrafts);
+  const rounding = roundingPlan(preview.baseAllocations, preview.unassignedCents, roundingDrafts);
+  const answer = cashPlan(preview.cashPreview.calculatedExpectedCents, cash);
+  return {
+    returns,
+    rounding,
+    cash: answer,
+    blockers: approvalIssues(preview),
+    problem: firstError([rounding.error, returns.error, answer.error]),
+  };
+}
+
+function firstError(errors: readonly (string | null)[]): string | null {
+  for (const error of errors) {
+    if (error !== null) return error;
+  }
+  return null;
+}
+
+/** One write, its failure translated once, and an optional read of what it returned. */
+async function write<T>(
+  run: () => Promise<T>,
+  setError: Failure,
+  setStale: (value: boolean) => void,
+  fallback: string,
+  onSuccess?: (result: T) => void,
+): Promise<void> {
+  try {
+    const result = await run();
+    if (onSuccess) onSuccess(result);
+    setError(null);
+    setStale(false);
+  } catch (error) {
+    setStale(isStaleVersionError(error));
+    setError(sentenceOf(error) ?? fallback);
+  }
+}
+
+function sentenceOf(error: unknown): string | null {
+  const message = (error as { message?: string } | undefined)?.message;
+  return typeof message === 'string' && message !== '' ? message : null;
+}
+
+/** The approved version the server answered with, from the mutation result envelope. */
+function savedPictureOf(result: unknown): Preview {
+  const data = (result as { data?: GqlUpdateShowAndSellRoundingDraftMutation } | undefined)?.data;
+  return (data?.updateShowAndSellRoundingDraft as Preview | undefined) ?? EMPTY_PICTURE;
+}
+
+/** Only used if a draft write answered with no picture at all, which the server never does. */
+const EMPTY_PICTURE: Preview = {
+  __typename: 'FinalizationPreview',
+  wholePoolCents: 0,
+  unassignedCents: 0,
+  eventVersion: 0,
+  baseAllocations: [],
+  returnLines: [],
+  cashPreview: { __typename: 'FinalizationCashPreview', calculatedExpectedCents: 0 },
+  issues: [],
+};
+
+function approvedVersionOf(result: unknown): VersionDetail | null {
+  const data = (result as { data?: GqlFinalizeShowAndSellMutation } | undefined)?.data;
+  return (data?.finalizeShowAndSell?.finalization as VersionDetail | undefined) ?? null;
+}
+
+/**
+ * The reload after a write, both halves of it.
+ *
+ * The event carries the version and pointers the next write is checked against, and
+ * the preview is the only answer about what is still pending. Refreshing one and
+ * keeping the other would approve against a picture this screen already wrote past.
+ */
+async function reloadAfter(onChanged: () => Promise<unknown>, refetchPreview: () => Promise<unknown>): Promise<void> {
+  await refreshQuery(onChanged);
+  await refreshQuery(refetchPreview);
+}
+
+/** A `CONFLICT` on this screen means the picture the admin read is no longer the one on the row. */
+const StaleNotice: React.FC<{ show: boolean; version: number }> = ({ show, version }) => {
+  if (!show) return null;
+  return (
+    <Alert severity="warning" data-testid="finalization-stale-note">
+      This event changed after this screen read it (event version {version}). Nothing was written. Reload the picture and
+      enter the answer against the new version — approving the old one would approve numbers nobody checked.
+    </Alert>
+  );
+};
+
+/** The picture the server computed: pool, leftover cents, expected cash, who is in the split. */
+const PreviewSummary: React.FC<{ preview: Preview }> = ({ preview }) => (
+  <Card variant="outlined" data-testid="finalization-preview">
+    <CardContent>
+      <Typography variant="subtitle1" gutterBottom>
+        Pending picture, computed just now
+      </Typography>
+      <Stack direction="row" spacing={3} flexWrap="wrap" useFlexGap>
+        <Typography data-testid="finalization-pool">Sales pool {centsLabel(preview.wholePoolCents)}</Typography>
+        <UnassignedNotice unassignedCents={preview.unassignedCents} />
+        <Typography data-testid="finalization-expected-cash">
+          Expected cash {centsLabel(preview.cashPreview.calculatedExpectedCents)}
+        </Typography>
+        <ParticipantCount shares={preview.baseAllocations} />
+      </Stack>
+    </CardContent>
+  </Card>
+);
+
+const UnassignedNotice: React.FC<{ unassignedCents: number }> = ({ unassignedCents }) => (
+  <Typography data-testid="finalization-unassigned">
+    {unassignedCents} leftover {unassignedCents === 1 ? 'cent' : 'cents'} from the split
+  </Typography>
+);
+
+const ParticipantCount: React.FC<{ shares: readonly Share[] }> = ({ shares }) => (
+  <Typography data-testid="finalization-participants">
+    {shares.length} {shares.length === 1 ? 'Scout' : 'Scouts'} with confirmed work
+  </Typography>
+);
+
+/** Why approval would be refused, each one attached to the field that answers it. */
+const IssueList: React.FC<{ issues: string[] }> = ({ issues }) => {
+  if (issues.length === 0) return null;
+  return (
+    <Alert severity="warning" data-testid="finalization-issues" aria-live="polite">
+      <Typography gutterBottom>Approval is not available yet:</Typography>
+      <ul>
+        {issues.map((issue) => (
+          <li key={issue}>{issue}</li>
+        ))}
+      </ul>
+    </Alert>
+  );
+};
+
+const ApproveButton: React.FC<{ approving: boolean; blocked: boolean; onApprove: () => void }> = ({
+  approving,
+  blocked,
+  onApprove,
+}) => (
+  <Stack direction="row" spacing={2} alignItems="center" flexWrap="wrap" useFlexGap>
+    <Button variant="contained" onClick={onApprove} disabled={approving || blocked} data-testid="finalize-event">
+      {approving ? 'Finalizing…' : 'Finalize and approve credit'}
+    </Button>
+    <Typography variant="body2" color="text.secondary" data-testid="finalization-version-note">
+      Approval is one transaction: returns, cash and the rounding answer land together, or nothing does.
+    </Typography>
+  </Stack>
+);
+
+/**
+ * The rounding answer.
+ *
+ * A cents column starts at the saved draft, so reloading does not lose the placement,
+ * and each row shows base + draft as that Scout's pending amount. The leftover is
+ * named inside the table, because the table is where it gets placed.
+ */
+const RoundingTable: React.FC<{
+  shares: readonly Share[];
+  unassignedCents: number;
+  drafts: ReadonlyMap<string, string>;
+  remainingCents: number;
+  saving: boolean;
+  onDraft: (profileId: string, value: string) => void;
+  onSave: () => void;
+}> = ({ shares, unassignedCents, drafts, remainingCents, saving, onDraft, onSave }) => {
+  const [help, setHelp] = useState(false);
+  return (
+    <Card variant="outlined" data-testid="rounding-card">
+      <CardContent>
+        <Stack direction="row" spacing={1} alignItems="center" sx={{ mb: 1 }} flexWrap="wrap" useFlexGap>
+          <Typography variant="subtitle1">Rounding of the leftover cents</Typography>
+          <Button
+            size="small"
+            onClick={() => setHelp((current) => !current)}
+            aria-expanded={help}
+            aria-controls="rounding-help-text"
+            data-testid="rounding-help-toggle"
+          >
+            Why this exists
+          </Button>
+        </Stack>
+        {help ? <RoundingHelp /> : null}
+        <Box sx={{ overflowX: 'auto' }}>
+        <Table size="small" aria-label="Rounding draft for this event">
+          <TableHead>
+            <TableRow>
+              <TableCell>Scout</TableCell>
+              <TableCell>Confirmed minutes</TableCell>
+              <TableCell>Base share</TableCell>
+              <TableCell>Draft cents</TableCell>
+              <TableCell>Pending amount</TableCell>
+            </TableRow>
+          </TableHead>
+          <TableBody>
+            {shares.map((share) => (
+              <RoundingRow
+                key={share.profileId}
+                share={share}
+                value={drafts.get(share.profileId) ?? String(share.roundingCreditCents)}
+                saving={saving}
+                onDraft={onDraft}
+              />
+            ))}
+          </TableBody>
+        </Table>
+        </Box>
+        <Stack direction="row" spacing={2} alignItems="center" sx={{ pt: 1 }} flexWrap="wrap" useFlexGap>
+          <Button variant="outlined" onClick={onSave} disabled={saving} data-testid="save-rounding-draft">
+            {saving ? 'Saving…' : 'Save rounding draft'}
+          </Button>
+          <Typography variant="body2" color="text.secondary" data-testid="rounding-remaining">
+            {unassignedCents} {unassignedCents === 1 ? 'cent' : 'cents'} to place; {remainingCents} still unplaced.
+          </Typography>
+        </Stack>
+      </CardContent>
+    </Card>
+  );
+};
+
+const RoundingHelp: React.FC = () => (
+  <Typography id="rounding-help-text" variant="body2" color="text.secondary" data-testid="rounding-help-text">
+    A pool divided by the confirmed minutes lands on whole cents and leaves a residue: $100.00 across three Scouts is
+    $33.33 each with one cent unplaced. Nobody may keep it silently, and no share may be rounded up on its own, so the
+    Kernel assigns the residue here — one whole cent at a time, never more than the residue — and approval waits until
+    every cent has a Scout.
+  </Typography>
+);
+
+const RoundingRow: React.FC<{
+  share: Share;
+  value: string;
+  saving: boolean;
+  onDraft: (profileId: string, value: string) => void;
+}> = ({ share, value, saving, onDraft }) => (
+  <TableRow data-testid={`rounding-row-${share.profileId}`}>
+    <TableCell data-testid={`rounding-scout-${share.profileId}`}>{share.profileId}</TableCell>
+    <TableCell data-testid={`rounding-minutes-${share.profileId}`}>{share.actualMinutes}</TableCell>
+    <TableCell data-testid={`rounding-base-${share.profileId}`}>{centsLabel(share.baseAmountCents)}</TableCell>
+    <TableCell>
+      <TextField
+        size="small"
+        inputMode="numeric"
+        value={value}
+        onChange={(input) => onDraft(share.profileId, input.target.value)}
+        disabled={saving}
+        inputProps={{
+          'data-testid': `rounding-cents-${share.profileId}`,
+          'aria-label': `Rounding cents for Scout ${share.profileId}`,
+        }}
+        sx={{ width: 90 }}
+      />
+    </TableCell>
+    <TableCell data-testid={`rounding-total-${share.profileId}`}>{centsLabel(share.amountCents)}</TableCell>
+  </TableRow>
+);
+
+/** The return count: one integer per product the event holds, with a reason on a variance. */
+const ReturnTable: React.FC<{
+  lines: Preview['returnLines'];
+  drafts: ReadonlyMap<string, ReturnDraft>;
+  onDraft: (productId: string, draft: ReturnDraft) => void;
+}> = ({ lines, drafts, onDraft }) => {
+  if (lines.length === 0) {
+    return (
+      <Alert severity="info" data-testid="return-nothing-note">
+        This event holds no stock to count back, so there is nothing to return. Approval records an empty return set.
+      </Alert>
+    );
+  }
+  return (
+    <Card variant="outlined" data-testid="return-card">
+      <CardContent>
+        <Typography variant="subtitle1" gutterBottom>
+          Physical count of what came back
+        </Typography>
+        <Box sx={{ overflowX: 'auto' }}>
+        <Table size="small" aria-label="Returns at finalization">
+          <TableHead>
+            <TableRow>
+              <TableCell>Product</TableCell>
+              <TableCell>Held</TableCell>
+              <TableCell>Sold</TableCell>
+              <TableCell>Expected back</TableCell>
+              <TableCell>Actually back</TableCell>
+              <TableCell>Why it differs</TableCell>
+            </TableRow>
+          </TableHead>
+          <TableBody>
+            {lines.map((line) => (
+              <ReturnRow key={line.productId} line={line} draft={drafts.get(line.productId) ?? emptyReturnOf(line)} onDraft={onDraft} />
+            ))}
+          </TableBody>
+        </Table>
+        </Box>
+      </CardContent>
+    </Card>
+  );
+};
+
+const ReturnRow: React.FC<{
+  line: Preview['returnLines'][number];
+  draft: ReturnDraft;
+  onDraft: (productId: string, draft: ReturnDraft) => void;
+}> = ({ line, draft, onDraft }) => (
+  <TableRow data-testid={`return-row-${line.productId}`}>
+    <TableCell data-testid={`return-product-${line.productId}`}>{line.productId}</TableCell>
+    <TableCell>{line.allocatedQty}</TableCell>
+    <TableCell>{line.soldQty}</TableCell>
+    <TableCell data-testid={`return-expected-${line.productId}`}>{line.expectedQty}</TableCell>
+    <TableCell>
+      <TextField
+        size="small"
+        inputMode="numeric"
+        value={draft.actual}
+        onChange={(input) => onDraft(line.productId, { ...draft, actual: input.target.value })}
+        inputProps={{ 'data-testid': `return-actual-${line.productId}`, 'aria-label': `Boxes actually returned for ${line.productId}` }}
+        sx={{ width: 90 }}
+      />
+    </TableCell>
+    <TableCell>
+      <TextField
+        size="small"
+        value={draft.reason}
+        onChange={(input) => onDraft(line.productId, { ...draft, reason: input.target.value })}
+        inputProps={{
+          'data-testid': `return-reason-${line.productId}`,
+          'aria-label': `Why the returned count differs for ${line.productId}`,
+        }}
+        sx={{ width: 220 }}
+      />
+    </TableCell>
+  </TableRow>
+);
+
+/** The counted cash, the manual adjustment, and the explanation each one can require. */
+const CashForm: React.FC<{
+  expectedCents: number;
+  draft: CashDraft;
+  discrepancyCents: number;
+  onDraft: (draft: CashDraft) => void;
+}> = ({ expectedCents, draft, discrepancyCents, onDraft }) => (
+  <Card variant="outlined" data-testid="cash-card">
+    <CardContent>
+      <Typography variant="subtitle1" gutterBottom>
+        Cash count
+      </Typography>
+      <Stack direction="row" spacing={2} flexWrap="wrap" useFlexGap alignItems="center">
+        <Typography data-testid="cash-expected">Expected from payment snapshots: {centsLabel(expectedCents)}</Typography>
+        <Typography data-testid="cash-discrepancy">Counted differs by {centsLabel(discrepancyCents)}</Typography>
+      </Stack>
+      <Stack direction="row" spacing={2} sx={{ pt: 1 }} flexWrap="wrap" useFlexGap>
+        <CashField
+          testId="cash-actual"
+          label="Cash counted, in whole cents"
+          value={draft.actual}
+          width={140}
+          numeric
+          onChange={(value) => onDraft({ ...draft, actual: value })}
+        />
+        <CashField
+          testId="cash-adjustment"
+          label="Manual cash adjustment, in whole cents"
+          value={draft.adjustment}
+          width={140}
+          numeric
+          onChange={(value) => onDraft({ ...draft, adjustment: value })}
+        />
+        <CashField
+          testId="cash-adjustment-reason"
+          label="Reason for the manual cash adjustment"
+          value={draft.adjustmentReason}
+          width={240}
+          onChange={(value) => onDraft({ ...draft, adjustmentReason: value })}
+        />
+        <CashField
+          testId="cash-explanation"
+          label="Explanation of the cash difference"
+          value={draft.explanation}
+          width={280}
+          onChange={(value) => onDraft({ ...draft, explanation: value })}
+        />
+      </Stack>
+      <Typography variant="body2" color="text.secondary" data-testid="cash-guidance">
+        Counted cash is whole cents, up to {MAX_CASH_CENTS.toLocaleString('en-US')} cents. An adjustment needs its
+        reason, and any difference between counted and expected needs an explanation — both are kept on the approved
+        version.
+      </Typography>
+    </CardContent>
+  </Card>
+);
+
+const CashField: React.FC<{
+  testId: string;
+  label: string;
+  value: string;
+  width: number;
+  numeric?: boolean;
+  onChange: (value: string) => void;
+}> = ({ testId, label, value, width, numeric, onChange }) => (
+  <TextField
+    size="small"
+    inputMode={numeric ? 'numeric' : undefined}
+    value={value}
+    onChange={(input) => onChange(input.target.value)}
+    inputProps={{ 'data-testid': testId, 'aria-label': label }}
+    sx={{ width }}
+  />
+);
+
+const ApprovedNotice: React.FC<{ version: VersionDetail | null; onDismiss: () => void }> = ({ version, onDismiss }) => {
+  if (version === null) return null;
+  return (
+    <Alert severity="success" data-testid="approved-notice" action={<Button onClick={onDismiss}>Dismiss</Button>}>
+      Version {version.versionNumber} approved: {centsLabel(version.wholePoolCents)} split, credit is{' '}
+      {finalizationStateLabel(version.status).toLowerCase()}.
+    </Alert>
+  );
+};
+
+/**
+ * Reopen: the one way a finalized event becomes editable again.
+ *
+ * The reason is required before the confirmation is even offered, because the reason
+ * is written onto the suspended version and cannot be added afterwards.
+ */
+const ReopenFinalization: React.FC<{
+  event: Event;
+  versions: readonly Version[];
+  onChanged: () => Promise<unknown>;
+}> = ({ event, versions, onChanged }) => {
+  const [reason, setReason] = useState('');
+  const [confirming, setConfirming] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [stale, setStale] = useState(false);
+  const [done, setDone] = useState<VersionDetail | null>(null);
+  const intent = React.useRef(createWriteIntent());
+  const [reopen, { loading }] = useMutation<GqlReopenShowAndSellMutation, GqlReopenShowAndSellMutationVariables>(
+    REOPEN_SHOW_AND_SELL,
+  );
+  const current = versions.find((version) => version.status === 'APPROVED');
+
+  const submit = async (): Promise<void> => {
+    const trimmed = reason.trim();
+    if (trimmed === '') {
+      setConfirming(false);
+      setError('Say why the approved version is being set aside. The reason is kept on it permanently.');
+      return;
+    }
+    await write(
+      () =>
+        reopen({
+          variables: {
+            input: {
+              showAndSellId: event.showAndSellId,
+              reason: trimmed,
+              version: { expectedVersion: event.version },
+              idempotency: { idempotencyKey: intent.current.keyFor(trimmed) },
+            },
+          },
+        }),
+      setError,
+      setStale,
+      'Could not reopen this event.',
+      (result) => setDone(reopenedVersionOf(result)),
+    );
+    setReason('');
+    setConfirming(false);
+    await refreshQuery(onChanged);
+  };
+
+  return (
+    <Card variant="outlined" sx={{ mb: 2 }} data-testid="reopen-card">
+      <CardContent>
+        <ReopenHeader current={current} />
+        <Typography color="text.secondary" gutterBottom>
+          Approved credit is cleared and every version is kept; sales, work, obligations and returned stock are
+          untouched. A reopened event is corrected and approved again as a new version.
+        </Typography>
+        <StaleNotice show={stale} version={event.version} />
+        <Stack direction="row" spacing={2} flexWrap="wrap" useFlexGap alignItems="center">
+          <TextField
+            size="small"
+            value={reason}
+            onChange={(input) => setReason(input.target.value)}
+            disabled={loading}
+            inputProps={{ 'data-testid': 'reopen-reason', 'aria-label': 'Reason for reopening this event' }}
+            sx={{ width: 320 }}
+          />
+          <Button
+            variant="outlined"
+            color="warning"
+            onClick={() => setConfirming(true)}
+            disabled={loading || reason.trim() === ''}
+            data-testid="reopen-request"
+          >
+            Reopen for correction
+          </Button>
+        </Stack>
+        {confirming ? <ReopenConfirm loading={loading} reason={reason} current={current} onYes={() => void submit()} onNo={() => setConfirming(false)} /> : null}
+        <ErrorNote message={error} />
+        <ReopenedNotice version={done} />
+      </CardContent>
+    </Card>
+  );
+};
+
+const ReopenHeader: React.FC<{ current: Version | undefined }> = ({ current }) => (
+  <Stack direction="row" spacing={1} alignItems="center" sx={{ mb: 1 }}>
+    <Typography variant="subtitle1" data-testid="reopen-current-version">
+      Finalized with version {current?.versionNumber ?? 'none'}
+    </Typography>
+    <Chip label={finalizationStateLabel(current?.status)} data-testid="reopen-state-chip" />
+  </Stack>
+);
+
+/** The suspended version the reopen answered with. */
+function reopenedVersionOf(result: unknown): VersionDetail | null {
+  const data = (result as { data?: GqlReopenShowAndSellMutation } | undefined)?.data;
+  return (data?.reopenShowAndSell?.finalization as VersionDetail | undefined) ?? null;
+}
+
+const ReopenConfirm: React.FC<{
+  loading: boolean;
+  reason: string;
+  current: Version | undefined;
+  onYes: () => void;
+  onNo: () => void;
+}> = ({ loading, reason, current, onYes, onNo }) => (
+  <Alert severity="warning" sx={{ mt: 1 }} data-testid="reopen-confirm">
+    <Typography gutterBottom>
+      Reopening suspends version {current?.versionNumber ?? ''}. Its credit stops counting toward totals the moment it
+      is set aside, and this reason stays on that version permanently: “{reason.trim()}”.
+    </Typography>
+    <Stack direction="row" spacing={1}>
+      <Button
+        variant="contained"
+        color="warning"
+        onClick={onYes}
+        disabled={loading}
+        data-testid="reopen-confirm-yes"
+      >
+        {loading ? 'Reopening…' : 'Yes, reopen it'}
+      </Button>
+      <Button onClick={onNo} data-testid="reopen-confirm-no">
+        Cancel
+      </Button>
+    </Stack>
+  </Alert>
+);
+
+const ReopenedNotice: React.FC<{ version: VersionDetail | null }> = ({ version }) => {
+  if (version === null) return null;
+  return (
+    <Typography variant="body2" color="text.secondary" data-testid="reopen-done" sx={{ pt: 1 }}>
+      Reopened: version {version.versionNumber} is {finalizationStateLabel(version.status).toLowerCase()}, and its
+      credit no longer counts toward totals.
+    </Typography>
+  );
+};
+
+/**
+ * The version history: every version the event has produced, and the record of the
+ * one that was opened.
+ *
+ * A version is never rewritten, so the history is the only place an admin can read
+ * what an approval actually said after a reopen moved the live rows.
+ */
+const FinalizationHistory: React.FC<{
+  event: Event;
+  versions: ReturnType<typeof useVersionHistory>;
+  timezone: string;
+}> = ({ event, versions, timezone }) => {
+  const [selected, setSelected] = useState<string | null>(null);
+  if (versions.query.loading && versions.rest.items.length === 0) return <LoadingState minHeight="200px" />;
+  if (versions.rest.items.length === 0) {
+    return (
+      <Alert severity="info" data-testid="history-empty">
+        This event has no approved version yet. History begins with the first approval.
+      </Alert>
+    );
+  }
+  return (
+    <Stack spacing={2}>
+      <HistoryTable versions={versions.rest.items} selected={selected} onSelect={setSelected} timezone={timezone} />
+      <ConnectionRestNotice loading={versions.rest.loadingRest} failed={versions.rest.failedRest} />
+      <VersionDetailCard event={event} selected={selected} timezone={timezone} />
+    </Stack>
+  );
+};
+
+const HistoryTable: React.FC<{
+  versions: readonly Version[];
+  selected: string | null;
+  onSelect: (finalizationId: string) => void;
+  timezone: string;
+}> = ({ versions, selected, onSelect, timezone }) => (
+  <Box sx={{ overflowX: 'auto' }}>
+  <Table size="small" aria-label="Finalization versions">
+    <TableHead>
+      <TableRow>
+        <TableCell>Version</TableCell>
+        <TableCell>State</TableCell>
+        <TableCell>Approved</TableCell>
+        <TableCell>Replaces</TableCell>
+      </TableRow>
+    </TableHead>
+    <TableBody>
+      {versions.map((version) => (
+        <HistoryRow
+          key={version.finalizationId}
+          version={version}
+          selected={selected === version.finalizationId}
+          onSelect={onSelect}
+          timezone={timezone}
+        />
+      ))}
+    </TableBody>
+  </Table>
+  </Box>
+);
+
+const HistoryRow: React.FC<{
+  version: Version;
+  selected: boolean;
+  onSelect: (finalizationId: string) => void;
+  timezone: string;
+}> = ({ version, selected, onSelect, timezone }) => (
+  <TableRow data-testid={`history-row-${version.versionNumber}`}>
+    <TableCell>
+      <Button
+        onClick={() => onSelect(version.finalizationId)}
+        aria-current={selected ? 'true' : undefined}
+        data-testid={`history-select-${version.versionNumber}`}
+      >
+        {version.versionNumber}
+      </Button>
+    </TableCell>
+    <TableCell data-testid={`history-state-${version.versionNumber}`}>{finalizationStateLabel(version.status)}</TableCell>
+    <TableCell data-testid={`history-approved-${version.versionNumber}`}>{formatInstant(version.approvedAt, timezone)}</TableCell>
+    <TableCell data-testid={`history-previous-${version.versionNumber}`}>
+      {version.previousFinalizationId ? 'the version before it' : 'nothing — this was the first approval'}
+    </TableCell>
+  </TableRow>
+);
+
+const VersionDetailCard: React.FC<{ event: Event; selected: string | null; timezone: string }> = ({
+  event,
+  selected,
+  timezone,
+}) => {
+  const detail = useQuery(GET_SHOW_AND_SELL_FINALIZATION, {
+    variables: { showAndSellId: event.showAndSellId, finalizationId: selected ?? '' },
+    skip: selected === null,
+  });
+  if (selected === null) {
+    return (
+      <Typography color="text.secondary" data-testid="history-prompt">
+        Choose a version to read exactly what that approval recorded: the pool, the cash reconciliation, and who acted.
+      </Typography>
+    );
+  }
+  return (
+    <QueryGate query={detail} loading={<LoadingState minHeight="160px" />} failure={<ErrorAlert message="Could not read that version." />}>
+      <VersionRecord
+        version={(detail.data as { showAndSellFinalization?: VersionDetail } | undefined)?.showAndSellFinalization}
+        timezone={timezone}
+      />
+    </QueryGate>
+  );
+};
+
+const VersionRecord: React.FC<{ version: VersionDetail | undefined; timezone: string }> = ({ version, timezone }) => {
+  if (version === undefined) return null;
+  return (
+    <Card variant="outlined" data-testid={`version-record-${version.versionNumber}`}>
+      <CardContent>
+        <Stack direction="row" spacing={1} alignItems="center" sx={{ mb: 1 }}>
+          <Typography variant="subtitle1">Version {version.versionNumber}</Typography>
+          <Chip label={finalizationStateLabel(version.status)} data-testid={`version-state-${version.versionNumber}`} />
+        </Stack>
+        <Stack spacing={0.5}>
+          <Typography data-testid={`version-pool-${version.versionNumber}`}>
+            Pool {centsLabel(version.wholePoolCents)} split by {version.splitMethod}
+          </Typography>
+          <VersionCash version={version} />
+          <VersionActor version={version} timezone={timezone} />
+          <VersionSuspension version={version} timezone={timezone} />
+        </Stack>
+      </CardContent>
+    </Card>
+  );
+};
+
+const VersionCash: React.FC<{ version: VersionDetail }> = ({ version }) => (
+  <Typography color="text.secondary" data-testid={`version-cash-${version.versionNumber}`}>
+    Expected {centsLabel(version.cash.calculatedExpectedCents)} · adjustment{' '}
+    {centsLabel(version.cash.manualAdjustmentCents ?? 0)} · counted {centsLabel(version.cash.actualCashCents)} ·
+    difference {centsLabel(version.cash.discrepancyCents ?? 0)}
+  </Typography>
+);
+
+const VersionActor: React.FC<{ version: VersionDetail; timezone: string }> = ({ version, timezone }) => (
+  <Typography color="text.secondary" data-testid={`version-actor-${version.versionNumber}`}>
+    Approved by {version.approvedByAccountId} at {formatInstant(version.approvedAt, timezone)}, against event version{' '}
+    {version.sourceEventVersion}.
+  </Typography>
+);
+
+const VersionSuspension: React.FC<{ version: VersionDetail; timezone: string }> = ({ version, timezone }) => {
+  if (version.suspensionReason === null || version.suspensionReason === undefined) return null;
+  return (
+    <Typography color="text.secondary" data-testid={`version-suspension-${version.versionNumber}`}>
+      Suspended by {version.suspendedByAccountId} at{' '}
+      {formatInstant(String(version.suspendedAt), timezone)}: {version.suspensionReason}
+    </Typography>
+  );
+};

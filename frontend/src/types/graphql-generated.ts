@@ -1934,6 +1934,62 @@ export type GqlParticipantOrderFulfillmentConnection = {
   pageInfo: GqlPageInfo;
 };
 
+/** One Scout's pending credit on an event nothing has approved (§5.4.4). Three facts and the identity they belong to: the pool, the expected cash, the returns, the blockers to approval, and every other Scout's share stay behind the admin preview, so a pending figure on a participant screen cannot be used to reconstruct them. */
+export type GqlParticipantPendingAllocation = {
+  __typename?: 'ParticipantPendingAllocation';
+  /** The Scout Campaign that would be credited. */
+  campaignId: Scalars['ID']['output'];
+  /** When this picture was computed; pending is never stored, so it is always this read's own moment. */
+  computedAt: Scalars['AWSDateTime']['output'];
+  /** The event version this picture was computed against. */
+  eventVersion: Scalars['Int']['output'];
+  /** The computed share — base plus any rounding draft — approved by nothing. */
+  pendingAmountCents: Scalars['Int']['output'];
+  /** The Scout who would be credited. */
+  profileId: Scalars['ID']['output'];
+  /** The event whose credit is still pending. */
+  showAndSellId: Scalars['ID']['output'];
+  /** The Unit Campaign the event belongs to. */
+  unitCampaignId: Scalars['ID']['output'];
+};
+
+/** Paginated ParticipantPendingAllocation collection. */
+export type GqlParticipantPendingAllocationConnection = {
+  __typename?: 'ParticipantPendingAllocationConnection';
+  items: Array<GqlParticipantPendingAllocation>;
+  pageInfo: GqlPageInfo;
+};
+
+/** One Scout's own credit, in the projection a participant may see (§5.4.3): the amount, the minutes it was measured against, whether it still stands, and the event version it was approved against. There is deliberately no finalization identity, actor, cash, return, or buyer field anywhere on this type, and no way to name the version the row came from — answering what a Scout earned does not hand them the Unit's bookkeeping or another Scout's allocation (DATA-Q-04). */
+export type GqlParticipantSalesCredit = {
+  __typename?: 'ParticipantSalesCredit';
+  /** Confirmed minutes as the approval used them. */
+  actualMinutes: Scalars['Int']['output'];
+  /** The credit in whole cents. */
+  amountCents: Scalars['Int']['output'];
+  /** The Scout Campaign credited. */
+  campaignId: Scalars['ID']['output'];
+  /** APPROVED, or SUSPENDED by a reopen that has not been re-approved. */
+  creditState: Scalars['String']['output'];
+  /** The event version this credit was approved against, so a screen reading an event that has since moved can say so. */
+  eventVersion: Scalars['Int']['output'];
+  /** The Scout credited. */
+  profileId: Scalars['ID']['output'];
+  /** The event that produced this credit. */
+  showAndSellId: Scalars['ID']['output'];
+  /** The Unit Campaign the credit belongs to. */
+  unitCampaignId: Scalars['ID']['output'];
+  /** When this credit last moved with its version. */
+  updatedAt: Scalars['AWSDateTime']['output'];
+};
+
+/** Paginated ParticipantSalesCredit collection. */
+export type GqlParticipantSalesCreditConnection = {
+  __typename?: 'ParticipantSalesCreditConnection';
+  items: Array<GqlParticipantSalesCredit>;
+  pageInfo: GqlPageInfo;
+};
+
 /** One signup as the Scout who holds it sees it: which slot, whether it is still active, how much work was confirmed, and the signup version `cancelShowAndSellSignup` conditions on. The actor fields are administrative and appear on `ShowAndSellSignup` instead. */
 export type GqlParticipantSignup = {
   __typename?: 'ParticipantSignup';
@@ -2237,6 +2293,10 @@ export type GqlQuery = {
   publicGetOrderOffer: GqlPublicOrderOffer;
   /** Fetch the buyer's receipt for a public order. Served to an API-key caller; the receipt token in the URL is the authorization. An unknown campaign/suffix, an absent or mismatched token, and a token that does not match the order all return the same NOT_FOUND. */
   publicGetOrderReceipt: GqlPublicOrderReceiptLookup;
+  /** This Scout Campaign's own credit in the participant projection: amount, minutes, whether it stands, and the event version it was approved against — with no finalization identity, actor, cash, return, or buyer fact on the surface, and no other Scout's rows for a participant caller. Profile READ/Owner/WRITE for the Scout; a Unit Admin must name the `unitCampaignId` it is reading for and receives only that scope. Credit from two Scout Campaigns stays two answers, and the current approved total for one scope is the scoped total record, never a rollup computed here (§5.18). */
+  scoutCampaignCreditAllocations: GqlParticipantSalesCreditConnection;
+  /** What the visible Scout is owed by events nothing has approved yet: pending amount, the event version it was computed against, and the moment it was computed — nothing else. Computed from the finalization preview on every call and stored nowhere, so approving a version retires the pending rows, reopening brings them back, and the approved credit itself is untouched in the other read (DATA-Q-04A, §5.17). Same scope rules as `scoutCampaignCreditAllocations`; the event's pool, cash, returns, and other Scouts' shares never cross. */
+  scoutCampaignPendingAllocations: GqlParticipantPendingAllocationConnection;
   /** What a Unit Campaign has out with its Scouts, per Scout and in aggregate. Unit Admin for the parent Unit. */
   scoutCustodyBalances: GqlScoutCustodyBalanceConnection;
   /** One event as its Unit Admin manages it: identity, immutable times, split and We Owe settings, allocations, slots, status, and the version the next write conditions on. Unit Admin for the event's Unit. */
@@ -2273,6 +2333,8 @@ export type GqlQuery = {
   unitCampaign?: Maybe<GqlUnitCampaignAdmin>;
   /** The campaign's catalog and product inputs for browser sales sheets. Unit Admin for the parent Unit. */
   unitCampaignCatalog?: Maybe<GqlUnitCampaignCatalog>;
+  /** Every credit row this Unit Campaign's finalizations approved, raw and paginated: finalization, event, Scout, base share, Kernel rounding, total, minutes, status, and the version chain each row belongs to. No seller summary and no per-Scout total is computed here — the browser composes those over exactly these rows, so a report and this screen cannot drift apart by deriving the same number twice (DATA-Q-02). A Scout's not-yet-approved share is never mixed in: pending comes from `showAndSellFinalizationPreview`, never from an approved history (SPLIT-06). Filters are optional and each is part of the cursor scope. Unit Admin for the campaign's Unit. */
+  unitCampaignCreditAllocations: GqlScoutSalesAllocationConnection;
   /** The member-safe preview of a campaign from its join code; any authenticated account. No inventory, roster, or grant data. */
   unitCampaignJoinInfo?: Maybe<GqlUnitCampaignJoinPreview>;
   /** The events one Unit Campaign is offering to the caller's own Scouts, soonest first, with the slots, the room left in them, and each Scout's signups. Profile Owner/WRITE or READ for a joined Scout; a Scout removed from the roster keeps visibility of what they already took part in and gains no new opportunity. No stock, sale, buyer, cash, or actor field is on this surface, and a Unit Admin uses `showAndSells` instead. */
@@ -2483,6 +2545,21 @@ export type GqlQuery_PublicGetOrderReceiptArgs = {
 };
 
 /** The root query object for the KernelWorx API. */
+export type GqlQuery_ScoutCampaignCreditAllocationsArgs = {
+  campaignId: Scalars['ID']['input'];
+  creditState?: InputMaybe<Scalars['String']['input']>;
+  page?: InputMaybe<GqlPageInput>;
+  unitCampaignId?: InputMaybe<Scalars['ID']['input']>;
+};
+
+/** The root query object for the KernelWorx API. */
+export type GqlQuery_ScoutCampaignPendingAllocationsArgs = {
+  campaignId: Scalars['ID']['input'];
+  page?: InputMaybe<GqlPageInput>;
+  unitCampaignId?: InputMaybe<Scalars['ID']['input']>;
+};
+
+/** The root query object for the KernelWorx API. */
 export type GqlQuery_ScoutCustodyBalancesArgs = {
   page?: InputMaybe<GqlPageInput>;
   productId?: InputMaybe<Scalars['ID']['input']>;
@@ -2593,6 +2670,16 @@ export type GqlQuery_UnitCampaignArgs = {
 
 /** The root query object for the KernelWorx API. */
 export type GqlQuery_UnitCampaignCatalogArgs = {
+  unitCampaignId: Scalars['ID']['input'];
+};
+
+/** The root query object for the KernelWorx API. */
+export type GqlQuery_UnitCampaignCreditAllocationsArgs = {
+  campaignId?: InputMaybe<Scalars['ID']['input']>;
+  page?: InputMaybe<GqlPageInput>;
+  profileId?: InputMaybe<Scalars['ID']['input']>;
+  showAndSellId?: InputMaybe<Scalars['ID']['input']>;
+  status?: InputMaybe<Scalars['String']['input']>;
   unitCampaignId: Scalars['ID']['input'];
 };
 
@@ -8388,6 +8475,333 @@ export type GqlFulfillWeOweMutation = {
       source: GqlWeOweFulfillmentSource;
       createdAt: string;
     };
+  };
+};
+
+export type GqlFinalizationBaseAllocationFieldsFragment = {
+  __typename?: 'FinalizationBaseAllocation';
+  profileId: string;
+  campaignId: string;
+  actualMinutes: number;
+  baseAmountCents: number;
+  roundingCreditCents: number;
+  amountCents: number;
+};
+
+export type GqlFinalizationReturnLineFieldsFragment = {
+  __typename?: 'FinalizationReturnPreviewLine';
+  productId: string;
+  allocatedQty: number;
+  soldQty: number;
+  expectedQty: number;
+};
+
+export type GqlFinalizationPreviewFieldsFragment = {
+  __typename?: 'FinalizationPreview';
+  wholePoolCents: number;
+  unassignedCents: number;
+  eventVersion: number;
+  baseAllocations: Array<{
+    __typename?: 'FinalizationBaseAllocation';
+    profileId: string;
+    campaignId: string;
+    actualMinutes: number;
+    baseAmountCents: number;
+    roundingCreditCents: number;
+    amountCents: number;
+  }>;
+  returnLines: Array<{
+    __typename?: 'FinalizationReturnPreviewLine';
+    productId: string;
+    allocatedQty: number;
+    soldQty: number;
+    expectedQty: number;
+  }>;
+  cashPreview: { __typename?: 'FinalizationCashPreview'; calculatedExpectedCents: number };
+  issues: Array<{
+    __typename?: 'ValidationIssue';
+    code: string;
+    field: string;
+    message: string;
+    productId?: string | null | undefined;
+    profileId?: string | null | undefined;
+  }>;
+};
+
+export type GqlShowAndSellFinalizationSummaryFieldsFragment = {
+  __typename?: 'ShowAndSellFinalizationSummary';
+  finalizationId: string;
+  versionNumber: number;
+  status: string;
+  approvedAt: string;
+  previousFinalizationId?: string | null | undefined;
+};
+
+export type GqlShowAndSellFinalizationFieldsFragment = {
+  __typename?: 'ShowAndSellFinalization';
+  finalizationId: string;
+  showAndSellId: string;
+  unitCampaignId: string;
+  versionNumber: number;
+  status: string;
+  wholePoolCents: number;
+  splitMethod: string;
+  previousFinalizationId?: string | null | undefined;
+  approvedByAccountId: string;
+  approvedAt: string;
+  suspendedByAccountId?: string | null | undefined;
+  suspendedAt?: string | null | undefined;
+  suspensionReason?: string | null | undefined;
+  sourceEventVersion: number;
+  cash: {
+    __typename?: 'ShowAndSellCashReconciliation';
+    calculatedExpectedCents: number;
+    manualAdjustmentCents: number;
+    actualCashCents: number;
+    discrepancyCents: number;
+  };
+};
+
+export type GqlScoutSalesAllocationFieldsFragment = {
+  __typename?: 'ScoutSalesAllocation';
+  allocationId: string;
+  finalizationId: string;
+  profileId: string;
+  campaignId: string;
+  actualMinutes: number;
+  baseAmountCents: number;
+  roundingCreditCents: number;
+  amountCents: number;
+  status: string;
+};
+
+export type GqlGetShowAndSellFinalizationPreviewQueryVariables = Exact<{
+  showAndSellId: Scalars['ID']['input'];
+}>;
+
+export type GqlGetShowAndSellFinalizationPreviewQuery = {
+  __typename?: 'Query';
+  showAndSellFinalizationPreview: {
+    __typename?: 'FinalizationPreview';
+    wholePoolCents: number;
+    unassignedCents: number;
+    eventVersion: number;
+    baseAllocations: Array<{
+      __typename?: 'FinalizationBaseAllocation';
+      profileId: string;
+      campaignId: string;
+      actualMinutes: number;
+      baseAmountCents: number;
+      roundingCreditCents: number;
+      amountCents: number;
+    }>;
+    returnLines: Array<{
+      __typename?: 'FinalizationReturnPreviewLine';
+      productId: string;
+      allocatedQty: number;
+      soldQty: number;
+      expectedQty: number;
+    }>;
+    cashPreview: { __typename?: 'FinalizationCashPreview'; calculatedExpectedCents: number };
+    issues: Array<{
+      __typename?: 'ValidationIssue';
+      code: string;
+      field: string;
+      message: string;
+      productId?: string | null | undefined;
+      profileId?: string | null | undefined;
+    }>;
+  };
+};
+
+export type GqlListShowAndSellFinalizationsQueryVariables = Exact<{
+  showAndSellId: Scalars['ID']['input'];
+  page?: InputMaybe<GqlPageInput>;
+}>;
+
+export type GqlListShowAndSellFinalizationsQuery = {
+  __typename?: 'Query';
+  showAndSellFinalizations: {
+    __typename?: 'ShowAndSellFinalizationSummaryConnection';
+    items: Array<{
+      __typename?: 'ShowAndSellFinalizationSummary';
+      finalizationId: string;
+      versionNumber: number;
+      status: string;
+      approvedAt: string;
+      previousFinalizationId?: string | null | undefined;
+    }>;
+    pageInfo: { __typename?: 'PageInfo'; hasNextPage: boolean; endCursor?: string | null | undefined };
+  };
+};
+
+export type GqlGetShowAndSellFinalizationQueryVariables = Exact<{
+  showAndSellId: Scalars['ID']['input'];
+  finalizationId: Scalars['ID']['input'];
+}>;
+
+export type GqlGetShowAndSellFinalizationQuery = {
+  __typename?: 'Query';
+  showAndSellFinalization?:
+    | {
+        __typename?: 'ShowAndSellFinalization';
+        finalizationId: string;
+        showAndSellId: string;
+        unitCampaignId: string;
+        versionNumber: number;
+        status: string;
+        wholePoolCents: number;
+        splitMethod: string;
+        previousFinalizationId?: string | null | undefined;
+        approvedByAccountId: string;
+        approvedAt: string;
+        suspendedByAccountId?: string | null | undefined;
+        suspendedAt?: string | null | undefined;
+        suspensionReason?: string | null | undefined;
+        sourceEventVersion: number;
+        cash: {
+          __typename?: 'ShowAndSellCashReconciliation';
+          calculatedExpectedCents: number;
+          manualAdjustmentCents: number;
+          actualCashCents: number;
+          discrepancyCents: number;
+        };
+      }
+    | null
+    | undefined;
+};
+
+export type GqlUpdateShowAndSellRoundingDraftMutationVariables = Exact<{
+  input: GqlUpdateShowAndSellRoundingDraftInput;
+}>;
+
+export type GqlUpdateShowAndSellRoundingDraftMutation = {
+  __typename?: 'Mutation';
+  updateShowAndSellRoundingDraft: {
+    __typename?: 'FinalizationPreview';
+    wholePoolCents: number;
+    unassignedCents: number;
+    eventVersion: number;
+    baseAllocations: Array<{
+      __typename?: 'FinalizationBaseAllocation';
+      profileId: string;
+      campaignId: string;
+      actualMinutes: number;
+      baseAmountCents: number;
+      roundingCreditCents: number;
+      amountCents: number;
+    }>;
+    returnLines: Array<{
+      __typename?: 'FinalizationReturnPreviewLine';
+      productId: string;
+      allocatedQty: number;
+      soldQty: number;
+      expectedQty: number;
+    }>;
+    cashPreview: { __typename?: 'FinalizationCashPreview'; calculatedExpectedCents: number };
+    issues: Array<{
+      __typename?: 'ValidationIssue';
+      code: string;
+      field: string;
+      message: string;
+      productId?: string | null | undefined;
+      profileId?: string | null | undefined;
+    }>;
+  };
+};
+
+export type GqlFinalizeShowAndSellMutationVariables = Exact<{
+  input: GqlFinalizeShowAndSellInput;
+}>;
+
+export type GqlFinalizeShowAndSellMutation = {
+  __typename?: 'Mutation';
+  finalizeShowAndSell: {
+    __typename?: 'FinalizationResult';
+    finalization: {
+      __typename?: 'ShowAndSellFinalization';
+      finalizationId: string;
+      showAndSellId: string;
+      unitCampaignId: string;
+      versionNumber: number;
+      status: string;
+      wholePoolCents: number;
+      splitMethod: string;
+      previousFinalizationId?: string | null | undefined;
+      approvedByAccountId: string;
+      approvedAt: string;
+      suspendedByAccountId?: string | null | undefined;
+      suspendedAt?: string | null | undefined;
+      suspensionReason?: string | null | undefined;
+      sourceEventVersion: number;
+      cash: {
+        __typename?: 'ShowAndSellCashReconciliation';
+        calculatedExpectedCents: number;
+        manualAdjustmentCents: number;
+        actualCashCents: number;
+        discrepancyCents: number;
+      };
+    };
+    scoutAllocations: Array<{
+      __typename?: 'ScoutSalesAllocation';
+      allocationId: string;
+      finalizationId: string;
+      profileId: string;
+      campaignId: string;
+      actualMinutes: number;
+      baseAmountCents: number;
+      roundingCreditCents: number;
+      amountCents: number;
+      status: string;
+    }>;
+    warnings: Array<{ __typename?: 'AllocationWarning'; message: string }>;
+  };
+};
+
+export type GqlReopenShowAndSellMutationVariables = Exact<{
+  input: GqlReopenShowAndSellInput;
+}>;
+
+export type GqlReopenShowAndSellMutation = {
+  __typename?: 'Mutation';
+  reopenShowAndSell: {
+    __typename?: 'ReopenShowAndSellResult';
+    finalization: {
+      __typename?: 'ShowAndSellFinalization';
+      finalizationId: string;
+      showAndSellId: string;
+      unitCampaignId: string;
+      versionNumber: number;
+      status: string;
+      wholePoolCents: number;
+      splitMethod: string;
+      previousFinalizationId?: string | null | undefined;
+      approvedByAccountId: string;
+      approvedAt: string;
+      suspendedByAccountId?: string | null | undefined;
+      suspendedAt?: string | null | undefined;
+      suspensionReason?: string | null | undefined;
+      sourceEventVersion: number;
+      cash: {
+        __typename?: 'ShowAndSellCashReconciliation';
+        calculatedExpectedCents: number;
+        manualAdjustmentCents: number;
+        actualCashCents: number;
+        discrepancyCents: number;
+      };
+    };
+    scoutAllocations: Array<{
+      __typename?: 'ScoutSalesAllocation';
+      allocationId: string;
+      finalizationId: string;
+      profileId: string;
+      campaignId: string;
+      actualMinutes: number;
+      baseAmountCents: number;
+      roundingCreditCents: number;
+      amountCents: number;
+      status: string;
+    }>;
   };
 };
 

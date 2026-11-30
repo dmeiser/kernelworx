@@ -2426,3 +2426,177 @@ export const FULFILL_WE_OWE = gql`
     }
   }
 `;
+
+// ============================================================================
+// Show & Sell — finalization preview, approval, reopen and history (§5.4.1)
+// ============================================================================
+
+export const FINALIZATION_BASE_ALLOCATION_FRAGMENT = gql`
+  fragment FinalizationBaseAllocationFields on FinalizationBaseAllocation {
+    profileId
+    campaignId
+    actualMinutes
+    baseAmountCents
+    roundingCreditCents
+    amountCents
+  }
+`;
+
+export const FINALIZATION_RETURN_LINE_FRAGMENT = gql`
+  fragment FinalizationReturnLineFields on FinalizationReturnPreviewLine {
+    productId
+    allocatedQty
+    soldQty
+    expectedQty
+  }
+`;
+
+export const FINALIZATION_PREVIEW_FRAGMENT = gql`
+  ${FINALIZATION_BASE_ALLOCATION_FRAGMENT}
+  ${FINALIZATION_RETURN_LINE_FRAGMENT}
+  fragment FinalizationPreviewFields on FinalizationPreview {
+    wholePoolCents
+    unassignedCents
+    eventVersion
+    baseAllocations {
+      ...FinalizationBaseAllocationFields
+    }
+    returnLines {
+      ...FinalizationReturnLineFields
+    }
+    cashPreview {
+      calculatedExpectedCents
+    }
+    issues {
+      code
+      field
+      message
+      productId
+      profileId
+    }
+  }
+`;
+
+export const SHOW_AND_SELL_FINALIZATION_SUMMARY_FRAGMENT = gql`
+  fragment ShowAndSellFinalizationSummaryFields on ShowAndSellFinalizationSummary {
+    finalizationId
+    versionNumber
+    status
+    approvedAt
+    previousFinalizationId
+  }
+`;
+
+export const SHOW_AND_SELL_FINALIZATION_FRAGMENT = gql`
+  fragment ShowAndSellFinalizationFields on ShowAndSellFinalization {
+    finalizationId
+    showAndSellId
+    unitCampaignId
+    versionNumber
+    status
+    wholePoolCents
+    splitMethod
+    previousFinalizationId
+    approvedByAccountId
+    approvedAt
+    suspendedByAccountId
+    suspendedAt
+    suspensionReason
+    sourceEventVersion
+    cash {
+      calculatedExpectedCents
+      manualAdjustmentCents
+      actualCashCents
+      discrepancyCents
+    }
+  }
+`;
+
+export const SCOUT_SALES_ALLOCATION_FRAGMENT = gql`
+  fragment ScoutSalesAllocationFields on ScoutSalesAllocation {
+    allocationId
+    finalizationId
+    profileId
+    campaignId
+    actualMinutes
+    baseAmountCents
+    roundingCreditCents
+    amountCents
+    status
+  }
+`;
+
+export const GET_SHOW_AND_SELL_FINALIZATION_PREVIEW = gql`
+  ${FINALIZATION_PREVIEW_FRAGMENT}
+  query GetShowAndSellFinalizationPreview($showAndSellId: ID!) {
+    showAndSellFinalizationPreview(showAndSellId: $showAndSellId) {
+      ...FinalizationPreviewFields
+    }
+  }
+`;
+
+export const LIST_SHOW_AND_SELL_FINALIZATIONS = gql`
+  ${SHOW_AND_SELL_FINALIZATION_SUMMARY_FRAGMENT}
+  query ListShowAndSellFinalizations($showAndSellId: ID!, $page: PageInput) {
+    showAndSellFinalizations(showAndSellId: $showAndSellId, page: $page) {
+      items {
+        ...ShowAndSellFinalizationSummaryFields
+      }
+      pageInfo {
+        hasNextPage
+        endCursor
+      }
+    }
+  }
+`;
+
+export const GET_SHOW_AND_SELL_FINALIZATION = gql`
+  ${SHOW_AND_SELL_FINALIZATION_FRAGMENT}
+  query GetShowAndSellFinalization($showAndSellId: ID!, $finalizationId: ID!) {
+    showAndSellFinalization(showAndSellId: $showAndSellId, finalizationId: $finalizationId) {
+      ...ShowAndSellFinalizationFields
+    }
+  }
+`;
+
+export const UPDATE_SHOW_AND_SELL_ROUNDING_DRAFT = gql`
+  ${FINALIZATION_PREVIEW_FRAGMENT}
+  mutation UpdateShowAndSellRoundingDraft($input: UpdateShowAndSellRoundingDraftInput!) {
+    updateShowAndSellRoundingDraft(input: $input) {
+      ...FinalizationPreviewFields
+    }
+  }
+`;
+
+export const FINALIZE_SHOW_AND_SELL = gql`
+  ${SHOW_AND_SELL_FINALIZATION_FRAGMENT}
+  ${SCOUT_SALES_ALLOCATION_FRAGMENT}
+  mutation FinalizeShowAndSell($input: FinalizeShowAndSellInput!) {
+    finalizeShowAndSell(input: $input) {
+      finalization {
+        ...ShowAndSellFinalizationFields
+      }
+      scoutAllocations {
+        ...ScoutSalesAllocationFields
+      }
+      warnings {
+        message
+      }
+    }
+  }
+`;
+
+export const REOPEN_SHOW_AND_SELL = gql`
+  ${SHOW_AND_SELL_FINALIZATION_FRAGMENT}
+  ${SCOUT_SALES_ALLOCATION_FRAGMENT}
+  mutation ReopenShowAndSell($input: ReopenShowAndSellInput!) {
+    reopenShowAndSell(input: $input) {
+      finalization {
+        ...ShowAndSellFinalizationFields
+      }
+      scoutAllocations {
+        ...ScoutSalesAllocationFields
+      }
+    }
+  }
+`;
