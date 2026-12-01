@@ -96,6 +96,12 @@ class FinalizationLane:
     data_id: str
     t0: datetime
     run_id: str = ""
+    #: The catalog prices belong to the lane because the dollars are what an acceptance
+    #: oracle names: a scenario that has to land on exactly ``$60`` or exactly ``$400``
+    #: can only buy those at a price that divides into them. The default is the price
+    #: every Wave 6.4 scenario was gated at, so a scenario that does not override it
+    #: keeps the numbers it states.
+    prices: Tuple[Decimal, Decimal] = (Decimal("25.00"), Decimal("25.00"))
 
     @classmethod
     def new(cls, scenario: str, *, run_id: Optional[str] = None) -> "FinalizationLane":
@@ -126,9 +132,10 @@ class FinalizationLane:
 
     @property
     def products(self) -> Dict[str, Tuple[str, Decimal]]:
+        price_a, price_b = self.prices
         return {
-            self.product_a: (f"Popcorn A {self.data_id}", Decimal("25.00")),
-            self.product_b: (f"Popcorn B {self.data_id}", Decimal("25.00")),
+            self.product_a: (f"Popcorn A {self.data_id}", price_a),
+            self.product_b: (f"Popcorn B {self.data_id}", price_b),
         }
 
     @property
