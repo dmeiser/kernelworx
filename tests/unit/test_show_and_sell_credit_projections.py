@@ -46,6 +46,7 @@ from tests.unit.show_sell_fixtures import (
     PROFILES,
     account_id,
     assert_is_error,
+    membership_guard_item,
     seed_show_sell_fixtures,
     unit_campaign_membership_item,
     unit_operation_event,
@@ -71,6 +72,7 @@ from tests.unit.test_show_and_sell_sales import (
     OTHER_PRODUCT,
     PRODUCT,
     _offer_products,
+    _seed_signup,
     _stored_event,
 )
 
@@ -830,6 +832,80 @@ def test_pending_rows_are_refused_cross_tenant_and_for_an_api_key_caller(world: 
     )
     assert_is_error(_query(SCOUT_CAMPAIGN_PENDING_ALLOCATIONS_FIELD, None, campaignId=SCOUT_CAMPAIGN), "UNAUTHORIZED")
     assert_is_error(_query(SCOUT_CAMPAIGN_PENDING_ALLOCATIONS_FIELD, "Avery", campaignId=SCOUT_CAMPAIGN), "FORBIDDEN")
+
+
+def test_a_scout_naming_only_its_campaign_reads_pending_credit_beside_its_join_guard(world: Dict[str, Any]) -> None:
+    """QA F1: the bare participant read fell off the join guard riding its roster read.
+
+    A Scout asking what it is still owed names only its own ``campaignId`` — the SDL marks
+    ``unitCampaignId`` required for, and authorizing for, a Unit Admin, and the sibling
+    credit read answers the identical bare call. The pending read derived the Unit Campaign
+    scopes to compute over by naming ``unitCampaignId`` on every row the roster index
+    returned. The join guard carries that same ``campaignId`` at
+    ``SCOUT_CAMPAIGN#<campaignId>`` / ``MEMBERSHIP_GUARD`` and has no ``unitCampaignId`` of
+    its own, so the read raised inside itself and answered ``INTERNAL_ERROR`` — on every
+    joined campaign, because every joined campaign has a guard. The same Scout naming the
+    scope answered correctly, which is exactly the pair QA reported.
+    """
+    _ended(world, boxes=12, split="TIME_WORKED")
+    _two_shares(world)
+    _seed_signup(world["show_and_sells"], ENDED_EVENT, minutes=60, profile_id=DEVON_PROFILE)
+    world["unit_campaigns"].put_item(
+        Item=unit_campaign_membership_item(
+            unit_campaign_id=CAMPAIGN,
+            unit_id=PACK_3149,
+            campaign_id=SCOUT_CAMPAIGN,
+            profile_id=DEVON_PROFILE,
+            joined_by="Devon",
+        )
+    )
+    world["unit_campaigns"].put_item(
+        Item=membership_guard_item(SCOUT_CAMPAIGN, DEVON_PROFILE, active_unit_campaign_id=CAMPAIGN, unit_id=PACK_3149)
+    )
+    _sell(world, boxes=12, key="pending-guard")
+
+    rows = _pending_rows("Devon", SCOUT_CAMPAIGN)
+    assert [(row["profileId"], row["campaignId"]) for row in rows] == [(DEVON_PROFILE, SCOUT_CAMPAIGN)], rows
+    assert set(rows[0]) == PENDING_FIELDS
+    assert rows[0]["pendingAmountCents"] > 0
+
+
+def test_the_admin_credit_read_denies_a_foreign_scope_as_a_missing_one(world: Dict[str, Any]) -> None:
+    """QA F2: one sentence for both ways the admin's credit scope is unavailable.
+
+    ``require_unit_admin`` answers ``"Unit not found"`` — correct at a surface the caller
+    addresses by Unit, where the denial must not confirm the Unit exists. This read
+    addresses a *Unit Campaign* and resolves its row before the Unit, so that sentence told
+    a caller holding no grant anywhere that the id it guessed names a real campaign: QA's
+    pair, a foreign Unit Admin on the real scope and any caller on a fabricated one, was
+    distinguishable by message alone while the code matched. Both answer the campaign
+    sentence; the reason stays in ``details``, which the resolver does not forward.
+    """
+    _ended(world, boxes=12, split="TIME_WORKED")
+    _two_shares(world)
+    _sell(world, boxes=12, key="deny-parity")
+
+    foreign = assert_is_error(
+        _query(UNIT_CAMPAIGN_CREDIT_ALLOCATIONS_FIELD, "Riley", unitCampaignId=CAMPAIGN), "NOT_FOUND"
+    )
+    no_grant = assert_is_error(
+        _query(UNIT_CAMPAIGN_CREDIT_ALLOCATIONS_FIELD, "Devon", unitCampaignId=CAMPAIGN), "NOT_FOUND"
+    )
+    missing = assert_is_error(
+        _query(UNIT_CAMPAIGN_CREDIT_ALLOCATIONS_FIELD, "Riley", unitCampaignId="uc-pack-3149-never-created"),
+        "NOT_FOUND",
+    )
+    assert (foreign["errorCode"], foreign["message"]) == (missing["errorCode"], missing["message"])
+    assert (no_grant["errorCode"], no_grant["message"]) == (missing["errorCode"], missing["message"])
+    assert CAMPAIGN not in foreign["message"] and "unit-pack-3149" not in foreign["message"].lower()
+
+    # One sentence for both ways the scope is unavailable says nothing about an argument
+    # that was never a scope to begin with: an empty id is still itself, and a caller that
+    # cannot address a Unit Campaign hears the input error rather than a denial.
+    malformed = assert_is_error(
+        _query(UNIT_CAMPAIGN_CREDIT_ALLOCATIONS_FIELD, "Avery", unitCampaignId=""), "INVALID_INPUT"
+    )
+    assert malformed["message"] == "unitCampaignId is required", malformed["message"]
 
 
 def test_the_credit_detail_reconciles_with_the_scoped_total_it_sums_to(world: Dict[str, Any]) -> None:

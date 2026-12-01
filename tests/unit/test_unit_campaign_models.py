@@ -29,6 +29,7 @@ from tests.unit.show_sell_fixtures import (
     account_id,
     campaign_item,
     join_code_pointer_item,
+    membership_guard_item,
     unit_campaign_item,
 )
 
@@ -414,6 +415,27 @@ def test_membership_listing_filters_by_status_and_by_scout_campaign(unit_campaig
     assert [item["profileId"] for item in ucm.list_memberships_for_campaign("CAMPAIGN#riley")] == ["PROFILE#riley"]
     with pytest.raises(AppError):
         ucm.list_memberships(PACK_ID, status="GONE")
+
+
+def test_the_join_guard_sharing_the_campaign_index_is_not_a_membership(unit_campaigns_table: Any) -> None:
+    """A roster read answers memberships, not every row that carries the Scout Campaign id.
+
+    The join guard is written with the same ``campaignId`` at
+    ``SCOUT_CAMPAIGN#<campaignId>`` / ``MEMBERSHIP_GUARD``, so ``campaignId-index`` returns
+    it beside the roster. It names no Unit Campaign — its claim is ``activeUnitCampaignId``,
+    and that attribute is absent once the Scout has left — so a caller deriving Unit
+    Campaign scopes from the roster walks straight off the end of that row.
+    """
+    unit_campaigns_table.put_item(Item=_membership())
+    unit_campaigns_table.put_item(
+        Item=membership_guard_item(
+            PACK_CAMPAIGN, PACK_PROFILE, active_unit_campaign_id=PACK_ID, unit_id="unit-pack-3149-aurora"
+        )
+    )
+
+    roster = ucm.list_memberships_for_campaign(PACK_CAMPAIGN)
+    assert [row["profileId"] for row in roster] == [PACK_PROFILE], roster
+    assert all(row["unitCampaignId"] == PACK_ID for row in roster)
 
 
 def test_missing_rows_are_none_and_load_answers_not_found(unit_campaigns_table: Any) -> None:

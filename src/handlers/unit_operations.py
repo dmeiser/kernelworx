@@ -9284,6 +9284,30 @@ def _credit_allocation_filters(event: Dict[str, Any]) -> Dict[str, Any]:
     return filters
 
 
+def _credit_admin_guard(event: Dict[str, Any], caller_id: str) -> Dict[str, Any]:
+    """The addressed Unit Campaign, refused in exactly one shape (§5.4.2, AUTH-U-02/05).
+
+    ``require_unit_admin`` answers an unknown Unit, another tenant's Unit and a revoked
+    grant with ``"Unit not found"`` — right at a surface the caller addresses by Unit, where
+    the denial must not confirm the Unit exists. This read is addressed by *Unit Campaign*,
+    and its row is resolved before the Unit is checked, so that sentence would tell a
+    caller holding no grant anywhere that the id they guessed names a real campaign: the
+    pair "exists but is not yours" and "does not exist" would be distinguishable on the
+    wire. Both ways of missing answer the campaign sentence, and the reason stays in
+    ``details``, which the resolver does not forward.
+    """
+    try:
+        return _campaign_admin_guard(event, caller_id, "unitCampaignId")
+    except AppError as refused:
+        if refused.error_code != ErrorCode.NOT_FOUND:
+            raise
+        raise AppError(
+            ErrorCode.NOT_FOUND,
+            "Unit Campaign not found",
+            details={"subcode": "SCOPE_NOT_ANSWERABLE", "unitCampaignId": _query_argument(event, "unitCampaignId")},
+        ) from refused
+
+
 def _unit_campaign_credit_allocations(event: Dict[str, Any], caller_id: str) -> Dict[str, Any]:
     """Every credit row this Unit Campaign's finalizations approved, raw and paginated (§5.4.2).
 
@@ -9303,7 +9327,7 @@ def _unit_campaign_credit_allocations(event: Dict[str, Any], caller_id: str) -> 
     never opens a door. Every filter is part of the cursor scope, so a cursor from a
     one-Scout page cannot walk the campaign's whole credit set (PAGE-01).
     """
-    campaign = _campaign_admin_guard(event, caller_id, "unitCampaignId")
+    campaign = _credit_admin_guard(event, caller_id)
     unit_campaign_id = str(campaign["unitCampaignId"])
     filters = _credit_allocation_filters(event)
     rows = show_and_sell_finalization_models.unit_campaign_credit_rows(unit_campaign_id, status=filters["status"])
@@ -9603,8 +9627,16 @@ def _scout_campaign_pending_allocations(event: Dict[str, Any], caller_id: str) -
     scopes = (
         [unit_campaign_id]
         if unit_campaign_id is not None
+        # The scopes this Scout Campaign is joined at, from the roster the authorization
+        # just read. A row that names no Unit Campaign contributes no scope: the pending
+        # figure is computed per scope, and a scope nobody can name is not a scope to
+        # compute in — it is a row of a different shape sharing the index.
         else sorted(
-            {str(row["unitCampaignId"]) for row in unit_campaign_models.list_memberships_for_campaign(campaign_id)}
+            {
+                str(scope)
+                for row in unit_campaign_models.list_memberships_for_campaign(campaign_id)
+                if (scope := row.get("unitCampaignId")) is not None
+            }
         )
     )
     rows: List[Dict[str, Any]] = []
