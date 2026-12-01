@@ -79,6 +79,9 @@ QUERY_FIELDS = {
     "showAndSellFinalizationWorkSnapshots",
     "showAndSellFinalizationReturnLines",
     "showAndSellFinalizationCredits",
+    "unitCampaignCreditAllocations",
+    "scoutCampaignCreditAllocations",
+    "scoutCampaignPendingAllocations",
     "unitPaymentMethods",
     "unitPaymentMethodQrDownloadUrl",
 }
@@ -340,7 +343,7 @@ def test_all_sixty_unit_fields_are_resolved_on_that_datasource() -> None:
     two slot mutations, §3.4 adds the signup, cancellation and work-confirmation
     mutations with the admin signup board, the Scout's own commitment list and the
     calendar data a browser needs, and §4.1.1 adds the payment-method read with its
-    three write mutations, §4.2/§4.3 add pooled sale entry, correction and voiding, and §5.3 adds the reopen: tenant isolation, the Unit Admin check, and the
+    three write mutations, §4.2/§4.3 add pooled sale entry, correction and voiding, , and §5.3 adds the reopen, and §5.4.2-§5.4.4 add the three scoped credit projection reads: tenant isolation, the Unit Admin check, and the
     Profile share check all live in the one handler, so a new field is a new name in
     its router, and an unbound SDL field answers nothing on ``dev``.
     """
@@ -361,4 +364,4 @@ def test_all_sixty_unit_fields_are_resolved_on_that_datasource() -> None:
         assert f"Query:{field}" in bound, f"Query.{field} has no resolver on UnitOperationsDS"
     for field in sorted(MUTATION_FIELDS):
         assert f"Mutation:{field}" in bound, f"Mutation.{field} has no resolver on UnitOperationsDS"
-    assert len(bound) == 75, f"expected exactly the 75 Unit-tenant resolvers, got {sorted(bound)}"
+    assert len(bound) == 78, f"expected exactly the 78 Unit-tenant resolvers, got {sorted(bound)}"

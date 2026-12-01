@@ -17,7 +17,12 @@ jobs:
   backend:
     name: backend
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    # The unit suite is 4,301 tests with coverage instrumentation over all of src, and
+    # it has outgrown this ceiling: observed job durations on this repository run
+    # 10-15 minutes, so a run at 15 minutes was cancelled mid-pytest with no failing
+    # test behind it. The ceiling guards a hung job, not a quality bar; the pytest step
+    # below still fails the job under 100% coverage.
+    timeout-minutes: 30
     env:
       AWS_REGION: ${{ vars.AWS_REGION || 'us-east-1' }}
       AWS_DEFAULT_REGION: ${{ vars.AWS_REGION || 'us-east-1' }}

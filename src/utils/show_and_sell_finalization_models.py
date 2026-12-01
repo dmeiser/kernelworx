@@ -49,7 +49,7 @@ import uuid
 from typing import Any, Dict, List, Mapping, NoReturn, Optional, Sequence, Tuple
 
 from . import inventory_models
-from .dynamodb import tables
+from .dynamodb import batch_get_chunked, tables
 from .errors import AppError, ErrorCode
 from .mutations import wire_key, wire_value
 from .pagination import query_all_items
@@ -1682,16 +1682,20 @@ def finalization_work_snapshot_payload(row: Mapping[str, Any]) -> Dict[str, Any]
     }
 
 
-def finalization_credit_payload(row: Mapping[str, Any]) -> Dict[str, Any]:
-    """One credit as the SDL's ``ScoutSalesAllocation`` (§5.17).
+def finalization_credit_payload(row: Mapping[str, Any], version_number: int) -> Dict[str, Any]:
+    """One credit as the SDL's ``ScoutSalesAllocation`` (§5.17, §5.4.2).
 
     ``amountCents`` is read, never recomputed here — the row's own invariant is that
     base plus rounding equals total, and a read that re-added it would quietly agree
-    with a torn row instead of exposing one.
+    with a torn row instead of exposing one. ``versionNumber`` is supplied rather than
+    looked up: the credit row stores its ``finalizationId``, and the number an admin
+    report has to name lives on the version, so the caller that already holds the
+    version hands it over instead of this function reaching for a table.
     """
     return {
         ALLOCATION_ID_ATTRIBUTE: str(row[ALLOCATION_ID_ATTRIBUTE]),
         FINALIZATION_ID_ATTRIBUTE: str(row[FINALIZATION_ID_ATTRIBUTE]),
+        VERSION_NUMBER_ATTRIBUTE: normalize_version_number(version_number),
         SHOW_AND_SELL_ID_ATTRIBUTE: str(row[SHOW_AND_SELL_ID_ATTRIBUTE]),
         UNIT_CAMPAIGN_ID_ATTRIBUTE: str(row[UNIT_CAMPAIGN_ID_ATTRIBUTE]),
         CAMPAIGN_ID_ATTRIBUTE: str(row[CAMPAIGN_ID_ATTRIBUTE]),
@@ -1703,4 +1707,153 @@ def finalization_credit_payload(row: Mapping[str, Any]) -> Dict[str, Any]:
         STATUS_ATTRIBUTE: str(row[STATUS_ATTRIBUTE]),
         CREATED_AT_ATTRIBUTE: str(row[CREATED_AT_ATTRIBUTE]),
         UPDATED_AT_ATTRIBUTE: str(row[UPDATED_AT_ATTRIBUTE]),
+    }
+
+
+# --- Scoped credit reads (checklist §5.4.2, §5.4.3) --------------------------------
+#
+# The event-partition reads above answer "what did this version approve". These two
+# answer the two questions no event partition can: "what credit does this Unit Campaign
+# hold across every event it finalized" (the admin's raw credit dataset) and "what
+# credit does this Scout Campaign hold" (the participant's own rows). Discovery is the
+# GSI the wave-1 table already declares for exactly this use (§6.4:
+# ``unitCampaignId-status-index`` and ``campaignId-status-index``, the latter named for
+# approved credit history); authority is the base table, read back per key (SEC-06), so
+# a row the index still projects under a status it has left is never answered — and the
+# status a caller filtered on is applied to that consistent answer, never to the index's.
+
+CREDIT_UNIT_CAMPAIGN_INDEX = "unitCampaignId-status-index"
+CREDIT_CAMPAIGN_INDEX = "campaignId-status-index"
+
+
+def _credit_candidates(index: str, scope_attribute: str, scope_id: str) -> List[Tuple[str, str, str]]:
+    """The ``(showAndSellId, finalizationId, profileId)`` triples this scope's index projects.
+
+    Every status is queried, not only the one asked for: an index that lags a reopen
+    would otherwise hide a row whose status just moved, and the filter belongs on the
+    consistent answer. The entity-type check drops the other families sharing these
+    indexes — We Owe obligations carry a ``status`` too.
+    """
+    triples: set[Tuple[str, str, str]] = set()
+    for state in sorted(ALLOCATION_STATUSES):
+        rows = query_all_items(
+            tables.show_and_sells,
+            {
+                "IndexName": index,
+                "KeyConditionExpression": "#scope = :scope AND #status = :status",
+                "ExpressionAttributeNames": {"#scope": scope_attribute, "#status": STATUS_ATTRIBUTE},
+                "ExpressionAttributeValues": {":scope": scope_id, ":status": state},
+            },
+        )
+        for row in rows:
+            if row.get("entityType") != CREDIT_ENTITY_TYPE:
+                continue
+            event_id = str(row.get(SHOW_AND_SELL_ID_ATTRIBUTE) or "")
+            finalization = str(row.get(FINALIZATION_ID_ATTRIBUTE) or "")
+            profile = str(row.get(PROFILE_ID_ATTRIBUTE) or "")
+            if event_id and finalization and profile:
+                triples.add((event_id, finalization, profile))
+    return sorted(triples)
+
+
+def _scoped_credit_rows(index: str, scope_attribute: str, scope_id: str, status: Optional[str]) -> List[Dict[str, Any]]:
+    """This scope's credit rows, each read back consistently, optionally one status.
+
+    Ordered by ``(showAndSellId, finalizationId, profileId)`` — the row's own identity —
+    so two pages of one list never disagree about where the cut falls, and a caller
+    paging to the end can reconcile the rows against the scoped total and land on the
+    same number either way (DM-AC-08).
+    """
+    candidates = _credit_candidates(index, scope_attribute, scope_id)
+    rows: List[Dict[str, Any]] = []
+    batch_get_chunked(
+        tables.show_and_sells.table_name,
+        [credit_key(event_id, finalization, profile) for event_id, finalization, profile in candidates],
+        rows.append,
+        consistent_read=True,
+    )
+    return _credit_rows_at_status(rows, status)
+
+
+def _credit_rows_at_status(rows: List[Dict[str, Any]], status: Optional[str]) -> List[Dict[str, Any]]:
+    """The credit rows among these, at one status when a status was asked for."""
+    wanted = None if status is None else normalize_allocation_status(status)
+    credited = [row for row in rows if row.get("entityType") == CREDIT_ENTITY_TYPE and _at_status(row, wanted)]
+    return sorted(credited, key=_credit_identity)
+
+
+def _at_status(row: Mapping[str, Any], wanted: Optional[str]) -> bool:
+    """Whether this row carries the status asked for, when one was asked for."""
+    return wanted is None or str(row.get(STATUS_ATTRIBUTE) or "") == wanted
+
+
+def _credit_identity(row: Mapping[str, Any]) -> Tuple[str, str, str]:
+    return (
+        str(row.get(SHOW_AND_SELL_ID_ATTRIBUTE) or ""),
+        str(row.get(FINALIZATION_ID_ATTRIBUTE) or ""),
+        str(row.get(PROFILE_ID_ATTRIBUTE) or ""),
+    )
+
+
+def unit_campaign_credit_rows(unit_campaign_id: str, status: Optional[str] = None) -> List[Dict[str, Any]]:
+    """Every credit row this Unit Campaign's finalizations approved (§5.4.2)."""
+    return _scoped_credit_rows(CREDIT_UNIT_CAMPAIGN_INDEX, UNIT_CAMPAIGN_ID_ATTRIBUTE, unit_campaign_id, status)
+
+
+def campaign_credit_rows(campaign_id: str, status: Optional[str] = None) -> List[Dict[str, Any]]:
+    """Every credit row this Scout Campaign holds, across Unit Campaigns (§5.4.3)."""
+    return _scoped_credit_rows(CREDIT_CAMPAIGN_INDEX, CAMPAIGN_ID_ATTRIBUTE, campaign_id, status)
+
+
+def participant_credit_payload(row: Mapping[str, Any], event_version: int) -> Dict[str, Any]:
+    """One credit as the SDL's participant projection ``ParticipantSalesCredit`` (§5.4.3).
+
+    The projection is a field allowlist, not a filter over the admin payload: there is
+    no ``finalizationId`` here, no actor, no cash, no return line, no buyer, and no way
+    to name the version the row came from, because a Scout answering "what did I earn"
+    must not be handed the administrative record that also answers what everyone else
+    earned and who approved it. ``creditState`` is the row's status under the
+    participant's own name — APPROVED, or SUSPENDED by a reopen that is still open —
+    and ``eventVersion`` is the event version that credit was approved against, so the
+    browser can tell a stale row from a current one without reading the event.
+    """
+    return {
+        SHOW_AND_SELL_ID_ATTRIBUTE: str(row[SHOW_AND_SELL_ID_ATTRIBUTE]),
+        UNIT_CAMPAIGN_ID_ATTRIBUTE: str(row[UNIT_CAMPAIGN_ID_ATTRIBUTE]),
+        CAMPAIGN_ID_ATTRIBUTE: str(row[CAMPAIGN_ID_ATTRIBUTE]),
+        PROFILE_ID_ATTRIBUTE: str(row[PROFILE_ID_ATTRIBUTE]),
+        ACTUAL_MINUTES_ATTRIBUTE: _whole(row[ACTUAL_MINUTES_ATTRIBUTE]),
+        AMOUNT_CENTS_ATTRIBUTE: _whole(row[AMOUNT_CENTS_ATTRIBUTE]),
+        "creditState": str(row[STATUS_ATTRIBUTE]),
+        "eventVersion": event_version,
+        UPDATED_AT_ATTRIBUTE: str(row[UPDATED_AT_ATTRIBUTE]),
+    }
+
+
+def pending_allocation_payload(
+    *,
+    show_and_sell_id: str,
+    unit_campaign_id: str,
+    campaign_id: str,
+    profile_id: str,
+    pending_amount_cents: int,
+    event_version: int,
+    computed_at: str,
+) -> Dict[str, Any]:
+    """One Scout's pending credit as the SDL's ``ParticipantPendingAllocation`` (§5.4.4).
+
+    Three numbers and the identity they belong to. The event's pool, its expected cash,
+    its return lines, its issues, and every other Scout's share stay in the admin
+    preview: a participant seeing a pending figure must not be able to derive the whole
+    pool from it, and §5.17 keeps pending out of storage entirely, which is why this is
+    built from the preview answer on the way out rather than read from a row.
+    """
+    return {
+        SHOW_AND_SELL_ID_ATTRIBUTE: show_and_sell_id,
+        UNIT_CAMPAIGN_ID_ATTRIBUTE: unit_campaign_id,
+        CAMPAIGN_ID_ATTRIBUTE: campaign_id,
+        PROFILE_ID_ATTRIBUTE: profile_id,
+        "pendingAmountCents": pending_amount_cents,
+        "eventVersion": event_version,
+        "computedAt": computed_at,
     }

@@ -187,6 +187,9 @@ FINALIZATION_SALE_SNAPSHOTS_FIELD = "showAndSellFinalizationSaleSnapshots"
 FINALIZATION_WORK_SNAPSHOTS_FIELD = "showAndSellFinalizationWorkSnapshots"
 FINALIZATION_RETURN_LINES_FIELD = "showAndSellFinalizationReturnLines"
 FINALIZATION_CREDITS_FIELD = "showAndSellFinalizationCredits"
+UNIT_CAMPAIGN_CREDIT_ALLOCATIONS_FIELD = "unitCampaignCreditAllocations"
+SCOUT_CAMPAIGN_CREDIT_ALLOCATIONS_FIELD = "scoutCampaignCreditAllocations"
+SCOUT_CAMPAIGN_PENDING_ALLOCATIONS_FIELD = "scoutCampaignPendingAllocations"
 SHOW_AND_SELL_SIGNUPS_FIELD = "showAndSellSignups"
 MY_COMMITMENTS_FIELD = "myScoutCommitments"
 SIGNUP_CALENDAR_FIELD = "showAndSellSignupCalendarData"
@@ -6740,7 +6743,7 @@ def _show_and_sell_finalization_preview(event: Dict[str, Any], caller_id: str) -
     return _finalization_preview_for_row(_event_admin_guard(event, caller_id))
 
 
-def _finalization_preview_for_row(event_row: Dict[str, Any]) -> Dict[str, Any]:
+def _finalization_preview_for_row(event_row: Dict[str, Any], *, with_returns: bool = True) -> Dict[str, Any]:
     """The whole pending finalization picture — computed, never approved (§5.1.2).
 
     One answer over the whole event (SPLIT-02): the pool is every ACTIVE sale's total,
@@ -6770,7 +6773,11 @@ def _finalization_preview_for_row(event_row: Dict[str, Any]) -> Dict[str, Any]:
     and a stored draft that went stale — an ineligible name (``ROUNDING_PARTICIPANT_
     INELIGIBLE``) or an over-sum (``ROUNDING_OVERSUM``) — is reported rather than
     silently trimmed, because a preview that hides a broken draft promises an
-    approval that will then be refused.
+    approval that will then be refused; and on a reopened event, a product whose sales
+    outgrew the target the Kernel saved is reported (``RETURN_TARGET_BELOW_SALES``) with
+    the other products' counts still answered, because the screen that found the shortage
+    is the screen that can raise the target (§5.11). Approval itself still refuses — it
+    calls the same targets and raises there (§5.2).
     """
     event_id = str(event_row[show_and_sell_models.SHOW_AND_SELL_ID_ATTRIBUTE])
     state = _preview_state_guard(event_row)
@@ -6803,8 +6810,8 @@ def _finalization_preview_for_row(event_row: Dict[str, Any]) -> Dict[str, Any]:
         for key, value in dict(event_row.get(show_and_sell_models.ROUNDING_DRAFT_ATTRIBUTE) or {}).items()
     }
     base_allocations, applied_draft = _preview_base_allocations(shares, campaign_by_profile, minutes_by_profile, draft)
-    issues = _preview_issues(state, whole_pool, shares, draft, applied_draft, unassigned)
-    return_lines = _preview_return_lines(event_row)
+    return_lines, return_issues = _preview_return_lines(event_row, state, active_sales, with_returns=with_returns)
+    issues = _preview_issues(state, whole_pool, shares, draft, applied_draft, unassigned, return_issues)
     return {
         "wholePoolCents": whole_pool,
         "baseAllocations": base_allocations,
@@ -6885,9 +6892,10 @@ def _preview_issues(
     draft: Dict[str, int],
     applied_draft: int,
     unassigned: int,
+    return_issues: Sequence[Dict[str, Any]] = (),
 ) -> List[Dict[str, Any]]:
     """The named blockers to approval, ordered — reported, never silently trimmed."""
-    issues: List[Dict[str, Any]] = []
+    issues: List[Dict[str, Any]] = list(return_issues)
     if state not in (show_and_sell_models.STATUS_ENDED, show_and_sell_models.STATUS_REOPENED):
         issues.append(
             {
@@ -6934,8 +6942,43 @@ def _preview_issues(
     return issues
 
 
-def _preview_return_lines(event_row: Dict[str, Any]) -> List[Dict[str, Any]]:
-    """Expected returns from the event's own OPEN allocations, ordered by product."""
+def _preview_return_lines(
+    event_row: Dict[str, Any],
+    state: str,
+    active_sales: Sequence[Mapping[str, Any]],
+    *,
+    with_returns: bool = True,
+) -> Tuple[List[Dict[str, Any]], List[Dict[str, Any]]]:
+    """The return counts approval will demand, plus whatever it cannot answer yet.
+
+    The answer is ``(lines, blockers)``, and a blocked product is named as a blocker
+    rather than raised: a picture that refuses outright hides the pool, the shares and
+    the cash the Kernel needs in order to fix it, and it makes the settlement readable by
+    anyone who merely asks what the event looks like. ``with_returns=False`` skips the
+    settlement entirely — the participant pending read needs the shares, not the boxes,
+    and running admin settlement there would put admin inventory facts in front of a Scout
+    who never asked for them (§5.4.4, DATA-Q-04A).
+
+    A preview whose return lines do not match what ``finalizeShowAndSell`` will require
+    is a form that cannot be filled in: the Kernel counts the products the preview names,
+    sends exactly those, and is refused ``RETURN_INPUT_INCOMPLETE`` for the ones the
+    preview never mentioned. So the two answer through the same rules.
+
+    - **An in-progress or ended event** answers from its OPEN allocations — the only rows
+      a first approval releases, read through ``productIds`` rather than the index
+      (SEC-06).
+    - **A reopened event** answers for *every* product of the new version, because a
+      re-approval demands a count for each of them (§8.7). Its allocation rows are
+      already ``RELEASED``, the target a product holds is the draft target saved while
+      the event was open again, and the quantity that sold lives in the sale rows this
+      version approves, not in the allocation row the retired version settled. A product
+      that joined while reopened has no allocation row at all, and it still needs a box
+      count.
+    """
+    if not with_returns:
+        return [], []
+    if state == show_and_sell_models.STATUS_REOPENED:
+        return _re_finalization_preview_returns(event_row, active_sales)
     return_lines: List[Dict[str, Any]] = []
     for row in show_and_sell_models.event_allocations(event_row):
         if str(row.get(inventory_models.STATUS_ATTRIBUTE)) != inventory_models.ALLOCATION_OPEN:
@@ -6951,7 +6994,60 @@ def _preview_return_lines(event_row: Dict[str, Any]) -> List[Dict[str, Any]]:
             }
         )
     return_lines.sort(key=lambda line: line["productId"])
-    return return_lines
+    return return_lines, []
+
+
+def _re_finalization_preview_returns(
+    event_row: Dict[str, Any], active_sales: Sequence[Mapping[str, Any]]
+) -> Tuple[List[Dict[str, Any]], List[Dict[str, Any]]]:
+    """One return line per product of the new version, on the targets that version publishes.
+
+    The same ``_re_finalization_targets`` the plan calls, so the numbers the Kernel sees
+    before approving are the numbers the plan settles with afterwards — and a sale set that
+    outgrows a product's published target is reported as the blocker approval will refuse on,
+    with the rest of the picture still answered. The refusal stays a refusal where it belongs:
+    ``finalizeShowAndSell`` calls the same targets and raises there (§5.2), so the preview
+    cannot describe an approval the books will not take.
+    """
+    event_id = str(event_row[show_and_sell_models.SHOW_AND_SELL_ID_ATTRIBUTE])
+    campaign_id = str(event_row[show_and_sell_models.UNIT_CAMPAIGN_ID_ATTRIBUTE])
+    product_ids = show_and_sell_models.normalize_product_ids(event_row.get(show_and_sell_models.PRODUCT_IDS_ATTRIBUTE))
+    sold_by_product = _sold_qty_by_product(active_sales)
+    draft_targets = event_row.get(show_and_sell_models.ALLOCATION_DRAFT_ATTRIBUTE) or {}
+    sections = inventory_models.campaign_product_sections(campaign_id, product_ids)
+    return_lines: List[Dict[str, Any]] = []
+    blockers: List[Dict[str, Any]] = []
+    for product_id in product_ids:
+        allocation = _event_allocation_row(sections[product_id]["allocations"], event_id)
+        sold = sold_by_product.get(product_id, 0)
+        try:
+            allocated, expected = _re_finalization_targets(product_id, event_id, allocation, draft_targets, sold)
+        except AppError as shortage:
+            blockers.append(_return_settlement_blocker(product_id, shortage))
+            continue
+        return_lines.append(
+            {"productId": product_id, "allocatedQty": allocated, "soldQty": sold, "expectedQty": int(expected)}
+        )
+    return_lines.sort(key=lambda line: line["productId"])
+    blockers.sort(key=lambda issue: str(issue.get("productId") or ""))
+    return return_lines, blockers
+
+
+def _return_settlement_blocker(product_id: str, shortage: "AppErrorType") -> Dict[str, Any]:
+    """The one product approval cannot settle yet, as a named blocker on the picture.
+
+    The sentence is approval's own — the Kernel who has to fix it needs to know which
+    product is short and by what — attached to ``returnLines`` and to that product, and
+    kept out of every read that is not the admin's (§5.11). The other products still get
+    their counts: a picture that hides the whole form over one short product cannot be
+    corrected from the screen that found the problem.
+    """
+    return {
+        "code": "RETURN_TARGET_BELOW_SALES",
+        "field": "returnLines",
+        "message": f"{shortage.message}; raise the allocation target or correct the sale before approval",
+        "productId": product_id,
+    }
 
 
 def _update_rounding_draft(event: Dict[str, Any], caller_id: str) -> Dict[str, Any]:
@@ -8218,12 +8314,39 @@ def _finalization_answer(
     return {
         "event": show_and_sell_models.event_admin_payload(event_row),
         "finalization": fm.finalization_detail_payload(row),
-        "scoutAllocations": [fm.finalization_credit_payload(credit) for credit in credits],
+        "scoutAllocations": [
+            fm.finalization_credit_payload(credit, int(row[fm.VERSION_NUMBER_ATTRIBUTE])) for credit in credits
+        ],
         "inventoryPositions": [
             _position_payload(campaign_id, product_id, sections[product_id]) for product_id in product_ids
         ],
         "warnings": warnings,
     }
+
+
+def _answer_with_version_number(answer: Dict[str, Any]) -> Dict[str, Any]:
+    """Fill the version number into credit rows a marker written before the field never carried.
+
+    ``ScoutSalesAllocation.versionNumber`` arrived after the first approvals committed, and a
+    completed marker stores the first answer verbatim — replaying that text is the whole
+    idempotency contract (§6.1), so the stored answer is never re-read from live rows. A retry
+    that selects the new field would then be refused by the schema for a write that already
+    committed. The number is not a fresh fact and not a re-read: it is the stored answer's own
+    ``finalization.versionNumber``, the version that approved the credit rows that same answer
+    already carries. Everything else in the stored answer comes back exactly as it was written.
+    """
+    finalization = answer.get("finalization")
+    rows = answer.get("scoutAllocations")
+    if not isinstance(finalization, dict) or not isinstance(rows, list):
+        return answer
+    number = finalization.get(show_and_sell_finalization_models.VERSION_NUMBER_ATTRIBUTE)
+    if not isinstance(number, int):
+        return answer
+    enriched = dict(answer)
+    enriched["scoutAllocations"] = [
+        row if not isinstance(row, dict) or "versionNumber" in row else {**row, "versionNumber": number} for row in rows
+    ]
+    return enriched
 
 
 def _load_finalization_answer(stored_id: str) -> Dict[str, Any]:
@@ -8626,7 +8749,7 @@ def _finalize_show_and_sell(event: Dict[str, Any], caller_id: str) -> Dict[str, 
     result_id = f"{event_id}:{show_and_sell_finalization_models.new_finalization_id()}"
     replayed = _replay(runner, keys, fingerprint, FINALIZE_SHOW_AND_SELL_FIELD, _load_finalization_answer)
     if replayed is not None:
-        return replayed
+        return _answer_with_version_number(replayed)
 
     _require_read_version(event_row, expected_version)
     state = show_and_sell_models.derive_event_status(event_row)
@@ -8746,7 +8869,7 @@ def _finalize_show_and_sell(event: Dict[str, Any], caller_id: str) -> Dict[str, 
         # An identical request won the marker race between this handler's replay
         # check and the transaction. The runner already holds that request's
         # answer; this plan never committed and its generated id names no row.
-        return dict(committed_result)
+        return _answer_with_version_number(dict(committed_result))
     answer = build_result()
     log.info(
         "Show & Sell finalized",
@@ -8824,7 +8947,9 @@ def _reopen_answer(
     return {
         "event": show_and_sell_models.event_admin_payload(event_row),
         "finalization": fm.finalization_detail_payload(row),
-        "scoutAllocations": [fm.finalization_credit_payload(credit) for credit in credits],
+        "scoutAllocations": [
+            fm.finalization_credit_payload(credit, int(row[fm.VERSION_NUMBER_ATTRIBUTE])) for credit in credits
+        ],
     }
 
 
@@ -8876,7 +9001,7 @@ def _reopen_show_and_sell(event: Dict[str, Any], caller_id: str) -> Dict[str, An
     result_id = f"{event_id}:{approved_id}"
     replayed = _replay(runner, keys, fingerprint, REOPEN_SHOW_AND_SELL_FIELD, _load_reopen_answer)
     if replayed is not None:
-        return replayed
+        return _answer_with_version_number(replayed)
 
     _require_read_version(event_row, expected_version)
     state = show_and_sell_models.derive_event_status(event_row)
@@ -8956,7 +9081,7 @@ def _reopen_show_and_sell(event: Dict[str, Any], caller_id: str) -> Dict[str, An
         result_payload=build_result,
     )
     if not isinstance(committed_result, str):
-        return dict(committed_result)
+        return _answer_with_version_number(dict(committed_result))
     answer = build_result()
     get_logger(__name__).info(
         "Show & Sell reopened",
@@ -9093,15 +9218,413 @@ def _show_and_sell_finalization_return_lines(event: Dict[str, Any], caller_id: s
 
 
 def _show_and_sell_finalization_credits(event: Dict[str, Any], caller_id: str) -> Dict[str, Any]:
-    """The version's credit rows (§5.17) — amounts with the version's own status, never a live re-derivation."""
+    """The version's credit rows (§5.17) — amounts with the version's own status, never a live re-derivation.
+
+    The version number is asked for per row through the page's cache rather than looked up
+    before the page runs: the child-page gate is what answers an id that names nothing, and
+    reading the version row first would answer that gate's question with a different error.
+    """
+    versions: Dict[str, int] = {}
     return _finalization_child_page(
         event,
         caller_id,
         field=FINALIZATION_CREDITS_FIELD,
         load_rows=show_and_sell_finalization_models.finalization_credit_rows,
-        payload=show_and_sell_finalization_models.finalization_credit_payload,
+        payload=lambda row: show_and_sell_finalization_models.finalization_credit_payload(
+            row, _credit_version_number(row, versions)
+        ),
         sort_key=lambda row: str(row[show_and_sell_finalization_models.PROFILE_ID_ATTRIBUTE]),
     )
+
+
+def _finalization_version_number(event_id: str, finalization_id: str) -> int:
+    """Which approval produced this version, for a read that must name it (§5.4.2).
+
+    A credit row carries ``finalizationId`` and never the version number: the number
+    belongs to the version, and a report that guessed it from a row's order would be
+    wrong the first time a reopen produced two versions.
+    """
+    record = show_and_sell_finalization_models.read_finalization(event_id, finalization_id)
+    if record is None:
+        raise AppError(ErrorCode.NOT_FOUND, "Show & Sell finalization not found")
+    return int(record[show_and_sell_finalization_models.VERSION_NUMBER_ATTRIBUTE])
+
+
+# --- Credit projections across scopes (§5.4.2-§5.4.4) ------------------------------
+
+#: The four optional filters of ``unitCampaignCreditAllocations``, in cursor-scope order.
+_CREDIT_FILTER_ORDER: Tuple[str, ...] = ("campaignId", "profileId", "status", "showAndSellId")
+
+
+def _credit_allocation_filters(event: Dict[str, Any]) -> Dict[str, Any]:
+    """Read ``unitCampaignCreditAllocations``' optional filters, each normalized once.
+
+    An empty string is not "no filter": a blank filter is refused the same way a blank
+    id is refused everywhere else, so a form field that cleared itself cannot silently
+    widen a scoped report to the whole campaign.
+    """
+    raw = {name: _optional_argument(event, name) for name in _CREDIT_FILTER_ORDER}
+    filters: Dict[str, Any] = {}
+    for name in ("campaignId", "profileId", "showAndSellId"):
+        value = raw[name]
+        filters[name] = (
+            None
+            if value is None
+            else (
+                show_and_sell_models.normalize_event_id(value)
+                if name == "showAndSellId"
+                else inventory_models.normalize_inventory_id(value, name)
+            )
+        )
+    filters["status"] = (
+        None
+        if raw["status"] is None
+        else show_and_sell_finalization_models.normalize_allocation_status(raw["status"], "status")
+    )
+    return filters
+
+
+def _unit_campaign_credit_allocations(event: Dict[str, Any], caller_id: str) -> Dict[str, Any]:
+    """Every credit row this Unit Campaign's finalizations approved, raw and paginated (§5.4.2).
+
+    This is the admin's raw credit dataset — finalization, event, Scout, base share,
+    Kernel rounding, total, minutes, status, and the version chain each row belongs to.
+    No seller summary, no per-Scout total, no "credit by campaign" rollup is computed
+    here: §9 and DATA-Q-02 put that arithmetic in the browser over exactly these rows,
+    so the browser's seller report and the admin's own credit screen cannot drift apart
+    by deriving the same number twice, and a saved report keeps reconciling after the
+    campaign's credit moves. The pending picture is deliberately absent — a Scout's
+    not-yet-approved share comes from ``showAndSellFinalizationPreview`` and nowhere
+    near an approved history (SPLIT-06), which is what "pending preview separation" means
+    at this surface: an APPROVED/SUSPENDED/SUPERSEDED row set only, never a computed row.
+
+    Tenancy is the Unit Campaign the caller administers, taken from the campaign row
+    itself (AUTH-U): a ``showAndSellId`` or ``profileId`` filter narrows the answer, it
+    never opens a door. Every filter is part of the cursor scope, so a cursor from a
+    one-Scout page cannot walk the campaign's whole credit set (PAGE-01).
+    """
+    campaign = _campaign_admin_guard(event, caller_id, "unitCampaignId")
+    unit_campaign_id = str(campaign["unitCampaignId"])
+    filters = _credit_allocation_filters(event)
+    rows = show_and_sell_finalization_models.unit_campaign_credit_rows(unit_campaign_id, status=filters["status"])
+    rows = [
+        row
+        for row in rows
+        if all(
+            filters[name] is None or str(row.get(name) or "") == str(filters[name])
+            for name in ("campaignId", "profileId", "showAndSellId")
+        )
+    ]
+    token = "#".join("" if filters[name] is None else str(filters[name]) for name in _CREDIT_FILTER_ORDER)
+    page = dict(
+        paginate_page(
+            rows, f"{UNIT_CAMPAIGN_CREDIT_ALLOCATIONS_FIELD}#{unit_campaign_id}#{token}", _page_argument(event)
+        )
+    )
+    versions: Dict[str, int] = {}
+    page["items"] = [
+        show_and_sell_finalization_models.finalization_credit_payload(row, _credit_version_number(row, versions))
+        for row in page["items"]
+    ]
+    return page
+
+
+def _credit_version_number(row: Mapping[str, Any], cache: Dict[str, int]) -> int:
+    """The version number behind one credit row, read once per version per page.
+
+    A page of credit rows spans the versions that produced it, so the version is looked
+    up by ``finalizationId`` and reused: an admin walking a hundred Scouts across ten
+    approvals pays for ten version reads, not a hundred.
+    """
+    finalization_id = str(row[show_and_sell_finalization_models.FINALIZATION_ID_ATTRIBUTE])
+    if finalization_id not in cache:
+        cache[finalization_id] = _finalization_version_number(
+            str(row[show_and_sell_finalization_models.SHOW_AND_SELL_ID_ATTRIBUTE]), finalization_id
+        )
+    return cache[finalization_id]
+
+
+def _scout_campaign_read_scope(event: Dict[str, Any], caller_id: str) -> Tuple[str, Optional[str], Optional[set[str]]]:
+    """Resolve who may read this Scout Campaign's credit, and over what scope (§5.4.3, §5.4.4).
+
+    Two doors, the same two the other participant-scoped reads use, and only one has to
+    open:
+
+    - the participant door: the caller holds READ on the profile the credit belongs to —
+      ownership or a share — so the answer is filtered to the profiles they may read,
+      which is what keeps another Scout's allocation out of the answer;
+    - the admin door: a Unit Admin of the campaign addressed, and only when the request
+      names that Unit Campaign. Naming a scope is the admin's authorization at a
+      participant-shaped surface, so an admin call with no ``unitCampaignId`` is refused
+      rather than answered across every Unit the admin happens to hold — the endpoint is
+      never a window onto another Unit's money (AUTH-U).
+
+    The candidate profiles come from this Scout Campaign's own membership rows, never
+    from a ``profileId`` the caller typed, and the profile check is evaluated per request
+    — a share that was revoked stops answering the day its share row is gone, because
+    nothing about this read is cached across requests.
+    """
+    campaign_id = inventory_models.normalize_inventory_id(_query_argument(event, "campaignId"), "campaignId")
+    raw_unit_campaign = _optional_argument(event, "unitCampaignId")
+    unit_campaign_id = (
+        None
+        if raw_unit_campaign is None
+        else inventory_models.normalize_inventory_id(raw_unit_campaign, "unitCampaignId")
+    )
+    if unit_campaign_id is None:
+        accessible = _campaign_roster_access(campaign_id, caller_id)
+        if not accessible:
+            raise AppError(
+                ErrorCode.FORBIDDEN,
+                "a Unit Admin must name the unitCampaignId it is reading this credit for.",
+                details={"subcode": "SCOPE_REQUIRED", "campaignId": campaign_id},
+            )
+        return campaign_id, None, accessible
+    campaign = dict(unit_campaign_models.load_unit_campaign_or_not_found(unit_campaign_id))
+    if unit_auth.is_unit_admin(caller_id, str(campaign["unitId"])):
+        return campaign_id, unit_campaign_id, None
+    accessible = _campaign_roster_access(campaign_id, caller_id, within_unit_campaign=unit_campaign_id)
+    if not accessible:
+        # The named scope is not the caller's to read, and the answer is exactly the one a
+        # scope that does not exist gets — same code, same sentence, no detail that only
+        # one of the two paths could produce. A caller with membership somewhere else in
+        # this Scout Campaign is not authorized here: access to one Unit Campaign's credit
+        # is not a window onto another Unit's money, and an empty page would say "no credit
+        # in this scope" — a different fact than "you may not read this one" (AUTH-U-02/05).
+        raise AppError(
+            ErrorCode.NOT_FOUND,
+            "Unit Campaign not found",
+            details={"subcode": "SCOPE_NOT_AUTHORIZED", "unitCampaignId": unit_campaign_id},
+        )
+    return campaign_id, unit_campaign_id, accessible
+
+
+def _campaign_roster_access(
+    campaign_id: str, caller_id: str, *, within_unit_campaign: Optional[str] = None
+) -> set[str]:
+    """Which of this Scout Campaign's profiles the caller may read, in one scope if named.
+
+    The profiles come from the roster, never from a ``profileId`` the caller typed, and a
+    REMOVED membership counts: the credit a Scout earned while they were in the campaign
+    stays theirs after they leave, and the profile's own access grant — not the
+    membership — is what expires (§5.4.3). Naming a Unit Campaign narrows the roster to
+    that scope before any operational row is read, so an unrelated scope is refused rather
+    than answered with an empty page or somebody else's previews.
+    """
+    roster = unit_campaign_models.list_memberships_for_campaign(campaign_id)
+    profile_ids = sorted(
+        {
+            str(row["profileId"])
+            for row in roster
+            if within_unit_campaign is None or str(row.get("unitCampaignId") or "") == within_unit_campaign
+        }
+    )
+    return batch_check_profile_access(caller_id, profile_ids, "READ") if profile_ids else set()
+
+
+def _credit_event_version(row: Mapping[str, Any], cache: Dict[Tuple[str, str], int]) -> int:
+    """The event version a credit row was approved against, read once per version.
+
+    The participant projection carries no ``finalizationId``, so the version it needs is
+    the event's own — ``sourceEventVersion`` from the finalization row, which is the
+    number the browser already holds from the event read and can therefore match. The
+    cache is per request: one finalization row per (event, version) rather than one per
+    Scout credited under it.
+    """
+    key = (
+        str(row[show_and_sell_finalization_models.SHOW_AND_SELL_ID_ATTRIBUTE]),
+        str(row[show_and_sell_finalization_models.FINALIZATION_ID_ATTRIBUTE]),
+    )
+    if key not in cache:
+        finalization = show_and_sell_finalization_models.read_finalization(key[0], key[1])
+        cache[key] = (
+            0
+            if finalization is None
+            else int(finalization[show_and_sell_finalization_models.SOURCE_EVENT_VERSION_ATTRIBUTE])
+        )
+    return cache[key]
+
+
+#: The credit states a Scout may ask about. Superseded credit is not a participant
+#: state: it is the record of an approval this Scout no longer holds, and it is read
+#: through the event's version history, where the version that retired it is named
+#: beside it (§5.4.3). A participant read that answered it would hand back a credit the
+#: browser cannot tell apart from a live one.
+_PARTICIPANT_CREDIT_STATES: Tuple[str, ...] = (
+    show_and_sell_finalization_models.ALLOCATION_STATUS_APPROVED,
+    show_and_sell_finalization_models.ALLOCATION_STATUS_SUSPENDED,
+)
+
+
+def _credit_state_argument(event: Dict[str, Any]) -> Optional[str]:
+    """The ``creditState`` filter a participant read accepts: approved or suspended only."""
+    raw_state = _optional_argument(event, "creditState")
+    if raw_state is None:
+        return None
+    state = str(show_and_sell_finalization_models.normalize_allocation_status(raw_state, "creditState"))
+    if state not in _PARTICIPANT_CREDIT_STATES:
+        raise AppError(
+            ErrorCode.INVALID_INPUT,
+            "creditState must be APPROVED or SUSPENDED; a superseded version is read from the event's history",
+            details={"subcode": "CREDIT_STATE_NOT_VISIBLE", "creditState": state},
+        )
+    return state
+
+
+def _credit_rows_in_scope(
+    rows: List[Dict[str, Any]], unit_campaign_id: Optional[str], profiles: Optional[set[str]]
+) -> List[Dict[str, Any]]:
+    """Narrow credit rows to the named Unit Campaign and to the caller's own profiles.
+
+    A Scout Campaign whose credit spans Unit Campaigns answers each scope on its own, and
+    a participant caller sees only the rows under their own profile — never another
+    Scout's, and never one merged total across scopes (§5.4.3, DATA-Q-04).
+    """
+    return [row for row in rows if _credit_row_in_scope(row, unit_campaign_id, profiles)]
+
+
+def _credit_row_in_scope(row: Dict[str, Any], unit_campaign_id: Optional[str], profiles: Optional[set[str]]) -> bool:
+    scoped = show_and_sell_finalization_models.UNIT_CAMPAIGN_ID_ATTRIBUTE
+    if str(row.get(show_and_sell_finalization_models.STATUS_ATTRIBUTE) or "") not in _PARTICIPANT_CREDIT_STATES:
+        return False
+    if unit_campaign_id is not None and str(row.get(scoped) or "") != unit_campaign_id:
+        return False
+    profile = str(row.get(show_and_sell_finalization_models.PROFILE_ID_ATTRIBUTE) or "")
+    return profiles is None or profile in profiles
+
+
+def _scout_campaign_credit_allocations(event: Dict[str, Any], caller_id: str) -> Dict[str, Any]:
+    """This Scout Campaign's own approved and suspended credit, participant-shaped (§5.4.3).
+
+    The row set is the Scout's: no other Scout's allocation is in the answer for a
+    participant caller, and the payload is an allowlist rather than a trimmed copy of the
+    admin type — no ``finalizationId``, no actor, no cash reconciliation, no return line,
+    no buyer. A Scout answering "what did I earn, and is it still standing" needs the
+    amount, the minutes it was measured against, whether a reopen has it suspended, and
+    the event version it was approved against so a stale screen says so; everything else
+    on the credit row belongs to the Unit's books (DATA-Q-04).
+
+    Two Scout Campaigns' credit stays two answers: rows are read per ``campaignId``, and
+    a caller spanning Unit Campaigns gets each scope's rows independently, never one
+    merged total. The scoped ``ScoutCampaignShowAndSellTotal`` is what answers a current
+    approved total in one Unit Campaign (§5.18); this read is the detail that total
+    reconciles against, and it is deliberately not that total.
+    """
+    campaign_id, unit_campaign_id, profiles = _scout_campaign_read_scope(event, caller_id)
+    status = _credit_state_argument(event)
+    rows = _credit_rows_in_scope(
+        show_and_sell_finalization_models.campaign_credit_rows(campaign_id, status=status), unit_campaign_id, profiles
+    )
+    token = f"{unit_campaign_id or ''}#{status or ''}"
+    page = dict(
+        paginate_page(
+            rows,
+            f"{SCOUT_CAMPAIGN_CREDIT_ALLOCATIONS_FIELD}#{campaign_id}#{token}",
+            _page_argument(event),
+        )
+    )
+    versions: Dict[Tuple[str, str], int] = {}
+    page["items"] = [
+        show_and_sell_finalization_models.participant_credit_payload(row, _credit_event_version(row, versions))
+        for row in page["items"]
+    ]
+    return page
+
+
+def _pending_event_rows(unit_campaign_id: str) -> List[Dict[str, Any]]:
+    """This campaign's events whose credit is still pending, soonest first.
+
+    FINALIZED and CANCELLED are excluded because those are exactly the two states with no
+    pending answer to give: a finalized event's credit is approved and lives in the credit
+    rows, and a cancelled event never had a pool. Re-finalization moves an event back to
+    FINALIZED, which is what removes its stale pending rows on the next read without any
+    row to delete — pending was never stored (§5.17), so it cannot go stale in storage.
+    """
+    return [
+        row
+        for row in show_and_sell_models.list_campaign_events(unit_campaign_id)
+        if str(show_and_sell_models.derive_event_status(row))
+        not in (show_and_sell_models.STATUS_FINALIZED, show_and_sell_models.STATUS_CANCELLED)
+    ]
+
+
+def _pending_rows_for_scope(
+    unit_campaign_id: str, campaign_id: str, profiles: Optional[set[str]], computed_at: str
+) -> List[Dict[str, Any]]:
+    """The pending share rows for one Unit Campaign, computed from the preview answer.
+
+    The preview is the only source: it is the same picture the admin's finalization screen
+    shows, so the Scout's pending figure and the admin's pending figure cannot disagree,
+    and the participant payload takes three fields out of it — the share, the event
+    version it was computed against, and when it was computed. The pool, the cash, the
+    return lines, the blockers, and the other Scouts' shares stay behind it. The return
+    settlement is not run at all here: it is the admin's inventory arithmetic, its
+    shortage sentence names a product, what sold and what the event holds, and a Scout's
+    pending page has no business carrying any of that (§5.4.4, DATA-Q-04A).
+    """
+    rows: List[Dict[str, Any]] = []
+    for event_row in _pending_event_rows(unit_campaign_id):
+        preview = _finalization_preview_for_row(event_row, with_returns=False)
+        for share in preview["baseAllocations"]:
+            if str(share["campaignId"]) != campaign_id:
+                continue
+            if profiles is not None and str(share["profileId"]) not in profiles:
+                continue
+            rows.append(
+                show_and_sell_finalization_models.pending_allocation_payload(
+                    show_and_sell_id=str(event_row[show_and_sell_models.SHOW_AND_SELL_ID_ATTRIBUTE]),
+                    unit_campaign_id=unit_campaign_id,
+                    campaign_id=campaign_id,
+                    profile_id=str(share["profileId"]),
+                    pending_amount_cents=int(share["amountCents"]),
+                    event_version=int(preview["eventVersion"]),
+                    computed_at=computed_at,
+                )
+            )
+    return rows
+
+
+def _scout_campaign_pending_allocations(event: Dict[str, Any], caller_id: str) -> Dict[str, Any]:
+    """What this Scout is owed by events nothing has approved yet (§5.4.4).
+
+    Computed on every call, stored nowhere: the pending figure is the preview's share for
+    the visible Scout, so ``finalizeShowAndSell`` approving a version is what retires the
+    pending row (the event is FINALIZED, so there is nothing to compute) and ``reopenShowAndSell``
+    is what brings it back (the event is REOPENED, and the approved credit went SUSPENDED)
+    — the lifecycle the checklist names, with no pending record to clean up behind it and
+    the approved credit itself untouched in the other read.
+
+    Same two doors as the credit read above, same scope rules, same answer shape: only the
+    visible Scout's amount, only that Scout's rows, and never the event's pool, cash,
+    returns, or anyone else's share (DATA-Q-04A).
+    """
+    campaign_id, unit_campaign_id, profiles = _scout_campaign_read_scope(event, caller_id)
+    computed_at = utc_now_iso()
+    scopes = (
+        [unit_campaign_id]
+        if unit_campaign_id is not None
+        else sorted(
+            {str(row["unitCampaignId"]) for row in unit_campaign_models.list_memberships_for_campaign(campaign_id)}
+        )
+    )
+    rows: List[Dict[str, Any]] = []
+    for scope in scopes:
+        rows.extend(_pending_rows_for_scope(str(scope), campaign_id, profiles, computed_at))
+    rows.sort(
+        key=lambda row: (
+            str(row[show_and_sell_finalization_models.UNIT_CAMPAIGN_ID_ATTRIBUTE]),
+            str(row[show_and_sell_finalization_models.SHOW_AND_SELL_ID_ATTRIBUTE]),
+            str(row[show_and_sell_finalization_models.PROFILE_ID_ATTRIBUTE]),
+        )
+    )
+    page = dict(
+        paginate_page(
+            rows,
+            f"{SCOUT_CAMPAIGN_PENDING_ALLOCATIONS_FIELD}#{campaign_id}#{unit_campaign_id or ''}",
+            _page_argument(event),
+        )
+    )
+    return page
 
 
 def _commitment_read_scope(caller_id: str, profile_id: str, unit_id: Any) -> Optional[set[str]]:
@@ -11870,6 +12393,9 @@ _RESOLVERS: Dict[str, Callable[[Dict[str, Any], str], Any]] = {
     FINALIZATION_WORK_SNAPSHOTS_FIELD: _show_and_sell_finalization_work_snapshots,
     FINALIZATION_RETURN_LINES_FIELD: _show_and_sell_finalization_return_lines,
     FINALIZATION_CREDITS_FIELD: _show_and_sell_finalization_credits,
+    UNIT_CAMPAIGN_CREDIT_ALLOCATIONS_FIELD: _unit_campaign_credit_allocations,
+    SCOUT_CAMPAIGN_CREDIT_ALLOCATIONS_FIELD: _scout_campaign_credit_allocations,
+    SCOUT_CAMPAIGN_PENDING_ALLOCATIONS_FIELD: _scout_campaign_pending_allocations,
     SHOW_AND_SELL_SIGNUPS_FIELD: _show_and_sell_signups,
     MY_COMMITMENTS_FIELD: _my_scout_commitments,
     SIGNUP_CALENDAR_FIELD: _show_and_sell_signup_calendar_data,

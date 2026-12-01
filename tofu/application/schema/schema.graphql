@@ -2588,7 +2588,7 @@ type ShowAndSellSaleConnection {
 
 """One blocker to approval, naming the field it belongs to and, when it is about one product or one participant, that id. Used by previews to explain why finalization would currently be refused."""
 type ValidationIssue {
-  """Stable machine-readable code: EVENT_NOT_ENDED, NO_CONFIRMED_WORK, ROUNDING_CENTS_UNASSIGNED, ROUNDING_PARTICIPANT_INELIGIBLE, ROUNDING_OVERSUM."""
+  """Stable machine-readable code: EVENT_NOT_ENDED, NO_CONFIRMED_WORK, ROUNDING_CENTS_UNASSIGNED, ROUNDING_PARTICIPANT_INELIGIBLE, ROUNDING_OVERSUM, RETURN_TARGET_BELOW_SALES."""
   code: String!
   """The field or input area the blocker belongs to."""
   field: String!
@@ -2642,7 +2642,7 @@ type FinalizationPreview {
   baseAllocations: [FinalizationBaseAllocation!]!
   """The cents the round-down left unassigned — before any draft, and the ceiling a rounding draft is bounded by (SPLIT-10, §7.2)."""
   unassignedCents: Int!
-  """Expected return per product with an open allocation on this event."""
+  """Expected return per product this version will settle a count for. A reopened product whose sales outgrew the target the Kernel saved is named in `issues` instead, until the target or the sale is corrected (§5.11)."""
   returnLines: [FinalizationReturnPreviewLine!]!
   """Expected cash from the payment snapshots alone (CASH-01)."""
   cashPreview: FinalizationCashPreview!
@@ -2658,6 +2658,8 @@ type ScoutSalesAllocation {
   allocationId: ID!
   """The finalization version that approved this credit."""
   finalizationId: ID!
+  """Which approval of this event produced the version: 1, 2, 3 ... (§5.4.2). A credit row names its version by id; the number a report sorts and prints lives on the version itself."""
+  versionNumber: Int!
   """The event finalized."""
   showAndSellId: ID!
   """The Unit Campaign the credit belongs to."""
@@ -2685,6 +2687,58 @@ type ScoutSalesAllocation {
 """Paginated ScoutSalesAllocation collection."""
 type ScoutSalesAllocationConnection {
   items: [ScoutSalesAllocation!]!
+  pageInfo: PageInfo!
+}
+
+"""One Scout's own credit, in the projection a participant may see (§5.4.3): the amount, the minutes it was measured against, whether it still stands, and the event version it was approved against. There is deliberately no finalization identity, actor, cash, return, or buyer field anywhere on this type, and no way to name the version the row came from — answering what a Scout earned does not hand them the Unit's bookkeeping or another Scout's allocation (DATA-Q-04)."""
+type ParticipantSalesCredit {
+  """The event that produced this credit."""
+  showAndSellId: ID!
+  """The Unit Campaign the credit belongs to."""
+  unitCampaignId: ID!
+  """The Scout Campaign credited."""
+  campaignId: ID!
+  """The Scout credited."""
+  profileId: ID!
+  """Confirmed minutes as the approval used them."""
+  actualMinutes: Int!
+  """The credit in whole cents."""
+  amountCents: Int!
+  """APPROVED, or SUSPENDED by a reopen that has not been re-approved."""
+  creditState: String!
+  """The event version this credit was approved against, so a screen reading an event that has since moved can say so."""
+  eventVersion: Int!
+  """When this credit last moved with its version."""
+  updatedAt: AWSDateTime!
+}
+
+"""Paginated ParticipantSalesCredit collection."""
+type ParticipantSalesCreditConnection {
+  items: [ParticipantSalesCredit!]!
+  pageInfo: PageInfo!
+}
+
+"""One Scout's pending credit on an event nothing has approved (§5.4.4). Three facts and the identity they belong to: the pool, the expected cash, the returns, the blockers to approval, and every other Scout's share stay behind the admin preview, so a pending figure on a participant screen cannot be used to reconstruct them."""
+type ParticipantPendingAllocation {
+  """The event whose credit is still pending."""
+  showAndSellId: ID!
+  """The Unit Campaign the event belongs to."""
+  unitCampaignId: ID!
+  """The Scout Campaign that would be credited."""
+  campaignId: ID!
+  """The Scout who would be credited."""
+  profileId: ID!
+  """The computed share — base plus any rounding draft — approved by nothing."""
+  pendingAmountCents: Int!
+  """The event version this picture was computed against."""
+  eventVersion: Int!
+  """When this picture was computed; pending is never stored, so it is always this read's own moment."""
+  computedAt: AWSDateTime!
+}
+
+"""Paginated ParticipantPendingAllocation collection."""
+type ParticipantPendingAllocationConnection {
+  items: [ParticipantPendingAllocation!]!
   pageInfo: PageInfo!
 }
 
@@ -3181,6 +3235,43 @@ type Query {
     """Pagination parameters."""
     page: PageInput
   ): ScoutSalesAllocationConnection!
+
+  # Show & Sell — scoped credit reads (checklist §5.4.2-§5.4.4)
+  """Every credit row this Unit Campaign's finalizations approved, raw and paginated: finalization, event, Scout, base share, Kernel rounding, total, minutes, status, and the version chain each row belongs to. No seller summary and no per-Scout total is computed here — the browser composes those over exactly these rows, so a report and this screen cannot drift apart by deriving the same number twice (DATA-Q-02). A Scout's not-yet-approved share is never mixed in: pending comes from `showAndSellFinalizationPreview`, never from an approved history (SPLIT-06). Filters are optional and each is part of the cursor scope. Unit Admin for the campaign's Unit."""
+  unitCampaignCreditAllocations(
+    """The Unit Campaign whose credit rows are being read."""
+    unitCampaignId: ID!
+    """Filter to one Scout Campaign."""
+    campaignId: ID
+    """Filter to one Scout."""
+    profileId: ID
+    """Filter to one credit status; omit for APPROVED, SUSPENDED and SUPERSEDED together."""
+    status: String
+    """Filter to one event's finalizations."""
+    showAndSellId: ID
+    """Pagination parameters."""
+    page: PageInput
+  ): ScoutSalesAllocationConnection!
+  """This Scout Campaign's own credit in the participant projection: amount, minutes, whether it stands, and the event version it was approved against — with no finalization identity, actor, cash, return, or buyer fact on the surface, and no other Scout's rows for a participant caller. Profile READ/Owner/WRITE for the Scout; a Unit Admin must name the `unitCampaignId` it is reading for and receives only that scope. Credit from two Scout Campaigns stays two answers, and the current approved total for one scope is the scoped total record, never a rollup computed here (§5.18)."""
+  scoutCampaignCreditAllocations(
+    """The Scout Campaign whose credit is being read."""
+    campaignId: ID!
+    """Restrict the answer to one Unit Campaign; required for, and authorizing for, a Unit Admin."""
+    unitCampaignId: ID
+    """Filter to APPROVED or SUSPENDED; omit for both."""
+    creditState: String
+    """Pagination parameters."""
+    page: PageInput
+  ): ParticipantSalesCreditConnection!
+  """What the visible Scout is owed by events nothing has approved yet: pending amount, the event version it was computed against, and the moment it was computed — nothing else. Computed from the finalization preview on every call and stored nowhere, so approving a version retires the pending rows, reopening brings them back, and the approved credit itself is untouched in the other read (DATA-Q-04A, §5.17). Same scope rules as `scoutCampaignCreditAllocations`; the event's pool, cash, returns, and other Scouts' shares never cross."""
+  scoutCampaignPendingAllocations(
+    """The Scout Campaign whose pending credit is being computed."""
+    campaignId: ID!
+    """Restrict the answer to one Unit Campaign; required for, and authorizing for, a Unit Admin."""
+    unitCampaignId: ID
+    """Pagination parameters."""
+    page: PageInput
+  ): ParticipantPendingAllocationConnection!
 
   # Show & Sell — signup and commitment reads (checklist §3.4.4-§3.4.5)
   """An event's signups with the full actor and confirmation audit: who placed each, who confirmed the work, and the version each cancellation or confirmation conditions on. Unit Admin for the event's Unit."""

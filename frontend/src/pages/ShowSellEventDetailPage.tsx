@@ -43,6 +43,7 @@ import { SlotBoard } from '../components/showSell/SlotBoard';
 import { SignupWorkBoard } from '../components/showSell/SignupWorkBoard';
 import { SalesDesk } from '../components/showSell/SalesDesk';
 import { WeOwePanel } from '../components/showSell/WeOwePanel';
+import { FinalizationPanel } from '../components/showSell/FinalizationPanel';
 import {
   EventActionDialogs,
   type CancelSummary,
@@ -58,7 +59,7 @@ import type {
 
 type Event = GqlShowAndSellAdminFieldsFragment;
 type Unit = NonNullable<GqlGetUnitQuery['unit']>;
-type EventTab = 'allocations' | 'slots' | 'signups' | 'sales' | 'weowe';
+type EventTab = 'allocations' | 'slots' | 'signups' | 'sales' | 'weowe' | 'finalization';
 
 /** The three ids the route carries; empty when the route is somehow missing one. */
 function useRouteIds(): { unitId: string; unitCampaignId: string; showAndSellId: string } {
@@ -151,6 +152,7 @@ const EventDetailBody: React.FC<{
           <Tab label="Signups and work" value="signups" data-testid="tab-signups" />
           <Tab label="Sales" value="sales" data-testid="tab-sales" />
           <Tab label="We Owe" value="weowe" data-testid="tab-weowe" />
+          <Tab label="Finalization" value="finalization" data-testid="tab-finalization" />
         </Tabs>
       </Box>
       <EventPanels tab={tab} event={event} timezone={timezone} onChanged={onChanged} />
@@ -177,12 +179,19 @@ const EventPanels: React.FC<{
   event: Event;
   timezone: string;
   onChanged: () => Promise<unknown>;
-}> = ({ tab, event, timezone, onChanged }) => {
-  if (tab === 'slots') return <SlotBoard event={event} timezone={timezone} onChanged={onChanged} />;
-  if (tab === 'signups') return <SignupWorkBoard event={event} timezone={timezone} onChanged={onChanged} />;
-  if (tab === 'sales') return <SalesDesk event={event} timezone={timezone} onChanged={onChanged} />;
-  if (tab === 'weowe') return <WeOwePanel event={event} timezone={timezone} onChanged={onChanged} />;
-  return <AllocationEditor event={event} onChanged={onChanged} />;
+}> = (panel) => {
+  const Panel = EVENT_PANELS[panel.tab];
+  return <Panel {...panel} />;
+};
+
+/** Which panel each tab names. */
+const EVENT_PANELS: Record<EventTab, React.FC<{ event: Event; timezone: string; onChanged: () => Promise<unknown> }>> = {
+  allocations: AllocationEditor,
+  slots: SlotBoard,
+  signups: SignupWorkBoard,
+  sales: SalesDesk,
+  weowe: WeOwePanel,
+  finalization: FinalizationPanel,
 };
 
 /**

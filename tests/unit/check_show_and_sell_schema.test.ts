@@ -2383,6 +2383,9 @@ describe("Show & Sell Wave 6.1 finalization history SDL (schema.graphql)", () =>
     expect([...fieldNameSet(definition("ScoutSalesAllocation"))]).toEqual([
       "allocationId",
       "finalizationId",
+      // The version the row belongs to is named by id and by number: a Scout's credit
+      // read prints "approved at version 2" without the caller reading a second type.
+      "versionNumber",
       "showAndSellId",
       "unitCampaignId",
       "campaignId",
@@ -2432,6 +2435,123 @@ describe("Show & Sell Wave 6.1 finalization history SDL (schema.graphql)", () =>
       for (const forbidden of ["fileUrl", "downloadUrl", "url", "report", "sheet"]) {
         expect(names.has(forbidden), `${name}.${forbidden} would be a server-generated artifact`).toBe(false);
       }
+    }
+  });
+});
+
+// --- Wave 6.4 (checklist §5.4.2-§5.4.4): the scoped credit projections ------------
+
+describe("Show & Sell Wave 6.4 credit projection SDL (schema.graphql)", () => {
+  test("the three scoped reads exist with their arguments and return shapes", () => {
+    const admin = rootFieldByName("Query", "unitCampaignCreditAllocations");
+    expect(admin, "Query.unitCampaignCreditAllocations is missing").toBeDefined();
+    expect(admin!.text).toMatch(/unitCampaignId\s*:\s*ID!/);
+    for (const filter of ["campaignId", "profileId", "status", "showAndSellId"]) {
+      expect(admin!.text, `the ${filter} filter is part of the contract`).toMatch(new RegExp(`${filter}\\s*:\\s*ID?\\b|${filter}\\s*:\\s*String`));
+    }
+    expect(admin!.text).toMatch(/page\s*:\s*PageInput/);
+    expect(returnTypeName(admin!.text)).toBe("ScoutSalesAllocationConnection");
+
+    const credit = rootFieldByName("Query", "scoutCampaignCreditAllocations");
+    expect(credit, "Query.scoutCampaignCreditAllocations is missing").toBeDefined();
+    expect(credit!.text).toMatch(/campaignId\s*:\s*ID!/);
+    expect(credit!.text).toMatch(/unitCampaignId\s*:\s*ID(?!!)/, "the Unit Campaign scope is optional");
+    expect(credit!.text).toMatch(/creditState\s*:\s*String/);
+    expect(credit!.text).toMatch(/\):\s*ParticipantSalesCreditConnection!/);
+
+    const pending = rootFieldByName("Query", "scoutCampaignPendingAllocations");
+    expect(pending, "Query.scoutCampaignPendingAllocations is missing").toBeDefined();
+    expect(pending!.text).toMatch(/campaignId\s*:\s*ID!/);
+    expect(pending!.text).toMatch(/\):\s*ParticipantPendingAllocationConnection!/);
+
+    for (const read of [admin, credit, pending]) {
+      expect(read!.directives, `${read!.name} must be directive-free (Cognito-only)`).toEqual([]);
+    }
+  });
+
+  test("the two new connections carry exactly items and pageInfo", () => {
+    for (const [connection, element] of [
+      ["ParticipantSalesCreditConnection", "ParticipantSalesCredit"],
+      ["ParticipantPendingAllocationConnection", "ParticipantPendingAllocation"],
+    ] as const) {
+      expect([...fieldNameSet(definition(connection))]).toEqual(["items", "pageInfo"]);
+      const items = fieldsOf(definition(connection)).find((f) => f.name === "items")!;
+      expect(items.text, `${connection}.items element`).toContain(`[${element}!]!`);
+      expect(definition(connection).directives).toEqual([]);
+    }
+  });
+
+  test("the participant credit and pending types carry exactly the contract fields", () => {
+    expect([...fieldNameSet(definition("ParticipantSalesCredit"))]).toEqual([
+      "showAndSellId",
+      "unitCampaignId",
+      "campaignId",
+      "profileId",
+      "actualMinutes",
+      "amountCents",
+      "creditState",
+      "eventVersion",
+      "updatedAt",
+    ]);
+    expect([...fieldNameSet(definition("ParticipantPendingAllocation"))]).toEqual([
+      "showAndSellId",
+      "unitCampaignId",
+      "campaignId",
+      "profileId",
+      "pendingAmountCents",
+      "eventVersion",
+      "computedAt",
+    ]);
+    expect(fieldsOf(definition("ParticipantPendingAllocation")).find((f) => f.name === "computedAt")!.text).toMatch(
+      /computedAt\s*:\s*AWSDateTime!/,
+    );
+  });
+
+  test("the participant surfaces carry no administrative fact, under any spelling", () => {
+    // DATA-Q-04 / §5.4.3: no finalization identity, actor, cash, return, or buyer field
+    // may reach a Scout's own credit surface — and no whole-pool figure may reach a
+    // pending figure, or a participant could reconstruct the admin preview from it.
+    for (const name of ["ParticipantSalesCredit", "ParticipantPendingAllocation"]) {
+      const names = fieldNameSet(definition(name));
+      for (const forbidden of [
+        "finalizationId",
+        "allocationId",
+        "versionNumber",
+        "approvedByAccountId",
+        "suspendedByAccountId",
+        "suspensionReason",
+        "enteredByAccountId",
+        "createdAt",
+        "baseAmountCents",
+        "roundingCreditCents",
+        "cash",
+        "actualCashCents",
+        "calculatedExpectedCents",
+        "discrepancyCents",
+        "wholePoolCents",
+        "unassignedCents",
+        "returnLines",
+        "buyerName",
+        "buyerPhone",
+        "buyerEmail",
+        "issues",
+      ]) {
+        expect(names.has(forbidden), `${name}.${forbidden} is an administrative field on a participant type`).toBe(false);
+      }
+      expect(definition(name).directives, `${name} must carry no auth directive`).toEqual([]);
+    }
+  });
+
+  test("the admin credit read answers the admin type, so pending never shares its surface", () => {
+    // SPLIT-06 at the SDL edge: the only connection unitCampaignCreditAllocations can
+    // answer is the approved-history type. A pending type here would let one call mix a
+    // computed share into an approved history.
+    expect(returnTypeName(rootFieldByName("Query", "unitCampaignCreditAllocations")!.text)).toBe(
+      "ScoutSalesAllocationConnection",
+    );
+    const names = fieldNameSet(definition("ScoutSalesAllocation"));
+    for (const required of ["finalizationId", "baseAmountCents", "roundingCreditCents", "actualMinutes", "status"]) {
+      expect(names.has(required), `the admin row must carry ${required}`).toBe(true);
     }
   });
 });
