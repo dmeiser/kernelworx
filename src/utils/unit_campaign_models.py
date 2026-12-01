@@ -482,17 +482,28 @@ def list_memberships(
 
 
 def list_memberships_for_campaign(campaign_id: str) -> List[Dict[str, Any]]:
-    """Memberships of one Scout Campaign across Unit Campaigns (``campaignId-index``)."""
-    return list(
-        query_all_items(
-            tables.unit_campaigns,
-            {
-                "IndexName": "campaignId-index",
-                "KeyConditionExpression": "campaignId = :campaign_id",
-                "ExpressionAttributeValues": {":campaign_id": campaign_id},
-            },
-        )
+    """Memberships of one Scout Campaign across Unit Campaigns (``campaignId-index``).
+
+    The join guard rides the same index: ``build_membership_guard_item`` writes it with a
+    ``campaignId`` at ``SCOUT_CAMPAIGN#<campaignId>`` / ``MEMBERSHIP_GUARD``, so the index
+    read returns it beside the roster. It is not a membership and must not be handed to a
+    roster caller — the guard names no Unit Campaign (its claim lives in
+    ``activeUnitCampaignId``, which is absent once the Scout has left), while every
+    membership row carries ``unitCampaignId`` because that is the row's own identity. So
+    membership is decided on that attribute rather than on the sort key: a
+    ``FilterExpression`` on ``sk`` would be the shorter expression, and DynamoDB rejects a
+    filter naming a key attribute of the read it belongs to — a failure moto accepts and
+    only the deployed call reveals.
+    """
+    rows = query_all_items(
+        tables.unit_campaigns,
+        {
+            "IndexName": "campaignId-index",
+            "KeyConditionExpression": "campaignId = :campaign_id",
+            "ExpressionAttributeValues": {":campaign_id": campaign_id},
+        },
     )
+    return [dict(row) for row in rows if row.get("unitCampaignId") is not None]
 
 
 def read_scout_campaign(campaign_id: str) -> Optional[Dict[str, Any]]:
