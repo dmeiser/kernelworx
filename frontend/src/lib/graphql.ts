@@ -2487,7 +2487,28 @@ export const SHOW_AND_SELL_FINALIZATION_SUMMARY_FRAGMENT = gql`
   }
 `;
 
+/**
+ * The cash a version recorded, in the order the reconciliation was built.
+ *
+ * A named fragment rather than an inline field list: the three money fields are
+ * non-null in the schema — a version that recorded a difference always carries the
+ * difference — and a selection the type system cannot see makes every print site
+ * defend against a null that the writer never leaves behind.
+ */
+export const SHOW_AND_SELL_CASH_RECONCILIATION_FRAGMENT = gql`
+  fragment ShowAndSellCashReconciliationFields on ShowAndSellCashReconciliation {
+    calculatedExpectedCents
+    manualAdjustmentCents
+    manualAdjustmentReason
+    adjustedExpectedCents
+    actualCashCents
+    discrepancyCents
+    discrepancyExplanation
+  }
+`;
+
 export const SHOW_AND_SELL_FINALIZATION_FRAGMENT = gql`
+  ${SHOW_AND_SELL_CASH_RECONCILIATION_FRAGMENT}
   fragment ShowAndSellFinalizationFields on ShowAndSellFinalization {
     finalizationId
     showAndSellId
@@ -2504,13 +2525,7 @@ export const SHOW_AND_SELL_FINALIZATION_FRAGMENT = gql`
     suspensionReason
     sourceEventVersion
     cash {
-      calculatedExpectedCents
-      manualAdjustmentCents
-      manualAdjustmentReason
-      adjustedExpectedCents
-      actualCashCents
-      discrepancyCents
-      discrepancyExplanation
+      ...ShowAndSellCashReconciliationFields
     }
   }
 `;

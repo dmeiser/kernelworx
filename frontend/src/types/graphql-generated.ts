@@ -8539,6 +8539,17 @@ export type GqlShowAndSellFinalizationSummaryFieldsFragment = {
   previousFinalizationId?: string | null | undefined;
 };
 
+export type GqlShowAndSellCashReconciliationFieldsFragment = {
+  __typename?: 'ShowAndSellCashReconciliation';
+  calculatedExpectedCents: number;
+  manualAdjustmentCents: number;
+  manualAdjustmentReason?: string | null | undefined;
+  adjustedExpectedCents: number;
+  actualCashCents: number;
+  discrepancyCents: number;
+  discrepancyExplanation?: string | null | undefined;
+};
+
 export type GqlShowAndSellFinalizationFieldsFragment = {
   __typename?: 'ShowAndSellFinalization';
   finalizationId: string;

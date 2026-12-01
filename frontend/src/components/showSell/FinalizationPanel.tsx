@@ -1263,8 +1263,8 @@ const VersionCash: React.FC<{ version: VersionDetail }> = ({ version }) => (
   <Stack spacing={0.25}>
     <Typography color="text.secondary" data-testid={`version-cash-${version.versionNumber}`}>
       Expected {centsLabel(version.cash.calculatedExpectedCents)} · adjustment{' '}
-      {centsLabel(version.cash.manualAdjustmentCents ?? 0)} to {centsLabel(version.cash.adjustedExpectedCents ?? 0)} ·
-      counted {centsLabel(version.cash.actualCashCents)} · difference {centsLabel(version.cash.discrepancyCents ?? 0)}
+      {centsLabel(version.cash.manualAdjustmentCents)} to {centsLabel(version.cash.adjustedExpectedCents)} · counted{' '}
+      {centsLabel(version.cash.actualCashCents)} · difference {centsLabel(version.cash.discrepancyCents)}
     </Typography>
     <VersionCashReason version={version} />
     <VersionCashExplanation version={version} />
