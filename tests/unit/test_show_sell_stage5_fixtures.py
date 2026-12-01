@@ -10,7 +10,7 @@ row or left a row behind fails here instead of in someone's acceptance run.
 
 from __future__ import annotations
 
-from typing import Any, Dict, Iterator, Tuple
+from typing import Any, Dict, Iterator, List, Tuple
 
 import pytest
 
@@ -300,12 +300,15 @@ def test_cleanup_removes_every_row_the_lane_wrote_and_leaves_another_lane(lane_w
     assert removed["eventRows"] > 0 and removed["inventory"] > 0, removed
 
     assert campaign_balances(lane.lane_campaign) == {}, campaign_balances(lane.lane_campaign)
+    assert _scoped_totals(world["unit_campaigns"], lane.lane_campaign) == [], "an approved projection survived its lane"
+    assert removed["scopedTotals"] > 0, removed
     assert campaign_balances(lane.canary_campaign) == {}, "the canary's inventory survived its campaign"
     assert _campaign_row(world["unit_campaigns"], lane.canary_campaign) is None
     for campaign_id in (lane.lane_campaign, lane.canary_campaign):
         assert _join_pointer(world["unit_campaigns"], _join_code(campaign_id, lane)) is None, campaign_id
 
     assert campaign_balances(other.lane_campaign) == other_balances_before, "another lane's rows moved"
+    assert _scoped_totals(world["unit_campaigns"], other.lane_campaign), "another lane's credit projection moved"
     assert _stored_event(world["show_and_sells"], other_out["event"])[ssm.STATUS_ATTRIBUTE] == ssm.STATUS_FINALIZED
     assert world["show_and_sells"].get_item(Key=ssm.event_metadata_key(event_id)).get("Item") is None
     for campaign_id in (other.lane_campaign, other.canary_campaign):
@@ -359,6 +362,21 @@ def test_two_attempts_of_one_scenario_do_not_share_a_join_pointer(lane_world) ->
 
 def _campaign_row(unit_campaigns_table: Any, campaign_id: str) -> Any:
     return unit_campaigns_table.get_item(Key={"pk": f"UNIT_CAMPAIGN#{campaign_id}", "sk": "METADATA"}).get("Item")
+
+
+def _scoped_totals(unit_campaigns_table: Any, campaign_id: str) -> List[Dict[str, Any]]:
+    """The ``ScoutCampaignShowAndSellTotal`` rows one Unit Campaign holds (§5.18).
+
+    They live under ``UNIT_CAMPAIGN#<unitCampaignId>#SCOUT_CAMPAIGN#<campaignId>``, a key the
+    campaign's own partition does not contain, so a finalized lane leaves them behind unless
+    the sweep answers them by name.
+    """
+    return [
+        dict(row)
+        for row in unit_campaigns_table.scan()["Items"]
+        if str(row.get("pk", "")).startswith(f"UNIT_CAMPAIGN#{campaign_id}#")
+        and row.get("entityType") == "ScoutCampaignShowAndSellTotal"
+    ]
 
 
 def _join_pointer(unit_campaigns_table: Any, code: str) -> Any:

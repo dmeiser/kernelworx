@@ -1045,13 +1045,22 @@ def clean_finalization_lane(
     Order is the data model's: the event partitions first (events, slots, signups, sales,
     obligations, finalizations, snapshots, credit rows — all of them live under one event
     key), then this lane's ``IDEM#`` markers, then the campaign's inventory partition
-    (allocations, custody, movements, balance), then the Unit Campaign rows and their
-    join-code pointers, the Unit rows and the catalog. Both Unit Campaigns this lane seeded
-    are deleted, the canary included: it is the lane's own row, so leaving its inventory
-    behind would be a half-removed scope. What must survive is anything this lane did not
-    write — a second lane, seeded with its own ids — and the tests assert exactly that.
+    (allocations, custody, movements, balance), then the Unit Campaign rows, the scoped
+    credit totals those rows project, and their join-code pointers, the Unit rows and the
+    catalog. Both Unit Campaigns this lane seeded are deleted, the canary included: it is
+    the lane's own row, so leaving its inventory behind would be a half-removed scope. What
+    must survive is anything this lane did not write — a second lane, seeded with its own
+    ids — and the tests assert exactly that.
     """
-    removed = {"eventRows": 0, "markers": 0, "inventory": 0, "unitCampaigns": 0, "units": 0, "catalogs": 0}
+    removed = {
+        "eventRows": 0,
+        "markers": 0,
+        "inventory": 0,
+        "unitCampaigns": 0,
+        "scopedTotals": 0,
+        "units": 0,
+        "catalogs": 0,
+    }
     event_ids = [str(row[ssm.SHOW_AND_SELL_ID_ATTRIBUTE]) for row in ssm.list_campaign_events(lane.lane_campaign)]
     for event_id in event_ids:
         for row in _paged(
@@ -1071,6 +1080,19 @@ def clean_finalization_lane(
         ):
             unit_campaigns_table.delete_item(Key={"pk": row["pk"], "sk": row["sk"]})
             removed["unitCampaigns"] += 1
+        # A finalized lane also holds its scoped credit projections under a composite key of
+        # their own — ``UNIT_CAMPAIGN#<unitCampaignId>#SCOUT_CAMPAIGN#<campaignId>``
+        # (``show_and_sell_finalization_models.total_key``) — so the campaign partition above
+        # never reaches them. An approval is what writes them, so a lane that finalized owes
+        # those rows to its own sweep too; the trailing ``#`` keeps the campaign's own row
+        # out of this second pass.
+        for row in _paged(
+            unit_campaigns_table,
+            FilterExpression="begins_with(pk, :nested)",
+            ExpressionAttributeValues={":nested": f"UNIT_CAMPAIGN#{campaign_id}#"},
+        ):
+            unit_campaigns_table.delete_item(Key={"pk": row["pk"], "sk": row["sk"]})
+            removed["scopedTotals"] += 1
         # The pointer is the campaign's own row under a different partition key, and it is
         # written at ``POINTER``: a sweep that deletes some other key leaves the code
         # claimed forever, so the next attempt at this scenario reads a live collision.
