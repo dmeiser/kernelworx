@@ -47,23 +47,30 @@ from tests.unit.show_sell_stage5_fixtures import (
     SCOUT_B,
     FinalizationLane,
     added_and_voided_sales,
+    adjustments,
     allocation_of,
     approve,
     arrange_confirmed_work,
     assign,
+    balance_row,
     campaign_balances,
     clean_finalization_lane,
     create_past_event,
     event_version,
     expected_cash,
     fulfill_we_owe,
+    ledger,
     movement_counts,
+    movement_rows,
     new_product_zero_baseline,
     obligation_rows,
     previous_id_chain,
+    product_suffix,
     receive_stock,
+    reconcile_ledger,
     reopen,
     reopened_mixed_we_owe,
+    return_line_numbers,
     seed_finalization_lane,
     sell,
     unchanged_re_finalization,
@@ -108,95 +115,32 @@ def _lane(delta_world: Dict[str, Any], label: str) -> FinalizationLane:
     return lane
 
 
-def _pid(product_id: Any) -> str:
-    """The catalog suffix of a product id, so an asserted ledger reads like English."""
-    return str(product_id).rsplit("#", 1)[-1]
-
-
 def _rows(delta_world: Dict[str, Any], lane: FinalizationLane) -> List[Dict[str, Any]]:
-    """Every movement row this lane's Unit Campaign holds, in ledger order."""
-    rows = inv.list_inventory_movements(lane.lane_campaign, consistent=True)
-    return sorted(rows, key=lambda row: str(row["sk"]))
+    return movement_rows(delta_world["inventory"], lane.lane_campaign)
 
 
 def _ledger(delta_world: Dict[str, Any], lane: FinalizationLane) -> List[Tuple[str, str, int, int, int]]:
-    """The ledger as a table: (type, product, physical, assigned, possession) per row."""
-    return [
-        (
-            str(row[inv.MOVEMENT_TYPE_ATTRIBUTE]),
-            _pid(row[inv.PRODUCT_ID_ATTRIBUTE]),
-            int(row.get(inv.KERNEL_PHYSICAL_DELTA) or 0),
-            int(row.get(inv.ASSIGNED_DELTA) or 0),
-            int(row.get(inv.SOLD_POSSESSION_DELTA) or 0),
-        )
-        for row in _rows(delta_world, lane)
-    ]
+    return ledger(delta_world["inventory"], lane.lane_campaign)
 
 
 def _adjustments(delta_world: Dict[str, Any], lane: FinalizationLane) -> List[Adjustment]:
-    """The rows a re-approval alone can write, and no others."""
-    return [entry[1:] for entry in _ledger(delta_world, lane) if entry[0] == inv.EVENT_RE_FINALIZE_ADJUST]
+    return adjustments(delta_world["inventory"], lane.lane_campaign)
 
 
 def _balance(delta_world: Dict[str, Any], lane: FinalizationLane, product_id: str) -> Dict[str, int]:
-    """One product's balance row: the quantities a ledger of movements has to equal."""
-    for row in delta_world["inventory"].scan()["Items"]:
-        if row.get("entityType") != inv.BALANCE_ENTITY_TYPE:
-            continue
-        if str(row.get(inv.UNIT_CAMPAIGN_ID_ATTRIBUTE) or "") != lane.lane_campaign:
-            continue
-        if str(row[inv.PRODUCT_ID_ATTRIBUTE]) != product_id:
-            continue
-        return {
-            "physical": int(row[inv.KERNEL_PHYSICAL_QTY]),
-            "possession": int(row[inv.SOLD_IN_POSSESSION_QTY]),
-            "council": int(row[inv.COUNCIL_ON_ORDER_QTY]),
-            "version": int(row[inv.VERSION_ATTRIBUTE]),
-        }
-    raise AssertionError(f"no balance row for {_pid(product_id)} on this lane")
+    return balance_row(delta_world["inventory"], lane.lane_campaign, product_id)
 
 
 def _reconcile(delta_world: Dict[str, Any], lane: FinalizationLane) -> None:
-    """The ledger *is* the balance: summed deltas equal each product's row, exactly.
-
-    A re-finalization that applied its delta twice, or that wrote the delta but dropped the
-    movement, or that moved a quantity no row explains, fails here rather than in a report.
-    """
-    sums: Dict[str, Dict[str, int]] = {}
-    for _kind, product, physical, _assigned, possession in _ledger(delta_world, lane):
-        totals = sums.setdefault(product, {"physical": 0, "possession": 0, "council": 0})
-        totals["physical"] += physical
-        totals["possession"] += possession
-    balances = campaign_balances(lane.lane_campaign)
-    assert sorted(sums) == sorted(_pid(product_id) for product_id in balances), (
-        f"a product holds a balance no ledger reaches: {sorted(sums)} vs {sorted(balances)}"
-    )
-    for product, totals in sums.items():
-        stored = next(
-            balance for product_id, balance in balances.items() if _pid(product_id) == product
-        )
-        assert totals["physical"] == stored[inv.KERNEL_PHYSICAL_QTY], (
-            f"{product}: movements sum to {totals['physical']} physical, the row holds {stored[inv.KERNEL_PHYSICAL_QTY]}"
-        )
-        assert totals["possession"] == stored[inv.SOLD_IN_POSSESSION_QTY], (
-            f"{product}: movements sum to {totals['possession']} in possession, the row holds {stored[inv.SOLD_IN_POSSESSION_QTY]}"
-        )
-        assert totals["council"] == stored[inv.COUNCIL_ON_ORDER_QTY], product
+    reconcile_ledger(delta_world["inventory"], lane.lane_campaign)
 
 
 def _line_numbers(event_id: str, finalization: Dict[str, Any]) -> Dict[str, Tuple[int, int, int, int, int]]:
-    """A version's return lines: product → (allocated, expected, actual, variance, net effect)."""
-    finalization_id = str(finalization[fm.FINALIZATION_ID_ATTRIBUTE])
-    return {
-        _pid(row[inv.PRODUCT_ID_ATTRIBUTE]): (
-            int(row[fm.ALLOCATED_QTY_ATTRIBUTE]),
-            int(row[fm.EXPECTED_QTY_ATTRIBUTE]),
-            int(row[fm.ACTUAL_QTY_ATTRIBUTE]),
-            int(row[fm.VARIANCE_QTY_ATTRIBUTE]),
-            int(row[fm.NET_STOCK_EFFECT_QTY_ATTRIBUTE]),
-        )
-        for row in fm.finalization_return_line_rows(event_id, finalization_id)
-    }
+    return return_line_numbers(event_id, finalization)
+
+
+def _pid(product_id: Any) -> str:
+    return product_suffix(product_id)
 
 
 def _obligation_numbers(row: Dict[str, Any]) -> Tuple[int, int, int, int, int, int, str]:

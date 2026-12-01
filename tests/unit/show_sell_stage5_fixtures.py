@@ -23,6 +23,13 @@ signup mutations accept ``SCHEDULED`` only and every scenario finalizes a past e
 is the same exception ``show_sell_stage4_fixtures`` documents. No finalization, snapshot,
 credit, total or movement row is hand-built.
 
+**Ledger audit reads.** :func:`ledger`, :func:`adjustments`, :func:`balance_row` and
+:func:`reconcile_ledger` are how a validation test audits a finished lane: the whole
+movement history as a table, the re-finalization rows alone, one product's balance row with
+its version, and the sum of every delta back against the balances. The version counter is
+part of the evidence — a scenario that moves two quantities in one balance write leaves one
+version increment behind, and a scenario that moves none leaves the row untouched.
+
 **Lane cleanup.** :func:`clean_finalization_lane` deletes this lane's Unit, Unit Campaigns
 (both of them, the canary included), their join-code pointers, catalog, event partitions and
 inventory rows, addressed by the lane's own ids. The canary is a second Unit Campaign on the
@@ -39,7 +46,7 @@ import uuid
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal
-from typing import Any, Dict, List, Optional, Sequence, Tuple
+from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple
 
 from src.handlers.unit_operations import (
     ASSIGN_SHOW_AND_SELL_INVENTORY_FIELD,
@@ -488,23 +495,34 @@ def expected_cash(event_id: str) -> int:
     return int(preview["cashPreview"]["calculatedExpectedCents"])
 
 
-def approve(
+def _finalize_mutation(
     event_id: str,
-    lane: FinalizationLane = DEFAULT_LANE,
+    lane: FinalizationLane,
     *,
     returns: Sequence[Tuple[str, int]],
     actual_cash_cents: int,
     rounding: Sequence[Tuple[str, int]] = (),
     discrepancy_explanation: Optional[str] = None,
+    manual_adjustment: Optional[Tuple[int, Optional[str]]] = None,
     return_reasons: Optional[Dict[str, str]] = None,
     label: str = "approve",
-    caller: str = ADMIN,
 ) -> Dict[str, Any]:
-    """One ``finalizeShowAndSell`` turn."""
+    """The ``finalizeShowAndSell`` mutation, built once for the accepted and the refused turn.
+
+    ``manual_adjustment`` is the Kernel's own correction to expected cash: cents, and the
+    reason that has to ride with them (§11.2, CASH-01..04). It is passed through exactly as
+    typed — a reason with no adjustment, or an adjustment with no reason, is the shape a
+    refusal is about, so the builder does not tidy it away.
+    """
     cash: Dict[str, Any] = {"actualCashCents": actual_cash_cents}
     if discrepancy_explanation is not None:
         cash["discrepancyExplanation"] = discrepancy_explanation
-    mutation = {
+    if manual_adjustment is not None:
+        cents, reason = manual_adjustment
+        cash["manualAdjustmentCents"] = cents
+        if reason is not None:
+            cash["manualAdjustmentReason"] = reason
+    return {
         "showAndSellId": event_id,
         "returns": [
             {
@@ -521,7 +539,74 @@ def approve(
         **_version(event_version(event_id)),
         **_idem(lane, label),
     }
-    return _ok(_call(FINALIZE_SHOW_AND_SELL_FIELD, caller, mutation=mutation))
+
+
+def approve(
+    event_id: str,
+    lane: FinalizationLane = DEFAULT_LANE,
+    *,
+    returns: Sequence[Tuple[str, int]],
+    actual_cash_cents: int,
+    rounding: Sequence[Tuple[str, int]] = (),
+    discrepancy_explanation: Optional[str] = None,
+    manual_adjustment: Optional[Tuple[int, Optional[str]]] = None,
+    return_reasons: Optional[Dict[str, str]] = None,
+    label: str = "approve",
+    caller: str = ADMIN,
+) -> Dict[str, Any]:
+    """One ``finalizeShowAndSell`` turn, asserted successful."""
+    return _ok(
+        _call(
+            FINALIZE_SHOW_AND_SELL_FIELD,
+            caller,
+            mutation=_finalize_mutation(
+                event_id,
+                lane,
+                returns=returns,
+                actual_cash_cents=actual_cash_cents,
+                rounding=rounding,
+                discrepancy_explanation=discrepancy_explanation,
+                manual_adjustment=manual_adjustment,
+                return_reasons=return_reasons,
+                label=label,
+            ),
+        )
+    )
+
+
+def approve_attempt(
+    event_id: str,
+    lane: FinalizationLane = DEFAULT_LANE,
+    *,
+    returns: Sequence[Tuple[str, int]],
+    actual_cash_cents: int,
+    rounding: Sequence[Tuple[str, int]] = (),
+    discrepancy_explanation: Optional[str] = None,
+    manual_adjustment: Optional[Tuple[int, Optional[str]]] = None,
+    return_reasons: Optional[Dict[str, str]] = None,
+    label: str = "approve",
+    caller: str = ADMIN,
+) -> Any:
+    """One ``finalizeShowAndSell`` turn, answered exactly as it came back.
+
+    A cash record that cannot be reconciled has to refuse before a single row is written, so
+    the refusal is the result under test here and must not be asserted away.
+    """
+    return _call(
+        FINALIZE_SHOW_AND_SELL_FIELD,
+        caller,
+        mutation=_finalize_mutation(
+            event_id,
+            lane,
+            returns=returns,
+            actual_cash_cents=actual_cash_cents,
+            rounding=rounding,
+            discrepancy_explanation=discrepancy_explanation,
+            manual_adjustment=manual_adjustment,
+            return_reasons=return_reasons,
+            label=label,
+        ),
+    )
 
 
 def reopen(
@@ -963,6 +1048,105 @@ def movement_counts(inventory_table: Any, unit_campaign_id: str) -> Dict[str, in
         kind = str(row.get("movementType") or "UNKNOWN")
         counts[kind] = counts.get(kind, 0) + 1
     return counts
+
+
+def product_suffix(product_id: Any) -> str:
+    """The catalog suffix of a product id, so an asserted ledger row reads like English."""
+    return str(product_id).rsplit("#", 1)[-1]
+
+
+def movement_rows(inventory_table: Any, unit_campaign_id: str) -> List[Dict[str, Any]]:
+    """Every movement row one Unit Campaign holds, in ledger order."""
+    return sorted(inv.list_inventory_movements(unit_campaign_id, consistent=True), key=lambda row: str(row["sk"]))
+
+
+def ledger(inventory_table: Any, unit_campaign_id: str) -> List[Tuple[str, str, int, int, int]]:
+    """The audit trail as a table: (movement type, product, physical, assigned, possession).
+
+    A test asserts against this instead of picking rows out one at a time, so an extra
+    movement — a delta applied twice, a row a scenario never asked for — shows up as an
+    unexpected entry rather than passing unnoticed beside the row it duplicated.
+    """
+    return [
+        (
+            str(row[inv.MOVEMENT_TYPE_ATTRIBUTE]),
+            product_suffix(row[inv.PRODUCT_ID_ATTRIBUTE]),
+            int(row.get(inv.KERNEL_PHYSICAL_DELTA) or 0),
+            int(row.get(inv.ASSIGNED_DELTA) or 0),
+            int(row.get(inv.SOLD_POSSESSION_DELTA) or 0),
+        )
+        for row in movement_rows(inventory_table, unit_campaign_id)
+    ]
+
+
+def adjustments(inventory_table: Any, unit_campaign_id: str) -> List[Tuple[str, int, int, int]]:
+    """The rows only a re-approval can write, and no others."""
+    return [entry[1:] for entry in ledger(inventory_table, unit_campaign_id) if entry[0] == inv.EVENT_RE_FINALIZE_ADJUST]
+
+
+def balance_row(inventory_table: Any, unit_campaign_id: str, product_id: str) -> Dict[str, int]:
+    """One product's balance row: the quantities a ledger of movements has to equal."""
+    for row in inventory_table.scan()["Items"]:
+        if row.get("entityType") != inv.BALANCE_ENTITY_TYPE:
+            continue
+        if str(row.get(inv.UNIT_CAMPAIGN_ID_ATTRIBUTE) or "") != unit_campaign_id:
+            continue
+        if str(row[inv.PRODUCT_ID_ATTRIBUTE]) != product_id:
+            continue
+        return {
+            "physical": int(row[inv.KERNEL_PHYSICAL_QTY]),
+            "possession": int(row[inv.SOLD_IN_POSSESSION_QTY]),
+            "council": int(row[inv.COUNCIL_ON_ORDER_QTY]),
+            "version": int(row[inv.VERSION_ATTRIBUTE]),
+        }
+    raise AssertionError(f"no balance row for {product_suffix(product_id)} on this lane")
+
+
+def reconcile_ledger(inventory_table: Any, unit_campaign_id: str) -> None:
+    """The ledger *is* the balance: summed movement deltas equal each product's row, exactly.
+
+    A finalization that applied its effect twice, or moved a quantity no row explains, or
+    wrote a movement no balance reflects fails here rather than in someone's report.
+    """
+    sums: Dict[str, Dict[str, int]] = {}
+    for _kind, product, physical, _assigned, possession in ledger(inventory_table, unit_campaign_id):
+        totals = sums.setdefault(product, {"physical": 0, "possession": 0})
+        totals["physical"] += physical
+        totals["possession"] += possession
+    balances = campaign_balances(unit_campaign_id)
+    assert sorted(sums) == sorted(product_suffix(product_id) for product_id in balances), (
+        f"a product holds a balance no ledger reaches: {sorted(sums)} vs {sorted(balances)}"
+    )
+    for product, totals in sums.items():
+        stored = next(balance for product_id, balance in balances.items() if product_suffix(product_id) == product)
+        assert totals["physical"] == stored[inv.KERNEL_PHYSICAL_QTY], (
+            f"{product}: movements sum to {totals['physical']} physical, "
+            f"the row holds {stored[inv.KERNEL_PHYSICAL_QTY]}"
+        )
+        assert totals["possession"] == stored[inv.SOLD_IN_POSSESSION_QTY], (
+            f"{product}: movements sum to {totals['possession']} in possession, "
+            f"the row holds {stored[inv.SOLD_IN_POSSESSION_QTY]}"
+        )
+
+
+def return_line_numbers(event_id: str, finalization: Mapping[str, Any]) -> Dict[str, Tuple[int, int, int, int, int]]:
+    """A version's return lines: product → (allocated, expected, actual, variance, net effect).
+
+    The five numbers are the whole expected/actual reconciliation (§5.16): expected comes
+    from the allocation and the sales, actual from the Kernel's count, variance from those
+    two, and the net stock effect is what the shelf moved.
+    """
+    finalization_id = str(finalization[fm.FINALIZATION_ID_ATTRIBUTE])
+    return {
+        product_suffix(row[inv.PRODUCT_ID_ATTRIBUTE]): (
+            int(row[fm.ALLOCATED_QTY_ATTRIBUTE]),
+            int(row[fm.EXPECTED_QTY_ATTRIBUTE]),
+            int(row[fm.ACTUAL_QTY_ATTRIBUTE]),
+            int(row[fm.VARIANCE_QTY_ATTRIBUTE]),
+            int(row[fm.NET_STOCK_EFFECT_QTY_ATTRIBUTE]),
+        )
+        for row in fm.finalization_return_line_rows(event_id, finalization_id)
+    }
 
 
 def previous_id_chain(event_id: str) -> List[Dict[str, Any]]:
