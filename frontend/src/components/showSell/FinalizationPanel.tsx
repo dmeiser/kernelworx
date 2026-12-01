@@ -15,6 +15,10 @@
  *   or one product left uncounted, refuses the whole approval in the browser, and the
  *   other fields stay exactly as they were typed. The server's write is one atomic
  *   transaction, and a partially-sent answer would read as a saved one.
+ * - **An answer belongs to the picture it was typed against.** Any read that brings a
+ *   version this screen did not produce itself clears the returns, rounding and cash
+ *   rather than carrying them onto the new picture, and says so: approval would otherwise
+ *   send figures nobody saw (§5.4.1).
  * - **A leftover cent blocks approval, and the fix is on this screen.** `$100.00 / 3`
  *   leaves one cent the round-down cannot place; the preview names it as a blocker and
  *   the rounding table is where the Kernel places it (SPLIT-10). The draft is its own
@@ -291,7 +295,26 @@ const ApprovalForm: React.FC<{
   // The preview read owns the picture. A refetch replaces it wholesale, so the numbers on
   // the screen are always the numbers one read produced — never a picture from one round
   // trip printed beside figures refreshed from another.
-  React.useEffect(() => setPicture(preview), [preview]);
+  //
+  // The answers belong to the picture they were typed against, which is not necessarily the
+  // picture now displayed. A refetch that brings a version this screen did not produce is
+  // somebody else's edit: typed returns, cents and counted cash carried onto that picture
+  // would be approval inputs nobody read, and the server would accept them because the
+  // version the write is aimed at is the one on the screen (§5.4.1). So the version the
+  // answers were priced against is tracked, and a picture that moved underneath them — from
+  // any path, not only a refused write — clears them and says so.
+  const answersFor = React.useRef(preview.eventVersion);
+  const producedHere = React.useRef<number | null>(null);
+  const [pictureMoved, setPictureMoved] = useState<number | null>(null);
+  React.useEffect(() => {
+    if (!answersStillStand(preview.eventVersion, answersFor.current, producedHere.current)) {
+      clearAnswers({ setReturnDrafts, setRoundingDrafts, setCash });
+      setPictureMoved(preview.eventVersion);
+    }
+    answersFor.current = preview.eventVersion;
+    producedHere.current = null;
+    setPicture(preview);
+  }, [preview]);
   const intent = React.useRef(createWriteIntent());
   const [saveRounding, { loading: roundingSaving }] = useMutation(UPDATE_SHOW_AND_SELL_ROUNDING_DRAFT);
   const [finalize, { loading: approving }] = useMutation<
@@ -307,6 +330,7 @@ const ApprovalForm: React.FC<{
   const pictureIsStale = picture.eventVersion < event.version;
 
   const saveDraft = async (): Promise<void> => {
+    setPictureMoved(null);
     if (plans.rounding.error !== null) {
       setError(plans.rounding.error);
       return;
@@ -333,7 +357,13 @@ const ApprovalForm: React.FC<{
       setError,
       setNotice,
       'Could not save the rounding draft.',
-      (result) => setPicture(savedPictureOf(result)),
+      (result) => {
+        // This screen caused this version, so the answers the write carried still stand
+        // under the picture it returned; a later read at a different version does not.
+        const saved = savedPictureOf(result);
+        producedHere.current = saved.eventVersion;
+        setPicture(saved);
+      },
     );
     if (outcome === 'ok') onWritten();
     if (outcome === 'stale') clearAnswers({ setReturnDrafts, setRoundingDrafts, setCash });
@@ -341,6 +371,7 @@ const ApprovalForm: React.FC<{
   };
 
   const approve = async (): Promise<void> => {
+    setPictureMoved(null);
     if (plans.problem !== null) {
       // One unusable field refuses the whole approval, and nothing is sent: a partial
       // approval would be a version nobody read.
@@ -382,6 +413,7 @@ const ApprovalForm: React.FC<{
       <PreviewSummary preview={picture} />
       <IssueList issues={plans.blockers} />
       <WriteNotice notice={notice} eventVersion={event.version} pictureVersion={picture.eventVersion} />
+      <MovedPictureNotice version={pictureMoved} />
       <RoundingTable
         shares={picture.baseAllocations}
         unassignedCents={picture.unassignedCents}
@@ -437,6 +469,19 @@ function firstError(errors: readonly (string | null)[]): string | null {
     if (error !== null) return error;
   }
   return null;
+}
+
+/**
+ * Whether the answers typed against one picture still stand under the next one.
+ *
+ * Same version: nothing moved. A version this screen produced itself — its own write
+ * conditioned on the version it held and the Kernel answered that write with the figures
+ * now on the screen — is the other answer that stands. Any other version is somebody
+ * else's edit, and the answers have to be typed again against it.
+ */
+function answersStillStand(nextVersion: number, answersFor: number, producedHere: number | null): boolean {
+  if (nextVersion === answersFor) return true;
+  return producedHere === nextVersion;
 }
 
 /**
@@ -578,6 +623,17 @@ const OversizedWriteNotice: React.FC = () => (
     stock it no longer needs, or correct the sales) before an approval can land.
   </Alert>
 );
+
+const MovedPictureNotice: React.FC<{ version: number | null }> = ({ version }) => {
+  if (version === null) return null;
+  return (
+    <Alert severity="warning" data-testid="finalization-picture-moved">
+      The event moved to version {version} while this screen held its answers, so the returns, rounding and cash were
+      cleared rather than carried onto a picture nobody read. Nothing was written by this screen; the answer has to be
+      entered again against the figures above.
+    </Alert>
+  );
+};
 
 /** The picture is older than the row it describes: approval waits for a re-read. */
 const PictureStaleNotice: React.FC<{ pictureVersion: number | undefined; eventVersion: number }> = ({
@@ -1214,22 +1270,46 @@ const VersionDetailCard: React.FC<{ event: Event; selected: string | null; timez
       </Typography>
     );
   }
+  // The read itself can answer in three ways, and each needs its own sentence. A refused
+  // read is an unavailable fact; a read that answers with nothing is a version no longer on
+  // this event's history — the resolver returns null for exactly that, and an empty card
+  // would claim a version the books no longer hold.
+  if (detail.error) {
+    return <ErrorAlert message="Could not read that version." data-testid="history-detail-failed" />;
+  }
   return (
     <QueryGate
       query={detail}
       loading={<LoadingState minHeight="160px" />}
-      failure={<ErrorAlert message="Could not read that version." />}
+      failure={<ErrorAlert message="Could not read that version." data-testid="history-detail-failed" />}
     >
-      <VersionRecord
-        version={(detail.data as { showAndSellFinalization?: VersionDetail } | undefined)?.showAndSellFinalization}
+      <VersionOrMissing
+        version={
+          (detail.data as { showAndSellFinalization?: VersionDetail | null } | undefined)?.showAndSellFinalization
+        }
         timezone={timezone}
       />
     </QueryGate>
   );
 };
 
-const VersionRecord: React.FC<{ version: VersionDetail | undefined; timezone: string }> = ({ version, timezone }) => {
-  if (version === undefined) return null;
+/** One version read back, or the sentence that says it is no longer there. */
+const VersionOrMissing: React.FC<{ version: VersionDetail | null | undefined; timezone: string }> = ({
+  version,
+  timezone,
+}) => {
+  if (version === null || version === undefined) {
+    return (
+      <ErrorAlert
+        message="That version is no longer recorded for this event. Nothing here was changed."
+        data-testid="history-detail-missing"
+      />
+    );
+  }
+  return <VersionRecord version={version} timezone={timezone} />;
+};
+
+const VersionRecord: React.FC<{ version: VersionDetail; timezone: string }> = ({ version, timezone }) => {
   return (
     <Card variant="outlined" data-testid={`version-record-${version.versionNumber}`}>
       <CardContent>

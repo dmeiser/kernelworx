@@ -701,6 +701,51 @@ describe('the version the screen writes against', () => {
     expect((screen.getByTestId(`rounding-cents-${BRIDGE}`) as HTMLInputElement).value).toBe(typed);
   });
 
+  it('clears the answers when a refresh brings a version this screen did not write', async () => {
+    // The draft write succeeded, so the answers it carried still stand under the picture it
+    // returned. The read that follows it comes back at version 8 — an edit made by somebody
+    // else while the cent was being placed — and those answers may not be carried onto it:
+    // the approval would then send returns, cents and counted cash nobody has seen.
+    const user = userEvent.setup();
+    renderPanel([
+      previewMock(frozen(previewOf())),
+      historyMock([]),
+      draftSaved(7, 'test-idem-1'),
+      // The read that follows the write comes back at version 8: an edit made while the
+      // cent was being placed, not one this screen produced.
+      previewMock(frozen(previewOf({ eventVersion: 8, unassignedCents: 2 }))),
+    ] as unknown as never[]);
+    await screen.findByTestId('finalization-preview');
+
+    await typeInto(`rounding-cents-${BRIDGE}`, '1', user);
+    const typed = (screen.getByTestId(`rounding-cents-${BRIDGE}`) as HTMLInputElement).value;
+    await user.click(screen.getByTestId('save-rounding-draft'));
+
+    expect(typed).toContain('1');
+    const note = await screen.findByTestId('finalization-picture-moved');
+    expect(note.textContent).toContain('version 8');
+    await waitFor(() => expect((screen.getByTestId(`rounding-cents-${BRIDGE}`) as HTMLInputElement).value).toBe('0'));
+    expect(sent.finalize).toHaveLength(0);
+    expect(screen.getByTestId('finalization-unassigned').textContent).toContain('2 leftover cents');
+  });
+
+  it('keeps the answers through a refresh that repeats the version this screen is answering', async () => {
+    // The same version read twice is not a move: only a different version is, and clearing
+    // here would throw away the cent the Kernel just placed.
+    const user = userEvent.setup();
+    renderPanel(mocksFor(frozen(previewOf()), [], [draftSaved(7, 'test-idem-1')]));
+    await screen.findByTestId('finalization-preview');
+
+    await typeInto(`rounding-cents-${BRIDGE}`, '1', user);
+    const typed = (screen.getByTestId(`rounding-cents-${BRIDGE}`) as HTMLInputElement).value;
+    await user.click(screen.getByTestId('save-rounding-draft'));
+
+    await waitFor(() => expect(sent.rounding).toHaveLength(1));
+    expect((screen.getByTestId(`rounding-cents-${BRIDGE}`) as HTMLInputElement).value).toBe(typed);
+    expect(typed).toContain('1');
+    expect(screen.queryByTestId('finalization-picture-moved')).toBeNull();
+  });
+
   it('shows the server’s own sentence when a write fails for a third reason', async () => {
     // Neither of the two CONFLICTs: an internal refusal says nothing about the figures
     // or the version this screen holds, so the sentence the server sent is shown as it
@@ -880,7 +925,10 @@ describe('the screen stays mounted through the write', () => {
     expect(screen.queryByTestId('reopen-done')).toBeNull();
   });
 
-  it('prints no record for a version that vanished between the list and the detail read', async () => {
+  it('names the version that vanished between the list and the detail read, once the read has answered', async () => {
+    // The resolver answers a missing version with null, so the card has to say what that
+    // means rather than print an empty version — and the assertion has to wait for the
+    // detail read, not catch the moment before it resolves.
     const user = userEvent.setup();
     renderPanel([
       previewMock(frozen(previewOf())),
@@ -891,9 +939,26 @@ describe('the screen stays mounted through the write', () => {
     await user.click(screen.getByTestId('finalization-history-tab'));
     await user.click(screen.getByTestId('history-select-1'));
 
-    expect((await screen.findByTestId('history-row-1')).textContent).toContain('1');
+    const note = await screen.findByTestId('history-detail-missing');
+    expect(note.textContent).toContain('no longer recorded');
+    expect(note.textContent).toContain('Nothing here was changed');
     expect(screen.queryByTestId('version-record-1')).toBeNull();
-    expect(screen.queryByTestId('history-prompt')).toBeNull();
+    expect((await screen.findByTestId('history-row-1')).textContent).toContain('1');
+  });
+
+  it('says which read failed when the version detail cannot be read at all', async () => {
+    const user = userEvent.setup();
+    renderPanel([
+      previewMock(frozen(previewOf())),
+      historyMock([summaryOf(1, 'APPROVED')]),
+      detailFailureMock(),
+    ] as unknown as never[]);
+    await screen.findByTestId('finalization-preview');
+    await user.click(screen.getByTestId('finalization-history-tab'));
+    await user.click(screen.getByTestId('history-select-1'));
+
+    expect((await screen.findByTestId('history-detail-failed')).textContent).toContain('Could not read that version.');
+    expect(screen.queryByTestId('history-detail-missing')).toBeNull();
   });
 
   it('reads the adjusted cash, its reason and the difference off the version record', async () => {
@@ -941,6 +1006,14 @@ function reopenFailure(reason: string, error: GraphQLError) {
       },
     },
     error,
+  };
+}
+
+/** A detail read the transport refused. */
+function detailFailureMock() {
+  return {
+    request: { query: GET_SHOW_AND_SELL_FINALIZATION, variables: DETAIL_VARIABLES },
+    error: new Error('read failed'),
   };
 }
 
