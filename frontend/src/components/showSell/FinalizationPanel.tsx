@@ -357,17 +357,31 @@ const ApprovalForm: React.FC<{
       setError,
       setNotice,
       'Could not save the rounding draft.',
-      (result) => {
-        // This screen caused this version, so the answers the write carried still stand
-        // under the picture it returned; a later read at a different version does not.
-        const saved = savedPictureOf(result);
-        producedHere.current = saved.eventVersion;
-        setPicture(saved);
-      },
+      (result) => adoptSavedPicture(savedPictureOf(result), expectedVersion),
     );
     if (outcome === 'ok') onWritten();
     if (outcome === 'stale') clearAnswers({ setReturnDrafts, setRoundingDrafts, setCash });
     await reloadAfter(onChanged, refetchPreview);
+  };
+
+  /**
+   * Adopt the picture a draft write answered with.
+   *
+   * The write was conditioned on `conditionedOn`, and the writer commits exactly
+   * `conditionedOn + 1` — but the response is built by re-reading the live event after the
+   * commit, so a higher version inside it is somebody else's edit arriving in the same
+   * round trip. Only the version this write actually wrote keeps the answers; anything
+   * newer is cleared and named, or the screen would approve inputs it never displayed.
+   */
+  const adoptSavedPicture = (saved: Preview, conditionedOn: number): void => {
+    if (saved.eventVersion === conditionedOn + 1) {
+      producedHere.current = saved.eventVersion;
+    } else {
+      clearAnswers({ setReturnDrafts, setRoundingDrafts, setCash });
+      answersFor.current = saved.eventVersion;
+      setPictureMoved(saved.eventVersion);
+    }
+    setPicture(saved);
   };
 
   const approve = async (): Promise<void> => {
@@ -629,8 +643,8 @@ const MovedPictureNotice: React.FC<{ version: number | null }> = ({ version }) =
   return (
     <Alert severity="warning" data-testid="finalization-picture-moved">
       The event moved to version {version} while this screen held its answers, so the returns, rounding and cash were
-      cleared rather than carried onto a picture nobody read. Nothing was written by this screen; the answer has to be
-      entered again against the figures above.
+      cleared rather than carried onto a picture nobody read. A rounding draft saved here may already be committed; the
+      approval has to be answered again against the figures above.
     </Alert>
   );
 };

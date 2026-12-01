@@ -255,8 +255,11 @@ function saveDraftMock(cents: number, after: GqlFinalizationPreviewFieldsFragmen
     },
     result: (variables: Record<string, unknown>) => {
       sent.rounding.push(variables);
-      live = after;
-      return { data: { updateShowAndSellRoundingDraft: after } };
+      // The writer commits exactly expectedVersion + 1, so the picture this write answers
+      // with — and the read that follows it — are at version 8, not the 7 it conditioned on.
+      const written = { ...after, eventVersion: 8 };
+      live = written;
+      return { data: { updateShowAndSellRoundingDraft: written } };
     },
   };
 }
@@ -266,6 +269,8 @@ interface ExpectedApproval {
   cash: unknown;
   roundingAssignments: unknown[];
   key: string;
+  /** The event version the approval is aimed at; the draft write this screen made moves it. */
+  atVersion?: number;
 }
 
 function finalizeMock(expected: ExpectedApproval, version?: GqlShowAndSellFinalizationFieldsFragment) {
@@ -280,7 +285,7 @@ function finalizeMock(expected: ExpectedApproval, version?: GqlShowAndSellFinali
           returns: expected.returns,
           cash: expected.cash,
           roundingAssignments: expected.roundingAssignments,
-          version: { expectedVersion: 7 },
+          version: { expectedVersion: expected.atVersion ?? 7 },
           idempotency: { idempotencyKey: expected.key },
         },
       },
@@ -711,9 +716,9 @@ describe('the version the screen writes against', () => {
       previewMock(frozen(previewOf())),
       historyMock([]),
       draftSaved(7, 'test-idem-1'),
-      // The read that follows the write comes back at version 8: an edit made while the
-      // cent was being placed, not one this screen produced.
-      previewMock(frozen(previewOf({ eventVersion: 8, unassignedCents: 2 }))),
+      // The write moved the event 7 → 8; the read that follows comes back at 9, an edit
+      // made while the cent was being placed, not one this screen produced.
+      previewMock(frozen(previewOf({ eventVersion: 9, unassignedCents: 2 }))),
     ] as unknown as never[]);
     await screen.findByTestId('finalization-preview');
 
@@ -723,7 +728,7 @@ describe('the version the screen writes against', () => {
 
     expect(typed).toContain('1');
     const note = await screen.findByTestId('finalization-picture-moved');
-    expect(note.textContent).toContain('version 8');
+    expect(note.textContent).toContain('version 9');
     await waitFor(() => expect((screen.getByTestId(`rounding-cents-${BRIDGE}`) as HTMLInputElement).value).toBe('0'));
     expect(sent.finalize).toHaveLength(0);
     expect(screen.getByTestId('finalization-unassigned').textContent).toContain('2 leftover cents');
@@ -733,7 +738,13 @@ describe('the version the screen writes against', () => {
     // The same version read twice is not a move: only a different version is, and clearing
     // here would throw away the cent the Kernel just placed.
     const user = userEvent.setup();
-    renderPanel(mocksFor(frozen(previewOf()), [], [draftSaved(7, 'test-idem-1')]));
+    renderPanel([
+      previewMock(frozen(previewOf())),
+      historyMock([]),
+      draftSaved(7, 'test-idem-1'),
+      // The read after the write repeats the version the write produced: the cent stays.
+      previewMock(frozen(previewOf({ eventVersion: 8 }))),
+    ] as unknown as never[]);
     await screen.findByTestId('finalization-preview');
 
     await typeInto(`rounding-cents-${BRIDGE}`, '1', user);
@@ -744,6 +755,32 @@ describe('the version the screen writes against', () => {
     expect((screen.getByTestId(`rounding-cents-${BRIDGE}`) as HTMLInputElement).value).toBe(typed);
     expect(typed).toContain('1');
     expect(screen.queryByTestId('finalization-picture-moved')).toBeNull();
+    expect(await screen.findByTestId('finalization-unassigned')).toBeTruthy();
+  });
+
+  it('clears the answers when the save response itself carries an edit it did not make', async () => {
+    // The write conditioned on version 7 and the event moved twice before the response was
+    // built: the writer commits one version, then re-reads the live row, so a response at
+    // version 9 has somebody else's edit inside it. Treating that as this screen's own
+    // version would keep answers that were never shown against it.
+    const user = userEvent.setup();
+    renderPanel([
+      previewMock(frozen(previewOf())),
+      historyMock([]),
+      draftSaved(7, 'test-idem-1', 1, 9),
+      previewMock(frozen(previewOf({ eventVersion: 9, unassignedCents: 2 }))),
+    ] as unknown as never[]);
+    await screen.findByTestId('finalization-preview');
+
+    await typeInto(`rounding-cents-${BRIDGE}`, '1', user);
+    await user.click(screen.getByTestId('save-rounding-draft'));
+
+    const note = await screen.findByTestId('finalization-picture-moved');
+    expect(note.textContent).toContain('version 9');
+    expect(note.textContent).toContain('rounding draft saved here may already be committed');
+    await waitFor(() => expect((screen.getByTestId(`rounding-cents-${BRIDGE}`) as HTMLInputElement).value).toBe('0'));
+    expect(sent.rounding).toHaveLength(1);
+    expect(sent.finalize).toHaveLength(0);
   });
 
   it('shows the server’s own sentence when a write fails for a third reason', async () => {
@@ -1078,7 +1115,7 @@ function draftFailure(expectedVersion: number, key: string, error: GraphQLError,
   };
 }
 
-function draftSaved(expectedVersion: number, key: string, cents = 1) {
+function draftSaved(conditionedOn: number, key: string, cents = 1, respondedAt?: number) {
   return {
     request: {
       query: UPDATE_SHOW_AND_SELL_ROUNDING_DRAFT,
@@ -1086,14 +1123,18 @@ function draftSaved(expectedVersion: number, key: string, cents = 1) {
         input: {
           showAndSellId: SSE,
           assignments: [{ profileId: BRIDGE, cents }],
-          version: { expectedVersion },
+          version: { expectedVersion: conditionedOn },
           idempotency: { idempotencyKey: key },
         },
       },
     },
     result: (variables: Record<string, unknown>) => {
       sent.rounding.push(variables);
-      return { data: { updateShowAndSellRoundingDraft: { ...CLEAN, eventVersion: expectedVersion } } };
+      // The writer conditions on `conditionedOn` and commits exactly one version later. The
+      // response is built by re-reading the live event, so `respondedAt` above that step is
+      // an edit that landed between the commit and the read.
+      const writtenAt = respondedAt ?? conditionedOn + 1;
+      return { data: { updateShowAndSellRoundingDraft: { ...CLEAN, eventVersion: writtenAt } } };
     },
   };
 }
@@ -1268,6 +1309,7 @@ describe('a phone at the sales desk', () => {
         cash: { actualCashCents: 10000 },
         roundingAssignments: [{ profileId: BRIDGE, cents: 1 }],
         key: 'test-idem-2',
+        atVersion: 8,
       };
       renderPanel(mocksFor(liveRead, [], [saveDraftMock(1, CLEAN), finalizeMock(approval)]));
       await screen.findByTestId('finalization-preview');
