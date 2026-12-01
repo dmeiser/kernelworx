@@ -38,7 +38,7 @@ import {
 } from '../src/lib/graphql';
 import { FinalizationPanel } from '../src/components/showSell/FinalizationPanel';
 import { SHOW_AND_SELL_PAGE_SIZE } from '../src/lib/showSell';
-import { clearAndType, focusByTab, scrollContainerOf, typeInto, withViewport } from './helpers/unitUi';
+import { clearField, focusByTab, scrollContainerOf, typeInto, withViewport } from './helpers/unitUi';
 import type {
   GqlFinalizationBaseAllocationFieldsFragment,
   GqlFinalizationPreviewFieldsFragment,
@@ -391,6 +391,14 @@ describe('the pending picture', () => {
     expect(screen.getByTestId('finalization-state-chip').textContent).toBe('Pending');
   });
 
+  it('counts one Scout in the singular, because a one-Scout event is a real event', async () => {
+    renderPanel(mocksFor(frozen(previewOf({ baseAllocations: [shareOf(AVERY, 1)] })), []));
+
+    expect((await screen.findByTestId('finalization-participants')).textContent).toContain(
+      '1 Scout with confirmed work',
+    );
+  });
+
   it('explains the residue to a keyboard user without a hover', async () => {
     const user = userEvent.setup();
     renderPanel(mocksFor(frozen(previewOf()), []));
@@ -692,6 +700,24 @@ describe('the version the screen writes against', () => {
     expect(screen.queryByTestId('finalization-stale-note')).toBeNull();
     expect((screen.getByTestId(`rounding-cents-${BRIDGE}`) as HTMLInputElement).value).toBe(typed);
   });
+
+  it('shows the server’s own sentence when a write fails for a third reason', async () => {
+    // Neither of the two CONFLICTs: an internal refusal says nothing about the figures
+    // or the version this screen holds, so the sentence the server sent is shown as it
+    // arrived and the typed answer stays where it was.
+    const user = userEvent.setup();
+    const internal = new GraphQLError('The table exceeded its item limit.', { extensions: { code: 'INTERNAL' } });
+    renderPanel(mocksFor(frozen(previewOf()), [], [draftFailure(7, 'test-idem-1', internal)]));
+    await screen.findByTestId('finalization-preview');
+
+    await typeInto(`rounding-cents-${BRIDGE}`, '1', user);
+    await user.click(screen.getByTestId('save-rounding-draft'));
+
+    expect(await screen.findByText('The table exceeded its item limit.')).toBeTruthy();
+    expect(screen.queryByTestId('finalization-stale-note')).toBeNull();
+    expect(screen.queryByTestId('finalization-oversized-note')).toBeNull();
+    expect((screen.getByTestId(`rounding-cents-${BRIDGE}`) as HTMLInputElement).value).toContain('1');
+  });
 });
 
 describe('a reopened event counts every product of the new version', () => {
@@ -784,6 +810,34 @@ describe('the screen stays mounted through the write', () => {
     expect(screen.getByTestId('finalization-state-chip').textContent).toBe('Pending');
   });
 
+  it('reads the explanation the Kernel wrote for cash that did not match', async () => {
+    const user = userEvent.setup();
+    const versions = [summaryOf(1, 'APPROVED')];
+    const differed = detailOf({
+      cash: {
+        __typename: 'ShowAndSellCashReconciliation',
+        calculatedExpectedCents: 10000,
+        manualAdjustmentCents: 0,
+        manualAdjustmentReason: null,
+        adjustedExpectedCents: 10000,
+        actualCashCents: 9850,
+        discrepancyCents: -150,
+        discrepancyExplanation: 'Two sales were refunded in cash before the count',
+      },
+    });
+    renderPanel(mocksFor(frozen(previewOf()), versions, [detailMock(differed)]));
+    await screen.findByTestId('finalization-preview');
+    await user.click(screen.getByTestId('finalization-history-tab'));
+    await user.click(screen.getByTestId('history-select-1'));
+
+    const record = await screen.findByTestId('version-record-1');
+    expect(record.textContent).toContain('difference -$1.50');
+    expect(screen.getByTestId('version-cash-explanation-1').textContent).toContain(
+      'Difference explained: Two sales were refunded in cash before the count',
+    );
+    expect(screen.queryByTestId('version-cash-reason-1')).toBeNull();
+  });
+
   it('says the history failed instead of saying the event has no versions', async () => {
     const user = userEvent.setup();
     renderPanel([
@@ -799,6 +853,47 @@ describe('the screen stays mounted through the write', () => {
     expect(screen.getByTestId('finalization-approval-section')).toBeTruthy();
     expect((await screen.findAllByText("Could not read this event's version history.")).length).toBeGreaterThan(0);
     expect(screen.queryByTestId('history-empty')).toBeNull();
+  });
+
+  it('keeps the history as it stands when the reopen is refused', async () => {
+    // Nothing moved: the version the reopen was aimed at is still the current approval,
+    // so the history this screen already printed is the truth, and the only change is
+    // the notice that the event had moved.
+    const user = userEvent.setup();
+    const conflict = new GraphQLError('version condition failed', { extensions: { code: 'CONFLICT' } });
+    renderPanel(
+      [
+        historyMock([summaryOf(1, 'APPROVED')]),
+        reopenFailure('Counted the returned boxes twice', conflict),
+      ] as unknown as never[],
+      finalizedEvent(),
+    );
+    expect((await screen.findByTestId('history-state-1')).textContent).toBe('Approved');
+
+    await typeInto('reopen-reason', 'Counted the returned boxes twice', user);
+    await user.click(screen.getByTestId('reopen-request'));
+    await user.click(screen.getByTestId('reopen-confirm-yes'));
+
+    expect((await screen.findByTestId('finalization-stale-note')).textContent).toContain('Nothing was written');
+    await waitFor(() => expect(sent.reopen).toHaveLength(0));
+    expect(screen.getByTestId('history-state-1').textContent).toBe('Approved');
+    expect(screen.queryByTestId('reopen-done')).toBeNull();
+  });
+
+  it('prints no record for a version that vanished between the list and the detail read', async () => {
+    const user = userEvent.setup();
+    renderPanel([
+      previewMock(frozen(previewOf())),
+      historyMock([summaryOf(1, 'APPROVED')]),
+      detailVanishedMock(),
+    ] as unknown as never[]);
+    await screen.findByTestId('finalization-preview');
+    await user.click(screen.getByTestId('finalization-history-tab'));
+    await user.click(screen.getByTestId('history-select-1'));
+
+    expect((await screen.findByTestId('history-row-1')).textContent).toContain('1');
+    expect(screen.queryByTestId('version-record-1')).toBeNull();
+    expect(screen.queryByTestId('history-prompt')).toBeNull();
   });
 
   it('reads the adjusted cash, its reason and the difference off the version record', async () => {
@@ -831,6 +926,37 @@ describe('the screen stays mounted through the write', () => {
 });
 
 /** The same approval the frozen picture answers, but against a named event version. */
+/** A reopen the server refused. */
+function reopenFailure(reason: string, error: GraphQLError) {
+  return {
+    request: {
+      query: REOPEN_SHOW_AND_SELL,
+      variables: {
+        input: {
+          showAndSellId: SSE,
+          reason,
+          version: { expectedVersion: 7 },
+          idempotency: { idempotencyKey: 'test-idem-1' },
+        },
+      },
+    },
+    error,
+  };
+}
+
+/** A detail read that answers with nothing, because the version row is no longer there. */
+function detailVanishedMock() {
+  return {
+    request: { query: GET_SHOW_AND_SELL_FINALIZATION, variables: DETAIL_VARIABLES },
+    result: { data: { showAndSellFinalization: null } },
+  };
+}
+
+/** A finalized event, for the reads a finished event offers. */
+function finalizedEvent() {
+  return eventOf({ status: 'FINALIZED' });
+}
+
 function finalizeAt(expectedVersion: number, expected: ExpectedApproval) {
   return {
     request: {
@@ -902,6 +1028,27 @@ function draftSaved(expectedVersion: number, key: string, cents = 1) {
 describe('reopening a finalized event', () => {
   const finalized = eventOf({ status: 'FINALIZED' });
   const versions = [summaryOf(2, 'APPROVED', { previousFinalizationId: 'FIN#v1' }), summaryOf(1, 'SUPERSEDED')];
+
+  it('refuses to set aside a version with no reason on it', async () => {
+    // The confirmation repeats a reason the Kernel typed; the box can still be emptied
+    // between opening the confirmation and answering it. A version suspended for an
+    // empty reason carries no account of why its credit stopped counting, so the write
+    // is refused and the confirmation closes rather than sitting there unanswered.
+    const user = userEvent.setup();
+    renderPanel([historyMock([summaryOf(1, 'APPROVED')])] as unknown as never[], finalized);
+    await screen.findByTestId('history-state-1');
+
+    await typeInto('reopen-reason', 'Counted the returned boxes twice', user);
+    await user.click(screen.getByTestId('reopen-request'));
+    await clearField('reopen-reason', user);
+    await user.click(screen.getByTestId('reopen-confirm-yes'));
+
+    expect(
+      await screen.findByText('Say why the approved version is being set aside. The reason is kept on it permanently.'),
+    ).toBeTruthy();
+    expect(sent.reopen).toHaveLength(0);
+    expect(screen.queryByTestId('reopen-confirm')).toBeNull();
+  });
 
   it('asks for the reason before it asks for confirmation, and the confirmation repeats it', async () => {
     const user = userEvent.setup();

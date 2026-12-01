@@ -18,6 +18,7 @@ import {
   centsLabel,
   emptyReturnOf,
   finalizationStateLabel,
+  parseSignedNumber,
   parseWholeNumber,
   returnPlan,
   roundingPlan,
@@ -45,7 +46,11 @@ function returnLine(productId: string, expectedQty: number): GqlFinalizationRetu
   };
 }
 
-function share(profileId: string, baseAmountCents: number, roundingCreditCents = 0): GqlFinalizationBaseAllocationFieldsFragment {
+function share(
+  profileId: string,
+  baseAmountCents: number,
+  roundingCreditCents = 0,
+): GqlFinalizationBaseAllocationFieldsFragment {
   return {
     __typename: 'FinalizationBaseAllocation',
     profileId,
@@ -82,6 +87,13 @@ describe('the four history states', () => {
     expect(finalizationStateLabel(null)).toBe('Pending');
     expect(finalizationStateLabel(undefined)).toBe('Pending');
   });
+
+  it('prints a state it has no name for instead of blanking the chip', () => {
+    // A state the server adds later must still be readable on screen. Falling back to
+    // the raw value keeps the fact; falling back to a name this file invented would
+    // rename a state nobody approved.
+    expect(finalizationStateLabel('WAITING_FOR_AUDIT')).toBe('WAITING_FOR_AUDIT');
+  });
 });
 
 describe('whole-number entry', () => {
@@ -96,6 +108,17 @@ describe('whole-number entry', () => {
     const answer = parseWholeNumber(String(MAX_RETURN_QUANTITY + 1), 'Boxes returned', MAX_RETURN_QUANTITY);
     expect(answer.value).toBeNull();
     expect(answer.error).toMatch(/cannot be more than/);
+  });
+
+  it('bounds a signed figure in both directions, and past the last safe integer', () => {
+    // An adjustment may be negative, but not beyond the cash ceiling in either
+    // direction, and a figure past Number.MAX_SAFE_INTEGER is not a cent count at all —
+    // it arrives already rounded, so it cannot be sent as the exact amount (§11.2).
+    expect(parseSignedNumber('-500', 'Manual cash adjustment', MAX_CASH_CENTS).value).toBe(-500);
+    expect(parseSignedNumber('-10000001', 'Manual cash adjustment', MAX_CASH_CENTS).error).toMatch(/must be between/);
+    expect(parseSignedNumber('99999999999999999999', 'Manual cash adjustment', MAX_CASH_CENTS).error).toMatch(
+      /must be between/,
+    );
   });
 
   it('takes a figure inside the bound as a number', () => {
@@ -173,7 +196,14 @@ describe('the rounding answer, at $100.00 across three Scouts', () => {
   });
 
   it('refuses two Scouts taking the same cent twice', () => {
-    const plan = roundingPlan(shares, unassigned, new Map([[BRIDGE, '1'], [AVERY, '1']]));
+    const plan = roundingPlan(
+      shares,
+      unassigned,
+      new Map([
+        [BRIDGE, '1'],
+        [AVERY, '1'],
+      ]),
+    );
     expect(plan.assignments).toEqual([]);
     expect(plan.error).toMatch(/assigns 2 cents but the split left 1/);
   });
@@ -204,7 +234,10 @@ describe('the cash count', () => {
 
   it('requires a reason for an adjustment, and carries both figures', () => {
     expect(cashPlan(12000, cashDraft({ adjustment: '-500' })).error).toMatch(/needs a reason/);
-    const answer = cashPlan(12000, cashDraft({ actual: '11500', adjustment: '-500', adjustmentReason: 'Float returned to the Unit' }));
+    const answer = cashPlan(
+      12000,
+      cashDraft({ actual: '11500', adjustment: '-500', adjustmentReason: 'Float returned to the Unit' }),
+    );
     expect(answer.error).toBeNull();
     expect(answer.cash.manualAdjustmentCents).toBe(-500);
     expect(answer.cash.manualAdjustmentReason).toBe('Float returned to the Unit');
