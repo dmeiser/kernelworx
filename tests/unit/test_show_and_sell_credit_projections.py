@@ -24,11 +24,15 @@ the credit it suspends and replaces is the credit the product actually wrote.
 
 from __future__ import annotations
 
+import json
 from typing import Any, Dict, List, Optional
 
 import pytest
 
+from src.handlers import unit_operations as uo
 from src.handlers.unit_operations import (
+    FINALIZE_SHOW_AND_SELL_FIELD,
+    REOPEN_SHOW_AND_SELL_FIELD,
     SCOUT_CAMPAIGN_CREDIT_ALLOCATIONS_FIELD,
     SCOUT_CAMPAIGN_PENDING_ALLOCATIONS_FIELD,
     UNIT_CAMPAIGN_CREDIT_ALLOCATIONS_FIELD,
@@ -62,7 +66,13 @@ from tests.unit.test_show_and_sell_finalization_preview import (
     _sell,
 )
 from tests.unit.test_show_and_sell_reopening import _reopen
-from tests.unit.test_show_and_sell_sales import CAMPAIGN, OTHER_PRODUCT, _offer_products, _stored_event
+from tests.unit.test_show_and_sell_sales import (
+    CAMPAIGN,
+    OTHER_PRODUCT,
+    PRODUCT,
+    _offer_products,
+    _stored_event,
+)
 
 #: A second event under the same Unit Campaign, so a scoped read proves it spans events.
 SECOND_EVENT = "SSE#credit-second"
@@ -216,6 +226,130 @@ def _pending_rows_error(caller: Any = "Avery", campaign_id: str = SCOUT_CAMPAIGN
 def _pending_rows(caller: Any = "Avery", campaign_id: str = SCOUT_CAMPAIGN, **arguments: Any) -> List[Dict[str, Any]]:
     answer = _ok(_query(SCOUT_CAMPAIGN_PENDING_ALLOCATIONS_FIELD, caller, campaignId=campaign_id, **arguments))
     return list(answer["items"])
+
+
+def _save_allocation_draft(world: Dict[str, Any], draft: Dict[str, int]) -> None:
+    """Raise (or lower) a reopened event's allocation target, as the draft mutation does."""
+    world["show_and_sells"].update_item(
+        Key=ssm.event_metadata_key(ENDED_EVENT),
+        UpdateExpression=f"SET #{ssm.ALLOCATION_DRAFT_ATTRIBUTE} = :draft",
+        ExpressionAttributeNames={f"#{ssm.ALLOCATION_DRAFT_ATTRIBUTE}": ssm.ALLOCATION_DRAFT_ATTRIBUTE},
+        ExpressionAttributeValues={":draft": draft},
+    )
+
+
+def test_a_reopened_shortage_is_a_blocker_for_the_admin_and_no_sentence_for_the_scout(
+    world: Dict[str, Any],
+) -> None:
+    """The settlement that cannot price a product is named to the Admin, never to a Scout.
+
+    A saved target below what the sales sold is reachable through an ordinary allocation
+    edit while the event is open again (``test_show_and_sell_reopening`` proves it), and it
+    is exactly the state a pending read used to inherit: the pending read ran the whole
+    admin preview, the return settlement raised, and AppSync forwarded a sentence naming the
+    product, the quantity that sold and the quantity the event holds — to a Scout asking what
+    it is owed, with the Scout's whole page lost behind it (§5.4.4, DATA-Q-04A).
+
+    So the two reads answer differently now, on purpose: the Admin sees the blocker beside the
+    rest of the picture the Admin needs in order to fix it, and the Scout's pending figure is
+    computed without the settlement ever running. Approval still refuses — it prices the same
+    target and raises there (§5.2).
+    """
+    _ended(world, boxes=12, split="TIME_WORKED")
+    _two_shares(world)
+    _sell(world, boxes=12, key="shortage-sale")
+    version = int(_stored_event(world["show_and_sells"], ENDED_EVENT)[ssm.VERSION_ATTRIBUTE])
+    _ok(_finalize(world, returns=[_return(actual=0)], cash=_cash(6000), version=version, key="approve-shortage"))
+    _ok(_reopen(world, key="reopen-shortage"))
+    _save_allocation_draft(world, {PRODUCT: 11})
+
+    picture = _ok(_query("showAndSellFinalizationPreview", "Avery", showAndSellId=ENDED_EVENT))
+    blockers = [issue for issue in picture["issues"] if issue["code"] == "RETURN_TARGET_BELOW_SALES"]
+    assert [(issue["field"], issue["productId"]) for issue in blockers] == [("returnLines", PRODUCT)], picture["issues"]
+    assert "sell 12" in blockers[0]["message"] and "holds 11" in blockers[0]["message"], blockers[0]["message"]
+
+    # The rest of the picture survives: the pool, both shares and the cash are what the
+    # Admin reads in order to decide whether to raise the target or correct the sale.
+    assert picture["wholePoolCents"] == 6000
+    assert [row["profileId"] for row in picture["baseAllocations"]] == [A_SCOUT, B_SCOUT]
+    assert picture["cashPreview"]["calculatedExpectedCents"] == 6000
+    assert picture["returnLines"] == [], "the blocked product names no count until it can be priced"
+
+    refused = assert_is_error(
+        _finalize(world, returns=[_return(actual=1)], cash=_cash(6000), key="approve-shortage-2"), "CONFLICT"
+    )
+    assert "sell 12" in refused["message"] and "holds 11" in refused["message"], refused["message"]
+
+    rows = _pending_rows("Avery", SCOUT_CAMPAIGN, unitCampaignId=CAMPAIGN)
+    assert [row["profileId"] for row in rows] == [A_SCOUT, B_SCOUT], "the pending page still answers"
+    assert set(rows[0]) == PENDING_FIELDS
+    wire = json.dumps(rows)
+    for fact in (PRODUCT, "holds 11", "sell 12", "RETURN_TARGET_BELOW_SALES", "returnLines"):
+        assert fact not in wire, fact
+
+
+def _mark_marker_legacy(world: Dict[str, Any], *, operation: str, idempotency_key: str) -> None:
+    """Rewrite a completed marker as one written before the credit type named its version."""
+    marker = uo._show_and_sell_marker(
+        caller_id=account_id("Avery"), operation=operation, scope=ENDED_EVENT, idempotency_key=idempotency_key
+    )
+    stored = world["show_and_sells"].get_item(Key={"pk": marker.pk, "sk": marker.sk})["Item"]
+    answer = json.loads(stored["resultPayload"])
+    for row in answer["scoutAllocations"]:
+        row.pop("versionNumber", None)
+    world["show_and_sells"].update_item(
+        Key={"pk": marker.pk, "sk": marker.sk},
+        UpdateExpression="SET #payload = :payload",
+        ExpressionAttributeNames={"#payload": "resultPayload"},
+        ExpressionAttributeValues={":payload": json.dumps(answer)},
+    )
+
+
+def test_a_retry_of_a_committed_approval_answers_the_version_number_a_legacy_marker_never_stored(
+    world: Dict[str, Any],
+) -> None:
+    """A marker written before ``versionNumber`` existed still answers a retry.
+
+    The credit type gained the field after the first approvals committed, and a completed
+    marker stores the first answer verbatim — replaying that text is the idempotency
+    contract, so the retry of a committed write cannot be refused by a schema the first
+    attempt never had to satisfy. The number is filled from the stored answer's own
+    finalization, and everything else comes back byte for byte (§6.1, §5.4.2).
+    """
+    _ended(world, boxes=12, split="TIME_WORKED")
+    _two_shares(world)
+    _sell(world, boxes=12, key="legacy-sale")
+    version = int(_stored_event(world["show_and_sells"], ENDED_EVENT)[ssm.VERSION_ATTRIBUTE])
+    answer = _ok(_finalize(world, returns=[_return(actual=0)], cash=_cash(6000), version=version, key="approve-legacy"))
+    assert [row["versionNumber"] for row in answer["scoutAllocations"]] == [1, 1]
+
+    _mark_marker_legacy(world, operation=FINALIZE_SHOW_AND_SELL_FIELD, idempotency_key="approve-legacy")
+
+    replayed = _ok(
+        _finalize(world, returns=[_return(actual=0)], cash=_cash(6000), version=version, key="approve-legacy")
+    )
+    assert replayed == answer
+    assert [row["versionNumber"] for row in replayed["scoutAllocations"]] == [1, 1]
+
+
+def test_a_retry_of_a_committed_reopen_answers_the_version_number_a_legacy_marker_never_stored(
+    world: Dict[str, Any],
+) -> None:
+    """The same contract on the other mutation that carries credit rows."""
+    _ended(world, boxes=12, split="TIME_WORKED")
+    _two_shares(world)
+    _sell(world, boxes=12, key="legacy-reopen-sale")
+    version = int(_stored_event(world["show_and_sells"], ENDED_EVENT)[ssm.VERSION_ATTRIBUTE])
+    _ok(_finalize(world, returns=[_return(actual=0)], cash=_cash(6000), version=version, key="approve-before-reopen"))
+    reopened_at = int(_stored_event(world["show_and_sells"], ENDED_EVENT)[ssm.VERSION_ATTRIBUTE])
+    answer = _ok(_reopen(world, version=reopened_at, key="reopen-legacy"))
+    assert [row["versionNumber"] for row in answer["scoutAllocations"]] == [1, 1]
+
+    _mark_marker_legacy(world, operation=REOPEN_SHOW_AND_SELL_FIELD, idempotency_key="reopen-legacy")
+
+    replayed = _ok(_reopen(world, version=reopened_at, key="reopen-legacy"))
+    assert replayed == answer
+    assert [row["versionNumber"] for row in replayed["scoutAllocations"]] == [1, 1]
 
 
 def _seed_finalization(
@@ -813,9 +947,22 @@ def test_a_scout_naming_its_own_unit_campaign_scope_keeps_only_its_own_rows(worl
         campaignId=SCOUT_CAMPAIGN,
         unitCampaignId="uc-pack-3149-never-created",
     )
-    assert_is_error(unrelated, "NOT_FOUND")
-    assert_is_error(nonexistent, "NOT_FOUND")
-    assert _pending_rows_error("Devon", SCOUT_CAMPAIGN, unitCampaignId=PACK_3149_OLD)["errorCode"] == "NOT_FOUND"
+    unauthorized = assert_is_error(unrelated, "NOT_FOUND")
+    missing = assert_is_error(nonexistent, "NOT_FOUND")
+    # The two denials are one answer where a client can see it: the code and the sentence
+    # AppSync forwards are identical, so nothing on the wire says whether the scope exists
+    # (AUTH-U-02/05). Details stay server-side — they are log context, not a response.
+    assert (unauthorized["errorCode"], unauthorized["message"]) == (missing["errorCode"], missing["message"])
+
+    pending_denied = _pending_rows_error("Devon", SCOUT_CAMPAIGN, unitCampaignId=PACK_3149_OLD)
+    assert (pending_denied["errorCode"], pending_denied["message"]) == (
+        missing["errorCode"],
+        missing["message"],
+    ), "the credit read and the pending read deny the same way"
+    assert (pending_denied["errorCode"], pending_denied["message"]) == (
+        unauthorized["errorCode"],
+        unauthorized["message"],
+    )
 
     pending = _ok(
         _query(SCOUT_CAMPAIGN_PENDING_ALLOCATIONS_FIELD, "Devon", campaignId=SCOUT_CAMPAIGN, unitCampaignId=CAMPAIGN)

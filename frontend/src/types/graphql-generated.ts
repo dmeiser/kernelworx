@@ -776,7 +776,7 @@ export type GqlFinalizationPreview = {
   eventVersion: Scalars['Int']['output'];
   /** Why approval would currently be refused, empty when it would not. */
   issues: Array<GqlValidationIssue>;
-  /** Expected return per product with an open allocation on this event. */
+  /** Expected return per product this version will settle a count for. A reopened product whose sales outgrew the target the Kernel saved is named in `issues` instead, until the target or the sale is corrected (§5.11). */
   returnLines: Array<GqlFinalizationReturnPreviewLine>;
   /** The cents the round-down left unassigned — before any draft, and the ceiling a rounding draft is bounded by (SPLIT-10, §7.2). */
   unassignedCents: Scalars['Int']['output'];
@@ -4242,7 +4242,7 @@ export type GqlUpsertShowAndSellSlotInput = {
 /** One blocker to approval, naming the field it belongs to and, when it is about one product or one participant, that id. Used by previews to explain why finalization would currently be refused. */
 export type GqlValidationIssue = {
   __typename?: 'ValidationIssue';
-  /** Stable machine-readable code: EVENT_NOT_ENDED, NO_CONFIRMED_WORK, ROUNDING_CENTS_UNASSIGNED, ROUNDING_PARTICIPANT_INELIGIBLE, ROUNDING_OVERSUM. */
+  /** Stable machine-readable code: EVENT_NOT_ENDED, NO_CONFIRMED_WORK, ROUNDING_CENTS_UNASSIGNED, ROUNDING_PARTICIPANT_INELIGIBLE, ROUNDING_OVERSUM, RETURN_TARGET_BELOW_SALES. */
   code: Scalars['String']['output'];
   /** The field or input area the blocker belongs to. */
   field: Scalars['String']['output'];

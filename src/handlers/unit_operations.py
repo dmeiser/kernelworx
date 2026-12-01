@@ -6743,7 +6743,7 @@ def _show_and_sell_finalization_preview(event: Dict[str, Any], caller_id: str) -
     return _finalization_preview_for_row(_event_admin_guard(event, caller_id))
 
 
-def _finalization_preview_for_row(event_row: Dict[str, Any]) -> Dict[str, Any]:
+def _finalization_preview_for_row(event_row: Dict[str, Any], *, with_returns: bool = True) -> Dict[str, Any]:
     """The whole pending finalization picture — computed, never approved (§5.1.2).
 
     One answer over the whole event (SPLIT-02): the pool is every ACTIVE sale's total,
@@ -6773,7 +6773,11 @@ def _finalization_preview_for_row(event_row: Dict[str, Any]) -> Dict[str, Any]:
     and a stored draft that went stale — an ineligible name (``ROUNDING_PARTICIPANT_
     INELIGIBLE``) or an over-sum (``ROUNDING_OVERSUM``) — is reported rather than
     silently trimmed, because a preview that hides a broken draft promises an
-    approval that will then be refused.
+    approval that will then be refused; and on a reopened event, a product whose sales
+    outgrew the target the Kernel saved is reported (``RETURN_TARGET_BELOW_SALES``) with
+    the other products' counts still answered, because the screen that found the shortage
+    is the screen that can raise the target (§5.11). Approval itself still refuses — it
+    calls the same targets and raises there (§5.2).
     """
     event_id = str(event_row[show_and_sell_models.SHOW_AND_SELL_ID_ATTRIBUTE])
     state = _preview_state_guard(event_row)
@@ -6806,8 +6810,8 @@ def _finalization_preview_for_row(event_row: Dict[str, Any]) -> Dict[str, Any]:
         for key, value in dict(event_row.get(show_and_sell_models.ROUNDING_DRAFT_ATTRIBUTE) or {}).items()
     }
     base_allocations, applied_draft = _preview_base_allocations(shares, campaign_by_profile, minutes_by_profile, draft)
-    issues = _preview_issues(state, whole_pool, shares, draft, applied_draft, unassigned)
-    return_lines = _preview_return_lines(event_row, state, active_sales)
+    return_lines, return_issues = _preview_return_lines(event_row, state, active_sales, with_returns=with_returns)
+    issues = _preview_issues(state, whole_pool, shares, draft, applied_draft, unassigned, return_issues)
     return {
         "wholePoolCents": whole_pool,
         "baseAllocations": base_allocations,
@@ -6888,9 +6892,10 @@ def _preview_issues(
     draft: Dict[str, int],
     applied_draft: int,
     unassigned: int,
+    return_issues: Sequence[Dict[str, Any]] = (),
 ) -> List[Dict[str, Any]]:
     """The named blockers to approval, ordered — reported, never silently trimmed."""
-    issues: List[Dict[str, Any]] = []
+    issues: List[Dict[str, Any]] = list(return_issues)
     if state not in (show_and_sell_models.STATUS_ENDED, show_and_sell_models.STATUS_REOPENED):
         issues.append(
             {
@@ -6938,9 +6943,21 @@ def _preview_issues(
 
 
 def _preview_return_lines(
-    event_row: Dict[str, Any], state: str, active_sales: Sequence[Mapping[str, Any]]
-) -> List[Dict[str, Any]]:
-    """The return count approval will demand, computed by approval's own product rules.
+    event_row: Dict[str, Any],
+    state: str,
+    active_sales: Sequence[Mapping[str, Any]],
+    *,
+    with_returns: bool = True,
+) -> Tuple[List[Dict[str, Any]], List[Dict[str, Any]]]:
+    """The return counts approval will demand, plus whatever it cannot answer yet.
+
+    The answer is ``(lines, blockers)``, and a blocked product is named as a blocker
+    rather than raised: a picture that refuses outright hides the pool, the shares and
+    the cash the Kernel needs in order to fix it, and it makes the settlement readable by
+    anyone who merely asks what the event looks like. ``with_returns=False`` skips the
+    settlement entirely — the participant pending read needs the shares, not the boxes,
+    and running admin settlement there would put admin inventory facts in front of a Scout
+    who never asked for them (§5.4.4, DATA-Q-04A).
 
     A preview whose return lines do not match what ``finalizeShowAndSell`` will require
     is a form that cannot be filled in: the Kernel counts the products the preview names,
@@ -6958,6 +6975,8 @@ def _preview_return_lines(
       that joined while reopened has no allocation row at all, and it still needs a box
       count.
     """
+    if not with_returns:
+        return [], []
     if state == show_and_sell_models.STATUS_REOPENED:
         return _re_finalization_preview_returns(event_row, active_sales)
     return_lines: List[Dict[str, Any]] = []
@@ -6975,18 +6994,20 @@ def _preview_return_lines(
             }
         )
     return_lines.sort(key=lambda line: line["productId"])
-    return return_lines
+    return return_lines, []
 
 
 def _re_finalization_preview_returns(
     event_row: Dict[str, Any], active_sales: Sequence[Mapping[str, Any]]
-) -> List[Dict[str, Any]]:
+) -> Tuple[List[Dict[str, Any]], List[Dict[str, Any]]]:
     """One return line per product of the new version, on the targets that version publishes.
 
     The same ``_re_finalization_targets`` the plan calls, so the numbers the Kernel sees
-    before approving are the numbers the plan settles with afterwards — and a sale set
-    that outgrows a product's published target refuses here exactly as it refuses at
-    approval, instead of previewing a picture approval will not accept.
+    before approving are the numbers the plan settles with afterwards — and a sale set that
+    outgrows a product's published target is reported as the blocker approval will refuse on,
+    with the rest of the picture still answered. The refusal stays a refusal where it belongs:
+    ``finalizeShowAndSell`` calls the same targets and raises there (§5.2), so the preview
+    cannot describe an approval the books will not take.
     """
     event_id = str(event_row[show_and_sell_models.SHOW_AND_SELL_ID_ATTRIBUTE])
     campaign_id = str(event_row[show_and_sell_models.UNIT_CAMPAIGN_ID_ATTRIBUTE])
@@ -6995,15 +7016,38 @@ def _re_finalization_preview_returns(
     draft_targets = event_row.get(show_and_sell_models.ALLOCATION_DRAFT_ATTRIBUTE) or {}
     sections = inventory_models.campaign_product_sections(campaign_id, product_ids)
     return_lines: List[Dict[str, Any]] = []
+    blockers: List[Dict[str, Any]] = []
     for product_id in product_ids:
         allocation = _event_allocation_row(sections[product_id]["allocations"], event_id)
         sold = sold_by_product.get(product_id, 0)
-        allocated, expected = _re_finalization_targets(product_id, event_id, allocation, draft_targets, sold)
+        try:
+            allocated, expected = _re_finalization_targets(product_id, event_id, allocation, draft_targets, sold)
+        except AppError as shortage:
+            blockers.append(_return_settlement_blocker(product_id, shortage))
+            continue
         return_lines.append(
             {"productId": product_id, "allocatedQty": allocated, "soldQty": sold, "expectedQty": int(expected)}
         )
     return_lines.sort(key=lambda line: line["productId"])
-    return return_lines
+    blockers.sort(key=lambda issue: str(issue.get("productId") or ""))
+    return return_lines, blockers
+
+
+def _return_settlement_blocker(product_id: str, shortage: "AppErrorType") -> Dict[str, Any]:
+    """The one product approval cannot settle yet, as a named blocker on the picture.
+
+    The sentence is approval's own — the Kernel who has to fix it needs to know which
+    product is short and by what — attached to ``returnLines`` and to that product, and
+    kept out of every read that is not the admin's (§5.11). The other products still get
+    their counts: a picture that hides the whole form over one short product cannot be
+    corrected from the screen that found the problem.
+    """
+    return {
+        "code": "RETURN_TARGET_BELOW_SALES",
+        "field": "returnLines",
+        "message": f"{shortage.message}; raise the allocation target or correct the sale before approval",
+        "productId": product_id,
+    }
 
 
 def _update_rounding_draft(event: Dict[str, Any], caller_id: str) -> Dict[str, Any]:
@@ -8280,6 +8324,31 @@ def _finalization_answer(
     }
 
 
+def _answer_with_version_number(answer: Dict[str, Any]) -> Dict[str, Any]:
+    """Fill the version number into credit rows a marker written before the field never carried.
+
+    ``ScoutSalesAllocation.versionNumber`` arrived after the first approvals committed, and a
+    completed marker stores the first answer verbatim — replaying that text is the whole
+    idempotency contract (§6.1), so the stored answer is never re-read from live rows. A retry
+    that selects the new field would then be refused by the schema for a write that already
+    committed. The number is not a fresh fact and not a re-read: it is the stored answer's own
+    ``finalization.versionNumber``, the version that approved the credit rows that same answer
+    already carries. Everything else in the stored answer comes back exactly as it was written.
+    """
+    finalization = answer.get("finalization")
+    rows = answer.get("scoutAllocations")
+    if not isinstance(finalization, dict) or not isinstance(rows, list):
+        return answer
+    number = finalization.get(show_and_sell_finalization_models.VERSION_NUMBER_ATTRIBUTE)
+    if not isinstance(number, int):
+        return answer
+    enriched = dict(answer)
+    enriched["scoutAllocations"] = [
+        row if not isinstance(row, dict) or "versionNumber" in row else {**row, "versionNumber": number} for row in rows
+    ]
+    return enriched
+
+
 def _load_finalization_answer(stored_id: str) -> Dict[str, Any]:
     """Rebuild the approval answer from its marker handle, ``eventId:finalizationId``."""
     event_id, _, finalization_id = stored_id.partition(":")
@@ -8680,7 +8749,7 @@ def _finalize_show_and_sell(event: Dict[str, Any], caller_id: str) -> Dict[str, 
     result_id = f"{event_id}:{show_and_sell_finalization_models.new_finalization_id()}"
     replayed = _replay(runner, keys, fingerprint, FINALIZE_SHOW_AND_SELL_FIELD, _load_finalization_answer)
     if replayed is not None:
-        return replayed
+        return _answer_with_version_number(replayed)
 
     _require_read_version(event_row, expected_version)
     state = show_and_sell_models.derive_event_status(event_row)
@@ -8800,7 +8869,7 @@ def _finalize_show_and_sell(event: Dict[str, Any], caller_id: str) -> Dict[str, 
         # An identical request won the marker race between this handler's replay
         # check and the transaction. The runner already holds that request's
         # answer; this plan never committed and its generated id names no row.
-        return dict(committed_result)
+        return _answer_with_version_number(dict(committed_result))
     answer = build_result()
     log.info(
         "Show & Sell finalized",
@@ -8932,7 +9001,7 @@ def _reopen_show_and_sell(event: Dict[str, Any], caller_id: str) -> Dict[str, An
     result_id = f"{event_id}:{approved_id}"
     replayed = _replay(runner, keys, fingerprint, REOPEN_SHOW_AND_SELL_FIELD, _load_reopen_answer)
     if replayed is not None:
-        return replayed
+        return _answer_with_version_number(replayed)
 
     _require_read_version(event_row, expected_version)
     state = show_and_sell_models.derive_event_status(event_row)
@@ -9012,7 +9081,7 @@ def _reopen_show_and_sell(event: Dict[str, Any], caller_id: str) -> Dict[str, An
         result_payload=build_result,
     )
     if not isinstance(committed_result, str):
-        return dict(committed_result)
+        return _answer_with_version_number(dict(committed_result))
     answer = build_result()
     get_logger(__name__).info(
         "Show & Sell reopened",
@@ -9316,14 +9385,15 @@ def _scout_campaign_read_scope(event: Dict[str, Any], caller_id: str) -> Tuple[s
         return campaign_id, unit_campaign_id, None
     accessible = _campaign_roster_access(campaign_id, caller_id, within_unit_campaign=unit_campaign_id)
     if not accessible:
-        # The named scope is not the caller's to read, and the answer is the same one a
-        # scope that does not exist gets. A caller with membership somewhere else in this
-        # Scout Campaign is not authorized here: access to one Unit Campaign's credit is
-        # not a window onto another Unit's money, and an empty page would say "no credit
+        # The named scope is not the caller's to read, and the answer is exactly the one a
+        # scope that does not exist gets — same code, same sentence, no detail that only
+        # one of the two paths could produce. A caller with membership somewhere else in
+        # this Scout Campaign is not authorized here: access to one Unit Campaign's credit
+        # is not a window onto another Unit's money, and an empty page would say "no credit
         # in this scope" — a different fact than "you may not read this one" (AUTH-U-02/05).
         raise AppError(
             ErrorCode.NOT_FOUND,
-            "Unit campaign not found",
+            "Unit Campaign not found",
             details={"subcode": "SCOPE_NOT_AUTHORIZED", "unitCampaignId": unit_campaign_id},
         )
     return campaign_id, unit_campaign_id, accessible
@@ -9487,11 +9557,14 @@ def _pending_rows_for_scope(
     shows, so the Scout's pending figure and the admin's pending figure cannot disagree,
     and the participant payload takes three fields out of it — the share, the event
     version it was computed against, and when it was computed. The pool, the cash, the
-    return lines, the blockers, and the other Scouts' shares stay behind it.
+    return lines, the blockers, and the other Scouts' shares stay behind it. The return
+    settlement is not run at all here: it is the admin's inventory arithmetic, its
+    shortage sentence names a product, what sold and what the event holds, and a Scout's
+    pending page has no business carrying any of that (§5.4.4, DATA-Q-04A).
     """
     rows: List[Dict[str, Any]] = []
     for event_row in _pending_event_rows(unit_campaign_id):
-        preview = _finalization_preview_for_row(event_row)
+        preview = _finalization_preview_for_row(event_row, with_returns=False)
         for share in preview["baseAllocations"]:
             if str(share["campaignId"]) != campaign_id:
                 continue
