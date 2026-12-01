@@ -352,6 +352,29 @@ def test_a_retry_of_a_committed_reopen_answers_the_version_number_a_legacy_marke
     assert [row["versionNumber"] for row in replayed["scoutAllocations"]] == [1, 1]
 
 
+def test_the_replay_enrichment_derives_only_what_the_stored_answer_already_holds() -> None:
+    """The legacy fill is a fill, not a repair: where it cannot derive the number it changes nothing.
+
+    A marker's stored answer is somebody else's bytes — a response this deploy never wrote —
+    so the two guards that leave it alone are exercised directly: an answer with no
+    finalization to take the number from, and one whose finalization carries no usable number.
+    Neither may be rewritten into a guess, and a row that already names its version, or is not
+    a row at all, is passed through untouched.
+    """
+    no_finalization = {"scoutAllocations": [{"allocationId": "a"}]}
+    assert uo._answer_with_version_number(no_finalization) == no_finalization
+
+    no_number = {"finalization": {"versionNumber": "1"}, "scoutAllocations": [{"allocationId": "a"}]}
+    assert uo._answer_with_version_number(no_number) == no_number
+    assert "versionNumber" not in no_number["scoutAllocations"][0]
+
+    already = {"finalization": {"versionNumber": 2}, "scoutAllocations": [{"allocationId": "a", "versionNumber": 9}]}
+    assert uo._answer_with_version_number(already)["scoutAllocations"] == [{"allocationId": "a", "versionNumber": 9}]
+
+    odd_rows = {"finalization": {"versionNumber": 2}, "scoutAllocations": ["not a row"]}
+    assert uo._answer_with_version_number(odd_rows)["scoutAllocations"] == ["not a row"]
+
+
 def _seed_finalization(
     world: Dict[str, Any],
     finalization_id: str,
