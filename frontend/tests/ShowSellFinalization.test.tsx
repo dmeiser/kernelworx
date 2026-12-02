@@ -1338,3 +1338,88 @@ describe('a phone at the sales desk', () => {
     });
   });
 });
+
+describe('the split oracles, printed as the Kernel computed them', () => {
+  const DEVON = 'PROFILE#devon';
+
+  /** One participant's row of the split, at the minutes and cents the server answered. */
+  function worked(profileId: string, actualMinutes: number, baseAmountCents: number): GqlFinalizationBaseAllocationFieldsFragment {
+    return {
+      __typename: 'FinalizationBaseAllocation',
+      profileId,
+      campaignId: UC,
+      actualMinutes,
+      baseAmountCents,
+      roundingCreditCents: 0,
+      amountCents: baseAmountCents,
+    };
+  }
+
+  function cleanPreview(
+    overrides: Partial<GqlFinalizationPreviewFieldsFragment>,
+  ): GqlFinalizationPreviewFieldsFragment {
+    return previewOf({ unassignedCents: 0, issues: [], baseAllocations: [], ...overrides });
+  }
+
+  it('shows $60.00 worked 180/60/60/60 as $30.00 and three $10.00 shares', async () => {
+    renderPanel(
+      mocksFor(
+        frozen(
+          cleanPreview({
+            wholePoolCents: 6000,
+            cashPreview: { __typename: 'FinalizationCashPreview', calculatedExpectedCents: 6000 },
+            baseAllocations: [
+              worked(AVERY, 180, 3000),
+              worked(BRIDGE, 60, 1000),
+              worked(CHEN, 60, 1000),
+              worked(DEVON, 60, 1000),
+            ],
+          }),
+        ),
+        [],
+      ),
+    );
+
+    expect((await screen.findByTestId('finalization-pool')).textContent).toContain('$60.00');
+    expect(screen.getByTestId('finalization-participants').textContent).toContain('4 Scouts with confirmed work');
+    expect(screen.getByTestId('finalization-unassigned').textContent).toContain('0 leftover cents');
+    expect(screen.queryByTestId('finalization-issues')).toBeNull();
+    for (const [profileId, minutes, cents] of [
+      [AVERY, '180', '$30.00'],
+      [BRIDGE, '60', '$10.00'],
+      [CHEN, '60', '$10.00'],
+      [DEVON, '60', '$10.00'],
+    ] as const) {
+      expect(screen.getByTestId(`rounding-minutes-${profileId}`)).toHaveTextContent(minutes);
+      expect(screen.getByTestId(`rounding-base-${profileId}`)).toHaveTextContent(cents);
+      expect(screen.getByTestId(`rounding-total-${profileId}`)).toHaveTextContent(cents);
+    }
+    expect(screen.getByTestId('finalize-event')).toBeEnabled();
+  });
+
+  it('shows one $400.00 pool at $100.00 each, never a pool per slot', async () => {
+    renderPanel(
+      mocksFor(
+        frozen(
+          cleanPreview({
+            wholePoolCents: 40000,
+            cashPreview: { __typename: 'FinalizationCashPreview', calculatedExpectedCents: 40000 },
+            baseAllocations: [
+              worked(AVERY, 120, 10000),
+              worked(BRIDGE, 120, 10000),
+              worked(CHEN, 120, 10000),
+              worked(DEVON, 120, 10000),
+            ],
+          }),
+        ),
+        [],
+      ),
+    );
+
+    expect((await screen.findByTestId('finalization-pool')).textContent).toContain('$400.00');
+    const totals = [AVERY, BRIDGE, CHEN, DEVON].map((profileId) =>
+      screen.getByTestId(`rounding-total-${profileId}`).textContent,
+    );
+    expect(totals).toEqual(['$100.00', '$100.00', '$100.00', '$100.00']);
+  });
+});
