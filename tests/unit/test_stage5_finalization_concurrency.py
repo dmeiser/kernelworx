@@ -641,6 +641,140 @@ def test_two_reopens_staged_from_one_read_suspend_the_credit_and_the_total_exact
     reconcile_ledger(race_world["inventory"], lane.lane_campaign)
 
 
+def _projection(lane: FinalizationLane, event_id: str, finalization_id: str) -> Dict[str, Any]:
+    """Every finalization and credit read a screen makes, taken as one snapshot.
+
+    A reopen rewrites four kinds of row in one transaction — the frozen version, the Scout credit
+    rows, the campaign total and the event — and each of these reads answers from a different one
+    of them. Read together, in one instant, they either agree on one state or they show money no
+    approval approved, which is the only thing a reader of this feature can be hurt by.
+    """
+    detail = handle_unit_operation(
+        unit_operation_event(
+            "showAndSellFinalization", "Avery", arguments={"showAndSellId": event_id, "finalizationId": finalization_id}
+        ),
+        None,
+    )
+    children = handle_unit_operation(
+        unit_operation_event(
+            "showAndSellFinalizationCredits", "Avery", arguments={"showAndSellId": event_id, "finalizationId": finalization_id}
+        ),
+        None,
+    )["items"]
+    raw = handle_unit_operation(
+        unit_operation_event("unitCampaignCreditAllocations", "Avery", arguments={"unitCampaignId": lane.lane_campaign}), None
+    )["items"]
+    own = handle_unit_operation(
+        unit_operation_event(
+            "scoutCampaignCreditAllocations",
+            SCOUT_A,
+            arguments={"campaignId": SCOUT_CAMPAIGN, "unitCampaignId": lane.lane_campaign},
+        ),
+        None,
+    )["items"]
+    pending = handle_unit_operation(
+        unit_operation_event(
+            "scoutCampaignPendingAllocations", SCOUT_A, arguments={"campaignId": SCOUT_CAMPAIGN, "unitCampaignId": lane.lane_campaign}
+        ),
+        None,
+    )["items"]
+    preview = _preview(event_id)
+    event = _event_state(event_id)
+    return {
+        "event": (event["status"], event["approvedFinalizationId"] == finalization_id),
+        "versions": [(str(row[fm.STATUS_ATTRIBUTE]), int(row[fm.VERSION_NUMBER_ATTRIBUTE])) for row in fm.finalization_rows(event_id)],
+        "detail": (str(detail[fm.STATUS_ATTRIBUTE]), int(detail[fm.VERSION_NUMBER_ATTRIBUTE])),
+        "children": sorted((str(r[fm.STATUS_ATTRIBUTE]), int(r[fm.AMOUNT_CENTS_ATTRIBUTE])) for r in children),
+        "raw": sorted((str(r[fm.STATUS_ATTRIBUTE]), int(r[fm.AMOUNT_CENTS_ATTRIBUTE])) for r in raw),
+        "rawApprovedForCampaign": sum(
+            int(r[fm.AMOUNT_CENTS_ATTRIBUTE])
+            for r in raw
+            if str(r[fm.STATUS_ATTRIBUTE]) == fm.ALLOCATION_STATUS_APPROVED and str(r[fm.CAMPAIGN_ID_ATTRIBUTE]) == SCOUT_CAMPAIGN
+        ),
+        "own": sorted((str(r["creditState"]), int(r["amountCents"])) for r in own),
+        "pending": sorted(int(r["pendingAmountCents"]) for r in pending),
+        "previewAnswered": not bool(preview.get("__isError")),
+        "scopedTotal": int(campaign_total(lane.lane_campaign, SCOUT_CAMPAIGN)[fm.APPROVED_AMOUNT_CENTS_ATTRIBUTE]),
+    }
+
+
+def _assert_one_whole_state(snapshot: Dict[str, Any], *, approved: bool, cents: int) -> None:
+    """Assert every read in the snapshot answers the same state, and name the mix if it does not.
+
+    ``approved`` picks which of the two whole states is legal here. The pairing is checked in both
+    directions on purpose: an event that still reads APPROVED over credit rows that already read
+    SUSPENDED is the same defect as credit rows still APPROVED under an event that reads REOPENED.
+    """
+    version_state = fm.FINALIZATION_STATUS_APPROVED if approved else fm.ALLOCATION_STATUS_SUSPENDED
+    row_state = fm.ALLOCATION_STATUS_APPROVED if approved else fm.ALLOCATION_STATUS_SUSPENDED
+    assert snapshot["versions"] == [(version_state, 1)], snapshot["versions"]
+    assert snapshot["detail"] == (version_state, 1), snapshot["detail"]
+    assert {state for state, _ in snapshot["children"]} == {row_state}, snapshot["children"]
+    assert {state for state, _ in snapshot["raw"]} == {row_state}, snapshot["raw"]
+    assert {state for state, _ in snapshot["own"]} == {row_state}, snapshot["own"]
+    assert snapshot["scopedTotal"] == (cents if approved else 0), snapshot["scopedTotal"]
+    assert snapshot["rawApprovedForCampaign"] == snapshot["scopedTotal"], (
+        "the raw rows a report sums and the total it reads do not agree: %s" % snapshot
+    )
+    assert snapshot["pending"] == ([] if approved else [cents]), snapshot["pending"]
+    assert snapshot["previewAnswered"] is not approved, snapshot["previewAnswered"]
+    assert snapshot["event"] == (ssm.STATUS_FINALIZED if approved else ssm.STATUS_REOPENED, approved), snapshot["event"]
+
+
+def test_a_read_taken_between_the_reopen_commits_answers_one_whole_state(
+    race_world: Dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """§5.5.5's reopen-versus-reads, taken in the one instant where a mixed answer is possible.
+
+    The pair above proves the loser cannot suspend anything twice. This one is about the reader:
+    after the winner committed and before the loser was refused, every finalization and credit
+    projection is read together — the stored versions, the version's own credit children, the raw
+    campaign rows, the Scout's own rows, its pending credit, the preview, the scoped total and the
+    event. Each of those answers comes off a different row the reopen rewrote, so a reopen that
+    committed some of its rows and not the others shows up here as a mix: an event reading REOPENED
+    over credit rows still APPROVED, or a scoped total that never subtracted a suspended credit.
+    Both reopen plans are staged from one read, and the read happens between the two commits.
+    """
+    event_id, lane = _sold_lane(race_world, "race-reopen-read", boxes=2, scouts={SCOUT_A: 60, SCOUT_B: 60})
+    approved = approve(
+        event_id, lane=lane, returns=[(lane.product_a, 2)], actual_cash_cents=expected_cash(event_id), label="ap"
+    )
+    finalization_id = str(approved["finalization"][fm.FINALIZATION_ID_ATTRIBUTE])
+    read_version = event_version(event_id)
+
+    before = _projection(lane, event_id, finalization_id)
+    _assert_one_whole_state(before, approved=True, cents=2500)
+
+    def _reopen(key: str) -> Dict[str, Any]:
+        return {
+            "showAndSellId": event_id,
+            "reason": "the count was taken before the boxes were re-shelved",
+            "version": {"expectedVersion": read_version},
+            "idempotency": {"idempotencyKey": lane.key(key)},
+        }
+
+    stock_before = ledger(race_world["inventory"], lane.lane_campaign)
+    harness = OneReadTwoPlans(monkeypatch)
+    first = harness.stage(lambda: _turn("reopenShowAndSell", _reopen("read-a")))
+    second = harness.stage(lambda: _turn("reopenShowAndSell", _reopen("read-b")))
+
+    winner = harness.race([first])["verdicts"][0]
+    assert winner["committed"], winner
+
+    middle = _projection(lane, event_id, finalization_id)
+    _assert_one_whole_state(middle, approved=False, cents=2500)
+    assert ledger(race_world["inventory"], lane.lane_campaign) == stock_before, "a reopen moves credit and totals, never stock"
+
+    loser = harness.race([second])["verdicts"][0]
+    assert not loser["committed"] and "ConditionalCheckFailed" in str(_cancel_codes(loser["reasons"])), loser
+
+    after = _projection(lane, event_id, finalization_id)
+    _assert_one_whole_state(after, approved=False, cents=2500)
+    assert after == middle, "the refused reopen changed no reader's answer: \n%s\n%s" % (middle, after)
+    assert len(fm.finalization_rows(event_id)) == 1, "one version, suspended once, for two reopen turns"
+    reconcile_ledger(race_world["inventory"], lane.lane_campaign)
+
+
 # --- Identical and changed retries across a race --------------------------------
 
 
