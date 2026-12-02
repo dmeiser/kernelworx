@@ -36,10 +36,7 @@ from src.handlers.unit_operations import handle_unit_operation
 from src.utils import inventory_models as inv
 from src.utils import show_and_sell_finalization_models as fm
 from src.utils import show_and_sell_models as ssm
-from src.utils import show_and_sell_sale_models as sm
-from src.utils import unit_payment_models as upm
 from tests.unit.show_sell_fixtures import (
-    account_id,
     seed_show_sell_fixtures,
     unit_campaign_membership_item,
     unit_operation_event,
@@ -405,16 +402,16 @@ def test_ss_sm_08_splits_one_four_hundred_dollar_pool_and_freezes_the_payment_na
     receive_stock(lane, product_a=12, product_b=5)
     assign(school, {lane.product_a: 12, lane.product_b: 5}, lane=lane, label="school-assign")
 
-    method_id = f"{lane.data_id}-venmo"
-    smoke_world["units"].put_item(
-        Item=upm.build_payment_item(
-            payment_method_id=method_id,
-            unit_id=lane.pack,
-            display_name=f"Venmo {lane.data_id}",
-            created_by_account_id=account_id(ADMIN),
-            now_iso=lane.moment(-400),
+    # The named method is one the Unit created through its own mutation, so the id the sale names is
+    # the server's, and step 5's rename goes through the same door. A row written behind the mutation
+    # would let a regression in that mutation pass this scenario.
+    created = _ok(
+        _turn(
+            "createUnitPaymentMethod",
+            {"unitId": lane.pack, "displayName": f"Venmo {lane.data_id}", "idempotency": {"idempotencyKey": lane.key("venmo-create")}},
         )
     )
+    method_id = str(created["paymentMethodId"])
 
     morning_sale = sell(school, [(lane.product_a, 12, 0)], lane=lane, label="morning-sale", sale_at_step=-260)
     assert int(morning_sale["sale"]["totalCents"]) == 30000, morning_sale
@@ -455,32 +452,44 @@ def test_ss_sm_08_splits_one_four_hundred_dollar_pool_and_freezes_the_payment_na
     assert int(approved["finalization"][fm.WHOLE_POOL_CENTS_ATTRIBUTE]) == 40000
     assert [(_scout_total(lane, scout), scout) for scout in FOUR] == [(10000, scout) for scout in FOUR]
 
-    # Step 5: the method is renamed and its help regenerated; the historical sale does not move.
-    # ``updateUnitPaymentMethod`` renames by writing the method under its new normalized key and
-    # retiring the old one, which is exactly the drift a sale's payment snapshot survives (PAY-06).
-    for stale in [
-        row
-        for row in _scan_all(smoke_world["units"])
-        if row.get("paymentMethodId") == method_id and str(row.get("sk", "")).startswith("PAYMENT#")
-    ]:
-        smoke_world["units"].delete_item(Key={"pk": stale["pk"], "sk": stale["sk"]})
-    smoke_world["units"].put_item(
-        Item=upm.build_payment_item(
-            payment_method_id=method_id,
-            unit_id=lane.pack,
-            display_name=f"Venmo (Unit) {lane.data_id}",
-            created_by_account_id=account_id(ADMIN),
-            now_iso=lane.moment(-20),
+    # Step 5: the rename goes through ``updateUnitPaymentMethod``, the only path the app ships for it.
+    # It renames by moving the row to a new name key under the same stable ``paymentMethodId`` and
+    # deleting the old key, which is exactly the drift a sale's payment snapshot has to survive
+    # (PAY-06). Both halves are read back through the endpoints the screens use, not through the rows.
+    before = {str(row["paymentMethodId"]): row for row in _ok(_query("unitPaymentMethods", {"unitId": lane.pack}))}
+    assert method_id in before, sorted(before)
+    read_version = int(before[method_id]["version"])
+    _ok(
+        _turn(
+            "updateUnitPaymentMethod",
+            {
+                "unitId": lane.pack,
+                "paymentMethodId": method_id,
+                "displayName": f"Venmo (Unit) {lane.data_id}",
+                "version": {"expectedVersion": read_version},
+                "idempotency": {"idempotencyKey": lane.key("venmo-rename")},
+            },
         )
     )
-    live_names = sorted(
-        str(row["displayName"])
-        for row in _scan_all(smoke_world["units"])
-        if str(row.get("sk", "")).startswith("PAYMENT#") and row.get("paymentMethodId") == method_id
+    live = {str(row["displayName"]): str(row["paymentMethodId"]) for row in _ok(_query("unitPaymentMethods", {"unitId": lane.pack}))}
+    assert live.get(f"Venmo (Unit) {lane.data_id}") == method_id, live
+    assert f"Venmo {lane.data_id}" not in live, live
+    # The rename really moved one row: a rename staged from the read taken before it is refused, and
+    # a method the sale named still resolves by its stable id even though its name key is gone.
+    _refused(
+        _turn(
+            "updateUnitPaymentMethod",
+            {
+                "unitId": lane.pack,
+                "paymentMethodId": method_id,
+                "displayName": f"Venmo (Garage) {lane.data_id}",
+                "version": {"expectedVersion": read_version},
+                "idempotency": {"idempotencyKey": lane.key("venmo-rename-stale")},
+            },
+        )
     )
-    assert live_names == [f"Venmo (Unit) {lane.data_id}"], live_names
-    snapshots = fm.finalization_sale_snapshot_rows(school, finalization_id)
-    frozen = {str(row[sm.PAYMENT_SNAPSHOT_ATTRIBUTE]["displayName"]) for row in snapshots}
+    snapshots = _ok(_query("showAndSellFinalizationSaleSnapshots", {"showAndSellId": school, "finalizationId": finalization_id}))["items"]
+    frozen = {str(row["paymentMethodSnapshot"]["displayName"]) for row in snapshots}
     assert frozen == {f"Venmo {lane.data_id}", "Cash"}, frozen
     assert len(snapshots) == 2
 
