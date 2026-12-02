@@ -33,7 +33,7 @@ the cancelled attempt.
 
 from __future__ import annotations
 
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 
 import pytest
 
@@ -42,6 +42,7 @@ from src.utils import inventory_models as inv
 from src.utils import show_and_sell_finalization_models as fm
 from src.utils import show_and_sell_models as ssm
 from src.utils import show_and_sell_sale_models as sm
+from src.utils.dynamodb import tables
 from tests.unit.show_sell_fixtures import (
     PROFILES,
     account_id,
@@ -153,7 +154,9 @@ def _finalize_turn(
     }
 
 
-def _sale_turn(lane: FinalizationLane, event_id: str, *, key: str, expected_version: int, quantity: int = 1) -> Dict[str, Any]:
+def _sale_turn(
+    lane: FinalizationLane, event_id: str, *, key: str, expected_version: int, quantity: int = 1
+) -> Dict[str, Any]:
     return {
         "showAndSellId": event_id,
         "saleAt": lane.moment(-70),
@@ -204,7 +207,9 @@ def _credit_rows(event_id: str) -> List[Dict[str, Any]]:
     return fm.finalization_credit_rows(event_id, approved)
 
 
-def _sold_lane(race_world: Dict[str, Any], label: str, *, boxes: int, scouts: Dict[str, int], assigned: int = 4) -> tuple[str, FinalizationLane]:
+def _sold_lane(
+    race_world: Dict[str, Any], label: str, *, boxes: int, scouts: Dict[str, int], assigned: int = 4
+) -> tuple[str, FinalizationLane]:
     """One ended event with stock assigned, ``boxes`` sold for cash, and work confirmed."""
     lane = _lane(race_world, label)
     event_id = create_past_event(lane, label=label)
@@ -242,7 +247,9 @@ def test_a_sale_between_the_read_and_the_commit_cancels_the_approval_everywhere_
         )
     )
     sale = harness.stage(
-        lambda: _turn("createShowAndSellSale", _sale_turn(lane, event_id, key="second-sale", expected_version=read_version))
+        lambda: _turn(
+            "createShowAndSellSale", _sale_turn(lane, event_id, key="second-sale", expected_version=read_version)
+        )
     )
     loser = _one_lost_race(harness.race([sale, approval]))
 
@@ -281,7 +288,14 @@ def test_a_sale_between_the_read_and_the_commit_cancels_the_approval_everywhere_
 
     published = _turn(
         "finalizeShowAndSell",
-        _finalize_turn(lane, event_id, actual_qty=2, cash_cents=expected_cash(event_id), key="fin-reread", expected_version=event_version(event_id)),
+        _finalize_turn(
+            lane,
+            event_id,
+            actual_qty=2,
+            cash_cents=expected_cash(event_id),
+            key="fin-reread",
+            expected_version=event_version(event_id),
+        ),
     )
     assert isinstance(published, dict) and not published.get("__isError"), published
     finalization = published["finalization"]
@@ -318,7 +332,9 @@ def test_an_approval_that_committed_first_refuses_the_sale_staged_before_it(
         )
     )
     sale = harness.stage(
-        lambda: _turn("createShowAndSellSale", _sale_turn(lane, event_id, key="late-sale", expected_version=read_version))
+        lambda: _turn(
+            "createShowAndSellSale", _sale_turn(lane, event_id, key="late-sale", expected_version=read_version)
+        )
     )
     loser = _one_lost_race(harness.race([approval, sale]))
 
@@ -336,9 +352,9 @@ def test_an_approval_that_committed_first_refuses_the_sale_staged_before_it(
         str(row[sm.SALE_ID_ATTRIBUTE])
         for row in fm.finalization_sale_snapshot_rows(event_id, state["approvedFinalizationId"])
     ], "the frozen version holds exactly the sales it read — the refused one is in neither list"
-    assert ledger(race_world["inventory"], lane.lane_campaign) == before + [
-        ("EVENT_RELEASE", "popcorn-a", 0, -3, 0)
-    ], ledger(race_world["inventory"], lane.lane_campaign)
+    assert ledger(race_world["inventory"], lane.lane_campaign) == before + [("EVENT_RELEASE", "popcorn-a", 0, -3, 0)], (
+        ledger(race_world["inventory"], lane.lane_campaign)
+    )
     assert sum(int(row[fm.AMOUNT_CENTS_ATTRIBUTE]) for row in _credit_rows(event_id)) == 2500
     reconcile_ledger(race_world["inventory"], lane.lane_campaign)
 
@@ -385,7 +401,13 @@ def test_a_minute_confirmed_between_the_read_and_the_commit_is_never_left_out_of
             "confirmShowAndSellWork",
             {
                 "showAndSellId": event_id,
-                "work": [{"slotId": lane.slot_id("race-work"), "profileId": str(PROFILES[SCOUT_C]["profileId"]), "actualMinutes": 60}],
+                "work": [
+                    {
+                        "slotId": lane.slot_id("race-work"),
+                        "profileId": str(PROFILES[SCOUT_C]["profileId"]),
+                        "actualMinutes": 60,
+                    }
+                ],
                 "version": {"expectedVersion": read_version},
                 "idempotency": {"idempotencyKey": lane.key("work-c")},
             },
@@ -404,7 +426,14 @@ def test_a_minute_confirmed_between_the_read_and_the_commit_is_never_left_out_of
 
     published = _turn(
         "finalizeShowAndSell",
-        _finalize_turn(lane, event_id, actual_qty=1, cash_cents=expected_cash(event_id), key="fin-reread", expected_version=event_version(event_id)),
+        _finalize_turn(
+            lane,
+            event_id,
+            actual_qty=1,
+            cash_cents=expected_cash(event_id),
+            key="fin-reread",
+            expected_version=event_version(event_id),
+        ),
     )
     assert isinstance(published, dict) and not published.get("__isError"), published
     credits = _credit_rows(event_id)
@@ -440,7 +469,12 @@ def test_a_stock_receipt_between_the_read_and_the_commit_cancels_on_the_balance_
         lambda: _turn(
             "finalizeShowAndSell",
             _finalize_turn(
-                lane, event_id, actual_qty=2, cash_cents=expected_cash(event_id), key="fin", expected_version=read_version
+                lane,
+                event_id,
+                actual_qty=2,
+                cash_cents=expected_cash(event_id),
+                key="fin",
+                expected_version=read_version,
             ),
         )
     )
@@ -460,7 +494,9 @@ def test_a_stock_receipt_between_the_read_and_the_commit_cancels_on_the_balance_
     assert _failed_rows(approval, loser["reasons"]) == [inv.balance_key(lane.lane_campaign, lane.product_a)["sk"]], (
         _cancel_codes(loser["reasons"])
     )
-    assert event_version(event_id) == read_version, "the receipt never moved the event row: the event pin could not have caught this"
+    assert event_version(event_id) == read_version, (
+        "the receipt never moved the event row: the event pin could not have caught this"
+    )
     assert fm.finalization_rows(event_id) == []
     assert _markers(race_world, "finalizeShowAndSell") == []
     assert ledger(race_world["inventory"], lane.lane_campaign) == before + [("RECEIPT", "popcorn-a", 2, 0, 0)]
@@ -469,7 +505,14 @@ def test_a_stock_receipt_between_the_read_and_the_commit_cancels_on_the_balance_
 
     published = _turn(
         "finalizeShowAndSell",
-        _finalize_turn(lane, event_id, actual_qty=2, cash_cents=expected_cash(event_id), key="fin-reread", expected_version=event_version(event_id)),
+        _finalize_turn(
+            lane,
+            event_id,
+            actual_qty=2,
+            cash_cents=expected_cash(event_id),
+            key="fin-reread",
+            expected_version=event_version(event_id),
+        ),
     )
     assert isinstance(published, dict) and not published.get("__isError"), published
     assert return_line_numbers(event_id, published["finalization"]) == {"popcorn-a": (3, 2, 2, 0, -1)}
@@ -504,7 +547,12 @@ def test_a_later_events_allocation_moving_mid_flight_cancels_the_reduction_with_
         lambda: _turn(
             "finalizeShowAndSell",
             _finalize_turn(
-                lane, morning, actual_qty=1, cash_cents=expected_cash(morning), key="fin", expected_version=event_version(morning)
+                lane,
+                morning,
+                actual_qty=1,
+                cash_cents=expected_cash(morning),
+                key="fin",
+                expected_version=event_version(morning),
             ),
         )
     )
@@ -531,9 +579,9 @@ def test_a_later_events_allocation_moving_mid_flight_cancels_the_reduction_with_
     assert _event_state(afternoon)["status"] != ssm.STATUS_FINALIZED
     assert allocation_of(afternoon, lane.product_a) == {"allocatedQty": 2, "soldQty": 0, "releasedQty": 0}
     after_race = ledger(race_world["inventory"], lane.lane_campaign)
-    assert [row for row in after_race if row not in before] == [
-        ("EVENT_MANUAL_REDUCE", "popcorn-a", 0, -1, 0)
-    ], after_race
+    assert [row for row in after_race if row not in before] == [("EVENT_MANUAL_REDUCE", "popcorn-a", 0, -1, 0)], (
+        after_race
+    )
 
     published = _turn(
         "finalizeShowAndSell",
@@ -552,9 +600,9 @@ def test_a_later_events_allocation_moving_mid_flight_cancels_the_reduction_with_
     )
     added = [row for row in ledger(race_world["inventory"], lane.lane_campaign) if row not in after_race]
     assert added == [("EVENT_RELEASE", "popcorn-a", 0, -1, 0)], added
-    assert [row for row in ledger(race_world["inventory"], lane.lane_campaign) if row[0] == inv.EVENT_AUTO_REDUCE] == [], (
-        "the overage the approval had planned to reduce no longer exists, and neither does its row"
-    )
+    assert [
+        row for row in ledger(race_world["inventory"], lane.lane_campaign) if row[0] == inv.EVENT_AUTO_REDUCE
+    ] == [], "the overage the approval had planned to reduce no longer exists, and neither does its row"
     reconcile_ledger(race_world["inventory"], lane.lane_campaign)
 
 
@@ -626,7 +674,9 @@ def test_two_reopens_staged_from_one_read_suspend_the_credit_and_the_total_exact
     total = campaign_total(lane.lane_campaign, SCOUT_CAMPAIGN)
     assert int(total[fm.APPROVED_AMOUNT_CENTS_ATTRIBUTE]) == 0, total
     assert int(total["version"]) == 2, "the campaign total advanced once, not once per reopen"
-    assert ledger(race_world["inventory"], lane.lane_campaign) == ledger_after_approval, "a reopen moves credit, not stock"
+    assert ledger(race_world["inventory"], lane.lane_campaign) == ledger_after_approval, (
+        "a reopen moves credit, not stock"
+    )
     assert len(_markers(race_world, "reopenShowAndSell")) == 1, _markers(race_world, "reopenShowAndSell")
 
     refused = _turn("reopenShowAndSell", _reopen("reopen-b"))
@@ -657,12 +707,17 @@ def _projection(lane: FinalizationLane, event_id: str, finalization_id: str) -> 
     )
     children = handle_unit_operation(
         unit_operation_event(
-            "showAndSellFinalizationCredits", "Avery", arguments={"showAndSellId": event_id, "finalizationId": finalization_id}
+            "showAndSellFinalizationCredits",
+            "Avery",
+            arguments={"showAndSellId": event_id, "finalizationId": finalization_id},
         ),
         None,
     )["items"]
     raw = handle_unit_operation(
-        unit_operation_event("unitCampaignCreditAllocations", "Avery", arguments={"unitCampaignId": lane.lane_campaign}), None
+        unit_operation_event(
+            "unitCampaignCreditAllocations", "Avery", arguments={"unitCampaignId": lane.lane_campaign}
+        ),
+        None,
     )["items"]
     own = handle_unit_operation(
         unit_operation_event(
@@ -674,7 +729,9 @@ def _projection(lane: FinalizationLane, event_id: str, finalization_id: str) -> 
     )["items"]
     pending = handle_unit_operation(
         unit_operation_event(
-            "scoutCampaignPendingAllocations", SCOUT_A, arguments={"campaignId": SCOUT_CAMPAIGN, "unitCampaignId": lane.lane_campaign}
+            "scoutCampaignPendingAllocations",
+            SCOUT_A,
+            arguments={"campaignId": SCOUT_CAMPAIGN, "unitCampaignId": lane.lane_campaign},
         ),
         None,
     )["items"]
@@ -682,14 +739,18 @@ def _projection(lane: FinalizationLane, event_id: str, finalization_id: str) -> 
     event = _event_state(event_id)
     return {
         "event": (event["status"], event["approvedFinalizationId"] == finalization_id),
-        "versions": [(str(row[fm.STATUS_ATTRIBUTE]), int(row[fm.VERSION_NUMBER_ATTRIBUTE])) for row in fm.finalization_rows(event_id)],
+        "versions": [
+            (str(row[fm.STATUS_ATTRIBUTE]), int(row[fm.VERSION_NUMBER_ATTRIBUTE]))
+            for row in fm.finalization_rows(event_id)
+        ],
         "detail": (str(detail[fm.STATUS_ATTRIBUTE]), int(detail[fm.VERSION_NUMBER_ATTRIBUTE])),
         "children": sorted((str(r[fm.STATUS_ATTRIBUTE]), int(r[fm.AMOUNT_CENTS_ATTRIBUTE])) for r in children),
         "raw": sorted((str(r[fm.STATUS_ATTRIBUTE]), int(r[fm.AMOUNT_CENTS_ATTRIBUTE])) for r in raw),
         "rawApprovedForCampaign": sum(
             int(r[fm.AMOUNT_CENTS_ATTRIBUTE])
             for r in raw
-            if str(r[fm.STATUS_ATTRIBUTE]) == fm.ALLOCATION_STATUS_APPROVED and str(r[fm.CAMPAIGN_ID_ATTRIBUTE]) == SCOUT_CAMPAIGN
+            if str(r[fm.STATUS_ATTRIBUTE]) == fm.ALLOCATION_STATUS_APPROVED
+            and str(r[fm.CAMPAIGN_ID_ATTRIBUTE]) == SCOUT_CAMPAIGN
         ),
         "own": sorted((str(r["creditState"]), int(r["amountCents"])) for r in own),
         "pending": sorted(int(r["pendingAmountCents"]) for r in pending),
@@ -763,7 +824,9 @@ def test_a_read_taken_between_the_reopen_commits_answers_one_whole_state(
 
     middle = _projection(lane, event_id, finalization_id)
     _assert_one_whole_state(middle, approved=False, cents=2500)
-    assert ledger(race_world["inventory"], lane.lane_campaign) == stock_before, "a reopen moves credit and totals, never stock"
+    assert ledger(race_world["inventory"], lane.lane_campaign) == stock_before, (
+        "a reopen moves credit and totals, never stock"
+    )
 
     loser = harness.race([second])["verdicts"][0]
     assert not loser["committed"] and "ConditionalCheckFailed" in str(_cancel_codes(loser["reasons"])), loser
@@ -773,6 +836,162 @@ def test_a_read_taken_between_the_reopen_commits_answers_one_whole_state(
     assert after == middle, "the refused reopen changed no reader's answer: \n%s\n%s" % (middle, after)
     assert len(fm.finalization_rows(event_id)) == 1, "one version, suspended once, for two reopen turns"
     reconcile_ledger(race_world["inventory"], lane.lane_campaign)
+
+
+# --- A write landing inside one endpoint read ------------------------------------
+
+
+class _ReadBarrier:
+    """Commit a real write between two DynamoDB reads of a single resolver call.
+
+    ``tables.show_and_sells`` is cached, so wrapping its two read verbs sees every read the
+    finalization endpoints make and nothing else. Each call is traced as ``(verb, key-marker)``; the
+    barrier stops that read after a named call index, runs the pause action against the same live
+    table, then lets the read continue. That is the only window a screen can be caught in: not
+    "before the write" and not "after the write", but half of its reads on each side of it.
+    """
+
+    def __init__(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        self.calls: List[Tuple[str, str]] = []
+        self.paused_at: Optional[int] = None
+        self.pause_action: Optional[Any] = None
+        self.pauses = 0
+        table = tables.show_and_sells
+        for verb in ("get_item", "query"):
+            monkeypatch.setattr(table, verb, self._wrap(verb, getattr(table, verb)))
+
+    def _wrap(self, verb: str, original: Any) -> Any:
+        def call(*args: Any, **kwargs: Any) -> Any:
+            result = original(*args, **kwargs)
+            self.calls.append((verb, _read_marker(verb, kwargs)))
+            if self.pause_action is not None and len(self.calls) == self.paused_at and self.pauses == 0:
+                self.pauses += 1
+                self.pause_action()
+            return result
+
+        return call
+
+    def read_unpaused(self, read: Any) -> Tuple[Any, List[Tuple[str, str]]]:
+        """Run one read with the barrier watching, and hand back the reads it performed."""
+        del self.calls[:]
+        answer = read()
+        return answer, list(self.calls)
+
+    def read_paused_after(self, read: Any, *, after_call: int, action: Any) -> Any:
+        """Run one read, committing ``action`` the instant its ``after_call``-th read is served."""
+        del self.calls[:]
+        self.paused_at, self.pause_action, self.pauses = after_call + 1, action, 0
+        try:
+            answer = read()
+        finally:
+            paused, trace = self.pauses, list(self.calls)
+            self.paused_at, self.pause_action = None, None
+        assert paused == 1, "the write never landed inside the read; its reads were %s" % trace
+        return answer
+
+
+def _read_marker(verb: str, kwargs: Dict[str, Any]) -> str:
+    """Name the row or key-prefix one wrapped read addressed, so a pause point can be pointed at."""
+    if verb == "get_item":
+        return str(kwargs["Key"]["sk"])
+    values = kwargs.get("ExpressionAttributeValues") or {}
+    return str(values.get(":prefix", values.get(":sk", "page")))
+
+
+def _credits_page(event_id: str, finalization_id: str) -> List[Dict[str, Any]]:
+    """``showAndSellFinalizationCredits``' items for one version."""
+    return handle_unit_operation(
+        unit_operation_event(
+            "showAndSellFinalizationCredits",
+            "Avery",
+            arguments={"showAndSellId": event_id, "finalizationId": finalization_id},
+        ),
+        None,
+    )["items"]
+
+
+def _reopen_body(event_id: str, lane: FinalizationLane, key: str) -> Dict[str, Any]:
+    """A reopen written from the event version that is live right now."""
+    return {
+        "showAndSellId": event_id,
+        "reason": "the count was taken before the boxes were re-shelved",
+        "version": {"expectedVersion": event_version(event_id)},
+        "idempotency": {"idempotencyKey": lane.key(key)},
+    }
+
+
+def test_a_credit_page_read_across_a_reopen_commit_answers_one_whole_page(
+    race_world: Dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """§5.5.5's reopen-versus-reads with the write inside one endpoint read, not between two.
+
+    ``showAndSellFinalizationCredits`` answers from three reads of the event table: the version row
+    as the page's gate, the version's ``CREDIT#`` children, then the version row again per row
+    because a credit row carries its ``finalizationId`` and never its version number
+    (``_credit_version_number``). A reopen rewrites all of those rows in one transaction, so it can
+    land between any two of them. The barrier pauses the page after a named read, commits a real
+    ``reopenShowAndSell`` there, and resumes.
+
+    The endpoint is allowed exactly two answers, and the pause point decides which: a page whose rows
+    were read before the commit is the whole pre-reopen page, and a page whose rows were read after
+    it is the whole suspended page. What this test exists to catch is the third answer — one Scout's
+    cents suspended and the other's not, or a row carrying the reopen's ``updatedAt`` under the
+    pre-reopen status, which is what a reopen that wrote its credit rows one at a time would hand a
+    money report.
+    """
+    barrier = _ReadBarrier(monkeypatch)
+
+    for pause_on, settled in (
+        ("the version row that gates the page", "after"),
+        ("the child-page query itself", "before"),
+    ):
+        event_id, lane = _sold_lane(race_world, f"race-credit-{settled}", boxes=2, scouts={SCOUT_A: 60, SCOUT_B: 60})
+        approved = approve(
+            event_id, lane=lane, returns=[(lane.product_a, 2)], actual_cash_cents=expected_cash(event_id), label="ap"
+        )
+        finalization_id = str(approved["finalization"][fm.FINALIZATION_ID_ATTRIBUTE])
+
+        before, trace = barrier.read_unpaused(lambda: _credits_page(event_id, finalization_id))
+        version_sk = f"{ssm.FINALIZATION_SK_PREFIX}#{finalization_id}"
+        credit_prefix = f"{ssm.CREDIT_SK_PREFIX}#{finalization_id}#"
+        version_reads = [i for i, call in enumerate(trace) if call == ("get_item", version_sk)]
+        row_reads = [i for i, call in enumerate(trace) if call == ("query", credit_prefix)]
+        assert len(version_reads) == 2 and len(row_reads) == 1, trace
+        assert version_reads[0] < row_reads[0] < version_reads[1], trace
+
+        commits: List[Dict[str, Any]] = []
+
+        def _commit_reopen() -> None:
+            answer = _turn("reopenShowAndSell", _reopen_body(event_id, lane, f"pause-{settled}"))
+            assert not bool(answer.get("__isError")), answer
+            commits.append(answer)
+
+        pause_after = row_reads[0] if settled == "before" else version_reads[0]
+        raced = barrier.read_paused_after(
+            lambda: _credits_page(event_id, finalization_id), after_call=pause_after, action=_commit_reopen
+        )
+        assert len(commits) == 1, "the reopen did not commit inside the read"
+        assert _event_state(event_id)["status"] == ssm.STATUS_REOPENED, _event_state(event_id)
+        after = _credits_page(event_id, finalization_id)
+
+        assert {str(item["status"]) for item in before} == {fm.ALLOCATION_STATUS_APPROVED}, before
+        assert {str(item["status"]) for item in after} == {fm.ALLOCATION_STATUS_SUSPENDED}, after
+        assert before != after, "the two settled pages must be distinguishable or the pairing proves nothing"
+        expected = before if settled == "before" else after
+        assert raced == expected, "the page read %s, so it must answer the %s page whole; it answered:\n%s" % (
+            pause_on,
+            settled,
+            raced,
+        )
+        for page in (before, raced, after):
+            assert len(page) == 2, page
+            assert {int(item["versionNumber"]) for item in page} == {1}, page
+            assert {int(item["amountCents"]) for item in page} == {2500}, page
+            assert {str(item["finalizationId"]) for item in page} == {finalization_id}, page
+        assert len(fm.finalization_rows(event_id)) == 1, (
+            "one version, suspended once by the reopen that committed mid-read"
+        )
+        reconcile_ledger(race_world["inventory"], lane.lane_campaign)
 
 
 # --- Identical and changed retries across a race --------------------------------
@@ -801,7 +1020,9 @@ def test_after_the_race_the_winner_replays_a_changed_body_is_refused_and_the_los
         )
     )
     sale = harness.stage(
-        lambda: _turn("createShowAndSellSale", _sale_turn(lane, event_id, key="contended-sale", expected_version=read_version))
+        lambda: _turn(
+            "createShowAndSellSale", _sale_turn(lane, event_id, key="contended-sale", expected_version=read_version)
+        )
     )
     assert harness.race([approval, sale])["committed"] == 1
     committed = fm.finalization_rows(event_id)
@@ -824,7 +1045,9 @@ def test_after_the_race_the_winner_replays_a_changed_body_is_refused_and_the_los
     assert isinstance(changed, dict) and changed.get("__isError") and changed["errorCode"] == "INVALID_INPUT", changed
     assert "already used with different request content" in changed["message"], changed
 
-    orphan = _turn("createShowAndSellSale", _sale_turn(lane, event_id, key="contended-sale", expected_version=read_version))
+    orphan = _turn(
+        "createShowAndSellSale", _sale_turn(lane, event_id, key="contended-sale", expected_version=read_version)
+    )
     assert isinstance(orphan, dict) and orphan.get("__isError") and orphan["errorCode"] == "CONFLICT", orphan
     assert "this event is FINALIZED" in orphan["message"], orphan
 
