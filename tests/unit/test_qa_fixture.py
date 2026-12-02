@@ -976,6 +976,146 @@ def test_the_lane_grant_and_its_own_membership_are_removed(mod: ModuleType) -> N
     assert (("pk", f"UNIT_CAMPAIGN#{_LANE_UC}"), ("sk", f"MEMBERSHIP#PROFILE#{_LANE_PROFILE}")) in deleted
 
 
+def _scoped_total(unit_campaign: str, campaign: str, *, cents: str, sk: str = "SHOW_AND_SELL_TOTAL") -> Dict[str, Any]:
+    """One §5.18 Show & Sell credit total, in the key ``total_key`` actually builds.
+
+    ``total_key`` (``src/utils/show_and_sell_finalization_models.py``) writes one Scout Campaign's
+    approved cents into a partition of its own:
+    ``UNIT_CAMPAIGN#<unitCampaignId>#SCOUT_CAMPAIGN#CAMPAIGN#<campaignId>`` with sort key
+    ``SHOW_AND_SELL_TOTAL``.  The stored Campaign ids keep their own prefixes, which is why the marker
+    reads twice, and the row is the *pair* of Campaigns — that there is no single key under which a
+    cross-Unit-Campaign total could be written is the point of the shape.
+    """
+    return _item(
+        pk=f"UNIT_CAMPAIGN#{unit_campaign}#SCOUT_CAMPAIGN#CAMPAIGN#{campaign}",
+        sk=sk,
+        entityType="ScoutCampaignShowAndSellTotal",
+        unitCampaignId=unit_campaign,
+        campaignId=f"CAMPAIGN#{campaign}",
+        profileId=f"PROFILE#{_LANE_PROFILE}",
+        approvedAmountCents=cents,
+        version="5",
+        updatedAt="2026-12-02T00:00:00Z",
+    )
+
+
+def _scoped_total_rows() -> Dict[str, List[Dict[str, Any]]]:
+    """Two lanes' totals, both half-matched pairs, and a shape the builders never mint."""
+    return {
+        "kernelworx-unit-campaigns-ue1-dev": [
+            _scoped_total(_LANE_UC, _LANE_CAMPAIGN, cents="16334"),
+            # Another run's pair: that run's money, and nothing this sweep says a word about.
+            _scoped_total(_OTHER_UC, _OTHER_CAMPAIGN, cents="5000"),
+            # One lane half each: the row belongs to the pair, so neither half alone may claim it.
+            _scoped_total(_LANE_UC, _OTHER_CAMPAIGN, cents="100"),
+            _scoped_total(_OTHER_UC, _LANE_CAMPAIGN, cents="200"),
+            # A sort key no builder mints, sitting in the lane's own scoped-total partition.
+            _scoped_total(_LANE_UC, _LANE_CAMPAIGN, cents="1", sk="SOMETHING#ELSE"),
+        ]
+    }
+
+
+def _half_matched_total_rows() -> Dict[str, List[Dict[str, Any]]]:
+    """Only totals that no single lane token can attribute."""
+    return {
+        "kernelworx-unit-campaigns-ue1-dev": [
+            _scoped_total(_LANE_UC, _OTHER_CAMPAIGN, cents="100"),
+            _scoped_total(_OTHER_UC, _LANE_CAMPAIGN, cents="200"),
+            _scoped_total(_OTHER_UC, _OTHER_CAMPAIGN, cents="5000"),
+        ]
+    }
+
+
+def test_a_scoped_credit_total_is_swept_by_its_pair_of_campaigns(mod: ModuleType) -> None:
+    """The §5.18 total outlived every earlier sweep because no rule could read its key.
+
+    A ``UNIT_CAMPAIGN#`` partition is normally one Unit Campaign's roster, and the roster rule decides
+    attribution from the text after ``UNIT_CAMPAIGN#`` being that Campaign's id.  The scoped total's
+    partition names two Campaigns, so that comparison matched nothing and the row was skipped before
+    any rule ran: an approval's money projection survived the sweep that took the approval, its Unit
+    Campaign and its roster rows, silently and unreported.  A sweep naming both halves takes it;
+    another run's pair stays, and the report never mentions it.
+    """
+    d = StubDynamo(_scoped_total_rows())
+    out = io.StringIO()
+    tokens, problems = mod.parse_lane_tokens(
+        [f"data-id={_LANE}", f"unit-campaign={_LANE_UC}", f"campaign={_LANE_CAMPAIGN}"]
+    )
+    assert not problems, problems
+
+    assert mod.sweep_lane_rows(d, {_ADMIN_SUB}, tokens, out) == 1
+    deleted = {tuple(sorted(k.items())) for _t, k in d.deleted}
+    text = out.getvalue()
+
+    assert (
+        ("pk", f"UNIT_CAMPAIGN#{_LANE_UC}#SCOUT_CAMPAIGN#CAMPAIGN#{_LANE_CAMPAIGN}"),
+        ("sk", "SHOW_AND_SELL_TOTAL"),
+    ) in deleted
+    assert (
+        f"scoped Show & Sell credit total of lane Scout Campaign {_LANE_CAMPAIGN} on lane Unit Campaign {_LANE_UC}"
+        in text
+    )
+    foreign = f"UNIT_CAMPAIGN#{_OTHER_UC}#SCOUT_CAMPAIGN#CAMPAIGN#{_OTHER_CAMPAIGN}"
+    assert foreign not in text, "another run's whole pair is not this sweep's business, reported or otherwise"
+    assert all(foreign != key.get("pk", "") for _t, key in d.deleted)
+    assert "LEFT" not in text, "the read-back must not find the swept total standing again"
+    assert "3 row(s) a lane token names are UNRESOLVED" in text, (
+        "the half-matched rows and the unruled shape are reported"
+    )
+
+
+def test_a_scoped_total_is_attributed_by_both_campaigns_never_one(mod: ModuleType) -> None:
+    """A total whose other half is not the lane's is another run's money, and it stays.
+
+    Half-matched rows are the reason the rule reports instead of deleting: one Scout Campaign holds a
+    total per Unit Campaign and one Unit Campaign holds one per Scout Campaign, so a single named id
+    cannot say which pair the row is.  A sweep naming only its Unit Campaign and one naming only its
+    Scout Campaign each leave the row standing, name why, and fail closed on residue they cannot
+    attribute.
+    """
+    for named in (f"unit-campaign={_LANE_UC}", f"campaign={_LANE_CAMPAIGN}"):
+        d = StubDynamo(_half_matched_total_rows())
+        out = io.StringIO()
+        tokens, problems = mod.parse_lane_tokens([f"data-id={_LANE}", named])
+        assert not problems, problems
+
+        code = mod.sweep_lane_rows(d, {_ADMIN_SUB}, tokens, out)
+        text = out.getvalue()
+
+        assert code == 1, f"{named}: a total nobody may be said to own is residue, not a survivor to pass over"
+        assert d.deleted == [], f"{named}: one named half deletes nothing"
+        assert "1 row(s) a lane token names are UNRESOLVED" in text, text
+        assert "belongs to the pair of Campaigns, not to either half alone" in text, text
+
+
+def test_a_shape_inside_the_scoped_total_partition_is_reported_and_left(mod: ModuleType) -> None:
+    """A sort key in that partition no builder mints is reviewed, named and left alone.
+
+    Deleting a row the rule cannot name is the false-clean the four verdicts exist to prevent, so the
+    lane's own partition buys an ``unknown`` line rather than a delete, even though the total beside it
+    goes.
+    """
+    d = StubDynamo(_scoped_total_rows())
+    out = io.StringIO()
+    tokens, problems = mod.parse_lane_tokens(
+        [f"data-id={_LANE}", f"unit-campaign={_LANE_UC}", f"campaign={_LANE_CAMPAIGN}"]
+    )
+    assert not problems, problems
+
+    assert mod.sweep_lane_rows(d, {_ADMIN_SUB}, tokens, out) == 1
+    deleted = {tuple(sorted(k.items())) for _t, k in d.deleted}
+
+    assert (
+        ("pk", f"UNIT_CAMPAIGN#{_LANE_UC}#SCOUT_CAMPAIGN#CAMPAIGN#{_LANE_CAMPAIGN}"),
+        ("sk", "SOMETHING#ELSE"),
+    ) not in deleted
+    assert (
+        ("pk", f"UNIT_CAMPAIGN#{_LANE_UC}#SCOUT_CAMPAIGN#CAMPAIGN#{_LANE_CAMPAIGN}"),
+        ("sk", "SHOW_AND_SELL_TOTAL"),
+    ) in deleted
+    assert "row shape 'SOMETHING#ELSE' in lane Unit Campaign" in out.getvalue()
+
+
 def test_a_token_naming_another_run_matches_nothing_here(mod: ModuleType) -> None:
     """One run's tokens cannot sweep another's rows, even though both use the same fixture identities."""
     d = StubDynamo(_lane_rows())
