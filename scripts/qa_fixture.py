@@ -612,8 +612,67 @@ def _rule_marker(pk: str, sk: str, tokens: dict[str, set[str]], subs: set[str]) 
     return None
 
 
+#: One Scout Campaign's Show & Sell credit total (§5.18), which ``total_key`` in
+#: ``src/utils/show_and_sell_finalization_models.py`` writes into a partition of its own on
+#: ``unit_campaigns``: ``UNIT_CAMPAIGN#<unitCampaignId>#SCOUT_CAMPAIGN#CAMPAIGN#<campaignId>`` with
+#: sort key ``SHOW_AND_SELL_TOTAL``.  The marker appears twice because the stored Scout Campaign id
+#: keeps its own ``CAMPAIGN#`` prefix, and the composite is deliberate: there is no single key under
+#: which a cross-Unit-Campaign total could be written, which is what makes the §5.18 scope physical
+#: rather than a convention.
+SCOPED_TOTAL_PARTITION_MARKER = "#SCOUT_CAMPAIGN#"
+SCOPED_TOTAL_SK = "SHOW_AND_SELL_TOTAL"
+
+
+def _rule_scoped_total(
+    unit_campaign: str, campaign: str, sk: str, tokens: dict[str, set[str]]
+) -> tuple[str, str] | None:
+    """The scoped credit total, whose composite partition the bare-token comparison cannot read.
+
+    A ``UNIT_CAMPAIGN#`` partition is normally one Unit Campaign's roster, and the rule below decides
+    attribution from the text after ``UNIT_CAMPAIGN#`` being that Campaign's id.  The §5.18 total is
+    not that shape: its partition names two Campaigns, so the bare comparison matched nothing and the
+    row was skipped before any rule ran.  A lane's money projection therefore outlived the sweep that
+    took the approval, its Unit Campaign and its roster rows silently — the residue a cleanup gate is
+    supposed to surface, reported by nobody.
+
+    Both halves have to be this lane's ids before anything is deleted: the row is the *pair*, and a
+    total whose other Campaign belongs to another run is that run's money, not this lane's residue.
+    A partition where only one half is named cannot be attributed either way, so it is reported and
+    left, and the sweep fails closed on it.  A sort key in this partition other than the total the
+    builder mints is a shape nobody reviewed, and is reported the same way.
+    """
+    named_unit_campaign = unit_campaign in tokens["unit-campaign"]
+    named_campaign = campaign in tokens["campaign"]
+    if not named_unit_campaign and not named_campaign:
+        return None
+    if named_unit_campaign and named_campaign:
+        if sk == SCOPED_TOTAL_SK:
+            return (
+                "delete",
+                f"scoped Show & Sell credit total of lane Scout Campaign {campaign} on lane Unit Campaign {unit_campaign}",
+            )
+        return (
+            "unknown",
+            f"row shape {sk!r} in lane Unit Campaign {unit_campaign} / Scout Campaign {campaign}'s "
+            "scoped-total partition is not described by any rule",
+        )
+    half = (
+        f"Scout Campaign {campaign} is not a named token"
+        if named_unit_campaign
+        else f"Unit Campaign {unit_campaign} is not a named token"
+    )
+    return (
+        "unknown",
+        f"{half}, and a scoped Show & Sell total belongs to the pair of Campaigns, not to either half alone",
+    )
+
+
 def _rule_unit_campaigns(item: dict[str, Any], tokens: dict[str, set[str]], subs: set[str]) -> tuple[str, str] | None:
     """The shapes a Unit Campaign partition, a Scout Campaign guard, a join-code pointer and a marker hold.
+
+    A ``UNIT_CAMPAIGN#`` key is read two ways first: the §5.18 scoped-total partition (:func:`_rule_scoped_total`)
+    carries two Campaign ids in its partition key and is attributed by the pair, and only a key naming
+    one Campaign goes through the roster rules below.
 
     ``build_membership_item`` writes a ``profileId``, so a roster row is the lane's when the lane names
     that profile — on a Unit Campaign this lane named, which is the half that bounds it.  A guard is not
@@ -628,7 +687,11 @@ def _rule_unit_campaigns(item: dict[str, Any], tokens: dict[str, set[str]], subs
     flat = _strings(item)
     pk, sk = flat.get("pk", ""), flat.get("sk", "")
     if pk.startswith("UNIT_CAMPAIGN#"):
-        campaign = _bare(pk[len("UNIT_CAMPAIGN#") :], "CAMPAIGN")
+        suffix = pk[len("UNIT_CAMPAIGN#") :]
+        unit_campaign, marker, scoped_campaign = suffix.partition(SCOPED_TOTAL_PARTITION_MARKER)
+        if marker:
+            return _rule_scoped_total(unit_campaign, _bare(scoped_campaign, "CAMPAIGN"), sk, tokens)
+        campaign = _bare(suffix, "CAMPAIGN")
         if campaign not in tokens["unit-campaign"]:
             return None
         if sk == "METADATA":

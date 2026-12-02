@@ -161,6 +161,7 @@ written against the builders that mint it (`unit_models.py`,
 | `UNIT_CAMPAIGN#<id>/METADATA` | delete when `createdByAccountId` names a fixture identity |
 | `UNIT_CAMPAIGN#<id>/MEMBERSHIP#PROFILE#…` | delete when the row's `profileId` is a lane profile; another profile's membership is reported and kept |
 | `SCOUT_CAMPAIGN#<id>/MEMBERSHIP_GUARD` | delete only when that Campaign id is itself a named `campaign` token; a guard reached through a `profile` token alone is **unresolved** — never deleted, reported `UNKNOWN`, and the sweep fails — because one profile holds a guard per Campaign and every lane shares the fixture identities |
+| `UNIT_CAMPAIGN#<unitCampaignId>#SCOUT_CAMPAIGN#CAMPAIGN#<campaignId>/SHOW_AND_SELL_TOTAL` | the §5.18 scoped Show & Sell credit total, which `total_key` writes into a **composite partition of its own** on the readable Unit Campaigns table — not in the Show & Sells table. Delete only when **both** Campaign ids are named tokens: the row is the pair, so a row whose other half no token names belongs to another run and is reported `UNKNOWN`, failing the sweep; any other sort key inside that partition is `UNKNOWN` as well |
 | `JOIN_CODE#<code>/POINTER` | delete when the code or its `unitCampaignId` is the lane's |
 | `IDEM#<actor>#<op>#<scope>` / `IDEM#<key>` | delete only when a fixture identity wrote it, and then when the key is named, carries the lane's `DATA_ID` prefix, or a fixture actor wrote it scoped to a lane resource. The idempotency key is caller-supplied, so the same key can exist for another actor: an exact `idem` token naming a marker no fixture identity wrote is reported and kept, as is a marker naming a lane resource that no fixture identity wrote. A marker no token says anything about is not reported at all, because the table holds every earlier run's markers |
 | `inventory`, `UNIT_CAMPAIGN#<id>` | delete that campaign's balances, custody and allocations — and only rows in a campaign a `unit-campaign` token names, never on attribution alone; its `#MOVEMENT#` rows are the append-only audit trail and are reported as `HISTORY`, not deleted, which leaves the sweep non-zero until the owner accepts that residue. A custody row for a profile the lane did not name, or a movement whose `actorAccountId` is outside the fixture pool, is reported and kept |
@@ -180,6 +181,17 @@ guard is one row per Scout Campaign, so only its Campaign id selects it, and an
 idempotency key is caller-supplied, so only a fixture author makes a marker the
 lane's. A row whose shape no rule describes is **not** a keep: it is `UNKNOWN`,
 never deleted, and the sweep fails on it.
+
+Exact identity of the *partition* is a third requirement, not a detail. The §5.18
+scoped Show & Sell credit total lives on the readable Unit Campaigns table under a
+composite partition key — `UNIT_CAMPAIGN#<unitCampaignId>#SCOUT_CAMPAIGN#CAMPAIGN#<campaignId>`
+— so the text after `UNIT_CAMPAIGN#` is not a Unit Campaign id, and comparing it
+against the lane's `unit-campaign` token matched nothing: every finalized lane's
+money projection survived a sweep that reported the lane's Unit Campaign, roster
+and markers gone, and no verdict named it. The rule now reads the pair, deletes only
+when both Campaign ids are the lane's, and reports a half-matched partition as
+`UNKNOWN`. A residue record that files these totals under the blocked Show & Sells
+table has the wrong table: they were always readable, and always removable.
 
 `sweep` then re-scans and applies the same rules, printing `LEFT <table>/<key>`
 for a lane row the delete did not take (a `delete_item` that returned without an
