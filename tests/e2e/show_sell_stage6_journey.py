@@ -1106,6 +1106,46 @@ class Journey:
             )
 
     @staticmethod
+    @staticmethod
+    def _answer_returns(page: Page) -> dict[str, str]:
+        """Answer every return line the panel asks about, including the ones that came back empty-handed.
+
+        A return line with no number typed is an unusable answer — the panel names the product and says
+        "including zero" — and an unusable answer means the approval is never sent at all: the click
+        answers nothing and no request leaves the browser.
+        """
+        fields = page.locator("[data-testid^='return-actual-']").evaluate_all(
+            "els => els.map(el => el.getAttribute('data-testid'))"
+        )
+        answered: dict[str, str] = {}
+        for test_id in fields:
+            # A number that differs from what the event expected has to carry a reason; the boxes the walk
+            # did not sell come back to the Unit, so the honest answer is the figure the panel expected.
+            product = str(test_id).removeprefix("return-actual-")
+            expected = (page.get_by_test_id(f"return-expected-{product}").inner_text() or "0").strip()
+            page.get_by_test_id(str(test_id)).fill(expected)
+            answered[str(test_id)] = f"{expected} of {expected}"
+        return answered
+
+    @staticmethod
+    def _confirm_cash_counted(page: Page) -> int:
+        """Type the counted cash the panel expects, and return the cents it typed.
+
+        An empty cash field is an unusable answer, not a missing optional: the approval sends nothing
+        and says so only in an unlabeled note, which is why the walk fills the panel's own figure first.
+        A count that matches the expected figure needs no adjustment and no explanation.
+        """
+        expected_text = page.get_by_test_id("cash-expected").inner_text()
+        figure = re.search(r"[-+]?\d[\d,]*\.\d{2}", expected_text)
+        counted = int(round(float(figure.group(0).replace(",", "")) * 100)) if figure else 0
+        page.get_by_test_id("cash-actual").fill(str(counted))
+        if page.get_by_test_id("cash-actual").input_value() != str(counted):
+            raise JourneyError(
+                f"the cash card kept {page.get_by_test_id('cash-actual').input_value()!r}, the walk typed {counted}"
+            )
+        return counted
+
+    @staticmethod
     def _choose_payment(page: Page, test_id: str) -> None:
         """Open the desk's payment select and pick one option, or say what the select was doing.
 
@@ -1209,6 +1249,16 @@ class Journey:
                             f"preview {observed.get('preview')}, "
                             f"unassigned {page.get_by_test_id('finalization-unassigned').all_inner_texts()}"
                         )
+                    # The panel computes an answer from three drafts and refuses to send anything while one
+                    # of them is unusable (plans.problem), and the button stays enabled while it does: cash
+                    # counted is required, so the walk types the figure the panel itself named and reads it
+                    # back, rather than clicking a button that answers nothing.
+                    typed = self._confirm_cash_counted(page)
+                    returned = self._answer_returns(page)
+                    self.record(
+                        "finalization.answers", event=event_name, countedCashCents=typed, returnsAnswered=returned
+                    )
+                    since = self.sessions.mark()
                     events.finalize()
                 elif want == "REOPENED":
                     events.reopen()
@@ -1224,10 +1274,42 @@ class Journey:
                     attempts=10,
                 )
                 if not rows or rows[-1][1] != want_status:
+                    page.screenshot(
+                        path=str(self.evidence / f"finalization-{event_name}-{sequence}.png"), full_page=True
+                    )
+                    (self.evidence / f"finalization-{event_name}-{sequence}.html").write_text(
+                        page.content(), encoding="utf-8"
+                    )
+                    notes = (
+                        page.locator("[role='alert']").all_inner_texts()
+                        + page.locator("[role='status']").all_inner_texts()
+                    )
+                    panel = {
+                        test_id: page.get_by_test_id(test_id).all_inner_texts()
+                        for test_id in (
+                            "finalization-state-chip",
+                            "finalization-issues",
+                            "finalization-stale-note",
+                            "finalization-picture-stale-note",
+                            "finalization-picture-moved",
+                            "finalization-pool",
+                            "finalization-expected-cash",
+                            "finalization-unassigned",
+                            "finalization-participants",
+                            "finalization-version-note",
+                            "cash-card",
+                            "cash-expected",
+                            "cash-discrepancy",
+                            "cash-guidance",
+                            "rounding-help-text",
+                            "return-nothing-note",
+                        )
+                    }
                     raise JourneyError(
                         f"{event_name} answers {rows} after the panel was asked for {want}: "
-                        f"the chip said {events.finalization_state()!r}, the panel said "
-                        f"{page.get_by_test_id('finalization-issues').all_inner_texts() + page.get_by_test_id('finalization-stale-note').all_inner_texts()}, "
+                        f"the notes say {notes}, the panel shows {panel}, "
+                        f"cash counted field {page.get_by_test_id('cash-actual').input_value()!r}, "
+                        f"approve enabled {page.get_by_test_id('finalize-event').is_enabled()}, "
                         f"calls {[(c.get('operations'), c.get('status'), c.get('codes'), str(c.get('answered'))[:200]) for c in self.sessions.calls_since(since)]}"
                     )
                 chip = events.finalization_state()
