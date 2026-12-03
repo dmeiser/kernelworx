@@ -551,6 +551,37 @@ static-asset assertion watches for, so the run exits non-zero on it.
 
 ---
 
+## Stage 6 vertical-slice fixture
+
+Checklist §6.1.2 asks the Stage 6 golden path to run on one independent fixture.
+`utils/show_sell_stage6_slice.py` declares it: the Unit and its second equal
+admin through an invite, the Unit Campaign and its join code, the catalog and its
+three products at `$30.00` / `$20.00` / `$25.00` (prices are cents, so no cent in
+the slice is ever a float), the four payment-method shapes, the five Scout
+profiles and their Scout Campaigns, the receipt and custody lines, the Morning /
+Afternoon / signup events as `T0` offsets, the allocations that make the four-box
+pair, the signups, the three sales, and the finalization sequence including the
+reopen.
+
+It hands the journey three records rather than a script:
+
+- `slice_plan(clock)` — every name suffixed with `DATA_ID`, every instant derived
+  from `T0`, every entity reachable by a `ref`;
+- `idempotency_keys(plan, clock)` — the marker keys the slice will send, derived
+  from the clock's lane token, so a fresh `ATTEMPT_ID` cannot collide with the
+  attempt it replaces;
+- `IdVersionManifest` + `cleanup_manifest(...)` — the ids and versions the build
+  was answered, and the teardown that names them: product mutations in the order
+  the rules require (signup before slot, slot before event, membership before the
+  Scout Campaign), then `scripts/qa_fixture.py sweep` over the typed tokens. A ref
+  with no bound id raises, so the sweep never runs against a guess.
+
+`assert_slices_are_independent(a, b)` is the leaf's "without sharing mutable state
+with another scenario" claim, checked in `tests/unit/test_show_sell_stage6_slice.py`
+for two attempts of one lane and for two scenarios of one lane.
+
+---
+
 ## Structure
 
 ```
@@ -572,7 +603,8 @@ tests/e2e/
 │   ├── reports_page.py
 │   └── share_page.py
 └── utils/
-    └── auth.py               # login / logout helpers
+    ├── auth.py               # login / logout helpers
+    └── show_sell_stage6_slice.py  # The §6.1.2 slice plan, id/version manifest, cleanup manifest
 ```
 
 ---
