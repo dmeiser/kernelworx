@@ -282,7 +282,14 @@ def slice_plan(clock: stage3.ScenarioClock) -> dict[str, Any]:
         # name was written wrong at the table, and a correction fixes the record without touching a cent —
         # the same sale id, a new revision, the same total.
         "corrections": [
-            {"event": "morning", "buyer": "nora", "name": "Nora Cash (re-counted at the table)"},
+            {
+                "event": "morning",
+                "buyer": "nora",
+                "name": "Nora Cash (re-counted at the table)",
+                # A correction has to say why: the whole previous revision is archived, and the reason is
+                # the only thing that distinguishes a fix from a rewrite after the fact.
+                "reason": "The buyer's name was written from memory at the table; the receipt was read back.",
+            },
         ],
         "finalizationStates": [
             {"event": "morning", "sequence": ["FINALIZED", "REOPENED", "FINALIZED"]},
