@@ -347,6 +347,33 @@ class Journey:
                 return state, reads
         return state, reads
 
+    def _wait_for_closed_event(self, event_ref: str, cap_seconds: int = 900) -> tuple[str, int]:
+        """Wait for one event to pass its own endAt, counting the reads.
+
+        Finalization waits for the clock — the panel says so, and blocks approval until the event has
+        reached its endAt — so the wait is measured against the row's endAt rather than a retry budget.
+        """
+        open_states = ("SCHEDULED", "ACTIVE")
+        state, reads = self._read_until(
+            lambda: str(self.event_detail(event_ref).get("status") or ""),
+            lambda status: status not in open_states,
+            attempts=1,
+        )
+        started = time.monotonic()
+        while state in open_states:
+            end_at = (self.event_detail(event_ref).get("endAt") or "").strip()
+            if end_at:
+                when = dt.datetime.fromisoformat(end_at.replace("Z", "+00:00"))
+                pause = max(5.0, min((when - dt.datetime.now(dt.timezone.utc)).total_seconds() + 20.0, 120.0))
+            else:
+                pause = 30.0
+            time.sleep(pause)
+            reads += 1
+            state = str(self.event_detail(event_ref).get("status") or "")
+            if time.monotonic() - started > cap_seconds:
+                return state, reads
+        return state, reads
+
     def _page_status_reads(self, mark: int) -> list[str]:
         """The status each screen was told, straight out of its own GraphQL answer.
 
@@ -975,7 +1002,7 @@ class Journey:
             if not named:
                 raise JourneyError(f"the work board drew no row for {wanted}; it drew {drawn}")
             try:
-                page.get_by_test_id(named[0]).fill(str(SLOT_MINUTES))
+                page.get_by_test_id(named[0]).fill(str(int(entry.get("minutes") or SLOT_MINUTES)))
             except PlaywrightTimeout as exc:
                 # A disabled minutes field is a product answer, and the answer is in the attributes: the
                 # row's own state, the board's note, and the status the API carries for the event.
@@ -1006,7 +1033,11 @@ class Journey:
 
         signups = _signups(self.sessions.token("alex"), event_id)
         minutes = {str(row.get("profileId")): int(row.get("actualMinutes") or 0) for row in signups}
-        wanted = {self._ids[f"profile.{entry['profile']}"]: SLOT_MINUTES for entry in self.plan["signups"]}
+        wanted = {
+            self._ids[f"profile.{entry['profile']}"]: int(entry.get("minutes") or SLOT_MINUTES)
+            for entry in self.plan["signups"]
+            if str(entry["event"]) == event_name
+        }
         if minutes != wanted:
             raise JourneyError(f"the work board stored {minutes}, wanted {wanted}")
         self.record("work", savedCount=saved, minutes={k[:8]: v for k, v in minutes.items()})
@@ -1155,7 +1186,18 @@ class Journey:
             events.goto_events(self._ids["unit"], self._ids["unit-campaign"])
             events.open_event(event_id)
             events.open_tab("tab-finalization")
+            since = self.sessions.mark()
             observed = {"preview": _preview_of(events)}
+            # Approval waits for the clock: the panel blocks it until the event has passed its own endAt,
+            # so the walk waits on the row's endAt and re-mounts the panel the way a user returning to a
+            # closed event does, instead of clicking a button the panel has not unlocked yet.
+            event_ref = str(self.plan["events"][event_name]["ref"])
+            if str(self.event_detail(event_ref).get("status") or "") in ("SCHEDULED", "ACTIVE"):
+                closed_state, waited = self._wait_for_closed_event(event_ref)
+                self.record("finalization.wait", event=event_name, status=closed_state, reads=waited)
+                events.goto_events(self._ids["unit"], self._ids["unit-campaign"])
+                events.open_event(event_id)
+                events.open_tab("tab-finalization")
             for sequence, want in enumerate(state["sequence"], start=1):
                 if want == "FINALIZED":
                     if not page.get_by_test_id("finalize-event").is_enabled():
@@ -1172,9 +1214,23 @@ class Journey:
                     events.reopen()
                 else:
                     raise JourneyError(f"the slice does not know how to reach {want!r}")
+                # The stored version is the truth of the transition; the chip is what the panel chose to
+                # call it, and the walk records that word rather than asserting on it.  Reopen suspends
+                # the version that stands; re-finalizing supersedes it and appends the next one.
+                want_status = _STORED_STATE[want]
+                rows, _ = self._read_until(
+                    lambda: _finalization_statuses(self.sessions.token("alex"), event_id),
+                    lambda seen: bool(seen) and seen[-1][1] == want_status,
+                    attempts=10,
+                )
+                if not rows or rows[-1][1] != want_status:
+                    raise JourneyError(
+                        f"{event_name} answers {rows} after the panel was asked for {want}: "
+                        f"the chip said {events.finalization_state()!r}, the panel said "
+                        f"{page.get_by_test_id('finalization-issues').all_inner_texts() + page.get_by_test_id('finalization-stale-note').all_inner_texts()}, "
+                        f"calls {[(c.get('operations'), c.get('status'), c.get('codes'), str(c.get('answered'))[:200]) for c in self.sessions.calls_since(since)]}"
+                    )
                 chip = events.finalization_state()
-                if want not in chip:
-                    raise JourneyError(f"{event_name} answered {chip!r}, the slice asked for {want!r}")
                 versions = events.history_versions()
                 observed[f"step{sequence}"] = {"state": chip, "versions": versions}
                 self.record(
@@ -1201,8 +1257,8 @@ class Journey:
                     (
                         f.get("versionNumber"),
                         f.get("status"),
-                        _as_int(f.get("poolCents")),
-                        f.get("replacesFinalizationId"),
+                        f.get("approvedAt"),
+                        f.get("previousFinalizationId"),
                     )
                     for f in finalizations
                 ],
@@ -1566,10 +1622,22 @@ query Sales($showAndSellId: ID!) {
 _FINALIZATION_HISTORY = """
 query History($showAndSellId: ID!) {
   showAndSellFinalizations(showAndSellId: $showAndSellId, page: {limit: 20}) {
-    items { finalizationId showAndSellId versionNumber status approvedAt replacesFinalizationId poolCents }
+    items { finalizationId versionNumber status approvedAt previousFinalizationId }
   }
 }
 """
+
+
+#: What the stored version is called for each state the slice walks: the panel's chip is a label over
+#: these, and an approval that never lands leaves the chip reading "Pending" forever.
+_STORED_STATE = {"FINALIZED": "APPROVED", "REOPENED": "SUSPENDED"}
+
+
+def _finalization_statuses(token: str, show_and_sell_id: str) -> list[tuple[int, str]]:
+    """One event's finalization versions ordered by version number, as ``(version, status)``."""
+    return sorted(
+        (_as_int(row.get("versionNumber")), str(row.get("status"))) for row in _finalizations(token, show_and_sell_id)
+    )
 
 
 def _sales(token: str, show_and_sell_id: str) -> list[dict[str, Any]]:
