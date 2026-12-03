@@ -38,7 +38,7 @@ from __future__ import annotations
 
 import json
 from datetime import datetime, timezone
-from decimal import Decimal
+from decimal import ROUND_HALF_UP, Decimal
 from typing import TYPE_CHECKING, Any, Callable, Dict, List, Mapping, Optional, Sequence, Tuple, cast
 
 from botocore.exceptions import BotoCoreError, ClientError
@@ -152,6 +152,10 @@ FULFILL_LINE_FIELD = "fulfillIndividualOrderLine"
 REVERSE_FULFILLMENT_FIELD = "reverseIndividualOrderFulfillment"
 ORDER_FULFILLMENTS_FIELD = "orderFulfillments"
 UNIT_SCOUT_ORDERS_FIELD = "unitScoutCampaignOrders"
+
+# Wave 7.1 — the raw Order-line reporting reads (§2.5.1, §2.5.2).
+UNIT_CAMPAIGN_ORDER_LINES_FIELD = "unitCampaignOrderLines"
+SCOUT_CAMPAIGN_ORDER_LINES_FIELD = "scoutCampaignOrderLines"
 
 # Stage 3.1 — the Show & Sell event aggregate (§3.1.2-§3.1.5).
 CREATE_SHOW_AND_SELL_FIELD = "createShowAndSell"
@@ -3922,6 +3926,310 @@ def _unit_scout_campaign_orders(event: Dict[str, Any], caller_id: str) -> Dict[s
     )
     scope = f"{UNIT_SCOUT_ORDERS_FIELD}#{unit_campaign_id}#{scout_campaign_id}"
     return dict(paginate_page(orders, scope, _page_argument(event)))
+
+
+# --- Raw Order-line reporting reads (§2.5.1, §2.5.2) ---------------------------
+
+#: The Order-row attributes the reporting projections name that
+#: :mod:`src.utils.order_fulfillment_models` has no constant for, because its own
+#: arithmetic never reads them: the buyer's phone and address, the payment the buyer
+#: used, and the money the Order captured.
+ORDER_CUSTOMER_PHONE_ATTRIBUTE = "customerPhone"
+ORDER_CUSTOMER_ADDRESS_ATTRIBUTE = "customerAddress"
+ORDER_PAYMENT_METHOD_ATTRIBUTE = "paymentMethod"
+ORDER_TOTAL_ATTRIBUTE = "totalAmount"
+LINE_PRICE_ATTRIBUTE = "pricePerUnit"
+LINE_SUBTOTAL_ATTRIBUTE = "subtotal"
+
+#: The filter order the cursor token is built in. One tuple, shared by both reads, so
+#: a cursor from a product-filtered page cannot walk the unfiltered set (PAGE-01).
+_ORDER_LINE_FILTER_ORDER: Tuple[str, ...] = ("campaignId", "profileId", "productId", "fulfilled", "startAt", "endAt")
+
+
+def _money_cents(value: Any) -> int:
+    """One stored Order money amount as whole cents.
+
+    The legacy Order writers store the catalog price as a decimal number, and the SDL
+    ``Order`` type answers it as a float; the reporting contract answers whole cents so
+    the browser adds integers and converts to display currency once, at presentation
+    (BROWSER_REPORTING_ARCHITECTURE §6.1). ``Decimal`` rather than float arithmetic: a
+    cent derived by binary floating point can be a cent short of the price the Order
+    recorded, and a report that reconciles one cent light is worse than no report.
+    """
+    return int((Decimal(str(value or 0)) * 100).to_integral_value(rounding=ROUND_HALF_UP))
+
+
+def _order_line_filters(event: Dict[str, Any]) -> Dict[str, Any]:
+    """The validated Order-line filter set, shared by the admin and participant reads.
+
+    ``fulfilled`` is a state of the line, not of the Order: true selects lines with
+    anything fulfilled against them and false the lines nothing has been fulfilled
+    from, which is the split the fulfillment desk and the stock reconciliation report
+    both ask about. A line's ``fulfilledQuantity`` is the only thing consulted, so a
+    pre-Wave-3 row that carries no value is answered as unfulfilled — which is the
+    same answer the fulfillment reads give it.
+    """
+    values: Dict[str, Any] = {}
+    for name in ("campaignId", "profileId", "productId"):
+        raw = _optional_argument(event, name)
+        values[name] = None if raw is None else inventory_models.normalize_inventory_id(raw, name)
+    values["fulfilled"] = _optional_boolean(event, "fulfilled")
+    values["startAt"], values["endAt"] = inventory_models.normalize_date_range(_optional_argument(event, "dateRange"))
+    return values
+
+
+def _order_line_filter_token(filters: Mapping[str, Any]) -> str:
+    """The cursor-scope token the filters contribute, in one fixed order."""
+    return "#".join("" if filters[name] is None else str(filters[name]) for name in _ORDER_LINE_FILTER_ORDER)
+
+
+def _order_in_date_window(order: Mapping[str, Any], filters: Mapping[str, Any]) -> bool:
+    """Whether an Order's business moment falls inside the requested window.
+
+    Compared as instants, for the reason :func:`_order_sort_instant` gives: these rows
+    spell one instant in more than one way, and text comparison would put the boundary
+    in the wrong place. The bound is inclusive at both ends, matching
+    ``DateRangeFilter``'s documented shape, and an unparseable date is only ever kept
+    by an open window — a caller who asked for a window is not handed a row whose date
+    cannot be placed in it.
+    """
+    start_at, end_at = filters["startAt"], filters["endAt"]
+    if start_at is None and end_at is None:
+        return True
+    moment = _order_sort_instant(str(order.get(ORDER_DATE_ATTRIBUTE) or order.get(ORDER_CREATED_AT_ATTRIBUTE) or ""))
+    if moment == datetime.min.replace(tzinfo=timezone.utc):
+        return False
+    if start_at is not None and moment < unit_models.parse_timestamp(start_at):
+        return False
+    return not (end_at is not None and moment > unit_models.parse_timestamp(end_at))
+
+
+def _order_line_rows(
+    orders: Sequence[Mapping[str, Any]],
+    filters: Mapping[str, Any],
+    project: Callable[[Mapping[str, Any], Mapping[str, Any]], Dict[str, Any]],
+) -> List[Dict[str, Any]]:
+    """Flatten whole Orders to one projected row per line, with the filters applied.
+
+    The line is the reporting unit because that is what a seller report and a stock
+    reconciliation group by, and flattening here rather than in the browser keeps the
+    ``fulfilled`` filter and the page boundary honest: a page of Orders would put a
+    filtered line count behind a cursor that counts Orders.
+    """
+    rows: List[Dict[str, Any]] = []
+    for order in orders:
+        if not _order_in_date_window(order, filters):
+            continue
+        if filters["profileId"] is not None and str(
+            order.get(order_fulfillment_models.PROFILE_ID_ATTRIBUTE) or ""
+        ) != str(filters["profileId"]):
+            continue
+        for line in order_fulfillment_models.order_line_items(order):
+            if filters["productId"] is not None and str(
+                line.get(order_fulfillment_models.PRODUCT_ID_ATTRIBUTE) or ""
+            ) != str(filters["productId"]):
+                continue
+            if filters["fulfilled"] is not None:
+                if (_order_quantity(line, order_fulfillment_models.FULFILLED_QUANTITY_ATTRIBUTE) > 0) != filters[
+                    "fulfilled"
+                ]:
+                    continue
+            rows.append(_order_line_row(order, line, project))
+    return rows
+
+
+def _order_line_row(
+    order: Mapping[str, Any], line: Mapping[str, Any], project: Callable[..., Dict[str, Any]]
+) -> Dict[str, Any]:
+    """One projected line with the sort key its page position is decided on.
+
+    The sort key travels with the row so the two reads sort identically: newest Order
+    first by the Order's own business moment compared as an instant, then ``orderId``
+    breaking a tie between Orders taken in the same instant, then the line's stable id
+    (falling back to the product id for a pre-Wave-3 line that has none) so two pages
+    of one list cannot disagree about where the cut falls (PAGE-01).
+    """
+    order_date = str(order.get(ORDER_DATE_ATTRIBUTE) or order.get(ORDER_CREATED_AT_ATTRIBUTE) or "")
+    line_key = str(
+        line.get(order_fulfillment_models.LINE_ITEM_ID_ATTRIBUTE)
+        or line.get(order_fulfillment_models.PRODUCT_ID_ATTRIBUTE)
+        or ""
+    )
+    return {
+        "sortKey": (
+            _order_sort_instant(order_date),
+            str(order.get(order_fulfillment_models.ORDER_ID_ATTRIBUTE) or ""),
+            line_key,
+        ),
+        "fact": project(order, line),
+    }
+
+
+def _page_order_line_rows(rows: List[Dict[str, Any]], scope: str, event: Dict[str, Any]) -> Dict[str, Any]:
+    """Sort newest first and cut one page out of the flattened lines."""
+    rows.sort(key=lambda row: row["sortKey"], reverse=True)
+    page = dict(paginate_page(rows, scope, _page_argument(event)))
+    page["items"] = [row["fact"] for row in page["items"]]
+    return page
+
+
+def _admin_order_line_payload(order: Mapping[str, Any], line: Mapping[str, Any]) -> Dict[str, Any]:
+    """One line in the full administrative projection (§2.5.1).
+
+    The Order Details fields the Unit Admin already sees through ``getOrder`` and
+    ``listOrdersByCampaign`` — customer contact, payment method, the money the Order
+    captured — restated on the line the report groups by. Nothing beyond that list is
+    here: Order notes and the payment-verification audit belong to the Order screen,
+    and a reporting row that carried them would be a second copy to keep honest.
+    """
+    return {
+        "orderId": str(order.get(order_fulfillment_models.ORDER_ID_ATTRIBUTE) or ""),
+        "campaignId": str(order.get(order_fulfillment_models.CAMPAIGN_ID_ATTRIBUTE) or ""),
+        "profileId": str(order.get(order_fulfillment_models.PROFILE_ID_ATTRIBUTE) or ""),
+        "unitId": order.get(order_fulfillment_models.UNIT_ID_ATTRIBUTE),
+        "unitCampaignId": order.get(order_fulfillment_models.UNIT_CAMPAIGN_ID_ATTRIBUTE),
+        "customerName": str(order.get(ORDER_CUSTOMER_NAME_ATTRIBUTE) or ""),
+        "customerPhone": order.get(ORDER_CUSTOMER_PHONE_ATTRIBUTE),
+        "customerAddress": order.get(ORDER_CUSTOMER_ADDRESS_ATTRIBUTE),
+        "productId": str(line.get(order_fulfillment_models.PRODUCT_ID_ATTRIBUTE) or ""),
+        "productName": str(line.get(ORDER_PRODUCT_NAME_ATTRIBUTE) or ""),
+        "lineItemId": line.get(order_fulfillment_models.LINE_ITEM_ID_ATTRIBUTE),
+        "quantity": _order_quantity(line, order_fulfillment_models.QUANTITY_ATTRIBUTE),
+        "fulfilledQuantity": _order_quantity(line, order_fulfillment_models.FULFILLED_QUANTITY_ATTRIBUTE),
+        "pricePerUnitCents": _money_cents(line.get(LINE_PRICE_ATTRIBUTE)),
+        "subtotalCents": _money_cents(line.get(LINE_SUBTOTAL_ATTRIBUTE)),
+        "orderTotalCents": _money_cents(order.get(ORDER_TOTAL_ATTRIBUTE)),
+        "paymentMethod": str(order.get(ORDER_PAYMENT_METHOD_ATTRIBUTE) or ""),
+        "orderDate": str(order.get(ORDER_DATE_ATTRIBUTE) or order.get(ORDER_CREATED_AT_ATTRIBUTE) or ""),
+        "fulfillmentVersion": _number(order.get(order_fulfillment_models.FULFILLMENT_VERSION_ATTRIBUTE) or 0),
+    }
+
+
+def _participant_order_line_payload(order: Mapping[str, Any], line: Mapping[str, Any]) -> Dict[str, Any]:
+    """One line in the projection the selling Scout may read (§2.5.2).
+
+    An allowlist, not a trimmed copy of the admin projection: the buyer's name, phone,
+    and address, the payment method the buyer used, and every actor field are absent by
+    construction, so a widened Order row cannot leak into a Scout's report by someone
+    forgetting to subtract it (§10.2, DATA-Q-04). What is answered is the sale the Scout
+    stands behind — what was ordered, at what price, how much was fulfilled, the Order
+    total and date, and the scope the sale was taken under so a Scout Campaign that
+    moved between Unit Campaigns reports each scope on its own.
+    """
+    return {
+        "orderId": str(order.get(order_fulfillment_models.ORDER_ID_ATTRIBUTE) or ""),
+        "campaignId": str(order.get(order_fulfillment_models.CAMPAIGN_ID_ATTRIBUTE) or ""),
+        "profileId": str(order.get(order_fulfillment_models.PROFILE_ID_ATTRIBUTE) or ""),
+        "unitId": order.get(order_fulfillment_models.UNIT_ID_ATTRIBUTE),
+        "unitCampaignId": order.get(order_fulfillment_models.UNIT_CAMPAIGN_ID_ATTRIBUTE),
+        "productId": str(line.get(order_fulfillment_models.PRODUCT_ID_ATTRIBUTE) or ""),
+        "productName": str(line.get(ORDER_PRODUCT_NAME_ATTRIBUTE) or ""),
+        "lineItemId": line.get(order_fulfillment_models.LINE_ITEM_ID_ATTRIBUTE),
+        "quantity": _order_quantity(line, order_fulfillment_models.QUANTITY_ATTRIBUTE),
+        "fulfilledQuantity": _order_quantity(line, order_fulfillment_models.FULFILLED_QUANTITY_ATTRIBUTE),
+        "pricePerUnitCents": _money_cents(line.get(LINE_PRICE_ATTRIBUTE)),
+        "subtotalCents": _money_cents(line.get(LINE_SUBTOTAL_ATTRIBUTE)),
+        "orderTotalCents": _money_cents(order.get(ORDER_TOTAL_ATTRIBUTE)),
+        "orderDate": str(order.get(ORDER_DATE_ATTRIBUTE) or order.get(ORDER_CREATED_AT_ATTRIBUTE) or ""),
+        "fulfillmentVersion": _number(order.get(order_fulfillment_models.FULFILLMENT_VERSION_ATTRIBUTE) or 0),
+    }
+
+
+def _unit_campaign_order_lines(event: Dict[str, Any], caller_id: str) -> Dict[str, Any]:
+    """Every Order line one Unit Campaign holds, flattened and paginated (§2.5.1).
+
+    Why this read exists: the reports that need individual sales — Seller Report,
+    Order Details, Council Needs — read them today through an aggregation resolver
+    that computes the totals for the browser. The browser reporting engine computes
+    them itself over raw lines (BROWSER_REPORTING_ARCHITECTURE §4, DATA-Q-01), so the
+    lines have to be reachable per page, with the customer, payment, and money detail
+    a participant projection deliberately does not carry.
+
+    Three rules the answer follows:
+
+    - Tenancy is each row's immutable ``unitCampaignId``, never the scope the caller
+      claims: Orders another Unit took under the same Scout Campaign, and independent
+      sales carrying no Unit scope at all, sit in the same partitions and are not
+      answered (AUTH-U). The Scout Campaigns read are this campaign's own roster —
+      removed memberships included, because a sale taken while the Scout was in the
+      campaign stays this campaign's report — plus the one ``campaignId`` names.
+    - Nothing is summed. Per-seller, per-Scout, and per-campaign totals are the
+      browser's arithmetic over every page, and an answer that carried its own totals
+      would let a report and a screen disagree about one Scout's sales.
+    - Every filter is part of the cursor scope, so a cursor from a product-filtered
+      page cannot walk the unfiltered set, and a filtered page cannot misreport where
+      its own boundary falls (PAGE-01).
+    """
+    campaign = _campaign_admin_guard(event, caller_id, "unitCampaignId")
+    unit_campaign_id = str(campaign["unitCampaignId"])
+    filters = _order_line_filters(event)
+    orders: List[Mapping[str, Any]] = []
+    for campaign_id in _report_scout_campaign_ids(unit_campaign_id, filters["campaignId"]):
+        orders.extend(
+            order
+            for order in order_fulfillment_models.scout_campaign_order_rows(campaign_id)
+            if str(order.get(order_fulfillment_models.UNIT_CAMPAIGN_ID_ATTRIBUTE) or "") == unit_campaign_id
+        )
+    rows = _order_line_rows(orders, filters, _admin_order_line_payload)
+    scope = f"{UNIT_CAMPAIGN_ORDER_LINES_FIELD}#{unit_campaign_id}#{_order_line_filter_token(filters)}"
+    return _page_order_line_rows(rows, scope, event)
+
+
+def _report_scout_campaign_ids(unit_campaign_id: str, campaign_id: Optional[str]) -> List[str]:
+    """Which Scout Campaigns hold this Unit Campaign's sales.
+
+    A named ``campaignId`` is read directly — the per-row origin filter below is what
+    decides whether its Orders belong here, exactly as in ``unitScoutCampaignOrders``,
+    so a filter never widens the answer. Without one, the campaigns come from this
+    campaign's roster including removed memberships: those are the Scout Campaigns this
+    Unit Campaign has sold through, and a sale taken before a Scout left is still part
+    of this campaign's report.
+    """
+    if campaign_id is not None:
+        return [campaign_id]
+    return sorted(
+        {
+            str(scoped)
+            for row in unit_campaign_models.list_memberships(unit_campaign_id)
+            if (scoped := row.get("campaignId")) is not None
+        }
+    )
+
+
+def _scout_campaign_order_lines(event: Dict[str, Any], caller_id: str) -> Dict[str, Any]:
+    """One Scout Campaign's Order lines in the participant projection (§2.5.2).
+
+    Same two doors and the same scope resolution as ``scoutCampaignCreditAllocations``
+    (see :func:`_scout_campaign_read_scope`): the participant door answers only for the
+    profiles the caller may READ, and the admin door opens only for a Unit Admin that
+    names the ``unitCampaignId`` it is reading — a Unit Admin with no named scope is
+    refused rather than answered across every Unit they happen to hold (AUTH-U).
+
+    The projection is the whole denial at this surface: no customer name, phone,
+    address, payment method, actor, or administrative audit field is in it, so the
+    report a Scout assembles cannot be used to reconstruct the buyer's contact detail
+    or the Unit's books (AUTH-P, DATA-Q-04). Each Order row is read once from its own
+    campaign partition, so a Scout Campaign that left a Unit Campaign and rejoined it
+    answers each line exactly once, and the rows carry their own ``unitCampaignId`` so
+    the browser groups them by scope instead of merging them.
+    """
+    campaign_id, unit_campaign_id, profiles = _scout_campaign_read_scope(event, caller_id, subject="these Order lines")
+    filters = _order_line_filters(event)
+    filters["campaignId"] = campaign_id
+    orders = [
+        order
+        for order in order_fulfillment_models.scout_campaign_order_rows(campaign_id)
+        if (
+            unit_campaign_id is None
+            or str(order.get(order_fulfillment_models.UNIT_CAMPAIGN_ID_ATTRIBUTE) or "") == unit_campaign_id
+        )
+        and (profiles is None or str(order.get(order_fulfillment_models.PROFILE_ID_ATTRIBUTE) or "") in profiles)
+    ]
+    rows = _order_line_rows(orders, filters, _participant_order_line_payload)
+    scope = (
+        f"{SCOUT_CAMPAIGN_ORDER_LINES_FIELD}#{campaign_id}#{unit_campaign_id or ''}#{_order_line_filter_token(filters)}"
+    )
+    return _page_order_line_rows(rows, scope, event)
 
 
 # --- Show & Sell events (§3.1) -------------------------------------------------
@@ -9368,7 +9676,9 @@ def _credit_version_number(row: Mapping[str, Any], cache: Dict[str, int]) -> int
     return cache[finalization_id]
 
 
-def _scout_campaign_read_scope(event: Dict[str, Any], caller_id: str) -> Tuple[str, Optional[str], Optional[set[str]]]:
+def _scout_campaign_read_scope(
+    event: Dict[str, Any], caller_id: str, *, subject: str = "credit"
+) -> Tuple[str, Optional[str], Optional[set[str]]]:
     """Resolve who may read this Scout Campaign's credit, and over what scope (§5.4.3, §5.4.4).
 
     Two doors, the same two the other participant-scoped reads use, and only one has to
@@ -9400,7 +9710,7 @@ def _scout_campaign_read_scope(event: Dict[str, Any], caller_id: str) -> Tuple[s
         if not accessible:
             raise AppError(
                 ErrorCode.FORBIDDEN,
-                "a Unit Admin must name the unitCampaignId it is reading this credit for.",
+                f"a Unit Admin must name the unitCampaignId it is reading {subject} for.",
                 details={"subcode": "SCOPE_REQUIRED", "campaignId": campaign_id},
             )
         return campaign_id, None, accessible
@@ -12400,6 +12710,8 @@ _RESOLVERS: Dict[str, Callable[[Dict[str, Any], str], Any]] = {
     REVERSE_FULFILLMENT_FIELD: _reverse_fulfillment,
     ORDER_FULFILLMENTS_FIELD: _order_fulfillments,
     UNIT_SCOUT_ORDERS_FIELD: _unit_scout_campaign_orders,
+    UNIT_CAMPAIGN_ORDER_LINES_FIELD: _unit_campaign_order_lines,
+    SCOUT_CAMPAIGN_ORDER_LINES_FIELD: _scout_campaign_order_lines,
     CREATE_SHOW_AND_SELL_FIELD: _create_show_and_sell,
     UPDATE_SHOW_AND_SELL_FIELD: _update_show_and_sell,
     UPDATE_ROUNDING_DRAFT_FIELD: _update_rounding_draft,
