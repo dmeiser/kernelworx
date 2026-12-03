@@ -36,6 +36,7 @@ import re
 import secrets
 import sys
 import time
+from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
 from zoneinfo import ZoneInfo
@@ -769,6 +770,9 @@ class Journey:
         """Set the allocations on the allocation tab and read the four-box numbers back per event."""
         page = self.sessions.page("alex")
         events = ShowSellEventPage(page)
+        # One event can hold several products; each save is read back against everything the slice has
+        # asked that event to hold so far, not against the row it just typed.
+        expected: dict[str, dict[str, int]] = {}
         for entry in self.plan["allocations"]:
             spec = self.plan["events"][entry["event"]]
             event_id = self._ids[str(spec["ref"])]
@@ -780,7 +784,8 @@ class Journey:
             page.get_by_test_id(f"allocation-target-{product_id}").fill(str(quantity))
             events.save_allocations()
             assigned = stage3.assigned_by_product(list(self.event_detail(str(spec["ref"])).get("allocations") or []))
-            want = {product_id: quantity}
+            expected.setdefault(str(entry["event"]), {})[product_id] = quantity
+            want = dict(expected[str(entry["event"])])
             if assigned != want:
                 raise JourneyError(f"the allocation tab stored {assigned} for {entry['event']}, wanted {want}")
         self.record(
@@ -961,6 +966,203 @@ class Journey:
         if minutes != wanted:
             raise JourneyError(f"the work board stored {minutes}, wanted {wanted}")
         self.record("work", savedCount=saved, minutes={k[:8]: v for k, v in minutes.items()})
+
+    # -- sales and finalization ----------------------------------------
+
+    def step_sale(self) -> None:
+        """Enter each sale through the event's own sales desk, then read the desk and the ledger back.
+
+        Two rules shape this step, both the screen's: a sale's instant has to fall inside the event's own
+        immutable hours (the desk refuses anything else), and the payment a sale names is a code out of the
+        Unit's methods — a built-in answers its own id, a custom method answers ``CUSTOM:<id>``.  The desk
+        accepts ACTIVE, ENDED and REOPENED events, so the slice's past events take sales, and the walk types
+        their sale times in the Unit's zone rather than the runner's.
+        """
+        codes = self._payment_codes()
+        written: dict[str, int] = {}
+        for sale in self.plan["sales"]:
+            event_name = str(sale["event"])
+            ref = str(self.plan["events"][event_name]["ref"])
+            event_id = self._ids[ref]
+            detail = self.event_detail(ref)
+            page = self.sessions.page("alex")
+            events = ShowSellEventPage(page)
+            events.goto_events(self._ids["unit"], self._ids["unit-campaign"])
+            events.open_event(event_id)
+            events.open_tab("tab-sales")
+            events.open_sale_entry()
+            locked = events.sale_locked_note()
+            if locked:
+                raise JourneyError(f"the sales desk will not take {sale['buyer']} on {event_name}: {locked}")
+            page.get_by_test_id("sale-at").fill(_datetime_local(_middle_of(detail), self.unit_timezone))
+            name = str(self.plan["catalog"]["products"][sale["product"]]["name"])
+            page.locator("[data-testid='sale-line-product-0'] .MuiSelect-select").click()
+            page.get_by_role("option", name=re.compile(re.escape(name))).click()
+            page.get_by_test_id("sale-line-immediate-0").fill(str(int(sale["quantity"])))
+            page.get_by_test_id("sale-buyer-name").fill(_buyer_name(str(sale["buyer"])))
+            self._choose_payment(page, f"payment-method-{codes[str(sale['payment'])]}")
+            page.get_by_test_id("save-sale").click()
+            page.wait_for_timeout(1_500)
+            errors = page.locator("[role=alert]").all_inner_texts()
+            written[event_name] = written.get(event_name, 0) + 1
+            desk = events.sale_rows()
+            if len(desk) != written[event_name]:
+                raise JourneyError(
+                    f"the desk lists {len(desk)} sales after {written[event_name]} saves for {sale['buyer']}: "
+                    f"the form said {events.sale_entry_error()!r}, the screen said {errors}"
+                )
+            self.record("sale", buyer=sale["buyer"], event=event_name, deskRows=desk, alerts=errors)
+        for name, spec in self.plan["events"].items():
+            rows = _sales(self.sessions.token("alex"), self._ids[str(spec["ref"])])
+            if rows:
+                self.bind(f"sales.{name}", ",".join(sorted(str(row.get("saleId")) for row in rows)))
+            self.record(
+                "sales.read",
+                event=name,
+                rows=[
+                    (
+                        r.get("buyerName"),
+                        r.get("totalCents"),
+                        (r.get("paymentMethodSnapshot") or {}).get("methodCode"),
+                        r.get("status"),
+                    )
+                    for r in rows
+                ],
+            )
+
+    @staticmethod
+    def _choose_payment(page: Page, test_id: str) -> None:
+        """Open the desk's payment select and pick one option, or say what the select was doing.
+
+        A MUI Select opens only when its control is enabled: an empty menu is the form refusing the draft
+        it was handed, and the form's own error note is the answer, so the walk reports that rather than
+        an empty option list.
+        """
+        for _ in range(3):
+            page.locator("[data-testid='sale-payment-method'] .MuiSelect-select").click()
+            with contextlib.suppress(Exception):
+                page.locator("[role='listbox']").first.wait_for(state="visible", timeout=5_000)
+            option = page.get_by_test_id(test_id)
+            if option.count():
+                option.click()
+                return
+            page.keyboard.press("Escape")
+        offered = page.locator("[data-testid^='payment-method-']").evaluate_all(
+            "els => els.map(el => el.getAttribute('data-testid'))"
+        )
+        notes = page.locator("[data-testid='sale-entry-error']").all_inner_texts()
+        raise JourneyError(
+            f"the desk does not offer {test_id!r}; it offers {offered}, the form said {notes}, "
+            f"the desk said {page.locator("[data-testid='sale-desk-error']").all_inner_texts()}"
+        )
+
+    def _payment_codes(self) -> dict[str, str]:
+        """The code the desk names each slice payment by, creating the custom methods it needs.
+
+        The desk offers the Unit's methods, and a sale snapshots the *code*: a built-in answers its own id,
+        a custom method answers ``CUSTOM:<id>``.  Cash has to stay the built-in, because expected cash is
+        counted from that code alone and no display name is ever parsed for cash.
+        """
+        token = self.sessions.token("alex")
+        listed = api.gql(
+            token,
+            "query Methods($unitId: ID!) { unitPaymentMethods(unitId: $unitId) { paymentMethodId displayName isActive } }",
+            {"unitId": self._ids["unit"]},
+        )["unitPaymentMethods"]
+        by_name = {str(row.get("displayName")): str(row.get("paymentMethodId")) for row in listed}
+        codes: dict[str, str] = {}
+        for key, spec in self.plan["paymentMethods"].items():
+            display = str(spec["name"])
+            if key == "cash":
+                built_in = next((pid for name, pid in by_name.items() if name.upper() == "CASH"), "")
+                if not built_in:
+                    raise JourneyError(f"the Unit offers no built-in cash method; it lists {sorted(by_name)}")
+                codes[key] = built_in
+                continue
+            method_id = by_name.get(display)
+            if not method_id:
+                created = api.gql(
+                    token,
+                    "mutation Add($input: CreateUnitPaymentMethodInput!) { createUnitPaymentMethod(input: $input) { paymentMethodId displayName isActive } }",
+                    {
+                        "input": {
+                            "unitId": self._ids["unit"],
+                            "displayName": display,
+                            "idempotency": {"idempotencyKey": self.key("createPaymentMethod", key)},
+                        }
+                    },
+                )["createUnitPaymentMethod"]
+                method_id = str(created.get("paymentMethodId") or "")
+                if not method_id:
+                    raise JourneyError(f"createUnitPaymentMethod answered no id for {display!r}")
+            self.bind(str(spec["ref"]), method_id)
+            codes[key] = method_id if _is_builtin_method(method_id) else f"CUSTOM:{method_id}"
+        self.record("paymentCodes", codes=codes)
+        return codes
+
+    def step_finalization(self) -> None:
+        """Finalize, reopen and re-finalize through the event's own panel, keeping every version."""
+        for state in self.plan["finalizationStates"]:
+            event_name = str(state["event"])
+            ref = str(self.plan["events"][event_name]["ref"])
+            event_id = self._ids[ref]
+            page = self.sessions.page("alex")
+            events = ShowSellEventPage(page)
+            events.goto_events(self._ids["unit"], self._ids["unit-campaign"])
+            events.open_event(event_id)
+            events.open_tab("tab-finalization")
+            observed = {"preview": _preview_of(events)}
+            for sequence, want in enumerate(state["sequence"], start=1):
+                if want == "FINALIZED":
+                    if not page.get_by_test_id("finalize-event").is_enabled():
+                        # The panel refuses the approval and names why; the blockers are the finding.
+                        raise JourneyError(
+                            f"{event_name} will not offer approval: "
+                            f"issues {page.get_by_test_id('finalization-issues').all_inner_texts()}, "
+                            f"notes {page.get_by_test_id('finalization-stale-note').all_inner_texts() + page.get_by_test_id('finalization-picture-stale-note').all_inner_texts()}, "
+                            f"preview {observed.get('preview')}, "
+                            f"unassigned {page.get_by_test_id('finalization-unassigned').all_inner_texts()}"
+                        )
+                    events.finalize()
+                elif want == "REOPENED":
+                    events.reopen()
+                else:
+                    raise JourneyError(f"the slice does not know how to reach {want!r}")
+                chip = events.finalization_state()
+                if want not in chip:
+                    raise JourneyError(f"{event_name} answered {chip!r}, the slice asked for {want!r}")
+                versions = events.history_versions()
+                observed[f"step{sequence}"] = {"state": chip, "versions": versions}
+                self.record(
+                    "finalization", event=event_name, sequence=sequence, want=want, **observed[f"step{sequence}"]
+                )
+            finalizations = _finalizations(self.sessions.token("alex"), event_id)
+            if len(finalizations) != len([w for w in state["sequence"] if w == "FINALIZED"]):
+                raise JourneyError(
+                    f"{event_name} records {[(f.get('versionNumber'), f.get('status')) for f in finalizations]}, "
+                    f"the slice declared {state['sequence']}"
+                )
+            # Both finalizations of a reopened event have to survive the run: a historical report names
+            # the version it was assembled from, so the ids go into the manifest, not just the screen.
+            for record in finalizations:
+                self.bind(
+                    f"finalization.{event_name}.{record.get('versionNumber')}",
+                    str(record.get("finalizationId")),
+                    version=_as_int(record.get("versionNumber")),
+                )
+            self.record(
+                "finalizations.read",
+                event=event_name,
+                rows=[
+                    (
+                        f.get("versionNumber"),
+                        f.get("status"),
+                        _as_int(f.get("poolCents")),
+                        f.get("replacesFinalizationId"),
+                    )
+                    for f in finalizations
+                ],
+            )
 
     # -- teardown --------------------------------------------------------
 
@@ -1290,6 +1492,77 @@ def _signups(token: str, show_and_sell_id: str) -> list[dict[str, Any]]:
     data = api.gql(token, stage3.STAGE_THREE_DOCUMENTS["showAndSellSignups"], {"showAndSellId": show_and_sell_id})
     payload = data.get("showAndSellSignups") or {}
     return [dict(row) for row in payload.get("items") or []]
+
+
+# ---------------------------------------------------------------------------
+# sales and finalization reads: the ledger behind the desk, the versions behind the chip
+# ---------------------------------------------------------------------------
+
+_BUILTIN_METHOD_IDS = ("CASH", "CHECK", "OTHER")
+
+_SALE_ROWS = """
+query Sales($showAndSellId: ID!) {
+  showAndSellSales(showAndSellId: $showAndSellId, page: {limit: 50}) {
+    items {
+      saleId showAndSellId buyerName totalCents status
+      paymentMethodSnapshot { methodCode displayName otherDetails }
+      lineItems { lineItemId productId productNameSnapshot unitPriceCentsSnapshot immediateQty weOweQty }
+    }
+  }
+}
+"""
+
+_FINALIZATION_HISTORY = """
+query History($showAndSellId: ID!) {
+  showAndSellFinalizations(showAndSellId: $showAndSellId, page: {limit: 20}) {
+    items { finalizationId showAndSellId versionNumber status approvedAt replacesFinalizationId poolCents }
+  }
+}
+"""
+
+
+def _sales(token: str, show_and_sell_id: str) -> list[dict[str, Any]]:
+    """One event's sales as the ledger stores them, not as the desk rendered them."""
+    payload = api.gql(token, _SALE_ROWS, {"showAndSellId": show_and_sell_id})
+    return [dict(row) for row in ((payload.get("showAndSellSales") or {}).get("items")) or []]
+
+
+def _finalizations(token: str, show_and_sell_id: str) -> list[dict[str, Any]]:
+    """One event's finalization history: every version, appended and never replaced."""
+    payload = api.gql(token, _FINALIZATION_HISTORY, {"showAndSellId": show_and_sell_id})
+    return [dict(row) for row in ((payload.get("showAndSellFinalizations") or {}).get("items")) or []]
+
+
+def _middle_of(detail: Mapping[str, Any]) -> str:
+    """An instant inside the event's own hours — the only instants a sale may name."""
+    start = dt.datetime.fromisoformat(str(detail["startAt"]).replace("Z", "+00:00"))
+    end = dt.datetime.fromisoformat(str(detail["endAt"]).replace("Z", "+00:00"))
+    middle = start + (end - start) / 2
+    return middle.isoformat().replace("+00:00", "Z")
+
+
+def _buyer_name(key: str) -> str:
+    """The buyer's name as the slice typed it (buyers have no application account)."""
+    return next(name for code, name in slice6.BUYERS if code == key)
+
+
+def _is_builtin_method(method_id: str) -> bool:
+    """Whether a payment method id is one of the stack's built-ins."""
+    return method_id in _BUILTIN_METHOD_IDS
+
+
+def _as_int(value: Any) -> int:
+    try:
+        return int(value or 0)
+    except TypeError, ValueError:
+        return 0
+
+
+def _preview_of(events: ShowSellEventPage) -> dict[str, str]:
+    """The pending picture the finalization panel computed before anything was approved."""
+    with contextlib.suppress(Exception):
+        return {"minutes": events.preview_minutes(), "people": events.preview_people(), "pool": events.preview_pool()}
+    return {}
 
 
 # ---------------------------------------------------------------------------

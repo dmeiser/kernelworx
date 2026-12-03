@@ -609,7 +609,7 @@ fixture passwords are read from the private `qa_fixture.py` file and never
 printed; the browser opens in the Unit's zone so a `datetime-local` field means
 the same wall clock to the page and to the product.
 
-Live status at this head: `unit` through `work` have run
+Live status at this head: `unit` through `sale` have run
 green against `https://dev.kernelworx.app`. Two facts the walk reads from the stack instead of
 assuming: the create-Unit dialog leaves the Unit's `timezone` at
 `America/Chicago`, and the event dialog's `datetime-local` value becomes an
