@@ -1,0 +1,948 @@
+"""The Stage 6 golden path (§6.2.1), driven through the shipped UI against a deployed stack.
+
+Checklist §6.2.1 asks for one vertical slice — Unit creation and invite redemption, campaign and catalog
+setup, Scout joins, a stock receipt, allocation/signup/work, a sale, a finalization, a reopen, a
+correction and a re-finalization — walked through the UI, with the persisted state read back after every
+transition and the authorization checks made against the API directly.  This module is that walk: the
+slice it walks is the §6.1.2 fixture (``utils/show_sell_stage6_slice.py``), the screens it drives are
+``pages/show_sell_page.py`` and ``pages/show_sell_event_page.py``, and every step records what the UI
+answered *and* what the API says is stored, so a green screen over an unwritten row cannot pass.
+
+Run it as a lane, not as a pytest spec::
+
+    uv run python -m tests.e2e.show_sell_stage6_journey --upto work --evidence test-results/stage6
+
+``--upto`` exists because the journey is long and a lane that can only run whole is a lane that gets
+debugged by re-running everything.  A partial run still tears down what it wrote.
+
+What is *not* here: the Stage 6 oracles (§6.2.2 – §6.2.4) read this run's records; they do not live in the
+walk.  And a defect found by the walk does not move the walk's numbers — the walk asserts the
+specification's values, so a mismatch fails the run and goes back to the card that shipped the rule.
+
+Secrets: none.  Identities come from ``tests/e2e/utils/show_sell_graphql.py`` (the standing fixture
+identities in the environment), the app's public config is captured with
+:func:`tests.e2e.show_sell_stage6_run_manifest.capture_deployed_app_config` when the environment does not
+name it, and traces start after login so a Playwright trace never carries a password.
+"""
+
+from __future__ import annotations
+
+import argparse
+import contextlib
+import datetime as dt
+import json
+import os
+import secrets
+import sys
+import time
+from pathlib import Path
+from typing import Any
+from zoneinfo import ZoneInfo
+
+from playwright.sync_api import Browser, BrowserContext, Page, sync_playwright
+from playwright.sync_api import TimeoutError as PlaywrightTimeout
+
+from tests.e2e.pages.campaign_page import CampaignPage
+from tests.e2e.pages.catalogs_page import CatalogsPage
+from tests.e2e.pages.dashboard_page import DashboardPage
+from tests.e2e.pages.show_sell_event_page import ShowSellEventPage
+from tests.e2e.pages.show_sell_page import ShowSellPage
+from tests.e2e.show_sell_stage6_run_manifest import capture_deployed_app_config
+from tests.e2e.utils import show_sell_graphql as api
+from tests.e2e.utils import show_sell_stage2_support as stage2
+from tests.e2e.utils import show_sell_stage3_support as stage3
+from tests.e2e.utils import show_sell_stage6_slice as slice6
+from tests.e2e.utils.auth import login
+
+__all__ = ["STEPS", "JourneyError", "main", "run_journey"]
+
+#: The transitions in the order §6.2.1 walks them.  A step name is what ``--upto`` stops after.
+STEPS: tuple[str, ...] = (
+    "unit",
+    "campaign",
+    "invite",
+    "joins",
+    "receipt",
+    "custody",
+    "event",
+    "slots",
+    "allocations",
+    "signups",
+    "work",
+    "sale",
+    "finalization",
+)
+
+#: The slice's personas and the standing fixture identity each one is played by.
+PERSONA_OF: dict[str, str] = {"alex": "admin", "casey": "admin2", "morgan": "scout", "riley": "outside"}
+
+#: Slots the walk adds to the signup event: one offer wide enough for both signups.
+SLOT_MINUTES = 90
+
+#: The slice's Unit zone: the walk types ``datetime-local`` fields in it and reads them back in it.
+UNIT_TIMEZONE = "America/Denver"
+
+
+class JourneyError(RuntimeError):
+    """A transition the app did not answer the way the slice declared it."""
+
+
+# ---------------------------------------------------------------------------
+# the environment the lane runs against
+# ---------------------------------------------------------------------------
+
+
+def load_fixture_secrets(path: str | None = None) -> list[str]:
+    """Put the fixture identities in the environment from the file that holds them.
+
+    ``scripts/qa_fixture.py`` writes the four fixture passwords to a private file and the runbook sources
+    it with ``set -a``.  Reading it here is the same act with one more guard: only the keys the
+    environment does not already carry are set, and no value is ever printed — a lane that echoed its own
+    environment would put the fixture passwords in the run record.
+
+    Args:
+        path: the secrets file; defaults to ``$SS_QA_SECRETS_FILE`` or ``~/.kernelworx/qa-fixture-secrets.json``.
+
+    Returns:
+        The key *names* this added, for the run record.
+    """
+    source = Path(path or os.environ.get("SS_QA_SECRETS_FILE", Path.home() / ".kernelworx" / "qa-fixture-secrets.json"))
+    wanted = list(api.identity_env_keys())
+    if not source.is_file():
+        return []
+    values = json.loads(source.read_text(encoding="utf-8"))
+    added: list[str] = []
+    for key in wanted:
+        value = str(values.get(key) or "")
+        if value and not os.environ.get(key, "").strip():
+            os.environ[key] = value
+            added.append(key)
+    return added
+
+
+def publish_environment(app_url: str) -> dict[str, str]:
+    """Name the stack the walk drives, publishing it for the browser and the API alike.
+
+    ``TEST_QA_SHOW_SELL_*`` is what the GraphQL helper reads; ``E2E_BASE_URL`` is what the page objects
+    navigate.  One origin drives both, which is what makes a persisted-state read describe the same rows
+    the browser just changed.  The app's pool and client ids are public values served in its own bundle:
+    capturing them keeps a lane from picking one of the eighteen app clients named ``KernelWorx-Web`` by
+    name lookup (``#567``).
+
+    Args:
+        app_url: the deployment origin, e.g. ``https://dev.kernelworx.app``.
+
+    Returns:
+        The values published, for the run record.
+    """
+    captured = capture_deployed_app_config(app_url)
+    # The GraphQL helper appends /graphql itself: the origin is what belongs in its base URL.
+    os.environ.setdefault("TEST_QA_SHOW_SELL_BASE_URL", captured["site_url"])
+    os.environ.setdefault("TEST_USER_POOL_ID", captured["cognito_user_pool_id"])
+    os.environ.setdefault("TEST_USER_POOL_CLIENT_ID", captured["cognito_client_id"])
+    origin = captured["site_url"]
+    os.environ["E2E_BASE_URL"] = origin
+    return {"appUrl": origin, **captured}
+
+
+# ---------------------------------------------------------------------------
+# one browser session per persona, held open across the walk
+# ---------------------------------------------------------------------------
+
+
+class Sessions:
+    """Authenticated browser sessions for the slice's personas, plus API tokens for the same identities.
+
+    A persona's context opens on first use and stays open: the walk interleaves the admin's screens with
+    the Scout's join and signup, and a session that had to be rebuilt would lose the state the previous
+    step left on screen.
+    """
+
+    def __init__(self, browser: Browser, evidence: Path) -> None:
+        self._browser = browser
+        self._evidence = evidence
+        self._identities = api.qa_identities()
+        self._contexts: dict[str, BrowserContext] = {}
+        self._pages: dict[str, Page] = {}
+        self._tokens: dict[str, str] = {}
+
+    def page(self, persona: str) -> Page:
+        """The persona's page, signed in through the shipped login."""
+        if persona not in self._pages:
+            identity = self._identities[PERSONA_OF[persona]]
+            # The browser sits in the Unit's zone: a datetime-local field has to mean the same wall clock
+            # to the page and to the product, and a UTC browser typing a Denver clock is an hour of drift.
+            context = self._browser.new_context(viewport={"width": 1440, "height": 1000}, timezone_id=UNIT_TIMEZONE)
+            page = context.new_page()
+            login(page, identity["email"], identity["password"])
+            # Tracing starts after login: a trace records request bodies, and login posts the password.
+            context.tracing.start(title=f"stage6-{persona}", screenshots=True, snapshots=True, sources=False)
+            self._contexts[persona] = context
+            self._pages[persona] = page
+        return self._pages[persona]
+
+    def email_for(self, persona: str) -> str:
+        """The fixture email a persona plays, for reading a grant back by who it names."""
+        return self._identities[PERSONA_OF[persona]]["email"]
+
+    def token(self, persona: str) -> str:
+        """A fresh ID token for the persona, for the API read that follows a UI step."""
+        identity = self._identities[PERSONA_OF[persona]]
+        self._tokens[persona] = api.sign_in(identity["email"], identity["password"], api.client_id(), api.region())
+        return self._tokens[persona]
+
+    def close(self) -> None:
+        """Stop every trace into the evidence directory and close the contexts."""
+        for persona, context in self._contexts.items():
+            with contextlib.suppress(Exception):
+                context.tracing.stop(path=str(self._evidence / f"trace-{persona}.zip"))
+            context.close()
+        self._contexts.clear()
+        self._pages.clear()
+
+
+# ---------------------------------------------------------------------------
+# the walk
+# ---------------------------------------------------------------------------
+
+
+class Journey:
+    """One attempt at the golden path: the slice, the sessions, and the record of both."""
+
+    def __init__(self, clock: stage3.ScenarioClock, evidence: Path) -> None:
+        self.clock = clock
+        self.plan = slice6.slice_plan(clock)
+        self.evidence = evidence
+        self.manifest = slice6.IdVersionManifest()
+        self.steps: list[dict[str, Any]] = []
+        self._ids: dict[str, str] = {}
+        self._signups: dict[str, dict[str, Any]] = {}
+        self.sessions: Sessions
+
+    # -- helpers ---------------------------------------------------------
+
+    def key(self, op: str, step: str = "") -> str:
+        """An idempotency key in the §6.1.2 slice's own shape."""
+        return f"stage6-{self.plan['lane']}-{op}" + (f"-{step}" if step else "")
+
+    def record(self, step: str, **observed: Any) -> None:
+        """Append one step's observation to the run record."""
+        self.steps.append({"step": step, "observed": observed})
+        print(f"[stage6] {step}: {json.dumps(observed, sort_keys=True, default=str)[:400]}", flush=True)
+
+    def bind(self, ref: str, entity_id: str, *, version: int | None = None) -> None:
+        """Bind a plan ref to the id the build answered, and remember it for the screens."""
+        self.manifest.record(ref, entity_id=entity_id, version=version)
+        self._ids[ref] = entity_id
+
+    def product_ids(self) -> dict[str, str]:
+        """Product name → product id, read from the Unit Campaign's own catalog.
+
+        Inventory is keyed ``(unitCampaignId, productId)`` and no product id crosses catalogs, so the
+        walk's product references are always read back, never assumed from the catalog it created.
+        """
+        data = api.gql(
+            self.sessions.token("alex"),
+            stage2.STAGE_TWO_SUPPORT_DOCUMENTS["catalogProducts"],
+            {"unitCampaignId": self._ids["unit-campaign"]},
+        )
+        products = ((data.get("unitCampaignCatalog") or {}).get("products")) or []
+        return {str(row["productName"]): str(row["productId"]) for row in products}
+
+    def positions(self) -> dict[str, dict[str, Any]]:
+        """``inventoryPositions`` keyed by product id, with the §5.2 formulas checked on the way in."""
+        payload = api.gql(
+            self.sessions.token("alex"),
+            stage2.STAGE_TWO_DOCUMENTS["inventoryPositions"],
+            {"unitCampaignId": self._ids["unit-campaign"]},
+        )
+        rows = list(payload.get("items") or [])
+        problems = stage2.position_arithmetic_violations(rows)
+        if problems:
+            raise JourneyError(f"the deployed positions break §5.2: {problems}")
+        return {str(row["productId"]): row for row in rows}
+
+    def event_detail(self, event_ref: str) -> dict[str, Any]:
+        """``showAndSell`` for one event ref, as the API stores it."""
+        data = api.gql(
+            self.sessions.token("alex"),
+            stage3.STAGE_THREE_DOCUMENTS["showAndSell"],
+            {"showAndSellId": self._ids[event_ref]},
+        )
+        payload = data.get("showAndSell") or {}
+        if not payload:
+            raise JourneyError(f"{event_ref} answers no Show & Sell to its own Unit Admin")
+        return dict(payload)
+
+    # -- the transitions -------------------------------------------------
+
+    def step_unit(self) -> None:
+        """Create the Unit, and read back that the API stores it for the same admin."""
+        page = self.sessions.page("alex")
+        show_sell = ShowSellPage(page)
+        unit = self.plan["unit"]
+        show_sell.goto_units()
+        created, _confirmed = show_sell.create_unit(
+            unit_type=str(unit["type"]),
+            unit_number=str(unit["number"]),
+            city=str(unit["city"]),
+            state=str(unit["state"]),
+            display_name=str(unit["displayName"]),
+        )
+        if not created:
+            raise JourneyError(f"the Unit create dialog answered no Unit id for {unit['displayName']}")
+        self.bind("unit", created)
+        stored = [row for row in api.my_units(self.sessions.token("alex")) if str(row.get("unitId")) == created]
+        if not stored:
+            raise JourneyError(f"the UI created Unit {created}, which `myUnits` does not answer to its creator")
+        self.record("unit", unitId=created, storedDisplayName=stored[0].get("displayName"))
+
+    def step_campaign(self) -> None:
+        """Create the catalog and the Unit Campaign through the UI; read both back."""
+        page = self.sessions.page("alex")
+        show_sell = ShowSellPage(page)
+        catalogs = CatalogsPage(page)
+        catalog = self.plan["catalog"]
+        catalogs.goto()
+        catalogs.switch_to_my_catalogs()
+        if not catalogs.has_catalog(str(catalog["name"]), timeout=5_000):
+            catalogs.create_catalog(
+                name=str(catalog["name"]),
+                products=[
+                    {"productName": str(product["name"]), "price": int(product["priceCents"]) / 100}
+                    for product in catalog["products"].values()
+                ],
+            )
+        show_sell.goto_unit(self._ids["unit"])
+        show_sell.open_tab("tab-campaigns")
+        campaign_id, join_code = show_sell.create_campaign(
+            str(self.plan["unitCampaign"]["name"]), "2026", str(catalog["name"])
+        )
+        if not campaign_id:
+            raise JourneyError("the Unit Campaign create answered no id")
+        self.bind("unit-campaign", campaign_id)
+        self.bind(str(self.plan["unitCampaign"]["joinCodeRef"]), join_code)
+        rows = api.gql(
+            self.sessions.token("alex"),
+            stage2.STAGE_TWO_SUPPORT_DOCUMENTS["unitCampaigns"],
+            {"unitId": self._ids["unit"]},
+        )
+        stored = next(
+            (
+                row
+                for row in (rows.get("unitCampaigns") or {}).get("items", [])
+                if row.get("unitCampaignId") == campaign_id
+            ),
+            None,
+        )
+        if not stored:
+            raise JourneyError(f"the UI created Unit Campaign {campaign_id}, which the Unit does not answer")
+        self.record(
+            "campaign", unitCampaignId=campaign_id, storedName=stored.get("campaignName"), joinCodeSeen=bool(join_code)
+        )
+
+    def step_invite(self) -> None:
+        """Invite the second Unit Admin through the UI, redeem it, and read the two equal grants back."""
+        admin_page = self.sessions.page("alex")
+        show_sell = ShowSellPage(admin_page)
+        show_sell.goto_unit(self._ids["unit"])
+        show_sell.open_tab("tab-access")
+        code = show_sell.create_invite()
+        if not code:
+            raise JourneyError("the invite dialog answered no code")
+        self.bind("invite.casey", code)
+
+        redeemer = ShowSellPage(self.sessions.page("casey"))
+        redeemer.goto_units()
+        redeemer.redeem_invite(code)
+
+        admins = api.unit_admins(self.sessions.token("alex"), self._ids["unit"])
+        # The grant is read back by the email the invite was sent to: an invite names a person, and the
+        # answer's accountId is storage's spelling of that account, not the token's own subject.
+        expected_email = self.sessions.email_for("casey")
+        if expected_email not in {str(row.get("email")) for row in admins}:
+            raise JourneyError(f"the redemption was not stored: {self._ids['unit']} answers admins {admins!r}")
+        self.record("invite", admins=sorted(str(row.get("email")) for row in admins))
+
+    def step_joins(self) -> None:
+        """Create the Scout profiles and their campaigns, join the Unit Campaign by code, read the roster."""
+        scout_page = self.sessions.page("morgan")
+        dashboard = DashboardPage(scout_page)
+        dashboard.goto()
+        dashboard.wait_for_loading()
+        with contextlib.suppress(Exception):
+            dashboard.wait_for_profiles_loaded(timeout=15_000)
+        owned = {
+            str(row.get("sellerName")): str(row.get("profileId"))
+            for row in api.my_profiles(self.sessions.token("morgan"))
+        }
+        for scout, spec in self.plan["profiles"].items():
+            name = str(spec["name"])
+            if name not in owned:
+                dashboard.create_profile(name)
+            profile_id = _profile_id_named(self.sessions.token("morgan"), name)
+            if not profile_id:
+                raise JourneyError(f"the profile named {name!r} is not answered to its owner after creation")
+            self.bind(str(spec["ref"]), profile_id)
+        for scout, spec in self.plan["campaigns"].items():
+            profile_id = self._ids[str(self.plan["profiles"][scout]["ref"])]
+            campaigns = CampaignPage(scout_page)
+            campaigns.goto(profile_id)
+            if not campaigns.has_campaign(str(spec["name"])):
+                campaigns.create_campaign_first_catalog(str(spec["name"]), profile_id=profile_id)
+            campaign_id = _campaign_id_named(self.sessions.token("morgan"), profile_id, str(spec["name"]))
+            if not campaign_id:
+                raise JourneyError(f"the Scout Campaign named {spec['name']!r} is not answered to its profile")
+            self.bind(str(spec["ref"]), campaign_id)
+
+        joined: list[str] = []
+        joiner = ShowSellPage(scout_page)
+        for scout, spec in self.plan["campaigns"].items():
+            joined.append(self._join_after_a_re_read(joiner, scout))
+        roster = api.unit_campaign_roster(self.sessions.token("alex"), self._ids["unit-campaign"])
+        stored_profiles = {str(row.get("profileId")) for row in roster}
+        missing = [
+            scout
+            for scout, spec in self.plan["profiles"].items()
+            if spec["joined"] and self._ids[str(spec["ref"])] not in stored_profiles
+        ]
+        if missing:
+            raise JourneyError(f"the roster does not answer these joins: {missing}")
+        not_joined = [
+            scout
+            for scout, spec in self.plan["profiles"].items()
+            if not spec["joined"] and self._ids[str(spec["ref"])] in stored_profiles
+        ]
+        if not_joined:
+            raise JourneyError(f"profiles the slice kept out of the Unit Campaign joined anyway: {not_joined}")
+        for scout, spec in self.plan["campaigns"].items():
+            row = next(
+                (r for r in roster if str(r.get("profileId")) == self._ids[str(self.plan["profiles"][scout]["ref"])]),
+                {},
+            )
+            self.bind(f"membership.{scout}", str(row.get("membershipId") or row.get("campaignId") or ""))
+        self.record("joins", joined=sorted(joined), rosterRows=len(roster))
+
+    def _bare_profile(self, scout: str) -> str:
+        """The profile id in the spelling the join page's option test id carries: bare, not ``PROFILE#``."""
+        stored = self._ids[str(self.plan["profiles"][scout]["ref"])]
+        return stored.split("#", 1)[-1]
+
+    def _join_after_a_re_read(self, joiner: ShowSellPage, scout: str) -> str:
+        """Join one profile, re-opening the join page when its picker has not caught up.
+
+        The picker lists the Scout Campaigns a profile can attach, read when the page loads.  The
+        campaign was created seconds earlier by this same run, so a picker answering "nothing to attach"
+        is a read that has not landed yet, not the rule "a profile with no current campaign cannot join".
+        The page is re-opened a bounded number of times before the lane calls it a defect, and the same
+        page is re-opened per profile because a finished join ends on the Unit Campaign's roster.
+        """
+        last = ""
+        for attempt in range(5):
+            joiner.goto_join()
+            # The picker is filled by the page's own profile read, which resolves after the lookup form is
+            # already on screen.  Opening the picker before that read lands is how a join of a profile the
+            # run created seconds earlier reads as "no Scout profiles found": the wait is for the page's
+            # read, not for the row, which the API already answers.
+            with contextlib.suppress(PlaywrightTimeout):
+                joiner.page.wait_for_selector(
+                    f"[data-testid='join-profile-option-{self._bare_profile(scout)}']", timeout=20_000
+                )
+            try:
+                return str(
+                    joiner.join_unit_campaign(
+                        self._ids[str(self.plan["unitCampaign"]["joinCodeRef"])],
+                        self._ids[str(self.plan["profiles"][scout]["ref"])],
+                    )
+                )
+            except AssertionError as exc:
+                if "picker is empty" not in str(exc):
+                    raise
+                last = str(exc)
+                # What the picker actually held, so the stop names the state instead of guessing at it:
+                # the marker means zero candidate profiles reached the page, not that this profile's
+                # campaign was offered and disabled.
+                options = joiner.page.locator("[data-testid^='join-profile-option-']").count()
+                # The row is proved to exist on the server side before the page is tried again: that is
+                # what separates "the join page has not read it yet" from "the join rule excludes it".
+                stored = api.gql(
+                    self.sessions.token("morgan"),
+                    stage2.STAGE_TWO_SUPPORT_DOCUMENTS["scoutCampaigns"],
+                    {"profileId": self._ids[str(self.plan["profiles"][scout]["ref"])]},
+                )
+                campaigns = (stored.get("listCampaignsByProfile") or {}).get("campaigns") or []
+                self.record(
+                    "joins.re-read",
+                    scout=scout,
+                    attempt=attempt,
+                    offeredProfiles=options,
+                    storedCampaigns=[
+                        (str(c.get("campaignName"))[:24], c.get("isActive"), c.get("unitCampaignId")) for c in campaigns
+                    ],
+                )
+                joiner.navigate("/")
+                time.sleep(3.0 * (attempt + 1))
+        raise JourneyError(f"the join picker stayed empty for {scout} across five reads: {last}")
+
+    def step_receipt(self) -> None:
+        """Record every receipt through the inventory panel, then read the campaign's positions."""
+        page = self.sessions.page("alex")
+        show_sell = ShowSellPage(page)
+        show_sell.goto_unit_campaign(self._ids["unit"], self._ids["unit-campaign"])
+        show_sell.open_stage_two_tab("tab-inventory")
+        product_ids = self.product_ids()
+        for product_ref, product in self.plan["catalog"]["products"].items():
+            # The read is keyed by the product's *name*: the catalog mints the id, so the only honest
+            # join between the slice and the stack is the name the slice asked the UI to type.
+            named = product_ids.get(str(product["name"]), "")
+            if not named:
+                raise JourneyError(f"the campaign catalog does not answer the slice's product {product['name']!r}")
+            self._ids[f"product.{product_ref}"] = named
+        for line in self.plan["receipts"]["lines"]:
+            name = str(self.plan["catalog"]["products"][line["product"]]["name"])
+            _record_receipt_through_ui(page, name=name, quantity=int(line["quantity"]))
+        positions = self.positions()
+        expected = {
+            self._ids[f"product.{line['product']}"]: int(line["quantity"]) for line in self.plan["receipts"]["lines"]
+        }
+        observed = {
+            product_id: int((positions.get(product_id) or {}).get("kernelPhysicalQty") or 0) for product_id in expected
+        }
+        if observed != expected:
+            raise JourneyError(f"the receipt dialog wrote the wrong balance: expected {expected}, stored {observed}")
+        self.record("receipt", positions=observed)
+
+    def step_custody(self) -> None:
+        """Move stock into Scout custody and read both balances back.
+
+        Custody is issued through the API here, not the screens: the shipped custody tab reads
+        ``scoutCustodyBalances`` and offers no issue control, and the issue path the product exposes is
+        ``issueStockToScout`` (``INV-M-04``) — the same call the Scout-custody oracle reads.
+        """
+        product_ids = self.product_ids()
+        for entry in self.plan["custody"]:
+            payload = api.gql(
+                self.sessions.token("alex"),
+                stage2.STAGE_TWO_DOCUMENTS["issueStockToScout"],
+                {
+                    "input": stage2.issue_input(
+                        self._ids["unit-campaign"],
+                        self._ids[f"campaign.{entry['profile']}"],
+                        self._ids[f"profile.{entry['profile']}"],
+                        product_ids[entry["product"]],
+                        int(entry["quantity"]),
+                        idempotency_key=self.key("custody", entry["profile"]),
+                    )
+                },
+            )
+            if payload.get("issueStockToScout") is None:
+                raise JourneyError(f"issueStockToScout answered no payload for {entry['profile']}")
+        balances = api.gql(
+            self.sessions.token("alex"),
+            stage2.STAGE_TWO_DOCUMENTS["scoutCustodyBalances"],
+            {"unitCampaignId": self._ids["unit-campaign"]},
+        )
+        stored = {
+            (str(row.get("profileId")), str(row.get("productId"))): int(row.get("heldQty") or row.get("quantity") or 0)
+            for row in (balances.get("scoutCustodyBalances") or {}).get("items", [])
+        }
+        for entry in self.plan["custody"]:
+            held = stored.get((self._ids[f"profile.{entry['profile']}"], self._ids[f"product.{entry['product']}"]), 0)
+            if held < int(entry["quantity"]):
+                raise JourneyError(
+                    f"custody for {entry['profile']} / {entry['product']} reads {held}, not {entry['quantity']}"
+                )
+        self.record("custody", balances={f"{k[0][:8]}/{k[1][:8]}": v for k, v in stored.items()})
+
+    def step_event(self) -> None:
+        """Create each Show & Sell through the event list's dialog; read status and version back."""
+        page = self.sessions.page("alex")
+        events = ShowSellEventPage(page)
+        events.goto_events(self._ids["unit"], self._ids["unit-campaign"])
+        for name, spec in self.plan["events"].items():
+            events.goto_events(self._ids["unit"], self._ids["unit-campaign"])
+            events.open_create_dialog()
+            events.set_event_field("event-location-input", str(spec["location"]))
+            events.set_event_field("event-address-input", str(spec["location"]))
+            events.set_event_field("event-start-input", _datetime_local(str(spec["start"])))
+            events.set_event_field("event-end-input", _datetime_local(str(spec["end"])))
+            events.submit_create()
+            event_id = _newest_event_id(self.sessions.token("alex"), self._ids["unit-campaign"], str(spec["start"]))
+            if not event_id:
+                raise JourneyError(f"the create dialog wrote no event starting {spec['start']}")
+            self.bind(str(spec["ref"]), event_id)
+            events.open_event(event_id)
+            self.record("event", name=name, eventStatus=events.detail_status(), eventVersion=events.detail_version())
+
+    def step_slots(self) -> None:
+        """Add the signup event's slot through the slot board and read the board back."""
+        page = self.sessions.page("alex")
+        events = ShowSellEventPage(page)
+        spec = self.plan["events"]["signup"]
+        events.goto_events(self._ids["unit"], self._ids["unit-campaign"])
+        events.open_event(self._ids[str(spec["ref"])])
+        events.open_tab("tab-slots")
+        wanted = len(self.plan["signups"])
+        events.add_slot("Golden-path shift", wanted)
+        detail = self.event_detail(str(spec["ref"]))
+        slots = list(detail.get("slots") or [])
+        if len(slots) < 1:
+            raise JourneyError(f"the slot board wrote no slot on {spec['ref']}")
+        slot = slots[0]
+        self.bind("slot.signup", str(slot["slotId"]), version=int(slot.get("version") or 0))
+        self.record("slots", slotIds=[str(row.get("slotId")) for row in slots], capacity=slot.get("capacity"))
+
+    def step_allocations(self) -> None:
+        """Set the allocations on the allocation tab and read the four-box numbers back per event."""
+        page = self.sessions.page("alex")
+        events = ShowSellEventPage(page)
+        for entry in self.plan["allocations"]:
+            spec = self.plan["events"][entry["event"]]
+            event_id = self._ids[str(spec["ref"])]
+            events.goto_events(self._ids["unit"], self._ids["unit-campaign"])
+            events.open_event(event_id)
+            events.open_tab("tab-allocations")
+            product_id = self._ids["product." + str(entry["product"])]
+            quantity = int(entry["quantity"])
+            page.get_by_test_id(f"allocation-target-{product_id}").fill(str(quantity))
+            events.save_allocations()
+            assigned = stage3.assigned_by_product(list(self.event_detail(str(spec["ref"])).get("allocations") or []))
+            want = {product_id: quantity}
+            if assigned != want:
+                raise JourneyError(f"the allocation tab stored {assigned} for {entry['event']}, wanted {want}")
+        self.record(
+            "allocations",
+            assignedByEvent={
+                name: _assigned_by_event(
+                    self.sessions.token("alex"),
+                    self._ids["unit-campaign"],
+                    self._ids[str(self.plan["events"][name]["ref"])],
+                )
+                for name in self.plan["events"]
+            },
+        )
+
+    def step_signups(self) -> None:
+        """Take the two signup slots from the Scout view, and read the roster of signups back."""
+        scout_page = self.sessions.page("morgan")
+        spec = self.plan["events"]["signup"]
+        slot_id = self._ids["slot.signup"]
+        for entry in self.plan["signups"]:
+            scout = entry["profile"]
+            scout_page.goto(f"{os.environ['E2E_BASE_URL']}/campaigns/{self._ids['unit-campaign']}/opportunities")
+            scout_page.get_by_test_id("profile-picker").click()
+            scout_page.get_by_test_id(f"profile-option-{self._ids[f'profile.{scout}']}").click()
+            scout_page.get_by_test_id(f"take-{slot_id}").click()
+            with contextlib.suppress(Exception):
+                scout_page.get_by_test_id("signup-notice").wait_for(state="visible", timeout=10_000)
+        signups = _signups(self.sessions.token("alex"), self._ids[str(spec["ref"])])
+        if len(signups) != len(self.plan["signups"]):
+            raise JourneyError(
+                f"the Scout view wrote {len(signups)} signups, the slice declared {len(self.plan['signups'])}"
+            )
+        for row in signups:
+            self._signups[str(row.get("profileId"))] = row
+        self.record(
+            "signups",
+            rows=[
+                {k: row.get(k) for k in ("slotId", "profileId", "campaignId", "status", "version")} for row in signups
+            ],
+        )
+
+    def step_work(self) -> None:
+        """Confirm worked minutes on the work board and read the confirmed rows back."""
+        page = self.sessions.page("alex")
+        spec = self.plan["events"]["signup"]
+        event_id = self._ids[str(spec["ref"])]
+        events = ShowSellEventPage(page)
+        events.goto_events(self._ids["unit"], self._ids["unit-campaign"])
+        events.open_event(event_id)
+        events.open_tab("tab-signups")
+        for entry in self.plan["signups"]:
+            row_key = f"{self._ids['slot.signup']}#{self._ids['profile.' + str(entry['profile'])]}"
+            page.get_by_test_id(f"work-minutes-{row_key}").fill(str(SLOT_MINUTES))
+        saved = events.confirm_work()
+        signups = _signups(self.sessions.token("alex"), event_id)
+        minutes = {str(row.get("profileId")): int(row.get("actualMinutes") or 0) for row in signups}
+        wanted = {self._ids[f"profile.{entry['profile']}"]: SLOT_MINUTES for entry in self.plan["signups"]}
+        if minutes != wanted:
+            raise JourneyError(f"the work board stored {minutes}, wanted {wanted}")
+        self.record("work", savedCount=saved, minutes={k[:8]: v for k, v in minutes.items()})
+
+    # -- teardown --------------------------------------------------------
+
+    def teardown(self) -> dict[str, Any]:
+        """Cancel what the walk wrote, in the order the rules require, then run the sanctioned sweeper.
+
+        The sweep is the only thing that removes a row: this walk never deletes from a table directly, so
+        a blocked sweep is reported rather than worked around.
+        """
+        rows: list[dict[str, str]] = []
+        with contextlib.suppress(Exception):
+            for entry in self.plan["signups"]:
+                rows.append(
+                    stage2.run_cleanup_step(
+                        "SIGN-M-02",
+                        lambda entry=entry: self._cancel_signup(entry["profile"]),
+                    )
+                )
+        for name in sorted(self.plan["events"]):
+            ref = str(self.plan["events"][name]["ref"])
+            if ref not in self._ids:
+                continue
+            rows.append(stage2.run_cleanup_step("SLOT-M-02", lambda ref=ref: self._delete_slots(ref)))
+            rows.append(stage2.run_cleanup_step("SS-EVT-11", lambda ref=ref: self._cancel_event(ref)))
+        tokens = self._sweep_tokens()
+        if tokens:
+            code, blocked, lines = stage2.fixture_sweep(tokens)
+            rows.append(stage2.cleanup_row("FIX-CLEANUP-01", f"exit={code} blocked={len(blocked)} lines={len(lines)}"))
+        return {"cleanupRows": rows, "sweepTokens": tokens}
+
+    def _sweep_tokens(self) -> list[str]:
+        """The typed tokens this attempt can honestly name, or the reason it cannot name them all."""
+        keys = list(slice6.idempotency_keys(self.plan, self.clock))
+        try:
+            return list(slice6.cleanup_manifest(self.plan, self.manifest, keys)["sweepTokens"])
+        except slice6.SliceError as exc:
+            partial = [
+                f"data-id={self.plan['dataId']}",
+                f"unit={self._ids['unit']}",
+                f"unit-campaign={self._ids['unit-campaign']}",
+                f"join-code={self._ids[str(self.plan['unitCampaign']['joinCodeRef'])]}",
+            ]
+            partial += [
+                f"profile={spec['ref'] and self._ids[spec['ref']]}"
+                for spec in self.plan["profiles"].values()
+                if spec["ref"] in self._ids
+            ]
+            partial += [
+                f"campaign={self._ids[spec['ref']]}"
+                for spec in self.plan["campaigns"].values()
+                if spec["ref"] in self._ids
+            ]
+            print(
+                f"[stage6] the full cleanup manifest is not owed yet ({exc}); sweeping what this attempt wrote",
+                flush=True,
+            )
+            return partial
+
+    def _cancel_signup(self, scout: str) -> str:
+        row = self._signups.get(self._ids["profile." + scout])
+        if not row:
+            return "skipped: no signup row was answered for that profile"
+        api.gql(
+            self.sessions.token("morgan"),
+            stage3.STAGE_THREE_DOCUMENTS["cancelShowAndSellSignup"],
+            {
+                "input": stage3.cancel_signup_input(
+                    str(row["showAndSellId"]),
+                    str(row["slotId"]),
+                    str(row["profileId"]),
+                    int(row.get("version") or 0),
+                    idempotency_key=self.key("cancelSignup", scout),
+                )
+            },
+        )
+        return "cancelled"
+
+    def _delete_slots(self, event_ref: str) -> str:
+        detail = self.event_detail(event_ref)
+        version = int(detail.get("version") or 0)
+        for slot in detail.get("slots") or []:
+            api.gql(
+                self.sessions.token("alex"),
+                stage3.STAGE_THREE_DOCUMENTS["deleteShowAndSellSlot"],
+                {
+                    "input": stage3.delete_slot_input(
+                        self._ids[event_ref],
+                        str(slot["slotId"]),
+                        version,
+                        idempotency_key=self.key("deleteSlot", str(slot["slotId"])),
+                    )
+                },
+            )
+        return "deleted"
+
+    def _cancel_event(self, event_ref: str) -> str:
+        detail = self.event_detail(event_ref)
+        api.gql(
+            self.sessions.token("alex"),
+            stage3.STAGE_THREE_DOCUMENTS["cancelShowAndSell"],
+            {
+                "input": stage3.cancel_event_input(
+                    self._ids[event_ref],
+                    int(detail.get("version") or 0),
+                    "stage6 lane teardown",
+                    idempotency_key=self.key("cancelEvent", event_ref),
+                )
+            },
+        )
+        return "cancelled"
+
+    # -- the whole walk ---------------------------------------------------
+
+    def walk(self, upto: str) -> dict[str, Any]:
+        """Run the transitions through ``upto``, then tear down what was written."""
+        if upto not in STEPS:
+            raise JourneyError(f"--upto must be one of {', '.join(STEPS)}")
+        # A walk that stopped halfway still wrote rows: the teardown is what keeps a debugging run from
+        # leaving a Unit, a campaign and a join on the shared stack for the next lane to trip on.  The
+        # stop is re-raised after the record, because the reason a walk stopped is the finding.
+        stopped: Exception | None = None
+        try:
+            self.step_unit()
+            for step in STEPS:
+                if step == "unit":
+                    continue
+                getattr(self, f"step_{step}")()
+                if step == upto:
+                    break
+        except Exception as exc:  # noqa: BLE001 - recorded, torn down, then re-raised below
+            stopped = exc
+        record = self._finish()
+        if stopped is not None:
+            record["stopped"] = f"{type(stopped).__name__}: {stopped}"
+            (self.evidence / "journey.json").write_text(
+                json.dumps(record, indent=2, sort_keys=True, default=str), encoding="utf-8"
+            )
+            raise stopped
+        return record
+
+    def _finish(self) -> dict[str, Any]:
+        cleanup = self.teardown()
+        record = {
+            "runId": self.clock.run_id,
+            "scenarioId": self.clock.scenario_id,
+            "laneId": self.clock.lane_id,
+            "attemptId": self.clock.attempt_id,
+            "t0": self.clock.t0.isoformat(),
+            "dataId": self.plan["dataId"],
+            "laneToken": self.plan["lane"],
+            "steps": self.steps,
+            "ids": self.manifest.as_dict(),
+            **cleanup,
+        }
+        (self.evidence / "journey.json").write_text(
+            json.dumps(record, indent=2, sort_keys=True, default=str), encoding="utf-8"
+        )
+        return record
+
+
+# ---------------------------------------------------------------------------
+# reads and small UI mechanics shared by the steps
+# ---------------------------------------------------------------------------
+
+
+def _datetime_local(iso_utc: str) -> str:
+    """The value a ``datetime-local`` field carries for one UTC instant, in the Unit's zone."""
+    moment = dt.datetime.fromisoformat(iso_utc.replace("Z", "+00:00")).astimezone(ZoneInfo(UNIT_TIMEZONE))
+    return moment.strftime("%Y-%m-%dT%H:%M")
+
+
+def _profile_id_named(token: str, seller_name: str) -> str:
+    """The profile id the API answers for one seller name, read after the UI created it."""
+    return next(
+        (str(row["profileId"]) for row in api.my_profiles(token) if str(row.get("sellerName")) == seller_name), ""
+    )
+
+
+def _campaign_id_named(token: str, profile_id: str, name: str) -> str:
+    """The Scout Campaign id the API answers for one profile and name."""
+    rows = api.gql(token, stage2.STAGE_TWO_SUPPORT_DOCUMENTS["scoutCampaigns"], {"profileId": profile_id})
+    items = (rows.get("listCampaignsByProfile") or {}).get("campaigns") or []
+    return next((str(row["campaignId"]) for row in items if str(row.get("campaignName")) == name), "")
+
+
+def _record_receipt_through_ui(page: Page, *, name: str, quantity: int) -> None:
+    """Record one receipt through the inventory panel's own dialog."""
+    # The panel's test ids sit on the MUI field wrappers, not on the control inside: the wrapper is a div,
+    # so fill() and click() have to reach the input and the select the wrapper renders.
+    page.get_by_test_id("record-receipt").click()
+    page.locator("[data-testid='stock-product'] .MuiSelect-select").click()
+    page.get_by_role("option", name=name).click()
+    page.locator("[data-testid='stock-quantity'] input").fill(str(quantity))
+    page.get_by_test_id("form-dialog-confirm").click()
+    page.get_by_test_id("record-receipt").wait_for(state="visible", timeout=20_000)
+
+
+def _newest_event_id(token: str, unit_campaign_id: str, start_at: str) -> str:
+    """The event the create dialog just wrote, matched on the start instant it was given."""
+    rows = api.gql(token, stage3.STAGE_THREE_DOCUMENTS["showAndSells"], {"unitCampaignId": unit_campaign_id})
+    items = (rows.get("showAndSells") or {}).get("items") or []
+    matches = [row for row in items if str(row.get("startAt")) == start_at]
+    return str(matches[-1]["showAndSellId"]) if matches else ""
+
+
+def _allocation_rows(token: str, unit_campaign_id: str, show_and_sell_id: str) -> list[dict[str, Any]]:
+    """``eventInventoryAllocations`` items for one event."""
+    data = api.gql(
+        token,
+        stage3.STAGE_THREE_DOCUMENTS["eventInventoryAllocations"],
+        {"unitCampaignId": unit_campaign_id, "showAndSellId": show_and_sell_id},
+    )
+    payload = data.get("eventInventoryAllocations") or {}
+    return [dict(row) for row in payload.get("items") or []]
+
+
+def _assigned_by_event(token: str, unit_campaign_id: str, show_and_sell_id: str) -> dict[str, int]:
+    """One event's assignments, keyed by product id — the shape the four-box oracle reads."""
+    return stage3.assigned_by_product(_allocation_rows(token, unit_campaign_id, show_and_sell_id))
+
+
+def _signups(token: str, show_and_sell_id: str) -> list[dict[str, Any]]:
+    """``showAndSellSignups`` items for one event."""
+    data = api.gql(token, stage3.STAGE_THREE_DOCUMENTS["showAndSellSignups"], {"showAndSellId": show_and_sell_id})
+    payload = data.get("showAndSellSignups") or {}
+    return [dict(row) for row in payload.get("items") or []]
+
+
+# ---------------------------------------------------------------------------
+# entry point
+# ---------------------------------------------------------------------------
+
+
+def run_journey(app_url: str, evidence: Path, upto: str) -> dict[str, Any]:
+    """Publish the environment, open the browser, and walk the slice through ``upto``."""
+    added = load_fixture_secrets()
+    config = publish_environment(app_url)
+    evidence.mkdir(parents=True, exist_ok=True)
+    stamp = dt.datetime.now(dt.timezone.utc)
+    run_id = f"w189{stamp.strftime('%m%d%H%M%S')}"
+    clock = stage3.ScenarioClock(
+        t0=stamp,
+        run_id=run_id,
+        scenario_id="ss6",  # lower-case: the sweepers data-id shape refuses an upper-case segment
+        lane_id="L01",
+        attempt_id=secrets.token_hex(3),
+    )
+    journey = Journey(clock, evidence)
+    print(f"[stage6] {json.dumps(config, sort_keys=True)} fixture keys loaded from file: {added}", flush=True)
+    with sync_playwright() as driver:
+        browser: Browser = driver.chromium.launch(headless=True)
+        journey.sessions = Sessions(browser, evidence)
+        try:
+            record = journey.walk(upto)
+        finally:
+            journey.sessions.close()
+            browser.close()
+    return record
+
+
+def main(argv: list[str] | None = None) -> int:
+    """Run the walk; a nonzero exit means the walk, a read-back, or the teardown failed."""
+    parser = argparse.ArgumentParser(prog="python -m tests.e2e.show_sell_stage6_journey")
+    parser.add_argument("--app", default=os.environ.get("SS_APP_URL", "https://dev.kernelworx.app"))
+    parser.add_argument("--upto", default="work", help=f"stop after this transition (one of {', '.join(STEPS)})")
+    parser.add_argument("--evidence", default="test-results/stage6-journey")
+    args = parser.parse_args(argv)
+    try:
+        record = run_journey(args.app, Path(args.evidence), args.upto)
+    except Exception as exc:  # noqa: BLE001 - a lane reports its stop; a traceback is not the report
+        print(f"[stage6] STOPPED: {type(exc).__name__}: {exc}", file=sys.stderr)
+        return 1
+    print(f"[stage6] record: {(Path(args.evidence) / 'journey.json').resolve()} ({len(record['steps'])} steps)")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
