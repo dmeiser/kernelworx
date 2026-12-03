@@ -2953,6 +2953,118 @@ type CalendarInviteData {
 }
 
 # ============================================================================
+# Show & Sell and inventory — Wave 7.1: the raw Order-line reporting reads
+# (delivery checklist §2.5, spec §13 and BROWSER_REPORTING_ARCHITECTURE §4)
+#
+# These are fact rows, not reports. The browser fetches every page and does the
+# grouping, the per-seller totals and the Council arithmetic itself (§9 of the
+# architecture), so no aggregation, no seller summary and no per-campaign total
+# is answered here — a report that summed them server-side and a screen that
+# summed them client-side would drift the moment either changed. Money is whole
+# cents on both projections because the report engine does integer-cent arithmetic
+# and converts once, at presentation; the stored Order row keeps the decimal price
+# the legacy writers recorded, and the conversion happens here rather than in
+# every browser that reads it.
+#
+# The two projections differ by exactly what the caller may see, never by what the
+# caller may reach: the admin type carries the customer contact and payment detail
+# the Order Details screen already shows a Unit Admin, and the participant type
+# carries none of it (§10.2, DATA-Q-04).
+# ============================================================================
+
+"""One Order line in the full administrative projection (§2.5.1): everything the Unit Admin's Seller Report and Order Details screen shows about that line — Order and Campaign identity, the Scout who sold it, the customer contact the Scout recorded, the product as the Order captured it, both quantities, the money in whole cents, the payment the buyer used, the Order's business moment, and the immutable origin scope the sale was taken under. No per-seller or per-campaign total is here: the browser adds those up over every page (DATA-Q-01)."""
+type AdminOrderLineFact {
+  """The Order this line belongs to."""
+  orderId: ID!
+  """The Scout Campaign the Order was placed under."""
+  campaignId: ID!
+  """The Scout who took the Order."""
+  profileId: ID!
+  """The Unit the sale was taken under, captured immutably at Order creation (API-FIX-05); null for a row written before that capture."""
+  unitId: ID
+  """The Unit Campaign the sale was taken under, captured immutably at Order creation (API-FIX-05); null for a row written before that capture."""
+  unitCampaignId: ID
+  """The customer name the Scout recorded."""
+  customerName: String!
+  """The customer's phone, when the Order carries one."""
+  customerPhone: String
+  """The customer's address, when the Order carries one."""
+  customerAddress: Address
+  """The product as the Order captured it."""
+  productId: ID!
+  """The product's display name as the Order captured it."""
+  productName: String!
+  """The stable line identity (§5.19). A row written before stable line ids carries none."""
+  lineItemId: ID
+  """Units ordered on this line."""
+  quantity: Int!
+  """Units already fulfilled against this line. A row written before Wave 3 carries none, and is answered as 0."""
+  fulfilledQuantity: Int!
+  """The unit price the Order captured, in whole cents."""
+  pricePerUnitCents: Int!
+  """quantity times pricePerUnitCents, in whole cents."""
+  subtotalCents: Int!
+  """The whole Order's total in whole cents, repeated on each of its lines so a page of lines carries the Order total without a second read."""
+  orderTotalCents: Int!
+  """The payment method the buyer used, as the Order recorded it."""
+  paymentMethod: String!
+  """The Order's business moment."""
+  orderDate: AWSDateTime!
+  """Serialization version for fulfilling and reversing this Order's lines (§5.19). Rows written before Wave 3 carry no value, which reads as 0."""
+  fulfillmentVersion: Int!
+}
+
+"""A page of one Unit Campaign's Order lines, newest first."""
+type AdminOrderLineFactConnection {
+  """The Order lines on this page."""
+  items: [AdminOrderLineFact!]!
+  """Cursor state for this page."""
+  pageInfo: PageInfo!
+}
+
+"""One Order line in the projection the Scout who sold it may read (§2.5.2): the sale's own facts — what was ordered, at what price, how much of it was fulfilled, the Order total and date, and the scope it was taken under. There is deliberately no customer name, phone, address, payment method, actor, or administrative audit field anywhere on this type, and no aggregate summary: a Scout answering "what did I sell" is not handed the buyer's contact detail or the Unit's books (DATA-Q-04, §10.2)."""
+type ParticipantOrderLineFact {
+  """The Order this line belongs to."""
+  orderId: ID!
+  """The Scout Campaign the Order was placed under."""
+  campaignId: ID!
+  """The Scout who took the Order — always a Scout the caller may read."""
+  profileId: ID!
+  """The Unit the sale was taken under, captured immutably at Order creation; null for a row written before that capture."""
+  unitId: ID
+  """The Unit Campaign the sale was taken under, captured immutably at Order creation; null for a row written before that capture."""
+  unitCampaignId: ID
+  """The product as the Order captured it."""
+  productId: ID!
+  """The product's display name as the Order captured it."""
+  productName: String!
+  """The stable line identity (§5.19). A row written before stable line ids carries none."""
+  lineItemId: ID
+  """Units ordered on this line."""
+  quantity: Int!
+  """Units already fulfilled against this line. A row written before Wave 3 carries none, and is answered as 0."""
+  fulfilledQuantity: Int!
+  """The unit price the Order captured, in whole cents."""
+  pricePerUnitCents: Int!
+  """quantity times pricePerUnitCents, in whole cents."""
+  subtotalCents: Int!
+  """The whole Order's total in whole cents."""
+  orderTotalCents: Int!
+  """The Order's business moment."""
+  orderDate: AWSDateTime!
+  """Serialization version for fulfilling and reversing this Order's lines (§5.19). Rows written before Wave 3 carry no value, which reads as 0."""
+  fulfillmentVersion: Int!
+}
+
+"""A page of one Scout Campaign's Order lines for the caller's own scope, newest first."""
+type ParticipantOrderLineFactConnection {
+  """The Order lines on this page."""
+  items: [ParticipantOrderLineFact!]!
+  """Cursor state for this page."""
+  pageInfo: PageInfo!
+}
+
+# ============================================================================
 # Query Root
 # ============================================================================
 
@@ -3272,6 +3384,40 @@ type Query {
     """Pagination parameters."""
     page: PageInput
   ): ParticipantPendingAllocationConnection!
+
+  # Show & Sell — raw Order-line reporting reads (checklist §2.5.1, §2.5.2)
+  """Every Order line this Unit Campaign holds, one row per line, newest first, with the customer contact, payment detail, and origin scope the Seller Report and Order Details screens show. Raw facts only — no per-seller, per-Scout, or per-campaign total is computed here, because the browser fetches every page and adds them up itself (DATA-Q-01). Orders another Unit took under the same Scout Campaign are not answered here, and neither is an independent sale that carries no Unit scope. Unit Admin for the campaign's Unit."""
+  unitCampaignOrderLines(
+    """The Unit Campaign whose admin is asking, which is also the sale origin the rows are filtered to."""
+    unitCampaignId: ID!
+    """Restrict the answer to one Scout Campaign."""
+    campaignId: ID
+    """Restrict the answer to one Scout."""
+    profileId: ID
+    """Restrict the answer to one product."""
+    productId: ID
+    """true for lines with anything fulfilled against them, false for lines with nothing fulfilled yet; omit for both."""
+    fulfilled: Boolean
+    """Inclusive window on the Order's business moment; at most 366 days wide."""
+    dateRange: DateRangeFilter
+    """Pagination parameters."""
+    page: PageInput
+  ): AdminOrderLineFactConnection!
+  """One Scout Campaign's Order lines in the participant projection: the sale's own facts, with no customer name, phone, address, payment method, actor, or administrative audit field, and no server-computed summary (DATA-Q-04). Profile READ/Owner/WRITE for the selling Scout answers only their own rows; a Unit Admin must supply an authorized `unitCampaignId` and receives only that scope, so the endpoint is never a window onto another Unit's sales or a buyer's contact detail (AUTH-P)."""
+  scoutCampaignOrderLines(
+    """The Scout Campaign whose Order lines are being read."""
+    campaignId: ID!
+    """Restrict the answer to one Unit Campaign; required for, and authorizing for, a Unit Admin."""
+    unitCampaignId: ID
+    """Restrict the answer to one product."""
+    productId: ID
+    """true for lines with anything fulfilled against them, false for lines with nothing fulfilled yet; omit for both."""
+    fulfilled: Boolean
+    """Inclusive window on the Order's business moment; at most 366 days wide."""
+    dateRange: DateRangeFilter
+    """Pagination parameters."""
+    page: PageInput
+  ): ParticipantOrderLineFactConnection!
 
   # Show & Sell — signup and commitment reads (checklist §3.4.4-§3.4.5)
   """An event's signups with the full actor and confirmation audit: who placed each, who confirmed the work, and the version each cancellation or confirmation conditions on. Unit Admin for the event's Unit."""
