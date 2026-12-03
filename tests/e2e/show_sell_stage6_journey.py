@@ -73,6 +73,7 @@ STEPS: tuple[str, ...] = (
     "work",
     "sale",
     "finalization",
+    "outsider",
 )
 
 #: The slice's personas and the standing fixture identity each one is played by.
@@ -1106,6 +1107,65 @@ class Journey:
             )
 
     @staticmethod
+    def _correct_a_sale(self, event_name: str) -> None:
+        """Correct one sale through the desk while the event is reopened, and read the revision back.
+
+        The correction the golden path walks is a name written wrong at the table: the sale keeps its id
+        and its money, and only the buyer's name moves.  A correction that also moved the total would
+        test a different rule and would move the numbers the cent oracles read.
+        """
+        entry = next(e for e in self.plan["corrections"] if str(e["event"]) == event_name)
+        page = self.sessions.page("alex")
+        events = ShowSellEventPage(page)
+        events.goto_events(self._ids["unit"], self._ids["unit-campaign"])
+        event_id = self._ids[str(self.plan["events"][event_name]["ref"])]
+        events.open_event(event_id)
+        events.open_tab("tab-sales")
+        before = _sales(self.sessions.token("alex"), event_id)
+        buyer = _buyer_name(str(entry["buyer"]))
+        sale = next((row for row in before if str(row.get("buyerName")) == buyer), None)
+        if sale is None:
+            raise JourneyError(
+                f"the desk lists no sale for {buyer!r} on {event_name}: it lists "
+                f"{[(row.get('saleId'), row.get('buyerName'), row.get('totalCents')) for row in before]}"
+            )
+        if not page.get_by_test_id(f"correct-sale-{sale.get('saleId')}").count():
+            raise JourneyError(
+                f"the desk offers no correction for {sale.get('saleId')} while {event_name} is reopened; "
+                f"the screen says {page.locator('[role=alert]').all_inner_texts()}"
+            )
+        events.open_correction(str(sale.get("saleId")))
+        field = page.get_by_test_id("correction-buyer-name")
+        field.fill(str(entry["name"]))
+        if field.input_value() != str(entry["name"]):
+            raise JourneyError(f"the correction form kept {field.input_value()!r}, the walk typed {entry['name']!r}")
+        if not page.get_by_test_id("save-correction").is_enabled():
+            raise JourneyError(
+                f"the correction form will not save: {page.locator('[role=alert]').all_inner_texts()}, "
+                f"notes {page.get_by_test_id('sale-correction-note').all_inner_texts() + page.get_by_test_id('correction-warnings').all_inner_texts()}"
+            )
+        events.save_correction()
+        after = _sales(self.sessions.token("alex"), event_id)
+        moved = next((row for row in after if str(row.get("saleId")) == str(sale.get("saleId"))), None)
+        if moved is None or str(moved.get("buyerName")) != str(entry["name"]):
+            raise JourneyError(
+                f"the correction wrote no revision: {event_name} answers "
+                f"{[(row.get('saleId'), row.get('buyerName'), row.get('totalCents')) for row in after]}"
+            )
+        if _as_int(moved.get("totalCents")) != _as_int(sale.get("totalCents")):
+            raise JourneyError(
+                f"a name correction moved the money: {_as_int(sale.get('totalCents'))} -> {_as_int(moved.get('totalCents'))}"
+            )
+        self.record(
+            "correction",
+            event=event_name,
+            saleId=str(sale.get("saleId")),
+            buyer=str(entry["name"]),
+            totalCents=_as_int(moved.get("totalCents")),
+            linesBefore=[(row.get("productId"), row.get("immediateQty")) for row in (sale.get("lineItems") or [])],
+            linesAfter=[(row.get("productId"), row.get("immediateQty")) for row in (moved.get("lineItems") or [])],
+        )
+
     @staticmethod
     def _answer_returns(page: Page) -> dict[str, str]:
         """Answer every return line the panel asks about, including the ones that came back empty-handed.
@@ -1262,6 +1322,8 @@ class Journey:
                     events.finalize()
                 elif want == "REOPENED":
                     events.reopen()
+                    if any(str(entry["event"]) == event_name for entry in self.plan.get("corrections", [])):
+                        self._correct_a_sale(event_name)
                 else:
                     raise JourneyError(f"the slice does not know how to reach {want!r}")
                 # The stored version is the truth of the transition; the chip is what the panel chose to
@@ -1312,6 +1374,10 @@ class Journey:
                         f"approve enabled {page.get_by_test_id('finalize-event').is_enabled()}, "
                         f"calls {[(c.get('operations'), c.get('status'), c.get('codes'), str(c.get('answered'))[:200]) for c in self.sessions.calls_since(since)]}"
                     )
+                with contextlib.suppress(Exception):
+                    page.get_by_test_id("finalization-state-chip").wait_for(state="visible", timeout=10_000)
+                    events.open_tab("finalization-history-tab")
+                    page.locator("[data-testid^='history-row-']").first.wait_for(state="visible", timeout=10_000)
                 chip = events.finalization_state()
                 versions = events.history_versions()
                 observed[f"step{sequence}"] = {"state": chip, "versions": versions}
@@ -1346,7 +1412,103 @@ class Journey:
                 ],
             )
 
+    def step_outsider(self) -> None:
+        """Try the administrative reads of this Unit's event as an identity that owns a different Unit.
+
+        The card asks for direct API authorization checks, which means the reads sent without a browser
+        in front of them: the walk's own ids, someone else's token, and the answer the stack gives.
+        """
+        # The outsider owns a Unit of its own, created the same way alex created ours: an identity with no
+        # Unit anywhere is a weaker authorization test than one that administers a different Unit, and the
+        # cleanup manifest the slice owes names this Unit too.
+        unit = self.plan["outsiderUnit"]
+        page = self.sessions.page("riley")
+        show_sell = ShowSellPage(page)
+        show_sell.goto_units()
+        created, _confirmed = show_sell.create_unit(
+            unit_type=str(unit["type"]),
+            unit_number=str(unit["number"]),
+            city=str(unit["city"]),
+            state=str(unit["state"]),
+            display_name=str(unit["displayName"]),
+        )
+        if not created:
+            raise JourneyError(f"the Unit create dialog answered no Unit id for {unit['displayName']}")
+        self.bind(str(unit["ref"]), created)
+        self.record("outsider.unit", unitId=created, displayName=str(unit["displayName"]))
+        token = self.sessions.token("riley")
+        event_id = self._ids[str(self.plan["events"]["morning"]["ref"])]
+        campaign_id = self._ids["unit-campaign"]
+        attempts = {
+            "showAndSell": (stage3.STAGE_THREE_DOCUMENTS["showAndSell"], {"showAndSellId": event_id}),
+            "showAndSellSales": (_SALE_ROWS, {"showAndSellId": event_id}),
+            "showAndSellFinalizations": (_FINALIZATION_HISTORY, {"showAndSellId": event_id}),
+        }
+        refused: dict[str, Any] = {}
+        leaked: dict[str, Any] = {}
+        for name, (document, variables) in attempts.items():
+            try:
+                answered = api.gql(token, document, variables)
+            except Exception as exc:  # noqa: BLE001 - the refusal is the result being recorded
+                refused[name] = str(exc)[:200]
+                continue
+            payload = answered.get(name) or {}
+            if payload.get("items") or (name == "showAndSell" and payload):
+                leaked[name] = str(payload)[:200]
+            else:
+                refused[name] = "answered empty"
+        self.record("outsider", campaignId=campaign_id, refused=refused, leaked=leaked)
+        if leaked:
+            raise JourneyError(
+                f"the outside identity was answered by {sorted(leaked)} on a Unit it does not belong to: "
+                f"{ {name: str(answer)[:200] for name, answer in leaked.items()} }"
+            )
+
     # -- teardown --------------------------------------------------------
+
+    def _owed_cleanup(self) -> dict[str, Any]:
+        """The teardown this slice owes, as the fixture module computes it, before anything is swept."""
+        keys = list(slice6.idempotency_keys(self.plan, self.clock))
+        try:
+            return dict(slice6.cleanup_manifest(self.plan, self.manifest, keys))
+        except slice6.SliceError as exc:
+            return {"unavailable": str(exc)}
+
+    def _verify_cleanup(self) -> dict[str, Any]:
+        """What the stack still answers after the teardown ran — the sweep's own receipt.
+
+        A walk that only claims it cleaned up proves nothing: the Unit and the Scout profiles are read
+        back from the same paged reads that found them in the first place.  The sweep is eventually
+        visible, so one short retry pass distinguishes "not yet" from "still there".
+        """
+        if self.keep:
+            return {"kept": True, "reason": "--keep was asked for; the rows stay on the stack"}
+        if not self._ids:
+            # Nothing was ever answered with an id, so there is nothing to look for: the record says the
+            # walk stopped before it wrote a row rather than claiming a clean sweep.
+            return {"clean": True, "reason": "the walk bound no ids, so it wrote nothing to sweep"}
+
+        def answered() -> dict[str, int]:
+            units = [
+                row
+                for row in _owned_units(self.sessions.token("alex"))
+                if str(row.get("unitId")) == self._ids.get("unit")
+            ]
+            profiles = [
+                row
+                for row in _owned_profiles(self.sessions.token("morgan"))
+                if str(row.get("profileId"))
+                in {str(self._ids.get(str(spec["ref"]))) for spec in self.plan["profiles"].values()}
+            ]
+            return {"unitsStillListed": len(units), "profilesStillListed": len(profiles)}
+
+        seen = answered()
+        for _ in range(3):
+            if not seen["unitsStillListed"] and not seen["profilesStillListed"]:
+                break
+            time.sleep(15)
+            seen = answered()
+        return {**seen, "clean": not seen["unitsStillListed"] and not seen["profilesStillListed"]}
 
     def teardown(self) -> dict[str, Any]:
         """Cancel what the walk wrote, in the order the rules require, then run the sanctioned sweeper.
@@ -1507,7 +1669,9 @@ class Journey:
         return record
 
     def _finish(self) -> dict[str, Any]:
+        owed = self._owed_cleanup()
         cleanup = self.teardown()
+        verification = self._verify_cleanup()
         record = {
             "runId": self.clock.run_id,
             "scenarioId": self.clock.scenario_id,
@@ -1518,6 +1682,8 @@ class Journey:
             "laneToken": self.plan["lane"],
             "steps": self.steps,
             "ids": self.manifest.as_dict(),
+            "cleanupOwed": owed,
+            "cleanupVerified": verification,
             **cleanup,
         }
         (self.evidence / "journey.json").write_text(
@@ -1803,7 +1969,7 @@ def main(argv: list[str] | None = None) -> int:
     """Run the walk; a nonzero exit means the walk, a read-back, or the teardown failed."""
     parser = argparse.ArgumentParser(prog="python -m tests.e2e.show_sell_stage6_journey")
     parser.add_argument("--app", default=os.environ.get("SS_APP_URL", "https://dev.kernelworx.app"))
-    parser.add_argument("--upto", default="work", help=f"stop after this transition (one of {', '.join(STEPS)})")
+    parser.add_argument("--upto", default=STEPS[-1], help=f"stop after this transition (one of {', '.join(STEPS)})")
     parser.add_argument("--evidence", default="test-results/stage6-journey")
     parser.add_argument("--keep", action="store_true", help="leave the rows for diagnosis instead of sweeping them")
     args = parser.parse_args(argv)
