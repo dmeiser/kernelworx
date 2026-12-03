@@ -232,8 +232,17 @@ def slice_plan(clock: stage3.ScenarioClock) -> dict[str, Any]:
             "signup": {
                 "ref": "event.signup",
                 "location": _suffixed("Library on Main", data_id),
-                "start": clock.iso(days=7),
-                "end": clock.iso(days=7, hours=2, minutes=30),
+                # The status ladder decides this window, and the walk's own pacing (recorded in
+                # journey.json) decides the numbers: slots and signups are reached around five minutes in,
+                # so the event has to still be ahead of the walk then, and its end has to arrive inside
+                # the same walk for work and finalization to follow.  Slots are editable only while SCHEDULED
+                # (``acceptsSlotEdits``), the board writes minutes for ACTIVE or ENDED
+                # (``acceptsWorkConfirmation``), and finalization needs the event closed.  So the walk
+                # adds its slots and takes its signups while the event is still ahead of it, and its end
+                # arrives inside the same walk: work is confirmed while it is open, finalization once the
+                # clock has run it out.
+                "start": clock.iso(minutes=8),
+                "end": clock.iso(minutes=15),
                 "status": "ACTIVE",
             },
         },

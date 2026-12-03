@@ -41,6 +41,7 @@ from typing import Any
 from zoneinfo import ZoneInfo
 
 from playwright.sync_api import Browser, BrowserContext, Page, sync_playwright
+from playwright.sync_api import TimeoutError as PlaywrightTimeout
 
 from tests.e2e.pages.campaign_page import CampaignPage
 from tests.e2e.pages.catalogs_page import CatalogsPage
@@ -166,8 +167,6 @@ class Sessions:
         self._pages: dict[str, Page] = {}
         self._tokens: dict[str, str] = {}
         self.calls: list[dict[str, Any]] = []
-        self.keep = False
-        self.unit_timezone = UNIT_TIMEZONE
 
     def page(self, persona: str) -> Page:
         """The persona's page, signed in through the shipped login."""
@@ -260,6 +259,11 @@ class Journey:
         self._ids: dict[str, str] = {}
         self._signups: dict[str, dict[str, Any]] = {}
         self.sessions: Sessions
+        # Set by the entry point: --keep leaves the rows, and the Unit's zone is read back from the stack
+        # in step_unit rather than assumed from the browser.
+        self.keep = False
+        self.unit_timezone = UNIT_TIMEZONE
+        self.walk_start = time.monotonic()
 
     # -- helpers ---------------------------------------------------------
 
@@ -268,8 +272,13 @@ class Journey:
         return f"stage6-{self.plan['lane']}-{op}" + (f"-{step}" if step else "")
 
     def record(self, step: str, **observed: Any) -> None:
-        """Append one step's observation to the run record."""
-        self.steps.append({"step": step, "observed": observed})
+        """Append one step's observation to the run record, stamped with where the walk had got to.
+
+        The elapsed seconds are not decoration: the status ladder (slots while SCHEDULED, minutes once
+        open, finalization once closed) is a race against the walk's own pacing, and a plan window set
+        without the clock in the record is set by guesswork.
+        """
+        self.steps.append({"step": step, "atSeconds": round(time.monotonic() - self.walk_start), "observed": observed})
         print(f"[stage6] {step}: {json.dumps(observed, sort_keys=True, default=str)[:400]}", flush=True)
 
     def bind(self, ref: str, entity_id: str, *, version: int | None = None) -> None:
@@ -500,7 +509,7 @@ class Journey:
         stored = self._ids[str(self.plan["profiles"][scout]["ref"])]
         return stored.split("#", 1)[-1]
 
-    def _wait_for_join_option(self, joiner: ShowSellPage, scout: str, attempts: int = 20) -> bool:
+    def _wait_for_join_option(self, joiner: ShowSellPage, scout: str, attempts: int = 10) -> bool:
         """Wait for the join page's picker to list this profile, however it spells the id."""
         wanted = profile_key(self._ids[str(self.plan["profiles"][scout]["ref"])])
         for attempt in range(attempts):
@@ -526,7 +535,7 @@ class Journey:
         """
         last = ""
         for attempt in range(5):
-            joiner.goto_join()
+            joiner.goto_join()  # noqa: PLR0401
             # The picker is filled by the page's own profile read, which resolves after the lookup form is
             # already on screen.  Opening the picker before that read lands is how a join of a profile the
             # run created seconds earlier reads as "no Scout profiles found": the wait is for the page's
@@ -812,17 +821,72 @@ class Journey:
         events.open_tab("tab-signups")
         # The board keys a row slotId#profileId, and the profile half arrives in whichever spelling the
         # read that filled the board used.  Read the rows the board actually drew and join on the bare id.
+        # The board writes minutes for an event that is open or closed, never one still scheduled.  The
+        # walk's signup event is open when the walk arrives; if the board is locked when it gets here, the
+        # event has closed and the walk waits for the stack to call it closed rather than typing into a
+        # disabled field.
+        board = page.locator("[data-testid^='work-minutes-']").first
+        with contextlib.suppress(Exception):
+            board.wait_for(state="visible", timeout=15_000)
+        if not board.is_editable():
+            # A locked board means the event has not started yet: the board writes minutes for an open or
+            # closed event, never a scheduled one.  Wait for the walk's own event to begin.
+            open_state, waited = self._read_until(
+                lambda: str(self.event_detail(str(spec["ref"])).get("status") or ""),
+                lambda status: status in ("ACTIVE", "ENDED", "REOPENED"),
+                attempts=14,
+            )
+            self.record("work.status", event=open_state, reads=waited)
+            # The board carries the status its own read answered.  Clicking the tab it is already on does
+            # not re-read it, so the walk reloads the screen rather than typing into a field the page
+            # still believes is locked.
+            page.reload(wait_until="networkidle")
+            events.open_tab("tab-signups")
+            with contextlib.suppress(Exception):
+                page.locator("[data-testid^='work-minutes-']").first.wait_for(state="visible", timeout=15_000)
+        # The board fills from its own read, so the rows are not there the moment the tab is clicked.
+        with contextlib.suppress(Exception):
+            page.locator("[data-testid^='work-minutes-']").first.wait_for(state="visible", timeout=20_000)
         drawn = page.locator("[data-testid^='work-minutes-']").evaluate_all(
             "els => els.map(el => el.getAttribute('data-testid'))"
         )
         if not drawn:
-            raise JourneyError(f"the work board drew no minutes rows on {page.url}")
+            # One read of what the screen did draw, rather than one guess per component: the board is
+            # either not mounted, mounted without rows, or mounted under a different key, and the page's
+            # own attribute list says which.
+            (self.evidence / "work-board.html").write_text(page.content(), encoding="utf-8")
+            page.screenshot(path=str(self.evidence / "work-board.png"), full_page=True)
+            everywhere = page.evaluate(
+                "() => [...document.querySelectorAll('[data-testid]')].map(el => el.getAttribute('data-testid'))"
+            )
+            detail = self.event_detail(str(spec["ref"]))
+            locked = page.get_by_test_id("work-locked-note").all_inner_texts()
+            raise JourneyError(
+                f"the work board drew no minutes rows on {page.url}: event status {detail.get('status')}, "
+                f"the screen's lock note is {locked}, "
+                f"the signups carry {[(row.get('slotId'), row.get('profileId'), row.get('status')) for row in _signups(self.sessions.token('alex'), event_id)]}, "
+                f"the screen carries {sorted(set(test_id.split('-')[0] for test_id in everywhere))}, "
+                f"{sorted(test_id for test_id in everywhere if 'work' in test_id or 'signup' in test_id)}"
+            )
         for entry in self.plan["signups"]:
             wanted = profile_key(self._ids["profile." + str(entry["profile"])])
             named = [test_id for test_id in drawn if test_id.split("#")[-1] == wanted]
             if not named:
                 raise JourneyError(f"the work board drew no row for {wanted}; it drew {drawn}")
-            page.get_by_test_id(named[0]).fill(str(SLOT_MINUTES))
+            try:
+                page.get_by_test_id(named[0]).fill(str(SLOT_MINUTES))
+            except PlaywrightTimeout as exc:
+                # A disabled minutes field is a product answer, and the answer is in the attributes: the
+                # row's own state, the board's note, and the status the API carries for the event.
+                state = page.get_by_test_id(named[0]).evaluate(
+                    "el => ({disabled: el.disabled, readOnly: el.readOnly, value: el.value})"
+                )
+                raise JourneyError(
+                    f"the work board will not take minutes for {wanted}: input {state}, "
+                    f"board note {page.get_by_test_id('work-locked-note').all_inner_texts()}, "
+                    f"event {self.event_detail(str(spec['ref'])).get('status')}, "
+                    f"row status {page.get_by_test_id('signup-status-' + named[0].removeprefix('work-minutes-')).inner_text() if page.get_by_test_id('signup-status-' + named[0].removeprefix('work-minutes-')).count() else '?'}"
+                ) from exc
         saved = events.confirm_work()
         signups = _signups(self.sessions.token("alex"), event_id)
         minutes = {str(row.get("profileId")): int(row.get("actualMinutes") or 0) for row in signups}
