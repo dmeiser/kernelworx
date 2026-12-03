@@ -303,12 +303,17 @@ class ShowSellEventPage:
         """The pool one recorded finalization version carries."""
         return self.page.get_by_test_id(f"version-pool-{version_number}").inner_text()
 
-    def reopen(self) -> str:
+    def reopen(self, reason: str = "Golden-path correction: the count was re-checked") -> str:
         """Reopen the event and return the state chip's answer.
 
         The shipped UI asks twice: ``reopen-request`` opens the confirmation, and
-        ``reopen-confirm-yes`` is the destructive half.
+        ``reopen-confirm-yes`` is the destructive half. The request button stays disabled
+        until a reason is typed — a reopen that says why is the rule, not a nicety.
         """
+        field = self.page.get_by_test_id("reopen-reason")
+        field.fill(reason)
+        if field.input_value() != reason:
+            raise AssertionError(f"the reopen card kept {field.input_value()!r}, not {reason!r}")
         self.page.get_by_test_id("reopen-request").click()
         self.page.get_by_test_id("reopen-confirm-yes").click()
         chip = self.page.get_by_test_id("finalization-state-chip")
