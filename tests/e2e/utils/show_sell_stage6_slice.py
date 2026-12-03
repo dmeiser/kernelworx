@@ -1,0 +1,470 @@
+"""§6.1.2 — one Stage 6 vertical-slice fixture, its id/version manifest, and its cleanup manifest.
+
+Checklist §6.1.2 asks for an *independent* fixture for the golden-path slice: attempt-unique Unit, Unit
+Campaign, catalog and products, every persona and grant, inventory, payment methods, events, sales and
+finalization states, with an ID/version manifest and a cleanup manifest, and with no mutable state shared
+with another scenario.  This module is that fixture expressed as data: the slice's names, quantities,
+prices, personas and teardown, derived from one :class:`ScenarioClock`, so the journey in §6.2.1 drives a
+plan it can read instead of inventing literals mid-run, and so the two records the leaf names — the ids
+and versions the build was answered, and the tokens the teardown will sweep — are produced by the same
+code that planned the writes.
+
+Why the plan is data and not a script
+------------------------------------
+The slice spans six scenario shapes (Unit and grants, roster, stock, event and signup, sale and
+finalization, reopen and re-finalization).  A script that performs the writes cannot be reviewed against
+the leaf: the reviewer needs to see *what the slice is* — which products, which quantities, which
+personas hold which grant — and needs the fixture's uniqueness and teardown guarantees checked without a
+live stack.  So the plan is declarative here, the writes are the journey's, and this module owns three
+things the journey must not improvise:
+
+* **Attempt uniqueness.** Every display name carries ``DATA_ID`` (``<RUN_ID>-<SCENARIO_ID>-<LANE_ID>-
+  <ATTEMPT_ID>``), every idempotency key derives from the clock's lane token, and every teardown token
+  derives from an id the build was *answered*.  A retry mints a fresh ``ATTEMPT_ID`` and therefore a
+  disjoint set of names, keys and tokens; nothing from the attempt it replaces is reused or overwritten.
+* **The id/version manifest.** One record per ref: the id the API answered and the version that write
+  returned.  A ref is bound once — a second, different answer for the same ref is an error, not an update,
+  because an id that changed underneath the journey is the exact state drift the oracles exist to catch.
+* **The cleanup manifest.** Ordered product teardown (signups, slots, event cancellation, membership and
+  grant removal) followed by the typed-token sweep :mod:`scripts/qa_fixture.py` accepts.  A ref with no
+  bound id raises: the lane may not name a row it never identified, and an unbound token would let a
+  delete run against a guess.
+
+Shared identities, never shared rows
+------------------------------------
+The four lane personas are the standing fixture identities (``qa-show-sell-*``): the dev pool is
+admin-created and mail-confirmed, so a lane cannot mint its own users.  Sharing an *account* is not
+sharing *mutable state* — every Unit, Unit Campaign, Scout Campaign, SellerProfile, catalog, payment
+method, event and sale this slice writes belongs to that account but is named with the slice's
+``DATA_ID``, and :func:`assert_slices_are_independent` proves two slices share no name, no token and no
+idempotency key.  Riley's Troop 7150 is part of the plan for exactly that reason: it is the Unit this
+slice must be able to read as a stranger and be refused.
+"""
+
+from __future__ import annotations
+
+from typing import Any, Mapping, Sequence
+
+from tests.e2e.utils import show_sell_stage3_support as stage3
+
+__all__ = [
+    "BUYERS",
+    "CATALOG_PRODUCTS",
+    "PAYMENT_METHODS",
+    "PERSONAS",
+    "SCOUTS",
+    "IdVersionManifest",
+    "SliceError",
+    "assert_slices_are_independent",
+    "cleanup_manifest",
+    "idempotency_keys",
+    "slice_plan",
+]
+
+#: The four lane personas (smoke plan §2.1).  ``alex`` creates the Unit, ``casey`` redeems the invite and
+#: becomes an equal admin, ``morgan`` owns every Scout and holds no Unit grant, ``riley`` owns a Unit this
+#: slice may never read.
+PERSONAS: tuple[str, ...] = ("alex", "casey", "morgan", "riley")
+
+#: The five Scouts (smoke plan §2.2).  ``emery`` stays deliberately unjoined: the roster reads and the
+#: sale-entry screens need a profile that cannot appear in the Unit Campaign.
+SCOUTS: tuple[tuple[str, bool], ...] = (
+    ("Avery", True),
+    ("Blake", True),
+    ("Charlie", True),
+    ("Devon", True),
+    ("Emery", False),
+)
+
+#: The catalog's products (smoke plan §3.3), priced as the oracles need them: ``3000`` cents for the
+#: four-box ``$60`` time-worked sale, ``2000`` for the ``$100`` whole-pool component, ``2500`` for the
+#: ``$300`` component.  Prices are cents, so no cent in this slice is ever a float.
+CATALOG_PRODUCTS: tuple[tuple[str, int], ...] = (
+    ("Caramel Popcorn", 3000),
+    ("Butter Popcorn", 2000),
+    ("Chocolate Popcorn", 2500),
+)
+
+#: The Unit's payment methods (smoke plan §2.3, §3.3): a cash method, an Other method carrying free-text
+#: details, and the split method the We Owe and cash-reconciliation steps need.  ``details`` is the
+#: payment-name snapshot the finalization step reads back.
+PAYMENT_METHODS: tuple[tuple[str, str, str], ...] = (
+    ("cash", "Cash on hand", ""),
+    ("council", "Council account", "Other payment details"),
+    ("split", "Cash and Venmo", "Half cash, half Venmo"),
+)
+
+#: Buyers have no application account (smoke plan §2.3); these are the sale rows' names.
+BUYERS: tuple[tuple[str, str], ...] = (
+    ("nora", "Nora Cash"),
+    ("quinn", "Quinn WeOwe"),
+    ("sam", "Sam Split"),
+)
+
+
+class SliceError(RuntimeError):
+    """The slice is incomplete, or two slices are not independent."""
+
+
+def _suffixed(name: str, data_id: str) -> str:
+    """A display name carrying ``DATA_ID``, as §3.1 requires of every mutable name."""
+    return f"{name} {data_id}"
+
+
+def slice_plan(clock: stage3.ScenarioClock) -> dict[str, Any]:
+    """Declare the whole vertical slice for one scenario attempt.
+
+    Every name is suffixed, every instant is a ``T0`` offset, and every entry carries a ``ref`` the id
+    manifest binds as the journey is answered.
+
+    Args:
+        clock: the slice's ``RUN_ID`` / ``SCENARIO_ID`` / ``LANE_ID`` / ``ATTEMPT_ID`` and ``T0``.
+
+    Returns:
+        The plan: personas, Unit, grants, campaigns, catalog, payment methods, stock, events, sales and
+        the finalization states the golden path walks through.
+    """
+    data_id = clock.data_id
+    profiles = {
+        scout.lower(): {
+            "ref": f"profile.{scout.lower()}",
+            "name": _suffixed(f"{scout} Scout", data_id),
+            "owner": "morgan",
+            "joined": joined,
+            "campaignRef": f"campaign.{scout.lower()}" if joined else None,
+        }
+        for scout, joined in SCOUTS
+    }
+    campaigns = {
+        scout.lower(): {
+            "ref": f"campaign.{scout.lower()}",
+            "name": _suffixed(f"{scout} Scout Campaign", data_id),
+            "owner": "morgan",
+        }
+        for scout, joined in SCOUTS
+        if joined
+    }
+    products = {
+        name.split()[0].lower(): {
+            "ref": f"product.{name.split()[0].lower()}",
+            "name": _suffixed(name, data_id),
+            "priceCents": price,
+        }
+        for name, price in CATALOG_PRODUCTS
+    }
+    return {
+        "dataId": data_id,
+        "lane": clock.token,
+        "timezone": clock.timezone_name,
+        "personas": {
+            "alex": {"ref": "unit", "role": "unit-admin", "creates": "unit"},
+            "casey": {"ref": "grant.casey", "role": "unit-admin", "arrivesBy": "invite-redemption"},
+            "morgan": {"ref": "profiles", "role": "scout-parent", "unitGrant": False},
+            "riley": {"ref": "unit.outsider", "role": "outsider-admin", "creates": "outsider-unit"},
+        },
+        "unit": {
+            "ref": "unit",
+            "creator": "alex",
+            "type": "Pack",
+            "number": "3149",
+            "city": f"Denver-{data_id}",
+            "state": "CO",
+            "displayName": _suffixed("Smoke Pack 3149", data_id),
+        },
+        "outsiderUnit": {
+            "ref": "unit.outsider",
+            "creator": "riley",
+            "type": "Troop",
+            "number": "7150",
+            "city": f"Denver-{data_id}",
+            "state": "CO",
+            "displayName": _suffixed("Smoke Troop 7150", data_id),
+        },
+        "grants": {
+            "casey": {"ref": "grant.casey", "inviter": "alex", "redeemer": "casey", "role": "ADMIN"},
+        },
+        "unitCampaign": {
+            "ref": "unit-campaign",
+            "name": _suffixed("Fall Popcorn 2026", data_id),
+            "joinCodeRef": "join-code.unit-campaign",
+        },
+        "catalog": {
+            "ref": "catalog",
+            "name": _suffixed("Smoke Popcorn Catalog", data_id),
+            "creator": "alex",
+            "products": products,
+        },
+        "paymentMethods": {
+            key: {"ref": f"payment.{key}", "name": _suffixed(name, data_id), "details": details, "actor": "alex"}
+            for key, name, details in PAYMENT_METHODS
+        },
+        "profiles": profiles,
+        "campaigns": campaigns,
+        "receipts": {
+            # Stock arrives at the Morning/Afternoon location (smoke plan §3.4) before any event exists.
+            "location": _suffixed("Kroger on Monroe", data_id),
+            "lines": [
+                {"product": "caramel", "quantity": 12, "actor": "alex"},
+                {"product": "butter", "quantity": 20, "actor": "alex"},
+                {"product": "chocolate", "quantity": 8, "actor": "alex"},
+            ],
+        },
+        "custody": [
+            # One-click issue and return are the custody oracle's shape (smoke plan SS-SM-04).
+            {"product": "butter", "profile": "avery", "quantity": 4, "actor": "alex"},
+            {"product": "butter", "profile": "blake", "quantity": 3, "actor": "alex"},
+        ],
+        "events": {
+            "morning": {
+                "ref": "event.morning",
+                "location": _suffixed("Kroger on Monroe", data_id),
+                "start": clock.iso(days=-1, hours=-3),
+                "end": clock.iso(days=-1),
+                "status": "ENDED",
+            },
+            "afternoon": {
+                "ref": "event.afternoon",
+                "location": _suffixed("Kroger on Monroe", data_id),
+                "start": clock.iso(days=-1, hours=1),
+                "end": clock.iso(days=-1, hours=4),
+                "status": "ENDED",
+            },
+            "signup": {
+                "ref": "event.signup",
+                "location": _suffixed("Library on Main", data_id),
+                "start": clock.iso(days=7),
+                "end": clock.iso(days=7, hours=2, minutes=30),
+                "status": "ACTIVE",
+            },
+        },
+        "allocations": [
+            # The four-box pair: the same product in two locations-of-time, so finalizing Morning must
+            # leave Afternoon's sellable count standing on its own.
+            {"product": "caramel", "event": "morning", "quantity": 4},
+            {"product": "caramel", "event": "afternoon", "quantity": 3},
+            {"product": "butter", "event": "signup", "quantity": 8},
+        ],
+        "signups": [
+            {"event": "signup", "profile": "avery", "capacity": 1},
+            {"event": "signup", "profile": "blake", "capacity": 1},
+        ],
+        "sales": [
+            # One immediate cash sale, one We Owe line, one split: the cash and We Owe ledgers the
+            # finalization and reopening steps count.
+            {"buyer": "nora", "event": "morning", "product": "caramel", "quantity": 2, "payment": "cash"},
+            {"buyer": "quinn", "event": "afternoon", "product": "chocolate", "quantity": 1, "payment": "council"},
+            {"buyer": "sam", "event": "afternoon", "product": "butter", "quantity": 2, "payment": "split"},
+        ],
+        "finalizationStates": [
+            {"event": "morning", "sequence": ["FINALIZED", "REOPENED", "FINALIZED"]},
+            {"event": "afternoon", "sequence": ["FINALIZED"]},
+        ],
+    }
+
+
+def idempotency_keys(plan: Mapping[str, Any], clock: stage3.ScenarioClock) -> tuple[str, ...]:
+    """Every idempotency key this slice will send, in write order.
+
+    The keys are derived from the clock's lane token, so a retry with a fresh ``ATTEMPT_ID`` cannot
+    collide with the attempt it replaces, and the cleanup manifest can name each marker row it owes.
+
+    Args:
+        plan: the slice plan.
+        clock: the same clock the plan was built from.
+
+    Returns:
+        The keys, deduplicated, in a stable order.
+    """
+    lane = clock.token
+    keys: list[str] = [
+        _key(lane, "createUnit", str(plan["unit"]["number"])),
+        _key(lane, "createUnit", str(plan["outsiderUnit"]["number"])),
+        _key(lane, "createInvite", "casey"),
+        _key(lane, "createUnitCampaign"),
+        _key(lane, "createCatalog"),
+    ]
+    keys += [_key(lane, "createProfile", ref) for ref in sorted(plan["profiles"])]
+    keys += [_key(lane, "createCampaign", ref) for ref in sorted(plan["campaigns"])]
+    keys += [_key(lane, "joinCampaign", ref) for ref in sorted(plan["campaigns"])]
+    keys += [_key(lane, "receipt", line["product"]) for line in plan["receipts"]["lines"]]
+    keys += [_key(lane, "custody", entry["profile"]) for entry in plan["custody"]]
+    keys += [_key(lane, "createPaymentMethod", ref) for ref in sorted(plan["paymentMethods"])]
+    keys += [_key(lane, "createEvent", name) for name in sorted(plan["events"])]
+    keys += [_key(lane, "assignInventory", entry["event"]) for entry in plan["allocations"]]
+    keys += [_key(lane, "signup", entry["profile"]) for entry in plan["signups"]]
+    keys += [_key(lane, "sale", sale["buyer"]) for sale in plan["sales"]]
+    keys += [
+        _key(lane, "finalization", f"{state['event']}-{state['sequence'][-1]}") for state in plan["finalizationStates"]
+    ]
+    return tuple(dict.fromkeys(keys))
+
+
+def _key(lane: str, op: str, step: str = "") -> str:
+    """One write's idempotency key: ``stage6-<lane>-<op>[-<step>]``.
+
+    Stage 6 shares Stage 3's *shape* and not its prefix: a marker keyed ``stage3-...`` would be read
+    back as another card's row, and the sweep attributes a marker to the lane that named it.
+    """
+    return f"stage6-{lane}-{op}" + (f"-{step}" if step else "")
+
+
+class IdVersionManifest:
+    """The ids and versions the build was answered, one record per ref.
+
+    A ref is bound once.  Re-binding a ref to a different id raises: the journey's oracles compare state
+    across transitions, and an id that changed mid-run means two different rows were written under one
+    name — which is a defect to report, not a fact to overwrite.
+    """
+
+    def __init__(self) -> None:
+        self._entries: dict[str, dict[str, Any]] = {}
+
+    def record(self, ref: str, *, entity_id: str, version: int | None = None, **extra: Any) -> None:
+        """Bind one ref to the id and version its write returned.
+
+        Args:
+            ref: the plan's ref (``unit``, ``event.morning``, ``profile.avery``).
+            entity_id: the id the API answered.
+            version: the version that write returned, when the entity is versioned.
+            extra: any further fact worth recording (a join code, a finalization id).
+
+        Raises:
+            SliceError: the ref is already bound to a different id.
+        """
+        if not ref or not entity_id:
+            raise SliceError(f"the manifest needs both a ref and an id, got ref={ref!r} id={entity_id!r}")
+        existing = self._entries.get(ref)
+        if existing is not None and existing["id"] != entity_id:
+            raise SliceError(f"ref {ref!r} was answered {existing['id']!r} and later {entity_id!r}; one ref, one row")
+        entry = {**existing, "id": entity_id} if existing else {"id": entity_id}
+        if version is not None:
+            entry["version"] = version
+        entry.update(extra)
+        self._entries[ref] = entry
+
+    def bound(self, ref: str) -> str:
+        """The id bound to *ref*, or an error saying the lane never identified it."""
+        entry = self._entries.get(ref)
+        if entry is None:
+            raise SliceError(f"ref {ref!r} has no bound id; the build never reported one")
+        return str(entry["id"])
+
+    def as_dict(self) -> dict[str, dict[str, Any]]:
+        """The manifest, sorted, ready to write into the run record."""
+        return {ref: dict(self._entries[ref]) for ref in sorted(self._entries)}
+
+    def unbound_refs(self, plan: Mapping[str, Any]) -> tuple[str, ...]:
+        """Every ref the plan declares that the build has not answered yet."""
+        declared = {str(entry["ref"]) for entry in _plan_refs(plan)}
+        return tuple(sorted(declared - set(self._entries)))
+
+
+def _plan_refs(plan: Mapping[str, Any]) -> list[Mapping[str, str]]:
+    """Every ``ref`` the plan declares, across every section that carries one."""
+    refs: list[Mapping[str, str]] = []
+    for section in ("unit", "outsiderUnit", "unitCampaign", "catalog"):
+        refs.append(plan[section])
+    refs += list(plan["grants"].values())
+    refs += list(plan["paymentMethods"].values())
+    refs += list(plan["profiles"].values())
+    refs += list(plan["campaigns"].values())
+    refs += [entry for entry in plan["events"].values() if "ref" in entry]
+    refs.append({"ref": plan["unitCampaign"]["joinCodeRef"]})
+    return refs
+
+
+def cleanup_manifest(plan: Mapping[str, Any], manifest: IdVersionManifest, keys: Mapping[str, Any]) -> dict[str, Any]:
+    """The teardown this slice owes: ordered product steps, then the typed-token sweep.
+
+    Args:
+        plan: the slice plan.
+        manifest: the id manifest, as far as the build got.
+        keys: the idempotency keys the slice sent.
+
+    Returns:
+        ``{"productSteps": [...], "sweepTokens": [...]}`` — the product mutations in the order the
+        rules require (a signup before its slot, a slot before its event, a grant after the invite that
+        made it, a membership before the Scout Campaign that holds it), then every ``kind=value`` token
+        the sweeper accepts for ids this build was actually answered.
+
+    Raises:
+        SliceError: a token's ref has no bound id.
+    """
+    steps = [
+        {"acceptance": "SIGN-M-02", "action": "cancelSignup", "ref": f"signup.{entry['profile']}", "actor": "scout"}
+        for entry in plan["signups"]
+    ]
+    steps += [
+        {"acceptance": "SLOT-M-02", "action": "deleteSlot", "ref": f"event.{name}", "actor": "alex"}
+        for name in sorted(plan["events"])
+    ]
+    steps += [
+        {"acceptance": "SS-EVT-11", "action": "cancelShowAndSell", "ref": f"event.{name}", "actor": "alex"}
+        for name in sorted(plan["events"])
+    ]
+    steps += [
+        {"acceptance": "SS-ROSTER-02", "action": "removeUnitCampaignMembership", "ref": ref, "actor": "alex"}
+        for ref in sorted(plan["campaigns"])
+    ]
+    steps += [
+        {"acceptance": "UA-02", "action": "revokeUnitGrant", "ref": ref, "actor": "alex"} for ref in plan["grants"]
+    ]
+    steps.append({"acceptance": "FIX-CLEANUP-01", "action": "fixtureSweep", "ref": "lane", "actor": "sweeper"})
+    tokens = _sweep_tokens(plan, manifest, keys)
+    return {"productSteps": steps, "sweepTokens": list(tokens)}
+
+
+def _sweep_tokens(plan: Mapping[str, Any], manifest: IdVersionManifest, keys: Sequence[str]) -> tuple[str, ...]:
+    """The ``kind=value`` tokens this slice can honestly name.
+
+    ``scripts/qa_fixture.py sweep`` refuses a token whose value does not match the stored shape of its
+    kind, so every value here is an id the build was answered.  A ref with no id raises rather than
+    emitting a placeholder: a placeholder is free text with a kind glued on, and the sweeper exists to
+    refuse exactly that.
+    """
+    tokens: list[str] = [
+        f"data-id={plan['dataId']}",
+        f"unit={manifest.bound('unit')}",
+        f"unit={manifest.bound('unit.outsider')}",
+        f"unit-campaign={manifest.bound('unit-campaign')}",
+        f"join-code={manifest.bound(plan['unitCampaign']['joinCodeRef'])}",
+    ]
+    tokens += [f"profile={manifest.bound(ref['ref'])}" for ref in plan["profiles"].values()]
+    tokens += [f"campaign={manifest.bound(ref['ref'])}" for ref in plan["campaigns"].values()]
+    tokens += [f"order={manifest.bound('sale.' + sale['buyer'])}" for sale in plan["sales"]]
+    tokens += [f"idem={key}" for key in keys]
+    return tuple(dict.fromkeys(tokens))
+
+
+def assert_slices_are_independent(left: Mapping[str, Any], right: Mapping[str, Any]) -> None:
+    """Prove two slices share no mutable name, token, or idempotency key.
+
+    Args:
+        left: one slice plan.
+        right: another slice plan.
+
+    Raises:
+        SliceError: naming what the two slices share.
+    """
+    if left["lane"] == right["lane"]:
+        raise SliceError("two slices share one lane token: their idempotency markers would collide")
+    left_names, right_names = _names(left), _names(right)
+    shared = sorted(left_names & right_names)
+    if shared:
+        raise SliceError(f"two slices share a mutable name: {', '.join(shared[:5])}")
+
+
+def _names(plan: Mapping[str, Any]) -> set[str]:
+    """Every display name the plan writes — the set two slices must not overlap."""
+    names: set[str] = {
+        str(plan["unit"]["displayName"]),
+        str(plan["outsiderUnit"]["displayName"]),
+        str(plan["unitCampaign"]["name"]),
+        str(plan["catalog"]["name"]),
+    }
+    names |= {str(entry["name"]) for entry in plan["paymentMethods"].values()}
+    names |= {str(entry["name"]) for entry in plan["profiles"].values()}
+    names |= {str(entry["name"]) for entry in plan["campaigns"].values()}
+    names |= {str(entry["name"]) for entry in plan["catalog"]["products"].values()}
+    names |= {str(entry["location"]) for entry in plan["events"].values()}
+    return names

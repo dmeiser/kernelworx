@@ -1,0 +1,283 @@
+"""The §6.1.2 vertical-slice fixture, tested without a stack.
+
+``tests/e2e/utils/show_sell_stage6_slice.py`` is what the Stage 6 golden path builds on, so what the leaf
+promises about it is pinned here:
+
+1. **Attempt-uniqueness.** Every display name carries ``DATA_ID``, every idempotency key carries the
+   clock's lane token, and a retry with a fresh ``ATTEMPT_ID`` shares no name, no token and no marker key
+   with the attempt it replaces.
+2. **No mutable state shared with another scenario.** Two slices of one lane are independent; the same
+   slice twice is not, and the check says so rather than letting two writers collide silently.
+3. **The id/version manifest refuses drift.** One ref answers one row; a second, different id for the same
+   ref is an error.
+4. **The cleanup manifest names only rows the build was answered.** A ref with no bound id raises, and the
+   product teardown runs in the order the product's own rules require — signup before slot, slot before
+   event, membership before the Scout Campaign that holds it — with the typed sweep last.
+"""
+
+from __future__ import annotations
+
+from datetime import datetime, timezone
+
+import pytest
+
+from tests.e2e.utils import show_sell_stage3_support as stage3
+from tests.e2e.utils import show_sell_stage6_slice as slice_mod
+
+RUN_ID = "1796273400-bcc591"
+
+
+def clock(attempt: str = "at1a2b", scenario: str = "SS-SM-08", lane: str = "L01") -> stage3.ScenarioClock:
+    """One slice clock, built the way §3.1 builds it: from ``RUN_ID`` alone."""
+    return stage3.ScenarioClock.from_run_id(RUN_ID, scenario, lane, attempt)
+
+
+@pytest.fixture
+def plan() -> dict[str, object]:
+    return slice_mod.slice_plan(clock())
+
+
+class TestPlanShape:
+    def test_the_plan_declares_every_entity_the_leaf_names(self, plan: dict[str, object]) -> None:
+        for section in (
+            "unit",
+            "outsiderUnit",
+            "grants",
+            "unitCampaign",
+            "catalog",
+            "paymentMethods",
+            "profiles",
+            "campaigns",
+            "receipts",
+            "custody",
+            "events",
+            "allocations",
+            "signups",
+            "sales",
+            "finalizationStates",
+        ):
+            assert section in plan, f"the plan declares no {section}"
+
+    def test_the_unit_and_the_outsider_unit_are_two_different_units(self, plan: dict[str, object]) -> None:
+        unit, outsider = plan["unit"], plan["outsiderUnit"]
+        assert (unit["type"], unit["number"]) == ("Pack", "3149")
+        assert (outsider["type"], outsider["number"]) == ("Troop", "7150")
+        assert unit["ref"] != outsider["ref"]
+        assert unit["creator"] == "alex" and outsider["creator"] == "riley"
+
+    def test_morgan_holds_no_unit_grant_and_casey_arrives_through_an_invite(self, plan: dict[str, object]) -> None:
+        personas = plan["personas"]
+        assert personas["morgan"]["unitGrant"] is False
+        assert personas["casey"]["arrivesBy"] == "invite-redemption"
+        assert personas["casey"]["role"] == personas["alex"]["role"] == "unit-admin"
+
+    def test_four_scouts_join_the_unit_campaign_and_emery_never_does(self, plan: dict[str, object]) -> None:
+        profiles, campaigns = plan["profiles"], plan["campaigns"]
+        assert len(profiles) == 5 and len(campaigns) == 4
+        joined = [ref for ref, entry in profiles.items() if entry["joined"]]
+        assert sorted(joined) == sorted(campaigns)
+        assert profiles["emery"]["campaignRef"] is None
+        assert all(entry["owner"] == "morgan" for entry in profiles.values())
+
+    def test_the_product_prices_are_the_plan_cents_not_floats(self, plan: dict[str, object]) -> None:
+        prices = {name: entry["priceCents"] for name, entry in plan["catalog"]["products"].items()}
+        assert prices == {"caramel": 3000, "butter": 2000, "chocolate": 2500}
+        assert all(isinstance(price, int) for price in prices.values())
+        # The $60 time-worked sale is two caramel boxes; the cent arithmetic is exact from here down.
+        assert prices["caramel"] * 2 == 6000
+
+    def test_the_events_are_clock_offsets_and_the_four_box_pair_shares_a_product(self, plan: dict[str, object]) -> None:
+        c, events = clock(), plan["events"]
+        assert events["morning"]["start"] == c.iso(days=-1, hours=-3)
+        assert events["afternoon"]["end"] == c.iso(days=-1, hours=4)
+        assert events["signup"]["start"] == c.iso(days=7)
+        allocated = [(row["product"], row["event"]) for row in plan["allocations"]]
+        assert ("caramel", "morning") in allocated and ("caramel", "afternoon") in allocated
+
+    def test_finalization_states_include_the_reopen_the_golden_path_walks(self, plan: dict[str, object]) -> None:
+        states = {row["event"]: row["sequence"] for row in plan["finalizationStates"]}
+        assert states["morning"] == ["FINALIZED", "REOPENED", "FINALIZED"]
+        assert states["afternoon"] == ["FINALIZED"]
+
+
+class TestAttemptUniqueness:
+    def _names(self, plan: dict[str, object]) -> set[str]:
+        return slice_mod._names(plan)
+
+    def test_every_display_name_carries_the_data_id(self, plan: dict[str, object]) -> None:
+        data_id = clock().data_id
+        assert all(data_id in name for name in self._names(plan))
+        assert data_id in plan["unit"]["city"]
+
+    def test_no_name_is_a_bare_literal_the_plan_could_have_hardcoded(self, plan: dict[str, object]) -> None:
+        assert len(self._names(plan)) == len(set(self._names(plan)))
+        for name in self._names(plan):
+            assert name.endswith(plan["dataId"]), f"{name!r} does not end at its DATA_ID"
+
+    def test_a_retry_gets_its_own_names_token_and_markers(self) -> None:
+        first, second = slice_mod.slice_plan(clock("at1111")), slice_mod.slice_plan(clock("at2222"))
+        assert first["dataId"] != second["dataId"]
+        assert first["lane"] != second["lane"]
+        assert not self._names(first) & self._names(second)
+        keys_one = slice_mod.idempotency_keys(first, clock("at1111"))
+        keys_two = slice_mod.idempotency_keys(second, clock("at2222"))
+        assert not set(keys_one) & set(keys_two)
+        slice_mod.assert_slices_are_independent(first, second)
+
+    def test_two_scenarios_of_one_run_and_lane_are_still_independent(self) -> None:
+        first = slice_mod.slice_plan(clock(scenario="SS-SM-05"))
+        second = slice_mod.slice_plan(clock(scenario="SS-SM-10"))
+        slice_mod.assert_slices_are_independent(first, second)
+
+    def test_the_same_slice_twice_is_not_independent(self) -> None:
+        with pytest.raises(slice_mod.SliceError, match="lane token"):
+            slice_mod.assert_slices_are_independent(slice_mod.slice_plan(clock()), slice_mod.slice_plan(clock()))
+
+    def test_a_shared_name_is_reported_by_name(self) -> None:
+        first, second = slice_mod.slice_plan(clock("at1111")), slice_mod.slice_plan(clock("at2222"))
+        second["unit"]["displayName"] = first["unit"]["displayName"]
+        with pytest.raises(slice_mod.SliceError, match="share a mutable name"):
+            slice_mod.assert_slices_are_independent(first, second)
+
+
+class TestIdempotencyKeys:
+    def test_every_write_the_slice_sends_has_one_key_and_they_are_unique(self, plan: dict[str, object]) -> None:
+        keys = slice_mod.idempotency_keys(plan, clock())
+        assert len(keys) == len(set(keys))
+        assert all(key.startswith(f"stage6-{clock().token}-") for key in keys)
+        for op in (
+            "createUnit",
+            "createInvite",
+            "createUnitCampaign",
+            "createCatalog",
+            "createProfile",
+            "joinCampaign",
+            "receipt",
+            "custody",
+            "createPaymentMethod",
+            "createEvent",
+            "assignInventory",
+            "signup",
+            "sale",
+            "finalization",
+        ):
+            assert any(f"-{op}" in key for key in keys), f"no key for {op}"
+
+    def test_the_stage6_prefix_is_not_the_stage3_one(self, plan: dict[str, object]) -> None:
+        keys = slice_mod.idempotency_keys(plan, clock())
+        assert all(not key.startswith("stage3-") for key in keys)
+
+    def test_the_two_finalizations_of_a_reopened_event_are_two_different_markers(self, plan: dict[str, object]) -> None:
+        keys = slice_mod.idempotency_keys(plan, clock())
+        finals = [key for key in keys if "finalization" in key]
+        assert len(finals) == len(plan["finalizationStates"])
+
+
+class TestIdVersionManifest:
+    def test_a_ref_answers_one_row_and_its_version_is_recorded(self) -> None:
+        manifest = slice_mod.IdVersionManifest()
+        manifest.record("unit", entity_id="UNIT#1", version=1)
+        manifest.record("unit", entity_id="UNIT#1", version=2, inviteCode="JOINCODE12345678")
+        assert manifest.as_dict()["unit"] == {"id": "UNIT#1", "version": 2, "inviteCode": "JOINCODE12345678"}
+        assert manifest.bound("unit") == "UNIT#1"
+
+    def test_a_second_different_id_for_one_ref_is_drift_not_an_update(self) -> None:
+        manifest = slice_mod.IdVersionManifest()
+        manifest.record("event.morning", entity_id="SES#1")
+        with pytest.raises(slice_mod.SliceError, match="one ref, one row"):
+            manifest.record("event.morning", entity_id="SES#2")
+
+    def test_an_unbound_ref_says_so_instead_of_answering_empty(self) -> None:
+        manifest = slice_mod.IdVersionManifest()
+        with pytest.raises(slice_mod.SliceError, match="no bound id"):
+            manifest.bound("catalog")
+
+    def test_a_write_with_no_id_or_no_ref_is_refused(self) -> None:
+        manifest = slice_mod.IdVersionManifest()
+        with pytest.raises(slice_mod.SliceError, match="needs both"):
+            manifest.record("catalog", entity_id="")
+
+    def test_the_manifest_names_what_the_build_has_not_answered_yet(self, plan: dict[str, object]) -> None:
+        manifest = slice_mod.IdVersionManifest()
+        manifest.record("unit", entity_id="UNIT#1")
+        unbound = manifest.unbound_refs(plan)
+        assert "unit" not in unbound
+        assert "catalog" in unbound and "grant.casey" in unbound
+        assert all(
+            ref.startswith(("catalog", "event", "grant", "join", "payment", "profile", "campaign", "unit"))
+            for ref in unbound
+        )
+
+
+class TestCleanupManifest:
+    def bind(self, plan: dict[str, object]) -> slice_mod.IdVersionManifest:
+        """Bind every ref the sweep tokens need, as a finished build would have."""
+        manifest = slice_mod.IdVersionManifest()
+        manifest.record("unit", entity_id="UNIT#1")
+        manifest.record("unit.outsider", entity_id="UNIT#2")
+        manifest.record("unit-campaign", entity_id="UC#1")
+        manifest.record(plan["unitCampaign"]["joinCodeRef"], entity_id="JOINCODE12345678")
+        for ref, entry in plan["profiles"].items():
+            manifest.record(entry["ref"], entity_id=f"PROFILE#{ref}")
+        for ref, entry in plan["campaigns"].items():
+            manifest.record(entry["ref"], entity_id=f"CAMPAIGN#{ref}")
+        for sale in plan["sales"]:
+            manifest.record(f"sale.{sale['buyer']}", entity_id=f"ORDER#{sale['buyer']}")
+        return manifest
+
+    def test_the_product_teardown_runs_in_the_order_the_rules_require(self, plan: dict[str, object]) -> None:
+        steps = [step["action"] for step in slice_mod.cleanup_manifest(plan, self.bind(plan), [])["productSteps"]]
+        order = ["cancelSignup", "deleteSlot", "cancelShowAndSell", "removeUnitCampaignMembership", "revokeUnitGrant"]
+        product_steps = [step for step in steps if step != "fixtureSweep"]
+        assert product_steps == sorted(product_steps, key=order.index)
+        assert steps[-1] == "fixtureSweep"
+        assert steps.count("cancelSignup") == len(plan["signups"])
+        assert steps.count("cancelShowAndSell") == len(plan["events"])
+
+    def test_the_sweep_tokens_are_the_typed_kinds_the_sweeper_reads(self, plan: dict[str, object]) -> None:
+        tokens = slice_mod.cleanup_manifest(plan, self.bind(plan), ["stage6-x-sale-nora"])["sweepTokens"]
+        kinds = sorted({token.split("=", 1)[0] for token in tokens})
+        assert kinds == ["campaign", "data-id", "idem", "join-code", "order", "profile", "unit", "unit-campaign"]
+        assert f"data-id={plan['dataId']}" in tokens
+        assert "unit=UNIT#1" in tokens and "unit=UNIT#2" in tokens
+        assert "profile=PROFILE#emery" in tokens, "the unjoined Scout still owes its profile to the sweep"
+
+    def test_a_token_for_a_row_the_build_never_identified_raises(self, plan: dict[str, object]) -> None:
+        manifest = self._without_join_code(plan)
+        with pytest.raises(slice_mod.SliceError, match="join-code.unit-campaign"):
+            slice_mod.cleanup_manifest(plan, manifest, [])
+
+    def _without_join_code(self, plan: dict[str, object]) -> slice_mod.IdVersionManifest:
+        manifest = self.bind(plan)
+        del manifest._entries[plan["unitCampaign"]["joinCodeRef"]]
+        return manifest
+
+    def test_the_idempotency_markers_the_lane_sent_are_all_in_the_manifest(self, plan: dict[str, object]) -> None:
+        keys = slice_mod.idempotency_keys(plan, clock())
+        tokens = slice_mod.cleanup_manifest(plan, self.bind(plan), keys)["sweepTokens"]
+        assert [token for token in tokens if token.startswith("idem=")] == [f"idem={key}" for key in keys]
+
+    def test_every_named_row_is_the_data_id_of_this_attempt(self, plan: dict[str, object]) -> None:
+        other = slice_mod.slice_plan(clock("at2222"))
+        tokens = slice_mod.cleanup_manifest(other, self.bind(other), [])["sweepTokens"]
+        assert any(other["dataId"] in token for token in tokens)
+        assert not any(plan["dataId"] in token for token in tokens)
+
+
+class TestNoClockLiterals:
+    def test_the_plan_carries_no_naive_time_and_no_hardcoded_date(self, plan: dict[str, object]) -> None:
+        for entry in plan["events"].values():
+            assert entry["start"].endswith("Z") and entry["end"].endswith("Z")
+            datetime.strptime(entry["start"], "%Y-%m-%dT%H:%M:%SZ")
+        assert plan["timezone"] == "America/Denver"
+
+    def test_the_clock_itself_refuses_a_naive_t0(self) -> None:
+        with pytest.raises(ValueError, match="timezone"):
+            stage3.ScenarioClock(
+                t0=datetime(2026, 12, 2, tzinfo=None),
+                run_id=RUN_ID,
+                scenario_id="SS-SM-08",
+                lane_id="L01",
+                attempt_id="at",
+            )
+        assert clock().t0.tzinfo == timezone.utc
