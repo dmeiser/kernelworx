@@ -77,8 +77,11 @@ STEPS: tuple[str, ...] = (
 #: The slice's personas and the standing fixture identity each one is played by.
 PERSONA_OF: dict[str, str] = {"alex": "admin", "casey": "admin2", "morgan": "scout", "riley": "outside"}
 
-#: Slots the walk adds to the signup event: one offer wide enough for both signups.
-SLOT_MINUTES = 90
+#: Minutes the walk reports working in each signup slot.  The slot the walk adds carries the event's
+#: window — the slot dialog is label and capacity only — so this number is bounded by how long the
+#: slice's event runs, and the board says so: "This slot is N minutes long, so a Scout cannot have
+#: worked more than that."
+SLOT_MINUTES = 8
 
 #: The slice's Unit zone: the walk types ``datetime-local`` fields in it and reads them back in it.
 UNIT_TIMEZONE = "America/Denver"
@@ -315,6 +318,53 @@ class Journey:
             raise JourneyError(f"the deployed positions break §5.2: {problems}")
         return {str(row["productId"]): row for row in rows}
 
+    def _wait_for_open_event(self, event_ref: str, cap_seconds: int = 900) -> tuple[str, int]:
+        """Wait for one event to reach a state the work board accepts, counting the reads."""
+
+        def detail() -> dict[str, Any]:
+            return self.event_detail(event_ref)
+
+        state, reads = self._read_until(
+            lambda: str(detail().get("status") or ""),
+            lambda status: status in ("ACTIVE", "ENDED", "REOPENED"),
+            attempts=1,
+        )
+        started = time.monotonic()
+        while state not in ("ACTIVE", "ENDED", "REOPENED"):
+            remaining = (detail().get("startAt") or "").strip()
+            if remaining:
+                # Sleep to the event's own start, then re-read: the stack decides when the status turns,
+                # and the row carries the instant it is waiting for.
+                when = dt.datetime.fromisoformat(remaining.replace("Z", "+00:00"))
+                pause = max(5.0, min((when - dt.datetime.now(dt.timezone.utc)).total_seconds() + 15.0, 120.0))
+            else:
+                pause = 30.0
+            time.sleep(pause)
+            reads += 1
+            state = str(detail().get("status") or "")
+            if time.monotonic() - started > cap_seconds:
+                return state, reads
+        return state, reads
+
+    def _page_status_reads(self, mark: int) -> list[str]:
+        """The status each screen was told, straight out of its own GraphQL answer.
+
+        The board's lock and the API's status can disagree only if they are reading different things, so
+        the pair that decides where the defect lives is the value the page holds and the value the admin
+        read holds — not a guess at either.
+        """
+        seen: list[str] = []
+        for call in self.sessions.calls_since(mark):
+            for match in re.finditer(r'"(?:status|eventStatus)":\s*"([A-Z_]+)"', str(call.get("answered", ""))):
+                seen.append(f"{'/'.join(call.get('operations') or ['anon'])} -> {match.group(1)}")
+        return seen[:12]
+
+    @staticmethod
+    def _row_status(page: Page, work_test_id: str) -> str:
+        """What the board calls this signup row."""
+        row = page.get_by_test_id("signup-status-" + work_test_id.removeprefix("work-minutes-"))
+        return row.inner_text() if row.count() else "?"
+
     def _read_until(self, read: Any, is_ready: Any, attempts: int = 8) -> tuple[Any, int]:
         """Read a persisted answer until it appears, counting the reads it took.
 
@@ -362,7 +412,7 @@ class Journey:
         if not created:
             raise JourneyError(f"the Unit create dialog answered no Unit id for {unit['displayName']}")
         self.bind("unit", created)
-        stored = [row for row in api.my_units(self.sessions.token("alex")) if str(row.get("unitId")) == created]
+        stored = [row for row in _owned_units(self.sessions.token("alex")) if str(row.get("unitId")) == created]
         if not stored:
             raise JourneyError(f"the UI created Unit {created}, which `myUnits` does not answer to its creator")
         # The zone the Unit carries is the zone the event dialog's wall clock means: the walk types a
@@ -818,6 +868,7 @@ class Journey:
         events = ShowSellEventPage(page)
         events.goto_events(self._ids["unit"], self._ids["unit-campaign"])
         events.open_event(event_id)
+        since = self.sessions.mark()
         events.open_tab("tab-signups")
         # The board keys a row slotId#profileId, and the profile half arrives in whichever spelling the
         # read that filled the board used.  Read the rows the board actually drew and join on the bare id.
@@ -829,18 +880,19 @@ class Journey:
         with contextlib.suppress(Exception):
             board.wait_for(state="visible", timeout=15_000)
         if not board.is_editable():
-            # A locked board means the event has not started yet: the board writes minutes for an open or
-            # closed event, never a scheduled one.  Wait for the walk's own event to begin.
-            open_state, waited = self._read_until(
-                lambda: str(self.event_detail(str(spec["ref"])).get("status") or ""),
-                lambda status: status in ("ACTIVE", "ENDED", "REOPENED"),
-                attempts=14,
-            )
+            # A locked board means the event has not started yet — the board writes minutes for an open or
+            # closed event, never a scheduled one — and the wait is measured against the event's own
+            # startAt rather than a blind retry budget.  A fixed budget is how this lane previously walked
+            # into a disabled field: the reads ran out 35 seconds before the event opened.
+            open_state, waited = self._wait_for_open_event(str(spec["ref"]))
             self.record("work.status", event=open_state, reads=waited)
-            # The board carries the status its own read answered.  Clicking the tab it is already on does
-            # not re-read it, so the walk reloads the screen rather than typing into a field the page
-            # still believes is locked.
-            page.reload(wait_until="networkidle")
+            # The board locks on the status its own read answered, and that read can predate the event
+            # starting: the trace has the page told SCHEDULED while the admin read names the same event
+            # ACTIVE.  A reload is not a re-read (the screen answers from cache), so the walk re-mounts the
+            # screen the way a user navigating back into an event does, and only calls the lock a defect if
+            # a fresh mount still holds it.
+            events.goto_events(self._ids["unit"], self._ids["unit-campaign"])
+            events.open_event(event_id)
             events.open_tab("tab-signups")
             with contextlib.suppress(Exception):
                 page.locator("[data-testid^='work-minutes-']").first.wait_for(state="visible", timeout=15_000)
@@ -885,9 +937,24 @@ class Journey:
                     f"the work board will not take minutes for {wanted}: input {state}, "
                     f"board note {page.get_by_test_id('work-locked-note').all_inner_texts()}, "
                     f"event {self.event_detail(str(spec['ref'])).get('status')}, "
-                    f"row status {page.get_by_test_id('signup-status-' + named[0].removeprefix('work-minutes-')).inner_text() if page.get_by_test_id('signup-status-' + named[0].removeprefix('work-minutes-')).count() else '?'}"
+                    f"row status {self._row_status(page, named[0])}, "
+                    f"what the screens themselves were told: {self._page_status_reads(since)}"
                 ) from exc
-        saved = events.confirm_work()
+        since_save = self.sessions.mark()
+        try:
+            saved = events.confirm_work()
+        except PlaywrightTimeout as exc:
+            # The board answers a rejected save with its own error, not with a count: the notes, the
+            # board's own control ids, and the calls it made say which of the two this was.
+            page.screenshot(path=str(self.evidence / "work-save.png"), full_page=True)
+            drawn = page.evaluate(ALL_TEST_IDS_JS)
+            raise JourneyError(
+                f"the work save answered no count: notes {page.get_by_test_id('work-locked-note').all_inner_texts()}, "
+                f"alerts {page.locator('[role=alert]').all_inner_texts()}, "
+                f"board ids {sorted(t for t in drawn if 'work' in t)}, "
+                f"calls {[(c.get('operations'), c.get('status'), c.get('codes'), str(c.get('answered'))[:160]) for c in self.sessions.calls_since(since_save)]}"
+            ) from exc
+
         signups = _signups(self.sessions.token("alex"), event_id)
         minutes = {str(row.get("profileId")): int(row.get("actualMinutes") or 0) for row in signups}
         wanted = {self._ids[f"profile.{entry['profile']}"]: SLOT_MINUTES for entry in self.plan["signups"]}
@@ -1084,6 +1151,25 @@ def _datetime_local(iso_utc: str, zone: str = UNIT_TIMEZONE) -> str:
     """The value a ``datetime-local`` field carries for one UTC instant, in the Unit's zone."""
     moment = dt.datetime.fromisoformat(iso_utc.replace("Z", "+00:00")).astimezone(ZoneInfo(zone))
     return moment.strftime("%Y-%m-%dT%H:%M")
+
+
+ALL_TEST_IDS_JS = "() => [...document.querySelectorAll('[data-testid]')].map(el => el.getAttribute('data-testid'))"
+
+
+def _owned_units(token: str) -> list[dict[str, Any]]:
+    """Every Unit the identity can see, page by page — one page is not the answer on a shared stack."""
+    rows: list[dict[str, Any]] = []
+    cursor: str | None = None
+    while True:
+        page = api.gql(
+            token,
+            "query Pages($t: String) { myUnits(page: {limit: 50, cursor: $t}) { items { unitId unitType unitNumber city state displayName } pageInfo { endCursor hasNextPage } } }",
+            {"t": cursor},
+        )["myUnits"]
+        rows += [dict(item) for item in (page.get("items") or [])]
+        cursor = ((page.get("pageInfo") or {}).get("endCursor")) or None
+        if not cursor or not (page.get("pageInfo") or {}).get("hasNextPage"):
+            return rows
 
 
 def _owned_profiles(token: str) -> list[dict[str, Any]]:
