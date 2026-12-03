@@ -254,6 +254,10 @@ def slice_plan(clock: stage3.ScenarioClock) -> dict[str, Any]:
             {"product": "caramel", "event": "morning", "quantity": 4},
             {"product": "caramel", "event": "afternoon", "quantity": 3},
             {"product": "butter", "event": "signup", "quantity": 8},
+            # A sale cannot sell what the event was not given: the desk refuses a line whose product has no
+            # allocation on that event, so every product the slice sells somewhere is assigned there.
+            {"product": "chocolate", "event": "afternoon", "quantity": 4},
+            {"product": "butter", "event": "afternoon", "quantity": 6},
         ],
         "signups": [
             {"event": "signup", "profile": "avery", "capacity": 1},
