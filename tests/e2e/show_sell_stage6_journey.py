@@ -1106,7 +1106,6 @@ class Journey:
                 ],
             )
 
-    @staticmethod
     def _correct_a_sale(self, event_name: str) -> None:
         """Correct one sale through the desk while the event is reopened, and read the revision back.
 
@@ -1537,11 +1536,55 @@ class Journey:
         # profile.  Left behind, they push the join and signup pickers past their page of 50 and the next
         # run cannot see the profile it just created — the walk's own runs did that to this stack twice.
         rows.append(stage2.cleanup_row("PROFILE-TEARDOWN-01", self._delete_profiles()))
+        # A Unit has no delete path in the product — deletion is out of scope for this capability — and the
+        # sweeper removes its grants and markers but not the row, so every attempt leaves a Unit on its
+        # creator's list until the list runs past its page of 50 and the create dialog's own row check
+        # stops seeing the new row.  Revoking the creator's grant is a product mutation the admin can make,
+        # and it takes the Unit off the tenant's screen: the row remains, the record says so, and the
+        # sweeper's missing scans on four tables are reported rather than papered over.
+        rows.append(stage2.cleanup_row("UNIT-UNLINK-01", self._unlink_units()))
         tokens = [] if self.keep else self._sweep_tokens()
         if tokens:
             code, blocked, lines = stage2.fixture_sweep(tokens)
             rows.append(stage2.cleanup_row("FIX-CLEANUP-01", f"exit={code} blocked={len(blocked)} lines={len(lines)}"))
         return {"cleanupRows": rows, "sweepTokens": tokens}
+
+    def _unlink_units(self) -> str:
+        """Revoke this attempt's Unit grants, so the attempt stops being visible to the identities that wrote it."""
+        revoked, refused = 0, []
+        for persona, key in (("alex", "unit"), ("riley", "unit.outsider")):
+            unit_id = self._ids.get(key)
+            if not unit_id:
+                continue
+            token = self.sessions.token(persona)
+            detail = (
+                api.gql(
+                    token,
+                    "query U($id: ID!) { unit(unitId: $id) { unitId version adminCount createdByAccountId } }",
+                    {"id": unit_id},
+                ).get("unit")
+                or {}
+            )
+            if not detail:
+                refused.append(f"{key}: no Unit answered")
+                continue
+            try:
+                api.gql(
+                    token,
+                    "mutation R($i: RevokeUnitAccessGrantInput!) { revokeUnitAccessGrant(input: $i) { unitId adminCount } }",
+                    {
+                        "i": {
+                            "unitId": unit_id,
+                            "accountId": str(detail.get("createdByAccountId")),
+                            "version": {"expectedVersion": detail.get("version")},
+                            "idempotency": {"idempotencyKey": f"stage6-unlink-{self.clock.attempt_id}-{key}"},
+                        }
+                    },
+                )
+                revoked += 1
+            except Exception as exc:  # noqa: BLE001 - a refused revoke is reported, never retried blind
+                refused.append(f"{key}: {str(exc)[:120]}")
+        return f"revoked={revoked} refused={refused}"
 
     def _delete_profiles(self) -> str:
         """Delete the Scout profiles this attempt created, as their owner."""
