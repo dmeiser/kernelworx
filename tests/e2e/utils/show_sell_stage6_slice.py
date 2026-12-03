@@ -261,8 +261,8 @@ def slice_plan(clock: stage3.ScenarioClock) -> dict[str, Any]:
             {"product": "chocolate", "event": "afternoon", "quantity": 4},
             {"product": "butter", "event": "afternoon", "quantity": 6},
         ],
-        # Two Scouts work Morning and one works Afternoon, which is what makes a pool awardable: an event
-        # with sales and no confirmed participant cannot be finalized at all.
+        # Two Scouts work Morning and one works Afternoon, which is what a pool needs before it can be
+        # split at all: an event with sales and no confirmed participant cannot be finalized.
         "signups": [
             {"event": "morning", "profile": "avery", "capacity": 1, "minutes": 8},
             {"event": "morning", "profile": "blake", "capacity": 1, "minutes": 8},
