@@ -1128,12 +1128,27 @@ class Journey:
                 f"the desk lists no sale for {buyer!r} on {event_name}: it lists "
                 f"{[(row.get('saleId'), row.get('buyerName'), row.get('totalCents')) for row in before]}"
             )
-        if not page.get_by_test_id(f"correct-sale-{sale.get('saleId')}").count():
+        correct = page.get_by_test_id(f"correct-sale-{sale.get('saleId')}")
+        if not correct.count():
             raise JourneyError(
                 f"the desk offers no correction for {sale.get('saleId')} while {event_name} is reopened; "
                 f"the screen says {page.locator('[role=alert]').all_inner_texts()}"
             )
+        if not correct.is_enabled():
+            # A row that will not open its correction is the desk stating a rule, and it states it in text:
+            # the sale's own row, the panel's notes and the event's status are what say which rule.
+            raise JourneyError(
+                f"the desk will not open a correction for {sale.get('saleId')} on {event_name}: "
+                f"the row says {page.get_by_test_id(f'sale-row-{sale.get("saleId")}').all_inner_texts()}, "
+                f"the screen says {page.locator('[role=alert]').all_inner_texts()}, "
+                f"the event is {self.event_detail(str(self.plan['events'][event_name]['ref'])).get('status')}, "
+                f"its finalization answers {_finalizations(self.sessions.token('alex'), event_id)}"
+            )
         events.open_correction(str(sale.get("saleId")))
+        reason = page.get_by_test_id("correction-reason")
+        reason.fill(str(entry["reason"]))
+        if reason.input_value() != str(entry["reason"]):
+            raise JourneyError(f"the correction form kept {reason.input_value()!r}, not the reason the walk typed")
         field = page.get_by_test_id("correction-buyer-name")
         field.fill(str(entry["name"]))
         if field.input_value() != str(entry["name"]):
