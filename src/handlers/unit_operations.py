@@ -4023,7 +4023,7 @@ def _order_line_selected(order: Mapping[str, Any], line: Mapping[str, Any], filt
 
     ``fulfilled`` is decided on the line's own ``fulfilledQuantity`` because that is
     what a Council Needs list means by unfulfilled: a line the Scout still owes stock
-    for, even on an Order whose fulfilment has since moved.
+    for, even on an Order whose fulfillment has since moved.
     """
     if not _order_in_date_window(order, filters):
         return False
