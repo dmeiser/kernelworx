@@ -40,6 +40,7 @@ __all__ = [
     "error_summaries",
     "gql",
     "gql_raw",
+    "identity_env_keys",
     "my_profiles",
     "my_units",
     "pool_id",
@@ -72,6 +73,15 @@ _BASE_URL_VARS = ("TEST_QA_SHOW_SELL_BASE_URL", "E2E_BASE_URL")
 _CLIENT_ID_VARS = ("TEST_USER_POOL_CLIENT_ID", "TEST_QA_SHOW_SELL_CLIENT_ID")
 _REGION_VARS = ("TEST_REGION", "AWS_REGION")
 _POOL_ID_VARS = ("TEST_USER_POOL_ID",)
+
+
+def identity_env_keys() -> tuple[str, ...]:
+    """The environment names the fixture publishes its four identities under.
+
+    A lane that reads the fixture secrets file needs the key *names*, never the values: the values are
+    passwords, and naming them is how a lane loads them without printing them.
+    """
+    return (*_EMAIL_VARS.values(), *_PASSWORD_VARS.values())
 
 
 class GraphQLError(RuntimeError):

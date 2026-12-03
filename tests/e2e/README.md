@@ -594,6 +594,34 @@ for the two finalization ids the card requires a run to retain, and
 `notes(("sale-locked-note", "slot-locked-note", ...))` for a refusal the UI states
 in words.
 
+The walk itself is `show_sell_stage6_journey.py`. It is a lane, not a pytest spec, so it
+is run as a module —
+
+```
+uv run python -m tests.e2e.show_sell_stage6_journey --upto joins --evidence test-results/stage6
+```
+
+It walks the §6.1.2 slice through the shipped screens and writes
+`journey.json`: every step's UI answer beside the API's persisted read, the
+`IdVersionManifest` of ids and versions the build answered, and the §6.1.2
+cleanup record (`productSteps` in rule order, then the typed-token sweep). The
+fixture passwords are read from the private `qa_fixture.py` file and never
+printed; the browser opens in the Unit's zone so a `datetime-local` field means
+the same wall clock to the page and to the product.
+
+Live status at this head: `unit`, `campaign`, `invite` and `joins` have run
+green against `https://dev.kernelworx.app` (Unit, Unit Campaign + catalog,
+invite redemption read back as two `UNIT_ADMIN` grants, four Scout joins read
+back on the roster — plus one profile the slice keeps out, which must not
+appear). The join page fills its profile picker from an asynchronous read, so a
+join attempted the instant its Scout Campaign was written can answer "no Scout
+profiles found"; the walk waits for the page's own option and re-reads before it
+calls that a defect. The stock-receipt dialog, custody issue, and the event/
+slot/allocation/signup/work steps are wired and their read-backs are asserted,
+but not yet green on a live run: `--upto joins` is the proven depth, and a
+stopped walk still tears down — every debugging attempt above left `observed`
+cleanup rows and a swept stack.
+
 Its selectors are pinned by `tests/unit/test_show_sell_event_page.py`: every test id
 the page object names has to appear in `frontend/src/pages/ShowSell*Page.tsx` or
 `frontend/src/components/showSell/*.tsx`. A frontend rename therefore fails a unit
