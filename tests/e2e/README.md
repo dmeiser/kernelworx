@@ -511,6 +511,46 @@ Stage 2 fields the deployed API answers, so a build that is missing them cannot 
 
 ---
 
+## Stage 6 acceptance run manifest
+
+Checklist §6.1.1 asks every Stage 6 acceptance run to start from one record of the
+stack it ran on.  `show_sell_stage6_run_manifest.py` writes it:
+
+```bash
+uv run python -m tests.e2e.show_sell_stage6_run_manifest \
+    --sha <the deployed commit> --deploy-run <the green Deploy Dev run id> \
+    --workers 4 --from-deployed-app https://dev.kernelworx.app \
+    --out ../lane-records
+```
+
+The record carries the stack id, the commit SHA and the `Deploy Dev` run id, the
+deployment endpoints, the run's `RUN_ID`, the worker count, the smoke probes, and
+the env-file steps it ran.  It is secret-free by construction: only
+`appsync_api_url`, `cognito_user_pool_id`, `cognito_client_id`, `cognito_domain`
+and `site_url` are copied, and every other output a capture carried is listed by
+name under `withheldOutputs` — `appsync_api_key` never enters the file.
+
+Two output sources, recorded under `outputsProvenance`:
+
+- `--outputs-json <file>` — a captured `tofu output -json` document
+  (`tofu -chdir=tofu/application/environments/dev output -json > outputs.json`).
+  That is the sanctioned source, and it is also what
+  `scripts/generate_integration_env.py` reads, so both the integration and the
+  frontend env files are generated from the same document.
+- `--from-deployed-app <origin>` — the same names read back out of the JavaScript
+  the deployed app already serves.  No lane holds the state passphrase or the
+  state bucket, so this is the only capture a lane can take; it is a public read,
+  it opens no Cognito or AppSync administration, and it names no client looked up
+  by name.  A capture taken this way names no `cognito_domain`, so the frontend
+  env file is skipped and the integration file still lands.
+
+The smoke request is two unauthenticated probes: `GET /` must serve the SPA, and
+`POST /graphql` with no token must answer `401`.  A `200` on the second means the
+API path fell through to the index page, which is the drift the deploy workflow's
+static-asset assertion watches for, so the run exits non-zero on it.
+
+---
+
 ## Structure
 
 ```
@@ -519,6 +559,7 @@ tests/e2e/
 ├── pytest.ini                # strict-markers, no-randomly, screenshot/video on failure
 ├── test_smoke_settings.py    # Smoke tests for settings flows
 ├── test_smoke_reports.py     # Smoke tests for reports flows
+├── show_sell_stage6_run_manifest.py  # The §6.1.1 run manifest: stack, endpoints, RUN_ID, smoke
 ├── pages/
 │   ├── base_page.py
 │   ├── login_page.py
