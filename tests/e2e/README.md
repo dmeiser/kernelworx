@@ -609,18 +609,25 @@ fixture passwords are read from the private `qa_fixture.py` file and never
 printed; the browser opens in the Unit's zone so a `datetime-local` field means
 the same wall clock to the page and to the product.
 
-Live status at this head: `unit`, `campaign`, `invite` and `joins` have run
-green against `https://dev.kernelworx.app` (Unit, Unit Campaign + catalog,
-invite redemption read back as two `UNIT_ADMIN` grants, four Scout joins read
-back on the roster — plus one profile the slice keeps out, which must not
-appear). The join page fills its profile picker from an asynchronous read, so a
+Live status at this head: `unit`, `campaign`, `invite`, `joins`, the
+receipts and Scout custody have run
+green against `https://dev.kernelworx.app`, and the event dialog now creates
+the three Show & Sells. Two facts the walk reads from the stack instead of
+assuming: the create-Unit dialog leaves the Unit's `timezone` at
+`America/Chicago`, and the event dialog's `datetime-local` value becomes an
+instant in *that* zone — so `step_unit` records `unit.timezone` and the walk
+types its wall clocks in it. `listMyProfiles` answers one page of 100, so the
+profile reads page: on a fixture identity other lanes have used too, one page
+is not the answer. The join page fills its profile picker from an asynchronous read, so a
 join attempted the instant its Scout Campaign was written can answer "no Scout
 profiles found"; the walk waits for the page's own option and re-reads before it
-calls that a defect. The stock-receipt dialog, custody issue, and the event/
-slot/allocation/signup/work steps are wired and their read-backs are asserted,
-but not yet green on a live run: `--upto joins` is the proven depth, and a
-stopped walk still tears down — every debugging attempt above left `observed`
-cleanup rows and a swept stack.
+calls that a defect. The slot, allocation, signup and work steps are wired and
+their read-backs are asserted but not yet green — `--upto event` is the proven
+depth — and a stopped walk still tears down. `--keep` leaves the rows for a
+live diagnosis and says so in the record. The walk records every GraphQL call
+the screens made (operation, status, error codes, data answer): a step whose
+write never left the browser and a step whose write was refused look identical
+in a screenshot.
 
 Its selectors are pinned by `tests/unit/test_show_sell_event_page.py`: every test id
 the page object names has to appear in `frontend/src/pages/ShowSell*Page.tsx` or

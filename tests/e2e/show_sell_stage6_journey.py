@@ -32,6 +32,7 @@ import contextlib
 import datetime as dt
 import json
 import os
+import re
 import secrets
 import sys
 import time
@@ -165,6 +166,9 @@ class Sessions:
         self._contexts: dict[str, BrowserContext] = {}
         self._pages: dict[str, Page] = {}
         self._tokens: dict[str, str] = {}
+        self.calls: list[dict[str, Any]] = []
+        self.keep = False
+        self.unit_timezone = UNIT_TIMEZONE
 
     def page(self, persona: str) -> Page:
         """The persona's page, signed in through the shipped login."""
@@ -177,9 +181,48 @@ class Sessions:
             login(page, identity["email"], identity["password"])
             # Tracing starts after login: a trace records request bodies, and login posts the password.
             context.tracing.start(title=f"stage6-{persona}", screenshots=True, snapshots=True, sources=False)
+            page.on("response", self._observe)
             self._contexts[persona] = context
             self._pages[persona] = page
         return self._pages[persona]
+
+    def _observe(self, response: Any) -> None:
+        """Note every GraphQL call the pages made, by operation and answer code.
+
+        Screenshots show what a screen looked like; only the request log says whether the screen asked the
+        stack to do anything at all.  A step that wrote nothing and a step whose write was refused look the
+        same on a screen, and the trace files are not readable from inside the run.  No response body is
+        kept: the operation, the HTTP status and the GraphQL error codes are the finding.
+        """
+        if "/graphql" not in response.url and response.request.method != "POST":
+            return
+        try:
+            body = response.request.post_data or ""
+            status = response.status
+            answer = response.json()
+            codes = sorted(
+                {
+                    str(err.get("extensions", {}).get("code") or err.get("errorType") or "")
+                    for err in (answer.get("errors") or [])
+                }
+                - {""}
+            )
+            # An AppSync 200 can carry null data with nothing in errors: the answer, not the status, is
+            # what says whether a write landed.
+            echoed = json.dumps(answer.get("data") or {}, separators=(",", ":"))[:240]
+        except Exception:  # noqa: BLE001 - an unreadable response is still a call that happened
+            body, status, codes, echoed = "", 0, [], ""
+        operations = re.findall(r"(?:mutation|query)\s+([A-Za-z]+)", body)
+        self.calls.append({"operations": operations, "status": status, "codes": codes, "answered": echoed})
+        del self.calls[:-200]
+
+    def calls_since(self, mark: int) -> list[dict[str, Any]]:
+        """Every GraphQL call since *mark* — the read side of a step's own evidence."""
+        return list(self.calls[mark:])
+
+    def mark(self) -> int:
+        """Where the call log stands now, for :meth:`calls_since`."""
+        return len(self.calls)
 
     def email_for(self, persona: str) -> str:
         """The fixture email a persona plays, for reading a grant back by who it names."""
@@ -256,11 +299,30 @@ class Journey:
             stage2.STAGE_TWO_DOCUMENTS["inventoryPositions"],
             {"unitCampaignId": self._ids["unit-campaign"]},
         )
-        rows = list(payload.get("items") or [])
+        # ``gql`` answers the whole data object: the connection is under its field name, and reading
+        # ``items`` off the outer object finds nothing and looks exactly like a campaign with no stock.
+        rows = list(((payload.get("inventoryPositions") or {}).get("items")) or [])
         problems = stage2.position_arithmetic_violations(rows)
         if problems:
             raise JourneyError(f"the deployed positions break §5.2: {problems}")
         return {str(row["productId"]): row for row in rows}
+
+    def _read_until(self, read: Any, is_ready: Any, attempts: int = 8) -> tuple[Any, int]:
+        """Read a persisted answer until it appears, counting the reads it took.
+
+        The UI's write is answered by the mutation, but the read the acceptance run checks is a different
+        query over a different index, and on this stack that read has been seen to answer empty in the
+        second after the write it is meant to prove.  A retry with the count recorded keeps a consistency
+        window from being filed as a defect, and keeps a real absence from being hidden: the last read is
+        what the step asserts, and the attempt count says how long the stack took to agree.
+        """
+        value = None
+        for attempt in range(1, attempts + 1):
+            value = read()
+            if is_ready(value):
+                return value, attempt
+            time.sleep(1.5 * attempt)
+        return value, attempts
 
     def event_detail(self, event_ref: str) -> dict[str, Any]:
         """``showAndSell`` for one event ref, as the API stores it."""
@@ -295,7 +357,16 @@ class Journey:
         stored = [row for row in api.my_units(self.sessions.token("alex")) if str(row.get("unitId")) == created]
         if not stored:
             raise JourneyError(f"the UI created Unit {created}, which `myUnits` does not answer to its creator")
-        self.record("unit", unitId=created, storedDisplayName=stored[0].get("displayName"))
+        # The zone the Unit carries is the zone the event dialog's wall clock means: the walk types a
+        # datetime-local value, and the stack turns it into an instant by the Unit's zone, not the
+        # browser's.  Reading it back is what keeps a one-hour drift from being filed against the product.
+        detail = api.gql(
+            self.sessions.token("alex"),
+            "query Zone($id: ID!) { unit(unitId: $id) { unitId timezone } }",
+            {"id": created},
+        )
+        self.unit_timezone = str(((detail.get("unit") or {}).get("timezone")) or UNIT_TIMEZONE)
+        self.record("unit", unitId=created, storedDisplayName=stored[0].get("displayName"), timezone=self.unit_timezone)
 
     def step_campaign(self) -> None:
         """Create the catalog and the Unit Campaign through the UI; read both back."""
@@ -380,9 +451,11 @@ class Journey:
             name = str(spec["name"])
             if name not in owned:
                 dashboard.create_profile(name)
-            profile_id = _profile_id_named(self.sessions.token("morgan"), name)
+            profile_id, seen = _wait_for_profile_id(self.sessions.token("morgan"), name)
             if not profile_id:
-                raise JourneyError(f"the profile named {name!r} is not answered to its owner after creation")
+                raise JourneyError(
+                    f"the profile named {name!r} is not answered to its owner after {len(seen)} reads ({sorted(seen)})"
+                )
             self.bind(str(spec["ref"]), profile_id)
         for scout, spec in self.plan["campaigns"].items():
             profile_id = self._ids[str(self.plan["profiles"][scout]["ref"])]
@@ -490,6 +563,7 @@ class Journey:
         show_sell = ShowSellPage(page)
         show_sell.goto_unit_campaign(self._ids["unit"], self._ids["unit-campaign"])
         show_sell.open_stage_two_tab("tab-inventory")
+        since = self.sessions.mark()
         product_ids = self.product_ids()
         for product_ref, product in self.plan["catalog"]["products"].items():
             # The read is keyed by the product's *name*: the catalog mints the id, so the only honest
@@ -500,17 +574,27 @@ class Journey:
             self._ids[f"product.{product_ref}"] = named
         for line in self.plan["receipts"]["lines"]:
             name = str(self.plan["catalog"]["products"][line["product"]]["name"])
-            _record_receipt_through_ui(page, name=name, quantity=int(line["quantity"]))
-        positions = self.positions()
+            observed = _record_receipt_through_ui(
+                page, name=name, quantity=int(line["quantity"]), evidence=self.evidence
+            )
+            calls = self.sessions.calls_since(since)
+            self.record("receipt.dialog", product=name, calls=calls, **observed)
+            since = self.sessions.mark()
         expected = {
             self._ids[f"product.{line['product']}"]: int(line["quantity"]) for line in self.plan["receipts"]["lines"]
         }
-        observed = {
-            product_id: int((positions.get(product_id) or {}).get("kernelPhysicalQty") or 0) for product_id in expected
-        }
+
+        def balance() -> dict[str, int]:
+            rows = self.positions()
+            return {pid: int((rows.get(pid) or {}).get("kernelPhysicalQty") or 0) for pid in expected}
+
+        observed, reads = self._read_until(balance, lambda value: value == expected)
         if observed != expected:
-            raise JourneyError(f"the receipt dialog wrote the wrong balance: expected {expected}, stored {observed}")
-        self.record("receipt", positions=observed)
+            raise JourneyError(
+                f"the receipt dialog wrote the wrong balance after {reads} reads: "
+                f"expected {expected}, stored {observed}"
+            )
+        self.record("receipt", positions=observed, reads=reads)
 
     def step_custody(self) -> None:
         """Move stock into Scout custody and read both balances back.
@@ -519,7 +603,6 @@ class Journey:
         ``scoutCustodyBalances`` and offers no issue control, and the issue path the product exposes is
         ``issueStockToScout`` (``INV-M-04``) — the same call the Scout-custody oracle reads.
         """
-        product_ids = self.product_ids()
         for entry in self.plan["custody"]:
             payload = api.gql(
                 self.sessions.token("alex"),
@@ -529,7 +612,7 @@ class Journey:
                         self._ids["unit-campaign"],
                         self._ids[f"campaign.{entry['profile']}"],
                         self._ids[f"profile.{entry['profile']}"],
-                        product_ids[entry["product"]],
+                        self._ids[f"product.{entry['product']}"],
                         int(entry["quantity"]),
                         idempotency_key=self.key("custody", entry["profile"]),
                     )
@@ -542,8 +625,10 @@ class Journey:
             stage2.STAGE_TWO_DOCUMENTS["scoutCustodyBalances"],
             {"unitCampaignId": self._ids["unit-campaign"]},
         )
+        # ``withScoutQty`` is the balance field; an invented name reads as zero custody and looks like a
+        # write the stack refused.
         stored = {
-            (str(row.get("profileId")), str(row.get("productId"))): int(row.get("heldQty") or row.get("quantity") or 0)
+            (str(row.get("profileId")), str(row.get("productId"))): int(row.get("withScoutQty") or 0)
             for row in (balances.get("scoutCustodyBalances") or {}).get("items", [])
         }
         for entry in self.plan["custody"]:
@@ -564,12 +649,28 @@ class Journey:
             events.open_create_dialog()
             events.set_event_field("event-location-input", str(spec["location"]))
             events.set_event_field("event-address-input", str(spec["location"]))
-            events.set_event_field("event-start-input", _datetime_local(str(spec["start"])))
-            events.set_event_field("event-end-input", _datetime_local(str(spec["end"])))
+            events.set_event_field("event-start-input", _datetime_local(str(spec["start"]), self.unit_timezone))
+            events.set_event_field("event-end-input", _datetime_local(str(spec["end"]), self.unit_timezone))
+            typed = {
+                test_id: page.get_by_test_id(test_id).input_value()
+                for test_id in ("event-location-input", "event-address-input", "event-start-input", "event-end-input")
+            }
+            self.record("event.draft", name=name, typed=typed)
             events.submit_create()
-            event_id = _newest_event_id(self.sessions.token("alex"), self._ids["unit-campaign"], str(spec["start"]))
+            page.wait_for_timeout(1_200)
+            event_id, reads = self._read_until(
+                lambda: _event_named(self.sessions.token("alex"), self._ids["unit-campaign"], str(spec["location"])),
+                bool,
+            )
             if not event_id:
-                raise JourneyError(f"the create dialog wrote no event starting {spec['start']}")
+                listed = [
+                    (row.get("location"), row.get("startAt"))
+                    for row in _events_listed(self.sessions.token("alex"), self._ids["unit-campaign"])
+                ]
+                raise JourneyError(
+                    f"the create dialog wrote no event at {spec['location']!r}: the campaign answers {listed}, "
+                    f"the screen said {page.locator('[role=alert]').all_inner_texts()}"
+                )
             self.bind(str(spec["ref"]), event_id)
             events.open_event(event_id)
             self.record("event", name=name, eventStatus=events.detail_status(), eventVersion=events.detail_version())
@@ -692,7 +793,9 @@ class Journey:
                 continue
             rows.append(stage2.run_cleanup_step("SLOT-M-02", lambda ref=ref: self._delete_slots(ref)))
             rows.append(stage2.run_cleanup_step("SS-EVT-11", lambda ref=ref: self._cancel_event(ref)))
-        tokens = self._sweep_tokens()
+        # --keep exists for a live diagnosis: the rows stay, and the record says so, so the next reader
+        # knows the stack still carries this attempt rather than assuming a sweep ran.
+        tokens = [] if self.keep else self._sweep_tokens()
         if tokens:
             code, blocked, lines = stage2.fixture_sweep(tokens)
             rows.append(stage2.cleanup_row("FIX-CLEANUP-01", f"exit={code} blocked={len(blocked)} lines={len(lines)}"))
@@ -833,16 +936,55 @@ class Journey:
 # ---------------------------------------------------------------------------
 
 
-def _datetime_local(iso_utc: str) -> str:
+def _datetime_local(iso_utc: str, zone: str = UNIT_TIMEZONE) -> str:
     """The value a ``datetime-local`` field carries for one UTC instant, in the Unit's zone."""
-    moment = dt.datetime.fromisoformat(iso_utc.replace("Z", "+00:00")).astimezone(ZoneInfo(UNIT_TIMEZONE))
+    moment = dt.datetime.fromisoformat(iso_utc.replace("Z", "+00:00")).astimezone(ZoneInfo(zone))
     return moment.strftime("%Y-%m-%dT%H:%M")
+
+
+def _owned_profiles(token: str) -> list[dict[str, Any]]:
+    """Every profile the identity owns, page by page.
+
+    The shared helper asks for one page.  On a fixture identity that later lanes have also used, one page is
+    not the answer: the walk created a profile the write accepted, and the read still named another lane's
+    hundred.  Paging is what makes "not answered" mean what it says.
+    """
+    rows: list[dict[str, Any]] = []
+    cursor: str | None = None
+    while True:
+        page = api.gql(
+            token,
+            "query Pages($t: String) { listMyProfiles(limit: 100, nextToken: $t) { profiles { profileId sellerName } nextToken } }",
+            {"t": cursor},
+        )["listMyProfiles"]
+        rows += list(page.get("profiles") or [])
+        cursor = page.get("nextToken")
+        if not cursor:
+            return rows
+
+
+def _wait_for_profile_id(token: str, name: str, attempts: int = 6) -> tuple[str, list[str]]:
+    """Wait for a profile the write just accepted to answer to its owner.
+
+    A read made in the same second as a write is not a second write: on this stack the owner read has been
+    seen to answer without a profile the mutation returned a moment before.  Waiting is what keeps that
+    from being reported as a product defect, and the names seen on the way are recorded so a real absence
+    still says what the stack answered.
+    """
+    seen: list[str] = []
+    for attempt in range(attempts):
+        seen = sorted(str(row.get("sellerName")) for row in _owned_profiles(token))
+        if name in seen:
+            return _profile_id_named(token, name), seen
+        time.sleep(2.0 * (attempt + 1))
+    return "", seen
 
 
 def _profile_id_named(token: str, seller_name: str) -> str:
     """The profile id the API answers for one seller name, read after the UI created it."""
     return next(
-        (str(row["profileId"]) for row in api.my_profiles(token) if str(row.get("sellerName")) == seller_name), ""
+        (str(row["profileId"]) for row in _owned_profiles(token) if str(row.get("sellerName")) == seller_name),
+        "",
     )
 
 
@@ -853,23 +995,47 @@ def _campaign_id_named(token: str, profile_id: str, name: str) -> str:
     return next((str(row["campaignId"]) for row in items if str(row.get("campaignName")) == name), "")
 
 
-def _record_receipt_through_ui(page: Page, *, name: str, quantity: int) -> None:
-    """Record one receipt through the inventory panel's own dialog."""
-    # The panel's test ids sit on the MUI field wrappers, not on the control inside: the wrapper is a div,
-    # so fill() and click() have to reach the input and the select the wrapper renders.
+def _record_receipt_through_ui(page: Page, *, name: str, quantity: int, evidence: Path) -> dict[str, Any]:
+    """Record one receipt through the inventory panel's own dialog.
+
+    The panel's test ids sit on the MUI field wrappers, not on the control inside: the wrapper is a div,
+    so the click and the fill have to reach the select and the input the wrapper renders.  What the menu
+    actually offered and what the dialog answered back are returned for the run record, because a receipt
+    that wrote nothing looks identical to a receipt whose dialog refused the draft — only the dialog says
+    which one happened, and only in pixels if the record does not carry it.
+    """
     page.get_by_test_id("record-receipt").click()
     page.locator("[data-testid='stock-product'] .MuiSelect-select").click()
-    page.get_by_role("option", name=name).click()
+    offered = [option.inner_text() for option in page.get_by_role("option").all()]
+    page.get_by_role("option", name=re.compile(re.escape(name))).click()
     page.locator("[data-testid='stock-quantity'] input").fill(str(quantity))
-    page.get_by_test_id("form-dialog-confirm").click()
-    page.get_by_test_id("record-receipt").wait_for(state="visible", timeout=20_000)
+    # The footer button by its own label: a test id on a MUI Dialog footer can sit under the modal
+    # overlay, and a click that lands on the overlay closes the dialog without sending anything — which
+    # looks exactly like a receipt the stack refused, with no request to read.
+    page.get_by_role("button", name="Record receipt").click()
+    page.get_by_test_id("form-dialog-confirm").wait_for(state="detached", timeout=20_000)
+    panel = page.locator("[data-testid^='position-count-']").all_inner_texts()
+    page.wait_for_timeout(500)
+    alerts = page.locator("[role='alert']").all_inner_texts()
+    if alerts:
+        page.screenshot(path=str(evidence / "receipt-refused.png"), full_page=True)
+    return {"offered": offered[:6], "alerts": alerts, "panelCounts": panel[:6]}
 
 
-def _newest_event_id(token: str, unit_campaign_id: str, start_at: str) -> str:
-    """The event the create dialog just wrote, matched on the start instant it was given."""
+def _events_listed(token: str, unit_campaign_id: str) -> list[dict[str, Any]]:
+    """The Unit Campaign's Show & Sells, newest page first."""
     rows = api.gql(token, stage3.STAGE_THREE_DOCUMENTS["showAndSells"], {"unitCampaignId": unit_campaign_id})
-    items = (rows.get("showAndSells") or {}).get("items") or []
-    matches = [row for row in items if str(row.get("startAt")) == start_at]
+    return [dict(row) for row in (rows.get("showAndSells") or {}).get("items") or []]
+
+
+def _event_named(token: str, unit_campaign_id: str, location: str) -> str:
+    """The event the create dialog just wrote, matched on the location the walk typed.
+
+    The slice gives a location its data id, so exactly one event on this campaign can carry it — which is
+    a steadier join than the start instant: the stored ``startAt`` comes back with a ``+00:00`` offset, and
+    comparing an ISO ``Z`` to it says "no event" when the event is sitting in the list.
+    """
+    matches = [row for row in _events_listed(token, unit_campaign_id) if str(row.get("locationName")) == location]
     return str(matches[-1]["showAndSellId"]) if matches else ""
 
 
@@ -901,7 +1067,7 @@ def _signups(token: str, show_and_sell_id: str) -> list[dict[str, Any]]:
 # ---------------------------------------------------------------------------
 
 
-def run_journey(app_url: str, evidence: Path, upto: str) -> dict[str, Any]:
+def run_journey(app_url: str, evidence: Path, upto: str, *, keep: bool = False) -> dict[str, Any]:
     """Publish the environment, open the browser, and walk the slice through ``upto``."""
     added = load_fixture_secrets()
     config = publish_environment(app_url)
@@ -916,6 +1082,7 @@ def run_journey(app_url: str, evidence: Path, upto: str) -> dict[str, Any]:
         attempt_id=secrets.token_hex(3),
     )
     journey = Journey(clock, evidence)
+    journey.keep = keep
     print(f"[stage6] {json.dumps(config, sort_keys=True)} fixture keys loaded from file: {added}", flush=True)
     with sync_playwright() as driver:
         browser: Browser = driver.chromium.launch(headless=True)
@@ -934,9 +1101,10 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--app", default=os.environ.get("SS_APP_URL", "https://dev.kernelworx.app"))
     parser.add_argument("--upto", default="work", help=f"stop after this transition (one of {', '.join(STEPS)})")
     parser.add_argument("--evidence", default="test-results/stage6-journey")
+    parser.add_argument("--keep", action="store_true", help="leave the rows for diagnosis instead of sweeping them")
     args = parser.parse_args(argv)
     try:
-        record = run_journey(args.app, Path(args.evidence), args.upto)
+        record = run_journey(args.app, Path(args.evidence), args.upto, keep=args.keep)
     except Exception as exc:  # noqa: BLE001 - a lane reports its stop; a traceback is not the report
         print(f"[stage6] STOPPED: {type(exc).__name__}: {exc}", file=sys.stderr)
         return 1
