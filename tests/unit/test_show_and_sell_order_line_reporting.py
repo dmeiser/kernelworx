@@ -234,6 +234,9 @@ UNPARSEABLE_ORDER = _order(
     "Devon", "garbage", unit_id=PACK_3149, unit_campaign_id=PACK_3149_FALL, lines=[_line(line_item_id="line-g1")], day=9
 )
 UNPARSEABLE_ORDER["orderDate"] = "not-a-date"
+# A real record can carry the field and no value in it. The read answers "" rather
+# than guessing, and the report shows an empty cell rather than a missing one.
+UNPARSEABLE_ORDER["customerName"] = ""
 
 ALL_ORDERS = [
     FALL_ORDER,
@@ -427,6 +430,20 @@ def test_legacy_line_without_identity_or_version_answers_like_every_other_line(w
     # The independent sale sits in the same partition and has no origin at all, so no
     # Unit Campaign's report is entitled to it.
     assert INDEPENDENT_ORDER["orderId"] not in {item["orderId"] for item in items}
+
+
+def test_a_field_the_record_carries_no_value_for_answers_empty(world: Dict[str, Any]) -> None:
+    """No value is not no field: the row keeps its shape and answers ``""``.
+
+    Dropping the key would make one report row a different shape from the next, and a
+    browser sorting or grouping by that column would have to handle a hole that the
+    contract says is an empty string.
+    """
+    rows = {row["lineItemId"]: row for row in _items(_admin())}
+    sparse = rows["line-g1"]
+    assert set(sparse) == ADMIN_FIELDS
+    assert sparse["customerName"] == ""
+    assert sparse["customerPhone"] == UNPARSEABLE_ORDER["customerPhone"]
 
 
 def test_report_rows_come_from_the_rows_own_origin_not_the_scope_named(world: Dict[str, Any]) -> None:
