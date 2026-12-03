@@ -582,6 +582,26 @@ for two attempts of one lane and for two scenarios of one lane.
 
 ---
 
+## Stage 6 golden-path screen driver
+
+Checklist §6.2.1 walks the slice through the shipped UI: event create, allocations,
+slots, signups and worked time, the sales desk, finalization, reopen, correction,
+re-finalization. `pages/show_sell_event_page.py` is the page object for those
+screens — `ShowSellEventPage` follows the list's own `open-event-<id>` link, opens
+the six detail tabs, and reports what the panel answered instead of trusting a
+toast: `detail_version()` for the optimistic-concurrency number, `history_versions()`
+for the two finalization ids the card requires a run to retain, and
+`notes(("sale-locked-note", "slot-locked-note", ...))` for a refusal the UI states
+in words.
+
+Its selectors are pinned by `tests/unit/test_show_sell_event_page.py`: every test id
+the page object names has to appear in `frontend/src/pages/ShowSell*Page.tsx` or
+`frontend/src/components/showSell/*.tsx`. A frontend rename therefore fails a unit
+test on the push, not step seven of a live acceptance run whose rows are already
+written to dev.
+
+---
+
 ## Structure
 
 ```
@@ -601,7 +621,8 @@ tests/e2e/
 │   ├── order_page.py
 │   ├── payment_page.py
 │   ├── reports_page.py
-│   └── share_page.py
+│   ├── share_page.py
+│   └── show_sell_event_page.py  # The §6.2.1 event screens: tabs, sales desk, finalization, reopen
 └── utils/
     ├── auth.py               # login / logout helpers
     └── show_sell_stage6_slice.py  # The §6.1.2 slice plan, id/version manifest, cleanup manifest
