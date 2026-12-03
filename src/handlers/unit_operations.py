@@ -4004,6 +4004,41 @@ def _order_in_date_window(order: Mapping[str, Any], filters: Mapping[str, Any]) 
     return not (end_at is not None and moment > unit_models.parse_timestamp(end_at))
 
 
+def _text(row: Mapping[str, Any], *attributes: str) -> str:
+    """The first of these attributes that carries a value, as text; ``""`` when none does.
+
+    A reporting row restates Order fields that older records spell differently — a
+    pre-Wave-3 Order has no ``lineItemId`` and no business ``orderDate`` — and a row
+    that grew a second ``or`` for each of them stops being readable.
+    """
+    for attribute in attributes:
+        value = row.get(attribute)
+        if value is not None and str(value) != "":
+            return str(value)
+    return ""
+
+
+def _order_line_selected(order: Mapping[str, Any], line: Mapping[str, Any], filters: Mapping[str, Any]) -> bool:
+    """True when one line survives the filters the caller asked for.
+
+    ``fulfilled`` is decided on the line's own ``fulfilledQuantity`` because that is
+    what a Council Needs list means by unfulfilled: a line the Scout still owes stock
+    for, even on an Order whose fulfilment has since moved.
+    """
+    if not _order_in_date_window(order, filters):
+        return False
+    wanted = filters["profileId"]
+    if wanted is not None and _text(order, order_fulfillment_models.PROFILE_ID_ATTRIBUTE) != str(wanted):
+        return False
+    product = filters["productId"]
+    if product is not None and _text(line, order_fulfillment_models.PRODUCT_ID_ATTRIBUTE) != str(product):
+        return False
+    fulfilled = filters["fulfilled"]
+    if fulfilled is not None:
+        return (_order_quantity(line, order_fulfillment_models.FULFILLED_QUANTITY_ATTRIBUTE) > 0) == bool(fulfilled)
+    return True
+
+
 def _order_line_rows(
     orders: Sequence[Mapping[str, Any]],
     filters: Mapping[str, Any],
@@ -4018,23 +4053,9 @@ def _order_line_rows(
     """
     rows: List[Dict[str, Any]] = []
     for order in orders:
-        if not _order_in_date_window(order, filters):
-            continue
-        if filters["profileId"] is not None and str(
-            order.get(order_fulfillment_models.PROFILE_ID_ATTRIBUTE) or ""
-        ) != str(filters["profileId"]):
-            continue
         for line in order_fulfillment_models.order_line_items(order):
-            if filters["productId"] is not None and str(
-                line.get(order_fulfillment_models.PRODUCT_ID_ATTRIBUTE) or ""
-            ) != str(filters["productId"]):
-                continue
-            if filters["fulfilled"] is not None:
-                if (_order_quantity(line, order_fulfillment_models.FULFILLED_QUANTITY_ATTRIBUTE) > 0) != filters[
-                    "fulfilled"
-                ]:
-                    continue
-            rows.append(_order_line_row(order, line, project))
+            if _order_line_selected(order, line, filters):
+                rows.append(_order_line_row(order, line, project))
     return rows
 
 
@@ -4049,11 +4070,9 @@ def _order_line_row(
     (falling back to the product id for a pre-Wave-3 line that has none) so two pages
     of one list cannot disagree about where the cut falls (PAGE-01).
     """
-    order_date = str(order.get(ORDER_DATE_ATTRIBUTE) or order.get(ORDER_CREATED_AT_ATTRIBUTE) or "")
-    line_key = str(
-        line.get(order_fulfillment_models.LINE_ITEM_ID_ATTRIBUTE)
-        or line.get(order_fulfillment_models.PRODUCT_ID_ATTRIBUTE)
-        or ""
+    order_date = _text(order, ORDER_DATE_ATTRIBUTE, ORDER_CREATED_AT_ATTRIBUTE)
+    line_key = _text(
+        line, order_fulfillment_models.LINE_ITEM_ID_ATTRIBUTE, order_fulfillment_models.PRODUCT_ID_ATTRIBUTE
     )
     return {
         "sortKey": (
@@ -4073,6 +4092,35 @@ def _page_order_line_rows(rows: List[Dict[str, Any]], scope: str, event: Dict[st
     return page
 
 
+def _order_line_scope(order: Mapping[str, Any], line: Mapping[str, Any]) -> Dict[str, Any]:
+    """The fields both projections answer: the scope the sale was taken under and the line itself.
+
+    Both reads answer these from the same helper so a projection cannot drift into
+    answering a different scope than the other one, which is how a Scout's own report
+    starts disagreeing with the admin's over the same sale. It is also why the buyer's
+    contact details, payment method, and every actor field are not here: a field added
+    to this helper is a field answered to a Scout, so the buyer and audit fields ride
+    on the administrative projection alone.
+    """
+    return {
+        "orderId": _text(order, order_fulfillment_models.ORDER_ID_ATTRIBUTE),
+        "campaignId": _text(order, order_fulfillment_models.CAMPAIGN_ID_ATTRIBUTE),
+        "profileId": _text(order, order_fulfillment_models.PROFILE_ID_ATTRIBUTE),
+        "unitId": order.get(order_fulfillment_models.UNIT_ID_ATTRIBUTE),
+        "unitCampaignId": order.get(order_fulfillment_models.UNIT_CAMPAIGN_ID_ATTRIBUTE),
+        "productId": _text(line, order_fulfillment_models.PRODUCT_ID_ATTRIBUTE),
+        "productName": _text(line, ORDER_PRODUCT_NAME_ATTRIBUTE),
+        "lineItemId": line.get(order_fulfillment_models.LINE_ITEM_ID_ATTRIBUTE),
+        "quantity": _order_quantity(line, order_fulfillment_models.QUANTITY_ATTRIBUTE),
+        "fulfilledQuantity": _order_quantity(line, order_fulfillment_models.FULFILLED_QUANTITY_ATTRIBUTE),
+        "pricePerUnitCents": _money_cents(line.get(LINE_PRICE_ATTRIBUTE)),
+        "subtotalCents": _money_cents(line.get(LINE_SUBTOTAL_ATTRIBUTE)),
+        "orderTotalCents": _money_cents(order.get(ORDER_TOTAL_ATTRIBUTE)),
+        "orderDate": _text(order, ORDER_DATE_ATTRIBUTE, ORDER_CREATED_AT_ATTRIBUTE),
+        "fulfillmentVersion": _number(order.get(order_fulfillment_models.FULFILLMENT_VERSION_ATTRIBUTE) or 0),
+    }
+
+
 def _admin_order_line_payload(order: Mapping[str, Any], line: Mapping[str, Any]) -> Dict[str, Any]:
     """One line in the full administrative projection (§2.5.1).
 
@@ -4083,25 +4131,12 @@ def _admin_order_line_payload(order: Mapping[str, Any], line: Mapping[str, Any])
     and a reporting row that carried them would be a second copy to keep honest.
     """
     return {
-        "orderId": str(order.get(order_fulfillment_models.ORDER_ID_ATTRIBUTE) or ""),
-        "campaignId": str(order.get(order_fulfillment_models.CAMPAIGN_ID_ATTRIBUTE) or ""),
-        "profileId": str(order.get(order_fulfillment_models.PROFILE_ID_ATTRIBUTE) or ""),
-        "unitId": order.get(order_fulfillment_models.UNIT_ID_ATTRIBUTE),
-        "unitCampaignId": order.get(order_fulfillment_models.UNIT_CAMPAIGN_ID_ATTRIBUTE),
-        "customerName": str(order.get(ORDER_CUSTOMER_NAME_ATTRIBUTE) or ""),
+        **_order_line_scope(order, line),
+        "customerName": _text(order, ORDER_CUSTOMER_NAME_ATTRIBUTE),
         "customerPhone": order.get(ORDER_CUSTOMER_PHONE_ATTRIBUTE),
         "customerAddress": order.get(ORDER_CUSTOMER_ADDRESS_ATTRIBUTE),
-        "productId": str(line.get(order_fulfillment_models.PRODUCT_ID_ATTRIBUTE) or ""),
-        "productName": str(line.get(ORDER_PRODUCT_NAME_ATTRIBUTE) or ""),
-        "lineItemId": line.get(order_fulfillment_models.LINE_ITEM_ID_ATTRIBUTE),
-        "quantity": _order_quantity(line, order_fulfillment_models.QUANTITY_ATTRIBUTE),
-        "fulfilledQuantity": _order_quantity(line, order_fulfillment_models.FULFILLED_QUANTITY_ATTRIBUTE),
-        "pricePerUnitCents": _money_cents(line.get(LINE_PRICE_ATTRIBUTE)),
-        "subtotalCents": _money_cents(line.get(LINE_SUBTOTAL_ATTRIBUTE)),
+        "paymentMethod": _text(order, ORDER_PAYMENT_METHOD_ATTRIBUTE),
         "orderTotalCents": _money_cents(order.get(ORDER_TOTAL_ATTRIBUTE)),
-        "paymentMethod": str(order.get(ORDER_PAYMENT_METHOD_ATTRIBUTE) or ""),
-        "orderDate": str(order.get(ORDER_DATE_ATTRIBUTE) or order.get(ORDER_CREATED_AT_ATTRIBUTE) or ""),
-        "fulfillmentVersion": _number(order.get(order_fulfillment_models.FULFILLMENT_VERSION_ATTRIBUTE) or 0),
     }
 
 
@@ -4116,23 +4151,7 @@ def _participant_order_line_payload(order: Mapping[str, Any], line: Mapping[str,
     total and date, and the scope the sale was taken under so a Scout Campaign that
     moved between Unit Campaigns reports each scope on its own.
     """
-    return {
-        "orderId": str(order.get(order_fulfillment_models.ORDER_ID_ATTRIBUTE) or ""),
-        "campaignId": str(order.get(order_fulfillment_models.CAMPAIGN_ID_ATTRIBUTE) or ""),
-        "profileId": str(order.get(order_fulfillment_models.PROFILE_ID_ATTRIBUTE) or ""),
-        "unitId": order.get(order_fulfillment_models.UNIT_ID_ATTRIBUTE),
-        "unitCampaignId": order.get(order_fulfillment_models.UNIT_CAMPAIGN_ID_ATTRIBUTE),
-        "productId": str(line.get(order_fulfillment_models.PRODUCT_ID_ATTRIBUTE) or ""),
-        "productName": str(line.get(ORDER_PRODUCT_NAME_ATTRIBUTE) or ""),
-        "lineItemId": line.get(order_fulfillment_models.LINE_ITEM_ID_ATTRIBUTE),
-        "quantity": _order_quantity(line, order_fulfillment_models.QUANTITY_ATTRIBUTE),
-        "fulfilledQuantity": _order_quantity(line, order_fulfillment_models.FULFILLED_QUANTITY_ATTRIBUTE),
-        "pricePerUnitCents": _money_cents(line.get(LINE_PRICE_ATTRIBUTE)),
-        "subtotalCents": _money_cents(line.get(LINE_SUBTOTAL_ATTRIBUTE)),
-        "orderTotalCents": _money_cents(order.get(ORDER_TOTAL_ATTRIBUTE)),
-        "orderDate": str(order.get(ORDER_DATE_ATTRIBUTE) or order.get(ORDER_CREATED_AT_ATTRIBUTE) or ""),
-        "fulfillmentVersion": _number(order.get(order_fulfillment_models.FULFILLMENT_VERSION_ATTRIBUTE) or 0),
-    }
+    return _order_line_scope(order, line)
 
 
 def _unit_campaign_order_lines(event: Dict[str, Any], caller_id: str) -> Dict[str, Any]:
