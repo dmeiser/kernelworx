@@ -278,6 +278,12 @@ def slice_plan(clock: stage3.ScenarioClock) -> dict[str, Any]:
             {"buyer": "quinn", "event": "afternoon", "product": "chocolate", "quantity": 1, "payment": "council"},
             {"buyer": "sam", "event": "afternoon", "product": "butter", "quantity": 2, "payment": "split"},
         ],
+        # The correction the golden path walks sits between the reopen and the re-finalization: the buyer's
+        # name was written wrong at the table, and a correction fixes the record without touching a cent —
+        # the same sale id, a new revision, the same total.
+        "corrections": [
+            {"event": "morning", "buyer": "nora", "name": "Nora Cash (re-counted at the table)"},
+        ],
         "finalizationStates": [
             {"event": "morning", "sequence": ["FINALIZED", "REOPENED", "FINALIZED"]},
             {"event": "afternoon", "sequence": ["FINALIZED"]},
