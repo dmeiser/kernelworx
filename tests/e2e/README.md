@@ -609,10 +609,8 @@ fixture passwords are read from the private `qa_fixture.py` file and never
 printed; the browser opens in the Unit's zone so a `datetime-local` field means
 the same wall clock to the page and to the product.
 
-Live status at this head: `unit`, `campaign`, `invite`, `joins`, the
-receipts and Scout custody have run
-green against `https://dev.kernelworx.app`, and the event dialog now creates
-the three Show & Sells. Two facts the walk reads from the stack instead of
+Live status at this head: `unit` through `work` have run
+green against `https://dev.kernelworx.app`. Two facts the walk reads from the stack instead of
 assuming: the create-Unit dialog leaves the Unit's `timezone` at
 `America/Chicago`, and the event dialog's `datetime-local` value becomes an
 instant in *that* zone — so `step_unit` records `unit.timezone` and the walk

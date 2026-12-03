@@ -92,8 +92,8 @@ class TestPlanShape:
         assert events["afternoon"]["end"] == c.iso(days=-1, hours=4)
         # Slots need SCHEDULED, work needs ACTIVE or ENDED, finalization needs closed: the signup event
         # starts ahead of the walk and ends inside it.
-        assert events["signup"]["start"] == c.iso(minutes=8)
-        assert events["signup"]["end"] == c.iso(minutes=15)
+        assert events["signup"]["start"] == c.iso(minutes=7)
+        assert events["signup"]["end"] == c.iso(minutes=17)
         allocated = [(row["product"], row["event"]) for row in plan["allocations"]]
         assert ("caramel", "morning") in allocated and ("caramel", "afternoon") in allocated
 
