@@ -90,7 +90,10 @@ class TestPlanShape:
         c, events = clock(), plan["events"]
         assert events["morning"]["start"] == c.iso(days=-1, hours=-3)
         assert events["afternoon"]["end"] == c.iso(days=-1, hours=4)
-        assert events["signup"]["start"] == c.iso(days=7)
+        # Slots need SCHEDULED, work needs ACTIVE or ENDED, finalization needs closed: the signup event
+        # starts ahead of the walk and ends inside it.
+        assert events["signup"]["start"] == c.iso(minutes=8)
+        assert events["signup"]["end"] == c.iso(minutes=15)
         allocated = [(row["product"], row["event"]) for row in plan["allocations"]]
         assert ("caramel", "morning") in allocated and ("caramel", "afternoon") in allocated
 
