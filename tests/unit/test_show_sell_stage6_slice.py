@@ -88,14 +88,28 @@ class TestPlanShape:
 
     def test_the_events_are_clock_offsets_and_the_four_box_pair_shares_a_product(self, plan: dict[str, object]) -> None:
         c, events = clock(), plan["events"]
-        assert events["morning"]["start"] == c.iso(days=-1, hours=-3)
-        assert events["afternoon"]["end"] == c.iso(days=-1, hours=4)
-        # Slots need SCHEDULED, work needs ACTIVE or ENDED, finalization needs closed: the signup event
-        # starts ahead of the walk and ends inside it.
-        assert events["signup"]["start"] == c.iso(minutes=7)
-        assert events["signup"]["end"] == c.iso(minutes=17)
-        allocated = [(row["product"], row["event"]) for row in plan["allocations"]]
+        # Every event the walk finalizes has to live inside the walk's clock: slots are editable only
+        # while scheduled, signups only before the event closes, worked minutes only once it is open,
+        # and approval refuses a pool with no confirmed participant (SPLIT-03).  An event in the past
+        # can never reach FINALIZED, which is what a slice with past events discovered live.
+        assert set(events) == {"morning", "afternoon"}
+        assert events["morning"]["start"] == c.iso(minutes=9)
+        assert events["morning"]["end"] == c.iso(minutes=17)
+        assert events["afternoon"]["start"] == c.iso(minutes=9)
+        assert events["afternoon"]["end"] == c.iso(minutes=24)
+        # Morning closes while Afternoon still runs: that ordering is the four-box oracle.
+        assert events["morning"]["end"] < events["afternoon"]["end"]
+        allocated = {(row["product"], row["event"]) for row in plan["allocations"]}
         assert ("caramel", "morning") in allocated and ("caramel", "afternoon") in allocated
+        # A sale cannot sell what the event was never assigned, and a pool is not awardable without a
+        # Scout who worked it.  Both rules refused the walk live; they are the plan's, not the oracle's.
+        sold = {(str(row["product"]), str(row["event"])) for row in plan["sales"]}
+        assert sold <= allocated, f"sales with no allocation on their event: {sold - allocated}"
+        worked = {str(row["event"]) for row in plan["signups"]}
+        finalized = {str(row["event"]) for row in plan["finalizationStates"]}
+        assert finalized <= worked, f"events finalized with nobody to award: {finalized - worked}"
+        slotted = {str(row["event"]) for row in plan["slots"]}
+        assert worked <= slotted, f"signups on events with no slot: {worked - slotted}"
 
     def test_finalization_states_include_the_reopen_the_golden_path_walks(self, plan: dict[str, object]) -> None:
         states = {row["event"]: row["sequence"] for row in plan["finalizationStates"]}

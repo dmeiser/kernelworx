@@ -752,19 +752,24 @@ class Journey:
         """Add the signup event's slot through the slot board and read the board back."""
         page = self.sessions.page("alex")
         events = ShowSellEventPage(page)
-        spec = self.plan["events"]["signup"]
-        events.goto_events(self._ids["unit"], self._ids["unit-campaign"])
-        events.open_event(self._ids[str(spec["ref"])])
-        events.open_tab("tab-slots")
-        wanted = len(self.plan["signups"])
-        events.add_slot("Golden-path shift", wanted)
-        detail = self.event_detail(str(spec["ref"]))
-        slots = list(detail.get("slots") or [])
-        if len(slots) < 1:
-            raise JourneyError(f"the slot board wrote no slot on {spec['ref']}")
-        slot = slots[0]
-        self.bind("slot.signup", str(slot["slotId"]), version=int(slot.get("version") or 0))
-        self.record("slots", slotIds=[str(row.get("slotId")) for row in slots], capacity=slot.get("capacity"))
+        for entry in self.plan["slots"]:
+            spec = self.plan["events"][str(entry["event"])]
+            events.goto_events(self._ids["unit"], self._ids["unit-campaign"])
+            events.open_event(self._ids[str(spec["ref"])])
+            events.open_tab("tab-slots")
+            events.add_slot(str(entry["label"]), int(entry["capacity"]))
+            detail = self.event_detail(str(spec["ref"]))
+            slots = list(detail.get("slots") or [])
+            if len(slots) < 1:
+                raise JourneyError(f"the slot board wrote no slot on {entry['event']}")
+            slot = next(row for row in slots if str(row.get("label")) == str(entry["label"]))
+            self.bind(f"slot.{entry['event']}", str(slot["slotId"]), version=int(slot.get("version") or 0))
+            self.record(
+                "slots",
+                event=entry["event"],
+                slotIds=[str(row.get("slotId")) for row in slots],
+                capacity=slot.get("capacity"),
+            )
 
     def step_allocations(self) -> None:
         """Set the allocations on the allocation tab and read the four-box numbers back per event."""
@@ -803,12 +808,15 @@ class Journey:
     def step_signups(self) -> None:
         """Take the two signup slots from the Scout view, and read the roster of signups back."""
         scout_page = self.sessions.page("morgan")
-        spec = self.plan["events"]["signup"]
-        slot_id = self._ids["slot.signup"]
         for entry in self.plan["signups"]:
             scout = entry["profile"]
+            spec = self.plan["events"][str(entry["event"])]
+            slot_id = self._ids[f"slot.{entry['event']}"]
             # The Scout tree sits under /show-sell like every other Show & Sell route: the bare origin
             # answers the marketing page, which renders no test ids at all.
+            # A fresh mount per attempt: the screen itself asks for a reload when the data behind a
+            # take has moved, and the walk takes that instruction literally rather than clicking a row
+            # its earlier signups made stale.
             scout_page.goto(
                 f"{os.environ['E2E_BASE_URL']}/show-sell/campaigns/{self._ids['unit-campaign']}/opportunities"
             )
@@ -820,7 +828,7 @@ class Journey:
                     "not-on-roster",
                     "signup-notice",
                     "no-slots-offered",
-                    f"opportunity-{self._ids[str(self.plan['events']['signup']['ref'])]}",
+                    f"opportunity-{self._ids[str(spec['ref'])]}",
                 )
             }
             (self.evidence / f"opportunities-{scout}.html").write_text(scout_page.content(), encoding="utf-8")
@@ -851,24 +859,60 @@ class Journey:
             scout_page.get_by_test_id(f"take-{slot_id}").click()
             with contextlib.suppress(Exception):
                 scout_page.get_by_test_id("signup-notice").wait_for(state="visible", timeout=10_000)
-        signups = _signups(self.sessions.token("alex"), self._ids[str(spec["ref"])])
-        if len(signups) != len(self.plan["signups"]):
-            raise JourneyError(
-                f"the Scout view wrote {len(signups)} signups, the slice declared {len(self.plan['signups'])}"
+            # A take that wrote nothing is the screen refusing, and the screen says why: read the roster
+            # back per attempt so the refusal is named at the attempt that made it, not in a count at the end.
+            taken = _signups(self.sessions.token("alex"), self._ids[str(spec["ref"])])
+            if not any(
+                str(row.get("profileId")).split("#")[-1] == profile_key(self._ids[f"profile.{scout}"]) for row in taken
+            ):
+                self.record(
+                    "signups.refused",
+                    scout=scout,
+                    event=entry["event"],
+                    roster=[(row.get("profileId"), row.get("slotId"), row.get("status")) for row in taken],
+                    notices=scout_page.get_by_test_id("signup-notice").all_inner_texts(),
+                    alerts=scout_page.locator("[role='alert']").all_inner_texts(),
+                    offers=scout_page.locator("[data-testid^='take-']").evaluate_all(
+                        "els => els.map(el => [el.getAttribute('data-testid'), el.disabled, el.getAttribute('aria-disabled')])"
+                    ),
+                    url=scout_page.url,
+                )
+                scout_page.screenshot(
+                    path=str(self.evidence / f"signup-refused-{scout}-{entry['event']}.png"), full_page=True
+                )
+                raise JourneyError(
+                    f"{scout} clicked take-{slot_id} on {entry['event']} and the roster still answers "
+                    f"{[(row.get('profileId'), row.get('slotId')) for row in taken]}: the screen said "
+                    f"{scout_page.get_by_test_id('signup-notice').all_inner_texts() + scout_page.locator('[role=alert]').all_inner_texts()}"
+                )
+        # Read every event's roster back: the count the slice declared, and nothing else standing on it.
+        for event_name in sorted({str(entry["event"]) for entry in self.plan["signups"]}):
+            event_id = self._ids[str(self.plan["events"][event_name]["ref"])]
+            signups = _signups(self.sessions.token("alex"), event_id)
+            wanted = sum(1 for entry in self.plan["signups"] if str(entry["event"]) == event_name)
+            if len(signups) != wanted:
+                raise JourneyError(
+                    f"the Scout view wrote {len(signups)} signups on {event_name}, the slice declared {wanted}"
+                )
+            for row in signups:
+                self._signups[str(row.get("profileId"))] = row
+            self.record(
+                "signups",
+                event=event_name,
+                rows={
+                    k: row.get(k) for k in ("slotId", "profileId", "campaignId", "status", "version") for row in signups
+                },
             )
-        for row in signups:
-            self._signups[str(row.get("profileId"))] = row
-        self.record(
-            "signups",
-            rows=[
-                {k: row.get(k) for k in ("slotId", "profileId", "campaignId", "status", "version")} for row in signups
-            ],
-        )
 
     def step_work(self) -> None:
-        """Confirm worked minutes on the work board and read the confirmed rows back."""
+        """Confirm worked minutes on every event the slice put Scouts on."""
+        for event_name in sorted({str(entry["event"]) for entry in self.plan["signups"]}):
+            self._confirm_work(event_name)
+
+    def _confirm_work(self, event_name: str) -> None:
+        """Confirm one event's worked minutes on its work board and read the rows back."""
         page = self.sessions.page("alex")
-        spec = self.plan["events"]["signup"]
+        spec = self.plan["events"][event_name]
         event_id = self._ids[str(spec["ref"])]
         events = ShowSellEventPage(page)
         events.goto_events(self._ids["unit"], self._ids["unit-campaign"])
@@ -925,7 +969,7 @@ class Journey:
                 f"the screen carries {sorted(set(test_id.split('-')[0] for test_id in everywhere))}, "
                 f"{sorted(test_id for test_id in everywhere if 'work' in test_id or 'signup' in test_id)}"
             )
-        for entry in self.plan["signups"]:
+        for entry in (e for e in self.plan["signups"] if str(e["event"]) == event_name):
             wanted = profile_key(self._ids["profile." + str(entry["profile"])])
             named = [test_id for test_id in drawn if test_id.split("#")[-1] == wanted]
             if not named:
@@ -1468,6 +1512,13 @@ def _event_named(token: str, unit_campaign_id: str, location: str) -> str:
     comparing an ISO ``Z`` to it says "no event" when the event is sitting in the list.
     """
     matches = [row for row in _events_listed(token, unit_campaign_id) if str(row.get("locationName")) == location]
+    if len(matches) > 1:
+        # Two events sharing a place-name would bind two refs to one event id, and every oracle downstream
+        # would then read one event twice and call it two.
+        raise JourneyError(
+            f"{len(matches)} events on this campaign carry the location {location!r}; the slice gives every "
+            "event its own place-name so each ref joins to exactly one event"
+        )
     return str(matches[-1]["showAndSellId"]) if matches else ""
 
 
