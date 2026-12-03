@@ -114,6 +114,58 @@ export type GqlAdjustInventoryInput = {
   unitCampaignId: Scalars['ID']['input'];
 };
 
+/** One Order line in the full administrative projection (§2.5.1): everything the Unit Admin's Seller Report and Order Details screen shows about that line — Order and Campaign identity, the Scout who sold it, the customer contact the Scout recorded, the product as the Order captured it, both quantities, the money in whole cents, the payment the buyer used, the Order's business moment, and the immutable origin scope the sale was taken under. No per-seller or per-campaign total is here: the browser adds those up over every page (DATA-Q-01). */
+export type GqlAdminOrderLineFact = {
+  __typename?: 'AdminOrderLineFact';
+  /** The Scout Campaign the Order was placed under. */
+  campaignId: Scalars['ID']['output'];
+  /** The customer's address, when the Order carries one. */
+  customerAddress?: Maybe<GqlAddress>;
+  /** The customer name the Scout recorded. */
+  customerName: Scalars['String']['output'];
+  /** The customer's phone, when the Order carries one. */
+  customerPhone?: Maybe<Scalars['String']['output']>;
+  /** Units already fulfilled against this line. A row written before Wave 3 carries none, and is answered as 0. */
+  fulfilledQuantity: Scalars['Int']['output'];
+  /** Serialization version for fulfilling and reversing this Order's lines (§5.19). Rows written before Wave 3 carry no value, which reads as 0. */
+  fulfillmentVersion: Scalars['Int']['output'];
+  /** The stable line identity (§5.19). A row written before stable line ids carries none. */
+  lineItemId?: Maybe<Scalars['ID']['output']>;
+  /** The Order's business moment. */
+  orderDate: Scalars['AWSDateTime']['output'];
+  /** The Order this line belongs to. */
+  orderId: Scalars['ID']['output'];
+  /** The whole Order's total in whole cents, repeated on each of its lines so a page of lines carries the Order total without a second read. */
+  orderTotalCents: Scalars['Int']['output'];
+  /** The payment method the buyer used, as the Order recorded it. */
+  paymentMethod: Scalars['String']['output'];
+  /** The unit price the Order captured, in whole cents. */
+  pricePerUnitCents: Scalars['Int']['output'];
+  /** The product as the Order captured it. */
+  productId: Scalars['ID']['output'];
+  /** The product's display name as the Order captured it. */
+  productName: Scalars['String']['output'];
+  /** The Scout who took the Order. */
+  profileId: Scalars['ID']['output'];
+  /** Units ordered on this line. */
+  quantity: Scalars['Int']['output'];
+  /** quantity times pricePerUnitCents, in whole cents. */
+  subtotalCents: Scalars['Int']['output'];
+  /** The Unit Campaign the sale was taken under, captured immutably at Order creation (API-FIX-05); null for a row written before that capture. */
+  unitCampaignId?: Maybe<Scalars['ID']['output']>;
+  /** The Unit the sale was taken under, captured immutably at Order creation (API-FIX-05); null for a row written before that capture. */
+  unitId?: Maybe<Scalars['ID']['output']>;
+};
+
+/** A page of one Unit Campaign's Order lines, newest first. */
+export type GqlAdminOrderLineFactConnection = {
+  __typename?: 'AdminOrderLineFactConnection';
+  /** The Order lines on this page. */
+  items: Array<GqlAdminOrderLineFact>;
+  /** Cursor state for this page. */
+  pageInfo: GqlPageInfo;
+};
+
 /** An admin view of a Cognito user, merging Cognito identity data with the stored Account record. Admin-only. */
 export type GqlAdminUser = {
   __typename?: 'AdminUser';
@@ -1934,6 +1986,50 @@ export type GqlParticipantOrderFulfillmentConnection = {
   pageInfo: GqlPageInfo;
 };
 
+/** One Order line in the projection the Scout who sold it may read (§2.5.2): the sale's own facts — what was ordered, at what price, how much of it was fulfilled, the Order total and date, and the scope it was taken under. There is deliberately no customer name, phone, address, payment method, actor, or administrative audit field anywhere on this type, and no aggregate summary: a Scout answering "what did I sell" is not handed the buyer's contact detail or the Unit's books (DATA-Q-04, §10.2). */
+export type GqlParticipantOrderLineFact = {
+  __typename?: 'ParticipantOrderLineFact';
+  /** The Scout Campaign the Order was placed under. */
+  campaignId: Scalars['ID']['output'];
+  /** Units already fulfilled against this line. A row written before Wave 3 carries none, and is answered as 0. */
+  fulfilledQuantity: Scalars['Int']['output'];
+  /** Serialization version for fulfilling and reversing this Order's lines (§5.19). Rows written before Wave 3 carry no value, which reads as 0. */
+  fulfillmentVersion: Scalars['Int']['output'];
+  /** The stable line identity (§5.19). A row written before stable line ids carries none. */
+  lineItemId?: Maybe<Scalars['ID']['output']>;
+  /** The Order's business moment. */
+  orderDate: Scalars['AWSDateTime']['output'];
+  /** The Order this line belongs to. */
+  orderId: Scalars['ID']['output'];
+  /** The whole Order's total in whole cents. */
+  orderTotalCents: Scalars['Int']['output'];
+  /** The unit price the Order captured, in whole cents. */
+  pricePerUnitCents: Scalars['Int']['output'];
+  /** The product as the Order captured it. */
+  productId: Scalars['ID']['output'];
+  /** The product's display name as the Order captured it. */
+  productName: Scalars['String']['output'];
+  /** The Scout who took the Order — always a Scout the caller may read. */
+  profileId: Scalars['ID']['output'];
+  /** Units ordered on this line. */
+  quantity: Scalars['Int']['output'];
+  /** quantity times pricePerUnitCents, in whole cents. */
+  subtotalCents: Scalars['Int']['output'];
+  /** The Unit Campaign the sale was taken under, captured immutably at Order creation; null for a row written before that capture. */
+  unitCampaignId?: Maybe<Scalars['ID']['output']>;
+  /** The Unit the sale was taken under, captured immutably at Order creation; null for a row written before that capture. */
+  unitId?: Maybe<Scalars['ID']['output']>;
+};
+
+/** A page of one Scout Campaign's Order lines for the caller's own scope, newest first. */
+export type GqlParticipantOrderLineFactConnection = {
+  __typename?: 'ParticipantOrderLineFactConnection';
+  /** The Order lines on this page. */
+  items: Array<GqlParticipantOrderLineFact>;
+  /** Cursor state for this page. */
+  pageInfo: GqlPageInfo;
+};
+
 /** One Scout's pending credit on an event nothing has approved (§5.4.4). Three facts and the identity they belong to: the pool, the expected cash, the returns, the blockers to approval, and every other Scout's share stay behind the admin preview, so a pending figure on a participant screen cannot be used to reconstruct them. */
 export type GqlParticipantPendingAllocation = {
   __typename?: 'ParticipantPendingAllocation';
@@ -2295,6 +2391,8 @@ export type GqlQuery = {
   publicGetOrderReceipt: GqlPublicOrderReceiptLookup;
   /** This Scout Campaign's own credit in the participant projection: amount, minutes, whether it stands, and the event version it was approved against — with no finalization identity, actor, cash, return, or buyer fact on the surface, and no other Scout's rows for a participant caller. Profile READ/Owner/WRITE for the Scout; a Unit Admin must name the `unitCampaignId` it is reading for and receives only that scope. Credit from two Scout Campaigns stays two answers, and the current approved total for one scope is the scoped total record, never a rollup computed here (§5.18). */
   scoutCampaignCreditAllocations: GqlParticipantSalesCreditConnection;
+  /** One Scout Campaign's Order lines in the participant projection: the sale's own facts, with no customer name, phone, address, payment method, actor, or administrative audit field, and no server-computed summary (DATA-Q-04). Profile READ/Owner/WRITE for the selling Scout answers only their own rows; a Unit Admin must supply an authorized `unitCampaignId` and receives only that scope, so the endpoint is never a window onto another Unit's sales or a buyer's contact detail (AUTH-P). */
+  scoutCampaignOrderLines: GqlParticipantOrderLineFactConnection;
   /** What the visible Scout is owed by events nothing has approved yet: pending amount, the event version it was computed against, and the moment it was computed — nothing else. Computed from the finalization preview on every call and stored nowhere, so approving a version retires the pending rows, reopening brings them back, and the approved credit itself is untouched in the other read (DATA-Q-04A, §5.17). Same scope rules as `scoutCampaignCreditAllocations`; the event's pool, cash, returns, and other Scouts' shares never cross. */
   scoutCampaignPendingAllocations: GqlParticipantPendingAllocationConnection;
   /** What a Unit Campaign has out with its Scouts, per Scout and in aggregate. Unit Admin for the parent Unit. */
@@ -2339,6 +2437,8 @@ export type GqlQuery = {
   unitCampaignJoinInfo?: Maybe<GqlUnitCampaignJoinPreview>;
   /** The events one Unit Campaign is offering to the caller's own Scouts, soonest first, with the slots, the room left in them, and each Scout's signups. Profile Owner/WRITE or READ for a joined Scout; a Scout removed from the roster keeps visibility of what they already took part in and gains no new opportunity. No stock, sale, buyer, cash, or actor field is on this surface, and a Unit Admin uses `showAndSells` instead. */
   unitCampaignOpportunities: GqlShowAndSellOpportunityConnection;
+  /** Every Order line this Unit Campaign holds, one row per line, newest first, with the customer contact, payment detail, and origin scope the Seller Report and Order Details screens show. Raw facts only — no per-seller, per-Scout, or per-campaign total is computed here, because the browser fetches every page and adds them up itself (DATA-Q-01). Orders another Unit took under the same Scout Campaign are not answered here, and neither is an independent sale that carries no Unit scope. Unit Admin for the campaign's Unit. */
+  unitCampaignOrderLines: GqlAdminOrderLineFactConnection;
   /** A Unit Campaign's roster, including removed history. Unit Admin for the parent Unit. */
   unitCampaignRoster: GqlUnitCampaignMembershipConnection;
   /** A Unit's campaigns. Unit Admin for the parent Unit. */
@@ -2553,6 +2653,16 @@ export type GqlQuery_ScoutCampaignCreditAllocationsArgs = {
 };
 
 /** The root query object for the KernelWorx API. */
+export type GqlQuery_ScoutCampaignOrderLinesArgs = {
+  campaignId: Scalars['ID']['input'];
+  dateRange?: InputMaybe<GqlDateRangeFilter>;
+  fulfilled?: InputMaybe<Scalars['Boolean']['input']>;
+  page?: InputMaybe<GqlPageInput>;
+  productId?: InputMaybe<Scalars['ID']['input']>;
+  unitCampaignId?: InputMaybe<Scalars['ID']['input']>;
+};
+
+/** The root query object for the KernelWorx API. */
 export type GqlQuery_ScoutCampaignPendingAllocationsArgs = {
   campaignId: Scalars['ID']['input'];
   page?: InputMaybe<GqlPageInput>;
@@ -2692,6 +2802,17 @@ export type GqlQuery_UnitCampaignJoinInfoArgs = {
 export type GqlQuery_UnitCampaignOpportunitiesArgs = {
   includePast?: InputMaybe<Scalars['Boolean']['input']>;
   page?: InputMaybe<GqlPageInput>;
+  unitCampaignId: Scalars['ID']['input'];
+};
+
+/** The root query object for the KernelWorx API. */
+export type GqlQuery_UnitCampaignOrderLinesArgs = {
+  campaignId?: InputMaybe<Scalars['ID']['input']>;
+  dateRange?: InputMaybe<GqlDateRangeFilter>;
+  fulfilled?: InputMaybe<Scalars['Boolean']['input']>;
+  page?: InputMaybe<GqlPageInput>;
+  productId?: InputMaybe<Scalars['ID']['input']>;
+  profileId?: InputMaybe<Scalars['ID']['input']>;
   unitCampaignId: Scalars['ID']['input'];
 };
 
