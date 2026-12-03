@@ -41,13 +41,12 @@ from typing import Any
 from zoneinfo import ZoneInfo
 
 from playwright.sync_api import Browser, BrowserContext, Page, sync_playwright
-from playwright.sync_api import TimeoutError as PlaywrightTimeout
 
 from tests.e2e.pages.campaign_page import CampaignPage
 from tests.e2e.pages.catalogs_page import CatalogsPage
 from tests.e2e.pages.dashboard_page import DashboardPage
 from tests.e2e.pages.show_sell_event_page import ShowSellEventPage
-from tests.e2e.pages.show_sell_page import ShowSellPage
+from tests.e2e.pages.show_sell_page import ShowSellPage, profile_key
 from tests.e2e.show_sell_stage6_run_manifest import capture_deployed_app_config
 from tests.e2e.utils import show_sell_graphql as api
 from tests.e2e.utils import show_sell_stage2_support as stage2
@@ -501,6 +500,21 @@ class Journey:
         stored = self._ids[str(self.plan["profiles"][scout]["ref"])]
         return stored.split("#", 1)[-1]
 
+    def _wait_for_join_option(self, joiner: ShowSellPage, scout: str, attempts: int = 20) -> bool:
+        """Wait for the join page's picker to list this profile, however it spells the id."""
+        wanted = profile_key(self._ids[str(self.plan["profiles"][scout]["ref"])])
+        for attempt in range(attempts):
+            offered = [
+                profile_key(str(test_id).removeprefix("join-profile-option-"))
+                for test_id in joiner.page.locator("[data-testid^='join-profile-option-']").evaluate_all(
+                    "els => els.map(el => el.getAttribute('data-testid'))"
+                )
+            ]
+            if wanted in offered:
+                return True
+            time.sleep(1.5)
+        return False
+
     def _join_after_a_re_read(self, joiner: ShowSellPage, scout: str) -> str:
         """Join one profile, re-opening the join page when its picker has not caught up.
 
@@ -517,10 +531,9 @@ class Journey:
             # already on screen.  Opening the picker before that read lands is how a join of a profile the
             # run created seconds earlier reads as "no Scout profiles found": the wait is for the page's
             # read, not for the row, which the API already answers.
-            with contextlib.suppress(PlaywrightTimeout):
-                joiner.page.wait_for_selector(
-                    f"[data-testid='join-profile-option-{self._bare_profile(scout)}']", timeout=20_000
-                )
+            # Match the option the way the page object matches it: the test id suffix has been seen bare
+            # and PROFILE#-prefixed, and waiting on one spelling times out while the option sits there.
+            self._wait_for_join_option(joiner, scout)
             try:
                 return str(
                     joiner.join_unit_campaign(
@@ -730,9 +743,47 @@ class Journey:
         slot_id = self._ids["slot.signup"]
         for entry in self.plan["signups"]:
             scout = entry["profile"]
-            scout_page.goto(f"{os.environ['E2E_BASE_URL']}/campaigns/{self._ids['unit-campaign']}/opportunities")
+            # The Scout tree sits under /show-sell like every other Show & Sell route: the bare origin
+            # answers the marketing page, which renders no test ids at all.
+            scout_page.goto(
+                f"{os.environ['E2E_BASE_URL']}/show-sell/campaigns/{self._ids['unit-campaign']}/opportunities"
+            )
+            scout_page.wait_for_timeout(2_500)
+            present = {
+                test_id: scout_page.get_by_test_id(test_id).count()
+                for test_id in (
+                    "profile-picker",
+                    "not-on-roster",
+                    "signup-notice",
+                    "no-slots-offered",
+                    f"opportunity-{self._ids[str(self.plan['events']['signup']['ref'])]}",
+                )
+            }
+            (self.evidence / f"opportunities-{scout}.html").write_text(scout_page.content(), encoding="utf-8")
+            scout_page.screenshot(path=str(self.evidence / f"opportunities-{scout}.png"), full_page=True)
+            self.record("signups.screen", scout=scout, present=present, url=scout_page.url)
             scout_page.get_by_test_id("profile-picker").click()
-            scout_page.get_by_test_id(f"profile-option-{self._ids[f'profile.{scout}']}").click()
+            # The picker's options are keyed by the id the browser's own read answered, and that id has
+            # been seen both bare and PROFILE#-prefixed.  The name the slice typed is the join that holds.
+            # The picker fills from the browser's own profile read, which is a different read than the
+            # API proof the joins step already has: a profile created minutes ago can be absent from the
+            # page while the API names it.  Reload until the page agrees, and record what it offered.
+            option = scout_page.get_by_test_id(f"profile-option-{self._ids[f'profile.{scout}']}")
+            for _ in range(4):
+                if option.count():
+                    break
+                scout_page.reload(wait_until="networkidle")
+                scout_page.get_by_test_id("profile-picker").click()
+            offered = scout_page.locator("[data-testid^='profile-option-']").evaluate_all(
+                "els => els.map(el => el.getAttribute('data-testid'))"
+            )
+            self.record(
+                "signups.picker",
+                scout=scout,
+                wanted=str(option.first.get_attribute("data-testid")),
+                offered=offered[:12],
+            )
+            option.first.click()
             scout_page.get_by_test_id(f"take-{slot_id}").click()
             with contextlib.suppress(Exception):
                 scout_page.get_by_test_id("signup-notice").wait_for(state="visible", timeout=10_000)
@@ -759,9 +810,19 @@ class Journey:
         events.goto_events(self._ids["unit"], self._ids["unit-campaign"])
         events.open_event(event_id)
         events.open_tab("tab-signups")
+        # The board keys a row slotId#profileId, and the profile half arrives in whichever spelling the
+        # read that filled the board used.  Read the rows the board actually drew and join on the bare id.
+        drawn = page.locator("[data-testid^='work-minutes-']").evaluate_all(
+            "els => els.map(el => el.getAttribute('data-testid'))"
+        )
+        if not drawn:
+            raise JourneyError(f"the work board drew no minutes rows on {page.url}")
         for entry in self.plan["signups"]:
-            row_key = f"{self._ids['slot.signup']}#{self._ids['profile.' + str(entry['profile'])]}"
-            page.get_by_test_id(f"work-minutes-{row_key}").fill(str(SLOT_MINUTES))
+            wanted = profile_key(self._ids["profile." + str(entry["profile"])])
+            named = [test_id for test_id in drawn if test_id.split("#")[-1] == wanted]
+            if not named:
+                raise JourneyError(f"the work board drew no row for {wanted}; it drew {drawn}")
+            page.get_by_test_id(named[0]).fill(str(SLOT_MINUTES))
         saved = events.confirm_work()
         signups = _signups(self.sessions.token("alex"), event_id)
         minutes = {str(row.get("profileId")): int(row.get("actualMinutes") or 0) for row in signups}
@@ -795,11 +856,30 @@ class Journey:
             rows.append(stage2.run_cleanup_step("SS-EVT-11", lambda ref=ref: self._cancel_event(ref)))
         # --keep exists for a live diagnosis: the rows stay, and the record says so, so the next reader
         # knows the stack still carries this attempt rather than assuming a sweep ran.
+        # The walk created Scout profiles on a shared fixture identity, and the sweeper does not remove a
+        # profile.  Left behind, they push the join and signup pickers past their page of 50 and the next
+        # run cannot see the profile it just created — the walk's own runs did that to this stack twice.
+        rows.append(stage2.cleanup_row("PROFILE-TEARDOWN-01", self._delete_profiles()))
         tokens = [] if self.keep else self._sweep_tokens()
         if tokens:
             code, blocked, lines = stage2.fixture_sweep(tokens)
             rows.append(stage2.cleanup_row("FIX-CLEANUP-01", f"exit={code} blocked={len(blocked)} lines={len(lines)}"))
         return {"cleanupRows": rows, "sweepTokens": tokens}
+
+    def _delete_profiles(self) -> str:
+        """Delete the Scout profiles this attempt created, as their owner."""
+        token = self.sessions.token("morgan")
+        deleted, refused = 0, 0
+        for spec in self.plan["profiles"].values():
+            profile_id = self._ids.get(str(spec["ref"]))
+            if not profile_id:
+                continue
+            try:
+                api.gql(token, "mutation Delete($id: ID!) { deleteSellerProfile(profileId: $id) }", {"id": profile_id})
+                deleted += 1
+            except Exception:  # noqa: BLE001 - a refused delete is reported, not retried blind
+                refused += 1
+        return f"deleted={deleted} refused={refused}"
 
     def _sweep_tokens(self) -> list[str]:
         """The typed tokens this attempt can honestly name, or the reason it cannot name them all."""
@@ -807,12 +887,12 @@ class Journey:
         try:
             return list(slice6.cleanup_manifest(self.plan, self.manifest, keys)["sweepTokens"])
         except slice6.SliceError as exc:
-            partial = [
-                f"data-id={self.plan['dataId']}",
-                f"unit={self._ids['unit']}",
-                f"unit-campaign={self._ids['unit-campaign']}",
-                f"join-code={self._ids[str(self.plan['unitCampaign']['joinCodeRef'])]}",
+            bound = [("unit", "unit"), ("unit-campaign", "unit-campaign")]
+            partial = [f"data-id={self.plan['dataId']}"] + [
+                f"{kind}={self._ids[key]}" for kind, key in bound if key in self._ids
             ]
+            if str(self.plan["unitCampaign"]["joinCodeRef"]) in self._ids:
+                partial.append(f"join-code={self._ids[str(self.plan['unitCampaign']['joinCodeRef'])]}")
             partial += [
                 f"profile={spec['ref'] and self._ids[spec['ref']]}"
                 for spec in self.plan["profiles"].values()
