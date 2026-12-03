@@ -215,53 +215,61 @@ def slice_plan(clock: stage3.ScenarioClock) -> dict[str, Any]:
             {"product": "butter", "profile": "blake", "quantity": 3, "actor": "alex"},
         ],
         "events": {
+            # Both events live inside the walk's own clock, and that is a rule of the product rather than
+            # a convenience: approval refuses a pool with cents and no confirmed participant (SPLIT-03),
+            # a past event takes no signup, slots are editable only while the event is still scheduled
+            # (``acceptsSlotEdits``), worked minutes only once it is open (``acceptsWorkConfirmation``),
+            # and a sale must be typed inside the event's own hours.  So an event the walk finalizes has
+            # to open, take its signups, work, close and finalize in the same walk.
+            #
+            # The windows are the walk's own measured pacing (the ``atSeconds`` each step records in
+            # journey.json): slots and signups are reached about four minutes in, work and sales about
+            # nine.  Morning closes first while Afternoon is still open — that ordering is what the
+            # four-box oracle reads, Afternoon's sellable count standing on its own after Morning is
+            # finalized — and a slot the walk does not give times of inherits its event's window, which
+            # bounds the minutes the board will accept.
             "morning": {
                 "ref": "event.morning",
                 "location": _suffixed("Kroger on Monroe", data_id),
-                "start": clock.iso(days=-1, hours=-3),
-                "end": clock.iso(days=-1),
+                "start": clock.iso(minutes=9),
+                "end": clock.iso(minutes=17),
                 "status": "ENDED",
             },
             "afternoon": {
                 "ref": "event.afternoon",
-                "location": _suffixed("Kroger on Monroe", data_id),
-                "start": clock.iso(days=-1, hours=1),
-                "end": clock.iso(days=-1, hours=4),
+                # A place-name of its own: the walk binds each event ref by the location it typed, and two
+                # events under one name would collapse to a single id — which is exactly what the two-event
+                # slice did the first time it ran.
+                "location": _suffixed("Kroger on Elm", data_id),
+                "start": clock.iso(minutes=9),
+                "end": clock.iso(minutes=24),
                 "status": "ENDED",
             },
-            "signup": {
-                "ref": "event.signup",
-                "location": _suffixed("Library on Main", data_id),
-                # The status ladder decides this window, and the walk's own pacing (recorded in
-                # journey.json) decides the numbers: slots and signups are reached around five minutes in,
-                # so the event has to still be ahead of the walk then, and its end has to arrive inside
-                # the same walk for work and finalization to follow.  The end also sets the slot length:
-                # a slot the walk does not give times of inherits the event window, and the board refuses
-                # worked minutes longer than the slot it belongs to.  Slots are editable only while SCHEDULED
-                # (``acceptsSlotEdits``), the board writes minutes for ACTIVE or ENDED
-                # (``acceptsWorkConfirmation``), and finalization needs the event closed.  So the walk
-                # adds its slots and takes its signups while the event is still ahead of it, and its end
-                # arrives inside the same walk: work is confirmed while it is open, finalization once the
-                # clock has run it out.
-                "start": clock.iso(minutes=7),
-                "end": clock.iso(minutes=17),
-                "status": "ACTIVE",
-            },
         },
+        # One shift per event, sized for the Scouts the slice puts on it.
+        "slots": [
+            {"event": "morning", "label": "Morning shift", "capacity": 2},
+            {"event": "afternoon", "label": "Afternoon shift", "capacity": 1},
+        ],
         "allocations": [
             # The four-box pair: the same product in two locations-of-time, so finalizing Morning must
             # leave Afternoon's sellable count standing on its own.
             {"product": "caramel", "event": "morning", "quantity": 4},
             {"product": "caramel", "event": "afternoon", "quantity": 3},
-            {"product": "butter", "event": "signup", "quantity": 8},
             # A sale cannot sell what the event was not given: the desk refuses a line whose product has no
             # allocation on that event, so every product the slice sells somewhere is assigned there.
             {"product": "chocolate", "event": "afternoon", "quantity": 4},
             {"product": "butter", "event": "afternoon", "quantity": 6},
         ],
+        # Two Scouts work Morning and one works Afternoon, which is what makes a pool awardable: an event
+        # with sales and no confirmed participant cannot be finalized at all.
         "signups": [
-            {"event": "signup", "profile": "avery", "capacity": 1},
-            {"event": "signup", "profile": "blake", "capacity": 1},
+            {"event": "morning", "profile": "avery", "capacity": 1, "minutes": 8},
+            {"event": "morning", "profile": "blake", "capacity": 1, "minutes": 8},
+            # Charlie, not Avery: one Scout taking a second slot on a second event while the first signup is
+            # still on the screen the take is sent from is refused as a moved signup, so each event gets a
+            # Scout whose roster entry this walk has not just written.
+            {"event": "afternoon", "profile": "charlie", "capacity": 1, "minutes": 8},
         ],
         "sales": [
             # One immediate cash sale, one We Owe line, one split: the cash and We Owe ledgers the
