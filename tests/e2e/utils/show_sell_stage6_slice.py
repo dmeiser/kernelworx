@@ -284,8 +284,10 @@ def slice_plan(clock: stage3.ScenarioClock) -> dict[str, Any]:
         "signups": [
             # Unequal minutes on Morning: 8 and 4 under the time-worked split is the $60 divided 4000/2000,
             # which is what makes that oracle a check rather than a tautology.
-            {"event": "morning", "profile": "avery", "capacity": 1, "minutes": 8},
-            {"event": "morning", "profile": "blake", "capacity": 1, "minutes": 4},
+            # Five and three, not eight and four: the shift the walk adds carries the event's own
+            # minutes, and the board refuses more than the slot is long.
+            {"event": "morning", "profile": "avery", "capacity": 1, "minutes": 5},
+            {"event": "morning", "profile": "blake", "capacity": 1, "minutes": 3},
             {"event": "cents", "profile": "avery", "capacity": 1, "minutes": 6},
             {"event": "cents", "profile": "blake", "capacity": 1, "minutes": 6},
             {"event": "cents", "profile": "charlie", "capacity": 1, "minutes": 6},
@@ -312,7 +314,7 @@ def slice_plan(clock: stage3.ScenarioClock) -> dict[str, Any]:
         # What each approved version must credit, in cents: the shares are read from the version, not
         # from the screen's arithmetic.
         "expectedShares": [
-            {"event": "morning", "version": 1, "shares": {"avery": 4000, "blake": 2000}},
+            {"event": "morning", "version": 1, "shares": {"avery": 3750, "blake": 2250}},
             {"event": "cents", "version": 1, "shares": {"avery": 3334, "blake": 3333, "charlie": 3333}},
             {"event": "cents", "version": 2, "shares": {"avery": 3333, "blake": 3334, "charlie": 3333}},
             {"event": "afternoon", "version": 1, "shares": {"devon": 40000}},
