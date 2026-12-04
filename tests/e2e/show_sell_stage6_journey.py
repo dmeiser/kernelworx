@@ -1388,12 +1388,15 @@ class Journey:
                         f"approve enabled {page.get_by_test_id('finalize-event').is_enabled()}, "
                         f"calls {[(c.get('operations'), c.get('status'), c.get('codes'), str(c.get('answered'))[:200]) for c in self.sessions.calls_since(since)]}"
                     )
+                # The chip first, because opening the history tab swaps the panel and unmounts it: a
+                # handle taken after that read is a node that no longer exists.
+                chip = _chip_text(page)
+                versions: list[str] = []
                 with contextlib.suppress(Exception):
-                    page.get_by_test_id("finalization-state-chip").wait_for(state="visible", timeout=10_000)
                     events.open_tab("finalization-history-tab")
                     page.locator("[data-testid^='history-row-']").first.wait_for(state="visible", timeout=10_000)
-                chip = events.finalization_state()
-                versions = events.history_versions()
+                    versions = events.history_versions()
+                    events.open_tab("tab-finalization")
                 observed[f"step{sequence}"] = {"state": chip, "versions": versions}
                 self.record(
                     "finalization", event=event_name, sequence=sequence, want=want, **observed[f"step{sequence}"]
