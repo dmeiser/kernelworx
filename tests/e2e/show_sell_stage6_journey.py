@@ -1475,7 +1475,7 @@ class Journey:
         created = (
             api.gql(
                 self.sessions.token("riley"),
-                "mutation C($i: CreateUnitInput!) { createUnit(input: $i) { unitId displayName } }",
+                "mutation C($i: CreateUnitInput!) { createUnit(input: $i) { unit { unitId displayName } grant { accountId } } }",
                 {
                     "i": {
                         "unitType": str(unit["type"]),
@@ -1490,6 +1490,7 @@ class Journey:
             ).get("createUnit")
             or {}
         )
+        created = dict(created.get("unit") or {})
         if not created.get("unitId"):
             raise JourneyError(f"the outside identity's Unit was not answered: {created}")
         self.record(
