@@ -1512,15 +1512,16 @@ class Journey:
             )
             or []
         )
+        # Keyed 'profile|product': the evidence is written as JSON, and a tuple key stops the walk in
+        # the middle of recording itself.
         observed_custody = {
-            (str(row.get("profileId")).split("#")[-1], str(row.get("productId"))): _as_int(row.get("withScoutQty"))
+            f"{str(row.get('profileId')).split('#')[-1]}|{row.get('productId')}": _as_int(row.get("withScoutQty"))
             for row in balances
         }
         declared_custody = {
-            (
-                str(self._ids[f"profile.{entry['profile']}"]).split("#")[-1],
-                self._ids[f"product.{entry['product']}"],
-            ): int(entry["quantity"])
+            f"{str(self._ids[f'profile.{entry["profile"]}']).split('#')[-1]}|{self._ids[f'product.{entry["product"]}']}": int(
+                entry["quantity"]
+            )
             for entry in self.plan["custody"]
         }
 
