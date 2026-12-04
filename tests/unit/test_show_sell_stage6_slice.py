@@ -101,9 +101,9 @@ class TestPlanShape:
         # Four boxes, three to each event, and the events do not run at the same instant: ALLOC-04 warns
         # about the over-assignment rather than blocking it, and ALLOC-06 reduces the later one to two.
         assert plan["receipts"]["lines"][0]["quantity"] == 4
-        # Three events hold three boxes of caramel each against four boxes on the shelf: every pair of
-        # them is ALLOC-04's four-box shape, and the sum is the overage the position row reports.
-        assert sum(row["quantity"] for row in plan["allocations"] if row["product"] == "caramel") == 9
+        # Two events hold three boxes of caramel each against four boxes on the shelf: ALLOC-04's
+        # four-box shape, with an overage of two for ALLOC-06 to reduce.
+        assert sum(row["quantity"] for row in plan["allocations"] if row["product"] == "caramel") == 6
         assert events["morning"]["end"] <= events["afternoon"]["start"]
         allocated = {(row["product"], row["event"]) for row in plan["allocations"]}
         assert ("caramel", "morning") in allocated and ("caramel", "afternoon") in allocated
