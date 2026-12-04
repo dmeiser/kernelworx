@@ -1538,8 +1538,25 @@ class Journey:
                 for row in auto
             ],
         )
-        if physical.get(caramel) != 4:
-            raise JourneyError(f"the four boxes do not answer four after the whole ladder: {physical}")
+        # Four boxes answered at the moment the allocations were saved, two boxes fewer once Morning sold
+        # two of them and the buyers walked off with them: the boxes the sale moved are the only ones that
+        # left the location, and an allocation that was never sold never went anywhere.
+        at_allocations = self._recorded("stock.afterAllocations").get("positions", {}).get(caramel, {})
+        sold_caramel = sum(int(entry["quantity"]) for entry in self.plan["sales"] if str(entry["product"]) == "caramel")
+        if _as_int(at_allocations.get("kernelPhysicalQty")) != 4:
+            raise JourneyError(f"the four boxes were not four when the allocations were saved: {at_allocations}")
+        if (
+            _as_int(at_allocations.get("assignedOpenQty")) != 6
+            or _as_int(at_allocations.get("assignmentOverageQty")) != 2
+        ):
+            raise JourneyError(
+                f"the four-box over-assignment is not the shape ALLOC-04 describes (six assigned, two over): {at_allocations}"
+            )
+        if physical.get(caramel) != 4 - sold_caramel:
+            raise JourneyError(
+                f"the box count after the ladder answers {physical.get(caramel)!r}, expected {4 - sold_caramel} "
+                f"(four boxes, {sold_caramel} sold and carried away by their buyers); every product answers {physical}"
+            )
         if _as_int(assigned["afternoon"].get(caramel)) != 2:
             raise JourneyError(
                 f"Afternoon's caramel assignment answers {assigned['afternoon'].get(caramel)!r}; ALLOC-06 requires 2 "
@@ -1633,6 +1650,13 @@ class Journey:
             )
 
     # -- teardown --------------------------------------------------------
+
+    def _recorded(self, step_name: str) -> dict[str, Any]:
+        """The observed payload of an earlier record from this walk, newest match first."""
+        for entry in reversed(self.steps):
+            if str(entry.get("step")) == step_name:
+                return dict(entry.get("observed") or {})
+        return {}
 
     def _owed_cleanup(self) -> dict[str, Any]:
         """The teardown this slice owes, as the fixture module computes it, before anything is swept."""
