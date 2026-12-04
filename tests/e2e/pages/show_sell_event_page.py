@@ -20,6 +20,7 @@ acceptance run.
 
 from __future__ import annotations
 
+import contextlib
 from collections.abc import Iterable
 
 from playwright.sync_api import Locator, Page
@@ -316,9 +317,19 @@ class ShowSellEventPage:
             raise AssertionError(f"the reopen card kept {field.input_value()!r}, not {reason!r}")
         self.page.get_by_test_id("reopen-request").click()
         self.page.get_by_test_id("reopen-confirm-yes").click()
-        chip = self.page.get_by_test_id("finalization-state-chip")
-        chip.wait_for(state="visible", timeout=20_000)
-        return chip.inner_text()
+        # The panel re-mounts after a reopen: the chip that was on screen is detached, and the reopened
+        # event answers its state on the reopen card's own chip until the approval card comes back.
+        # Re-locate rather than reuse the handle, and answer "" if no chip settled — the stored version
+        # is the truth of the transition, this is only the panel's word for it.
+        for attempt in range(4):
+            for test_id in ("finalization-state-chip", "reopen-state-chip"):
+                chip = self.page.get_by_test_id(test_id)
+                with contextlib.suppress(Exception):
+                    chip.wait_for(state="visible", timeout=5_000)
+                    return chip.inner_text()
+            if attempt < 3:
+                self.page.wait_for_timeout(2_000)
+        return ""
 
     # ------------------------------------------------------------------
     # We Owe

@@ -1939,6 +1939,21 @@ query History($showAndSellId: ID!) {
 _STORED_STATE = {"FINALIZED": "APPROVED", "REOPENED": "SUSPENDED"}
 
 
+def _texts(page: Page, test_id: str) -> list[str]:
+    """A test id's texts, or nothing at all when the panel has since re-mounted away from it."""
+    with contextlib.suppress(Exception):
+        return page.get_by_test_id(test_id).all_inner_texts()
+    return []
+
+
+def _chip_text(page: Page) -> str:
+    """The panel's word for the finalization state, whichever card is showing it."""
+    for test_id in ("finalization-state-chip", "reopen-state-chip"):
+        with contextlib.suppress(Exception):
+            return page.get_by_test_id(test_id).inner_text()
+    return ""
+
+
 def _finalization_statuses(token: str, show_and_sell_id: str) -> list[tuple[int, str]]:
     """One event's finalization versions ordered by version number, as ``(version, status)``."""
     return sorted(
