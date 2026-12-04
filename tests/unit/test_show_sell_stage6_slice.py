@@ -161,7 +161,6 @@ class TestPlanShape:
         for earlier, later in zip(ordered, ordered[1:], strict=False):
             assert str(earlier["end"]) <= str(later["start"]), "overlapping windows turn ALLOC-04 into a refusal"
         allocated = {(str(row["product"]), str(row["event"])): int(row["quantity"]) for row in plan["allocations"]}
-        prices = {name: entry["priceCents"] for name, entry in plan["catalog"]["products"].items()}
         sold: dict[tuple[str, str], int] = {}
         for sale in plan["sales"]:
             key = (str(sale["product"]), str(sale["event"]))
@@ -305,7 +304,8 @@ class TestCleanupManifest:
         for ref, entry in plan["campaigns"].items():
             manifest.record(entry["ref"], entity_id=f"CAMPAIGN#{ref}")
         for sale in plan["sales"]:
-            manifest.record(f"sale.{sale['buyer']}", entity_id=f"ORDER#{sale['buyer']}")
+            # Buyer and event: the same Scout buys at two events, and those are two ledger rows.
+            manifest.record(f"sale.{sale['event']}.{sale['buyer']}", entity_id=f"ORDER#{sale['event']}-{sale['buyer']}")
         return manifest
 
     def test_the_product_teardown_runs_in_the_order_the_rules_require(self, plan: dict[str, object]) -> None:
