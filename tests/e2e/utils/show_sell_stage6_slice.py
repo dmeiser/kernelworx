@@ -236,6 +236,9 @@ def slice_plan(clock: stage3.ScenarioClock) -> dict[str, Any]:
                 "location": _suffixed("Kroger on Monroe", data_id),
                 "start": clock.iso(minutes=9),
                 "end": clock.iso(minutes=15),
+                # The Unit splits equally by default, and inheriting that would divide this event's $60
+                # 3000/3000 no matter how long anyone worked.  The time-worked oracle has to ask for it.
+                "splitMethod": "TIME_WORKED",
                 "status": "ENDED",
             },
             "afternoon": {

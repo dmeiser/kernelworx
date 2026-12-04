@@ -774,11 +774,18 @@ class Journey:
             events.set_event_field("event-address-input", str(spec["location"]))
             events.set_event_field("event-start-input", _datetime_local(str(spec["start"]), self.unit_timezone))
             events.set_event_field("event-end-input", _datetime_local(str(spec["end"]), self.unit_timezone))
+            want_split = str(spec.get("splitMethod") or "")
+            shown_split = self._choose_split(page, want_split) if want_split else ""
+            if want_split and want_split.lower() not in shown_split.lower():
+                raise JourneyError(
+                    f"{name} was asked to split by {want_split} and the dialog shows {shown_split!r}; "
+                    f"the helper line says {page.get_by_test_id('event-split-select').all_inner_texts()}"
+                )
             typed = {
                 test_id: page.get_by_test_id(test_id).input_value()
                 for test_id in ("event-location-input", "event-address-input", "event-start-input", "event-end-input")
             }
-            self.record("event.draft", name=name, typed=typed)
+            self.record("event.draft", name=name, typed=typed, splitMethod=want_split, splitShown=shown_split)
             events.submit_create()
             page.wait_for_timeout(1_200)
             event_id, reads = self._read_until(
@@ -797,6 +804,20 @@ class Journey:
             self.bind(str(spec["ref"]), event_id)
             events.open_event(event_id)
             self.record("event", name=name, eventStatus=events.detail_status(), eventVersion=events.detail_version())
+
+    @staticmethod
+    def _choose_split(page: Page, method: str) -> str:
+        """Pick the event's earnings split in the dialog, and return what the control then shows.
+
+        The options carry labels rather than test ids, so the join is the label the dialog renders.
+        Reading the control back matters: an event that silently inherits the Unit's default divides
+        the pool equally no matter how many minutes anybody worked.
+        """
+        labels = {"EQUAL": "Split equally", "TIME_WORKED": "Split by worked time"}
+        page.locator("[data-testid='event-split-select'] .MuiSelect-select").click()
+        page.get_by_role("option", name=labels.get(method, method), exact=True).click()
+        page.wait_for_timeout(400)
+        return page.locator("[data-testid='event-split-select'] .MuiSelect-select").inner_text()
 
     def step_slots(self) -> None:
         """Add the signup event's slot through the slot board and read the board back."""
