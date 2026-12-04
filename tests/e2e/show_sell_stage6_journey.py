@@ -1586,12 +1586,14 @@ class Journey:
         sold_caramel = sum(int(entry["quantity"]) for entry in self.plan["sales"] if str(entry["product"]) == "caramel")
         if _as_int(at_allocations.get("kernelPhysicalQty")) != 4:
             raise JourneyError(f"the four boxes were not four when the allocations were saved: {at_allocations}")
+        asked = sum(int(row["quantity"]) for row in self.plan["allocations"] if str(row["product"]) == "caramel")
         if (
-            _as_int(at_allocations.get("assignedOpenQty")) != 6
-            or _as_int(at_allocations.get("assignmentOverageQty")) != 2
+            _as_int(at_allocations.get("assignedOpenQty")) != asked
+            or _as_int(at_allocations.get("assignmentOverageQty")) != asked - 4
         ):
             raise JourneyError(
-                f"the four-box over-assignment is not the shape ALLOC-04 describes (six assigned, two over): {at_allocations}"
+                f"the four-box over-assignment is not the shape ALLOC-04 describes "
+                f"({asked} assigned against 4 on the shelf, {asked - 4} over): {at_allocations}"
             )
         if physical.get(caramel) != 4 - sold_caramel:
             raise JourneyError(
