@@ -106,13 +106,13 @@ class TestPlanShape:
         assert events["morning"]["end"] <= events["afternoon"]["start"]
         allocated = {(row["product"], row["event"]) for row in plan["allocations"]}
         assert ("caramel", "morning") in allocated and ("caramel", "afternoon") in allocated
-        # A sale cannot sell what the event was never assigned, and a pool is not awardable without a
+        # Neither pool can be split without a Scout who worked the event.
         # Scout who worked it.  Both rules refused the walk live; they are the plan's, not the oracle's.
         sold = {(str(row["product"]), str(row["event"])) for row in plan["sales"]}
         assert sold <= allocated, f"sales with no allocation on their event: {sold - allocated}"
         worked = {str(row["event"]) for row in plan["signups"]}
         finalized = {str(row["event"]) for row in plan["finalizationStates"]}
-        assert finalized <= worked, f"events finalized with nobody to award: {finalized - worked}"
+        assert finalized <= worked, f"events finalized with nobody to split to: {finalized - worked}"
         slotted = {str(row["event"]) for row in plan["slots"]}
         assert worked <= slotted, f"signups on events with no slot: {worked - slotted}"
 

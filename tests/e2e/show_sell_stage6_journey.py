@@ -73,6 +73,7 @@ STEPS: tuple[str, ...] = (
     "work",
     "sale",
     "finalization",
+    "oracles",
     "outsider",
 )
 
@@ -842,6 +843,7 @@ class Journey:
             want = dict(expected[str(entry["event"])])
             if assigned != want:
                 raise JourneyError(f"the allocation tab stored {assigned} for {entry['event']}, wanted {want}")
+        self.record("stock.afterAllocations", positions=self._positions(self._ids["unit-campaign"]))
         self.record(
             "allocations",
             assignedByEvent={
@@ -1133,6 +1135,8 @@ class Journey:
                 key = named.get(str(row.get("buyerName")))
                 if key:
                     self.bind(f"sale.{key}", str(row.get("saleId")), version=_as_int(row.get("revision")))
+
+        self.record("stock.afterSales", positions=self._positions(self._ids["unit-campaign"]))
 
     def _correct_a_sale(self, event_name: str) -> None:
         """Correct one sale through the desk while the event is reopened, and read the revision back.
@@ -1462,6 +1466,99 @@ class Journey:
                     for f in finalizations
                 ],
             )
+
+    def step_oracles(self) -> None:
+        """The four-box and Scout-custody oracles, read from the balances and the movement trail.
+
+        ALLOC-06 is why the slice's caramel is four boxes: three assigned to Morning and three to
+        Afternoon is over the count by two, allowed because the two events do not run at the same
+        instant, Morning sells two and is finalized, and Afternoon's assignment becomes the two boxes
+        that physically remain — written as an ``EVENT_AUTO_REDUCE`` movement, not as a quieter
+        recomputation nobody can point at.  Scout custody is read beside it: nothing in finalization
+        may move a box a Scout is holding.
+        """
+        token = self.sessions.token("alex")
+        campaign_id = self._ids["unit-campaign"]
+        caramel = self._ids["product.caramel"]
+        morning_id = self._ids[str(self.plan["events"]["morning"]["ref"])]
+        afternoon_id = self._ids[str(self.plan["events"]["afternoon"]["ref"])]
+
+        positions = self._positions(campaign_id)
+        physical = {pid: _as_int((row or {}).get("kernelPhysicalQty")) for pid, row in positions.items()}
+        assigned = {
+            "morning": _assigned_by_event(token, campaign_id, morning_id),
+            "afternoon": _assigned_by_event(token, campaign_id, afternoon_id),
+        }
+        movements = list(
+            (
+                (
+                    api.gql(
+                        token, stage2.STAGE_TWO_DOCUMENTS["inventoryMovements"], {"unitCampaignId": campaign_id}
+                    ).get("inventoryMovements")
+                    or {}
+                ).get("items")
+            )
+            or []
+        )
+        auto = [dict(row) for row in movements if str(row.get("movementType")) == "EVENT_AUTO_REDUCE"]
+        balances = list(
+            (
+                (
+                    api.gql(
+                        token, stage2.STAGE_TWO_DOCUMENTS["scoutCustodyBalances"], {"unitCampaignId": campaign_id}
+                    ).get("scoutCustodyBalances")
+                    or {}
+                ).get("items")
+            )
+            or []
+        )
+        observed_custody = {
+            (str(row.get("profileId")).split("#")[-1], str(row.get("productId"))): _as_int(row.get("withScoutQty"))
+            for row in balances
+        }
+        declared_custody = {
+            (
+                str(self._ids[f"profile.{entry['profile']}"]).split("#")[-1],
+                self._ids[f"product.{entry['product']}"],
+            ): int(entry["quantity"])
+            for entry in self.plan["custody"]
+        }
+
+        self.record(
+            "oracles.fourBox",
+            physicalCaramel=physical.get(caramel),
+            physicalAll=physical,
+            assignedByEvent=assigned,
+            autoReduceMovements=[
+                {
+                    "productId": row.get("productId"),
+                    "assignedDelta": row.get("assignedDelta"),
+                    "reason": row.get("reason"),
+                }
+                for row in auto
+            ],
+        )
+        if physical.get(caramel) != 4:
+            raise JourneyError(f"the four boxes do not answer four after the whole ladder: {physical}")
+        if _as_int(assigned["afternoon"].get(caramel)) != 2:
+            raise JourneyError(
+                f"Afternoon's caramel assignment answers {assigned['afternoon'].get(caramel)!r}; ALLOC-06 requires 2 "
+                f"once Morning sold two of four boxes and was finalized. Morning answers {assigned['morning']}, "
+                f"the reduction movements are {auto}"
+            )
+        if not any(str(row.get("productId")) == caramel for row in auto):
+            raise JourneyError(
+                f"no EVENT_AUTO_REDUCE movement names {caramel}: the assignment moved, but the trail does not say so. "
+                f"Trail: {[(m.get('movementType'), m.get('productId'), m.get('assignedDelta')) for m in movements]}"
+            )
+        self.record("oracles.custody", balances=observed_custody, declared=declared_custody)
+        moved = {
+            k: (declared_custody[k], observed_custody.get(k))
+            for k in declared_custody
+            if observed_custody.get(k) != declared_custody[k]
+        }
+        if moved:
+            raise JourneyError(f"Scout custody moved somewhere it must not: {moved} (declared, observed)")
 
     def step_outsider(self) -> None:
         """Try the administrative reads of this Unit's event as an identity that owns a different Unit.
