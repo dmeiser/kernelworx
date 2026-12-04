@@ -117,6 +117,19 @@ class TestPlanShape:
         slotted = {str(row["event"]) for row in plan["slots"]}
         assert worked <= slotted, f"signups on events with no slot: {worked - slotted}"
 
+    def test_every_expected_share_goes_to_a_scout_who_worked_that_event(self, plan: dict[str, object]) -> None:
+        """A version's shares are only answerable if the Scout named in them holds a slot on that event.
+
+        The plan once credited the Afternoon pool to a Scout with no signup there; the credit rows named
+        the Scout who actually worked it, and the walk reported a share it could not look up.
+        """
+        worked = {(str(row["event"]), str(row["profile"])) for row in plan["signups"]}
+        for row in plan["expectedShares"]:
+            for profile in dict(row["shares"]):
+                assert (str(row["event"]), str(profile)) in worked, (
+                    f"{row['event']} v{row['version']} credits {profile}, who never took a slot there"
+                )
+
     def test_the_three_pools_are_the_money_the_cent_oracles_read(self, plan: dict[str, object]) -> None:
         """6.2.3: $60 divided by worked minutes, $100 over three Scouts, $400 taken in by one event."""
         prices = {name: entry["priceCents"] for name, entry in plan["catalog"]["products"].items()}
