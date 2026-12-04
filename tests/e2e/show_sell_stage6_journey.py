@@ -1126,6 +1126,13 @@ class Journey:
                     for r in rows
                 ],
             )
+            # A sale's id belongs in the manifest: the cleanup the slice owes names an order token per
+            # sale, and it refuses to invent one the build was never answered.
+            named = {_buyer_name(str(entry["buyer"])): str(entry["buyer"]) for entry in self.plan["sales"]}
+            for row in rows:
+                key = named.get(str(row.get("buyerName")))
+                if key:
+                    self.bind(f"sale.{key}", str(row.get("saleId")), version=_as_int(row.get("revision")))
 
     def _correct_a_sale(self, event_name: str) -> None:
         """Correct one sale through the desk while the event is reopened, and read the revision back.
