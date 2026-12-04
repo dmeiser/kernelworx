@@ -425,12 +425,33 @@ class Journey:
 
     # -- the transitions -------------------------------------------------
 
+    def _units_screen(self, persona: str) -> ShowSellPage:
+        """Open the Unit screen as one identity, answering the marketing page if the app served it.
+
+        The deployed app sometimes answers a signed-in browser at ``/`` with the public landing page —
+        its own aria snapshot says the session is live (Dashboard, Sign out) while the body is the
+        marketing page.  Following the page's own way in is what a person does; failing on it is how a
+        walk dies at step one for a reason that has nothing to do with the code under test.
+        """
+        page = self.sessions.page(persona)
+        show_sell = ShowSellPage(page)
+        for attempt in range(3):
+            try:
+                show_sell.goto_units()
+                return show_sell
+            except Exception as exc:  # noqa: BLE001 - the landing page is retried, anything else is reported
+                if attempt == 2:
+                    raise
+                self.record("units.screen.retry", persona=persona, reason=str(exc)[:160], url=page.url)
+                with contextlib.suppress(Exception):
+                    page.get_by_role("button", name="Go to Dashboard").click()
+                    page.wait_for_timeout(3_000)
+        raise JourneyError(f"the Unit screen never answered for {persona}")
+
     def step_unit(self) -> None:
         """Create the Unit, and read back that the API stores it for the same admin."""
-        page = self.sessions.page("alex")
-        show_sell = ShowSellPage(page)
+        show_sell = self._units_screen("alex")
         unit = self.plan["unit"]
-        show_sell.goto_units()
         created, _confirmed = show_sell.create_unit(
             unit_type=str(unit["type"]),
             unit_number=str(unit["number"]),
@@ -1313,6 +1334,12 @@ class Journey:
                 events.open_event(event_id)
                 events.open_tab("tab-finalization")
             for sequence, want in enumerate(state["sequence"], start=1):
+                # Every transition starts by re-mounting the panel: the correction walks over to the sales
+                # desk, the history tab swaps the card away, and a control read from a screen the walk has
+                # since navigated out of answers as a timeout, not as a rule.
+                events.goto_events(self._ids["unit"], self._ids["unit-campaign"])
+                events.open_event(event_id)
+                events.open_tab("tab-finalization")
                 if want == "FINALIZED":
                     if not page.get_by_test_id("finalize-event").is_enabled():
                         # The panel refuses the approval and names why; the blockers are the finding.
@@ -1439,9 +1466,7 @@ class Journey:
         # Unit anywhere is a weaker authorization test than one that administers a different Unit, and the
         # cleanup manifest the slice owes names this Unit too.
         unit = self.plan["outsiderUnit"]
-        page = self.sessions.page("riley")
-        show_sell = ShowSellPage(page)
-        show_sell.goto_units()
+        show_sell = self._units_screen("riley")
         created, _confirmed = show_sell.create_unit(
             unit_type=str(unit["type"]),
             unit_number=str(unit["number"]),
