@@ -1493,6 +1493,7 @@ class Journey:
         created = dict(created.get("unit") or {})
         if not created.get("unitId"):
             raise JourneyError(f"the outside identity's Unit was not answered: {created}")
+        self.bind(str(unit["ref"]), str(created["unitId"]))
         self.record(
             "outsider.unit",
             unitId=str(created["unitId"]),
