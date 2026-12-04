@@ -609,8 +609,8 @@ fixture passwords are read from the private `qa_fixture.py` file and never
 printed; the browser opens in the Unit's zone so a `datetime-local` field means
 the same wall clock to the page and to the product.
 
-Live status at this head: `unit` through `sale` have run
-green against `https://dev.kernelworx.app`. Two facts the walk reads from the stack instead of
+Live status at this head: the whole ladder — `unit` through
+`outsider` — runs green against `https://dev.kernelworx.app` (~24 min). Two facts the walk reads from the stack instead of
 assuming: the create-Unit dialog leaves the Unit's `timezone` at
 `America/Chicago`, and the event dialog's `datetime-local` value becomes an
 instant in *that* zone — so `step_unit` records `unit.timezone` and the walk
@@ -619,9 +619,13 @@ profile reads page: on a fixture identity other lanes have used too, one page
 is not the answer. The join page fills its profile picker from an asynchronous read, so a
 join attempted the instant its Scout Campaign was written can answer "no Scout
 profiles found"; the walk waits for the page's own option and re-reads before it
-calls that a defect. The slot, allocation, signup and work steps are wired and
-their read-backs are asserted but not yet green — `--upto event` is the proven
-depth — and a stopped walk still tears down. `--keep` leaves the rows for a
+calls that a defect. The finalization ladder is green too: Morning goes
+FINALIZED → REOPENED → sale correction → FINALIZED with both finalization ids
+retained in the id/version manifest, Afternoon reaches one APPROVED version, the
+outside identity is refused on the administrative reads of the event, and the
+run audits its own teardown — the owed cleanup manifest (13 product steps, 55
+typed sweep tokens) and what the stack still answers afterwards. A stopped walk
+still tears down. `--keep` leaves the rows for a
 live diagnosis and says so in the record. The walk records every GraphQL call
 the screens made (operation, status, error codes, data answer): a step whose
 write never left the browser and a step whose write was refused look identical
