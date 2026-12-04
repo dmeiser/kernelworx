@@ -274,9 +274,10 @@ def slice_plan(clock: stage3.ScenarioClock) -> dict[str, Any]:
             # 3 + 3 against four boxes: allowed because the two events do not run at the same instant
             # (ALLOC-04 warns, it does not block), and the shape ALLOC-06 reduces.
             {"product": "caramel", "event": "morning", "quantity": 3},
-            {"product": "caramel", "event": "cents", "quantity": 3},
             {"product": "caramel", "event": "afternoon", "quantity": 3},
-            {"product": "butter", "event": "cents", "quantity": 2},
+            # Five of the cheap product, not caramel: the four-box pair stays a pair of events, so
+            # ALLOC-06's reduction has one event to cut and the answer is the figure the oracle names.
+            {"product": "butter", "event": "cents", "quantity": 5},
             # A sale cannot sell what the event was not given: the desk refuses a line whose product has no
             # allocation on that event, so every product the slice sells somewhere is assigned there.
             {"product": "chocolate", "event": "afternoon", "quantity": 8},
@@ -303,8 +304,10 @@ def slice_plan(clock: stage3.ScenarioClock) -> dict[str, Any]:
             # Morning: the $60 the time-worked split divides.  Cents: 6000 + 4000 = $100 over three Scouts.
             # Afternoon: 8 chocolate and 10 butter, $400 taken in by one event, which is the whole pool.
             {"buyer": "nora", "event": "morning", "product": "caramel", "quantity": 2, "payment": "cash"},
-            {"buyer": "quinn", "event": "cents", "product": "caramel", "quantity": 2, "payment": "council"},
-            {"buyer": "sam", "event": "cents", "product": "butter", "quantity": 2, "payment": "split"},
+            # 2 + 3 butter at 2000 cents: the same $100 the three-way split divides, drawn from a product
+            # no other event shares.
+            {"buyer": "quinn", "event": "cents", "product": "butter", "quantity": 2, "payment": "council"},
+            {"buyer": "sam", "event": "cents", "product": "butter", "quantity": 3, "payment": "split"},
             {"buyer": "quinn", "event": "afternoon", "product": "chocolate", "quantity": 8, "payment": "council"},
             {"buyer": "sam", "event": "afternoon", "product": "butter", "quantity": 10, "payment": "split"},
         ],
