@@ -843,7 +843,7 @@ class Journey:
             want = dict(expected[str(entry["event"])])
             if assigned != want:
                 raise JourneyError(f"the allocation tab stored {assigned} for {entry['event']}, wanted {want}")
-        self.record("stock.afterAllocations", positions=self._positions(self._ids["unit-campaign"]))
+        self.record("stock.afterAllocations", positions=self.positions())
         self.record(
             "allocations",
             assignedByEvent={
@@ -1136,7 +1136,7 @@ class Journey:
                 if key:
                     self.bind(f"sale.{key}", str(row.get("saleId")), version=_as_int(row.get("revision")))
 
-        self.record("stock.afterSales", positions=self._positions(self._ids["unit-campaign"]))
+        self.record("stock.afterSales", positions=self.positions())
 
     def _correct_a_sale(self, event_name: str) -> None:
         """Correct one sale through the desk while the event is reopened, and read the revision back.
@@ -1483,7 +1483,7 @@ class Journey:
         morning_id = self._ids[str(self.plan["events"]["morning"]["ref"])]
         afternoon_id = self._ids[str(self.plan["events"]["afternoon"]["ref"])]
 
-        positions = self._positions(campaign_id)
+        positions = self.positions()
         physical = {pid: _as_int((row or {}).get("kernelPhysicalQty")) for pid, row in positions.items()}
         assigned = {
             "morning": _assigned_by_event(token, campaign_id, morning_id),
