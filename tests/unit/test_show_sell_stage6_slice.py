@@ -92,17 +92,18 @@ class TestPlanShape:
         # while scheduled, signups only before the event closes, worked minutes only once it is open,
         # and approval refuses a pool with no confirmed participant (SPLIT-03).  An event in the past
         # can never reach FINALIZED, which is what a slice with past events discovered live.
-        assert set(events) == {"morning", "afternoon"}
         assert events["morning"]["start"] == c.iso(minutes=9)
-        assert events["morning"]["end"] == c.iso(minutes=17)
-        assert events["afternoon"]["start"] == c.iso(minutes=17)
-        assert events["afternoon"]["end"] == c.iso(minutes=26)
+        assert events["morning"]["end"] == c.iso(minutes=15)
+        assert events["afternoon"]["start"] == c.iso(minutes=25)
+        assert events["afternoon"]["end"] == c.iso(minutes=33)
         # Morning closes while Afternoon still runs: that ordering is the four-box oracle.
         assert events["morning"]["end"] < events["afternoon"]["end"]
         # Four boxes, three to each event, and the events do not run at the same instant: ALLOC-04 warns
         # about the over-assignment rather than blocking it, and ALLOC-06 reduces the later one to two.
         assert plan["receipts"]["lines"][0]["quantity"] == 4
-        assert sum(row["quantity"] for row in plan["allocations"] if row["product"] == "caramel") == 6
+        # Three events hold three boxes of caramel each against four boxes on the shelf: every pair of
+        # them is ALLOC-04's four-box shape, and the sum is the overage the position row reports.
+        assert sum(row["quantity"] for row in plan["allocations"] if row["product"] == "caramel") == 9
         assert events["morning"]["end"] <= events["afternoon"]["start"]
         allocated = {(row["product"], row["event"]) for row in plan["allocations"]}
         assert ("caramel", "morning") in allocated and ("caramel", "afternoon") in allocated
@@ -116,10 +117,70 @@ class TestPlanShape:
         slotted = {str(row["event"]) for row in plan["slots"]}
         assert worked <= slotted, f"signups on events with no slot: {worked - slotted}"
 
+    def test_the_three_pools_are_the_money_the_cent_oracles_read(self, plan: dict[str, object]) -> None:
+        """6.2.3: $60 divided by worked minutes, $100 over three Scouts, $400 taken in by one event."""
+        prices = {name: entry["priceCents"] for name, entry in plan["catalog"]["products"].items()}
+        pools: dict[str, int] = {}
+        for sale in plan["sales"]:
+            pools[str(sale["event"])] = pools.get(str(sale["event"]), 0) + prices[str(sale["product"])] * int(
+                sale["quantity"]
+            )
+        assert pools == {"morning": 6000, "cents": 10000, "afternoon": 40000}
+        # Unequal worked minutes are what make the time-worked split a check rather than a tautology.
+        morning_minutes = {str(s["profile"]): int(s["minutes"]) for s in plan["signups"] if s["event"] == "morning"}
+        assert morning_minutes == {"avery": 8, "blake": 4}
+
+    def test_the_odd_cent_is_answered_twice_and_moves_between_the_approvals(self, plan: dict[str, object]) -> None:
+        """100 dollars over three Scouts is 3333 each and one cent the Kernel has to place."""
+        shares = {
+            (str(row["event"]), int(row["version"])): {k: int(v) for k, v in row["shares"].items()}
+            for row in plan["expectedShares"]
+        }
+        prices = {name: entry["priceCents"] for name, entry in plan["catalog"]["products"].items()}
+        pools: dict[str, int] = {}
+        for sale in plan["sales"]:
+            pools[str(sale["event"])] = pools.get(str(sale["event"]), 0) + prices[str(sale["product"])] * int(
+                sale["quantity"]
+            )
+        for (event, _version), row in shares.items():
+            assert sum(row.values()) == pools[event], f"{event} v{_version}: shares must add to the pool"
+        first, second = shares[("cents", 1)], shares[("cents", 2)]
+        assert sorted(first) == sorted(second) == ["avery", "blake", "charlie"]
+        assert sorted(first.values()) == sorted(second.values()) == [3333, 3333, 3334]
+        # The cent moves: exactly one Scout holds it in each answer, and it is not the same Scout twice.
+        assert [p for p, v in first.items() if v == 3334] == [str(plan["rounding"][0]["profile"])]
+        assert [p for p, v in second.items() if v == 3334] == [str(plan["rounding"][1]["profile"])]
+        assert str(plan["rounding"][0]["profile"]) != str(plan["rounding"][1]["profile"])
+
+    def test_three_events_run_one_after_another_and_every_sold_product_is_assigned(
+        self, plan: dict[str, object]
+    ) -> None:
+        events = plan["events"]
+        assert set(events) == {"morning", "cents", "afternoon"}
+        ordered = sorted(events.values(), key=lambda e: str(e["start"]))
+        for earlier, later in zip(ordered, ordered[1:], strict=False):
+            assert str(earlier["end"]) <= str(later["start"]), "overlapping windows turn ALLOC-04 into a refusal"
+        allocated = {(str(row["product"]), str(row["event"])): int(row["quantity"]) for row in plan["allocations"]}
+        prices = {name: entry["priceCents"] for name, entry in plan["catalog"]["products"].items()}
+        sold: dict[tuple[str, str], int] = {}
+        for sale in plan["sales"]:
+            key = (str(sale["product"]), str(sale["event"]))
+            sold[key] = sold.get(key, 0) + int(sale["quantity"])
+        for key, quantity in sold.items():
+            assert key in allocated and allocated[key] >= quantity, f"{key}: the desk refuses a line with no allocation"
+        receipts = {str(row["product"]): int(row["quantity"]) for row in plan["receipts"]["lines"]}
+        assigned: dict[str, int] = {}
+        for (product, _event), quantity in allocated.items():
+            assigned[product] = assigned.get(product, 0) + quantity
+        assert receipts["caramel"] == 4 and assigned["caramel"] == 9, "the four-box pair is the point of the caramel"
+
     def test_finalization_states_include_the_reopen_the_golden_path_walks(self, plan: dict[str, object]) -> None:
         states = {row["event"]: row["sequence"] for row in plan["finalizationStates"]}
-        assert states["morning"] == ["FINALIZED", "REOPENED", "FINALIZED"]
-        assert states["afternoon"] == ["FINALIZED"]
+        # The reopening sits where the cent moves: the Cents event is answered, reopened, and answered
+        # again with the odd cent on a different Scout.
+        assert states["cents"] == ["FINALIZED", "REOPENED", "FINALIZED"]
+        assert states["morning"] == ["FINALIZED"] and states["afternoon"] == ["FINALIZED"]
+        assert {str(row["event"]) for row in plan["corrections"]} == {"cents"}
 
 
 class TestAttemptUniqueness:
