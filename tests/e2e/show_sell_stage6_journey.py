@@ -1381,6 +1381,24 @@ class Journey:
                 events.open_event(event_id)
                 events.open_tab("tab-finalization")
                 if want == "FINALIZED":
+                    # The panel's approval is computed over three drafts — counted cash, the return counts,
+                    # and who holds the rounding cents — so all three are answered before the walk asks
+                    # whether approval is offered.  Asking first reads a blocker that the walk itself caused
+                    # by leaving a draft blank; the blockers the panel names after a full answer are the
+                    # product's answer, and those are the finding.
+                    typed = self._confirm_cash_counted(page)
+                    returned = self._answer_returns(page)
+                    rounding = self._answer_rounding(
+                        page, event_name, _as_int(len([w for w in state["sequence"][:sequence] if w == "FINALIZED"]))
+                    )
+                    self.record(
+                        "finalization.answers",
+                        event=event_name,
+                        countedCashCents=typed,
+                        returnsAnswered=returned,
+                        roundingAnswered=rounding,
+                    )
+                    since = self.sessions.mark()
                     if not page.get_by_test_id("finalize-event").is_enabled():
                         # The panel refuses the approval and names why; the blockers are the finding.
                         raise JourneyError(
@@ -1388,21 +1406,9 @@ class Journey:
                             f"issues {page.get_by_test_id('finalization-issues').all_inner_texts()}, "
                             f"notes {page.get_by_test_id('finalization-stale-note').all_inner_texts() + page.get_by_test_id('finalization-picture-stale-note').all_inner_texts()}, "
                             f"preview {observed.get('preview')}, "
-                            f"unassigned {page.get_by_test_id('finalization-unassigned').all_inner_texts()}"
+                            f"unassigned {page.get_by_test_id('finalization-unassigned').all_inner_texts()}, "
+                            f"roundingRemaining {page.get_by_test_id('rounding-remaining').all_inner_texts()}"
                         )
-                    # The panel computes an answer from three drafts and refuses to send anything while one
-                    # of them is unusable (plans.problem), and the button stays enabled while it does: cash
-                    # counted is required, so the walk types the figure the panel itself named and reads it
-                    # back, rather than clicking a button that answers nothing.
-                    typed = self._confirm_cash_counted(page)
-                    returned = self._answer_returns(page)
-                    self.record(
-                        "finalization.answers", event=event_name, countedCashCents=typed, returnsAnswered=returned
-                    )
-                    since = self.sessions.mark()
-                    self._answer_rounding(
-                        page, event_name, _as_int(len([w for w in state["sequence"][:sequence] if w == "FINALIZED"]))
-                    )
                     events.finalize()
                 elif want == "REOPENED":
                     events.reopen()
@@ -1648,7 +1654,25 @@ class Journey:
             )
             page.get_by_test_id(str(test_id)).fill(str(cents))
             typed[str(test_id)] = _as_int(page.get_by_test_id(str(test_id)).input_value())
-        self.record("rounding.typed", event=event_name, version=version, typed=typed)
+        # The card keeps the answer as a draft until somebody says so, and the approval reads the saved
+        # draft: an unclicked Save leaves the cent unassigned and the panel says exactly that.
+        save = page.get_by_test_id("save-rounding-draft")
+        saved = False
+        if save.count() > 0 and save.is_enabled():
+            save.click()
+            saved = True
+            page.wait_for_timeout(1_200)
+        remaining = page.get_by_test_id("rounding-remaining").all_inner_texts()
+        unassigned = page.get_by_test_id("finalization-unassigned").all_inner_texts()
+        self.record(
+            "rounding.typed",
+            event=event_name,
+            version=version,
+            typed=typed,
+            saved=saved,
+            remaining=remaining,
+            unassigned=unassigned,
+        )
         return typed
 
     def _assert_shares(self, event_name: str, event_id: str) -> dict[str, Any]:
