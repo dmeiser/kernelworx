@@ -1371,6 +1371,9 @@ class Journey:
                         "finalization.answers", event=event_name, countedCashCents=typed, returnsAnswered=returned
                     )
                     since = self.sessions.mark()
+                    self._answer_rounding(
+                        page, event_name, _as_int(len([w for w in state["sequence"][:sequence] if w == "FINALIZED"]))
+                    )
                     events.finalize()
                 elif want == "REOPENED":
                     events.reopen()
@@ -1428,6 +1431,8 @@ class Journey:
                     )
                 # The chip first, because opening the history tab swaps the panel and unmounts it: a
                 # handle taken after that read is a node that no longer exists.
+                if want == "FINALIZED":
+                    self._assert_shares(event_name, event_id)
                 chip = _chip_text(page)
                 versions: list[str] = []
                 with contextlib.suppress(Exception):
@@ -1577,6 +1582,109 @@ class Journey:
         }
         if moved:
             raise JourneyError(f"Scout custody moved somewhere it must not: {moved} (declared, observed)")
+
+    def _answer_rounding(self, page: Page, event_name: str, version: int) -> dict[str, int]:
+        """Type the Kernel's answer to the cent the split cannot place.
+
+        A three-way split of $100 is 3333 cents each with one cent standing over, and the approval is not
+        complete until somebody says who holds that cent.  The plan names the Scout for each approval of
+        the event, which is how the reopening's answer — the cent on a different Scout — is a different
+        answer rather than the same one retyped.
+        """
+        declared = [
+            entry
+            for entry in self.plan.get("rounding", [])
+            if str(entry["event"]) == event_name and int(entry["version"]) == version
+        ]
+        if not declared:
+            return {}
+        fields = page.locator("[data-testid^='rounding-cents-']").evaluate_all(
+            "els => els.map(el => el.getAttribute('data-testid'))"
+        )
+        if not fields:
+            raise JourneyError(
+                f"{event_name} v{version} leaves {page.get_by_test_id('finalization-unassigned').all_inner_texts()} "
+                f"unassigned, and the rounding card drew no cents fields to assign it with: {self.plan['rounding']}"
+            )
+        typed: dict[str, int] = {}
+        for test_id in fields:
+            suffix = str(test_id).removeprefix("rounding-cents-").split("#")[-1]
+            cents = next(
+                (
+                    int(entry["cents"])
+                    for entry in declared
+                    if str(self._ids[f"profile.{entry['profile']}"]).split("#")[-1] == suffix
+                ),
+                0,
+            )
+            page.get_by_test_id(str(test_id)).fill(str(cents))
+            typed[str(test_id)] = _as_int(page.get_by_test_id(str(test_id)).input_value())
+        self.record("rounding.typed", event=event_name, version=version, typed=typed)
+        return typed
+
+    def _assert_shares(self, event_name: str, event_id: str) -> dict[str, Any]:
+        """Read the credit rows the newest approved version wrote, and hold them to the plan's cents."""
+        rows = _finalizations(self.sessions.token("alex"), event_id)
+        approved = [row for row in rows if str(row.get("status")) == "APPROVED"]
+        if not approved:
+            raise JourneyError(f"{event_name} answers no APPROVED finalization to read credits from: {rows}")
+        version = approved[-1]
+        version_number = _as_int(version.get("versionNumber"))
+        credits = list(
+            (
+                (
+                    api.gql(
+                        self.sessions.token("alex"),
+                        _CREDITS,
+                        {"showAndSellId": event_id, "finalizationId": str(version.get("finalizationId"))},
+                    ).get("showAndSellFinalizationCredits")
+                    or {}
+                ).get("items")
+            )
+            or []
+        )
+        observed = {
+            str(row.get("profileId")).split("#")[-1]: {
+                "base": _as_int(row.get("baseAmountCents")),
+                "rounding": _as_int(row.get("roundingCreditCents")),
+                "amount": _as_int(row.get("amountCents")),
+            }
+            for row in credits
+        }
+        want = next(
+            (
+                row
+                for row in self.plan.get("expectedShares", [])
+                if str(row["event"]) == event_name and int(row["version"]) == version_number
+            ),
+            None,
+        )
+        self.record(
+            "shares",
+            event=event_name,
+            version=version_number,
+            credits=observed,
+            expected=dict((want or {}).get("shares") or {}),
+        )
+        if want is None:
+            return observed
+        expected = {
+            str(self._ids[f"profile.{profile}"]).split("#")[-1]: int(cents)
+            for profile, cents in dict(want["shares"]).items()
+        }
+        wrong = {
+            p: (expected[p], observed.get(p, {}).get("amount"))
+            for p in expected
+            if observed.get(p, {}).get("amount") != expected[p]
+        }
+        if wrong:
+            raise JourneyError(
+                f"{event_name} v{version_number} credits the wrong cents (expected, observed): {wrong}; "
+                f"the version's rows are {observed}"
+            )
+        if sum(observed.values() and [row["amount"] for row in observed.values()]) != sum(expected.values()):
+            raise JourneyError(f"{event_name} v{version_number}: the rows and the plan do not add to the same pool")
+        return observed
 
     def step_outsider(self) -> None:
         """Try the administrative reads of this Unit's event as an identity that owns a different Unit.
@@ -2100,6 +2208,14 @@ query Sales($showAndSellId: ID!) {
       paymentMethodSnapshot { methodCode displayName otherDetails }
       lineItems { lineItemId productId productNameSnapshot unitPriceCentsSnapshot immediateQty weOweQty }
     }
+  }
+}
+"""
+
+_CREDITS = """
+query Credits($showAndSellId: ID!, $finalizationId: ID!) {
+  showAndSellFinalizationCredits(showAndSellId: $showAndSellId, finalizationId: $finalizationId, page: {limit: 50}) {
+    items { allocationId finalizationId versionNumber profileId actualMinutes baseAmountCents roundingCreditCents amountCents }
   }
 }
 """

@@ -235,25 +235,34 @@ def slice_plan(clock: stage3.ScenarioClock) -> dict[str, Any]:
                 "ref": "event.morning",
                 "location": _suffixed("Kroger on Monroe", data_id),
                 "start": clock.iso(minutes=9),
-                "end": clock.iso(minutes=17),
+                "end": clock.iso(minutes=15),
                 "status": "ENDED",
             },
             "afternoon": {
                 "ref": "event.afternoon",
-                # A place-name of its own: the walk binds each event ref by the location it typed, and two
-                # events under one name would collapse to a single id — which is exactly what the two-event
-                # slice did the first time it ran.
+                # The $400 whole-event pool (6.2.3): every cent the event took in is the pool its shares
+                # are computed from, and one Scout worked it, so the whole pool lands on that Scout.
                 "location": _suffixed("Kroger on Elm", data_id),
-                # Starts as Morning ends: adjacency is not overlap, and an overlap here would hard-block
-                # the second event's three boxes instead of warning about them (ALLOC-04).
-                "start": clock.iso(minutes=17),
-                "end": clock.iso(minutes=26),
+                "start": clock.iso(minutes=25),
+                "end": clock.iso(minutes=33),
+                "status": "ENDED",
+            },
+            "cents": {
+                "ref": "event.cents",
+                # The $100 over three Scouts (6.2.3): three shares of 3333 cents and one cent left over,
+                # which the Kernel assigns — to Avery the first time, to Blake after the reopening.
+                "location": _suffixed("Library on Main", data_id),
+                # Starts after Morning ends: an overlap would turn the four-box assignment into a refusal
+                # rather than a warning (ALLOC-04).
+                "start": clock.iso(minutes=16),
+                "end": clock.iso(minutes=24),
                 "status": "ENDED",
             },
         },
         # One shift per event, sized for the Scouts the slice puts on it.
         "slots": [
             {"event": "morning", "label": "Morning shift", "capacity": 2},
+            {"event": "cents", "label": "Counter shift", "capacity": 3},
             {"event": "afternoon", "label": "Afternoon shift", "capacity": 1},
         ],
         "allocations": [
@@ -262,36 +271,59 @@ def slice_plan(clock: stage3.ScenarioClock) -> dict[str, Any]:
             # 3 + 3 against four boxes: allowed because the two events do not run at the same instant
             # (ALLOC-04 warns, it does not block), and the shape ALLOC-06 reduces.
             {"product": "caramel", "event": "morning", "quantity": 3},
+            {"product": "caramel", "event": "cents", "quantity": 3},
             {"product": "caramel", "event": "afternoon", "quantity": 3},
+            {"product": "butter", "event": "cents", "quantity": 2},
             # A sale cannot sell what the event was not given: the desk refuses a line whose product has no
             # allocation on that event, so every product the slice sells somewhere is assigned there.
-            {"product": "chocolate", "event": "afternoon", "quantity": 4},
-            {"product": "butter", "event": "afternoon", "quantity": 6},
+            {"product": "chocolate", "event": "afternoon", "quantity": 8},
+            {"product": "butter", "event": "afternoon", "quantity": 10},
         ],
         # Two Scouts work Morning and one works Afternoon, which is what a pool needs before it can be
         # split at all: an event with sales and no confirmed participant cannot be finalized.
         "signups": [
+            # Unequal minutes on Morning: 8 and 4 under the time-worked split is the $60 divided 4000/2000,
+            # which is what makes that oracle a check rather than a tautology.
             {"event": "morning", "profile": "avery", "capacity": 1, "minutes": 8},
-            {"event": "morning", "profile": "blake", "capacity": 1, "minutes": 8},
+            {"event": "morning", "profile": "blake", "capacity": 1, "minutes": 4},
+            {"event": "cents", "profile": "avery", "capacity": 1, "minutes": 6},
+            {"event": "cents", "profile": "blake", "capacity": 1, "minutes": 6},
+            {"event": "cents", "profile": "charlie", "capacity": 1, "minutes": 6},
             # Charlie, not Avery: one Scout taking a second slot on a second event while the first signup is
             # still on the screen the take is sent from is refused as a moved signup, so each event gets a
             # Scout whose roster entry this walk has not just written.
             {"event": "afternoon", "profile": "charlie", "capacity": 1, "minutes": 8},
         ],
         "sales": [
-            # One immediate cash sale, one We Owe line, one split: the cash and We Owe ledgers the
-            # finalization and reopening steps count.
+            # Morning: the $60 the time-worked split divides.  Cents: 6000 + 4000 = $100 over three Scouts.
+            # Afternoon: 8 chocolate and 10 butter, $400 taken in by one event, which is the whole pool.
             {"buyer": "nora", "event": "morning", "product": "caramel", "quantity": 2, "payment": "cash"},
-            {"buyer": "quinn", "event": "afternoon", "product": "chocolate", "quantity": 1, "payment": "council"},
-            {"buyer": "sam", "event": "afternoon", "product": "butter", "quantity": 2, "payment": "split"},
+            {"buyer": "quinn", "event": "cents", "product": "caramel", "quantity": 2, "payment": "council"},
+            {"buyer": "sam", "event": "cents", "product": "butter", "quantity": 2, "payment": "split"},
+            {"buyer": "quinn", "event": "afternoon", "product": "chocolate", "quantity": 8, "payment": "council"},
+            {"buyer": "sam", "event": "afternoon", "product": "butter", "quantity": 10, "payment": "split"},
+        ],
+        # The cent the three-way split cannot place.  The Kernel answers it — to Avery for the first
+        # approval of the Cents event, and to Blake once the event has been reopened and answered again.
+        "rounding": [
+            {"event": "cents", "version": 1, "profile": "avery", "cents": 1},
+            {"event": "cents", "version": 2, "profile": "blake", "cents": 1},
+        ],
+        # What each approved version must credit, in cents: the shares are read from the version, not
+        # from the screen's arithmetic.
+        "expectedShares": [
+            {"event": "morning", "version": 1, "shares": {"avery": 4000, "blake": 2000}},
+            {"event": "cents", "version": 1, "shares": {"avery": 3334, "blake": 3333, "charlie": 3333}},
+            {"event": "cents", "version": 2, "shares": {"avery": 3333, "blake": 3334, "charlie": 3333}},
+            {"event": "afternoon", "version": 1, "shares": {"devon": 40000}},
         ],
         # The correction the golden path walks sits between the reopen and the re-finalization: the buyer's
         # name was written wrong at the table, and a correction fixes the record without touching a cent —
         # the same sale id, a new revision, the same total.
         "corrections": [
             {
-                "event": "morning",
-                "buyer": "nora",
+                "event": "cents",
+                "buyer": "quinn",
                 "name": "Nora Cash (re-counted at the table)",
                 # A correction has to say why: the whole previous revision is archived, and the reason is
                 # the only thing that distinguishes a fix from a rewrite after the fact.
@@ -299,7 +331,11 @@ def slice_plan(clock: stage3.ScenarioClock) -> dict[str, Any]:
             },
         ],
         "finalizationStates": [
-            {"event": "morning", "sequence": ["FINALIZED", "REOPENED", "FINALIZED"]},
+            # Morning closes once: its $60 is divided by worked minutes and nothing needs correcting.
+            # The Cents event carries the reopening, because the cent moving to a different Scout is the
+            # re-finalization's answer.
+            {"event": "morning", "sequence": ["FINALIZED"]},
+            {"event": "cents", "sequence": ["FINALIZED", "REOPENED", "FINALIZED"]},
             {"event": "afternoon", "sequence": ["FINALIZED"]},
         ],
     }
