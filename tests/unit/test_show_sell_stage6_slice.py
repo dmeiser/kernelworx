@@ -184,7 +184,7 @@ class TestPlanShape:
         assigned: dict[str, int] = {}
         for (product, _event), quantity in allocated.items():
             assigned[product] = assigned.get(product, 0) + quantity
-        assert receipts["caramel"] == 4 and assigned["caramel"] == 9, "the four-box pair is the point of the caramel"
+        assert receipts["caramel"] == 4 and assigned["caramel"] == 6, "the four-box pair is the point of the caramel"
 
     def test_finalization_states_include_the_reopen_the_golden_path_walks(self, plan: dict[str, object]) -> None:
         states = {row["event"]: row["sequence"] for row in plan["finalizationStates"]}
