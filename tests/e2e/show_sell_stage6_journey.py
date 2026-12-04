@@ -776,7 +776,7 @@ class Journey:
             events.set_event_field("event-end-input", _datetime_local(str(spec["end"]), self.unit_timezone))
             want_split = str(spec.get("splitMethod") or "")
             shown_split = self._choose_split(page, want_split) if want_split else ""
-            if want_split and want_split.lower() not in shown_split.lower():
+            if want_split and shown_split.strip() != _SPLIT_LABELS[want_split]:
                 raise JourneyError(
                     f"{name} was asked to split by {want_split} and the dialog shows {shown_split!r}; "
                     f"the helper line says {page.get_by_test_id('event-split-select').all_inner_texts()}"
@@ -813,9 +813,8 @@ class Journey:
         Reading the control back matters: an event that silently inherits the Unit's default divides
         the pool equally no matter how many minutes anybody worked.
         """
-        labels = {"EQUAL": "Split equally", "TIME_WORKED": "Split by worked time"}
         page.locator("[data-testid='event-split-select'] .MuiSelect-select").click()
-        page.get_by_role("option", name=labels.get(method, method), exact=True).click()
+        page.get_by_role("option", name=_SPLIT_LABELS[method], exact=True).click()
         page.wait_for_timeout(400)
         return page.locator("[data-testid='event-split-select'] .MuiSelect-select").inner_text()
 
@@ -2241,6 +2240,8 @@ query Sales($showAndSellId: ID!) {
   }
 }
 """
+
+_SPLIT_LABELS = {"EQUAL": "Split equally", "TIME_WORKED": "Split by worked time"}
 
 _CREDITS = """
 query Credits($showAndSellId: ID!, $finalizationId: ID!) {
