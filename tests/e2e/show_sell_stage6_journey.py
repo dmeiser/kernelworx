@@ -970,6 +970,15 @@ class Journey:
         events.open_event(event_id)
         since = self.sessions.mark()
         events.open_tab("tab-signups")
+        # Three events run one after another now, so an event can still be scheduled when the walk reaches
+        # its board: the wait is per event, measured against that event's own startAt, and the screen is
+        # re-mounted afterwards the way a user returning to a started event re-mounts it.
+        if str(self.event_detail(str(spec["ref"])).get("status") or "") == "SCHEDULED":
+            started_state, started_reads = self._wait_for_open_event(str(spec["ref"]))
+            self.record("work.status", event=event_name, status=started_state, reads=started_reads)
+            events.goto_events(self._ids["unit"], self._ids["unit-campaign"])
+            events.open_event(event_id)
+            events.open_tab("tab-signups")
         # The board keys a row slotId#profileId, and the profile half arrives in whichever spelling the
         # read that filled the board used.  Read the rows the board actually drew and join on the bare id.
         # The board writes minutes for an event that is open or closed, never one still scheduled.  The
