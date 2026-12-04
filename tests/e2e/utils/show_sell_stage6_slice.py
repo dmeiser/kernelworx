@@ -320,7 +320,10 @@ def slice_plan(clock: stage3.ScenarioClock) -> dict[str, Any]:
             {"event": "morning", "version": 1, "shares": {"avery": 3750, "blake": 2250}},
             {"event": "cents", "version": 1, "shares": {"avery": 3334, "blake": 3333, "charlie": 3333}},
             {"event": "cents", "version": 2, "shares": {"avery": 3333, "blake": 3334, "charlie": 3333}},
-            {"event": "afternoon", "version": 1, "shares": {"devon": 40000}},
+            # Charlie works the Afternoon event alone, so the whole-event pool is one row of 40000.
+            # The name has to be a Scout this event actually signed up: a share aimed at a Scout who never
+            # took a slot is the plan contradicting itself, and the credit rows answer honestly.
+            {"event": "afternoon", "version": 1, "shares": {"charlie": 40000}},
         ],
         # The correction the golden path walks sits between the reopen and the re-finalization: the buyer's
         # name was written wrong at the table, and a correction fixes the record without touching a cent —
