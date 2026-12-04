@@ -333,9 +333,7 @@ class TestSmokeProbes:
 class TestEnvGeneration:
     """The env files are written by the sanctioned script and never by this module."""
 
-    def install_fake_run(
-        self, monkeypatch: pytest.MonkeyPatch, codes: list[int], stderr: str = ""
-    ) -> list[list[str]]:
+    def install_fake_run(self, monkeypatch: pytest.MonkeyPatch, codes: list[int], stderr: str = "") -> list[list[str]]:
         calls: list[list[str]] = []
 
         def fake_run(argv: list[str], **kwargs: Any) -> subprocess.CompletedProcess[str]:

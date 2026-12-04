@@ -1143,7 +1143,7 @@ class Journey:
             for row in rows:
                 key = named.get(str(row.get("buyerName")))
                 if key:
-                    self.bind(f"sale.{key}", str(row.get("saleId")), version=_as_int(row.get("revision")))
+                    self.bind(f"sale.{name}.{key}", str(row.get("saleId")), version=_as_int(row.get("revision")))
 
         self.record("stock.afterSales", positions=self.positions())
 

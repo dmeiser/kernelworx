@@ -687,6 +687,8 @@ def create_show_and_sells_table_schema() -> dict[str, Any]:
         in table order: accounts, catalogs, profiles, campaigns, orders,
         shares, invites, shared_campaigns, units, unit_campaigns.
     """
+
+
 def get_all_table_schemas() -> list[dict[str, Any]]:
     """
     Get all table schemas as a list.
