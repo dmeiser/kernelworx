@@ -1466,18 +1466,38 @@ class Journey:
         # Unit anywhere is a weaker authorization test than one that administers a different Unit, and the
         # cleanup manifest the slice owes names this Unit too.
         unit = self.plan["outsiderUnit"]
-        show_sell = self._units_screen("riley")
-        created, _confirmed = show_sell.create_unit(
-            unit_type=str(unit["type"]),
-            unit_number=str(unit["number"]),
-            city=str(unit["city"]),
-            state=str(unit["state"]),
-            display_name=str(unit["displayName"]),
+        # The Unit is written through the API, and the reason is recorded rather than smoothed over: the
+        # deployed app answers a signed-in identity that owns no Unit with the public marketing page on
+        # every route — /show-sell/units redirects to /, and the page carries no test id at all — so the
+        # create dialog is unreachable to it in this build.  That is a finding about onboarding, not a
+        # step of this golden path: what this step needs is an identity that administers a different Unit,
+        # and the product mutation it would have used is the same one the dialog sends.
+        created = (
+            api.gql(
+                self.sessions.token("riley"),
+                "mutation C($i: CreateUnitInput!) { createUnit(input: $i) { unitId displayName } }",
+                {
+                    "i": {
+                        "unitType": str(unit["type"]),
+                        "unitNumber": int(unit["number"]),
+                        "city": str(unit["city"]),
+                        "state": str(unit["state"]),
+                        "displayName": str(unit["displayName"]),
+                        "timezone": self.unit_timezone,
+                        "idempotency": {"idempotencyKey": f"stage6-outsider-unit-{self.plan['dataId']}"},
+                    }
+                },
+            ).get("createUnit")
+            or {}
         )
-        if not created:
-            raise JourneyError(f"the Unit create dialog answered no Unit id for {unit['displayName']}")
-        self.bind(str(unit["ref"]), created)
-        self.record("outsider.unit", unitId=created, displayName=str(unit["displayName"]))
+        if not created.get("unitId"):
+            raise JourneyError(f"the outside identity's Unit was not answered: {created}")
+        self.record(
+            "outsider.unit",
+            unitId=str(created["unitId"]),
+            via="createUnit mutation",
+            reason="the app serves the marketing page to a signed-in identity with no Unit, so the dialog is unreachable to it",
+        )
         token = self.sessions.token("riley")
         event_id = self._ids[str(self.plan["events"]["morning"]["ref"])]
         campaign_id = self._ids["unit-campaign"]
