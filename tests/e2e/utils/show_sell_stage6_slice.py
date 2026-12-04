@@ -380,6 +380,15 @@ def idempotency_keys(plan: Mapping[str, Any], clock: stage3.ScenarioClock) -> tu
     return tuple(dict.fromkeys(keys))
 
 
+def _sale_ref(sale: Mapping[str, Any]) -> str:
+    """One sale's ref: buyer *and* event.
+
+    A buyer can buy at two events, and those are two rows in the ledger.  Keying the ref by buyer alone
+    asks the manifest to bind one ref to two ids, which is exactly what it refuses.
+    """
+    return f"sale.{sale['event']}.{sale['buyer']}"
+
+
 def _key(lane: str, op: str, step: str = "") -> str:
     """One write's idempotency key: ``stage6-<lane>-<op>[-<step>]``.
 
@@ -512,7 +521,7 @@ def _sweep_tokens(plan: Mapping[str, Any], manifest: IdVersionManifest, keys: Se
     ]
     tokens += [f"profile={manifest.bound(ref['ref'])}" for ref in plan["profiles"].values()]
     tokens += [f"campaign={manifest.bound(ref['ref'])}" for ref in plan["campaigns"].values()]
-    tokens += [f"order={manifest.bound('sale.' + sale['buyer'])}" for sale in plan["sales"]]
+    tokens += [f"order={manifest.bound(_sale_ref(sale))}" for sale in plan["sales"]]
     tokens += [f"idem={key}" for key in keys]
     return tuple(dict.fromkeys(tokens))
 

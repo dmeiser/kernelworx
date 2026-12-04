@@ -226,9 +226,9 @@ def test_a_record_of_something_that_did_not_happen_is_refused() -> None:
 
     unknown_source = dict(_record(source=sm.WE_OWE_SOURCE_EXTERNAL))
     unknown_source[sm.FULFILLMENT_SOURCE_ATTRIBUTE] = "SCOUT_CUSTODY"
-    assert any(
-        "must be one of" in line for line in sm.we_owe_fulfillment_invariant_violations(unknown_source)
-    ), "a row naming a source the vocabulary does not carry is a violation, not a record"
+    assert any("must be one of" in line for line in sm.we_owe_fulfillment_invariant_violations(unknown_source)), (
+        "a row naming a source the vocabulary does not carry is a violation, not a record"
+    )
 
     mutable = dict(_record(source=sm.WE_OWE_SOURCE_EXTERNAL))
     mutable[sm.VERSION_ATTRIBUTE] = 1
@@ -315,9 +315,9 @@ def test_a_reservation_target_cannot_promise_more_than_is_owed_or_unassigned() -
 
     cancelled_closed = _owe(quantity=2, cancelled=2)
     assert (
-        pytest.raises(AppError, lambda: sm.we_owe_reservation_targets(cancelled_closed, 0, unassigned_qty=9)).value.details[
-            "subcode"
-        ]
+        pytest.raises(
+            AppError, lambda: sm.we_owe_reservation_targets(cancelled_closed, 0, unassigned_qty=9)
+        ).value.details["subcode"]
         == sm.WE_OWE_OBLIGATION_CLOSED
     )
 
@@ -581,6 +581,8 @@ def test_a_missing_obligation_on_the_replay_loader_is_an_internal_fault(show_and
         sm.load_we_owe_or_internal(EVENT, "00000000-0000-4000-8000-000000000000")
     assert raised.value.error_code == ErrorCode.INTERNAL_ERROR
     assert "could not be loaded" in raised.value.message
+
+
 def test_a_kernel_fulfillment_that_names_no_movement_is_refused_before_it_is_built() -> None:
     """§5.15: the builder refuses a record that cannot be read as an audit trail.
 
@@ -608,11 +610,28 @@ def test_a_discovery_row_with_no_partition_or_one_the_base_table_cannot_read_is_
 
     candidates = [
         # No partition id at all: nothing to address, so it is skipped.
-        {"pk": "SHOW_AND_SELL#event-1", "sk": f"WE_OWE#{obligation_id}", "entityType": sm.WE_OWE_ENTITY_TYPE, "weOweId": obligation_id},
+        {
+            "pk": "SHOW_AND_SELL#event-1",
+            "sk": f"WE_OWE#{obligation_id}",
+            "entityType": sm.WE_OWE_ENTITY_TYPE,
+            "weOweId": obligation_id,
+        },
         # Carries a partition id, but the base table has no such row: it falls through.
-        {"pk": "SHOW_AND_SELL#event-2", "sk": f"WE_OWE#{obligation_id}", "entityType": sm.WE_OWE_ENTITY_TYPE, "showAndSellId": "event-2", "weOweId": obligation_id},
+        {
+            "pk": "SHOW_AND_SELL#event-2",
+            "sk": f"WE_OWE#{obligation_id}",
+            "entityType": sm.WE_OWE_ENTITY_TYPE,
+            "showAndSellId": "event-2",
+            "weOweId": obligation_id,
+        },
         # The real candidate: the base table reads it back.
-        {"pk": "SHOW_AND_SELL#event-1", "sk": f"WE_OWE#{obligation_id}", "entityType": sm.WE_OWE_ENTITY_TYPE, "showAndSellId": EVENT, "weOweId": obligation_id},
+        {
+            "pk": "SHOW_AND_SELL#event-1",
+            "sk": f"WE_OWE#{obligation_id}",
+            "entityType": sm.WE_OWE_ENTITY_TYPE,
+            "showAndSellId": EVENT,
+            "weOweId": obligation_id,
+        },
     ]
 
     def fake_query(table: Any, kwargs: Any) -> Any:
@@ -636,7 +655,13 @@ def test_a_discovery_read_that_finds_no_readable_row_answers_none(
     show_and_sells_table.put_item(Item=obligation)
 
     candidates = [
-        {"pk": "SHOW_AND_SELL#event-2", "sk": f"WE_OWE#{obligation_id}", "entityType": sm.WE_OWE_ENTITY_TYPE, "showAndSellId": "event-2", "weOweId": obligation_id},
+        {
+            "pk": "SHOW_AND_SELL#event-2",
+            "sk": f"WE_OWE#{obligation_id}",
+            "entityType": sm.WE_OWE_ENTITY_TYPE,
+            "showAndSellId": "event-2",
+            "weOweId": obligation_id,
+        },
     ]
 
     monkeypatch.setattr(sm, "query_all_items", lambda table, kwargs: list(candidates))

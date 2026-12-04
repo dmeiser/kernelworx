@@ -317,8 +317,9 @@ def test_an_event_with_no_sales_answers_an_empty_page_rather_than_an_error(world
         assert page["pageInfo"] == {"endCursor": None, "hasNextPage": False}
 
     _sold(world, key="sale-1")
-    assert_is_error(_sales(event_id="SSE#never-created"), "NOT_FOUND"), (
-        "an event that was never created is not an event that sold nothing"
+    (
+        assert_is_error(_sales(event_id="SSE#never-created"), "NOT_FOUND"),
+        ("an event that was never created is not an event that sold nothing"),
     )
 
 
@@ -347,15 +348,22 @@ def test_the_sale_read_is_the_events_own_history_and_no_other_caller_reaches_it(
     assert_is_error(_sales("Avery", event_id="SSE#never-created"), "NOT_FOUND")
     assert_is_error(_sales("Avery", event_id="   "), "INVALID_INPUT")
 
-    assert_is_error(_sales("Avery", event_id="uc-crew-529-spring-2027"), "NOT_FOUND"), (
-        "a campaign id is not an event id; the event read is refused rather than answered"
+    (
+        assert_is_error(_sales("Avery", event_id="uc-crew-529-spring-2027"), "NOT_FOUND"),
+        ("a campaign id is not an event id; the event read is refused rather than answered"),
     )
 
 
 def test_the_buyers_contact_detail_travels_on_the_sale_and_nowhere_else(world: Dict[str, Any]) -> None:
     """SEC-04: the sale carries the snapshot; the obligation a We Owe list shows carries the name."""
     _seed_table(world)
-    _sold(world, lines=[_line(PRODUCT, immediate=1, we_owe=1)], buyerName="Nora N", buyerPhone="303-555-0100", buyerEmail="nora@example.test")
+    _sold(
+        world,
+        lines=[_line(PRODUCT, immediate=1, we_owe=1)],
+        buyerName="Nora N",
+        buyerPhone="303-555-0100",
+        buyerEmail="nora@example.test",
+    )
 
     listed = _ok(_sales())["items"]
     assert [(item["buyerName"], item["buyerPhone"], item["buyerEmail"]) for item in listed] == [
@@ -397,9 +405,15 @@ def test_every_raw_read_finalization_walks_carries_the_version_its_write_conditi
     assert [item["version"] for item in positions] == [2], "the campaign balance moved one version with the sale"
 
     allocations = _ok(
-        _call(EVENT_INVENTORY_ALLOCATIONS_FIELD, "Avery", arguments={"unitCampaignId": CAMPAIGN, "showAndSellId": ACTIVE_EVENT})
+        _call(
+            EVENT_INVENTORY_ALLOCATIONS_FIELD,
+            "Avery",
+            arguments={"unitCampaignId": CAMPAIGN, "showAndSellId": ACTIVE_EVENT},
+        )
     )["items"]
-    assert [item["version"] for item in allocations] == [2], "the sale moved the allocation's sold quantity and its version"
+    assert [item["version"] for item in allocations] == [2], (
+        "the sale moved the allocation's sold quantity and its version"
+    )
 
     obligations = _ok(_call(WE_OWE_OBLIGATIONS_FIELD, "Avery", arguments={"unitCampaignId": CAMPAIGN}))["items"]
     assert [(item["weOweId"], item["version"]) for item in obligations] == [(obligation_id, 1)]

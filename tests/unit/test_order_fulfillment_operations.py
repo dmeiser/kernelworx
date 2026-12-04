@@ -1298,7 +1298,9 @@ def test_the_fulfillment_condition_refuses_a_deleted_order_rather_than_recreatin
         get_dynamodb_client().transact_write_items(TransactItems=[{"Update": update_params}])
 
     assert caught.value.response["Error"]["Code"] in ("TransactionCanceledException", "ConditionalCheckFailedException")
-    assert orders_table.get_item(Key=_order_key()).get("Item") is None, "a failed condition must not recreate the Order row"
+    assert orders_table.get_item(Key=_order_key()).get("Item") is None, (
+        "a failed condition must not recreate the Order row"
+    )
     assert _fulfillment_rows(order_fulfillments_table) == []
     balance = _balance_row(inventory_table)
     assert balance is not None and int(balance["kernelPhysicalQty"]) == 10, "the receipt stands; nothing else moved"

@@ -585,9 +585,7 @@ def test_ss_sm_10_a_reversal_restores_the_source_it_came_from_once(
 # --- last-unit races --------------------------------------------------------------
 
 
-def test_the_race_for_the_last_kernel_moves_the_unit_exactly_once(
-    lane: Dict[str, Any], inventory_table: Any
-) -> None:
+def test_the_race_for_the_last_kernel_moves_the_unit_exactly_once(lane: Dict[str, Any], inventory_table: Any) -> None:
     """Two issues of one Kernel, both planned from one read: one commits, and the loser writes nothing."""
     record_receipt(DOOR_TO_DOOR, BUTTER, 1, key="race-receipt", occurred_at=moment(30))
 
@@ -605,9 +603,7 @@ def test_the_race_for_the_last_kernel_moves_the_unit_exactly_once(
     assert movement_trail_violations(inventory_table, DOOR_TO_DOOR, BUTTER) == []
 
 
-def test_the_race_for_the_last_custody_unit_returns_it_exactly_once(
-    lane: Dict[str, Any], inventory_table: Any
-) -> None:
+def test_the_race_for_the_last_custody_unit_returns_it_exactly_once(lane: Dict[str, Any], inventory_table: Any) -> None:
     """With Scout cannot go negative and a Unit cannot be handed the same Kernel twice."""
     record_receipt(DOOR_TO_DOOR, BUTTER, 1, key="return-race-receipt", occurred_at=moment(32))
     issue_to_scout(DOOR_TO_DOOR, ADMIN, BUTTER, 1, key="return-race-issue", occurred_at=moment(33))
@@ -665,9 +661,7 @@ def test_cleaning_one_lane_leaves_the_canary_lane_and_the_personas_alone(
 
     assert len(ful.fulfillment_rows(canary["orderId"])) == 1, "the canary's fulfillment history survives"
     assert lane_orders(orders_table, [CANARY_CAMPAIGN])[0]["orderId"] == canary["orderId"]
-    canary_markers = [
-        str(row["pk"]) for row in inventory_table.scan()["Items"] if str(row["pk"]).startswith("IDEM#")
-    ]
+    canary_markers = [str(row["pk"]) for row in inventory_table.scan()["Items"] if str(row["pk"]).startswith("IDEM#")]
     assert canary_markers and all(CANARY_CAMPAIGN in pk for pk in canary_markers)
     canary_stock = stock_picture(inventory_table, CANARY_CAMPAIGN, BUTTER)
     assert canary_stock["kernelPhysicalQty"] == 1
@@ -776,9 +770,10 @@ def test_a_second_attempt_runs_the_same_scenario_beside_the_first_and_is_cleaned
     ]
     assert len(survivors) == 2, "the second attempt's replay markers are its own"
     assert catalogs_table.get_item(Key={"catalogId": second.catalog_id}).get("Item") is not None
-    assert unit_campaigns_table.get_item(Key={"pk": f"UNIT_CAMPAIGN#{second.door_to_door}", "sk": "METADATA"}).get(
-        "Item"
-    ) is not None
+    assert (
+        unit_campaigns_table.get_item(Key={"pk": f"UNIT_CAMPAIGN#{second.door_to_door}", "sk": "METADATA"}).get("Item")
+        is not None
+    )
 
 
 # --- origin scope: a Scout Campaign is shared, a lane's demand is not -------------
@@ -840,9 +835,7 @@ def test_a_custody_sale_s_replay_marker_is_removed_by_the_order_it_answers(
     assert len(sold) == 2
 
     sale_markers = [
-        row
-        for row in order_fulfillments_table.scan()["Items"]
-        if "#createOrder#" in str(row.get("pk", ""))
+        row for row in order_fulfillments_table.scan()["Items"] if "#createOrder#" in str(row.get("pk", ""))
     ]
     assert len(sale_markers) == 2, "one marker per arranged sale"
     assert all(mk["resultId"] in sold for mk in sale_markers)
@@ -919,7 +912,9 @@ def test_an_assignment_arranged_for_the_scenario_stays_out_of_the_trail_check(
     picture = stock_picture(inventory_table, COUNCIL_PLANNING, BUTTER)
     assert (picture["assignedOpenQty"], picture["unassignedKernelQty"]) == (4, 4)
     assert movement_trail_violations(inventory_table, COUNCIL_PLANNING, BUTTER) == []
-    assert inv.EVENT_ASSIGN not in {row[inv.MOVEMENT_TYPE_ATTRIBUTE] for row in _movement_rows(inventory_table, COUNCIL_PLANNING)}
+    assert inv.EVENT_ASSIGN not in {
+        row[inv.MOVEMENT_TYPE_ATTRIBUTE] for row in _movement_rows(inventory_table, COUNCIL_PLANNING)
+    }
 
 
 def _ok(payload: Any) -> Dict[str, Any]:
