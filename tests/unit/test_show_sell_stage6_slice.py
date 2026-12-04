@@ -95,10 +95,15 @@ class TestPlanShape:
         assert set(events) == {"morning", "afternoon"}
         assert events["morning"]["start"] == c.iso(minutes=9)
         assert events["morning"]["end"] == c.iso(minutes=17)
-        assert events["afternoon"]["start"] == c.iso(minutes=9)
-        assert events["afternoon"]["end"] == c.iso(minutes=24)
+        assert events["afternoon"]["start"] == c.iso(minutes=17)
+        assert events["afternoon"]["end"] == c.iso(minutes=26)
         # Morning closes while Afternoon still runs: that ordering is the four-box oracle.
         assert events["morning"]["end"] < events["afternoon"]["end"]
+        # Four boxes, three to each event, and the events do not run at the same instant: ALLOC-04 warns
+        # about the over-assignment rather than blocking it, and ALLOC-06 reduces the later one to two.
+        assert plan["receipts"]["lines"][0]["quantity"] == 4
+        assert sum(row["quantity"] for row in plan["allocations"] if row["product"] == "caramel") == 6
+        assert events["morning"]["end"] <= events["afternoon"]["start"]
         allocated = {(row["product"], row["event"]) for row in plan["allocations"]}
         assert ("caramel", "morning") in allocated and ("caramel", "afternoon") in allocated
         # A sale cannot sell what the event was never assigned, and a pool is not awardable without a

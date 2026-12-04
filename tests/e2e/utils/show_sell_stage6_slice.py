@@ -204,7 +204,10 @@ def slice_plan(clock: stage3.ScenarioClock) -> dict[str, Any]:
             # Stock arrives at the Morning/Afternoon location (smoke plan §3.4) before any event exists.
             "location": _suffixed("Kroger on Monroe", data_id),
             "lines": [
-                {"product": "caramel", "quantity": 12, "actor": "alex"},
+                # Four boxes of caramel: ALLOC-04's four-box example, so three boxes assigned to each of
+                # the two events is over the physical count by two, and ALLOC-06's reduction has somewhere
+                # to come from when Morning sells two and is finalized.
+                {"product": "caramel", "quantity": 4, "actor": "alex"},
                 {"product": "butter", "quantity": 20, "actor": "alex"},
                 {"product": "chocolate", "quantity": 8, "actor": "alex"},
             ],
@@ -241,8 +244,10 @@ def slice_plan(clock: stage3.ScenarioClock) -> dict[str, Any]:
                 # events under one name would collapse to a single id — which is exactly what the two-event
                 # slice did the first time it ran.
                 "location": _suffixed("Kroger on Elm", data_id),
-                "start": clock.iso(minutes=9),
-                "end": clock.iso(minutes=24),
+                # Starts as Morning ends: adjacency is not overlap, and an overlap here would hard-block
+                # the second event's three boxes instead of warning about them (ALLOC-04).
+                "start": clock.iso(minutes=17),
+                "end": clock.iso(minutes=26),
                 "status": "ENDED",
             },
         },
@@ -254,7 +259,9 @@ def slice_plan(clock: stage3.ScenarioClock) -> dict[str, Any]:
         "allocations": [
             # The four-box pair: the same product in two locations-of-time, so finalizing Morning must
             # leave Afternoon's sellable count standing on its own.
-            {"product": "caramel", "event": "morning", "quantity": 4},
+            # 3 + 3 against four boxes: allowed because the two events do not run at the same instant
+            # (ALLOC-04 warns, it does not block), and the shape ALLOC-06 reduces.
+            {"product": "caramel", "event": "morning", "quantity": 3},
             {"product": "caramel", "event": "afternoon", "quantity": 3},
             # A sale cannot sell what the event was not given: the desk refuses a line whose product has no
             # allocation on that event, so every product the slice sells somewhere is assigned there.
