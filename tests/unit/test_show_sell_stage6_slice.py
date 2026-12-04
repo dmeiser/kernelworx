@@ -128,7 +128,7 @@ class TestPlanShape:
         assert pools == {"morning": 6000, "cents": 10000, "afternoon": 40000}
         # Unequal worked minutes are what make the time-worked split a check rather than a tautology.
         morning_minutes = {str(s["profile"]): int(s["minutes"]) for s in plan["signups"] if s["event"] == "morning"}
-        assert morning_minutes == {"avery": 8, "blake": 4}
+        assert morning_minutes == {"avery": 5, "blake": 3}
 
     def test_the_odd_cent_is_answered_twice_and_moves_between_the_approvals(self, plan: dict[str, object]) -> None:
         """100 dollars over three Scouts is 3333 each and one cent the Kernel has to place."""
