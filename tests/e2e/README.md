@@ -599,9 +599,10 @@ is run as a module —
 
 ```
 ```
+tofu -chdir=tofu/application/environments/dev output -json > test-results/stage6-run/outputs.json
 uv run python -m tests.e2e.show_sell_stage6_run_manifest \
-  --sha "$(git rev-parse origin/dev)" \
-  --from-deployed-app https://dev.kernelworx.app \
+  --sha "$(git rev-parse origin/dev)" --deploy-run <green Deploy Dev run id for that sha> \
+  --outputs-json test-results/stage6-run/outputs.json \
   --out test-results/stage6-run \
   --integration-env test-results/stage6-run/.env.integration \
   --frontend-env test-results/stage6-run/.env.frontend
@@ -609,10 +610,17 @@ uv run python -m tests.e2e.show_sell_stage6_journey --upto joins --evidence test
   --manifest test-results/stage6-run
 ```
 
+The capture comes from the stack, not the browser: the deployed bundle carries the pool, the client
+and the site origin, but never the hosted-UI domain the frontend env file names, so `--from-deployed-app`
+is a read-only rehearsal (`--skip-env-generation`) and the manifest tool refuses to write a run that
+would pin only one of the two env files.
+
 The manifest step comes first and the walk refuses to run without it: it adopts the manifest's
 `RUN_ID` rather than minting its own, and its env files — generated **and** checked by
 `scripts/generate_integration_env.py` in that one call — are the deployment the walk then drives.
-The walk also records the deployed commit and the green `Deploy Dev` run that published it, and it
+The walk also records the deployed commit and the green `Deploy Dev` run that published it — and
+refuses a manifest whose recorded `commitSha`/`deployRun` is not the pair the running workflow reports,
+a manifest that skipped or only half-ran its env steps, and one whose smoke request did not pass. It also
 refuses a pre-set `TEST_QA_SHOW_SELL_BASE_URL`, pool or client id that disagrees with the
 deployment it captured: a stale shell value otherwise leaves the browser on one stack while the
 persisted-state reads answer from another.

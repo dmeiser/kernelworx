@@ -509,18 +509,48 @@ class TestRun:
             "--out",
             str(tmp_path / "lane-records"),
         ]
+        # The served bundle names no hosted-UI domain, so the frontend env file cannot be produced from
+        # this source, and a run that pins only one of the two env files cannot pin the browser at all.
+        # The manifest is therefore not written: the refusal is the answer, and it names the source that
+        # can do the job.
+        assert manifest_mod.main(argv) == 1
+        assert not (tmp_path / "lane-records" / f"{RUN_ID}.json").exists()
+        assert not calls
+
+    def test_the_deployed_app_source_is_still_a_read_only_rehearsal(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """With env generation explicitly skipped, the deployed-app capture still records a manifest."""
+        install_fake_fetch(
+            monkeypatch,
+            {
+                **APP_ASSETS,
+                "https://dev.kernelworx.app/graphql": (401, "Unauthorized", "application/json"),
+            },
+        )
+        argv = [
+            "--sha",
+            SHA,
+            "--run-id",
+            RUN_ID,
+            "--from-deployed-app",
+            "https://dev.kernelworx.app",
+            "--skip-env-generation",
+            "--out",
+            str(tmp_path / "lane-records"),
+        ]
         assert manifest_mod.main(argv) == 0
         record = json.loads((tmp_path / "lane-records" / f"{RUN_ID}.json").read_text(encoding="utf-8"))
+        assert record["envFiles"] == {"skipped": True}
         assert record["outputsProvenance"] == manifest_mod.DEPLOYED_APP_PROVENANCE
         assert record["endpoints"]["graphql"] == "https://dev.kernelworx.app/graphql"
+        # The capture the rehearsal took is kept beside it, and it is the document a later, env-generating
+        # run can be pointed at — minus the one value the bundle never serves.
         capture = tmp_path / "lane-records" / f"{RUN_ID}-outputs.json"
         assert json.loads(capture.read_text(encoding="utf-8"))["cognito_user_pool_id"] == {
             "value": "us-east-1_sDiuCOarb"
         }
-        assert calls[0][calls[0].index("--outputs-json") + 1] == str(capture)
-        # The served bundle names no hosted-UI domain, so only the integration file
-        # is generated; a captured tofu document, which does name it, gets both.
-        assert all("--frontend-out" not in call for call in calls)
+        assert "cognito_domain" not in json.loads(capture.read_text(encoding="utf-8"))
 
     def test_a_missing_capture_file_exits_two_with_one_line(
         self, tmp_path: Path, capsys: pytest.CaptureFixture[str]

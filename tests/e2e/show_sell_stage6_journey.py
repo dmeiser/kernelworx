@@ -2946,7 +2946,7 @@ def _preview_of(events: ShowSellEventPage) -> dict[str, str]:
 # ---------------------------------------------------------------------------
 
 
-def bind_run_manifest(path: Path, app_url: str) -> dict[str, Any]:
+def bind_run_manifest(path: Path, app_url: str, deployment: Mapping[str, Any]) -> dict[str, Any]:
     """Adopt the run identity the deployment step recorded, rather than minting a second one.
 
     The manifest written by ``tests/e2e/show_sell_stage6_run_manifest.py`` is what generated the env
@@ -2981,9 +2981,55 @@ def bind_run_manifest(path: Path, app_url: str) -> dict[str, Any]:
             f"One run drives the deployment its env files were generated from."
         )
     env_files = manifest.get("envFiles") or {}
+    if env_files.get("skipped"):
+        raise JourneyError(
+            f"the run manifest at {target} generated no env files (--skip-env-generation is a read-only "
+            f"rehearsal); the acceptance run drives a browser against a deployment and has to be pinned to it"
+        )
+    missing = [label for label in ("generate", "check") if not isinstance(env_files.get(label), dict)]
     unchecked = [name for name, step in env_files.items() if isinstance(step, dict) and step.get("returncode") != 0]
-    if unchecked:
-        raise JourneyError(f"the run manifest's env step(s) did not pass: {unchecked}: {env_files}")
+    if missing or unchecked:
+        raise JourneyError(
+            f"the run manifest's env steps are not both present and green (missing {missing}, failing "
+            f"{unchecked}): {env_files}"
+        )
+    if not any(
+        "--frontend-out" in [str(part) for part in (env_files.get("generate") or {}).get("argv", [])] for _ in (0,)
+    ):
+        raise JourneyError(
+            f"the run manifest generated the integration env file only: {env_files.get('generate')}. The walk "
+            f"drives a deployed browser, so the frontend env file — and with it the stack's cognito_domain — "
+            f"has to come from captured tofu outputs (--outputs-json), not from the app bundle."
+        )
+    smoke = manifest.get("smoke") or {}
+    if not smoke.get("ok"):
+        raise JourneyError(
+            f"the run manifest's application smoke request did not pass: {smoke}. The walk does not start "
+            f"against a deployment that had not answered when the manifest was written."
+        )
+    manifest_sha = str(manifest.get("commitSha") or "")
+    manifest_run = str(
+        (manifest.get("deployRun") if isinstance(manifest.get("deployRun"), dict) else manifest.get("deployRun")) or ""
+    )
+    if not manifest_sha or not manifest_run:
+        raise JourneyError(
+            f"the run manifest at {target} names no deployed commit or Deploy Dev run id "
+            f"(commitSha {manifest_sha!r}, deployRun {manifest_run!r}): the run would have no deployment "
+            f"attributed to it"
+        )
+    if not deployment.get("ok"):
+        raise JourneyError(f"the deployed SHA and Deploy Dev run id could not be read for {app_url}: {deployment}")
+    if deployment.get("headSha", "")[: len(manifest_sha)] != manifest_sha[: len(deployment.get("headSha", ""))]:
+        raise JourneyError(
+            f"the manifest was written for commit {manifest_sha}, but {app_url} is served from "
+            f"{deployment.get('headSha')} (Deploy Dev run {deployment.get('runId')}). One run, one "
+            f"deployment: regenerate the manifest against the deployment this walk is about to drive."
+        )
+    if str(deployment.get("runId") or "") != manifest_run:
+        raise JourneyError(
+            f"the manifest names Deploy Dev run {manifest_run}; {app_url} was published by run "
+            f"{deployment.get('runId')} ({deployment.get('url')})"
+        )
     return {
         "path": str(target),
         "manifestCommitSha": str(manifest.get("commitSha") or ""),
@@ -3006,9 +3052,9 @@ def run_journey(
     config = publish_environment(app_url)
     evidence.mkdir(parents=True, exist_ok=True)
     stamp = dt.datetime.now(dt.timezone.utc)
-    run_manifest = bind_run_manifest(manifest or (evidence / "run-manifest.json"), app_url)
-    run_id = run_manifest["runId"]
     deployment = deployment_identity(app_url)
+    run_manifest = bind_run_manifest(manifest or (evidence / "run-manifest.json"), app_url, deployment)
+    run_id = run_manifest["runId"]
     clock = stage3.ScenarioClock(
         t0=stamp,
         run_id=run_id,
