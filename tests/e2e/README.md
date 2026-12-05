@@ -610,7 +610,14 @@ printed; the browser opens in the Unit's zone so a `datetime-local` field means
 the same wall clock to the page and to the product.
 
 Live status at this head: the whole ladder — `unit` through
-`outsider` — runs green against `https://dev.kernelworx.app` (~24 min). Two facts the walk reads from the stack instead of
+`outsider` — runs green against `https://dev.kernelworx.app` (~33 min, three events). The
+money oracles come back from the credit rows the approved version wrote
+(`baseAmountCents` / `roundingCreditCents` / `amountCents`), not from the screen: the $60
+event splits **3750 / 2250** under the *Split by worked time* the dialog is asked for (the
+Unit's equal default divides it 3000/3000 whatever anybody worked), the $100 event over three
+Scouts answers **3333 each plus one placed cent — 3334 on Avery at v1, 3334 on Blake at v2**,
+and the $400 whole-event pool answers **one row, base 40000, rounding 0** for the Scout who
+worked it. Two facts the walk reads from the stack instead of
 assuming: the create-Unit dialog leaves the Unit's `timezone` at
 `America/Chicago`, and the event dialog's `datetime-local` value becomes an
 instant in *that* zone — so `step_unit` records `unit.timezone` and the walk
