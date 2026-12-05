@@ -1,2587 +1,640 @@
-"""The Stage 6 golden path (§6.2.1), driven through the shipped UI against a deployed stack.
+"""§6.1.2 — one Stage 6 vertical-slice fixture, its id/version manifest, and its cleanup manifest.
 
-Checklist §6.2.1 asks for one vertical slice — Unit creation and invite redemption, campaign and catalog
-setup, Scout joins, a stock receipt, allocation/signup/work, a sale, a finalization, a reopen, a
-correction and a re-finalization — walked through the UI, with the persisted state read back after every
-transition and the authorization checks made against the API directly.  This module is that walk: the
-slice it walks is the §6.1.2 fixture (``utils/show_sell_stage6_slice.py``), the screens it drives are
-``pages/show_sell_page.py`` and ``pages/show_sell_event_page.py``, and every step records what the UI
-answered *and* what the API says is stored, so a green screen over an unwritten row cannot pass.
+Checklist §6.1.2 asks for an *independent* fixture for the golden-path slice: attempt-unique Unit, Unit
+Campaign, catalog and products, every persona and grant, inventory, payment methods, events, sales and
+finalization states, with an ID/version manifest and a cleanup manifest, and with no mutable state shared
+with another scenario.  This module is that fixture expressed as data: the slice's names, quantities,
+prices, personas and teardown, derived from one :class:`ScenarioClock`, so the journey in §6.2.1 drives a
+plan it can read instead of inventing literals mid-run, and so the two records the leaf names — the ids
+and versions the build was answered, and the tokens the teardown will sweep — are produced by the same
+code that planned the writes.
 
-Run it as a lane, not as a pytest spec::
+Why the plan is data and not a script
+------------------------------------
+The slice spans six scenario shapes (Unit and grants, roster, stock, event and signup, sale and
+finalization, reopen and re-finalization).  A script that performs the writes cannot be reviewed against
+the leaf: the reviewer needs to see *what the slice is* — which products, which quantities, which
+personas hold which grant — and needs the fixture's uniqueness and teardown guarantees checked without a
+live stack.  So the plan is declarative here, the writes are the journey's, and this module owns three
+things the journey must not improvise:
 
-    uv run python -m tests.e2e.show_sell_stage6_journey --upto work --evidence test-results/stage6
+* **Attempt uniqueness.** Every display name carries ``DATA_ID`` (``<RUN_ID>-<SCENARIO_ID>-<LANE_ID>-
+  <ATTEMPT_ID>``), every idempotency key derives from the clock's lane token, and every teardown token
+  derives from an id the build was *answered*.  A retry mints a fresh ``ATTEMPT_ID`` and therefore a
+  disjoint set of names, keys and tokens; nothing from the attempt it replaces is reused or overwritten.
+* **The id/version manifest.** One record per ref: the id the API answered and the version that write
+  returned.  A ref is bound once — a second, different answer for the same ref is an error, not an update,
+  because an id that changed underneath the journey is the exact state drift the oracles exist to catch.
+* **The cleanup manifest.** Ordered product teardown (signups, slots, event cancellation, membership and
+  grant removal) followed by the typed-token sweep :mod:`scripts/qa_fixture.py` accepts.  A ref with no
+  bound id raises: the lane may not name a row it never identified, and an unbound token would let a
+  delete run against a guess.
 
-``--upto`` exists because the journey is long and a lane that can only run whole is a lane that gets
-debugged by re-running everything.  A partial run still tears down what it wrote.
-
-What is *not* here: the Stage 6 oracles (§6.2.2 – §6.2.4) read this run's records; they do not live in the
-walk.  And a defect found by the walk does not move the walk's numbers — the walk asserts the
-specification's values, so a mismatch fails the run and goes back to the card that shipped the rule.
-
-Secrets: none.  Identities come from ``tests/e2e/utils/show_sell_graphql.py`` (the standing fixture
-identities in the environment), the app's public config is captured with
-:func:`tests.e2e.show_sell_stage6_run_manifest.capture_deployed_app_config` when the environment does not
-name it, and traces start after login so a Playwright trace never carries a password.
+Shared identities, never shared rows
+------------------------------------
+The four lane personas are the standing fixture identities (``qa-show-sell-*``): the dev pool is
+admin-created and mail-confirmed, so a lane cannot mint its own users.  Sharing an *account* is not
+sharing *mutable state* — every Unit, Unit Campaign, Scout Campaign, SellerProfile, catalog, payment
+method, event and sale this slice writes belongs to that account but is named with the slice's
+``DATA_ID``, and :func:`assert_slices_are_independent` proves two slices share no name, no token and no
+idempotency key.  Riley's Troop 7150 is part of the plan for exactly that reason: it is the Unit this
+slice must be able to read as a stranger and be refused.
 """
 
 from __future__ import annotations
 
-import argparse
-import contextlib
-import datetime as dt
-import json
-import os
-import re
-import secrets
-import sys
-import time
-from collections.abc import Mapping
-from pathlib import Path
-from typing import Any
-from zoneinfo import ZoneInfo
+from typing import Any, Mapping, Sequence
 
-from playwright.sync_api import Browser, BrowserContext, Page, sync_playwright
-from playwright.sync_api import TimeoutError as PlaywrightTimeout
-
-from tests.e2e.pages.campaign_page import CampaignPage
-from tests.e2e.pages.catalogs_page import CatalogsPage
-from tests.e2e.pages.dashboard_page import DashboardPage
-from tests.e2e.pages.show_sell_event_page import ShowSellEventPage
-from tests.e2e.pages.show_sell_page import ShowSellPage, profile_key
-from tests.e2e.show_sell_stage6_run_manifest import capture_deployed_app_config
-from tests.e2e.utils import show_sell_graphql as api
-from tests.e2e.utils import show_sell_stage2_support as stage2
 from tests.e2e.utils import show_sell_stage3_support as stage3
-from tests.e2e.utils import show_sell_stage6_slice as slice6
-from tests.e2e.utils.auth import login
 
-__all__ = ["STEPS", "JourneyError", "main", "run_journey"]
+__all__ = [
+    "BUYERS",
+    "CATALOG_PRODUCTS",
+    "PAYMENT_METHODS",
+    "PERSONAS",
+    "SCOUTS",
+    "IdVersionManifest",
+    "SliceError",
+    "assert_slices_are_independent",
+    "cleanup_manifest",
+    "idempotency_keys",
+    "slice_plan",
+]
 
-#: The transitions in the order §6.2.1 walks them.  A step name is what ``--upto`` stops after.
-STEPS: tuple[str, ...] = (
-    "unit",
-    "campaign",
-    "invite",
-    "joins",
-    "receipt",
-    "custody",
-    "event",
-    "slots",
-    "allocations",
-    "signups",
-    "work",
-    "sale",
-    "needs",
-    "finalization",
-    "oracles",
-    "outsider",
+#: The four lane personas (smoke plan §2.1).  ``alex`` creates the Unit, ``casey`` redeems the invite and
+#: becomes an equal admin, ``morgan`` owns every Scout and holds no Unit grant, ``riley`` owns a Unit this
+#: slice may never read.
+PERSONAS: tuple[str, ...] = ("alex", "casey", "morgan", "riley")
+
+#: The five Scouts (smoke plan §2.2).  ``emery`` stays deliberately unjoined: the roster reads and the
+#: sale-entry screens need a profile that cannot appear in the Unit Campaign.
+SCOUTS: tuple[tuple[str, bool], ...] = (
+    ("Avery", True),
+    ("Blake", True),
+    ("Charlie", True),
+    ("Devon", True),
+    ("Emery", False),
 )
 
-#: The slice's personas and the standing fixture identity each one is played by.
-PERSONA_OF: dict[str, str] = {"alex": "admin", "casey": "admin2", "morgan": "scout", "riley": "outside"}
+#: The catalog's products (smoke plan §3.3), priced as the oracles need them: ``3000`` cents for the
+#: four-box ``$60`` time-worked sale, ``2000`` for the ``$100`` whole-pool component, ``2500`` for the
+#: ``$300`` component.  Prices are cents, so no cent in this slice is ever a float.
+CATALOG_PRODUCTS: tuple[tuple[str, int], ...] = (
+    ("Caramel Popcorn", 3000),
+    ("Butter Popcorn", 2000),
+    ("Chocolate Popcorn", 3000),
+    # 1000 cents: the Council Needs oracle's product.  It is never sold for immediate take-up, so its
+    # whole demand sits in uncovered We Owe, which is the only demand RPT-05 counts besides unfulfilled
+    # individual lines.
+    ("Toffee Apples", 1000),
+)
 
-#: Minutes the walk reports working in each signup slot.  The slot the walk adds carries the event's
-#: window — the slot dialog is label and capacity only — so this number is bounded by how long the
-#: slice's event runs, and the board says so: "This slot is N minutes long, so a Scout cannot have
-#: worked more than that."
-SLOT_MINUTES = 8
+#: The Unit's payment methods (smoke plan §2.3, §3.3): a cash method, an Other method carrying free-text
+#: details, and the split method the We Owe and cash-reconciliation steps need.  ``details`` is the
+#: payment-name snapshot the finalization step reads back.
+PAYMENT_METHODS: tuple[tuple[str, str, str], ...] = (
+    ("cash", "Cash on hand", ""),
+    ("council", "Council account", "Other payment details"),
+    ("split", "Cash and Venmo", "Half cash, half Venmo"),
+)
 
-#: The slice's Unit zone: the walk types ``datetime-local`` fields in it and reads them back in it.
-UNIT_TIMEZONE = "America/Denver"
-
-
-class JourneyError(RuntimeError):
-    """A transition the app did not answer the way the slice declared it."""
-
-
-# ---------------------------------------------------------------------------
-# the environment the lane runs against
-# ---------------------------------------------------------------------------
-
-
-def load_fixture_secrets(path: str | None = None) -> list[str]:
-    """Put the fixture identities in the environment from the file that holds them.
-
-    ``scripts/qa_fixture.py`` writes the four fixture passwords to a private file and the runbook sources
-    it with ``set -a``.  Reading it here is the same act with one more guard: only the keys the
-    environment does not already carry are set, and no value is ever printed — a lane that echoed its own
-    environment would put the fixture passwords in the run record.
-
-    Args:
-        path: the secrets file; defaults to ``$SS_QA_SECRETS_FILE`` or ``~/.kernelworx/qa-fixture-secrets.json``.
-
-    Returns:
-        The key *names* this added, for the run record.
-    """
-    source = Path(path or os.environ.get("SS_QA_SECRETS_FILE", Path.home() / ".kernelworx" / "qa-fixture-secrets.json"))
-    wanted = list(api.identity_env_keys())
-    if not source.is_file():
-        return []
-    values = json.loads(source.read_text(encoding="utf-8"))
-    added: list[str] = []
-    for key in wanted:
-        value = str(values.get(key) or "")
-        if value and not os.environ.get(key, "").strip():
-            os.environ[key] = value
-            added.append(key)
-    return added
+#: Buyers have no application account (smoke plan §2.3); these are the sale rows' names.
+BUYERS: tuple[tuple[str, str], ...] = (
+    ("nora", "Nora Cash"),
+    ("quinn", "Quinn WeOwe"),
+    ("sam", "Sam Split"),
+)
 
 
-def publish_environment(app_url: str) -> dict[str, str]:
-    """Name the stack the walk drives, publishing it for the browser and the API alike.
+class SliceError(RuntimeError):
+    """The slice is incomplete, or two slices are not independent."""
 
-    ``TEST_QA_SHOW_SELL_*`` is what the GraphQL helper reads; ``E2E_BASE_URL`` is what the page objects
-    navigate.  One origin drives both, which is what makes a persisted-state read describe the same rows
-    the browser just changed.  The app's pool and client ids are public values served in its own bundle:
-    capturing them keeps a lane from picking one of the eighteen app clients named ``KernelWorx-Web`` by
-    name lookup (``#567``).
+
+def _suffixed(name: str, data_id: str) -> str:
+    """A display name carrying ``DATA_ID``, as §3.1 requires of every mutable name."""
+    return f"{name} {data_id}"
+
+
+def slice_plan(clock: stage3.ScenarioClock) -> dict[str, Any]:
+    """Declare the whole vertical slice for one scenario attempt.
+
+    Every name is suffixed, every instant is a ``T0`` offset, and every entry carries a ``ref`` the id
+    manifest binds as the journey is answered.
 
     Args:
-        app_url: the deployment origin, e.g. ``https://dev.kernelworx.app``.
+        clock: the slice's ``RUN_ID`` / ``SCENARIO_ID`` / ``LANE_ID`` / ``ATTEMPT_ID`` and ``T0``.
 
     Returns:
-        The values published, for the run record.
+        The plan: personas, Unit, grants, campaigns, catalog, payment methods, stock, events, sales and
+        the finalization states the golden path walks through.
     """
-    captured = capture_deployed_app_config(app_url)
-    # The GraphQL helper appends /graphql itself: the origin is what belongs in its base URL.
-    os.environ.setdefault("TEST_QA_SHOW_SELL_BASE_URL", captured["site_url"])
-    os.environ.setdefault("TEST_USER_POOL_ID", captured["cognito_user_pool_id"])
-    os.environ.setdefault("TEST_USER_POOL_CLIENT_ID", captured["cognito_client_id"])
-    origin = captured["site_url"]
-    os.environ["E2E_BASE_URL"] = origin
-    return {"appUrl": origin, **captured}
-
-
-# ---------------------------------------------------------------------------
-# one browser session per persona, held open across the walk
-# ---------------------------------------------------------------------------
-
-
-class Sessions:
-    """Authenticated browser sessions for the slice's personas, plus API tokens for the same identities.
-
-    A persona's context opens on first use and stays open: the walk interleaves the admin's screens with
-    the Scout's join and signup, and a session that had to be rebuilt would lose the state the previous
-    step left on screen.
-    """
-
-    def __init__(self, browser: Browser, evidence: Path) -> None:
-        self._browser = browser
-        self._evidence = evidence
-        self._identities = api.qa_identities()
-        self._contexts: dict[str, BrowserContext] = {}
-        self._pages: dict[str, Page] = {}
-        self._tokens: dict[str, str] = {}
-        self.calls: list[dict[str, Any]] = []
-
-    def page(self, persona: str) -> Page:
-        """The persona's page, signed in through the shipped login."""
-        if persona not in self._pages:
-            identity = self._identities[PERSONA_OF[persona]]
-            # The browser sits in the Unit's zone: a datetime-local field has to mean the same wall clock
-            # to the page and to the product, and a UTC browser typing a Denver clock is an hour of drift.
-            context = self._browser.new_context(viewport={"width": 1440, "height": 1000}, timezone_id=UNIT_TIMEZONE)
-            page = context.new_page()
-            login(page, identity["email"], identity["password"])
-            # Tracing starts after login: a trace records request bodies, and login posts the password.
-            context.tracing.start(title=f"stage6-{persona}", screenshots=True, snapshots=True, sources=False)
-            page.on("response", self._observe)
-            self._contexts[persona] = context
-            self._pages[persona] = page
-        return self._pages[persona]
-
-    def _observe(self, response: Any) -> None:
-        """Note every GraphQL call the pages made, by operation and answer code.
-
-        Screenshots show what a screen looked like; only the request log says whether the screen asked the
-        stack to do anything at all.  A step that wrote nothing and a step whose write was refused look the
-        same on a screen, and the trace files are not readable from inside the run.  No response body is
-        kept: the operation, the HTTP status and the GraphQL error codes are the finding.
-        """
-        if "/graphql" not in response.url and response.request.method != "POST":
-            return
-        try:
-            body = response.request.post_data or ""
-            status = response.status
-            answer = response.json()
-            codes = sorted(
-                {
-                    str(err.get("extensions", {}).get("code") or err.get("errorType") or "")
-                    for err in (answer.get("errors") or [])
-                }
-                - {""}
-            )
-            # An AppSync 200 can carry null data with nothing in errors: the answer, not the status, is
-            # what says whether a write landed.
-            echoed = json.dumps(answer.get("data") or {}, separators=(",", ":"))[:240]
-        except Exception:  # noqa: BLE001 - an unreadable response is still a call that happened
-            body, status, codes, echoed = "", 0, [], ""
-        operations = re.findall(r"(?:mutation|query)\s+([A-Za-z]+)", body)
-        self.calls.append({"operations": operations, "status": status, "codes": codes, "answered": echoed})
-        del self.calls[:-200]
-
-    def calls_since(self, mark: int) -> list[dict[str, Any]]:
-        """Every GraphQL call since *mark* — the read side of a step's own evidence."""
-        return list(self.calls[mark:])
-
-    def mark(self) -> int:
-        """Where the call log stands now, for :meth:`calls_since`."""
-        return len(self.calls)
-
-    def email_for(self, persona: str) -> str:
-        """The fixture email a persona plays, for reading a grant back by who it names."""
-        return self._identities[PERSONA_OF[persona]]["email"]
-
-    def token(self, persona: str) -> str:
-        """A fresh ID token for the persona, for the API read that follows a UI step."""
-        identity = self._identities[PERSONA_OF[persona]]
-        self._tokens[persona] = api.sign_in(identity["email"], identity["password"], api.client_id(), api.region())
-        return self._tokens[persona]
-
-    def close(self) -> None:
-        """Stop every trace into the evidence directory and close the contexts."""
-        for persona, context in self._contexts.items():
-            with contextlib.suppress(Exception):
-                context.tracing.stop(path=str(self._evidence / f"trace-{persona}.zip"))
-            context.close()
-        self._contexts.clear()
-        self._pages.clear()
-
-
-# ---------------------------------------------------------------------------
-# the walk
-# ---------------------------------------------------------------------------
-
-
-class Journey:
-    """One attempt at the golden path: the slice, the sessions, and the record of both."""
-
-    def __init__(self, clock: stage3.ScenarioClock, evidence: Path) -> None:
-        self.clock = clock
-        self.plan = slice6.slice_plan(clock)
-        self.evidence = evidence
-        self.manifest = slice6.IdVersionManifest()
-        self.steps: list[dict[str, Any]] = []
-        self._ids: dict[str, str] = {}
-        self._signups: dict[str, dict[str, Any]] = {}
-        self.sessions: Sessions
-        # Set by the entry point: --keep leaves the rows, and the Unit's zone is read back from the stack
-        # in step_unit rather than assumed from the browser.
-        self.keep = False
-        self.unit_timezone = UNIT_TIMEZONE
-        self.walk_start = time.monotonic()
-
-    # -- helpers ---------------------------------------------------------
-
-    def key(self, op: str, step: str = "") -> str:
-        """An idempotency key in the §6.1.2 slice's own shape."""
-        return f"stage6-{self.plan['lane']}-{op}" + (f"-{step}" if step else "")
-
-    def record(self, step: str, **observed: Any) -> None:
-        """Append one step's observation to the run record, stamped with where the walk had got to.
-
-        The elapsed seconds are not decoration: the status ladder (slots while SCHEDULED, minutes once
-        open, finalization once closed) is a race against the walk's own pacing, and a plan window set
-        without the clock in the record is set by guesswork.
-        """
-        self.steps.append({"step": step, "atSeconds": round(time.monotonic() - self.walk_start), "observed": observed})
-        print(f"[stage6] {step}: {json.dumps(observed, sort_keys=True, default=str)[:400]}", flush=True)
-
-    def bind(self, ref: str, entity_id: str, *, version: int | None = None) -> None:
-        """Bind a plan ref to the id the build answered, and remember it for the screens."""
-        self.manifest.record(ref, entity_id=entity_id, version=version)
-        self._ids[ref] = entity_id
-
-    def product_ids(self) -> dict[str, str]:
-        """Product name → product id, read from the Unit Campaign's own catalog.
-
-        Inventory is keyed ``(unitCampaignId, productId)`` and no product id crosses catalogs, so the
-        walk's product references are always read back, never assumed from the catalog it created.
-        """
-        data = api.gql(
-            self.sessions.token("alex"),
-            stage2.STAGE_TWO_SUPPORT_DOCUMENTS["catalogProducts"],
-            {"unitCampaignId": self._ids["unit-campaign"]},
-        )
-        products = ((data.get("unitCampaignCatalog") or {}).get("products")) or []
-        return {str(row["productName"]): str(row["productId"]) for row in products}
-
-    def positions(self) -> dict[str, dict[str, Any]]:
-        """``inventoryPositions`` keyed by product id, with the §5.2 formulas checked on the way in."""
-        payload = api.gql(
-            self.sessions.token("alex"),
-            stage2.STAGE_TWO_DOCUMENTS["inventoryPositions"],
-            {"unitCampaignId": self._ids["unit-campaign"]},
-        )
-        # ``gql`` answers the whole data object: the connection is under its field name, and reading
-        # ``items`` off the outer object finds nothing and looks exactly like a campaign with no stock.
-        rows = list(((payload.get("inventoryPositions") or {}).get("items")) or [])
-        problems = stage2.position_arithmetic_violations(rows)
-        if problems:
-            raise JourneyError(f"the deployed positions break §5.2: {problems}")
-        return {str(row["productId"]): row for row in rows}
-
-    def _wait_for_open_event(self, event_ref: str, cap_seconds: int = 900) -> tuple[str, int]:
-        """Wait for one event to reach a state the work board accepts, counting the reads."""
-
-        def detail() -> dict[str, Any]:
-            return self.event_detail(event_ref)
-
-        state, reads = self._read_until(
-            lambda: str(detail().get("status") or ""),
-            lambda status: status in ("ACTIVE", "ENDED", "REOPENED"),
-            attempts=1,
-        )
-        started = time.monotonic()
-        while state not in ("ACTIVE", "ENDED", "REOPENED"):
-            remaining = (detail().get("startAt") or "").strip()
-            if remaining:
-                # Sleep to the event's own start, then re-read: the stack decides when the status turns,
-                # and the row carries the instant it is waiting for.
-                when = dt.datetime.fromisoformat(remaining.replace("Z", "+00:00"))
-                pause = max(5.0, min((when - dt.datetime.now(dt.timezone.utc)).total_seconds() + 15.0, 120.0))
-            else:
-                pause = 30.0
-            time.sleep(pause)
-            reads += 1
-            state = str(detail().get("status") or "")
-            if time.monotonic() - started > cap_seconds:
-                return state, reads
-        return state, reads
-
-    def _wait_for_closed_event(self, event_ref: str, cap_seconds: int = 900) -> tuple[str, int]:
-        """Wait for one event to pass its own endAt, counting the reads.
-
-        Finalization waits for the clock — the panel says so, and blocks approval until the event has
-        reached its endAt — so the wait is measured against the row's endAt rather than a retry budget.
-        """
-        open_states = ("SCHEDULED", "ACTIVE")
-        state, reads = self._read_until(
-            lambda: str(self.event_detail(event_ref).get("status") or ""),
-            lambda status: status not in open_states,
-            attempts=1,
-        )
-        started = time.monotonic()
-        while state in open_states:
-            end_at = (self.event_detail(event_ref).get("endAt") or "").strip()
-            if end_at:
-                when = dt.datetime.fromisoformat(end_at.replace("Z", "+00:00"))
-                pause = max(5.0, min((when - dt.datetime.now(dt.timezone.utc)).total_seconds() + 20.0, 120.0))
-            else:
-                pause = 30.0
-            time.sleep(pause)
-            reads += 1
-            state = str(self.event_detail(event_ref).get("status") or "")
-            if time.monotonic() - started > cap_seconds:
-                return state, reads
-        return state, reads
-
-    def _page_status_reads(self, mark: int) -> list[str]:
-        """The status each screen was told, straight out of its own GraphQL answer.
-
-        The board's lock and the API's status can disagree only if they are reading different things, so
-        the pair that decides where the defect lives is the value the page holds and the value the admin
-        read holds — not a guess at either.
-        """
-        seen: list[str] = []
-        for call in self.sessions.calls_since(mark):
-            for match in re.finditer(r'"(?:status|eventStatus)":\s*"([A-Z_]+)"', str(call.get("answered", ""))):
-                seen.append(f"{'/'.join(call.get('operations') or ['anon'])} -> {match.group(1)}")
-        return seen[:12]
-
-    @staticmethod
-    def _row_status(page: Page, work_test_id: str) -> str:
-        """What the board calls this signup row."""
-        row = page.get_by_test_id("signup-status-" + work_test_id.removeprefix("work-minutes-"))
-        return row.inner_text() if row.count() else "?"
-
-    def _read_until(self, read: Any, is_ready: Any, attempts: int = 8) -> tuple[Any, int]:
-        """Read a persisted answer until it appears, counting the reads it took.
-
-        The UI's write is answered by the mutation, but the read the acceptance run checks is a different
-        query over a different index, and on this stack that read has been seen to answer empty in the
-        second after the write it is meant to prove.  A retry with the count recorded keeps a consistency
-        window from being filed as a defect, and keeps a real absence from being hidden: the last read is
-        what the step asserts, and the attempt count says how long the stack took to agree.
-        """
-        value = None
-        for attempt in range(1, attempts + 1):
-            value = read()
-            if is_ready(value):
-                return value, attempt
-            time.sleep(1.5 * attempt)
-        return value, attempts
-
-    def event_detail(self, event_ref: str) -> dict[str, Any]:
-        """``showAndSell`` for one event ref, as the API stores it."""
-        data = api.gql(
-            self.sessions.token("alex"),
-            stage3.STAGE_THREE_DOCUMENTS["showAndSell"],
-            {"showAndSellId": self._ids[event_ref]},
-        )
-        payload = data.get("showAndSell") or {}
-        if not payload:
-            raise JourneyError(f"{event_ref} answers no Show & Sell to its own Unit Admin")
-        return dict(payload)
-
-    # -- the transitions -------------------------------------------------
-
-    def _units_screen(self, persona: str) -> ShowSellPage:
-        """Open the Unit screen as one identity, answering the marketing page if the app served it.
-
-        The deployed app sometimes answers a signed-in browser at ``/`` with the public landing page —
-        its own aria snapshot says the session is live (Dashboard, Sign out) while the body is the
-        marketing page.  Following the page's own way in is what a person does; failing on it is how a
-        walk dies at step one for a reason that has nothing to do with the code under test.
-        """
-        page = self.sessions.page(persona)
-        show_sell = ShowSellPage(page)
-        for attempt in range(3):
-            try:
-                show_sell.goto_units()
-                return show_sell
-            except Exception as exc:  # noqa: BLE001 - the landing page is retried, anything else is reported
-                if attempt == 2:
-                    raise
-                self.record("units.screen.retry", persona=persona, reason=str(exc)[:160], url=page.url)
-                with contextlib.suppress(Exception):
-                    page.get_by_role("button", name="Go to Dashboard").click()
-                    page.wait_for_timeout(3_000)
-        raise JourneyError(f"the Unit screen never answered for {persona}")
-
-    def step_unit(self) -> None:
-        """Create the Unit, and read back that the API stores it for the same admin."""
-        show_sell = self._units_screen("alex")
-        unit = self.plan["unit"]
-        created, _confirmed = show_sell.create_unit(
-            unit_type=str(unit["type"]),
-            unit_number=str(unit["number"]),
-            city=str(unit["city"]),
-            state=str(unit["state"]),
-            display_name=str(unit["displayName"]),
-        )
-        if not created:
-            raise JourneyError(f"the Unit create dialog answered no Unit id for {unit['displayName']}")
-        self.bind("unit", created)
-        stored = [row for row in _owned_units(self.sessions.token("alex")) if str(row.get("unitId")) == created]
-        if not stored:
-            raise JourneyError(f"the UI created Unit {created}, which `myUnits` does not answer to its creator")
-        # The zone the Unit carries is the zone the event dialog's wall clock means: the walk types a
-        # datetime-local value, and the stack turns it into an instant by the Unit's zone, not the
-        # browser's.  Reading it back is what keeps a one-hour drift from being filed against the product.
-        detail = api.gql(
-            self.sessions.token("alex"),
-            "query Zone($id: ID!) { unit(unitId: $id) { unitId timezone } }",
-            {"id": created},
-        )
-        self.unit_timezone = str(((detail.get("unit") or {}).get("timezone")) or UNIT_TIMEZONE)
-        self.record("unit", unitId=created, storedDisplayName=stored[0].get("displayName"), timezone=self.unit_timezone)
-
-    def step_campaign(self) -> None:
-        """Create the catalog and the Unit Campaign through the UI; read both back."""
-        page = self.sessions.page("alex")
-        show_sell = ShowSellPage(page)
-        catalogs = CatalogsPage(page)
-        catalog = self.plan["catalog"]
-        catalogs.goto()
-        catalogs.switch_to_my_catalogs()
-        if not catalogs.has_catalog(str(catalog["name"]), timeout=5_000):
-            catalogs.create_catalog(
-                name=str(catalog["name"]),
-                products=[
-                    {"productName": str(product["name"]), "price": int(product["priceCents"]) / 100}
-                    for product in catalog["products"].values()
-                ],
-            )
-        show_sell.goto_unit(self._ids["unit"])
-        show_sell.open_tab("tab-campaigns")
-        campaign_id, join_code = show_sell.create_campaign(
-            str(self.plan["unitCampaign"]["name"]), "2026", str(catalog["name"])
-        )
-        if not campaign_id:
-            raise JourneyError("the Unit Campaign create answered no id")
-        self.bind("unit-campaign", campaign_id)
-        self.bind(str(self.plan["unitCampaign"]["joinCodeRef"]), join_code)
-        rows = api.gql(
-            self.sessions.token("alex"),
-            stage2.STAGE_TWO_SUPPORT_DOCUMENTS["unitCampaigns"],
-            {"unitId": self._ids["unit"]},
-        )
-        stored = next(
-            (
-                row
-                for row in (rows.get("unitCampaigns") or {}).get("items", [])
-                if row.get("unitCampaignId") == campaign_id
-            ),
-            None,
-        )
-        if not stored:
-            raise JourneyError(f"the UI created Unit Campaign {campaign_id}, which the Unit does not answer")
-        self.record(
-            "campaign", unitCampaignId=campaign_id, storedName=stored.get("campaignName"), joinCodeSeen=bool(join_code)
-        )
-
-    def step_invite(self) -> None:
-        """Invite the second Unit Admin through the UI, redeem it, and read the two equal grants back."""
-        admin_page = self.sessions.page("alex")
-        show_sell = ShowSellPage(admin_page)
-        show_sell.goto_unit(self._ids["unit"])
-        show_sell.open_tab("tab-access")
-        code = show_sell.create_invite()
-        if not code:
-            raise JourneyError("the invite dialog answered no code")
-        self.bind("invite.casey", code)
-
-        redeemer = ShowSellPage(self.sessions.page("casey"))
-        redeemer.goto_units()
-        redeemer.redeem_invite(code)
-
-        admins = api.unit_admins(self.sessions.token("alex"), self._ids["unit"])
-        # The grant is read back by the email the invite was sent to: an invite names a person, and the
-        # answer's accountId is storage's spelling of that account, not the token's own subject.
-        expected_email = self.sessions.email_for("casey")
-        if expected_email not in {str(row.get("email")) for row in admins}:
-            raise JourneyError(f"the redemption was not stored: {self._ids['unit']} answers admins {admins!r}")
-        self.record("invite", admins=sorted(str(row.get("email")) for row in admins))
-
-    def step_joins(self) -> None:
-        """Create the Scout profiles and their campaigns, join the Unit Campaign by code, read the roster."""
-        scout_page = self.sessions.page("morgan")
-        dashboard = DashboardPage(scout_page)
-        dashboard.goto()
-        dashboard.wait_for_loading()
-        with contextlib.suppress(Exception):
-            dashboard.wait_for_profiles_loaded(timeout=15_000)
-        owned = {
-            str(row.get("sellerName")): str(row.get("profileId"))
-            for row in api.my_profiles(self.sessions.token("morgan"))
+    data_id = clock.data_id
+    profiles = {
+        scout.lower(): {
+            "ref": f"profile.{scout.lower()}",
+            "name": _suffixed(f"{scout} Scout", data_id),
+            "owner": "morgan",
+            "joined": joined,
+            "campaignRef": f"campaign.{scout.lower()}" if joined else None,
         }
-        for scout, spec in self.plan["profiles"].items():
-            name = str(spec["name"])
-            if name not in owned:
-                dashboard.create_profile(name)
-            profile_id, seen = _wait_for_profile_id(self.sessions.token("morgan"), name)
-            if not profile_id:
-                raise JourneyError(
-                    f"the profile named {name!r} is not answered to its owner after {len(seen)} reads ({sorted(seen)})"
-                )
-            self.bind(str(spec["ref"]), profile_id)
-        for scout, spec in self.plan["campaigns"].items():
-            profile_id = self._ids[str(self.plan["profiles"][scout]["ref"])]
-            campaigns = CampaignPage(scout_page)
-            campaigns.goto(profile_id)
-            if not campaigns.has_campaign(str(spec["name"])):
-                campaigns.create_campaign_first_catalog(str(spec["name"]), profile_id=profile_id)
-            campaign_id = _campaign_id_named(self.sessions.token("morgan"), profile_id, str(spec["name"]))
-            if not campaign_id:
-                raise JourneyError(f"the Scout Campaign named {spec['name']!r} is not answered to its profile")
-            self.bind(str(spec["ref"]), campaign_id)
-
-        joined: list[str] = []
-        joiner = ShowSellPage(scout_page)
-        for scout, spec in self.plan["campaigns"].items():
-            joined.append(self._join_after_a_re_read(joiner, scout))
-        roster = api.unit_campaign_roster(self.sessions.token("alex"), self._ids["unit-campaign"])
-        stored_profiles = {str(row.get("profileId")) for row in roster}
-        missing = [
-            scout
-            for scout, spec in self.plan["profiles"].items()
-            if spec["joined"] and self._ids[str(spec["ref"])] not in stored_profiles
-        ]
-        if missing:
-            raise JourneyError(f"the roster does not answer these joins: {missing}")
-        not_joined = [
-            scout
-            for scout, spec in self.plan["profiles"].items()
-            if not spec["joined"] and self._ids[str(spec["ref"])] in stored_profiles
-        ]
-        if not_joined:
-            raise JourneyError(f"profiles the slice kept out of the Unit Campaign joined anyway: {not_joined}")
-        for scout, spec in self.plan["campaigns"].items():
-            row = next(
-                (r for r in roster if str(r.get("profileId")) == self._ids[str(self.plan["profiles"][scout]["ref"])]),
-                {},
-            )
-            self.bind(f"membership.{scout}", str(row.get("membershipId") or row.get("campaignId") or ""))
-        self.record("joins", joined=sorted(joined), rosterRows=len(roster))
-
-    def _bare_profile(self, scout: str) -> str:
-        """The profile id in the spelling the join page's option test id carries: bare, not ``PROFILE#``."""
-        stored = self._ids[str(self.plan["profiles"][scout]["ref"])]
-        return stored.split("#", 1)[-1]
-
-    def _wait_for_join_option(self, joiner: ShowSellPage, scout: str, attempts: int = 10) -> bool:
-        """Wait for the join page's picker to list this profile, however it spells the id."""
-        wanted = profile_key(self._ids[str(self.plan["profiles"][scout]["ref"])])
-        for attempt in range(attempts):
-            offered = [
-                profile_key(str(test_id).removeprefix("join-profile-option-"))
-                for test_id in joiner.page.locator("[data-testid^='join-profile-option-']").evaluate_all(
-                    "els => els.map(el => el.getAttribute('data-testid'))"
-                )
-            ]
-            if wanted in offered:
-                return True
-            time.sleep(1.5)
-        return False
-
-    def _join_after_a_re_read(self, joiner: ShowSellPage, scout: str) -> str:
-        """Join one profile, re-opening the join page when its picker has not caught up.
-
-        The picker lists the Scout Campaigns a profile can attach, read when the page loads.  The
-        campaign was created seconds earlier by this same run, so a picker answering "nothing to attach"
-        is a read that has not landed yet, not the rule "a profile with no current campaign cannot join".
-        The page is re-opened a bounded number of times before the lane calls it a defect, and the same
-        page is re-opened per profile because a finished join ends on the Unit Campaign's roster.
-        """
-        last = ""
-        for attempt in range(5):
-            joiner.goto_join()  # noqa: PLR0401
-            # The picker is filled by the page's own profile read, which resolves after the lookup form is
-            # already on screen.  Opening the picker before that read lands is how a join of a profile the
-            # run created seconds earlier reads as "no Scout profiles found": the wait is for the page's
-            # read, not for the row, which the API already answers.
-            # Match the option the way the page object matches it: the test id suffix has been seen bare
-            # and PROFILE#-prefixed, and waiting on one spelling times out while the option sits there.
-            self._wait_for_join_option(joiner, scout)
-            try:
-                return str(
-                    joiner.join_unit_campaign(
-                        self._ids[str(self.plan["unitCampaign"]["joinCodeRef"])],
-                        self._ids[str(self.plan["profiles"][scout]["ref"])],
-                    )
-                )
-            except AssertionError as exc:
-                if "picker is empty" not in str(exc):
-                    raise
-                last = str(exc)
-                # What the picker actually held, so the stop names the state instead of guessing at it:
-                # the marker means zero candidate profiles reached the page, not that this profile's
-                # campaign was offered and disabled.
-                options = joiner.page.locator("[data-testid^='join-profile-option-']").count()
-                # The row is proved to exist on the server side before the page is tried again: that is
-                # what separates "the join page has not read it yet" from "the join rule excludes it".
-                stored = api.gql(
-                    self.sessions.token("morgan"),
-                    stage2.STAGE_TWO_SUPPORT_DOCUMENTS["scoutCampaigns"],
-                    {"profileId": self._ids[str(self.plan["profiles"][scout]["ref"])]},
-                )
-                campaigns = (stored.get("listCampaignsByProfile") or {}).get("campaigns") or []
-                self.record(
-                    "joins.re-read",
-                    scout=scout,
-                    attempt=attempt,
-                    offeredProfiles=options,
-                    storedCampaigns=[
-                        (str(c.get("campaignName"))[:24], c.get("isActive"), c.get("unitCampaignId")) for c in campaigns
-                    ],
-                )
-                joiner.navigate("/")
-                time.sleep(3.0 * (attempt + 1))
-        raise JourneyError(f"the join picker stayed empty for {scout} across five reads: {last}")
-
-    def step_receipt(self) -> None:
-        """Record every receipt through the inventory panel, then read the campaign's positions."""
-        page = self.sessions.page("alex")
-        show_sell = ShowSellPage(page)
-        show_sell.goto_unit_campaign(self._ids["unit"], self._ids["unit-campaign"])
-        show_sell.open_stage_two_tab("tab-inventory")
-        since = self.sessions.mark()
-        product_ids = self.product_ids()
-        for product_ref, product in self.plan["catalog"]["products"].items():
-            # The read is keyed by the product's *name*: the catalog mints the id, so the only honest
-            # join between the slice and the stack is the name the slice asked the UI to type.
-            named = product_ids.get(str(product["name"]), "")
-            if not named:
-                raise JourneyError(f"the campaign catalog does not answer the slice's product {product['name']!r}")
-            self._ids[f"product.{product_ref}"] = named
-        for line in self.plan["receipts"]["lines"]:
-            name = str(self.plan["catalog"]["products"][line["product"]]["name"])
-            observed = _record_receipt_through_ui(
-                page, name=name, quantity=int(line["quantity"]), evidence=self.evidence
-            )
-            calls = self.sessions.calls_since(since)
-            self.record("receipt.dialog", product=name, calls=calls, **observed)
-            since = self.sessions.mark()
-        expected = {
-            self._ids[f"product.{line['product']}"]: int(line["quantity"]) for line in self.plan["receipts"]["lines"]
-        }
-
-        def balance() -> dict[str, int]:
-            rows = self.positions()
-            return {pid: int((rows.get(pid) or {}).get("kernelPhysicalQty") or 0) for pid in expected}
-
-        observed, reads = self._read_until(balance, lambda value: value == expected)
-        if observed != expected:
-            raise JourneyError(
-                f"the receipt dialog wrote the wrong balance after {reads} reads: "
-                f"expected {expected}, stored {observed}"
-            )
-        self.record("receipt", positions=observed, reads=reads)
-
-    def step_custody(self) -> None:
-        """Move stock into Scout custody and read both balances back.
-
-        Custody is issued through the API here, not the screens: the shipped custody tab reads
-        ``scoutCustodyBalances`` and offers no issue control, and the issue path the product exposes is
-        ``issueStockToScout`` (``INV-M-04``) — the same call the Scout-custody oracle reads.
-        """
-        for entry in self.plan["custody"]:
-            payload = api.gql(
-                self.sessions.token("alex"),
-                stage2.STAGE_TWO_DOCUMENTS["issueStockToScout"],
-                {
-                    "input": stage2.issue_input(
-                        self._ids["unit-campaign"],
-                        self._ids[f"campaign.{entry['profile']}"],
-                        self._ids[f"profile.{entry['profile']}"],
-                        self._ids[f"product.{entry['product']}"],
-                        int(entry["quantity"]),
-                        idempotency_key=self.key("custody", entry["profile"]),
-                    )
-                },
-            )
-            if payload.get("issueStockToScout") is None:
-                raise JourneyError(f"issueStockToScout answered no payload for {entry['profile']}")
-        balances = api.gql(
-            self.sessions.token("alex"),
-            stage2.STAGE_TWO_DOCUMENTS["scoutCustodyBalances"],
-            {"unitCampaignId": self._ids["unit-campaign"]},
-        )
-        # ``withScoutQty`` is the balance field; an invented name reads as zero custody and looks like a
-        # write the stack refused.
-        stored = {
-            (str(row.get("profileId")), str(row.get("productId"))): int(row.get("withScoutQty") or 0)
-            for row in (balances.get("scoutCustodyBalances") or {}).get("items", [])
-        }
-        for entry in self.plan["custody"]:
-            held = stored.get((self._ids[f"profile.{entry['profile']}"], self._ids[f"product.{entry['product']}"]), 0)
-            if held < int(entry["quantity"]):
-                raise JourneyError(
-                    f"custody for {entry['profile']} / {entry['product']} reads {held}, not {entry['quantity']}"
-                )
-        self.record("custody", balances={f"{k[0][:8]}/{k[1][:8]}": v for k, v in stored.items()})
-
-    def step_event(self) -> None:
-        """Create each Show & Sell through the event list's dialog; read status and version back."""
-        page = self.sessions.page("alex")
-        events = ShowSellEventPage(page)
-        events.goto_events(self._ids["unit"], self._ids["unit-campaign"])
-        for name, spec in self.plan["events"].items():
-            events.goto_events(self._ids["unit"], self._ids["unit-campaign"])
-            events.open_create_dialog()
-            events.set_event_field("event-location-input", str(spec["location"]))
-            events.set_event_field("event-address-input", str(spec["location"]))
-            events.set_event_field("event-start-input", _datetime_local(str(spec["start"]), self.unit_timezone))
-            events.set_event_field("event-end-input", _datetime_local(str(spec["end"]), self.unit_timezone))
-            if spec.get("weOweEnabled"):
-                # We Owe is off unless a Kernel turns it on for the event, and the desk refuses an owe
-                # line on an event that does not offer it.  The switch answers through its own state.
-                switch = page.get_by_test_id("event-we-owe-switch")
-                switch.click()
-                page.wait_for_timeout(200)
-                # The test id sits on the control's root; the state lives on its input and in the root's
-                # Mui-checked class, so the read-back is taken from where the state actually is.
-                checked = switch.evaluate(
-                    "el => el.classList.contains('Mui-checked') ||"
-                    " el.getAttribute('aria-checked') === 'true' ||"
-                    " (el.querySelector('input')?.getAttribute('aria-checked') ?? '') === 'true'"
-                )
-                if not checked:
-                    raise JourneyError(
-                        f"{name} was asked to offer We Owe and the control answers off: "
-                        f"{switch.evaluate('el => el.outerHTML')[:200]}"
-                    )
-            want_split = str(spec.get("splitMethod") or "")
-            shown_split = self._choose_split(page, want_split) if want_split else ""
-            if want_split and shown_split.strip() != _SPLIT_LABELS[want_split]:
-                raise JourneyError(
-                    f"{name} was asked to split by {want_split} and the dialog shows {shown_split!r}; "
-                    f"the helper line says {page.get_by_test_id('event-split-select').all_inner_texts()}"
-                )
-            typed = {
-                test_id: page.get_by_test_id(test_id).input_value()
-                for test_id in ("event-location-input", "event-address-input", "event-start-input", "event-end-input")
-            }
-            self.record("event.draft", name=name, typed=typed, splitMethod=want_split, splitShown=shown_split)
-            events.submit_create()
-            page.wait_for_timeout(1_200)
-            event_id, reads = self._read_until(
-                lambda: _event_named(self.sessions.token("alex"), self._ids["unit-campaign"], str(spec["location"])),
-                bool,
-            )
-            if not event_id:
-                listed = [
-                    (row.get("location"), row.get("startAt"))
-                    for row in _events_listed(self.sessions.token("alex"), self._ids["unit-campaign"])
-                ]
-                raise JourneyError(
-                    f"the create dialog wrote no event at {spec['location']!r}: the campaign answers {listed}, "
-                    f"the screen said {page.locator('[role=alert]').all_inner_texts()}"
-                )
-            self.bind(str(spec["ref"]), event_id)
-            events.open_event(event_id)
-            self.record("event", name=name, eventStatus=events.detail_status(), eventVersion=events.detail_version())
-
-    @staticmethod
-    def _choose_split(page: Page, method: str) -> str:
-        """Pick the event's earnings split in the dialog, and return what the control then shows.
-
-        The options carry labels rather than test ids, so the join is the label the dialog renders.
-        Reading the control back matters: an event that silently inherits the Unit's default divides
-        the pool equally no matter how many minutes anybody worked.
-        """
-        page.locator("[data-testid='event-split-select'] .MuiSelect-select").click()
-        page.get_by_role("option", name=_SPLIT_LABELS[method], exact=True).click()
-        page.wait_for_timeout(400)
-        return page.locator("[data-testid='event-split-select'] .MuiSelect-select").inner_text()
-
-    def step_slots(self) -> None:
-        """Add the signup event's slot through the slot board and read the board back."""
-        page = self.sessions.page("alex")
-        events = ShowSellEventPage(page)
-        for entry in self.plan["slots"]:
-            spec = self.plan["events"][str(entry["event"])]
-            events.goto_events(self._ids["unit"], self._ids["unit-campaign"])
-            events.open_event(self._ids[str(spec["ref"])])
-            events.open_tab("tab-slots")
-            events.add_slot(str(entry["label"]), int(entry["capacity"]))
-            detail = self.event_detail(str(spec["ref"]))
-            slots = list(detail.get("slots") or [])
-            if len(slots) < 1:
-                raise JourneyError(f"the slot board wrote no slot on {entry['event']}")
-            slot = next(row for row in slots if str(row.get("label")) == str(entry["label"]))
-            self.bind(f"slot.{entry['event']}", str(slot["slotId"]), version=int(slot.get("version") or 0))
-            self.record(
-                "slots",
-                event=entry["event"],
-                slotIds=[str(row.get("slotId")) for row in slots],
-                capacity=slot.get("capacity"),
-            )
-
-    def step_allocations(self) -> None:
-        """Set the allocations on the allocation tab and read the four-box numbers back per event."""
-        page = self.sessions.page("alex")
-        events = ShowSellEventPage(page)
-        # One event can hold several products; each save is read back against everything the slice has
-        # asked that event to hold so far, not against the row it just typed.
-        expected: dict[str, dict[str, int]] = {}
-        for entry in self.plan["allocations"]:
-            spec = self.plan["events"][entry["event"]]
-            event_id = self._ids[str(spec["ref"])]
-            events.goto_events(self._ids["unit"], self._ids["unit-campaign"])
-            events.open_event(event_id)
-            events.open_tab("tab-allocations")
-            product_id = self._ids["product." + str(entry["product"])]
-            quantity = int(entry["quantity"])
-            page.get_by_test_id(f"allocation-target-{product_id}").fill(str(quantity))
-            events.save_allocations()
-            assigned = stage3.assigned_by_product(list(self.event_detail(str(spec["ref"])).get("allocations") or []))
-            expected.setdefault(str(entry["event"]), {})[product_id] = quantity
-            want = dict(expected[str(entry["event"])])
-            if assigned != want:
-                raise JourneyError(f"the allocation tab stored {assigned} for {entry['event']}, wanted {want}")
-        self.record("stock.afterAllocations", positions=self.positions())
-        self.record(
-            "allocations",
-            assignedByEvent={
-                name: _assigned_by_event(
-                    self.sessions.token("alex"),
-                    self._ids["unit-campaign"],
-                    self._ids[str(self.plan["events"][name]["ref"])],
-                )
-                for name in self.plan["events"]
-            },
-        )
-
-    def step_signups(self) -> None:
-        """Take the two signup slots from the Scout view, and read the roster of signups back."""
-        scout_page = self.sessions.page("morgan")
-        for entry in self.plan["signups"]:
-            scout = entry["profile"]
-            spec = self.plan["events"][str(entry["event"])]
-            slot_id = self._ids[f"slot.{entry['event']}"]
-            # The Scout tree sits under /show-sell like every other Show & Sell route: the bare origin
-            # answers the marketing page, which renders no test ids at all.
-            # A fresh mount per attempt: the screen itself asks for a reload when the data behind a
-            # take has moved, and the walk takes that instruction literally rather than clicking a row
-            # its earlier signups made stale.
-            scout_page.goto(
-                f"{os.environ['E2E_BASE_URL']}/show-sell/campaigns/{self._ids['unit-campaign']}/opportunities"
-            )
-            scout_page.wait_for_timeout(2_500)
-            present = {
-                test_id: scout_page.get_by_test_id(test_id).count()
-                for test_id in (
-                    "profile-picker",
-                    "not-on-roster",
-                    "signup-notice",
-                    "no-slots-offered",
-                    f"opportunity-{self._ids[str(spec['ref'])]}",
-                )
-            }
-            (self.evidence / f"opportunities-{scout}.html").write_text(scout_page.content(), encoding="utf-8")
-            scout_page.screenshot(path=str(self.evidence / f"opportunities-{scout}.png"), full_page=True)
-            self.record("signups.screen", scout=scout, present=present, url=scout_page.url)
-            scout_page.get_by_test_id("profile-picker").click()
-            # The picker's options are keyed by the id the browser's own read answered, and that id has
-            # been seen both bare and PROFILE#-prefixed.  The name the slice typed is the join that holds.
-            # The picker fills from the browser's own profile read, which is a different read than the
-            # API proof the joins step already has: a profile created minutes ago can be absent from the
-            # page while the API names it.  Reload until the page agrees, and record what it offered.
-            option = scout_page.get_by_test_id(f"profile-option-{self._ids[f'profile.{scout}']}")
-            for _ in range(4):
-                if option.count():
-                    break
-                scout_page.reload(wait_until="networkidle")
-                scout_page.get_by_test_id("profile-picker").click()
-            offered = scout_page.locator("[data-testid^='profile-option-']").evaluate_all(
-                "els => els.map(el => el.getAttribute('data-testid'))"
-            )
-            self.record(
-                "signups.picker",
-                scout=scout,
-                wanted=str(option.first.get_attribute("data-testid")),
-                offered=offered[:12],
-            )
-            option.first.click()
-            scout_page.get_by_test_id(f"take-{slot_id}").click()
-            with contextlib.suppress(Exception):
-                scout_page.get_by_test_id("signup-notice").wait_for(state="visible", timeout=10_000)
-            # A take that wrote nothing is the screen refusing, and the screen says why: read the roster
-            # back per attempt so the refusal is named at the attempt that made it, not in a count at the end.
-            taken = _signups(self.sessions.token("alex"), self._ids[str(spec["ref"])])
-            if not any(
-                str(row.get("profileId")).split("#")[-1] == profile_key(self._ids[f"profile.{scout}"]) for row in taken
-            ):
-                self.record(
-                    "signups.refused",
-                    scout=scout,
-                    event=entry["event"],
-                    roster=[(row.get("profileId"), row.get("slotId"), row.get("status")) for row in taken],
-                    notices=scout_page.get_by_test_id("signup-notice").all_inner_texts(),
-                    alerts=scout_page.locator("[role='alert']").all_inner_texts(),
-                    offers=scout_page.locator("[data-testid^='take-']").evaluate_all(
-                        "els => els.map(el => [el.getAttribute('data-testid'), el.disabled, el.getAttribute('aria-disabled')])"
-                    ),
-                    url=scout_page.url,
-                )
-                scout_page.screenshot(
-                    path=str(self.evidence / f"signup-refused-{scout}-{entry['event']}.png"), full_page=True
-                )
-                raise JourneyError(
-                    f"{scout} clicked take-{slot_id} on {entry['event']} and the roster still answers "
-                    f"{[(row.get('profileId'), row.get('slotId')) for row in taken]}: the screen said "
-                    f"{scout_page.get_by_test_id('signup-notice').all_inner_texts() + scout_page.locator('[role=alert]').all_inner_texts()}"
-                )
-        # Read every event's roster back: the count the slice declared, and nothing else standing on it.
-        for event_name in sorted({str(entry["event"]) for entry in self.plan["signups"]}):
-            event_id = self._ids[str(self.plan["events"][event_name]["ref"])]
-            signups = _signups(self.sessions.token("alex"), event_id)
-            wanted = sum(1 for entry in self.plan["signups"] if str(entry["event"]) == event_name)
-            if len(signups) != wanted:
-                raise JourneyError(
-                    f"the Scout view wrote {len(signups)} signups on {event_name}, the slice declared {wanted}"
-                )
-            for row in signups:
-                self._signups[str(row.get("profileId"))] = row
-            self.record(
-                "signups",
-                event=event_name,
-                rows={
-                    k: row.get(k) for k in ("slotId", "profileId", "campaignId", "status", "version") for row in signups
-                },
-            )
-
-    def step_work(self) -> None:
-        """Confirm worked minutes on every event the slice put Scouts on."""
-        for event_name in sorted({str(entry["event"]) for entry in self.plan["signups"]}):
-            self._confirm_work(event_name)
-
-    def _confirm_work(self, event_name: str) -> None:
-        """Confirm one event's worked minutes on its work board and read the rows back."""
-        page = self.sessions.page("alex")
-        spec = self.plan["events"][event_name]
-        event_id = self._ids[str(spec["ref"])]
-        events = ShowSellEventPage(page)
-        events.goto_events(self._ids["unit"], self._ids["unit-campaign"])
-        events.open_event(event_id)
-        since = self.sessions.mark()
-        events.open_tab("tab-signups")
-        # Three events run one after another now, so an event can still be scheduled when the walk reaches
-        # its board: the wait is per event, measured against that event's own startAt, and the screen is
-        # re-mounted afterwards the way a user returning to a started event re-mounts it.
-        if str(self.event_detail(str(spec["ref"])).get("status") or "") == "SCHEDULED":
-            started_state, started_reads = self._wait_for_open_event(str(spec["ref"]))
-            self.record("work.status", event=event_name, status=started_state, reads=started_reads)
-            events.goto_events(self._ids["unit"], self._ids["unit-campaign"])
-            events.open_event(event_id)
-            events.open_tab("tab-signups")
-        # The board keys a row slotId#profileId, and the profile half arrives in whichever spelling the
-        # read that filled the board used.  Read the rows the board actually drew and join on the bare id.
-        # The board writes minutes for an event that is open or closed, never one still scheduled.  The
-        # walk's signup event is open when the walk arrives; if the board is locked when it gets here, the
-        # event has closed and the walk waits for the stack to call it closed rather than typing into a
-        # disabled field.
-        board = page.locator("[data-testid^='work-minutes-']").first
-        with contextlib.suppress(Exception):
-            board.wait_for(state="visible", timeout=15_000)
-        if not board.is_editable():
-            # A locked board means the event has not started yet — the board writes minutes for an open or
-            # closed event, never a scheduled one — and the wait is measured against the event's own
-            # startAt rather than a blind retry budget.  A fixed budget is how this lane previously walked
-            # into a disabled field: the reads ran out 35 seconds before the event opened.
-            open_state, waited = self._wait_for_open_event(str(spec["ref"]))
-            self.record("work.status", event=open_state, reads=waited)
-            # The board locks on the status its own read answered, and that read can predate the event
-            # starting: the trace has the page told SCHEDULED while the admin read names the same event
-            # ACTIVE.  A reload is not a re-read (the screen answers from cache), so the walk re-mounts the
-            # screen the way a user navigating back into an event does, and only calls the lock a defect if
-            # a fresh mount still holds it.
-            events.goto_events(self._ids["unit"], self._ids["unit-campaign"])
-            events.open_event(event_id)
-            events.open_tab("tab-signups")
-            with contextlib.suppress(Exception):
-                page.locator("[data-testid^='work-minutes-']").first.wait_for(state="visible", timeout=15_000)
-        # The board fills from its own read, so the rows are not there the moment the tab is clicked.
-        with contextlib.suppress(Exception):
-            page.locator("[data-testid^='work-minutes-']").first.wait_for(state="visible", timeout=20_000)
-        drawn = page.locator("[data-testid^='work-minutes-']").evaluate_all(
-            "els => els.map(el => el.getAttribute('data-testid'))"
-        )
-        if not drawn:
-            # One read of what the screen did draw, rather than one guess per component: the board is
-            # either not mounted, mounted without rows, or mounted under a different key, and the page's
-            # own attribute list says which.
-            (self.evidence / "work-board.html").write_text(page.content(), encoding="utf-8")
-            page.screenshot(path=str(self.evidence / "work-board.png"), full_page=True)
-            everywhere = page.evaluate(
-                "() => [...document.querySelectorAll('[data-testid]')].map(el => el.getAttribute('data-testid'))"
-            )
-            detail = self.event_detail(str(spec["ref"]))
-            locked = page.get_by_test_id("work-locked-note").all_inner_texts()
-            raise JourneyError(
-                f"the work board drew no minutes rows on {page.url}: event status {detail.get('status')}, "
-                f"the screen's lock note is {locked}, "
-                f"the signups carry {[(row.get('slotId'), row.get('profileId'), row.get('status')) for row in _signups(self.sessions.token('alex'), event_id)]}, "
-                f"the screen carries {sorted(set(test_id.split('-')[0] for test_id in everywhere))}, "
-                f"{sorted(test_id for test_id in everywhere if 'work' in test_id or 'signup' in test_id)}"
-            )
-        for entry in (e for e in self.plan["signups"] if str(e["event"]) == event_name):
-            wanted = profile_key(self._ids["profile." + str(entry["profile"])])
-            named = [test_id for test_id in drawn if test_id.split("#")[-1] == wanted]
-            if not named:
-                raise JourneyError(f"the work board drew no row for {wanted}; it drew {drawn}")
-            try:
-                page.get_by_test_id(named[0]).fill(str(int(entry.get("minutes") or SLOT_MINUTES)))
-            except PlaywrightTimeout as exc:
-                # A disabled minutes field is a product answer, and the answer is in the attributes: the
-                # row's own state, the board's note, and the status the API carries for the event.
-                state = page.get_by_test_id(named[0]).evaluate(
-                    "el => ({disabled: el.disabled, readOnly: el.readOnly, value: el.value})"
-                )
-                raise JourneyError(
-                    f"the work board will not take minutes for {wanted}: input {state}, "
-                    f"board note {page.get_by_test_id('work-locked-note').all_inner_texts()}, "
-                    f"event {self.event_detail(str(spec['ref'])).get('status')}, "
-                    f"row status {self._row_status(page, named[0])}, "
-                    f"what the screens themselves were told: {self._page_status_reads(since)}"
-                ) from exc
-        since_save = self.sessions.mark()
-        try:
-            saved = events.confirm_work()
-        except PlaywrightTimeout as exc:
-            # The board answers a rejected save with its own error, not with a count: the notes, the
-            # board's own control ids, and the calls it made say which of the two this was.
-            page.screenshot(path=str(self.evidence / "work-save.png"), full_page=True)
-            drawn = page.evaluate(ALL_TEST_IDS_JS)
-            raise JourneyError(
-                f"the work save answered no count: notes {page.get_by_test_id('work-locked-note').all_inner_texts()}, "
-                f"alerts {page.locator('[role=alert]').all_inner_texts()}, "
-                f"board ids {sorted(t for t in drawn if 'work' in t)}, "
-                f"calls {[(c.get('operations'), c.get('status'), c.get('codes'), str(c.get('answered'))[:160]) for c in self.sessions.calls_since(since_save)]}"
-            ) from exc
-
-        signups = _signups(self.sessions.token("alex"), event_id)
-        minutes = {str(row.get("profileId")): int(row.get("actualMinutes") or 0) for row in signups}
-        wanted = {
-            self._ids[f"profile.{entry['profile']}"]: int(entry.get("minutes") or SLOT_MINUTES)
-            for entry in self.plan["signups"]
-            if str(entry["event"]) == event_name
-        }
-        if minutes != wanted:
-            raise JourneyError(f"the work board stored {minutes}, wanted {wanted}")
-        self.record("work", savedCount=saved, minutes={k[:8]: v for k, v in minutes.items()})
-
-    # -- sales and finalization ----------------------------------------
-
-    def step_sale(self) -> None:
-        """Enter each sale through the event's own sales desk, then read the desk and the ledger back.
-
-        Two rules shape this step, both the screen's: a sale's instant has to fall inside the event's own
-        immutable hours (the desk refuses anything else), and the payment a sale names is a code out of the
-        Unit's methods — a built-in answers its own id, a custom method answers ``CUSTOM:<id>``.  The desk
-        accepts ACTIVE, ENDED and REOPENED events, so the slice's past events take sales, and the walk types
-        their sale times in the Unit's zone rather than the runner's.
-        """
-        codes = self._payment_codes()
-        written: dict[str, int] = {}
-        for sale in self.plan["sales"]:
-            event_name = str(sale["event"])
-            ref = str(self.plan["events"][event_name]["ref"])
-            event_id = self._ids[ref]
-            detail = self.event_detail(ref)
-            page = self.sessions.page("alex")
-            events = ShowSellEventPage(page)
-            events.goto_events(self._ids["unit"], self._ids["unit-campaign"])
-            events.open_event(event_id)
-            events.open_tab("tab-sales")
-            events.open_sale_entry()
-            locked = events.sale_locked_note()
-            if locked:
-                raise JourneyError(f"the sales desk will not take {sale['buyer']} on {event_name}: {locked}")
-            page.get_by_test_id("sale-at").fill(_datetime_local(_middle_of(detail), self.unit_timezone))
-            name = str(self.plan["catalog"]["products"][sale["product"]]["name"])
-            page.locator("[data-testid='sale-line-product-0'] .MuiSelect-select").click()
-            page.get_by_role("option", name=re.compile(re.escape(name))).click()
-            page.get_by_test_id("sale-line-immediate-0").fill(str(int(sale["quantity"])))
-            if int(sale.get("weOwe", 0)) > 0:
-                page.get_by_test_id("sale-line-weowe-0").fill(str(int(sale["weOwe"])))
-                if page.get_by_test_id("sale-line-weowe-0").input_value() != str(int(sale["weOwe"])):
-                    raise JourneyError(
-                        f"{event_name} refused the owed quantity: the desk shows "
-                        f"{page.get_by_test_id('sale-line-weowe-0').input_value()!r} for {sale['product']}, "
-                        f"notes {page.locator('[role=alert]').all_inner_texts()}"
-                    )
-            page.get_by_test_id("sale-buyer-name").fill(_buyer_name(str(sale["buyer"])))
-            self._choose_payment(page, f"payment-method-{codes[str(sale['payment'])]}")
-            page.get_by_test_id("save-sale").click()
-            page.wait_for_timeout(1_500)
-            errors = page.locator("[role=alert]").all_inner_texts()
-            written[event_name] = written.get(event_name, 0) + 1
-            desk = events.sale_rows()
-            if len(desk) != written[event_name]:
-                raise JourneyError(
-                    f"the desk lists {len(desk)} sales after {written[event_name]} saves for {sale['buyer']}: "
-                    f"the form said {events.sale_entry_error()!r}, the screen said {errors}"
-                )
-            self.record("sale", buyer=sale["buyer"], event=event_name, deskRows=desk, alerts=errors)
-        for name, spec in self.plan["events"].items():
-            rows = _sales(self.sessions.token("alex"), self._ids[str(spec["ref"])])
-            if rows:
-                self.bind(f"sales.{name}", ",".join(sorted(str(row.get("saleId")) for row in rows)))
-            self.record(
-                "sales.read",
-                event=name,
-                rows=[
-                    (
-                        r.get("buyerName"),
-                        r.get("totalCents"),
-                        (r.get("paymentMethodSnapshot") or {}).get("methodCode"),
-                        r.get("status"),
-                    )
-                    for r in rows
-                ],
-            )
-            # A sale's id belongs in the manifest: the cleanup the slice owes names an order token per
-            # sale, and it refuses to invent one the build was never answered.
-            named = {_buyer_name(str(entry["buyer"])): str(entry["buyer"]) for entry in self.plan["sales"]}
-            for row in rows:
-                key = named.get(str(row.get("buyerName")))
-                if key:
-                    self.bind(f"sale.{name}.{key}", str(row.get("saleId")), version=_as_int(row.get("revision")))
-
-        self.record("stock.afterSales", positions=self.positions())
-
-    def _correct_a_sale(self, event_name: str) -> None:
-        """Correct one sale through the desk while the event is reopened, and read the revision back.
-
-        The correction the golden path walks is a name written wrong at the table: the sale keeps its id
-        and its money, and only the buyer's name moves.  A correction that also moved the total would
-        test a different rule and would move the numbers the cent oracles read.
-        """
-        entry = next(e for e in self.plan["corrections"] if str(e["event"]) == event_name)
-        page = self.sessions.page("alex")
-        events = ShowSellEventPage(page)
-        events.goto_events(self._ids["unit"], self._ids["unit-campaign"])
-        event_id = self._ids[str(self.plan["events"][event_name]["ref"])]
-        events.open_event(event_id)
-        events.open_tab("tab-sales")
-        before = _sales(self.sessions.token("alex"), event_id)
-        buyer = _buyer_name(str(entry["buyer"]))
-        sale = next((row for row in before if str(row.get("buyerName")) == buyer), None)
-        if sale is None:
-            raise JourneyError(
-                f"the desk lists no sale for {buyer!r} on {event_name}: it lists "
-                f"{[(row.get('saleId'), row.get('buyerName'), row.get('totalCents')) for row in before]}"
-            )
-        correct = page.get_by_test_id(f"correct-sale-{sale.get('saleId')}")
-        if not correct.count():
-            raise JourneyError(
-                f"the desk offers no correction for {sale.get('saleId')} while {event_name} is reopened; "
-                f"the screen says {page.locator('[role=alert]').all_inner_texts()}"
-            )
-        if not correct.is_enabled():
-            # A row that will not open its correction is the desk stating a rule, and it states it in text:
-            # the sale's own row, the panel's notes and the event's status are what say which rule.
-            raise JourneyError(
-                f"the desk will not open a correction for {sale.get('saleId')} on {event_name}: "
-                f"the row says {page.get_by_test_id(f'sale-row-{sale.get("saleId")}').all_inner_texts()}, "
-                f"the screen says {page.locator('[role=alert]').all_inner_texts()}, "
-                f"the event is {self.event_detail(str(self.plan['events'][event_name]['ref'])).get('status')}, "
-                f"its finalization answers {_finalizations(self.sessions.token('alex'), event_id)}"
-            )
-        events.open_correction(str(sale.get("saleId")))
-        reason = page.get_by_test_id("correction-reason")
-        reason.fill(str(entry["reason"]))
-        if reason.input_value() != str(entry["reason"]):
-            raise JourneyError(f"the correction form kept {reason.input_value()!r}, not the reason the walk typed")
-        field = page.get_by_test_id("correction-buyer-name")
-        field.fill(str(entry["name"]))
-        if field.input_value() != str(entry["name"]):
-            raise JourneyError(f"the correction form kept {field.input_value()!r}, the walk typed {entry['name']!r}")
-        if not page.get_by_test_id("save-correction").is_enabled():
-            raise JourneyError(
-                f"the correction form will not save: {page.locator('[role=alert]').all_inner_texts()}, "
-                f"notes {page.get_by_test_id('sale-correction-note').all_inner_texts() + page.get_by_test_id('correction-warnings').all_inner_texts()}"
-            )
-        events.save_correction()
-        after = _sales(self.sessions.token("alex"), event_id)
-        moved = next((row for row in after if str(row.get("saleId")) == str(sale.get("saleId"))), None)
-        if moved is None or str(moved.get("buyerName")) != str(entry["name"]):
-            raise JourneyError(
-                f"the correction wrote no revision: {event_name} answers "
-                f"{[(row.get('saleId'), row.get('buyerName'), row.get('totalCents')) for row in after]}"
-            )
-        if _as_int(moved.get("totalCents")) != _as_int(sale.get("totalCents")):
-            raise JourneyError(
-                f"a name correction moved the money: {_as_int(sale.get('totalCents'))} -> {_as_int(moved.get('totalCents'))}"
-            )
-        self.record(
-            "correction",
-            event=event_name,
-            saleId=str(sale.get("saleId")),
-            buyer=str(entry["name"]),
-            totalCents=_as_int(moved.get("totalCents")),
-            linesBefore=[(row.get("productId"), row.get("immediateQty")) for row in (sale.get("lineItems") or [])],
-            linesAfter=[(row.get("productId"), row.get("immediateQty")) for row in (moved.get("lineItems") or [])],
-        )
-
-    @staticmethod
-    def _answer_returns(page: Page) -> dict[str, str]:
-        """Answer every return line the panel asks about, including the ones that came back empty-handed.
-
-        A return line with no number typed is an unusable answer — the panel names the product and says
-        "including zero" — and an unusable answer means the approval is never sent at all: the click
-        answers nothing and no request leaves the browser.
-        """
-        fields = page.locator("[data-testid^='return-actual-']").evaluate_all(
-            "els => els.map(el => el.getAttribute('data-testid'))"
-        )
-        answered: dict[str, str] = {}
-        for test_id in fields:
-            # A number that differs from what the event expected has to carry a reason; the boxes the walk
-            # did not sell come back to the Unit, so the honest answer is the figure the panel expected.
-            product = str(test_id).removeprefix("return-actual-")
-            expected = (page.get_by_test_id(f"return-expected-{product}").inner_text() or "0").strip()
-            page.get_by_test_id(str(test_id)).fill(expected)
-            answered[str(test_id)] = f"{expected} of {expected}"
-        return answered
-
-    @staticmethod
-    def _confirm_cash_counted(page: Page) -> int:
-        """Type the counted cash the panel expects, and return the cents it typed.
-
-        An empty cash field is an unusable answer, not a missing optional: the approval sends nothing
-        and says so only in an unlabeled note, which is why the walk fills the panel's own figure first.
-        A count that matches the expected figure needs no adjustment and no explanation.
-        """
-        expected_text = page.get_by_test_id("cash-expected").inner_text()
-        figure = re.search(r"[-+]?\d[\d,]*\.\d{2}", expected_text)
-        counted = int(round(float(figure.group(0).replace(",", "")) * 100)) if figure else 0
-        page.get_by_test_id("cash-actual").fill(str(counted))
-        if page.get_by_test_id("cash-actual").input_value() != str(counted):
-            raise JourneyError(
-                f"the cash card kept {page.get_by_test_id('cash-actual').input_value()!r}, the walk typed {counted}"
-            )
-        return counted
-
-    @staticmethod
-    def _choose_payment(page: Page, test_id: str) -> None:
-        """Open the desk's payment select and pick one option, or say what the select was doing.
-
-        A MUI Select opens only when its control is enabled: an empty menu is the form refusing the draft
-        it was handed, and the form's own error note is the answer, so the walk reports that rather than
-        an empty option list.
-        """
-        for _ in range(3):
-            page.locator("[data-testid='sale-payment-method'] .MuiSelect-select").click()
-            with contextlib.suppress(Exception):
-                page.locator("[role='listbox']").first.wait_for(state="visible", timeout=5_000)
-            option = page.get_by_test_id(test_id)
-            if option.count():
-                option.click()
-                return
-            page.keyboard.press("Escape")
-        offered = page.locator("[data-testid^='payment-method-']").evaluate_all(
-            "els => els.map(el => el.getAttribute('data-testid'))"
-        )
-        notes = page.locator("[data-testid='sale-entry-error']").all_inner_texts()
-        raise JourneyError(
-            f"the desk does not offer {test_id!r}; it offers {offered}, the form said {notes}, "
-            f"the desk said {page.locator("[data-testid='sale-desk-error']").all_inner_texts()}"
-        )
-
-    def _payment_codes(self) -> dict[str, str]:
-        """The code the desk names each slice payment by, creating the custom methods it needs.
-
-        The desk offers the Unit's methods, and a sale snapshots the *code*: a built-in answers its own id,
-        a custom method answers ``CUSTOM:<id>``.  Cash has to stay the built-in, because expected cash is
-        counted from that code alone and no display name is ever parsed for cash.
-        """
-        token = self.sessions.token("alex")
-        listed = api.gql(
-            token,
-            "query Methods($unitId: ID!) { unitPaymentMethods(unitId: $unitId) { paymentMethodId displayName isActive } }",
-            {"unitId": self._ids["unit"]},
-        )["unitPaymentMethods"]
-        by_name = {str(row.get("displayName")): str(row.get("paymentMethodId")) for row in listed}
-        codes: dict[str, str] = {}
-        for key, spec in self.plan["paymentMethods"].items():
-            display = str(spec["name"])
-            if key == "cash":
-                built_in = next((pid for name, pid in by_name.items() if name.upper() == "CASH"), "")
-                if not built_in:
-                    raise JourneyError(f"the Unit offers no built-in cash method; it lists {sorted(by_name)}")
-                codes[key] = built_in
-                continue
-            method_id = by_name.get(display)
-            if not method_id:
-                created = api.gql(
-                    token,
-                    "mutation Add($input: CreateUnitPaymentMethodInput!) { createUnitPaymentMethod(input: $input) { paymentMethodId displayName isActive } }",
-                    {
-                        "input": {
-                            "unitId": self._ids["unit"],
-                            "displayName": display,
-                            "idempotency": {"idempotencyKey": self.key("createPaymentMethod", key)},
-                        }
-                    },
-                )["createUnitPaymentMethod"]
-                method_id = str(created.get("paymentMethodId") or "")
-                if not method_id:
-                    raise JourneyError(f"createUnitPaymentMethod answered no id for {display!r}")
-            self.bind(str(spec["ref"]), method_id)
-            codes[key] = method_id if _is_builtin_method(method_id) else f"CUSTOM:{method_id}"
-        self.record("paymentCodes", codes=codes)
-        return codes
-
-    def step_needs(self) -> None:
-        """RPT-06's two Council Needs figures, read from the rows at three moments.
-
-        The report screen that shows these numbers belongs to a later stage, so the walk reads the raw
-        quantities the report is assembled from — the position row's sellable and unassigned Kernel
-        counts and the obligation's open owed quantity — and applies the specification's two formulas
-        itself.  With Scout custody and the Council's on-order quantity are read and recorded alongside
-        every figure and never enter it (RPT-08, RPT-09): that is what a later screen cannot quietly
-        change.
-        """
-        name = str(next(sale["product"] for sale in self.plan["sales"] if int(sale.get("weOwe", 0)) > 0))
-        product_id = self.product_ids().get(str(self.plan["catalog"]["products"][name]["name"]), "")
-        if not product_id:
-            raise JourneyError(f"the Council Needs oracle has no product id for {name}: {sorted(self.product_ids())}")
-        event_id = self._ids[
-            str(
-                self.plan["events"][str(next(s["event"] for s in self.plan["sales"] if str(s["product"]) == name))][
-                    "ref"
-                ]
-            )
-        ]
-        readings: list[dict[str, Any]] = []
-        for stage in ("sales", "kernelFulfillment", "councilFulfillment"):
-            if stage == "kernelFulfillment":
-                self._fulfill_we_owe(event_id, product_id, "KERNEL_STOCK", 0)
-            if stage == "councilFulfillment":
-                self._fulfill_we_owe(event_id, product_id, "EXTERNAL_COUNCIL", 1)
-            position = self.positions().get(product_id, {})
-            obligation = self._we_owe_obligation(event_id, product_id)
-            demand = obligation["openQty"]
-            figures = slice6.council_needs(
-                demand_qty=demand,
-                sellable_kernel_qty=_as_int(position.get("sellableKernelQty")),
-                unassigned_kernel_qty=_as_int(position.get("unassignedKernelQty")),
-                with_scout_qty=_as_int(position.get("withScoutQty")),
-                council_on_order_qty=_as_int(position.get("councilOnOrderQty")),
-            )
-            want = next(row for row in self.plan["councilNeeds"] if str(row["after"]) == stage)
-            observed = {
-                "demand": demand,
-                "sellable": _as_int(position.get("sellableKernelQty")),
-                "unassigned": _as_int(position.get("unassignedKernelQty")),
-                "physical": figures["physical"],
-                "afterAssignments": figures["afterAssignments"],
-            }
-            self.record(
-                "needs",
-                stage=stage,
-                product=name,
-                observed=observed,
-                shownSeparately={
-                    "withScoutQty": _as_int(position.get("withScoutQty")),
-                    "councilOnOrderQty": _as_int(position.get("councilOnOrderQty")),
-                    "kernelPhysicalQty": _as_int(position.get("kernelPhysicalQty")),
-                },
-            )
-            wrong = {
-                k: (want[k], observed[k])
-                for k in ("demand", "sellable", "unassigned", "physical", "afterAssignments")
-                if int(want[k]) != observed[k]
-            }
-            if wrong:
-                raise JourneyError(
-                    f"Council Needs after {stage} is not the pair RPT-06 answers (expected, observed): {wrong}; "
-                    f"position {position}, obligation {obligation}"
-                )
-            readings.append(observed)
-        self.record("needs.ladder", readings=readings)
-
-    def _we_owe_obligation(self, event_id: str, product_id: str) -> dict[str, Any]:
-        """The owed rows this event wrote for one product, with the open quantity computed from the record."""
-        rows = (
-            (
-                api.gql(
-                    self.sessions.token("alex"),
-                    _WE_OWE,
-                    {"unitCampaignId": self._ids["unit-campaign"], "showAndSellId": event_id, "productId": product_id},
-                ).get("weOweObligations")
-                or {}
-            ).get("items")
-        ) or []
-        if not rows:
-            raise JourneyError(f"no We Owe obligation was written for {product_id} on {event_id}")
-        open_qty = sum(
-            _as_int(r.get("originalQty")) - _as_int(r.get("fulfilledQty")) - _as_int(r.get("cancelledQty"))
-            for r in rows
-        )
-        return {"rows": [dict(r) for r in rows], "openQty": open_qty}
-
-    def _fulfill_we_owe(self, event_id: str, product_id: str, source: str, index: int) -> None:
-        """Record one fulfillment against the event's owed rows, in the source the oracle names."""
-        obligation = self._we_owe_obligation(event_id, product_id)
-        row = obligation["rows"][0]
-        entry = self.plan["weOweFulfillments"][index]
-        reserved = int(entry.get("reservedQty", 0))
-        if reserved > 0:
-            # Kernel stock has to be reserved against the obligation before it can be fulfilled from it.
-            # The reservation is its own write, and it moves the stock out of sellable and unassigned —
-            # which is why the plan states it rather than leaving the figures to shift under the walk.
-            api.gql(
-                self.sessions.token("alex"),
-                _RESERVE_WE_OWE,
-                {
-                    "weOweId": str(row.get("weOweId")),
-                    "targetReservedQty": reserved,
-                    "version": {"expectedVersion": _as_int(row.get("version"))},
-                    "idempotency": {"idempotencyKey": self.key("setWeOweReservation", str(entry["source"]))},
-                },
-            )
-        payload = api.gql(
-            self.sessions.token("alex"),
-            _FULFILL_WE_OWE,
-            {
-                "weOweId": str(row.get("weOweId")),
-                "quantity": int(entry["quantity"]),
-                "source": str(entry["source"]),
-                "version": {"expectedVersion": _as_int(row.get("version"))},
-                "idempotency": {"idempotencyKey": self.key("fulfillWeOwe", str(entry["source"]))},
-            },
-        )
-        self.record(
-            "weOwe.fulfilled", source=str(entry["source"]), openQtyBefore=obligation["openQty"], payload=payload
-        )
-
-    def step_finalization(self) -> None:
-        """Finalize, reopen and re-finalize through the event's own panel, keeping every version."""
-        for state in self.plan["finalizationStates"]:
-            event_name = str(state["event"])
-            ref = str(self.plan["events"][event_name]["ref"])
-            event_id = self._ids[ref]
-            page = self.sessions.page("alex")
-            events = ShowSellEventPage(page)
-            events.goto_events(self._ids["unit"], self._ids["unit-campaign"])
-            events.open_event(event_id)
-            events.open_tab("tab-finalization")
-            since = self.sessions.mark()
-            observed = {"preview": _preview_of(events)}
-            # Approval waits for the clock: the panel blocks it until the event has passed its own endAt,
-            # so the walk waits on the row's endAt and re-mounts the panel the way a user returning to a
-            # closed event does, instead of clicking a button the panel has not unlocked yet.
-            event_ref = str(self.plan["events"][event_name]["ref"])
-            if str(self.event_detail(event_ref).get("status") or "") in ("SCHEDULED", "ACTIVE"):
-                closed_state, waited = self._wait_for_closed_event(event_ref)
-                self.record("finalization.wait", event=event_name, status=closed_state, reads=waited)
-                events.goto_events(self._ids["unit"], self._ids["unit-campaign"])
-                events.open_event(event_id)
-                events.open_tab("tab-finalization")
-            for sequence, want in enumerate(state["sequence"], start=1):
-                # Every transition starts by re-mounting the panel: the correction walks over to the sales
-                # desk, the history tab swaps the card away, and a control read from a screen the walk has
-                # since navigated out of answers as a timeout, not as a rule.
-                events.goto_events(self._ids["unit"], self._ids["unit-campaign"])
-                events.open_event(event_id)
-                events.open_tab("tab-finalization")
-                if want == "FINALIZED":
-                    # The panel's approval is computed over three drafts — counted cash, the return counts,
-                    # and who holds the rounding cents — so all three are answered before the walk asks
-                    # whether approval is offered.  Asking first reads a blocker that the walk itself caused
-                    # by leaving a draft blank; the blockers the panel names after a full answer are the
-                    # product's answer, and those are the finding.
-                    typed = self._confirm_cash_counted(page)
-                    returned = self._answer_returns(page)
-                    rounding = self._answer_rounding(
-                        page, event_name, _as_int(len([w for w in state["sequence"][:sequence] if w == "FINALIZED"]))
-                    )
-                    self.record(
-                        "finalization.answers",
-                        event=event_name,
-                        countedCashCents=typed,
-                        returnsAnswered=returned,
-                        roundingAnswered=rounding,
-                    )
-                    since = self.sessions.mark()
-                    if not page.get_by_test_id("finalize-event").is_enabled():
-                        # The panel refuses the approval and names why; the blockers are the finding.
-                        raise JourneyError(
-                            f"{event_name} will not offer approval: "
-                            f"issues {page.get_by_test_id('finalization-issues').all_inner_texts()}, "
-                            f"notes {page.get_by_test_id('finalization-stale-note').all_inner_texts() + page.get_by_test_id('finalization-picture-stale-note').all_inner_texts()}, "
-                            f"preview {observed.get('preview')}, "
-                            f"unassigned {page.get_by_test_id('finalization-unassigned').all_inner_texts()}, "
-                            f"roundingRemaining {page.get_by_test_id('rounding-remaining').all_inner_texts()}"
-                        )
-                    events.finalize()
-                elif want == "REOPENED":
-                    events.reopen()
-                    if any(str(entry["event"]) == event_name for entry in self.plan.get("corrections", [])):
-                        self._correct_a_sale(event_name)
-                else:
-                    raise JourneyError(f"the slice does not know how to reach {want!r}")
-                # The stored version is the truth of the transition; the chip is what the panel chose to
-                # call it, and the walk records that word rather than asserting on it.  Reopen suspends
-                # the version that stands; re-finalizing supersedes it and appends the next one.
-                want_status = _STORED_STATE[want]
-                rows, _ = self._read_until(
-                    lambda: _finalization_statuses(self.sessions.token("alex"), event_id),
-                    lambda seen: bool(seen) and seen[-1][1] == want_status,
-                    attempts=10,
-                )
-                if not rows or rows[-1][1] != want_status:
-                    page.screenshot(
-                        path=str(self.evidence / f"finalization-{event_name}-{sequence}.png"), full_page=True
-                    )
-                    (self.evidence / f"finalization-{event_name}-{sequence}.html").write_text(
-                        page.content(), encoding="utf-8"
-                    )
-                    notes = (
-                        page.locator("[role='alert']").all_inner_texts()
-                        + page.locator("[role='status']").all_inner_texts()
-                    )
-                    panel = {
-                        test_id: page.get_by_test_id(test_id).all_inner_texts()
-                        for test_id in (
-                            "finalization-state-chip",
-                            "finalization-issues",
-                            "finalization-stale-note",
-                            "finalization-picture-stale-note",
-                            "finalization-picture-moved",
-                            "finalization-pool",
-                            "finalization-expected-cash",
-                            "finalization-unassigned",
-                            "finalization-participants",
-                            "finalization-version-note",
-                            "cash-card",
-                            "cash-expected",
-                            "cash-discrepancy",
-                            "cash-guidance",
-                            "rounding-help-text",
-                            "return-nothing-note",
-                        )
-                    }
-                    raise JourneyError(
-                        f"{event_name} answers {rows} after the panel was asked for {want}: "
-                        f"the notes say {notes}, the panel shows {panel}, "
-                        f"cash counted field {page.get_by_test_id('cash-actual').input_value()!r}, "
-                        f"approve enabled {page.get_by_test_id('finalize-event').is_enabled()}, "
-                        f"calls {[(c.get('operations'), c.get('status'), c.get('codes'), str(c.get('answered'))[:200]) for c in self.sessions.calls_since(since)]}"
-                    )
-                # The chip first, because opening the history tab swaps the panel and unmounts it: a
-                # handle taken after that read is a node that no longer exists.
-                if want == "FINALIZED":
-                    self._assert_shares(event_name, event_id)
-                chip = _chip_text(page)
-                versions: list[str] = []
-                with contextlib.suppress(Exception):
-                    events.open_tab("finalization-history-tab")
-                    page.locator("[data-testid^='history-row-']").first.wait_for(state="visible", timeout=10_000)
-                    versions = events.history_versions()
-                    events.open_tab("tab-finalization")
-                observed[f"step{sequence}"] = {"state": chip, "versions": versions}
-                self.record(
-                    "finalization", event=event_name, sequence=sequence, want=want, **observed[f"step{sequence}"]
-                )
-            finalizations = _finalizations(self.sessions.token("alex"), event_id)
-            if len(finalizations) != len([w for w in state["sequence"] if w == "FINALIZED"]):
-                raise JourneyError(
-                    f"{event_name} records {[(f.get('versionNumber'), f.get('status')) for f in finalizations]}, "
-                    f"the slice declared {state['sequence']}"
-                )
-            # Both finalizations of a reopened event have to survive the run: a historical report names
-            # the version it was assembled from, so the ids go into the manifest, not just the screen.
-            for record in finalizations:
-                self.bind(
-                    f"finalization.{event_name}.{record.get('versionNumber')}",
-                    str(record.get("finalizationId")),
-                    version=_as_int(record.get("versionNumber")),
-                )
-            self.record(
-                "finalizations.read",
-                event=event_name,
-                rows=[
-                    (
-                        f.get("versionNumber"),
-                        f.get("status"),
-                        f.get("approvedAt"),
-                        f.get("previousFinalizationId"),
-                    )
-                    for f in finalizations
-                ],
-            )
-
-    def step_oracles(self) -> None:
-        """The four-box and Scout-custody oracles, read from the balances and the movement trail.
-
-        ALLOC-06 is why the slice's caramel is four boxes: three assigned to Morning and three to
-        Afternoon is over the count by two, allowed because the two events do not run at the same
-        instant, Morning sells two and is finalized, and Afternoon's assignment becomes the two boxes
-        that physically remain — written as an ``EVENT_AUTO_REDUCE`` movement, not as a quieter
-        recomputation nobody can point at.  Scout custody is read beside it: nothing in finalization
-        may move a box a Scout is holding.
-        """
-        token = self.sessions.token("alex")
-        campaign_id = self._ids["unit-campaign"]
-        caramel = self._ids["product.caramel"]
-        morning_id = self._ids[str(self.plan["events"]["morning"]["ref"])]
-        afternoon_id = self._ids[str(self.plan["events"]["afternoon"]["ref"])]
-
-        positions = self.positions()
-        physical = {pid: _as_int((row or {}).get("kernelPhysicalQty")) for pid, row in positions.items()}
-        assigned = {
-            "morning": _assigned_by_event(token, campaign_id, morning_id),
-            "afternoon": _assigned_by_event(token, campaign_id, afternoon_id),
-        }
-        movements = list(
-            (
-                (
-                    api.gql(
-                        token, stage2.STAGE_TWO_DOCUMENTS["inventoryMovements"], {"unitCampaignId": campaign_id}
-                    ).get("inventoryMovements")
-                    or {}
-                ).get("items")
-            )
-            or []
-        )
-        auto = [dict(row) for row in movements if str(row.get("movementType")) == "EVENT_AUTO_REDUCE"]
-        balances = list(
-            (
-                (
-                    api.gql(
-                        token, stage2.STAGE_TWO_DOCUMENTS["scoutCustodyBalances"], {"unitCampaignId": campaign_id}
-                    ).get("scoutCustodyBalances")
-                    or {}
-                ).get("items")
-            )
-            or []
-        )
-        # Keyed 'profile|product': the evidence is written as JSON, and a tuple key stops the walk in
-        # the middle of recording itself.
-        observed_custody = {
-            f"{str(row.get('profileId')).split('#')[-1]}|{row.get('productId')}": _as_int(row.get("withScoutQty"))
-            for row in balances
-        }
-        declared_custody = {
-            f"{str(self._ids[f'profile.{entry["profile"]}']).split('#')[-1]}|{self._ids[f'product.{entry["product"]}']}": int(
-                entry["quantity"]
-            )
-            for entry in self.plan["custody"]
-        }
-
-        self.record(
-            "oracles.fourBox",
-            physicalCaramel=physical.get(caramel),
-            physicalAll=physical,
-            assignedByEvent=assigned,
-            autoReduceMovements=[
-                {
-                    "productId": row.get("productId"),
-                    "assignedDelta": row.get("assignedDelta"),
-                    "reason": row.get("reason"),
-                }
-                for row in auto
-            ],
-        )
-        # Four boxes answered at the moment the allocations were saved, two boxes fewer once Morning sold
-        # two of them and the buyers walked off with them: the boxes the sale moved are the only ones that
-        # left the location, and an allocation that was never sold never went anywhere.
-        at_allocations = self._recorded("stock.afterAllocations").get("positions", {}).get(caramel, {})
-        sold_caramel = sum(int(entry["quantity"]) for entry in self.plan["sales"] if str(entry["product"]) == "caramel")
-        if _as_int(at_allocations.get("kernelPhysicalQty")) != 4:
-            raise JourneyError(f"the four boxes were not four when the allocations were saved: {at_allocations}")
-        asked = sum(int(row["quantity"]) for row in self.plan["allocations"] if str(row["product"]) == "caramel")
-        if (
-            _as_int(at_allocations.get("assignedOpenQty")) != asked
-            or _as_int(at_allocations.get("assignmentOverageQty")) != asked - 4
-        ):
-            raise JourneyError(
-                f"the four-box over-assignment is not the shape ALLOC-04 describes "
-                f"({asked} assigned against 4 on the shelf, {asked - 4} over): {at_allocations}"
-            )
-        if physical.get(caramel) != 4 - sold_caramel:
-            raise JourneyError(
-                f"the box count after the ladder answers {physical.get(caramel)!r}, expected {4 - sold_caramel} "
-                f"(four boxes, {sold_caramel} sold and carried away by their buyers); every product answers {physical}"
-            )
-        if _as_int(assigned["afternoon"].get(caramel)) != 2:
-            raise JourneyError(
-                f"Afternoon's caramel assignment answers {assigned['afternoon'].get(caramel)!r}; ALLOC-06 requires 2 "
-                f"once Morning sold two of four boxes and was finalized. Morning answers {assigned['morning']}, "
-                f"the reduction movements are {auto}"
-            )
-        if not any(str(row.get("productId")) == caramel for row in auto):
-            raise JourneyError(
-                f"no EVENT_AUTO_REDUCE movement names {caramel}: the assignment moved, but the trail does not say so. "
-                f"Trail: {[(m.get('movementType'), m.get('productId'), m.get('assignedDelta')) for m in movements]}"
-            )
-        self.record("oracles.custody", balances=observed_custody, declared=declared_custody)
-        moved = {
-            k: (declared_custody[k], observed_custody.get(k))
-            for k in declared_custody
-            if observed_custody.get(k) != declared_custody[k]
-        }
-        if moved:
-            raise JourneyError(f"Scout custody moved somewhere it must not: {moved} (declared, observed)")
-
-    def _answer_rounding(self, page: Page, event_name: str, version: int) -> dict[str, int]:
-        """Type the Kernel's answer to the cent the split cannot place.
-
-        A three-way split of $100 is 3333 cents each with one cent standing over, and the approval is not
-        complete until somebody says who holds that cent.  The plan names the Scout for each approval of
-        the event, which is how the reopening's answer — the cent on a different Scout — is a different
-        answer rather than the same one retyped.
-        """
-        declared = [
-            entry
-            for entry in self.plan.get("rounding", [])
-            if str(entry["event"]) == event_name and int(entry["version"]) == version
-        ]
-        if not declared:
-            return {}
-        fields = page.locator("[data-testid^='rounding-cents-']").evaluate_all(
-            "els => els.map(el => el.getAttribute('data-testid'))"
-        )
-        if not fields:
-            raise JourneyError(
-                f"{event_name} v{version} leaves {page.get_by_test_id('finalization-unassigned').all_inner_texts()} "
-                f"unassigned, and the rounding card drew no cents fields to assign it with: {self.plan['rounding']}"
-            )
-        typed: dict[str, int] = {}
-        for test_id in fields:
-            suffix = str(test_id).removeprefix("rounding-cents-").split("#")[-1]
-            cents = next(
-                (
-                    int(entry["cents"])
-                    for entry in declared
-                    if str(self._ids[f"profile.{entry['profile']}"]).split("#")[-1] == suffix
-                ),
-                0,
-            )
-            page.get_by_test_id(str(test_id)).fill(str(cents))
-            typed[str(test_id)] = _as_int(page.get_by_test_id(str(test_id)).input_value())
-        # The card keeps the answer as a draft until somebody says so, and the approval reads the saved
-        # draft: an unclicked Save leaves the cent unassigned and the panel says exactly that.
-        save = page.get_by_test_id("save-rounding-draft")
-        saved = False
-        if save.count() > 0 and save.is_enabled():
-            save.click()
-            saved = True
-            page.wait_for_timeout(1_200)
-        remaining = page.get_by_test_id("rounding-remaining").all_inner_texts()
-        unassigned = page.get_by_test_id("finalization-unassigned").all_inner_texts()
-        self.record(
-            "rounding.typed",
-            event=event_name,
-            version=version,
-            typed=typed,
-            saved=saved,
-            remaining=remaining,
-            unassigned=unassigned,
-        )
-        return typed
-
-    def _assert_shares(self, event_name: str, event_id: str) -> dict[str, Any]:
-        """Read the credit rows the newest approved version wrote, and hold them to the plan's cents."""
-        rows = _finalizations(self.sessions.token("alex"), event_id)
-        approved = [row for row in rows if str(row.get("status")) == "APPROVED"]
-        if not approved:
-            raise JourneyError(f"{event_name} answers no APPROVED finalization to read credits from: {rows}")
-        version = approved[-1]
-        version_number = _as_int(version.get("versionNumber"))
-        credits = list(
-            (
-                (
-                    api.gql(
-                        self.sessions.token("alex"),
-                        _CREDITS,
-                        {"showAndSellId": event_id, "finalizationId": str(version.get("finalizationId"))},
-                    ).get("showAndSellFinalizationCredits")
-                    or {}
-                ).get("items")
-            )
-            or []
-        )
-        observed = {
-            str(row.get("profileId")).split("#")[-1]: {
-                "base": _as_int(row.get("baseAmountCents")),
-                "rounding": _as_int(row.get("roundingCreditCents")),
-                "amount": _as_int(row.get("amountCents")),
-            }
-            for row in credits
-        }
-        want = next(
-            (
-                row
-                for row in self.plan.get("expectedShares", [])
-                if str(row["event"]) == event_name and int(row["version"]) == version_number
-            ),
-            None,
-        )
-        self.record(
-            "shares",
-            event=event_name,
-            version=version_number,
-            credits=observed,
-            expected=dict((want or {}).get("shares") or {}),
-        )
-        if want is None:
-            return observed
-        expected = {
-            str(self._ids[f"profile.{profile}"]).split("#")[-1]: int(cents)
-            for profile, cents in dict(want["shares"]).items()
-        }
-        wrong = {
-            p: (expected[p], observed.get(p, {}).get("amount"))
-            for p in expected
-            if observed.get(p, {}).get("amount") != expected[p]
-        }
-        if wrong:
-            raise JourneyError(
-                f"{event_name} v{version_number} credits the wrong cents (expected, observed): {wrong}; "
-                f"the version's rows are {observed}"
-            )
-        if sum(observed.values() and [row["amount"] for row in observed.values()]) != sum(expected.values()):
-            raise JourneyError(f"{event_name} v{version_number}: the rows and the plan do not add to the same pool")
-        return observed
-
-    def step_outsider(self) -> None:
-        """Try the administrative reads of this Unit's event as an identity that owns a different Unit.
-
-        The card asks for direct API authorization checks, which means the reads sent without a browser
-        in front of them: the walk's own ids, someone else's token, and the answer the stack gives.
-        """
-        # The outsider owns a Unit of its own, created the same way alex created ours: an identity with no
-        # Unit anywhere is a weaker authorization test than one that administers a different Unit, and the
-        # cleanup manifest the slice owes names this Unit too.
-        unit = self.plan["outsiderUnit"]
-        # The Unit is written through the API, and the reason is recorded rather than smoothed over: the
-        # deployed app answers a signed-in identity that owns no Unit with the public marketing page on
-        # every route — /show-sell/units redirects to /, and the page carries no test id at all — so the
-        # create dialog is unreachable to it in this build.  That is a finding about onboarding, not a
-        # step of this golden path: what this step needs is an identity that administers a different Unit,
-        # and the product mutation it would have used is the same one the dialog sends.
-        created = (
-            api.gql(
-                self.sessions.token("riley"),
-                "mutation C($i: CreateUnitInput!) { createUnit(input: $i) { unit { unitId displayName } grant { accountId } } }",
-                {
-                    "i": {
-                        "unitType": str(unit["type"]),
-                        "unitNumber": int(unit["number"]),
-                        "city": str(unit["city"]),
-                        "state": str(unit["state"]),
-                        "displayName": str(unit["displayName"]),
-                        "timezone": self.unit_timezone,
-                        "idempotency": {"idempotencyKey": f"stage6-outsider-unit-{self.plan['dataId']}"},
-                    }
-                },
-            ).get("createUnit")
-            or {}
-        )
-        created = dict(created.get("unit") or {})
-        if not created.get("unitId"):
-            raise JourneyError(f"the outside identity's Unit was not answered: {created}")
-        self.bind(str(unit["ref"]), str(created["unitId"]))
-        self.record(
-            "outsider.unit",
-            unitId=str(created["unitId"]),
-            via="createUnit mutation",
-            reason="the app serves the marketing page to a signed-in identity with no Unit, so the dialog is unreachable to it",
-        )
-        token = self.sessions.token("riley")
-        event_id = self._ids[str(self.plan["events"]["morning"]["ref"])]
-        campaign_id = self._ids["unit-campaign"]
-        attempts = {
-            "showAndSell": (stage3.STAGE_THREE_DOCUMENTS["showAndSell"], {"showAndSellId": event_id}),
-            "showAndSellSales": (_SALE_ROWS, {"showAndSellId": event_id}),
-            "showAndSellFinalizations": (_FINALIZATION_HISTORY, {"showAndSellId": event_id}),
-        }
-        refused: dict[str, Any] = {}
-        leaked: dict[str, Any] = {}
-        for name, (document, variables) in attempts.items():
-            try:
-                answered = api.gql(token, document, variables)
-            except Exception as exc:  # noqa: BLE001 - the refusal is the result being recorded
-                refused[name] = str(exc)[:200]
-                continue
-            payload = answered.get(name) or {}
-            if payload.get("items") or (name == "showAndSell" and payload):
-                leaked[name] = str(payload)[:200]
-            else:
-                refused[name] = "answered empty"
-        self.record("outsider", campaignId=campaign_id, refused=refused, leaked=leaked)
-        if leaked:
-            raise JourneyError(
-                f"the outside identity was answered by {sorted(leaked)} on a Unit it does not belong to: "
-                f"{ {name: str(answer)[:200] for name, answer in leaked.items()} }"
-            )
-
-    # -- teardown --------------------------------------------------------
-
-    def _recorded(self, step_name: str) -> dict[str, Any]:
-        """The observed payload of an earlier record from this walk, newest match first."""
-        for entry in reversed(self.steps):
-            if str(entry.get("step")) == step_name:
-                return dict(entry.get("observed") or {})
-        return {}
-
-    def _owed_cleanup(self) -> dict[str, Any]:
-        """The teardown this slice owes, as the fixture module computes it, before anything is swept."""
-        keys = list(slice6.idempotency_keys(self.plan, self.clock))
-        try:
-            return dict(slice6.cleanup_manifest(self.plan, self.manifest, keys))
-        except slice6.SliceError as exc:
-            return {"unavailable": str(exc)}
-
-    def _verify_cleanup(self) -> dict[str, Any]:
-        """What the stack still answers after the teardown ran — the sweep's own receipt.
-
-        A walk that only claims it cleaned up proves nothing: the Unit and the Scout profiles are read
-        back from the same paged reads that found them in the first place.  The sweep is eventually
-        visible, so one short retry pass distinguishes "not yet" from "still there".
-        """
-        if self.keep:
-            return {"kept": True, "reason": "--keep was asked for; the rows stay on the stack"}
-        if not self._ids:
-            # Nothing was ever answered with an id, so there is nothing to look for: the record says the
-            # walk stopped before it wrote a row rather than claiming a clean sweep.
-            return {"clean": True, "reason": "the walk bound no ids, so it wrote nothing to sweep"}
-
-        def answered() -> dict[str, int]:
-            units = [
-                row
-                for row in _owned_units(self.sessions.token("alex"))
-                if str(row.get("unitId")) == self._ids.get("unit")
-            ]
-            profiles = [
-                row
-                for row in _owned_profiles(self.sessions.token("morgan"))
-                if str(row.get("profileId"))
-                in {str(self._ids.get(str(spec["ref"]))) for spec in self.plan["profiles"].values()}
-            ]
-            return {"unitsStillListed": len(units), "profilesStillListed": len(profiles)}
-
-        seen = answered()
-        for _ in range(3):
-            if not seen["unitsStillListed"] and not seen["profilesStillListed"]:
-                break
-            time.sleep(15)
-            seen = answered()
-        return {**seen, "clean": not seen["unitsStillListed"] and not seen["profilesStillListed"]}
-
-    def teardown(self) -> dict[str, Any]:
-        """Cancel what the walk wrote, in the order the rules require, then run the sanctioned sweeper.
-
-        The sweep is the only thing that removes a row: this walk never deletes from a table directly, so
-        a blocked sweep is reported rather than worked around.
-        """
-        rows: list[dict[str, str]] = []
-        with contextlib.suppress(Exception):
-            for entry in self.plan["signups"]:
-                rows.append(
-                    stage2.run_cleanup_step(
-                        "SIGN-M-02",
-                        lambda entry=entry: self._cancel_signup(entry["profile"]),
-                    )
-                )
-        for name in sorted(self.plan["events"]):
-            ref = str(self.plan["events"][name]["ref"])
-            if ref not in self._ids:
-                continue
-            rows.append(stage2.run_cleanup_step("SLOT-M-02", lambda ref=ref: self._delete_slots(ref)))
-            rows.append(stage2.run_cleanup_step("SS-EVT-11", lambda ref=ref: self._cancel_event(ref)))
-        # --keep exists for a live diagnosis: the rows stay, and the record says so, so the next reader
-        # knows the stack still carries this attempt rather than assuming a sweep ran.
-        # The walk created Scout profiles on a shared fixture identity, and the sweeper does not remove a
-        # profile.  Left behind, they push the join and signup pickers past their page of 50 and the next
-        # run cannot see the profile it just created — the walk's own runs did that to this stack twice.
-        rows.append(stage2.cleanup_row("PROFILE-TEARDOWN-01", self._delete_profiles()))
-        # A Unit has no delete path in the product — deletion is out of scope for this capability — and the
-        # sweeper removes its grants and markers but not the row, so every attempt leaves a Unit on its
-        # creator's list until the list runs past its page of 50 and the create dialog's own row check
-        # stops seeing the new row.  Revoking the creator's grant is a product mutation the admin can make,
-        # and it takes the Unit off the tenant's screen: the row remains, the record says so, and the
-        # sweeper's missing scans on four tables are reported rather than papered over.
-        rows.append(stage2.cleanup_row("UNIT-UNLINK-01", self._unlink_units()))
-        tokens = [] if self.keep else self._sweep_tokens()
-        if tokens:
-            code, blocked, lines = stage2.fixture_sweep(tokens)
-            rows.append(stage2.cleanup_row("FIX-CLEANUP-01", f"exit={code} blocked={len(blocked)} lines={len(lines)}"))
-        return {"cleanupRows": rows, "sweepTokens": tokens}
-
-    def _unlink_units(self) -> str:
-        """Revoke this attempt's Unit grants, so the attempt stops being visible to the identities that wrote it."""
-        revoked, refused = 0, []
-        for persona, key in (("alex", "unit"), ("riley", "unit.outsider")):
-            unit_id = self._ids.get(key)
-            if not unit_id:
-                continue
-            token = self.sessions.token(persona)
-            detail = (
-                api.gql(
-                    token,
-                    "query U($id: ID!) { unit(unitId: $id) { unitId version adminCount createdByAccountId } }",
-                    {"id": unit_id},
-                ).get("unit")
-                or {}
-            )
-            if not detail:
-                refused.append(f"{key}: no Unit answered")
-                continue
-            try:
-                api.gql(
-                    token,
-                    "mutation R($i: RevokeUnitAccessGrantInput!) { revokeUnitAccessGrant(input: $i) { unitId adminCount } }",
-                    {
-                        "i": {
-                            "unitId": unit_id,
-                            "accountId": str(detail.get("createdByAccountId")),
-                            "version": {"expectedVersion": detail.get("version")},
-                            "idempotency": {"idempotencyKey": f"stage6-unlink-{self.clock.attempt_id}-{key}"},
-                        }
-                    },
-                )
-                revoked += 1
-            except Exception as exc:  # noqa: BLE001 - a refused revoke is reported, never retried blind
-                refused.append(f"{key}: {str(exc)[:120]}")
-        return f"revoked={revoked} refused={refused}"
-
-    def _delete_profiles(self) -> str:
-        """Delete the Scout profiles this attempt created, as their owner."""
-        token = self.sessions.token("morgan")
-        deleted, refused = 0, 0
-        for spec in self.plan["profiles"].values():
-            profile_id = self._ids.get(str(spec["ref"]))
-            if not profile_id:
-                continue
-            try:
-                api.gql(token, "mutation Delete($id: ID!) { deleteSellerProfile(profileId: $id) }", {"id": profile_id})
-                deleted += 1
-            except Exception:  # noqa: BLE001 - a refused delete is reported, not retried blind
-                refused += 1
-        return f"deleted={deleted} refused={refused}"
-
-    def _sweep_tokens(self) -> list[str]:
-        """The typed tokens this attempt can honestly name, or the reason it cannot name them all."""
-        keys = list(slice6.idempotency_keys(self.plan, self.clock))
-        try:
-            return list(slice6.cleanup_manifest(self.plan, self.manifest, keys)["sweepTokens"])
-        except slice6.SliceError as exc:
-            bound = [("unit", "unit"), ("unit-campaign", "unit-campaign")]
-            partial = [f"data-id={self.plan['dataId']}"] + [
-                f"{kind}={self._ids[key]}" for kind, key in bound if key in self._ids
-            ]
-            if str(self.plan["unitCampaign"]["joinCodeRef"]) in self._ids:
-                partial.append(f"join-code={self._ids[str(self.plan['unitCampaign']['joinCodeRef'])]}")
-            partial += [
-                f"profile={spec['ref'] and self._ids[spec['ref']]}"
-                for spec in self.plan["profiles"].values()
-                if spec["ref"] in self._ids
-            ]
-            partial += [
-                f"campaign={self._ids[spec['ref']]}"
-                for spec in self.plan["campaigns"].values()
-                if spec["ref"] in self._ids
-            ]
-            print(
-                f"[stage6] the full cleanup manifest is not owed yet ({exc}); sweeping what this attempt wrote",
-                flush=True,
-            )
-            return partial
-
-    def _cancel_signup(self, scout: str) -> str:
-        row = self._signups.get(self._ids["profile." + scout])
-        if not row:
-            return "skipped: no signup row was answered for that profile"
-        api.gql(
-            self.sessions.token("morgan"),
-            stage3.STAGE_THREE_DOCUMENTS["cancelShowAndSellSignup"],
-            {
-                "input": stage3.cancel_signup_input(
-                    str(row["showAndSellId"]),
-                    str(row["slotId"]),
-                    str(row["profileId"]),
-                    int(row.get("version") or 0),
-                    idempotency_key=self.key("cancelSignup", scout),
-                )
-            },
-        )
-        return "cancelled"
-
-    def _delete_slots(self, event_ref: str) -> str:
-        detail = self.event_detail(event_ref)
-        version = int(detail.get("version") or 0)
-        for slot in detail.get("slots") or []:
-            api.gql(
-                self.sessions.token("alex"),
-                stage3.STAGE_THREE_DOCUMENTS["deleteShowAndSellSlot"],
-                {
-                    "input": stage3.delete_slot_input(
-                        self._ids[event_ref],
-                        str(slot["slotId"]),
-                        version,
-                        idempotency_key=self.key("deleteSlot", str(slot["slotId"])),
-                    )
-                },
-            )
-        return "deleted"
-
-    def _cancel_event(self, event_ref: str) -> str:
-        detail = self.event_detail(event_ref)
-        api.gql(
-            self.sessions.token("alex"),
-            stage3.STAGE_THREE_DOCUMENTS["cancelShowAndSell"],
-            {
-                "input": stage3.cancel_event_input(
-                    self._ids[event_ref],
-                    int(detail.get("version") or 0),
-                    "stage6 lane teardown",
-                    idempotency_key=self.key("cancelEvent", event_ref),
-                )
-            },
-        )
-        return "cancelled"
-
-    # -- the whole walk ---------------------------------------------------
-
-    def walk(self, upto: str) -> dict[str, Any]:
-        """Run the transitions through ``upto``, then tear down what was written."""
-        if upto not in STEPS:
-            raise JourneyError(f"--upto must be one of {', '.join(STEPS)}")
-        # A walk that stopped halfway still wrote rows: the teardown is what keeps a debugging run from
-        # leaving a Unit, a campaign and a join on the shared stack for the next lane to trip on.  The
-        # stop is re-raised after the record, because the reason a walk stopped is the finding.
-        stopped: Exception | None = None
-        try:
-            self.step_unit()
-            for step in STEPS:
-                if step == "unit":
-                    continue
-                getattr(self, f"step_{step}")()
-                if step == upto:
-                    break
-        except Exception as exc:  # noqa: BLE001 - recorded, torn down, then re-raised below
-            stopped = exc
-        record = self._finish()
-        if stopped is not None:
-            record["stopped"] = f"{type(stopped).__name__}: {stopped}"
-            (self.evidence / "journey.json").write_text(
-                json.dumps(record, indent=2, sort_keys=True, default=str), encoding="utf-8"
-            )
-            raise stopped
-        return record
-
-    def _finish(self) -> dict[str, Any]:
-        owed = self._owed_cleanup()
-        cleanup = self.teardown()
-        verification = self._verify_cleanup()
-        record = {
-            "runId": self.clock.run_id,
-            "scenarioId": self.clock.scenario_id,
-            "laneId": self.clock.lane_id,
-            "attemptId": self.clock.attempt_id,
-            "t0": self.clock.t0.isoformat(),
-            "dataId": self.plan["dataId"],
-            "laneToken": self.plan["lane"],
-            "steps": self.steps,
-            "ids": self.manifest.as_dict(),
-            "cleanupOwed": owed,
-            "cleanupVerified": verification,
-            **cleanup,
-        }
-        (self.evidence / "journey.json").write_text(
-            json.dumps(record, indent=2, sort_keys=True, default=str), encoding="utf-8"
-        )
-        return record
-
-
-# ---------------------------------------------------------------------------
-# reads and small UI mechanics shared by the steps
-# ---------------------------------------------------------------------------
-
-
-def _datetime_local(iso_utc: str, zone: str = UNIT_TIMEZONE) -> str:
-    """The value a ``datetime-local`` field carries for one UTC instant, in the Unit's zone."""
-    moment = dt.datetime.fromisoformat(iso_utc.replace("Z", "+00:00")).astimezone(ZoneInfo(zone))
-    return moment.strftime("%Y-%m-%dT%H:%M")
-
-
-ALL_TEST_IDS_JS = "() => [...document.querySelectorAll('[data-testid]')].map(el => el.getAttribute('data-testid'))"
-
-
-def _owned_units(token: str) -> list[dict[str, Any]]:
-    """Every Unit the identity can see, page by page — one page is not the answer on a shared stack."""
-    rows: list[dict[str, Any]] = []
-    cursor: str | None = None
-    while True:
-        page = api.gql(
-            token,
-            "query Pages($t: String) { myUnits(page: {limit: 50, cursor: $t}) { items { unitId unitType unitNumber city state displayName } pageInfo { endCursor hasNextPage } } }",
-            {"t": cursor},
-        )["myUnits"]
-        rows += [dict(item) for item in (page.get("items") or [])]
-        cursor = ((page.get("pageInfo") or {}).get("endCursor")) or None
-        if not cursor or not (page.get("pageInfo") or {}).get("hasNextPage"):
-            return rows
-
-
-def _owned_profiles(token: str) -> list[dict[str, Any]]:
-    """Every profile the identity owns, page by page.
-
-    The shared helper asks for one page.  On a fixture identity that later lanes have also used, one page is
-    not the answer: the walk created a profile the write accepted, and the read still named another lane's
-    hundred.  Paging is what makes "not answered" mean what it says.
-    """
-    rows: list[dict[str, Any]] = []
-    cursor: str | None = None
-    while True:
-        page = api.gql(
-            token,
-            "query Pages($t: String) { listMyProfiles(limit: 100, nextToken: $t) { profiles { profileId sellerName } nextToken } }",
-            {"t": cursor},
-        )["listMyProfiles"]
-        rows += list(page.get("profiles") or [])
-        cursor = page.get("nextToken")
-        if not cursor:
-            return rows
-
-
-def _wait_for_profile_id(token: str, name: str, attempts: int = 6) -> tuple[str, list[str]]:
-    """Wait for a profile the write just accepted to answer to its owner.
-
-    A read made in the same second as a write is not a second write: on this stack the owner read has been
-    seen to answer without a profile the mutation returned a moment before.  Waiting is what keeps that
-    from being reported as a product defect, and the names seen on the way are recorded so a real absence
-    still says what the stack answered.
-    """
-    seen: list[str] = []
-    for attempt in range(attempts):
-        seen = sorted(str(row.get("sellerName")) for row in _owned_profiles(token))
-        if name in seen:
-            return _profile_id_named(token, name), seen
-        time.sleep(2.0 * (attempt + 1))
-    return "", seen
-
-
-def _profile_id_named(token: str, seller_name: str) -> str:
-    """The profile id the API answers for one seller name, read after the UI created it."""
-    return next(
-        (str(row["profileId"]) for row in _owned_profiles(token) if str(row.get("sellerName")) == seller_name),
-        "",
-    )
-
-
-def _campaign_id_named(token: str, profile_id: str, name: str) -> str:
-    """The Scout Campaign id the API answers for one profile and name."""
-    rows = api.gql(token, stage2.STAGE_TWO_SUPPORT_DOCUMENTS["scoutCampaigns"], {"profileId": profile_id})
-    items = (rows.get("listCampaignsByProfile") or {}).get("campaigns") or []
-    return next((str(row["campaignId"]) for row in items if str(row.get("campaignName")) == name), "")
-
-
-def _record_receipt_through_ui(page: Page, *, name: str, quantity: int, evidence: Path) -> dict[str, Any]:
-    """Record one receipt through the inventory panel's own dialog.
-
-    The panel's test ids sit on the MUI field wrappers, not on the control inside: the wrapper is a div,
-    so the click and the fill have to reach the select and the input the wrapper renders.  What the menu
-    actually offered and what the dialog answered back are returned for the run record, because a receipt
-    that wrote nothing looks identical to a receipt whose dialog refused the draft — only the dialog says
-    which one happened, and only in pixels if the record does not carry it.
-    """
-    page.get_by_test_id("record-receipt").click()
-    page.locator("[data-testid='stock-product'] .MuiSelect-select").click()
-    offered = [option.inner_text() for option in page.get_by_role("option").all()]
-    page.get_by_role("option", name=re.compile(re.escape(name))).click()
-    page.locator("[data-testid='stock-quantity'] input").fill(str(quantity))
-    # The footer button by its own label: a test id on a MUI Dialog footer can sit under the modal
-    # overlay, and a click that lands on the overlay closes the dialog without sending anything — which
-    # looks exactly like a receipt the stack refused, with no request to read.
-    page.get_by_role("button", name="Record receipt").click()
-    page.get_by_test_id("form-dialog-confirm").wait_for(state="detached", timeout=20_000)
-    panel = page.locator("[data-testid^='position-count-']").all_inner_texts()
-    page.wait_for_timeout(500)
-    alerts = page.locator("[role='alert']").all_inner_texts()
-    if alerts:
-        page.screenshot(path=str(evidence / "receipt-refused.png"), full_page=True)
-    return {"offered": offered[:6], "alerts": alerts, "panelCounts": panel[:6]}
-
-
-def _events_listed(token: str, unit_campaign_id: str) -> list[dict[str, Any]]:
-    """The Unit Campaign's Show & Sells, newest page first."""
-    rows = api.gql(token, stage3.STAGE_THREE_DOCUMENTS["showAndSells"], {"unitCampaignId": unit_campaign_id})
-    return [dict(row) for row in (rows.get("showAndSells") or {}).get("items") or []]
-
-
-def _event_named(token: str, unit_campaign_id: str, location: str) -> str:
-    """The event the create dialog just wrote, matched on the location the walk typed.
-
-    The slice gives a location its data id, so exactly one event on this campaign can carry it — which is
-    a steadier join than the start instant: the stored ``startAt`` comes back with a ``+00:00`` offset, and
-    comparing an ISO ``Z`` to it says "no event" when the event is sitting in the list.
-    """
-    matches = [row for row in _events_listed(token, unit_campaign_id) if str(row.get("locationName")) == location]
-    if len(matches) > 1:
-        # Two events sharing a place-name would bind two refs to one event id, and every oracle downstream
-        # would then read one event twice and call it two.
-        raise JourneyError(
-            f"{len(matches)} events on this campaign carry the location {location!r}; the slice gives every "
-            "event its own place-name so each ref joins to exactly one event"
-        )
-    return str(matches[-1]["showAndSellId"]) if matches else ""
-
-
-def _allocation_rows(token: str, unit_campaign_id: str, show_and_sell_id: str) -> list[dict[str, Any]]:
-    """``eventInventoryAllocations`` items for one event."""
-    data = api.gql(
-        token,
-        stage3.STAGE_THREE_DOCUMENTS["eventInventoryAllocations"],
-        {"unitCampaignId": unit_campaign_id, "showAndSellId": show_and_sell_id},
-    )
-    payload = data.get("eventInventoryAllocations") or {}
-    return [dict(row) for row in payload.get("items") or []]
-
-
-def _assigned_by_event(token: str, unit_campaign_id: str, show_and_sell_id: str) -> dict[str, int]:
-    """One event's assignments, keyed by product id — the shape the four-box oracle reads."""
-    return stage3.assigned_by_product(_allocation_rows(token, unit_campaign_id, show_and_sell_id))
-
-
-def _signups(token: str, show_and_sell_id: str) -> list[dict[str, Any]]:
-    """``showAndSellSignups`` items for one event."""
-    data = api.gql(token, stage3.STAGE_THREE_DOCUMENTS["showAndSellSignups"], {"showAndSellId": show_and_sell_id})
-    payload = data.get("showAndSellSignups") or {}
-    return [dict(row) for row in payload.get("items") or []]
-
-
-# ---------------------------------------------------------------------------
-# sales and finalization reads: the ledger behind the desk, the versions behind the chip
-# ---------------------------------------------------------------------------
-
-_BUILTIN_METHOD_IDS = ("CASH", "CHECK", "OTHER")
-
-_SALE_ROWS = """
-query Sales($showAndSellId: ID!) {
-  showAndSellSales(showAndSellId: $showAndSellId, page: {limit: 50}) {
-    items {
-      saleId showAndSellId buyerName totalCents status
-      paymentMethodSnapshot { methodCode displayName otherDetails }
-      lineItems { lineItemId productId productNameSnapshot unitPriceCentsSnapshot immediateQty weOweQty }
+        for scout, joined in SCOUTS
     }
-  }
-}
-"""
+    campaigns = {
+        scout.lower(): {
+            "ref": f"campaign.{scout.lower()}",
+            "name": _suffixed(f"{scout} Scout Campaign", data_id),
+            "owner": "morgan",
+        }
+        for scout, joined in SCOUTS
+        if joined
+    }
+    products = {
+        name.split()[0].lower(): {
+            "ref": f"product.{name.split()[0].lower()}",
+            "name": _suffixed(name, data_id),
+            "priceCents": price,
+        }
+        for name, price in CATALOG_PRODUCTS
+    }
+    return {
+        "dataId": data_id,
+        "lane": clock.token,
+        "timezone": clock.timezone_name,
+        "personas": {
+            "alex": {"ref": "unit", "role": "unit-admin", "creates": "unit"},
+            "casey": {"ref": "grant.casey", "role": "unit-admin", "arrivesBy": "invite-redemption"},
+            "morgan": {"ref": "profiles", "role": "scout-parent", "unitGrant": False},
+            "riley": {"ref": "unit.outsider", "role": "outsider-admin", "creates": "outsider-unit"},
+        },
+        "unit": {
+            "ref": "unit",
+            "creator": "alex",
+            "type": "Pack",
+            "number": "3149",
+            "city": f"Denver-{data_id}",
+            "state": "CO",
+            "displayName": _suffixed("Smoke Pack 3149", data_id),
+        },
+        "outsiderUnit": {
+            "ref": "unit.outsider",
+            "creator": "riley",
+            "type": "Troop",
+            "number": "7150",
+            "city": f"Denver-{data_id}",
+            "state": "CO",
+            "displayName": _suffixed("Smoke Troop 7150", data_id),
+        },
+        "grants": {
+            "casey": {"ref": "grant.casey", "inviter": "alex", "redeemer": "casey", "role": "ADMIN"},
+        },
+        "unitCampaign": {
+            "ref": "unit-campaign",
+            "name": _suffixed("Fall Popcorn 2026", data_id),
+            "joinCodeRef": "join-code.unit-campaign",
+        },
+        "catalog": {
+            "ref": "catalog",
+            "name": _suffixed("Smoke Popcorn Catalog", data_id),
+            "creator": "alex",
+            "products": products,
+        },
+        "paymentMethods": {
+            key: {"ref": f"payment.{key}", "name": _suffixed(name, data_id), "details": details, "actor": "alex"}
+            for key, name, details in PAYMENT_METHODS
+        },
+        "profiles": profiles,
+        "campaigns": campaigns,
+        "receipts": {
+            # Stock arrives at the Morning/Afternoon location (smoke plan §3.4) before any event exists.
+            "location": _suffixed("Kroger on Monroe", data_id),
+            "lines": [
+                # Four boxes of caramel: ALLOC-04's four-box example, so three boxes assigned to each of
+                # the two events is over the physical count by two, and ALLOC-06's reduction has somewhere
+                # to come from when Morning sells two and is finalized.
+                {"product": "caramel", "quantity": 4, "actor": "alex"},
+                {"product": "butter", "quantity": 24, "actor": "alex"},
+                # Six boxes and no more: with four of them assigned to the We Owe event, two sit
+                # unassigned, and that is the shelf the two Council Needs figures are read against.
+                {"product": "toffee", "quantity": 6, "actor": "alex"},
+                {"product": "chocolate", "quantity": 8, "actor": "alex"},
+            ],
+        },
+        "custody": [
+            # One-click issue and return are the custody oracle's shape (smoke plan SS-SM-04).
+            {"product": "butter", "profile": "avery", "quantity": 4, "actor": "alex"},
+            {"product": "butter", "profile": "blake", "quantity": 3, "actor": "alex"},
+        ],
+        "events": {
+            # Both events live inside the walk's own clock, and that is a rule of the product rather than
+            # a convenience: approval refuses a pool with cents and no confirmed participant (SPLIT-03),
+            # a past event takes no signup, slots are editable only while the event is still scheduled
+            # (``acceptsSlotEdits``), worked minutes only once it is open (``acceptsWorkConfirmation``),
+            # and a sale must be typed inside the event's own hours.  So an event the walk finalizes has
+            # to open, take its signups, work, close and finalize in the same walk.
+            #
+            # The windows are the walk's own measured pacing (the ``atSeconds`` each step records in
+            # journey.json): slots and signups are reached about four minutes in, work and sales about
+            # nine.  Morning closes first while Afternoon is still open — that ordering is what the
+            # four-box oracle reads, Afternoon's sellable count standing on its own after Morning is
+            # finalized — and a slot the walk does not give times of inherits its event's window, which
+            # bounds the minutes the board will accept.
+            "morning": {
+                "ref": "event.morning",
+                "location": _suffixed("Kroger on Monroe", data_id),
+                "start": clock.iso(minutes=9),
+                "end": clock.iso(minutes=15),
+                # The Unit splits equally by default, and inheriting that would divide this event's $60
+                # 3000/3000 no matter how long anyone worked.  The time-worked oracle has to ask for it.
+                "splitMethod": "TIME_WORKED",
+                "status": "ENDED",
+            },
+            "afternoon": {
+                "ref": "event.afternoon",
+                # The $400 whole-event pool (6.2.3): every cent the event took in is the pool its shares
+                # are computed from, and one Scout worked it, so the whole pool lands on that Scout.
+                "location": _suffixed("Kroger on Elm", data_id),
+                "start": clock.iso(minutes=25),
+                "end": clock.iso(minutes=33),
+                # We Owe has to be offered here: the Council Needs demand the oracle reads is an
+                # uncovered We Owe quantity, and the desk refuses an owe line on an event that does
+                # not offer it.
+                "weOweEnabled": True,
+                "status": "ENDED",
+            },
+            "cents": {
+                "ref": "event.cents",
+                # The $100 over three Scouts (6.2.3): three shares of 3333 cents and one cent left over,
+                # which the Kernel assigns — to Avery the first time, to Blake after the reopening.
+                "location": _suffixed("Library on Main", data_id),
+                # Starts after Morning ends: an overlap would turn the four-box assignment into a refusal
+                # rather than a warning (ALLOC-04).
+                "start": clock.iso(minutes=16),
+                "end": clock.iso(minutes=24),
+                "status": "ENDED",
+            },
+        },
+        # One shift per event, sized for the Scouts the slice puts on it.
+        "slots": [
+            {"event": "morning", "label": "Morning shift", "capacity": 2},
+            {"event": "cents", "label": "Counter shift", "capacity": 3},
+            {"event": "afternoon", "label": "Afternoon shift", "capacity": 1},
+        ],
+        "allocations": [
+            # The four-box pair: the same product in two locations-of-time, so finalizing Morning must
+            # leave Afternoon's sellable count standing on its own.
+            # 3 + 3 against four boxes: allowed because the two events do not run at the same instant
+            # (ALLOC-04 warns, it does not block), and the shape ALLOC-06 reduces.
+            {"product": "caramel", "event": "morning", "quantity": 3},
+            {"product": "caramel", "event": "afternoon", "quantity": 3},
+            # Five of the cheap product, not caramel: the four-box pair stays a pair of events, so
+            # ALLOC-06's reduction has one event to cut and the answer is the figure the oracle names.
+            {"product": "butter", "event": "cents", "quantity": 5},
+            # A sale cannot sell what the event was not given: the desk refuses a line whose product has no
+            # allocation on that event, so every product the slice sells somewhere is assigned there.
+            {"product": "chocolate", "event": "afternoon", "quantity": 8},
+            # Eight, not ten: seven boxes sit in Scout custody, so the shelf behind this event answers
+            # thirteen and the Cents event already holds five.  The desk said so — 'this event holds 8 to
+            # sell' — when the ask was ten.
+            {"product": "butter", "event": "afternoon", "quantity": 8},
+            {"product": "toffee", "event": "afternoon", "quantity": 4},
+        ],
+        # Two Scouts work Morning and one works Afternoon, which is what a pool needs before it can be
+        # split at all: an event with sales and no confirmed participant cannot be finalized.
+        "signups": [
+            # Unequal minutes on Morning: 8 and 4 under the time-worked split is the $60 divided 4000/2000,
+            # which is what makes that oracle a check rather than a tautology.
+            # Five and three, not eight and four: the shift the walk adds carries the event's own
+            # minutes, and the board refuses more than the slot is long.
+            {"event": "morning", "profile": "avery", "capacity": 1, "minutes": 5},
+            {"event": "morning", "profile": "blake", "capacity": 1, "minutes": 3},
+            {"event": "cents", "profile": "avery", "capacity": 1, "minutes": 6},
+            {"event": "cents", "profile": "blake", "capacity": 1, "minutes": 6},
+            {"event": "cents", "profile": "charlie", "capacity": 1, "minutes": 6},
+            # Charlie, not Avery: one Scout taking a second slot on a second event while the first signup is
+            # still on the screen the take is sent from is refused as a moved signup, so each event gets a
+            # Scout whose roster entry this walk has not just written.
+            {"event": "afternoon", "profile": "charlie", "capacity": 1, "minutes": 8},
+        ],
+        "sales": [
+            # Ten owed toffee apples and nothing taken now: RPT-05's demand is unfulfilled individual
+            # quantity plus uncovered We Owe, and this line is all of the second kind.
+            {"buyer": "nora", "event": "afternoon", "product": "toffee", "quantity": 0, "weOwe": 10, "payment": "cash"},
+            # Morning: the $60 the time-worked split divides.  Cents: 6000 + 4000 = $100 over three Scouts.
+            # Afternoon: 8 chocolate and 8 butter, $400 taken in by one event, which is the whole pool.
+            {"buyer": "nora", "event": "morning", "product": "caramel", "quantity": 2, "payment": "cash"},
+            # 2 + 3 butter at 2000 cents: the same $100 the three-way split divides, drawn from a product
+            # no other event shares.
+            {"buyer": "quinn", "event": "cents", "product": "butter", "quantity": 2, "payment": "council"},
+            {"buyer": "sam", "event": "cents", "product": "butter", "quantity": 3, "payment": "split"},
+            {"buyer": "quinn", "event": "afternoon", "product": "chocolate", "quantity": 8, "payment": "council"},
+            {"buyer": "sam", "event": "afternoon", "product": "butter", "quantity": 8, "payment": "split"},
+        ],
+        # The cent the three-way split cannot place.  The Kernel answers it — to Avery for the first
+        # approval of the Cents event, and to Blake once the event has been reopened and answered again.
+        # The two fulfillments the Council Needs oracle walks.  KERNEL_STOCK moves physical stock and
+        # sold-in-possession together, so both needs figures hold still; EXTERNAL_COUNCIL closes an
+        # uncovered quantity and changes no Unit stock, so both figures drop by one (spec §5.15, §10).
+        "weOweFulfillments": [
+            # A Kernel-stock fulfillment draws on stock reserved against the obligation, and nothing is
+            # reserved unless a Kernel reserves it: the write refuses otherwise.  The reservation is
+            # stated here so the figures after it are the plan's, not a surprise.
+            {"source": "KERNEL_STOCK", "quantity": 1, "reservedQty": 1},
+            {"source": "EXTERNAL_COUNCIL", "quantity": 1},
+        ],
+        # RPT-06's two figures, in the order the walk reads them.  demand/sellable/unassigned are the
+        # quantities the position and obligation rows must answer at that moment; withScoutQty and
+        # councilOnOrderQty are never subtracted from either figure (RPT-08, RPT-09).
+        "councilNeeds": [
+            {"after": "sales", "demand": 10, "sellable": 6, "unassigned": 2, "physical": 4, "afterAssignments": 8},
+            {
+                "after": "kernelFulfillment",
+                "demand": 9,
+                "sellable": 5,
+                "unassigned": 1,
+                "physical": 4,
+                "afterAssignments": 8,
+            },
+            {
+                "after": "councilFulfillment",
+                "demand": 8,
+                "sellable": 5,
+                "unassigned": 1,
+                "physical": 3,
+                "afterAssignments": 7,
+            },
+        ],
+        "rounding": [
+            {"event": "cents", "version": 1, "profile": "avery", "cents": 1},
+            {"event": "cents", "version": 2, "profile": "blake", "cents": 1},
+        ],
+        # What each approved version must credit, in cents: the shares are read from the version, not
+        # from the screen's arithmetic.
+        "expectedShares": [
+            {"event": "morning", "version": 1, "shares": {"avery": 3750, "blake": 2250}},
+            {"event": "cents", "version": 1, "shares": {"avery": 3334, "blake": 3333, "charlie": 3333}},
+            {"event": "cents", "version": 2, "shares": {"avery": 3333, "blake": 3334, "charlie": 3333}},
+            # Charlie works the Afternoon event alone, so the whole-event pool is one row of 40000.
+            # The name has to be a Scout this event actually signed up: a share aimed at a Scout who never
+            # took a slot is the plan contradicting itself, and the credit rows answer honestly.
+            {"event": "afternoon", "version": 1, "shares": {"charlie": 40000}},
+        ],
+        # The correction the golden path walks sits between the reopen and the re-finalization: the buyer's
+        # name was written wrong at the table, and a correction fixes the record without touching a cent —
+        # the same sale id, a new revision, the same total.
+        "corrections": [
+            {
+                "event": "cents",
+                "buyer": "quinn",
+                "name": "Nora Cash (re-counted at the table)",
+                # A correction has to say why: the whole previous revision is archived, and the reason is
+                # the only thing that distinguishes a fix from a rewrite after the fact.
+                "reason": "The buyer's name was written from memory at the table; the receipt was read back.",
+            },
+        ],
+        "finalizationStates": [
+            # Morning closes once: its $60 is divided by worked minutes and nothing needs correcting.
+            # The Cents event carries the reopening, because the cent moving to a different Scout is the
+            # re-finalization's answer.
+            {"event": "morning", "sequence": ["FINALIZED"]},
+            {"event": "cents", "sequence": ["FINALIZED", "REOPENED", "FINALIZED"]},
+            {"event": "afternoon", "sequence": ["FINALIZED"]},
+        ],
+    }
 
-_SPLIT_LABELS = {"EQUAL": "Split equally", "TIME_WORKED": "Split by worked time"}
 
-_WE_OWE = """
-query WeOwe($unitCampaignId: ID!, $showAndSellId: ID!, $productId: ID!) {
-  weOweObligations(unitCampaignId: $unitCampaignId, showAndSellId: $showAndSellId, productId: $productId, page: {limit: 50}) {
-    items { weOweId saleId productId buyerName originalQty fulfilledQty cancelledQty status version }
-  }
-}
-"""
+def idempotency_keys(plan: Mapping[str, Any], clock: stage3.ScenarioClock) -> tuple[str, ...]:
+    """Every idempotency key this slice will send, in write order.
 
-_RESERVE_WE_OWE = """
-mutation ReserveWeOwe($weOweId: ID!, $targetReservedQty: Int!, $version: VersionedInput!, $idempotency: IdempotencyInput!) {
-  setWeOweReservation(input: {weOweId: $weOweId, targetReservedQty: $targetReservedQty, version: $version, idempotency: $idempotency}) {
-    obligation { weOweId originalQty fulfilledQty cancelledQty status version }
-  }
-}
-"""
+    The keys are derived from the clock's lane token, so a retry with a fresh ``ATTEMPT_ID`` cannot
+    collide with the attempt it replaces, and the cleanup manifest can name each marker row it owes.
 
-_FULFILL_WE_OWE = """
-mutation FulfillWeOwe($weOweId: ID!, $quantity: Int!, $source: WeOweFulfillmentSource!, $version: VersionedInput!, $idempotency: IdempotencyInput!) {
-  fulfillWeOwe(input: {weOweId: $weOweId, quantity: $quantity, source: $source, version: $version, idempotency: $idempotency}) {
-    obligation { weOweId originalQty fulfilledQty cancelledQty status version }
-    fulfillment { fulfillmentId quantity source inventoryMovementId }
-  }
-}
-"""
+    Args:
+        plan: the slice plan.
+        clock: the same clock the plan was built from.
 
-_CREDITS = """
-query Credits($showAndSellId: ID!, $finalizationId: ID!) {
-  showAndSellFinalizationCredits(showAndSellId: $showAndSellId, finalizationId: $finalizationId, page: {limit: 50}) {
-    items { allocationId finalizationId versionNumber profileId actualMinutes baseAmountCents roundingCreditCents amountCents }
-  }
-}
-"""
-
-_FINALIZATION_HISTORY = """
-query History($showAndSellId: ID!) {
-  showAndSellFinalizations(showAndSellId: $showAndSellId, page: {limit: 20}) {
-    items { finalizationId versionNumber status approvedAt previousFinalizationId }
-  }
-}
-"""
+    Returns:
+        The keys, deduplicated, in a stable order.
+    """
+    lane = clock.token
+    keys: list[str] = [
+        _key(lane, "createUnit", str(plan["unit"]["number"])),
+        _key(lane, "createUnit", str(plan["outsiderUnit"]["number"])),
+        _key(lane, "createInvite", "casey"),
+        _key(lane, "createUnitCampaign"),
+        _key(lane, "createCatalog"),
+    ]
+    keys += [_key(lane, "createProfile", ref) for ref in sorted(plan["profiles"])]
+    keys += [_key(lane, "createCampaign", ref) for ref in sorted(plan["campaigns"])]
+    keys += [_key(lane, "joinCampaign", ref) for ref in sorted(plan["campaigns"])]
+    keys += [_key(lane, "receipt", line["product"]) for line in plan["receipts"]["lines"]]
+    keys += [_key(lane, "custody", entry["profile"]) for entry in plan["custody"]]
+    keys += [_key(lane, "createPaymentMethod", ref) for ref in sorted(plan["paymentMethods"])]
+    keys += [_key(lane, "createEvent", name) for name in sorted(plan["events"])]
+    keys += [_key(lane, "assignInventory", entry["event"]) for entry in plan["allocations"]]
+    keys += [_key(lane, "signup", entry["profile"]) for entry in plan["signups"]]
+    keys += [_key(lane, "sale", sale["buyer"]) for sale in plan["sales"]]
+    keys += [
+        _key(lane, "finalization", f"{state['event']}-{state['sequence'][-1]}") for state in plan["finalizationStates"]
+    ]
+    return tuple(dict.fromkeys(keys))
 
 
-#: What the stored version is called for each state the slice walks: the panel's chip is a label over
-#: these, and an approval that never lands leaves the chip reading "Pending" forever.
-_STORED_STATE = {"FINALIZED": "APPROVED", "REOPENED": "SUSPENDED"}
+def council_needs(
+    *,
+    demand_qty: int,
+    sellable_kernel_qty: int,
+    unassigned_kernel_qty: int,
+    with_scout_qty: int = 0,
+    council_on_order_qty: int = 0,
+) -> dict[str, int]:
+    """The two Council Needs figures the report must show (RPT-06).
+
+    ``with_scout_qty`` and ``council_on_order_qty`` are accepted so a caller can hand the walk's own
+    numbers to it, and they are deliberately unused: With Scout stock is not available supply and a
+    Council on-order quantity never reduces a need (RPT-08, RPT-09).  Keeping them in the signature is
+    what lets a test prove the arithmetic ignores them.
+    """
+    return {
+        "physical": max(0, demand_qty - sellable_kernel_qty),
+        "afterAssignments": max(0, demand_qty - unassigned_kernel_qty),
+    }
 
 
-def _texts(page: Page, test_id: str) -> list[str]:
-    """A test id's texts, or nothing at all when the panel has since re-mounted away from it."""
-    with contextlib.suppress(Exception):
-        return page.get_by_test_id(test_id).all_inner_texts()
-    return []
+def _sale_ref(sale: Mapping[str, Any]) -> str:
+    """One sale's ref: buyer *and* event.
+
+    A buyer can buy at two events, and those are two rows in the ledger.  Keying the ref by buyer alone
+    asks the manifest to bind one ref to two ids, which is exactly what it refuses.
+    """
+    return f"sale.{sale['event']}.{sale['buyer']}"
 
 
-def _chip_text(page: Page) -> str:
-    """The panel's word for the finalization state, whichever card is showing it."""
-    for test_id in ("finalization-state-chip", "reopen-state-chip"):
-        with contextlib.suppress(Exception):
-            return page.get_by_test_id(test_id).inner_text()
-    return ""
+def _key(lane: str, op: str, step: str = "") -> str:
+    """One write's idempotency key: ``stage6-<lane>-<op>[-<step>]``.
+
+    Stage 6 shares Stage 3's *shape* and not its prefix: a marker keyed ``stage3-...`` would be read
+    back as another card's row, and the sweep attributes a marker to the lane that named it.
+    """
+    return f"stage6-{lane}-{op}" + (f"-{step}" if step else "")
 
 
-def _finalization_statuses(token: str, show_and_sell_id: str) -> list[tuple[int, str]]:
-    """One event's finalization versions ordered by version number, as ``(version, status)``."""
-    return sorted(
-        (_as_int(row.get("versionNumber")), str(row.get("status"))) for row in _finalizations(token, show_and_sell_id)
-    )
+class IdVersionManifest:
+    """The ids and versions the build was answered, one record per ref.
+
+    A ref is bound once.  Re-binding a ref to a different id raises: the journey's oracles compare state
+    across transitions, and an id that changed mid-run means two different rows were written under one
+    name — which is a defect to report, not a fact to overwrite.
+    """
+
+    def __init__(self) -> None:
+        self._entries: dict[str, dict[str, Any]] = {}
+
+    def record(self, ref: str, *, entity_id: str, version: int | None = None, **extra: Any) -> None:
+        """Bind one ref to the id and version its write returned.
+
+        Args:
+            ref: the plan's ref (``unit``, ``event.morning``, ``profile.avery``).
+            entity_id: the id the API answered.
+            version: the version that write returned, when the entity is versioned.
+            extra: any further fact worth recording (a join code, a finalization id).
+
+        Raises:
+            SliceError: the ref is already bound to a different id.
+        """
+        if not ref or not entity_id:
+            raise SliceError(f"the manifest needs both a ref and an id, got ref={ref!r} id={entity_id!r}")
+        existing = self._entries.get(ref)
+        if existing is not None and existing["id"] != entity_id:
+            raise SliceError(f"ref {ref!r} was answered {existing['id']!r} and later {entity_id!r}; one ref, one row")
+        entry = {**existing, "id": entity_id} if existing else {"id": entity_id}
+        if version is not None:
+            entry["version"] = version
+        entry.update(extra)
+        self._entries[ref] = entry
+
+    def bound(self, ref: str) -> str:
+        """The id bound to *ref*, or an error saying the lane never identified it."""
+        entry = self._entries.get(ref)
+        if entry is None:
+            raise SliceError(f"ref {ref!r} has no bound id; the build never reported one")
+        return str(entry["id"])
+
+    def as_dict(self) -> dict[str, dict[str, Any]]:
+        """The manifest, sorted, ready to write into the run record."""
+        return {ref: dict(self._entries[ref]) for ref in sorted(self._entries)}
+
+    def unbound_refs(self, plan: Mapping[str, Any]) -> tuple[str, ...]:
+        """Every ref the plan declares that the build has not answered yet."""
+        declared = {str(entry["ref"]) for entry in _plan_refs(plan)}
+        return tuple(sorted(declared - set(self._entries)))
 
 
-def _sales(token: str, show_and_sell_id: str) -> list[dict[str, Any]]:
-    """One event's sales as the ledger stores them, not as the desk rendered them."""
-    payload = api.gql(token, _SALE_ROWS, {"showAndSellId": show_and_sell_id})
-    return [dict(row) for row in ((payload.get("showAndSellSales") or {}).get("items")) or []]
+def _plan_refs(plan: Mapping[str, Any]) -> list[Mapping[str, str]]:
+    """Every ``ref`` the plan declares, across every section that carries one."""
+    refs: list[Mapping[str, str]] = []
+    for section in ("unit", "outsiderUnit", "unitCampaign", "catalog"):
+        refs.append(plan[section])
+    refs += list(plan["grants"].values())
+    refs += list(plan["paymentMethods"].values())
+    refs += list(plan["profiles"].values())
+    refs += list(plan["campaigns"].values())
+    refs += [entry for entry in plan["events"].values() if "ref" in entry]
+    refs.append({"ref": plan["unitCampaign"]["joinCodeRef"]})
+    return refs
 
 
-def _finalizations(token: str, show_and_sell_id: str) -> list[dict[str, Any]]:
-    """One event's finalization history: every version, appended and never replaced."""
-    payload = api.gql(token, _FINALIZATION_HISTORY, {"showAndSellId": show_and_sell_id})
-    return [dict(row) for row in ((payload.get("showAndSellFinalizations") or {}).get("items")) or []]
+def cleanup_manifest(plan: Mapping[str, Any], manifest: IdVersionManifest, keys: Mapping[str, Any]) -> dict[str, Any]:
+    """The teardown this slice owes: ordered product steps, then the typed-token sweep.
+
+    Args:
+        plan: the slice plan.
+        manifest: the id manifest, as far as the build got.
+        keys: the idempotency keys the slice sent.
+
+    Returns:
+        ``{"productSteps": [...], "sweepTokens": [...]}`` — the product mutations in the order the
+        rules require (a signup before its slot, a slot before its event, a grant after the invite that
+        made it, a membership before the Scout Campaign that holds it), then every ``kind=value`` token
+        the sweeper accepts for ids this build was actually answered.
+
+    Raises:
+        SliceError: a token's ref has no bound id.
+    """
+    steps = [
+        {"acceptance": "SIGN-M-02", "action": "cancelSignup", "ref": f"signup.{entry['profile']}", "actor": "scout"}
+        for entry in plan["signups"]
+    ]
+    steps += [
+        {"acceptance": "SLOT-M-02", "action": "deleteSlot", "ref": f"event.{name}", "actor": "alex"}
+        for name in sorted(plan["events"])
+    ]
+    steps += [
+        {"acceptance": "SS-EVT-11", "action": "cancelShowAndSell", "ref": f"event.{name}", "actor": "alex"}
+        for name in sorted(plan["events"])
+    ]
+    steps += [
+        {"acceptance": "SS-ROSTER-02", "action": "removeUnitCampaignMembership", "ref": ref, "actor": "alex"}
+        for ref in sorted(plan["campaigns"])
+    ]
+    steps += [
+        {"acceptance": "UA-02", "action": "revokeUnitGrant", "ref": ref, "actor": "alex"} for ref in plan["grants"]
+    ]
+    steps.append({"acceptance": "FIX-CLEANUP-01", "action": "fixtureSweep", "ref": "lane", "actor": "sweeper"})
+    tokens = _sweep_tokens(plan, manifest, keys)
+    return {"productSteps": steps, "sweepTokens": list(tokens)}
 
 
-def _middle_of(detail: Mapping[str, Any]) -> str:
-    """An instant inside the event's own hours — the only instants a sale may name."""
-    start = dt.datetime.fromisoformat(str(detail["startAt"]).replace("Z", "+00:00"))
-    end = dt.datetime.fromisoformat(str(detail["endAt"]).replace("Z", "+00:00"))
-    middle = start + (end - start) / 2
-    return middle.isoformat().replace("+00:00", "Z")
+def _sweep_tokens(plan: Mapping[str, Any], manifest: IdVersionManifest, keys: Sequence[str]) -> tuple[str, ...]:
+    """The ``kind=value`` tokens this slice can honestly name.
+
+    ``scripts/qa_fixture.py sweep`` refuses a token whose value does not match the stored shape of its
+    kind, so every value here is an id the build was answered.  A ref with no id raises rather than
+    emitting a placeholder: a placeholder is free text with a kind glued on, and the sweeper exists to
+    refuse exactly that.
+    """
+    tokens: list[str] = [
+        f"data-id={plan['dataId']}",
+        f"unit={manifest.bound('unit')}",
+        f"unit={manifest.bound('unit.outsider')}",
+        f"unit-campaign={manifest.bound('unit-campaign')}",
+        f"join-code={manifest.bound(plan['unitCampaign']['joinCodeRef'])}",
+    ]
+    tokens += [f"profile={manifest.bound(ref['ref'])}" for ref in plan["profiles"].values()]
+    tokens += [f"campaign={manifest.bound(ref['ref'])}" for ref in plan["campaigns"].values()]
+    tokens += [f"order={manifest.bound(_sale_ref(sale))}" for sale in plan["sales"]]
+    tokens += [f"idem={key}" for key in keys]
+    return tuple(dict.fromkeys(tokens))
 
 
-def _buyer_name(key: str) -> str:
-    """The buyer's name as the slice typed it (buyers have no application account)."""
-    return next(name for code, name in slice6.BUYERS if code == key)
+def assert_slices_are_independent(left: Mapping[str, Any], right: Mapping[str, Any]) -> None:
+    """Prove two slices share no mutable name, token, or idempotency key.
+
+    Args:
+        left: one slice plan.
+        right: another slice plan.
+
+    Raises:
+        SliceError: naming what the two slices share.
+    """
+    if left["lane"] == right["lane"]:
+        raise SliceError("two slices share one lane token: their idempotency markers would collide")
+    left_names, right_names = _names(left), _names(right)
+    shared = sorted(left_names & right_names)
+    if shared:
+        raise SliceError(f"two slices share a mutable name: {', '.join(shared[:5])}")
 
 
-def _is_builtin_method(method_id: str) -> bool:
-    """Whether a payment method id is one of the stack's built-ins."""
-    return method_id in _BUILTIN_METHOD_IDS
-
-
-def _as_int(value: Any) -> int:
-    try:
-        return int(value or 0)
-    except TypeError, ValueError:
-        return 0
-
-
-def _preview_of(events: ShowSellEventPage) -> dict[str, str]:
-    """The pending picture the finalization panel computed before anything was approved."""
-    with contextlib.suppress(Exception):
-        return {"minutes": events.preview_minutes(), "people": events.preview_people(), "pool": events.preview_pool()}
-    return {}
-
-
-# ---------------------------------------------------------------------------
-# entry point
-# ---------------------------------------------------------------------------
-
-
-def run_journey(app_url: str, evidence: Path, upto: str, *, keep: bool = False) -> dict[str, Any]:
-    """Publish the environment, open the browser, and walk the slice through ``upto``."""
-    added = load_fixture_secrets()
-    config = publish_environment(app_url)
-    evidence.mkdir(parents=True, exist_ok=True)
-    stamp = dt.datetime.now(dt.timezone.utc)
-    run_id = f"w189{stamp.strftime('%m%d%H%M%S')}"
-    clock = stage3.ScenarioClock(
-        t0=stamp,
-        run_id=run_id,
-        scenario_id="ss6",  # lower-case: the sweepers data-id shape refuses an upper-case segment
-        lane_id="L01",
-        attempt_id=secrets.token_hex(3),
-    )
-    journey = Journey(clock, evidence)
-    journey.keep = keep
-    print(f"[stage6] {json.dumps(config, sort_keys=True)} fixture keys loaded from file: {added}", flush=True)
-    with sync_playwright() as driver:
-        browser: Browser = driver.chromium.launch(headless=True)
-        journey.sessions = Sessions(browser, evidence)
-        try:
-            record = journey.walk(upto)
-        finally:
-            journey.sessions.close()
-            browser.close()
-    return record
-
-
-def main(argv: list[str] | None = None) -> int:
-    """Run the walk; a nonzero exit means the walk, a read-back, or the teardown failed."""
-    parser = argparse.ArgumentParser(prog="python -m tests.e2e.show_sell_stage6_journey")
-    parser.add_argument("--app", default=os.environ.get("SS_APP_URL", "https://dev.kernelworx.app"))
-    parser.add_argument("--upto", default=STEPS[-1], help=f"stop after this transition (one of {', '.join(STEPS)})")
-    parser.add_argument("--evidence", default="test-results/stage6-journey")
-    parser.add_argument("--keep", action="store_true", help="leave the rows for diagnosis instead of sweeping them")
-    args = parser.parse_args(argv)
-    try:
-        record = run_journey(args.app, Path(args.evidence), args.upto, keep=args.keep)
-    except Exception as exc:  # noqa: BLE001 - a lane reports its stop; a traceback is not the report
-        print(f"[stage6] STOPPED: {type(exc).__name__}: {exc}", file=sys.stderr)
-        return 1
-    print(f"[stage6] record: {(Path(args.evidence) / 'journey.json').resolve()} ({len(record['steps'])} steps)")
-    return 0
-
-
-if __name__ == "__main__":
-    raise SystemExit(main())
+def _names(plan: Mapping[str, Any]) -> set[str]:
+    """Every display name the plan writes — the set two slices must not overlap."""
+    names: set[str] = {
+        str(plan["unit"]["displayName"]),
+        str(plan["outsiderUnit"]["displayName"]),
+        str(plan["unitCampaign"]["name"]),
+        str(plan["catalog"]["name"]),
+    }
+    names |= {str(entry["name"]) for entry in plan["paymentMethods"].values()}
+    names |= {str(entry["name"]) for entry in plan["profiles"].values()}
+    names |= {str(entry["name"]) for entry in plan["campaigns"].values()}
+    names |= {str(entry["name"]) for entry in plan["catalog"]["products"].values()}
+    names |= {str(entry["location"]) for entry in plan["events"].values()}
+    return names
