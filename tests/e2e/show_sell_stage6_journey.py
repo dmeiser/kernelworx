@@ -2750,8 +2750,14 @@ class Journey:
             except Exception as exc:  # recorded, not raised: the cleanup below still has to run
                 counts[name] = {"error": f"{type(exc).__name__}: {exc}"}
 
-        read("sale", lambda: 0) if not events else None
-        read(
+        def read_scoped_by_event(name: str, fn: Callable[[], int]) -> None:
+            """A read keyed by this attempt's events: with no events written, the answer is zero rows."""
+            if not events:
+                counts[name] = 0
+                return
+            read(name, fn)
+
+        read_scoped_by_event(
             "show-and-sell",
             lambda: len(
                 [
@@ -2769,7 +2775,7 @@ class Journey:
                 total += len(_sales(token, self._ids[ref]))
             return total
 
-        read("sale", sales)
+        read_scoped_by_event("sale", sales)
 
         def finalizations() -> int:
             total = 0
@@ -2777,7 +2783,7 @@ class Journey:
                 total += len(_finalizations(token, self._ids[ref]))
             return total
 
-        read("credit", lambda: sum(_credit_rows(token, self._ids[ref]) for ref in events))
+        read_scoped_by_event("credit", lambda: sum(_credit_rows(token, self._ids[ref]) for ref in events))
 
         def orders() -> int:
             answered = api.gql(
