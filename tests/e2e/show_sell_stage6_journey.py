@@ -742,7 +742,7 @@ class Journey:
                         self._ids[f"profile.{entry['profile']}"],
                         self._ids[f"product.{entry['product']}"],
                         int(entry["quantity"]),
-                        idempotency_key=self.key("custody", entry["profile"]),
+                        idempotency_key=self.key("custody", f"{entry['profile']}-{entry['product']}"),
                     )
                 },
             )
