@@ -572,13 +572,21 @@ class Journey:
         self.bind(str(self.plan["unitCampaign"]["joinCodeRef"]), join_code)
         # The catalog was created through the catalog screen by name; the campaign answers its id, and
         # an id is the only thing a teardown can act on.
-        catalog_id = self._catalog_id()
+        catalog_id, catalog_name = self._catalog_link()
+        if catalog_name and catalog_name != str(self.plan["catalog"]["name"]):
+            # The teardown deletes by id.  An id that names a catalog this attempt did not write is a
+            # neighbouring fixture's row, so the link is checked before the id is ever bound.
+            raise JourneyError(
+                f"the Unit Campaign {self._ids.get('unit-campaign')} sells from catalog {catalog_name!r}, not "
+                f"this attempt's {self.plan['catalog']['name']!r}; refusing to bind or delete {catalog_id}"
+            )
         if not catalog_id:
             raise JourneyError(
                 f"the Unit Campaign answers no catalogId for the catalog '{self.plan['catalog']['name']}' it was "
                 f"created with; the row this walk wrote cannot be named for removal: {campaign_id}"
             )
         self.bind("catalog", catalog_id)
+        self.record("catalog.linked", catalogId=catalog_id, catalogName=catalog_name)
         rows = api.gql(
             self.sessions.token("alex"),
             stage2.STAGE_TWO_SUPPORT_DOCUMENTS["unitCampaigns"],
@@ -598,7 +606,7 @@ class Journey:
             "campaign", unitCampaignId=campaign_id, storedName=stored.get("campaignName"), joinCodeSeen=bool(join_code)
         )
 
-    def _catalog_id(self) -> str:
+    def _catalog_link(self) -> tuple[str, str]:
         """The catalog this attempt's Unit Campaign sells from, bound by id.
 
         The walk created it by name through the catalog screen; the id is what a teardown has to name,
@@ -612,7 +620,7 @@ class Journey:
             ).get("unitCampaignCatalog")
             or {}
         )
-        return str(answered.get("catalogId") or "")
+        return str(answered.get("catalogId") or ""), str(answered.get("catalogName") or "")
 
     def step_invite(self) -> None:
         """Invite the second Unit Admin through the UI, redeem it, and read the two equal grants back."""
@@ -2359,7 +2367,7 @@ class Journey:
         rows.append(stage2.cleanup_row("UNIT-UNLINK-01", self._unlink_units()))
         # The catalog is the one row this walk creates that the sweeper deliberately preserves
         # ("catalogs are preserved" on account deletion).  The product's own soft-delete is the path.
-        rows.append(stage2.cleanup_row("CATALOG-TEARDOWN-01", self._delete_catalog()))
+        rows.append(stage2.run_cleanup_step("CATALOG-TEARDOWN-01", self._delete_catalog))
         before = self._canary()
         tokens = [] if self.keep else self._sweep_tokens()
         findings: dict[str, Any] = {}
@@ -2369,12 +2377,15 @@ class Journey:
             # identical to a run that removed everything: BLOCKED names the tables the fixture identity
             # cannot read, LEFT names the rows that survived this lane's tokens.
             classes = _classify_sweep(lines)
+            census = self._residue_census(classes["blocked"])
+            unproven = [line for line in classes["blocked"] if _table_of_line(line) not in census]
             verdict = stage2.sweep_verdict(
                 left=classes["left"],
                 failed=classes["failed"],
                 unknown=classes["unknown"],
                 history=classes["history"],
                 blocked=classes["blocked"],
+                unproven=unproven,
                 exit_code=code,
             )
             findings = {
@@ -2386,6 +2397,8 @@ class Journey:
                 # token the sweeper refused, and a count cannot say that.
                 "report": lines[:20],
                 "blockedLines": blocked[:6],
+                "residueCensus": census,
+                "unproven": unproven,
             }
             rows.append(
                 stage2.cleanup_row(
@@ -2393,11 +2406,17 @@ class Journey:
                     f"exit={code} verdict={verdict} left={findings['counts']['left']} blocked={findings['counts']['blocked']} lines={len(lines)}",
                 )
             )
+        after = self._canary()
         return {
             "cleanupRows": rows,
             "sweepTokens": tokens,
             "sweepFindings": findings,
-            "canary": {"before": before, "after": self._canary(), "ownedIds": len(self._ids)},
+            "canary": {
+                "before": before,
+                "after": after,
+                "disturbed": _canary_drift(before, after),
+                "ownedIds": len(self._ids),
+            },
         }
 
     def _delete_catalog(self) -> str:
@@ -2412,8 +2431,53 @@ class Journey:
                 {"id": catalog_id},
             )
             return f"soft-deleted catalog {catalog_id}"
-        except Exception as exc:  # noqa: BLE001 - a refused delete is reported, not retried blind
-            return f"deleteCatalog refused: {str(exc)[:160]}"
+        except Exception as exc:  # noqa: BLE001 - a refused delete is a failed step, never an observation
+            raise stage2.CleanupBlocked(f"deleteCatalog refused for {catalog_id}: {str(exc)[:160]}") from exc
+
+    def _residue_census(self, blocked_lines: Sequence[str]) -> dict[str, str]:
+        """A scoped product read behind every table the sweep could not open.
+
+        The cleanup amendment accepts residue that is enumerated and attributed, and refuses residue
+        that is simply unread ("nothing may be reported as cleaned that a re-read still answers").
+        These are reads the product itself gives for this attempt's own ids, taken after the sweep; a
+        blocked table with no read behind it stays unproven and keeps the run from calling itself clean.
+        """
+        events = [str(spec["ref"]) for spec in self.plan["events"].values() if str(spec["ref"]) in self._ids]
+        token = self.sessions.token("alex")
+        sales = sum(len(_sales(token, self._ids[ref])) for ref in events)
+        finalizations = sum(len(_finalizations(token, self._ids[ref])) for ref in events)
+        positions = len(self.positions()) if self._ids.get("unit-campaign") else 0
+        credits = 0
+        for ref in events:
+            for version in _finalizations(token, self._ids[ref]):
+                answered = api.gql(
+                    token,
+                    _CREDITS,
+                    {"showAndSellId": self._ids[ref], "finalizationId": str(version.get("finalizationId"))},
+                )
+                credits += len(((answered.get("showAndSellFinalizationCredits") or {}).get("items")) or [])
+        families = {
+            "inventory": (positions, "inventoryPositions(unitCampaignId) for this attempt's Unit Campaign"),
+            "orders": (sales, "showAndSellSales(showAndSellId) for each of this attempt's events"),
+            "fulfillment": (finalizations, "showAndSellFinalizations(showAndSellId) for each of this attempt's events"),
+            "credit": (
+                credits,
+                "showAndSellFinalizationCredits(showAndSellId, finalizationId) for every "
+                "finalization version this attempt wrote",
+            ),
+        }
+        census: dict[str, str] = {}
+        for line in blocked_lines:
+            table = _table_of_line(line)
+            family = next((name for name in families if name in table), "")
+            if not family:
+                continue
+            count, read = families[family]
+            census[table] = (
+                f"{count} row(s) still answer this attempt's own ids through {read}; retained because no "
+                f"shipped path removes them, enumerated here instead of reported as cleaned"
+            )
+        return census
 
     def _canary(self) -> dict[str, int]:
         """An independent read of the standing fixture's own rows — the sweep must not have touched them.
@@ -2422,9 +2486,23 @@ class Journey:
         proves it removed nothing else: the same identities' lists, read before the sweep and after it,
         with this attempt's rows accounted for separately.
         """
+        # Ids and their state, not counts: a sweep that deleted one standing row and created another
+        # leaves the count untouched, and a lane that shares this pool with the next run cannot afford
+        # to learn about that from the next run.
+        units = {
+            str(row.get("unitId")): str(row.get("displayName") or "")
+            for row in _owned_units(self.sessions.token("alex"))
+        }
+        profiles = {
+            str(row.get("profileId")): str(row.get("sellerName") or "")
+            for row in _owned_profiles(self.sessions.token("morgan"))
+        }
         return {
-            "unitsOnCreatorList": len(_owned_units(self.sessions.token("alex"))),
-            "profilesOnOwnerList": len(_owned_profiles(self.sessions.token("morgan"))),
+            "units": units,
+            "profiles": profiles,
+            "unitsCount": len(units),
+            "profilesCount": len(profiles),
+            "ownedIds": len(self._ids),
         }
 
     def _unlink_units(self) -> str:
@@ -2627,6 +2705,24 @@ def _datetime_local(iso_utc: str, zone: str = UNIT_TIMEZONE) -> str:
 
 
 ALL_TEST_IDS_JS = "() => [...document.querySelectorAll('[data-testid]')].map(el => el.getAttribute('data-testid'))"
+
+
+def _canary_drift(before: Mapping[str, Any], after: Mapping[str, Any]) -> dict[str, Any]:
+    """What the teardown did to the standing fixture's own rows, by id and by state."""
+    drift: dict[str, Any] = {}
+    for kind in ("units", "profiles"):
+        wanted, got = dict(before.get(kind) or {}), dict(after.get(kind) or {})
+        drift[f"{kind}Removed"] = sorted(set(wanted) - set(got))
+        drift[f"{kind}Added"] = sorted(set(got) - set(wanted))
+        drift[f"{kind}Renamed"] = sorted(key for key in set(wanted) & set(got) if wanted[key] != got[key])
+    return drift
+
+
+def _table_of_line(blocked_line: str) -> str:
+    """The physical table one ``BLOCKED`` sweep line names."""
+    _word, _space, rest = blocked_line.partition(" ")
+    table, _colon, _reason = rest.partition(":")
+    return table.strip()
 
 
 def _classify_sweep(lines: Sequence[str]) -> dict[str, list[str]]:
@@ -3106,6 +3202,30 @@ def main(argv: list[str] | None = None) -> int:
         return 0
     if not verified.get("clean"):
         print(f"[stage6] CLEANUP INCOMPLETE: {verified}", file=sys.stderr)
+        return 1
+    disturbed = ((record.get("canary") or {}).get("disturbed")) or {}
+    if (
+        disturbed.get("unitsAdded")
+        or disturbed.get("unitsRemoved")
+        or disturbed.get("unitsRenamed")
+        or disturbed.get("profilesAdded")
+        or disturbed.get("profilesRemoved")
+        or disturbed.get("profilesRenamed")
+    ):
+        # The sweep is only clean if it left the neighbouring fixture exactly as it found it: a shared
+        # pool where each run quietly changes the next run's starting state is not a test environment.
+        print(
+            f"[stage6] CLEANUP DISTURBED THE STANDING FIXTURE: {json.dumps(disturbed, default=str)[:600]}",
+            file=sys.stderr,
+        )
+        return 1
+    refused_rows = [
+        row for row in (record.get("cleanupRows") or []) if str(row.get("result")) != stage2.CLEANUP_OBSERVED
+    ]
+    if refused_rows:
+        print(
+            f"[stage6] TEARDOWN REFUSED A REMOVABLE ROW: {json.dumps(refused_rows, default=str)[:600]}", file=sys.stderr
+        )
         return 1
     findings = record.get("sweepFindings") or {}
     verdict = str(findings.get("verdict") or "")
