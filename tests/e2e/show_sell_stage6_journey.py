@@ -781,9 +781,17 @@ class Journey:
                 switch = page.get_by_test_id("event-we-owe-switch")
                 switch.click()
                 page.wait_for_timeout(200)
-                if switch.get_attribute("aria-checked") != "true":
+                # The test id sits on the control's root; the state lives on its input and in the root's
+                # Mui-checked class, so the read-back is taken from where the state actually is.
+                checked = switch.evaluate(
+                    "el => el.classList.contains('Mui-checked') ||"
+                    " el.getAttribute('aria-checked') === 'true' ||"
+                    " (el.querySelector('input')?.getAttribute('aria-checked') ?? '') === 'true'"
+                )
+                if not checked:
                     raise JourneyError(
-                        f"{name} was asked to offer We Owe and the switch answers {switch.get_attribute('aria-checked')!r}"
+                        f"{name} was asked to offer We Owe and the control answers off: "
+                        f"{switch.evaluate('el => el.outerHTML')[:200]}"
                     )
             want_split = str(spec.get("splitMethod") or "")
             shown_split = self._choose_split(page, want_split) if want_split else ""
