@@ -1569,7 +1569,9 @@ class Journey:
         # RPT-09 says the Council's on-order quantity never enters either figure.  A zero sitting in the
         # position row cannot prove that: 0 subtracted and 0 ignored look identical.  Put a real quantity
         # on order for the owed product first, so the same three figures have to survive a non-zero one.
-        on_order = self._put_council_stock_on_order(product_id, 2)
+        # The plan's product key, not the runtime id: the cleanup manifest derives this write's
+        # idempotency key from the plan, and a key built from a runtime id could never be declared there.
+        on_order = self._put_council_stock_on_order(name, product_id)
         readings: list[dict[str, Any]] = []
         for stage in ("sales", "kernelFulfillment", "councilFulfillment"):
             if stage == "kernelFulfillment":
@@ -1625,13 +1627,13 @@ class Journey:
             readings.append(observed)
         # Judged over the whole ladder, not inside it: a stage of the ladder has not seen the on-order
         # figure yet, and a claim about all three readings cannot be settled by the first one.
-        if not on_order["ok"]:
-            # Not a faked pass and not a silent skip: the product's own refusal, in its words.
-            self.record("needs.onOrderRefused", product=name, refused=on_order["detail"])
-        elif not any(int(read.get("onOrder", 0)) > 0 for read in readings):
+        # Every reading, not one of them: an on-order figure that appears once and vanishes is a
+        # precondition the ladder did not hold, and RPT-09 would have been asserted against a zero.
+        missing = [read for read in readings if int(read.get("onOrder", 0)) != slice6.COUNCIL_ON_ORDER_QTY]
+        if missing:
             raise JourneyError(
-                f"the Council put {on_order['quantity']} of {name} on order and no Needs read ever sees a "
-                f"non-zero councilOnOrderQty: {on_order['detail']}; readings {readings}"
+                f"the Council put {on_order['quantity']} of {name} on order and these Needs readings did not "
+                f"carry it (expected councilOnOrderQty {slice6.COUNCIL_ON_ORDER_QTY}): {missing}"
             )
         self.record("needs.ladder", readings=readings, onOrder=on_order["detail"])
 
@@ -1655,14 +1657,13 @@ class Journey:
         )
         return {"rows": [dict(r) for r in rows], "openQty": open_qty}
 
-    def _put_council_stock_on_order(self, product_id: str, quantity: int) -> dict[str, Any]:
+    def _put_council_stock_on_order(self, product_ref: str, product_id: str) -> dict[str, Any]:
         """Record a real Council on-order balance for the owed product, or the product's refusal.
 
         ``adjustCouncilOnOrder`` is the only path to that balance and it never touches Kernel stock, which
         is exactly the property RPT-09 claims of the Needs figures: a quantity that exists on the row and
         changes nothing is a stronger claim than a zero that could not have.
         """
-        detail = ""
         try:
             answered = api.gql(
                 self.sessions.token("alex"),
@@ -1672,19 +1673,26 @@ class Journey:
                     "input": {
                         "unitCampaignId": self._ids["unit-campaign"],
                         "productId": product_id,
-                        "quantityDelta": quantity,
+                        "quantityDelta": slice6.COUNCIL_ON_ORDER_QTY,
                         "reason": "Stage 6 acceptance: a non-zero on-order figure beside the Needs ladder",
-                        "idempotency": {"idempotencyKey": self.key("adjustCouncilOnOrder", product_id)},
+                        "idempotency": {"idempotencyKey": self.key("adjustCouncilOnOrder", product_ref)},
                     }
                 },
             )
             row = answered.get("adjustCouncilOnOrder") or {}
-            detail = f"adjusted to councilOnOrderQty={row.get('councilOnOrderQty')}"
-            if _as_int(row.get("councilOnOrderQty")) <= 0:
-                return {"ok": False, "quantity": quantity, "detail": detail}
-            return {"ok": True, "quantity": quantity, "detail": detail}
-        except Exception as exc:  # noqa: BLE001 - a refusal here is a product finding, quoted verbatim
-            return {"ok": False, "quantity": quantity, "detail": f"adjustCouncilOnOrder refused: {exc}"}
+            if _as_int(row.get("councilOnOrderQty")) != slice6.COUNCIL_ON_ORDER_QTY:
+                raise JourneyError(
+                    f"the Council on-order write answered councilOnOrderQty={row.get('councilOnOrderQty')}, not "
+                    f"{slice6.COUNCIL_ON_ORDER_QTY}, for product {product_id}: {row}"
+                )
+            return {"quantity": slice6.COUNCIL_ON_ORDER_QTY, "detail": f"adjusted to {row.get('councilOnOrderQty')}"}
+        except JourneyError:
+            raise
+        except Exception as exc:  # noqa: BLE001 - a refused precondition is a failed run, in the product's words
+            raise JourneyError(
+                f"the Council Needs ladder needs a non-zero councilOnOrderQty to test RPT-09 with; "
+                f"adjustCouncilOnOrder refused it: {exc}"
+            ) from exc
 
     def _fulfill_we_owe(self, event_id: str, product_id: str, source: str, index: int) -> None:
         """Record one fulfillment against the event's owed rows, in the source the oracle names."""

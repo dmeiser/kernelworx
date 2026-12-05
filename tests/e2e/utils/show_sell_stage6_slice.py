@@ -58,6 +58,7 @@ __all__ = [
     "assert_slices_are_independent",
     "cleanup_manifest",
     "council_needs",
+    "COUNCIL_ON_ORDER_QTY",
     "sweep_token",
     "idempotency_keys",
     "slice_plan",
@@ -458,12 +459,25 @@ def idempotency_keys(plan: Mapping[str, Any], clock: stage3.ScenarioClock) -> tu
         if int(entry.get("reservedQty", 0)) > 0
     ]
     keys += [_key(lane, "fulfillWeOwe", str(entry["source"])) for entry in plan["weOweFulfillments"]]
+    # The Council's on-order expectation is a write like any other, and its marker is swept only if it is
+    # declared.  The part is the plan's product ref, never a runtime id, so the key is derivable here.
+    keys += [
+        _key(lane, "adjustCouncilOnOrder", str(sale["product"]))
+        for sale in plan["sales"]
+        if int(sale.get("weOwe", 0)) > 0
+    ]
     keys += [_key(lane, "signup", entry["profile"]) for entry in plan["signups"]]
     keys += [_key(lane, "sale", sale["buyer"]) for sale in plan["sales"]]
     keys += [
         _key(lane, "finalization", f"{state['event']}-{state['sequence'][-1]}") for state in plan["finalizationStates"]
     ]
     return tuple(dict.fromkeys(keys))
+
+
+#: The quantity the Council is put on order for the owed product before the Needs ladder runs.  RPT-09
+#: says this figure never enters either Needs number; proving that needs a real number, so the ladder
+#: declares one here and every reading has to answer it.
+COUNCIL_ON_ORDER_QTY = 2
 
 
 def council_needs(
