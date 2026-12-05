@@ -207,9 +207,7 @@ def test_the_return_variance_scenario_holds_its_reason_its_cash_short_and_its_ba
     event_id = str(scenario["event"])
 
     assert return_line_numbers(event_id, scenario["finalization"]) == {"popcorn-a": (4, 3, 2, -1, -2)}
-    assert scenario["returnReasons"] == {
-        lane.product_a: "one box was crushed and pulled from stock at the table"
-    }
+    assert scenario["returnReasons"] == {lane.product_a: "one box was crushed and pulled from stock at the table"}
     rows = fm.finalization_return_line_rows(event_id, str(scenario["finalization"][fm.FINALIZATION_ID_ATTRIBUTE]))
     assert rows[0][fm.REASON_ATTRIBUTE] == "one box was crushed and pulled from stock at the table"
     assert str(rows[0][fm.RECONCILIATION_MOVEMENT_ID_ATTRIBUTE] or "") != ""
@@ -335,7 +333,9 @@ def test_every_cash_rule_refuses_before_a_single_row_is_written(cash_world: Dict
     )
     assert fm.validate_cash_reconciliation(cash) == cash
     assert _event_state(cash_world, event_id)["status"] == ssm.STATUS_FINALIZED
-    assert ledger(cash_world["inventory"], lane.lane_campaign) == ledger_before + [("EVENT_RELEASE", "popcorn-a", 0, -2, 0)]
+    assert ledger(cash_world["inventory"], lane.lane_campaign) == ledger_before + [
+        ("EVENT_RELEASE", "popcorn-a", 0, -2, 0)
+    ]
     reconcile_ledger(cash_world["inventory"], lane.lane_campaign)
 
 
@@ -418,7 +418,9 @@ def test_finalizing_morning_reduces_afternoon_by_one_box_in_one_balance_write(
     assert _event_state(cash_world, afternoon)["status"] != ssm.STATUS_FINALIZED, "the later event was not finalized"
 
     # The Kernel was told, in the same answer, which event lost which box and why.
-    assert [warning["code"] for warning in approved["warnings"]] == ["AUTOMATIC_ALLOCATION_REDUCTION"], approved["warnings"]
+    assert [warning["code"] for warning in approved["warnings"]] == ["AUTOMATIC_ALLOCATION_REDUCTION"], approved[
+        "warnings"
+    ]
     warning = approved["warnings"][0]
     assert warning["productId"] == lane.product_a
     assert (warning["currentStockQty"], warning["assignedQty"], warning["overageQty"]) == (2, 2, 1), warning
