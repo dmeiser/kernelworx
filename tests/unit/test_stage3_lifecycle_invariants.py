@@ -155,9 +155,7 @@ def _row_multiset(world: Dict[str, Any]) -> Counter:
     """Every row of both Stage 3 tables as one multiset of serialized rows."""
     rows: Counter = Counter()
     for table in (world["show_and_sells"], world["inventory"]):
-        rows.update(
-            json.dumps(item, sort_keys=True, default=str) for item in table.scan()["Items"]
-        )
+        rows.update(json.dumps(item, sort_keys=True, default=str) for item in table.scan()["Items"])
     return rows
 
 

@@ -416,7 +416,11 @@ def attempt_sale(
         "showAndSellId": event_id,
         "saleAt": lane.moment(30),
         "lineItems": [
-            {"productId": str(line["productId"]), "immediateQty": int(line["immediateQty"]), "weOweQty": int(line["weOweQty"])}
+            {
+                "productId": str(line["productId"]),
+                "immediateQty": int(line["immediateQty"]),
+                "weOweQty": int(line["weOweQty"]),
+            }
             for line in lines
         ],
         "paymentMethodCode": method,
@@ -681,9 +685,7 @@ def setup_ss_sm_07(
 
     obligation_id = _quinn_obligation_id(event_id, quinn)
     reservation = reserve_we_owe(obligation_id, lane=lane)
-    kernel_fulfillment = fulfill_we_owe(
-        obligation_id, sm.WE_OWE_SOURCE_KERNEL, lane=lane, key="we-owe-fulfill-kernel"
-    )
+    kernel_fulfillment = fulfill_we_owe(obligation_id, sm.WE_OWE_SOURCE_KERNEL, lane=lane, key="we-owe-fulfill-kernel")
     council_fulfillment = fulfill_we_owe(
         obligation_id, sm.WE_OWE_SOURCE_EXTERNAL, lane=lane, key="we-owe-fulfill-council"
     )

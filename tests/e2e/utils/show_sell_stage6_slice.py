@@ -610,6 +610,18 @@ def cleanup_manifest(plan: Mapping[str, Any], manifest: IdVersionManifest, keys:
     return {"productSteps": steps, "sweepTokens": list(tokens)}
 
 
+#: The token kinds whose value the sweeper matches against a bare UUID.  The manifest stores ids in the
+#: stack's own spelling (``PROFILE#<uuid>``, ``CAMPAIGN#<uuid>``, ``UNIT#<uuid>``); a token in that
+#: spelling is refused, and one refused token aborts the sweep.
+_UUID_KINDS = ("unit", "unit-campaign", "campaign", "profile", "show-and-sell")
+
+
+def _token(kind: str, value: str) -> str:
+    """One ``kind=value`` token, with the value in the spelling the sweeper's shape expects."""
+    bare = value.split("#")[-1] if kind in _UUID_KINDS and "#" in value else value
+    return f"{kind}={bare}"
+
+
 def _sweep_tokens(plan: Mapping[str, Any], manifest: IdVersionManifest, keys: Sequence[str]) -> tuple[str, ...]:
     """The ``kind=value`` tokens this slice can honestly name.
 
@@ -620,19 +632,19 @@ def _sweep_tokens(plan: Mapping[str, Any], manifest: IdVersionManifest, keys: Se
     """
     tokens: list[str] = [
         f"data-id={plan['dataId']}",
-        f"unit={manifest.bound('unit')}",
-        f"unit={manifest.bound('unit.outsider')}",
-        f"unit-campaign={manifest.bound('unit-campaign')}",
+        _token("unit", manifest.bound("unit")),
+        _token("unit", manifest.bound("unit.outsider")),
+        _token("unit-campaign", manifest.bound("unit-campaign")),
         f"join-code={manifest.bound(plan['unitCampaign']['joinCodeRef'])}",
     ]
-    tokens += [f"profile={manifest.bound(ref['ref'])}" for ref in plan["profiles"].values()]
-    tokens += [f"campaign={manifest.bound(ref['ref'])}" for ref in plan["campaigns"].values()]
+    tokens += [_token("profile", manifest.bound(ref["ref"])) for ref in plan["profiles"].values()]
+    tokens += [_token("campaign", manifest.bound(ref["ref"])) for ref in plan["campaigns"].values()]
     # A Show & Sell sale id is a bare UUID, and the sweeper's ``order`` kind demands an
     # ``ORDER#<uuid>#<suffix>`` key: a sale id there is refused, and one malformed token aborts the
     # whole sweep.  The event's own UUID selects the partition its orders live in, which is the kind
     # the sale rows are actually stored under.
     tokens += [
-        f"show-and-sell={manifest.bound(str(spec['ref']))}"
+        _token("show-and-sell", manifest.bound(str(spec["ref"])))
         for name, spec in plan["events"].items()
         if any(str(sale["event"]) == name for sale in plan["sales"])
     ]

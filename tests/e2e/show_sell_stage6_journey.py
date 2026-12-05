@@ -2198,7 +2198,7 @@ class Journey:
             rows.append(
                 stage2.cleanup_row(
                     "FIX-CLEANUP-01",
-                    f"exit={code} blocked={len(blocked)} left={len(findings['left'])} lines={len(lines)}",
+                    f"exit={code} verdict={verdict} left={findings['counts']['left']} blocked={findings['counts']['blocked']} lines={len(lines)}",
                 )
             )
         return {
