@@ -471,14 +471,14 @@ class TestCleanupManifest:
         # sweeper's shapes are what it has to survive.
         manifest.record("unit", entity_id=f"UNIT#{fresh()}")
         manifest.record("unit.outsider", entity_id=f"UNIT#{fresh()}")
-        manifest.record("unit-campaign", entity_id=f"UNITCAMPAIGN#{fresh()}")
+        manifest.record("unit-campaign", entity_id=f"CAMPAIGN#{fresh()}")
         manifest.record(str(plan["unitCampaign"]["joinCodeRef"]), entity_id="ABCD1234EFGH5678")
         for entry in plan["profiles"].values():
             manifest.record(str(entry["ref"]), entity_id=f"PROFILE#{fresh()}")
         for entry in plan["campaigns"].values():
             manifest.record(str(entry["ref"]), entity_id=f"CAMPAIGN#{fresh()}")
         for spec in plan["events"].values():
-            manifest.record(str(spec["ref"]), entity_id=f"SHOWANDSELL#{fresh()}")
+            manifest.record(str(spec["ref"]), entity_id=f"EVENT#{fresh()}")
         return manifest
 
     def test_a_token_for_a_row_the_build_never_identified_raises(self, plan: dict[str, object]) -> None:
