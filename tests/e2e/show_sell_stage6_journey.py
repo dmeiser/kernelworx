@@ -2657,13 +2657,19 @@ class Journey:
         # Ids and their state, not counts: a sweep that deleted one standing row and created another
         # leaves the count untouched, and a lane that shares this pool with the next run cannot afford
         # to learn about that from the next run.
+        #
+        # Read under the outside identity — the persona this attempt writes nothing under.  Alex and
+        # Morgan are this attempt's own writers, so their lists move because the walk created Units and
+        # profiles, and comparing them across the teardown says nothing about the rows next door.  Riley
+        # is only ever asked to be refused: it creates no Unit and no profile, and this attempt's sweep
+        # tokens never name its ids — so its id→state list is the one a stray delete would disturb.
         units = {
             str(row.get("unitId")): str(row.get("displayName") or "")
-            for row in _owned_units(self.sessions.token("alex"))
+            for row in _owned_units(self.sessions.token("riley"))
         }
         profiles = {
             str(row.get("profileId")): str(row.get("sellerName") or "")
-            for row in _owned_profiles(self.sessions.token("morgan"))
+            for row in _owned_profiles(self.sessions.token("riley"))
         }
         return {
             "units": units,
