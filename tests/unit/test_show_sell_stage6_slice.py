@@ -157,6 +157,27 @@ class TestPlanShape:
         assert [int(sale["weOwe"]) for sale in owed] == [10]
         assert [str(f["source"]) for f in plan["weOweFulfillments"]] == ["KERNEL_STOCK", "EXTERNAL_COUNCIL"]
 
+    def test_the_owed_product_is_held_partly_in_scout_custody(self, plan: dict[str, object]) -> None:
+        """RPT-09's claim only means something when With Scout stock is a live non-zero figure.
+
+        An oracle that reads zero for the owed product cannot tell whether the report subtracted it:
+        both readings agree.  So the slice puts a box of the owed product in a Scout's hands, and the
+        walk refuses to run the ladder without it.
+        """
+        owed = {str(sale["product"]) for sale in plan["sales"] if int(sale.get("weOwe", 0)) > 0}
+        assert owed, "the slice declares no owed sale"
+        held = {str(entry["product"]) for entry in plan["custody"]}
+        assert owed & held, f"no custody of the owed product {owed}: the RPT-09 claim cannot fail"
+        for product in owed & held:
+            received = next(int(row["quantity"]) for row in plan["receipts"]["lines"] if str(row["product"]) == product)
+            with_scout = sum(int(e["quantity"]) for e in plan["custody"] if str(e["product"]) == product)
+            assigned = sum(int(e["quantity"]) for e in plan["allocations"] if str(e["product"]) == product)
+            first = plan["councilNeeds"][0]
+            assert received - with_scout == int(first["sellable"]), (
+                "the sellable figure must be the shelf minus custody"
+            )
+            assert received - with_scout - assigned == int(first["unassigned"]), "unassigned is what no event holds"
+
     def test_on_order_and_custody_never_reduce_a_council_need(self) -> None:
         """RPT-08 and RPT-09: on-order and With Scout stand beside the needs, never inside them."""
         base = slice_mod.council_needs(demand_qty=10, sellable_kernel_qty=6, unassigned_kernel_qty=2)
@@ -305,6 +326,11 @@ class TestIdempotencyKeys:
             "signup",
             "sale",
             "finalization",
+            # The We Owe writes were the omission a review caught: a write whose key is not declared
+            # leaves its marker behind after teardown, which is the one thing this fixture promises not
+            # to do.
+            "setWeOweReservation",
+            "fulfillWeOwe",
         ):
             assert any(f"-{op}" in key for key in keys), f"no key for {op}"
 

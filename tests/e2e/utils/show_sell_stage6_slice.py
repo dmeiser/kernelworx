@@ -57,6 +57,7 @@ __all__ = [
     "SliceError",
     "assert_slices_are_independent",
     "cleanup_manifest",
+    "council_needs",
     "idempotency_keys",
     "slice_plan",
 ]
@@ -77,8 +78,9 @@ SCOUTS: tuple[tuple[str, bool], ...] = (
 )
 
 #: The catalog's products (smoke plan §3.3), priced as the oracles need them: ``3000`` cents for the
-#: four-box ``$60`` time-worked sale, ``2000`` for the ``$100`` whole-pool component, ``2500`` for the
-#: ``$300`` component.  Prices are cents, so no cent in this slice is ever a float.
+#: four-box ``$60`` time-worked sale and for the chocolate that carries the ``$400`` whole-event pool,
+#: ``2000`` for the butter behind the ``$100`` three-way split, and ``1000`` for the toffee the Council
+#: Needs oracle owes out.  Prices are cents, so no cent in this slice is ever a float.
 CATALOG_PRODUCTS: tuple[tuple[str, int], ...] = (
     ("Caramel Popcorn", 3000),
     ("Butter Popcorn", 2000),
@@ -215,7 +217,9 @@ def slice_plan(clock: stage3.ScenarioClock) -> dict[str, Any]:
                 {"product": "butter", "quantity": 24, "actor": "alex"},
                 # Six boxes and no more: with four of them assigned to the We Owe event, two sit
                 # unassigned, and that is the shelf the two Council Needs figures are read against.
-                {"product": "toffee", "quantity": 6, "actor": "alex"},
+                # Seven, six of them sellable: one box goes to a Scout's hands the same day, so the
+                # Council Needs read for this product sees a non-zero withScoutQty it must not subtract.
+                {"product": "toffee", "quantity": 7, "actor": "alex"},
                 {"product": "chocolate", "quantity": 8, "actor": "alex"},
             ],
         },
@@ -223,6 +227,9 @@ def slice_plan(clock: stage3.ScenarioClock) -> dict[str, Any]:
             # One-click issue and return are the custody oracle's shape (smoke plan SS-SM-04).
             {"product": "butter", "profile": "avery", "quantity": 4, "actor": "alex"},
             {"product": "butter", "profile": "blake", "quantity": 3, "actor": "alex"},
+            # One of the owed product's seven boxes sits With Scout: RPT-09 says that is not available
+            # supply, and an oracle that read zero here could not tell whether it had been subtracted.
+            {"product": "toffee", "profile": "avery", "quantity": 1, "actor": "alex"},
         ],
         "events": {
             # Both events live inside the walk's own clock, and that is a rule of the product rather than
@@ -292,9 +299,10 @@ def slice_plan(clock: stage3.ScenarioClock) -> dict[str, Any]:
             # A sale cannot sell what the event was not given: the desk refuses a line whose product has no
             # allocation on that event, so every product the slice sells somewhere is assigned there.
             {"product": "chocolate", "event": "afternoon", "quantity": 8},
-            # Eight, not ten: seven boxes sit in Scout custody, so the shelf behind this event answers
-            # thirteen and the Cents event already holds five.  The desk said so — 'this event holds 8 to
-            # sell' — when the ask was ten.
+            # Ten was refused at the desk: 'PRODUCT#…: 10 asked for, but this event holds 8 to sell.'
+            # Twenty-four butter arrives and seven boxes are in Scout custody, so seventeen stand behind
+            # the two events; they asked for fifteen between them, and once Cents sold five of its own,
+            # ALLOC-06 cut this event's assignment by two to eight.  Three of those eight are sold here.
             {"product": "butter", "event": "afternoon", "quantity": 8},
             {"product": "toffee", "event": "afternoon", "quantity": 4},
         ],
@@ -334,9 +342,13 @@ def slice_plan(clock: stage3.ScenarioClock) -> dict[str, Any]:
         ],
         # The cent the three-way split cannot place.  The Kernel answers it — to Avery for the first
         # approval of the Cents event, and to Blake once the event has been reopened and answered again.
+        "rounding": [
+            {"event": "cents", "version": 1, "profile": "avery", "cents": 1},
+            {"event": "cents", "version": 2, "profile": "blake", "cents": 1},
+        ],
         # The two fulfillments the Council Needs oracle walks.  KERNEL_STOCK moves physical stock and
-        # sold-in-possession together, so both needs figures hold still; EXTERNAL_COUNCIL closes an
-        # uncovered quantity and changes no Unit stock, so both figures drop by one (spec §5.15, §10).
+        # sold-in-possession together, so both needs figures hold still; EXTERNAL_COUNCIL closes the
+        # supplied quantity and changes no Unit stock, so both figures drop by one (spec §5.15, §10).
         "weOweFulfillments": [
             # A Kernel-stock fulfillment draws on stock reserved against the obligation, and nothing is
             # reserved unless a Kernel reserves it: the write refuses otherwise.  The reservation is
@@ -346,7 +358,8 @@ def slice_plan(clock: stage3.ScenarioClock) -> dict[str, Any]:
         ],
         # RPT-06's two figures, in the order the walk reads them.  demand/sellable/unassigned are the
         # quantities the position and obligation rows must answer at that moment; withScoutQty and
-        # councilOnOrderQty are never subtracted from either figure (RPT-08, RPT-09).
+        # councilOnOrderQty are never subtracted from either figure (RPT-08, RPT-09) — and the owed
+        # product is deliberately held partly in Scout custody so that claim can fail.
         "councilNeeds": [
             {"after": "sales", "demand": 10, "sellable": 6, "unassigned": 2, "physical": 4, "afterAssignments": 8},
             {
@@ -365,10 +378,6 @@ def slice_plan(clock: stage3.ScenarioClock) -> dict[str, Any]:
                 "physical": 3,
                 "afterAssignments": 7,
             },
-        ],
-        "rounding": [
-            {"event": "cents", "version": 1, "profile": "avery", "cents": 1},
-            {"event": "cents", "version": 2, "profile": "blake", "cents": 1},
         ],
         # What each approved version must credit, in cents: the shares are read from the version, not
         # from the screen's arithmetic.
@@ -434,6 +443,13 @@ def idempotency_keys(plan: Mapping[str, Any], clock: stage3.ScenarioClock) -> tu
     keys += [_key(lane, "createPaymentMethod", ref) for ref in sorted(plan["paymentMethods"])]
     keys += [_key(lane, "createEvent", name) for name in sorted(plan["events"])]
     keys += [_key(lane, "assignInventory", entry["event"]) for entry in plan["allocations"]]
+    # The We Owe writes are writes like any other: their markers are swept only if they are declared.
+    keys += [
+        _key(lane, "setWeOweReservation", str(entry["source"]))
+        for entry in plan["weOweFulfillments"]
+        if int(entry.get("reservedQty", 0)) > 0
+    ]
+    keys += [_key(lane, "fulfillWeOwe", str(entry["source"])) for entry in plan["weOweFulfillments"]]
     keys += [_key(lane, "signup", entry["profile"]) for entry in plan["signups"]]
     keys += [_key(lane, "sale", sale["buyer"]) for sale in plan["sales"]]
     keys += [

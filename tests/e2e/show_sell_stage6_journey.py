@@ -720,6 +720,10 @@ class Journey:
             )
         self.record("receipt", positions=observed, reads=reads)
 
+    def _custody_key(self, product: str, profile: str) -> str:
+        """The key the custody oracle records against: ``profile|product``, both bare ids."""
+        return f"{self._ids[f'profile.{profile}']}|{self.product_ids().get(str(self.plan['catalog']['products'][product]['name']), '')}"
+
     def step_custody(self) -> None:
         """Move stock into Scout custody and read both balances back.
 
@@ -780,14 +784,15 @@ class Journey:
                 # line on an event that does not offer it.  The switch answers through its own state.
                 switch = page.get_by_test_id("event-we-owe-switch")
                 switch.click()
-                page.wait_for_timeout(200)
+                # The state is the input's own `checked` value: a fixed sleep races the re-render and
+                # reports a correctly toggled switch as off.
+                page.wait_for_function(
+                    "() => document.querySelector('[data-testid=\"event-we-owe-switch\"] input')?.checked === true",
+                    timeout=5_000,
+                )
                 # The test id sits on the control's root; the state lives on its input and in the root's
                 # Mui-checked class, so the read-back is taken from where the state actually is.
-                checked = switch.evaluate(
-                    "el => el.classList.contains('Mui-checked') ||"
-                    " el.getAttribute('aria-checked') === 'true' ||"
-                    " (el.querySelector('input')?.getAttribute('aria-checked') ?? '') === 'true'"
-                )
+                checked = switch.evaluate("el => el.querySelector('input')?.checked === true")
                 if not checked:
                     raise JourneyError(
                         f"{name} was asked to offer We Owe and the control answers off: "
@@ -1443,6 +1448,12 @@ class Journey:
                     f"Council Needs after {stage} is not the pair RPT-06 answers (expected, observed): {wrong}; "
                     f"position {position}, obligation {obligation}"
                 )
+            if _as_int(position.get("withScoutQty")) <= 0:
+                raise JourneyError(
+                    f"the Council Needs read for {name} sees withScoutQty {_as_int(position.get('withScoutQty'))}: "
+                    f"with the owed product held wholly off the shelf, RPT-09's 'never subtracted' claim "
+                    f"could not fail. The custody this slice issued: {self._custody_key('toffee', 'avery')}"
+                )
             readings.append(observed)
         self.record("needs.ladder", readings=readings)
 
@@ -1471,6 +1482,11 @@ class Journey:
         obligation = self._we_owe_obligation(event_id, product_id)
         row = obligation["rows"][0]
         entry = self.plan["weOweFulfillments"][index]
+        if str(entry["source"]) != source:
+            raise JourneyError(
+                f"weOweFulfillments[{index}] names {entry['source']!r} and the walk asked for {source!r}: "
+                f"the figures read after this write would come from the wrong source"
+            )
         reserved = int(entry.get("reservedQty", 0))
         if reserved > 0:
             # Kernel stock has to be reserved against the obligation before it can be fulfilled from it;
@@ -1496,7 +1512,6 @@ class Journey:
                     key: value for key, value in self.positions().get(product_id, {}).items() if key.endswith("Qty")
                 },
             )
-        if reserved > 0:
             # The reservation is a write against the same row, so the version read before it is already
             # stale — the fulfillment says so: 'This obligation changed since you read it.'  The version
             # sent is the one the shelf now answers.
