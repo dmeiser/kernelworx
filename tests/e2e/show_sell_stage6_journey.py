@@ -3025,20 +3025,40 @@ class Journey:
         row = self._signups.get(self._ids["profile." + scout])
         if not row:
             return "skipped: no signup row was answered for that profile"
-        api.gql(
-            self.sessions.token("morgan"),
-            stage3.STAGE_THREE_DOCUMENTS["cancelShowAndSellSignup"],
-            {
-                "input": stage3.cancel_signup_input(
-                    str(row["showAndSellId"]),
-                    str(row["slotId"]),
-                    str(row["profileId"]),
-                    int(row.get("version") or 0),
-                    idempotency_key=self.key("cancelSignup", scout),
+        profile_id, event_id, slot_id = str(row["profileId"]), str(row["showAndSellId"]), str(row["slotId"])
+        # The ladder itself moves the signup's version under the row it recorded at signup time — a
+        # finalization, a reopen, a correction all touch it — and the product says so in one sentence:
+        # "The signup changed since you read it. Re-read it and retry with the version the read
+        # answered."  That is what this does.  Reusing the attempt's own idempotency key is safe: a
+        # refused mutation wrote nothing, so the retry is the same write, not a second one.
+        last_error = ""
+        for _ in range(4):
+            current = next(
+                (r for r in _signups(self.sessions.token("morgan"), event_id) if str(r.get("profileId")) == profile_id),
+                None,
+            )
+            if current is None:
+                return "already cancelled: the signup no longer answers this profile"
+            try:
+                api.gql(
+                    self.sessions.token("morgan"),
+                    stage3.STAGE_THREE_DOCUMENTS["cancelShowAndSellSignup"],
+                    {
+                        "input": stage3.cancel_signup_input(
+                            event_id,
+                            slot_id,
+                            profile_id,
+                            int(current.get("version") or 0),
+                            idempotency_key=self.key("cancelSignup", scout),
+                        )
+                    },
                 )
-            },
+                return "cancelled"
+            except GraphQLError as exc:
+                last_error = str(exc)
+        raise JourneyError(
+            f"the signup of {scout} on {event_id} would not cancel after re-reading its version each time: {last_error}"
         )
-        return "cancelled"
 
     def _delete_slots(self, event_ref: str) -> str:
         detail = self.event_detail(event_ref)
