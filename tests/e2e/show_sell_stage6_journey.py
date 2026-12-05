@@ -3559,7 +3559,7 @@ def bind_run_manifest(path: Path, app_url: str, deployment: Mapping[str, Any]) -
     if not target.is_file():
         raise JourneyError(
             f"no run manifest at {path}; generate one first — python -m tests.e2e.show_sell_stage6_run_manifest "
-            f"--outputs-json <capture> --out-dir <dir> — and point --manifest at it. The acceptance run carries "
+            f"--outputs-json <capture> --out <dir> — and point --manifest at it. The acceptance run carries "
             f"the run id that produced the env files it drives, never one minted at walk time."
         )
     manifest = json.loads(target.read_text(encoding="utf-8"))
