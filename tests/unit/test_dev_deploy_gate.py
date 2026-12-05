@@ -136,9 +136,7 @@ def test_deploy_in_flight_is_not_drift() -> None:
     `Post-deploy smoke tests (dev)` runs 45-48 minutes, so a schedule finer than
     that would otherwise go red on every merge.
     """
-    api, gate, _ = _api(
-        _drift_routes([_run(DEV_SHA, status="in_progress", conclusion=None), _run(PARENT_SHA, run_id=2)])
-    )
+    api, gate, _ = _api(_drift_routes([_run(DEV_SHA, status="in_progress", conclusion=None), _run(PARENT_SHA, run_id=2)]))
     report = gate.check_drift(api, "dev", "deploy-dev.yml", 50, NOW)
 
     assert report.ok is True

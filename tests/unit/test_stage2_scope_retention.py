@@ -132,9 +132,7 @@ def _positions(unit_campaign_id: str, *, caller: str = ADMIN) -> List[Dict[str, 
 
 
 def _custody(unit_campaign_id: str, *, caller: str = ADMIN) -> List[Dict[str, Any]]:
-    page = _ok(
-        _call(SCOUT_CUSTODY_FIELD, caller, arguments={"unitCampaignId": unit_campaign_id, "page": {"limit": 20}})
-    )
+    page = _ok(_call(SCOUT_CUSTODY_FIELD, caller, arguments={"unitCampaignId": unit_campaign_id, "page": {"limit": 20}}))
     return list(page["items"])
 
 
@@ -430,9 +428,7 @@ def test_the_old_campaign_is_still_the_one_whose_stock_pays(lane: Dict[str, Any]
     assert _positions(TO_CAMPAIGN) == [], "the move created no shelf for a sale it does not own"
 
     new_record = next(
-        record
-        for record in _fulfillments(lane["order_id"])
-        if record["fulfillmentId"] == second["fulfillment"]["fulfillmentId"]
+        record for record in _fulfillments(lane["order_id"]) if record["fulfillmentId"] == second["fulfillment"]["fulfillmentId"]
     )
     assert new_record["unitCampaignId"] == FROM_CAMPAIGN, "a new fulfillment names the sale's origin, not today's scope"
     assert new_record["source"] == ful.SOURCE_KERNEL_STOCK
@@ -444,9 +440,7 @@ def test_custody_and_balances_do_not_travel_with_the_membership(lane: Dict[str, 
     """``ROSTER-04``: joining another Unit Campaign moves no custody, no stock, and no history."""
     _rejoin()
 
-    assert [(row["profileId"], row["withScoutQty"]) for row in _custody(FROM_CAMPAIGN)] == [
-        (SCOUT_PROFILE, CUSTODY_AT_T0)
-    ]
+    assert [(row["profileId"], row["withScoutQty"]) for row in _custody(FROM_CAMPAIGN)] == [(SCOUT_PROFILE, CUSTODY_AT_T0)]
     assert _custody(TO_CAMPAIGN) == []
     assert _positions(TO_CAMPAIGN) == []
 
