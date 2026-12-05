@@ -305,51 +305,15 @@ def test_the_ss_sm_06_board_walks_capacity_duplicates_adjacency_and_conflicts(
 ) -> None:
     """SS-SM-06 steps 1-5 and 7 through the resolvers, with storage read back each step."""
     # Steps 1/4 of §3.3's shape: the three arbitrary durations, inside the event, capacity 1.
-    first = _ok(
-        _call(
-            UPSERT_SLOT_FIELD,
-            "Avery",
-            mutation={
-                "showAndSellId": BOARD,
-                "label": "First Sales",
-                "startAt": FIRST_START,
-                "endAt": FIRST_END,
-                "capacity": 1,
-                **_version(_event_version(world)),
-                **_idem("slot-first"),
-            },
-        )
-    )
-    midday = _ok(
-        _call(
-            UPSERT_SLOT_FIELD,
-            "Avery",
-            mutation={
-                "showAndSellId": BOARD,
-                "label": "Midday",
-                "startAt": MIDDAY_START,
-                "endAt": MIDDAY_END,
-                "capacity": 1,
-                **_version(_event_version(world)),
-                **_idem("slot-midday"),
-            },
-        )
-    )
-    full = _ok(
-        _call(
-            UPSERT_SLOT_FIELD,
-            "Avery",
-            mutation={
-                "showAndSellId": BOARD,
-                "label": "Full Booth",
-                "startAt": FULL_START,
-                "endAt": FULL_END,
-                "capacity": 1,
-                **_version(_event_version(world)),
-                **_idem("slot-full"),
-            },
-        )
-    )
+    first = _ok(_call(UPSERT_SLOT_FIELD, "Avery", mutation={
+        "showAndSellId": BOARD, "label": "First Sales", "startAt": FIRST_START, "endAt": FIRST_END,
+        "capacity": 1, **_version(_event_version(world)), **_idem("slot-first")}))
+    midday = _ok(_call(UPSERT_SLOT_FIELD, "Avery", mutation={
+        "showAndSellId": BOARD, "label": "Midday", "startAt": MIDDAY_START, "endAt": MIDDAY_END,
+        "capacity": 1, **_version(_event_version(world)), **_idem("slot-midday")}))
+    full = _ok(_call(UPSERT_SLOT_FIELD, "Avery", mutation={
+        "showAndSellId": BOARD, "label": "Full Booth", "startAt": FULL_START, "endAt": FULL_END,
+        "capacity": 1, **_version(_event_version(world)), **_idem("slot-full")}))
     assert (first["slotId"], midday["slotId"], full["slotId"]) != ("", "", "")
     assert first["capacity"] == midday["capacity"] == full["capacity"] == 1
 
@@ -381,19 +345,9 @@ def test_the_ss_sm_06_board_walks_capacity_duplicates_adjacency_and_conflicts(
     assert _stored_signup(world, "Emery", midday["slotId"]) is None
 
     # A cancellation frees the place again (the plan's release rule), and the counter moves.
-    _ok(
-        _call(
-            CANCEL_SIGNUP_FIELD,
-            "Avery",
-            mutation={
-                "showAndSellId": BOARD,
-                "slotId": midday["slotId"],
-                "profileId": _profile("Devon"),
-                **_version(1),
-                **_idem("cancel-devon-midday"),
-            },
-        )
-    )
+    _ok(_call(CANCEL_SIGNUP_FIELD, "Avery", mutation={
+        "showAndSellId": BOARD, "slotId": midday["slotId"], "profileId": _profile("Devon"),
+        **_version(1), **_idem("cancel-devon-midday")}))
     assert _stored_slot_count(world, midday["slotId"]) == 0
 
 
@@ -406,21 +360,9 @@ def test_a_commitment_in_another_unit_campaign_blocks_the_signup_and_stays_unnam
     the Midday hours. The signup for Taylor into Midday is refused, and the sentence does not
     disclose the other campaign or event (INV-Q-06-03).
     """
-    midday_slot = _ok(
-        _call(
-            UPSERT_SLOT_FIELD,
-            "Avery",
-            mutation={
-                "showAndSellId": BOARD,
-                "label": "Midday",
-                "startAt": MIDDAY_START,
-                "endAt": MIDDAY_END,
-                "capacity": 4,
-                **_version(_event_version(world)),
-                **_idem("slot-midday"),
-            },
-        )
-    )
+    midday_slot = _ok(_call(UPSERT_SLOT_FIELD, "Avery", mutation={
+        "showAndSellId": BOARD, "label": "Midday", "startAt": MIDDAY_START, "endAt": MIDDAY_END,
+        "capacity": 4, **_version(_event_version(world)), **_idem("slot-midday")}))
     world["unit_campaigns"].put_item(
         Item=ssm.build_scout_commitment_item(
             profile_id=_profile("Taylor"),
@@ -445,34 +387,18 @@ def test_work_is_confirmed_per_slot_and_zero_unconfirms_with_its_audit(world: Di
     confirming Kernel, and a later 0 un-confirms: the minutes drop, the work audit clears,
     and the Scout's place itself survives.
     """
-    confirmed = _ok(
-        _call(
-            CONFIRM_WORK_FIELD,
-            "Avery",
-            mutation={
-                "showAndSellId": PAST_BOARD,
-                "work": [{"slotId": "p-1", "profileId": _profile("Devon"), "actualMinutes": 75}],
-                **_version(_event_version(world, PAST_BOARD)),
-                **_idem("confirm-75"),
-            },
-        )
-    )
+    confirmed = _ok(_call(CONFIRM_WORK_FIELD, "Avery", mutation={
+        "showAndSellId": PAST_BOARD,
+        "work": [{"slotId": "p-1", "profileId": _profile("Devon"), "actualMinutes": 75}],
+        **_version(_event_version(world, PAST_BOARD)), **_idem("confirm-75")}))
     assert confirmed["work"][0]["actualMinutes"] == 75
     row = _stored_signup(world, "Devon", "p-1", PAST_BOARD)
     assert row is not None and row.get("confirmedByAccountId")
 
-    _ok(
-        _call(
-            CONFIRM_WORK_FIELD,
-            "Avery",
-            mutation={
-                "showAndSellId": PAST_BOARD,
-                "work": [{"slotId": "p-1", "profileId": _profile("Devon"), "actualMinutes": 0}],
-                **_version(_event_version(world, PAST_BOARD)),
-                **_idem("confirm-zero"),
-            },
-        )
-    )
+    _ok(_call(CONFIRM_WORK_FIELD, "Avery", mutation={
+        "showAndSellId": PAST_BOARD,
+        "work": [{"slotId": "p-1", "profileId": _profile("Devon"), "actualMinutes": 0}],
+        **_version(_event_version(world, PAST_BOARD)), **_idem("confirm-zero")}))
     cleared = _stored_signup(world, "Devon", "p-1", PAST_BOARD)
     assert cleared is not None
     assert int(cleared[ssm.ACTUAL_MINUTES_ATTRIBUTE]) == 0
@@ -492,27 +418,18 @@ def test_a_signup_writes_only_its_documented_rows_and_generates_no_notification(
     version. Every other table is byte-identical, so no notification artifact exists to
     find — the absence is proved by closure, not by keyword luck.
     """
-    first = _ok(
-        _call(
-            UPSERT_SLOT_FIELD,
-            "Avery",
-            mutation={
-                "showAndSellId": BOARD,
-                "label": "First Sales",
-                "startAt": FIRST_START,
-                "endAt": FIRST_END,
-                "capacity": 2,
-                **_version(_event_version(world)),
-                **_idem("slot-first"),
-            },
-        )
-    )
+    first = _ok(_call(UPSERT_SLOT_FIELD, "Avery", mutation={
+        "showAndSellId": BOARD, "label": "First Sales", "startAt": FIRST_START, "endAt": FIRST_END,
+        "capacity": 2, **_version(_event_version(world)), **_idem("slot-first")}))
 
     before = _census(world)
     _ok(_signup("Avery", "Devon", first["slotId"], "sign-devon-first"))
     after = _census(world)
 
-    added = {name: set(after[name]) - set(before[name]) for name in ALL_TABLES}
+    added = {
+        name: set(after[name]) - set(before[name])
+        for name in ALL_TABLES
+    }
     changed = {
         name: {key for key in set(before[name]) & set(after[name]) if before[name][key] != after[name][key]}
         for name in ALL_TABLES
@@ -530,7 +447,11 @@ def test_a_signup_writes_only_its_documented_rows_and_generates_no_notification(
         assert not added[name] and not changed[name], f"the signup write reached the {name} table"
 
     words = ("notification", "notify", "email", "inbox", "message", "sms")
-    touched = [after[name][key] for name in ALL_TABLES for key in added[name] | changed[name]]
+    touched = [
+        after[name][key]
+        for name in ALL_TABLES
+        for key in added[name] | changed[name]
+    ]
     for row in touched:
         lowered = row.lower()
         assert not any(word in lowered for word in words), f"a touched row carries notification vocabulary: {row[:120]}"

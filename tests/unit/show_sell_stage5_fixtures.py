@@ -1081,9 +1081,7 @@ def ledger(inventory_table: Any, unit_campaign_id: str) -> List[Tuple[str, str, 
 
 def adjustments(inventory_table: Any, unit_campaign_id: str) -> List[Tuple[str, int, int, int]]:
     """The rows only a re-approval can write, and no others."""
-    return [
-        entry[1:] for entry in ledger(inventory_table, unit_campaign_id) if entry[0] == inv.EVENT_RE_FINALIZE_ADJUST
-    ]
+    return [entry[1:] for entry in ledger(inventory_table, unit_campaign_id) if entry[0] == inv.EVENT_RE_FINALIZE_ADJUST]
 
 
 def balance_row(inventory_table: Any, unit_campaign_id: str, product_id: str) -> Dict[str, int]:
