@@ -1787,10 +1787,25 @@ class Journey:
                 f"once Morning sold two of four boxes and was finalized. Morning answers {assigned['morning']}, "
                 f"the reduction movements are {auto}"
             )
-        if not any(str(row.get("productId")) == caramel for row in auto):
+        # The trail is the oracle, not a decoration: the reduction has to name this product, carry a
+        # negative assigned delta, and account for exactly the boxes that stopped being assignable.
+        caramel_moves = [row for row in auto if str(row.get("productId")) == caramel]
+        deltas = [_as_int(row.get("assignedDelta")) for row in caramel_moves]
+        if not caramel_moves or any(delta >= 0 for delta in deltas):
             raise JourneyError(
-                f"no EVENT_AUTO_REDUCE movement names {caramel}: the assignment moved, but the trail does not say so. "
-                f"Trail: {[(m.get('movementType'), m.get('productId'), m.get('assignedDelta')) for m in movements]}"
+                f"the caramel reductions are not the ones ALLOC-06 writes: {[(m.get('movementType'), m.get('assignedDelta')) for m in caramel_moves]}; "
+                f"trail {[(m.get('movementType'), m.get('productId'), m.get('assignedDelta')) for m in movements]}"
+            )
+        expected_delta = _as_int(assigned["morning"].get(caramel)) + _as_int(assigned["afternoon"].get(caramel)) - asked
+        if sum(deltas) != expected_delta:
+            raise JourneyError(
+                f"the caramel trail sums to {sum(deltas)} but the assignment fell by {-expected_delta} "
+                f"({asked} asked, {assigned['morning'].get(caramel)} + {assigned['afternoon'].get(caramel)} standing): {caramel_moves}"
+            )
+        if _as_int(assigned["morning"].get(caramel)) != 3:
+            raise JourneyError(
+                f"Morning's own caramel assignment moved from 3 to {assigned['morning'].get(caramel)!r}; ALLOC-06 "
+                f"reduces the events still open, not the one that was finalized: {assigned}"
             )
         self.record("oracles.custody", balances=observed_custody, declared=declared_custody)
         moved = {
@@ -1918,8 +1933,34 @@ class Journey:
                 f"{event_name} v{version_number} credits the wrong cents (expected, observed): {wrong}; "
                 f"the version's rows are {observed}"
             )
-        if sum(observed.values() and [row["amount"] for row in observed.values()]) != sum(expected.values()):
+        if sum(row["amount"] for row in observed.values()) != sum(expected.values()):
             raise JourneyError(f"{event_name} v{version_number}: the rows and the plan do not add to the same pool")
+        # Every cent has to be in the column that names it.  A row whose amount is right but whose base
+        # and rounding are not is a split that will not survive a reopen, and a total-only check passes it.
+        torn = {
+            profile: (row["base"], row["rounding"], row["amount"])
+            for profile, row in observed.items()
+            if row["base"] + row["rounding"] != row["amount"]
+        }
+        if torn:
+            raise JourneyError(
+                f"{event_name} v{version_number} writes rows where base + rounding is not the amount: {torn}"
+            )
+        declared_rounding = {
+            str(self._ids[f"profile.{entry['profile']}"]).split("#")[-1]: int(entry["cents"])
+            for entry in self.plan.get("rounding", [])
+            if str(entry["event"]) == event_name and int(entry["version"]) == version_number
+        }
+        rounding_drift = {
+            profile: (declared_rounding.get(profile, 0), row["rounding"])
+            for profile, row in observed.items()
+            if row["rounding"] != declared_rounding.get(profile, 0)
+        }
+        if rounding_drift:
+            raise JourneyError(
+                f"{event_name} v{version_number} placed the rounding cents elsewhere than the plan answered "
+                f"(declared, stored): {rounding_drift}; the version's rows are {observed}"
+            )
         return observed
 
     def step_outsider(self) -> None:
@@ -1979,14 +2020,32 @@ class Journey:
         for name, (document, variables) in attempts.items():
             try:
                 answered = api.gql(token, document, variables)
-            except Exception as exc:  # noqa: BLE001 - the refusal is the result being recorded
+            except api.GraphQLError as exc:
+                # A refusal is only a refusal when the product says the reason it documents.  A network
+                # timeout, an invalid document or an unrelated server error is a run that learned
+                # nothing, and calling it a denial is how an access-control hole passes review.
+                message = str(exc).lower()
+                if not any(denial in message for denial in _DOCUMENTED_DENIALS):
+                    raise JourneyError(
+                        f"{name} refused the outside identity with something other than a documented "
+                        f"denial ({sorted(_DOCUMENTED_DENIALS)}): {str(exc)[:300]}"
+                    ) from exc
                 refused[name] = str(exc)[:200]
                 continue
+            except Exception as exc:  # noqa: BLE001 - any other failure is a run that learned nothing
+                raise JourneyError(
+                    f"{name} did not answer the outside identity with a refusal at all: {type(exc).__name__}: {exc}"
+                ) from exc
             payload = answered.get(name) or {}
             if payload.get("items") or (name == "showAndSell" and payload):
                 leaked[name] = str(payload)[:200]
             else:
-                refused[name] = "answered empty"
+                # An empty page is not the documented refusal: it is what a read that never checked
+                # scope answers when the caller is not on the Unit.
+                raise JourneyError(
+                    f"{name} answered the outside identity with an empty payload rather than the "
+                    f"documented denial; the row it should have refused to read is {variables}"
+                )
         self.record("outsider", campaignId=campaign_id, refused=refused, leaked=leaked)
         if leaked:
             raise JourneyError(
@@ -2449,6 +2508,11 @@ query Sales($showAndSellId: ID!) {
 """
 
 _SPLIT_LABELS = {"EQUAL": "Split equally", "TIME_WORKED": "Split by worked time"}
+
+#: What the product answers when a caller asks for a Unit it does not belong to.  Anything else — a
+#: timeout, a malformed document, an unrelated server fault — is not a refusal and must not be counted
+#: as one.
+_DOCUMENTED_DENIALS = ("unit not found", "not authorized", "access denied", "not authorised")
 
 _WE_OWE = """
 query WeOwe($unitCampaignId: ID!, $showAndSellId: ID!, $productId: ID!) {
