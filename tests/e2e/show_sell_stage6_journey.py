@@ -3021,6 +3021,22 @@ class Journey:
             )
             return partial
 
+    #: Sentences the product uses when a removal is closed by the event's own lifecycle rather than
+    #: refused as a defect. A Stage 6 ladder finalizes its events, and finalization is what closes them.
+    _LIFECYCLE_CLOSURES = (
+        "This event is finalized. Reopen it before correcting a signup",
+        "Slots can only be changed while the event is scheduled",
+        "Only an event that has not started can be cancelled",
+    )
+
+    def _blocked_by_lifecycle(self, step: str, exc: Exception) -> stage2.CleanupBlocked:
+        """Turn a lifecycle closure into a blocked cleanup row that carries the product's sentence."""
+        words = str(exc)
+        return stage2.CleanupBlocked(
+            f"{step} is closed by the event's own lifecycle, not by a missing path: {words!r}. The row is "
+            f"left to the sweep, and the residue census says what still answers this attempt's ids."
+        )
+
     def _cancel_signup(self, scout: str) -> str:
         row = self._signups.get(self._ids["profile." + scout])
         if not row:
@@ -3061,12 +3077,22 @@ class Journey:
                 # Every attempt is kept, oldest first: a retry with a re-read version is a different
                 # mutation, and the answer that explains the row is the first one, not the replay's.
                 errors.append(f"attempt {len(errors) + 1}: {exc}")
+                if any(closure in str(exc) for closure in self._LIFECYCLE_CLOSURES):
+                    raise self._blocked_by_lifecycle("cancelling a signup", exc) from exc
         raise JourneyError(
             f"the signup of {scout} on {event_id} would not cancel, re-reading its version each time: "
             + " | ".join(errors)
         )
 
     def _delete_slots(self, event_ref: str) -> str:
+        try:
+            return self._delete_slots_now(event_ref)
+        except api.GraphQLError as exc:
+            if any(closure in str(exc) for closure in self._LIFECYCLE_CLOSURES):
+                raise self._blocked_by_lifecycle("deleting a slot", exc) from exc
+            raise
+
+    def _delete_slots_now(self, event_ref: str) -> str:
         detail = self.event_detail(event_ref)
         version = int(detail.get("version") or 0)
         for slot in detail.get("slots") or []:
@@ -3085,6 +3111,14 @@ class Journey:
         return "deleted"
 
     def _cancel_event(self, event_ref: str) -> str:
+        try:
+            return self._cancel_event_now(event_ref)
+        except api.GraphQLError as exc:
+            if any(closure in str(exc) for closure in self._LIFECYCLE_CLOSURES):
+                raise self._blocked_by_lifecycle("cancelling the event", exc) from exc
+            raise
+
+    def _cancel_event_now(self, event_ref: str) -> str:
         detail = self.event_detail(event_ref)
         api.gql(
             self.sessions.token("alex"),
