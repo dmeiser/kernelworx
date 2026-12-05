@@ -1479,6 +1479,14 @@ class Journey:
             page.locator("[data-testid='sale-payment-method'] .MuiSelect-select").click()
             with contextlib.suppress(Exception):
                 page.locator("[role='listbox']").first.wait_for(state="visible", timeout=5_000)
+            # The options are the Unit's payment methods, fetched when the desk opens.  An empty menu is
+            # just as likely to be that fetch not having landed as a form that refuses its draft, and the
+            # two look identical for the length of one read: give the fetch its moment before judging.
+            with contextlib.suppress(Exception):
+                page.wait_for_function(
+                    "() => document.querySelectorAll(\"[data-testid^='payment-method-']\").length > 0",
+                    timeout=15_000,
+                )
             option = page.get_by_test_id(test_id)
             if option.count():
                 option.click()
