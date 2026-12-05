@@ -1277,7 +1277,7 @@ class Journey:
             rows = _sales(self.sessions.token("alex"), self._ids[str(spec["ref"])])
             if rows:
                 self.bind(f"sales.{name}", ",".join(sorted(str(row.get("saleId")) for row in rows)))
-            self.record("sales.read", event=name, checked=self._check_sale_readback(name, rows, codes))
+            self.record("sales.read", event=name, checked=self._compare_stored_sales(name, rows, codes))
             # A sale's id belongs in the manifest: the cleanup the slice owes names an order token per
             # sale, and it refuses to invent one the build was never answered.
             named = {_buyer_name(str(entry["buyer"])): str(entry["buyer"]) for entry in self.plan["sales"]}
@@ -1288,7 +1288,7 @@ class Journey:
 
         self.record("stock.afterSales", positions=self.positions())
 
-    def _check_sale_readback(
+    def _compare_stored_sales(
         self, event_name: str, rows: list[dict[str, Any]], codes: Mapping[str, str]
     ) -> list[dict[str, Any]]:
         """Compare one event's stored sales against the values this attempt intended, field by field.
