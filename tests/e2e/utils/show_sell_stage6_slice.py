@@ -82,7 +82,7 @@ SCOUTS: tuple[tuple[str, bool], ...] = (
 CATALOG_PRODUCTS: tuple[tuple[str, int], ...] = (
     ("Caramel Popcorn", 3000),
     ("Butter Popcorn", 2000),
-    ("Chocolate Popcorn", 2500),
+    ("Chocolate Popcorn", 3000),
 )
 
 #: The Unit's payment methods (smoke plan §2.3, §3.3): a cash method, an Other method carrying free-text
@@ -208,7 +208,7 @@ def slice_plan(clock: stage3.ScenarioClock) -> dict[str, Any]:
                 # the two events is over the physical count by two, and ALLOC-06's reduction has somewhere
                 # to come from when Morning sells two and is finalized.
                 {"product": "caramel", "quantity": 4, "actor": "alex"},
-                {"product": "butter", "quantity": 20, "actor": "alex"},
+                {"product": "butter", "quantity": 24, "actor": "alex"},
                 {"product": "chocolate", "quantity": 8, "actor": "alex"},
             ],
         },
@@ -281,7 +281,10 @@ def slice_plan(clock: stage3.ScenarioClock) -> dict[str, Any]:
             # A sale cannot sell what the event was not given: the desk refuses a line whose product has no
             # allocation on that event, so every product the slice sells somewhere is assigned there.
             {"product": "chocolate", "event": "afternoon", "quantity": 8},
-            {"product": "butter", "event": "afternoon", "quantity": 10},
+            # Eight, not ten: seven boxes sit in Scout custody, so the shelf behind this event answers
+            # thirteen and the Cents event already holds five.  The desk said so — 'this event holds 8 to
+            # sell' — when the ask was ten.
+            {"product": "butter", "event": "afternoon", "quantity": 8},
         ],
         # Two Scouts work Morning and one works Afternoon, which is what a pool needs before it can be
         # split at all: an event with sales and no confirmed participant cannot be finalized.
@@ -302,14 +305,14 @@ def slice_plan(clock: stage3.ScenarioClock) -> dict[str, Any]:
         ],
         "sales": [
             # Morning: the $60 the time-worked split divides.  Cents: 6000 + 4000 = $100 over three Scouts.
-            # Afternoon: 8 chocolate and 10 butter, $400 taken in by one event, which is the whole pool.
+            # Afternoon: 8 chocolate and 8 butter, $400 taken in by one event, which is the whole pool.
             {"buyer": "nora", "event": "morning", "product": "caramel", "quantity": 2, "payment": "cash"},
             # 2 + 3 butter at 2000 cents: the same $100 the three-way split divides, drawn from a product
             # no other event shares.
             {"buyer": "quinn", "event": "cents", "product": "butter", "quantity": 2, "payment": "council"},
             {"buyer": "sam", "event": "cents", "product": "butter", "quantity": 3, "payment": "split"},
             {"buyer": "quinn", "event": "afternoon", "product": "chocolate", "quantity": 8, "payment": "council"},
-            {"buyer": "sam", "event": "afternoon", "product": "butter", "quantity": 10, "payment": "split"},
+            {"buyer": "sam", "event": "afternoon", "product": "butter", "quantity": 8, "payment": "split"},
         ],
         # The cent the three-way split cannot place.  The Kernel answers it — to Avery for the first
         # approval of the Cents event, and to Blake once the event has been reopened and answered again.
