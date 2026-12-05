@@ -58,6 +58,7 @@ __all__ = [
     "assert_slices_are_independent",
     "cleanup_manifest",
     "council_needs",
+    "sweep_token",
     "idempotency_keys",
     "slice_plan",
 ]
@@ -614,6 +615,11 @@ def cleanup_manifest(plan: Mapping[str, Any], manifest: IdVersionManifest, keys:
 #: stack's own spelling (``PROFILE#<uuid>``, ``CAMPAIGN#<uuid>``, ``UNIT#<uuid>``); a token in that
 #: spelling is refused, and one refused token aborts the sweep.
 _UUID_KINDS = ("unit", "unit-campaign", "campaign", "profile", "show-and-sell")
+
+
+def sweep_token(kind: str, value: str) -> str:
+    """Public name for the same normalization, so no caller re-implements the spelling rules."""
+    return _token(kind, value)
 
 
 def _token(kind: str, value: str) -> str:
