@@ -130,7 +130,12 @@ def slice_plan(clock: stage3.ScenarioClock) -> dict[str, Any]:
         The plan: personas, Unit, grants, campaigns, catalog, payment methods, stock, events, sales and
         the finalization states the golden path walks through.
     """
-    data_id = clock.data_id
+    # The sweeper reads --lane data-id=<DATA_ID> and refuses anything that does not match
+    # [a-z][a-z0-9]*(?:-[a-z0-9]+)+: a token that could name another run's rows is a refusal, and one
+    # refused token aborts the whole sweep.  The clock's own DATA_ID leads with the run's digits and
+    # carries upper-case scenario segments, so the slice's is the same parts, re-ordered and lower-cased
+    # — still unique per scenario attempt, and shaped for the cleanup that has to find them.
+    data_id = "-".join((clock.scenario_id, clock.run_id, clock.lane_id, clock.attempt_id)).lower()
     profiles = {
         scout.lower(): {
             "ref": f"profile.{scout.lower()}",
@@ -622,7 +627,15 @@ def _sweep_tokens(plan: Mapping[str, Any], manifest: IdVersionManifest, keys: Se
     ]
     tokens += [f"profile={manifest.bound(ref['ref'])}" for ref in plan["profiles"].values()]
     tokens += [f"campaign={manifest.bound(ref['ref'])}" for ref in plan["campaigns"].values()]
-    tokens += [f"order={manifest.bound(_sale_ref(sale))}" for sale in plan["sales"]]
+    # A Show & Sell sale id is a bare UUID, and the sweeper's ``order`` kind demands an
+    # ``ORDER#<uuid>#<suffix>`` key: a sale id there is refused, and one malformed token aborts the
+    # whole sweep.  The event's own UUID selects the partition its orders live in, which is the kind
+    # the sale rows are actually stored under.
+    tokens += [
+        f"show-and-sell={manifest.bound(str(spec['ref']))}"
+        for name, spec in plan["events"].items()
+        if any(str(sale["event"]) == name for sale in plan["sales"])
+    ]
     tokens += [f"idem={key}" for key in keys]
     return tuple(dict.fromkeys(tokens))
 
