@@ -520,3 +520,31 @@ class TestNoClockLiterals:
                 attempt_id="at",
             )
         assert clock().t0.tzinfo == timezone.utc
+
+
+class TestDeclaredReductions:
+    """The shared-stock reduction the four-box oracle asserts at the moment it happens."""
+
+    def test_the_plan_declares_the_reduction_its_allocations_imply(self, plan: dict[str, object]) -> None:
+        reductions = plan["reductions"]
+        assert len(reductions) == 1
+        item = reductions[0]
+        assigned = {
+            (str(entry["event"]), str(entry["product"])): int(entry["quantity"]) for entry in plan["allocations"]
+        }
+        assert assigned[(str(item["event"]), str(item["product"]))] == int(item["before"]), (
+            "the reduction is declared against the assignment the plan actually wrote"
+        )
+        assert int(item["before"]) + int(item["delta"]) == int(item["after"])
+        assert item["event"] != item["sharesWith"], "a reduction that names its own event attributes nothing"
+
+    def test_the_sweeper_reads_every_key_the_custody_probe_sends(self, plan: dict[str, object]) -> None:
+        """The refused over-issue is a write attempt like any other: its marker owes a sweep token."""
+        keys = slice_mod.idempotency_keys(plan, clock())
+        for entry in plan["custody"]:
+            probe = f"custody-over-{entry['profile']}-{entry['product']}"
+            assert any(probe in key for key in keys), f"{probe} is sent but never declared"
+
+
+def _has_key(prefix: str, keys: tuple[str, ...]) -> bool:
+    return any(prefix in key for key in keys)

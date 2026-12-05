@@ -230,6 +230,21 @@ def slice_plan(clock: stage3.ScenarioClock) -> dict[str, Any]:
                 {"product": "chocolate", "quantity": 8, "actor": "alex"},
             ],
         },
+        "reductions": [
+            # The two past events share the caramel stock, and the campaign holds fewer boxes than the two
+            # of them were allocated.  Approving Morning's first finalization is what frees the difference,
+            # and the box comes off Afternoon: 3 -> 2, written as one attributed movement row.  Declared
+            # here so the walk asserts the reduction at that moment rather than summing movements later.
+            {
+                "event": "afternoon",
+                "sharesWith": "morning",
+                "product": "caramel",
+                "sequence": 1,
+                "before": 3,
+                "after": 2,
+                "delta": -1,
+            },
+        ],
         "custody": [
             # One-click issue and return are the custody oracle's shape (smoke plan SS-SM-04).
             {"product": "butter", "profile": "avery", "quantity": 4, "actor": "alex"},
@@ -449,6 +464,9 @@ def idempotency_keys(plan: Mapping[str, Any], clock: stage3.ScenarioClock) -> tu
     # One key per custody write, so a Scout issued two products has two markers, not one key sent with
     # two different bodies — which the API refuses outright.
     keys += [_key(lane, "custody", f"{entry['profile']}-{entry['product']}") for entry in plan["custody"]]
+    # The refused over-issue is a write attempt too: the stack may answer it with a refusal, but the
+    # idempotency marker it records first still has to be swept.
+    keys += [_key(lane, "custody-over", f"{entry['profile']}-{entry['product']}") for entry in plan["custody"]]
     keys += [_key(lane, "createPaymentMethod", ref) for ref in sorted(plan["paymentMethods"])]
     keys += [_key(lane, "createEvent", name) for name in sorted(plan["events"])]
     keys += [_key(lane, "assignInventory", entry["event"]) for entry in plan["allocations"]]

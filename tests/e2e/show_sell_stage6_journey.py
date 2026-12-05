@@ -575,7 +575,7 @@ class Journey:
         catalog_id, catalog_name = self._catalog_link()
         if catalog_name and catalog_name != str(self.plan["catalog"]["name"]):
             # The teardown deletes by id.  An id that names a catalog this attempt did not write is a
-            # neighbouring fixture's row, so the link is checked before the id is ever bound.
+            # neighboring fixture's row, so the link is checked before the id is ever bound.
             raise JourneyError(
                 f"the Unit Campaign {self._ids.get('unit-campaign')} sells from catalog {catalog_name!r}, not "
                 f"this attempt's {self.plan['catalog']['name']!r}; refusing to bind or delete {catalog_id}"
@@ -841,6 +841,47 @@ class Journey:
         ``issueStockToScout`` (``INV-M-04``) — the same call the Scout-custody oracle reads.
         """
         for entry in self.plan["custody"]:
+            # Issuing more than the campaign holds unassigned is a refusal, not a partial write: without
+            # this probe the custody oracle could be reading a balance the product never agreed to give.
+            product_id = self._ids[f"product.{entry['product']}"]
+            free = _as_int((self.positions().get(product_id) or {}).get("unassignedKernelQty"))
+            over = int(entry["quantity"]) + free + 1
+            try:
+                api.gql(
+                    self.sessions.token("alex"),
+                    stage2.STAGE_TWO_DOCUMENTS["issueStockToScout"],
+                    {
+                        "input": stage2.issue_input(
+                            self._ids["unit-campaign"],
+                            self._ids[f"campaign.{entry['profile']}"],
+                            self._ids[f"profile.{entry['profile']}"],
+                            product_id,
+                            over,
+                            idempotency_key=self.key("custody-over", f"{entry['profile']}-{entry['product']}"),
+                        )
+                    },
+                )
+                raise JourneyError(
+                    f"issueStockToScout accepted {over} of {entry['product']} for {entry['profile']} when only "
+                    f"{free} is unassigned on the campaign; an over-issue that commits silently is a negative "
+                    f"balance waiting to happen"
+                )
+            except JourneyError:
+                raise
+            except Exception as exc:  # noqa: BLE001 - the refusal is the product's sentence, quoted
+                self.record(
+                    "custody.overIssuedRefused",
+                    profile=entry["profile"],
+                    product=entry["product"],
+                    unassigned=free,
+                    asked=over,
+                    refused=str(exc)[:240],
+                )
+            after_over = _as_int((self.positions().get(product_id) or {}).get("unassignedKernelQty"))
+            if after_over != free:
+                raise JourneyError(
+                    f"the refused over-issue still moved the position for {entry['product']}: {free} -> {after_over}"
+                )
             payload = api.gql(
                 self.sessions.token("alex"),
                 stage2.STAGE_TWO_DOCUMENTS["issueStockToScout"],
@@ -870,6 +911,25 @@ class Journey:
         }
         for entry in self.plan["custody"]:
             held = stored.get((self._ids[f"profile.{entry['profile']}"], self._ids[f"product.{entry['product']}"]), 0)
+            if held != int(entry["quantity"]):
+                raise JourneyError(
+                    f"custody for {entry['profile']} / {entry['product']} reads {held}, not exactly "
+                    f"{entry['quantity']}: an over-issue that stuck would look like a plan the walk met"
+                )
+            issues = [
+                row
+                for row in self._movement_rows().values()
+                if str(row.get("movementType")) == "SCOUT_ISSUE"
+                and str(row.get("profileId") or "").endswith(
+                    str(self._ids[f"profile.{entry['profile']}"]).split("#")[-1]
+                )
+                and str(row.get("productId")) == self._ids[f"product.{entry['product']}"]
+            ]
+            if len(issues) != 1 or _as_int(issues[0].get("withScoutDelta")) != int(entry["quantity"]):
+                raise JourneyError(
+                    f"the custody write for {entry['profile']} / {entry['product']} is not one attributed "
+                    f"SCOUT_ISSUE row of {entry['quantity']}: {[(r.get('movementType'), r.get('withScoutDelta'), r.get('profileId')) for r in issues]}"
+                )
             if held < int(entry["quantity"]):
                 raise JourneyError(
                     f"custody for {entry['profile']} / {entry['product']} reads {held}, not {entry['quantity']}"
@@ -996,7 +1056,23 @@ class Journey:
             want = dict(expected[str(entry["event"])])
             if assigned != want:
                 raise JourneyError(f"the allocation tab stored {assigned} for {entry['event']}, wanted {want}")
-        self.record("stock.afterAllocations", positions=self.positions())
+        positions_after_allocations = self.positions()
+        want_assigned: dict[str, int] = {}
+        for entry in self.plan["allocations"]:
+            want_assigned[self._ids[f"product.{entry['product']}"]] = want_assigned.get(
+                self._ids[f"product.{entry['product']}"], 0
+            ) + int(entry["quantity"])
+        wrong_assigned = {
+            pid: (_as_int((positions_after_allocations.get(pid) or {}).get("assignedKernelQty")), want)
+            for pid, want in want_assigned.items()
+            if _as_int((positions_after_allocations.get(pid) or {}).get("assignedKernelQty")) != want
+        }
+        if wrong_assigned:
+            raise JourneyError(
+                f"after the allocations the campaign's assigned balances are not what the slice wrote "
+                f"(stored, expected): {wrong_assigned}"
+            )
+        self.record("stock.afterAllocations", positions=positions_after_allocations, assigned=want_assigned)
         self.record(
             "allocations",
             assignedByEvent={
@@ -1815,6 +1891,8 @@ class Journey:
                             f"unassigned {page.get_by_test_id('finalization-unassigned').all_inner_texts()}, "
                             f"roundingRemaining {page.get_by_test_id('rounding-remaining').all_inner_texts()}"
                         )
+                    reduce_rows_before = self._movement_rows()
+                    reduce_positions_before = self.positions()
                     events.finalize()
                 elif want == "REOPENED":
                     events.reopen()
@@ -1825,6 +1903,10 @@ class Journey:
                 # The stored version is the truth of the transition; the chip is what the panel chose to
                 # call it, and the walk records that word rather than asserting on it.  Reopen suspends
                 # the version that stands; re-finalizing supersedes it and appends the next one.
+                if want == "FINALIZED":
+                    self._assert_finalization_reductions(
+                        event_name, sequence, reduce_rows_before, reduce_positions_before
+                    )
                 want_status = _STORED_STATE[want]
                 rows, _ = self._read_until(
                     lambda: _finalization_statuses(self.sessions.token("alex"), event_id),
@@ -1911,6 +1993,92 @@ class Journey:
                     )
                     for f in finalizations
                 ],
+            )
+
+    def _movement_rows(self) -> dict[str, dict[str, Any]]:
+        """Every movement the campaign answers, keyed by id, with the fields that attribute it.
+
+        ``showAndSellId`` and ``finalizationId`` are the whole point of reading movements: a row that
+        changes a balance without naming the event it belongs to can be credited to any transition in
+        the ladder, which is exactly how a late reduction passes an oracle that only sums the product.
+        """
+        payload = api.gql(
+            self.sessions.token("alex"),
+            _MOVEMENT_ROWS,
+            {"unitCampaignId": self._ids["unit-campaign"]},
+        )
+        rows = ((payload.get("inventoryMovements") or {}).get("items")) or []
+        return {str(row.get("movementId")): dict(row) for row in rows}
+
+    def _assert_finalization_reductions(
+        self,
+        event_name: str,
+        sequence: int,
+        movements_before: dict[str, dict[str, Any]],
+        positions_before: dict[str, dict[str, Any]],
+    ) -> None:
+        """What the approval just wrote, read against what the plan says it had to write."""
+        fresh = [row for row in self._movement_rows().values() if str(row.get("movementId")) not in movements_before]
+        auto = [row for row in fresh if str(row.get("movementType")) == "EVENT_AUTO_REDUCE"]
+        positions_after = self.positions()
+        event_id = str(self._ids[str(self.plan["events"][event_name]["ref"])])
+        for row in auto:
+            target = str(row.get("showAndSellId") or "")
+            finalization = str(row.get("finalizationId") or "")
+            if not finalization:
+                raise JourneyError(
+                    f"an EVENT_AUTO_REDUCE written by the {event_name} approval names no finalization: {row}"
+                )
+            if not target or target == event_id:
+                raise JourneyError(
+                    f"the reduction the {event_name} approval wrote names showAndSellId {target!r}; it has to "
+                    f"name the other event whose stock it freed, never the event being finalized"
+                )
+            product_id = str(row.get("productId"))
+            moved = _as_int((positions_after.get(product_id) or {}).get("assignedKernelQty")) - _as_int(
+                (positions_before.get(product_id) or {}).get("assignedKernelQty")
+            )
+            if moved != _as_int(row.get("assignedDelta")):
+                raise JourneyError(
+                    f"the reduction row says assignedDelta {_as_int(row.get('assignedDelta'))} but the position "
+                    f"moved {moved} for product {product_id} at the {event_name} approval"
+                )
+        want = [
+            item
+            for item in self.plan.get("reductions", [])
+            if str(item["sharesWith"]) == event_name
+            and int(item["atStep"]) <= _as_int(str(self._ids.get(f"finalization.{event_name}", "0")).count("."))
+        ]
+        for item in want:
+            target_id = str(self._ids[str(self.plan["events"][str(item["event"])]["ref"])])
+            product_id = str(self._ids[f"product.{item['product']}"])
+            hits = [
+                row
+                for row in auto
+                if str(row.get("showAndSellId")) == target_id and str(row.get("productId")) == product_id
+            ]
+            if len(hits) != 1:
+                raise JourneyError(
+                    f"the {event_name} approval was to reduce {item['event']}'s {item['product']} by "
+                    f"{-int(item['delta'])}: {len(hits)} attributed movement row(s) answer it "
+                    f"(fresh rows: {[(r.get('movementType'), r.get('showAndSellId'), r.get('assignedDelta')) for r in fresh]})"
+                )
+            before, after = int(item["before"]), int(item["after"])
+            got_before = _as_int((positions_before.get(product_id) or {}).get("assignedKernelQty"))
+            got_after = _as_int((positions_after.get(product_id) or {}).get("assignedKernelQty"))
+            if (got_before, got_after) != (before, after):
+                raise JourneyError(
+                    f"{item['event']}'s {item['product']} assignment at the {event_name} approval read "
+                    f"({got_before}, {got_after}), not the declared ({before}, {after})"
+                )
+            self.record(
+                "finalization.reduction",
+                approved=event_name,
+                reduced=item["event"],
+                product=item["product"],
+                assigned=[got_before, got_after],
+                movementId=hits[0].get("movementId"),
+                finalizationId=hits[0].get("finalizationId"),
             )
 
     def step_oracles(self) -> None:
@@ -2897,6 +3065,17 @@ def _signups(token: str, show_and_sell_id: str) -> list[dict[str, Any]]:
 
 _BUILTIN_METHOD_IDS = ("CASH", "CHECK", "OTHER")
 
+_MOVEMENT_ROWS = """
+query StageSixMovements($unitCampaignId: ID!) {
+  inventoryMovements(unitCampaignId: $unitCampaignId, page: {limit: 200}) {
+    items {
+      movementId productId movementType kernelPhysicalDelta assignedDelta withScoutDelta
+      soldPossessionDelta councilOnOrderDelta profileId showAndSellId saleId finalizationId reason
+    }
+  }
+}
+"""
+
 _SALE_ROWS = """
 query Sales($showAndSellId: ID!) {
   showAndSellSales(showAndSellId: $showAndSellId, page: {limit: 50}) {
@@ -3212,7 +3391,7 @@ def main(argv: list[str] | None = None) -> int:
         or disturbed.get("profilesRemoved")
         or disturbed.get("profilesRenamed")
     ):
-        # The sweep is only clean if it left the neighbouring fixture exactly as it found it: a shared
+        # The sweep is only clean if it left the neighboring fixture exactly as it found it: a shared
         # pool where each run quietly changes the next run's starting state is not a test environment.
         print(
             f"[stage6] CLEANUP DISTURBED THE STANDING FIXTURE: {json.dumps(disturbed, default=str)[:600]}",
