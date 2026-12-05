@@ -83,6 +83,10 @@ CATALOG_PRODUCTS: tuple[tuple[str, int], ...] = (
     ("Caramel Popcorn", 3000),
     ("Butter Popcorn", 2000),
     ("Chocolate Popcorn", 3000),
+    # 1000 cents: the Council Needs oracle's product.  It is never sold for immediate take-up, so its
+    # whole demand sits in uncovered We Owe, which is the only demand RPT-05 counts besides unfulfilled
+    # individual lines.
+    ("Toffee Apples", 1000),
 )
 
 #: The Unit's payment methods (smoke plan §2.3, §3.3): a cash method, an Other method carrying free-text
@@ -209,6 +213,9 @@ def slice_plan(clock: stage3.ScenarioClock) -> dict[str, Any]:
                 # to come from when Morning sells two and is finalized.
                 {"product": "caramel", "quantity": 4, "actor": "alex"},
                 {"product": "butter", "quantity": 24, "actor": "alex"},
+                # Six boxes and no more: with four of them assigned to the We Owe event, two sit
+                # unassigned, and that is the shelf the two Council Needs figures are read against.
+                {"product": "toffee", "quantity": 6, "actor": "alex"},
                 {"product": "chocolate", "quantity": 8, "actor": "alex"},
             ],
         },
@@ -248,6 +255,10 @@ def slice_plan(clock: stage3.ScenarioClock) -> dict[str, Any]:
                 "location": _suffixed("Kroger on Elm", data_id),
                 "start": clock.iso(minutes=25),
                 "end": clock.iso(minutes=33),
+                # We Owe has to be offered here: the Council Needs demand the oracle reads is an
+                # uncovered We Owe quantity, and the desk refuses an owe line on an event that does
+                # not offer it.
+                "weOweEnabled": True,
                 "status": "ENDED",
             },
             "cents": {
@@ -285,6 +296,7 @@ def slice_plan(clock: stage3.ScenarioClock) -> dict[str, Any]:
             # thirteen and the Cents event already holds five.  The desk said so — 'this event holds 8 to
             # sell' — when the ask was ten.
             {"product": "butter", "event": "afternoon", "quantity": 8},
+            {"product": "toffee", "event": "afternoon", "quantity": 4},
         ],
         # Two Scouts work Morning and one works Afternoon, which is what a pool needs before it can be
         # split at all: an event with sales and no confirmed participant cannot be finalized.
@@ -304,6 +316,9 @@ def slice_plan(clock: stage3.ScenarioClock) -> dict[str, Any]:
             {"event": "afternoon", "profile": "charlie", "capacity": 1, "minutes": 8},
         ],
         "sales": [
+            # Ten owed toffee apples and nothing taken now: RPT-05's demand is unfulfilled individual
+            # quantity plus uncovered We Owe, and this line is all of the second kind.
+            {"buyer": "nora", "event": "afternoon", "product": "toffee", "quantity": 0, "weOwe": 10, "payment": "cash"},
             # Morning: the $60 the time-worked split divides.  Cents: 6000 + 4000 = $100 over three Scouts.
             # Afternoon: 8 chocolate and 8 butter, $400 taken in by one event, which is the whole pool.
             {"buyer": "nora", "event": "morning", "product": "caramel", "quantity": 2, "payment": "cash"},
@@ -316,6 +331,35 @@ def slice_plan(clock: stage3.ScenarioClock) -> dict[str, Any]:
         ],
         # The cent the three-way split cannot place.  The Kernel answers it — to Avery for the first
         # approval of the Cents event, and to Blake once the event has been reopened and answered again.
+        # The two fulfillments the Council Needs oracle walks.  KERNEL_STOCK moves physical stock and
+        # sold-in-possession together, so both needs figures hold still; EXTERNAL_COUNCIL closes an
+        # uncovered quantity and changes no Unit stock, so both figures drop by one (spec §5.15, §10).
+        "weOweFulfillments": [
+            {"source": "KERNEL_STOCK", "quantity": 1},
+            {"source": "EXTERNAL_COUNCIL", "quantity": 1},
+        ],
+        # RPT-06's two figures, in the order the walk reads them.  demand/sellable/unassigned are the
+        # quantities the position and obligation rows must answer at that moment; withScoutQty and
+        # councilOnOrderQty are never subtracted from either figure (RPT-08, RPT-09).
+        "councilNeeds": [
+            {"after": "sales", "demand": 10, "sellable": 6, "unassigned": 2, "physical": 4, "afterAssignments": 8},
+            {
+                "after": "kernelFulfillment",
+                "demand": 9,
+                "sellable": 5,
+                "unassigned": 1,
+                "physical": 4,
+                "afterAssignments": 8,
+            },
+            {
+                "after": "councilFulfillment",
+                "demand": 8,
+                "sellable": 5,
+                "unassigned": 1,
+                "physical": 3,
+                "afterAssignments": 7,
+            },
+        ],
         "rounding": [
             {"event": "cents", "version": 1, "profile": "avery", "cents": 1},
             {"event": "cents", "version": 2, "profile": "blake", "cents": 1},
@@ -390,6 +434,27 @@ def idempotency_keys(plan: Mapping[str, Any], clock: stage3.ScenarioClock) -> tu
         _key(lane, "finalization", f"{state['event']}-{state['sequence'][-1]}") for state in plan["finalizationStates"]
     ]
     return tuple(dict.fromkeys(keys))
+
+
+def council_needs(
+    *,
+    demand_qty: int,
+    sellable_kernel_qty: int,
+    unassigned_kernel_qty: int,
+    with_scout_qty: int = 0,
+    council_on_order_qty: int = 0,
+) -> dict[str, int]:
+    """The two Council Needs figures the report must show (RPT-06).
+
+    ``with_scout_qty`` and ``council_on_order_qty`` are accepted so a caller can hand the walk's own
+    numbers to it, and they are deliberately unused: With Scout stock is not available supply and a
+    Council on-order quantity never reduces a need (RPT-08, RPT-09).  Keeping them in the signature is
+    what lets a test prove the arithmetic ignores them.
+    """
+    return {
+        "physical": max(0, demand_qty - sellable_kernel_qty),
+        "afterAssignments": max(0, demand_qty - unassigned_kernel_qty),
+    }
 
 
 def _sale_ref(sale: Mapping[str, Any]) -> str:

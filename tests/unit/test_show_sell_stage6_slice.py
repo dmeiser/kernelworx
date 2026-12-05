@@ -84,7 +84,7 @@ class TestPlanShape:
         # 3000 / 2000 / 3000: the two \$60 caramel boxes, the five \$20 butter boxes the three-way split
         # divides, and the eight \$30 chocolate boxes that carry the whole-event pool past the eight butter
         # boxes that event's shelf can hold.
-        assert prices == {"caramel": 3000, "butter": 2000, "chocolate": 3000}
+        assert prices == {"caramel": 3000, "butter": 2000, "chocolate": 3000, "toffee": 1000}
         assert all(isinstance(price, int) for price in prices.values())
         # The $60 time-worked sale is two caramel boxes; the cent arithmetic is exact from here down.
         assert prices["caramel"] * 2 == 6000
@@ -132,6 +132,52 @@ class TestPlanShape:
                 assert (str(row["event"]), str(profile)) in worked, (
                     f"{row['event']} v{row['version']} credits {profile}, who never took a slot there"
                 )
+
+    def test_the_council_needs_figures_are_four_eight_then_four_eight_then_three_seven(
+        self, plan: dict[str, object]
+    ) -> None:
+        """RPT-06's two figures, over the quantities the walk reads from the rows.
+
+        A KERNEL_STOCK fulfillment moves physical stock and sold-in-possession together, so demand and
+        supply step down as a pair and both needs hold still; an EXTERNAL_COUNCIL fulfillment closes an
+        uncovered quantity and changes no Unit stock, so both needs fall by one.
+        """
+        rows = list(plan["councilNeeds"])
+        assert [(int(r["physical"]), int(r["afterAssignments"])) for r in rows] == [(4, 8), (4, 8), (3, 7)]
+        for row in rows:
+            figures = slice_mod.council_needs(
+                demand_qty=int(row["demand"]),
+                sellable_kernel_qty=int(row["sellable"]),
+                unassigned_kernel_qty=int(row["unassigned"]),
+            )
+            assert figures == {"physical": int(row["physical"]), "afterAssignments": int(row["afterAssignments"])}
+        # The event that carries the owe line offers We Owe, or the desk refuses the owe line.
+        assert plan["events"]["afternoon"].get("weOweEnabled") is True
+        owed = [sale for sale in plan["sales"] if int(sale.get("weOwe", 0)) > 0]
+        assert [int(sale["weOwe"]) for sale in owed] == [10]
+        assert [str(f["source"]) for f in plan["weOweFulfillments"]] == ["KERNEL_STOCK", "EXTERNAL_COUNCIL"]
+
+    def test_on_order_and_custody_never_reduce_a_council_need(self) -> None:
+        """RPT-08 and RPT-09: on-order and With Scout stand beside the needs, never inside them."""
+        base = slice_mod.council_needs(demand_qty=10, sellable_kernel_qty=6, unassigned_kernel_qty=2)
+        assert base == {"physical": 4, "afterAssignments": 8}
+        for with_scout in (0, 7, 100):
+            for on_order in (0, 5, 999):
+                assert (
+                    slice_mod.council_needs(
+                        demand_qty=10,
+                        sellable_kernel_qty=6,
+                        unassigned_kernel_qty=2,
+                        with_scout_qty=with_scout,
+                        council_on_order_qty=on_order,
+                    )
+                    == base
+                )
+        # The clamp is the other half of the rule: coverage answers zero, never a negative need.
+        assert slice_mod.council_needs(demand_qty=3, sellable_kernel_qty=6, unassigned_kernel_qty=9) == {
+            "physical": 0,
+            "afterAssignments": 0,
+        }
 
     def test_the_three_pools_are_the_money_the_cent_oracles_read(self, plan: dict[str, object]) -> None:
         """6.2.3: $60 divided by worked minutes, $100 over three Scouts, $400 taken in by one event."""

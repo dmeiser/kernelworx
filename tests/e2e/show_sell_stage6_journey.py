@@ -72,6 +72,7 @@ STEPS: tuple[str, ...] = (
     "signups",
     "work",
     "sale",
+    "needs",
     "finalization",
     "oracles",
     "outsider",
@@ -774,6 +775,16 @@ class Journey:
             events.set_event_field("event-address-input", str(spec["location"]))
             events.set_event_field("event-start-input", _datetime_local(str(spec["start"]), self.unit_timezone))
             events.set_event_field("event-end-input", _datetime_local(str(spec["end"]), self.unit_timezone))
+            if spec.get("weOweEnabled"):
+                # We Owe is off unless a Kernel turns it on for the event, and the desk refuses an owe
+                # line on an event that does not offer it.  The switch answers through its own state.
+                switch = page.get_by_test_id("event-we-owe-switch")
+                switch.click()
+                page.wait_for_timeout(200)
+                if switch.get_attribute("aria-checked") != "true":
+                    raise JourneyError(
+                        f"{name} was asked to offer We Owe and the switch answers {switch.get_attribute('aria-checked')!r}"
+                    )
             want_split = str(spec.get("splitMethod") or "")
             shown_split = self._choose_split(page, want_split) if want_split else ""
             if want_split and shown_split.strip() != _SPLIT_LABELS[want_split]:
@@ -1127,6 +1138,14 @@ class Journey:
             page.locator("[data-testid='sale-line-product-0'] .MuiSelect-select").click()
             page.get_by_role("option", name=re.compile(re.escape(name))).click()
             page.get_by_test_id("sale-line-immediate-0").fill(str(int(sale["quantity"])))
+            if int(sale.get("weOwe", 0)) > 0:
+                page.get_by_test_id("sale-line-weowe-0").fill(str(int(sale["weOwe"])))
+                if page.get_by_test_id("sale-line-weowe-0").input_value() != str(int(sale["weOwe"])):
+                    raise JourneyError(
+                        f"{event_name} refused the owed quantity: the desk shows "
+                        f"{page.get_by_test_id('sale-line-weowe-0').input_value()!r} for {sale['product']}, "
+                        f"notes {page.locator('[role=alert]').all_inner_texts()}"
+                    )
             page.get_by_test_id("sale-buyer-name").fill(_buyer_name(str(sale["buyer"])))
             self._choose_payment(page, f"payment-method-{codes[str(sale['payment'])]}")
             page.get_by_test_id("save-sale").click()
@@ -1349,6 +1368,115 @@ class Journey:
             codes[key] = method_id if _is_builtin_method(method_id) else f"CUSTOM:{method_id}"
         self.record("paymentCodes", codes=codes)
         return codes
+
+    def step_needs(self) -> None:
+        """RPT-06's two Council Needs figures, read from the rows at three moments.
+
+        The report screen that shows these numbers belongs to a later stage, so the walk reads the raw
+        quantities the report is assembled from — the position row's sellable and unassigned Kernel
+        counts and the obligation's open owed quantity — and applies the specification's two formulas
+        itself.  With Scout custody and the Council's on-order quantity are read and recorded alongside
+        every figure and never enter it (RPT-08, RPT-09): that is what a later screen cannot quietly
+        change.
+        """
+        name = str(next(sale["product"] for sale in self.plan["sales"] if int(sale.get("weOwe", 0)) > 0))
+        product_id = self.product_ids().get(str(self.plan["catalog"]["products"][name]["name"]), "")
+        if not product_id:
+            raise JourneyError(f"the Council Needs oracle has no product id for {name}: {sorted(self.product_ids())}")
+        event_id = self._ids[
+            str(
+                self.plan["events"][str(next(s["event"] for s in self.plan["sales"] if str(s["product"]) == name))][
+                    "ref"
+                ]
+            )
+        ]
+        readings: list[dict[str, Any]] = []
+        for stage in ("sales", "kernelFulfillment", "councilFulfillment"):
+            if stage == "kernelFulfillment":
+                self._fulfill_we_owe(event_id, product_id, "KERNEL_STOCK", 0)
+            if stage == "councilFulfillment":
+                self._fulfill_we_owe(event_id, product_id, "EXTERNAL_COUNCIL", 1)
+            position = self.positions().get(product_id, {})
+            obligation = self._we_owe_obligation(event_id, product_id)
+            demand = obligation["openQty"]
+            figures = slice6.council_needs(
+                demand_qty=demand,
+                sellable_kernel_qty=_as_int(position.get("sellableKernelQty")),
+                unassigned_kernel_qty=_as_int(position.get("unassignedKernelQty")),
+                with_scout_qty=_as_int(position.get("withScoutQty")),
+                council_on_order_qty=_as_int(position.get("councilOnOrderQty")),
+            )
+            want = next(row for row in self.plan["councilNeeds"] if str(row["after"]) == stage)
+            observed = {
+                "demand": demand,
+                "sellable": _as_int(position.get("sellableKernelQty")),
+                "unassigned": _as_int(position.get("unassignedKernelQty")),
+                "physical": figures["physical"],
+                "afterAssignments": figures["afterAssignments"],
+            }
+            self.record(
+                "needs",
+                stage=stage,
+                product=name,
+                observed=observed,
+                shownSeparately={
+                    "withScoutQty": _as_int(position.get("withScoutQty")),
+                    "councilOnOrderQty": _as_int(position.get("councilOnOrderQty")),
+                    "kernelPhysicalQty": _as_int(position.get("kernelPhysicalQty")),
+                },
+            )
+            wrong = {
+                k: (want[k], observed[k])
+                for k in ("demand", "sellable", "unassigned", "physical", "afterAssignments")
+                if int(want[k]) != observed[k]
+            }
+            if wrong:
+                raise JourneyError(
+                    f"Council Needs after {stage} is not the pair RPT-06 answers (expected, observed): {wrong}; "
+                    f"position {position}, obligation {obligation}"
+                )
+            readings.append(observed)
+        self.record("needs.ladder", readings=readings)
+
+    def _we_owe_obligation(self, event_id: str, product_id: str) -> dict[str, Any]:
+        """The owed rows this event wrote for one product, with the open quantity computed from the record."""
+        rows = (
+            (
+                api.gql(
+                    self.sessions.token("alex"),
+                    _WE_OWE,
+                    {"unitCampaignId": self._ids["unit-campaign"], "showAndSellId": event_id, "productId": product_id},
+                ).get("weOweObligations")
+                or {}
+            ).get("items")
+        ) or []
+        if not rows:
+            raise JourneyError(f"no We Owe obligation was written for {product_id} on {event_id}")
+        open_qty = sum(
+            _as_int(r.get("originalQty")) - _as_int(r.get("fulfilledQty")) - _as_int(r.get("cancelledQty"))
+            for r in rows
+        )
+        return {"rows": [dict(r) for r in rows], "openQty": open_qty}
+
+    def _fulfill_we_owe(self, event_id: str, product_id: str, source: str, index: int) -> None:
+        """Record one fulfillment against the event's owed rows, in the source the oracle names."""
+        obligation = self._we_owe_obligation(event_id, product_id)
+        row = obligation["rows"][0]
+        entry = self.plan["weOweFulfillments"][index]
+        payload = api.gql(
+            self.sessions.token("alex"),
+            _FULFILL_WE_OWE,
+            {
+                "weOweId": str(row.get("weOweId")),
+                "quantity": int(entry["quantity"]),
+                "source": str(entry["source"]),
+                "version": {"expectedVersion": _as_int(row.get("version"))},
+                "idempotency": {"idempotencyKey": self.key("fulfillWeOwe", str(entry["source"]))},
+            },
+        )
+        self.record(
+            "weOwe.fulfilled", source=str(entry["source"]), openQtyBefore=obligation["openQty"], payload=payload
+        )
 
     def step_finalization(self) -> None:
         """Finalize, reopen and re-finalize through the event's own panel, keeping every version."""
@@ -2268,6 +2396,23 @@ query Sales($showAndSellId: ID!) {
 """
 
 _SPLIT_LABELS = {"EQUAL": "Split equally", "TIME_WORKED": "Split by worked time"}
+
+_WE_OWE = """
+query WeOwe($unitCampaignId: ID!, $showAndSellId: ID!, $productId: ID!) {
+  weOweObligations(unitCampaignId: $unitCampaignId, showAndSellId: $showAndSellId, productId: $productId, page: {limit: 50}) {
+    items { weOweId saleId productId buyerName originalQty fulfilledQty cancelledQty status version }
+  }
+}
+"""
+
+_FULFILL_WE_OWE = """
+mutation FulfillWeOwe($weOweId: ID!, $quantity: Int!, $source: WeOweFulfillmentSource!, $version: VersionedInput!, $idempotency: IdempotencyInput!) {
+  fulfillWeOwe(input: {weOweId: $weOweId, quantity: $quantity, source: $source, version: $version, idempotency: $idempotency}) {
+    obligation { weOweId originalQty fulfilledQty cancelledQty status version }
+    fulfillment { fulfillmentId quantity source inventoryMovementId }
+  }
+}
+"""
 
 _CREDITS = """
 query Credits($showAndSellId: ID!, $finalizationId: ID!) {
