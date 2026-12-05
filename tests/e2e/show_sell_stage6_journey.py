@@ -722,7 +722,7 @@ class Journey:
 
     def _custody_key(self, product: str, profile: str) -> str:
         """The key the custody oracle records against: ``profile|product``, both bare ids."""
-        return f"{self._ids[f'profile.{profile}']}|{self.product_ids().get(str(self.plan['catalog']['products'][product]['name']), '')}"
+        return f"{profile_key(self._ids[f'profile.{profile}'])}|{self._ids[f'product.{product}']}"
 
     def step_custody(self) -> None:
         """Move stock into Scout custody and read both balances back.
