@@ -1657,7 +1657,7 @@ class Journey:
             answered = api.gql(
                 self.sessions.token("alex"),
                 "mutation OnOrder($input: AdjustCouncilOnOrderInput!) { adjustCouncilOnOrder(input: $input) "
-                "{ productId councilOnOrderQty kernelStockQty } }",
+                "{ productId councilOnOrderQty } }",
                 {
                     "input": {
                         "unitCampaignId": self._ids["unit-campaign"],
@@ -2952,7 +2952,8 @@ def bind_run_manifest(path: Path, app_url: str) -> dict[str, Any]:
         )
     manifest = json.loads(target.read_text(encoding="utf-8"))
     run_id = str(manifest.get("runId") or "")
-    if not re.fullmatch(r"[a-z0-9]{6,20}", run_id):
+    # The manifest's own shape: <epoch-seconds>-<6 hex>, the same id the env files are named by.
+    if not re.fullmatch(r"\d{9,12}-[0-9a-f]{6}", run_id):
         raise JourneyError(f"the run manifest at {path} names no usable runId: {run_id!r}")
     captured = manifest.get("deploymentOutputs") or {}
     site = str(captured.get("site_url") or "")
