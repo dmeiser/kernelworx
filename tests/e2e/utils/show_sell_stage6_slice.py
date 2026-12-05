@@ -439,7 +439,9 @@ def idempotency_keys(plan: Mapping[str, Any], clock: stage3.ScenarioClock) -> tu
     keys += [_key(lane, "createCampaign", ref) for ref in sorted(plan["campaigns"])]
     keys += [_key(lane, "joinCampaign", ref) for ref in sorted(plan["campaigns"])]
     keys += [_key(lane, "receipt", line["product"]) for line in plan["receipts"]["lines"]]
-    keys += [_key(lane, "custody", entry["profile"]) for entry in plan["custody"]]
+    # One key per custody write, so a Scout issued two products has two markers, not one key sent with
+    # two different bodies — which the API refuses outright.
+    keys += [_key(lane, "custody", f"{entry['profile']}-{entry['product']}") for entry in plan["custody"]]
     keys += [_key(lane, "createPaymentMethod", ref) for ref in sorted(plan["paymentMethods"])]
     keys += [_key(lane, "createEvent", name) for name in sorted(plan["events"])]
     keys += [_key(lane, "assignInventory", entry["event"]) for entry in plan["allocations"]]
