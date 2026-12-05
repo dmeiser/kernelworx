@@ -616,12 +616,13 @@ class Journey:
             "campaign", unitCampaignId=campaign_id, storedName=stored.get("campaignName"), joinCodeSeen=bool(join_code)
         )
 
-    def _attempt_campaign_id(self) -> str:
-        """The campaign this Unit Campaign sells under, as its own roster names it.
+    def _attempt_campaign_ids(self) -> list[str]:
+        """Every campaign this Unit Campaign's own roster rows name.
 
-        ``unitScoutCampaignOrders`` is scoped by the Unit Campaign *and* the campaign, and the roster
-        the Scouts joined through is the earliest of this attempt's own rows to carry the second id.
-        Guessing it would read another campaign's orders and report the count as this attempt's.
+        ``unitScoutCampaignOrders`` is scoped by the Unit Campaign *and* a campaign, and a Scout's join
+        carries the second id — so a roster of joined Scouts answers one per membership, all of them
+        this attempt's.  Reading only the first would report one membership's orders as the whole
+        attempt's; guessing at them would read somebody else's.
         """
         answered = api.gql(
             self.sessions.token("alex"),
@@ -629,15 +630,7 @@ class Journey:
             {"unitCampaignId": str(self._ids["unit-campaign"])},
         )
         items = ((answered.get("unitCampaignRoster") or {}).get("items")) or []
-        seen = {str(row.get("campaignId")) for row in items if row.get("campaignId")}
-        if not seen:
-            raise JourneyError(
-                f"the roster of {self._ids['unit-campaign']} answers no campaignId, so the "
-                f"individual-orders read cannot be scoped to this attempt"
-            )
-        if len(seen) > 1:
-            raise JourneyError(f"this attempt's roster names more than one campaignId: {sorted(seen)}")
-        return seen.pop()
+        return sorted({str(row.get("campaignId")) for row in items if row.get("campaignId")})
 
     def _own_catalog_id(self, name: str) -> str:
         """The id of this account's catalog of the given name, read from the account's own catalog list.
@@ -2816,12 +2809,14 @@ class Journey:
         read_scoped_by_event("credit", lambda: sum(_credit_rows(token, self._ids[ref]) for ref in events))
 
         def orders() -> int:
-            answered = api.gql(
-                token,
-                stage2.STAGE_TWO_DOCUMENTS["unitScoutCampaignOrders"],
-                {"unitCampaignId": str(campaign_id), "campaignId": self._attempt_campaign_id()},
-            )
-            rows = ((answered.get("unitScoutCampaignOrders") or {}).get("items")) or []
+            rows: list[dict[str, Any]] = []
+            for campaign in self._attempt_campaign_ids():
+                answered = api.gql(
+                    token,
+                    stage2.STAGE_TWO_DOCUMENTS["unitScoutCampaignOrders"],
+                    {"unitCampaignId": str(campaign_id), "campaignId": campaign},
+                )
+                rows.extend(((answered.get("unitScoutCampaignOrders") or {}).get("items")) or [])
             self._census_order_ids = [str(row.get("orderId")) for row in rows if row.get("orderId")]
             return len(rows)
 
@@ -2854,7 +2849,10 @@ class Journey:
                 "orderFulfillments(orderId) for every order unitScoutCampaignOrders(unitCampaignId, "
                 "campaignId) answers for this attempt's Unit Campaign",
             ),
-            "order": ("order", "unitScoutCampaignOrders(unitCampaignId, campaignId) for this attempt's campaign"),
+            "order": (
+                "order",
+                "unitScoutCampaignOrders(unitCampaignId, campaignId) for every campaign this attempt's roster names",
+            ),
             "inventory": ("inventory", "inventoryPositions(unitCampaignId) for this attempt's Unit Campaign"),
             "credit": (
                 "credit",
