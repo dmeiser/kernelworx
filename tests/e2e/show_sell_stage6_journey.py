@@ -2080,8 +2080,7 @@ class Journey:
         want = [
             item
             for item in self.plan.get("reductions", [])
-            if str(item["sharesWith"]) == event_name
-            and int(item["atStep"]) <= _as_int(str(self._ids.get(f"finalization.{event_name}", "0")).count("."))
+            if str(item["sharesWith"]) == event_name and int(item["sequence"]) == sequence
         ]
         for item in want:
             target_id = str(self._ids[str(self.plan["events"][str(item["event"])]["ref"])])
