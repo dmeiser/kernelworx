@@ -327,7 +327,10 @@ def slice_plan(clock: stage3.ScenarioClock) -> dict[str, Any]:
             {"buyer": "quinn", "event": "cents", "product": "butter", "quantity": 2, "payment": "council"},
             {"buyer": "sam", "event": "cents", "product": "butter", "quantity": 3, "payment": "split"},
             {"buyer": "quinn", "event": "afternoon", "product": "chocolate", "quantity": 8, "payment": "council"},
-            {"buyer": "sam", "event": "afternoon", "product": "butter", "quantity": 8, "payment": "split"},
+            # Three, not eight: this event's pool now carries the owed toffee line as well, and the
+            # whole-event oracle is still the specification's $400 — 8 chocolate, 3 butter and 10 owed
+            # toffee apples, each priced in whole cents.
+            {"buyer": "sam", "event": "afternoon", "product": "butter", "quantity": 3, "payment": "split"},
         ],
         # The cent the three-way split cannot place.  The Kernel answers it — to Avery for the first
         # approval of the Cents event, and to Blake once the event has been reopened and answered again.
