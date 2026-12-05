@@ -3857,9 +3857,14 @@ def main(argv: list[str] | None = None) -> int:
             file=sys.stderr,
         )
         return 1
-    refused_rows = [
-        row for row in (record.get("cleanupRows") or []) if str(row.get("result")) != stage2.CLEANUP_OBSERVED
-    ]
+    # The same rule the shared cleanup gate uses: a step the lane failed to do is always fatal, and a
+    # step the environment or the product's lifecycle made impossible is fatal only under
+    # SS_STRICT_CLEANUP. A finalized event cannot have its signups, slots or itself removed by any
+    # shipped path — that is what finalizing means — and a Stage 6 ladder that ran to finalization is
+    # not going to be beaten for obeying the rule it was measuring.
+    refused_rows = stage2.cleanup_failures(record.get("cleanupRows") or []) + (
+        stage2.cleanup_blocked(record.get("cleanupRows") or []) if stage2.STRICT_CLEANUP else []
+    )
     if refused_rows:
         print(
             f"[stage6] TEARDOWN REFUSED A REMOVABLE ROW: {json.dumps(refused_rows, default=str)[:600]}", file=sys.stderr
