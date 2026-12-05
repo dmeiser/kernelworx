@@ -2042,8 +2042,11 @@ class Journey:
         assigned_before: Mapping[str, Mapping[str, int]],
     ) -> None:
         """What the approval just wrote, read against what the plan says it had to write."""
-        fresh = [row for row in self._movement_rows().values() if str(row.get("movementId")) not in movements_before]
-        auto = [row for row in fresh if str(row.get("movementType")) == "EVENT_AUTO_REDUCE"]
+        fresh_rows = [
+            row for row in self._movement_rows().values() if str(row.get("movementId")) not in movements_before
+        ]
+        fresh = [row for row in fresh_rows if str(row.get("movementType")) == "EVENT_AUTO_REDUCE"]
+        auto = fresh
         positions_after = self.positions()
         event_id = str(self._ids[str(self.plan["events"][event_name]["ref"])])
         for row in auto:
@@ -2059,15 +2062,20 @@ class Journey:
                     f"name the other event whose stock it freed, never the event being finalized"
                 )
             product_id = str(row.get("productId"))
-            # assignedOpenQty is the campaign's box: the sum over every event's reservation.  An event's
-            # own share is a separate read, and the plan's numbers are per event.
+            # assignedOpenQty is the campaign's box: the sum over every event's reservation.  An approval
+            # writes more than the reduction — the event's own reservation is released in the same breath —
+            # so the balance has to equal the sum of every row the approval wrote, each of them attributed.
             moved = _as_int((positions_after.get(product_id) or {}).get("assignedOpenQty")) - _as_int(
                 (positions_before.get(product_id) or {}).get("assignedOpenQty")
             )
-            if moved != _as_int(row.get("assignedDelta")):
+            written = sum(
+                _as_int(row.get("assignedDelta")) for row in fresh_rows if str(row.get("productId")) == product_id
+            )
+            if moved != written:
                 raise JourneyError(
-                    f"the reduction row says assignedDelta {_as_int(row.get('assignedDelta'))} but the position "
-                    f"moved {moved} for product {product_id} at the {event_name} approval"
+                    f"at the {event_name} approval the campaign's assigned box moved {moved} for product "
+                    f"{product_id}, but the movements written then sum to {written}: "
+                    f"{[(row.get('movementType'), row.get('assignedDelta'), row.get('showAndSellId')) for row in fresh_rows if str(row.get('productId')) == product_id]}"
                 )
         want = [
             item
