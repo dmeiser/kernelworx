@@ -81,7 +81,10 @@ class TestPlanShape:
 
     def test_the_product_prices_are_the_plan_cents_not_floats(self, plan: dict[str, object]) -> None:
         prices = {name: entry["priceCents"] for name, entry in plan["catalog"]["products"].items()}
-        assert prices == {"caramel": 3000, "butter": 2000, "chocolate": 2500}
+        # 3000 / 2000 / 3000: the two \$60 caramel boxes, the five \$20 butter boxes the three-way split
+        # divides, and the eight \$30 chocolate boxes that carry the whole-event pool past the eight butter
+        # boxes that event's shelf can hold.
+        assert prices == {"caramel": 3000, "butter": 2000, "chocolate": 3000}
         assert all(isinstance(price, int) for price in prices.values())
         # The $60 time-worked sale is two caramel boxes; the cent arithmetic is exact from here down.
         assert prices["caramel"] * 2 == 6000
