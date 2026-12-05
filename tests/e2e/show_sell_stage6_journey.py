@@ -37,7 +37,7 @@ import secrets
 import subprocess
 import sys
 import time
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
@@ -561,6 +561,12 @@ class Journey:
                     for product in catalog["products"].values()
                 ],
             )
+        # The catalog is bound here, by its own owner read, before the Unit Campaign exists.  Bound only
+        # after the campaign create, a campaign step that fails halfway leaves the catalog this attempt
+        # wrote with no id anywhere — and a row with no id in the cleanup manifest is a row that is never
+        # removed, in every run after the one that failed.
+        self.bind("catalog", self._own_catalog_id(str(catalog["name"])))
+        self.record("catalog.created", catalogId=self._ids["catalog"], catalogName=str(catalog["name"]))
         show_sell.goto_unit(self._ids["unit"])
         show_sell.open_tab("tab-campaigns")
         campaign_id, join_code = show_sell.create_campaign(
@@ -585,7 +591,11 @@ class Journey:
                 f"the Unit Campaign answers no catalogId for the catalog '{self.plan['catalog']['name']}' it was "
                 f"created with; the row this walk wrote cannot be named for removal: {campaign_id}"
             )
-        self.bind("catalog", catalog_id)
+        if catalog_id != self._ids["catalog"]:
+            raise JourneyError(
+                f"the Unit Campaign sells from catalog {catalog_id}, but this attempt created "
+                f"{self._ids['catalog']}; the campaign is not linked to the row the teardown is carrying"
+            )
         self.record("catalog.linked", catalogId=catalog_id, catalogName=catalog_name)
         rows = api.gql(
             self.sessions.token("alex"),
@@ -605,6 +615,33 @@ class Journey:
         self.record(
             "campaign", unitCampaignId=campaign_id, storedName=stored.get("campaignName"), joinCodeSeen=bool(join_code)
         )
+
+    def _own_catalog_id(self, name: str) -> str:
+        """The id of this account's catalog of the given name, read from the account's own catalog list.
+
+        The catalog screen shows the row; the account list names it.  Either way the read is the product's,
+        and it is taken before any campaign points at the row.
+        """
+        token = self.sessions.token("alex")
+        email = self.sessions.email_for("alex")
+        admins = api.unit_admins(token, self._ids["unit"])
+        account_id = next(
+            (str(row.get("accountId")) for row in admins if str(row.get("email") or "").lower() == email.lower()),
+            "",
+        )
+        if not account_id:
+            raise JourneyError(
+                f"no accountId for {email} on Unit {self._ids['unit']}; the catalog this attempt created "
+                f"cannot be named by its owner for teardown"
+            )
+        rows = api.gql(token, _MY_CATALOGS, {"accountId": account_id}).get("adminGetUserCatalogs") or []
+        matches = [row for row in rows if str(row.get("catalogName") or "") == name and not row.get("isDeleted")]
+        if len(matches) != 1:
+            raise JourneyError(
+                f"the catalog list for {account_id} answers {len(matches)} live rows named {name!r}; the walk "
+                f"will not guess which catalog it wrote: {[str(r.get('catalogId')) for r in rows]}"
+            )
+        return str(matches[0]["catalogId"])
 
     def _catalog_link(self) -> tuple[str, str]:
         """The catalog this attempt's Unit Campaign sells from, bound by id.
@@ -2109,6 +2146,25 @@ class Journey:
             written = sum(
                 _as_int(row.get("assignedDelta")) for row in fresh_rows if str(row.get("productId")) == product_id
             )
+            planned = next(
+                (
+                    item
+                    for item in self.plan.get("reductions", [])
+                    if str(item["sharesWith"]) == event_name
+                    and str(self.plan["events"][str(item["event"])]["ref"]) == str(row.get("showAndSellId"))
+                    and str(self._ids.get(f"product.{item['product']}")) == product_id
+                ),
+                None,
+            )
+            if planned is not None and _as_int(row.get("assignedDelta")) != int(
+                planned[0] if isinstance(planned, list) else planned["delta"]
+            ):
+                raise JourneyError(
+                    f"the {event_name} approval wrote an EVENT_AUTO_REDUCE on product {product_id} of "
+                    f"{_as_int(row.get('assignedDelta'))}, but the slice declares that reduction at "
+                    f"{planned['delta']}: a balance that adds up around a misattributed audit row is still "
+                    "a misattributed audit row"
+                )
             if moved != written:
                 raise JourneyError(
                     f"at the {event_name} approval the campaign's assigned box moved {moved} for product "
@@ -2579,6 +2635,13 @@ class Journey:
         a blocked sweep is reported rather than worked around.
         """
         rows: list[dict[str, str]] = []
+        # Residue evidence comes first, before a single mutation.  The product's scoped reads are keyed by
+        # the Unit and Campaign grants this teardown revokes, and by the campaign the sweep deletes: a
+        # census taken after them answers "Unit not found" and the run loses the only proof it has that a
+        # table it cannot scan holds nothing of this attempt.  A read that fails is recorded as failed
+        # and leaves its table unproven; it never cancels the cleanup that follows.
+        before = self._canary()
+        census_counts = self._census_counts()
         with contextlib.suppress(Exception):
             for entry in self.plan["signups"]:
                 rows.append(
@@ -2609,11 +2672,6 @@ class Journey:
         # The catalog is the one row this walk creates that the sweeper deliberately preserves
         # ("catalogs are preserved" on account deletion).  The product's own soft-delete is the path.
         rows.append(stage2.run_cleanup_step("CATALOG-TEARDOWN-01", self._delete_catalog))
-        before = self._canary()
-        # The scoped reads that stand in for the unreadable tables have to be taken while the rows they
-        # name still exist: the sweep deletes the Unit Campaign those reads are keyed by, and a census
-        # taken afterwards answers "Unit Campaign not found" instead of naming the residue.
-        census_counts = self._census_counts()
         tokens = [] if self.keep else self._sweep_tokens()
         findings: dict[str, Any] = {}
         if tokens:
@@ -2679,32 +2737,79 @@ class Journey:
         except Exception as exc:  # noqa: BLE001 - a refused delete is a failed step, never an observation
             raise stage2.CleanupBlocked(f"deleteCatalog refused for {catalog_id}: {str(exc)[:160]}") from exc
 
-    def _census_counts(self) -> dict[str, int]:
-        """What the campaign's own reads answer for this attempt, taken before anything is removed."""
+    def _census_counts(self) -> dict[str, Any]:
+        """One product read per table the sweep cannot open, taken while this attempt's rows exist.
+
+        Each entry is the count that read answers for this attempt's own ids, or the error it answered.
+        A count is what lets a blocked table be enumerated under the cleanup amendment; an error leaves
+        that table unproven, which keeps the run from calling itself clean.
+        """
         events = [str(spec["ref"]) for spec in self.plan["events"].values() if str(spec["ref"]) in self._ids]
         token = self.sessions.token("alex")
-        if not events or not self._ids.get("unit-campaign"):
-            return {}
-        events_written = len(events)
-        sales = sum(len(_sales(token, self._ids[ref])) for ref in events)
-        finalizations = sum(len(_finalizations(token, self._ids[ref])) for ref in events)
-        positions = len(self.positions())
-        credits = 0
-        for ref in events:
-            for version in _finalizations(token, self._ids[ref]):
-                answered = api.gql(
-                    token,
-                    _CREDITS,
-                    {"showAndSellId": self._ids[ref], "finalizationId": str(version.get("finalizationId"))},
-                )
-                credits += len(((answered.get("showAndSellFinalizationCredits") or {}).get("items")) or [])
-        return {
-            "sales": sales,
-            "finalizations": finalizations,
-            "positions": positions,
-            "credits": credits,
-            "show-and-sell": events_written,
-        }
+        campaign_id = self._ids.get("unit-campaign")
+        counts: dict[str, Any] = {}
+
+        def read(name: str, fn: Callable[[], int]) -> None:
+            if not campaign_id or not events:
+                counts[name] = {"error": "this attempt created no Unit Campaign or no event to read"}
+                return
+            try:
+                counts[name] = fn()
+            except Exception as exc:  # recorded, not raised: the cleanup below still has to run
+                counts[name] = {"error": f"{type(exc).__name__}: {exc}"}
+
+        read(
+            "show-and-sell",
+            lambda: len(
+                [
+                    row
+                    for row in _paged(token, _EVENT_ROWS, {"unitCampaignId": str(campaign_id)}, "showAndSells")
+                    if str(row.get("showAndSellId") or "") in {str(self._ids[ref]) for ref in events}
+                ]
+            ),
+        )
+        read("inventory", lambda: len(self.positions()))
+
+        def sales() -> int:
+            total = 0
+            for ref in events:
+                total += len(_sales(token, self._ids[ref]))
+            return total
+
+        read("sale", sales)
+
+        def finalizations() -> int:
+            total = 0
+            for ref in events:
+                total += len(_finalizations(token, self._ids[ref]))
+            return total
+
+        read("credit", lambda: sum(_credit_rows(token, self._ids[ref]) for ref in events))
+
+        def orders() -> int:
+            answered = api.gql(
+                token,
+                stage2.STAGE_TWO_DOCUMENTS["unitScoutCampaignOrders"],
+                {
+                    "unitCampaignId": str(campaign_id),
+                    "campaignId": _campaign_id_of(self._signups.values()),
+                },
+            )
+            rows = ((answered.get("unitScoutCampaignOrders") or {}).get("items")) or []
+            self._census_order_ids = [str(row.get("orderId")) for row in rows if row.get("orderId")]
+            return len(rows)
+
+        read("order", orders)
+
+        def fulfillments() -> int:
+            total = 0
+            for order_id in getattr(self, "_census_order_ids", []):
+                answered = api.gql(token, stage2.STAGE_TWO_DOCUMENTS["orderFulfillments"], {"orderId": order_id})
+                total += len(((answered.get("orderFulfillments") or {}).get("items")) or [])
+            return total
+
+        read("fulfillment", fulfillments)
+        return counts
 
     def _residue_statements(self, blocked_lines: Sequence[str], counts: Mapping[str, int]) -> dict[str, str]:
         """A scoped product read behind every table the sweep could not open.
@@ -2714,65 +2819,73 @@ class Journey:
         These are the reads the product itself gives for this attempt's own ids; a blocked table with no
         read behind it stays unproven and keeps the run from calling itself clean.
         """
+        # The table's own name decides which read stands in for it.  Mapping a sale count onto the
+        # individual-orders table, or a finalization count onto the order-fulfillments table, would
+        # enumerate the wrong rows and still read as a full accounting.
         families = {
-            "inventory": (
-                counts.get("positions", 0),
-                "inventoryPositions(unitCampaignId) for this attempt's Unit Campaign",
-            ),
-            "orders": (counts.get("sales", 0), "showAndSellSales(showAndSellId) for each of this attempt's events"),
             "fulfillment": (
-                counts.get("finalizations", 0),
-                "showAndSellFinalizations(showAndSellId) for each of this attempt's events",
+                "fulfillment",
+                "orderFulfillments(orderId) for every order unitScoutCampaignOrders(unitCampaignId, "
+                "campaignId) answers for this attempt's Unit Campaign",
             ),
+            "order": ("order", "unitScoutCampaignOrders(unitCampaignId, campaignId) for this attempt's campaign"),
+            "inventory": ("inventory", "inventoryPositions(unitCampaignId) for this attempt's Unit Campaign"),
             "credit": (
-                counts.get("credits", 0),
-                "showAndSellFinalizationCredits(showAndSellId, finalizationId) for every "
-                "finalization version this attempt wrote",
+                "credit",
+                "showAndSellFinalizationCredits(showAndSellId, finalizationId) for every finalization "
+                "version this attempt wrote",
             ),
+            "show-and-sell": (
+                "show-and-sell",
+                "showAndSells(unitCampaignId, campaignId) for this attempt's Unit Campaign",
+            ),
+            "sale": ("sale", "showAndSellSales(showAndSellId) for each of this attempt's events"),
         }
         census: dict[str, str] = {}
         for line in blocked_lines:
             table = _table_of_line(line)
-            family = next((name for name in families if name in table), "")
-            if not family:
+            key, read = next((families[name] for name in families if name in table), ("", ""))
+            if not key:
                 continue
-            count, read = families[family]
+            answered = counts.get(key)
+            if isinstance(answered, dict):
+                continue  # the read failed: the table stays unproven, and the verdict says so
             census[table] = (
-                f"{count} row(s) still answer this attempt's own ids through {read}; retained because no "
-                f"shipped path removes them, enumerated here instead of reported as cleaned"
+                f"{answered} row(s) still answer this attempt's own ids through {read}; retained because "
+                "no shipped path removes them, enumerated here instead of reported as cleaned"
             )
         return census
 
-    def _canary(self) -> dict[str, int]:
-        """An independent read of the standing fixture's own rows — the sweep must not have touched them.
+    def _canary(self) -> dict[str, Any]:
+        """The standing pool's own rows, excluding every id this attempt wrote.
 
         Counting only this attempt's rows proves the sweep removed what it should.  The canary is what
-        proves it removed nothing else: the same identities' lists, read before the sweep and after it,
-        with this attempt's rows accounted for separately.
+        proves it removed nothing else: rows under the same fixture identities that belong to other
+        attempts, captured before any cleanup mutation and again after the sweep.
+
+        This cannot be an unused persona.  The fixture ships four lane identities and this attempt writes
+        under three of them — Riley creates the outsider Unit the denial step needs — so independence is
+        carried by the rows, not by the caller: every id this attempt created is excluded, and what is
+        left is the previous attempts' Units and profiles the sweep must not disturb.
         """
-        # Ids and their state, not counts: a sweep that deleted one standing row and created another
-        # leaves the count untouched, and a lane that shares this pool with the next run cannot afford
-        # to learn about that from the next run.
-        #
-        # Read under the outside identity — the persona this attempt writes nothing under.  Alex and
-        # Morgan are this attempt's own writers, so their lists move because the walk created Units and
-        # profiles, and comparing them across the teardown says nothing about the rows next door.  Riley
-        # is only ever asked to be refused: it creates no Unit and no profile, and this attempt's sweep
-        # tokens never name its ids — so its id→state list is the one a stray delete would disturb.
+        own = {str(value) for value in self._ids.values()}
+        token = self.sessions.token("alex")
         units = {
             str(row.get("unitId")): str(row.get("displayName") or "")
-            for row in _owned_units(self.sessions.token("riley"))
+            for row in _owned_units(token)
+            if str(row.get("unitId")) not in own
         }
         profiles = {
             str(row.get("profileId")): str(row.get("sellerName") or "")
-            for row in _owned_profiles(self.sessions.token("riley"))
+            for row in _owned_profiles(token)
+            if str(row.get("profileId")) not in own
         }
         return {
             "units": units,
             "profiles": profiles,
             "unitsCount": len(units),
             "profilesCount": len(profiles),
-            "ownedIds": len(self._ids),
+            "excludedOwnIds": len(own),
         }
 
     def _unlink_units(self) -> str:
@@ -3004,7 +3117,9 @@ def _table_of_line(blocked_line: str) -> str:
     """The physical table one ``BLOCKED`` sweep line names."""
     _word, _space, rest = blocked_line.partition(" ")
     table, _colon, _reason = rest.partition(":")
-    return table.strip()
+    # The sweeper writes "BLOCKED table <name>: <reason>"; the name is what a census key and a
+    # per-table read have to agree on, so the leading word comes off here rather than at every use.
+    return table.strip().removeprefix("table ").strip()
 
 
 def _classify_sweep(lines: Sequence[str]) -> dict[str, list[str]]:
@@ -3186,6 +3301,22 @@ query StageSixMovements($unitCampaignId: ID!, $cursor: String) {
       movementId productId movementType kernelPhysicalDelta assignedDelta withScoutDelta
       soldPossessionDelta councilOnOrderDelta profileId showAndSellId saleId finalizationId reason
     }
+    pageInfo { endCursor hasNextPage }
+  }
+}
+"""
+
+_MY_CATALOGS = """
+query StageSixMyCatalogs($accountId: ID!) {
+  adminGetUserCatalogs(accountId: $accountId) { catalogId catalogName isDeleted }
+}
+"""
+
+_EVENT_ROWS = """
+query StageSixEvents($unitCampaignId: ID!, $cursor: String) {
+  showAndSells(unitCampaignId: $unitCampaignId, page: {limit: 100, cursor: $cursor}) {
+    items { showAndSellId status unitCampaignId }
+    pageInfo { endCursor hasNextPage }
   }
 }
 """
@@ -3292,6 +3423,59 @@ def _sales(token: str, show_and_sell_id: str) -> list[dict[str, Any]]:
     return [dict(row) for row in ((payload.get("showAndSellSales") or {}).get("items")) or []]
 
 
+def _campaign_id_of(rows: Sequence[Mapping[str, Any]]) -> str:
+    """The campaign the Unit Campaign sells under, as this attempt's own rows name it.
+
+    ``unitScoutCampaignOrders`` is scoped by both the Unit Campaign and the campaign, and nothing else
+    the walk read carries the second id.  A census that guessed it would read another campaign's orders
+    and call the count this attempt's.
+    """
+    seen = {str(row.get("campaignId")) for row in rows if row.get("campaignId")}
+    if not seen:
+        raise JourneyError(
+            "no signup row of this attempt names a campaignId, so the individual-orders read cannot be "
+            "scoped to this attempt"
+        )
+    if len(seen) > 1:
+        raise JourneyError(f"this attempt's rows name more than one campaignId: {sorted(seen)}")
+    return seen.pop()
+
+
+def _paged(token: str, document: str, variables: Mapping[str, Any], field: str) -> list[dict[str, Any]]:
+    """Every row a paged connection answers, following its own cursor to the end.
+
+    The schema caps a page at 100 rows, and a Stage 6 ladder writes more movements than that.  A read
+    that stops at page one does not fail: it answers fewer rows, and an oracle built on the sum then
+    agrees with the wrong number.
+    """
+    rows: list[dict[str, Any]] = []
+    cursor: str | None = None
+    for _ in range(50):
+        payload = api.gql(
+            token, document, {**variables, "cursor": cursor} if "$cursor" in document else dict(variables)
+        )
+        connection = payload.get(field) or {}
+        rows.extend(dict(row) for row in connection.get("items") or [])
+        info = connection.get("pageInfo") or {}
+        if not info.get("hasNextPage"):
+            return rows
+        cursor = info.get("endCursor")
+    raise JourneyError(f"{field} kept paging past fifty pages of 100 rows without ending")
+
+
+def _credit_rows(token: str, event_id: str) -> int:
+    """How many credit lines this event's finalization versions answer, across every version."""
+    total = 0
+    for version in _finalizations(token, event_id):
+        answered = api.gql(
+            token,
+            _CREDITS,
+            {"showAndSellId": event_id, "finalizationId": str(version.get("finalizationId"))},
+        )
+        total += len(((answered.get("showAndSellFinalizationCredits") or {}).get("items")) or [])
+    return total
+
+
 def _finalizations(token: str, show_and_sell_id: str) -> list[dict[str, Any]]:
     """One event's finalization history: every version, appended and never replaced."""
     payload = api.gql(token, _FINALIZATION_HISTORY, {"showAndSellId": show_and_sell_id})
@@ -3333,6 +3517,38 @@ def _preview_of(events: ShowSellEventPage) -> dict[str, str]:
 # ---------------------------------------------------------------------------
 # entry point
 # ---------------------------------------------------------------------------
+
+
+def _env_paths_in_argv(argv: list[str]) -> list[str]:
+    """The env file paths a manifest step names, in the order the step names them.
+
+    The two generators spell their outputs differently — ``--out``/``--frontend-out`` on the
+    integration tool, ``--integration-env``/``--frontend-env`` on the check step — and a binder that
+    understood only one spelling would silently check one of the two files the run drives.
+    """
+    paths = []
+    for flag in ("--integration-env", "--frontend-env", "--integration-out", "--frontend-out", "--out"):
+        index = 0
+        while flag in argv[index:]:
+            at = argv.index(flag, index)
+            if at + 1 < len(argv):
+                paths.append(str(argv[at + 1]))
+            index = at + 1
+    return paths
+
+
+def _read_env_pairs(path: str) -> dict[str, str]:
+    """Read an env file the run wrote, without importing anything that touches the network."""
+    values: dict[str, str] = {}
+    try:
+        lines = Path(path).read_text(encoding="utf-8").splitlines()
+    except OSError as exc:
+        raise JourneyError(f"the run manifest names env file {path}, which cannot be read: {exc}") from exc
+    for line in lines:
+        if "=" in line and not line.startswith("#"):
+            key, _, value = line.partition("=")
+            values[key.strip()] = value.strip().strip('"')
+    return values
 
 
 def bind_run_manifest(path: Path, app_url: str, deployment: Mapping[str, Any]) -> dict[str, Any]:
@@ -3390,6 +3606,29 @@ def bind_run_manifest(path: Path, app_url: str, deployment: Mapping[str, Any]) -
             f"drives a deployed browser, so the frontend env file — and with it the stack's cognito_domain — "
             f"has to come from captured tofu outputs (--outputs-json), not from the app bundle."
         )
+    check_argv = [str(part) for part in (env_files.get("check") or {}).get("argv", [])]
+    checked = sorted(set(_env_paths_in_argv(check_argv)))
+    if len(checked) < 2:
+        raise JourneyError(
+            f"the manifest's check step verifies {checked or ['nothing']}; the run drives two env files — the "
+            f"API's and the deployed browser's — and a file nobody re-checked against the capture is a file "
+            f"that can point at another stack while the walk reports green"
+        )
+    captured = {
+        **(manifest.get("deploymentOutputs") if isinstance(manifest.get("deploymentOutputs"), dict) else {}),
+        **(manifest.get("values") if isinstance(manifest.get("values"), dict) else {}),
+    }
+    for path in sorted(set(checked)):
+        values = _read_env_pairs(path)
+        for key, want in (
+            ("TEST_COGNITO_USER_POOL_ID", str(captured.get("cognito_user_pool_id") or "")),
+            ("TEST_COGNITO_CLIENT_ID", str(captured.get("cognito_client_id") or "")),
+        ):
+            written = str(values.get(key) or "")
+            if want and written and written != want:
+                raise JourneyError(
+                    f"{path} says {key}={written}, but the deployment this run is pinned to answers {key}={want}"
+                )
     smoke = manifest.get("smoke") or {}
     if not smoke.get("ok"):
         raise JourneyError(

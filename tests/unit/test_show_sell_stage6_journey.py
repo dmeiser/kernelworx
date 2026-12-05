@@ -112,6 +112,71 @@ def test_a_stop_is_recorded_before_it_is_raised(tmp_path: Path, monkeypatch: Any
     assert [step["step"] for step in record["steps"]] == ["unit"]
 
 
+class TestPagedReads:
+    """A read that stops at page one does not fail — it answers fewer rows, and the oracle agrees."""
+
+    def test_a_paged_read_follows_its_own_cursor_to_the_end(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        calls: list[dict[str, object]] = []
+
+        def fake_gql(token: str, document: str, variables: dict[str, object]) -> dict[str, object]:
+            calls.append(dict(variables))
+            if len(calls) == 1:
+                return {
+                    "inventoryMovements": {
+                        "items": [{"movementId": "m1"}],
+                        "pageInfo": {"hasNextPage": True, "endCursor": "c2"},
+                    }
+                }
+            return {
+                "inventoryMovements": {
+                    "items": [{"movementId": "m2"}],
+                    "pageInfo": {"hasNextPage": False, "endCursor": ""},
+                }
+            }
+
+        monkeypatch.setattr(journey.api, "gql", fake_gql)
+        rows = journey._paged("tok", journey._MOVEMENT_ROWS, {"unitCampaignId": "UC#1"}, "inventoryMovements")
+        assert [row["movementId"] for row in rows] == ["m1", "m2"]
+        assert calls[1]["cursor"] == "c2"
+
+    def test_the_movement_document_selects_the_cursor_it_pages_by(self) -> None:
+        # A document that answers items but no pageInfo makes a paging loop stop after page one, silently.
+        assert "pageInfo" in journey._MOVEMENT_ROWS
+        assert "endCursor" in journey._MOVEMENT_ROWS and "hasNextPage" in journey._MOVEMENT_ROWS
+
+
+class TestBlockedTableAttribution:
+    """Each table the sweep could not open is enumerated by the read that answers it — or not at all."""
+
+    LINES = [
+        "BLOCKED table kernelworx-order-fulfillments-ue1-dev: Access denied performing Scan",
+        "BLOCKED table kernelworx-orders-ue1-dev: Access denied performing Scan",
+        "BLOCKED table kernelworx-show-and-sells-ue1-dev: Access denied performing Scan",
+        "BLOCKED table kernelworx-inventory-ue1-dev: Access denied performing Scan",
+    ]
+
+    def test_each_blocked_table_is_answered_by_its_own_read(self) -> None:
+        counts = {"fulfillment": 0, "order": 3, "show-and-sell": 3, "inventory": 4}
+        census = journey.Journey._residue_statements(None, self.LINES, counts)
+        assert set(census) == {
+            "kernelworx-order-fulfillments-ue1-dev",
+            "kernelworx-orders-ue1-dev",
+            "kernelworx-show-and-sells-ue1-dev",
+            "kernelworx-inventory-ue1-dev",
+        }
+        assert "orderFulfillments(orderId)" in census["kernelworx-order-fulfillments-ue1-dev"]
+        assert "unitScoutCampaignOrders" in census["kernelworx-orders-ue1-dev"]
+        assert "showAndSells" in census["kernelworx-show-and-sells-ue1-dev"]
+        assert census["kernelworx-orders-ue1-dev"].startswith("3 row")
+        assert census["kernelworx-inventory-ue1-dev"].startswith("4 row")
+
+    def test_a_blocked_read_leaves_its_table_unproven(self) -> None:
+        counts = {"fulfillment": {"error": "GraphQLError: no access"}, "order": 1, "show-and-sell": 1, "inventory": 1}
+        census = journey.Journey._residue_statements(None, self.LINES, counts)
+        assert "kernelworx-order-fulfillments-ue1-dev" not in census
+        assert len(census) == 3
+
+
 class TestRunManifestBinding:
     """What the walk accepts as proof of the deployment it is about to drive.
 
@@ -127,17 +192,64 @@ class TestRunManifestBinding:
             "runId": "1796472486-0bde75",
             "commitSha": self.SHA,
             "deployRun": "46934244654",
-            "deploymentOutputs": {"site_url": "https://dev.kernelworx.app"},
-            "envFiles": {
-                "generate": {"argv": ["x.py", "--out", ".env", "--frontend-out", "frontend/.env"], "returncode": 0},
-                "check": {"argv": ["x.py", "--check", "--out", ".env"], "returncode": 0},
+            "deploymentOutputs": {
+                "site_url": "https://dev.kernelworx.app",
+                "app_url": "https://api.dev.kernelworx.app/graphql",
+                "cognito_user_pool_id": "pool-captured",
+                "cognito_client_id": "client-one",
+                "cognito_domain": "login.dev.kernelworx.app",
             },
             "smoke": {"ok": True, "app": {"status": 200}, "graphql": {"status": 401}},
         }
+        # The env files are written once, by whoever supplies them: regenerating them here would put the
+        # default pool back in a file a test just deliberately wrote with a different one, and the binder
+        # would then be comparing a document to contents that no longer exist.
+        if "envFiles" not in changes:
+            document["envFiles"] = self._env_files(tmp_path)
         document.update(changes)
         path = tmp_path / "1796472486-0bde75.json"
         path.write_text(json.dumps(document), encoding="utf-8")
         return path
+
+    @staticmethod
+    def _env_files(tmp_path: Path, pool: str = "pool-captured", client: str = "client-one") -> dict[str, Any]:
+        """Both env files the run writes, on disk, with the values the manifest captured."""
+        integration = tmp_path / ".env.integration"
+        integration.write_text(
+            f"TEST_APP_URL=https://api.dev.kernelworx.app/graphql\n"
+            f"TEST_COGNITO_USER_POOL_ID={pool}\nTEST_COGNITO_CLIENT_ID={client}\n",
+            encoding="utf-8",
+        )
+        frontend = tmp_path / ".env.frontend"
+        frontend.write_text(
+            f"TEST_FRONTEND_URL=https://dev.kernelworx.app\n"
+            f"TEST_COGNITO_DOMAIN=login.dev.kernelworx.app\n"
+            f"TEST_COGNITO_USER_POOL_ID={pool}\nTEST_COGNITO_CLIENT_ID={client}\n",
+            encoding="utf-8",
+        )
+        return {
+            "generate": {
+                "argv": [
+                    "x.py",
+                    "--out",
+                    str(integration),
+                    "--frontend-out",
+                    str(frontend),
+                ],
+                "returncode": 0,
+            },
+            "check": {
+                "argv": [
+                    "x.py",
+                    "--check",
+                    "--integration-env",
+                    str(integration),
+                    "--frontend-env",
+                    str(frontend),
+                ],
+                "returncode": 0,
+            },
+        }
 
     def _deployment(self, **changes: Any) -> dict[str, Any]:
         identity: dict[str, Any] = {
@@ -153,6 +265,18 @@ class TestRunManifestBinding:
         bound = journey.bind_run_manifest(self._manifest(tmp_path), "https://dev.kernelworx.app", self._deployment())
         assert bound["runId"] == "1796472486-0bde75"
         assert set(bound["envFiles"]) == {"generate", "check"}
+
+    def test_a_check_step_that_ignored_the_frontend_env_file_is_refused(self, tmp_path: Path) -> None:
+        files = self._env_files(tmp_path)
+        files["check"] = {"argv": ["x.py", "--check", "--out", str(tmp_path / ".env.integration")], "returncode": 0}
+        path = self._manifest(tmp_path, envFiles=files)
+        with pytest.raises(journey.JourneyError, match="the run drives two env files"):
+            journey.bind_run_manifest(path, "https://dev.kernelworx.app", self._deployment())
+
+    def test_an_env_file_naming_another_pool_is_refused(self, tmp_path: Path) -> None:
+        path = self._manifest(tmp_path, envFiles=self._env_files(tmp_path, pool="pool-other"))
+        with pytest.raises(journey.JourneyError, match="answers TEST_COGNITO_USER_POOL_ID=pool-captured"):
+            journey.bind_run_manifest(path, "https://dev.kernelworx.app", self._deployment())
 
     def test_a_rehearsal_manifest_generating_no_env_files_is_refused(self, tmp_path: Path) -> None:
         path = self._manifest(tmp_path, envFiles={"skipped": True})
