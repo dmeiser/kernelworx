@@ -34,11 +34,13 @@ import json
 import os
 import re
 import secrets
+import subprocess
 import sys
 import time
 from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlsplit
 from zoneinfo import ZoneInfo
 
 from playwright.sync_api import Browser, BrowserContext, Page, sync_playwright
@@ -145,12 +147,75 @@ def publish_environment(app_url: str) -> dict[str, str]:
     """
     captured = capture_deployed_app_config(app_url)
     # The GraphQL helper appends /graphql itself: the origin is what belongs in its base URL.
-    os.environ.setdefault("TEST_QA_SHOW_SELL_BASE_URL", captured["site_url"])
-    os.environ.setdefault("TEST_USER_POOL_ID", captured["cognito_user_pool_id"])
-    os.environ.setdefault("TEST_USER_POOL_CLIENT_ID", captured["cognito_client_id"])
+    #
+    # These are set, not defaulted.  A value inherited from a previous run's shell survives a
+    # setdefault, and then the browser walks one deployment while the persisted-state reads answer from
+    # another — a walk whose two halves describe different rows, which is the one failure mode that makes
+    # every assertion in it meaningless.
+    pre_set: dict[str, str] = {}
+    for name, want in (
+        ("TEST_QA_SHOW_SELL_BASE_URL", captured["site_url"]),
+        ("TEST_USER_POOL_ID", captured["cognito_user_pool_id"]),
+        ("TEST_USER_POOL_CLIENT_ID", captured["cognito_client_id"]),
+    ):
+        found = os.environ.get(name) or ""
+        if found and found.rstrip("/") != want.rstrip("/"):
+            raise JourneyError(
+                f"{name} is pre-set to {found!r}, but the deployment at {app_url} answers {want!r}; the walk "
+                f"would drive one stack with the browser and read another with the API"
+            )
+        if found:
+            pre_set[name] = found
+    os.environ["TEST_QA_SHOW_SELL_BASE_URL"] = captured["site_url"]
+    os.environ["TEST_USER_POOL_ID"] = captured["cognito_user_pool_id"]
+    os.environ["TEST_USER_POOL_CLIENT_ID"] = captured["cognito_client_id"]
     origin = captured["site_url"]
     os.environ["E2E_BASE_URL"] = origin
-    return {"appUrl": origin, **captured}
+    return {"appUrl": origin, "preSetPublished": sorted(pre_set), **captured}
+
+
+def deployment_identity(app_url: str) -> dict[str, Any]:
+    """Which commit the deployment under the walk was built from, and which run put it there.
+
+    An acceptance run proves something about a tree.  Without the deployed SHA and the ``Deploy Dev``
+    run that published it, the record says only that some app answered, and a review cannot tell a
+    run against the code under review from a run against whatever dev happened to be serving.
+    """
+    argv = [
+        "gh",
+        "run",
+        "list",
+        "--workflow",
+        "Deploy Dev",
+        "--branch",
+        "dev",
+        "--status",
+        "success",
+        "--limit",
+        "1",
+        "--json",
+        "databaseId,headSha,updatedAt,url",
+    ]
+    try:
+        done = subprocess.run(argv, capture_output=True, text=True, check=False, timeout=90)
+    except Exception as exc:  # noqa: BLE001 - the identity is recorded, and its absence is recorded too
+        return {"ok": False, "refused": f"{type(exc).__name__}: {exc}"}
+    if done.returncode != 0:
+        return {"ok": False, "refused": (done.stderr or done.stdout).strip()[:400]}
+    try:
+        latest = (json.loads(done.stdout) or [{}])[0]
+    except Exception as exc:  # noqa: BLE001
+        return {"ok": False, "refused": f"unreadable gh output: {exc}: {done.stdout[:200]}"}
+    origin = (urlsplit(app_url).netloc or app_url).lower()
+    if origin not in str(latest.get("url", "")).lower() and "dev" not in origin:
+        return {"ok": False, "refused": f"the Deploy Dev run does not name {app_url}: {latest}"}
+    return {
+        "ok": True,
+        "runId": str(latest.get("databaseId") or ""),
+        "headSha": str(latest.get("headSha") or ""),
+        "deployedAt": str(latest.get("updatedAt") or ""),
+        "url": str(latest.get("url") or ""),
+    }
 
 
 # ---------------------------------------------------------------------------
@@ -269,6 +334,8 @@ class Journey:
         # Set by the entry point: --keep leaves the rows, and the Unit's zone is read back from the stack
         # in step_unit rather than assumed from the browser.
         self.keep = False
+        self.run_manifest: dict[str, Any] = {}
+        self.deployment: dict[str, Any] = {}
         self.unit_timezone = UNIT_TIMEZONE
         self.walk_start = time.monotonic()
 
@@ -566,9 +633,18 @@ class Journey:
         # The grant is read back by the email the invite was sent to: an invite names a person, and the
         # answer's accountId is storage's spelling of that account, not the token's own subject.
         expected_email = self.sessions.email_for("casey")
-        if expected_email not in {str(row.get("email")) for row in admins}:
+        granted = {str(row.get("email")): str(row.get("accountId")) for row in admins}
+        if expected_email not in granted:
             raise JourneyError(f"the redemption was not stored: {self._ids['unit']} answers admins {admins!r}")
-        self.record("invite", admins=sorted(str(row.get("email")) for row in admins))
+        # A UnitAccessGrant has no id of its own: it is the pair (unit, account).  That pair is what the
+        # manifest names, so a later step can say which grant it revoked rather than which email it saw.
+        self.bind("grant.casey", f"{self._ids['unit']}|{granted[expected_email]}")
+        if len(admins) != 2 or {str(row.get("role")) for row in admins} != {"UNIT_ADMIN"}:
+            raise JourneyError(
+                f"the invite was meant to add one second Unit Admin to {self._ids['unit']}; it answers "
+                f"{[(row.get('email'), row.get('role')) for row in admins]}"
+            )
+        self.record("invite", admins=sorted(str(row.get("email")) for row in admins), grant=self._ids["grant.casey"])
 
     def step_joins(self) -> None:
         """Create the Scout profiles and their campaigns, join the Unit Campaign by code, read the roster."""
@@ -1201,19 +1277,7 @@ class Journey:
             rows = _sales(self.sessions.token("alex"), self._ids[str(spec["ref"])])
             if rows:
                 self.bind(f"sales.{name}", ",".join(sorted(str(row.get("saleId")) for row in rows)))
-            self.record(
-                "sales.read",
-                event=name,
-                rows=[
-                    (
-                        r.get("buyerName"),
-                        r.get("totalCents"),
-                        (r.get("paymentMethodSnapshot") or {}).get("methodCode"),
-                        r.get("status"),
-                    )
-                    for r in rows
-                ],
-            )
+            self.record("sales.read", event=name, checked=self._check_sale_readback(name, rows, codes))
             # A sale's id belongs in the manifest: the cleanup the slice owes names an order token per
             # sale, and it refuses to invent one the build was never answered.
             named = {_buyer_name(str(entry["buyer"])): str(entry["buyer"]) for entry in self.plan["sales"]}
@@ -1223,6 +1287,72 @@ class Journey:
                     self.bind(f"sale.{name}.{key}", str(row.get("saleId")), version=_as_int(row.get("revision")))
 
         self.record("stock.afterSales", positions=self.positions())
+
+    def _check_sale_readback(
+        self, event_name: str, rows: list[dict[str, Any]], codes: Mapping[str, str]
+    ) -> list[dict[str, Any]]:
+        """Compare one event's stored sales against the values this attempt intended, field by field.
+
+        Recording what the ledger answered and moving on proves the walk reached the row.  The oracle is the
+        comparison: the total the plan's prices imply, the quantities the desk was typed, the price the sale
+        froze at the moment of sale rather than today's catalogue, the payment method the Unit answers by
+        code (never by display name, which an admin can rename), the status, and the revision the next
+        correction has to condition on.
+        """
+        products = self.plan["catalog"]["products"]
+        checked: list[dict[str, Any]] = []
+        for entry in self.plan["sales"]:
+            if str(entry["event"]) != event_name:
+                continue
+            buyer = _buyer_name(str(entry["buyer"]))
+            product = products[str(entry["product"])]
+            matches = [row for row in rows if str(row.get("buyerName")) == buyer]
+            if len(matches) != 1:
+                raise JourneyError(
+                    f"{event_name}: exactly one stored sale is expected for {buyer!r}, the ledger answers "
+                    f"{[(row.get('saleId'), row.get('buyerName'), row.get('totalCents')) for row in matches]}"
+                )
+            row = matches[0]
+            lines = list(row.get("lineItems") or [])
+            if len(lines) != 1:
+                raise JourneyError(
+                    f"{event_name}: the sale for {buyer!r} stores {len(lines)} line items; this attempt "
+                    f"entered exactly one ({entry['product']})"
+                )
+            line = lines[0]
+            quantity, owed, price = int(entry["quantity"]), int(entry.get("weOwe", 0)), int(product["priceCents"])
+            want_code = str(codes[str(entry["payment"])])
+            numeric = {
+                "totalCents": (_as_int(row.get("totalCents")), (quantity + owed) * price),
+                "immediateQty": (_as_int(line.get("immediateQty")), quantity),
+                "weOweQty": (_as_int(line.get("weOweQty")), owed),
+                "unitPriceCentsSnapshot": (_as_int(line.get("unitPriceCentsSnapshot")), price),
+                "revision": (_as_int(row.get("revision")), 1),
+            }
+            text = {
+                "productId": (str(line.get("productId")), str(self.product_ids().get(str(product["name"]), ""))),
+                "methodCode": (str((row.get("paymentMethodSnapshot") or {}).get("methodCode")), want_code),
+                "status": (str(row.get("status")), "ACTIVE"),
+            }
+            drift = {key: (got, want) for key, (got, want) in numeric.items() if got != want}
+            drift.update({key: (got, want) for key, (got, want) in text.items() if got != want and want})
+            if drift:
+                raise JourneyError(
+                    f"{event_name} stored a sale for {buyer!r} that is not the sale this attempt entered: "
+                    f"{ {key: (got, want) for key, (got, want) in drift.items()} } (got, expected); "
+                    f"stored row { {k: row.get(k) for k in ('saleId', 'totalCents', 'status', 'revision')} }"
+                )
+            checked.append(
+                {
+                    "buyer": buyer,
+                    "saleId": str(row.get("saleId")),
+                    "totalCents": _as_int(row.get("totalCents")),
+                    "methodCode": want_code,
+                    "status": "ACTIVE",
+                    "revision": 1,
+                }
+            )
+        return checked
 
     def _correct_a_sale(self, event_name: str) -> None:
         """Correct one sale through the desk while the event is reopened, and read the revision back.
@@ -1428,6 +1558,10 @@ class Journey:
                 ]
             )
         ]
+        # RPT-09 says the Council's on-order quantity never enters either figure.  A zero sitting in the
+        # position row cannot prove that: 0 subtracted and 0 ignored look identical.  Put a real quantity
+        # on order for the owed product first, so the same three figures have to survive a non-zero one.
+        on_order = self._put_council_stock_on_order(product_id, 2)
         readings: list[dict[str, Any]] = []
         for stage in ("sales", "kernelFulfillment", "councilFulfillment"):
             if stage == "kernelFulfillment":
@@ -1449,6 +1583,7 @@ class Journey:
                 "demand": demand,
                 "sellable": _as_int(position.get("sellableKernelQty")),
                 "unassigned": _as_int(position.get("unassignedKernelQty")),
+                "onOrder": _as_int(position.get("councilOnOrderQty")),
                 "physical": figures["physical"],
                 "afterAssignments": figures["afterAssignments"],
             }
@@ -1479,6 +1614,14 @@ class Journey:
                     f"with the owed product held wholly off the shelf, RPT-09's 'never subtracted' claim "
                     f"could not fail. The custody this slice issued: {self._custody_key('toffee', 'avery')}"
                 )
+        if not on_order["ok"]:
+            # Not a faked pass and not a silent skip: the product's own refusal, in its words.
+            self.record("needs.onOrderRefused", product=name, refused=on_order["detail"])
+        elif not any(int(read.get("onOrder", 0)) > 0 for read in readings):
+            raise JourneyError(
+                f"the Council put {on_order['quantity']} of {name} on order and no Needs read ever sees a "
+                f"non-zero councilOnOrderQty: {on_order['detail']}; readings {readings}"
+            )
             readings.append(observed)
         self.record("needs.ladder", readings=readings)
 
@@ -1501,6 +1644,37 @@ class Journey:
             for r in rows
         )
         return {"rows": [dict(r) for r in rows], "openQty": open_qty}
+
+    def _put_council_stock_on_order(self, product_id: str, quantity: int) -> dict[str, Any]:
+        """Record a real Council on-order balance for the owed product, or the product's refusal.
+
+        ``adjustCouncilOnOrder`` is the only path to that balance and it never touches Kernel stock, which
+        is exactly the property RPT-09 claims of the Needs figures: a quantity that exists on the row and
+        changes nothing is a stronger claim than a zero that could not have.
+        """
+        detail = ""
+        try:
+            answered = api.gql(
+                self.sessions.token("alex"),
+                "mutation OnOrder($input: AdjustCouncilOnOrderInput!) { adjustCouncilOnOrder(input: $input) "
+                "{ productId councilOnOrderQty kernelStockQty } }",
+                {
+                    "input": {
+                        "unitCampaignId": self._ids["unit-campaign"],
+                        "productId": product_id,
+                        "quantityDelta": quantity,
+                        "reason": "Stage 6 acceptance: a non-zero on-order figure beside the Needs ladder",
+                        "idempotency": {"idempotencyKey": self.key("adjustCouncilOnOrder", product_id)},
+                    }
+                },
+            )
+            row = answered.get("adjustCouncilOnOrder") or {}
+            detail = f"adjusted to councilOnOrderQty={row.get('councilOnOrderQty')}"
+            if _as_int(row.get("councilOnOrderQty")) <= 0:
+                return {"ok": False, "quantity": quantity, "detail": detail}
+            return {"ok": True, "quantity": quantity, "detail": detail}
+        except Exception as exc:  # noqa: BLE001 - a refusal here is a product finding, quoted verbatim
+            return {"ok": False, "quantity": quantity, "detail": f"adjustCouncilOnOrder refused: {exc}"}
 
     def _fulfill_we_owe(self, event_id: str, product_id: str, source: str, index: int) -> None:
         """Record one fulfillment against the event's owed rows, in the source the oracle names."""
@@ -2408,6 +2582,8 @@ class Journey:
             "attemptId": self.clock.attempt_id,
             "t0": self.clock.t0.isoformat(),
             "dataId": self.plan["dataId"],
+            "runManifest": self.run_manifest,
+            "deployment": self.deployment,
             "laneToken": self.plan["lane"],
             "steps": self.steps,
             "ids": self.manifest.as_dict(),
@@ -2611,7 +2787,7 @@ _SALE_ROWS = """
 query Sales($showAndSellId: ID!) {
   showAndSellSales(showAndSellId: $showAndSellId, page: {limit: 50}) {
     items {
-      saleId showAndSellId buyerName totalCents status
+      saleId showAndSellId buyerName totalCents status revision
       paymentMethodSnapshot { methodCode displayName otherDetails }
       lineItems { lineItemId productId productNameSnapshot unitPriceCentsSnapshot immediateQty weOweQty }
     }
@@ -2752,13 +2928,68 @@ def _preview_of(events: ShowSellEventPage) -> dict[str, str]:
 # ---------------------------------------------------------------------------
 
 
-def run_journey(app_url: str, evidence: Path, upto: str, *, keep: bool = False) -> dict[str, Any]:
+def bind_run_manifest(path: Path, app_url: str) -> dict[str, Any]:
+    """Adopt the run identity the deployment step recorded, rather than minting a second one.
+
+    The manifest written by ``tests/e2e/show_sell_stage6_run_manifest.py`` is what generated the env
+    files this run drives, which smoke request passed, and which values were captured from the stack.
+    A walk that invents its own ``run_id`` next to that document is two runs on one stack: the cleanup
+    tokens, the evidence directory and the env file name three different attempts, and nobody can tell
+    which rows belong to which.
+    """
+    target = path
+    if path.is_dir():
+        # The manifest tool writes one document per run, named <RUN_ID>.json; the newest is this run's.
+        candidates = sorted(path.glob("*.json"), key=lambda item: item.stat().st_mtime)
+        if not candidates:
+            raise JourneyError(f"{path} holds no run manifest (*.json)")
+        target = candidates[-1]
+    if not target.is_file():
+        raise JourneyError(
+            f"no run manifest at {path}; generate one first — python -m tests.e2e.show_sell_stage6_run_manifest "
+            f"--outputs-json <capture> --out-dir <dir> — and point --manifest at it. The acceptance run carries "
+            f"the run id that produced the env files it drives, never one minted at walk time."
+        )
+    manifest = json.loads(target.read_text(encoding="utf-8"))
+    run_id = str(manifest.get("runId") or "")
+    if not re.fullmatch(r"[a-z0-9]{6,20}", run_id):
+        raise JourneyError(f"the run manifest at {path} names no usable runId: {run_id!r}")
+    captured = manifest.get("deploymentOutputs") or {}
+    site = str(captured.get("site_url") or "")
+    if site and site.rstrip("/") != app_url.rstrip("/"):
+        raise JourneyError(
+            f"the run manifest at {path} captured {site!r}; this walk was asked to drive {app_url!r}. "
+            f"One run drives the deployment its env files were generated from."
+        )
+    env_files = manifest.get("envFiles") or {}
+    unchecked = [name for name, step in env_files.items() if isinstance(step, dict) and step.get("returncode") != 0]
+    if unchecked:
+        raise JourneyError(f"the run manifest's env step(s) did not pass: {unchecked}: {env_files}")
+    return {
+        "path": str(target),
+        "manifestCommitSha": str(manifest.get("commitSha") or ""),
+        "manifestDeployRun": manifest.get("deployRun")
+        if isinstance(manifest.get("deployRun"), dict)
+        else str(manifest.get("deployRun") or ""),
+        "runId": run_id,
+        "scenarioId": str(manifest.get("scenarioId") or ""),
+        "laneId": str(manifest.get("laneId") or ""),
+        "envFiles": {name: sorted(step) for name, step in env_files.items() if isinstance(step, dict)},
+        "smoke": manifest.get("smoke") if isinstance(manifest.get("smoke"), dict) else {},
+    }
+
+
+def run_journey(
+    app_url: str, evidence: Path, upto: str, *, keep: bool = False, manifest: Path | None = None
+) -> dict[str, Any]:
     """Publish the environment, open the browser, and walk the slice through ``upto``."""
     added = load_fixture_secrets()
     config = publish_environment(app_url)
     evidence.mkdir(parents=True, exist_ok=True)
     stamp = dt.datetime.now(dt.timezone.utc)
-    run_id = f"w189{stamp.strftime('%m%d%H%M%S')}"
+    run_manifest = bind_run_manifest(manifest or (evidence / "run-manifest.json"), app_url)
+    run_id = run_manifest["runId"]
+    deployment = deployment_identity(app_url)
     clock = stage3.ScenarioClock(
         t0=stamp,
         run_id=run_id,
@@ -2768,7 +2999,11 @@ def run_journey(app_url: str, evidence: Path, upto: str, *, keep: bool = False) 
     )
     journey = Journey(clock, evidence)
     journey.keep = keep
+    journey.run_manifest = run_manifest
+    journey.deployment = deployment
     print(f"[stage6] {json.dumps(config, sort_keys=True)} fixture keys loaded from file: {added}", flush=True)
+    print(f"[stage6] run manifest: {json.dumps(run_manifest, sort_keys=True)}", flush=True)
+    print(f"[stage6] deployment: {json.dumps(deployment, sort_keys=True)}", flush=True)
     with sync_playwright() as driver:
         browser: Browser = driver.chromium.launch(headless=True)
         journey.sessions = Sessions(browser, evidence)
@@ -2787,9 +3022,14 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--upto", default=STEPS[-1], help=f"stop after this transition (one of {', '.join(STEPS)})")
     parser.add_argument("--evidence", default="test-results/stage6-journey")
     parser.add_argument("--keep", action="store_true", help="leave the rows for diagnosis instead of sweeping them")
+    parser.add_argument(
+        "--manifest",
+        default=os.environ.get("SS_RUN_MANIFEST", "test-results/stage6-run"),
+        help="the run manifest whose runId and env files this walk drives",
+    )
     args = parser.parse_args(argv)
     try:
-        record = run_journey(args.app, Path(args.evidence), args.upto, keep=args.keep)
+        record = run_journey(args.app, Path(args.evidence), args.upto, keep=args.keep, manifest=Path(args.manifest))
     except Exception as exc:  # noqa: BLE001 - a lane reports its stop; a traceback is not the report
         print(f"[stage6] STOPPED: {type(exc).__name__}: {exc}", file=sys.stderr)
         return 1
