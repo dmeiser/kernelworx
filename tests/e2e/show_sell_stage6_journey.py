@@ -503,6 +503,15 @@ class Journey:
             raise JourneyError("the Unit Campaign create answered no id")
         self.bind("unit-campaign", campaign_id)
         self.bind(str(self.plan["unitCampaign"]["joinCodeRef"]), join_code)
+        # The catalog was created through the catalog screen by name; the campaign answers its id, and
+        # an id is the only thing a teardown can act on.
+        catalog_id = self._catalog_id()
+        if not catalog_id:
+            raise JourneyError(
+                f"the Unit Campaign answers no catalogId for the catalog '{self.plan['catalog']['name']}' it was "
+                f"created with; the row this walk wrote cannot be named for removal: {campaign_id}"
+            )
+        self.bind("catalog", catalog_id)
         rows = api.gql(
             self.sessions.token("alex"),
             stage2.STAGE_TWO_SUPPORT_DOCUMENTS["unitCampaigns"],
@@ -521,6 +530,22 @@ class Journey:
         self.record(
             "campaign", unitCampaignId=campaign_id, storedName=stored.get("campaignName"), joinCodeSeen=bool(join_code)
         )
+
+    def _catalog_id(self) -> str:
+        """The catalog this attempt's Unit Campaign sells from, bound by id.
+
+        The walk created it by name through the catalog screen; the id is what a teardown has to name,
+        and a row that is never identified is a row that is never removed.
+        """
+        answered = (
+            api.gql(
+                self.sessions.token("alex"),
+                _CAMPAIGN_CATALOG,
+                {"unitCampaignId": self._ids["unit-campaign"]},
+            ).get("unitCampaignCatalog")
+            or {}
+        )
+        return str(answered.get("catalogId") or "")
 
     def step_invite(self) -> None:
         """Invite the second Unit Admin through the UI, redeem it, and read the two equal grants back."""
@@ -2140,11 +2165,63 @@ class Journey:
         # and it takes the Unit off the tenant's screen: the row remains, the record says so, and the
         # sweeper's missing scans on four tables are reported rather than papered over.
         rows.append(stage2.cleanup_row("UNIT-UNLINK-01", self._unlink_units()))
+        # The catalog is the one row this walk creates that the sweeper deliberately preserves
+        # ("catalogs are preserved" on account deletion).  The product's own soft-delete is the path.
+        rows.append(stage2.cleanup_row("CATALOG-TEARDOWN-01", self._delete_catalog()))
+        before = self._canary()
         tokens = [] if self.keep else self._sweep_tokens()
+        findings: dict[str, Any] = {}
         if tokens:
             code, blocked, lines = stage2.fixture_sweep(tokens)
-            rows.append(stage2.cleanup_row("FIX-CLEANUP-01", f"exit={code} blocked={len(blocked)} lines={len(lines)}"))
-        return {"cleanupRows": rows, "sweepTokens": tokens}
+            # The sweep's own words are the evidence.  Counts alone let a run that removed nothing look
+            # identical to a run that removed everything: BLOCKED names the tables the fixture identity
+            # cannot read, LEFT names the rows that survived this lane's tokens.
+            findings = {
+                "exit": code,
+                "blocked": blocked[:6],
+                "left": [line for line in lines if "LEFT" in line][:10],
+                "kept": [line for line in lines if "kept" in line][:10],
+                "reportLines": len(lines),
+            }
+            rows.append(
+                stage2.cleanup_row(
+                    "FIX-CLEANUP-01",
+                    f"exit={code} blocked={len(blocked)} left={len(findings['left'])} lines={len(lines)}",
+                )
+            )
+        return {
+            "cleanupRows": rows,
+            "sweepTokens": tokens,
+            "sweepFindings": findings,
+            "canary": {"before": before, "after": self._canary(), "ownedIds": len(self._ids)},
+        }
+
+    def _delete_catalog(self) -> str:
+        """Soft-delete the catalog this attempt created, as its owner."""
+        catalog_id = self._ids.get("catalog") or ""
+        if not catalog_id:
+            return "no catalog id was bound; the row cannot be named for removal"
+        try:
+            api.gql(
+                self.sessions.token("alex"),
+                "mutation C($id: ID!) { deleteCatalog(catalogId: $id) }",
+                {"id": catalog_id},
+            )
+            return f"soft-deleted catalog {catalog_id}"
+        except Exception as exc:  # noqa: BLE001 - a refused delete is reported, not retried blind
+            return f"deleteCatalog refused: {str(exc)[:160]}"
+
+    def _canary(self) -> dict[str, int]:
+        """An independent read of the standing fixture's own rows — the sweep must not have touched them.
+
+        Counting only this attempt's rows proves the sweep removed what it should.  The canary is what
+        proves it removed nothing else: the same identities' lists, read before the sweep and after it,
+        with this attempt's rows accounted for separately.
+        """
+        return {
+            "unitsOnCreatorList": len(_owned_units(self.sessions.token("alex"))),
+            "profilesOnOwnerList": len(_owned_profiles(self.sessions.token("morgan"))),
+        }
 
     def _unlink_units(self) -> str:
         """Revoke this attempt's Unit grants, so the attempt stops being visible to the identities that wrote it."""
@@ -2514,6 +2591,12 @@ _SPLIT_LABELS = {"EQUAL": "Split equally", "TIME_WORKED": "Split by worked time"
 #: as one.
 _DOCUMENTED_DENIALS = ("unit not found", "not authorized", "access denied", "not authorised")
 
+_CAMPAIGN_CATALOG = """
+query CampaignCatalog($unitCampaignId: ID!) {
+  unitCampaignCatalog(unitCampaignId: $unitCampaignId) { catalogId catalogName }
+}
+"""
+
 _WE_OWE = """
 query WeOwe($unitCampaignId: ID!, $showAndSellId: ID!, $productId: ID!) {
   weOweObligations(unitCampaignId: $unitCampaignId, showAndSellId: $showAndSellId, productId: $productId, page: {limit: 50}) {
@@ -2676,6 +2759,18 @@ def main(argv: list[str] | None = None) -> int:
         print(f"[stage6] STOPPED: {type(exc).__name__}: {exc}", file=sys.stderr)
         return 1
     print(f"[stage6] record: {(Path(args.evidence) / 'journey.json').resolve()} ({len(record['steps'])} steps)")
+    # An acceptance run that leaves its rows behind has not finished: the next run inherits this one's
+    # pickers, pages and grants, and the stack stops distinguishing runs from each other.
+    verified = record.get("cleanupVerified") or {}
+    if verified.get("kept"):
+        return 0
+    if not verified.get("clean"):
+        print(f"[stage6] CLEANUP INCOMPLETE: {verified}", file=sys.stderr)
+        return 1
+    findings = record.get("sweepFindings") or {}
+    if findings and findings.get("exit") not in (0, None):
+        print(f"[stage6] CLEANUP SWEEP DID NOT COMPLETE: {findings}", file=sys.stderr)
+        return 1
     return 0
 
 
