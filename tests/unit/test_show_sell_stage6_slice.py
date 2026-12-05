@@ -202,9 +202,9 @@ class TestPlanShape:
         prices = {name: entry["priceCents"] for name, entry in plan["catalog"]["products"].items()}
         pools: dict[str, int] = {}
         for sale in plan["sales"]:
-            pools[str(sale["event"])] = pools.get(str(sale["event"]), 0) + prices[str(sale["product"])] * int(
-                sale["quantity"]
-            )
+            # Immediate take-up and owed quantity both price into the pool at the sale's snapshot.
+            taken = int(sale["quantity"]) + int(sale.get("weOwe", 0))
+            pools[str(sale["event"])] = pools.get(str(sale["event"]), 0) + prices[str(sale["product"])] * taken
         for (event, _version), row in shares.items():
             assert sum(row.values()) == pools[event], f"{event} v{_version}: shares must add to the pool"
         first, second = shares[("cents", 1)], shares[("cents", 2)]
