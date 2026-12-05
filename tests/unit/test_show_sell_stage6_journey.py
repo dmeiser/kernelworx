@@ -13,6 +13,8 @@ import json
 from pathlib import Path
 from typing import Any
 
+import pytest
+
 from tests.e2e import show_sell_stage6_journey as journey
 from tests.e2e.utils import show_sell_stage3_support as stage3
 
@@ -108,3 +110,91 @@ def test_a_stop_is_recorded_before_it_is_raised(tmp_path: Path, monkeypatch: Any
     record = json.loads((tmp_path / "journey.json").read_text(encoding="utf-8"))
     assert record["stopped"].startswith("JourneyError")
     assert [step["step"] for step in record["steps"]] == ["unit"]
+
+
+class TestRunManifestBinding:
+    """What the walk accepts as proof of the deployment it is about to drive.
+
+    The manifest is the only document that ties a run to the env files it drives, so the binder's
+    refusals are the contract: an accepted manifest that skipped the env step, failed its smoke
+    request, or names no deployment would let a green walk mean nothing about any stack.
+    """
+
+    SHA = "1aaba6d3159f42f34f5a479f9375c3ee2d918881"
+
+    def _manifest(self, tmp_path: Path, **changes: Any) -> Path:
+        document: dict[str, Any] = {
+            "runId": "1796472486-0bde75",
+            "commitSha": self.SHA,
+            "deployRun": "46934244654",
+            "deploymentOutputs": {"site_url": "https://dev.kernelworx.app"},
+            "envFiles": {
+                "generate": {"argv": ["x.py", "--out", ".env", "--frontend-out", "frontend/.env"], "returncode": 0},
+                "check": {"argv": ["x.py", "--check", "--out", ".env"], "returncode": 0},
+            },
+            "smoke": {"ok": True, "app": {"status": 200}, "graphql": {"status": 401}},
+        }
+        document.update(changes)
+        path = tmp_path / "1796472486-0bde75.json"
+        path.write_text(json.dumps(document), encoding="utf-8")
+        return path
+
+    def _deployment(self, **changes: Any) -> dict[str, Any]:
+        identity: dict[str, Any] = {
+            "ok": True,
+            "headSha": self.SHA,
+            "runId": "46934244654",
+            "url": "https://github.com/dmeiser/kernelworx/actions/runs/46934244654",
+        }
+        identity.update(changes)
+        return identity
+
+    def test_a_manifest_that_pinned_both_env_files_and_the_deployment_is_adopted(self, tmp_path: Path) -> None:
+        bound = journey.bind_run_manifest(self._manifest(tmp_path), "https://dev.kernelworx.app", self._deployment())
+        assert bound["runId"] == "1796472486-0bde75"
+        assert set(bound["envFiles"]) == {"generate", "check"}
+
+    def test_a_rehearsal_manifest_generating_no_env_files_is_refused(self, tmp_path: Path) -> None:
+        path = self._manifest(tmp_path, envFiles={"skipped": True})
+        with pytest.raises(journey.JourneyError, match="generated no env files"):
+            journey.bind_run_manifest(path, "https://dev.kernelworx.app", self._deployment())
+
+    def test_a_manifest_without_the_check_pass_is_refused(self, tmp_path: Path) -> None:
+        path = self._manifest(tmp_path, envFiles={"generate": {"argv": ["--frontend-out", "x"], "returncode": 0}})
+        with pytest.raises(journey.JourneyError, match="not both present and green"):
+            journey.bind_run_manifest(path, "https://dev.kernelworx.app", self._deployment())
+
+    def test_a_manifest_that_generated_the_integration_file_only_is_refused(self, tmp_path: Path) -> None:
+        path = self._manifest(
+            tmp_path,
+            envFiles={
+                "generate": {"argv": ["--out", ".env"], "returncode": 0},
+                "check": {"argv": ["--out", ".env"], "returncode": 0},
+            },
+        )
+        with pytest.raises(journey.JourneyError, match="integration env file only"):
+            journey.bind_run_manifest(path, "https://dev.kernelworx.app", self._deployment())
+
+    def test_a_manifest_with_a_failed_smoke_request_is_refused(self, tmp_path: Path) -> None:
+        path = self._manifest(tmp_path, smoke={"ok": False})
+        with pytest.raises(journey.JourneyError, match="smoke request did not pass"):
+            journey.bind_run_manifest(path, "https://dev.kernelworx.app", self._deployment())
+
+    def test_a_manifest_naming_no_deployment_is_refused(self, tmp_path: Path) -> None:
+        path = self._manifest(tmp_path, commitSha="", deployRun=None)
+        with pytest.raises(journey.JourneyError, match="names no deployed commit or Deploy Dev run id"):
+            journey.bind_run_manifest(path, "https://dev.kernelworx.app", self._deployment())
+
+    def test_a_manifest_behind_the_served_commit_is_refused(self, tmp_path: Path) -> None:
+        path = self._manifest(tmp_path)
+        with pytest.raises(journey.JourneyError, match="is served from"):
+            journey.bind_run_manifest(
+                path,
+                "https://dev.kernelworx.app",
+                self._deployment(headSha="9999999999999999999999999999999999999999"),
+            )
+
+    def test_a_manifest_naming_a_different_deploy_run_is_refused(self, tmp_path: Path) -> None:
+        path = self._manifest(tmp_path)
+        with pytest.raises(journey.JourneyError, match="was published by run"):
+            journey.bind_run_manifest(path, "https://dev.kernelworx.app", self._deployment(runId="111111111"))

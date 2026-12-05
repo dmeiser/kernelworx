@@ -468,12 +468,27 @@ def run(args: argparse.Namespace) -> int:
         provenance=provenance,
         deploy_run=args.deploy_run,
     )
+    frontend_out = None if args.skip_env_generation else args.frontend_env
+    if frontend_out is not None and "cognito_domain" not in outputs:
+        # The frontend env file names the stack's hosted-UI domain.  The deployed bundle never carries
+        # that value — it is a stack output, not app configuration — so a capture taken from the running
+        # app cannot produce the file.  Generating the integration file alone used to be reported as a
+        # run with one env file; an acceptance run drives the deployed app through a browser, so the
+        # frontend file is not optional and the omission is a failed manifest.
+        manifest_note = (
+            f"the frontend env file {args.frontend_env} cannot be generated from the deployed app at "
+            f"{args.from_deployed_app}: "
+            f"the deployed bundle carries no cognito_domain. Capture the stack outputs instead — "
+            f"tofu -chdir=tofu/application/environments/dev output -json > outputs.json — and pass --outputs-json."
+        )
+        print(manifest_note)
+        return 1
     manifest["envFiles"] = (
         {"skipped": True}
         if args.skip_env_generation
         else generate_env_files(
             integration_out=args.integration_env,
-            frontend_out=args.frontend_env if outputs.get("cognito_domain") else None,
+            frontend_out=frontend_out,
             outputs_json=capture,
         )
     )
@@ -484,6 +499,9 @@ def run(args: argparse.Namespace) -> int:
     withheld_values = [outputs[name] for name in manifest["withheldOutputs"] if name in outputs]
     assert_manifest_secret_free(manifest, withheld_values)
     path = write_manifest(args.out, manifest)
+    # A manifest that skipped the env step proves nothing about the deployment it names: the env files
+    # are how a run's browser and its API are pinned to one stack.  --skip-env-generation stays available
+    # for a read-only rehearsal, and such a manifest says so and is never accepted by the walk.
     env_ok = manifest["envFiles"].get("skipped") or all(
         step["returncode"] == 0 for key, step in manifest["envFiles"].items()
     )
