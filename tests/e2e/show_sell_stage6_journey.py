@@ -2693,7 +2693,12 @@ class Journey:
             # cannot read, LEFT names the rows that survived this lane's tokens.
             classes = _classify_sweep(lines)
             census = self._residue_statements(classes["blocked"], census_counts)
-            unproven = [line for line in classes["blocked"] if _table_of_line(line) not in census]
+
+            def _enumerated(line: str) -> bool:
+                statement = census.get(_table_of_line(line)) or ""
+                return bool(statement) and not statement.startswith("unproven:")
+
+            unproven = [line for line in classes["blocked"] if not _enumerated(line)]
             verdict = stage2.sweep_verdict(
                 left=classes["left"],
                 failed=classes["failed"],
@@ -2713,6 +2718,12 @@ class Journey:
                 "report": lines[:20],
                 "blockedLines": blocked[:6],
                 "residueCensus": census,
+                # What each scoped read answered, failures included: a table left unproven has to say
+                # what was tried and what it got back.
+                "censusReads": census_counts,
+                # What each scoped read answered, including the reads that failed: an unproven table
+                # has to say why, or the next reader cannot tell a missing read from a refused one.
+                "censusReads": census_counts,
                 "unproven": unproven,
             }
             rows.append(
@@ -2868,7 +2879,10 @@ class Journey:
                 continue
             answered = counts.get(key)
             if isinstance(answered, dict):
-                continue  # the read failed: the table stays unproven, and the verdict says so
+                # The read exists and failed: the table stays unproven, and the record says which read
+                # and what it answered, so a missing read and a refused one are not the same mystery.
+                census[table] = f"unproven: {read} answered {answered.get('error')!r}"
+                continue
             census[table] = (
                 f"{answered} row(s) still answer this attempt's own ids through {read}; retained because "
                 "no shipped path removes them, enumerated here instead of reported as cleaned"
