@@ -2002,13 +2002,24 @@ class Journey:
         changes a balance without naming the event it belongs to can be credited to any transition in
         the ladder, which is exactly how a late reduction passes an oracle that only sums the product.
         """
-        payload = api.gql(
-            self.sessions.token("alex"),
-            _MOVEMENT_ROWS,
-            {"unitCampaignId": self._ids["unit-campaign"]},
-        )
-        rows = ((payload.get("inventoryMovements") or {}).get("items")) or []
-        return {str(row.get("movementId")): dict(row) for row in rows}
+        # A page is at most 100 rows and a ladder writes more than that, so the read follows the cursor
+        # to the end: a movement read that stops at page one silently drops the rows an oracle needs.
+        rows: dict[str, dict[str, Any]] = {}
+        cursor: str | None = None
+        for _ in range(20):
+            payload = api.gql(
+                self.sessions.token("alex"),
+                _MOVEMENT_ROWS,
+                {"unitCampaignId": self._ids["unit-campaign"], "cursor": cursor},
+            )
+            connection = payload.get("inventoryMovements") or {}
+            for row in connection.get("items") or []:
+                rows[str(row.get("movementId"))] = dict(row)
+            info = connection.get("pageInfo") or {}
+            if not info.get("hasNextPage"):
+                break
+            cursor = str(info.get("endCursor") or "") or None
+        return rows
 
     def _assert_finalization_reductions(
         self,
@@ -2612,6 +2623,7 @@ class Journey:
         token = self.sessions.token("alex")
         if not events or not self._ids.get("unit-campaign"):
             return {}
+        events_written = len(events)
         sales = sum(len(_sales(token, self._ids[ref])) for ref in events)
         finalizations = sum(len(_finalizations(token, self._ids[ref])) for ref in events)
         positions = len(self.positions())
@@ -2624,7 +2636,13 @@ class Journey:
                     {"showAndSellId": self._ids[ref], "finalizationId": str(version.get("finalizationId"))},
                 )
                 credits += len(((answered.get("showAndSellFinalizationCredits") or {}).get("items")) or [])
-        return {"sales": sales, "finalizations": finalizations, "positions": positions, "credits": credits}
+        return {
+            "sales": sales,
+            "finalizations": finalizations,
+            "positions": positions,
+            "credits": credits,
+            "show-and-sell": events_written,
+        }
 
     def _residue_statements(self, blocked_lines: Sequence[str], counts: Mapping[str, int]) -> dict[str, str]:
         """A scoped product read behind every table the sweep could not open.
@@ -3100,8 +3118,8 @@ def _signups(token: str, show_and_sell_id: str) -> list[dict[str, Any]]:
 _BUILTIN_METHOD_IDS = ("CASH", "CHECK", "OTHER")
 
 _MOVEMENT_ROWS = """
-query StageSixMovements($unitCampaignId: ID!) {
-  inventoryMovements(unitCampaignId: $unitCampaignId, page: {limit: 200}) {
+query StageSixMovements($unitCampaignId: ID!, $cursor: String) {
+  inventoryMovements(unitCampaignId: $unitCampaignId, page: {limit: 100, cursor: $cursor}) {
     items {
       movementId productId movementType kernelPhysicalDelta assignedDelta withScoutDelta
       soldPossessionDelta councilOnOrderDelta profileId showAndSellId saleId finalizationId reason
