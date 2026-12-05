@@ -1874,6 +1874,38 @@ class Journey:
             "weOwe.fulfilled", source=str(entry["source"]), openQtyBefore=obligation["openQty"], payload=payload
         )
 
+    def _open_event_panel(self, events: ShowSellEventPage, event_id: str, event_name: str) -> None:
+        """Open this event's panel from the list, and say what the list answered if it is not on it.
+
+        A Playwright timeout on the row's link reports the selector and nothing else: it cannot tell a
+        slow list from a list that filtered the event out, and the second is a product question. The
+        walk therefore re-navigates once, and on the second miss records the rows and notes the list
+        actually rendered before it stops.
+        """
+        for attempt in range(2):
+            events.goto_events(self._ids["unit"], self._ids["unit-campaign"])
+            try:
+                events.open_event(event_id)
+                events.open_tab("tab-finalization")
+                return
+            except PlaywrightTimeout:
+                if attempt == 0:
+                    continue
+                page = events.page
+                rows = [
+                    (node.get_attribute("data-testid") or "").removeprefix("event-row-")
+                    for node in page.locator("[data-testid^='event-row-']").all()
+                ]
+                page.screenshot(path=str(self.evidence / f"finalization-list-{event_name}.png"), full_page=True)
+                (self.evidence / f"finalization-list-{event_name}.html").write_text(page.content(), encoding="utf-8")
+                notes = (
+                    page.locator("[role='alert']").all_inner_texts() + page.locator("[role='status']").all_inner_texts()
+                )
+                raise JourneyError(
+                    f"the event list for {self._ids['unit-campaign']} never offered open-event-{event_id} "
+                    f"({event_name}); it renders {rows} and says {notes} at {page.url}"
+                ) from None
+
     def step_finalization(self) -> None:
         """Finalize, reopen and re-finalize through the event's own panel, keeping every version."""
         for state in self.plan["finalizationStates"]:
@@ -1882,9 +1914,7 @@ class Journey:
             event_id = self._ids[ref]
             page = self.sessions.page("alex")
             events = ShowSellEventPage(page)
-            events.goto_events(self._ids["unit"], self._ids["unit-campaign"])
-            events.open_event(event_id)
-            events.open_tab("tab-finalization")
+            self._open_event_panel(events, event_id, event_name)
             since = self.sessions.mark()
             observed = {"preview": _preview_of(events)}
             # Approval waits for the clock: the panel blocks it until the event has passed its own endAt,
@@ -1894,9 +1924,7 @@ class Journey:
             if str(self.event_detail(event_ref).get("status") or "") in ("SCHEDULED", "ACTIVE"):
                 closed_state, waited = self._wait_for_closed_event(event_ref)
                 self.record("finalization.wait", event=event_name, status=closed_state, reads=waited)
-                events.goto_events(self._ids["unit"], self._ids["unit-campaign"])
-                events.open_event(event_id)
-                events.open_tab("tab-finalization")
+                self._open_event_panel(events, event_id, event_name)
             for sequence, want in enumerate(state["sequence"], start=1):
                 # Every transition starts by re-mounting the panel: the correction walks over to the sales
                 # desk, the history tab swaps the card away, and a control read from a screen the walk has
@@ -1972,9 +2000,7 @@ class Journey:
                             reads=reads,
                             notes=notes,
                         )
-                        events.goto_events(self._ids["unit"], self._ids["unit-campaign"])
-                        events.open_event(event_id)
-                        events.open_tab("tab-finalization")
+                        self._open_event_panel(events, event_id, event_name)
                         chip = events.reopen()
                         reopened, reads = self._read_until(
                             lambda: str(self.event_detail(event_ref).get("status") or ""),
