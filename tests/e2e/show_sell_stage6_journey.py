@@ -1823,7 +1823,7 @@ class Journey:
             page.get_by_test_id(str(test_id)).fill(str(cents))
             typed[str(test_id)] = _as_int(page.get_by_test_id(str(test_id)).input_value())
         # The card keeps the answer as a draft until somebody says so, and the approval reads the saved
-        # draft: an unclicked Save leaves the cent unassigned and the panel says exactly that.
+        # draft: a Save button left alone leaves the cent unassigned and the panel says exactly that.
         save = page.get_by_test_id("save-rounding-draft")
         saved = False
         if save.count() > 0 and save.is_enabled():
