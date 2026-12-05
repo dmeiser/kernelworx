@@ -1496,6 +1496,11 @@ class Journey:
                     key: value for key, value in self.positions().get(product_id, {}).items() if key.endswith("Qty")
                 },
             )
+        if reserved > 0:
+            # The reservation is a write against the same row, so the version read before it is already
+            # stale — the fulfillment says so: 'This obligation changed since you read it.'  The version
+            # sent is the one the shelf now answers.
+            row = dict(self._we_owe_obligation(event_id, product_id)["rows"][0])
         payload = api.gql(
             self.sessions.token("alex"),
             _FULFILL_WE_OWE,
