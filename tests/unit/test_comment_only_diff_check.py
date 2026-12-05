@@ -127,12 +127,7 @@ def test_yaml_comment_only_diff_is_comment_only() -> None:
 
 
 def test_rename_mode_and_binary_sections_are_not_comment_only() -> None:
-    rename = (
-        "diff --git a/old.py b/new.py\n"
-        "similarity index 100%\n"
-        "rename from old.py\n"
-        "rename to new.py\n"
-    )
+    rename = "diff --git a/old.py b/new.py\nsimilarity index 100%\nrename from old.py\nrename to new.py\n"
     assert gate.assess(rename, labels=[], body="rename").ok
 
     binary = "diff --git a/x.png b/x.png\nBinary files a/x.png and b/x.png differ\n"

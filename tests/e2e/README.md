@@ -599,10 +599,17 @@ is run as a module —
 
 ```
 ```
+# Either the stack outputs…
 tofu -chdir=tofu/application/environments/dev output -json > test-results/stage6-run/outputs.json
+# …or, without stack state access, the deployed app plus the pool's hosted-UI host, named with its
+# source (the manifest module itself reads no AWS, so the value is supplied, never guessed):
+domain=$(uv run python -c "import boto3; print(boto3.client('cognito-idp', region_name='us-east-1')
+  .describe_user_pool(UserPoolId='us-east-1_sDiuCOarb')['UserPool']['Domain'])")
 uv run python -m tests.e2e.show_sell_stage6_run_manifest \
   --sha "$(git rev-parse origin/dev)" --deploy-run <green Deploy Dev run id for that sha> \
-  --outputs-json test-results/stage6-run/outputs.json \
+  --from-deployed-app https://dev.kernelworx.app --cognito-domain "$domain" \
+  --cognito-domain-source "cognito-idp:describe_user_pool(us-east-1_sDiuCOarb)" \
+  # (in place of --outputs-json) \
   --out test-results/stage6-run \
   --integration-env test-results/stage6-run/.env.integration \
   --frontend-env test-results/stage6-run/.env.frontend

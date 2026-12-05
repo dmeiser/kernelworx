@@ -434,6 +434,17 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     source = parser.add_mutually_exclusive_group(required=True)
     source.add_argument("--outputs-json", type=Path, default=None, help="a captured `tofu output -json` document")
     source.add_argument("--from-deployed-app", default=None, help="capture the public app config from this origin")
+    parser.add_argument(
+        "--cognito-domain",
+        default=None,
+        help="the stack's Cognito hosted-UI host, for the frontend env file; this module never reads AWS, "
+        "so a bundle capture cannot supply it and the operator names it here",
+    )
+    parser.add_argument(
+        "--cognito-domain-source",
+        default=None,
+        help="where --cognito-domain came from, recorded verbatim in the manifest's provenance",
+    )
     parser.add_argument("--out", type=Path, default=Path("../lane-records"), help="where to write the manifest")
     parser.add_argument("--integration-env", default=".env", help="integration env file to generate")
     parser.add_argument("--frontend-env", default="frontend/.env", help="frontend env file to generate")
@@ -458,8 +469,14 @@ def run(args: argparse.Namespace) -> int:
         provenance = CAPTURED_TOFU_PROVENANCE
     else:
         outputs = capture_deployed_app_config(args.from_deployed_app)
-        capture = write_outputs_capture(args.out, run_id, outputs)
         provenance = DEPLOYED_APP_PROVENANCE
+        if "cognito_domain" not in outputs and args.cognito_domain:
+            # The bundle is a same-origin build and carries no hosted-UI host, so the operator names it —
+            # and names where the value came from, because a login host guessed into an env file pins the
+            # run to a deployment that may not be the one under test.
+            outputs["cognito_domain"] = args.cognito_domain
+            provenance = f"{provenance} + {args.cognito_domain_source or 'operator-supplied, source unstated'}"
+        capture = write_outputs_capture(args.out, run_id, outputs)
     manifest = build_manifest(
         run_id=run_id,
         commit_sha=args.sha,
@@ -477,9 +494,10 @@ def run(args: argparse.Namespace) -> int:
         # frontend file is not optional and the omission is a failed manifest.
         manifest_note = (
             f"the frontend env file {args.frontend_env} cannot be generated from the deployed app at "
-            f"{args.from_deployed_app}: "
-            f"the deployed bundle carries no cognito_domain. Capture the stack outputs instead — "
-            f"tofu -chdir=tofu/application/environments/dev output -json > outputs.json — and pass --outputs-json."
+            f"{args.from_deployed_app}: the served bundle is a same-origin build and carries no "
+            f"cognito_domain. Name the host instead — pass --cognito-domain <host> together with "
+            f"--cognito-domain-source <where it came from> — or capture the stack outputs "
+            f"(tofu -chdir=tofu/application/environments/dev output -json > outputs.json) and pass --outputs-json."
         )
         print(manifest_note)
         return 1
