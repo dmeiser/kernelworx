@@ -2537,6 +2537,10 @@ class Journey:
         # ("catalogs are preserved" on account deletion).  The product's own soft-delete is the path.
         rows.append(stage2.run_cleanup_step("CATALOG-TEARDOWN-01", self._delete_catalog))
         before = self._canary()
+        # The scoped reads that stand in for the unreadable tables have to be taken while the rows they
+        # name still exist: the sweep deletes the Unit Campaign those reads are keyed by, and a census
+        # taken afterwards answers "Unit Campaign not found" instead of naming the residue.
+        census_counts = self._census_counts()
         tokens = [] if self.keep else self._sweep_tokens()
         findings: dict[str, Any] = {}
         if tokens:
@@ -2545,7 +2549,7 @@ class Journey:
             # identical to a run that removed everything: BLOCKED names the tables the fixture identity
             # cannot read, LEFT names the rows that survived this lane's tokens.
             classes = _classify_sweep(lines)
-            census = self._residue_census(classes["blocked"])
+            census = self._residue_statements(classes["blocked"], census_counts)
             unproven = [line for line in classes["blocked"] if _table_of_line(line) not in census]
             verdict = stage2.sweep_verdict(
                 left=classes["left"],
@@ -2602,19 +2606,15 @@ class Journey:
         except Exception as exc:  # noqa: BLE001 - a refused delete is a failed step, never an observation
             raise stage2.CleanupBlocked(f"deleteCatalog refused for {catalog_id}: {str(exc)[:160]}") from exc
 
-    def _residue_census(self, blocked_lines: Sequence[str]) -> dict[str, str]:
-        """A scoped product read behind every table the sweep could not open.
-
-        The cleanup amendment accepts residue that is enumerated and attributed, and refuses residue
-        that is simply unread ("nothing may be reported as cleaned that a re-read still answers").
-        These are reads the product itself gives for this attempt's own ids, taken after the sweep; a
-        blocked table with no read behind it stays unproven and keeps the run from calling itself clean.
-        """
+    def _census_counts(self) -> dict[str, int]:
+        """What the campaign's own reads answer for this attempt, taken before anything is removed."""
         events = [str(spec["ref"]) for spec in self.plan["events"].values() if str(spec["ref"]) in self._ids]
         token = self.sessions.token("alex")
+        if not events or not self._ids.get("unit-campaign"):
+            return {}
         sales = sum(len(_sales(token, self._ids[ref])) for ref in events)
         finalizations = sum(len(_finalizations(token, self._ids[ref])) for ref in events)
-        positions = len(self.positions()) if self._ids.get("unit-campaign") else 0
+        positions = len(self.positions())
         credits = 0
         for ref in events:
             for version in _finalizations(token, self._ids[ref]):
@@ -2624,12 +2624,28 @@ class Journey:
                     {"showAndSellId": self._ids[ref], "finalizationId": str(version.get("finalizationId"))},
                 )
                 credits += len(((answered.get("showAndSellFinalizationCredits") or {}).get("items")) or [])
+        return {"sales": sales, "finalizations": finalizations, "positions": positions, "credits": credits}
+
+    def _residue_statements(self, blocked_lines: Sequence[str], counts: Mapping[str, int]) -> dict[str, str]:
+        """A scoped product read behind every table the sweep could not open.
+
+        The cleanup amendment accepts residue that is enumerated and attributed, and refuses residue
+        that is simply unread ("nothing may be reported as cleaned that a re-read still answers").
+        These are the reads the product itself gives for this attempt's own ids; a blocked table with no
+        read behind it stays unproven and keeps the run from calling itself clean.
+        """
         families = {
-            "inventory": (positions, "inventoryPositions(unitCampaignId) for this attempt's Unit Campaign"),
-            "orders": (sales, "showAndSellSales(showAndSellId) for each of this attempt's events"),
-            "fulfillment": (finalizations, "showAndSellFinalizations(showAndSellId) for each of this attempt's events"),
+            "inventory": (
+                counts.get("positions", 0),
+                "inventoryPositions(unitCampaignId) for this attempt's Unit Campaign",
+            ),
+            "orders": (counts.get("sales", 0), "showAndSellSales(showAndSellId) for each of this attempt's events"),
+            "fulfillment": (
+                counts.get("finalizations", 0),
+                "showAndSellFinalizations(showAndSellId) for each of this attempt's events",
+            ),
             "credit": (
-                credits,
+                counts.get("credits", 0),
                 "showAndSellFinalizationCredits(showAndSellId, finalizationId) for every "
                 "finalization version this attempt wrote",
             ),
@@ -2843,8 +2859,20 @@ class Journey:
 
     def _finish(self) -> dict[str, Any]:
         owed = self._owed_cleanup()
-        cleanup = self.teardown()
-        verification = self._verify_cleanup()
+        try:
+            cleanup = self.teardown()
+        except Exception as exc:  # noqa: BLE001 - a teardown that dies mid-flight is evidence, not a lost run
+            cleanup = {
+                "cleanupRows": [],
+                "teardownError": f"{type(exc).__name__}: {str(exc)[:400]}",
+                "sweepTokens": [],
+                "sweepFindings": {"verdict": stage2.CLEANUP_FAILED, "reason": "the teardown itself raised"},
+                "canary": {},
+            }
+        try:
+            verification = self._verify_cleanup()
+        except Exception as exc:  # noqa: BLE001 - the record is written so the failure can be read
+            verification = {"clean": False, "verifyError": f"{type(exc).__name__}: {str(exc)[:400]}"}
         record = {
             "runId": self.clock.run_id,
             "scenarioId": self.clock.scenario_id,
