@@ -1065,7 +1065,7 @@ class Journey:
         wrong_assigned = {
             pid: (_as_int((positions_after_allocations.get(pid) or {}).get("assignedKernelQty")), want)
             for pid, want in want_assigned.items()
-            if _as_int((positions_after_allocations.get(pid) or {}).get("assignedKernelQty")) != want
+            if _as_int((positions_after_allocations.get(pid) or {}).get("assignedOpenQty")) != want
         }
         if wrong_assigned:
             raise JourneyError(
@@ -1893,6 +1893,18 @@ class Journey:
                         )
                     reduce_rows_before = self._movement_rows()
                     reduce_positions_before = self.positions()
+                    # The event-level shares have to be read before the approval too: the plan's numbers
+                    # are one event's boxes, and the only way to know the approval moved them is to have
+                    # seen them standing where they were.
+                    reduce_assigned_before = {
+                        str(item["event"]): _assigned_by_event(
+                            self.sessions.token("alex"),
+                            self._ids["unit-campaign"],
+                            self._ids[str(self.plan["events"][str(item["event"])]["ref"])],
+                        )
+                        for item in self.plan.get("reductions", [])
+                        if str(item["sharesWith"]) == event_name and int(item["sequence"]) == sequence
+                    }
                     events.finalize()
                 elif want == "REOPENED":
                     events.reopen()
@@ -1905,7 +1917,7 @@ class Journey:
                 # the version that stands; re-finalizing supersedes it and appends the next one.
                 if want == "FINALIZED":
                     self._assert_finalization_reductions(
-                        event_name, sequence, reduce_rows_before, reduce_positions_before
+                        event_name, sequence, reduce_rows_before, reduce_positions_before, reduce_assigned_before
                     )
                 want_status = _STORED_STATE[want]
                 rows, _ = self._read_until(
@@ -2027,6 +2039,7 @@ class Journey:
         sequence: int,
         movements_before: dict[str, dict[str, Any]],
         positions_before: dict[str, dict[str, Any]],
+        assigned_before: Mapping[str, Mapping[str, int]],
     ) -> None:
         """What the approval just wrote, read against what the plan says it had to write."""
         fresh = [row for row in self._movement_rows().values() if str(row.get("movementId")) not in movements_before]
@@ -2046,8 +2059,10 @@ class Journey:
                     f"name the other event whose stock it freed, never the event being finalized"
                 )
             product_id = str(row.get("productId"))
-            moved = _as_int((positions_after.get(product_id) or {}).get("assignedKernelQty")) - _as_int(
-                (positions_before.get(product_id) or {}).get("assignedKernelQty")
+            # assignedOpenQty is the campaign's box: the sum over every event's reservation.  An event's
+            # own share is a separate read, and the plan's numbers are per event.
+            moved = _as_int((positions_after.get(product_id) or {}).get("assignedOpenQty")) - _as_int(
+                (positions_before.get(product_id) or {}).get("assignedOpenQty")
             )
             if moved != _as_int(row.get("assignedDelta")):
                 raise JourneyError(
@@ -2075,8 +2090,10 @@ class Journey:
                     f"(fresh rows: {[(r.get('movementType'), r.get('showAndSellId'), r.get('assignedDelta')) for r in fresh]})"
                 )
             before, after = int(item["before"]), int(item["after"])
-            got_before = _as_int((positions_before.get(product_id) or {}).get("assignedKernelQty"))
-            got_after = _as_int((positions_after.get(product_id) or {}).get("assignedKernelQty"))
+            got_before = _as_int((assigned_before.get(str(item["event"])) or {}).get(product_id))
+            got_after = _assigned_by_event(self.sessions.token("alex"), self._ids["unit-campaign"], target_id).get(
+                product_id, 0
+            )
             if (got_before, got_after) != (before, after):
                 raise JourneyError(
                     f"{item['event']}'s {item['product']} assignment at the {event_name} approval read "
