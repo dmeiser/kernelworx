@@ -2694,11 +2694,9 @@ class Journey:
             classes = _classify_sweep(lines)
             census = self._residue_statements(classes["blocked"], census_counts)
 
-            def _enumerated(line: str) -> bool:
-                statement = census.get(_table_of_line(line)) or ""
-                return bool(statement) and not statement.startswith("unproven:")
-
-            unproven = [line for line in classes["blocked"] if not _enumerated(line)]
+            unproven = [
+                line for line in classes["blocked"] if not _enumerated_statement(census.get(_table_of_line(line)))
+            ]
             verdict = stage2.sweep_verdict(
                 left=classes["left"],
                 failed=classes["failed"],
@@ -2719,10 +2717,8 @@ class Journey:
                 "blockedLines": blocked[:6],
                 "residueCensus": census,
                 # What each scoped read answered, failures included: a table left unproven has to say
-                # what was tried and what it got back.
-                "censusReads": census_counts,
-                # What each scoped read answered, including the reads that failed: an unproven table
-                # has to say why, or the next reader cannot tell a missing read from a refused one.
+                # what was tried and what it got back, or a missing read and a refused one are the same
+                # mystery to whoever reads this next.
                 "censusReads": census_counts,
                 "unproven": unproven,
             }
@@ -3144,6 +3140,17 @@ def _canary_drift(before: Mapping[str, Any], after: Mapping[str, Any]) -> dict[s
         drift[f"{kind}Added"] = sorted(set(got) - set(wanted))
         drift[f"{kind}Renamed"] = sorted(key for key in set(wanted) & set(got) if wanted[key] != got[key])
     return drift
+
+
+def _enumerated_statement(statement: str | None) -> bool:
+    """Whether a census entry closes a blocked table: only a count of rows that still answer.
+
+    A statement that the read itself failed names what was tried, which is worth recording, but it does
+    not prove the table holds nothing for this attempt — so the table stays unproven and the verdict
+    keeps the run from calling itself clean.
+    """
+    text = statement or ""
+    return bool(text) and not text.startswith("unproven:")
 
 
 def _table_of_line(blocked_line: str) -> str:
