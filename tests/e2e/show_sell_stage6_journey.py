@@ -36,7 +36,7 @@ import re
 import secrets
 import sys
 import time
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Any
 from zoneinfo import ZoneInfo
@@ -2176,12 +2176,24 @@ class Journey:
             # The sweep's own words are the evidence.  Counts alone let a run that removed nothing look
             # identical to a run that removed everything: BLOCKED names the tables the fixture identity
             # cannot read, LEFT names the rows that survived this lane's tokens.
+            classes = _classify_sweep(lines)
+            verdict = stage2.sweep_verdict(
+                left=classes["left"],
+                failed=classes["failed"],
+                unknown=classes["unknown"],
+                history=classes["history"],
+                blocked=classes["blocked"],
+                exit_code=code,
+            )
             findings = {
                 "exit": code,
-                "blocked": blocked[:6],
-                "left": [line for line in lines if "LEFT" in line][:10],
-                "kept": [line for line in lines if "kept" in line][:10],
-                "reportLines": len(lines),
+                "verdict": verdict,
+                "classes": {name: rows[:8] for name, rows in classes.items()},
+                "counts": {name: len(rows) for name, rows in classes.items()},
+                # The report verbatim, not its shape: the first lines of a refused sweep say which
+                # token the sweeper refused, and a count cannot say that.
+                "report": lines[:20],
+                "blockedLines": blocked[:6],
             }
             rows.append(
                 stage2.cleanup_row(
@@ -2421,6 +2433,29 @@ def _datetime_local(iso_utc: str, zone: str = UNIT_TIMEZONE) -> str:
 
 
 ALL_TEST_IDS_JS = "() => [...document.querySelectorAll('[data-testid]')].map(el => el.getAttribute('data-testid'))"
+
+
+def _classify_sweep(lines: Sequence[str]) -> dict[str, list[str]]:
+    """Split a sweeper report into the classes the shared cleanup verdict judges.
+
+    The same bucket names the stage 2/3 lanes use, so a Stage 6 residue and a Stage 3 residue mean the
+    same thing to whoever reads the record.
+    """
+    classes: dict[str, list[str]] = {"left": [], "failed": [], "unknown": [], "history": [], "kept": [], "blocked": []}
+    for line in lines:
+        text = line.strip()
+        for word, bucket in (
+            ("LEFT", "left"),
+            ("FAILED", "failed"),
+            ("UNKNOWN", "unknown"),
+            ("HISTORY", "history"),
+            ("kept", "kept"),
+            ("BLOCKED", "blocked"),
+        ):
+            if text.startswith(word):
+                classes[bucket].append(text)
+                break
+    return classes
 
 
 def _owned_units(token: str) -> list[dict[str, Any]]:
@@ -2768,8 +2803,14 @@ def main(argv: list[str] | None = None) -> int:
         print(f"[stage6] CLEANUP INCOMPLETE: {verified}", file=sys.stderr)
         return 1
     findings = record.get("sweepFindings") or {}
-    if findings and findings.get("exit") not in (0, None):
-        print(f"[stage6] CLEANUP SWEEP DID NOT COMPLETE: {findings}", file=sys.stderr)
+    verdict = str(findings.get("verdict") or "")
+    if findings and verdict not in (stage2.CLEANUP_OBSERVED, ""):
+        # The amendment decides which residues a lane may leave standing; anything else is a run that
+        # ended with its own rows on the stack.
+        print(
+            f"[stage6] CLEANUP VERDICT {verdict}: {json.dumps(findings.get('counts') or findings, default=str)[:500]}",
+            file=sys.stderr,
+        )
         return 1
     return 0
 
