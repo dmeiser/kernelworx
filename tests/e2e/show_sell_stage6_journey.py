@@ -3031,10 +3031,13 @@ class Journey:
         # "The signup changed since you read it. Re-read it and retry with the version the read
         # answered."  That is what this does.  Reusing the attempt's own idempotency key is safe: a
         # refused mutation wrote nothing, so the retry is the same write, not a second one.
-        last_error = ""
+        errors: list[str] = []
         for _ in range(4):
+            # The version is read through the Unit Admin's signup read — the same read the ladder used
+            # to count these rows.  Ask the Scout for it and the read answers the outsider's sentence,
+            # "Unit not found", and the cleanup row reports that instead of the refusal it is retrying.
             current = next(
-                (r for r in _signups(self.sessions.token("morgan"), event_id) if str(r.get("profileId")) == profile_id),
+                (r for r in _signups(self.sessions.token("alex"), event_id) if str(r.get("profileId")) == profile_id),
                 None,
             )
             if current is None:
@@ -3055,9 +3058,12 @@ class Journey:
                 )
                 return "cancelled"
             except api.GraphQLError as exc:
-                last_error = str(exc)
+                # Every attempt is kept, oldest first: a retry with a re-read version is a different
+                # mutation, and the answer that explains the row is the first one, not the replay's.
+                errors.append(f"attempt {len(errors) + 1}: {exc}")
         raise JourneyError(
-            f"the signup of {scout} on {event_id} would not cancel after re-reading its version each time: {last_error}"
+            f"the signup of {scout} on {event_id} would not cancel, re-reading its version each time: "
+            + " | ".join(errors)
         )
 
     def _delete_slots(self, event_ref: str) -> str:
