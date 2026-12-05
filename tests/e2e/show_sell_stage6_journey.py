@@ -1622,6 +1622,9 @@ class Journey:
                     f"with the owed product held wholly off the shelf, RPT-09's 'never subtracted' claim "
                     f"could not fail. The custody this slice issued: {self._custody_key('toffee', 'avery')}"
                 )
+            readings.append(observed)
+        # Judged over the whole ladder, not inside it: a stage of the ladder has not seen the on-order
+        # figure yet, and a claim about all three readings cannot be settled by the first one.
         if not on_order["ok"]:
             # Not a faked pass and not a silent skip: the product's own refusal, in its words.
             self.record("needs.onOrderRefused", product=name, refused=on_order["detail"])
@@ -1630,8 +1633,7 @@ class Journey:
                 f"the Council put {on_order['quantity']} of {name} on order and no Needs read ever sees a "
                 f"non-zero councilOnOrderQty: {on_order['detail']}; readings {readings}"
             )
-            readings.append(observed)
-        self.record("needs.ladder", readings=readings)
+        self.record("needs.ladder", readings=readings, onOrder=on_order["detail"])
 
     def _we_owe_obligation(self, event_id: str, product_id: str) -> dict[str, Any]:
         """The owed rows this event wrote for one product, with the open quantity computed from the record."""
