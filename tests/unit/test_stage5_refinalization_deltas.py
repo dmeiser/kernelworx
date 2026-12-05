@@ -277,9 +277,8 @@ def test_an_unchanged_re_approval_adds_no_movement_row_and_never_rewrites_the_ba
     assert allocation_of(event_id, lane.product_a) == allocation_after_v1
 
     # Both versions state the same settlement, and neither claims a stock move it did not make.
-    lines_first, lines_second = (
-        _line_numbers(event_id, first["finalization"]),
-        _line_numbers(event_id, second["finalization"]),
+    lines_first, lines_second = _line_numbers(event_id, first["finalization"]), _line_numbers(
+        event_id, second["finalization"]
     )
     assert lines_first == lines_second == {"popcorn-a": (4, 2, 2, 0, -2)}, (lines_first, lines_second)
     for finalization in (first["finalization"], second["finalization"]):
@@ -359,7 +358,9 @@ def test_a_voided_sale_and_an_added_sale_move_the_shelf_by_the_difference_and_no
     assert _adjustments(delta_world, lane) == [("popcorn-a", 1, -1, 0)], _ledger(delta_world, lane)
     balance_after_v2 = _balance(delta_world, lane, lane.product_a)
     assert balance_after_v2["physical"] == 3, balance_after_v2
-    assert balance_after_v2["version"] == balance_after_v1["version"] + 1, "the difference is one balance write"
+    assert balance_after_v2["version"] == balance_after_v1["version"] + 1, (
+        "the difference is one balance write"
+    )
     assert allocation_of(event_id, lane.product_a) == {"allocatedQty": 6, "soldQty": 3, "releasedQty": 3}
 
     # The retired version's line still reads four boxes; the new one reads three. The baseline

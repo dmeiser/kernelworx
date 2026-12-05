@@ -124,7 +124,8 @@ def test_payment_validation_precedes_the_cap_bound_write() -> None:
     )
     write_src = CREATE_PUBLIC_ORDER_JS.read_text()
     assert "ADD #publicOrderCount :one" in write_src, (
-        "the cap ADD must live in the write's TransactWriteItems now that the increment step is folded (ARCH-1)"
+        "the cap ADD must live in the write's TransactWriteItems now that the "
+        "increment step is folded (ARCH-1)"
     )
 
 
@@ -133,5 +134,6 @@ def test_cap_bound_guards_the_order_write() -> None:
     refuses when the bound is reached, atomically with the order row."""
     write_src = CREATE_PUBLIC_ORDER_JS.read_text()
     assert "#publicOrderCount < :cap" in write_src, (
-        "the write's UpdateItem condition must carry the cap bound now that the increment step is folded (ARCH-1)"
+        "the write's UpdateItem condition must carry the cap bound now that the "
+        "increment step is folded (ARCH-1)"
     )

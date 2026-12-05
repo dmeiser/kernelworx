@@ -220,9 +220,7 @@ def _garage_lane(lane: FinalizationLane, world: Dict[str, Any]) -> Dict[str, Any
     event_id = create_past_event(lane, label="garage", start_step=-300, end_step=-240)
     receive_stock(lane, product_a=5)
     assign(event_id, {lane.product_a: 5}, lane=lane, label="garage-assign")
-    arrange_confirmed_work(
-        event_id, {scout: 60 for scout in TRIO}, lane=lane, label="garage", start_step=-300, end_step=-240
-    )
+    arrange_confirmed_work(event_id, {scout: 60 for scout in TRIO}, lane=lane, label="garage", start_step=-300, end_step=-240)
     sell(event_id, [(lane.product_a, 5, 0)], lane=lane, label="garage-sale", buyer="Wren Caller", sale_at_step=-270)
     # The payment name is frozen with the version: the row carries the name the sale was taken
     # under, which is a fact the version owns, not a pointer it re-reads.
@@ -245,7 +243,9 @@ def _empty_version_lane(lane: FinalizationLane, world: Dict[str, Any]) -> str:
     receive_stock(lane, product_b=2)
     event_id = create_past_event(lane, label="no-sale", start_step=-180, end_step=-120)
     assign(event_id, {lane.product_b: 1}, lane=lane, label="no-sale-assign")
-    arrange_confirmed_work(event_id, {SCOUT_C: 60}, lane=lane, label="no-sale", start_step=-180, end_step=-120)
+    arrange_confirmed_work(
+        event_id, {SCOUT_C: 60}, lane=lane, label="no-sale", start_step=-180, end_step=-120
+    )
     approve(event_id, lane=lane, returns=[(lane.product_b, 1)], actual_cash_cents=0, label="no-sale-approve")
     return event_id
 
@@ -307,15 +307,10 @@ def test_each_endpoint_answers_the_way_its_description_promises(endpoint_world: 
     page_one = _ok(_call("showAndSellFinalizations", ADMIN, showAndSellId=event_id, page={"limit": 1}))
     assert len(_rows(page_one)) == 1 and page_one["pageInfo"]["hasNextPage"] is True
     cursor = str(page_one["pageInfo"]["endCursor"])
-    page_two = _ok(
-        _call("showAndSellFinalizations", ADMIN, showAndSellId=event_id, page={"limit": 1, "cursor": cursor})
-    )
+    page_two = _ok(_call("showAndSellFinalizations", ADMIN, showAndSellId=event_id, page={"limit": 1, "cursor": cursor}))
     assert [row["finalizationId"] for row in _rows(page_two)] == [second], page_two
     assert page_two["pageInfo"]["hasNextPage"] is False
-    _refused(
-        _call("showAndSellFinalizations", ADMIN, showAndSellId=never, page={"limit": 1, "cursor": cursor}),
-        "INVALID_INPUT",
-    )
+    _refused(_call("showAndSellFinalizations", ADMIN, showAndSellId=never, page={"limit": 1, "cursor": cursor}), "INVALID_INPUT")
 
     # --- detail: the full record, and null for an id that names nothing on this event
     detail = _ok(_call("showAndSellFinalization", ADMIN, showAndSellId=event_id, finalizationId=second))
@@ -346,9 +341,7 @@ def test_each_endpoint_answers_the_way_its_description_promises(endpoint_world: 
 
     # The payment method was renamed before this version was approved, and the row still answers
     # the name the sale carried at the moment of the sale.
-    sale_snapshots = _rows(
-        _ok(_call("showAndSellFinalizationSaleSnapshots", ADMIN, showAndSellId=event_id, finalizationId=first))
-    )
+    sale_snapshots = _rows(_ok(_call("showAndSellFinalizationSaleSnapshots", ADMIN, showAndSellId=event_id, finalizationId=first)))
     assert len(sale_snapshots) == 1, sale_snapshots
     frozen = sale_snapshots[0]["paymentMethodSnapshot"]
     assert str(frozen["displayName"]) == "Cash" and str(frozen["methodCode"]) == "CASH", sale_snapshots[0]
@@ -363,19 +356,12 @@ def test_each_endpoint_answers_the_way_its_description_promises(endpoint_world: 
                 int(row[fm.AMOUNT_CENTS_ATTRIBUTE]),
                 str(row[fm.STATUS_ATTRIBUTE]),
             )
-            for row in _rows(
-                _ok(_call("showAndSellFinalizationCredits", ADMIN, showAndSellId=event_id, finalizationId=version))
-            )
+            for row in _rows(_ok(_call("showAndSellFinalizationCredits", ADMIN, showAndSellId=event_id, finalizationId=version)))
         }
         for version in (first, second)
     }
     assert credits_by_version[first][str(_profile(SCOUT_B)["profileId"])] == (3333, 1, 3334, "SUPERSEDED")
-    assert credits_by_version[second][str(_profile(SCOUT_A)["profileId"])] == (
-        3333,
-        1,
-        3334,
-        fm.ALLOCATION_STATUS_APPROVED,
-    )
+    assert credits_by_version[second][str(_profile(SCOUT_A)["profileId"])] == (3333, 1, 3334, fm.ALLOCATION_STATUS_APPROVED)
     for version in (first, second):
         assert sum(row[2] for row in credits_by_version[version].values()) == 10000, version
 
@@ -407,11 +393,7 @@ def test_each_endpoint_answers_the_way_its_description_promises(endpoint_world: 
     )
     rows = _rows(devon)
     assert {str(row[fm.PROFILE_ID_ATTRIBUTE]) for row in rows} == {str(_profile(SCOUT_A)["profileId"])}, rows
-    assert {str(row["creditState"]) for row in rows} <= {
-        fm.ALLOCATION_STATUS_APPROVED,
-        "SUPERSEDED",
-        fm.ALLOCATION_STATUS_SUSPENDED,
-    }, rows
+    assert {str(row["creditState"]) for row in rows} <= {fm.ALLOCATION_STATUS_APPROVED, "SUPERSEDED", fm.ALLOCATION_STATUS_SUSPENDED}, rows
     for row in rows:
         forbidden = [key for key in FORBIDDEN_ON_PARTICIPANT_SURFACE if key in row]
         assert not forbidden, (forbidden, row)
@@ -446,10 +428,7 @@ def test_each_endpoint_answers_the_way_its_description_promises(endpoint_world: 
     # The preview answers the floor of each share and the cents the floor left over, and the two
     # add back up to the pool. A participant sees one of those base figures, never the picture.
     assert [int(row["baseAmountCents"]) for row in preview["baseAllocations"]] == [3333, 3333, 3333], preview
-    assert (
-        sum(int(row["baseAmountCents"]) for row in preview["baseAllocations"]) + int(preview["unassignedCents"])
-        == 10000
-    )
+    assert sum(int(row["baseAmountCents"]) for row in preview["baseAllocations"]) + int(preview["unassignedCents"]) == 10000
     assert [int(row["pendingAmountCents"]) for row in _rows(pending_now)] == [3333], pending_now
 
     # --- the rounding draft: a draft while reopened, refused once the event is finalized again
@@ -466,27 +445,17 @@ def test_each_endpoint_answers_the_way_its_description_promises(endpoint_world: 
     )
     # The draft answer is the pending picture with the draft applied: the drafted Scout's share
     # carries the cent, and the preview reads the same picture afterwards.
-    drafted_by = {
-        str(row["profileId"]): (int(row["roundingCreditCents"]), int(row["amountCents"]))
-        for row in drafted["baseAllocations"]
-    }
+    drafted_by = {str(row["profileId"]): (int(row["roundingCreditCents"]), int(row["amountCents"])) for row in drafted["baseAllocations"]}
     assert drafted_by[str(_profile(SCOUT_C)["profileId"])] == (1, 3334), drafted_by
     assert int(drafted["wholePoolCents"]) == 10000 and len(drafted["baseAllocations"]) == 3, drafted
     third = approve(
-        event_id,
-        lane=lane,
-        returns=[(lane.product_a, 0)],
-        actual_cash_cents=10000,
-        rounding=[(SCOUT_C, 1)],
-        label="v3-from-draft",
+        event_id, lane=lane, returns=[(lane.product_a, 0)], actual_cash_cents=10000, rounding=[(SCOUT_C, 1)], label="v3-from-draft"
     )
     # The cent the approval rounds with is the one the Kernel drafted.
     third_id = str(third["finalization"][fm.FINALIZATION_ID_ATTRIBUTE])
     drafted_credits = {
         str(row[fm.PROFILE_ID_ATTRIBUTE]): int(row[fm.ROUNDING_CREDIT_CENTS_ATTRIBUTE])
-        for row in _rows(
-            _ok(_call("showAndSellFinalizationCredits", ADMIN, showAndSellId=event_id, finalizationId=third_id))
-        )
+        for row in _rows(_ok(_call("showAndSellFinalizationCredits", ADMIN, showAndSellId=event_id, finalizationId=third_id)))
     }
     assert drafted_credits[str(_profile(SCOUT_C)["profileId"])] == 1, drafted_credits
     assert sum(drafted_credits.values()) == 1, drafted_credits
@@ -574,7 +543,10 @@ def _latest(event_id: str) -> str:
 def _balance_totals(lane: FinalizationLane) -> Dict[str, int]:
     from tests.unit.show_sell_stage5_fixtures import campaign_balances
 
-    return {product: sum(values.values()) for product, values in campaign_balances(lane.lane_campaign).items()}
+    return {
+        product: sum(values.values())
+        for product, values in campaign_balances(lane.lane_campaign).items()
+    }
 
 
 # --- The reads reconcile to each other -----------------------------------------
@@ -592,20 +564,16 @@ def test_the_projection_reads_all_answer_the_same_cents(endpoint_world: Dict[str
     garage = _garage_lane(lane, endpoint_world)
     event_id, second = garage["event"], garage["second"]
 
-    raw = _rows(
-        _ok(_call("unitCampaignCreditAllocations", ADMIN, unitCampaignId=lane.lane_campaign, status="APPROVED"))
-    )
+    raw = _rows(_ok(_call("unitCampaignCreditAllocations", ADMIN, unitCampaignId=lane.lane_campaign, status="APPROVED")))
     per_scout_from_rows: Dict[str, int] = {}
     for row in raw:
         if str(row[fm.SHOW_AND_SELL_ID_ATTRIBUTE]) != event_id:
             continue
-        per_scout_from_rows[str(row[fm.PROFILE_ID_ATTRIBUTE])] = per_scout_from_rows.get(
-            str(row[fm.PROFILE_ID_ATTRIBUTE]), 0
-        ) + int(row[fm.AMOUNT_CENTS_ATTRIBUTE])
+        per_scout_from_rows[str(row[fm.PROFILE_ID_ATTRIBUTE])] = per_scout_from_rows.get(str(row[fm.PROFILE_ID_ATTRIBUTE]), 0) + int(
+            row[fm.AMOUNT_CENTS_ATTRIBUTE]
+        )
 
-    version_rows = _rows(
-        _ok(_call("showAndSellFinalizationCredits", ADMIN, showAndSellId=event_id, finalizationId=second))
-    )
+    version_rows = _rows(_ok(_call("showAndSellFinalizationCredits", ADMIN, showAndSellId=event_id, finalizationId=second)))
     per_scout_from_version = {
         str(row[fm.PROFILE_ID_ATTRIBUTE]): int(row[fm.AMOUNT_CENTS_ATTRIBUTE]) for row in version_rows
     }
@@ -622,12 +590,7 @@ def test_the_projection_reads_all_answer_the_same_cents(endpoint_world: Dict[str
             per_scout_from_version[profile_id],
         )
         participant = _ok(
-            _call(
-                "scoutCampaignCreditAllocations",
-                scout,
-                campaignId=str(_profile(scout)["campaignId"]),
-                unitCampaignId=lane.lane_campaign,
-            )
+            _call("scoutCampaignCreditAllocations", scout, campaignId=str(_profile(scout)["campaignId"]), unitCampaignId=lane.lane_campaign)
         )
         approved = [row for row in _rows(participant) if str(row["creditState"]) == fm.ALLOCATION_STATUS_APPROVED]
         assert sum(int(row[fm.AMOUNT_CENTS_ATTRIBUTE]) for row in approved) == per_scout_from_version[profile_id], scout
