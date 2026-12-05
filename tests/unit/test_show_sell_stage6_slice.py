@@ -17,6 +17,10 @@ promises about it is pinned here:
 
 from __future__ import annotations
 
+import importlib.util
+import pathlib
+import re
+import uuid as uuid_mod
 from datetime import datetime, timezone
 
 import pytest
@@ -271,7 +275,8 @@ class TestAttemptUniqueness:
         return slice_mod._names(plan)
 
     def test_every_display_name_carries_the_data_id(self, plan: dict[str, object]) -> None:
-        data_id = clock().data_id
+        # The plan's own DATA_ID is the sweeper-shaped one; the clock's spelling is the raw parts.
+        data_id = str(plan["dataId"])
         assert all(data_id in name for name in self._names(plan))
         assert data_id in plan["unit"]["city"]
 
@@ -392,6 +397,8 @@ class TestCleanupManifest:
             manifest.record(entry["ref"], entity_id=f"PROFILE#{ref}")
         for ref, entry in plan["campaigns"].items():
             manifest.record(entry["ref"], entity_id=f"CAMPAIGN#{ref}")
+        for name, spec in plan["events"].items():
+            manifest.record(str(spec["ref"]), entity_id=f"EVENT#{name}")
         for sale in plan["sales"]:
             # Buyer and event: the same Scout buys at two events, and those are two ledger rows.
             manifest.record(f"sale.{sale['event']}.{sale['buyer']}", entity_id=f"ORDER#{sale['event']}-{sale['buyer']}")
@@ -409,10 +416,66 @@ class TestCleanupManifest:
     def test_the_sweep_tokens_are_the_typed_kinds_the_sweeper_reads(self, plan: dict[str, object]) -> None:
         tokens = slice_mod.cleanup_manifest(plan, self.bind(plan), ["stage6-x-sale-nora"])["sweepTokens"]
         kinds = sorted({token.split("=", 1)[0] for token in tokens})
-        assert kinds == ["campaign", "data-id", "idem", "join-code", "order", "profile", "unit", "unit-campaign"]
+        # No 'order' kind: a Show & Sell sale id is a bare UUID, and the sweeper's order kind wants an
+        # ORDER#<uuid>#<suffix> key, so the event's own partition token is what selects the sale rows.
+        assert kinds == [
+            "campaign",
+            "data-id",
+            "idem",
+            "join-code",
+            "profile",
+            "show-and-sell",
+            "unit",
+            "unit-campaign",
+        ]
         assert f"data-id={plan['dataId']}" in tokens
         assert "unit=UNIT#1" in tokens and "unit=UNIT#2" in tokens
         assert "profile=PROFILE#emery" in tokens, "the unjoined Scout still owes its profile to the sweep"
+
+    def test_the_data_id_is_a_token_the_sweeper_accepts(self, plan: dict[str, object]) -> None:
+        """The first token in the cleanup list is the one that would abort the whole sweep."""
+        assert re.fullmatch(r"[a-z][a-z0-9]*(?:-[a-z0-9]+)+", str(plan["dataId"])), plan["dataId"]
+
+    def test_the_sweep_tokens_are_the_ones_the_sweeper_accepts(self, plan: dict[str, object]) -> None:
+        """Every token is read by the real parser, against the shapes it enforces.
+
+        A token the sweeper refuses is not a partial cleanup — it cancels the sweep, which is how a
+        completed run ends up leaving its rows behind.  A sale id is a bare UUID while the ``order``
+        kind wants ``ORDER#<uuid>#<suffix>``, so the assertion is made against the script's own
+        parser rather than a copy of its rules.
+        """
+        script = pathlib.Path(__file__).resolve().parents[2] / "scripts" / "qa_fixture.py"
+        spec = importlib.util.spec_from_file_location("qa_fixture_tokens", script)
+        assert spec is not None and spec.loader is not None
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        manifest = self._bind_uuids(plan)
+        tokens = list(slice_mod.cleanup_manifest(plan, manifest, [])["sweepTokens"])
+        grouped, problems = module.parse_lane_tokens(tokens)
+        assert not problems, f"the sweeper would refuse this run's cleanup: {problems}"
+        assert sum(len(values) for values in grouped.values()) == len(set(tokens))
+        # The events that took sales name their own partitions; a sale id never does.
+        assert any(token.startswith("show-and-sell=") for token in tokens)
+        assert not any(token.startswith("order=") for token in tokens)
+
+    def _bind_uuids(self, plan: dict[str, object]) -> slice_mod.IdVersionManifest:
+        """Bind every ref to a value in the shape the stack actually stores for it."""
+        manifest = slice_mod.IdVersionManifest()
+
+        def fresh() -> str:
+            return str(uuid_mod.uuid4())
+
+        manifest.record("unit", entity_id=fresh())
+        manifest.record("unit.outsider", entity_id=fresh())
+        manifest.record("unit-campaign", entity_id=fresh())
+        manifest.record(str(plan["unitCampaign"]["joinCodeRef"]), entity_id="ABCD1234EFGH5678")
+        for entry in plan["profiles"].values():
+            manifest.record(str(entry["ref"]), entity_id=fresh())
+        for entry in plan["campaigns"].values():
+            manifest.record(str(entry["ref"]), entity_id=fresh())
+        for spec in plan["events"].values():
+            manifest.record(str(spec["ref"]), entity_id=fresh())
+        return manifest
 
     def test_a_token_for_a_row_the_build_never_identified_raises(self, plan: dict[str, object]) -> None:
         manifest = self._without_join_code(plan)
