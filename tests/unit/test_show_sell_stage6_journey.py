@@ -170,11 +170,15 @@ class TestBlockedTableAttribution:
         assert census["kernelworx-orders-ue1-dev"].startswith("3 row")
         assert census["kernelworx-inventory-ue1-dev"].startswith("4 row")
 
-    def test_a_blocked_read_leaves_its_table_unproven(self) -> None:
+    def test_a_failed_read_names_itself_and_closes_nothing(self) -> None:
         counts = {"fulfillment": {"error": "GraphQLError: no access"}, "order": 1, "show-and-sell": 1, "inventory": 1}
         census = journey.Journey._residue_statements(None, self.LINES, counts)
-        assert "kernelworx-order-fulfillments-ue1-dev" not in census
-        assert len(census) == 3
+        statement = census["kernelworx-order-fulfillments-ue1-dev"]
+        assert statement.startswith("unproven:")
+        assert "GraphQLError: no access" in statement
+        # naming the failed read is worth recording, but it proves nothing about the table
+        assert not journey._enumerated_statement(statement)
+        assert journey._enumerated_statement(census["kernelworx-orders-ue1-dev"])
 
 
 class TestRunManifestBinding:
