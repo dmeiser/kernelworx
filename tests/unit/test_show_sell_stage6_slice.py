@@ -429,8 +429,10 @@ class TestCleanupManifest:
             "unit-campaign",
         ]
         assert f"data-id={plan['dataId']}" in tokens
-        assert "unit=UNIT#1" in tokens and "unit=UNIT#2" in tokens
-        assert "profile=PROFILE#emery" in tokens, "the unjoined Scout still owes its profile to the sweep"
+        # The manifest stores the stack's spelling (UNIT#…); the sweeper's shape wants the bare value,
+        # so the token carries the bare value.
+        assert "unit=1" in tokens and "unit=2" in tokens
+        assert "profile=emery" in tokens, "the unjoined Scout still owes its profile to the sweep"
 
     def test_the_data_id_is_a_token_the_sweeper_accepts(self, plan: dict[str, object]) -> None:
         """The first token in the cleanup list is the one that would abort the whole sweep."""
@@ -465,16 +467,18 @@ class TestCleanupManifest:
         def fresh() -> str:
             return str(uuid_mod.uuid4())
 
-        manifest.record("unit", entity_id=fresh())
-        manifest.record("unit.outsider", entity_id=fresh())
-        manifest.record("unit-campaign", entity_id=fresh())
+        # The storage spelling, not the bare uuid: this is what the manifest actually holds, and the
+        # sweeper's shapes are what it has to survive.
+        manifest.record("unit", entity_id=f"UNIT#{fresh()}")
+        manifest.record("unit.outsider", entity_id=f"UNIT#{fresh()}")
+        manifest.record("unit-campaign", entity_id=f"UNITCAMPAIGN#{fresh()}")
         manifest.record(str(plan["unitCampaign"]["joinCodeRef"]), entity_id="ABCD1234EFGH5678")
         for entry in plan["profiles"].values():
-            manifest.record(str(entry["ref"]), entity_id=fresh())
+            manifest.record(str(entry["ref"]), entity_id=f"PROFILE#{fresh()}")
         for entry in plan["campaigns"].values():
-            manifest.record(str(entry["ref"]), entity_id=fresh())
+            manifest.record(str(entry["ref"]), entity_id=f"CAMPAIGN#{fresh()}")
         for spec in plan["events"].values():
-            manifest.record(str(spec["ref"]), entity_id=fresh())
+            manifest.record(str(spec["ref"]), entity_id=f"SHOWANDSELL#{fresh()}")
         return manifest
 
     def test_a_token_for_a_row_the_build_never_identified_raises(self, plan: dict[str, object]) -> None:

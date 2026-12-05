@@ -336,9 +336,7 @@ def _field_calls(caller: Optional[str], world: Dict[str, Any]) -> Dict[str, Call
             },
         ),
         SHOW_AND_SELL_FIELD: lambda: _call(SHOW_AND_SELL_FIELD, caller, arguments={"showAndSellId": BOARD}),
-        SHOW_AND_SELLS_FIELD: lambda: _call(
-            SHOW_AND_SELLS_FIELD, caller, arguments={"unitCampaignId": CAMPAIGN}
-        ),
+        SHOW_AND_SELLS_FIELD: lambda: _call(SHOW_AND_SELLS_FIELD, caller, arguments={"unitCampaignId": CAMPAIGN}),
         UNIT_CAMPAIGN_OPPORTUNITIES_FIELD: lambda: _call(
             UNIT_CAMPAIGN_OPPORTUNITIES_FIELD, caller, arguments={"unitCampaignId": CAMPAIGN}
         ),
@@ -412,9 +410,7 @@ def _field_calls(caller: Optional[str], world: Dict[str, Any]) -> Dict[str, Call
         SHOW_AND_SELL_SIGNUPS_FIELD: lambda: _call(
             SHOW_AND_SELL_SIGNUPS_FIELD, caller, arguments={"showAndSellId": BOARD}
         ),
-        MY_COMMITMENTS_FIELD: lambda: _call(
-            MY_COMMITMENTS_FIELD, caller, arguments={"profileId": _profile("Devon")}
-        ),
+        MY_COMMITMENTS_FIELD: lambda: _call(MY_COMMITMENTS_FIELD, caller, arguments={"profileId": _profile("Devon")}),
         SIGNUP_CALENDAR_FIELD: lambda: _call(
             SIGNUP_CALENDAR_FIELD,
             caller,
@@ -631,9 +627,21 @@ def test_participant_surfaces_answer_no_actor_admin_stock_or_money_field(board: 
     }
     answers = [
         _ok(_call(UNIT_CAMPAIGN_OPPORTUNITIES_FIELD, "Devon", arguments={"unitCampaignId": CAMPAIGN})),
-        _ok(_call(SHOW_AND_SELL_OPPORTUNITY_FIELD, "Devon", arguments={"showAndSellId": BOARD, "profileId": _profile("Devon")})),
+        _ok(
+            _call(
+                SHOW_AND_SELL_OPPORTUNITY_FIELD,
+                "Devon",
+                arguments={"showAndSellId": BOARD, "profileId": _profile("Devon")},
+            )
+        ),
         _ok(_call(MY_COMMITMENTS_FIELD, "Devon", arguments={"profileId": _profile("Devon")})),
-        _ok(_call(SIGNUP_CALENDAR_FIELD, "Devon", arguments={"showAndSellId": BOARD, "slotId": "slot-1", "profileId": _profile("Devon")})),
+        _ok(
+            _call(
+                SIGNUP_CALENDAR_FIELD,
+                "Devon",
+                arguments={"showAndSellId": BOARD, "slotId": "slot-1", "profileId": _profile("Devon")},
+            )
+        ),
     ]
     for answer in answers:
         leaked = forbidden & _nested_keys(answer)
