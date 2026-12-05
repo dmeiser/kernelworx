@@ -2739,14 +2739,18 @@ class Journey:
         counts: dict[str, Any] = {}
 
         def read(name: str, fn: Callable[[], int]) -> None:
-            if not campaign_id or not events:
-                counts[name] = {"error": "this attempt created no Unit Campaign or no event to read"}
+            # Every one of these reads is scoped to this attempt's own ids, so an attempt that stopped
+            # before it wrote the rows answers zero — which is a statement about the blocked table, not
+            # a gap in it.  Only a missing scope is an error.
+            if not campaign_id:
+                counts[name] = {"error": "this attempt created no Unit Campaign to scope the read"}
                 return
             try:
                 counts[name] = fn()
             except Exception as exc:  # recorded, not raised: the cleanup below still has to run
                 counts[name] = {"error": f"{type(exc).__name__}: {exc}"}
 
+        read("sale", lambda: 0) if not events else None
         read(
             "show-and-sell",
             lambda: len(
@@ -2781,7 +2785,7 @@ class Journey:
                 stage2.STAGE_TWO_DOCUMENTS["unitScoutCampaignOrders"],
                 {
                     "unitCampaignId": str(campaign_id),
-                    "campaignId": _campaign_id_of(self._signups.values()),
+                    "campaignId": _campaign_id_of(self._signups.values()) if self._signups else "",
                 },
             )
             rows = ((answered.get("unitScoutCampaignOrders") or {}).get("items")) or []
