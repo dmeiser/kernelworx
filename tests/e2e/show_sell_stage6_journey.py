@@ -623,22 +623,11 @@ class Journey:
         and it is taken before any campaign points at the row.
         """
         token = self.sessions.token("alex")
-        email = self.sessions.email_for("alex")
-        admins = api.unit_admins(token, self._ids["unit"])
-        account_id = next(
-            (str(row.get("accountId")) for row in admins if str(row.get("email") or "").lower() == email.lower()),
-            "",
-        )
-        if not account_id:
-            raise JourneyError(
-                f"no accountId for {email} on Unit {self._ids['unit']}; the catalog this attempt created "
-                f"cannot be named by its owner for teardown"
-            )
-        rows = api.gql(token, _MY_CATALOGS, {"accountId": account_id}).get("adminGetUserCatalogs") or []
+        rows = api.gql(token, _MY_CATALOGS, {}).get("listMyCatalogs") or []
         matches = [row for row in rows if str(row.get("catalogName") or "") == name and not row.get("isDeleted")]
         if len(matches) != 1:
             raise JourneyError(
-                f"the catalog list for {account_id} answers {len(matches)} live rows named {name!r}; the walk "
+                f"the catalog list for this account answers {len(matches)} live rows named {name!r}; the walk "
                 f"will not guess which catalog it wrote: {[str(r.get('catalogId')) for r in rows]}"
             )
         return str(matches[0]["catalogId"])
@@ -3307,8 +3296,8 @@ query StageSixMovements($unitCampaignId: ID!, $cursor: String) {
 """
 
 _MY_CATALOGS = """
-query StageSixMyCatalogs($accountId: ID!) {
-  adminGetUserCatalogs(accountId: $accountId) { catalogId catalogName isDeleted }
+query StageSixMyCatalogs {
+  listMyCatalogs { catalogId catalogName isDeleted }
 }
 """
 
