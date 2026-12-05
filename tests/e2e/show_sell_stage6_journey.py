@@ -2295,17 +2295,17 @@ class Journey:
         except slice6.SliceError as exc:
             bound = [("unit", "unit"), ("unit-campaign", "unit-campaign")]
             partial = [f"data-id={self.plan['dataId']}"] + [
-                f"{kind}={self._ids[key]}" for kind, key in bound if key in self._ids
+                slice6.sweep_token(kind, self._ids[key]) for kind, key in bound if key in self._ids
             ]
             if str(self.plan["unitCampaign"]["joinCodeRef"]) in self._ids:
                 partial.append(f"join-code={self._ids[str(self.plan['unitCampaign']['joinCodeRef'])]}")
             partial += [
-                f"profile={spec['ref'] and self._ids[spec['ref']]}"
+                slice6.sweep_token("profile", str(self._ids[spec["ref"]]))
                 for spec in self.plan["profiles"].values()
                 if spec["ref"] in self._ids
             ]
             partial += [
-                f"campaign={self._ids[spec['ref']]}"
+                slice6.sweep_token("campaign", str(self._ids[spec["ref"]]))
                 for spec in self.plan["campaigns"].values()
                 if spec["ref"] in self._ids
             ]
