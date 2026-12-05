@@ -184,9 +184,10 @@ class TestPlanShape:
         prices = {name: entry["priceCents"] for name, entry in plan["catalog"]["products"].items()}
         pools: dict[str, int] = {}
         for sale in plan["sales"]:
-            pools[str(sale["event"])] = pools.get(str(sale["event"]), 0) + prices[str(sale["product"])] * int(
-                sale["quantity"]
-            )
+            # The event's pool is everything the sale took in, immediate take-up and owed quantity alike:
+            # the finalization divides the whole pool, and a owed line is priced at the sale's snapshot.
+            taken = int(sale["quantity"]) + int(sale.get("weOwe", 0))
+            pools[str(sale["event"])] = pools.get(str(sale["event"]), 0) + prices[str(sale["product"])] * taken
         assert pools == {"morning": 6000, "cents": 10000, "afternoon": 40000}
         # Unequal worked minutes are what make the time-worked split a check rather than a tautology.
         morning_minutes = {str(s["profile"]): int(s["minutes"]) for s in plan["signups"] if s["event"] == "morning"}
