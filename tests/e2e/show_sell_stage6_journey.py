@@ -3054,7 +3054,7 @@ class Journey:
                     },
                 )
                 return "cancelled"
-            except GraphQLError as exc:
+            except api.GraphQLError as exc:
                 last_error = str(exc)
         raise JourneyError(
             f"the signup of {scout} on {event_id} would not cancel after re-reading its version each time: {last_error}"
