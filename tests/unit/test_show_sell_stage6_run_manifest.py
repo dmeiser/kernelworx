@@ -509,13 +509,52 @@ class TestRun:
             "--out",
             str(tmp_path / "lane-records"),
         ]
-        # The served bundle names no hosted-UI domain, so the frontend env file cannot be produced from
-        # this source, and a run that pins only one of the two env files cannot pin the browser at all.
-        # The manifest is therefore not written: the refusal is the answer, and it names the source that
-        # can do the job.
+        # The served bundle names no hosted-UI domain and the pool could not be read, so the frontend env
+        # file cannot be produced from this source, and a run that pins only one of the two env files
+        # cannot pin the browser at all.  The manifest is therefore not written: the refusal is the
+        # answer, and it names the source that can do the job.
         assert manifest_mod.main(argv) == 1
         assert not (tmp_path / "lane-records" / f"{RUN_ID}.json").exists()
         assert not calls
+
+    def test_an_operator_named_cognito_domain_makes_the_deployed_app_path_a_two_file_run(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """With the hosted-UI host named and its source stated, both env files are generated."""
+        install_fake_fetch(
+            monkeypatch,
+            {
+                **APP_ASSETS,
+                "https://dev.kernelworx.app/graphql": (401, "Unauthorized", "application/json"),
+            },
+        )
+        # The operator names the host and where it came from; this module reads no AWS itself.
+        calls: list[list[str]] = []
+
+        def fake_run(argv: list[str], **kwargs: Any) -> subprocess.CompletedProcess[str]:
+            calls.append(list(argv))
+            return subprocess.CompletedProcess(argv, 0, stdout="", stderr="")
+
+        monkeypatch.setattr(manifest_mod.subprocess, "run", fake_run)
+        argv = [
+            "--sha",
+            SHA,
+            "--run-id",
+            RUN_ID,
+            "--from-deployed-app",
+            "https://dev.kernelworx.app",
+            "--cognito-domain",
+            "login.dev.example.com",
+            "--cognito-domain-source",
+            "cognito-idp:describe_user_pool(us-east-1_sDiuCOarb)",
+            "--out",
+            str(tmp_path / "lane-records"),
+        ]
+        assert manifest_mod.main(argv) == 0
+        record = json.loads((tmp_path / "lane-records" / f"{RUN_ID}.json").read_text(encoding="utf-8"))
+        assert record["outputsProvenance"].endswith("cognito-idp:describe_user_pool(us-east-1_sDiuCOarb)")
+        assert record["deploymentOutputs"]["cognito_domain"] == "login.dev.example.com"
+        assert all("--frontend-out" in call for call in calls)
 
     def test_the_deployed_app_source_is_still_a_read_only_rehearsal(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
@@ -550,7 +589,7 @@ class TestRun:
         assert json.loads(capture.read_text(encoding="utf-8"))["cognito_user_pool_id"] == {
             "value": "us-east-1_sDiuCOarb"
         }
-        assert "cognito_domain" not in json.loads(capture.read_text(encoding="utf-8"))
+        assert "cognito_domain" not in json.loads(capture.read_text(encoding="utf-8"))  # lookup never patched
 
     def test_a_missing_capture_file_exits_two_with_one_line(
         self, tmp_path: Path, capsys: pytest.CaptureFixture[str]

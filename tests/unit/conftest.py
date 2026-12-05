@@ -48,8 +48,6 @@ os.environ["SHOW_AND_SELLS_TABLE_NAME"] = "kernelworx-show-and-sells-ue1-dev"
 os.environ["EXPORTS_BUCKET"] = "kernelworx-exports-ue1-dev"
 
 
-
-
 @pytest.fixture(autouse=True)
 def reset_dynamodb_state() -> Generator[None, None, None]:
     """Reset DynamoDB singleton state after every test to prevent cross-test leaks."""

@@ -231,9 +231,7 @@ def test_canary_survives_and_second_pass_is_idempotent(world: Dict[str, Any]) ->
 
     for name, (table, key) in canary_keys.items():
         assert table.get_item(Key=key).get("Item") is not None, f"{name} did not survive the sweep"
-    marker = world["show_and_sells"].get_item(
-        Key={"pk": canary_marker_pk, "sk": "IDEM#canary"}
-    ).get("Item")
+    marker = world["show_and_sells"].get_item(Key={"pk": canary_marker_pk, "sk": "IDEM#canary"}).get("Item")
     assert marker is not None, "the canary's idempotency marker did not survive the sweep"
 
     # The sweep took every marker this lane's writes left in all three tables:
@@ -255,9 +253,9 @@ def test_canary_survives_and_second_pass_is_idempotent(world: Dict[str, Any]) ->
     assert product_rows(world["inventory"], SALES_CAMPAIGN, BUTTER) == []
     leftovers = [
         row
-        for row in world["s3"].list_objects_v2(
-            Bucket=os.environ["EXPORTS_BUCKET"], Prefix="payment-qr-codes/units/"
-        ).get("Contents", [])
+        for row in world["s3"]
+        .list_objects_v2(Bucket=os.environ["EXPORTS_BUCKET"], Prefix="payment-qr-codes/units/")
+        .get("Contents", [])
         if SALES_PACK in row["Key"]
     ]
     assert leftovers == []
@@ -276,12 +274,8 @@ def test_second_attempt_coexists_with_the_reference_lane(world: Dict[str, Any]) 
     assert not set(default_events) & set(second_events)
     assert result["eventId"] in second_events
 
-    default_evidence = sales_evidence(
-        world["inventory"], world["show_and_sells"], default_events[0], lane=DEFAULT_LANE
-    )
-    second_evidence = sales_evidence(
-        world["inventory"], world["show_and_sells"], str(result["eventId"]), lane=second
-    )
+    default_evidence = sales_evidence(world["inventory"], world["show_and_sells"], default_events[0], lane=DEFAULT_LANE)
+    second_evidence = sales_evidence(world["inventory"], world["show_and_sells"], str(result["eventId"]), lane=second)
     for evidence in (default_evidence, second_evidence):
         assert evidence["poolCents"] == 12000
         assert len(evidence["obligations"]) == 1
@@ -297,9 +291,7 @@ def test_second_attempt_coexists_with_the_reference_lane(world: Dict[str, Any]) 
     # second lane's markers cannot touch the reference lane's replay guards.
     assert _lane_markers(world["units"], second.pack) == []
     assert _lane_markers(world["units"], SALES_PACK)
-    survivor = sales_evidence(
-        world["inventory"], world["show_and_sells"], default_events[0], lane=DEFAULT_LANE
-    )
+    survivor = sales_evidence(world["inventory"], world["show_and_sells"], default_events[0], lane=DEFAULT_LANE)
     assert survivor["poolCents"] == 12000
     assert survivor["obligations"][0]["status"] == "CLOSED"
 
@@ -315,10 +307,12 @@ def test_payment_method_and_qr_are_the_units_own_rows(world: Dict[str, Any]) -> 
 
     rows = [
         row
-        for row in world["units"].query(
+        for row in world["units"]
+        .query(
             KeyConditionExpression="pk = :pk AND begins_with(sk, :prefix)",
             ExpressionAttributeValues={":pk": f"UNIT#{SALES_PACK}", ":prefix": upm.PAYMENT_SK_PREFIX},
-        ).get("Items", [])
+        )
+        .get("Items", [])
     ]
     assert any(row.get("displayName") == f"Venmo {DATA_ID}" for row in rows)
     capacity = world["units"].get_item(Key=upm.payment_capacity_key(SALES_PACK)).get("Item")
