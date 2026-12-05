@@ -839,7 +839,9 @@ class ShowSellPage(BasePage):
             AssertionError: the tab is not a Stage 2 tab this page object knows.
         """
         control = STAGE_TWO_TAB_CONTROLS.get(tab_test_id)
-        assert control is not None, f"{tab_test_id!r} is not a Stage 2 tab; known tabs: {sorted(STAGE_TWO_TAB_CONTROLS)}"
+        assert control is not None, (
+            f"{tab_test_id!r} is not a Stage 2 tab; known tabs: {sorted(STAGE_TWO_TAB_CONTROLS)}"
+        )
         self.open_tab(tab_test_id)
         expect(self.page.get_by_test_id(control)).to_be_visible(timeout=20_000)
 
@@ -1004,9 +1006,7 @@ class ShowSellPage(BasePage):
                     return held
             if attempt + 1 < attempts:
                 self._reopen_tab(ID_TAB_CUSTODY)
-        raise AssertionError(
-            f"the Scout custody tab never showed {profile_id!r} in {attempts} reads; it shows {seen}"
-        )
+        raise AssertionError(f"the Scout custody tab never showed {profile_id!r} in {attempts} reads; it shows {seen}")
 
     def custody_line_qty(self, profile_id: str, product_id: str) -> int | None:
         """Return the custody tab's per-line quantity for one Scout and product, if it shows one.
