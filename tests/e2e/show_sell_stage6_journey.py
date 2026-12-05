@@ -1471,6 +1471,31 @@ class Journey:
         obligation = self._we_owe_obligation(event_id, product_id)
         row = obligation["rows"][0]
         entry = self.plan["weOweFulfillments"][index]
+        reserved = int(entry.get("reservedQty", 0))
+        if reserved > 0:
+            # Kernel stock has to be reserved against the obligation before it can be fulfilled from it;
+            # the write says so: 'Only 0 kernels are reserved for this obligation; fulfill Kernel stock up
+            # to that or record the rest as EXTERNAL_COUNCIL.'  The reservation is its own write and it
+            # moves stock out of sellable and unassigned, so what it did to the shelf is recorded next to
+            # the figures that depend on it.
+            reserved_payload = api.gql(
+                self.sessions.token("alex"),
+                _RESERVE_WE_OWE,
+                {
+                    "weOweId": str(row.get("weOweId")),
+                    "targetReservedQty": reserved,
+                    "version": {"expectedVersion": _as_int(row.get("version"))},
+                    "idempotency": {"idempotencyKey": self.key("setWeOweReservation", str(entry["source"]))},
+                },
+            )
+            self.record(
+                "weOwe.reserved",
+                source=str(entry["source"]),
+                payload=reserved_payload,
+                position={
+                    key: value for key, value in self.positions().get(product_id, {}).items() if key.endswith("Qty")
+                },
+            )
         payload = api.gql(
             self.sessions.token("alex"),
             _FULFILL_WE_OWE,
@@ -2409,6 +2434,16 @@ _WE_OWE = """
 query WeOwe($unitCampaignId: ID!, $showAndSellId: ID!, $productId: ID!) {
   weOweObligations(unitCampaignId: $unitCampaignId, showAndSellId: $showAndSellId, productId: $productId, page: {limit: 50}) {
     items { weOweId saleId productId buyerName originalQty fulfilledQty cancelledQty status version }
+  }
+}
+"""
+
+_RESERVE_WE_OWE = """
+mutation ReserveWeOwe($weOweId: ID!, $targetReservedQty: Int!, $version: VersionedInput!, $idempotency: IdempotencyInput!) {
+  setWeOweReservation(
+    input: {weOweId: $weOweId, targetReservedQty: $targetReservedQty, version: $version, idempotency: $idempotency}
+  ) {
+    obligation { weOweId originalQty fulfilledQty cancelledQty status version }
   }
 }
 """
