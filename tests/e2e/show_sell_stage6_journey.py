@@ -616,6 +616,29 @@ class Journey:
             "campaign", unitCampaignId=campaign_id, storedName=stored.get("campaignName"), joinCodeSeen=bool(join_code)
         )
 
+    def _attempt_campaign_id(self) -> str:
+        """The campaign this Unit Campaign sells under, as its own roster names it.
+
+        ``unitScoutCampaignOrders`` is scoped by the Unit Campaign *and* the campaign, and the roster
+        the Scouts joined through is the earliest of this attempt's own rows to carry the second id.
+        Guessing it would read another campaign's orders and report the count as this attempt's.
+        """
+        answered = api.gql(
+            self.sessions.token("alex"),
+            stage2.STAGE_TWO_SUPPORT_DOCUMENTS["roster"],
+            {"unitCampaignId": str(self._ids["unit-campaign"])},
+        )
+        items = ((answered.get("unitCampaignRoster") or {}).get("items")) or []
+        seen = {str(row.get("campaignId")) for row in items if row.get("campaignId")}
+        if not seen:
+            raise JourneyError(
+                f"the roster of {self._ids['unit-campaign']} answers no campaignId, so the "
+                f"individual-orders read cannot be scoped to this attempt"
+            )
+        if len(seen) > 1:
+            raise JourneyError(f"this attempt's roster names more than one campaignId: {sorted(seen)}")
+        return seen.pop()
+
     def _own_catalog_id(self, name: str) -> str:
         """The id of this account's catalog of the given name, read from the account's own catalog list.
 
@@ -2789,10 +2812,7 @@ class Journey:
             answered = api.gql(
                 token,
                 stage2.STAGE_TWO_DOCUMENTS["unitScoutCampaignOrders"],
-                {
-                    "unitCampaignId": str(campaign_id),
-                    "campaignId": _campaign_id_of(self._signups.values()) if self._signups else "",
-                },
+                {"unitCampaignId": str(campaign_id), "campaignId": self._attempt_campaign_id()},
             )
             rows = ((answered.get("unitScoutCampaignOrders") or {}).get("items")) or []
             self._census_order_ids = [str(row.get("orderId")) for row in rows if row.get("orderId")]
@@ -3420,24 +3440,6 @@ def _sales(token: str, show_and_sell_id: str) -> list[dict[str, Any]]:
     """One event's sales as the ledger stores them, not as the desk rendered them."""
     payload = api.gql(token, _SALE_ROWS, {"showAndSellId": show_and_sell_id})
     return [dict(row) for row in ((payload.get("showAndSellSales") or {}).get("items")) or []]
-
-
-def _campaign_id_of(rows: Sequence[Mapping[str, Any]]) -> str:
-    """The campaign the Unit Campaign sells under, as this attempt's own rows name it.
-
-    ``unitScoutCampaignOrders`` is scoped by both the Unit Campaign and the campaign, and nothing else
-    the walk read carries the second id.  A census that guessed it would read another campaign's orders
-    and call the count this attempt's.
-    """
-    seen = {str(row.get("campaignId")) for row in rows if row.get("campaignId")}
-    if not seen:
-        raise JourneyError(
-            "no signup row of this attempt names a campaignId, so the individual-orders read cannot be "
-            "scoped to this attempt"
-        )
-    if len(seen) > 1:
-        raise JourneyError(f"this attempt's rows name more than one campaignId: {sorted(seen)}")
-    return seen.pop()
 
 
 def _paged(token: str, document: str, variables: Mapping[str, Any], field: str) -> list[dict[str, Any]]:
