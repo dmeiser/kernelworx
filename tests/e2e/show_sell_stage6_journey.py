@@ -1907,7 +1907,45 @@ class Journey:
                     }
                     events.finalize()
                 elif want == "REOPENED":
-                    events.reopen()
+                    chip = events.reopen()
+                    reopened, reads = self._read_until(
+                        lambda: str(self.event_detail(event_ref).get("status") or ""),
+                        lambda seen: seen == "REOPENED",
+                        attempts=6,
+                    )
+                    if reopened != "REOPENED":
+                        # A reopen that did not land is not a state the walk can correct inside: the desk
+                        # refuses with the event's stored status, and correcting against a finalized event
+                        # would be a walk inventing its own precondition.  Say what the panel said, retry
+                        # once from a fresh mount, then stop.
+                        notes = (
+                            page.locator("[role='alert']").all_inner_texts()
+                            + page.locator("[role='status']").all_inner_texts()
+                        )
+                        self.record(
+                            "finalization.reopenRefused",
+                            event=event_name,
+                            chip=chip,
+                            status=reopened,
+                            reads=reads,
+                            notes=notes,
+                        )
+                        events.goto_events(self._ids["unit"], self._ids["unit-campaign"])
+                        events.open_event(event_id)
+                        events.open_tab("tab-finalization")
+                        chip = events.reopen()
+                        reopened, reads = self._read_until(
+                            lambda: str(self.event_detail(event_ref).get("status") or ""),
+                            lambda seen: seen == "REOPENED",
+                            attempts=6,
+                        )
+                    if reopened != "REOPENED":
+                        raise JourneyError(
+                            f"{event_name} would not reopen: the stored status reads {reopened!r} after two "
+                            f"requests; the panel's chip said {chip!r} and its notes were "
+                            f"{page.locator('[role=alert]').all_inner_texts() + page.locator('[role=status]').all_inner_texts()}"
+                        )
+                    self.record("finalization.reopened", event=event_name, chip=chip, reads=reads)
                     if any(str(entry["event"]) == event_name for entry in self.plan.get("corrections", [])):
                         self._correct_a_sale(event_name)
                 else:
