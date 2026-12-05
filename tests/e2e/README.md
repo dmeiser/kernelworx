@@ -598,8 +598,24 @@ The walk itself is `show_sell_stage6_journey.py`. It is a lane, not a pytest spe
 is run as a module —
 
 ```
-uv run python -m tests.e2e.show_sell_stage6_journey --upto joins --evidence test-results/stage6
 ```
+uv run python -m tests.e2e.show_sell_stage6_run_manifest \
+  --sha "$(git rev-parse origin/dev)" \
+  --from-deployed-app https://dev.kernelworx.app \
+  --out test-results/stage6-run \
+  --integration-env test-results/stage6-run/.env.integration \
+  --frontend-env test-results/stage6-run/.env.frontend
+uv run python -m tests.e2e.show_sell_stage6_journey --upto joins --evidence test-results/stage6 \
+  --manifest test-results/stage6-run
+```
+
+The manifest step comes first and the walk refuses to run without it: it adopts the manifest's
+`RUN_ID` rather than minting its own, and its env files — generated **and** checked by
+`scripts/generate_integration_env.py` in that one call — are the deployment the walk then drives.
+The walk also records the deployed commit and the green `Deploy Dev` run that published it, and it
+refuses a pre-set `TEST_QA_SHOW_SELL_BASE_URL`, pool or client id that disagrees with the
+deployment it captured: a stale shell value otherwise leaves the browser on one stack while the
+persisted-state reads answer from another.
 
 It walks the §6.1.2 slice through the shipped screens and writes
 `journey.json`: every step's UI answer beside the API's persisted read, the
