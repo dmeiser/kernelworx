@@ -692,6 +692,9 @@ def build_slice(tokens: Mapping[str, str], ctx: dict[str, Any]) -> list[dict[str
         "unitCampaignId": outsider_campaign["unitCampaignId"],
         "showAndSellId": str(outsider_event["showAndSellId"]),
     }
+    ctx["outsiderJoinCodes"] = [
+        join_code_of(riley, str(outsider_unit["unitId"]), str(outsider_campaign["unitCampaignId"]))
+    ]
     ok("AUTH-BUILD", "outsider unit/campaign/event", "riley", str(outsider_event["showAndSellId"]))
     api.gql(
         alex,
@@ -1580,7 +1583,7 @@ def run_probe(spec: Mapping[str, Any], actor: str, tokens: Mapping[str, str], ap
 # ---------------------------------------------------------------------------------------------
 
 
-def extra_sweep_tokens(ctx: Mapping[str, Any]) -> list[str]:
+def extra_sweep_tokens(ctx: Mapping[str, Any], tokens: Mapping[str, str]) -> list[str]:
     """Markers and rows this lane wrote beyond the stage-3 ladder :func:`sweep_tokens` already names."""
     data_id = str(ctx["dataId"])
 
@@ -1911,7 +1914,7 @@ def teardown_and_sweep(tokens: Mapping[str, str], ctx: Mapping[str, Any], rows: 
                 ),
             )
         )
-    tokens_for_sweep = sweep_tokens(lane, progress) + extra_sweep_tokens(ctx)
+    tokens_for_sweep = sweep_tokens(lane, progress) + extra_sweep_tokens(ctx, tokens)
     code, blocked, lines = stage2.fixture_sweep(tokens_for_sweep)
     classes = lane3.classify_sweep(lines)
     verdict = stage2.sweep_verdict(
