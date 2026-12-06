@@ -270,6 +270,36 @@ class TestPlanShape:
         assert {str(row["event"]) for row in plan["corrections"]} == {"cents"}
 
 
+def _qa_fixture():  # type: ignore[no-untyped-def]
+    """``scripts/qa_fixture.py`` as a module, for the lane-token parser it owns."""
+    spec = importlib.util.spec_from_file_location("qa_fixture", pathlib.Path("scripts") / "qa_fixture.py")
+    assert spec and spec.loader
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def test_the_canary_marker_key_is_the_key_the_cleanup_manifest_lists() -> None:
+    """The write and the sweep have to name one string; two spellings leave a row nobody can find."""
+    made = clock()
+    built = slice_mod.slice_plan(made)
+    marker = slice_mod.canary_marker_key(built, made)
+    assert marker in slice_mod.idempotency_keys(built, made)
+    assert marker == f"stage6-{made.token}-createUnit-{built['canaryUnit']['number']}"
+
+
+def test_the_canary_sweep_tokens_pass_the_sweeper_own_shape_check() -> None:
+    """``qa_fixture sweep`` refuses a malformed token before it reads a table; the canary's must not be."""
+    made = clock()
+    built = slice_mod.slice_plan(made)
+    unit = str(uuid_mod.uuid4())
+    tokens = [f"unit={unit}", f"idem={slice_mod.canary_marker_key(built, made)}"]
+    parsed, problems = _qa_fixture().parse_lane_tokens(tokens)
+    assert problems == []
+    assert parsed["unit"] == {unit}
+    assert parsed["idem"] == {slice_mod.canary_marker_key(built, made)}
+
+
 class TestAttemptUniqueness:
     def _names(self, plan: dict[str, object]) -> set[str]:
         return slice_mod._names(plan)

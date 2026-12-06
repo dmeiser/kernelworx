@@ -464,8 +464,8 @@ def idempotency_keys(plan: Mapping[str, Any], clock: stage3.ScenarioClock) -> tu
     keys: list[str] = [
         _key(lane, "createUnit", str(plan["unit"]["number"])),
         _key(lane, "createUnit", str(plan["outsiderUnit"]["number"])),
-        # The canary lane's idempotency marker is this attempt's row too, and gets swept; the Unit it
-        # wrote is deliberately not swept — that row is the isolation evidence.
+        # The canary lane's marker is this attempt's row and is swept, in a second sweep aimed at the
+        # canary alone: during the lane's own sweep this Unit has to survive untouched.
         _key(lane, "createUnit", str(plan["canaryUnit"]["number"])),
         _key(lane, "createInvite", "casey"),
         _key(lane, "createUnitCampaign"),
@@ -540,6 +540,15 @@ def _sale_ref(sale: Mapping[str, Any]) -> str:
     asks the manifest to bind one ref to two ids, which is exactly what it refuses.
     """
     return f"sale.{sale['event']}.{sale['buyer']}"
+
+
+def canary_marker_key(plan: Mapping[str, Any], clock: stage3.ScenarioClock) -> str:
+    """The idempotency key the canary lane's create must send.
+
+    Named here rather than spelled at the call site: the cleanup manifest lists this exact string, and a
+    marker written under a different name is a row the sweep cannot find.
+    """
+    return _key(clock.token, "createUnit", str(plan["canaryUnit"]["number"]))
 
 
 def _key(lane: str, op: str, step: str = "") -> str:

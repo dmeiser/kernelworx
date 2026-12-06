@@ -2780,29 +2780,12 @@ class Journey:
             )
         after = self._canary()
         lane_after = self._canary_lane_state(canary_unit)
-        if lane_after != lane_before:
-            raise JourneyError(
-                f"the sweep disturbed the attempt's canary lane {canary_unit}: before {lane_before}, after {lane_after}"
-            )
-        rows.append(
-            stage2.cleanup_row(
-                "CANARY-LANE-01",
-                f"provisioned Unit {canary_unit} before the sweep and read it back unchanged after it "
-                f"({lane_after['displayName']}); the product offers no deleteUnit mutation, so the row "
-                f"stands and its grant is revoked with the rest of this attempt's Units",
-            )
-        )
-        if not before.get("units") and not before.get("profiles"):
-            # Recorded, not fatal: the provisioned lane is what carries the isolation claim now.  An empty
-            # ambient pool says the stack is clean, not that the sweep disturbed nothing it should not have.
-            rows.append(stage2.cleanup_row("CANARY-AMBIENT-01", "no standing rows outside this attempt's ids"))
-            # An empty before/after pair is identical, so it "proves" the sweep disturbed nothing while
-            # observing nothing.  The isolation claim needs rows from other lanes to stand on.
-            raise JourneyError(
-                "the canary snapshot is empty: no Unit and no profile outside this attempt's own ids was "
-                "answered to the writing identity, so nothing here can show the sweep left the next "
-                "lane's rows alone"
-            )
+        rows += self._canary_findings(before, canary_unit, lane_before, lane_after)
+        # Survival proven, the lane still has to go home.  Leaving a fixture behind because it was useful
+        # for one comparison is how a stack fills with rows nobody owns, so the canary gets its own sweep,
+        # aimed at exactly the two rows this attempt wrote for it — the Unit and the marker its create
+        # sent — after the comparison that needed it standing.  Stage 2's lane does the same thing.
+        rows += self._canary_lane_sweep(canary_unit)
         foreign = [
             name
             for name in list(before.get("units", {}).values()) + list(before.get("profiles", {}).values())
@@ -2819,6 +2802,7 @@ class Journey:
             "sweepFindings": findings,
             "canary": {
                 "laneUnitId": canary_unit,
+                "laneSweepTokens": self._canary_sweep_tokens(canary_unit),
                 "laneBefore": lane_before,
                 "laneAfter": lane_after,
                 "before": before,
@@ -2995,6 +2979,82 @@ class Journey:
             )
         return census
 
+    @staticmethod
+    def _canary_findings(
+        before: Mapping[str, Any], canary_unit: str, lane_before: Mapping[str, Any], lane_after: Mapping[str, Any]
+    ) -> list[dict[str, str]]:
+        """What the canary comparison earns: the survival row, and the note an empty pool deserves.
+
+        The provisioned lane is the claim now.  A pool with no other rows in it says the stack is clean,
+        not that the sweep disturbed something it should not have, so an empty ambient snapshot is
+        recorded and carried on — the lane row is what a run lives or dies on.
+        """
+        if lane_after != lane_before:
+            raise JourneyError(
+                f"the sweep disturbed the attempt's canary lane {canary_unit}: before {lane_before}, after {lane_after}"
+            )
+        rows = [
+            stage2.cleanup_row(
+                "CANARY-LANE-01",
+                f"provisioned Unit {canary_unit} before the lane sweep and read it back unchanged after it "
+                f"({lane_after['displayName']}, {lane_after['unitNumber']}): the sweep left a row it was "
+                f"never given a token for",
+            )
+        ]
+        if not before.get("units") and not before.get("profiles"):
+            rows.append(
+                stage2.cleanup_row(
+                    "CANARY-AMBIENT-01",
+                    "no standing rows outside this attempt's ids: the provisioned lane carries the "
+                    "isolation claim, the ambient snapshot adds nothing either way",
+                )
+            )
+        return rows
+
+    def _canary_sweep_tokens(self, canary_unit: str) -> list[str]:
+        """The two tokens that account for the canary lane, and nothing else."""
+        return [
+            slice6.sweep_token("unit", canary_unit),
+            slice6.sweep_token("idem", slice6.canary_marker_key(self.plan, self.clock)),
+        ]
+
+    def _canary_lane_present(self, canary_unit: str) -> bool:
+        """Does the canary Unit still answer to its own owner?"""
+        token = self.sessions.token(str(self.plan["canaryUnit"]["creator"]))
+        return any(str(row.get("unitId")) == canary_unit for row in _owned_units(token))
+
+    def _canary_lane_sweep(self, canary_unit: str) -> list[dict[str, str]]:
+        """The sanctioned sweeper, scoped to the canary lane alone, then the read-back that settles it."""
+        tokens = self._canary_sweep_tokens(canary_unit)
+        if self.keep:
+            return [
+                stage2.cleanup_row(
+                    "CANARY-LANE-02",
+                    f"--keep asked for the rows to stay: no canary sweep run ({', '.join(tokens)})",
+                    result=stage2.CLEANUP_BLOCKED,
+                )
+            ]
+        code, blocked, lines = stage2.fixture_sweep(tokens)
+        classes = _classify_sweep(lines)
+        present = self._canary_lane_present(canary_unit)
+        summary = (
+            f"tokens=[{', '.join(tokens)}] exit={code} lines={len(lines)} "
+            f"kept={len(classes['kept'])} left={len(classes['left'])} failed={len(classes['failed'])} "
+            f"unknown={len(classes['unknown'])} blocked={len(blocked)} "
+            f"unitStillAnswers={present}"
+        )
+        if present:
+            # The sweep was aimed at this Unit and it still answers: that is a cleanup that did not
+            # happen, and the row says so rather than letting the record read clean.
+            return [
+                stage2.cleanup_row(
+                    "CANARY-LANE-02",
+                    f"{summary} :: the canary Unit still answers to its owner",
+                    result=stage2.CLEANUP_FAILED,
+                )
+            ]
+        return [stage2.cleanup_row("CANARY-LANE-02", summary)]
+
     def _create_canary_unit(self) -> str:
         """Write the lane the sweep must leave alone, under an identity that touches nothing else here.
 
@@ -3019,7 +3079,10 @@ class Journey:
                         "state": str(unit["state"]),
                         "displayName": str(unit["displayName"]),
                         "timezone": self.unit_timezone,
-                        "idempotency": {"idempotencyKey": f"stage6-canary-unit-{self.plan['dataId']}"},
+                        # The key the slice declares, not a local spelling: a marker the cleanup manifest
+                        # does not name is a row the sweep cannot find, and the run would report a lane it
+                        # cannot account for.
+                        "idempotency": {"idempotencyKey": slice6.canary_marker_key(self.plan, self.clock)},
                     }
                 },
             ).get("createUnit")
@@ -3089,11 +3152,11 @@ class Journey:
     def _unlink_units(self) -> str:
         """Revoke this attempt's Unit grants, so the attempt stops being visible to the identities that wrote it."""
         revoked, refused = 0, []
-        for persona, key in (
-            ("alex", "unit"),
-            ("riley", "unit.outsider"),
-            (str(self.plan["canaryUnit"]["creator"]), str(self.plan["canaryUnit"]["ref"])),
-        ):
+        # The canary Unit is not in this list on purpose.  Its only admin is the fixture identity that
+        # created it, and the product refuses the removal outright — "This is the last Unit admin" — so a
+        # hand revoke here would record a refusal the sweep then resolves: the lane sweep deletes a
+        # fixture-owned Unit's METADATA and GRANT rows directly.
+        for persona, key in (("alex", "unit"), ("riley", "unit.outsider")):
             unit_id = self._ids.get(key)
             if not unit_id:
                 continue

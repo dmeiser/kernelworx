@@ -181,6 +181,85 @@ class TestBlockedTableAttribution:
         assert journey._enumerated_statement(census["kernelworx-orders-ue1-dev"])
 
 
+class TestCanaryVerdict:
+    """A fresh pool has to be able to finish: the provisioned lane decides, the ambient pool does not."""
+
+    LANE = {"unitId": "UNIT#1", "displayName": "Canary", "unitNumber": "7151", "city": "x", "state": "CO"}
+
+    def test_an_empty_ambient_pool_is_recorded_and_the_run_carries_on(self) -> None:
+        rows = journey.Journey._canary_findings({"units": {}, "profiles": {}}, "UNIT#1", self.LANE, self.LANE)
+        assert [row["acceptance"] for row in rows] == ["CANARY-LANE-01", "CANARY-AMBIENT-01"]
+        assert all(row["result"] == "observed" for row in rows)
+
+    def test_a_unchanged_lane_with_rows_around_it_needs_no_note(self) -> None:
+        rows = journey.Journey._canary_findings(
+            {"units": {"UNIT#9": "someone else's"}, "profiles": {"PROFILE#9": "theirs"}},
+            "UNIT#1",
+            self.LANE,
+            self.LANE,
+        )
+        assert [row["acceptance"] for row in rows] == ["CANARY-LANE-01"]
+
+    def test_a_lane_the_sweep_moved_fails_the_run(self) -> None:
+        moved = dict(self.LANE, displayName="renamed by the sweep")
+        with pytest.raises(journey.JourneyError, match="disturbed the attempt's canary lane"):
+            journey.Journey._canary_findings({"units": {}, "profiles": {}}, "UNIT#1", self.LANE, moved)
+
+    def test_a_lane_the_sweep_removed_fails_the_run(self) -> None:
+        with pytest.raises(journey.JourneyError, match="disturbed the attempt's canary lane"):
+            journey.Journey._canary_findings({"units": {}, "profiles": {}}, "UNIT#1", self.LANE, {})
+
+
+class TestCanaryLaneSweep:
+    """Survival is one claim; the lane still has to leave no fixture behind, and the read-back settles it."""
+
+    class _Lane:
+        plan = {"canaryUnit": {"ref": "unit.canary", "creator": "riley", "number": "7151"}}
+        clock = None  # type: ignore[assignment]
+        keep = False
+
+        class sessions:  # noqa: N801 - a two-line stand-in for the persona token holder
+            @staticmethod
+            def token(persona: str) -> str:
+                return f"token-{persona}"
+
+        def _canary_sweep_tokens(self, canary_unit: str) -> list[str]:
+            return [f"unit={canary_unit}", "idem=stage6-lane1-createUnit-7151"]
+
+    def test_a_canary_that_still_answers_after_its_own_sweep_is_a_failed_row(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setattr(journey.stage2, "fixture_sweep", lambda tokens: (0, [], ["deleted Unit metadata"]))
+        monkeypatch.setattr(journey, "_owned_units", lambda token: [{"unitId": "UNIT#1"}])
+        lane = self._Lane()
+        lane._canary_lane_present = lambda unit_id: True  # type: ignore[method-assign]
+        rows = journey.Journey._canary_lane_sweep(lane, "UNIT#1")
+        assert rows[0]["acceptance"] == "CANARY-LANE-02"
+        assert rows[0]["result"] == "failed"
+        assert "unitStillAnswers=True" in rows[0]["summary"]
+
+    def test_a_canary_the_sweep_removed_is_an_observed_row(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        seen: list[list[str]] = []
+
+        def fake_sweep(tokens: list[str]) -> tuple[int, list[str], list[str]]:
+            seen.append(list(tokens))
+            return 0, [], ["deleted Unit metadata row for lane Unit UNIT#1"]
+
+        monkeypatch.setattr(journey.stage2, "fixture_sweep", fake_sweep)
+        lane = self._Lane()
+        lane._canary_lane_present = lambda unit_id: False  # type: ignore[method-assign]
+        rows = journey.Journey._canary_lane_sweep(lane, "UNIT#1")
+        assert rows[0]["result"] == "observed"
+        assert seen[0] == ["unit=UNIT#1", "idem=stage6-lane1-createUnit-7151"]
+
+    def test_keep_does_not_claim_a_canary_sweep_ran(self) -> None:
+        lane = self._Lane()
+        lane.keep = True
+        rows = journey.Journey._canary_lane_sweep(lane, "UNIT#1")
+        assert rows[0]["result"] == "blocked"
+        assert "--keep" in rows[0]["summary"]
+
+
 class TestCanaryLane:
     """The isolation claim needs a row this attempt wrote, not whatever a shared stack happens to hold."""
 
