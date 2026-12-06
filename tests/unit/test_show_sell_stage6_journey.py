@@ -181,6 +181,75 @@ class TestBlockedTableAttribution:
         assert journey._enumerated_statement(census["kernelworx-orders-ue1-dev"])
 
 
+class TestCanaryLane:
+    """The isolation claim needs a row this attempt wrote, not whatever a shared stack happens to hold."""
+
+    PLAN = {"canaryUnit": {"ref": "unit.canary", "creator": "riley", "displayName": "Canary Troop 7151 ss6-x"}}
+
+    class _Stub:
+        plan = {"canaryUnit": {"ref": "unit.canary", "creator": "riley", "displayName": "Canary Troop 7151 ss6-x"}}
+
+        class sessions:  # noqa: N801 - a two-line stand-in for the persona token holder
+            @staticmethod
+            def token(persona: str) -> str:
+                return f"token-{persona}"
+
+    def test_a_lane_row_that_answers_nothing_refuses_the_run(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.setattr(
+            journey.api,
+            "gql",
+            lambda *args, **kwargs: {"myUnits": {"items": [], "pageInfo": {"hasNextPage": False, "endCursor": ""}}},
+        )
+        with pytest.raises(journey.JourneyError, match="answers no row to its own owner"):
+            journey.Journey._canary_lane_state(self._Stub(), "UNIT#gone")
+
+    def test_the_lane_state_names_the_row_it_compared(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.setattr(
+            journey.api,
+            "gql",
+            lambda *args, **kwargs: {
+                "myUnits": {
+                    "items": [
+                        {
+                            "unitId": "UNIT#1",
+                            "displayName": "Canary",
+                            "unitNumber": "7151",
+                            "city": "Denver",
+                            "state": "CO",
+                        },
+                        {
+                            "unitId": "UNIT#2",
+                            "displayName": "someone else's",
+                            "unitNumber": "1",
+                            "city": "",
+                            "state": "",
+                        },
+                    ],
+                    "pageInfo": {"hasNextPage": False, "endCursor": ""},
+                }
+            },
+        )
+        state = journey.Journey._canary_lane_state(self._Stub(), "UNIT#1")
+        assert state == {
+            "unitId": "UNIT#1",
+            "displayName": "Canary",
+            "unitNumber": "7151",
+            "city": "Denver",
+            "state": "CO",
+        }
+
+    def test_an_already_bound_lane_is_not_written_twice(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        def boom(*args: Any, **kwargs: Any) -> dict[str, Any]:
+            raise AssertionError("a second createUnit for the same attempt is a second lane, not a retry")
+
+        monkeypatch.setattr(journey.api, "gql", boom)
+
+        class Bound(self._Stub):
+            _ids = {"unit.canary": "UNIT#already"}
+
+        assert journey.Journey._create_canary_unit(Bound()) == "UNIT#already"
+
+
 class TestRunManifestBinding:
     """What the walk accepts as proof of the deployment it is about to drive.
 
@@ -259,6 +328,13 @@ class TestRunManifestBinding:
             },
         }
 
+    @staticmethod
+    def _live(**changes: Any) -> dict[str, Any]:
+        """What the deployment at the app URL answers when the walk asks it who it is."""
+        values: dict[str, Any] = {"cognito_user_pool_id": "pool-captured", "cognito_client_id": "client-one"}
+        values.update(changes)
+        return values
+
     def _deployment(self, **changes: Any) -> dict[str, Any]:
         identity: dict[str, Any] = {
             "ok": True,
@@ -270,7 +346,9 @@ class TestRunManifestBinding:
         return identity
 
     def test_a_manifest_that_pinned_both_env_files_and_the_deployment_is_adopted(self, tmp_path: Path) -> None:
-        bound = journey.bind_run_manifest(self._manifest(tmp_path), "https://dev.kernelworx.app", self._deployment())
+        bound = journey.bind_run_manifest(
+            self._manifest(tmp_path), "https://dev.kernelworx.app", self._deployment(), self._live()
+        )
         assert bound["runId"] == "1796472486-0bde75"
         assert set(bound["envFiles"]) == {"generate", "check"}
 
@@ -279,19 +357,19 @@ class TestRunManifestBinding:
         files["check"] = {"argv": ["x.py", "--check", "--out", str(tmp_path / ".env.integration")], "returncode": 0}
         path = self._manifest(tmp_path, envFiles=files)
         with pytest.raises(journey.JourneyError, match="the run drives two env files"):
-            journey.bind_run_manifest(path, "https://dev.kernelworx.app", self._deployment())
+            journey.bind_run_manifest(path, "https://dev.kernelworx.app", self._deployment(), self._live())
 
     def test_an_env_file_naming_another_pool_is_refused(self, tmp_path: Path) -> None:
         path = self._manifest(tmp_path, envFiles=self._env_files(tmp_path, pool="pool-other"))
         with pytest.raises(journey.JourneyError, match="answers VITE_COGNITO_USER_POOL_ID=pool-captured"):
-            journey.bind_run_manifest(path, "https://dev.kernelworx.app", self._deployment())
+            journey.bind_run_manifest(path, "https://dev.kernelworx.app", self._deployment(), self._live())
 
     def test_an_env_file_missing_the_captured_key_is_refused(self, tmp_path: Path) -> None:
         files = self._env_files(tmp_path)
         (tmp_path / ".env.frontend").write_text("VITE_APPSYNC_REGION=us-east-1\n", encoding="utf-8")
         path = self._manifest(tmp_path, envFiles=files)
         with pytest.raises(journey.JourneyError, match="names no VITE_COGNITO_USER_POOL_ID"):
-            journey.bind_run_manifest(path, "https://dev.kernelworx.app", self._deployment())
+            journey.bind_run_manifest(path, "https://dev.kernelworx.app", self._deployment(), self._live())
 
     def test_a_generated_file_the_check_step_never_verified_is_refused(self, tmp_path: Path) -> None:
         # Two files are verified, but one of them is not a file the run generated: the real frontend
@@ -313,17 +391,17 @@ class TestRunManifestBinding:
         ]
         path = self._manifest(tmp_path, envFiles=files)
         with pytest.raises(journey.JourneyError, match="generated env files .* but verified"):
-            journey.bind_run_manifest(path, "https://dev.kernelworx.app", self._deployment())
+            journey.bind_run_manifest(path, "https://dev.kernelworx.app", self._deployment(), self._live())
 
     def test_a_rehearsal_manifest_generating_no_env_files_is_refused(self, tmp_path: Path) -> None:
         path = self._manifest(tmp_path, envFiles={"skipped": True})
         with pytest.raises(journey.JourneyError, match="generated no env files"):
-            journey.bind_run_manifest(path, "https://dev.kernelworx.app", self._deployment())
+            journey.bind_run_manifest(path, "https://dev.kernelworx.app", self._deployment(), self._live())
 
     def test_a_manifest_without_the_check_pass_is_refused(self, tmp_path: Path) -> None:
         path = self._manifest(tmp_path, envFiles={"generate": {"argv": ["--frontend-out", "x"], "returncode": 0}})
         with pytest.raises(journey.JourneyError, match="not both present and green"):
-            journey.bind_run_manifest(path, "https://dev.kernelworx.app", self._deployment())
+            journey.bind_run_manifest(path, "https://dev.kernelworx.app", self._deployment(), self._live())
 
     def test_a_manifest_that_generated_the_integration_file_only_is_refused(self, tmp_path: Path) -> None:
         path = self._manifest(
@@ -334,17 +412,17 @@ class TestRunManifestBinding:
             },
         )
         with pytest.raises(journey.JourneyError, match="integration env file only"):
-            journey.bind_run_manifest(path, "https://dev.kernelworx.app", self._deployment())
+            journey.bind_run_manifest(path, "https://dev.kernelworx.app", self._deployment(), self._live())
 
     def test_a_manifest_with_a_failed_smoke_request_is_refused(self, tmp_path: Path) -> None:
         path = self._manifest(tmp_path, smoke={"ok": False})
         with pytest.raises(journey.JourneyError, match="smoke request did not pass"):
-            journey.bind_run_manifest(path, "https://dev.kernelworx.app", self._deployment())
+            journey.bind_run_manifest(path, "https://dev.kernelworx.app", self._deployment(), self._live())
 
     def test_a_manifest_naming_no_deployment_is_refused(self, tmp_path: Path) -> None:
         path = self._manifest(tmp_path, commitSha="", deployRun=None)
         with pytest.raises(journey.JourneyError, match="names no deployed commit or Deploy Dev run id"):
-            journey.bind_run_manifest(path, "https://dev.kernelworx.app", self._deployment())
+            journey.bind_run_manifest(path, "https://dev.kernelworx.app", self._deployment(), self._live())
 
     def test_a_manifest_behind_the_served_commit_is_refused(self, tmp_path: Path) -> None:
         path = self._manifest(tmp_path)
@@ -353,9 +431,12 @@ class TestRunManifestBinding:
                 path,
                 "https://dev.kernelworx.app",
                 self._deployment(headSha="9999999999999999999999999999999999999999"),
+                self._live(),
             )
 
     def test_a_manifest_naming_a_different_deploy_run_is_refused(self, tmp_path: Path) -> None:
         path = self._manifest(tmp_path)
         with pytest.raises(journey.JourneyError, match="was published by run"):
-            journey.bind_run_manifest(path, "https://dev.kernelworx.app", self._deployment(runId="111111111"))
+            journey.bind_run_manifest(
+                path, "https://dev.kernelworx.app", self._deployment(runId="111111111"), self._live()
+            )

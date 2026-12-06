@@ -193,6 +193,17 @@ def slice_plan(clock: stage3.ScenarioClock) -> dict[str, Any]:
             "state": "CO",
             "displayName": _suffixed("Smoke Troop 7150", data_id),
         },
+        # The canary lane: a Unit this attempt writes for no other reason than that the sweep has to
+        # leave it standing.  No walk step touches it and no sweep token names it.
+        "canaryUnit": {
+            "ref": "unit.canary",
+            "creator": "riley",
+            "type": "Troop",
+            "number": "7151",
+            "city": f"Denver-{data_id}",
+            "state": "CO",
+            "displayName": _suffixed("Canary Troop 7151", data_id),
+        },
         "grants": {
             "casey": {"ref": "grant.casey", "inviter": "alex", "redeemer": "casey", "role": "ADMIN"},
         },
@@ -453,6 +464,9 @@ def idempotency_keys(plan: Mapping[str, Any], clock: stage3.ScenarioClock) -> tu
     keys: list[str] = [
         _key(lane, "createUnit", str(plan["unit"]["number"])),
         _key(lane, "createUnit", str(plan["outsiderUnit"]["number"])),
+        # The canary lane's idempotency marker is this attempt's row too, and gets swept; the Unit it
+        # wrote is deliberately not swept — that row is the isolation evidence.
+        _key(lane, "createUnit", str(plan["canaryUnit"]["number"])),
         _key(lane, "createInvite", "casey"),
         _key(lane, "createUnitCampaign"),
         _key(lane, "createCatalog"),
@@ -591,7 +605,7 @@ class IdVersionManifest:
 def _plan_refs(plan: Mapping[str, Any]) -> list[Mapping[str, str]]:
     """Every ``ref`` the plan declares, across every section that carries one."""
     refs: list[Mapping[str, str]] = []
-    for section in ("unit", "outsiderUnit", "unitCampaign", "catalog"):
+    for section in ("unit", "outsiderUnit", "canaryUnit", "unitCampaign", "catalog"):
         refs.append(plan[section])
     refs += list(plan["grants"].values())
     refs += list(plan["paymentMethods"].values())
@@ -713,6 +727,7 @@ def _names(plan: Mapping[str, Any]) -> set[str]:
     names: set[str] = {
         str(plan["unit"]["displayName"]),
         str(plan["outsiderUnit"]["displayName"]),
+        str(plan["canaryUnit"]["displayName"]),
         str(plan["unitCampaign"]["name"]),
         str(plan["catalog"]["name"]),
     }

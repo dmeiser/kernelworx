@@ -2696,6 +2696,12 @@ class Journey:
         # census taken after them answers "Unit not found" and the run loses the only proof it has that a
         # table it cannot scan holds nothing of this attempt.  A read that fails is recorded as failed
         # and leaves its table unproven; it never cancels the cleanup that follows.
+        # A canary that counts whatever rows a shared stack happens to hold is a canary that cannot run
+        # on a fresh pool: the walk would finish, sweep, and then have nothing to compare.  This attempt
+        # therefore writes its own lane — a Unit of its own, touched by no step of the walk and named by
+        # no sweep token — and compares that row's persisted state across the sweep.
+        canary_unit = self._create_canary_unit()
+        lane_before = self._canary_lane_state(canary_unit)
         before = self._canary()
         census_counts = self._census_counts()
         with contextlib.suppress(Exception):
@@ -2773,7 +2779,23 @@ class Journey:
                 )
             )
         after = self._canary()
+        lane_after = self._canary_lane_state(canary_unit)
+        if lane_after != lane_before:
+            raise JourneyError(
+                f"the sweep disturbed the attempt's canary lane {canary_unit}: before {lane_before}, after {lane_after}"
+            )
+        rows.append(
+            stage2.cleanup_row(
+                "CANARY-LANE-01",
+                f"provisioned Unit {canary_unit} before the sweep and read it back unchanged after it "
+                f"({lane_after['displayName']}); the product offers no deleteUnit mutation, so the row "
+                f"stands and its grant is revoked with the rest of this attempt's Units",
+            )
+        )
         if not before.get("units") and not before.get("profiles"):
+            # Recorded, not fatal: the provisioned lane is what carries the isolation claim now.  An empty
+            # ambient pool says the stack is clean, not that the sweep disturbed nothing it should not have.
+            rows.append(stage2.cleanup_row("CANARY-AMBIENT-01", "no standing rows outside this attempt's ids"))
             # An empty before/after pair is identical, so it "proves" the sweep disturbed nothing while
             # observing nothing.  The isolation claim needs rows from other lanes to stand on.
             raise JourneyError(
@@ -2784,7 +2806,7 @@ class Journey:
         foreign = [
             name
             for name in list(before.get("units", {}).values()) + list(before.get("profiles", {}).values())
-            if str(self.plan["dataId"]) in name
+            if str(self.plan["dataId"]) in name and name not in {lane_before.get("displayName", "")}
         ]
         if foreign:
             raise JourneyError(
@@ -2796,6 +2818,9 @@ class Journey:
             "sweepTokens": tokens,
             "sweepFindings": findings,
             "canary": {
+                "laneUnitId": canary_unit,
+                "laneBefore": lane_before,
+                "laneAfter": lane_after,
                 "before": before,
                 "after": after,
                 "disturbed": _canary_drift(before, after),
@@ -2970,6 +2995,65 @@ class Journey:
             )
         return census
 
+    def _create_canary_unit(self) -> str:
+        """Write the lane the sweep must leave alone, under an identity that touches nothing else here.
+
+        Riley owns this Unit and no step of the walk reads or writes it.  Its data id is this attempt's
+        with a ``-canary`` marker, and no sweep token names it, which is the point: it is the row the
+        cleanup has to survive untouched.  Riley writes it because Riley is the one fixture identity the
+        walk's own Unit grants never cover.
+        """
+        bound = self._ids.get(str(self.plan["canaryUnit"]["ref"]))
+        if bound:
+            return str(bound)
+        unit = self.plan["canaryUnit"]
+        created = (
+            api.gql(
+                self.sessions.token(str(unit["creator"])),
+                "mutation C($i: CreateUnitInput!) { createUnit(input: $i) { unit { unitId displayName } } }",
+                {
+                    "i": {
+                        "unitType": str(unit["type"]),
+                        "unitNumber": int(unit["number"]),
+                        "city": str(unit["city"]),
+                        "state": str(unit["state"]),
+                        "displayName": str(unit["displayName"]),
+                        "timezone": self.unit_timezone,
+                        "idempotency": {"idempotencyKey": f"stage6-canary-unit-{self.plan['dataId']}"},
+                    }
+                },
+            ).get("createUnit")
+            or {}
+        )
+        unit_id = str((created.get("unit") or {}).get("unitId") or "")
+        if not unit_id:
+            raise JourneyError(f"the canary lane Unit was not answered: {created}")
+        self.bind(str(unit["ref"]), unit_id)
+        return unit_id
+
+    def _canary_lane_state(self, unit_id: str) -> dict[str, Any]:
+        """The canary Unit's persisted row, read through its owner."""
+        row = next(
+            (
+                item
+                for item in _owned_units(self.sessions.token(str(self.plan["canaryUnit"]["creator"])))
+                if str(item.get("unitId")) == unit_id
+            ),
+            {},
+        )
+        if not row:
+            raise JourneyError(
+                f"the canary lane Unit {unit_id} answers no row to its own owner: the isolation claim has "
+                f"nothing to compare, so the run does not get to report a clean sweep"
+            )
+        return {
+            "unitId": unit_id,
+            "displayName": str(row.get("displayName") or ""),
+            "unitNumber": str(row.get("unitNumber") or ""),
+            "city": str(row.get("city") or ""),
+            "state": str(row.get("state") or ""),
+        }
+
     def _canary(self) -> dict[str, Any]:
         """The standing pool's own rows, excluding every id this attempt wrote.
 
@@ -3005,7 +3089,11 @@ class Journey:
     def _unlink_units(self) -> str:
         """Revoke this attempt's Unit grants, so the attempt stops being visible to the identities that wrote it."""
         revoked, refused = 0, []
-        for persona, key in (("alex", "unit"), ("riley", "unit.outsider")):
+        for persona, key in (
+            ("alex", "unit"),
+            ("riley", "unit.outsider"),
+            (str(self.plan["canaryUnit"]["creator"]), str(self.plan["canaryUnit"]["ref"])),
+        ):
             unit_id = self._ids.get(key)
             if not unit_id:
                 continue
@@ -3718,7 +3806,12 @@ def _read_env_pairs(path: str) -> dict[str, str]:
     return values
 
 
-def bind_run_manifest(path: Path, app_url: str, deployment: Mapping[str, Any]) -> dict[str, Any]:
+def bind_run_manifest(
+    path: Path,
+    app_url: str,
+    deployment: Mapping[str, Any],
+    live: Mapping[str, Any],
+) -> dict[str, Any]:
     """Adopt the run identity the deployment step recorded, rather than minting a second one.
 
     The manifest written by ``tests/e2e/show_sell_stage6_run_manifest.py`` is what generated the env
@@ -3797,6 +3890,31 @@ def bind_run_manifest(path: Path, app_url: str, deployment: Mapping[str, Any]) -
             f"the manifest generated env files {generated} but verified {sorted(set(checked))}: the file the "
             f"run drives has to be the file that was checked against the capture"
         )
+    # The env files are compared to the capture, so the capture itself has to be the deployment this
+    # process is about to drive.  A manifest written against another pool can carry this site URL and this
+    # Deploy Dev run id, generate and check both files, and still be a different stack: the walk would
+    # authenticate against the pool it read from the served app while the record names the other one.
+    captured_pool = str(captured.get("cognito_user_pool_id") or "")
+    captured_client = str(captured.get("cognito_client_id") or "")
+    for label, want, driven in (
+        ("user pool", captured_pool, str(live.get("cognito_user_pool_id") or "")),
+        ("app client", captured_client, str(live.get("cognito_client_id") or "")),
+    ):
+        if not want:
+            raise JourneyError(
+                f"the run manifest captured no {label}, so nothing ties these env files to the deployment "
+                f"this walk drives ({driven or 'unknown'})"
+            )
+        if not driven:
+            raise JourneyError(
+                f"the deployment at {app_url} answered no {label}; the walk cannot name the stack it drives"
+            )
+        if want != driven:
+            raise JourneyError(
+                f"the run manifest captured {label} {want}, but the deployment at {app_url} answers {driven}: "
+                f"the browser and the GraphQL reads would drive one stack while the manifest, and every "
+                f"figure recorded against it, describes another"
+            )
     for path in sorted(set(checked)):
         values = _read_env_pairs(path)
         pool_key, client_key = (
@@ -3871,7 +3989,7 @@ def run_journey(
     evidence.mkdir(parents=True, exist_ok=True)
     stamp = dt.datetime.now(dt.timezone.utc)
     deployment = deployment_identity(app_url)
-    run_manifest = bind_run_manifest(manifest or (evidence / "run-manifest.json"), app_url, deployment)
+    run_manifest = bind_run_manifest(manifest or (evidence / "run-manifest.json"), app_url, deployment, config)
     # The manifest travels with the record it produced.  A journey.json that names a runId, a deployed
     # SHA and env files, with none of those documents attached, asks the reader to trust a description.
     manifest_source = Path(run_manifest["path"])
