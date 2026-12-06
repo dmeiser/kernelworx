@@ -472,6 +472,54 @@ class TestRunManifestBinding:
         with pytest.raises(journey.JourneyError, match="generated env files .* but verified"):
             journey.bind_run_manifest(path, "https://dev.kernelworx.app", self._deployment(), self._live())
 
+    def test_a_capture_from_another_user_pool_is_refused(self, tmp_path: Path) -> None:
+        # Both env files agree with the capture, so every file-level check passes; the walk still drives
+        # the pool the served app names, which is a different stack.
+        path = self._manifest(tmp_path)
+        with pytest.raises(journey.JourneyError, match="captured user pool pool-captured, but the deployment"):
+            journey.bind_run_manifest(
+                path,
+                "https://dev.kernelworx.app",
+                self._deployment(),
+                self._live(cognito_user_pool_id="pool-live"),
+            )
+
+    def test_a_capture_from_another_app_client_is_refused(self, tmp_path: Path) -> None:
+        path = self._manifest(tmp_path)
+        with pytest.raises(journey.JourneyError, match="captured app client client-one, but the deployment"):
+            journey.bind_run_manifest(
+                path,
+                "https://dev.kernelworx.app",
+                self._deployment(),
+                self._live(cognito_client_id="client-live"),
+            )
+
+    def test_a_capture_naming_no_user_pool_is_refused(self, tmp_path: Path) -> None:
+        path = self._manifest(
+            tmp_path,
+            deploymentOutputs={
+                "site_url": "https://dev.kernelworx.app",
+                "app_url": "https://api.dev.kernelworx.app/graphql",
+                "cognito_client_id": "client-one",
+                "cognito_domain": "login.dev.kernelworx.app",
+            },
+        )
+        with pytest.raises(journey.JourneyError, match="captured no user pool"):
+            journey.bind_run_manifest(path, "https://dev.kernelworx.app", self._deployment(), self._live())
+
+    def test_env_files_that_disagree_with_the_capture_are_still_refused(self, tmp_path: Path) -> None:
+        # The live comparison does not replace the file comparison: a file pointing at a third stack fails
+        # even when the manifest and the deployment agree with each other.
+        path = self._manifest(tmp_path)
+        (tmp_path / ".env.frontend").write_text(
+            "VITE_APPSYNC_REGION=us-east-1\n"
+            "VITE_COGNITO_USER_POOL_ID=pool-captured\n"
+            "VITE_COGNITO_USER_POOL_CLIENT_ID=client-third\n",
+            encoding="utf-8",
+        )
+        with pytest.raises(journey.JourneyError, match="client-third"):
+            journey.bind_run_manifest(path, "https://dev.kernelworx.app", self._deployment(), self._live())
+
     def test_a_rehearsal_manifest_generating_no_env_files_is_refused(self, tmp_path: Path) -> None:
         path = self._manifest(tmp_path, envFiles={"skipped": True})
         with pytest.raises(journey.JourneyError, match="generated no env files"):
