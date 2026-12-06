@@ -204,19 +204,24 @@ def _assert_lane_swept(world: Dict[str, Any], lane: FinalizationLane, canary: Fi
     """Cleanup removed this lane completely and left the canary's rows untouched."""
     before = _lane_census(world, canary)
     removed = clean_finalization_lane(
-        world["units"], world["unit_campaigns"], world["catalogs"], world["show_and_sells"], world["inventory"], lane=lane
+        world["units"],
+        world["unit_campaigns"],
+        world["catalogs"],
+        world["show_and_sells"],
+        world["inventory"],
+        lane=lane,
     )
     assert all(count > 0 for count in removed.values()), removed
-    assert not _residue(_lane_census(world, lane)), "the lane left rows behind: %s" % _residue(_lane_census(world, lane))
+    assert not _residue(_lane_census(world, lane)), "the lane left rows behind: %s" % _residue(
+        _lane_census(world, lane)
+    )
     assert _lane_census(world, canary) == before, "cleanup reached a lane it was never given"
 
 
 # --- SS-SM-05 — four-box workflow and time-worked finalization ------------------
 
 
-def test_ss_sm_05_runs_the_four_box_workflow_from_warning_to_afternoon_reduction(
-    smoke_world: Dict[str, Any]
-) -> None:
+def test_ss_sm_05_runs_the_four_box_workflow_from_warning_to_afternoon_reduction(smoke_world: Dict[str, Any]) -> None:
     """Steps 1-12 of ``SS-SM-05``, one lane, in the plan's order, with the plan's dollars.
 
     Step 3 (opening the overage help with keyboard and touch) is the browser's assertion and
@@ -293,7 +298,9 @@ def test_ss_sm_05_runs_the_four_box_workflow_from_warning_to_afternoon_reduction
         ),
         "NOT_FOUND",
     )
-    sale = sell(morning, [(lane.product_a, 2, 0)], lane=lane, label="morning-sale", buyer="Nora Cash", sale_at_step=-750)
+    sale = sell(
+        morning, [(lane.product_a, 2, 0)], lane=lane, label="morning-sale", buyer="Nora Cash", sale_at_step=-750
+    )
     assert int(sale["sale"]["totalCents"]) == 6000, sale
     assert allocation_of(morning, lane.product_a) == {"allocatedQty": 3, "soldQty": 2, "releasedQty": 0}
     assert allocation_of(afternoon, lane.product_a) == {"allocatedQty": 3, "soldQty": 0, "releasedQty": 0}
@@ -317,7 +324,9 @@ def test_ss_sm_05_runs_the_four_box_workflow_from_warning_to_afternoon_reduction
     # Step 8: the split preview is one $60 whole-event pool, not four slot pools, and it adds up.
     preview = _preview(morning)
     assert int(preview["wholePoolCents"]) == 6000, preview
-    shares = {str(row[fm.PROFILE_ID_ATTRIBUTE]): int(row[fm.AMOUNT_CENTS_ATTRIBUTE]) for row in preview["baseAllocations"]}
+    shares = {
+        str(row[fm.PROFILE_ID_ATTRIBUTE]): int(row[fm.AMOUNT_CENTS_ATTRIBUTE]) for row in preview["baseAllocations"]
+    }
     assert shares == {
         str(_profile(scout)["profileId"]): cents
         for scout, cents in ((SCOUT_A, 3000), (SCOUT_B, 1000), (SCOUT_C, 1000), (SCOUT_D, 1000))
@@ -347,7 +356,9 @@ def test_ss_sm_05_runs_the_four_box_workflow_from_warning_to_afternoon_reduction
     # Step 10: Afternoon's allocation came down from 3 to 2 by earlier-event priority, and the
     # reduction is on the audit trail — the only way anyone learns, since nothing notifies.
     assert allocation_of(afternoon, lane.product_a) == {"allocatedQty": 2, "soldQty": 0, "releasedQty": 0}
-    reductions = [entry for entry in ledger(smoke_world["inventory"], lane.lane_campaign) if entry[0] == inv.EVENT_AUTO_REDUCE]
+    reductions = [
+        entry for entry in ledger(smoke_world["inventory"], lane.lane_campaign) if entry[0] == inv.EVENT_AUTO_REDUCE
+    ]
     assert reductions == [(inv.EVENT_AUTO_REDUCE, "popcorn-a", 0, -1, 0)], reductions
     assert not any("NOTIFICATION" in str(row["sk"]) for row in _scan_all(smoke_world["show_and_sells"]))
 
@@ -366,7 +377,13 @@ def test_ss_sm_05_runs_the_four_box_workflow_from_warning_to_afternoon_reduction
     assert balances == {"kernelPhysicalQty": 2, "soldInPossessionQty": 0, "councilOnOrderQty": 0}, balances
     assert allocation_of(afternoon, lane.product_a)["allocatedQty"] == 2
     seen_types = {entry[0] for entry in ledger(smoke_world["inventory"], lane.lane_campaign)}
-    assert seen_types == {"RECEIPT", inv.EVENT_ASSIGN, inv.EVENT_IMMEDIATE_SALE, inv.EVENT_RELEASE, inv.EVENT_AUTO_REDUCE}
+    assert seen_types == {
+        "RECEIPT",
+        inv.EVENT_ASSIGN,
+        inv.EVENT_IMMEDIATE_SALE,
+        inv.EVENT_RELEASE,
+        inv.EVENT_AUTO_REDUCE,
+    }
 
     reconcile_ledger(smoke_world["inventory"], lane.lane_campaign)
     version = version_snapshot(morning, finalization_id)
@@ -377,9 +394,7 @@ def test_ss_sm_05_runs_the_four_box_workflow_from_warning_to_afternoon_reduction
 # --- SS-SM-08 — whole-event pool, payment snapshot, and rounding ----------------
 
 
-def test_ss_sm_08_splits_one_four_hundred_dollar_pool_and_freezes_the_payment_name(
-    smoke_world: Dict[str, Any]
-) -> None:
+def test_ss_sm_08_splits_one_four_hundred_dollar_pool_and_freezes_the_payment_name(smoke_world: Dict[str, Any]) -> None:
     """Fixture A steps 1-5 and Fixture B steps 6-8, in one lane.
 
     Fixture A is the pool claim: a ``$300`` Cash sale and a ``$100`` named-method sale in the
@@ -408,7 +423,11 @@ def test_ss_sm_08_splits_one_four_hundred_dollar_pool_and_freezes_the_payment_na
     created = _ok(
         _turn(
             "createUnitPaymentMethod",
-            {"unitId": lane.pack, "displayName": f"Venmo {lane.data_id}", "idempotency": {"idempotencyKey": lane.key("venmo-create")}},
+            {
+                "unitId": lane.pack,
+                "displayName": f"Venmo {lane.data_id}",
+                "idempotency": {"idempotencyKey": lane.key("venmo-create")},
+            },
         )
     )
     method_id = str(created["paymentMethodId"])
@@ -471,7 +490,10 @@ def test_ss_sm_08_splits_one_four_hundred_dollar_pool_and_freezes_the_payment_na
             },
         )
     )
-    live = {str(row["displayName"]): str(row["paymentMethodId"]) for row in _ok(_query("unitPaymentMethods", {"unitId": lane.pack}))}
+    live = {
+        str(row["displayName"]): str(row["paymentMethodId"])
+        for row in _ok(_query("unitPaymentMethods", {"unitId": lane.pack}))
+    }
     assert live.get(f"Venmo (Unit) {lane.data_id}") == method_id, live
     assert f"Venmo {lane.data_id}" not in live, live
     # The rename really moved one row: a rename staged from the read taken before it is refused, and
@@ -488,7 +510,9 @@ def test_ss_sm_08_splits_one_four_hundred_dollar_pool_and_freezes_the_payment_na
             },
         )
     )
-    snapshots = _ok(_query("showAndSellFinalizationSaleSnapshots", {"showAndSellId": school, "finalizationId": finalization_id}))["items"]
+    snapshots = _ok(
+        _query("showAndSellFinalizationSaleSnapshots", {"showAndSellId": school, "finalizationId": finalization_id})
+    )["items"]
     frozen = {str(row["paymentMethodSnapshot"]["displayName"]) for row in snapshots}
     assert frozen == {f"Venmo {lane.data_id}", "Cash"}, frozen
     assert len(snapshots) == 2
@@ -533,10 +557,11 @@ def test_ss_sm_08_splits_one_four_hundred_dollar_pool_and_freezes_the_payment_na
         rounding=[(SCOUT_B, 1)],
         label="garage-approve",
     )
-    credits = {str(row[fm.PROFILE_ID_ATTRIBUTE]): int(row[fm.AMOUNT_CENTS_ATTRIBUTE]) for row in named["scoutAllocations"]}
+    credits = {
+        str(row[fm.PROFILE_ID_ATTRIBUTE]): int(row[fm.AMOUNT_CENTS_ATTRIBUTE]) for row in named["scoutAllocations"]
+    }
     assert credits == {
-        str(_profile(scout)["profileId"]): cents
-        for scout, cents in ((SCOUT_A, 3333), (SCOUT_B, 3334), (SCOUT_C, 3333))
+        str(_profile(scout)["profileId"]): cents for scout, cents in ((SCOUT_A, 3333), (SCOUT_B, 3334), (SCOUT_C, 3333))
     }, credits
     assert sum(credits.values()) == 10000
 
@@ -550,7 +575,7 @@ def test_ss_sm_08_splits_one_four_hundred_dollar_pool_and_freezes_the_payment_na
 
 
 def test_ss_sm_09_reopens_suspends_the_credit_and_makes_the_cent_follow_the_new_version(
-    smoke_world: Dict[str, Any]
+    smoke_world: Dict[str, Any],
 ) -> None:
     """Steps 1-4, arranged independently: the plan's ``$100`` garage, cent on Blake first.
 
@@ -583,7 +608,9 @@ def test_ss_sm_09_reopens_suspends_the_credit_and_makes_the_cent_follow_the_new_
     reopened = reopen(garage, lane=lane, label="reopen", reason="the cent went to the wrong Scout")
     assert reopened["finalization"][fm.STATUS_ATTRIBUTE] == fm.FINALIZATION_STATUS_SUSPENDED
     assert reopened["finalization"][fm.SUSPENSION_REASON_ATTRIBUTE] == "the cent went to the wrong Scout"
-    assert {state for state in credit_states(garage).values()} == {fm.ALLOCATION_STATUS_SUSPENDED}, credit_states(garage)
+    assert {state for state in credit_states(garage).values()} == {fm.ALLOCATION_STATUS_SUSPENDED}, credit_states(
+        garage
+    )
     assert {scout: _scout_total(lane, scout) for scout in TRIO} == {SCOUT_A: 0, SCOUT_B: 0, SCOUT_C: 0}
     event_row = ssm.load_show_and_sell_or_not_found(garage)
     assert ssm.derive_event_status(event_row) == ssm.STATUS_REOPENED
@@ -599,14 +626,17 @@ def test_ss_sm_09_reopens_suspends_the_credit_and_makes_the_cent_follow_the_new_
     )
     second_id = str(second["finalization"][fm.FINALIZATION_ID_ATTRIBUTE])
     assert second_id != first_id
-    credits = {str(row[fm.PROFILE_ID_ATTRIBUTE]): int(row[fm.AMOUNT_CENTS_ATTRIBUTE]) for row in second["scoutAllocations"]}
+    credits = {
+        str(row[fm.PROFILE_ID_ATTRIBUTE]): int(row[fm.AMOUNT_CENTS_ATTRIBUTE]) for row in second["scoutAllocations"]
+    }
     assert credits == {
-        str(_profile(scout)["profileId"]): cents
-        for scout, cents in ((SCOUT_A, 3334), (SCOUT_B, 3333), (SCOUT_C, 3333))
+        str(_profile(scout)["profileId"]): cents for scout, cents in ((SCOUT_A, 3334), (SCOUT_B, 3333), (SCOUT_C, 3333))
     }, credits
     assert [(_scout_total(lane, scout), scout) for scout in TRIO] == [(3334, SCOUT_A), (3333, SCOUT_B), (3333, SCOUT_C)]
     states = credit_states(garage)
-    assert {state for key, state in states.items() if key.startswith(f"{second_id}/")} == {fm.ALLOCATION_STATUS_APPROVED}, states
+    assert {state for key, state in states.items() if key.startswith(f"{second_id}/")} == {
+        fm.ALLOCATION_STATUS_APPROVED
+    }, states
     assert {state for key, state in states.items() if key.startswith(f"{first_id}/")} == {"SUPERSEDED"}, states
 
     # Step 4: both versions and both actors stay readable, in the order they happened.
@@ -640,9 +670,7 @@ def test_ss_sm_09_reopens_suspends_the_credit_and_makes_the_cent_follow_the_new_
 # --- Cleanup: the lane's own sweep, proven against a working neighbour ----------
 
 
-def test_a_finished_lane_sweeps_every_row_it_wrote_and_a_second_lane_keeps_its_own(
-    smoke_world: Dict[str, Any]
-) -> None:
+def test_a_finished_lane_sweeps_every_row_it_wrote_and_a_second_lane_keeps_its_own(smoke_world: Dict[str, Any]) -> None:
     """Acceptance 5 for this card: complete lane cleanup, with the canary stated as data.
 
     The lane runs a full money-out lifecycle — stock in, two events, a sale, an approval that
@@ -660,14 +688,20 @@ def test_a_finished_lane_sweeps_every_row_it_wrote_and_a_second_lane_keeps_its_o
 
     morning = create_past_event(lane, label="morning", start_step=-300, end_step=-240)
     afternoon = create_past_event(lane, label="afternoon", start_step=-120, end_step=-60)
-    arrange_confirmed_work(morning, {scout: 60 for scout in TRIO}, lane=lane, label="morning", start_step=-300, end_step=-240)
+    arrange_confirmed_work(
+        morning, {scout: 60 for scout in TRIO}, lane=lane, label="morning", start_step=-300, end_step=-240
+    )
     receive_stock(lane, product_a=5)
     assign(morning, {lane.product_a: 4}, lane=lane, label="morning-assign")
     assign(afternoon, {lane.product_a: 4}, lane=lane, label="afternoon-assign")
     sell(morning, [(lane.product_a, 2, 0)], lane=lane, label="cash-sale", sale_at_step=-260)
-    approve(morning, lane=lane, returns=[(lane.product_a, 2)], actual_cash_cents=4000, rounding=[(SCOUT_A, 1)], label="v1")
+    approve(
+        morning, lane=lane, returns=[(lane.product_a, 2)], actual_cash_cents=4000, rounding=[(SCOUT_A, 1)], label="v1"
+    )
     reopen(morning, lane=lane, label="reopen")
-    approve(morning, lane=lane, returns=[(lane.product_a, 2)], actual_cash_cents=4000, rounding=[(SCOUT_B, 1)], label="v2")
+    approve(
+        morning, lane=lane, returns=[(lane.product_a, 2)], actual_cash_cents=4000, rounding=[(SCOUT_B, 1)], label="v2"
+    )
 
     neighbour_event = create_past_event(canary, label="own", start_step=-300, end_step=-240)
     arrange_confirmed_work(
@@ -688,7 +722,9 @@ def test_a_finished_lane_sweeps_every_row_it_wrote_and_a_second_lane_keeps_its_o
     assert allocation_of(afternoon, lane.product_a) == {"allocatedQty": 3, "soldQty": 0, "releasedQty": 0}
     census_before = _lane_census(smoke_world, lane)
     assert census_before["show_and_sells"], "the lane wrote nothing to sweep"
-    assert any(key.startswith("IDEM#") for key in census_before["show_and_sells"]), census_before["show_and_sells"].keys()
+    assert any(key.startswith("IDEM#") for key in census_before["show_and_sells"]), census_before[
+        "show_and_sells"
+    ].keys()
     assert _lane_census(smoke_world, canary)
 
     _assert_lane_swept(smoke_world, lane, canary)

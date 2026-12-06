@@ -625,13 +625,21 @@ def _plan_refs(plan: Mapping[str, Any]) -> list[Mapping[str, str]]:
     return refs
 
 
-def cleanup_manifest(plan: Mapping[str, Any], manifest: IdVersionManifest, keys: Mapping[str, Any]) -> dict[str, Any]:
+def cleanup_manifest(
+    plan: Mapping[str, Any],
+    manifest: IdVersionManifest,
+    keys: Mapping[str, Any],
+    reserved_keys: Sequence[str] = (),
+) -> dict[str, Any]:
     """The teardown this slice owes: ordered product steps, then the typed-token sweep.
 
     Args:
         plan: the slice plan.
         manifest: the id manifest, as far as the build got.
         keys: the idempotency keys the slice sent.
+        reserved_keys: markers this sweep must not touch, because another sweep owns them — the canary
+            lane's marker among them, so the lane's sweep cannot disturb the row whose survival across
+            that very sweep is the isolation claim.
 
     Returns:
         ``{"productSteps": [...], "sweepTokens": [...]}`` — the product mutations in the order the
@@ -662,7 +670,7 @@ def cleanup_manifest(plan: Mapping[str, Any], manifest: IdVersionManifest, keys:
         {"acceptance": "UA-02", "action": "revokeUnitGrant", "ref": ref, "actor": "alex"} for ref in plan["grants"]
     ]
     steps.append({"acceptance": "FIX-CLEANUP-01", "action": "fixtureSweep", "ref": "lane", "actor": "sweeper"})
-    tokens = _sweep_tokens(plan, manifest, keys)
+    tokens = _sweep_tokens(plan, manifest, keys, reserved_keys)
     return {"productSteps": steps, "sweepTokens": list(tokens)}
 
 
@@ -683,7 +691,12 @@ def _token(kind: str, value: str) -> str:
     return f"{kind}={bare}"
 
 
-def _sweep_tokens(plan: Mapping[str, Any], manifest: IdVersionManifest, keys: Sequence[str]) -> tuple[str, ...]:
+def _sweep_tokens(
+    plan: Mapping[str, Any],
+    manifest: IdVersionManifest,
+    keys: Sequence[str],
+    reserved_keys: Sequence[str] = (),
+) -> tuple[str, ...]:
     """The ``kind=value`` tokens this slice can honestly name.
 
     ``scripts/qa_fixture.py sweep`` refuses a token whose value does not match the stored shape of its
@@ -709,7 +722,7 @@ def _sweep_tokens(plan: Mapping[str, Any], manifest: IdVersionManifest, keys: Se
         for name, spec in plan["events"].items()
         if any(str(sale["event"]) == name for sale in plan["sales"])
     ]
-    tokens += [f"idem={key}" for key in keys]
+    tokens += [f"idem={key}" for key in keys if key not in set(reserved_keys)]
     return tuple(dict.fromkeys(tokens))
 
 

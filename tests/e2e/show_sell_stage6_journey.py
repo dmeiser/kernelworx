@@ -3037,12 +3037,35 @@ class Journey:
         code, blocked, lines = stage2.fixture_sweep(tokens)
         classes = _classify_sweep(lines)
         present = self._canary_lane_present(canary_unit)
+        # The read-back alone is not a verdict.  ``myUnits`` drops a Unit whose METADATA row is gone even
+        # when a GRANT row of that Unit survived or its delete errored, so a partial deletion looks
+        # exactly like a clean one.  The shared sweep verdict judges what the sweeper reported — left,
+        # failed and unknown fatal; the four scan-denied tables accepted and named, as in the lane sweep
+        # — and the Unit read-back is the second of two answers, not the only one.
+        verdict = stage2.sweep_verdict(
+            left=classes["left"],
+            failed=classes["failed"],
+            unknown=classes["unknown"],
+            history=classes["history"],
+            blocked=classes["blocked"],
+            exit_code=code,
+        )
         summary = (
-            f"tokens=[{', '.join(tokens)}] exit={code} lines={len(lines)} "
+            f"tokens=[{', '.join(tokens)}] exit={code} lines={len(lines)} verdict={verdict} "
             f"kept={len(classes['kept'])} left={len(classes['left'])} failed={len(classes['failed'])} "
             f"unknown={len(classes['unknown'])} blocked={len(blocked)} "
             f"unitStillAnswers={present}"
         )
+        if verdict != "observed":
+            offenders = (classes["left"] + classes["failed"] + classes["unknown"])[:4]
+            return [
+                stage2.cleanup_row(
+                    "CANARY-LANE-02",
+                    f"{summary} :: verdict {verdict} — a Unit vanishing from its owner's list does not "
+                    f"cancel a delete that failed or a row that stayed: {offenders}",
+                    result=stage2.CLEANUP_FAILED,
+                )
+            ]
         if present:
             # The sweep was aimed at this Unit and it still answers: that is a cleanup that did not
             # happen, and the row says so rather than letting the record read clean.
@@ -3208,8 +3231,13 @@ class Journey:
     def _sweep_tokens(self) -> list[str]:
         """The typed tokens this attempt can honestly name, or the reason it cannot name them all."""
         keys = list(slice6.idempotency_keys(self.plan, self.clock))
+        # The canary's marker is reserved for the canary sweep.  Left in this list, the lane's sweep
+        # deletes part of the canary before the comparison that needs it intact: the Unit row survives
+        # because no token names it, but the marker beside it does not, and the record would describe a
+        # lane the isolation check never saw whole.
+        reserved = [slice6.canary_marker_key(self.plan, self.clock)]
         try:
-            return list(slice6.cleanup_manifest(self.plan, self.manifest, keys)["sweepTokens"])
+            return list(slice6.cleanup_manifest(self.plan, self.manifest, keys, reserved)["sweepTokens"])
         except slice6.SliceError as exc:
             bound = [("unit", "unit"), ("unit-campaign", "unit-campaign")]
             partial = [f"data-id={self.plan['dataId']}"] + [

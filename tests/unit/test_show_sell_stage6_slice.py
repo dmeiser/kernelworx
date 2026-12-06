@@ -288,6 +288,31 @@ def test_the_canary_marker_key_is_the_key_the_cleanup_manifest_lists() -> None:
     assert marker == f"stage6-{made.token}-createUnit-{built['canaryUnit']['number']}"
 
 
+def test_a_reserved_marker_leaves_the_lane_tokens_but_stays_in_the_keys_it_owes() -> None:
+    """The lane sweep may not name the canary's marker; the attempt still owes the marker itself."""
+    made = clock()
+    built = slice_mod.slice_plan(made)
+    keys = list(slice_mod.idempotency_keys(built, made))
+    marker = slice_mod.canary_marker_key(built, made)
+    answered = _answered_ids()
+    lane = slice_mod.cleanup_manifest(built, answered, keys)
+    reserved = slice_mod.cleanup_manifest(built, answered, keys, [marker])
+    assert f"idem={marker}" in lane["sweepTokens"]
+    assert f"idem={marker}" not in reserved["sweepTokens"]
+    assert marker in keys  # the attempt wrote the marker: it is owed, by the canary's own sweep
+    assert lane["sweepTokens"] != reserved["sweepTokens"]
+
+
+def _answered_ids() -> slice_mod.IdVersionManifest:
+    """An id manifest with every ref the plan declares already bound, for token tests."""
+    made = clock()
+    built = slice_mod.slice_plan(made)
+    answered = slice_mod.IdVersionManifest()
+    for ref in slice_mod._plan_refs(built):
+        answered.record(str(ref["ref"]), entity_id=str(uuid_mod.uuid4()), version=1)
+    return answered
+
+
 def test_the_canary_sweep_tokens_pass_the_sweeper_own_shape_check() -> None:
     """``qa_fixture sweep`` refuses a malformed token before it reads a table; the canary's must not be."""
     made = clock()

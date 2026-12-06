@@ -17,6 +17,7 @@ import pytest
 
 from tests.e2e import show_sell_stage6_journey as journey
 from tests.e2e.utils import show_sell_stage3_support as stage3
+from tests.e2e.utils import show_sell_stage6_slice as slice6
 
 
 def _clock() -> stage3.ScenarioClock:
@@ -210,6 +211,45 @@ class TestCanaryVerdict:
             journey.Journey._canary_findings({"units": {}, "profiles": {}}, "UNIT#1", self.LANE, {})
 
 
+class TestCanaryScopeSeparation:
+    """The lane sweep may not touch the canary it is about to be compared against."""
+
+    MARKER = "stage6-lanetoken-createUnit-7151"
+
+    def test_the_lane_tokens_hold_no_canary_marker(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        lane_tokens = [
+            "data-id=ss6-run-l01-at01",
+            "idem=stage6-lanetoken-createUnit-7150",
+            f"idem={self.MARKER}",
+        ]
+
+        class Lane:
+            plan = {"dataId": "ss6-run-l01-at01", "canaryUnit": {"number": "7151"}}
+            manifest = None  # type: ignore[assignment]
+            clock = None  # type: ignore[assignment]
+
+            def _ids(self) -> dict[str, str]:
+                return {}
+
+        monkeypatch.setattr(
+            slice6, "idempotency_keys", lambda plan, clock: [self.MARKER, "stage6-lanetoken-createUnit-7150"]
+        )
+        monkeypatch.setattr(slice6, "canary_marker_key", lambda plan, clock: self.MARKER)
+
+        def fake_manifest(plan: object, manifest: object, keys: object, reserved: object = ()) -> dict[str, object]:
+            # Behaves like the real builder on this axis: a token whose key is reserved does not ship.
+            fake_manifest.seen = list(keys), list(reserved)  # type: ignore[attr-defined]
+            held = {f"idem={key}" for key in reserved}
+            return {"sweepTokens": [token for token in lane_tokens if token not in held]}
+
+        monkeypatch.setattr(slice6, "cleanup_manifest", fake_manifest)
+        tokens = journey.Journey._sweep_tokens(Lane())
+        seen_keys, seen_reserved = fake_manifest.seen  # type: ignore[attr-defined]
+        assert seen_reserved == [self.MARKER]
+        assert self.MARKER in seen_keys  # the marker is still owed by the attempt
+        assert f"idem={self.MARKER}" not in tokens  # and it is the second sweep that pays it
+
+
 class TestCanaryLaneSweep:
     """Survival is one claim; the lane still has to leave no fixture behind, and the read-back settles it."""
 
@@ -225,6 +265,44 @@ class TestCanaryLaneSweep:
 
         def _canary_sweep_tokens(self, canary_unit: str) -> list[str]:
             return [f"unit={canary_unit}", "idem=stage6-lane1-createUnit-7151"]
+
+    def test_a_unit_that_vanishes_while_a_grant_delete_fails_is_not_observed(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """The read-back alone is not a verdict: ``myUnits`` drops a Unit whose metadata row is gone."""
+
+        def fake_sweep(tokens: list[str]) -> tuple[int, list[str], list[str]]:
+            return 1, [], ["FAILED delete grant GRANT#account#x on Unit#UNIT#1", "LEFT Unit grant row survived"]
+
+        monkeypatch.setattr(journey.stage2, "fixture_sweep", fake_sweep)
+        lane = self._Lane()
+        lane._canary_lane_present = lambda unit_id: False  # type: ignore[method-assign]
+        rows = journey.Journey._canary_lane_sweep(lane, "UNIT#1")
+        assert rows[0]["result"] == "failed"
+        assert (
+            "verdict=" in rows[0]["summary"]
+            and "left=1" in rows[0]["summary"]
+            and "unitStillAnswers=False" in rows[0]["summary"]
+        )
+
+    def test_scan_denied_tables_alone_still_leave_the_canary_row_observed(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """The four tables the fixture identity cannot read stay accepted, as they are in the lane sweep."""
+
+        def fake_sweep(tokens: list[str]) -> tuple[int, list[str], list[str]]:
+            blocked = [
+                f"BLOCKED kernelworx-{name}-ue1-dev: dynamodb:Scan is not granted to this identity"
+                for name in ("inventory", "orders")
+            ]
+            return 1, blocked, blocked + ["deleted Unit metadata row for lane Unit UNIT#1"]
+
+        monkeypatch.setattr(journey.stage2, "fixture_sweep", fake_sweep)
+        lane = self._Lane()
+        lane._canary_lane_present = lambda unit_id: False  # type: ignore[method-assign]
+        rows = journey.Journey._canary_lane_sweep(lane, "UNIT#1")
+        assert rows[0]["result"] == "observed"
+        assert "verdict=observed" in rows[0]["summary"]
 
     def test_a_canary_that_still_answers_after_its_own_sweep_is_a_failed_row(
         self, monkeypatch: pytest.MonkeyPatch
