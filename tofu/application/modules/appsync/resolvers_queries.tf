@@ -1208,3 +1208,36 @@ resource "aws_appsync_resolver" "scout_campaign_pending_allocations_query" {
 
   code = file("${local.js_resolvers_dir}/lambda_unit_resolver.js")
 }
+
+# Wave 7.1 §2.5.1/§2.5.2: the raw Order-line reporting reads the browser report engine
+# assembles Seller Report, Order Details, and Council Needs from. Same unit resolver and
+# same data source as every other Unit field: the tenant check and the participant
+# projection are enforced in the one handler, and the orders table is already inside that
+# handler's table closure for unitScoutCampaignOrders, so these two add no new grant.
+resource "aws_appsync_resolver" "unit_campaign_order_lines_query" {
+  api_id      = aws_appsync_graphql_api.main.id
+  type        = "Query"
+  field       = "unitCampaignOrderLines"
+  data_source = aws_appsync_datasource.unit_operations.name
+
+  runtime {
+    name            = "APPSYNC_JS"
+    runtime_version = "1.0.0"
+  }
+
+  code = file("${local.js_resolvers_dir}/lambda_unit_resolver.js")
+}
+
+resource "aws_appsync_resolver" "scout_campaign_order_lines_query" {
+  api_id      = aws_appsync_graphql_api.main.id
+  type        = "Query"
+  field       = "scoutCampaignOrderLines"
+  data_source = aws_appsync_datasource.unit_operations.name
+
+  runtime {
+    name            = "APPSYNC_JS"
+    runtime_version = "1.0.0"
+  }
+
+  code = file("${local.js_resolvers_dir}/lambda_unit_resolver.js")
+}
