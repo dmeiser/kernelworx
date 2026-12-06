@@ -1,0 +1,1990 @@
+"""Stage 6 §6.3 — security, concurrency and idempotency lane against a deployed stack.
+
+Checklist §6.3 asks for *direct* checks of the shipped vertical-slice resolvers: the ``AUTH-U``
+and ``AUTH-C`` suites applied to every privileged resolver (leaf 6.3.1), ``AUTH-P`` against the
+Profile personas (6.3.2), the race matrix (6.3.3) and the idempotency retries (6.3.4).  This module
+is that lane: it builds one attempt-unique vertical slice through the shipped GraphQL surface,
+probes the authorization matrix against exactly those rows, and takes every row back through the
+product plus the sanctioned ``scripts/qa_fixture.py`` sweep.
+
+Like the Stage 3 lane it extends, this file is a recorded observation about the stack it was pointed
+at, not QA's verdict: the artifact is ``auth.json`` / ``auth.md`` under the evidence directory.
+
+Why the probes run against a lane-built slice: every assertion of the form "a refused write wrote
+nothing" and "a stranger sees nothing about this row" needs a *known* row with a known version on
+both sides of the call.  Standing fixture data cannot carry that — another lane may move it between
+the read and the probe — so the slice is built fresh under a ``DATA_ID`` (:func:`new_data_id`) and
+swept at the end, and the standing identities are only ever signed in, never created or reset.
+
+Persona map (smoke plan §2.1, the same identities :mod:`tests.e2e.show_sell_stage6_journey` drives):
+
+* ``alex``   = the fixture ``admin``  — creator and Unit Admin of the slice's Unit.
+* ``casey``  = the fixture ``admin2`` — redeems alex's invite, becomes an equal Unit Admin, and is
+  revoked before the ``AUTH-U-02`` probes; the token those probes carry was issued *before* the
+  revocation, which is the "previously issued tokens" half of leaf 6.3.1.
+* ``morgan`` = the fixture ``scout``  — owns the joined Scout profile and the custody sale.
+* ``riley``  = the fixture ``outside`` — holds no grant to the slice's Unit and owns a separate Unit
+  whose ids are the cross-tenant material for ``AUTH-U-05``.
+
+What is deliberately NOT run here, and is named as ``NOT_RUN`` in the record rather than passed:
+the ``AUTH-U-03`` Global-ADMIN shape (no fixture identity holds a global application ADMIN), the
+Profile-persona ``AUTH-P`` suite (leaf 6.3.2 — it needs a fifth API-only lane identity for Taylor),
+and the wave-4/5 sale/finalization mutations under ``AUTH-U`` (their slice state is built by the
+6.3.3/6.3.4 lanes).  A ``NOT_RUN`` row blocks the lane's exit code from claiming the leaf; it can
+never read as a pass.
+
+Run:
+
+```
+uv run python -m tests.e2e.show_sell_stage6_security --app https://dev.kernelworx.app
+```
+
+Environment: the standing fixture secrets (``TEST_QA_SHOW_SELL_*``, published by
+``scripts/qa_fixture.py``) and ``TEST_REGION``; the app client id is captured from the deployed
+bundle when ``TEST_USER_POOL_CLIENT_ID`` is not set, the same public read the run manifest uses.
+"""
+
+from __future__ import annotations
+
+import argparse
+import datetime as dt
+import json
+import os
+import sys
+import urllib.request
+from pathlib import Path
+from typing import Any, Callable, Mapping, Sequence
+
+from tests.e2e.show_sell_stage3_lane import (
+    SETUP_DOCUMENTS,
+    _event_version,
+    _shared_catalog,
+    build_lane,
+    new_data_id,
+    sweep_tokens,
+)
+from tests.e2e.show_sell_stage3_lane import sign_in as lane_sign_in
+from tests.e2e.show_sell_stage6_run_manifest import capture_deployed_app_config
+from tests.e2e.utils import show_sell_graphql as api
+from tests.e2e.utils import show_sell_stage2_support as stage2
+from tests.e2e.utils import show_sell_stage3_support as stage3
+
+__all__ = ["main", "run_auth_lane"]
+
+#: The lane id prefix; the sweeper's ``data-id`` token shape accepts any word prefix
+#: (see :func:`tests.e2e.show_sell_stage3_lane.new_data_id`).
+LANE_PREFIX = "w190sec"
+
+#: The four fixture identities behind the smoke-plan personas.
+PERSONA_IDS = {"alex": "admin", "casey": "admin2", "morgan": "scout", "riley": "outside"}
+
+UNIT_TYPE = "Pack"
+UNIT_CITY = "Denver"
+UNIT_STATE = "CO"
+CAMPAIGN_YEAR = "2026"
+
+#: Error codes a refusal may legally carry.  AUTH-U-02 words the pair exactly: "a visible
+#: resource/action returns FORBIDDEN; a cross-tenant ID returns NOT_FOUND"; which half applies is a
+#: property of the field's projection, so the lane pins the pair (never "any error") and records the
+#: exact observed code per field in the evidence — the per-field split is QA's line item, the lane's
+#: job is that no ungranted caller ever gets data and nothing moves.
+DENIED_UNGRANTED = {"FORBIDDEN", "NOT_FOUND"}
+#: Anonymous and API-key callers must be refused outright. The error contract names UNAUTHORIZED
+#: (§3.3 of the API spec); the transport spells it two ways measured on dev at this head —
+#: ``UnauthorizedException`` for a bearer request with no usable token and ``Unauthorized`` for a
+#: field the API key does not reach (no ``@aws_api_key`` on it). The family is pinned, not "any
+#: error": FORBIDDEN/NOT_FOUND/CONFLICT from these callers would all be findings.
+DENIED_ANONYMOUS = {"UNAUTHENTICATED", "UNAUTHORIZED", "Unauthorized", "UnauthorizedException"}
+
+
+# ---------------------------------------------------------------------------------------------
+# Documents this lane adds (the stage-2/3 registries carry the rest of the vertical slice).
+# ---------------------------------------------------------------------------------------------
+
+DOCUMENTS: dict[str, str] = {
+    "unitAdmins": """
+query Stage6AuthAdmins($unitId: ID!) {
+  unitAdmins(unitId: $unitId, page: {limit: 20}) { items { accountId role createdByAccountId } }
+}
+""".strip(),
+    "unitInvites": """
+query Stage6AuthInvites($unitId: ID!) {
+  unitInvites(unitId: $unitId, page: {limit: 25}) { items { inviteCode expiresAt } }
+}
+""".strip(),
+    "createUnitInvite": """
+mutation Stage6AuthCreateInvite($input: CreateUnitInviteInput!) {
+  createUnitInvite(input: $input) { inviteCode expiresAt }
+}
+""".strip(),
+    "redeemUnitInvite": """
+mutation Stage6AuthRedeemInvite($input: RedeemUnitInviteInput!) {
+  redeemUnitInvite(input: $input) { unitId accountId role }
+}
+""".strip(),
+    "revokeUnitInvite": """
+mutation Stage6AuthRevokeInvite($input: RevokeUnitInviteInput!) {
+  revokeUnitInvite(input: $input)
+}
+""".strip(),
+    "revokeUnitAccessGrant": """
+mutation Stage6AuthRevokeGrant($input: RevokeUnitAccessGrantInput!) {
+  revokeUnitAccessGrant(input: $input) { unitId adminCount version }
+}
+""".strip(),
+    "unitPaymentMethods": """
+query Stage6AuthPaymentMethods($unitId: ID!) {
+  unitPaymentMethods(unitId: $unitId, includeInactive: true) {
+    paymentMethodId displayName isActive version
+  }
+}
+""".strip(),
+    "unitPaymentMethodQrDownloadUrl": """
+query Stage6AuthQrUrl($unitId: ID!, $paymentMethodId: ID!) {
+  unitPaymentMethodQrDownloadUrl(unitId: $unitId, paymentMethodId: $paymentMethodId) {
+    downloadUrl expiresAt
+  }
+}
+""".strip(),
+    "createUnitPaymentMethod": """
+mutation Stage6AuthCreatePaymentMethod($input: CreateUnitPaymentMethodInput!) {
+  createUnitPaymentMethod(input: $input) { paymentMethodId displayName isActive version }
+}
+""".strip(),
+    "updateUnitPaymentMethod": """
+mutation Stage6AuthUpdatePaymentMethod($input: UpdateUnitPaymentMethodInput!) {
+  updateUnitPaymentMethod(input: $input) { paymentMethodId displayName version }
+}
+""".strip(),
+    "deactivateUnitPaymentMethod": """
+mutation Stage6AuthDeactivatePaymentMethod($input: DeactivateUnitPaymentMethodInput!) {
+  deactivateUnitPaymentMethod(input: $input) { paymentMethodId isActive version }
+}
+""".strip(),
+    "unitCampaign": """
+query Stage6AuthUnitCampaign($unitCampaignId: ID!) {
+  unitCampaign(unitCampaignId: $unitCampaignId) {
+    unitCampaignId unitId campaignName campaignYear joinCode isActive version
+  }
+}
+""".strip(),
+    "unitCampaignCatalog": """
+query Stage6AuthCampaignCatalog($unitCampaignId: ID!) {
+  unitCampaignCatalog(unitCampaignId: $unitCampaignId) {
+    catalogId catalogName products { productId productName price }
+  }
+}
+""".strip(),
+    "updateUnit": """
+mutation Stage6AuthUpdateUnit($input: UpdateUnitInput!) {
+  updateUnit(input: $input) { unitId displayName version }
+}
+""".strip(),
+    "updateUnitCampaign": """
+mutation Stage6AuthUpdateUnitCampaign($input: UpdateUnitCampaignInput!) {
+  updateUnitCampaign(input: $input) { unitCampaignId campaignName version }
+}
+""".strip(),
+    "removeUnitCampaignMembership": """
+mutation Stage6AuthRemoveMembership($input: RemoveUnitCampaignMembershipInput!) {
+  removeUnitCampaignMembership(input: $input) { unitCampaignId campaignId status version }
+}
+""".strip(),
+    "showAndSellSales": """
+query Stage6AuthSales($showAndSellId: ID!) {
+  showAndSellSales(showAndSellId: $showAndSellId, page: {limit: 5}) { items { saleId status } }
+}
+""".strip(),
+    "showAndSellFinalizationPreview": """
+query Stage6AuthFinalizationPreview($showAndSellId: ID!) {
+  showAndSellFinalizationPreview(showAndSellId: $showAndSellId) {
+    wholePoolCents unassignedCents issues { code message } eventVersion
+  }
+}
+""".strip(),
+    "showAndSellFinalizations": """
+query Stage6AuthFinalizations($showAndSellId: ID!) {
+  showAndSellFinalizations(showAndSellId: $showAndSellId, page: {limit: 5}) {
+    items { finalizationId versionNumber status }
+  }
+}
+""".strip(),
+    "showAndSellFinalization": """
+query Stage6AuthFinalization($showAndSellId: ID!, $finalizationId: ID!) {
+  showAndSellFinalization(showAndSellId: $showAndSellId, finalizationId: $finalizationId) {
+    finalizationId status
+  }
+}
+""".strip(),
+    "weOweObligations": """
+query Stage6AuthWeOwe($unitCampaignId: ID!, $showAndSellId: ID) {
+  weOweObligations(unitCampaignId: $unitCampaignId, showAndSellId: $showAndSellId, page: {limit: 5}) {
+    items { weOweId remainingQty }
+  }
+}
+""".strip(),
+    "unitCampaignCreditAllocations": """
+query Stage6AuthUnitCredits($unitCampaignId: ID!) {
+  unitCampaignCreditAllocations(unitCampaignId: $unitCampaignId, page: {limit: 5}) {
+    items { allocationId campaignId profileId amountCents status }
+  }
+}
+""".strip(),
+    "scoutCampaignCreditAllocations": """
+query Stage6AuthScoutCredits($campaignId: ID!) {
+  scoutCampaignCreditAllocations(campaignId: $campaignId, page: {limit: 5}) {
+    items { showAndSellId profileId amountCents creditState }
+  }
+}
+""".strip(),
+    "scoutCampaignPendingAllocations": """
+query Stage6AuthScoutPending($campaignId: ID!) {
+  scoutCampaignPendingAllocations(campaignId: $campaignId, page: {limit: 5}) {
+    items { showAndSellId pendingAmountCents eventVersion }
+  }
+}
+""".strip(),
+    "createScoutCampaign": """
+mutation Stage6AuthCreateCampaign($input: CreateCampaignInput!) {
+  createCampaign(input: $input) { campaignId profileId campaignName campaignYear catalogId isActive }
+}
+""".strip(),
+    "deleteOrder": """
+mutation Stage6AuthDeleteOrder($orderId: ID!) {
+  deleteOrder(orderId: $orderId)
+}
+""".strip(),
+}
+
+
+def _key(idempotency_key: str) -> dict[str, str]:
+    """The ``IdempotencyInput`` wrapper every new mutation takes."""
+    return {"idempotency": {"idempotencyKey": idempotency_key}}
+
+
+def _codes(payload: Mapping[str, Any]) -> list[str]:
+    """Every error code a raw GraphQL body carried, in the four homes the code has."""
+    found: list[str] = []
+    for error in payload.get("errors") or []:
+        extensions = error.get("extensions") or {}
+        code = str(
+            extensions.get("code")
+            or extensions.get("errorCode")
+            or error.get("errorType")
+            or (extensions.get("errorInfo") or {}).get("errorCode")
+            or ""
+        )
+        found.append(code)
+    return [code for code in found if code]
+
+
+def api_key_from_bundle(app_url: str, timeout: float = 30.0) -> str:
+    """The public AppSync API key, read out of the bundle the deployment already serves.
+
+    ``tofu/application/modules/appsync/api.tf`` states the key is baked into the frontend bundle
+    (``VITE_APPSYNC_API_KEY``) and is expected to be public; it grants access only to the
+    ``@aws_api_key`` root fields.  Reading it back is the same public read
+    :func:`tests.e2e.show_sell_stage6_run_manifest.capture_deployed_app_config` performs for the
+    pool and client ids — no administration, no secret store.
+    """
+    origin = app_url.rstrip("/")
+    with urllib.request.urlopen(origin + "/", timeout=timeout) as response:  # noqa: S310 - the deployed origin
+        html = response.read().decode("utf-8", errors="replace")
+    import re
+
+    sources = re.findall(r'src="(/assets/[^"]+\.js)"', html)
+    for path in sources[:40]:
+        with urllib.request.urlopen(origin + path, timeout=timeout) as response:  # noqa: S310
+            body = response.read().decode("utf-8", errors="replace")
+        match = re.search(r"da2-[a-z0-9]+", body)
+        if match is not None:
+            return match.group(0)
+    raise AssertionError(f"the bundle served by {origin} carries no AppSync api key")
+
+
+def gql_api_key(api_key: str, document: str, variables: Mapping[str, Any]) -> dict[str, Any]:
+    """POST one operation with ``x-api-key`` and no bearer token (the AUTH-C caller)."""
+    body = json.dumps({"query": document, "variables": dict(variables)}).encode("utf-8")
+    request = urllib.request.Request(  # noqa: S310 - same-origin GraphQL over the deployed app
+        f"{api.base_url()}/graphql",
+        data=body,
+        headers={"Content-Type": "application/json", "x-api-key": api_key},
+        method="POST",
+    )
+    try:
+        with urllib.request.urlopen(request, timeout=60) as response:  # noqa: S310
+            return json.loads(response.read().decode("utf-8"))
+    except urllib.error.HTTPError as exc:
+        return json.loads(exc.read() or b"{}")
+
+
+# ---------------------------------------------------------------------------------------------
+# The slice: build, snapshot, probe table.
+# ---------------------------------------------------------------------------------------------
+
+
+def _key_of(ctx: Mapping[str, Any], path: str) -> Any:
+    """One recorded id from the slice context by dotted path."""
+    value: Any = ctx
+    for part in path.split("."):
+        value = value[part]
+    return value
+
+
+def build_slice(tokens: Mapping[str, str], ctx: dict[str, Any]) -> list[dict[str, Any]]:
+    """Build one attempt-unique vertical slice through the shipped GraphQL surface.
+
+    Every authorized mutation this lane's probes will later deny is performed once here by its
+    privileged caller, and each success becomes an ``AUTH-U-01`` evidence row — so "Alex can invoke
+    the operation and receives the documented output" is the lane's own build answer, never a
+    borrowed record.
+
+    Returns:
+        ``(ctx, u01_rows)`` — the slice ids/versions the probes name, and the authorized-call rows.
+    """
+    alex, casey, morgan, riley = (tokens[p] for p in ("alex", "casey", "morgan", "riley"))
+    data_id = new_data_id(LANE_PREFIX)
+    unit_number = int(data_id.split("-")[1])
+    names = {
+        "dataId": data_id,
+        "unitDisplayName": f"Stage 6 security {data_id}",
+        "unitNumber": str(unit_number),
+        "campaignName": f"Stage 6 Show & Sell {data_id}",
+        "scoutCampaignName": f"Stage 6 Scout {data_id}",
+    }
+
+    def key(operation: str, step: str) -> str:
+        return stage3.idempotency_key_for(operation, data_id, step)
+
+    rows: list[dict[str, Any]] = []
+
+    def ok(acceptance: str, field: str, actor: str, detail: str) -> None:
+        rows.append(
+            {
+                "acceptance": acceptance,
+                "field": field,
+                "actor": actor,
+                "expected": "answer",
+                "observed": "answer",
+                "pass": True,
+                "detail": detail,
+            }
+        )
+
+    catalog_id, product_ids = _shared_catalog(alex)
+    products = list(product_ids[:2])
+    progress: dict[str, Any] = {}
+    lane = build_lane(alex, morgan, names, catalog_id, progress)
+    ok("AUTH-U-01", "createUnit/createUnitCampaign/joinUnitCampaign", "alex+morgan", lane["unitCampaignId"])
+    profiles = api.my_profiles(morgan)
+    ctx.update(
+        {
+            "lane": lane,
+            "dataId": data_id,
+            "products": products,
+            "catalogId": catalog_id,
+            "unitId": lane["unitId"],
+            "unitCampaignId": lane["unitCampaignId"],
+            "profileId": lane["profileId"],
+            "scoutCampaignId": lane["scoutCampaignId"],
+        }
+    )
+
+    # A second Scout Campaign and join: the material for removeUnitCampaignMembership and, in the
+    # next leaves, for the membership-removal-versus-signup race.  Only when the standing Scout
+    # identity actually owns a second profile; the lane never creates profiles.
+    if len(profiles) >= 2:
+        second = profiles[1]
+        second_campaign = api.gql(
+            morgan,
+            DOCUMENTS["createScoutCampaign"],
+            {
+                "input": {
+                    "profileId": second["profileId"],
+                    "campaignName": f"Stage 6 Scout second {data_id}",
+                    "campaignYear": CAMPAIGN_YEAR,
+                    "catalogId": catalog_id,
+                }
+            },
+        )["createCampaign"]
+        join_code = next(
+            str(row.get("joinCode") or "")
+            for row in api.gql(alex, stage2.STAGE_TWO_SUPPORT_DOCUMENTS["unitCampaigns"], {"unitId": lane["unitId"]})[
+                "unitCampaigns"
+            ]["items"]
+        )
+        api.gql(
+            morgan,
+            SETUP_DOCUMENTS["joinUnitCampaign"],
+            {
+                "input": {
+                    "joinCode": join_code,
+                    "campaignId": second_campaign["campaignId"],
+                    **_key(key("joinUnitCampaign", "join-second")),
+                }
+            },
+        )
+        roster = api.gql(
+            alex, stage2.STAGE_TWO_SUPPORT_DOCUMENTS["roster"], {"unitCampaignId": lane["unitCampaignId"]}
+        )["unitCampaignRoster"]["items"]
+        membership = next(r for r in roster if r.get("campaignId") == second_campaign["campaignId"])
+        ctx["membership2"] = {
+            "campaignId": second_campaign["campaignId"],
+            "version": int(membership.get("version") or 1),
+            "scoutCampaignId": second_campaign["campaignId"],
+        }
+        ok("AUTH-U-01", "joinUnitCampaign (second)", "morgan", second_campaign["campaignId"])
+
+    # Invites: one redeemed by casey (the grant the AUTH-U-02 probes revoke), one revoked, and one
+    # left active as the argument for the anonymous redeem attempt.
+    invite_one = api.gql(
+        alex,
+        DOCUMENTS["createUnitInvite"],
+        {"input": {"unitId": lane["unitId"], **_key(key("createUnitInvite", "invite-1"))}},
+    )["createUnitInvite"]
+    invite_two = api.gql(
+        alex,
+        DOCUMENTS["createUnitInvite"],
+        {"input": {"unitId": lane["unitId"], **_key(key("createUnitInvite", "invite-2"))}},
+    )["createUnitInvite"]
+    invite_three = api.gql(
+        alex,
+        DOCUMENTS["createUnitInvite"],
+        {"input": {"unitId": lane["unitId"], **_key(key("createUnitInvite", "invite-3"))}},
+    )["createUnitInvite"]
+    ok("AUTH-U-01", "createUnitInvite", "alex", "three invites minted")
+    api.gql(
+        alex,
+        DOCUMENTS["revokeUnitInvite"],
+        {
+            "input": {
+                "unitId": lane["unitId"],
+                "inviteCode": invite_two["inviteCode"],
+                **_key(key("revokeUnitInvite", "invite-2")),
+            }
+        },
+    )
+    ok("AUTH-U-01", "revokeUnitInvite", "alex", "unused invite revoked")
+    grant = api.gql(
+        casey,
+        DOCUMENTS["redeemUnitInvite"],
+        {"input": {"inviteCode": invite_one["inviteCode"], **_key(key("redeemUnitInvite", "casey"))}},
+    )["redeemUnitInvite"]
+    ctx["caseyAccountId"] = grant["accountId"]
+    ok("AUTH-U-01", "redeemUnitInvite", "casey", "second equal Unit Admin")
+
+    # A custom payment method, renamed once: the argument set for the payment-method probes.
+    payment = api.gql(
+        alex,
+        DOCUMENTS["createUnitPaymentMethod"],
+        {
+            "input": {
+                "unitId": lane["unitId"],
+                "displayName": f"QA sec {data_id}",
+                **_key(key("createUnitPaymentMethod", "pm-1")),
+            }
+        },
+    )["createUnitPaymentMethod"]
+    api.gql(
+        alex,
+        DOCUMENTS["updateUnitPaymentMethod"],
+        {
+            "input": {
+                "unitId": lane["unitId"],
+                "paymentMethodId": payment["paymentMethodId"],
+                "displayName": f"QA sec {data_id} renamed",
+                "version": {"expectedVersion": int(payment["version"] or 1)},
+                **_key(key("updateUnitPaymentMethod", "pm-1")),
+            }
+        },
+    )
+    ok("AUTH-U-01", "createUnitPaymentMethod/updateUnitPaymentMethod", "alex", payment["paymentMethodId"])
+    ctx["paymentMethodId"] = payment["paymentMethodId"]
+
+    # The stage-3 ladder the lane3 writer already owns: event, receipts, assignment, two slots, one
+    # signup.  Then the writes that ladder does not: event update, work confirmation, custody issue
+    # and return, one door-to-door sale with a fulfillment and its reversal.
+    write_slice_rows(alex, morgan, lane, products, progress, key)
+    ok("AUTH-U-01", "createShowAndSell/receipts/assign/slots/signup", "alex+morgan", str(progress["showAndSellId"]))
+    event_id = str(progress["showAndSellId"])
+    ctx["showAndSellId"] = event_id
+    event_version = int(
+        api.gql(alex, stage3.STAGE_THREE_DOCUMENTS["showAndSell"], {"showAndSellId": event_id})["showAndSell"][
+            "version"
+        ]
+    )
+    api.gql(
+        alex,
+        stage3.STAGE_THREE_DOCUMENTS["updateShowAndSell"],
+        {
+            "input": stage3.update_event_input(
+                event_id, event_version, we_owe_enabled=True, idempotency_key=key("updateShowAndSell", "update")
+            )
+        },
+    )
+    ok("AUTH-U-01", "updateShowAndSell", "alex", "weOweEnabled")
+    slot_one = str(progress["slots"][0]["slotId"])
+    # confirmShowAndSellWork is not called authorized here: the shipped rule refuses work on a
+    # SCHEDULED event, and manufacturing an ENDED event is the 6.3.3 race lane's job.  Its denial
+    # probes still run (authorization answers before the state rule); the missing authorized
+    # answer is named in the record's not-run list.
+    api.gql(
+        alex,
+        stage2.STAGE_TWO_DOCUMENTS["issueStockToScout"],
+        {
+            "input": stage2.issue_input(
+                lane["unitCampaignId"],
+                lane["scoutCampaignId"],
+                lane["profileId"],
+                products[0],
+                2,
+                idempotency_key=key("issueStockToScout", "issue"),
+            )
+        },
+    )
+    ok("AUTH-U-01", "issueStockToScout", "alex", "2 kernels to the joined Scout")
+    api.gql(
+        alex,
+        stage2.STAGE_TWO_DOCUMENTS["returnStockFromScout"],
+        {
+            "input": stage2.return_input(
+                lane["unitCampaignId"],
+                lane["scoutCampaignId"],
+                lane["profileId"],
+                [{"productId": products[0], "quantity": 1}],
+                idempotency_key=key("returnStockFromScout", "return"),
+            )
+        },
+    )
+    ok("AUTH-U-01", "returnStockFromScout", "alex", "1 kernel returned")
+    # Two sold against one kernel of custody: the custody half of the line auto-fulfills at the
+    # sale and one unit stands unfulfilled, which is the fixture fulfill and then reverse need —
+    # an already-fully-fulfilled line refuses a second fulfillment.
+    order = api.gql(
+        morgan,
+        stage2.STAGE_TWO_DOCUMENTS["createOrder"],
+        {
+            "input": stage2.custody_sale_input(
+                lane["profileId"],
+                lane["scoutCampaignId"],
+                products[0],
+                2,
+                "Security Probe Buyer",
+                idempotency_key=key("createOrder", "sale"),
+            )
+        },
+    )["createOrder"]
+    line_id = str(order["lineItems"][0]["lineItemId"])
+    ok("AUTH-U-01", "createOrder (custody sale)", "morgan", order["orderId"])
+    # The custody consumption at the sale already advanced the Order's fulfillmentVersion, so the
+    # fulfillment conditions on the version re-read after the sale, not the one the sale answered.
+    current_version = int(
+        next(
+            row["fulfillmentVersion"]
+            for row in api.gql(
+                alex,
+                stage2.STAGE_TWO_DOCUMENTS["unitScoutCampaignOrders"],
+                {"unitCampaignId": lane["unitCampaignId"], "campaignId": lane["scoutCampaignId"]},
+            )["unitScoutCampaignOrders"]["items"]
+            if row.get("orderId") == order["orderId"]
+        )
+    )
+    fulfilled = api.gql(
+        alex,
+        stage2.STAGE_TWO_DOCUMENTS["fulfillIndividualOrderLine"],
+        {
+            "input": stage2.fulfill_input(
+                order["orderId"],
+                line_id,
+                1,
+                current_version,
+                idempotency_key=key("fulfillIndividualOrderLine", "fulfil"),
+            )
+        },
+    )["fulfillIndividualOrderLine"]
+    fulfillment = {"fulfillmentId": fulfilled["fulfillment"]["fulfillmentId"], "version": 1}
+    api.gql(
+        alex,
+        stage2.STAGE_TWO_DOCUMENTS["reverseIndividualOrderFulfillment"],
+        {
+            "input": stage2.reverse_input(
+                order["orderId"],
+                fulfillment["fulfillmentId"],
+                int(fulfillment["version"] or 1),
+                idempotency_key=key("reverseIndividualOrderFulfillment", "reverse"),
+            )
+        },
+    )
+    ok("AUTH-U-01", "orderFulfillments/fulfill/reverse", "alex", fulfillment["fulfillmentId"])
+    ctx["order"] = {"orderId": order["orderId"], "lineItemId": line_id, "fulfillmentId": fulfillment["fulfillmentId"]}
+    ctx["orderCreated"] = True
+
+    # An extra slot to delete during teardown (deleteShowAndSellSlot's authorized call).
+    slot_extra = api.gql(
+        alex,
+        stage3.STAGE_THREE_DOCUMENTS["upsertShowAndSellSlot"],
+        {
+            "input": stage3.upsert_slot_input(
+                event_id,
+                _event_version(alex, event_id),
+                progress["startAt"],
+                _plus_hours(progress["startAt"], 3),
+                2,
+                label="Extra shift",
+                idempotency_key=key("upsertShowAndSellSlot", "slot-3"),
+            )
+        },
+    )["upsertShowAndSellSlot"]
+    progress["slots"].append({"slotId": str(slot_extra["slotId"]), "label": "Extra shift"})
+    ok("AUTH-U-01", "upsertShowAndSellSlot (extra)", "alex", str(slot_extra["slotId"]))
+
+    # Riley's outsider Unit: its ids are the cross-tenant material, and its event is what makes an
+    # id that genuinely exists in another tenant, rather than a made-up one.
+    outsider_names = {
+        **names,
+        "unitDisplayName": f"Stage 6 outsider {data_id}",
+        "unitNumber": str(unit_number + 1),
+        "campaignName": f"Stage 6 outsider Show & Sell {data_id}",
+    }
+    outsider_unit = api.gql(
+        riley,
+        SETUP_DOCUMENTS["createUnit"],
+        {
+            "input": {
+                "unitType": UNIT_TYPE,
+                "unitNumber": int(outsider_names["unitNumber"]),
+                "city": UNIT_CITY,
+                "state": UNIT_STATE,
+                "displayName": outsider_names["unitDisplayName"],
+                "timezone": stage3.UNIT_TIMEZONE,
+                **_key(key("createUnit", "outsider-unit")),
+            }
+        },
+    )["createUnit"]["unit"]
+    outsider_campaign = api.gql(
+        riley,
+        SETUP_DOCUMENTS["createUnitCampaign"],
+        {
+            "input": {
+                "unitId": outsider_unit["unitId"],
+                "campaignName": outsider_names["campaignName"],
+                "campaignYear": CAMPAIGN_YEAR,
+                "catalogId": catalog_id,
+                **_key(key("createUnitCampaign", "outsider-campaign")),
+            }
+        },
+    )["createUnitCampaign"]
+    outsider_event = api.gql(
+        riley,
+        stage3.STAGE_THREE_DOCUMENTS["createShowAndSell"],
+        {
+            "input": stage3.create_event_input(
+                outsider_campaign["unitCampaignId"],
+                f"Outsider {data_id}",
+                progress["startAt"],
+                _plus_hours(progress["startAt"], 4),
+                idempotency_key=key("createShowAndSell", "outsider-event"),
+            )
+        },
+    )["createShowAndSell"]
+    ctx["outsider"] = {
+        "unitId": outsider_unit["unitId"],
+        "unitCampaignId": outsider_campaign["unitCampaignId"],
+        "showAndSellId": str(outsider_event["showAndSellId"]),
+    }
+    ok("AUTH-BUILD", "outsider unit/campaign/event", "riley", str(outsider_event["showAndSellId"]))
+    api.gql(
+        alex,
+        DOCUMENTS["updateUnit"],
+        {
+            "input": {
+                "unitId": lane["unitId"],
+                "displayName": names["unitDisplayName"],
+                "version": {"expectedVersion": int(unit_version_of(alex, lane["unitId"]))},
+                **_key(key("updateUnit", "rename")),
+            }
+        },
+    )
+    ok("AUTH-U-01", "updateUnit", "alex", "same-name rewrite advances the version")
+    api.gql(
+        alex,
+        DOCUMENTS["updateUnitCampaign"],
+        {
+            "input": {
+                "unitCampaignId": lane["unitCampaignId"],
+                "campaignName": names["campaignName"],
+                "version": {"expectedVersion": _campaign_version(alex, lane["unitId"], lane["unitCampaignId"])},
+                **_key(key("updateUnitCampaign", "rename")),
+            }
+        },
+    )
+    ok("AUTH-U-01", "updateUnitCampaign", "alex", "same-name rewrite advances the version")
+
+    ctx["showAndSellId"] = event_id
+    ctx["slotOne"] = slot_one
+    ctx["invites"] = {
+        "redeemed": invite_one["inviteCode"],
+        "revoked": invite_two["inviteCode"],
+        "active": invite_three["inviteCode"],
+    }
+    ctx["progress"] = progress
+    return rows
+
+
+def write_slice_rows(
+    alex: str,
+    morgan: str,
+    lane: Mapping[str, Any],
+    products: Sequence[str],
+    progress: dict[str, Any],
+    key: Callable[[str, str], str],
+) -> None:
+    """The lane's event ladder: event, receipts, assignment, two slots, one signup.
+
+    The same ladder :func:`tests.e2e.show_sell_stage3_lane.write_stage_three_rows` drives, with one
+    deliberate difference: the commitment overlap check is global across Units, so the window is an
+    ungodly hour other lanes' 09:00-11:00 shifts never occupy.  A lane that collided with another
+    card's standing shift would either lose its signup (this lane dies) or be tempted to cancel a
+    commitment it does not own (never).
+    """
+    data_id = str(lane["dataId"])
+    progress.setdefault("slots", [])
+    progress.setdefault("assignedProducts", [])
+    clock = dt.datetime.now(dt.timezone.utc) + dt.timedelta(days=9)
+    clock = clock.replace(hour=2, minute=0, second=0, microsecond=0)
+    created = api.gql(
+        alex,
+        stage3.STAGE_THREE_DOCUMENTS["createShowAndSell"],
+        {
+            "input": stage3.create_event_input(
+                str(lane["unitCampaignId"]),
+                f"Security lane {data_id}",
+                clock.isoformat(),
+                (clock + dt.timedelta(hours=4)).isoformat(),
+                idempotency_key=key("createShowAndSell", "event"),
+            )
+        },
+    )["createShowAndSell"]
+    event_id = str(created["showAndSellId"])
+    progress["showAndSellId"] = event_id
+    progress["startAt"] = clock.isoformat()
+    progress["receipts"] = [
+        api.gql(
+            alex,
+            stage2.STAGE_TWO_DOCUMENTS["recordInventoryReceipt"],
+            {
+                "input": stage2.receipt_input(
+                    str(lane["unitCampaignId"]),
+                    product,
+                    10,
+                    idempotency_key=key("recordInventoryReceipt", f"receipt-{index}"),
+                )
+            },
+        )["recordInventoryReceipt"]
+        for index, product in enumerate(products, start=1)
+    ]
+    api.gql(
+        alex,
+        stage3.STAGE_THREE_DOCUMENTS["assignShowAndSellInventory"],
+        {
+            "input": stage3.assign_inventory_input(
+                event_id,
+                [(product, 2) for product in products],
+                _event_version(alex, event_id),
+                idempotency_key=key("assignShowAndSellInventory", "assign"),
+            )
+        },
+    )
+    progress["assignedProducts"] = list(products)
+    for index in (1, 2):
+        slot = api.gql(
+            alex,
+            stage3.STAGE_THREE_DOCUMENTS["upsertShowAndSellSlot"],
+            {
+                "input": stage3.upsert_slot_input(
+                    event_id,
+                    _event_version(alex, event_id),
+                    (clock + dt.timedelta(hours=index - 1)).isoformat(),
+                    (clock + dt.timedelta(hours=index)).isoformat(),
+                    2,
+                    label=f"Shift {index}",
+                    idempotency_key=key("upsertShowAndSellSlot", f"slot-{index}"),
+                )
+            },
+        )["upsertShowAndSellSlot"]
+        progress["slots"].append({"slotId": str(slot["slotId"]), "label": f"Shift {index}"})
+    signup = api.gql(
+        morgan,
+        stage3.STAGE_THREE_DOCUMENTS["signupScoutForShowAndSellSlot"],
+        {
+            "input": stage3.signup_input(
+                event_id,
+                str(progress["slots"][0]["slotId"]),
+                str(lane["scoutCampaignId"]),
+                str(lane["profileId"]),
+                idempotency_key=key("signupScoutForShowAndSellSlot", "signup-1"),
+            )
+        },
+    )["signupScoutForShowAndSellSlot"]
+    progress["signup"] = {"slotId": str(progress["slots"][0]["slotId"]), "status": str(signup.get("status") or "")}
+
+
+def unit_version_of(token: str, unit_id: str) -> int:
+    """The Unit's current version, read through the shipped metadata query."""
+    return int(api.gql(token, SETUP_DOCUMENTS["unitMetadata"], {"unitId": unit_id})["unit"]["version"])
+
+
+def _campaign_version(token: str, unit_id: str, unit_campaign_id: str) -> int:
+    """The Unit Campaign's current version from the Unit's own campaign list."""
+    rows = api.gql(token, stage2.STAGE_TWO_SUPPORT_DOCUMENTS["unitCampaigns"], {"unitId": unit_id})["unitCampaigns"][
+        "items"
+    ]
+    return int(next(r["version"] for r in rows if r.get("unitCampaignId") == unit_campaign_id))
+
+
+def _plus_hours(iso_utc: str, hours: int) -> str:
+    """One ISO timestamp shifted by whole hours."""
+    parsed = dt.datetime.fromisoformat(iso_utc.replace("Z", "+00:00"))
+    return (parsed + dt.timedelta(hours=hours)).isoformat()
+
+
+# ---------------------------------------------------------------------------------------------
+# State snapshot: the zero-partial-writes witness.
+# ---------------------------------------------------------------------------------------------
+
+
+def snapshot(admin: str, ctx: Mapping[str, Any]) -> dict[str, Any]:
+    """The slice's observable state, in one comparable document.
+
+    Every denied write the lane attempts would move at least one of these values (an inventory
+    quantity, a roster status, an event version, an order line, an admin list).  One snapshot before
+    the denial phases and one after them is therefore a witness for "zero partial writes" across the
+    whole matrix without a per-call read costing a round trip each.
+    """
+    event = api.gql(admin, stage3.STAGE_THREE_DOCUMENTS["showAndSell"], {"showAndSellId": ctx["showAndSellId"]})[
+        "showAndSell"
+    ]
+    roster = api.gql(admin, stage2.STAGE_TWO_SUPPORT_DOCUMENTS["roster"], {"unitCampaignId": ctx["unitCampaignId"]})[
+        "unitCampaignRoster"
+    ]["items"]
+    positions = api.gql(
+        admin, stage2.STAGE_TWO_DOCUMENTS["inventoryPositions"], {"unitCampaignId": ctx["unitCampaignId"]}
+    )["inventoryPositions"]["items"]
+    custody = api.gql(
+        admin, stage2.STAGE_TWO_DOCUMENTS["scoutCustodyBalances"], {"unitCampaignId": ctx["unitCampaignId"]}
+    )["scoutCustodyBalances"]["items"]
+    orders = api.gql(
+        admin,
+        stage2.STAGE_TWO_DOCUMENTS["unitScoutCampaignOrders"],
+        {"unitCampaignId": ctx["unitCampaignId"], "campaignId": ctx["scoutCampaignId"]},
+    )["unitScoutCampaignOrders"]["items"]
+    admins = api.gql(admin, DOCUMENTS["unitAdmins"], {"unitId": ctx["unitId"]})["unitAdmins"]["items"]
+    invites = api.gql(admin, DOCUMENTS["unitInvites"], {"unitId": ctx["unitId"]})["unitInvites"]["items"]
+    methods = api.gql(admin, DOCUMENTS["unitPaymentMethods"], {"unitId": ctx["unitId"]})["unitPaymentMethods"]
+    fulfillments = api.gql(
+        admin, stage2.STAGE_TWO_DOCUMENTS["orderFulfillments"], {"orderId": ctx["order"]["orderId"]}
+    )["orderFulfillments"]["items"]
+    return {
+        "unitVersion": unit_version_of(admin, ctx["unitId"]),
+        "campaignVersion": _campaign_version(admin, ctx["unitId"], ctx["unitCampaignId"]),
+        "event": {k: event.get(k) for k in ("status", "version")},
+        "roster": sorted((str(r.get("campaignId")), str(r.get("status")), int(r.get("version") or 0)) for r in roster),
+        "positions": sorted(
+            (
+                str(p.get("productId")),
+                int(p.get("sellableKernelQty") or 0),
+                int(p.get("withScoutQty") or 0),
+                int(p.get("assignedOpenQty") or 0),
+            )
+            for p in positions
+        ),
+        "custody": sorted(
+            (str(c.get("profileId")), str(c.get("productId")), int(c.get("withScoutQty") or c.get("quantity") or 0))
+            for c in custody
+        ),
+        "orders": sorted(
+            (
+                str(o.get("orderId")),
+                int(o.get("fulfillmentVersion") or 0),
+                tuple(
+                    sorted(
+                        (
+                            str(line.get("lineItemId")),
+                            int(line.get("quantity") or 0),
+                            int(line.get("fulfilledQuantity") or 0),
+                        )
+                        for line in o.get("lineItems") or []
+                    )
+                ),
+            )
+            for o in orders
+        ),
+        "admins": sorted(str(a.get("accountId")) for a in admins),
+        "invites": sorted((str(i.get("inviteCode")), str(i.get("expiresAt"))) for i in invites),
+        "methods": sorted((str(m.get("paymentMethodId")), bool(m.get("isActive"))) for m in methods),
+        "fulfillments": sorted(
+            (str(f.get("fulfillmentId")), str(f.get("recordType")), int(f.get("quantity") or 0)) for f in fulfillments
+        ),
+    }
+
+
+# ---------------------------------------------------------------------------------------------
+# The probe matrix.
+# ---------------------------------------------------------------------------------------------
+
+
+def build_probe_specs(ctx: dict[str, Any]) -> list[dict[str, Any]]:
+    """One spec per privileged vertical-slice resolver: documents, arguments, per-actor variants.
+
+    ``args`` builds the unit-scoped argument set (the slice's own ids); ``cross`` builds the
+    ``AUTH-U-05`` set — Alex naming the outsider Unit's ids, which must be refused as unknown, not
+    as forbidden, and must never disclose the other tenant.  Mutations take ``actor`` so each denial
+    gets its own idempotency key: a refusal must not consume the marker of a later authorized write,
+    and a successful write under a denial key would be visible in both the read-back and the sweep.
+    """
+    data_id = str(ctx["dataId"])
+    unit = str(ctx["unitId"])
+    unit_campaign = str(ctx["unitCampaignId"])
+    event = str(ctx["showAndSellId"])
+    profile = str(ctx["profileId"])
+    scout_campaign = str(ctx["scoutCampaignId"])
+    outsider = ctx["outsider"]
+
+    def key(operation: str, actor: str) -> dict[str, Any]:
+        return _key(stage3.idempotency_key_for(operation, data_id, f"deny-{actor}"))
+
+    def mut(operation: str, base: Mapping[str, Any]) -> Callable[[str], dict[str, Any]]:
+        return lambda actor: {"input": {**base, **key(operation, actor)}}
+
+    ev_version = int(
+        api.gql(alex_token(ctx), stage3.STAGE_THREE_DOCUMENTS["showAndSell"], {"showAndSellId": event})["showAndSell"][
+            "version"
+        ]
+    )
+    unit_version = unit_version_of(alex_token(ctx), unit)
+    campaign_version = _campaign_version(alex_token(ctx), unit, unit_campaign)
+    membership2 = ctx.get("membership2") or {}
+    order = ctx["order"]
+    slot_one = str(ctx["slotOne"])
+    extra_slot = next(str(s["slotId"]) for s in ctx["progress"]["slots"] if s["label"] == "Extra shift")
+    products = list(ctx["products"])
+    start_at = str(ctx["progress"]["startAt"])
+    fake_finalization = "FINAL#stage6-does-not-exist"
+
+    specs: list[dict[str, Any]] = []
+
+    def q(field: str, doc: str, args: Mapping[str, Any], cross: Mapping[str, Any] | None = None) -> None:
+        specs.append(
+            {
+                "field": field,
+                "doc": doc,
+                "kind": "query",
+                "args": (lambda _actor, a=args: dict(a)),
+                "cross": (lambda _actor, a=cross: dict(a)) if cross else None,
+            }
+        )
+
+    def m(
+        field: str,
+        doc: str,
+        args_fn: Callable[[str], Mapping[str, Any]],
+        cross_fn: Callable[[str], Mapping[str, Any]] | None = None,
+        only: Sequence[str] | None = None,
+    ) -> None:
+        specs.append(
+            {
+                "field": field,
+                "doc": doc,
+                "kind": "mutation",
+                "args": args_fn,
+                "cross": cross_fn,
+                "only": list(only) if only else None,
+            }
+        )
+
+    # --- Unit / Unit Campaign reads -----------------------------------------------------------
+    q("unit", SETUP_DOCUMENTS["unitMetadata"], {"unitId": unit}, {"unitId": outsider["unitId"]})
+    q("unitAdmins", DOCUMENTS["unitAdmins"], {"unitId": unit}, {"unitId": outsider["unitId"]})
+    q("unitInvites", DOCUMENTS["unitInvites"], {"unitId": unit}, {"unitId": outsider["unitId"]})
+    q("unitPaymentMethods", DOCUMENTS["unitPaymentMethods"], {"unitId": unit}, {"unitId": outsider["unitId"]})
+    q(
+        "unitPaymentMethodQrDownloadUrl",
+        DOCUMENTS["unitPaymentMethodQrDownloadUrl"],
+        {"unitId": unit, "paymentMethodId": str(ctx["paymentMethodId"])},
+        {"unitId": outsider["unitId"], "paymentMethodId": str(ctx["paymentMethodId"])},
+    )
+    q(
+        "unitCampaign",
+        DOCUMENTS["unitCampaign"],
+        {"unitCampaignId": unit_campaign},
+        {"unitCampaignId": outsider["unitCampaignId"]},
+    )
+    q(
+        "unitCampaignCatalog",
+        DOCUMENTS["unitCampaignCatalog"],
+        {"unitCampaignId": unit_campaign},
+        {"unitCampaignId": outsider["unitCampaignId"]},
+    )
+    q(
+        "unitCampaigns",
+        stage2.STAGE_TWO_SUPPORT_DOCUMENTS["unitCampaigns"],
+        {"unitId": unit},
+        {"unitId": outsider["unitId"]},
+    )
+    q(
+        "unitCampaignRoster",
+        stage2.STAGE_TWO_SUPPORT_DOCUMENTS["roster"],
+        {"unitCampaignId": unit_campaign},
+        {"unitCampaignId": outsider["unitCampaignId"]},
+    )
+    # --- inventory / custody / orders ---------------------------------------------------------
+    q(
+        "inventoryPositions",
+        stage2.STAGE_TWO_DOCUMENTS["inventoryPositions"],
+        {"unitCampaignId": unit_campaign},
+        {"unitCampaignId": outsider["unitCampaignId"]},
+    )
+    q(
+        "inventoryMovements",
+        stage2.STAGE_TWO_DOCUMENTS["inventoryMovements"],
+        {"unitCampaignId": unit_campaign},
+        {"unitCampaignId": outsider["unitCampaignId"]},
+    )
+    q(
+        "scoutCustodyBalances",
+        stage2.STAGE_TWO_DOCUMENTS["scoutCustodyBalances"],
+        {"unitCampaignId": unit_campaign},
+        {"unitCampaignId": outsider["unitCampaignId"]},
+    )
+    q(
+        "myScoutCustody",
+        stage2.STAGE_TWO_DOCUMENTS["myScoutCustody"],
+        {"profileId": profile, "unitCampaignId": unit_campaign},
+    )
+    q("orderFulfillments", stage2.STAGE_TWO_DOCUMENTS["orderFulfillments"], {"orderId": order["orderId"]})
+    q(
+        "unitScoutCampaignOrders",
+        stage2.STAGE_TWO_DOCUMENTS["unitScoutCampaignOrders"],
+        {"unitCampaignId": unit_campaign, "campaignId": scout_campaign},
+    )
+    # --- event / signup / schedule ------------------------------------------------------------
+    q(
+        "showAndSell",
+        stage3.STAGE_THREE_DOCUMENTS["showAndSell"],
+        {"showAndSellId": event},
+        {"showAndSellId": outsider["showAndSellId"]},
+    )
+    q(
+        "showAndSells",
+        stage3.STAGE_THREE_DOCUMENTS["showAndSells"],
+        {"unitCampaignId": unit_campaign},
+        {"unitCampaignId": outsider["unitCampaignId"]},
+    )
+    q(
+        "showAndSellSignups",
+        stage3.STAGE_THREE_DOCUMENTS["showAndSellSignups"],
+        {"showAndSellId": event},
+        {"showAndSellId": outsider["showAndSellId"]},
+    )
+    q(
+        "unitCampaignOpportunities",
+        stage3.STAGE_THREE_DOCUMENTS["unitCampaignOpportunities"],
+        {"unitCampaignId": unit_campaign},
+    )
+    q(
+        "showAndSellOpportunity",
+        stage3.STAGE_THREE_DOCUMENTS["showAndSellOpportunity"],
+        {"showAndSellId": event, "profileId": profile},
+    )
+    q("myScoutCommitments", stage3.STAGE_THREE_DOCUMENTS["myScoutCommitments"], {"profileId": profile})
+    q(
+        "eventInventoryAllocations",
+        stage3.STAGE_THREE_DOCUMENTS["eventInventoryAllocations"],
+        {"unitCampaignId": unit_campaign, "showAndSellId": event},
+        {"unitCampaignId": outsider["unitCampaignId"]},
+    )
+    # --- sales / finalization / credit / we-owe reads ------------------------------------------
+    q("showAndSellSales", DOCUMENTS["showAndSellSales"], {"showAndSellId": event})
+    q("showAndSellFinalizationPreview", DOCUMENTS["showAndSellFinalizationPreview"], {"showAndSellId": event})
+    q("showAndSellFinalizations", DOCUMENTS["showAndSellFinalizations"], {"showAndSellId": event})
+    q(
+        "showAndSellFinalization",
+        DOCUMENTS["showAndSellFinalization"],
+        {"showAndSellId": event, "finalizationId": fake_finalization},
+    )
+    q(
+        "weOweObligations",
+        DOCUMENTS["weOweObligations"],
+        {"unitCampaignId": unit_campaign, "showAndSellId": event},
+        {"unitCampaignId": outsider["unitCampaignId"]},
+    )
+    q(
+        "unitCampaignCreditAllocations",
+        DOCUMENTS["unitCampaignCreditAllocations"],
+        {"unitCampaignId": unit_campaign},
+        {"unitCampaignId": outsider["unitCampaignId"]},
+    )
+    q("scoutCampaignCreditAllocations", DOCUMENTS["scoutCampaignCreditAllocations"], {"campaignId": scout_campaign})
+    q("scoutCampaignPendingAllocations", DOCUMENTS["scoutCampaignPendingAllocations"], {"campaignId": scout_campaign})
+    # --- mutations ----------------------------------------------------------------------------
+    m(
+        "updateUnit",
+        DOCUMENTS["updateUnit"],
+        lambda a: {
+            "input": {
+                "unitId": unit,
+                "displayName": "denied",
+                "version": {"expectedVersion": unit_version},
+                **key("updateUnit", a),
+            }
+        },
+        lambda a: {
+            "input": {
+                "unitId": outsider["unitId"],
+                "displayName": "denied",
+                "version": {"expectedVersion": 1},
+                **key("updateUnit", f"{a}-x"),
+            }
+        },
+    )
+    m(
+        "createUnitInvite",
+        DOCUMENTS["createUnitInvite"],
+        lambda a: {"input": {"unitId": unit, **key("createUnitInvite", a)}},
+        lambda a: {"input": {"unitId": outsider["unitId"], **key("createUnitInvite", f"{a}-x")}},
+    )
+    m(
+        "revokeUnitInvite",
+        DOCUMENTS["revokeUnitInvite"],
+        lambda a: {"input": {"unitId": unit, "inviteCode": ctx["invites"]["active"], **key("revokeUnitInvite", a)}},
+    )
+    m(
+        "revokeUnitAccessGrant",
+        DOCUMENTS["revokeUnitAccessGrant"],
+        lambda a: {
+            "input": {
+                "unitId": unit,
+                "accountId": str(ctx["caseyAccountId"]),
+                "version": {"expectedVersion": unit_version_of(alex_token(ctx), unit)},
+                **key("revokeUnitAccessGrant", a),
+            }
+        },
+    )
+    m(
+        "createUnitCampaign",
+        SETUP_DOCUMENTS["createUnitCampaign"],
+        lambda a: {
+            "input": {
+                "unitId": unit,
+                "campaignName": f"denied {a}",
+                "campaignYear": CAMPAIGN_YEAR,
+                "catalogId": str(ctx["catalogId"]),
+                **key("createUnitCampaign", a),
+            }
+        },
+        lambda a: {
+            "input": {
+                "unitId": outsider["unitId"],
+                "campaignName": f"denied {a}x",
+                "campaignYear": CAMPAIGN_YEAR,
+                "catalogId": str(ctx["catalogId"]),
+                **key("createUnitCampaign", f"{a}-x"),
+            }
+        },
+    )
+    m(
+        "updateUnitCampaign",
+        DOCUMENTS["updateUnitCampaign"],
+        lambda a: {
+            "input": {
+                "unitCampaignId": unit_campaign,
+                "campaignName": "denied",
+                "version": {"expectedVersion": campaign_version},
+                **key("updateUnitCampaign", a),
+            }
+        },
+    )
+    if membership2:
+        m(
+            "removeUnitCampaignMembership",
+            DOCUMENTS["removeUnitCampaignMembership"],
+            lambda a: {
+                "input": stage2.remove_membership_input(
+                    unit_campaign,
+                    str(membership2["campaignId"]),
+                    int(membership2["version"]),
+                    1,
+                    idempotency_key=stage3.idempotency_key_for("removeUnitCampaignMembership", data_id, f"deny-{a}"),
+                )
+            },
+        )
+    m(
+        "recordInventoryReceipt",
+        stage2.STAGE_TWO_DOCUMENTS["recordInventoryReceipt"],
+        lambda a: {
+            "input": stage2.receipt_input(
+                unit_campaign,
+                products[0],
+                1,
+                idempotency_key=stage3.idempotency_key_for("recordInventoryReceipt", data_id, f"deny-{a}"),
+            )
+        },
+        lambda a: {
+            "input": stage2.receipt_input(
+                str(outsider["unitCampaignId"]),
+                products[0],
+                1,
+                idempotency_key=stage3.idempotency_key_for("recordInventoryReceipt", data_id, f"deny-{a}-x"),
+            )
+        },
+    )
+    m(
+        "adjustInventory",
+        stage2.STAGE_TWO_DOCUMENTS["adjustInventory"],
+        lambda a: {
+            "input": stage2.adjust_input(
+                unit_campaign,
+                products[0],
+                1,
+                f"denied {a}",
+                idempotency_key=stage3.idempotency_key_for("adjustInventory", data_id, f"deny-{a}"),
+            )
+        },
+    )
+    m(
+        "adjustCouncilOnOrder",
+        stage2.STAGE_TWO_DOCUMENTS["adjustCouncilOnOrder"],
+        lambda a: {
+            "input": stage2.council_on_order_input(
+                unit_campaign,
+                products[0],
+                1,
+                idempotency_key=stage3.idempotency_key_for("adjustCouncilOnOrder", data_id, f"deny-{a}"),
+            )
+        },
+    )
+    m(
+        "issueStockToScout",
+        stage2.STAGE_TWO_DOCUMENTS["issueStockToScout"],
+        lambda a: {
+            "input": stage2.issue_input(
+                unit_campaign,
+                scout_campaign,
+                profile,
+                products[0],
+                1,
+                idempotency_key=stage3.idempotency_key_for("issueStockToScout", data_id, f"deny-{a}"),
+            )
+        },
+    )
+    m(
+        "returnStockFromScout",
+        stage2.STAGE_TWO_DOCUMENTS["returnStockFromScout"],
+        lambda a: {
+            "input": stage2.return_input(
+                unit_campaign,
+                scout_campaign,
+                profile,
+                [{"productId": products[0], "quantity": 1}],
+                idempotency_key=stage3.idempotency_key_for("returnStockFromScout", data_id, f"deny-{a}"),
+            )
+        },
+    )
+    m(
+        "fulfillIndividualOrderLine",
+        stage2.STAGE_TWO_DOCUMENTS["fulfillIndividualOrderLine"],
+        lambda a: {
+            "input": stage2.fulfill_input(
+                order["orderId"],
+                order["lineItemId"],
+                1,
+                99,
+                idempotency_key=stage3.idempotency_key_for("fulfillIndividualOrderLine", data_id, f"deny-{a}"),
+            )
+        },
+    )
+    m(
+        "reverseIndividualOrderFulfillment",
+        stage2.STAGE_TWO_DOCUMENTS["reverseIndividualOrderFulfillment"],
+        lambda a: {
+            "input": stage2.reverse_input(
+                order["orderId"],
+                order["fulfillmentId"],
+                99,
+                idempotency_key=stage3.idempotency_key_for("reverseIndividualOrderFulfillment", data_id, f"deny-{a}"),
+            )
+        },
+    )
+    m(
+        "createShowAndSell",
+        stage3.STAGE_THREE_DOCUMENTS["createShowAndSell"],
+        lambda a: {
+            "input": stage3.create_event_input(
+                unit_campaign,
+                f"denied {a}",
+                start_at,
+                _plus_hours(start_at, 4),
+                idempotency_key=stage3.idempotency_key_for("createShowAndSell", data_id, f"deny-{a}"),
+            )
+        },
+        lambda a: {
+            "input": stage3.create_event_input(
+                str(outsider["unitCampaignId"]),
+                f"denied {a}x",
+                start_at,
+                _plus_hours(start_at, 4),
+                idempotency_key=stage3.idempotency_key_for("createShowAndSell", data_id, f"deny-{a}-x"),
+            )
+        },
+    )
+    m(
+        "updateShowAndSell",
+        stage3.STAGE_THREE_DOCUMENTS["updateShowAndSell"],
+        lambda a: {
+            "input": stage3.update_event_input(
+                event,
+                ev_version,
+                address="denied",
+                idempotency_key=stage3.idempotency_key_for("updateShowAndSell", data_id, f"deny-{a}"),
+            )
+        },
+    )
+    m(
+        "upsertShowAndSellSlot",
+        stage3.STAGE_THREE_DOCUMENTS["upsertShowAndSellSlot"],
+        lambda a: {
+            "input": stage3.upsert_slot_input(
+                event,
+                ev_version,
+                start_at,
+                _plus_hours(start_at, 1),
+                2,
+                label="denied",
+                idempotency_key=stage3.idempotency_key_for("upsertShowAndSellSlot", data_id, f"deny-{a}"),
+            )
+        },
+    )
+    m(
+        "deleteShowAndSellSlot",
+        stage3.STAGE_THREE_DOCUMENTS["deleteShowAndSellSlot"],
+        lambda a: {
+            "input": stage3.delete_slot_input(
+                event,
+                extra_slot,
+                ev_version,
+                idempotency_key=stage3.idempotency_key_for("deleteShowAndSellSlot", data_id, f"deny-{a}"),
+            )
+        },
+    )
+    m(
+        "assignShowAndSellInventory",
+        stage3.STAGE_THREE_DOCUMENTS["assignShowAndSellInventory"],
+        lambda a: {
+            "input": stage3.assign_inventory_input(
+                event,
+                [(p, 2) for p in products],
+                ev_version,
+                idempotency_key=stage3.idempotency_key_for("assignShowAndSellInventory", data_id, f"deny-{a}"),
+            )
+        },
+    )
+    m(
+        "confirmShowAndSellWork",
+        stage3.STAGE_THREE_DOCUMENTS["confirmShowAndSellWork"],
+        lambda a: {
+            "input": stage3.confirm_work_input(
+                event,
+                ev_version,
+                [(slot_one, profile, 15)],
+                idempotency_key=stage3.idempotency_key_for("confirmShowAndSellWork", data_id, f"deny-{a}"),
+            )
+        },
+    )
+    m(
+        "signupScoutForShowAndSellSlot",
+        stage3.STAGE_THREE_DOCUMENTS["signupScoutForShowAndSellSlot"],
+        lambda a: {
+            "input": stage3.signup_input(
+                event,
+                slot_one,
+                scout_campaign,
+                profile,
+                idempotency_key=stage3.idempotency_key_for("signupScoutForShowAndSellSlot", data_id, f"deny-{a}"),
+            )
+        },
+    )
+    m(
+        "cancelShowAndSellSignup",
+        stage3.STAGE_THREE_DOCUMENTS["cancelShowAndSellSignup"],
+        lambda a: {
+            "input": stage3.cancel_signup_input(
+                event,
+                slot_one,
+                profile,
+                1,
+                idempotency_key=stage3.idempotency_key_for("cancelShowAndSellSignup", data_id, f"deny-{a}"),
+            )
+        },
+    )
+    m(
+        "cancelShowAndSell",
+        stage3.STAGE_THREE_DOCUMENTS["cancelShowAndSell"],
+        lambda a: {
+            "input": stage3.cancel_event_input(
+                event,
+                ev_version,
+                f"denied {a}",
+                idempotency_key=stage3.idempotency_key_for("cancelShowAndSell", data_id, f"deny-{a}"),
+            )
+        },
+    )
+    m(
+        "createOrder",
+        stage2.STAGE_TWO_DOCUMENTS["createOrder"],
+        lambda a: {
+            "input": stage2.custody_sale_input(
+                profile,
+                scout_campaign,
+                products[0],
+                1,
+                f"denied {a}",
+                idempotency_key=stage3.idempotency_key_for("createOrder", data_id, f"deny-{a}"),
+            )
+        },
+    )
+    m(
+        "createUnit",
+        SETUP_DOCUMENTS["createUnit"],
+        lambda a: {
+            "input": {
+                "unitType": UNIT_TYPE,
+                "unitNumber": 1,
+                "city": UNIT_CITY,
+                "state": UNIT_STATE,
+                "displayName": f"denied {a}",
+                "timezone": stage3.UNIT_TIMEZONE,
+                **key("createUnit", a),
+            }
+        },
+        only=("anon", "api_key"),
+    )
+    m(
+        "redeemUnitInvite",
+        DOCUMENTS["redeemUnitInvite"],
+        lambda a: {"input": {"inviteCode": ctx["invites"]["active"], **key("redeemUnitInvite", a)}},
+        only=("anon", "api_key"),
+    )
+    m(
+        "joinUnitCampaign",
+        SETUP_DOCUMENTS["joinUnitCampaign"],
+        lambda a: {
+            "input": {
+                "joinCode": str(ctx["lane"].get("joinCode") or join_code_of(alex_token(ctx), unit, unit_campaign)),
+                "campaignId": scout_campaign,
+                **key("joinUnitCampaign", a),
+            }
+        },
+        only=("riley", "anon", "api_key"),
+    )
+    return specs
+
+
+#: Tokens are threaded through a module-level handle because the version reads in the spec table
+#: happen after the grant revocation and need the Alex token without re-signing in.
+_TOKENS: dict[str, str] = {}
+
+
+def alex_token(_ctx: Mapping[str, Any] | None = None) -> str:
+    """The Alex token captured for this run."""
+    return _TOKENS["alex"]
+
+
+def join_code_of(admin: str, unit_id: str, unit_campaign_id: str) -> str:
+    """The Unit Campaign's join code, read by its own Unit Admin."""
+    rows = api.gql(admin, stage2.STAGE_TWO_SUPPORT_DOCUMENTS["unitCampaigns"], {"unitId": unit_id})["unitCampaigns"][
+        "items"
+    ]
+    return str(next(r.get("joinCode") or "" for r in rows if r.get("unitCampaignId") == unit_campaign_id))
+
+
+# ---------------------------------------------------------------------------------------------
+# Probe execution.
+# ---------------------------------------------------------------------------------------------
+
+
+EXPECTED_BY_ACTOR: dict[str, set[str]] = {
+    "riley": DENIED_UNGRANTED,
+    "casey": DENIED_UNGRANTED,
+    "cross": {"NOT_FOUND"},
+    "anon": DENIED_ANONYMOUS,
+    "api_key": DENIED_ANONYMOUS,
+}
+
+
+def _invariant_row(phase: str, before: Mapping[str, Any], after: Mapping[str, Any]) -> dict[str, Any]:
+    """One zero-partial-writes verdict for one denial phase."""
+    changed = {k: {"before": before.get(k), "after": after.get(k)} for k in before if before.get(k) != after.get(k)}
+    return {
+        "acceptance": "AUTH-INVARIANT",
+        "field": f"({phase})",
+        "actor": "lane",
+        "expected": "no state change",
+        "observed": "no state change" if not changed else "CHANGED",
+        "pass": not changed,
+        "detail": json.dumps(changed, default=str)[:2000],
+    }
+
+
+def run_probe(spec: Mapping[str, Any], actor: str, tokens: Mapping[str, str], api_key: str) -> dict[str, Any]:
+    """Send one field under one ungranted caller and judge the answer.
+
+    A pass is three things at once: no data came back, the refusal carried one of the codes the
+    error contract allows this caller shape, and — read later from the state snapshots — nothing
+    moved.  Anything else (a codeless refusal, an error that still answered data, a success) is a
+    FAIL row whose payload is recorded whole, minus the request itself, which the evidence already
+    names by field and args.
+    """
+    args = dict((spec["cross"] if actor == "cross" else spec["args"])(actor))
+    if actor == "api_key":
+        body = gql_api_key(api_key, spec["doc"], args)
+    else:
+        token = (
+            "" if actor == "anon" else tokens["casey" if actor == "casey" else ("alex" if actor == "cross" else actor)]
+        )
+        body = api.gql_raw(token, spec["doc"], args)
+    codes = _codes(body)
+    data = body.get("data")
+    leaked = bool(data) and any(value is not None for value in data.values())
+    expected = EXPECTED_BY_ACTOR[actor]
+    refused = bool(codes) and all(code in expected for code in codes)
+    passed = (not leaked) and refused
+    return {
+        "acceptance": {
+            "riley": "AUTH-U-03",
+            "casey": "AUTH-U-02",
+            "cross": "AUTH-U-05",
+            "anon": "AUTH-U-04",
+            "api_key": "AUTH-C-01",
+        }[actor],
+        "field": str(spec["field"]),
+        "actor": actor,
+        "expected": "/".join(sorted(expected)),
+        "observed": ",".join(codes) if codes else ("DATA" if leaked else "NO-CODE"),
+        "pass": passed,
+        "detail": (body.get("errors") or [{}])[0].get("message", "")[:200] if body.get("errors") else "",
+    }
+
+
+# ---------------------------------------------------------------------------------------------
+# Teardown, sweep, canary.
+# ---------------------------------------------------------------------------------------------
+
+
+def extra_sweep_tokens(ctx: Mapping[str, Any]) -> list[str]:
+    """Markers and rows this lane wrote beyond the stage-3 ladder :func:`sweep_tokens` already names."""
+    data_id = str(ctx["dataId"])
+
+    def bare(value: Any) -> str:
+        """The stored id without its application kind prefix."""
+        return str(value).split("#", 1)[1] if "#" in str(value) else str(value)
+
+    tokens = [f"data-id={data_id}"]
+    if ctx.get("outsider"):
+        tokens += [
+            f"unit={bare(ctx['outsider']['unitId'])}",
+            f"unit-campaign={bare(ctx['outsider']['unitCampaignId'])}",
+        ]
+    if ctx.get("membership2"):
+        tokens.append(f"campaign={bare(ctx['membership2']['scoutCampaignId'])}")
+    for operation, step in (
+        ("createUnit", "unit"),
+        ("createUnitCampaign", "campaign"),
+        ("joinUnitCampaign", "join"),
+        ("createUnit", "outsider-unit"),
+        ("createUnitCampaign", "outsider-campaign"),
+        ("createShowAndSell", "outsider-event"),
+        ("cancelShowAndSell", "outsider-cancel"),
+        ("joinUnitCampaign", "join-second"),
+        ("createUnitInvite", "invite-1"),
+        ("createUnitInvite", "invite-2"),
+        ("createUnitInvite", "invite-3"),
+        ("revokeUnitInvite", "invite-2"),
+        ("redeemUnitInvite", "casey"),
+        ("createUnitPaymentMethod", "pm-1"),
+        ("updateUnitPaymentMethod", "pm-1"),
+        ("updateShowAndSell", "update"),
+        ("confirmShowAndSellWork", "work"),
+        ("issueStockToScout", "issue"),
+        ("returnStockFromScout", "return"),
+        ("createOrder", "sale"),
+        ("fulfillIndividualOrderLine", "fulfil"),
+        ("reverseIndividualOrderFulfillment", "reverse"),
+        ("updateUnit", "rename"),
+        ("updateUnitCampaign", "rename"),
+        ("removeUnitCampaignMembership", "remove-second"),
+        ("deactivateUnitPaymentMethod", "pm-1"),
+    ):
+        tokens.append(f"idem={stage3.idempotency_key_for(operation, data_id, step)}")
+    return tokens
+
+
+def census(tokens: Mapping[str, str]) -> dict[str, Any]:
+    """The standing-identity counts the canary compares across the whole run.
+
+    The lane builds and removes its own Units, Campaigns and Scout Campaigns under shared fixture
+    accounts, so "another lane's data is untouched" is observed as: after this lane's sweep, every
+    fixture account's Unit and profile census is exactly what it was before the lane started.
+    """
+    units = api.gql(tokens["alex"], stage2.STAGE_TWO_SUPPORT_DOCUMENTS["myUnits"], {"page": {"limit": 100}})
+    profiles = api.my_profiles(tokens["morgan"])
+    return {
+        "alexUnits": sorted(str(row.get("displayName") or "") for row in units["myUnits"]["items"]),
+        "morganProfiles": sorted(str(row.get("profileId") or "") for row in profiles),
+    }
+
+
+# ---------------------------------------------------------------------------------------------
+# The lane.
+# ---------------------------------------------------------------------------------------------
+
+
+def run_auth_lane(app: str, evidence: Path, keep: bool) -> dict[str, Any]:
+    """Run §6.3.1: the AUTH-U and AUTH-C matrix against one built slice, then take it back."""
+    os.environ.setdefault("TEST_QA_SHOW_SELL_BASE_URL", app)
+    if not os.environ.get("TEST_USER_POOL_CLIENT_ID", "").strip():
+        captured = capture_deployed_app_config(app)
+        os.environ["TEST_USER_POOL_CLIENT_ID"] = captured["cognito_client_id"]
+    tokens = {persona: lane_sign_in(fixture) for persona, fixture in PERSONA_IDS.items()}
+    _TOKENS.update(tokens)
+    api_key = api_key_from_bundle(app)
+    started = dt.datetime.now(dt.timezone.utc).isoformat()
+    census_before = census(tokens)
+    ctx: dict[str, Any] = {}
+    try:
+        rows = build_slice(tokens, ctx)
+    except Exception:
+        # A lane that dies mid-build still owes its rows back: the sweep cannot reach the event
+        # tables (the fixture identity is denied those scans by design), so the product's own
+        # cancel/delete paths are the only way a half-built slice leaves. Best-effort, then the
+        # stop is reported unchanged. The release goes first and unconditionally because the
+        # board-version read inside the shipped teardown is the step that can refuse, and a
+        # refused cancellation is exactly the commitment that outlives the crash.
+        try:
+            print("[stage6-security] crash path: release rows:", _release_signups_direct(tokens, ctx))
+            crash_cleanup = teardown_and_sweep(tokens, ctx, [])
+            for row in crash_cleanup.get("rows") or []:
+                print(
+                    f"[stage6-security] crash cleanup {row.get('result')}: {row.get('acceptance')} {row.get('summary')[:120]}"
+                )
+            print(f"[stage6-security] crash sweep verdict: {crash_cleanup.get('verdict')}")
+        except Exception as cleanup_exc:  # noqa: BLE001 - the stop is still the original one
+            print(f"[stage6-security] crash cleanup itself failed: {cleanup_exc}", file=sys.stderr)
+        raise
+    rows.append(
+        {
+            "acceptance": "AUTH-C-01",
+            "field": "(api key discovered in the deployed bundle)",
+            "actor": "api_key",
+            "expected": "present",
+            "observed": "present",
+            "pass": True,
+            "detail": "the public key the frontend bundle carries, read back as the AUTH-C caller",
+        }
+    )
+
+    specs = build_probe_specs(ctx)
+    before_a = snapshot(tokens["alex"], ctx)
+    for actor in ("riley", "cross", "anon", "api_key"):
+        for spec in specs:
+            if spec.get("only") is not None and actor not in spec["only"]:
+                continue
+            if actor == "cross" and spec.get("cross") is None:
+                continue
+            rows.append(run_probe(spec, actor, tokens, api_key))
+    rows.append(_invariant_row("phase A (riley/cross/anon/API-key denials)", before_a, snapshot(tokens["alex"], ctx)))
+
+    # AUTH-U-02: revoke Casey's grant, then probe with the token the lane signed in with *before*
+    # the revocation.  The same token string is used both sides, which is the leaf's
+    # "previously issued tokens cannot gain access" half stated as a procedure.
+    revocation = api.gql(
+        tokens["alex"],
+        DOCUMENTS["revokeUnitAccessGrant"],
+        {
+            "input": {
+                "unitId": ctx["unitId"],
+                "accountId": str(ctx["caseyAccountId"]),
+                "version": {"expectedVersion": unit_version_of(tokens["alex"], ctx["unitId"])},
+                **_key(stage3.idempotency_key_for("revokeUnitAccessGrant", ctx["dataId"], "casey")),
+            }
+        },
+    )["revokeUnitAccessGrant"]
+    rows.append(
+        {
+            "acceptance": "AUTH-U-01",
+            "field": "revokeUnitAccessGrant",
+            "actor": "alex",
+            "expected": "answer",
+            "observed": "answer",
+            "pass": True,
+            "detail": f"adminCount {revocation['adminCount']} after revoking the second grant",
+        }
+    )
+    before_c = snapshot(tokens["alex"], ctx)
+    for spec in specs:
+        if spec.get("only") is not None and "casey" not in spec["only"]:
+            continue
+        rows.append(run_probe(spec, "casey", tokens, api_key))
+    rows.append(_invariant_row("phase B (revoked-grant Casey denials)", before_c, snapshot(tokens["alex"], ctx)))
+
+    record: dict[str, Any] = {
+        "lane": "stage6-security/auth",
+        "app": app,
+        "startedAt": started,
+        "dataId": ctx["dataId"],
+        "rows": rows,
+        "notRun": [
+            "AUTH-U-03 Global-ADMIN shape (no fixture identity holds a global application ADMIN)",
+            "AUTH-P suite (leaf 6.3.2, next order on this card)",
+            "race matrix and idempotency retries (leaves 6.3.3/6.3.4)",
+            "wave-4/5 sale/finalization mutations under AUTH-U (their slice state is built by 6.3.3)",
+            "payment-method QR upload trio probes (needs an S3 fixture; same next order as the sale surface)",
+            "confirmShowAndSellWork AUTH-U-01 authorized answer (needs an ENDED event; built by the 6.3.3 lane)",
+        ],
+    }
+    if not keep:
+        record["cleanup"] = teardown_and_sweep(tokens, ctx, rows)
+    record["censusBefore"] = census_before
+    record["censusAfter"] = census(tokens)
+    record["canaryDisturbed"] = record["censusBefore"] != record["censusAfter"]
+    evidence.mkdir(parents=True, exist_ok=True)
+    (evidence / "auth.json").write_text(json.dumps(record, indent=2, default=str), encoding="utf-8")
+    write_markdown(evidence / "auth.md", record)
+    return record
+
+
+def _release_signups_direct(tokens: Mapping[str, str], ctx: Mapping[str, Any]) -> list[str]:
+    """Best-effort signup release using the Scout's own commitment version.
+
+    The product keeps ``myScoutCommitments.signupVersion`` in step with the signup row, so a lane
+    that died mid-build can cancel without a board read — which is also the only path that still
+    answers when the lane's Unit row has already been swept away.  Used before
+    :func:`tests.e2e.show_sell_stage3_lane.teardown` on the crash path so a refused board-version
+    read cannot strand a commitment that would collide with every later run's window.
+    """
+    released: list[str] = []
+    morgan = tokens["morgan"]
+    profile = str(ctx.get("profileId") or "")
+    if not profile:
+        return released
+    try:
+        commitments = api.gql(
+            morgan,
+            stage3.STAGE_THREE_DOCUMENTS["myScoutCommitments"],
+            {"profileId": profile, "page": {"limit": 100}},
+        )["myScoutCommitments"]["items"]
+    except api.GraphQLError:
+        return released
+    data_id = str(ctx["dataId"])
+    for event_id in {str(ctx.get("showAndSellId") or ""), str((ctx.get("outsider") or {}).get("showAndSellId") or "")}:
+        for row in commitments:
+            if str(row.get("showAndSellId")) != event_id or str(row.get("status")) == "CANCELLED":
+                continue
+            body = api.gql_raw(
+                morgan,
+                stage3.STAGE_THREE_DOCUMENTS["cancelShowAndSellSignup"],
+                {
+                    "input": stage3.cancel_signup_input(
+                        event_id,
+                        str(row.get("slotId")),
+                        profile,
+                        int(row.get("signupVersion") or 1),
+                        idempotency_key=stage3.idempotency_key_for("cancelShowAndSellSignup", data_id, "crash-release"),
+                    )
+                },
+            )
+            released.append(
+                f"{event_id}/{row.get('slotId')}: {'cancelled' if not body.get('errors') else str(body['errors'][0].get('message'))[:80]}"
+            )
+    return released
+
+
+def teardown_and_sweep(tokens: Mapping[str, str], ctx: Mapping[str, Any], rows: list[dict[str, Any]]) -> dict[str, Any]:
+    """Take every row this lane wrote back through the product, then the sanctioned sweep."""
+    from tests.e2e import show_sell_stage3_lane as lane3
+
+    lane = ctx["lane"]
+    progress = ctx.get("progress") or {}
+    data_id = str(ctx["dataId"])
+    cleanup_rows = lane3.teardown(tokens["alex"], tokens["morgan"], lane, progress)
+    if ctx.get("membership2"):
+        cleanup_rows.append(
+            stage3.run_cleanup_step(
+                "6.3 remove the second roster join (authorized removeUnitCampaignMembership)",
+                lambda: (
+                    api.gql(
+                        tokens["alex"],
+                        DOCUMENTS["removeUnitCampaignMembership"],
+                        {
+                            "input": stage2.remove_membership_input(
+                                str(ctx["unitCampaignId"]),
+                                str(ctx["membership2"]["campaignId"]),
+                                int(ctx["membership2"]["version"]),
+                                1,
+                                idempotency_key=stage3.idempotency_key_for(
+                                    "removeUnitCampaignMembership", data_id, "remove-second"
+                                ),
+                            )
+                        },
+                    )
+                    and "removed"
+                ),
+            )
+        )
+        cleanup_rows.append(
+            stage3.run_cleanup_step(
+                "6.3 delete the second Scout Campaign",
+                lambda: (
+                    api.gql(
+                        tokens["morgan"],
+                        stage2.STAGE_TWO_SUPPORT_DOCUMENTS["deleteCampaign"],
+                        {"campaignId": str(ctx["membership2"]["scoutCampaignId"])},
+                    )
+                    and "deleted"
+                ),
+            )
+        )
+    if ctx.get("orderCreated"):
+        cleanup_rows.append(
+            stage3.run_cleanup_step(
+                "6.3 delete the lane's Order",
+                lambda: (
+                    api.gql(
+                        tokens["morgan"],
+                        DOCUMENTS["deleteOrder"],
+                        {"orderId": str(ctx["order"]["orderId"])},
+                    )
+                    and "deleted"
+                ),
+            )
+        )
+    if ctx.get("paymentMethodId"):
+        cleanup_rows.append(
+            stage3.run_cleanup_step(
+                "6.3 deactivate the lane's payment method (authorized deactivateUnitPaymentMethod)",
+                lambda: (
+                    api.gql(
+                        tokens["alex"],
+                        DOCUMENTS["deactivateUnitPaymentMethod"],
+                        {
+                            "input": {
+                                "unitId": str(ctx["unitId"]),
+                                "paymentMethodId": str(ctx["paymentMethodId"]),
+                                "version": {"expectedVersion": 2},
+                                **_key(stage3.idempotency_key_for("deactivateUnitPaymentMethod", data_id, "pm-1")),
+                            }
+                        },
+                    )
+                    and "deactivated"
+                ),
+            )
+        )
+    if ctx.get("outsider"):
+        cleanup_rows.append(
+            stage3.run_cleanup_step(
+                "6.3 cancel the outsider event",
+                lambda: (
+                    api.gql(
+                        tokens["riley"],
+                        stage3.STAGE_THREE_DOCUMENTS["cancelShowAndSell"],
+                        {
+                            "input": stage3.cancel_event_input(
+                                str(ctx["outsider"]["showAndSellId"]),
+                                1,
+                                f"6.3 cleanup {data_id}",
+                                idempotency_key=stage3.idempotency_key_for(
+                                    "cancelShowAndSell", data_id, "outsider-cancel"
+                                ),
+                            )
+                        },
+                    )
+                    and "cancelled"
+                ),
+            )
+        )
+    tokens_for_sweep = sweep_tokens(lane, progress) + extra_sweep_tokens(ctx)
+    code, blocked, lines = stage2.fixture_sweep(tokens_for_sweep)
+    classes = lane3.classify_sweep(lines)
+    verdict = stage2.sweep_verdict(
+        left=classes["left"],
+        failed=classes["failed"],
+        unknown=classes["unknown"],
+        history=classes["history"],
+        blocked=blocked,
+    )
+    return {"exitCode": code, "rows": cleanup_rows, "classes": classes, "verdict": verdict}
+
+
+def write_markdown(path: Path, record: Mapping[str, Any]) -> None:
+    """The human-readable record: one line per acceptance row, grouped by acceptance id."""
+    lines = [
+        f"# Stage 6.2 §6.3.1 — AUTH-U / AUTH-C lane on {record['app']}",
+        "",
+        f"- run: `{record['startedAt']}` · DATA_ID `{record['dataId']}`",
+        f"- canary disturbed: **{record.get('canaryDisturbed')}**",
+        "",
+    ]
+    cleanup = record.get("cleanup") or {}
+    if cleanup:
+        lines.append(f"- sweep exit: `{cleanup.get('exitCode')}` verdict: `{cleanup.get('verdict')}`")
+        lines.append("")
+    by_acceptance: dict[str, list[Mapping[str, Any]]] = {}
+    for row in record["rows"]:
+        by_acceptance.setdefault(str(row["acceptance"]), []).append(row)
+    for acceptance in sorted(by_acceptance):
+        rows = by_acceptance[acceptance]
+        failures = [row for row in rows if not row["pass"]]
+        lines.append(f"## {acceptance} — {len(rows) - len(failures)}/{len(rows)} pass")
+        for row in failures:
+            lines.append(
+                f"- **FAIL** `{row['field']}` as `{row['actor']}`: expected {row['expected']}, "
+                f"observed `{row['observed']}` — {row['detail']}"
+            )
+        lines.append("")
+    lines.append("## Not run (named, never counted as passes)")
+    for item in record.get("notRun") or []:
+        lines.append(f"- {item}")
+    path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+
+def main(argv: list[str] | None = None) -> int:
+    """Run the lane; exit 0 only when every row passed and the sweep came back clean."""
+    parser = argparse.ArgumentParser(prog="python -m tests.e2e.show_sell_stage6_security")
+    parser.add_argument("--app", default=os.environ.get("SS_APP_URL", "https://dev.kernelworx.app"))
+    parser.add_argument("--evidence", default="test-results/stage6-security-auth")
+    parser.add_argument("--keep", action="store_true", help="leave the rows for diagnosis")
+    args = parser.parse_args(argv)
+    try:
+        record = run_auth_lane(args.app, Path(args.evidence), args.keep)
+    except Exception as exc:  # noqa: BLE001 - a lane reports its stop in words
+        print(f"[stage6-security] STOPPED: {type(exc).__name__}: {exc}", file=sys.stderr)
+        return 1
+    rows = record["rows"]
+    failures = [row for row in rows if not row["pass"]]
+    print(f"[stage6-security] {len(rows) - len(failures)}/{len(rows)} probe rows pass (DATA_ID {record['dataId']})")
+    for row in failures[:20]:
+        print(f"  FAIL {row['acceptance']} {row['field']} as {row['actor']}: {row['observed']} {row['detail'][:120]}")
+    if record.get("canaryDisturbed"):
+        print("[stage6-security] CLEANUP DISTURBED THE STANDING FIXTURE", file=sys.stderr)
+        return 1
+    cleanup = record.get("cleanup") or {}
+    if cleanup and cleanup.get("verdict") not in (stage2.CLEANUP_OBSERVED, None):
+        print(f"[stage6-security] CLEANUP VERDICT {cleanup.get('verdict')}", file=sys.stderr)
+        return 1
+    if failures:
+        return 1
+    print("[stage6-security] NOT_RUN items remain on this card; see auth.md — the leaf is not closed by this run")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
