@@ -34,6 +34,7 @@ import json
 import os
 import re
 import secrets
+import shutil
 import subprocess
 import sys
 import time
@@ -2155,9 +2156,25 @@ class Journey:
         auto = fresh
         positions_after = self.positions()
         event_id = str(self._ids[str(self.plan["events"][event_name]["ref"])])
+        # The approval this click created, by id.  A movement naming an older version — or none — is not
+        # this approval's evidence, however well the balances add up around it.
+        history = _finalizations(self.sessions.token("alex"), event_id)
+        approvals = [
+            str(entry.get("finalizationId") or "") for entry in history if str(entry.get("status") or "") == "APPROVED"
+        ]
+        approval_id = approvals[-1] if approvals else ""
+        if not approval_id:
+            raise JourneyError(
+                f"the {event_name} approval left no APPROVED finalization to attribute its movements to: {history}"
+            )
         for row in auto:
             target = str(row.get("showAndSellId") or "")
             finalization = str(row.get("finalizationId") or "")
+            if finalization != approval_id:
+                raise JourneyError(
+                    f"an EVENT_AUTO_REDUCE written at the {event_name} approval names finalization "
+                    f"{finalization!r}, but the approval this click created is {approval_id}"
+                )
             if not finalization:
                 raise JourneyError(
                     f"an EVENT_AUTO_REDUCE written by the {event_name} approval names no finalization: {row}"
@@ -2182,14 +2199,22 @@ class Journey:
                     item
                     for item in self.plan.get("reductions", [])
                     if str(item["sharesWith"]) == event_name
-                    and str(self.plan["events"][str(item["event"])]["ref"]) == str(row.get("showAndSellId"))
+                    # The plan names the event by ref; the row names the id the create answered.  A ref
+                    # never equals an id, so this comparison found no plan row and the delta went unchecked.
+                    and str(self._ids.get(str(self.plan["events"][str(item["event"])]["ref"]), "?"))
+                    == str(row.get("showAndSellId"))
                     and str(self._ids.get(f"product.{item['product']}")) == product_id
                 ),
                 None,
             )
-            if planned is not None and _as_int(row.get("assignedDelta")) != int(
-                planned[0] if isinstance(planned, list) else planned["delta"]
-            ):
+            if planned is None:
+                raise JourneyError(
+                    f"the {event_name} approval wrote an EVENT_AUTO_REDUCE on event "
+                    f"{row.get('showAndSellId')} for product {product_id} that the slice never declared "
+                    f"(declared: {[(i['event'], i['product'], i['delta']) for i in self.plan.get('reductions', [])]}); "
+                    "an unattributed reduction is not a smaller oracle, it is a different event being drained"
+                )
+            if _as_int(row.get("assignedDelta")) != int(planned["delta"]):
                 raise JourneyError(
                     f"the {event_name} approval wrote an EVENT_AUTO_REDUCE on product {product_id} of "
                     f"{_as_int(row.get('assignedDelta'))}, but the slice declares that reduction at "
@@ -2748,6 +2773,24 @@ class Journey:
                 )
             )
         after = self._canary()
+        if not before.get("units") and not before.get("profiles"):
+            # An empty before/after pair is identical, so it "proves" the sweep disturbed nothing while
+            # observing nothing.  The isolation claim needs rows from other lanes to stand on.
+            raise JourneyError(
+                "the canary snapshot is empty: no Unit and no profile outside this attempt's own ids was "
+                "answered to the writing identity, so nothing here can show the sweep left the next "
+                "lane's rows alone"
+            )
+        foreign = [
+            name
+            for name in list(before.get("units", {}).values()) + list(before.get("profiles", {}).values())
+            if str(self.plan["dataId"]) in name
+        ]
+        if foreign:
+            raise JourneyError(
+                f"the canary is not a separate lane: {len(foreign)} row(s) it counted carry this attempt's "
+                f"data id {self.plan['dataId']}: {foreign[:4]}"
+            )
         return {
             "cleanupRows": rows,
             "sweepTokens": tokens,
@@ -2761,19 +2804,37 @@ class Journey:
         }
 
     def _delete_catalog(self) -> str:
-        """Soft-delete the catalog this attempt created, as its owner."""
+        """Soft-delete the catalog this attempt created, as its owner, and prove the row is gone.
+
+        A catalog is a removable row: unlike a finalized event, the product offers a path.  So a
+        timeout, a refusal or a ``false`` answer is this lane's work not done and travels upward as a
+        failure, and the read-back has to agree — the owner's catalog list no longer answers the id.
+        Turning any of that into a "blocked" observation is how a stack quietly keeps a row and the run
+        still exits zero.
+        """
         catalog_id = self._ids.get("catalog") or ""
         if not catalog_id:
-            return "no catalog id was bound; the row cannot be named for removal"
-        try:
-            api.gql(
-                self.sessions.token("alex"),
-                "mutation C($id: ID!) { deleteCatalog(catalogId: $id) }",
-                {"id": catalog_id},
+            raise stage2.CleanupBlocked("no catalog id was bound; the row cannot be named for removal")
+        answered = api.gql(
+            self.sessions.token("alex"),
+            "mutation StageSixDeleteCatalog($id: ID!) { deleteCatalog(catalogId: $id) }",
+            {"id": catalog_id},
+        )
+        if answered.get("deleteCatalog") is not True:
+            raise JourneyError(
+                f"deleteCatalog({catalog_id}) answered {answered.get('deleteCatalog')!r}; the catalog this "
+                f"attempt created is still standing"
             )
-            return f"soft-deleted catalog {catalog_id}"
-        except Exception as exc:  # noqa: BLE001 - a refused delete is a failed step, never an observation
-            raise stage2.CleanupBlocked(f"deleteCatalog refused for {catalog_id}: {str(exc)[:160]}") from exc
+        live = [
+            str(row.get("catalogId"))
+            for row in (api.gql(self.sessions.token("alex"), _MY_CATALOGS, {}).get("listMyCatalogs") or [])
+            if str(row.get("catalogId")) == catalog_id and not row.get("isDeleted")
+        ]
+        if live:
+            raise JourneyError(
+                f"deleteCatalog({catalog_id}) said true, but the owner's catalog list still answers it as live"
+            )
+        return f"soft-deleted catalog {catalog_id}; the owner's list no longer answers it"
 
     def _census_counts(self) -> dict[str, Any]:
         """One product read per table the sweep cannot open, taken while this attempt's rows exist.
@@ -3724,14 +3785,37 @@ def bind_run_manifest(path: Path, app_url: str, deployment: Mapping[str, Any]) -
         **(manifest.get("deploymentOutputs") if isinstance(manifest.get("deploymentOutputs"), dict) else {}),
         **(manifest.get("values") if isinstance(manifest.get("values"), dict) else {}),
     }
+    # Each file names the pool and the client under the key its own generator writes: the API lane's
+    # file spells them TEST_USER_POOL_ID / TEST_USER_POOL_CLIENT_ID, the deployed app's file spells them
+    # VITE_COGNITO_*.  Looking for one invented name in both means the real values are never compared,
+    # and an env file pointing at another stack would drive this run anyway.
+    generated = sorted(
+        set(_env_paths_in_argv([str(part) for part in (env_files.get("generate") or {}).get("argv", [])]))
+    )
+    if generated != sorted(set(checked)):
+        raise JourneyError(
+            f"the manifest generated env files {generated} but verified {sorted(set(checked))}: the file the "
+            f"run drives has to be the file that was checked against the capture"
+        )
     for path in sorted(set(checked)):
         values = _read_env_pairs(path)
+        pool_key, client_key = (
+            ("VITE_COGNITO_USER_POOL_ID", "VITE_COGNITO_USER_POOL_CLIENT_ID")
+            if any(key.startswith("VITE_") for key in values)
+            else ("TEST_USER_POOL_ID", "TEST_USER_POOL_CLIENT_ID")
+        )
         for key, want in (
-            ("TEST_COGNITO_USER_POOL_ID", str(captured.get("cognito_user_pool_id") or "")),
-            ("TEST_COGNITO_CLIENT_ID", str(captured.get("cognito_client_id") or "")),
+            (pool_key, str(captured.get("cognito_user_pool_id") or "")),
+            (client_key, str(captured.get("cognito_client_id") or "")),
         ):
             written = str(values.get(key) or "")
-            if want and written and written != want:
+            if not want:
+                continue
+            if not written:
+                raise JourneyError(
+                    f"{path} names no {key}, so nothing in it ties this run to the captured value {want}"
+                )
+            if written != want:
                 raise JourneyError(
                     f"{path} says {key}={written}, but the deployment this run is pinned to answers {key}={want}"
                 )
@@ -3788,6 +3872,12 @@ def run_journey(
     stamp = dt.datetime.now(dt.timezone.utc)
     deployment = deployment_identity(app_url)
     run_manifest = bind_run_manifest(manifest or (evidence / "run-manifest.json"), app_url, deployment)
+    # The manifest travels with the record it produced.  A journey.json that names a runId, a deployed
+    # SHA and env files, with none of those documents attached, asks the reader to trust a description.
+    manifest_source = Path(run_manifest["path"])
+    if manifest_source.is_file():
+        shutil.copyfile(manifest_source, evidence / "run-manifest.json")
+        run_manifest["attached"] = "run-manifest.json"
     run_id = run_manifest["runId"]
     clock = stage3.ScenarioClock(
         t0=stamp,

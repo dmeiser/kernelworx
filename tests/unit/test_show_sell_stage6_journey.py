@@ -218,17 +218,21 @@ class TestRunManifestBinding:
     @staticmethod
     def _env_files(tmp_path: Path, pool: str = "pool-captured", client: str = "client-one") -> dict[str, Any]:
         """Both env files the run writes, on disk, with the values the manifest captured."""
+        # The key spellings scripts/generate_integration_env.py actually writes for each file: the API
+        # lane's file and the deployed app's file name the same two values differently.
         integration = tmp_path / ".env.integration"
         integration.write_text(
-            f"TEST_APP_URL=https://api.dev.kernelworx.app/graphql\n"
-            f"TEST_COGNITO_USER_POOL_ID={pool}\nTEST_COGNITO_CLIENT_ID={client}\n",
+            "TEST_APPSYNC_ENDPOINT=https://api.dev.kernelworx.app/graphql\n"
+            f"TEST_USER_POOL_ID={pool}\nTEST_USER_POOL_CLIENT_ID={client}\n"
+            "TEST_REGION=us-east-1\nE2E_BASE_URL=https://dev.kernelworx.app\n",
             encoding="utf-8",
         )
         frontend = tmp_path / ".env.frontend"
         frontend.write_text(
-            f"TEST_FRONTEND_URL=https://dev.kernelworx.app\n"
-            f"TEST_COGNITO_DOMAIN=login.dev.kernelworx.app\n"
-            f"TEST_COGNITO_USER_POOL_ID={pool}\nTEST_COGNITO_CLIENT_ID={client}\n",
+            "VITE_APPSYNC_ENDPOINT=https://api.dev.kernelworx.app/graphql\n"
+            "VITE_APPSYNC_REGION=us-east-1\n"
+            f"VITE_COGNITO_USER_POOL_ID={pool}\nVITE_COGNITO_USER_POOL_CLIENT_ID={client}\n"
+            "VITE_COGNITO_DOMAIN=login.dev.kernelworx.app\n",
             encoding="utf-8",
         )
         return {
@@ -279,7 +283,36 @@ class TestRunManifestBinding:
 
     def test_an_env_file_naming_another_pool_is_refused(self, tmp_path: Path) -> None:
         path = self._manifest(tmp_path, envFiles=self._env_files(tmp_path, pool="pool-other"))
-        with pytest.raises(journey.JourneyError, match="answers TEST_COGNITO_USER_POOL_ID=pool-captured"):
+        with pytest.raises(journey.JourneyError, match="answers VITE_COGNITO_USER_POOL_ID=pool-captured"):
+            journey.bind_run_manifest(path, "https://dev.kernelworx.app", self._deployment())
+
+    def test_an_env_file_missing_the_captured_key_is_refused(self, tmp_path: Path) -> None:
+        files = self._env_files(tmp_path)
+        (tmp_path / ".env.frontend").write_text("VITE_APPSYNC_REGION=us-east-1\n", encoding="utf-8")
+        path = self._manifest(tmp_path, envFiles=files)
+        with pytest.raises(journey.JourneyError, match="names no VITE_COGNITO_USER_POOL_ID"):
+            journey.bind_run_manifest(path, "https://dev.kernelworx.app", self._deployment())
+
+    def test_a_generated_file_the_check_step_never_verified_is_refused(self, tmp_path: Path) -> None:
+        # Two files are verified, but one of them is not a file the run generated: the real frontend
+        # file, with a stale pool in it, went unchecked.
+        files = self._env_files(tmp_path)
+        stand_in = tmp_path / ".env.other"
+        stand_in.write_text(
+            "TEST_APPSYNC_ENDPOINT=https://api.dev.kernelworx.app/graphql\n"
+            "TEST_USER_POOL_ID=pool-captured\nTEST_USER_POOL_CLIENT_ID=client-one\n",
+            encoding="utf-8",
+        )
+        files["check"]["argv"] = [
+            "x.py",
+            "--check",
+            "--out",
+            str(tmp_path / ".env.integration"),
+            "--frontend-out",
+            str(stand_in),
+        ]
+        path = self._manifest(tmp_path, envFiles=files)
+        with pytest.raises(journey.JourneyError, match="generated env files .* but verified"):
             journey.bind_run_manifest(path, "https://dev.kernelworx.app", self._deployment())
 
     def test_a_rehearsal_manifest_generating_no_env_files_is_refused(self, tmp_path: Path) -> None:
