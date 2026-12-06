@@ -511,6 +511,178 @@ Stage 2 fields the deployed API answers, so a build that is missing them cannot 
 
 ---
 
+## Stage 6 acceptance run manifest
+
+Checklist §6.1.1 asks every Stage 6 acceptance run to start from one record of the
+stack it ran on.  `show_sell_stage6_run_manifest.py` writes it:
+
+```bash
+uv run python -m tests.e2e.show_sell_stage6_run_manifest \
+    --sha <the deployed commit> --deploy-run <the green Deploy Dev run id> \
+    --workers 4 --from-deployed-app https://dev.kernelworx.app \
+    --out ../lane-records
+```
+
+The record carries the stack id, the commit SHA and the `Deploy Dev` run id, the
+deployment endpoints, the run's `RUN_ID`, the worker count, the smoke probes, and
+the env-file steps it ran.  It is secret-free by construction: only
+`appsync_api_url`, `cognito_user_pool_id`, `cognito_client_id`, `cognito_domain`
+and `site_url` are copied, and every other output a capture carried is listed by
+name under `withheldOutputs` — `appsync_api_key` never enters the file.
+
+Two output sources, recorded under `outputsProvenance`:
+
+- `--outputs-json <file>` — a captured `tofu output -json` document
+  (`tofu -chdir=tofu/application/environments/dev output -json > outputs.json`).
+  That is the sanctioned source, and it is also what
+  `scripts/generate_integration_env.py` reads, so both the integration and the
+  frontend env files are generated from the same document.
+- `--from-deployed-app <origin>` — the same names read back out of the JavaScript
+  the deployed app already serves.  No lane holds the state passphrase or the
+  state bucket, so this is the only capture a lane can take; it is a public read,
+  it opens no Cognito or AppSync administration, and it names no client looked up
+  by name.  A capture taken this way names no `cognito_domain`, so the frontend
+  env file is skipped and the integration file still lands.
+
+The smoke request is two unauthenticated probes: `GET /` must serve the SPA, and
+`POST /graphql` with no token must answer `401`.  A `200` on the second means the
+API path fell through to the index page, which is the drift the deploy workflow's
+static-asset assertion watches for, so the run exits non-zero on it.
+
+---
+
+## Stage 6 vertical-slice fixture
+
+Checklist §6.1.2 asks the Stage 6 golden path to run on one independent fixture.
+`utils/show_sell_stage6_slice.py` declares it: the Unit and its second equal
+admin through an invite, the Unit Campaign and its join code, the catalog and its
+three products at `$30.00` / `$20.00` / `$25.00` (prices are cents, so no cent in
+the slice is ever a float), the four payment-method shapes, the five Scout
+profiles and their Scout Campaigns, the receipt and custody lines, the Morning /
+Afternoon / signup events as `T0` offsets, the allocations that make the four-box
+pair, the signups, the three sales, and the finalization sequence including the
+reopen.
+
+It hands the journey three records rather than a script:
+
+- `slice_plan(clock)` — every name suffixed with `DATA_ID`, every instant derived
+  from `T0`, every entity reachable by a `ref`;
+- `idempotency_keys(plan, clock)` — the marker keys the slice will send, derived
+  from the clock's lane token, so a fresh `ATTEMPT_ID` cannot collide with the
+  attempt it replaces;
+- `IdVersionManifest` + `cleanup_manifest(...)` — the ids and versions the build
+  was answered, and the teardown that names them: product mutations in the order
+  the rules require (signup before slot, slot before event, membership before the
+  Scout Campaign), then `scripts/qa_fixture.py sweep` over the typed tokens. A ref
+  with no bound id raises, so the sweep never runs against a guess.
+
+`assert_slices_are_independent(a, b)` is the leaf's "without sharing mutable state
+with another scenario" claim, checked in `tests/unit/test_show_sell_stage6_slice.py`
+for two attempts of one lane and for two scenarios of one lane.
+
+---
+
+## Stage 6 golden-path screen driver
+
+Checklist §6.2.1 walks the slice through the shipped UI: event create, allocations,
+slots, signups and worked time, the sales desk, finalization, reopen, correction,
+re-finalization. `pages/show_sell_event_page.py` is the page object for those
+screens — `ShowSellEventPage` follows the list's own `open-event-<id>` link, opens
+the six detail tabs, and reports what the panel answered instead of trusting a
+toast: `detail_version()` for the optimistic-concurrency number, `history_versions()`
+for the two finalization ids the card requires a run to retain, and
+`notes(("sale-locked-note", "slot-locked-note", ...))` for a refusal the UI states
+in words.
+
+The walk itself is `show_sell_stage6_journey.py`. It is a lane, not a pytest spec, so it
+is run as a module —
+
+```
+tofu -chdir=tofu/application/environments/dev output -json > test-results/stage6-run/outputs.json
+uv run python -m tests.e2e.show_sell_stage6_run_manifest \
+  --sha "$(git rev-parse origin/dev)" --deploy-run <green Deploy Dev run id for that sha> \
+  --outputs-json test-results/stage6-run/outputs.json \
+  --out test-results/stage6-run \
+  --integration-env test-results/stage6-run/.env.integration \
+  --frontend-env test-results/stage6-run/.env.frontend
+```
+
+Without stack state access, the same run is written from the deployed app plus the pool's hosted-UI
+host, named with where that value came from — the manifest module reads no AWS itself, so the value
+is supplied by the person running it, never guessed:
+
+```
+domain=$(uv run python -c "import boto3; print(boto3.client('cognito-idp', region_name='us-east-1').describe_user_pool(UserPoolId='us-east-1_sDiuCOarb')['UserPool']['Domain'])")
+uv run python -m tests.e2e.show_sell_stage6_run_manifest \
+  --sha "$(git rev-parse origin/dev)" --deploy-run <green Deploy Dev run id for that sha> \
+  --from-deployed-app https://dev.kernelworx.app --cognito-domain "$domain" \
+  --cognito-domain-source "cognito-idp:describe_user_pool(us-east-1_sDiuCOarb)" \
+  --out test-results/stage6-run \
+  --integration-env test-results/stage6-run/.env.integration \
+  --frontend-env test-results/stage6-run/.env.frontend
+uv run python -m tests.e2e.show_sell_stage6_journey --manifest test-results/stage6-run --evidence test-results/stage6-gNN
+```
+
+The capture comes from the stack, not the browser: the deployed bundle carries the pool, the client
+and the site origin, but never the hosted-UI domain the frontend env file names, so `--from-deployed-app`
+is a read-only rehearsal (`--skip-env-generation`) and the manifest tool refuses to write a run that
+would pin only one of the two env files.
+
+The manifest step comes first and the walk refuses to run without it: it adopts the manifest's
+`RUN_ID` rather than minting its own, and its env files — generated **and** checked by
+`scripts/generate_integration_env.py` in that one call — are the deployment the walk then drives.
+The walk also records the deployed commit and the green `Deploy Dev` run that published it — and
+refuses a manifest whose recorded `commitSha`/`deployRun` is not the pair the running workflow reports,
+a manifest that skipped or only half-ran its env steps, and one whose smoke request did not pass. It also
+refuses a pre-set `TEST_QA_SHOW_SELL_BASE_URL`, pool or client id that disagrees with the
+deployment it captured: a stale shell value otherwise leaves the browser on one stack while the
+persisted-state reads answer from another.
+
+It walks the §6.1.2 slice through the shipped screens and writes
+`journey.json`: every step's UI answer beside the API's persisted read, the
+`IdVersionManifest` of ids and versions the build answered, and the §6.1.2
+cleanup record (`productSteps` in rule order, then the typed-token sweep). The
+fixture passwords are read from the private `qa_fixture.py` file and never
+printed; the browser opens in the Unit's zone so a `datetime-local` field means
+the same wall clock to the page and to the product.
+
+Live status at this head: the whole ladder — `unit` through
+`outsider` — runs green against `https://dev.kernelworx.app` (~33 min, three events). The
+money oracles come back from the credit rows the approved version wrote
+(`baseAmountCents` / `roundingCreditCents` / `amountCents`), not from the screen: the $60
+event splits **3750 / 2250** under the *Split by worked time* the dialog is asked for (the
+Unit's equal default divides it 3000/3000 whatever anybody worked), the $100 event over three
+Scouts answers **3333 each plus one placed cent — 3334 on Avery at v1, 3334 on Blake at v2**,
+and the $400 whole-event pool answers **one row, base 40000, rounding 0** for the Scout who
+worked it. Two facts the walk reads from the stack instead of
+assuming: the create-Unit dialog leaves the Unit's `timezone` at
+`America/Chicago`, and the event dialog's `datetime-local` value becomes an
+instant in *that* zone — so `step_unit` records `unit.timezone` and the walk
+types its wall clocks in it. `listMyProfiles` answers one page of 100, so the
+profile reads page: on a fixture identity other lanes have used too, one page
+is not the answer. The join page fills its profile picker from an asynchronous read, so a
+join attempted the instant its Scout Campaign was written can answer "no Scout
+profiles found"; the walk waits for the page's own option and re-reads before it
+calls that a defect. The finalization ladder is green too: Morning goes
+FINALIZED → REOPENED → sale correction → FINALIZED with both finalization ids
+retained in the id/version manifest, Afternoon reaches one APPROVED version, the
+outside identity is refused on the administrative reads of the event, and the
+run audits its own teardown — the owed cleanup manifest (13 product steps, 55
+typed sweep tokens) and what the stack still answers afterwards. A stopped walk
+still tears down. `--keep` leaves the rows for a
+live diagnosis and says so in the record. The walk records every GraphQL call
+the screens made (operation, status, error codes, data answer): a step whose
+write never left the browser and a step whose write was refused look identical
+in a screenshot.
+
+Its selectors are pinned by `tests/unit/test_show_sell_event_page.py`: every test id
+the page object names has to appear in `frontend/src/pages/ShowSell*Page.tsx` or
+`frontend/src/components/showSell/*.tsx`. A frontend rename therefore fails a unit
+test on the push, not step seven of a live acceptance run whose rows are already
+written to dev.
+
+---
+
 ## Structure
 
 ```
@@ -519,6 +691,7 @@ tests/e2e/
 ├── pytest.ini                # strict-markers, no-randomly, screenshot/video on failure
 ├── test_smoke_settings.py    # Smoke tests for settings flows
 ├── test_smoke_reports.py     # Smoke tests for reports flows
+├── show_sell_stage6_run_manifest.py  # The §6.1.1 run manifest: stack, endpoints, RUN_ID, smoke
 ├── pages/
 │   ├── base_page.py
 │   ├── login_page.py
@@ -529,9 +702,11 @@ tests/e2e/
 │   ├── order_page.py
 │   ├── payment_page.py
 │   ├── reports_page.py
-│   └── share_page.py
+│   ├── share_page.py
+│   └── show_sell_event_page.py  # The §6.2.1 event screens: tabs, sales desk, finalization, reopen
 └── utils/
-    └── auth.py               # login / logout helpers
+    ├── auth.py               # login / logout helpers
+    └── show_sell_stage6_slice.py  # The §6.1.2 slice plan, id/version manifest, cleanup manifest
 ```
 
 ---
