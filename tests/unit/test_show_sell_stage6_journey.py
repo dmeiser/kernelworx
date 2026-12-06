@@ -214,12 +214,12 @@ class TestCanaryVerdict:
 class TestCanaryScopeSeparation:
     """The lane sweep may not touch the canary it is about to be compared against."""
 
-    MARKER = "stage6-lanetoken-createUnit-7151"
+    MARKER = "stage6-attempt-createUnit-7151"
 
     def test_the_lane_tokens_hold_no_canary_marker(self, monkeypatch: pytest.MonkeyPatch) -> None:
         lane_tokens = [
             "data-id=ss6-run-l01-at01",
-            "idem=stage6-lanetoken-createUnit-7150",
+            "idem=stage6-attempt-createUnit-7150",
             f"idem={self.MARKER}",
         ]
 
@@ -232,7 +232,7 @@ class TestCanaryScopeSeparation:
                 return {}
 
         monkeypatch.setattr(
-            slice6, "idempotency_keys", lambda plan, clock: [self.MARKER, "stage6-lanetoken-createUnit-7150"]
+            slice6, "idempotency_keys", lambda plan, clock: [self.MARKER, "stage6-attempt-createUnit-7150"]
         )
         monkeypatch.setattr(slice6, "canary_marker_key", lambda plan, clock: self.MARKER)
 
