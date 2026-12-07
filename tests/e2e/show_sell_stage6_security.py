@@ -4586,7 +4586,7 @@ def _limits_probes(
     )
 
     # ---- largest computed sales, then the maximal fixture finalizes ----------------------------
-    _wait_until(f_start + dt.timedelta(seconds=40))
+    _wait_until(f_start + dt.timedelta(seconds=40), cap=2600.0)  # the frontier wait, not the capped race wait
     api.gql(
         alex,
         stage3.STAGE_THREE_DOCUMENTS["confirmShowAndSellWork"],
