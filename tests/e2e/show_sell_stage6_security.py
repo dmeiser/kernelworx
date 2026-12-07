@@ -4225,6 +4225,9 @@ def run_limits_lane(app: str, evidence: Path, keep: bool) -> dict[str, Any]:
             print("[stage6-security] crash path: release rows:", _release_signups_direct(tokens, ctx))
             crash_cleanup = limits_teardown(tokens, ctx)
             print(f"[stage6-security] crash sweep verdict: {crash_cleanup.get('verdict')}")
+            for row in crash_cleanup.get("rows", []):
+                if str(row.get("status")) not in ("ok", "deleted", "cancelled", "removed", "reopened"):
+                    print(f"[stage6-security] cleanup row: {json.dumps(row)[:300]}")
         except Exception as cleanup_exc:  # noqa: BLE001
             print(f"[stage6-security] crash cleanup itself failed: {cleanup_exc}", file=sys.stderr)
         raise
@@ -4436,8 +4439,12 @@ def _limits_probes(
         },
     )
 
+    # +35 min, not +4: earlier stopped attempts of this lane left orphaned events and ACTIVE
+    # signups on the un-scannable show-and-sells table (the crash sweep cannot prove those tables),
+    # and the Scout overlap guard refuses a new place inside their hours. The lane waits at the
+    # frontier instead of sharing the immediate horizon.
     now = dt.datetime.now(dt.timezone.utc)
-    f_start = (now + dt.timedelta(minutes=4)).replace(second=0, microsecond=0)
+    f_start = (now + dt.timedelta(minutes=35)).replace(second=0, microsecond=0)
     f_end = f_start + dt.timedelta(minutes=6)
     ev_f_key = key_of("createShowAndSell", "limits-f")
     print(f"[limits] event-f key={ev_f_key}")
@@ -4460,7 +4467,7 @@ def _limits_probes(
         raise RuntimeError(f"limits event-f refused: {_codes(ev_f)}")
     event_f = str(_winner_data(ev_f)["createShowAndSell"]["showAndSellId"])
     ctx["limitsEventF"] = event_f
-    for index, (pid, qty) in enumerate(((p_a, 1500), (p_b, 999))):
+    for index, (pid, qty) in enumerate(((p_a, 1500), (p_b, 1428))):
         rc_key = key_of("recordInventoryReceipt", f"limits-rc{index}-{pid[:8]}")
         print(f"[limits] receipt key={rc_key} product={pid} qty={qty}")
         rc = api.gql_raw(
@@ -4471,7 +4478,7 @@ def _limits_probes(
         if not _won(rc):
             print(f"[limits] receipt refused: codes={_codes(rc)} data={json.dumps(rc)[:400]}")
             raise RuntimeError(f"limits receipt refused: {_codes(rc)}")
-    targets = [(p_a, 1000), (p_b, 999)] + [(pid, 1) for pid in product_ids[2:]]
+    targets = [(p_a, 810), (p_b, 1428)] + [(pid, 1) for pid in product_ids[2:]]
     assign_f = stage3.assign_inventory_input(
         event_f, targets, 1, idempotency_key=key_of("assignShowAndSellInventory", "limits-assign-16")
     )
@@ -4597,8 +4604,12 @@ def _limits_probes(
         "saleAt": (f_start + dt.timedelta(minutes=1)).isoformat(),
         "buyerName": "Maximal buyer",
         "lineItems": [
-            {"productId": p_a, "immediateQty": 600, "weOweQty": 400},
-            {"productId": p_b, "immediateQty": 999, "weOweQty": 0},
+            # each line sits on the largest subtotal its price admits under the 1,000,000-cent
+            # per-line ceiling (measured: the subtotal counts immediate AND We Owe items):
+            # 12.34 x (410 immediate + 400 owed = 810) = 999,540 for line A, 7.00 x 1,428 = 999,600
+            # for line B.
+            {"productId": p_a, "immediateQty": 410, "weOweQty": 400},
+            {"productId": p_b, "immediateQty": 1428, "weOweQty": 0},
         ],
         "paymentMethodCode": "CASH",
         "version": {"expectedVersion": _event_version(alex, event_f)},
