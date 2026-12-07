@@ -4671,6 +4671,7 @@ def _limits_probes(
     verdict(
         "largest computed immediate and mixed We Owe sale; exact cash and credit",
         "one We Owe obligation with the 400 owed items",
+        "exactly one obligation, remainingQty 400",
         f"obligations={[(o['remainingQty']) for o in obligations]}",
         len(obligations) == 1 and int(obligations[0]["remainingQty"]) == 400,
     )
