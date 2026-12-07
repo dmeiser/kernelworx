@@ -52,6 +52,8 @@ import datetime as dt
 import json
 import os
 import sys
+import threading
+import time
 import urllib.request
 from pathlib import Path
 from typing import Any, Callable, Mapping, Sequence
@@ -1961,15 +1963,15 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--evidence", default="test-results/stage6-security")
     parser.add_argument(
         "--lane",
-        choices=("auth", "authp", "all"),
+        choices=("auth", "authp", "race", "all"),
         default="all",
-        help="which leaf lane to run: 6.3.1 (auth), 6.3.2 (authp), or both",
+        help="which leaf lane to run: 6.3.1 (auth), 6.3.2 (authp), 6.3.3 (race), or all",
     )
     parser.add_argument("--keep", action="store_true", help="leave the rows for diagnosis")
     args = parser.parse_args(argv)
-    runners = {"auth": run_auth_lane, "authp": run_authp_lane}
+    runners = {"auth": run_auth_lane, "authp": run_authp_lane, "race": run_race_lane}
     exit_code = 0
-    for name in ("auth", "authp"):
+    for name in ("auth", "authp", "race"):
         if args.lane not in (name, "all"):
             continue
         try:
@@ -2695,6 +2697,970 @@ def authp_teardown(tokens: Mapping[str, str], ctx: Mapping[str, Any]) -> dict[st
             )
         ]
         + [f"campaign={blake.split('#', 1)[-1]}"]
+    )
+    code, blocked, lines = stage2.fixture_sweep(tokens_for_sweep)
+    classes = lane3.classify_sweep(lines)
+    return {
+        "exitCode": code,
+        "rows": cleanup,
+        "classes": classes,
+        "verdict": stage2.sweep_verdict(
+            left=classes["left"],
+            failed=classes["failed"],
+            unknown=classes["unknown"],
+            history=classes["history"],
+            blocked=blocked,
+        ),
+    }
+
+
+# ---------------------------------------------------------------------------------------------
+# Leaf 6.3.3 — the race lane: two callers, one barrier, one coherent result per contested row.
+# ---------------------------------------------------------------------------------------------
+
+#: The wave-4/5 documents the races need and no earlier registry carries.
+RACE_DOCUMENTS: dict[str, str] = {
+    "createShowAndSellSale": """
+mutation Stage6RaceSale($input: CreateShowAndSellSaleInput!) {
+  createShowAndSellSale(input: $input) {
+    sale { saleId saleAt totalCents status lineItems { lineItemId productId immediateQty weOweQty unitPriceCentsSnapshot subtotalCents } }
+    eventVersion
+    draftOnly
+    allocations { unitCampaignId productId showAndSellId startAt endAt status allocatedQty soldQty releasedQty remainingQty version }
+  }
+}
+""".strip(),
+    "finalizeShowAndSell": """
+mutation Stage6RaceFinalize($input: FinalizeShowAndSellInput!) {
+  finalizeShowAndSell(input: $input) {
+    event { showAndSellId status version }
+    finalization { finalizationId versionNumber status approvedAt }
+    scoutAllocations { profileId campaignId unitCampaignId showAndSellId allocationId amountCents status }
+    warnings { productId }
+  }
+}
+""".strip(),
+    "reopenShowAndSell": """
+mutation Stage6RaceReopen($input: ReopenShowAndSellInput!) {
+  reopenShowAndSell(input: $input) {
+    event { showAndSellId status version }
+  }
+}
+""".strip(),
+}
+
+#: The eight scenarios §6.3.3 names; every race row cites one.
+RACE_SCENARIOS = (
+    "R1 last-stock assignment",
+    "R2 final slot capacity",
+    "R3 membership removal versus signup",
+    "R4 cancellation versus signup",
+    "R5 last-unit sales",
+    "R6 duplicate fulfillment reversal",
+    "R7 finalization versus source changes",
+    "R8 final-grant revocation versus redemption",
+)
+
+
+def _wait_until(when: dt.datetime, cap: float = 540.0) -> None:
+    """Sleep to an absolute UTC instant; a capped wait never outscores the lane's timeout."""
+    delay = (when - dt.datetime.now(dt.timezone.utc)).total_seconds()
+    if delay > 0:
+        time.sleep(min(delay, cap))
+
+
+def _race(calls: Sequence[Callable[[], dict[str, Any]]], timeout: float = 90.0) -> list[dict[str, Any]]:
+    """Fire every call the instant the barrier opens; return each response body by index."""
+    barrier = threading.Barrier(len(calls))
+    bodies: list[dict[str, Any] | None] = [None] * len(calls)
+    errors: list[str] = []
+
+    def fire(index: int, call: Callable[[], dict[str, Any]]) -> None:
+        try:
+            barrier.wait(timeout=timeout)
+            bodies[index] = call()
+        except Exception as exc:  # noqa: BLE001 - a thread's stop belongs in the row
+            errors.append(f"call {index}: {type(exc).__name__}: {exc}")
+
+    threads = [threading.Thread(target=fire, args=(i, call), daemon=True) for i, call in enumerate(calls)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join(timeout=timeout + 60)
+    if errors:
+        raise AssertionError(f"a racer never answered: {errors}")
+    return [body if body is not None else {} for body in bodies]
+
+
+def _won(body: Mapping[str, Any]) -> bool:
+    """A racer won when its body answers with data and no error codes."""
+    data = body.get("data") or {}
+    return not _codes(body) and any(value is not None for value in data.values())
+
+
+def _outcome(bodies: Sequence[Mapping[str, Any]]) -> str:
+    """``W`` per winner, the observed code per loser — the row's measured outcome pair."""
+    return " / ".join("W" if _won(body) else (",".join(_codes(body)) or "NO-CODE") for body in bodies)
+
+
+def _winner_data(body: Mapping[str, Any]) -> dict[str, Any]:
+    return {k: v for k, v in (body.get("data") or {}).items() if v is not None}
+
+
+def _positions(token: str, unit_campaign_id: str) -> dict[str, dict[str, Any]]:
+    rows = api.gql(token, stage2.STAGE_TWO_DOCUMENTS["inventoryPositions"], {"unitCampaignId": unit_campaign_id})[
+        "inventoryPositions"
+    ]["items"]
+    return {str(row["productId"]): dict(row) for row in rows}
+
+
+def _custody(token: str, unit_campaign_id: str, profile_id: str, product_id: str) -> int:
+    rows = api.gql(token, stage2.STAGE_TWO_DOCUMENTS["scoutCustodyBalances"], {"unitCampaignId": unit_campaign_id})[
+        "scoutCustodyBalances"
+    ]["items"]
+    return sum(
+        int(row["withScoutQty"] or 0)
+        for row in rows
+        if str(row.get("profileId")) == profile_id and str(row.get("productId")) == product_id
+    )
+
+
+def _sale_input(
+    event_id: str, sale_at: str, product_id: str, quantity: int, buyer: str, version: int, idempotency_key: str
+) -> dict[str, Any]:
+    """``CreateShowAndSellSaleInput``: an all-immediate CASH line inside the event's interval."""
+    return {
+        "showAndSellId": event_id,
+        "saleAt": sale_at,
+        "buyerName": buyer,
+        "lineItems": [{"productId": product_id, "immediateQty": quantity, "weOweQty": 0}],
+        "paymentMethodCode": "CASH",
+        "version": {"expectedVersion": version},
+        "idempotency": {"idempotencyKey": idempotency_key},
+    }
+
+
+def _finalize_input(
+    event_id: str, returns: Sequence[Mapping[str, Any]], cash_cents: int, version: int, idempotency_key: str
+) -> dict[str, Any]:
+    return {
+        "showAndSellId": event_id,
+        "returns": list(returns),
+        "cash": {"actualCashCents": cash_cents},
+        "roundingAssignments": [],
+        "version": {"expectedVersion": version},
+        "idempotency": {"idempotencyKey": idempotency_key},
+    }
+
+
+def run_race_lane(app: str, evidence: Path, keep: bool) -> dict[str, Any]:
+    """§6.3.3: race every contested pair on dev; one coherent result, zero partial writes."""
+    os.environ.setdefault("TEST_QA_SHOW_SELL_BASE_URL", app)
+    if not os.environ.get("TEST_USER_POOL_CLIENT_ID", "").strip():
+        captured = capture_deployed_app_config(app)
+        os.environ["TEST_USER_POOL_CLIENT_ID"] = captured["cognito_client_id"]
+    tokens = {persona: lane_sign_in(fixture) for persona, fixture in PERSONA_IDS.items()}
+    _TOKENS.update(tokens)
+    started = dt.datetime.now(dt.timezone.utc).isoformat()
+    census_before = census(tokens)
+    ctx: dict[str, Any] = {"raceKeys": []}
+
+    def key_of(operation: str, step: str) -> str:
+        ctx["raceKeys"].append((operation, step))
+        return stage3.idempotency_key_for(operation, str(ctx["dataId"]), step)
+
+    rows: list[dict[str, Any]] = []
+
+    def verdict(race: str, field: str, expected: str, observed: str, ok: bool, detail: str = "") -> None:
+        rows.append(
+            {
+                "acceptance": "RACE-6.3.3",
+                "field": field,
+                "actor": race,
+                "expected": expected,
+                "observed": observed,
+                "pass": ok,
+                "detail": detail[:200],
+            }
+        )
+
+    try:
+        build_slice(tokens, ctx)
+        _race_probes(tokens, ctx, rows, verdict, key_of)
+        record: dict[str, Any] = {
+            "lane": "stage6-security/race",
+            "app": app,
+            "startedAt": started,
+            "dataId": ctx["dataId"],
+            "rows": rows,
+            "scenarios": list(RACE_SCENARIOS),
+            "notRun": [item for item in RECORD_NOT_RUN_BASE if "race matrix" not in item]
+            + ["idempotency retry matrix (leaf 6.3.4, next order on this card)"],
+        }
+        if not keep:
+            record["cleanup"] = race_teardown(tokens, ctx)
+        record["censusBefore"] = census_before
+        record["censusAfter"] = census(tokens)
+        record["canaryDisturbed"] = record["censusBefore"] != record["censusAfter"]
+    except Exception:
+        try:
+            print("[stage6-security] crash path: release rows:", _release_signups_direct(tokens, ctx))
+            crash_cleanup = race_teardown(tokens, ctx)
+            print(f"[stage6-security] crash sweep verdict: {crash_cleanup.get('verdict')}")
+        except Exception as cleanup_exc:  # noqa: BLE001
+            print(f"[stage6-security] crash cleanup itself failed: {cleanup_exc}", file=sys.stderr)
+        raise
+    evidence.mkdir(parents=True, exist_ok=True)
+    (evidence / "race.json").write_text(json.dumps(record, indent=2, default=str), encoding="utf-8")
+    write_markdown(evidence / "race.md", record)
+    return record
+
+
+def _race_probes(
+    tokens: Mapping[str, str],
+    ctx: dict[str, Any],
+    rows: list[dict[str, Any]],
+    verdict: Callable[..., None],
+    key_of: Callable[[str, str], str],
+) -> None:
+    """The eight races, each followed by the read-back that proves the loser wrote nothing."""
+    alex, morgan, riley = tokens["alex"], tokens["morgan"], tokens["riley"]
+    unit_campaign, unit_id = str(ctx["unitCampaignId"]), str(ctx["unitId"])
+    main_event = str(ctx["showAndSellId"])
+    products = list(ctx["products"])
+    avery_profile, avery_campaign = str(ctx["profileId"]), str(ctx["scoutCampaignId"])
+    membership2 = ctx.get("membership2") or {}
+    blake_profile, blake_campaign = str(membership2.get("profileId") or ""), str(membership2.get("campaignId") or "")
+
+    # ---- R1: last-stock assignment (two issues against the last unassigned kernels) -----------
+    before_r1 = _positions(alex, unit_campaign)
+    unassigned = int(before_r1[products[0]]["unassignedKernelQty"])
+    issue_qty = unassigned // 2 + 1
+    custody_before = _custody(alex, unit_campaign, avery_profile, products[0])
+
+    def issue_call(step: str) -> dict[str, Any]:
+        return api.gql_raw(
+            alex,
+            stage2.STAGE_TWO_DOCUMENTS["issueStockToScout"],
+            {
+                "input": stage2.issue_input(
+                    unit_campaign,
+                    avery_campaign,
+                    avery_profile,
+                    products[0],
+                    issue_qty,
+                    idempotency_key=key_of("issueStockToScout", step),
+                )
+            },
+        )
+
+    bodies_r1 = _race([lambda: issue_call("issue-a"), lambda: issue_call("issue-b")])
+    after_r1 = _positions(alex, unit_campaign)
+    physical_delta = int(before_r1[products[0]]["kernelPhysicalQty"]) - int(after_r1[products[0]]["kernelPhysicalQty"])
+    custody_delta = _custody(alex, unit_campaign, avery_profile, products[0]) - custody_before
+    winners_r1 = sum(1 for body in bodies_r1 if _won(body))
+    verdict(
+        "R1 last-stock assignment",
+        "issueStockToScout x2 (qty each, unassigned=" + str(unassigned) + ")",
+        "exactly one winner; physical -qty, custody +qty",
+        f"{winners_r1} winners; physical -{physical_delta}, custody +{custody_delta} [{_outcome(bodies_r1)}]",
+        winners_r1 == 1 and physical_delta == issue_qty and custody_delta == issue_qty,
+    )
+
+    # ---- R6: duplicate fulfillment reversal (two reversals of one fresh fulfillment) ---------
+    order_ctx = ctx["order"]
+    fulfillment_version = int(
+        next(
+            row["fulfillmentVersion"]
+            for row in api.gql(
+                alex,
+                stage2.STAGE_TWO_DOCUMENTS["unitScoutCampaignOrders"],
+                {"unitCampaignId": unit_campaign, "campaignId": avery_campaign},
+            )["unitScoutCampaignOrders"]["items"]
+            if row.get("orderId") == order_ctx["orderId"]
+        )
+    )
+    fulfilled = api.gql(
+        alex,
+        stage2.STAGE_TWO_DOCUMENTS["fulfillIndividualOrderLine"],
+        {
+            "input": stage2.fulfill_input(
+                str(order_ctx["orderId"]),
+                str(order_ctx["lineItemId"]),
+                1,
+                fulfillment_version,
+                idempotency_key=key_of("fulfillIndividualOrderLine", "race-fulfil"),
+            )
+        },
+    )["fulfillIndividualOrderLine"]
+    race_fulfillment_id = str(fulfilled["fulfillment"]["fulfillmentId"])
+
+    def order_fv() -> int:
+        return int(
+            next(
+                row["fulfillmentVersion"]
+                for row in api.gql(
+                    alex,
+                    stage2.STAGE_TWO_DOCUMENTS["unitScoutCampaignOrders"],
+                    {"unitCampaignId": unit_campaign, "campaignId": avery_campaign},
+                )["unitScoutCampaignOrders"]["items"]
+                if row.get("orderId") == order_ctx["orderId"]
+            )
+        )
+
+    fv_after_fulfil = order_fv()
+
+    def reverse_call(step: str) -> dict[str, Any]:
+        # The shipped Stage 2 lane measures the guard: a door-to-door sale never advances
+        # ``fulfillmentVersion`` (it starts at 0), and every fulfillment and reversal increments
+        # it. So the FULFILL record written above left the Order at ``fv_after_fulfil`` — that is
+        # the version both reversal racers read, and the loser's stale guard is the CONFLICT the
+        # scenario asks for.
+        return api.gql_raw(
+            alex,
+            stage2.STAGE_TWO_DOCUMENTS["reverseIndividualOrderFulfillment"],
+            {
+                "input": stage2.reverse_input(
+                    str(order_ctx["orderId"]),
+                    race_fulfillment_id,
+                    fv_after_fulfil,
+                    idempotency_key=key_of("reverseIndividualOrderFulfillment", step),
+                )
+            },
+        )
+
+    # Both racers can come back RESOURCE_BUSY when their transactions collide — a retryable
+    # answer that wrote nothing. The lane re-fires the not-yet-won callers until the row has
+    # one winner or three rounds have spoken; a duplicate reversal across rounds is the failure
+    # the scenario is about, so the round ledger and the reversal-record count both have to agree.
+    outstanding = [("reverse-a", "reverse-b"), ("reverse-c", "reverse-d"), ("reverse-e", "reverse-f")]
+    won_r6: list[str] = []
+    round_lines: list[str] = []
+    for round_index, (step_a, step_b) in enumerate(outstanding):
+        live_a = "a" not in "".join(won_r6)
+        live_b = "b" not in "".join(won_r6)
+        if not (live_a and live_b):
+            break
+        bodies_r6 = _race([lambda: reverse_call(step_a), lambda: reverse_call(step_b)])
+        messages = "; ".join(str((body.get("errors") or [{}])[0].get("message", ""))[:110] for body in bodies_r6)
+        round_lines.append(f"round{round_index + 1}: [{_outcome(bodies_r6)}] fv={order_fv()} {messages}")
+        for who, body in zip((step_a, step_b), bodies_r6):
+            if _won(body):
+                won_r6.append("a" if who == step_a else "b")
+    reversal_rows = [
+        row
+        for row in api.gql(alex, stage2.STAGE_TWO_DOCUMENTS["orderFulfillments"], {"orderId": order_ctx["orderId"]})[
+            "orderFulfillments"
+        ]["items"]
+        if str(row.get("reversalOfFulfillmentId") or "") == race_fulfillment_id
+    ]
+    verdict(
+        "R6 duplicate fulfillment reversal",
+        f"reverseIndividualOrderFulfillment x2 (fulfillment {race_fulfillment_id})",
+        "exactly one winner; exactly one reversal record",
+        f"{len(won_r6)} winners, {len(reversal_rows)} reversal records, fv@start={fv_after_fulfil}; {' | '.join(round_lines)}",
+        len(won_r6) == 1 and len(reversal_rows) == 1,
+    )
+
+    # ---- R8: final-grant revocation versus redemption (one invite, two callers) --------------
+    invite_code = str(ctx["invites"]["active"])
+
+    bodies_r8 = _race(
+        [
+            lambda: api.gql_raw(
+                alex,
+                DOCUMENTS["revokeUnitInvite"],
+                {
+                    "input": {
+                        "unitId": unit_id,
+                        "inviteCode": invite_code,
+                        **_key(key_of("revokeUnitInvite", "race-invite")),
+                    }
+                },
+            ),
+            lambda: api.gql_raw(
+                riley,
+                DOCUMENTS["redeemUnitInvite"],
+                {"input": {"inviteCode": invite_code, **_key(key_of("redeemUnitInvite", "race-invite"))}},
+            ),
+        ]
+    )
+    winners_r8 = sum(1 for body in bodies_r8 if _won(body))
+    redeemed = _winner_data(bodies_r8[1]).get("redeemUnitInvite") or {}
+    if redeemed:
+        ctx["rileyGrantAccountId"] = str(redeemed.get("accountId") or "")
+    verdict(
+        "R8 final-grant revocation versus redemption",
+        "revokeUnitInvite vs redeemUnitInvite (same invite)",
+        "exactly one of revoke/redeem takes effect",
+        f"{winners_r8} winners [{_outcome(bodies_r8)}]",
+        winners_r8 == 1,
+        f"redeemed={'yes' if redeemed else 'no'}",
+    )
+
+    # ---- the race-day event: the board the timing races share --------------------------------
+    now = dt.datetime.now(dt.timezone.utc)
+    race_start = (now + dt.timedelta(minutes=4)).replace(second=0, microsecond=0)
+    race_end = race_start + dt.timedelta(minutes=5)
+    race_event = str(
+        api.gql(
+            alex,
+            stage3.STAGE_THREE_DOCUMENTS["createShowAndSell"],
+            {
+                "input": stage3.create_event_input(
+                    unit_campaign,
+                    f"Race day {ctx['dataId']}",
+                    race_start.isoformat(),
+                    race_end.isoformat(),
+                    we_owe_enabled=False,
+                    idempotency_key=key_of("createShowAndSell", "race-event"),
+                )
+            },
+        )["createShowAndSell"]["showAndSellId"]
+    )
+    ctx["raceEventId"] = race_event
+    race_view = api.gql(alex, stage3.STAGE_THREE_DOCUMENTS["showAndSell"], {"showAndSellId": race_event})["showAndSell"]
+    api.gql(
+        alex,
+        stage3.STAGE_THREE_DOCUMENTS["assignShowAndSellInventory"],
+        {
+            "input": stage3.assign_inventory_input(
+                race_event,
+                [(products[1], 2)],
+                int(race_view["version"]),
+                idempotency_key=key_of("assignShowAndSellInventory", "race-event"),
+            )
+        },
+    )
+    race_slot = str(
+        api.gql(
+            alex,
+            stage3.STAGE_THREE_DOCUMENTS["upsertShowAndSellSlot"],
+            {
+                "input": stage3.upsert_slot_input(
+                    race_event,
+                    _event_version(alex, race_event),
+                    race_start.isoformat(),
+                    race_end.isoformat(),
+                    1,
+                    label="Race gate",
+                    idempotency_key=key_of("upsertShowAndSellSlot", "race-gate"),
+                )
+            },
+        )["upsertShowAndSellSlot"]["slotId"]
+    )
+
+    # ---- R2: final slot capacity (two candidates, one seat) -----------------------------------
+    def race_signup(step: str, campaign_id: str, profile_id: str) -> dict[str, Any]:
+        return api.gql_raw(
+            morgan,
+            stage3.STAGE_THREE_DOCUMENTS["signupScoutForShowAndSellSlot"],
+            {
+                "input": stage3.signup_input(
+                    race_event,
+                    race_slot,
+                    campaign_id,
+                    profile_id,
+                    idempotency_key=key_of("signupScoutForShowAndSellSlot", step),
+                )
+            },
+        )
+
+    bodies_r2 = _race(
+        [
+            lambda: race_signup("race-signup-a", avery_campaign, avery_profile),
+            lambda: race_signup("race-signup-b", blake_campaign, blake_profile),
+        ]
+    )
+    board_r2 = [
+        row
+        for row in api.gql(
+            alex,
+            stage3.STAGE_THREE_DOCUMENTS["showAndSellSignups"],
+            {"showAndSellId": race_event, "page": {"limit": 10}},
+        )["showAndSellSignups"]["items"]
+        if str(row.get("status")) == "ACTIVE"
+    ]
+    winners_r2 = sum(1 for body in bodies_r2 if _won(body))
+    verdict(
+        "R2 final slot capacity",
+        "signupScoutForShowAndSellSlot x2 (capacity 1)",
+        "exactly one winner; exactly one ACTIVE row",
+        f"{winners_r2} winners, {len(board_r2)} ACTIVE rows [{_outcome(bodies_r2)}]",
+        winners_r2 == 1 and len(board_r2) == 1,
+    )
+    if len(board_r2) != 1:
+        raise AssertionError(f"the capacity race left {len(board_r2)} ACTIVE rows; the later races need one")
+    winner_row = board_r2[0]
+    loser_profile, loser_campaign = (
+        (blake_profile, blake_campaign)
+        if str(winner_row["profileId"]) == avery_profile
+        else (avery_profile, avery_campaign)
+    )
+
+    # ---- R4: cancellation versus signup (the released seat is the prize) ----------------------
+    bodies_r4 = _race(
+        [
+            lambda: api.gql_raw(
+                morgan,
+                stage3.STAGE_THREE_DOCUMENTS["cancelShowAndSellSignup"],
+                {
+                    "input": stage3.cancel_signup_input(
+                        race_event,
+                        race_slot,
+                        str(winner_row["profileId"]),
+                        int(winner_row["version"]),
+                        idempotency_key=key_of("cancelShowAndSellSignup", "race"),
+                    )
+                },
+            ),
+            lambda: race_signup("race-signup-c", loser_campaign, loser_profile),
+        ]
+    )
+    board_r4 = [
+        row
+        for row in api.gql(
+            alex,
+            stage3.STAGE_THREE_DOCUMENTS["showAndSellSignups"],
+            {"showAndSellId": race_event, "page": {"limit": 10}},
+        )["showAndSellSignups"]["items"]
+        if str(row.get("status")) == "ACTIVE"
+    ]
+    cancel_won = _won(bodies_r4[0])
+    verdict(
+        "R4 cancellation versus signup",
+        "cancelShowAndSellSignup vs signupScoutForShowAndSellSlot (same seat)",
+        "cancel always lands; never more than one ACTIVE row for a capacity-1 seat",
+        f"cancel={'W' if cancel_won else _codes(bodies_r4[0])}, signup={'W' if _won(bodies_r4[1]) else _codes(bodies_r4[1])}, {len(board_r4)} ACTIVE",
+        cancel_won and len(board_r4) <= 1,
+    )
+    if not board_r4:
+        # The coherent "cancel first, racer refused" branch leaves the seat empty; the later
+        # races (work, sales, finalization) need a Scout on the board, so the lane puts one
+        # back through the ordinary signup path, marked as a repair rather than a race.  It
+        # must be the profile that never held this slot: a cancelled signup stays history and
+        # the same (profile, slot) pair can never be signed up again.
+        api.gql(
+            morgan,
+            stage3.STAGE_THREE_DOCUMENTS["signupScoutForShowAndSellSlot"],
+            {
+                "input": stage3.signup_input(
+                    race_event,
+                    race_slot,
+                    loser_campaign,
+                    loser_profile,
+                    idempotency_key=key_of("signupScoutForShowAndSellSlot", "race-signup-repair"),
+                )
+            },
+        )
+
+    # ---- R5: last-unit sales (two table sales against a two-unit allocation) ------------------
+    _wait_until(race_start + dt.timedelta(seconds=40))
+    before_r5 = _positions(alex, unit_campaign)
+    race_version = _event_version(alex, race_event)
+
+    def table_sale(step: str) -> dict[str, Any]:
+        return api.gql_raw(
+            alex,
+            RACE_DOCUMENTS["createShowAndSellSale"],
+            {
+                "input": _sale_input(
+                    race_event,
+                    (race_start + dt.timedelta(minutes=1)).isoformat(),
+                    products[1],
+                    2,
+                    f"Race buyer {step}",
+                    race_version,
+                    key_of("createShowAndSellSale", step),
+                )
+            },
+        )
+
+    bodies_r5 = _race([lambda: table_sale("sale-a"), lambda: table_sale("sale-b")])
+    after_r5 = _positions(alex, unit_campaign)
+    allocations_r5 = api.gql(
+        alex,
+        stage3.STAGE_THREE_DOCUMENTS["eventInventoryAllocations"],
+        {"unitCampaignId": unit_campaign, "showAndSellId": race_event},
+    )["eventInventoryAllocations"]["items"]
+    allocation_r5 = next(row for row in allocations_r5 if str(row["productId"]) == products[1])
+    winners_r5 = sum(1 for body in bodies_r5 if _won(body))
+    sale_winner = next((_winner_data(body).get("createShowAndSellSale") or {} for body in bodies_r5 if _won(body)), {})
+    ctx["raceSaleCents"] = int((sale_winner.get("sale") or {}).get("totalCents") or 0)
+    sold_delta = int(after_r5[products[1]]["soldInPossessionQty"]) - int(before_r5[products[1]]["soldInPossessionQty"])
+    physical_delta_r5 = int(before_r5[products[1]]["kernelPhysicalQty"]) - int(
+        after_r5[products[1]]["kernelPhysicalQty"]
+    )
+    verdict(
+        "R5 last-unit sales",
+        "createShowAndSellSale x2 (immediateQty 2 against allocated 2)",
+        "exactly one winner; allocation soldQty=2 remainingQty=0; physical -2 exactly",
+        f"{winners_r5} winners; sold={allocation_r5['soldQty']} remaining={allocation_r5['remainingQty']} physical -{physical_delta_r5} [{_outcome(bodies_r5)}]",
+        winners_r5 == 1
+        and int(allocation_r5["soldQty"]) == 2
+        and int(allocation_r5["remainingQty"]) == 0
+        and physical_delta_r5 == 2,
+        f"cash cents {ctx['raceSaleCents']}; soldInPossession delta {sold_delta}",
+    )
+
+    # ---- confirmed work while the event is open: finalize's precondition ----------------------
+    active_row = next(
+        row
+        for row in api.gql(
+            alex,
+            stage3.STAGE_THREE_DOCUMENTS["showAndSellSignups"],
+            {"showAndSellId": race_event, "page": {"limit": 10}},
+        )["showAndSellSignups"]["items"]
+        if str(row.get("status")) == "ACTIVE"
+    )
+    work = api.gql(
+        alex,
+        stage3.STAGE_THREE_DOCUMENTS["confirmShowAndSellWork"],
+        {
+            "input": stage3.confirm_work_input(
+                race_event,
+                _event_version(alex, race_event),
+                [(race_slot, str(active_row["profileId"]), 3)],
+                idempotency_key=key_of("confirmShowAndSellWork", "race"),
+            )
+        },
+    )["confirmShowAndSellWork"]
+    rows.append(
+        {
+            "acceptance": "AUTH-U-01",
+            "field": "confirmShowAndSellWork (open race event)",
+            "actor": "alex",
+            "expected": "answer",
+            "observed": "answer",
+            "pass": True,
+            "detail": str(work)[:120],
+        }
+    )
+
+    # ---- R7: finalization versus source changes (the finalized board is the prize) ------------
+    _wait_until(race_end + dt.timedelta(seconds=25))
+    race_view = api.gql(alex, stage3.STAGE_THREE_DOCUMENTS["showAndSell"], {"showAndSellId": race_event})["showAndSell"]
+    returns = [
+        {
+            "productId": product_id,
+            "actualQty": int(
+                next((a["remainingQty"] for a in race_view["allocations"] if str(a["productId"]) == product_id), 0)
+            ),
+        }
+        for product_id in race_view["productIds"]
+    ]
+
+    def finalize_call(step: str) -> dict[str, Any]:
+        return api.gql_raw(
+            alex,
+            RACE_DOCUMENTS["finalizeShowAndSell"],
+            {
+                "input": _finalize_input(
+                    race_event,
+                    returns,
+                    int(ctx.get("raceSaleCents") or 0),
+                    _event_version(alex, race_event),
+                    key_of("finalizeShowAndSell", step),
+                )
+            },
+        )
+
+    bodies_r7 = _race(
+        [
+            lambda: finalize_call("race-finalize"),
+            lambda: api.gql_raw(
+                alex,
+                stage3.STAGE_THREE_DOCUMENTS["upsertShowAndSellSlot"],
+                {
+                    "input": stage3.upsert_slot_input(
+                        race_event,
+                        _event_version(alex, race_event),
+                        (race_start + dt.timedelta(minutes=1)).isoformat(),
+                        race_end.isoformat(),
+                        2,
+                        label="Race gate late",
+                        idempotency_key=key_of("upsertShowAndSellSlot", "race-late"),
+                    )
+                },
+            ),
+        ]
+    )
+    finalize_won, slot_won = _won(bodies_r7[0]), _won(bodies_r7[1])
+    verdict(
+        "R7 finalization versus source changes",
+        "finalizeShowAndSell vs upsertShowAndSellSlot (same event version)",
+        "exactly one winner",
+        f"finalize={'W' if finalize_won else _codes(bodies_r7[0])}, slot={'W' if slot_won else _codes(bodies_r7[1])}",
+        finalize_won != slot_won,
+    )
+    if not finalize_won:
+        # The race proved the loser's write refused; the lane still owes finalize's authorized
+        # answer, which it takes once more against the post-race version.
+        retry = finalize_call("race-finalize-retry")
+        finalize_won = _won(retry)
+        verdict(
+            "R7 finalization versus source changes",
+            "finalizeShowAndSell retry after losing the version race",
+            "answer",
+            ",".join(_codes(retry)) if not finalize_won else "W",
+            finalize_won,
+        )
+    finalized = api.gql(alex, stage3.STAGE_THREE_DOCUMENTS["showAndSell"], {"showAndSellId": race_event})["showAndSell"]
+    verdict(
+        "R7 finalization versus source changes",
+        "event state after the finalization race",
+        "FINALIZED",
+        str(finalized["status"]),
+        str(finalized["status"]) == "FINALIZED",
+    )
+    if str(finalized["status"]) == "FINALIZED":
+        reopened = api.gql(
+            alex,
+            RACE_DOCUMENTS["reopenShowAndSell"],
+            {
+                "input": {
+                    "showAndSellId": race_event,
+                    "reason": "WORK-190 race lane: race-day event is fixture material, not a live approval",
+                    "version": {"expectedVersion": int(finalized["version"])},
+                    **_key(key_of("reopenShowAndSell", "race")),
+                }
+            },
+        )["reopenShowAndSell"]
+        rows.append(
+            {
+                "acceptance": "AUTH-U-01",
+                "field": "reopenShowAndSell",
+                "actor": "alex",
+                "expected": "answer",
+                "observed": str(reopened["event"]["status"]),
+                "pass": str(reopened["event"]["status"]) == "REOPENED",
+                "detail": race_event,
+            }
+        )
+
+    # A sale after the interval is a source change the finalized board must also refuse; the
+    # zero-partial-writes half rides on the allocation read, not on the error code.
+    late_sale = api.gql_raw(
+        alex,
+        RACE_DOCUMENTS["createShowAndSellSale"],
+        {
+            "input": _sale_input(
+                race_event,
+                (race_start + dt.timedelta(minutes=2)).isoformat(),
+                products[1],
+                1,
+                "Race buyer late",
+                _event_version(alex, race_event),
+                key_of("createShowAndSellSale", "race-late"),
+            )
+        },
+    )
+    allocations_late = api.gql(
+        alex,
+        stage3.STAGE_THREE_DOCUMENTS["eventInventoryAllocations"],
+        {"unitCampaignId": unit_campaign, "showAndSellId": race_event},
+    )["eventInventoryAllocations"]["items"]
+    allocation_late = next(row for row in allocations_late if str(row["productId"]) == products[1])
+    verdict(
+        "R7 finalization versus source changes",
+        "createShowAndSellSale after finalization",
+        "refused or draft-only; allocation row unmoved",
+        f"{','.join(_codes(late_sale)) or ('draftOnly=' + str(_winner_data(late_sale).get('createShowAndSellSale', {}).get('draftOnly')))}; sold={allocation_late['soldQty']}",
+        (not _won(late_sale) or bool(_winner_data(late_sale).get("createShowAndSellSale", {}).get("draftOnly")))
+        and int(allocation_late["soldQty"]) == 2
+        and int(allocation_late["remainingQty"]) == 0,
+    )
+
+    # ---- R3: membership removal versus signup -------------------------------------------------
+    slot_open = str(ctx["progress"]["slots"][1]["slotId"])
+
+    def r3_signup() -> dict[str, Any]:
+        return api.gql_raw(
+            morgan,
+            stage3.STAGE_THREE_DOCUMENTS["signupScoutForShowAndSellSlot"],
+            {
+                "input": stage3.signup_input(
+                    main_event,
+                    slot_open,
+                    blake_campaign,
+                    blake_profile,
+                    idempotency_key=key_of("signupScoutForShowAndSellSlot", "race-membership"),
+                )
+            },
+        )
+
+    bodies_r3 = _race(
+        [
+            lambda: api.gql_raw(
+                alex,
+                DOCUMENTS["removeUnitCampaignMembership"],
+                {
+                    "input": stage2.remove_membership_input(
+                        unit_campaign,
+                        blake_campaign,
+                        int(membership2.get("version") or 1),
+                        1,
+                        idempotency_key=key_of("removeUnitCampaignMembership", "race"),
+                    )
+                },
+            ),
+            r3_signup,
+        ]
+    )
+    remove_won, signup_won = _won(bodies_r3[0]), _won(bodies_r3[1])
+    if signup_won:
+        ctx["raceMainSignup"] = {"slotId": slot_open, "profileId": blake_profile, "campaignId": blake_campaign}
+    if remove_won:
+        ctx["membership2Removed"] = True
+    board_after_r3 = api.gql(
+        alex, stage3.STAGE_THREE_DOCUMENTS["showAndSellSignups"], {"showAndSellId": main_event, "page": {"limit": 25}}
+    )["showAndSellSignups"]["items"]
+    blake_rows = sum(
+        1 for row in board_after_r3 if str(row.get("profileId")) == blake_profile and str(row.get("status")) == "ACTIVE"
+    )
+    verdict(
+        "R3 membership removal versus signup",
+        "removeUnitCampaignMembership vs signupScoutForShowAndSellSlot (same roster row)",
+        "never both refused; at most one ACTIVE signup for the removed Scout",
+        f"remove={'W' if remove_won else _codes(bodies_r3[0])}, signup={'W' if signup_won else _codes(bodies_r3[1])}, {blake_rows} ACTIVE rows",
+        not (not remove_won and not signup_won) and blake_rows <= 1,
+    )
+
+
+def race_teardown(tokens: Mapping[str, str], ctx: Mapping[str, Any]) -> dict[str, Any]:
+    """Take the race lane back: race-day rows first, then the standard slice teardown."""
+    from tests.e2e import show_sell_stage3_lane as lane3
+
+    data_id = str(ctx["dataId"])
+    cleanup: list[dict[str, str]] = []
+    membership2 = ctx.get("membership2") or {}
+    blake_campaign = str(membership2.get("campaignId") or "")
+
+    if ctx.get("raceMainSignup"):
+        cleanup.append(
+            stage3.run_cleanup_step(
+                "6.3.3 cancel the membership-race signup",
+                lambda: (
+                    api.gql(
+                        tokens["morgan"],
+                        stage3.STAGE_THREE_DOCUMENTS["cancelShowAndSellSignup"],
+                        {
+                            "input": stage3.cancel_signup_input(
+                                str(ctx["showAndSellId"]),
+                                str(ctx["raceMainSignup"]["slotId"]),
+                                str(ctx["raceMainSignup"]["profileId"]),
+                                1,
+                                idempotency_key=stage3.idempotency_key_for(
+                                    "cancelShowAndSellSignup", data_id, "race-main-cancel"
+                                ),
+                            )
+                        },
+                    )
+                    and "cancelled"
+                ),
+            )
+        )
+    if ctx.get("raceEventId"):
+        with contextlib.suppress(api.GraphQLError):
+            cleanup.append(
+                stage3.run_cleanup_step(
+                    "6.3.3 cancel the race-day event (takes its signups and allocations with it)",
+                    lambda: (
+                        api.gql(
+                            tokens["alex"],
+                            stage3.STAGE_THREE_DOCUMENTS["cancelShowAndSell"],
+                            {
+                                "input": stage3.cancel_event_input(
+                                    str(ctx["raceEventId"]),
+                                    _event_version(tokens["alex"], str(ctx["raceEventId"])),
+                                    "WORK-190 race lane fixture cleanup",
+                                    idempotency_key=stage3.idempotency_key_for(
+                                        "cancelShowAndSell", data_id, "race-event-cancel"
+                                    ),
+                                )
+                            },
+                        )
+                        and "cancelled"
+                    ),
+                )
+            )
+    if ctx.get("rileyGrantAccountId"):
+        with contextlib.suppress(api.GraphQLError):
+            cleanup.append(
+                stage3.run_cleanup_step(
+                    "6.3.3 revoke the redemption-race grant",
+                    lambda: (
+                        api.gql(
+                            tokens["alex"],
+                            DOCUMENTS["revokeUnitAccessGrant"],
+                            {
+                                "input": {
+                                    "unitId": str(ctx["unitId"]),
+                                    "accountId": str(ctx["rileyGrantAccountId"]),
+                                    "version": {"expectedVersion": unit_version_of(tokens["alex"], str(ctx["unitId"]))},
+                                    **_key(stage3.idempotency_key_for("revokeUnitAccessGrant", data_id, "race-grant")),
+                                }
+                            },
+                        )
+                        and "revoked"
+                    ),
+                )
+            )
+    if blake_campaign and not ctx.get("membership2Removed"):
+        with contextlib.suppress(api.GraphQLError):
+            cleanup.append(
+                stage3.run_cleanup_step(
+                    "6.3.3 remove the second roster join",
+                    lambda: (
+                        api.gql(
+                            tokens["alex"],
+                            DOCUMENTS["removeUnitCampaignMembership"],
+                            {
+                                "input": stage2.remove_membership_input(
+                                    str(ctx["unitCampaignId"]),
+                                    blake_campaign,
+                                    int(membership2.get("version") or 1),
+                                    1,
+                                    idempotency_key=stage3.idempotency_key_for(
+                                        "removeUnitCampaignMembership", data_id, "race-teardown-remove"
+                                    ),
+                                )
+                            },
+                        )
+                        and "removed"
+                    ),
+                )
+            )
+    if blake_campaign:
+        with contextlib.suppress(api.GraphQLError):
+            cleanup.append(
+                stage3.run_cleanup_step(
+                    "6.3.3 delete the second Scout Campaign",
+                    lambda: (
+                        api.gql(
+                            tokens["morgan"],
+                            stage2.STAGE_TWO_SUPPORT_DOCUMENTS["deleteCampaign"],
+                            {"campaignId": blake_campaign},
+                        )
+                        and "deleted"
+                    ),
+                )
+            )
+    cleanup.extend(lane3.teardown(tokens["alex"], tokens["morgan"], ctx["lane"], ctx.get("progress") or {}))
+    tokens_for_sweep = (
+        sweep_tokens(ctx["lane"], ctx.get("progress") or {})
+        + extra_sweep_tokens(ctx, tokens)
+        + [f"idem={stage3.idempotency_key_for(op, data_id, step)}" for op, step in (ctx.get("raceKeys") or [])]
+        + [
+            f"idem={stage3.idempotency_key_for(op, data_id, step)}"
+            for op, step in (
+                ("cancelShowAndSellSignup", "race-main-cancel"),
+                ("cancelShowAndSell", "race-event-cancel"),
+                ("revokeUnitAccessGrant", "race-grant"),
+                ("removeUnitCampaignMembership", "race-teardown-remove"),
+            )
+        ]
+        + ([f"campaign={blake_campaign.split('#', 1)[-1]}"] if blake_campaign else [])
     )
     code, blocked, lines = stage2.fixture_sweep(tokens_for_sweep)
     classes = lane3.classify_sweep(lines)
