@@ -1963,15 +1963,21 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--evidence", default="test-results/stage6-security")
     parser.add_argument(
         "--lane",
-        choices=("auth", "authp", "race", "idemp", "all"),
+        choices=("auth", "authp", "race", "idemp", "limits", "all"),
         default="all",
-        help="which leaf lane to run: 6.3.1 (auth), 6.3.2 (authp), 6.3.3 (race), 6.3.4 (idemp), or all",
+        help="which leaf lane to run: 6.3.1 auth, 6.3.2 authp, 6.3.3 race, 6.3.4 idemp, 6.4.1 limits, or all",
     )
     parser.add_argument("--keep", action="store_true", help="leave the rows for diagnosis")
     args = parser.parse_args(argv)
-    runners = {"auth": run_auth_lane, "authp": run_authp_lane, "race": run_race_lane, "idemp": run_idemp_lane}
+    runners = {
+        "auth": run_auth_lane,
+        "authp": run_authp_lane,
+        "race": run_race_lane,
+        "idemp": run_idemp_lane,
+        "limits": run_limits_lane,
+    }
     exit_code = 0
-    for name in ("auth", "authp", "race", "idemp"):
+    for name in ("auth", "authp", "race", "idemp", "limits"):
         if args.lane not in (name, "all"):
             continue
         try:
@@ -4135,6 +4141,719 @@ def _idemp_probes(
         str(reopened["event"]["status"]),
         str(reopened["event"]["status"]) == "REOPENED",
     )
+
+
+# ---------------------------------------------------------------------------------------------
+# Leaf 6.4.1 — the operating-limit lane: the boundaries the board publishes, exercised at the
+# boundary and one past it (EVT-M-04-03, SLOT-M-01-02, EVT-M-04-01's concurrent half).
+# ---------------------------------------------------------------------------------------------
+
+LIMITS_DOCUMENTS: dict[str, str] = {
+    "createCatalog": """
+mutation Stage6LimitsCreateCatalog($input: CreateCatalogInput!) {
+  createCatalog(input: $input) { catalogId catalogName products { productId productName price } }
+}
+""".strip(),
+    "deleteCatalog": """
+mutation Stage6LimitsDeleteCatalog($catalogId: ID!) {
+  deleteCatalog(catalogId: $catalogId)
+}
+""".strip(),
+}
+
+LIMITS_SCENARIOS = (
+    "20-slot board; the 21st slot refused",
+    "capacity 100 accepted; 101 refused",
+    "16th distinct product batch, all-or-nothing, idempotent replay",
+    "largest computed immediate and mixed We Owe sale; exact cash and credit",
+    "concurrent over-assignment refused with no stock change",
+    "every accepted maximal fixture finalizes (returns/work/credit complete)",
+)
+
+
+def run_limits_lane(app: str, evidence: Path, keep: bool) -> dict[str, Any]:
+    """§6.4.1: exercise the published operating limits on dev at and one past each boundary."""
+    os.environ.setdefault("TEST_QA_SHOW_SELL_BASE_URL", app)
+    if not os.environ.get("TEST_USER_POOL_CLIENT_ID", "").strip():
+        captured = capture_deployed_app_config(app)
+        os.environ["TEST_USER_POOL_CLIENT_ID"] = captured["cognito_client_id"]
+    tokens = {persona: lane_sign_in(fixture) for persona, fixture in PERSONA_IDS.items()}
+    _TOKENS.update(tokens)
+    started = dt.datetime.now(dt.timezone.utc).isoformat()
+    census_before = census(tokens)
+    ctx: dict[str, Any] = {"raceKeys": []}
+
+    def key_of(operation: str, step: str) -> str:
+        ctx["raceKeys"].append((operation, step))
+        return stage3.idempotency_key_for(operation, str(ctx["dataId"]), step)
+
+    rows: list[dict[str, Any]] = []
+
+    def verdict(scenario: str, field: str, expected: str, observed: str, ok: bool, detail: str = "") -> None:
+        rows.append(
+            {
+                "acceptance": "LIMITS-6.4.1",
+                "field": field,
+                "actor": scenario,
+                "expected": expected,
+                "observed": observed,
+                "pass": ok,
+                "detail": detail[:200],
+            }
+        )
+
+    try:
+        build_slice(tokens, ctx)
+        _limits_probes(tokens, ctx, rows, verdict, key_of)
+        record: dict[str, Any] = {
+            "lane": "stage6-security/limits",
+            "app": app,
+            "startedAt": started,
+            "dataId": ctx["dataId"],
+            "rows": rows,
+            "scenarios": list(LIMITS_SCENARIOS),
+            "notRun": list(RECORD_NOT_RUN_BASE)
+            + ["the scripted product review (leaf 6.4.2, the next order on this card)"],
+        }
+        if not keep:
+            record["cleanup"] = limits_teardown(tokens, ctx)
+        record["censusBefore"] = census_before
+        record["censusAfter"] = census(tokens)
+        record["canaryDisturbed"] = record["censusBefore"] != record["censusAfter"]
+    except Exception:
+        try:
+            print("[stage6-security] crash path: release rows:", _release_signups_direct(tokens, ctx))
+            crash_cleanup = limits_teardown(tokens, ctx)
+            print(f"[stage6-security] crash sweep verdict: {crash_cleanup.get('verdict')}")
+        except Exception as cleanup_exc:  # noqa: BLE001
+            print(f"[stage6-security] crash cleanup itself failed: {cleanup_exc}", file=sys.stderr)
+        raise
+    evidence.mkdir(parents=True, exist_ok=True)
+    (evidence / "limits.json").write_text(json.dumps(record, indent=2, default=str), encoding="utf-8")
+    write_markdown(evidence / "limits.md", record)
+    return record
+
+
+def _limits_probes(
+    tokens: Mapping[str, str],
+    ctx: dict[str, Any],
+    rows: list[dict[str, Any]],
+    verdict: Callable[..., None],
+    key_of: Callable[[str, str], str],
+) -> None:
+    """Each boundary is taken at its maximum, then one past it; the refusal must change nothing."""
+    alex, morgan = tokens["alex"], tokens["morgan"]
+    data_id = str(ctx["dataId"])
+    unit_id = str(ctx["unitId"])
+    main_event = str(ctx["showAndSellId"])
+    clock = dt.datetime.fromisoformat(str(ctx["progress"]["startAt"]).replace("Z", "+00:00"))
+
+    # ---- the 20-slot board, then the 21st (SLOT-M-01-02) --------------------------------------
+    # The ladder built three slots; seventeen small ones fill the unoccupied 04:00-05:00 hour,
+    # one of them at the capacity maximum, and every version token is re-read from the board.
+    def board_slots() -> list[dict[str, Any]]:
+        return api.gql(alex, stage3.STAGE_THREE_DOCUMENTS["showAndSell"], {"showAndSellId": main_event})["showAndSell"][
+            "slots"
+        ]
+
+    for index in range(17):
+        start = clock + dt.timedelta(hours=2, seconds=index * 170)
+        api.gql(
+            alex,
+            stage3.STAGE_THREE_DOCUMENTS["upsertShowAndSellSlot"],
+            {
+                "input": stage3.upsert_slot_input(
+                    main_event,
+                    _event_version(alex, main_event),
+                    start.isoformat(),
+                    (start + dt.timedelta(seconds=160)).isoformat(),
+                    100 if index == 8 else 1,
+                    label=f"Limits {index}",
+                    idempotency_key=key_of("upsertShowAndSellSlot", f"slot-extra-{index}"),
+                )
+            },
+        )
+    board = board_slots()
+    verdict(
+        "20-slot board; the 21st slot refused",
+        "20th slot accepted",
+        "20 slots on the board",
+        f"{len(board)} slots",
+        len(board) == 20,
+    )
+    over_at = clock + dt.timedelta(hours=2, seconds=17 * 170)
+    refused = api.gql_raw(
+        alex,
+        stage3.STAGE_THREE_DOCUMENTS["upsertShowAndSellSlot"],
+        {
+            "input": stage3.upsert_slot_input(
+                main_event,
+                _event_version(alex, main_event),
+                over_at.isoformat(),
+                (over_at + dt.timedelta(seconds=160)).isoformat(),
+                1,
+                label="Limits 21st",
+                idempotency_key=key_of("upsertShowAndSellSlot", "slot-21st"),
+            )
+        },
+    )
+    board = board_slots()
+    verdict(
+        "20-slot board; the 21st slot refused",
+        "the 21st slot refused; the twenty already on the board unchanged",
+        "refused; still 20 slots",
+        f"{','.join(_codes(refused)) or 'ACCEPTED'}; {len(board)} slots",
+        (not _won(refused) and bool(_codes(refused))) and len(board) == 20,
+    )
+
+    # ---- capacity at the maximum and one past it ----------------------------------------------
+    wide = next(s for s in board if int(s["capacity"] or 0) == 100)
+    updated = api.gql_raw(
+        alex,
+        stage3.STAGE_THREE_DOCUMENTS["upsertShowAndSellSlot"],
+        {
+            "input": stage3.upsert_slot_input(
+                main_event,
+                _event_version(alex, main_event),
+                str(wide["startAt"]),
+                str(wide["endAt"]),
+                100,
+                slot_id=str(wide["slotId"]),
+                slot_version=int(wide["version"]),
+                label="Limits 8",
+                idempotency_key=key_of("upsertShowAndSellSlot", "cap-100"),
+            )
+        },
+    )
+    verdict(
+        "capacity 100 accepted; 101 refused",
+        "capacity 100 update",
+        "answer",
+        "W" if _won(updated) else ",".join(_codes(updated)),
+        _won(updated),
+    )
+    over = api.gql_raw(
+        alex,
+        stage3.STAGE_THREE_DOCUMENTS["upsertShowAndSellSlot"],
+        {
+            "input": stage3.upsert_slot_input(
+                main_event,
+                _event_version(alex, main_event),
+                str(wide["startAt"]),
+                str(wide["endAt"]),
+                101,
+                slot_id=str(wide["slotId"]),
+                slot_version=int(wide["version"]),
+                label="Limits 8",
+                idempotency_key=key_of("upsertShowAndSellSlot", "cap-101"),
+            )
+        },
+    )
+    board = board_slots()
+    wide_after = next(s for s in board if str(s["slotId"]) == wide["slotId"])
+    verdict(
+        "capacity 100 accepted; 101 refused",
+        "capacity 101 refused; the slot keeps capacity 100",
+        "refused; capacity 100",
+        f"{','.join(_codes(over)) or 'ACCEPTED'}; capacity={wide_after['capacity']}",
+        (not _won(over) and bool(_codes(over))) and int(wide_after["capacity"]) == 100,
+    )
+
+    # ---- a 16-product catalog and the 90-action preflight (EVT-M-04-03) ------------------------
+    catalog = api.gql(
+        alex,
+        LIMITS_DOCUMENTS["createCatalog"],
+        {
+            "input": {
+                "catalogName": f"W190 limits16 {data_id}",
+                # isPublic True by measurement: a USER_CREATED private catalog is not answerable to
+                # its own creator through _require_usable_catalog (the owner leg of the visibility
+                # rule does not hold for the user-path createCatalog), so the lane takes the public
+                # branch — visibility-scoped to nothing here, since only this lane's Unit Campaign
+                # ever names this catalog id.
+                "isPublic": True,
+                "products": [
+                    {
+                        "productName": f"Limits kernel {i}",
+                        "price": 12.34 if i == 0 else 7.0 if i == 1 else 5.0,
+                        "sortOrder": i,
+                    }
+                    for i in range(16)
+                ],
+            }
+        },
+    )["createCatalog"]
+    catalog16 = str(catalog["catalogId"])
+    ctx["catalog16"] = {"catalogId": catalog16}
+    priced = {str(p["productId"]): float(p["price"]) for p in catalog["products"]}
+    product_ids = list(priced)
+    p_a, p_b = product_ids[0], product_ids[1]
+    uc2 = api.gql(
+        alex,
+        SETUP_DOCUMENTS["createUnitCampaign"],
+        {
+            "input": {
+                "unitId": unit_id,
+                "campaignName": f"Stage 6 limits16 {data_id}",
+                "campaignYear": CAMPAIGN_YEAR,
+                "catalogId": catalog16,
+                **_key(key_of("createUnitCampaign", "limits-uc2")),
+            }
+        },
+    )["createUnitCampaign"]
+    uc2_id = str(uc2["unitCampaignId"])
+    ctx["limitsUnitCampaignId"] = uc2_id
+    join_code2 = next(
+        str(r.get("joinCode") or "")
+        for r in api.gql(alex, stage2.STAGE_TWO_SUPPORT_DOCUMENTS["unitCampaigns"], {"unitId": unit_id})[
+            "unitCampaigns"
+        ]["items"]
+        if str(r.get("unitCampaignId")) == uc2_id
+    )
+    blake_profile = str((ctx.get("membership2") or {}).get("profileId") or api.my_profiles(morgan)[1]["profileId"])
+    sc3 = api.gql(
+        morgan,
+        DOCUMENTS["createScoutCampaign"],
+        {
+            "input": {
+                "profileId": blake_profile,
+                "campaignName": f"Stage 6 Scout limits {data_id}",
+                "campaignYear": CAMPAIGN_YEAR,
+                "catalogId": catalog16,
+            }
+        },
+    )["createCampaign"]
+    ctx["limitsScoutCampaign"] = {"campaignId": str(sc3["campaignId"]), "profileId": blake_profile}
+    api.gql(
+        morgan,
+        SETUP_DOCUMENTS["joinUnitCampaign"],
+        {
+            "input": {
+                "joinCode": join_code2,
+                "campaignId": str(sc3["campaignId"]),
+                **_key(key_of("joinUnitCampaign", "join-uc2")),
+            }
+        },
+    )
+
+    now = dt.datetime.now(dt.timezone.utc)
+    f_start = (now + dt.timedelta(minutes=4)).replace(second=0, microsecond=0)
+    f_end = f_start + dt.timedelta(minutes=6)
+    ev_f_key = key_of("createShowAndSell", "limits-f")
+    print(f"[limits] event-f key={ev_f_key}")
+    ev_f = api.gql_raw(
+        alex,
+        stage3.STAGE_THREE_DOCUMENTS["createShowAndSell"],
+        {
+            "input": stage3.create_event_input(
+                uc2_id,
+                f"Limits max {data_id}",
+                f_start.isoformat(),
+                f_end.isoformat(),
+                we_owe_enabled=True,
+                idempotency_key=ev_f_key,
+            )
+        },
+    )
+    if not _won(ev_f):
+        print(f"[limits] event-f refused: codes={_codes(ev_f)} data={json.dumps(ev_f)[:400]}")
+        raise RuntimeError(f"limits event-f refused: {_codes(ev_f)}")
+    event_f = str(_winner_data(ev_f)["createShowAndSell"]["showAndSellId"])
+    ctx["limitsEventF"] = event_f
+    for index, (pid, qty) in enumerate(((p_a, 1500), (p_b, 999))):
+        rc_key = key_of("recordInventoryReceipt", f"limits-rc{index}-{pid[:8]}")
+        print(f"[limits] receipt key={rc_key} product={pid} qty={qty}")
+        rc = api.gql_raw(
+            alex,
+            stage2.STAGE_TWO_DOCUMENTS["recordInventoryReceipt"],
+            {"input": stage2.receipt_input(uc2_id, pid, qty, idempotency_key=rc_key)},
+        )
+        if not _won(rc):
+            print(f"[limits] receipt refused: codes={_codes(rc)} data={json.dumps(rc)[:400]}")
+            raise RuntimeError(f"limits receipt refused: {_codes(rc)}")
+    targets = [(p_a, 1000), (p_b, 999)] + [(pid, 1) for pid in product_ids[2:]]
+    assign_f = stage3.assign_inventory_input(
+        event_f, targets, 1, idempotency_key=key_of("assignShowAndSellInventory", "limits-assign-16")
+    )
+    assigned = api.gql_raw(alex, stage3.STAGE_THREE_DOCUMENTS["assignShowAndSellInventory"], {"input": assign_f})
+    alloc_f = api.gql(
+        alex,
+        stage3.STAGE_THREE_DOCUMENTS["eventInventoryAllocations"],
+        {"unitCampaignId": uc2_id, "showAndSellId": event_f, "page": {"limit": 30}},
+    )["eventInventoryAllocations"]["items"]
+    allocated_ids = {str(a["productId"]) for a in alloc_f}
+    verdict(
+        "16th distinct product batch, all-or-nothing, idempotent replay",
+        "the 16-product assignment answers all sixteen or none; never a partial batch",
+        f"answered={_won(assigned)}; allocations={len(alloc_f)}",
+        (_won(assigned) and len(alloc_f) == 16) or (not _won(assigned) and len(alloc_f) == 0),
+        f"codes={_codes(assigned)}",
+    )
+    replay = api.gql_raw(alex, stage3.STAGE_THREE_DOCUMENTS["assignShowAndSellInventory"], {"input": assign_f})
+    alloc_f = api.gql(
+        alex,
+        stage3.STAGE_THREE_DOCUMENTS["eventInventoryAllocations"],
+        {"unitCampaignId": uc2_id, "showAndSellId": event_f, "page": {"limit": 30}},
+    )["eventInventoryAllocations"]["items"]
+    distinct_now = len({str(a["productId"]) for a in alloc_f})
+    verdict(
+        "16th distinct product batch, all-or-nothing, idempotent replay",
+        "the same key replays; no new allocation rows",
+        f"allocations={len(alloc_f)} (distinct {distinct_now})",
+        _won(replay) == _won(assigned) and len(alloc_f) == len(allocated_ids) and distinct_now == len(allocated_ids),
+        f"codes={_codes(replay)}",
+    )
+
+    slot_f = str(
+        api.gql(
+            alex,
+            stage3.STAGE_THREE_DOCUMENTS["upsertShowAndSellSlot"],
+            {
+                "input": stage3.upsert_slot_input(
+                    event_f,
+                    _event_version(alex, event_f),
+                    f_start.isoformat(),
+                    f_end.isoformat(),
+                    5,
+                    label="Max shift",
+                    idempotency_key=key_of("upsertShowAndSellSlot", "limits-slot-f"),
+                )
+            },
+        )["upsertShowAndSellSlot"]["slotId"]
+    )
+    api.gql(
+        morgan,
+        stage3.STAGE_THREE_DOCUMENTS["signupScoutForShowAndSellSlot"],
+        {
+            "input": stage3.signup_input(
+                event_f,
+                slot_f,
+                str(sc3["campaignId"]),
+                blake_profile,
+                idempotency_key=key_of("signupScoutForShowAndSellSlot", "limits-signup-f"),
+            )
+        },
+    )
+
+    # ---- concurrent over-assignment (EVT-M-04-01's concurrent half) ---------------------------
+    event_g = str(
+        api.gql(
+            alex,
+            stage3.STAGE_THREE_DOCUMENTS["createShowAndSell"],
+            {
+                "input": stage3.create_event_input(
+                    uc2_id,
+                    f"Limits overlap {data_id}",
+                    (f_start + dt.timedelta(minutes=1)).isoformat(),
+                    (f_end + dt.timedelta(minutes=1)).isoformat(),
+                    idempotency_key=key_of("createShowAndSell", "limits-g"),
+                )
+            },
+        )["createShowAndSell"]["showAndSellId"]
+    )
+    ctx["limitsEventG"] = event_g
+    positions_before = _positions(alex, uc2_id)
+    over_g = api.gql_raw(
+        alex,
+        stage3.STAGE_THREE_DOCUMENTS["assignShowAndSellInventory"],
+        {
+            "input": stage3.assign_inventory_input(
+                event_g, [(p_a, 900)], 1, idempotency_key=key_of("assignShowAndSellInventory", "limits-assign-g")
+            )
+        },
+    )
+    positions_after = _positions(alex, uc2_id)
+    alloc_g = api.gql(
+        alex,
+        stage3.STAGE_THREE_DOCUMENTS["eventInventoryAllocations"],
+        {"unitCampaignId": uc2_id, "showAndSellId": event_g, "page": {"limit": 10}},
+    )["eventInventoryAllocations"]["items"]
+    verdict(
+        "concurrent over-assignment refused with no stock change",
+        "overlapping assignment above sellable stock returns CONFLICT; physical unchanged; no allocation row",
+        f"codes={','.join(_codes(over_g)) or 'ACCEPTED'}; physical {positions_before[p_a]['kernelPhysicalQty']}->{positions_after[p_a]['kernelPhysicalQty']}; G rows={len(alloc_g)}",
+        (not _won(over_g) and "CONFLICT" in _codes(over_g))
+        and positions_before[p_a]["kernelPhysicalQty"] == positions_after[p_a]["kernelPhysicalQty"]
+        and len(alloc_g) == 0,
+        f"warnings branch: {json.dumps(_winner_data(over_g).get('assignShowAndSellInventory', {}).get('warnings', []))[:120]}",
+    )
+
+    # ---- largest computed sales, then the maximal fixture finalizes ----------------------------
+    _wait_until(f_start + dt.timedelta(seconds=40))
+    api.gql(
+        alex,
+        stage3.STAGE_THREE_DOCUMENTS["confirmShowAndSellWork"],
+        {
+            "input": stage3.confirm_work_input(
+                event_f,
+                _event_version(alex, event_f),
+                [(slot_f, blake_profile, 3)],
+                idempotency_key=key_of("confirmShowAndSellWork", "limits-work-f"),
+            )
+        },
+    )
+    sale_body = {
+        "showAndSellId": event_f,
+        "saleAt": (f_start + dt.timedelta(minutes=1)).isoformat(),
+        "buyerName": "Maximal buyer",
+        "lineItems": [
+            {"productId": p_a, "immediateQty": 600, "weOweQty": 400},
+            {"productId": p_b, "immediateQty": 999, "weOweQty": 0},
+        ],
+        "paymentMethodCode": "CASH",
+        "version": {"expectedVersion": _event_version(alex, event_f)},
+        "idempotency": {"idempotencyKey": key_of("createShowAndSellSale", "limits-sale-max")},
+    }
+    sale = api.gql(alex, RACE_DOCUMENTS["createShowAndSellSale"], {"input": sale_body})["createShowAndSellSale"]
+    lines = sale["sale"]["lineItems"]
+    computed = sum(
+        int(line["unitPriceCentsSnapshot"]) * (int(line["immediateQty"]) + int(line["weOweQty"])) for line in lines
+    )
+    verdict(
+        "largest computed immediate and mixed We Owe sale; exact cash and credit",
+        "sale total equals the line-by-line cent computation",
+        f"total={sale['sale']['totalCents']} computed={computed}",
+        int(sale["sale"]["totalCents"]) == computed,
+        f"lines={[(line['immediateQty'], line['weOweQty']) for line in lines]}",
+    )
+    obligations = api.gql(alex, DOCUMENTS["weOweObligations"], {"unitCampaignId": uc2_id, "showAndSellId": event_f})[
+        "weOweObligations"
+    ]["items"]
+    verdict(
+        "largest computed immediate and mixed We Owe sale; exact cash and credit",
+        "one We Owe obligation with the 400 owed items",
+        f"obligations={[(o['remainingQty']) for o in obligations]}",
+        len(obligations) == 1 and int(obligations[0]["remainingQty"]) == 400,
+    )
+    _wait_until(f_end + dt.timedelta(seconds=25))
+    view_f = api.gql(alex, stage3.STAGE_THREE_DOCUMENTS["showAndSell"], {"showAndSellId": event_f})["showAndSell"]
+    returns_f = [
+        {
+            "productId": pid,
+            "actualQty": int(next((a["remainingQty"] for a in view_f["allocations"] if str(a["productId"]) == pid), 0)),
+        }
+        for pid in view_f["productIds"]
+    ]
+    finalized = api.gql(
+        alex,
+        RACE_DOCUMENTS["finalizeShowAndSell"],
+        {
+            "input": _finalize_input(
+                event_f,
+                returns_f,
+                int(sale["sale"]["totalCents"]),
+                int(view_f["version"]),
+                key_of("finalizeShowAndSell", "limits-finalize-f"),
+            )
+        },
+    )["finalizeShowAndSell"]
+    credit_rows = finalized["scoutAllocations"]
+    verdict(
+        "every accepted maximal fixture finalizes (returns/work/credit complete)",
+        "finalization answers every product's returns, exact cent credit for the worked Scout",
+        f"status={finalized['event']['status']}; credits={[(c['profileId'] == blake_profile, c['amountCents']) for c in credit_rows]}",
+        str(finalized["event"]["status"]) == "FINALIZED"
+        and len(credit_rows) == 1
+        and str(credit_rows[0]["profileId"]) == blake_profile
+        and int(credit_rows[0]["amountCents"]) == computed,
+        f"warnings={json.dumps(finalized.get('warnings'))[:120]}",
+    )
+
+
+def limits_teardown(tokens: Mapping[str, str], ctx: Mapping[str, Any]) -> dict[str, Any]:
+    """Take the limits lane back: maximal fixtures cancelled, the extra Unit Campaign and catalog
+    deleted, then the standard slice teardown and one sweep over every token this lane minted."""
+    from tests.e2e import show_sell_stage3_lane as lane3
+
+    data_id = str(ctx["dataId"])
+    cleanup: list[dict[str, str]] = []
+    for event_key in ("limitsEventG", "limitsEventF"):
+        event_id = str(ctx.get(event_key) or "")
+        if not event_id:
+            continue
+        with contextlib.suppress(api.GraphQLError):
+            view = api.gql(tokens["alex"], stage3.STAGE_THREE_DOCUMENTS["showAndSell"], {"showAndSellId": event_id})[
+                "showAndSell"
+            ]
+            if str(view["status"]) == "FINALIZED":
+                api.gql(
+                    tokens["alex"],
+                    RACE_DOCUMENTS["reopenShowAndSell"],
+                    {
+                        "input": {
+                            "showAndSellId": event_id,
+                            "reason": "WORK-190 limits lane fixture cleanup",
+                            "version": {"expectedVersion": int(view["version"])},
+                            **_key(
+                                stage3.idempotency_key_for(
+                                    "reopenShowAndSell", data_id, f"limits-reopen-{event_key[-1]}"
+                                )
+                            ),
+                        }
+                    },
+                )
+                view = api.gql(
+                    tokens["alex"], stage3.STAGE_THREE_DOCUMENTS["showAndSell"], {"showAndSellId": event_id}
+                )["showAndSell"]
+        cleanup.append(
+            stage3.run_cleanup_step(
+                f"6.4.1 cancel the limits event {event_id[:8]}",
+                lambda event_id=event_id, view=view: (
+                    api.gql(
+                        tokens["alex"],
+                        stage3.STAGE_THREE_DOCUMENTS["cancelShowAndSell"],
+                        {
+                            "input": stage3.cancel_event_input(
+                                event_id,
+                                int(view["version"]),
+                                "WORK-190 limits lane cleanup",
+                                idempotency_key=stage3.idempotency_key_for(
+                                    "cancelShowAndSell", data_id, f"limits-cancel-{event_key[-1]}"
+                                ),
+                            )
+                        },
+                    )
+                    and "cancelled"
+                ),
+            )
+        )
+    limits_uc = str(ctx.get("limitsUnitCampaignId") or "")
+    sc3 = ctx.get("limitsScoutCampaign") or {}
+    if limits_uc and sc3:
+        with contextlib.suppress(api.GraphQLError):
+            roster = api.gql(
+                tokens["alex"], stage2.STAGE_TWO_SUPPORT_DOCUMENTS["roster"], {"unitCampaignId": limits_uc}
+            )["unitCampaignRoster"]["items"]
+            mem = next((r for r in roster if r.get("campaignId") == sc3["campaignId"]), None)
+            if mem:
+                cleanup.append(
+                    stage3.run_cleanup_step(
+                        "6.4.1 remove the limits Scout join",
+                        lambda: (
+                            api.gql(
+                                tokens["alex"],
+                                DOCUMENTS["removeUnitCampaignMembership"],
+                                {
+                                    "input": stage2.remove_membership_input(
+                                        limits_uc,
+                                        str(sc3["campaignId"]),
+                                        int(mem.get("version") or 1),
+                                        1,
+                                        idempotency_key=stage3.idempotency_key_for(
+                                            "removeUnitCampaignMembership", data_id, "limits-remove-sc3"
+                                        ),
+                                    )
+                                },
+                            )
+                            and "removed"
+                        ),
+                    )
+                )
+        with contextlib.suppress(api.GraphQLError):
+            cleanup.append(
+                stage3.run_cleanup_step(
+                    "6.4.1 delete the limits Scout Campaign",
+                    lambda: (
+                        api.gql(
+                            tokens["morgan"],
+                            stage2.STAGE_TWO_SUPPORT_DOCUMENTS["deleteCampaign"],
+                            {"campaignId": str(sc3["campaignId"])},
+                        )
+                        and "deleted"
+                    ),
+                )
+            )
+    if ctx.get("catalog16"):
+        cleanup.append(
+            stage3.run_cleanup_step(
+                "6.4.1 delete the 16-product catalog",
+                lambda: (
+                    api.gql(
+                        tokens["alex"],
+                        LIMITS_DOCUMENTS["deleteCatalog"],
+                        {"catalogId": str(ctx["catalog16"]["catalogId"])},
+                    )
+                    and "deleted"
+                ),
+            )
+        )
+    if limits_uc and sc3:
+        pass  # the campaign token below names the join guard
+    cleanup.extend(lane3.teardown(tokens["alex"], tokens["morgan"], ctx["lane"], ctx.get("progress") or {}))
+    membership2 = ctx.get("membership2") or {}
+    blake_campaign = str(membership2.get("campaignId") or "")
+    if blake_campaign and not ctx.get("membership2Removed"):
+        with contextlib.suppress(api.GraphQLError):
+            cleanup.append(
+                stage3.run_cleanup_step(
+                    "6.4.1 remove the second roster join",
+                    lambda: (
+                        api.gql(
+                            tokens["alex"],
+                            DOCUMENTS["removeUnitCampaignMembership"],
+                            {
+                                "input": stage2.remove_membership_input(
+                                    str(ctx["unitCampaignId"]),
+                                    blake_campaign,
+                                    int(membership2.get("version") or 1),
+                                    1,
+                                    idempotency_key=stage3.idempotency_key_for(
+                                        "removeUnitCampaignMembership", data_id, "limits-remove-second"
+                                    ),
+                                )
+                            },
+                        )
+                        and "removed"
+                    ),
+                )
+            )
+    if blake_campaign:
+        with contextlib.suppress(api.GraphQLError):
+            cleanup.append(
+                stage3.run_cleanup_step(
+                    "6.4.1 delete the second Scout Campaign",
+                    lambda: (
+                        api.gql(
+                            tokens["morgan"],
+                            stage2.STAGE_TWO_SUPPORT_DOCUMENTS["deleteCampaign"],
+                            {"campaignId": blake_campaign},
+                        )
+                        and "deleted"
+                    ),
+                )
+            )
+    tokens_for_sweep = (
+        sweep_tokens(ctx["lane"], ctx.get("progress") or {})
+        + extra_sweep_tokens(ctx, tokens)
+        + [f"idem={stage3.idempotency_key_for(op, data_id, step)}" for op, step in (ctx.get("raceKeys") or [])]
+        + [
+            f"idem={stage3.idempotency_key_for(op, data_id, step)}"
+            for op, step in (
+                ("cancelShowAndSell", "limits-cancel-G"),
+                ("cancelShowAndSell", "limits-cancel-F"),
+                ("reopenShowAndSell", "limits-reopen-F"),
+                ("removeUnitCampaignMembership", "limits-remove-sc3"),
+                ("removeUnitCampaignMembership", "limits-remove-second"),
+            )
+        ]
+        + ([f"unit-campaign={limits_uc.split('#', 1)[-1]}" for _ in [0] if limits_uc] if limits_uc else [])
+        + ([f"campaign={str(sc3.get('campaignId') or '').split('#', 1)[-1]}"] if sc3 else [])
+        + ([f"campaign={blake_campaign.split('#', 1)[-1]}"] if blake_campaign else [])
+    )
+    code, blocked, lines = stage2.fixture_sweep(tokens_for_sweep)
+    classes = lane3.classify_sweep(lines)
+    return {
+        "exitCode": code,
+        "rows": cleanup,
+        "classes": classes,
+        "verdict": stage2.sweep_verdict(
+            left=classes["left"],
+            failed=classes["failed"],
+            unknown=classes["unknown"],
+            history=classes["history"],
+            blocked=blocked,
+        ),
+    }
 
 
 if __name__ == "__main__":
