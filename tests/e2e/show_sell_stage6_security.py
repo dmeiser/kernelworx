@@ -4511,6 +4511,35 @@ def _limits_probes(
         f"codes={_codes(replay)}",
     )
 
+    p_c = product_ids[2]
+    snapshot = {(str(a["productId"]), int(a["remainingQty"])) for a in alloc_f}
+    over_batch = [(p_c, 6)] + [(pid, 1) for pid in product_ids[2:] if pid != p_c] + [(p_a, 500), (p_b, 547)]
+    refused_batch = api.gql_raw(
+        alex,
+        stage3.STAGE_THREE_DOCUMENTS["assignShowAndSellInventory"],
+        {
+            "input": stage3.assign_inventory_input(
+                event_f,
+                over_batch,
+                _event_version(alex, event_f),
+                idempotency_key=key_of("assignShowAndSellInventory", "limits-atomic-over"),
+            )
+        },
+    )
+    alloc_after = api.gql(
+        alex,
+        stage3.STAGE_THREE_DOCUMENTS["eventInventoryAllocations"],
+        {"unitCampaignId": uc2_id, "showAndSellId": event_f, "page": {"limit": 30}},
+    )["eventInventoryAllocations"]["items"]
+    after_snapshot = {(str(a["productId"]), int(a["remainingQty"])) for a in alloc_after}
+    verdict(
+        "16th distinct product batch, all-or-nothing, idempotent replay",
+        "one product over its unassigned stock refuses the whole batch; no partial write of the valid 15",
+        "refused; allocation rows and quantities unchanged",
+        f"codes={','.join(_codes(refused_batch)) or 'ACCEPTED'}; rows {len(snapshot)}->{len(after_snapshot)}; changed={sorted(snapshot ^ after_snapshot)[:3]}",
+        (not _won(refused_batch) and bool(_codes(refused_batch))) and snapshot == after_snapshot,
+    )
+
     slot_f = str(
         api.gql(
             alex,
