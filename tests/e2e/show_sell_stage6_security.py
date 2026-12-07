@@ -4467,7 +4467,7 @@ def _limits_probes(
         raise RuntimeError(f"limits event-f refused: {_codes(ev_f)}")
     event_f = str(_winner_data(ev_f)["createShowAndSell"]["showAndSellId"])
     ctx["limitsEventF"] = event_f
-    for index, (pid, qty) in enumerate(((p_a, 1500), (p_b, 1428))):
+    for index, (pid, qty) in enumerate(((p_a, 1200), (p_b, 999))):
         rc_key = key_of("recordInventoryReceipt", f"limits-rc{index}-{pid[:8]}")
         print(f"[limits] receipt key={rc_key} product={pid} qty={qty}")
         rc = api.gql_raw(
@@ -4478,7 +4478,7 @@ def _limits_probes(
         if not _won(rc):
             print(f"[limits] receipt refused: codes={_codes(rc)} data={json.dumps(rc)[:400]}")
             raise RuntimeError(f"limits receipt refused: {_codes(rc)}")
-    targets = [(p_a, 810), (p_b, 1428)] + [(pid, 1) for pid in product_ids[2:]]
+    targets = [(p_a, 500), (p_b, 547)] + [(pid, 1) for pid in product_ids[2:]]
     assign_f = stage3.assign_inventory_input(
         event_f, targets, 1, idempotency_key=key_of("assignShowAndSellInventory", "limits-assign-16")
     )
@@ -4604,12 +4604,13 @@ def _limits_probes(
         "saleAt": (f_start + dt.timedelta(minutes=1)).isoformat(),
         "buyerName": "Maximal buyer",
         "lineItems": [
-            # each line sits on the largest subtotal its price admits under the 1,000,000-cent
-            # per-line ceiling (measured: the subtotal counts immediate AND We Owe items):
-            # 12.34 x (410 immediate + 400 owed = 810) = 999,540 for line A, 7.00 x 1,428 = 999,600
-            # for line B.
-            {"productId": p_a, "immediateQty": 410, "weOweQty": 400},
-            {"productId": p_b, "immediateQty": 1428, "weOweQty": 0},
+            # measured: the stack puts a 1,000,000-cent ceiling on EACH line subtotal (counting
+            # immediate AND We Owe items) and on the sale totalCents. The fixture sits under both:
+            # 12.34 x (100 immediate + 400 owed = 500) = 617,000 for line A, 7.00 x 547 = 382,900
+            # for line B, total 999,900. The refusal one cent past these totals is the same
+            # fail-before-write shape this order has to prove.
+            {"productId": p_a, "immediateQty": 100, "weOweQty": 400},
+            {"productId": p_b, "immediateQty": 547, "weOweQty": 0},
         ],
         "paymentMethodCode": "CASH",
         "version": {"expectedVersion": _event_version(alex, event_f)},
