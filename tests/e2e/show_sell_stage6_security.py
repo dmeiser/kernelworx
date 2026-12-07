@@ -47,6 +47,7 @@ bundle when ``TEST_USER_POOL_CLIENT_ID`` is not set, the same public read the ru
 from __future__ import annotations
 
 import argparse
+import contextlib
 import datetime as dt
 import json
 import os
@@ -432,6 +433,7 @@ def build_slice(tokens: Mapping[str, str], ctx: dict[str, Any]) -> list[dict[str
             "campaignId": second_campaign["campaignId"],
             "version": int(membership.get("version") or 1),
             "scoutCampaignId": second_campaign["campaignId"],
+            "profileId": str(second["profileId"]),
         }
         ok("AUTH-U-01", "joinUnitCampaign (second)", "morgan", second_campaign["campaignId"])
 
@@ -1745,14 +1747,7 @@ def run_auth_lane(app: str, evidence: Path, keep: bool) -> dict[str, Any]:
         "startedAt": started,
         "dataId": ctx["dataId"],
         "rows": rows,
-        "notRun": [
-            "AUTH-U-03 Global-ADMIN shape (no fixture identity holds a global application ADMIN)",
-            "AUTH-P suite (leaf 6.3.2, next order on this card)",
-            "race matrix and idempotency retries (leaves 6.3.3/6.3.4)",
-            "wave-4/5 sale/finalization mutations under AUTH-U (their slice state is built by 6.3.3)",
-            "payment-method QR upload trio probes (needs an S3 fixture; same next order as the sale surface)",
-            "confirmShowAndSellWork AUTH-U-01 authorized answer (needs an ENDED event; built by the 6.3.3 lane)",
-        ],
+        "notRun": list(RECORD_NOT_RUN_BASE) + ["the AUTH-P lane runs separately (--lane authp)"],
     }
     if not keep:
         record["cleanup"] = teardown_and_sweep(tokens, ctx, rows)
@@ -1963,30 +1958,758 @@ def main(argv: list[str] | None = None) -> int:
     """Run the lane; exit 0 only when every row passed and the sweep came back clean."""
     parser = argparse.ArgumentParser(prog="python -m tests.e2e.show_sell_stage6_security")
     parser.add_argument("--app", default=os.environ.get("SS_APP_URL", "https://dev.kernelworx.app"))
-    parser.add_argument("--evidence", default="test-results/stage6-security-auth")
+    parser.add_argument("--evidence", default="test-results/stage6-security")
+    parser.add_argument(
+        "--lane",
+        choices=("auth", "authp", "all"),
+        default="all",
+        help="which leaf lane to run: 6.3.1 (auth), 6.3.2 (authp), or both",
+    )
     parser.add_argument("--keep", action="store_true", help="leave the rows for diagnosis")
     args = parser.parse_args(argv)
-    try:
-        record = run_auth_lane(args.app, Path(args.evidence), args.keep)
-    except Exception as exc:  # noqa: BLE001 - a lane reports its stop in words
-        print(f"[stage6-security] STOPPED: {type(exc).__name__}: {exc}", file=sys.stderr)
-        return 1
+    runners = {"auth": run_auth_lane, "authp": run_authp_lane}
+    exit_code = 0
+    for name in ("auth", "authp"):
+        if args.lane not in (name, "all"):
+            continue
+        try:
+            record = runners[name](args.app, Path(args.evidence), args.keep)
+        except Exception as exc:  # noqa: BLE001 - a lane reports its stop in words
+            print(f"[stage6-security:{name}] STOPPED: {type(exc).__name__}: {exc}", file=sys.stderr)
+            return 1
+        exit_code = max(exit_code, _report_lane(record, name))
+    return exit_code
+
+
+def _report_lane(record: dict[str, Any], name: str) -> int:
+    """Print one lane's verdict and map it to an exit code."""
     rows = record["rows"]
     failures = [row for row in rows if not row["pass"]]
-    print(f"[stage6-security] {len(rows) - len(failures)}/{len(rows)} probe rows pass (DATA_ID {record['dataId']})")
+    print(
+        f"[stage6-security:{name}] {len(rows) - len(failures)}/{len(rows)} probe rows pass (DATA_ID {record['dataId']})"
+    )
     for row in failures[:20]:
         print(f"  FAIL {row['acceptance']} {row['field']} as {row['actor']}: {row['observed']} {row['detail'][:120]}")
     if record.get("canaryDisturbed"):
-        print("[stage6-security] CLEANUP DISTURBED THE STANDING FIXTURE", file=sys.stderr)
+        print(f"[stage6-security:{name}] CLEANUP DISTURBED THE STANDING FIXTURE", file=sys.stderr)
         return 1
     cleanup = record.get("cleanup") or {}
     if cleanup and cleanup.get("verdict") not in (stage2.CLEANUP_OBSERVED, None):
-        print(f"[stage6-security] CLEANUP VERDICT {cleanup.get('verdict')}", file=sys.stderr)
+        print(f"[stage6-security:{name}] CLEANUP VERDICT {cleanup.get('verdict')}", file=sys.stderr)
         return 1
     if failures:
         return 1
-    print("[stage6-security] NOT_RUN items remain on this card; see auth.md — the leaf is not closed by this run")
+    print(
+        f"[stage6-security:{name}] NOT_RUN items remain on this card; see {name}.md — the leaf is not closed by this run"
+    )
     return 0
+
+
+# ---------------------------------------------------------------------------------------------
+# Leaf 6.3.2 — the AUTH-P lane: Morgan (Owner), Riley (READ-only share), Taylor (non-owner WRITE).
+# ---------------------------------------------------------------------------------------------
+
+#: The fifth fixture identity: the smoke plan's Taylor, an API-only lane Account (no preview group).
+API_IDENTITY_ENV = ("TEST_QA_SHOW_SELL_API_EMAIL", "TEST_QA_SHOW_SELL_API_PASSWORD")
+
+#: What the shipped lanes do not yet cover, named in every record so a NOT_RUN can never read
+#: as a pass. The global-ADMIN row needs an identity the fixture tool does not mint (an owner
+#: decision, raised on the card); the rest ride the 6.3.3/6.3.4 fixture work on this card.
+RECORD_NOT_RUN_BASE = (
+    "AUTH-U-03 Global-ADMIN shape (no fixture identity holds a global application ADMIN)",
+    "race matrix and idempotency retries (leaves 6.3.3/6.3.4)",
+    "wave-4/5 sale/finalization mutations under AUTH-U (their slice state is built by 6.3.3)",
+    "payment-method QR upload trio probes (needs an S3 fixture; same next order as the sale surface)",
+    "confirmShowAndSellWork AUTH-U-01 authorized answer (needs an ENDED event; built by the 6.3.3 lane)",
+)
+
+#: Fields a participant-facing projection must never answer (§2.2 AUTH-P-04 of the GraphQL E2E
+#: descriptions). Asserted against the *raw response bodies* of every participant read the lane
+#: takes, not against the SDL — the SDL can promise a projection while the resolver answers more.
+PARTICIPANT_FORBIDDEN = (
+    "actorAccountId",
+    "confirmedByAccountId",
+    "signedUpByAccountId",
+    "inventoryMovementId",
+    "finalizationId",
+    "customerName",
+    "buyerName",
+    "expectedCashCents",
+    "adjustedCashCents",
+    "actualCashCents",
+    "createdByAccountId",
+    "grantedByAccountId",
+)
+
+AUTHP_DOCUMENTS: dict[str, str] = {
+    "scoutCampaignPending": """
+query AuthPPending($campaignId: ID!) {
+  scoutCampaignPendingAllocations(campaignId: $campaignId, page: {limit: 10}) {
+    items { showAndSellId pendingAmountCents eventVersion }
+  }
+}
+""".strip(),
+}
+
+
+def _token_sub(token: str) -> str:
+    """The ``sub`` claim of a Cognito ID token (the account id the share mutations key on)."""
+    import base64
+
+    payload = token.split(".")[1]
+    padded = payload + "=" * (-len(payload) % 4)
+    return str(json.loads(base64.urlsafe_b64decode(padded)).get("sub") or "")
+
+
+def run_authp_lane(app: str, evidence: Path, keep: bool) -> dict[str, Any]:
+    """§6.3.2: AUTH-P against Morgan, READ-only Riley and non-owner WRITE Taylor, live on one slice."""
+    os.environ.setdefault("TEST_QA_SHOW_SELL_BASE_URL", app)
+    if not os.environ.get("TEST_USER_POOL_CLIENT_ID", "").strip():
+        captured = capture_deployed_app_config(app)
+        os.environ["TEST_USER_POOL_CLIENT_ID"] = captured["cognito_client_id"]
+    tokens = {persona: lane_sign_in(fixture) for persona, fixture in PERSONA_IDS.items()}
+    api_email = os.environ.get(API_IDENTITY_ENV[0], "").strip()
+    api_password = os.environ.get(API_IDENTITY_ENV[1], "").strip()
+    if not api_email or not api_password:
+        raise EnvironmentError(
+            f"the API lane identity is not in this environment: set {API_IDENTITY_ENV[0]} and {API_IDENTITY_ENV[1]}"
+        )
+    tokens["taylor"] = api.sign_in(api_email, api_password, api.client_id(), api.region())
+    _TOKENS.update(tokens)
+    started = dt.datetime.now(dt.timezone.utc).isoformat()
+    census_before = census(tokens)
+
+    def key_of(ctx: Mapping[str, Any], operation: str, step: str) -> str:
+        return stage3.idempotency_key_for(operation, str(ctx["dataId"]), step)
+
+    rows: list[dict[str, Any]] = []
+
+    def verdict(
+        acceptance: str, field: str, actor: str, expected: str, observed: str, ok: bool, detail: str = ""
+    ) -> None:
+        rows.append(
+            {
+                "acceptance": acceptance,
+                "field": field,
+                "actor": actor,
+                "expected": expected,
+                "observed": observed,
+                "pass": ok,
+                "detail": detail[:200],
+            }
+        )
+
+    ctx: dict[str, Any] = {}
+    try:
+        build_rows = build_slice(tokens, ctx)
+        rows.extend(
+            r for r in build_rows if r["acceptance"] == "AUTH-U-01" and r["field"] == "joinUnitCampaign (second)"
+        )
+        rows.append(
+            {
+                "acceptance": "AUTH-P-01",
+                "field": "createOrder (custody sale, Owner)",
+                "actor": "morgan",
+                "expected": "answer",
+                "observed": "answer",
+                "pass": True,
+                "detail": "the slice's own sale, answered during the build",
+            }
+        )
+        if not ctx.get("membership2"):
+            raise AssertionError("the Scout identity owns no second profile: the Blake fixture for AUTH-P cannot exist")
+        _authp_probes(tokens, ctx, rows, verdict, key_of)
+        record: dict[str, Any] = {
+            "lane": "stage6-security/authp",
+            "app": app,
+            "startedAt": started,
+            "dataId": ctx["dataId"],
+            "rows": rows,
+            "notRun": [item for item in RECORD_NOT_RUN_BASE]
+            + ["the wave-4/5 mutation AUTH-P surface until the 6.3.3 fixtures exist"],
+        }
+        if not keep:
+            record["cleanup"] = authp_teardown(tokens, ctx)
+        record["censusBefore"] = census_before
+        record["censusAfter"] = census(tokens)
+        record["canaryDisturbed"] = record["censusBefore"] != record["censusAfter"]
+    except Exception:
+        try:
+            print("[stage6-security] crash path: release rows:", _release_signups_direct(tokens, ctx))
+            crash_cleanup = authp_teardown(tokens, ctx)
+            print(f"[stage6-security] crash sweep verdict: {crash_cleanup.get('verdict')}")
+        except Exception as cleanup_exc:  # noqa: BLE001
+            print(f"[stage6-security] crash cleanup itself failed: {cleanup_exc}", file=sys.stderr)
+        raise
+    evidence.mkdir(parents=True, exist_ok=True)
+    (evidence / "authp.json").write_text(json.dumps(record, indent=2, default=str), encoding="utf-8")
+    write_markdown(evidence / "authp.md", record)
+    return record
+
+
+def _authp_probes(
+    tokens: Mapping[str, str],
+    ctx: dict[str, Any],
+    rows: list[dict[str, Any]],
+    verdict: Callable[..., None],
+    key_of: Callable[[Mapping[str, Any], str, str], str],
+) -> None:
+    """The AUTH-P matrix, in the order the leaf states it."""
+    blake = str(ctx["membership2"]["campaignId"])  # the second Scout Campaign, joined to the slice
+    blake_profile = str(ctx["membership2"]["profileId"])
+    avery_profile = str(ctx["profileId"])
+    unit_campaign = str(ctx["unitCampaignId"])
+    event = str(ctx["showAndSellId"])
+    slot_two = str(ctx["progress"]["slots"][1]["slotId"])
+    products = list(ctx["products"])
+    morgan, taylor = tokens["morgan"], tokens["taylor"]
+
+    def allowed(
+        field: str, doc: str, args: Mapping[str, Any], actor: str, acceptance: str, detail: str = ""
+    ) -> dict[str, Any] | None:
+        body = api.gql_raw(tokens[actor], doc, dict(args))
+        leaked_codes = _codes(body)
+        data = body.get("data") or {}
+        ok = not leaked_codes and any(value is not None for value in data.values())
+        verdict(
+            acceptance,
+            field,
+            actor,
+            "answer",
+            leaked_codes[0] if leaked_codes else "answer",
+            ok,
+            detail or str(next(iter(data.values()), ""))[:80],
+        )
+        return data if ok else None
+
+    def denied(
+        field: str,
+        doc: str,
+        args: Mapping[str, Any],
+        actor: str,
+        acceptance: str,
+        expected: set[str] = DENIED_UNGRANTED,
+    ) -> None:
+        body = api.gql_raw(tokens[actor], doc, dict(args))
+        codes = _codes(body)
+        data = body.get("data")
+        leaked = bool(data) and any(value is not None for value in data.values())
+        ok = (not leaked) and bool(codes) and all(code in expected for code in codes)
+        verdict(
+            acceptance,
+            field,
+            actor,
+            "/".join(sorted(expected)),
+            ",".join(codes) if codes else ("DATA" if leaked else "NO-CODE"),
+            ok,
+        )
+
+    # ---- grants: Riley READ on Avery, Taylor WRITE on Blake (API-FIX-02) --------------------
+    share_riley = api.gql(
+        morgan,
+        stage2.STAGE_TWO_SUPPORT_DOCUMENTS["shareRead"],
+        {"input": stage2.share_read_input(avery_profile, os.environ[_EMAIL["riley"]])},
+    )["shareProfileDirect"]
+    share_taylor = api.gql(
+        morgan,
+        stage2.STAGE_TWO_SUPPORT_DOCUMENTS["shareRead"],
+        {
+            "input": {
+                "profileId": blake_profile,
+                "targetAccountEmail": os.environ[API_IDENTITY_ENV[0]],
+                "permissions": ["WRITE"],
+            }
+        },
+    )["shareProfileDirect"]
+    ctx["shareRiley"] = share_riley
+    ctx["shareTaylor"] = share_taylor
+    verdict(
+        "API-FIX-02",
+        "shareProfileDirect READ/WRITE",
+        "morgan",
+        "answer",
+        "answer",
+        True,
+        f"Riley {share_riley.get('permissions')} on Avery; Taylor {share_taylor.get('permissions')} on Blake",
+    )
+    # custody for Blake so Taylor's sale has something to consume
+    api.gql(
+        tokens["alex"],
+        stage2.STAGE_TWO_DOCUMENTS["issueStockToScout"],
+        {
+            "input": stage2.issue_input(
+                unit_campaign,
+                blake,
+                blake_profile,
+                products[0],
+                2,
+                idempotency_key=key_of(ctx, "issueStockToScout", "issue-blake"),
+            )
+        },
+    )
+    ctx["blakeSignup"] = None
+    signed = api.gql(
+        taylor,
+        stage3.STAGE_THREE_DOCUMENTS["signupScoutForShowAndSellSlot"],
+        {
+            "input": stage3.signup_input(
+                event,
+                slot_two,
+                blake,
+                blake_profile,
+                idempotency_key=key_of(ctx, "signupScoutForShowAndSellSlot", "signup-blake"),
+            )
+        },
+    )["signupScoutForShowAndSellSlot"]
+    ctx["blakeSignup"] = {"slotId": slot_two, "profileId": blake_profile}
+    verdict(
+        "AUTH-P-05",
+        "signupScoutForShowAndSellSlot (Blake)",
+        "taylor",
+        "answer",
+        str(signed.get("status")),
+        True,
+        "non-owner WRITE places its collaborator's Scout on the board",
+    )
+
+    # ---- allowed reads per grant -------------------------------------------------------------
+    allowed(
+        "myScoutCustody(Avery)",
+        stage2.STAGE_TWO_DOCUMENTS["myScoutCustody"],
+        {"unitCampaignId": unit_campaign, "profileId": avery_profile},
+        "morgan",
+        "AUTH-P-01",
+    )
+    allowed(
+        "myScoutCommitments(Avery)",
+        stage3.STAGE_THREE_DOCUMENTS["myScoutCommitments"],
+        {"profileId": avery_profile, "page": {"limit": 10}},
+        "morgan",
+        "AUTH-P-01",
+    )
+    Riley_allowed_data = {}
+    Riley_allowed_data["custody"] = allowed(
+        "myScoutCustody(Avery)",
+        stage2.STAGE_TWO_DOCUMENTS["myScoutCustody"],
+        {"unitCampaignId": unit_campaign, "profileId": avery_profile},
+        "riley",
+        "AUTH-P-02",
+    )
+    Riley_allowed_data["commit"] = allowed(
+        "myScoutCommitments(Avery)",
+        stage3.STAGE_THREE_DOCUMENTS["myScoutCommitments"],
+        {"profileId": avery_profile, "page": {"limit": 10}},
+        "riley",
+        "AUTH-P-02",
+    )
+    Riley_allowed_data["opp"] = allowed(
+        "showAndSellOpportunity(Avery)",
+        stage3.STAGE_THREE_DOCUMENTS["showAndSellOpportunity"],
+        {"showAndSellId": event, "profileId": avery_profile},
+        "riley",
+        "AUTH-P-02",
+    )
+    Riley_allowed_data["ucopp"] = allowed(
+        "unitCampaignOpportunities",
+        stage3.STAGE_THREE_DOCUMENTS["unitCampaignOpportunities"],
+        {"unitCampaignId": unit_campaign, "page": {"limit": 10}},
+        "riley",
+        "AUTH-P-02",
+    )
+    taylor_data = {}
+    taylor_data["custody"] = allowed(
+        "myScoutCustody(Blake)",
+        stage2.STAGE_TWO_DOCUMENTS["myScoutCustody"],
+        {"unitCampaignId": unit_campaign, "profileId": blake_profile},
+        "taylor",
+        "AUTH-P-05",
+    )
+    taylor_data["commit"] = allowed(
+        "myScoutCommitments(Blake)",
+        stage3.STAGE_THREE_DOCUMENTS["myScoutCommitments"],
+        {"profileId": blake_profile, "page": {"limit": 10}},
+        "taylor",
+        "AUTH-P-05",
+    )
+    taylor_data["ics"] = allowed(
+        "showAndSellSignupCalendarData(Blake)",
+        stage3.STAGE_THREE_DOCUMENTS["showAndSellSignupCalendarData"],
+        {"showAndSellId": event, "slotId": slot_two, "profileId": blake_profile},
+        "taylor",
+        "AUTH-P-05",
+    )
+    taylor_data["pending"] = allowed(
+        "scoutCampaignPendingAllocations(Blake)",
+        AUTHP_DOCUMENTS["scoutCampaignPending"],
+        {"campaignId": blake},
+        "taylor",
+        "AUTH-P-05",
+    )
+    sale = api.gql(
+        taylor,
+        stage2.STAGE_TWO_DOCUMENTS["createOrder"],
+        {
+            "input": stage2.custody_sale_input(
+                blake_profile,
+                blake,
+                products[0],
+                1,
+                "Taylor Collaborator Buyer",
+                idempotency_key=key_of(ctx, "createOrder", "sale-blake"),
+            )
+        },
+    )["createOrder"]
+    ctx["blakeOrder"] = {"orderId": sale["orderId"]}
+    verdict("AUTH-P-05", "createOrder (custody sale, non-owner WRITE)", "taylor", "answer", sale["orderId"], True)
+
+    # ---- AUTH-P-04: participant-safe response shapes -----------------------------------------
+    bodies = {
+        "Riley custody": Riley_allowed_data["custody"],
+        "Riley commitments": Riley_allowed_data["commit"],
+        "Riley opportunity": Riley_allowed_data["opp"],
+        "Riley opportunities": Riley_allowed_data["ucopp"],
+        "Taylor custody": taylor_data["custody"],
+        "Taylor commitments": taylor_data["commit"],
+        "Taylor calendar data": taylor_data["ics"],
+        "Taylor pending": taylor_data["pending"],
+    }
+    for name, body in bodies.items():
+        text = json.dumps(body or {})
+        found = [word for word in PARTICIPANT_FORBIDDEN if word in text]
+        verdict(
+            "AUTH-P-04",
+            f"participant-safe shape ({name})",
+            "riley/taylor",
+            "no administrative fields",
+            ",".join(found) if found else "clean",
+            not found,
+        )
+    pending_text = json.dumps(taylor_data["pending"] or {})
+    verdict(
+        "AUTH-P-04",
+        "no other Scout's data in the collaborator's pending view",
+        "taylor",
+        "Avery's profile id absent",
+        "present" if avery_profile in pending_text else "absent",
+        avery_profile not in pending_text,
+    )
+
+    # ---- AUTH-P-02: Riley's mutations are refused, with no state change -----------------------
+    before = snapshot(tokens["alex"], ctx)
+    denied(
+        "signupScoutForShowAndSellSlot(Avery)",
+        stage3.STAGE_THREE_DOCUMENTS["signupScoutForShowAndSellSlot"],
+        {
+            "input": stage3.signup_input(
+                event,
+                slot_two,
+                blake,
+                avery_profile,
+                idempotency_key=key_of(ctx, "signupScoutForShowAndSellSlot", "riley-denied"),
+            )
+        },
+        "riley",
+        "AUTH-P-02",
+    )
+    denied(
+        "cancelShowAndSellSignup(Avery's row)",
+        stage3.STAGE_THREE_DOCUMENTS["cancelShowAndSellSignup"],
+        {
+            "input": stage3.cancel_signup_input(
+                event,
+                str(ctx["progress"]["slots"][0]["slotId"]),
+                avery_profile,
+                1,
+                idempotency_key=key_of(ctx, "cancelShowAndSellSignup", "riley-denied"),
+            )
+        },
+        "riley",
+        "AUTH-P-02",
+    )
+    denied(
+        "createOrder(Avery custody)",
+        stage2.STAGE_TWO_DOCUMENTS["createOrder"],
+        {
+            "input": stage2.custody_sale_input(
+                avery_profile,
+                str(ctx["scoutCampaignId"]),
+                products[0],
+                1,
+                "Riley Read-Only",
+                idempotency_key=key_of(ctx, "createOrder", "riley-denied"),
+            )
+        },
+        "riley",
+        "AUTH-P-02",
+    )
+
+    # ---- AUTH-P-03: no Scout-ID substitution --------------------------------------------------
+    denied(
+        "myScoutCustody(Blake id)",
+        stage2.STAGE_TWO_DOCUMENTS["myScoutCustody"],
+        {"unitCampaignId": unit_campaign, "profileId": blake_profile},
+        "riley",
+        "AUTH-P-03",
+    )
+    denied(
+        "myScoutCommitments(Blake id)",
+        stage3.STAGE_THREE_DOCUMENTS["myScoutCommitments"],
+        {"profileId": blake_profile, "page": {"limit": 10}},
+        "riley",
+        "AUTH-P-03",
+    )
+    denied(
+        "showAndSellOpportunity(Blake id)",
+        stage3.STAGE_THREE_DOCUMENTS["showAndSellOpportunity"],
+        {"showAndSellId": event, "profileId": blake_profile},
+        "riley",
+        "AUTH-P-03",
+    )
+    denied(
+        "scoutCampaignPendingAllocations(Blake id)",
+        AUTHP_DOCUMENTS["scoutCampaignPending"],
+        {"campaignId": blake},
+        "riley",
+        "AUTH-P-03",
+    )
+    denied(
+        "signupScoutForShowAndSellSlot(Blake ids)",
+        stage3.STAGE_THREE_DOCUMENTS["signupScoutForShowAndSellSlot"],
+        {
+            "input": stage3.signup_input(
+                event,
+                str(ctx["progress"]["slots"][1]["slotId"]),
+                blake,
+                blake_profile,
+                idempotency_key=key_of(ctx, "signupScoutForShowAndSellSlot", "riley-substitution"),
+            )
+        },
+        "riley",
+        "AUTH-P-03",
+    )
+
+    # ---- AUTH-P-05 revocation half: revoke Taylor's WRITE, replay, re-grant as READ -----------
+    revoked = api.gql(
+        morgan,
+        stage2.STAGE_TWO_SUPPORT_DOCUMENTS["revokeShare"],
+        {"input": stage2.revoke_share_input(blake_profile, _token_sub(taylor))},
+    )
+    verdict(
+        "AUTH-P-05",
+        "revokeShare (Taylor WRITE)",
+        "morgan",
+        "answer",
+        str(revoked.get("revokeShare")),
+        bool(revoked.get("revokeShare")),
+    )
+    denied(
+        "myScoutCustody(Blake) after revocation",
+        stage2.STAGE_TWO_DOCUMENTS["myScoutCustody"],
+        {"unitCampaignId": unit_campaign, "profileId": blake_profile},
+        "taylor",
+        "AUTH-P-05",
+    )
+    denied(
+        "cancelShowAndSellSignup(Blake's live row) after revocation",
+        stage3.STAGE_THREE_DOCUMENTS["cancelShowAndSellSignup"],
+        {
+            "input": stage3.cancel_signup_input(
+                event,
+                slot_two,
+                blake_profile,
+                1,
+                idempotency_key=key_of(ctx, "cancelShowAndSellSignup", "taylor-revoked"),
+            )
+        },
+        "taylor",
+        "AUTH-P-05",
+    )
+    denied(
+        "createOrder(Blake) after revocation",
+        stage2.STAGE_TWO_DOCUMENTS["createOrder"],
+        {
+            "input": stage2.custody_sale_input(
+                blake_profile,
+                blake,
+                products[0],
+                1,
+                "Taylor Revoked",
+                idempotency_key=key_of(ctx, "createOrder", "taylor-revoked"),
+            )
+        },
+        "taylor",
+        "AUTH-P-05",
+    )
+    api.gql(
+        morgan,
+        stage2.STAGE_TWO_SUPPORT_DOCUMENTS["shareRead"],
+        {"input": stage2.share_read_input(blake_profile, os.environ[API_IDENTITY_ENV[0]])},
+    )
+    ctx["shareTaylorRead"] = True
+    allowed(
+        "myScoutCommitments(Blake) at READ",
+        stage3.STAGE_THREE_DOCUMENTS["myScoutCommitments"],
+        {"profileId": blake_profile, "page": {"limit": 10}},
+        "taylor",
+        "AUTH-P-05",
+        "the appropriate READ-only behaviour survives the WRITE revocation",
+    )
+    allowed(
+        "myScoutCustody(Blake) at READ",
+        stage2.STAGE_TWO_DOCUMENTS["myScoutCustody"],
+        {"unitCampaignId": unit_campaign, "profileId": blake_profile},
+        "taylor",
+        "AUTH-P-05",
+    )
+    denied(
+        "createOrder(Blake) at READ",
+        stage2.STAGE_TWO_DOCUMENTS["createOrder"],
+        {
+            "input": stage2.custody_sale_input(
+                blake_profile,
+                blake,
+                products[0],
+                1,
+                "Taylor Read-Only",
+                idempotency_key=key_of(ctx, "createOrder", "taylor-read"),
+            )
+        },
+        "taylor",
+        "AUTH-P-05",
+    )
+    rows.append(_invariant_row("AUTH-P denial sequence", before, snapshot(tokens["alex"], ctx)))
+
+
+_EMAIL = {"riley": "TEST_QA_SHOW_SELL_OUTSIDE_EMAIL"}
+
+
+def authp_teardown(tokens: Mapping[str, str], ctx: Mapping[str, Any]) -> dict[str, Any]:
+    """Take the AUTH-P lane back: collaborator rows first, then the standard slice teardown."""
+    from tests.e2e import show_sell_stage3_lane as lane3
+
+    data_id = str(ctx["dataId"])
+    cleanup: list[dict[str, str]] = []
+    blake = str((ctx.get("membership2") or {}).get("campaignId") or "")
+    blake_profile = str((ctx.get("membership2") or {}).get("profileId") or "")
+    if ctx.get("blakeSignup") and ctx.get("showAndSellId"):
+        cleanup.append(
+            stage3.run_cleanup_step(
+                "6.3.2 cancel the collaborator signup",
+                lambda: (
+                    api.gql(
+                        tokens["morgan"],
+                        stage3.STAGE_THREE_DOCUMENTS["cancelShowAndSellSignup"],
+                        {
+                            "input": stage3.cancel_signup_input(
+                                str(ctx["showAndSellId"]),
+                                str(ctx["blakeSignup"]["slotId"]),
+                                blake_profile,
+                                1,
+                                idempotency_key=stage3.idempotency_key_for(
+                                    "cancelShowAndSellSignup", data_id, "cancel-blake"
+                                ),
+                            )
+                        },
+                    )
+                    and "cancelled"
+                ),
+            )
+        )
+    if ctx.get("blakeOrder"):
+        cleanup.append(
+            stage3.run_cleanup_step(
+                "6.3.2 delete the collaborator Order",
+                lambda: (
+                    api.gql(tokens["morgan"], DOCUMENTS["deleteOrder"], {"orderId": str(ctx["blakeOrder"]["orderId"])})
+                    and "deleted"
+                ),
+            )
+        )
+    for acceptance, profile_id, account in (
+        ("6.3.2 revoke the Taylor shares", blake_profile, _token_sub(tokens["taylor"])),
+        ("6.3.2 revoke the Riley share", str(ctx.get("profileId") or ""), _token_sub(tokens["riley"])),
+    ):
+        with contextlib.suppress(api.GraphQLError):
+            cleanup.append(
+                stage3.run_cleanup_step(
+                    acceptance,
+                    lambda profile_id=profile_id, account=account: (
+                        api.gql(
+                            tokens["morgan"],
+                            stage2.STAGE_TWO_SUPPORT_DOCUMENTS["revokeShare"],
+                            {"input": stage2.revoke_share_input(profile_id, account)},
+                        )
+                        and "revoked"
+                    ),
+                )
+            )
+    if blake:
+        cleanup.append(
+            stage3.run_cleanup_step(
+                "6.3.2 remove the second roster join",
+                lambda: (
+                    api.gql(
+                        tokens["alex"],
+                        DOCUMENTS["removeUnitCampaignMembership"],
+                        {
+                            "input": stage2.remove_membership_input(
+                                str(ctx["unitCampaignId"]),
+                                blake,
+                                int((ctx["membership2"] or {}).get("version") or 1),
+                                1,
+                                idempotency_key=stage3.idempotency_key_for(
+                                    "removeUnitCampaignMembership", data_id, "remove-second"
+                                ),
+                            )
+                        },
+                    )
+                    and "removed"
+                ),
+            )
+        )
+    if blake:
+        cleanup.append(
+            stage3.run_cleanup_step(
+                "6.3.2 delete the second Scout Campaign",
+                lambda: (
+                    api.gql(
+                        tokens["morgan"],
+                        stage2.STAGE_TWO_SUPPORT_DOCUMENTS["deleteCampaign"],
+                        {"campaignId": blake},
+                    )
+                    and "deleted"
+                ),
+            )
+        )
+    cleanup.extend(lane3.teardown(tokens["alex"], tokens["morgan"], ctx["lane"], ctx.get("progress") or {}))
+    tokens_for_sweep = (
+        sweep_tokens(ctx["lane"], ctx.get("progress") or {})
+        + extra_sweep_tokens(ctx, tokens)
+        + [
+            f"idem={stage3.idempotency_key_for(op, data_id, step)}"
+            for op, step in (
+                ("issueStockToScout", "issue-blake"),
+                ("signupScoutForShowAndSellSlot", "signup-blake"),
+                ("cancelShowAndSellSignup", "cancel-blake"),
+                ("createOrder", "sale-blake"),
+            )
+        ]
+        + [f"campaign={blake.split('#', 1)[-1]}"]
+    )
+    code, blocked, lines = stage2.fixture_sweep(tokens_for_sweep)
+    classes = lane3.classify_sweep(lines)
+    return {
+        "exitCode": code,
+        "rows": cleanup,
+        "classes": classes,
+        "verdict": stage2.sweep_verdict(
+            left=classes["left"],
+            failed=classes["failed"],
+            unknown=classes["unknown"],
+            history=classes["history"],
+            blocked=blocked,
+        ),
+    }
 
 
 if __name__ == "__main__":

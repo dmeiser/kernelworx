@@ -393,7 +393,7 @@ def test_down_deletes_only_fixture_owned_rows(mod: ModuleType) -> None:
     assert ("kernelworx-unit-campaigns-ue1-dev", "UNIT#u1") in deleted
     for _t, key in d.deleted:
         assert "someone-else" not in key.values() and "u9" not in key.values()
-    assert "plan: delete 4 fixture users" in text
+    assert f"plan: delete {len(mod.IDENTS)} fixture users" in text
     assert "sweep  tables: accounts, units, unit-campaigns" in text, "the sweep's coverage must be visible"
     assert text.index("plan:") < text.index("deleted user"), "the plan must precede the write"
     assert text.index("deleted row") < text.index("deleted user"), "rows go before the users they depend on"

@@ -150,6 +150,12 @@ IDENTS: dict[str, tuple[str, bool]] = {
     "qa-show-sell-admin2": ("ADMIN2", True),
     "qa-show-sell-scout": ("SCOUT", True),
     "qa-show-sell-outside": ("OUTSIDE", False),
+    # The fifth identity is the smoke plan's ``Taylor Collaborator LNN`` (§1.1 of
+    # SHOW_AND_SELL_GRAPHQL_E2E_TEST_DESCRIPTIONS.md): an API-only lane Account with no Unit grant
+    # and no preview-group membership — AUTH-P proves Profile WRITE without ownership entirely
+    # through the GraphQL surface, and the UI behind the ``show-sell-preview`` gate is wave 7's
+    # reveal, not this lane's. Its share grants (API-FIX-02) are product mutations the lane owns.
+    "qa-show-sell-api": ("API", False),
 }
 
 # table label -> (physical name, key attributes, owner attribute)
