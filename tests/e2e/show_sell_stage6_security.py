@@ -4467,8 +4467,11 @@ def _limits_probes(
         raise RuntimeError(f"limits event-f refused: {_codes(ev_f)}")
     event_f = str(_winner_data(ev_f)["createShowAndSell"]["showAndSellId"])
     ctx["limitsEventF"] = event_f
-    for index, (pid, qty) in enumerate(((p_a, 1200), (p_b, 999))):
-        rc_key = key_of("recordInventoryReceipt", f"limits-rc{index}-{pid[:8]}")
+    # every one of the sixteen gets a receipt: assigning an item of a product the Unit Campaign
+    # has never received is over its unassigned stock, and the batch is all-or-nothing — the
+    # refusal names the product and the overage.
+    for index, (pid, qty) in enumerate(((p_a, 1200), (p_b, 999)) + tuple((pid, 5) for pid in product_ids[2:])):
+        rc_key = key_of("recordInventoryReceipt", f"limits-rc{index}")
         print(f"[limits] receipt key={rc_key} product={pid} qty={qty}")
         rc = api.gql_raw(
             alex,
@@ -4489,6 +4492,9 @@ def _limits_probes(
         {"unitCampaignId": uc2_id, "showAndSellId": event_f, "page": {"limit": 30}},
     )["eventInventoryAllocations"]["items"]
     allocated_ids = {str(a["productId"]) for a in alloc_f}
+    print(f"[limits] assign16 won={_won(assigned)} codes={_codes(assigned)} allocs={len(alloc_f)} p_a={p_a} p_b={p_b}")
+    if not _won(assigned):
+        raise RuntimeError(f"limits assign16 refused: {_codes(assigned)} data={json.dumps(assigned)[:500]}")
     verdict(
         "16th distinct product batch, all-or-nothing, idempotent replay",
         "the 16-product assignment answers all sixteen or none; never a partial batch",
@@ -4532,6 +4538,7 @@ def _limits_probes(
         {"unitCampaignId": uc2_id, "showAndSellId": event_f, "page": {"limit": 30}},
     )["eventInventoryAllocations"]["items"]
     after_snapshot = {(str(a["productId"]), int(a["remainingQty"])) for a in alloc_after}
+    print(f"[limits] atomic-over codes={_codes(refused_batch)} rows {len(snapshot)}->{len(after_snapshot)}")
     verdict(
         "16th distinct product batch, all-or-nothing, idempotent replay",
         "one product over its unassigned stock refuses the whole batch; no partial write of the valid 15",
@@ -4599,6 +4606,7 @@ def _limits_probes(
         },
     )
     positions_after = _positions(alex, uc2_id)
+    print(f"[limits] G-over codes={_codes(over_g)}")
     alloc_g = api.gql(
         alex,
         stage3.STAGE_THREE_DOCUMENTS["eventInventoryAllocations"],
