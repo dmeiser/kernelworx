@@ -5614,7 +5614,8 @@ def _limits_probes(
     verdict(
         "the widest multi-product sale batches stand ACTIVE through approval at exactly the money ceiling; the board's plan then grows to the 90-action finalization budget, and the first product past it is refused pre-write with replay witness",
         "the same key re-answers the same refusal; no marker of a committed write exists - the event version and the allocation rows are unmoved on both sides of the refusal and its replay",
-        f"same codes={','.join(_codes(grow_refusal))}; rows unmoved; version {version_pre_grow}->{version_post_grow}",
+        f"same codes={','.join(_codes(grow_refusal))}; rows unmoved; version unmoved",
+        f"replay codes={','.join(_codes(replay_grow)) or 'W'}; rows {len(rows_pre_grow)}->{len(rows_post_grow)} ({sorted(rows_pre_grow ^ rows_post_grow)[:3]}); version {version_pre_grow}->{version_post_grow}",
         _codes(replay_grow) == _codes(grow_refusal)
         and rows_post_grow == rows_pre_grow
         and version_post_grow == version_pre_grow,
@@ -6296,7 +6297,8 @@ def _preflight_probes(
     verdict(
         "a refused oversized plan commits nothing: the same key answers the same refusal",
         "the same key re-answers the same refusal; no marker of a committed write exists — the event version and the allocation rows are unmoved on both sides of the refusal and its replay",
-        f"same codes={','.join(_codes(big))}; rows=0; event version {version_before_big}->{version_after_replay}",
+        f"same codes={','.join(_codes(big))}; rows=0; event version unmoved",
+        f"replay codes={','.join(_codes(replay_big)) or 'W'}; rows={len(alloc_h)}; event version {version_before_big}->{version_after_replay}",
         _codes(replay_big) == _codes(big) and len(alloc_h) == 0 and version_after_replay == version_before_big,
     )
 
