@@ -5071,7 +5071,7 @@ def _preflight_probes(
     alloc_h = api.gql(
         alex,
         stage3.STAGE_THREE_DOCUMENTS["eventInventoryAllocations"],
-        {"unitCampaignId": uc3_id, "showAndSellId": event_h, "page": {"limit": 200}},
+        {"unitCampaignId": uc3_id, "showAndSellId": event_h, "page": {"limit": 100}},
     )["eventInventoryAllocations"]["items"]
     info_big = json.dumps(big)[:300]
     refused_big = not _won(big) and bool(_codes(big))
@@ -5103,7 +5103,7 @@ def _preflight_probes(
         alloc_h = api.gql(
             alex,
             stage3.STAGE_THREE_DOCUMENTS["eventInventoryAllocations"],
-            {"unitCampaignId": uc3_id, "showAndSellId": event_h, "page": {"limit": 200}},
+            {"unitCampaignId": uc3_id, "showAndSellId": event_h, "page": {"limit": 100}},
         )["eventInventoryAllocations"]["items"]
         verdict(
             "excess split into independently atomic assignments lands every row",
@@ -5124,7 +5124,7 @@ def _preflight_probes(
         alloc_h = api.gql(
             alex,
             stage3.STAGE_THREE_DOCUMENTS["eventInventoryAllocations"],
-            {"unitCampaignId": uc3_id, "showAndSellId": event_h, "page": {"limit": 200}},
+            {"unitCampaignId": uc3_id, "showAndSellId": event_h, "page": {"limit": 100}},
         )["eventInventoryAllocations"]["items"]
         verdict(
             "91-product assignment: refused pre-write with zero partials, or accepted whole",
@@ -5151,7 +5151,7 @@ def _preflight_probes(
     alloc_h = api.gql(
         alex,
         stage3.STAGE_THREE_DOCUMENTS["eventInventoryAllocations"],
-        {"unitCampaignId": uc3_id, "showAndSellId": event_h, "page": {"limit": 200}},
+        {"unitCampaignId": uc3_id, "showAndSellId": event_h, "page": {"limit": 100}},
     )["eventInventoryAllocations"]["items"]
     positions_after = _positions(alex, uc3_id)
     final_codes = _codes(final_big)
