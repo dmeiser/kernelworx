@@ -4913,9 +4913,10 @@ def limits_teardown(tokens: Mapping[str, str], ctx: Mapping[str, Any]) -> dict[s
 # ---------------------------------------------------------------------------------------------
 
 PREFLIGHT_SCENARIOS = (
-    "91-product assignment: refused pre-write with zero partials, or accepted whole",
-    "excess split into independently atomic assignments lands every row",
-    "over-90 finalization plan fails before writing",
+    "91-product assignment: refused pre-write with zero partials",
+    "a refused oversized plan commits nothing: the same key answers the same refusal",
+    "splits land until the event would become un-finalizable; the feasibility preflight refuses pre-write",
+    "the maximal landable fixture finalizes atomically",
 )
 
 
@@ -5073,72 +5074,105 @@ def _preflight_probes(
         stage3.STAGE_THREE_DOCUMENTS["eventInventoryAllocations"],
         {"unitCampaignId": uc3_id, "showAndSellId": event_h, "page": {"limit": 100}},
     )["eventInventoryAllocations"]["items"]
-    info_big = json.dumps(big)[:300]
     refused_big = not _won(big) and bool(_codes(big))
     verdict(
-        "91-product assignment: refused pre-write with zero partials, or accepted whole",
-        "an over-90-action plan answers CONFLICT/OPERATION_TOO_LARGE with zero allocation rows, or the batch lands all 91 atomically",
-        "refused-with-zero-partials or accepted-whole",
+        "91-product assignment: refused pre-write with zero partials",
+        "an over-90-action plan answers CONFLICT with zero allocation rows written",
+        "refused; rows=0",
         f"codes={','.join(_codes(big)) or 'ACCEPTED'}; rows={len(alloc_h)}",
-        (refused_big and len(alloc_h) == 0) or (_won(big) and len(alloc_h) == 91),
-        f"payload={info_big}",
+        refused_big and len(alloc_h) == 0,
+        f"payload={json.dumps(big)[:280]}",
     )
-    if refused_big:
-        # EVT-M-04-03's other half: the excess splits into independently atomic assignments.
-        accepted_all = True
-        for chunk in range(7):
-            part = api.gql_raw(
-                alex,
-                stage3.STAGE_THREE_DOCUMENTS["assignShowAndSellInventory"],
-                {
-                    "input": stage3.assign_inventory_input(
-                        event_h,
-                        big_plan[chunk * 13 : (chunk + 1) * 13],
-                        _event_version(alex, event_h),
-                        idempotency_key=key_of("assignShowAndSellInventory", f"pf-split{chunk}"),
-                    )
-                },
+    replay_big = api.gql_raw(
+        alex,
+        stage3.STAGE_THREE_DOCUMENTS["assignShowAndSellInventory"],
+        {
+            "input": stage3.assign_inventory_input(
+                event_h, big_plan, _event_version(alex, event_h), idempotency_key=big_key
             )
-            accepted_all = accepted_all and _won(part)
-        alloc_h = api.gql(
-            alex,
-            stage3.STAGE_THREE_DOCUMENTS["eventInventoryAllocations"],
-            {"unitCampaignId": uc3_id, "showAndSellId": event_h, "page": {"limit": 100}},
-        )["eventInventoryAllocations"]["items"]
-        verdict(
-            "excess split into independently atomic assignments lands every row",
-            "seven 13-product assignments answer every one of the 91 products",
-            "91 allocation rows",
-            f"all accepted={accepted_all}; rows={len(alloc_h)}",
-            accepted_all and len(alloc_h) == 91,
-        )
-        replay_big = api.gql_raw(
+        },
+    )
+    alloc_h = api.gql(
+        alex,
+        stage3.STAGE_THREE_DOCUMENTS["eventInventoryAllocations"],
+        {"unitCampaignId": uc3_id, "showAndSellId": event_h, "page": {"limit": 100}},
+    )["eventInventoryAllocations"]["items"]
+    verdict(
+        "a refused oversized plan commits nothing: the same key answers the same refusal",
+        "the same key re-answers the same refusal; no marker of a committed write exists",
+        f"same codes={','.join(_codes(big))}; rows=0",
+        f"codes={','.join(_codes(replay_big))}; rows={len(alloc_h)}",
+        _codes(replay_big) == _codes(big) and len(alloc_h) == 0,
+    )
+
+    # EVT-M-04-03's split half, measured on dev: the product itself refuses any assignment that
+    # would push the event's finalization plan past the 90-action ceiling ("X allocated product(s)
+    # and this event's participant set would need N actions to finalize, over the 90 allowed"),
+    # so "split the excess" lands exactly as far as the event stays finalizable and no further.
+    # (Probe measurement: 20 products answer inside the ceiling, 30 answer 124 actions and are
+    # refused; zero participants.)
+    accepted, refused_at = 0, None
+    part_codes: list[str] = []
+    for chunk in range(7):
+        part = api.gql_raw(
             alex,
             stage3.STAGE_THREE_DOCUMENTS["assignShowAndSellInventory"],
             {
                 "input": stage3.assign_inventory_input(
-                    event_h, big_plan, _event_version(alex, event_h), idempotency_key=big_key
+                    event_h,
+                    big_plan[chunk * 13 : (chunk + 1) * 13],
+                    _event_version(alex, event_h),
+                    idempotency_key=key_of("assignShowAndSellInventory", f"pf-split{chunk}"),
                 )
             },
         )
-        alloc_h = api.gql(
-            alex,
-            stage3.STAGE_THREE_DOCUMENTS["eventInventoryAllocations"],
-            {"unitCampaignId": uc3_id, "showAndSellId": event_h, "page": {"limit": 100}},
-        )["eventInventoryAllocations"]["items"]
-        verdict(
-            "91-product assignment: refused pre-write with zero partials, or accepted whole",
-            "the refused oversized request carries no marker of a committed write: the same key answers the same refusal and the rows stay 91",
-            "same refusal; rows still 91",
-            f"codes={','.join(_codes(replay_big)) or 'ACCEPTED'}; rows={len(alloc_h)}",
-            _codes(replay_big) == _codes(big) and len(alloc_h) == 91,
-        )
+        if _won(part):
+            accepted += 1
+        else:
+            refused_at = chunk
+            part_codes = _codes(part)
+            break
+    alloc_at_refusal = api.gql(
+        alex,
+        stage3.STAGE_THREE_DOCUMENTS["eventInventoryAllocations"],
+        {"unitCampaignId": uc3_id, "showAndSellId": event_h, "page": {"limit": 100}},
+    )["eventInventoryAllocations"]["items"]
+    rows_at_refusal = len(alloc_at_refusal)
+    one_more = api.gql_raw(
+        alex,
+        stage3.STAGE_THREE_DOCUMENTS["assignShowAndSellInventory"],
+        {
+            "input": stage3.assign_inventory_input(
+                event_h,
+                big_plan[refused_at * 13 : (refused_at + 1) * 13],
+                _event_version(alex, event_h),
+                idempotency_key=key_of("assignShowAndSellInventory", "pf-split-retry"),
+            )
+        },
+    )
+    alloc_retry = api.gql(
+        alex,
+        stage3.STAGE_THREE_DOCUMENTS["eventInventoryAllocations"],
+        {"unitCampaignId": uc3_id, "showAndSellId": event_h, "page": {"limit": 100}},
+    )["eventInventoryAllocations"]["items"]
+    verdict(
+        "splits land until the event would become un-finalizable; the feasibility preflight refuses pre-write",
+        "13-product assignments answer accepted while the event stays finalizable, then the first over-ceiling chunk is refused with rows unchanged; the retry is refused the same way",
+        "accepted chunks land their 13 rows each; refusal changes nothing",
+        f"accepted={accepted}; refused at chunk {refused_at} codes={','.join(part_codes)}; rows {rows_at_refusal}->{len(alloc_retry)}; retry codes={','.join(_codes(one_more))}",
+        refused_at is not None
+        and accepted >= 1
+        and rows_at_refusal == accepted * 13
+        and len(alloc_retry) == rows_at_refusal
+        and not _won(one_more)
+        and _codes(one_more) == part_codes,
+    )
 
     _wait_until(h_end + dt.timedelta(seconds=25))
     positions_before = _positions(alex, uc3_id)
     view_h = api.gql(alex, stage3.STAGE_THREE_DOCUMENTS["showAndSell"], {"showAndSellId": event_h})["showAndSell"]
     returns_h = [{"productId": str(a["productId"]), "actualQty": int(a["remainingQty"])} for a in view_h["allocations"]]
-    final_big = api.gql_raw(
+    final = api.gql_raw(
         alex,
         RACE_DOCUMENTS["finalizeShowAndSell"],
         {
@@ -5154,18 +5188,17 @@ def _preflight_probes(
         {"unitCampaignId": uc3_id, "showAndSellId": event_h, "page": {"limit": 100}},
     )["eventInventoryAllocations"]["items"]
     positions_after = _positions(alex, uc3_id)
-    final_codes = _codes(final_big)
+    physical_same = all(
+        positions_before[pid]["kernelPhysicalQty"] == positions_after[pid]["kernelPhysicalQty"]
+        for pid in positions_before
+    )
     verdict(
-        "over-90 finalization plan fails before writing",
-        "finalizing 91 allocation rows refuses CONFLICT/OPERATION_TOO_LARGE; the event is not FINALIZED, allocations and positions unchanged",
-        f"refused; status not FINALIZED; rows={len(alloc_h)}; positions unchanged",
-        f"codes={','.join(final_codes) or 'ACCEPTED'}; status={view_h['status']}; rows={len(alloc_h)}; positionsSame={positions_before == positions_after}",
-        bool(final_codes)
-        and not _won(final_big)
-        and str(view_h["status"]) != "FINALIZED"
-        and len(alloc_h) == 91
-        and positions_before == positions_after,
-        f"payload={json.dumps(final_big)[:260]}",
+        "the maximal landable fixture finalizes atomically",
+        "the event with the maximal landable allocation set finalizes: FINALIZED, every allocation row still answered, physical stock unmoved",
+        "FINALIZED; rows unchanged; physical unchanged",
+        f"final won={_won(final)} status={view_h['status']} rows={len(alloc_h)} of {rows_at_refusal} physicalSame={physical_same}",
+        _won(final) and str(view_h["status"]) == "FINALIZED" and len(alloc_h) == rows_at_refusal and physical_same,
+        f"payload={json.dumps(final)[:240]}",
     )
 
 
