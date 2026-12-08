@@ -5,7 +5,7 @@ stack, so the properties that matter are pinned here against a stubbed boto3
 client (no AWS access, no real pool):
 
 * ``up`` is idempotent — an existing user is refreshed, not re-created, and a
-  pool that already holds the fixture ends with exactly four identities.
+  pool that already holds the fixture ends with exactly the fixture identities.
 * The ``show-sell-preview`` shape is re-asserted on every ``up``: admin, admin2
   and scout go in, ``outside`` stays out. The join step of the Stage 1 journey
   needs the scout in the group, and the closed half of the gate needs exactly
@@ -251,7 +251,7 @@ def test_up_is_idempotent_when_the_users_already_exist(mod: ModuleType, tmp_path
         assert c.calls.count(f"create-duplicate:{mail}") == 1, "the refresh path must be taken"
         assert c.calls.count(f"set-password:{mail}") == 1
     assert "refreshed" in out.getvalue()
-    assert len(c.users) == len(mod.IDENTS), "re-running up must not add a fifth identity"
+    assert len(c.users) == len(mod.IDENTS), "re-running up must not add an extra identity"
     # Membership is re-asserted in both directions: a scout that drifted out is
     # put back (the journey's join step needs it), and outside is asserted out so
     # the closed half of the gate always has an identity to prove it with.
@@ -874,7 +874,7 @@ def test_sweep_reports_every_lane_token_match_and_deletes_only_its_own(mod: Modu
 def test_a_guard_needs_its_exact_campaign_identity(mod: ModuleType) -> None:
     """A profile token selects a person, not a Campaign, and one person holds a guard per Campaign.
 
-    All four fixture identities are shared by every lane, so a profile token says which Scout this is
+    All fixture identities are shared by every lane, so a profile token says which Scout this is
     and nothing about which of that Scout's Campaigns is joined: a profile-only prior-lane sweep would
     have deleted the guard of a Campaign another lane is still using.  ``build_membership_guard_item``
     writes one ``SCOUT_CAMPAIGN#<campaignId>/MEMBERSHIP_GUARD`` row per Scout Campaign, so the exact

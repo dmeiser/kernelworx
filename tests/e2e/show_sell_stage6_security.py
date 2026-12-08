@@ -326,14 +326,6 @@ def gql_api_key(api_key: str, document: str, variables: Mapping[str, Any]) -> di
 # ---------------------------------------------------------------------------------------------
 
 
-def _key_of(ctx: Mapping[str, Any], path: str) -> Any:
-    """One recorded id from the slice context by dotted path."""
-    value: Any = ctx
-    for part in path.split("."):
-        value = value[part]
-    return value
-
-
 def build_slice(tokens: Mapping[str, str], ctx: dict[str, Any]) -> list[dict[str, Any]]:
     """Build one attempt-unique vertical slice through the shipped GraphQL surface.
 
@@ -343,7 +335,7 @@ def build_slice(tokens: Mapping[str, str], ctx: dict[str, Any]) -> list[dict[str
     borrowed record.
 
     Returns:
-        ``(ctx, u01_rows)`` — the slice ids/versions the probes name, and the authorized-call rows.
+        ``u01_rows`` — the authorized-call rows; the slice ids/versions are recorded into ``ctx``.
     """
     alex, casey, morgan, riley = (tokens[p] for p in ("alex", "casey", "morgan", "riley"))
     data_id = new_data_id(LANE_PREFIX)
@@ -696,9 +688,6 @@ def build_slice(tokens: Mapping[str, str], ctx: dict[str, Any]) -> list[dict[str
         "unitCampaignId": outsider_campaign["unitCampaignId"],
         "showAndSellId": str(outsider_event["showAndSellId"]),
     }
-    ctx["outsiderJoinCodes"] = [
-        join_code_of(riley, str(outsider_unit["unitId"]), str(outsider_campaign["unitCampaignId"]))
-    ]
     ok("AUTH-BUILD", "outsider unit/campaign/event", "riley", str(outsider_event["showAndSellId"]))
     api.gql(
         alex,
@@ -891,7 +880,21 @@ def snapshot(admin: str, ctx: Mapping[str, Any]) -> dict[str, Any]:
     fulfillments = api.gql(
         admin, stage2.STAGE_TWO_DOCUMENTS["orderFulfillments"], {"orderId": ctx["order"]["orderId"]}
     )["orderFulfillments"]["items"]
+    campaigns = api.gql(admin, stage2.STAGE_TWO_SUPPORT_DOCUMENTS["unitCampaigns"], {"unitId": ctx["unitId"]})[
+        "unitCampaigns"
+    ]["items"]
+    events_list = api.gql(
+        admin,
+        stage3.STAGE_THREE_DOCUMENTS["showAndSells"],
+        {"unitCampaignId": ctx["unitCampaignId"], "page": {"limit": 50}},
+    )["showAndSells"]["items"]
     return {
+        "unitCampaigns": sorted(
+            (str(c.get("unitCampaignId")), str(c.get("campaignName")), int(c.get("version") or 0)) for c in campaigns
+        ),
+        "events": sorted(
+            (str(e.get("showAndSellId")), str(e.get("status")), int(e.get("version") or 0)) for e in events_list
+        ),
         "unitVersion": unit_version_of(admin, ctx["unitId"]),
         "campaignVersion": _campaign_version(admin, ctx["unitId"], ctx["unitCampaignId"]),
         "event": {k: event.get(k) for k in ("status", "version")},
@@ -902,6 +905,9 @@ def snapshot(admin: str, ctx: Mapping[str, Any]) -> dict[str, Any]:
                 int(p.get("sellableKernelQty") or 0),
                 int(p.get("withScoutQty") or 0),
                 int(p.get("assignedOpenQty") or 0),
+                int(p.get("councilOnOrderQty") or 0),
+                int(p.get("unassignedKernelQty") or 0),
+                int(p.get("soldInPossessionQty") or 0),
             )
             for p in positions
         ),
@@ -959,9 +965,6 @@ def build_probe_specs(ctx: dict[str, Any]) -> list[dict[str, Any]]:
 
     def key(operation: str, actor: str) -> dict[str, Any]:
         return _key(stage3.idempotency_key_for(operation, data_id, f"deny-{actor}"))
-
-    def mut(operation: str, base: Mapping[str, Any]) -> Callable[[str], dict[str, Any]]:
-        return lambda actor: {"input": {**base, **key(operation, actor)}}
 
     ev_version = int(
         api.gql(alex_token(ctx), stage3.STAGE_THREE_DOCUMENTS["showAndSell"], {"showAndSellId": event})["showAndSell"][
@@ -1159,6 +1162,67 @@ def build_probe_specs(ctx: dict[str, Any]) -> list[dict[str, Any]]:
         DOCUMENTS["createUnitInvite"],
         lambda a: {"input": {"unitId": unit, **key("createUnitInvite", a)}},
         lambda a: {"input": {"unitId": outsider["unitId"], **key("createUnitInvite", f"{a}-x")}},
+    )
+    pm_version = int(
+        next(
+            str(m_.get("version") or 1)
+            for m_ in api.gql(alex_token(ctx), DOCUMENTS["unitPaymentMethods"], {"unitId": unit})["unitPaymentMethods"]
+            if str(m_.get("paymentMethodId")) == str(ctx["paymentMethodId"])
+        )
+    )
+    m(
+        "createUnitPaymentMethod",
+        DOCUMENTS["createUnitPaymentMethod"],
+        lambda a: {"input": {"unitId": unit, "displayName": f"denied pm {a}", **key("createUnitPaymentMethod", a)}},
+        lambda a: {
+            "input": {
+                "unitId": str(outsider["unitId"]),
+                "displayName": f"denied pm {a}-x",
+                **key("createUnitPaymentMethod", f"{a}-x"),
+            }
+        },
+    )
+    m(
+        "updateUnitPaymentMethod",
+        DOCUMENTS["updateUnitPaymentMethod"],
+        lambda a: {
+            "input": {
+                "unitId": unit,
+                "paymentMethodId": str(ctx["paymentMethodId"]),
+                "displayName": "denied renamed",
+                "version": {"expectedVersion": pm_version},
+                **key("updateUnitPaymentMethod", a),
+            }
+        },
+        lambda a: {
+            "input": {
+                "unitId": str(outsider["unitId"]),
+                "paymentMethodId": str(ctx["paymentMethodId"]),
+                "displayName": "denied renamed",
+                "version": {"expectedVersion": 1},
+                **key("updateUnitPaymentMethod", f"{a}-x"),
+            }
+        },
+    )
+    m(
+        "deactivateUnitPaymentMethod",
+        DOCUMENTS["deactivateUnitPaymentMethod"],
+        lambda a: {
+            "input": {
+                "unitId": unit,
+                "paymentMethodId": str(ctx["paymentMethodId"]),
+                "version": {"expectedVersion": pm_version},
+                **key("deactivateUnitPaymentMethod", a),
+            }
+        },
+        lambda a: {
+            "input": {
+                "unitId": str(outsider["unitId"]),
+                "paymentMethodId": str(ctx["paymentMethodId"]),
+                "version": {"expectedVersion": 1},
+                **key("deactivateUnitPaymentMethod", f"{a}-x"),
+            }
+        },
     )
     m(
         "revokeUnitInvite",
@@ -1587,6 +1651,36 @@ def run_probe(spec: Mapping[str, Any], actor: str, tokens: Mapping[str, str], ap
 # ---------------------------------------------------------------------------------------------
 
 
+def _blocked_table(line: str) -> str:
+    """The table a ``BLOCKED <table>: ...`` sweep line names."""
+    parts = str(line).split()
+    return parts[1].rstrip(":") if len(parts) > 1 else ""
+
+
+def residue_census(tokens: Mapping[str, str], ctx: Mapping[str, Any]) -> dict[str, str]:
+    """What this lane leaves in each table the sweep identity cannot scan, read while the read answers.
+
+    Taken before the teardown deletes the rows these reads are keyed on (the support module's rule):
+    a BLOCKED sweep line may only be accepted as residue when the record names the product read that
+    counted the lane's rows in its place, so every teardown takes the census first.
+    """
+    from tests.e2e import show_sell_stage3_lane as lane3
+
+    campaigns = [str(ctx["unitCampaignId"])]
+    for extra in ("limitsUnitCampaignId", "preflightUnitCampaignId"):
+        if ctx.get(extra):
+            campaigns.append(str(ctx[extra]))
+    if ctx.get("outsider"):
+        campaigns.append(str(ctx["outsider"]["unitCampaignId"]))
+    scouts = [str(ctx["scoutCampaignId"])]
+    if ctx.get("membership2"):
+        scouts.append(str(ctx["membership2"]["scoutCampaignId"]))
+    if ctx.get("limitsScoutCampaign"):
+        scouts.append(str(ctx["limitsScoutCampaign"]["campaignId"]))
+    orders = [str(ctx["order"]["orderId"])] if ctx.get("orderCreated") else []
+    return stage3.stage_three_residue_census(lane3.census_transport(tokens["alex"]), campaigns, scouts, orders)
+
+
 def extra_sweep_tokens(ctx: Mapping[str, Any], tokens: Mapping[str, str]) -> list[str]:
     """Markers and rows this lane wrote beyond the stage-3 ladder :func:`sweep_tokens` already names."""
     data_id = str(ctx["dataId"])
@@ -1600,6 +1694,7 @@ def extra_sweep_tokens(ctx: Mapping[str, Any], tokens: Mapping[str, str]) -> lis
         tokens += [
             f"unit={bare(ctx['outsider']['unitId'])}",
             f"unit-campaign={bare(ctx['outsider']['unitCampaignId'])}",
+            f"show-and-sell={bare(ctx['outsider']['showAndSellId'])}",
         ]
     if ctx.get("membership2"):
         tokens.append(f"campaign={bare(ctx['membership2']['scoutCampaignId'])}")
@@ -1678,7 +1773,7 @@ def run_auth_lane(app: str, evidence: Path, keep: bool) -> dict[str, Any]:
         # refused cancellation is exactly the commitment that outlives the crash.
         try:
             print("[stage6-security] crash path: release rows:", _release_signups_direct(tokens, ctx))
-            crash_cleanup = teardown_and_sweep(tokens, ctx, [])
+            crash_cleanup = teardown_and_sweep(tokens, ctx)
             for row in crash_cleanup.get("rows") or []:
                 print(
                     f"[stage6-security] crash cleanup {row.get('result')}: {row.get('acceptance')} {row.get('summary')[:120]}"
@@ -1752,10 +1847,10 @@ def run_auth_lane(app: str, evidence: Path, keep: bool) -> dict[str, Any]:
         "notRun": list(RECORD_NOT_RUN_BASE) + ["the AUTH-P lane runs separately (--lane authp)"],
     }
     if not keep:
-        record["cleanup"] = teardown_and_sweep(tokens, ctx, rows)
+        record["cleanup"] = teardown_and_sweep(tokens, ctx)
     record["censusBefore"] = census_before
     record["censusAfter"] = census(tokens)
-    record["canaryDisturbed"] = record["censusBefore"] != record["censusAfter"]
+    record["canaryDisturbed"] = (not keep) and record["censusBefore"] != record["censusAfter"]
     evidence.mkdir(parents=True, exist_ok=True)
     (evidence / "auth.json").write_text(json.dumps(record, indent=2, default=str), encoding="utf-8")
     write_markdown(evidence / "auth.md", record)
@@ -1808,10 +1903,11 @@ def _release_signups_direct(tokens: Mapping[str, str], ctx: Mapping[str, Any]) -
     return released
 
 
-def teardown_and_sweep(tokens: Mapping[str, str], ctx: Mapping[str, Any], rows: list[dict[str, Any]]) -> dict[str, Any]:
+def teardown_and_sweep(tokens: Mapping[str, str], ctx: Mapping[str, Any]) -> dict[str, Any]:
     """Take every row this lane wrote back through the product, then the sanctioned sweep."""
     from tests.e2e import show_sell_stage3_lane as lane3
 
+    census = residue_census(tokens, ctx)
     lane = ctx["lane"]
     progress = ctx.get("progress") or {}
     data_id = str(ctx["dataId"])
@@ -1914,14 +2010,19 @@ def teardown_and_sweep(tokens: Mapping[str, str], ctx: Mapping[str, Any], rows: 
     tokens_for_sweep = sweep_tokens(lane, progress) + extra_sweep_tokens(ctx, tokens)
     code, blocked, lines = stage2.fixture_sweep(tokens_for_sweep)
     classes = lane3.classify_sweep(lines)
+    unproven = [
+        line for line in classes["blocked"] if not stage3.is_census_statement(census.get(_blocked_table(line), ""))
+    ]
     verdict = stage2.sweep_verdict(
         left=classes["left"],
         failed=classes["failed"],
         unknown=classes["unknown"],
         history=classes["history"],
         blocked=blocked,
+        unproven=unproven,
+        exit_code=code,
     )
-    return {"exitCode": code, "rows": cleanup_rows, "classes": classes, "verdict": verdict}
+    return {"exitCode": code, "rows": cleanup_rows, "classes": classes, "unproven": unproven, "verdict": verdict}
 
 
 def write_markdown(path: Path, record: Mapping[str, Any]) -> None:
@@ -2141,7 +2242,7 @@ def run_authp_lane(app: str, evidence: Path, keep: bool) -> dict[str, Any]:
             record["cleanup"] = authp_teardown(tokens, ctx)
         record["censusBefore"] = census_before
         record["censusAfter"] = census(tokens)
-        record["canaryDisturbed"] = record["censusBefore"] != record["censusAfter"]
+        record["canaryDisturbed"] = (not keep) and record["censusBefore"] != record["censusAfter"]
     except Exception:
         try:
             print("[stage6-security] crash path: release rows:", _release_signups_direct(tokens, ctx))
@@ -2594,6 +2695,7 @@ _EMAIL = {"riley": "TEST_QA_SHOW_SELL_OUTSIDE_EMAIL"}
 
 def authp_teardown(tokens: Mapping[str, str], ctx: Mapping[str, Any]) -> dict[str, Any]:
     """Take the AUTH-P lane back: collaborator rows first, then the standard slice teardown."""
+    census = residue_census(tokens, ctx)
     from tests.e2e import show_sell_stage3_lane as lane3
 
     data_id = str(ctx["dataId"])
@@ -2711,12 +2813,21 @@ def authp_teardown(tokens: Mapping[str, str], ctx: Mapping[str, Any]) -> dict[st
         "exitCode": code,
         "rows": cleanup,
         "classes": classes,
+        "unproven": [
+            line for line in classes["blocked"] if not stage3.is_census_statement(census.get(_blocked_table(line), ""))
+        ],
         "verdict": stage2.sweep_verdict(
             left=classes["left"],
             failed=classes["failed"],
             unknown=classes["unknown"],
             history=classes["history"],
             blocked=blocked,
+            unproven=[
+                line
+                for line in classes["blocked"]
+                if not stage3.is_census_statement(census.get(_blocked_table(line), ""))
+            ],
+            exit_code=code,
         ),
     }
 
@@ -2908,7 +3019,7 @@ def run_race_lane(app: str, evidence: Path, keep: bool) -> dict[str, Any]:
             record["cleanup"] = race_teardown(tokens, ctx)
         record["censusBefore"] = census_before
         record["censusAfter"] = census(tokens)
-        record["canaryDisturbed"] = record["censusBefore"] != record["censusAfter"]
+        record["canaryDisturbed"] = (not keep) and record["censusBefore"] != record["censusAfter"]
     except Exception:
         try:
             print("[stage6-security] crash path: release rows:", _release_signups_direct(tokens, ctx))
@@ -3393,12 +3504,14 @@ def _race_probes(
         ]
     )
     finalize_won, slot_won = _won(bodies_r7[0]), _won(bodies_r7[1])
+    slot_refusal = _codes(bodies_r7[1])
     verdict(
         "R7 finalization versus source changes",
         "finalizeShowAndSell vs upsertShowAndSellSlot (same event version)",
-        "exactly one winner",
-        f"finalize={'W' if finalize_won else _codes(bodies_r7[0])}, slot={'W' if slot_won else _codes(bodies_r7[1])}",
-        finalize_won != slot_won,
+        "finalize answers; the slot write refused with CONFLICT - measured: past endAt the slot leg loses on the event-state guard (require_slots_writable accepts slot writes only while SCHEDULED), before any version comparison",
+        f"finalize={'W' if finalize_won else _codes(bodies_r7[0])}, slot={','.join(slot_refusal) or 'W'}",
+        finalize_won and not slot_won and "CONFLICT" in slot_refusal,
+        "honest scope: this pair serializes on event state, not on the version token; the version-guarded source changes the finalize really contends are its own finalize-version and the late-sale probe below",
     )
     if not finalize_won:
         # The race proved the loser's write refused; the lane still owes finalize's authorized
@@ -3419,6 +3532,44 @@ def _race_probes(
         "FINALIZED",
         str(finalized["status"]),
         str(finalized["status"]) == "FINALIZED",
+    )
+    # A sale after the interval is a source change the finalized board must refuse while it is still
+    # FINALIZED - taken before the reopen, so the guard under test is the finalized event's own, not
+    # the reopened one; the saleAt is past endAt. The zero-partial-writes half rides on the allocation
+    # read, not on the error code.
+    late_sale = api.gql_raw(
+        alex,
+        RACE_DOCUMENTS["createShowAndSellSale"],
+        {
+            "input": _sale_input(
+                race_event,
+                (race_end + dt.timedelta(minutes=1)).isoformat(),
+                products[1],
+                1,
+                "Race buyer late",
+                _event_version(alex, race_event),
+                key_of("createShowAndSellSale", "race-late"),
+            )
+        },
+    )
+    allocations_late = api.gql(
+        alex,
+        stage3.STAGE_THREE_DOCUMENTS["eventInventoryAllocations"],
+        {"unitCampaignId": unit_campaign, "showAndSellId": race_event},
+    )["eventInventoryAllocations"]["items"]
+    allocation_late = next(row for row in allocations_late if str(row["productId"]) == products[1])
+    verdict(
+        "R7 finalization versus source changes",
+        "createShowAndSellSale after finalization, before any reopen",
+        "refused (finalized event refuses source changes) or draft-only; allocation row unmoved",
+        f"{','.join(_codes(late_sale)) or ('draftOnly=' + str(_winner_data(late_sale).get('createShowAndSellSale', {}).get('draftOnly')))}; sold={allocation_late['soldQty']}",
+        (
+            (not _won(late_sale) and bool(_codes(late_sale)))
+            or bool(_winner_data(late_sale).get("createShowAndSellSale", {}).get("draftOnly"))
+        )
+        and int(allocation_late["soldQty"]) == 2
+        and int(allocation_late["remainingQty"]) == 0,
+        f"soldQty {allocation_late['soldQty']} against assignedQty {allocation_late['assignedQty']} (the sale changed nothing)",
     )
     if str(finalized["status"]) == "FINALIZED":
         reopened = api.gql(
@@ -3444,39 +3595,6 @@ def _race_probes(
                 "detail": race_event,
             }
         )
-
-    # A sale after the interval is a source change the finalized board must also refuse; the
-    # zero-partial-writes half rides on the allocation read, not on the error code.
-    late_sale = api.gql_raw(
-        alex,
-        RACE_DOCUMENTS["createShowAndSellSale"],
-        {
-            "input": _sale_input(
-                race_event,
-                (race_start + dt.timedelta(minutes=2)).isoformat(),
-                products[1],
-                1,
-                "Race buyer late",
-                _event_version(alex, race_event),
-                key_of("createShowAndSellSale", "race-late"),
-            )
-        },
-    )
-    allocations_late = api.gql(
-        alex,
-        stage3.STAGE_THREE_DOCUMENTS["eventInventoryAllocations"],
-        {"unitCampaignId": unit_campaign, "showAndSellId": race_event},
-    )["eventInventoryAllocations"]["items"]
-    allocation_late = next(row for row in allocations_late if str(row["productId"]) == products[1])
-    verdict(
-        "R7 finalization versus source changes",
-        "createShowAndSellSale after finalization",
-        "refused or draft-only; allocation row unmoved",
-        f"{','.join(_codes(late_sale)) or ('draftOnly=' + str(_winner_data(late_sale).get('createShowAndSellSale', {}).get('draftOnly')))}; sold={allocation_late['soldQty']}",
-        (not _won(late_sale) or bool(_winner_data(late_sale).get("createShowAndSellSale", {}).get("draftOnly")))
-        and int(allocation_late["soldQty"]) == 2
-        and int(allocation_late["remainingQty"]) == 0,
-    )
 
     # ---- R3: membership removal versus signup -------------------------------------------------
     slot_open = str(ctx["progress"]["slots"][1]["slotId"])
@@ -3530,12 +3648,13 @@ def _race_probes(
         "removeUnitCampaignMembership vs signupScoutForShowAndSellSlot (same roster row)",
         "never both refused; at most one ACTIVE signup for the removed Scout",
         f"remove={'W' if remove_won else _codes(bodies_r3[0])}, signup={'W' if signup_won else _codes(bodies_r3[1])}, {blake_rows} ACTIVE rows",
-        not (not remove_won and not signup_won) and blake_rows <= 1,
+        remove_won != signup_won and blake_rows <= 1,
     )
 
 
 def race_teardown(tokens: Mapping[str, str], ctx: Mapping[str, Any]) -> dict[str, Any]:
     """Take the race lane back: race-day rows first, then the standard slice teardown."""
+    census = residue_census(tokens, ctx)
     from tests.e2e import show_sell_stage3_lane as lane3
 
     data_id = str(ctx["dataId"])
@@ -3675,12 +3794,21 @@ def race_teardown(tokens: Mapping[str, str], ctx: Mapping[str, Any]) -> dict[str
         "exitCode": code,
         "rows": cleanup,
         "classes": classes,
+        "unproven": [
+            line for line in classes["blocked"] if not stage3.is_census_statement(census.get(_blocked_table(line), ""))
+        ],
         "verdict": stage2.sweep_verdict(
             left=classes["left"],
             failed=classes["failed"],
             unknown=classes["unknown"],
             history=classes["history"],
             blocked=blocked,
+            unproven=[
+                line
+                for line in classes["blocked"]
+                if not stage3.is_census_statement(census.get(_blocked_table(line), ""))
+            ],
+            exit_code=code,
         ),
     }
 
@@ -3740,7 +3868,7 @@ def run_idemp_lane(app: str, evidence: Path, keep: bool) -> dict[str, Any]:
             record["cleanup"] = race_teardown(tokens, ctx)
         record["censusBefore"] = census_before
         record["censusAfter"] = census(tokens)
-        record["canaryDisturbed"] = record["censusBefore"] != record["censusAfter"]
+        record["canaryDisturbed"] = (not keep) and record["censusBefore"] != record["censusAfter"]
     except Exception:
         try:
             print("[stage6-security] crash path: release rows:", _release_signups_direct(tokens, ctx))
@@ -4220,7 +4348,7 @@ def run_limits_lane(app: str, evidence: Path, keep: bool) -> dict[str, Any]:
             record["cleanup"] = limits_teardown(tokens, ctx)
         record["censusBefore"] = census_before
         record["censusAfter"] = census(tokens)
-        record["canaryDisturbed"] = record["censusBefore"] != record["censusAfter"]
+        record["canaryDisturbed"] = (not keep) and record["censusBefore"] != record["censusAfter"]
     except Exception:
         try:
             print("[stage6-security] crash path: release rows:", _release_signups_direct(tokens, ctx))
@@ -4414,7 +4542,9 @@ def _limits_probes(
         ]["items"]
         if str(r.get("unitCampaignId")) == uc2_id
     )
-    blake_profile = str((ctx.get("membership2") or {}).get("profileId") or api.my_profiles(morgan)[1]["profileId"])
+    blake_profile = str((ctx.get("membership2") or {}).get("profileId") or "")
+    if not blake_profile:
+        raise AssertionError("the Scout identity owns no second profile: the limits lane needs a second Kernel")
     sc3 = api.gql(
         morgan,
         DOCUMENTS["createScoutCampaign"],
@@ -4714,6 +4844,7 @@ def _limits_probes(
 def limits_teardown(tokens: Mapping[str, str], ctx: Mapping[str, Any]) -> dict[str, Any]:
     """Take the limits lane back: maximal fixtures cancelled, the extra Unit Campaign and catalog
     deleted, then the standard slice teardown and one sweep over every token this lane minted."""
+    census = residue_census(tokens, ctx)
     from tests.e2e import show_sell_stage3_lane as lane3
 
     data_id = str(ctx["dataId"])
@@ -4828,8 +4959,6 @@ def limits_teardown(tokens: Mapping[str, str], ctx: Mapping[str, Any]) -> dict[s
                 ),
             )
         )
-    if limits_uc and sc3:
-        pass  # the campaign token below names the join guard
     cleanup.extend(lane3.teardown(tokens["alex"], tokens["morgan"], ctx["lane"], ctx.get("progress") or {}))
     membership2 = ctx.get("membership2") or {}
     blake_campaign = str(membership2.get("campaignId") or "")
@@ -4897,12 +5026,21 @@ def limits_teardown(tokens: Mapping[str, str], ctx: Mapping[str, Any]) -> dict[s
         "exitCode": code,
         "rows": cleanup,
         "classes": classes,
+        "unproven": [
+            line for line in classes["blocked"] if not stage3.is_census_statement(census.get(_blocked_table(line), ""))
+        ],
         "verdict": stage2.sweep_verdict(
             left=classes["left"],
             failed=classes["failed"],
             unknown=classes["unknown"],
             history=classes["history"],
             blocked=blocked,
+            unproven=[
+                line
+                for line in classes["blocked"]
+                if not stage3.is_census_statement(census.get(_blocked_table(line), ""))
+            ],
+            exit_code=code,
         ),
     }
 
@@ -4968,7 +5106,7 @@ def run_preflight_lane(app: str, evidence: Path, keep: bool) -> dict[str, Any]:
             record["cleanup"] = preflight_teardown(tokens, ctx)
         record["censusBefore"] = census_before
         record["censusAfter"] = census(tokens)
-        record["canaryDisturbed"] = record["censusBefore"] != record["censusAfter"]
+        record["canaryDisturbed"] = (not keep) and record["censusBefore"] != record["censusAfter"]
     except Exception:
         try:
             print("[stage6-security] crash path: release rows:", _release_signups_direct(tokens, ctx))
@@ -5138,35 +5276,44 @@ def _preflight_probes(
         {"unitCampaignId": uc3_id, "showAndSellId": event_h, "page": {"limit": 100}},
     )["eventInventoryAllocations"]["items"]
     rows_at_refusal = len(alloc_at_refusal)
-    one_more = api.gql_raw(
-        alex,
-        stage3.STAGE_THREE_DOCUMENTS["assignShowAndSellInventory"],
-        {
-            "input": stage3.assign_inventory_input(
-                event_h,
-                big_plan[refused_at * 13 : (refused_at + 1) * 13],
-                _event_version(alex, event_h),
-                idempotency_key=key_of("assignShowAndSellInventory", "pf-split-retry"),
-            )
-        },
-    )
-    alloc_retry = api.gql(
-        alex,
-        stage3.STAGE_THREE_DOCUMENTS["eventInventoryAllocations"],
-        {"unitCampaignId": uc3_id, "showAndSellId": event_h, "page": {"limit": 100}},
-    )["eventInventoryAllocations"]["items"]
-    verdict(
-        "splits land until the event would become un-finalizable; the feasibility preflight refuses pre-write",
-        "13-product assignments answer accepted while the event stays finalizable, then the first over-ceiling chunk is refused with rows unchanged; the retry is refused the same way",
-        "accepted chunks land their 13 rows each; refusal changes nothing",
-        f"accepted={accepted}; refused at chunk {refused_at} codes={','.join(part_codes)}; rows {rows_at_refusal}->{len(alloc_retry)}; retry codes={','.join(_codes(one_more))}",
-        refused_at is not None
-        and accepted >= 1
-        and rows_at_refusal == accepted * 13
-        and len(alloc_retry) == rows_at_refusal
-        and not _won(one_more)
-        and _codes(one_more) == part_codes,
-    )
+    if refused_at is None:
+        verdict(
+            "splits land until the event would become un-finalizable; the feasibility preflight refuses pre-write",
+            "the ceiling must refuse some 13-product chunk once the event stops being finalizable",
+            "at least one refusal inside seven chunks",
+            f"all 7 chunks answered accepted ({accepted} landed)",
+            False,
+            "the ceiling moved or the plan accounting changed: re-measure the feasibility rule before asserting it",
+        )
+    else:
+        one_more = api.gql_raw(
+            alex,
+            stage3.STAGE_THREE_DOCUMENTS["assignShowAndSellInventory"],
+            {
+                "input": stage3.assign_inventory_input(
+                    event_h,
+                    big_plan[refused_at * 13 : (refused_at + 1) * 13],
+                    _event_version(alex, event_h),
+                    idempotency_key=key_of("assignShowAndSellInventory", "pf-split-retry"),
+                )
+            },
+        )
+        alloc_retry = api.gql(
+            alex,
+            stage3.STAGE_THREE_DOCUMENTS["eventInventoryAllocations"],
+            {"unitCampaignId": uc3_id, "showAndSellId": event_h, "page": {"limit": 100}},
+        )["eventInventoryAllocations"]["items"]
+        verdict(
+            "splits land until the event would become un-finalizable; the feasibility preflight refuses pre-write",
+            "13-product assignments answer accepted while the event stays finalizable, then the first over-ceiling chunk is refused with rows unchanged; the retry is refused the same way",
+            "accepted chunks land their 13 rows each; refusal changes nothing",
+            f"accepted={accepted}; refused at chunk {refused_at} codes={','.join(part_codes)}; rows {rows_at_refusal}->{len(alloc_retry)}; retry codes={','.join(_codes(one_more))}",
+            accepted >= 1
+            and rows_at_refusal == accepted * 13
+            and len(alloc_retry) == rows_at_refusal
+            and not _won(one_more)
+            and _codes(one_more) == part_codes,
+        )
 
     _wait_until(h_end + dt.timedelta(seconds=25))
     positions_before = _positions(alex, uc3_id)
@@ -5205,6 +5352,7 @@ def _preflight_probes(
 def preflight_teardown(tokens: Mapping[str, str], ctx: Mapping[str, Any]) -> dict[str, Any]:
     """Cancel the 91-product event, delete the 91-product catalog, run the standard slice teardown,
     then one sweep naming every token the lane minted."""
+    census = residue_census(tokens, ctx)
     from tests.e2e import show_sell_stage3_lane as lane3
 
     data_id = str(ctx["dataId"])
@@ -5332,12 +5480,21 @@ def preflight_teardown(tokens: Mapping[str, str], ctx: Mapping[str, Any]) -> dic
         "exitCode": code,
         "rows": cleanup,
         "classes": classes,
+        "unproven": [
+            line for line in classes["blocked"] if not stage3.is_census_statement(census.get(_blocked_table(line), ""))
+        ],
         "verdict": stage2.sweep_verdict(
             left=classes["left"],
             failed=classes["failed"],
             unknown=classes["unknown"],
             history=classes["history"],
             blocked=blocked,
+            unproven=[
+                line
+                for line in classes["blocked"]
+                if not stage3.is_census_statement(census.get(_blocked_table(line), ""))
+            ],
+            exit_code=code,
         ),
     }
 

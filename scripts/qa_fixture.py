@@ -2,7 +2,7 @@
 """Show & Sell QA fixture identities on the dev stack — one script, up and down.
 
     uv run python scripts/qa_fixture.py status        # pool state, no writes
-    uv run python scripts/qa_fixture.py up            # create/refresh the four identities
+    uv run python scripts/qa_fixture.py up            # create/refresh the fixture identities
     uv run python scripts/qa_fixture.py down          # delete them and sweep their rows
     uv run python scripts/qa_fixture.py down --yes    # ...without the confirmation prompt
     uv run python scripts/qa_fixture.py sweep \
@@ -15,7 +15,7 @@ Why this exists
 Every acceptance check on the Show & Sell wave that is worth anything needs a
 *signed-in* user on https://dev.kernelworx.app, and the pipeline has no way to
 produce one: the dev pool is Cognito, sign-up sends mail, and no lane holds an
-inbox. These four identities answer that with an admin-created account whose
+inbox. These fixture identities answer that with an admin-created account whose
 password is set directly, so QA can log in and run the journey itself instead
 of auditing somebody else's screenshots.
 
@@ -292,7 +292,7 @@ def render_status(c: Any, out: TextIO) -> None:
 
 
 def apply_up(c: Any, out: TextIO, secrets_file: str = SECRETS_FILE) -> dict[str, str]:
-    """Create or refresh the four identities; idempotent when they exist."""
+    """Create or refresh the fixture identities; idempotent when they exist."""
     values: dict[str, str] = {"TEST_QA_SHOW_SELL_BASE_URL": BASE_URL}
     for local, (key, want_group) in IDENTS.items():
         mail = f"{local}@{DOMAIN}"

@@ -1,4 +1,3 @@
-
 # Keep one word per line, sorted alphabetically.
 # Project-specific words for KernelWorx
 About
@@ -41,13 +40,14 @@ assertable
 asyncio
 auth
 authorised
+authp
 authy
 Autocomplete
 autonumber
 autouse
 averys
-aws
 AWS
+aws
 awscli
 awsjson
 awsurl
@@ -164,8 +164,8 @@ finalbody
 finalizable
 finditer
 findme
-firstmate
 Firstmate
+firstmate
 fldubai
 fontSize
 fontsource
@@ -207,6 +207,7 @@ hyperlegible
 IANA
 iconButton
 iconify
+idemp
 idempotently
 IDOR
 idpresponse
@@ -253,6 +254,7 @@ Kolkata
 kwonlyargs
 kwpod
 labelId
+landable
 Landing
 largeMail
 lastUpdated
@@ -338,8 +340,8 @@ openpyxl
 OpenTofu
 openxmlformats
 opsz
-otpauth
 Otpauth
+otpauth
 overcorrected
 oversum
 ownerAccountId
@@ -352,6 +354,7 @@ paymentMethod
 paymentMethods
 pickable
 picklist
+pids
 pipefail
 PITR
 pkeys
@@ -416,6 +419,7 @@ reraises
 resends
 resourceinuse
 retireable
+retunes
 returncode
 reusability
 rileys
@@ -524,13 +528,14 @@ tooltip
 totp
 TQOJQ
 TQOJQGEZDGNBVGY
-transactionally
 Transactionally
+transactionally
 transferOwnership
 transpiled
 treeshake
 typeof
 tzdata
+ucopp
 ue
 unaccented
 unassociate
@@ -546,6 +551,7 @@ underflows
 unfetched
 unfinalized
 unfollow
+ungranted
 unhit
 unindexed
 unitcamp

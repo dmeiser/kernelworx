@@ -1,4 +1,4 @@
-"""The scripted product review (checklist SS6.4.2) over the six Stage 6 lanes.
+"""The scripted product review (checklist §6.4.2) over the six Stage 6 lanes.
 
 The Stage 6 scripts are the lanes themselves: the golden-path journey (WORK-189, merged at
 ``dfd5e6d2`` / PR #991) and the five security-and-limits lanes of this card
@@ -7,21 +7,29 @@ This module is the *review* pass over their records: it walks the seven review a
 names — golden paths, accessibility warnings, sales/We Owe, exact credit, reopen, Council Needs,
 and limits — and answers each one from the lane records that actually ran against the deployed
 dev stack, not from status columns. A lane record that is missing here is reported as missing;
-blocked fixtures are not skipped or counted as passes.
+blocked fixtures are not skipped or counted as passes. Lane health gates the verdict: a record
+with a failing row, a disturbed standing-fixture census, or a cleanup verdict other than
+``observed`` stops the review even when it contributes no named row to an area.
 
 The second half of the order is the classification duty: *every* mismatch the six walks observed
-between an oracle and the product's answer is in the ledger below, classified as an implementation
-defect, an explicit requirements decision, an environment limit, or an open question. An oracle
-that was re-tuned along the way is named here with why: an oracle may be corrected to what the
-specification actually says (the preflight split oracle is exactly that), but a defective answer
-never becomes the oracle. The private-catalog question stays open rather than absorbed.
+between an oracle and the product's answer sits in ``mismatchLedger``, and the order names exactly
+two classes, so those are the only classes the ledger accepts — implementation defect or explicit
+requirements decision — and the review refuses to close on any other. A defect candidate observed
+twice but not reproduced since is still classified as a defect (with its reproduction state stated
+in the entry), never parked. What is *not* a mismatch between an oracle and the product — the QA
+identity's denied table scans, the residue that denial implies, the boundary of where the
+checklist's accessibility assertions actually live — is recorded in ``operationalNotes`` instead
+of being smuggled into the ledger under an invented class. An oracle that was re-tuned along the
+way is named with why: an oracle may be corrected to what the specification actually says (the
+preflight split oracle is exactly that), but a defective answer never becomes the oracle.
 
 Run it over the evidence a lane pass wrote::
 
     uv run python -m tests.e2e.show_sell_stage6_review --evidence test-results/stage6-security
 
-Exit is 0 only when every review area is answered by a passing lane row (or an explicitly named
-external record) and every ledger entry carries a classification.
+Exit is 0 only when every lane record is healthy, every gated review area is answered by a
+passing lane row (or stands on the explicitly named external record of a sibling card), and every
+ledger entry carries one of the order's two classes.
 """
 
 from __future__ import annotations
@@ -35,7 +43,9 @@ from typing import Any
 LANE_RECORDS = ("auth", "authp", "race", "idemp", "limits", "preflight")
 
 #: The seven areas the order names, and the lane rows that answer each. A row is named by the
-#: scenario string the lane recorded, so the review re-reads the same words the run wrote.
+#: scenario string the lane recorded, so the review re-reads the same words the run wrote. A
+#: ``coverageNote`` area carries a named boundary instead of a gate: it never claims a pass the
+#: Stage 6 lanes did not run, and it never fails the review on a sibling card's absent artifact.
 AREAS: dict[str, dict[str, Any]] = {
     "golden paths": {
         "local": [
@@ -52,6 +62,7 @@ AREAS: dict[str, dict[str, Any]] = {
     },
     "accessibility warnings": {
         "local": [],
+        "coverageNote": True,
         "external": "the journey drives only accessible handles (visible labels, role=combobox, test ids) — "
         "see tests/e2e/pages/show_sell_page.py; the product's accessible stale/missing/oversize guidance "
         "is asserted at the Stage 4/5 frontend gates (Stage 2-5 checklist UI orders). No Stage 6 API lane "
@@ -80,12 +91,12 @@ AREAS: dict[str, dict[str, Any]] = {
             ("idemp", "reopenShowAndSell after the replays"),
         ],
         "external": "the journey's reopen, correction and re-finalization, retaining both finalization ids "
-        "(WORK-189 card record); the limits lane's teardown reopens a FINALIZED fixture before cancelling "
-        "it (cleanup rows in limits.json), but no Stage 6 lane asserts reopen as its own oracle row — the "
-        "journey is the reopen review, recorded here rather than claimed twice",
+        "(WORK-189 card record); the limits and race lanes also reopen FINALIZED fixtures through the "
+        "authorized reopenShowAndSell (race.json carries its REOPENED row), recorded rather than claimed twice",
     },
     "Council Needs": {
         "local": [],
+        "coverageNote": True,
         "external": "the journey's two RPT-06 figures at 4/8, 4/8 after one Kernel fulfillment and 3/7 "
         "after one external-Council fulfillment, with on-order and custody never subtracted (journey "
         "Council Needs oracle rows, WORK-189 card record)",
@@ -115,62 +126,55 @@ AREAS: dict[str, dict[str, Any]] = {
     },
 }
 
-#: Every mismatch the six walks saw between an oracle and the product, classified. The order's
-#: rule: implementation defect or explicit requirements decision — this review adds two honest
-#: classes where the mismatch is not the product's behaviour at all (environment limit, open
-#: question), and never lets a defective answer become the oracle.
+#: Every mismatch the six walks saw between an oracle and the product, in the order's two classes
+#: and no others: a defect stays a defect (with its reproduction state named), and a decision is
+#: named as the decision the specification actually makes.
 LEDGER: list[dict[str, str]] = [
     {
         "observed": "createShowAndSellSale refuses a line subtotal or a sale total above 1,000,000 cents "
         "('subtotalCents must be at most 1000000', 'totalCents must be at most 1000000') before any write.",
-        "classification": "requirements decision",
-        "why": "the cent ceilings are pinned input validation (SDL money contract); the largest-computed "
-        "fixture was sized to sit under both ceilings (999,540 + 382,900 = 999,900 cents) rather than the "
+        "classification": "explicit requirements decision",
+        "why": "the cent ceilings are pinned input validation (the SDL's money contract); the largest-computed "
+        "fixture was sized to sit under both ceilings (617,000 + 382,900 = 999,900 cents) rather than the "
         "oracle being dropped. Limits-lane rows record both the accepted boundary and the refusal.",
     },
     {
         "observed": "the over-allocation CONFLICT reads '1 Kernels are committed to overlapping events at "
         "<instant>, against 0 sellable' when the overage came from the SAME event's own batch against a "
         "product with zero physical stock; no other event existed.",
-        "classification": "implementation defect (message accuracy only)",
-        "why": "the refusal itself is correct per spec (assignments above unassigned stock are blocked); the "
-        "wording implies another event and sent a lane debug down the wrong path. Behaviour untouched, "
-        "message reported to the card that owns the rule.",
+        "classification": "implementation defect",
+        "why": "message accuracy only: the refusal itself is correct per spec (assignments above unassigned "
+        "stock are blocked), but the wording implies another event and sent a lane debug down the wrong path. "
+        "Behaviour untouched; reported to the card that owns the rule.",
     },
     {
         "observed": "twice on 2026-12-07 createUnitCampaign answered 'Catalog not found' (NOT_FOUND) for a "
         "USER_CREATED isPublic=false catalog by its own creator; an A/B on 2026-12-08 (same creator, same "
-        "16-product private catalog shape, same mutation) answered accepted both times. Not reproduced since.",
-        "classification": "open question",
-        "why": "the visibility rule itself (public / ADMIN_MANAGED / owner-owned) is a requirements decision "
-        "and the owner leg is documented in _require_usable_catalog; a NOT_FOUND leaking the read-path rule "
-        "into a campaign create may be transient. The lane catalog stays isPublic=true; the question is left "
-        "OPEN, not absorbed into the oracle.",
-    },
-    {
-        "observed": "the QA sweep identity is denied dynamodb:Scan on kernelworx-{inventory,orders,"
-        "order-fulfillments,show-and-sells}-ue1-dev; those four tables' lane rows are 'neither removed nor "
-        "proven absent' after every lane.",
-        "classification": "environment limit",
-        "why": "not product behaviour; every lane records the identical BLOCKED class. The named permission "
-        "is the ask, already posted on this card; product-path mutations remain the cleanup route.",
+        "16-product private catalog shape, same mutation) answered accepted both times.",
+        "classification": "implementation defect",
+        "why": "the owner leg of the catalog visibility rule is documented in _require_usable_catalog, so the "
+        "observed NOT_FOUND is a defect against the documented rule; it is classified as a defect with its "
+        "reproduction state stated (twice observed, not reproduced under A/B, not further resolvable while "
+        "the denied table scans stand) rather than parked. The lane fixture catalog uses isPublic=true; the "
+        "visibility oracle itself was not moved.",
     },
     {
         "observed": "cancelShowAndSellSignup against a stale row read from myScoutCommitments answers "
         "'The signup changed since you read it. Re-read it and retry' (CONFLICT); for an already-cancelled "
         "place the honest answer is the history refusal ('a cancelled place stays history') the same surface "
         "gives on a fresh read.",
-        "classification": "implementation defect (message accuracy only)",
-        "why": "the refusal is safe — no stale-token write happens — but the version-conflict wording hides "
-        "the real state. The crash-path release against ACTIVE rows read the same way cancels cleanly.",
+        "classification": "implementation defect",
+        "why": "message accuracy only: the refusal is safe — no stale-token write happens — but the "
+        "version-conflict wording hides the real state. The crash-path release against ACTIVE rows read the "
+        "same way cancels cleanly.",
     },
     {
         "observed": "assignShowAndSellInventory refuses an assignment that would make the event un-finalizable: "
-        "'N allocated product(s) and this event's participant set would need X actions to finalize, over the 90 "
-        "allowed' (measured: 20 products answer inside the ceiling with no participants, 30 answer 124 actions "
-        "and are refused).",
-        "classification": "requirements decision",
-        "why": "this is the finalization-feasibility preflight (SS5.5.6, EVT-M-04-03) enforced where it can "
+        "'N allocated product(s) and this event's participant set would need X actions to finalize, over the "
+        "90 allowed' (measured: 20 products answer inside the ceiling with no participants, 30 answer 124 "
+        "actions and are refused).",
+        "classification": "explicit requirements decision",
+        "why": "the finalization-feasibility preflight (checklist §5.5.6, EVT-M-04-03) enforced where it can "
         "still be prevented. The review's first oracle misread 'excess split into independently atomic "
         "assignments' as 'any excess can be split in'; the corrected oracle — splits land exactly as far as "
         "the event stays finalizable, and the over-ceiling chunk is refused pre-write, marker-free — is what "
@@ -180,26 +184,37 @@ LEDGER: list[dict[str, str]] = [
         "observed": "redeemUnitInvite's idempotency fingerprint covers the redemption payload (the inviteCode "
         "envelope), not the grant fields: the same key with a different grant identity replays the original "
         "grant instead of answering INVALID_INPUT.",
-        "classification": "requirements decision",
+        "classification": "explicit requirements decision",
         "why": "the key is scoped to the invite itself, so one key cannot grant twice — the shipped rule "
         "measured and pinned by the 6.3.4 lane (idemp.json); the distinction is recorded there rather than "
         "buried.",
     },
+]
+
+#: Not mismatches between an oracle and the product, so not ledger entries: constraints of the test
+#: environment and boundaries of where the checklist asserts a given behaviour. Recorded, not classified.
+OPERATIONAL_NOTES: list[dict[str, str]] = [
     {
-        "observed": "stopped lane attempts (pre-fix runs of the limits lane) left three ACTIVE Scout "
-        "commitments and their events on the un-scannable show-and-sells table; their hours overlap the "
-        "fixture windows a rerun would pick.",
-        "classification": "environment limit (consequence of the Scan denial), mitigated in-lane",
-        "why": "crash sweeps cannot prove or remove those rows; the lane now schedules its maximal fixture "
-        "past the orphaned windows and cancels events before the sweep, and the residue is named on the card.",
+        "note": "the QA sweep identity is denied dynamodb:Scan on kernelworx-{inventory,orders,"
+        "order-fulfillments,show-and-sells}-ue1-dev; sweep alone leaves those tables' lane rows 'neither "
+        "removed nor proven absent'. Since the review-gate rework every teardown answers them with the "
+        "stage-three residue census (one product read per table, taken before teardown), so the sweep's "
+        "BLOCKED lines are accepted against a named read, not assumed clean; the named permission remains "
+        "the ask on the card.",
     },
     {
-        "observed": "no Stage 6 lane records browser console/accessibility warnings; the journey drives the "
-        "UI only through accessible handles (visible labels, role=combobox, test ids).",
-        "classification": "test-surface decision (coverage note for the PM)",
-        "why": "the accessible stale/missing/oversize guidance the checklist requires is asserted at the "
-        "Stage 4/5 frontend gates; this review states the boundary instead of claiming console coverage "
-        "the Stage 6 lanes do not have.",
+        "note": "lane attempts before the outsider-event token fix left orphaned Show & Sell events "
+        "(riley's outsider board per non-auth lane run) and three ACTIVE Scout commitments on the "
+        "un-scannable show-and-sells table; those partitions are not enumerable without the denied Scan. "
+        "The fix (a show-and-sell= sweep token for the outsider event in extra_sweep_tokens, and fixture "
+        "windows scheduled past the orphans' hours) stops new residue; the earlier rows are named here as "
+        "known residue.",
+    },
+    {
+        "note": "no Stage 6 lane records browser console/accessibility warnings: the journey drives the UI "
+        "only through accessible handles (visible labels, role=combobox, test ids), and the checklist's "
+        "accessible stale/missing/oversize guidance is asserted at the Stage 4/5 frontend gates. That "
+        "boundary is a coverage note, not a Stage 6 pass.",
     },
 ]
 
@@ -227,8 +242,20 @@ def main(argv: list[str] | None = None) -> int:
     records = _load(evidence)
     missing_lanes = [lane for lane in LANE_RECORDS if lane not in records]
 
-    area_results: list[dict[str, Any]] = []
     problems: list[str] = missing_lanes[:]
+    # Lane health gates the verdict itself: an area-less lane at 0/N, a disturbed canary, or a
+    # non-observed cleanup stops the review even when no named area row comes from that lane.
+    for lane, rec in records.items():
+        failed_rows = [row for row in rec["rows"] if not row.get("pass")]
+        if failed_rows:
+            problems.append(f"{lane}: {len(failed_rows)} row(s) in its record did not pass")
+        if rec.get("canaryDisturbed"):
+            problems.append(f"{lane}: cleanup disturbed the standing fixture")
+        cleanup = rec.get("cleanup") or {}
+        if cleanup.get("verdict") not in (None, "observed"):
+            problems.append(f"{lane}: cleanup verdict {cleanup.get('verdict')!r}")
+
+    area_results: list[dict[str, Any]] = []
     for area, spec in AREAS.items():
         checks: list[dict[str, Any]] = []
         for lane, field in spec["local"]:
@@ -237,31 +264,29 @@ def main(argv: list[str] | None = None) -> int:
             checks.append({"lane": lane, "field": field, "answered": row is not None})
             if row is None:
                 problems.append(f"{area}: {lane} row {field!r} is not a passing row in this record set")
+        answered_local = any(c["answered"] for c in checks)
+        coverage_note = bool(spec.get("coverageNote"))
         area_results.append(
             {
                 "area": area,
                 "localRows": checks,
                 "externalRecord": spec["external"],
-                "answered": (any(c["answered"] for c in checks) if spec["local"] else bool(spec["external"])),
+                "coverageNote": coverage_note,
+                # an area counts as answered when a local passing row answers it or the named external
+                # record of a sibling card stands for it; coverage-note areas carry a boundary, not a gate.
+                "answered": answered_local or bool(spec["external"]),
+                "gated": bool(spec["local"]) and not coverage_note,
             }
         )
-        if not area_results[-1]["answered"]:
+        if area_results[-1]["gated"] and not answered_local and not spec["external"]:
             problems.append(f"{area}: no local passing row and no external record named")
 
     unclassified = [
         entry
         for entry in LEDGER
-        if entry.get("classification")
-        not in (
-            "implementation defect (message accuracy only)",
-            "requirements decision",
-            "environment limit",
-            "environment limit (consequence of the Scan denial), mitigated in-lane",
-            "open question",
-            "test-surface decision (coverage note for the PM)",
-        )
+        if entry.get("classification") not in ("implementation defect", "explicit requirements decision")
     ]
-    problems.extend(f"ledger entry without a classification: {entry['observed'][:60]}" for entry in unclassified)
+    problems.extend(f"ledger entry outside the order's two classes: {entry['observed'][:60]}" for entry in unclassified)
 
     review: dict[str, Any] = {
         "review": "stage6/scripted-product-review",
@@ -271,17 +296,20 @@ def main(argv: list[str] | None = None) -> int:
                 "rows": len(rec["rows"]),
                 "failed": sum(1 for r in rec["rows"] if not r["pass"]),
                 "canaryDisturbed": rec.get("canaryDisturbed"),
+                "cleanupVerdict": (rec.get("cleanup") or {}).get("verdict"),
             }
             for lane, rec in records.items()
         },
         "areas": area_results,
         "mismatchLedger": LEDGER,
+        "operationalNotes": OPERATIONAL_NOTES,
         "oracleRetunes": [
             "preflight split oracle: corrected to the specification's feasibility rule after measurement "
-            "(EVT-M-04-03 / SS5.5.6), NOT to defective behaviour — the product refuses exactly what the spec "
+            "(EVT-M-04-03 / §5.5.6), NOT to defective behaviour — the product refuses exactly what the spec "
             "says must be refused",
-            "limits lane catalog fixture uses a public catalog while the private-catalog question stays OPEN "
-            "on the ledger; the visibility oracle itself was not moved",
+            "limits lane catalog fixture uses a public catalog while the private-catalog defect candidate "
+            "stays on the ledger classified as an implementation defect; the visibility oracle itself was "
+            "not moved",
         ],
         "problems": problems,
         "verdict": "PASS" if not problems else "STOPPED",
@@ -289,9 +317,11 @@ def main(argv: list[str] | None = None) -> int:
     out = Path(args.out)
     out.parent.mkdir(parents=True, exist_ok=True)
     out.with_suffix(".json").write_text(json.dumps(review, indent=2, default=str), encoding="utf-8")
-    lines = ["# Stage 6 scripted product review (SS6.4.2)", ""]
+    lines = ["# Stage 6 scripted product review (§6.4.2)", ""]
     for area in area_results:
         mark = "answered" if area["answered"] else "NOT ANSWERED"
+        if area["coverageNote"]:
+            mark += " (coverage note, not gated)"
         lines.append(f"## {area['area']} - {mark}")
         for check in area["localRows"]:
             lines.append(
@@ -300,18 +330,28 @@ def main(argv: list[str] | None = None) -> int:
         if area["externalRecord"]:
             lines.append(f"- external record: {area['externalRecord']}")
         lines.append("")
-    lines.append("## Mismatch ledger")
+    lines.append("## Mismatch ledger (the order's two classes only)")
     for entry in LEDGER:
         lines.append(f"- [{entry['classification']}] {entry['observed']}")
         lines.append(f"  - why: {entry['why']}")
+    lines.append("")
+    lines.append("## Operational notes (recorded, not classified)")
+    for note in OPERATIONAL_NOTES:
+        lines.append(f"- {note['note']}")
     lines.append("")
     lines.append(f"verdict: {review['verdict']}")
     out.with_suffix(".md").write_text("\n".join(lines), encoding="utf-8")
 
     for lane, meta in review["laneRecords"].items():
-        print(f"[stage6-review] {lane}: {meta['rows'] - meta['failed']}/{meta['rows']} rows (DATA_ID {meta['dataId']})")
+        print(
+            f"[stage6-review] {lane}: {meta['rows'] - meta['failed']}/{meta['rows']} rows "
+            f"(DATA_ID {meta['dataId']}, cleanup {meta['cleanupVerdict']!r}, canary {meta['canaryDisturbed']})"
+        )
     for area in area_results:
-        print(f"[stage6-review] area {area['area']}: {'answered' if area['answered'] else 'NOT ANSWERED'}")
+        state = "answered" if area["answered"] else "NOT ANSWERED"
+        if area["coverageNote"]:
+            state += " (coverage note)"
+        print(f"[stage6-review] area {area['area']}: {state}")
     if problems:
         for problem in problems:
             print(f"[stage6-review] problem: {problem}", file=sys.stderr)
