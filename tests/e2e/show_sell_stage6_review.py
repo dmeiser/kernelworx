@@ -297,16 +297,16 @@ def main(argv: list[str] | None = None) -> int:
     if "journey" not in records:
         problems.append("journey: no WORK-189 journey record (the golden-path/needs/finalization artifact is required)")
     else:
-        jrecord = records["journey"]
-        jsteps = _journey_steps(jrecord)
-        missing_steps = [step for step in JOURNEY_STEPS if step not in jsteps]
+        walk_record = records["journey"]
+        walk_steps = _journey_steps(walk_record)
+        missing_steps = [step for step in JOURNEY_STEPS if step not in walk_steps]
         if missing_steps:
             problems.append(f"journey: the walk record is missing steps {missing_steps}")
-        if (jrecord.get("canary") or {}).get("disturbed"):
+        if (walk_record.get("canary") or {}).get("disturbed"):
             problems.append("journey: the walk disturbed the standing fixture")
-        jfailures = [row for row in jrecord.get("cleanupRows") or [] if str(row.get("result")) == "failed"]
-        if jfailures:
-            problems.append(f"journey: {len(jfailures)} teardown row(s) refused a removable row")
+        walk_failures = [row for row in walk_record.get("cleanupRows") or [] if str(row.get("result")) == "failed"]
+        if walk_failures:
+            problems.append(f"journey: {len(walk_failures)} teardown row(s) refused a removable row")
     for lane, rec in records.items():
         if lane == "journey":
             continue
@@ -350,11 +350,11 @@ def main(argv: list[str] | None = None) -> int:
         journey_need = spec.get("journey")
         journey_ok = False
         if journey_need:
-            jsteps = _journey_steps(records.get("journey"))
+            walk_steps = _journey_steps(records.get("journey"))
             if journey_need == "ladder":
-                journey_ok = bool(jsteps) and all(step in jsteps for step in JOURNEY_STEPS)
+                journey_ok = bool(walk_steps) and all(step in walk_steps for step in JOURNEY_STEPS)
             else:
-                journey_ok = journey_need in jsteps
+                journey_ok = journey_need in walk_steps
             checks.append({"lane": "journey", "field": journey_need, "answered": journey_ok})
             if not journey_ok:
                 problems.append(
@@ -398,7 +398,7 @@ def main(argv: list[str] | None = None) -> int:
                 "dataId": rec["dataId"],
                 "rows": len(rec.get("steps") or rec["rows"]),
                 "failed": (
-                    len([row for row in jrecord.get("cleanupRows") or [] if str(row.get("result")) == "failed"])
+                    len([row for row in walk_record.get("cleanupRows") or [] if str(row.get("result")) == "failed"])
                     if lane == "journey"
                     else sum(1 for r in rec["rows"] if not r.get("pass"))
                 ),
@@ -445,7 +445,7 @@ def main(argv: list[str] | None = None) -> int:
     lines.append("## Ruled gaps consumed from the records (each with its attribution)")
     for item in ruled_gaps:
         lines.append(f"- {item}")
-        lines.append(f"  - {APPROVED_GAPS.get(item, 'UNRULLED')}")
+        lines.append(f"  - {APPROVED_GAPS.get(item, 'NOT RULED')}")
     lines.append("")
     lines.append("## Mismatch ledger (the order's two classes only)")
     for entry in LEDGER:
