@@ -3396,7 +3396,7 @@ def _race_probes(
         "revoke=" + (",".join(_codes(bodies_r8b[0])) or "W") + " redeem=" + (",".join(_codes(bodies_r8b[1])) or "W")
     ]
     for _round in range(2):
-        # RESOURCE_BUSY is a retryable collision that wrote nothing: refire only the caller that has
+        # RESOURCE_BUSY is a retryable collision that wrote nothing: re-fire only the caller that has
         # no terminal answer, so the race decides on its conditionals, not on a transient collision.
         revoke_busy = (
             bool(_codes(bodies_r8b[0])) and not _won(bodies_r8b[0]) and "CONFLICT" not in _codes(bodies_r8b[0])
