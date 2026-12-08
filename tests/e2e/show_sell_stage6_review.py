@@ -179,8 +179,22 @@ LEDGER: list[dict[str, str]] = [
         "('subtotalCents must be at most 1000000', 'totalCents must be at most 1000000') before any write.",
         "classification": "explicit requirements decision",
         "why": "the cent ceilings are pinned input validation (the SDL's money contract); the largest-computed "
-        "fixture was sized to sit under both ceilings (617,000 + 382,900 = 999,900 cents) rather than the "
-        "oracle being dropped. Limits-lane rows record both the accepted boundary and the refusal.",
+        "fixture was sized to sit under the per-sale ceilings AND the whole-event pool ceiling it coexists with "
+        "(617,000 + 376,600 = 993,600 cents, leaving room for the 6,000-cent priority draw inside the 1,000,000 "
+        "pool) rather than the oracle being dropped. Limits-lane rows record the accepted boundary, the refusal, "
+        "and the widest 16-product plans that compute to exactly the ceiling.",
+    },
+    {
+        "observed": "finalizeShowAndSell refuses a board whose ACTIVE sale pool exceeds 1,000,000 cents "
+        "('wholePoolCents must be at most 1000000') even when every individual sale is legal; the bound is the "
+        "quantity-normalizer ceiling, not a money-specific one (the per-sale money ceiling names the same number).",
+        "classification": "explicit requirements decision",
+        "why": "a shipped operating limit the specification's §limits list did not enumerate: the pool a single "
+        "finalization commits is capped at 1,000,000 cents. The oracle was not widened - the fixture now sizes "
+        "the maximal fixture's ACTIVE pool inside it (999,600 cents at approval, and exactly 1,000,000 on the "
+        "width board), the refusal over the bound is asserted pre-write with the event version and status read "
+        "back unmoved, and recovery is the product's own voidShowAndSellSale. Classified as a decision the "
+        "product makes; reported for the specification's limits list.",
     },
     {
         "observed": "the over-allocation CONFLICT reads '1 Kernels are committed to overlapping events at "
