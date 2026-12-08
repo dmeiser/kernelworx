@@ -5552,6 +5552,7 @@ def _limits_probes(
     )
 
     _wait_until(w_end + dt.timedelta(seconds=25))
+
     api.gql(
         alex,
         stage3.STAGE_THREE_DOCUMENTS["confirmShowAndSellWork"],
@@ -5565,6 +5566,8 @@ def _limits_probes(
         },
     )
 
+    # The work is confirmed BEFORE the budget growth on purpose: the shipped assignment-time
+    # ceiling estimate reads the participant set, and the confirmation belongs to the live board.
     # ---- the 90-action finalization budget of THIS board, one product at a time -----------------
     # The shipped preflight enforces the 90-action finalization ceiling AT ASSIGNMENT against the
     # complete plan - allocations and the PARTICIPANT SET - so the growth runs after work is
