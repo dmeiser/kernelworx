@@ -195,7 +195,7 @@ mutation Stage6AuthRemoveMembership($input: RemoveUnitCampaignMembershipInput!) 
 """.strip(),
     "showAndSellSales": """
 query Stage6AuthSales($showAndSellId: ID!) {
-  showAndSellSales(showAndSellId: $showAndSellId, page: {limit: 20}) { items { saleId status totalCents paymentMethodCode } }
+  showAndSellSales(showAndSellId: $showAndSellId, page: {limit: 20}) { items { saleId status totalCents cashCents } }
 }
 """.strip(),
     "showAndSellFinalizationPreview": """
@@ -3050,11 +3050,7 @@ def _close_event_step(token: str, event_id: str, data_id: str, key_step: str) ->
     open_view = api.gql(token, stage3.STAGE_THREE_DOCUMENTS["showAndSell"], {"showAndSellId": event_id})["showAndSell"]
     sales = api.gql(token, DOCUMENTS["showAndSellSales"], {"showAndSellId": event_id})["showAndSellSales"]["items"]
     # Finalization counts CASH: calculatedExpectedCents sums CASH-snapshot sales only.
-    sold_cents = sum(
-        int(row.get("totalCents") or 0)
-        for row in sales
-        if str(row.get("status")) != "CANCELLED" and str(row.get("paymentMethodCode")) == "CASH"
-    )
+    sold_cents = sum(int(row.get("cashCents") or 0) for row in sales if str(row.get("status")) != "CANCELLED")
     # The counted quantity the resolver expects is what the board owes back: what the allocation
     # still holds once its own sales have taken their part (the first shape), or the full allocated
     # count when the event sold nothing (the SDL's first-approval wording). Both are read from the
@@ -5315,9 +5311,9 @@ def _limits_probes(
     sales_f = api.gql(alex, DOCUMENTS["showAndSellSales"], {"showAndSellId": event_f})["showAndSellSales"]["items"]
     active_sales = [row for row in sales_f if str(row.get("status")) != "CANCELLED"]
     total_cents = sum(int(row.get("totalCents") or 0) for row in active_sales)
-    cash_cents = sum(
-        int(row.get("totalCents") or 0) for row in active_sales if str(row.get("paymentMethodCode")) == "CASH"
-    )
+    # cashCents is the shipped projection of the cash-drawer rule: the sale's total exactly when its
+    # snapshotted method is CASH, nothing otherwise - never parsed from a display name.
+    cash_cents = sum(int(row.get("cashCents") or 0) for row in active_sales)
     finalized = api.gql(
         alex,
         RACE_DOCUMENTS["finalizeShowAndSell"],
