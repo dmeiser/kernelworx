@@ -1687,13 +1687,13 @@ def _sweep_gate(
 def residue_census(tokens: Mapping[str, str], ctx: Mapping[str, Any]) -> dict[str, str]:
     """What this lane leaves in each table the sweep identity cannot scan, read while the read answers.
 
-    Taken AFTER the product cleanup ran and BEFORE the sweep: the support module's rule is that a
-    post-sweep read answers ``NOT_FOUND`` for the swept anchors and says nothing about the rows under
-    them, while a pre-build census counts rows that are about to be cleaned. The deletion boundary is
-    the only honest window: the count names what the product path left standing (closed history and
-    zero-balance rows the amendment accepts), and each row's closed state is proven by the read-back
-    inside the cleanup step that closed it. A BLOCKED sweep line may only be accepted as residue when
-    the record names that boundary read for the table.
+    The window is the one the support module's doctrine allows - before any row this lane wrote is
+    taken back, because after the sweep (or after a product delete) the keyed reads answer NOT_FOUND
+    and say nothing about the rows sharing the partition key. What that count is used for is bounded
+    honestly: it ATTRIBUTES the BLOCKED sweep lines to this lane's named ids, it does not certify
+    their removal. Removal is certified by the cleanup steps themselves, and since the review-gate
+    rework a refused cleanup step forces the whole cleanup verdict to failed (:func:`_sweep_gate`) -
+    the census answers "what must close", the cleanup rows answer "did it close".
     """
     from tests.e2e import show_sell_stage3_lane as lane3
 
@@ -1969,6 +1969,7 @@ def teardown_and_sweep(tokens: Mapping[str, str], ctx: Mapping[str, Any]) -> dic
     """Take every row this lane wrote back through the product, then the sanctioned sweep."""
     from tests.e2e import show_sell_stage3_lane as lane3
 
+    census = residue_census(tokens, ctx)
     lane = ctx["lane"]
     progress = ctx.get("progress") or {}
     data_id = str(ctx["dataId"])
@@ -2068,7 +2069,6 @@ def teardown_and_sweep(tokens: Mapping[str, str], ctx: Mapping[str, Any]) -> dic
                 ),
             )
         )
-    census = residue_census(tokens, ctx)
     tokens_for_sweep = sweep_tokens(lane, progress) + extra_sweep_tokens(ctx, tokens)
     code, blocked, lines = stage2.fixture_sweep(tokens_for_sweep)
     classes = lane3.classify_sweep(lines)
@@ -2754,6 +2754,7 @@ def authp_teardown(tokens: Mapping[str, str], ctx: Mapping[str, Any]) -> dict[st
     """Take the AUTH-P lane back: collaborator rows first, then the standard slice teardown."""
     from tests.e2e import show_sell_stage3_lane as lane3
 
+    census = residue_census(tokens, ctx)
     data_id = str(ctx["dataId"])
     cleanup: list[dict[str, str]] = []
     blake = str((ctx.get("membership2") or {}).get("campaignId") or "")
@@ -2849,7 +2850,6 @@ def authp_teardown(tokens: Mapping[str, str], ctx: Mapping[str, Any]) -> dict[st
             )
         )
     cleanup.extend(lane3.teardown(tokens["alex"], tokens["morgan"], ctx["lane"], ctx.get("progress") or {}))
-    census = residue_census(tokens, ctx)
     tokens_for_sweep = (
         sweep_tokens(ctx["lane"], ctx.get("progress") or {})
         + extra_sweep_tokens(ctx, tokens)
@@ -3942,6 +3942,7 @@ def race_teardown(tokens: Mapping[str, str], ctx: Mapping[str, Any]) -> dict[str
     """Take the race lane back: race-day rows first, then the standard slice teardown."""
     from tests.e2e import show_sell_stage3_lane as lane3
 
+    census = residue_census(tokens, ctx)
     data_id = str(ctx["dataId"])
     cleanup: list[dict[str, str]] = []
     membership2 = ctx.get("membership2") or {}
@@ -4041,7 +4042,6 @@ def race_teardown(tokens: Mapping[str, str], ctx: Mapping[str, Any]) -> dict[str
                 )
             )
     cleanup.extend(lane3.teardown(tokens["alex"], tokens["morgan"], ctx["lane"], ctx.get("progress") or {}))
-    census = residue_census(tokens, ctx)
     tokens_for_sweep = (
         sweep_tokens(ctx["lane"], ctx.get("progress") or {})
         + extra_sweep_tokens(ctx, tokens)
@@ -5140,6 +5140,8 @@ def limits_teardown(tokens: Mapping[str, str], ctx: Mapping[str, Any]) -> dict[s
     deleted, then the standard slice teardown and one sweep over every token this lane minted."""
     from tests.e2e import show_sell_stage3_lane as lane3
 
+    census = residue_census(tokens, ctx)
+
     data_id = str(ctx["dataId"])
     cleanup: list[dict[str, str]] = []
     for event_key in ("limitsEventG", "limitsEventF"):
@@ -5295,7 +5297,6 @@ def limits_teardown(tokens: Mapping[str, str], ctx: Mapping[str, Any]) -> dict[s
                     ),
                 )
             )
-    census = residue_census(tokens, ctx)
     tokens_for_sweep = (
         sweep_tokens(ctx["lane"], ctx.get("progress") or {})
         + extra_sweep_tokens(ctx, tokens)
@@ -5636,6 +5637,8 @@ def preflight_teardown(tokens: Mapping[str, str], ctx: Mapping[str, Any]) -> dic
     then one sweep naming every token the lane minted."""
     from tests.e2e import show_sell_stage3_lane as lane3
 
+    census = residue_census(tokens, ctx)
+
     data_id = str(ctx["dataId"])
     cleanup: list[dict[str, str]] = []
     event_h = str(ctx.get("preflightEventH") or "")
@@ -5740,7 +5743,6 @@ def preflight_teardown(tokens: Mapping[str, str], ctx: Mapping[str, Any]) -> dic
                 )
             )
     uc3 = str(ctx.get("preflightUnitCampaignId") or "")
-    census = residue_census(tokens, ctx)
     tokens_for_sweep = (
         sweep_tokens(ctx["lane"], ctx.get("progress") or {})
         + extra_sweep_tokens(ctx, tokens)
