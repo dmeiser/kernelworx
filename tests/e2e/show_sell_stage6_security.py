@@ -2901,6 +2901,14 @@ mutation Stage6RaceFinalize($input: FinalizeShowAndSellInput!) {
   }
 }
 """.strip(),
+    "voidShowAndSellSale": """
+mutation Stage6RaceVoidSale($input: VoidShowAndSellSaleInput!) {
+  voidShowAndSellSale(input: $input) {
+    sale { saleId revision status totalCents }
+    eventVersion
+  }
+}
+""".strip(),
     "reopenShowAndSell": """
 mutation Stage6RaceReopen($input: ReopenShowAndSellInput!) {
   reopenShowAndSell(input: $input) {
@@ -4607,7 +4615,8 @@ LIMITS_SCENARIOS = (
     "the finalized fixture carries the 20-slot board and the capacity-100 slot",
     "16th distinct product batch, all-or-nothing, idempotent replay",
     "largest computed immediate and mixed We Owe sale; exact cash and credit",
-    "the money ceiling is taken AT the boundary: an exact 1,000,000-cent line and total (immediate-only and mixed immediate+We Owe) accepted, one item past refused fail-before-write",
+    "the money ceiling is taken AT the boundary with the widest legal batches: an exact 1,000,000-cent line and total accepted, one item past refused fail-before-write",
+    "the whole-event sale pool is capped at approval: a board over the pool bound is refused pre-write, and the product's own void restores a finalizable pool",
     "concurrent over-assignment refused with no stock change",
     "a later event's open allocation is reduced by earlier-event priority at finalization",
     "every accepted maximal fixture finalizes (returns/work/credit complete)",
@@ -5246,6 +5255,8 @@ def _limits_probes(
 
     sold_before_boundary = sold_at()
     at_line = boundary_sale("at-line", [(10000, 0)])
+    at_line_sale = ((_winner_data(at_line).get("createShowAndSellSale") or {}).get("sale")) or {}
+    at_mixed_sale: dict[str, Any] = {}
     verdict(
         "the money ceiling is taken AT the boundary with the widest legal batches: an exact 1,000,000-cent line and total (immediate-only and mixed immediate+We Owe) accepted, one item past refused fail-before-write",
         "immediate-only line at exactly 1,000,000 cents (10,000 x 100) accepted; the sale total is the same 1,000,000",
@@ -5267,6 +5278,7 @@ def _limits_probes(
         money_refused(past_line) and witness_before == witness_after,
     )
     at_mixed = boundary_sale("at-mixed", [(3000, 2000), (2000, 3000)])
+    at_mixed_sale = ((_winner_data(at_mixed).get("createShowAndSellSale") or {}).get("sale")) or {}
     verdict(
         "the money ceiling is taken AT the boundary with the widest legal batches: an exact 1,000,000-cent line and total (immediate-only and mixed immediate+We Owe) accepted, one item past refused fail-before-write",
         "the largest legal mixed batch: two lines totalling 5,000 immediate + 5,000 owed = exactly 1,000,000 cents accepted",
@@ -5315,7 +5327,7 @@ def _limits_probes(
         None,
     )
     positions_pri_before = _positions(alex, uc2_id)[p_pri]
-    api.gql(
+    priority_sale = api.gql(
         alex,
         RACE_DOCUMENTS["createShowAndSellSale"],
         {
@@ -5329,9 +5341,61 @@ def _limits_probes(
                 "idempotency": {"idempotencyKey": key_of("createShowAndSellSale", "limits-priority-sale")},
             }
         },
-    )
+    )["createShowAndSellSale"]["sale"]
 
     _wait_until(f_end + dt.timedelta(seconds=25))
+    # ---- the whole-event pool cap at approval --------------------------------------------------
+    # With the at-boundary sales and the priority draw ACTIVE, the event's whole sale pool is
+    # 3,179,900 cents - every individual sale legal. Approval refuses over that pool (the shipped
+    # wholePoolCents bound), before writing anything; the board and its version stay open. Then
+    # the probe sales are VOIDED (a sale leaves the pool only through the product's own void),
+    # which restores a pool the approval can take - the order's "finalization write budgets" half.
+    pool_probe = api.gql_raw(
+        alex,
+        RACE_DOCUMENTS["finalizeShowAndSell"],
+        {
+            "input": _finalize_input(
+                event_f,
+                [
+                    {"productId": str(a["productId"]), "actualQty": int(a["remainingQty"])}
+                    for a in api.gql(alex, stage3.STAGE_THREE_DOCUMENTS["showAndSell"], {"showAndSellId": event_f})[
+                        "showAndSell"
+                    ]["allocations"]
+                ],
+                999900,
+                _event_version(alex, event_f),
+                key_of("finalizeShowAndSell", "limits-finalize-pool-probe"),
+            )
+        },
+    )
+    pool_probe_messages = " ".join(str(err.get("message") or "") for err in (pool_probe.get("errors") or []))
+    verdict(
+        "the whole-event sale pool is capped at approval: a board over the pool bound is refused pre-write, and the product's own void restores a finalizable pool",
+        "approval over the 3,179,900-cent ACTIVE pool is refused naming wholePoolCents; the event is not FINALIZED and its version is unmoved",
+        "refused on the pool bound; version unmoved",
+        f"codes={','.join(_codes(pool_probe)) or 'W'}; names wholePoolCents: {'wholePoolCents' in pool_probe_messages}",
+        (not _won(pool_probe)) and "wholePoolCents" in pool_probe_messages,
+    )
+
+    def void_sale(step: str, sale: Mapping[str, Any]) -> None:
+        api.gql(
+            alex,
+            RACE_DOCUMENTS["voidShowAndSellSale"],
+            {
+                "input": {
+                    "showAndSellId": event_f,
+                    "saleId": str(sale["saleId"]),
+                    "saleVersion": {"expectedVersion": int(sale.get("revision") or 1)},
+                    "version": {"expectedVersion": _event_version(alex, event_f)},
+                    "reason": "WORK-190 limits lane: probe sale released before approval (a void is the only path off the pool)",
+                    "idempotency": {"idempotencyKey": key_of("voidShowAndSellSale", f"limits-void-{step}")},
+                }
+            },
+        )
+
+    void_sale("at-line", at_line_sale)
+    void_sale("at-mixed", at_mixed_sale)
+    void_sale("priority", priority_sale)
     view_f = api.gql(alex, stage3.STAGE_THREE_DOCUMENTS["showAndSell"], {"showAndSellId": event_f})["showAndSell"]
     returns_f = [
         {
@@ -5341,13 +5405,14 @@ def _limits_probes(
         for pid in view_f["productIds"]
         if pid != p_pri
     ]
-    # The documented return variance the priority probe runs on: 200 expected back for p_pri,
-    # counted at 0, with the reason the shipped rule requires exactly when expected and actual
-    # differ. That 200 is what the shelf loses against the later event's reservation.
+    # The documented return variance the priority probe runs on: the priority sale was voided at
+    # the pool-cap step, so the approval expects the full 800 allocated for p_pri back; the count
+    # answers 600, with the reason the shipped rule requires exactly when expected and actual
+    # differ. That 200 shortfall is what the shelf loses against the later event's reservation.
     returns_f.append(
         {
             "productId": p_pri,
-            "actualQty": 0,
+            "actualQty": 600,
             "reason": "Shelf recount at approval: the units the earlier board held never reached the returns table",
         }
     )
