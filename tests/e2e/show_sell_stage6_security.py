@@ -195,7 +195,7 @@ mutation Stage6AuthRemoveMembership($input: RemoveUnitCampaignMembershipInput!) 
 """.strip(),
     "showAndSellSales": """
 query Stage6AuthSales($showAndSellId: ID!) {
-  showAndSellSales(showAndSellId: $showAndSellId, page: {limit: 20}) { items { saleId status totalCents cashCents } }
+  showAndSellSales(showAndSellId: $showAndSellId, page: {limit: 20}) { items { saleId status totalCents expectedCashCents } }
 }
 """.strip(),
     "showAndSellFinalizationPreview": """
@@ -3050,7 +3050,7 @@ def _close_event_step(token: str, event_id: str, data_id: str, key_step: str) ->
     open_view = api.gql(token, stage3.STAGE_THREE_DOCUMENTS["showAndSell"], {"showAndSellId": event_id})["showAndSell"]
     sales = api.gql(token, DOCUMENTS["showAndSellSales"], {"showAndSellId": event_id})["showAndSellSales"]["items"]
     # Finalization counts CASH: calculatedExpectedCents sums CASH-snapshot sales only.
-    sold_cents = sum(int(row.get("cashCents") or 0) for row in sales if str(row.get("status")) != "CANCELLED")
+    sold_cents = sum(int(row.get("expectedCashCents") or 0) for row in sales if str(row.get("status")) == "ACTIVE")
     # The counted quantity the resolver expects is what the board owes back: what the allocation
     # still holds once its own sales have taken their part (the first shape), or the full allocated
     # count when the event sold nothing (the SDL's first-approval wording). Both are read from the
@@ -4922,7 +4922,7 @@ def _limits_probes(
     # has never received is over its unassigned stock, and the batch is all-or-nothing — the
     # refusal names the product and the overage.
     for index, (pid, qty) in enumerate(
-        ((p_a, 1200), (p_b, 999), (p_bnd, 30000), (p_pri, 1000)) + tuple((pid, 5) for pid in probe_ids)
+        ((p_a, 1200), (p_b, 999), (p_bnd, 60000), (p_pri, 1000)) + tuple((pid, 5) for pid in probe_ids)
     ):
         rc_key = key_of("recordInventoryReceipt", f"limits-rc{index}")
         print(f"[limits] receipt key={rc_key} product={pid} qty={qty}")
@@ -5010,7 +5010,7 @@ def _limits_probes(
         {
             "input": stage3.assign_inventory_input(
                 event_f,
-                [(p_bnd, 20000), (p_pri, 800)],
+                [(p_bnd, 40000), (p_pri, 800)],
                 _event_version(alex, event_f),
                 idempotency_key=key_of("assignShowAndSellInventory", "limits-assign-bnd"),
             )
@@ -5178,7 +5178,10 @@ def _limits_probes(
     # counted together) and on the sale total. The order asks for both sale shapes taken exactly AT
     # the boundary and one step past it, computed from the product price rather than guessed near
     # it: at 100 cents a piece, 10,000 items is the boundary on the nose.
-    def boundary_sale(step: str, immediate: int, owed: int) -> dict[str, Any]:
+    def boundary_sale(step: str, lines: list[tuple[int, int]]) -> dict[str, Any]:
+        # One line per (immediate, owed) pair, all on the 100-cent product: several lines of one
+        # product consume one allocation, so a multi-line batch widens the transaction the money
+        # rule is applied to without touching any other product.
         return api.gql_raw(
             alex,
             RACE_DOCUMENTS["createShowAndSellSale"],
@@ -5187,7 +5190,9 @@ def _limits_probes(
                     "showAndSellId": event_f,
                     "saleAt": (f_start + dt.timedelta(minutes=2)).isoformat(),
                     "buyerName": f"Boundary {step}",
-                    "lineItems": [{"productId": p_bnd, "immediateQty": immediate, "weOweQty": owed}],
+                    "lineItems": [
+                        {"productId": p_bnd, "immediateQty": immediate, "weOweQty": owed} for immediate, owed in lines
+                    ],
                     # CHECK, not CASH: the per-sale line/total ceiling these probes take at the
                     # boundary is method-agnostic, while the SAME 1,000,000-cent cap measured again
                     # at finalization is the CASH reconciliation field (calculatedExpectedCents sums
@@ -5200,64 +5205,94 @@ def _limits_probes(
             },
         )
 
-    alloc_bnd = lambda: next(  # noqa: E731
-        (
-            a
-            for a in api.gql(
-                alex,
-                stage3.STAGE_THREE_DOCUMENTS["eventInventoryAllocations"],
-                {"unitCampaignId": uc2_id, "showAndSellId": event_f, "page": {"limit": 30}},
-            )["eventInventoryAllocations"]["items"]
-            if str(a["productId"]) == p_bnd
-        ),
-        None,
-    )
-    sold_at = lambda: int((alloc_bnd() or {}).get("soldQty") or 0)  # noqa: E731
-    at_line = boundary_sale("at-line", 10000, 0)
-    sold_after_at = sold_at()
+    def alloc_bnd() -> dict[str, Any]:
+        return next(
+            (
+                a
+                for a in api.gql(
+                    alex,
+                    stage3.STAGE_THREE_DOCUMENTS["eventInventoryAllocations"],
+                    {"unitCampaignId": uc2_id, "showAndSellId": event_f, "page": {"limit": 30}},
+                )["eventInventoryAllocations"]["items"]
+                if str(a["productId"]) == p_bnd
+            ),
+            None,
+        )
+
+    def sold_at() -> int:
+        return int((alloc_bnd() or {}).get("soldQty") or 0)
+
+    def boundary_witness() -> tuple[int, int, int, int]:
+        """(event version, ACTIVE sale count, p_bnd physical, obligation count) - the state a
+        refused oversized sale must leave exactly as it found it, including no marker of a
+        committed write: the show-and-sells marker rows are unreadable to this identity, and the
+        event version is the product surface such a commit would have moved."""
+        sales_now = api.gql(alex, DOCUMENTS["showAndSellSales"], {"showAndSellId": event_f})["showAndSellSales"][
+            "items"
+        ]
+        obligations_now = api.gql(
+            alex, DOCUMENTS["weOweObligations"], {"unitCampaignId": uc2_id, "showAndSellId": event_f}
+        )["weOweObligations"]["items"]
+        return (
+            _event_version(alex, event_f),
+            sum(1 for row in sales_now if str(row.get("status")) == "ACTIVE"),
+            int(_positions(alex, uc2_id)[p_bnd]["kernelPhysicalQty"]),
+            len(obligations_now),
+        )
+
+    def money_refused(body: dict[str, Any]) -> bool:
+        messages = " ".join(str(err.get("message") or "") for err in (body.get("errors") or []))
+        return not _won(body) and "1000000" in messages
+
+    sold_before_boundary = sold_at()
+    at_line = boundary_sale("at-line", [(10000, 0)])
     verdict(
-        "the money ceiling is taken AT the boundary: an exact 1,000,000-cent line and total (immediate-only and mixed immediate+We Owe) accepted, one item past refused fail-before-write",
+        "the money ceiling is taken AT the boundary with the widest legal batches: an exact 1,000,000-cent line and total (immediate-only and mixed immediate+We Owe) accepted, one item past refused fail-before-write",
         "immediate-only line at exactly 1,000,000 cents (10,000 x 100) accepted; the sale total is the same 1,000,000",
         "accepted; soldQty +10000",
-        f"codes={','.join(_codes(at_line)) or 'W'}; soldQty {sold_at() - (10000 if _won(at_line) else 0)}->{sold_after_at}",
-        _won(at_line) and sold_after_at == 10000,
+        f"codes={','.join(_codes(at_line)) or 'W'}; soldQty {sold_before_boundary}->{sold_at()}",
+        _won(at_line) and sold_at() == sold_before_boundary + 10000,
     )
-    past_line = boundary_sale("past-line", 10001, 0)
+    # Past the boundary the probe stays stock-eligible on purpose - the board holds far more of
+    # this product than the probe asks for, so only the MONEY rule can refuse it, and the
+    # assertion pins the money message rather than any error.
+    witness_before = boundary_witness()
+    past_line = boundary_sale("past-line", [(10001, 0)])
+    witness_after = boundary_witness()
     verdict(
-        "the money ceiling is taken AT the boundary: an exact 1,000,000-cent line and total (immediate-only and mixed immediate+We Owe) accepted, one item past refused fail-before-write",
-        "one item past the boundary refused; soldQty unmoved (fail before write)",
-        "refused; soldQty stays 10000",
-        f"codes={','.join(_codes(past_line)) or 'W'}; soldQty={sold_at()}",
-        (not _won(past_line)) and bool(_codes(past_line)) and sold_at() == 10000,
+        "the money ceiling is taken AT the boundary with the widest legal batches: an exact 1,000,000-cent line and total (immediate-only and mixed immediate+We Owe) accepted, one item past refused fail-before-write",
+        "one item past the boundary, still inside the board's allocation (stock-eligible), refused on the MONEY rule; sales, stock, obligations and the event version unmoved (no marker of a committed write)",
+        "refused with the 1000000-ceiling message; witness unmoved",
+        f"codes={','.join(_codes(past_line)) or 'W'}; witness {witness_before}->{witness_after}",
+        money_refused(past_line) and witness_before == witness_after,
     )
-    at_mixed = boundary_sale("at-mixed", 5000, 5000)
+    at_mixed = boundary_sale("at-mixed", [(3000, 2000), (2000, 3000)])
     verdict(
-        "the money ceiling is taken AT the boundary: an exact 1,000,000-cent line and total (immediate-only and mixed immediate+We Owe) accepted, one item past refused fail-before-write",
-        "mixed immediate+We Owe line counting to exactly 1,000,000 cents accepted",
+        "the money ceiling is taken AT the boundary with the widest legal batches: an exact 1,000,000-cent line and total (immediate-only and mixed immediate+We Owe) accepted, one item past refused fail-before-write",
+        "the largest legal mixed batch: two lines totalling 5,000 immediate + 5,000 owed = exactly 1,000,000 cents accepted",
         "accepted",
         f"codes={','.join(_codes(at_mixed)) or 'W'}; soldQty={sold_at()}",
         _won(at_mixed),
         json.dumps(_winner_data(at_mixed).get("createShowAndSellSale", {}).get("sale", {}).get("lineItems", []))[:180],
     )
-    past_mixed = boundary_sale("past-mixed", 5000, 5001)
-    obligations_bnd = api.gql(
-        alex, DOCUMENTS["weOweObligations"], {"unitCampaignId": uc2_id, "showAndSellId": event_f}
-    )["weOweObligations"]["items"]
+    witness_before2 = boundary_witness()
+    past_mixed = boundary_sale("past-mixed", [(3000, 2000), (2000, 3001)])
+    witness_after2 = boundary_witness()
     verdict(
-        "the money ceiling is taken AT the boundary: an exact 1,000,000-cent line and total (immediate-only and mixed immediate+We Owe) accepted, one item past refused fail-before-write",
-        "one owed item past the boundary refused; obligations stay the two that were accepted (400 and 5,000)",
-        "refused; obligations=[400, 5000]",
-        f"codes={','.join(_codes(past_mixed)) or 'W'}; obligations={sorted(int(o['remainingQty']) for o in obligations_bnd)}; soldQty={sold_at()}",
-        (not _won(past_mixed))
-        and bool(_codes(past_mixed))
-        and sorted(int(o["remainingQty"]) for o in obligations_bnd) == [400, 5000],
+        "the money ceiling is taken AT the boundary with the widest legal batches: an exact 1,000,000-cent line and total (immediate-only and mixed immediate+We Owe) accepted, one item past refused fail-before-write",
+        "one owed item past the widest mixed batch refused on the MONEY rule; sales, stock, obligations and the event version unmoved",
+        "refused with the 1000000-ceiling message; witness unmoved",
+        f"codes={','.join(_codes(past_mixed)) or 'W'}; witness {witness_before2}->{witness_after2}",
+        money_refused(past_mixed) and witness_before2 == witness_after2,
     )
 
     # ---- earlier-event priority reduces the later event's open allocation ----------------------
     # Product p_pri: 1,000 on the shelf, 800 allocated to the earlier event (f) and 200 to the
-    # later one (g). The earlier event then draws 1,200 (800 immediate plus a 400-item We Owe),
-    # 400 past its own allocation. Finalizing it must reduce the later event's open allocation by
-    # priority - the full 200 it can take - before anything else serves from that shelf.
+    # later one (g). The earlier event sells 600, so its approval expects 200 back; the counted
+    # return answers 0 with a documented variance - a real 200-unit reduction in the sellable
+    # stock the later reservation was sized against. Finalization must carry that reduction into
+    # the later event's open allocation (200 -> 0, the full shortfall), move the campaign balance
+    # with it, and say so in the approval's warnings.
     api.gql(
         alex,
         stage3.STAGE_THREE_DOCUMENTS["assignShowAndSellInventory"],
@@ -5288,7 +5323,7 @@ def _limits_probes(
                 "showAndSellId": event_f,
                 "saleAt": (f_start + dt.timedelta(minutes=3)).isoformat(),
                 "buyerName": "Priority draw",
-                "lineItems": [{"productId": p_pri, "immediateQty": 800, "weOweQty": 400}],
+                "lineItems": [{"productId": p_pri, "immediateQty": 600, "weOweQty": 0}],
                 "paymentMethodCode": "CHECK",
                 "version": {"expectedVersion": _event_version(alex, event_f)},
                 "idempotency": {"idempotencyKey": key_of("createShowAndSellSale", "limits-priority-sale")},
@@ -5304,16 +5339,28 @@ def _limits_probes(
             "actualQty": int(next((a["remainingQty"] for a in view_f["allocations"] if str(a["productId"]) == pid), 0)),
         }
         for pid in view_f["productIds"]
+        if pid != p_pri
     ]
+    # The documented return variance the priority probe runs on: 200 expected back for p_pri,
+    # counted at 0, with the reason the shipped rule requires exactly when expected and actual
+    # differ. That 200 is what the shelf loses against the later event's reservation.
+    returns_f.append(
+        {
+            "productId": p_pri,
+            "actualQty": 0,
+            "reason": "Shelf recount at approval: the units the earlier board held never reached the returns table",
+        }
+    )
     # The counted cash is every sale the maximal board took, read live: the largest computed sale,
     # the two at-boundary shapes, and the priority draw. Finalization credits the worked Scout to the
     # cent of that whole, and the We Owe reconciliation rides the same approval.
     sales_f = api.gql(alex, DOCUMENTS["showAndSellSales"], {"showAndSellId": event_f})["showAndSellSales"]["items"]
-    active_sales = [row for row in sales_f if str(row.get("status")) != "CANCELLED"]
+    # Sale status is ACTIVE or VOIDED (schema): the credit pool counts ACTIVE sales, and the cash
+    # drawer rides the shipped expectedCashCents projection - the total exactly when the
+    # snapshotted method is CASH, nothing otherwise, never parsed from a display name.
+    active_sales = [row for row in sales_f if str(row.get("status")) == "ACTIVE"]
     total_cents = sum(int(row.get("totalCents") or 0) for row in active_sales)
-    # cashCents is the shipped projection of the cash-drawer rule: the sale's total exactly when its
-    # snapshotted method is CASH, nothing otherwise - never parsed from a display name.
-    cash_cents = sum(int(row.get("cashCents") or 0) for row in active_sales)
+    cash_cents = sum(int(row.get("expectedCashCents") or 0) for row in active_sales)
     finalized = api.gql(
         alex,
         RACE_DOCUMENTS["finalizeShowAndSell"],
@@ -5363,12 +5410,12 @@ def _limits_probes(
     reduced_after = int((alloc_g_after or {}).get("remainingQty") or 0)
     verdict(
         "a later event's open allocation is reduced by earlier-event priority at finalization",
-        "the later event's open allocation for the drawn product moves by the earlier event's overdraw (200 held, 400 owed, 1,000 on the shelf): reduced to what the shelf can still serve",
-        "g's p_pri remaining 200 -> 0; assignedOpenQty down by 200",
+        "the documented 200-unit return variance at the earlier approval carries into the later event: its open allocation for the product is reduced to what the shelf can still serve (200 -> 0, the full shortfall), and the campaign balance moves with it",
+        "g's p_pri remaining 200 -> 0; assignedOpenQty down by 200; the approval names the reduction",
         f"g remaining {reduced_before}->{reduced_after}; position assignedOpen {positions_pri_before['assignedOpenQty']}->{positions_pri_after['assignedOpenQty']}, physical {positions_pri_before['kernelPhysicalQty']}->{positions_pri_after['kernelPhysicalQty']}, unassigned {positions_pri_before['unassignedKernelQty']}->{positions_pri_after['unassignedKernelQty']}",
         reduced_after == 0
         and int(positions_pri_after["assignedOpenQty"]) == int(positions_pri_before["assignedOpenQty"]) - 200,
-        "the earlier event drew 1,200 from a 1,000 shelf: 800 immediate, 400 owed; the later event's 200 is the first thing priority takes",
+        f"earlier event sold 600 of its 800 allocation and counted 0 of the expected 200 back at approval; warnings={json.dumps(finalized.get('warnings'))[:160]}",
     )
 
 
