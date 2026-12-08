@@ -3569,7 +3569,7 @@ def _race_probes(
         )
         and int(allocation_late["soldQty"]) == 2
         and int(allocation_late["remainingQty"]) == 0,
-        f"soldQty {allocation_late['soldQty']} against assignedQty {allocation_late['assignedQty']} (the sale changed nothing)",
+        f"soldQty {allocation_late['soldQty']} against allocatedQty {allocation_late['allocatedQty']} (the sale changed nothing)",
     )
     if str(finalized["status"]) == "FINALIZED":
         reopened = api.gql(
