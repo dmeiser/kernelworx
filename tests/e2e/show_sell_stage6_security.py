@@ -195,7 +195,7 @@ mutation Stage6AuthRemoveMembership($input: RemoveUnitCampaignMembershipInput!) 
 """.strip(),
     "showAndSellSales": """
 query Stage6AuthSales($showAndSellId: ID!) {
-  showAndSellSales(showAndSellId: $showAndSellId, page: {limit: 20}) { items { saleId status totalCents } }
+  showAndSellSales(showAndSellId: $showAndSellId, page: {limit: 20}) { items { saleId status totalCents paymentMethodCode } }
 }
 """.strip(),
     "showAndSellFinalizationPreview": """
@@ -3049,7 +3049,12 @@ def _close_event_step(token: str, event_id: str, data_id: str, key_step: str) ->
                 raise
     open_view = api.gql(token, stage3.STAGE_THREE_DOCUMENTS["showAndSell"], {"showAndSellId": event_id})["showAndSell"]
     sales = api.gql(token, DOCUMENTS["showAndSellSales"], {"showAndSellId": event_id})["showAndSellSales"]["items"]
-    sold_cents = sum(int(row.get("totalCents") or 0) for row in sales if str(row.get("status")) != "CANCELLED")
+    # Finalization counts CASH: calculatedExpectedCents sums CASH-snapshot sales only.
+    sold_cents = sum(
+        int(row.get("totalCents") or 0)
+        for row in sales
+        if str(row.get("status")) != "CANCELLED" and str(row.get("paymentMethodCode")) == "CASH"
+    )
     # The counted quantity the resolver expects is what the board owes back: what the allocation
     # still holds once its own sales have taken their part (the first shape), or the full allocated
     # count when the event sold nothing (the SDL's first-approval wording). Both are read from the
@@ -5187,7 +5192,12 @@ def _limits_probes(
                     "saleAt": (f_start + dt.timedelta(minutes=2)).isoformat(),
                     "buyerName": f"Boundary {step}",
                     "lineItems": [{"productId": p_bnd, "immediateQty": immediate, "weOweQty": owed}],
-                    "paymentMethodCode": "CASH",
+                    # CHECK, not CASH: the per-sale line/total ceiling these probes take at the
+                    # boundary is method-agnostic, while the SAME 1,000,000-cent cap measured again
+                    # at finalization is the CASH reconciliation field (calculatedExpectedCents sums
+                    # CASH-snapshot sales only). Paying these by CHECK keeps the probe on the rule
+                    # it is about and leaves the event's cash reconciliation for the CASH fixture.
+                    "paymentMethodCode": "CHECK",
                     "version": {"expectedVersion": _event_version(alex, event_f)},
                     "idempotency": {"idempotencyKey": key_of("createShowAndSellSale", f"limits-bnd-{step}")},
                 }
@@ -5283,7 +5293,7 @@ def _limits_probes(
                 "saleAt": (f_start + dt.timedelta(minutes=3)).isoformat(),
                 "buyerName": "Priority draw",
                 "lineItems": [{"productId": p_pri, "immediateQty": 800, "weOweQty": 400}],
-                "paymentMethodCode": "CASH",
+                "paymentMethodCode": "CHECK",
                 "version": {"expectedVersion": _event_version(alex, event_f)},
                 "idempotency": {"idempotencyKey": key_of("createShowAndSellSale", "limits-priority-sale")},
             }
@@ -5303,7 +5313,11 @@ def _limits_probes(
     # the two at-boundary shapes, and the priority draw. Finalization credits the worked Scout to the
     # cent of that whole, and the We Owe reconciliation rides the same approval.
     sales_f = api.gql(alex, DOCUMENTS["showAndSellSales"], {"showAndSellId": event_f})["showAndSellSales"]["items"]
-    total_cents = sum(int(row.get("totalCents") or 0) for row in sales_f if str(row.get("status")) != "CANCELLED")
+    active_sales = [row for row in sales_f if str(row.get("status")) != "CANCELLED"]
+    total_cents = sum(int(row.get("totalCents") or 0) for row in active_sales)
+    cash_cents = sum(
+        int(row.get("totalCents") or 0) for row in active_sales if str(row.get("paymentMethodCode")) == "CASH"
+    )
     finalized = api.gql(
         alex,
         RACE_DOCUMENTS["finalizeShowAndSell"],
@@ -5311,7 +5325,7 @@ def _limits_probes(
             "input": _finalize_input(
                 event_f,
                 returns_f,
-                total_cents,
+                cash_cents,
                 int(view_f["version"]),
                 key_of("finalizeShowAndSell", "limits-finalize-f"),
             )
@@ -5321,7 +5335,7 @@ def _limits_probes(
     verdict(
         "every accepted maximal fixture finalizes (returns/work/credit complete)",
         "finalization answers every product's returns, exact cent credit for the worked Scout",
-        f"status=FINALIZED; one credit to the worked Scout at the live sale total {total_cents} (max sale {computed} plus the at-boundary and priority sales)",
+        f"status=FINALIZED; one credit to the worked Scout at the whole live sale pool {total_cents} (the CASH fixture {computed} plus the at-boundary CHECK sales and the priority draw; cash reconciliation counts only the {cash_cents} CASH-cent pool)",
         str(finalized["event"]["status"]) == "FINALIZED"
         and len(credit_rows) == 1
         and str(credit_rows[0]["profileId"]) == blake_profile
