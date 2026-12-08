@@ -5380,7 +5380,9 @@ def _limits_probes(
         {
             "input": stage3.assign_inventory_input(
                 event_w,
-                [(pid, 200) for pid in width_ids] + [(p_bnd, 4000)],
+                # two full draws of the widest batch (the immediate one kept ACTIVE, the mixed one
+                # voided after) plus the 1-item marker retry on p_bnd: 2x2183+1, sized with room.
+                [(pid, 200) for pid in width_ids] + [(p_bnd, 5000)],
                 1,
                 idempotency_key=key_of("assignShowAndSellInventory", "limits-assign-w1"),
             )
@@ -5392,7 +5394,7 @@ def _limits_probes(
         {
             "input": stage3.assign_inventory_input(
                 event_w,
-                [(p_a, 100), (p_b, 100)],
+                [(p_a, 100), (p_b, 200)],
                 _event_version(alex, event_w),
                 idempotency_key=key_of("assignShowAndSellInventory", "limits-assign-w2"),
             )
