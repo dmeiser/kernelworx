@@ -40,7 +40,45 @@ import sys
 from pathlib import Path
 from typing import Any
 
+from tests.e2e.show_sell_stage6_journey import STEPS as JOURNEY_STEPS
+
 LANE_RECORDS = ("auth", "authp", "race", "idemp", "limits", "preflight")
+
+#: The gaps the lane records enumerate as NOT_RUN, each with the ruling that attributes it. A notRun
+#: item outside this list is a gap nobody decided on, which stops the review; a listed one must be
+#: reported with its attribution, never averaged away.
+APPROVED_GAPS: dict[str, str] = {
+    "AUTH-U-03 Global-ADMIN shape (no fixture identity holds a global application ADMIN)": (
+        "ruled on the card 2026-12-08: no lane may mint a grant inside the dev pool; owner Dave supplies "
+        "an approved account, and one comment restores the row; the matrix is NOT complete while it stands"
+    ),
+    "race matrix and idempotency retries (leaves 6.3.3/6.3.4)": (
+        "answered by race.json/idemp.json on this card when those lanes run; the auth records name it as "
+        "their per-lane scope"
+    ),
+    "wave-4/5 sale/finalization mutations under AUTH-U (their slice state is built by 6.3.3)": (
+        "the race lane's R7 finalize-versus-sale rows (race.json) cover the authorized answers; the "
+        "dedicated AUTH-U wave slice remains enumerated"
+    ),
+    "payment-method QR upload trio probes (needs an S3 fixture; same next order as the sale surface)": (
+        "deferred: the QR trio needs an S3 fixture the QA persona set does not carry; named next order"
+    ),
+    "confirmShowAndSellWork AUTH-U-01 authorized answer (needs an ENDED event; built by the 6.3.3 lane)": (
+        "answered by the race lane's confirmShowAndSellWork authorized row (race.json)"
+    ),
+    "the AUTH-P lane runs separately (--lane authp)": "answered by authp.json on this card",
+}
+
+#: Minimum scenario rows per lane, by acceptance prefix: an area-less synthetic record at zero rows
+#: is exactly what the review must refuse, so the expected scenario classes are gated per lane.
+EXPECTED_ROWS: dict[str, dict[str, int]] = {
+    "auth": {"AUTH-U": 40, "AUTH-C": 15},
+    "authp": {"AUTHP": 20},
+    "race": {"R": 8},
+    "idemp": {"": 12},
+    "limits": {"": 10},
+    "preflight": {"": 4},
+}
 
 #: The seven areas the order names, and the lane rows that answer each. A row is named by the
 #: scenario string the lane recorded, so the review re-reads the same words the run wrote. A
@@ -48,6 +86,7 @@ LANE_RECORDS = ("auth", "authp", "race", "idemp", "limits", "preflight")
 #: Stage 6 lanes did not run, and it never fails the review on a sibling card's absent artifact.
 AREAS: dict[str, dict[str, Any]] = {
     "golden paths": {
+        "journey": "ladder",
         "local": [
             ("idemp", "finalizeShowAndSell first answer"),
             ("limits", "finalization answers every product's returns, exact cent credit for the worked Scout"),
@@ -61,6 +100,7 @@ AREAS: dict[str, dict[str, Any]] = {
         "full walk at the Stage 6.1 Deploy Dev run (WORK-189 card record, in_review)",
     },
     "accessibility warnings": {
+        "journey": "ladder",
         "local": [],
         "coverageNote": True,
         "external": "the journey drives only accessible handles (visible labels, role=combobox, test ids) — "
@@ -69,6 +109,7 @@ AREAS: dict[str, dict[str, Any]] = {
         "records browser console warnings; recorded as a coverage note, not a pass",
     },
     "sales/We Owe": {
+        "journey": "sale",
         "local": [
             ("limits", "sale total equals the line-by-line cent computation"),
             ("limits", "one We Owe obligation with the 400 owed items"),
@@ -78,6 +119,7 @@ AREAS: dict[str, dict[str, Any]] = {
         "external": "the journey sales/finalization rows (WORK-189 record)",
     },
     "exact credit": {
+        "journey": "oracles",
         "local": [
             ("limits", "finalization answers every product's returns, exact cent credit for the worked Scout"),
             ("idemp", "finalizeShowAndSell identical replay"),
@@ -86,6 +128,7 @@ AREAS: dict[str, dict[str, Any]] = {
         "(WORK-189 card record) and pinned at the Stage 5 unit gates (test_stage5_split_oracles.py)",
     },
     "reopen": {
+        "journey": "finalization",
         "local": [
             ("idemp", "finalizeShowAndSell changed content (cash 1), same key"),
             ("idemp", "reopenShowAndSell after the replays"),
@@ -95,6 +138,7 @@ AREAS: dict[str, dict[str, Any]] = {
         "authorized reopenShowAndSell (race.json carries its REOPENED row), recorded rather than claimed twice",
     },
     "Council Needs": {
+        "journey": "needs",
         "local": [],
         "coverageNote": True,
         "external": "the journey's two RPT-06 figures at 4/8, 4/8 after one Kernel fulfillment and 3/7 "
@@ -219,13 +263,19 @@ OPERATIONAL_NOTES: list[dict[str, str]] = [
 ]
 
 
-def _load(evidence: Path) -> dict[str, dict[str, Any]]:
+def _load(evidence: Path, journey_path: Path) -> dict[str, dict[str, Any]]:
     records: dict[str, dict[str, Any]] = {}
     for lane in LANE_RECORDS:
         path = evidence / f"{lane}.json"
         if path.is_file():
             records[lane] = json.loads(path.read_text(encoding="utf-8"))
+    if journey_path.is_file():
+        records["journey"] = json.loads(journey_path.read_text(encoding="utf-8"))
     return records
+
+
+def _journey_steps(record: dict[str, Any] | None) -> list[str]:
+    return [str(step.get("step") or "") for step in (record or {}).get("steps") or []]
 
 
 def _passing_scenario_rows(record: dict[str, Any]) -> dict[str, dict[str, Any]]:
@@ -235,20 +285,59 @@ def _passing_scenario_rows(record: dict[str, Any]) -> dict[str, dict[str, Any]]:
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="python -m tests.e2e.show_sell_stage6_review")
     parser.add_argument("--evidence", default="test-results/stage6-security")
+    parser.add_argument("--journey", default="test-results/stage6-journey/journey.json")
     parser.add_argument("--out", default="test-results/stage6-security/review")
     args = parser.parse_args(argv)
 
     evidence = Path(args.evidence)
-    records = _load(evidence)
+    records = _load(evidence, Path(args.journey))
     missing_lanes = [lane for lane in LANE_RECORDS if lane not in records]
 
     problems: list[str] = missing_lanes[:]
+    if "journey" not in records:
+        problems.append("journey: no WORK-189 journey record (the golden-path/needs/finalization artifact is required)")
+    else:
+        jrecord = records["journey"]
+        jsteps = _journey_steps(jrecord)
+        missing_steps = [step for step in JOURNEY_STEPS if step not in jsteps]
+        if missing_steps:
+            problems.append(f"journey: the walk record is missing steps {missing_steps}")
+        if (jrecord.get("canary") or {}).get("disturbed"):
+            problems.append("journey: the walk disturbed the standing fixture")
+        jfailures = [row for row in jrecord.get("cleanupRows") or [] if str(row.get("result")) == "failed"]
+        if jfailures:
+            problems.append(f"journey: {len(jfailures)} teardown row(s) refused a removable row")
+    for lane, rec in records.items():
+        if lane == "journey":
+            continue
+        # notRun items are consumed, not ignored: every one must be a gap somebody ruled, with its
+        # attribution reported. An unlisted gap - or a gap reported as a pass - stops the review.
+        for item in rec.get("notRun") or []:
+            if str(item) not in APPROVED_GAPS:
+                problems.append(f"{lane}: notRun item nobody has ruled: {str(item)[:90]}")
+        counts: dict[str, int] = {}
+        for row in rec["rows"]:
+            acceptance = str(row.get("acceptance") or "")
+            for prefix in EXPECTED_ROWS.get(lane, {}):
+                if prefix and not acceptance.startswith(prefix):
+                    continue
+                counts[prefix or "(rows)"] = counts.get(prefix or "(rows)", 0) + 1
+        for prefix, minimum in EXPECTED_ROWS.get(lane, {}).items():
+            got = counts.get(prefix or "(rows)", 0)
+            if got < minimum:
+                problems.append(
+                    f"{lane}: expected scenario class {prefix!r} at {got} rows, under the minimum {minimum}"
+                )
     # Lane health gates the verdict itself: an area-less lane at 0/N, a disturbed canary, or a
     # non-observed cleanup stops the review even when no named area row comes from that lane.
     for lane, rec in records.items():
+        if lane == "journey":
+            continue  # the walk record is gated on its own shape above, not on lane rows
         failed_rows = [row for row in rec["rows"] if not row.get("pass")]
         if failed_rows:
             problems.append(f"{lane}: {len(failed_rows)} row(s) in its record did not pass")
+        if not rec.get("cleanup"):
+            problems.append(f"{lane}: the record carries no cleanup step at all")
         if rec.get("canaryDisturbed"):
             problems.append(f"{lane}: cleanup disturbed the standing fixture")
         cleanup = rec.get("cleanup") or {}
@@ -258,6 +347,19 @@ def main(argv: list[str] | None = None) -> int:
     area_results: list[dict[str, Any]] = []
     for area, spec in AREAS.items():
         checks: list[dict[str, Any]] = []
+        journey_need = spec.get("journey")
+        journey_ok = False
+        if journey_need:
+            jsteps = _journey_steps(records.get("journey"))
+            if journey_need == "ladder":
+                journey_ok = bool(jsteps) and all(step in jsteps for step in JOURNEY_STEPS)
+            else:
+                journey_ok = journey_need in jsteps
+            checks.append({"lane": "journey", "field": journey_need, "answered": journey_ok})
+            if not journey_ok:
+                problems.append(
+                    f"{area}: the journey artifact does not answer it (step {journey_need!r} missing or the record absent)"
+                )
         for lane, field in spec["local"]:
             record = records.get(lane)
             row = _passing_scenario_rows(record).get(field) if record else None
@@ -281,6 +383,7 @@ def main(argv: list[str] | None = None) -> int:
         if area_results[-1]["gated"] and not answered_local and not spec["external"]:
             problems.append(f"{area}: no local passing row and no external record named")
 
+    ruled_gaps = sorted({str(item) for lane, rec in records.items() for item in rec.get("notRun") or []})
     unclassified = [
         entry
         for entry in LEDGER
@@ -293,14 +396,23 @@ def main(argv: list[str] | None = None) -> int:
         "laneRecords": {
             lane: {
                 "dataId": rec["dataId"],
-                "rows": len(rec["rows"]),
-                "failed": sum(1 for r in rec["rows"] if not r["pass"]),
-                "canaryDisturbed": rec.get("canaryDisturbed"),
+                "rows": len(rec.get("steps") or rec["rows"]),
+                "failed": (
+                    len([row for row in jrecord.get("cleanupRows") or [] if str(row.get("result")) == "failed"])
+                    if lane == "journey"
+                    else sum(1 for r in rec["rows"] if not r.get("pass"))
+                ),
+                "canaryDisturbed": (
+                    bool((rec.get("canary") or {}).get("disturbed"))
+                    if lane == "journey"
+                    else rec.get("canaryDisturbed")
+                ),
                 "cleanupVerdict": (rec.get("cleanup") or {}).get("verdict"),
             }
             for lane, rec in records.items()
         },
         "areas": area_results,
+        "ruledGaps": {item: APPROVED_GAPS[item] for item in ruled_gaps if item in APPROVED_GAPS},
         "mismatchLedger": LEDGER,
         "operationalNotes": OPERATIONAL_NOTES,
         "oracleRetunes": [
@@ -330,6 +442,11 @@ def main(argv: list[str] | None = None) -> int:
         if area["externalRecord"]:
             lines.append(f"- external record: {area['externalRecord']}")
         lines.append("")
+    lines.append("## Ruled gaps consumed from the records (each with its attribution)")
+    for item in ruled_gaps:
+        lines.append(f"- {item}")
+        lines.append(f"  - {APPROVED_GAPS.get(item, 'UNRULLED')}")
+    lines.append("")
     lines.append("## Mismatch ledger (the order's two classes only)")
     for entry in LEDGER:
         lines.append(f"- [{entry['classification']}] {entry['observed']}")
@@ -344,7 +461,8 @@ def main(argv: list[str] | None = None) -> int:
 
     for lane, meta in review["laneRecords"].items():
         print(
-            f"[stage6-review] {lane}: {meta['rows'] - meta['failed']}/{meta['rows']} rows "
+            f"[stage6-review] {lane}: {meta['rows'] - meta['failed']}/{meta['rows']} "
+            f"{'steps' if lane == 'journey' else 'rows'} "
             f"(DATA_ID {meta['dataId']}, cleanup {meta['cleanupVerdict']!r}, canary {meta['canaryDisturbed']})"
         )
     for area in area_results:
