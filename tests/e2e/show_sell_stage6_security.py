@@ -1963,7 +1963,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--evidence", default="test-results/stage6-security")
     parser.add_argument(
         "--lane",
-        choices=("auth", "authp", "race", "idemp", "limits", "all"),
+        choices=("auth", "authp", "race", "idemp", "limits", "preflight", "all"),
         default="all",
         help="which leaf lane to run: 6.3.1 auth, 6.3.2 authp, 6.3.3 race, 6.3.4 idemp, 6.4.1 limits, or all",
     )
@@ -1975,9 +1975,10 @@ def main(argv: list[str] | None = None) -> int:
         "race": run_race_lane,
         "idemp": run_idemp_lane,
         "limits": run_limits_lane,
+        "preflight": run_preflight_lane,
     }
     exit_code = 0
-    for name in ("auth", "authp", "race", "idemp", "limits"):
+    for name in ("auth", "authp", "race", "idemp", "limits", "preflight"):
         if args.lane not in (name, "all"):
             continue
         try:
@@ -4888,6 +4889,408 @@ def limits_teardown(tokens: Mapping[str, str], ctx: Mapping[str, Any]) -> dict[s
         ]
         + ([f"unit-campaign={limits_uc.split('#', 1)[-1]}" for _ in [0] if limits_uc] if limits_uc else [])
         + ([f"campaign={str(sc3.get('campaignId') or '').split('#', 1)[-1]}"] if sc3 else [])
+        + ([f"campaign={blake_campaign.split('#', 1)[-1]}"] if blake_campaign else [])
+    )
+    code, blocked, lines = stage2.fixture_sweep(tokens_for_sweep)
+    classes = lane3.classify_sweep(lines)
+    return {
+        "exitCode": code,
+        "rows": cleanup,
+        "classes": classes,
+        "verdict": stage2.sweep_verdict(
+            left=classes["left"],
+            failed=classes["failed"],
+            unknown=classes["unknown"],
+            history=classes["history"],
+            blocked=blocked,
+        ),
+    }
+
+
+# ---------------------------------------------------------------------------------------------
+# Leaf 6.4.1b — the over-90 half of the operating-limit order: plans above the 90-action
+# ceiling must fail before a single DynamoDB call (data model SS8.10, EVT-M-04-03).
+# ---------------------------------------------------------------------------------------------
+
+PREFLIGHT_SCENARIOS = (
+    "91-product assignment: refused pre-write with zero partials, or accepted whole",
+    "excess split into independently atomic assignments lands every row",
+    "over-90 finalization plan fails before writing",
+)
+
+
+def run_preflight_lane(app: str, evidence: Path, keep: bool) -> dict[str, Any]:
+    """SS6.4.1's "over-90 plans fail before writing", end to end on dev."""
+    os.environ.setdefault("TEST_QA_SHOW_SELL_BASE_URL", app)
+    if not os.environ.get("TEST_USER_POOL_CLIENT_ID", "").strip():
+        captured = capture_deployed_app_config(app)
+        os.environ["TEST_USER_POOL_CLIENT_ID"] = captured["cognito_client_id"]
+    tokens = {persona: lane_sign_in(fixture) for persona, fixture in PERSONA_IDS.items()}
+    _TOKENS.update(tokens)
+    started = dt.datetime.now(dt.timezone.utc).isoformat()
+    census_before = census(tokens)
+    ctx: dict[str, Any] = {"raceKeys": []}
+
+    def key_of(operation: str, step: str) -> str:
+        ctx["raceKeys"].append((operation, step))
+        return stage3.idempotency_key_for(operation, str(ctx["dataId"]), step)
+
+    rows: list[dict[str, Any]] = []
+
+    def verdict(scenario: str, field: str, expected: str, observed: str, ok: bool, detail: str = "") -> None:
+        rows.append(
+            {
+                "acceptance": "PREFLIGHT-6.4.1",
+                "field": field,
+                "actor": scenario,
+                "expected": expected,
+                "observed": observed,
+                "pass": ok,
+                "detail": detail[:200],
+            }
+        )
+
+    try:
+        build_slice(tokens, ctx)
+        _preflight_probes(tokens, ctx, rows, verdict, key_of)
+        record: dict[str, Any] = {
+            "lane": "stage6-security/preflight",
+            "app": app,
+            "startedAt": started,
+            "dataId": ctx["dataId"],
+            "rows": rows,
+            "scenarios": list(PREFLIGHT_SCENARIOS),
+            "notRun": list(RECORD_NOT_RUN_BASE)
+            + ["the scripted product review (leaf 6.4.2, the next order on this card)"],
+        }
+        if not keep:
+            record["cleanup"] = preflight_teardown(tokens, ctx)
+        record["censusBefore"] = census_before
+        record["censusAfter"] = census(tokens)
+        record["canaryDisturbed"] = record["censusBefore"] != record["censusAfter"]
+    except Exception:
+        try:
+            print("[stage6-security] crash path: release rows:", _release_signups_direct(tokens, ctx))
+            crash_cleanup = preflight_teardown(tokens, ctx)
+            print(f"[stage6-security] crash sweep verdict: {crash_cleanup.get('verdict')}")
+        except Exception as cleanup_exc:  # noqa: BLE001
+            print(f"[stage6-security] crash cleanup itself failed: {cleanup_exc}", file=sys.stderr)
+        raise
+    evidence.mkdir(parents=True, exist_ok=True)
+    (evidence / "preflight.json").write_text(json.dumps(record, indent=2, default=str), encoding="utf-8")
+    write_markdown(evidence / "preflight.md", record)
+    return record
+
+
+def _preflight_probes(
+    tokens: Mapping[str, str],
+    ctx: dict[str, Any],
+    rows: list[dict[str, Any]],
+    verdict: Callable[..., None],
+    key_of: Callable[[str, str], str],
+) -> None:
+    """One 91-product event: the oversized assignment and the oversized finalization plan."""
+    alex = tokens["alex"]
+    data_id = str(ctx["dataId"])
+    unit_id = str(ctx["unitId"])
+
+    catalog = api.gql(
+        alex,
+        LIMITS_DOCUMENTS["createCatalog"],
+        {
+            "input": {
+                "catalogName": f"W190 preflight91 {data_id}",
+                # public by the measured rule recorded in the limits lane; only this lane's Unit
+                # Campaign ever names the id.
+                "isPublic": True,
+                "products": [{"productName": f"PF kernel {i}", "price": 1.0, "sortOrder": i} for i in range(91)],
+            }
+        },
+    )["createCatalog"]
+    catalog91 = str(catalog["catalogId"])
+    ctx["preflightCatalog"] = {"catalogId": catalog91}
+    pids = [str(p["productId"]) for p in catalog["products"]]
+
+    uc3 = api.gql(
+        alex,
+        SETUP_DOCUMENTS["createUnitCampaign"],
+        {
+            "input": {
+                "unitId": unit_id,
+                "campaignName": f"Stage 6 preflight91 {data_id}",
+                "campaignYear": CAMPAIGN_YEAR,
+                "catalogId": catalog91,
+                **_key(key_of("createUnitCampaign", "preflight-uc3")),
+            }
+        },
+    )["createUnitCampaign"]
+    uc3_id = str(uc3["unitCampaignId"])
+    ctx["preflightUnitCampaignId"] = uc3_id
+
+    now = dt.datetime.now(dt.timezone.utc)
+    h_start = (now + dt.timedelta(minutes=2)).replace(second=0, microsecond=0)
+    h_end = h_start + dt.timedelta(minutes=6)
+    event_h = str(
+        api.gql(
+            alex,
+            stage3.STAGE_THREE_DOCUMENTS["createShowAndSell"],
+            {
+                "input": stage3.create_event_input(
+                    uc3_id,
+                    f"Preflight91 {data_id}",
+                    h_start.isoformat(),
+                    h_end.isoformat(),
+                    idempotency_key=key_of("createShowAndSell", "preflight-h"),
+                )
+            },
+        )["createShowAndSell"]["showAndSellId"]
+    )
+    ctx["preflightEventH"] = event_h
+    for index, pid in enumerate(pids):
+        api.gql(
+            alex,
+            stage2.STAGE_TWO_DOCUMENTS["recordInventoryReceipt"],
+            {
+                "input": stage2.receipt_input(
+                    uc3_id, pid, 1, idempotency_key=key_of("recordInventoryReceipt", f"pf-rc{index}")
+                )
+            },
+        )
+
+    big_plan = [(pid, 1) for pid in pids]
+    big_key = key_of("assignShowAndSellInventory", "preflight-big")
+    big = api.gql_raw(
+        alex,
+        stage3.STAGE_THREE_DOCUMENTS["assignShowAndSellInventory"],
+        {
+            "input": stage3.assign_inventory_input(
+                event_h, big_plan, _event_version(alex, event_h), idempotency_key=big_key
+            )
+        },
+    )
+    alloc_h = api.gql(
+        alex,
+        stage3.STAGE_THREE_DOCUMENTS["eventInventoryAllocations"],
+        {"unitCampaignId": uc3_id, "showAndSellId": event_h, "page": {"limit": 200}},
+    )["eventInventoryAllocations"]["items"]
+    info_big = json.dumps(big)[:300]
+    refused_big = not _won(big) and bool(_codes(big))
+    verdict(
+        "91-product assignment: refused pre-write with zero partials, or accepted whole",
+        "an over-90-action plan answers CONFLICT/OPERATION_TOO_LARGE with zero allocation rows, or the batch lands all 91 atomically",
+        "refused-with-zero-partials or accepted-whole",
+        f"codes={','.join(_codes(big)) or 'ACCEPTED'}; rows={len(alloc_h)}",
+        (refused_big and len(alloc_h) == 0) or (_won(big) and len(alloc_h) == 91),
+        f"payload={info_big}",
+    )
+    if refused_big:
+        # EVT-M-04-03's other half: the excess splits into independently atomic assignments.
+        accepted_all = True
+        for chunk in range(7):
+            part = api.gql_raw(
+                alex,
+                stage3.STAGE_THREE_DOCUMENTS["assignShowAndSellInventory"],
+                {
+                    "input": stage3.assign_inventory_input(
+                        event_h,
+                        big_plan[chunk * 13 : (chunk + 1) * 13],
+                        _event_version(alex, event_h),
+                        idempotency_key=key_of("assignShowAndSellInventory", f"pf-split{chunk}"),
+                    )
+                },
+            )
+            accepted_all = accepted_all and _won(part)
+        alloc_h = api.gql(
+            alex,
+            stage3.STAGE_THREE_DOCUMENTS["eventInventoryAllocations"],
+            {"unitCampaignId": uc3_id, "showAndSellId": event_h, "page": {"limit": 200}},
+        )["eventInventoryAllocations"]["items"]
+        verdict(
+            "excess split into independently atomic assignments lands every row",
+            "seven 13-product assignments answer every one of the 91 products",
+            "91 allocation rows",
+            f"all accepted={accepted_all}; rows={len(alloc_h)}",
+            accepted_all and len(alloc_h) == 91,
+        )
+        replay_big = api.gql_raw(
+            alex,
+            stage3.STAGE_THREE_DOCUMENTS["assignShowAndSellInventory"],
+            {
+                "input": stage3.assign_inventory_input(
+                    event_h, big_plan, _event_version(alex, event_h), idempotency_key=big_key
+                )
+            },
+        )
+        alloc_h = api.gql(
+            alex,
+            stage3.STAGE_THREE_DOCUMENTS["eventInventoryAllocations"],
+            {"unitCampaignId": uc3_id, "showAndSellId": event_h, "page": {"limit": 200}},
+        )["eventInventoryAllocations"]["items"]
+        verdict(
+            "91-product assignment: refused pre-write with zero partials, or accepted whole",
+            "the refused oversized request carries no marker of a committed write: the same key answers the same refusal and the rows stay 91",
+            "same refusal; rows still 91",
+            f"codes={','.join(_codes(replay_big)) or 'ACCEPTED'}; rows={len(alloc_h)}",
+            _codes(replay_big) == _codes(big) and len(alloc_h) == 91,
+        )
+
+    _wait_until(h_end + dt.timedelta(seconds=25))
+    positions_before = _positions(alex, uc3_id)
+    view_h = api.gql(alex, stage3.STAGE_THREE_DOCUMENTS["showAndSell"], {"showAndSellId": event_h})["showAndSell"]
+    returns_h = [{"productId": str(a["productId"]), "actualQty": int(a["remainingQty"])} for a in view_h["allocations"]]
+    final_big = api.gql_raw(
+        alex,
+        RACE_DOCUMENTS["finalizeShowAndSell"],
+        {
+            "input": _finalize_input(
+                event_h, returns_h, 0, int(view_h["version"]), key_of("finalizeShowAndSell", "preflight-finalize")
+            )
+        },
+    )
+    view_h = api.gql(alex, stage3.STAGE_THREE_DOCUMENTS["showAndSell"], {"showAndSellId": event_h})["showAndSell"]
+    alloc_h = api.gql(
+        alex,
+        stage3.STAGE_THREE_DOCUMENTS["eventInventoryAllocations"],
+        {"unitCampaignId": uc3_id, "showAndSellId": event_h, "page": {"limit": 200}},
+    )["eventInventoryAllocations"]["items"]
+    positions_after = _positions(alex, uc3_id)
+    final_codes = _codes(final_big)
+    verdict(
+        "over-90 finalization plan fails before writing",
+        "finalizing 91 allocation rows refuses CONFLICT/OPERATION_TOO_LARGE; the event is not FINALIZED, allocations and positions unchanged",
+        f"refused; status not FINALIZED; rows={len(alloc_h)}; positions unchanged",
+        f"codes={','.join(final_codes) or 'ACCEPTED'}; status={view_h['status']}; rows={len(alloc_h)}; positionsSame={positions_before == positions_after}",
+        bool(final_codes)
+        and not _won(final_big)
+        and str(view_h["status"]) != "FINALIZED"
+        and len(alloc_h) == 91
+        and positions_before == positions_after,
+        f"payload={json.dumps(final_big)[:260]}",
+    )
+
+
+def preflight_teardown(tokens: Mapping[str, str], ctx: Mapping[str, Any]) -> dict[str, Any]:
+    """Cancel the 91-product event, delete the 91-product catalog, run the standard slice teardown,
+    then one sweep naming every token the lane minted."""
+    from tests.e2e import show_sell_stage3_lane as lane3
+
+    data_id = str(ctx["dataId"])
+    cleanup: list[dict[str, str]] = []
+    event_h = str(ctx.get("preflightEventH") or "")
+    if event_h:
+        with contextlib.suppress(api.GraphQLError):
+            view = api.gql(tokens["alex"], stage3.STAGE_THREE_DOCUMENTS["showAndSell"], {"showAndSellId": event_h})[
+                "showAndSell"
+            ]
+            if str(view["status"]) == "FINALIZED":
+                api.gql(
+                    tokens["alex"],
+                    RACE_DOCUMENTS["reopenShowAndSell"],
+                    {
+                        "input": {
+                            "showAndSellId": event_h,
+                            "reason": "WORK-190 preflight lane fixture cleanup",
+                            "version": {"expectedVersion": int(view["version"])},
+                            **_key(stage3.idempotency_key_for("reopenShowAndSell", data_id, "pf-reopen-h")),
+                        }
+                    },
+                )
+                view = api.gql(tokens["alex"], stage3.STAGE_THREE_DOCUMENTS["showAndSell"], {"showAndSellId": event_h})[
+                    "showAndSell"
+                ]
+            cleanup.append(
+                stage3.run_cleanup_step(
+                    "6.4.1 cancel the preflight event",
+                    lambda: (
+                        api.gql(
+                            tokens["alex"],
+                            stage3.STAGE_THREE_DOCUMENTS["cancelShowAndSell"],
+                            {
+                                "input": stage3.cancel_event_input(
+                                    event_h,
+                                    int(view["version"]),
+                                    "WORK-190 preflight lane cleanup",
+                                    idempotency_key=stage3.idempotency_key_for(
+                                        "cancelShowAndSell", data_id, "pf-cancel-h"
+                                    ),
+                                )
+                            },
+                        )
+                        and "cancelled"
+                    ),
+                )
+            )
+    if ctx.get("preflightCatalog"):
+        cleanup.append(
+            stage3.run_cleanup_step(
+                "6.4.1 delete the 91-product catalog",
+                lambda: (
+                    api.gql(
+                        tokens["alex"],
+                        LIMITS_DOCUMENTS["deleteCatalog"],
+                        {"catalogId": str(ctx["preflightCatalog"]["catalogId"])},
+                    )
+                    and "deleted"
+                ),
+            )
+        )
+    cleanup.extend(lane3.teardown(tokens["alex"], tokens["morgan"], ctx["lane"], ctx.get("progress") or {}))
+    membership2 = ctx.get("membership2") or {}
+    blake_campaign = str(membership2.get("campaignId") or "")
+    if blake_campaign and not ctx.get("membership2Removed"):
+        with contextlib.suppress(api.GraphQLError):
+            cleanup.append(
+                stage3.run_cleanup_step(
+                    "6.4.1 remove the second roster join",
+                    lambda: (
+                        api.gql(
+                            tokens["alex"],
+                            DOCUMENTS["removeUnitCampaignMembership"],
+                            {
+                                "input": stage2.remove_membership_input(
+                                    str(ctx["unitCampaignId"]),
+                                    blake_campaign,
+                                    int(membership2.get("version") or 1),
+                                    1,
+                                    idempotency_key=stage3.idempotency_key_for(
+                                        "removeUnitCampaignMembership", data_id, "pf-remove-second"
+                                    ),
+                                )
+                            },
+                        )
+                        and "removed"
+                    ),
+                )
+            )
+    if blake_campaign:
+        with contextlib.suppress(api.GraphQLError):
+            cleanup.append(
+                stage3.run_cleanup_step(
+                    "6.4.1 delete the second Scout Campaign",
+                    lambda: (
+                        api.gql(
+                            tokens["morgan"],
+                            stage2.STAGE_TWO_SUPPORT_DOCUMENTS["deleteCampaign"],
+                            {"campaignId": blake_campaign},
+                        )
+                        and "deleted"
+                    ),
+                )
+            )
+    uc3 = str(ctx.get("preflightUnitCampaignId") or "")
+    tokens_for_sweep = (
+        sweep_tokens(ctx["lane"], ctx.get("progress") or {})
+        + extra_sweep_tokens(ctx, tokens)
+        + [f"idem={stage3.idempotency_key_for(op, data_id, step)}" for op, step in (ctx.get("raceKeys") or [])]
+        + [
+            f"idem={stage3.idempotency_key_for(op, data_id, step)}"
+            for op, step in (
+                ("cancelShowAndSell", "pf-cancel-h"),
+                ("reopenShowAndSell", "pf-reopen-h"),
+                ("removeUnitCampaignMembership", "pf-remove-second"),
+            )
+        ]
+        + ([f"unit-campaign={uc3.split('#', 1)[-1]}" for _ in [0] if uc3] if uc3 else [])
         + ([f"campaign={blake_campaign.split('#', 1)[-1]}"] if blake_campaign else [])
     )
     code, blocked, lines = stage2.fixture_sweep(tokens_for_sweep)
