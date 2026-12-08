@@ -4988,7 +4988,13 @@ def _limits_probes(
 
     p_c = product_ids[2]
     snapshot = {(str(a["productId"]), int(a["remainingQty"])) for a in alloc_f}
-    over_batch = [(p_c, extra_receipt_qty)] + [(pid, 1) for pid in probe_ids if pid != p_c] + [(p_a, 500), (p_b, 547)]
+    # measured (r6): a fresh assignment of a product the event already holds REPLACES the row's
+    # quantity (upsert), and the overage guard sums committed rows of overlapping events against
+    # sellable - so the over-budget line is the receipt quantity plus an overage, not the receipt
+    # plus the event's own first row.
+    over_batch = (
+        [(p_c, extra_receipt_qty + 40)] + [(pid, 1) for pid in probe_ids if pid != p_c] + [(p_a, 500), (p_b, 547)]
+    )
     refused_batch = api.gql_raw(
         alex,
         stage3.STAGE_THREE_DOCUMENTS["assignShowAndSellInventory"],
