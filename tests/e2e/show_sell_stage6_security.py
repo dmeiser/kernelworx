@@ -3725,7 +3725,7 @@ def _race_probes(
             lambda: finalize_call("race-finalize"),
             lambda: api.gql_raw(
                 alex,
-                stage3.STAGE_THREE_DOCUMENTS["createShowAndSellSale"],
+                RACE_DOCUMENTS["createShowAndSellSale"],
                 {
                     "input": _sale_input(
                         race_event,
