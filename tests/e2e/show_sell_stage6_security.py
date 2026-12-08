@@ -5519,10 +5519,10 @@ def _limits_probes(
         )
 
     def width_lines(mixed: bool) -> list[dict[str, Any]]:
-        # The mixed shape keeps We Owe items on three lines (p_a, p_b, p_bnd) - mixed means both
-        # shapes in one plan; the obligations they open ride the finalization reconciliation, so
-        # the width probe tests plan WIDTH against the action budget, not obligation count.
-        owed_split = {p_a: 25, p_b: 13, p_bnd: 479} if mixed else {}
+        # The mixed shape keeps its We Owe items on the boundary product's line - one plan with
+        # both immediate and owed, one obligation riding the approval's reconciliation: the width
+        # probe tests plan WIDTH against the action budget, not obligation count.
+        owed_split = {p_bnd: 479} if mixed else {}
         return [
             {
                 "productId": pid,
@@ -5551,13 +5551,30 @@ def _limits_probes(
         _won(mixed_w) and int(mixed_w_sale.get("totalCents") or 0) == 500000,
     )
 
+    _wait_until(w_end + dt.timedelta(seconds=25))
+    api.gql(
+        alex,
+        stage3.STAGE_THREE_DOCUMENTS["confirmShowAndSellWork"],
+        {
+            "input": stage3.confirm_work_input(
+                event_w,
+                _event_version(alex, event_w),
+                [(slot_w, profile1, 1)],
+                idempotency_key=key_of("confirmShowAndSellWork", "limits-work-w"),
+            )
+        },
+    )
+
     # ---- the 90-action finalization budget of THIS board, one product at a time -----------------
     # The shipped preflight enforces the 90-action finalization ceiling AT ASSIGNMENT against the
-    # complete plan - allocations, participant set, pending We Owe reconciliation - so the width
-    # board, already holding its two accepted 500,000-cent shape sales, grows by one product per
-    # batch until the budget refuses the next addition. The refusal must change nothing and leave
-    # no marker: the same key re-answers the same refusal with the event version and the
-    # allocation rows unmoved, the evidence shape the preflight lane pins for assignment refusals.
+    # complete plan - allocations and the PARTICIPANT SET - so the growth runs after work is
+    # confirmed (measured at r10: growing before confirmation left the assign-time estimate blind
+    # to the work row, the board stood at 21 products the assignment guard allowed, and the
+    # approval itself refused at 92 actions). Now the addition the budget refuses at assignment is
+    # the same one the approval would refuse, and everything the guard accepted finalizes. The
+    # refusal must change nothing and leave no marker: the same key re-answers the same refusal
+    # with the event version and the allocation rows unmoved, the evidence shape the preflight
+    # lane pins for assignment refusals.
     def w_alloc_rows() -> set[tuple[str, int]]:
         return {
             (str(a["productId"]), int(a["remainingQty"]))
@@ -5621,19 +5638,6 @@ def _limits_probes(
         and version_post_grow == version_pre_grow,
     )
 
-    _wait_until(w_end + dt.timedelta(seconds=25))
-    api.gql(
-        alex,
-        stage3.STAGE_THREE_DOCUMENTS["confirmShowAndSellWork"],
-        {
-            "input": stage3.confirm_work_input(
-                event_w,
-                _event_version(alex, event_w),
-                [(slot_w, profile1, 1)],
-                idempotency_key=key_of("confirmShowAndSellWork", "limits-work-w"),
-            )
-        },
-    )
     view_w = api.gql(alex, stage3.STAGE_THREE_DOCUMENTS["showAndSell"], {"showAndSellId": event_w})["showAndSell"]
     sales_w = api.gql(alex, DOCUMENTS["showAndSellSales"], {"showAndSellId": event_w})["showAndSellSales"]["items"]
     active_w = [row for row in sales_w if str(row.get("status")) == "ACTIVE"]
