@@ -3048,25 +3048,41 @@ def _close_event_step(token: str, event_id: str, data_id: str, key_step: str) ->
             if "not started" not in str(exc):
                 raise
     open_view = api.gql(token, stage3.STAGE_THREE_DOCUMENTS["showAndSell"], {"showAndSellId": event_id})["showAndSell"]
-    returns = [
-        {"productId": str(a["productId"]), "actualQty": int(a["remainingQty"])} for a in open_view["allocations"]
-    ]
     sales = api.gql(token, DOCUMENTS["showAndSellSales"], {"showAndSellId": event_id})["showAndSellSales"]["items"]
     sold_cents = sum(int(row.get("totalCents") or 0) for row in sales if str(row.get("status")) != "CANCELLED")
-    api.gql(
-        token,
-        RACE_DOCUMENTS["finalizeShowAndSell"],
-        {
-            "input": _finalize_input(
-                event_id,
-                returns,
-                sold_cents,
-                _event_version(token, event_id),
-                stage3.idempotency_key_for("finalizeShowAndSell", data_id, f"{key_step}-close"),
+    # The counted quantity the resolver expects is what the board owes back: what the allocation
+    # still holds once its own sales have taken their part (the first shape), or the full allocated
+    # count when the event sold nothing (the SDL's first-approval wording). Both are read from the
+    # lane's own allocation rows; whichever answers, the close is recorded with the shape that took.
+    last_error: Exception | None = None
+    for shape, returns in (
+        (
+            "remaining",
+            [{"productId": str(a["productId"]), "actualQty": int(a["remainingQty"])} for a in open_view["allocations"]],
+        ),
+        (
+            "allocated",
+            [{"productId": str(a["productId"]), "actualQty": int(a["allocatedQty"])} for a in open_view["allocations"]],
+        ),
+    ):
+        try:
+            api.gql(
+                token,
+                RACE_DOCUMENTS["finalizeShowAndSell"],
+                {
+                    "input": _finalize_input(
+                        event_id,
+                        returns,
+                        sold_cents,
+                        _event_version(token, event_id),
+                        stage3.idempotency_key_for("finalizeShowAndSell", data_id, f"{key_step}-close-{shape}"),
+                    )
+                },
             )
-        },
-    )
-    return "finalized"
+            return f"finalized ({shape} counts)"
+        except api.GraphQLError as exc:
+            last_error = exc
+    raise last_error if last_error else RuntimeError("finalize close answered neither shape")
 
 
 def run_race_lane(app: str, evidence: Path, keep: bool) -> dict[str, Any]:
