@@ -159,6 +159,18 @@ AREAS: dict[str, dict[str, Any]] = {
                 "limits",
                 "overlapping assignment above sellable stock returns CONFLICT; physical unchanged; no allocation row",
             ),
+            (
+                "limits",
+                "four boxes, two non-overlapping events holding three each: the earlier approval sells 2, counts the honest return of 1 (no variance), releases the unclaimed box, and the shortfall cuts the LATER event's claim by start-time order - the later allocation row (identified by its event and product) goes allocatedQty 3 -> 2 and remainingQty 3 -> 2, the later event's version moves by one, the campaign balance moves with the release and the reduction, and the approval answers exactly one AUTOMATIC_ALLOCATION_REDUCTION warning naming the product with overageQty 1",
+            ),
+            (
+                "limits",
+                "the width board finalizes with BOTH accepted shapes ACTIVE - an event pool of exactly 1,000,000 cents, the pool ceiling taken at the boundary accepts - and exact cent credit to the worked Scout",
+            ),
+            (
+                "limits",
+                "past the two accepted shape sales the plan grows one product at a time until the shipped 90-action finalization budget refuses the next addition naming the ceiling; the write count changes only for plans the budget can carry",
+            ),
             ("preflight", "an over-90-action plan answers CONFLICT with zero allocation rows written"),
             ("preflight", "the same key re-answers the same refusal; no marker of a committed write exists"),
             (
@@ -179,22 +191,25 @@ LEDGER: list[dict[str, str]] = [
         "('subtotalCents must be at most 1000000', 'totalCents must be at most 1000000') before any write.",
         "classification": "explicit requirements decision",
         "why": "the cent ceilings are pinned input validation (the SDL's money contract); the largest-computed "
-        "fixture was sized to sit under the per-sale ceilings AND the whole-event pool ceiling it coexists with "
-        "(617,000 + 376,600 = 993,600 cents, leaving room for the 6,000-cent priority draw inside the 1,000,000 "
-        "pool) rather than the oracle being dropped. Limits-lane rows record the accepted boundary, the refusal, "
-        "and the widest 16-product plans that compute to exactly the ceiling.",
+        "fixture was sized to sit under all of them (617,000 + 382,900 = 999,900 cents) rather than the oracle "
+        "being dropped. Limits-lane rows record both the accepted boundary and the refusal, and the widest "
+        "16-product sale shapes that compute to exactly 500,000 cents each and stand ACTIVE into an approval "
+        "whose pool is exactly the 1,000,000-cent bound.",
     },
     {
         "observed": "finalizeShowAndSell refuses a board whose ACTIVE sale pool exceeds 1,000,000 cents "
         "('wholePoolCents must be at most 1000000') even when every individual sale is legal; the bound is the "
-        "quantity-normalizer ceiling, not a money-specific one (the per-sale money ceiling names the same number).",
-        "classification": "explicit requirements decision",
-        "why": "a shipped operating limit the specification's §limits list did not enumerate: the pool a single "
-        "finalization commits is capped at 1,000,000 cents. The oracle was not widened - the fixture now sizes "
-        "the maximal fixture's ACTIVE pool inside it (999,600 cents at approval, and exactly 1,000,000 on the "
-        "width board), the refusal over the bound is asserted pre-write with the event version and status read "
-        "back unmoved, and recovery is the product's own voidShowAndSellSale. Classified as a decision the "
-        "product makes; reported for the specification's limits list.",
+        "quantity-normalizer ceiling (inventory_models.MAX_QUANTITY), not a money-specific one - the SDL's own "
+        "MoneyCents contract caps cent fields at 100,000,000.",
+        "classification": "implementation defect",
+        "why": "recorded as a defect against the current contract, per the Maintainer's ruling on the previous "
+        "round: no owner or specification decision supports a 1,000,000-cent pool bound (the specification's "
+        "§limits list does not enumerate it and the SDL's money type allows 100x that), and it is reached "
+        "through the quantity normalizer rather than a deliberate money bound. The lane's oracle was not "
+        "widened: the maximal fixture approves inside it (999,900-cent ACTIVE pool), the width board takes the "
+        "bound exactly (1,000,000, both shape sales ACTIVE) and is accepted, and the refusal past it is asserted "
+        "pre-write with the event status and version read back unmoved; recovery is the product's own "
+        "voidShowAndSellSale. Reported to the card that owns the finalization money contract.",
     },
     {
         "observed": "a createShowAndSellSale refused by the money ceiling still CONSUMES its idempotency "
@@ -205,11 +220,12 @@ LEDGER: list[dict[str, str]] = [
         "why": "the §3.1 key contract ('reusing a key with different normalized content returns INVALID_INPUT') "
         "presupposes a completed attempt; a plan refused pre-write by input validation has written nothing, so "
         "burning the key on it makes the honest retry path unusable for the exact caller the idempotency "
-        "contract exists to protect. Behaviour measured twice (limits-lane runs at heads 78fb5391 and this "
-        "one) and pinned as an observed-shape row rather than an oracle the lane wishes were true; the "
-        "assignment resolver's marker-free refusal shows the shipped design intent, so this sale-side "
-        "consumption is the defect. Reported to the card that owns the sale idempotency rule; no product "
-        "code changed here.",
+        "contract exists to protect. The claim now carries its CONTROL, per the Maintainer's finding: the same "
+        "valid content writes under a FRESH key (so the refusal is the content's, not the key's), the reused "
+        "key answers INVALID_INPUT with its exact message recorded on the row, and the assignment resolver's "
+        "marker-free refusal - replayed at the preflight lane with version and rows unmoved - shows the shipped "
+        "intent. Observed shape, not a moved oracle; reported to the card that owns the sale idempotency rule; "
+        "no product code changed here.",
     },
     {
         "observed": "the over-allocation CONFLICT reads '1 Kernels are committed to overlapping events at "

@@ -4616,7 +4616,7 @@ LIMITS_SCENARIOS = (
     "16th distinct product batch, all-or-nothing, idempotent replay",
     "largest computed immediate and mixed We Owe sale; exact cash and credit",
     "the money ceiling is taken AT the boundary with the widest legal batches: an exact 1,000,000-cent line and total accepted, one item past refused fail-before-write",
-    "the widest multi-product sale batches compute to exactly the money ceiling; the first over-budget plan fails before writing; the key-consumption shape of the refusal is pinned",
+    "the widest multi-product sale batches stand ACTIVE through approval at exactly the money ceiling; the board's plan then grows to the 90-action finalization budget, and the first product past it is refused pre-write with replay witness",
     "the whole-event sale pool is capped at approval: a board over the pool bound is refused pre-write, and the product's own void restores a finalizable pool",
     "concurrent over-assignment refused with no stock change",
     "a later event's open allocation is reduced by earlier-event priority at finalization",
@@ -4832,14 +4832,22 @@ def _limits_probes(
                     {
                         "productName": f"Limits kernel {i}",
                         # i=16 prices the boundary product at exactly 100 cents (10,000 items hit the
-                        # 1,000,000-cent line and total exactly); i=17 prices the priority-product
-                        # probe at 5 cents: the 1,200-item earlier-event draw then costs 6,000 cents,
-                        # so the same board can hold the largest computed sale AND the draw inside
-                        # the shipped 1,000,000-cent whole-event pool ceiling at approval.
-                        "price": 12.34 if i == 0 else 7.0 if i == 1 else 1.0 if i == 16 else 0.05 if i == 17 else 5.0,
+                        # 1,000,000-cent line and total exactly); i=17 (p_pri) and i=18 (p_red, the
+                        # reduction fixture's four-box Kernel) price at 5 cents; i>=19 are overflow
+                        # products the width board's plan grows through until the shipped 90-action
+                        # finalization budget refuses the next one.
+                        "price": 12.34
+                        if i == 0
+                        else 7.0
+                        if i == 1
+                        else 1.0
+                        if i == 16
+                        else 0.05
+                        if i in (17, 18)
+                        else 5.0,
                         "sortOrder": i,
                     }
-                    for i in range(18)
+                    for i in range(26)
                 ],
             }
         },
@@ -4849,9 +4857,13 @@ def _limits_probes(
     priced = {str(p["productId"]): float(p["price"]) for p in catalog["products"]}
     product_ids = list(priced)
     p_a, p_b = product_ids[0], product_ids[1]
-    p_bnd = next(pid for pid, price in priced.items() if abs(price - 1.0) < 1e-9)
-    p_pri = next(pid for pid, price in priced.items() if abs(price - 0.05) < 1e-9)
-    probe_ids = [pid for pid in product_ids[2:] if pid not in (p_bnd, p_pri)]
+    # index-pinned (several products share the 5-cent price): 16 boundary, 17 the sale-shape
+    # shelf product, 18 the reduction fixture's Kernel, 19+ the overflow products.
+    p_bnd = product_ids[16]
+    p_pri = product_ids[17]
+    p_red = product_ids[18]
+    probe_ids = product_ids[2:16]
+    overflow_ids = product_ids[19:]
     uc2 = api.gql(
         alex,
         SETUP_DOCUMENTS["createUnitCampaign"],
@@ -4938,7 +4950,9 @@ def _limits_probes(
     # unassigned remainder (260 over 260-1 = 259) exactly as it did when the receipt read 5.
     extra_receipt_qty = 260
     for index, (pid, qty) in enumerate(
-        ((p_a, 1200), (p_b, 999), (p_bnd, 60000), (p_pri, 1000)) + tuple((pid, extra_receipt_qty) for pid in probe_ids)
+        ((p_a, 1200), (p_b, 999), (p_bnd, 60000), (p_red, 4), (p_pri, 2))
+        + tuple((pid, extra_receipt_qty) for pid in probe_ids)
+        + tuple((pid, 1) for pid in overflow_ids)
     ):
         rc_key = key_of("recordInventoryReceipt", f"limits-rc{index}")
         print(f"[limits] receipt key={rc_key} product={pid} qty={qty}")
@@ -5032,7 +5046,7 @@ def _limits_probes(
         {
             "input": stage3.assign_inventory_input(
                 event_f,
-                [(p_bnd, 40000), (p_pri, 800)],
+                [(p_bnd, 40000)],
                 _event_version(alex, event_f),
                 idempotency_key=key_of("assignShowAndSellInventory", "limits-assign-bnd"),
             )
@@ -5161,15 +5175,14 @@ def _limits_probes(
         "buyerName": "Maximal buyer",
         "lineItems": [
             # measured: the stack puts a 1,000,000-cent ceiling on EACH line subtotal (counting
-            # immediate AND We Owe items) and on the sale totalCents, AND a 1,000,000-cent ceiling
-            # on the whole event pool at approval (wholePoolCents). This is the largest computed
-            # mixed sale that coexists with the priority draw on the same board: 12.34 x (100
-            # immediate + 400 owed = 500) = 617,000 for line A, 7.00 x 538 = 376,600 for line B,
-            # total 993,600; the 5-cent priority draw costs 6,000, so the pool the approval takes
-            # is 999,600 - at the ceiling, under it. The refusal one item past these totals is the
-            # same fail-before-write shape this order has to prove.
+            # immediate AND We Owe items), on the sale totalCents, AND on the whole event pool at
+            # approval (wholePoolCents - its own review-ledger entry). The fixture sits under all
+            # three: 12.34 x (100 immediate + 400 owed = 500) = 617,000 for line A, 7.00 x 547 =
+            # 382,900 for line B, total 999,900 - the largest computed mixed sale under the
+            # per-sale ceiling the board can still approve. The refusal one item past these
+            # totals is the same fail-before-write shape this order has to prove.
             {"productId": p_a, "immediateQty": 100, "weOweQty": 400},
-            {"productId": p_b, "immediateQty": 538, "weOweQty": 0},
+            {"productId": p_b, "immediateQty": 547, "weOweQty": 0},
         ],
         "paymentMethodCode": "CASH",
         "version": {"expectedVersion": _event_version(alex, event_f)},
@@ -5314,6 +5327,62 @@ def _limits_probes(
         money_refused(past_mixed) and witness_before2 == witness_after2,
     )
 
+    # ---- the key consumption of a money refusal, WITH its control ------------------------------
+    # An INVALID_INPUT on a reused key proves nothing by itself: the control says the same valid
+    # content writes fine under a FRESH key, so the refusal belongs to the content, not the key;
+    # then the SAME key with that same valid content answers INVALID_INPUT naming the idempotency
+    # contract - the contrast establishes the money refusal consumed the key (measured; the
+    # over-90 ASSIGNMENT refusal the preflight lane proves leaves its key free). Both exact
+    # answers are recorded on the row.
+    control = api.gql_raw(
+        alex,
+        RACE_DOCUMENTS["createShowAndSellSale"],
+        {
+            "input": {
+                "showAndSellId": event_f,
+                "saleAt": (f_start + dt.timedelta(minutes=2)).isoformat(),
+                "buyerName": "Boundary control",
+                "lineItems": [{"productId": p_bnd, "immediateQty": 9999, "weOweQty": 0}],
+                "paymentMethodCode": "CHECK",
+                "version": {"expectedVersion": _event_version(alex, event_f)},
+                "idempotency": {"idempotencyKey": key_of("createShowAndSellSale", "limits-bnd-control")},
+            }
+        },
+    )
+    control_sale = ((_winner_data(control).get("createShowAndSellSale") or {}).get("sale")) or {}
+    verdict(
+        "the money ceiling is taken AT the boundary with the widest legal batches: an exact 1,000,000-cent line and total (immediate-only and mixed immediate+We Owe) accepted, one item past refused fail-before-write",
+        "control for the key probe: the valid one-item-inside content writes under a FRESH key - the past-boundary refusal was the content's, not the key's",
+        "accepted under a fresh key",
+        f"codes={','.join(_codes(control)) or 'W'}; saleId set: {bool(control_sale.get('saleId'))}",
+        _won(control) and bool(control_sale.get("saleId")),
+    )
+    past_line_key = key_of("createShowAndSellSale", "limits-bnd-past-line")
+    reuse = api.gql_raw(
+        alex,
+        RACE_DOCUMENTS["createShowAndSellSale"],
+        {
+            "input": {
+                "showAndSellId": event_f,
+                "saleAt": (f_start + dt.timedelta(minutes=2)).isoformat(),
+                "buyerName": "Boundary reuse",
+                "lineItems": [{"productId": p_bnd, "immediateQty": 9999, "weOweQty": 0}],
+                "paymentMethodCode": "CHECK",
+                "version": {"expectedVersion": _event_version(alex, event_f)},
+                "idempotency": {"idempotencyKey": past_line_key},
+            }
+        },
+    )
+    reuse_sale = ((_winner_data(reuse).get("createShowAndSellSale") or {}).get("sale")) or {}
+    reuse_messages = " ".join(str(err.get("message") or "") for err in (reuse.get("errors") or []))
+    verdict(
+        "the money ceiling is taken AT the boundary with the widest legal batches: an exact 1,000,000-cent line and total (immediate-only and mixed immediate+We Owe) accepted, one item past refused fail-before-write",
+        "with the control green, the SAME key the money refusal answered, used with that valid content, answers INVALID_INPUT naming the idempotency contract - the money refusal consumed the key (measured shape; the assignment refusal the preflight lane proves leaves the key free; classified in the review ledger)",
+        "INVALID_INPUT on the reused key; no sale written",
+        f"codes={','.join(_codes(reuse)) or 'W'}; messages={reuse_messages[:180]}; saleId set: {bool(reuse_sale.get('saleId'))}",
+        (not _won(reuse)) and "INVALID_INPUT" in _codes(reuse) and not reuse_sale.get("saleId"),
+    )
+
     # ---- the widest transaction the sale write planner carries, on its own short board ---------
     # The planner groups stock writes by product (sale_line_quantities), so the transaction WIDTH
     # that matters is distinct products per sale, and the money ceiling applies to the plan as a
@@ -5370,19 +5439,20 @@ def _limits_probes(
         },
     )
     width_ids = probe_ids[:13]
-    width_qty = {pid: 100 for pid in width_ids}
+    width_qty = {pid: 50 for pid in width_ids}
     width_qty[p_a] = 50
-    width_qty[p_b] = 100
-    width_qty[p_bnd] = 2183  # 13x100x500 + 50x1234 + 100x700 + 2183x100 = exactly 1,000,000 cents
+    width_qty[p_b] = 25
+    width_qty[p_bnd] = 958  # 13x50x500 + 50x1234 + 25x700 + 958x100 = exactly 500,000 cents
     api.gql(
         alex,
         stage3.STAGE_THREE_DOCUMENTS["assignShowAndSellInventory"],
         {
             "input": stage3.assign_inventory_input(
                 event_w,
-                # two full draws of the widest batch (the immediate one kept ACTIVE, the mixed one
-                # voided after) plus the 1-item marker retry on p_bnd: 2x2183+1, sized with room.
-                [(pid, 200) for pid in width_ids] + [(p_bnd, 5000)],
+                # room for BOTH accepted shapes (each draw consumes its allocation) - the mixed
+                # sale is NOT voided: both shapes stand ACTIVE into this board's approval, whose
+                # pool is then exactly 1,000,000 cents (the pool ceiling at the boundary).
+                [(pid, 100) for pid in width_ids] + [(p_bnd, 2000)],
                 1,
                 idempotency_key=key_of("assignShowAndSellInventory", "limits-assign-w1"),
             )
@@ -5394,7 +5464,7 @@ def _limits_probes(
         {
             "input": stage3.assign_inventory_input(
                 event_w,
-                [(p_a, 100), (p_b, 200)],
+                [(p_a, 100), (p_b, 100)],
                 _event_version(alex, event_w),
                 idempotency_key=key_of("assignShowAndSellInventory", "limits-assign-w2"),
             )
@@ -5449,93 +5519,107 @@ def _limits_probes(
         )
 
     def width_lines(mixed: bool) -> list[dict[str, Any]]:
-        lines = []
-        for pid, qty in width_qty.items():
-            immediate = (qty + 1) // 2 if mixed else qty
-            lines.append(
-                {
-                    "productId": pid,
-                    "immediateQty": immediate,
-                    "weOweQty": qty - immediate,
-                }
-            )
-        return lines
-
-    over_key = key_of("createShowAndSellSale", "limits-width-over")
-    width_witness_before = (
-        _event_version(alex, event_w),
-        len(api.gql(alex, DOCUMENTS["showAndSellSales"], {"showAndSellId": event_w})["showAndSellSales"]["items"]),
-        sum(int(pos["kernelPhysicalQty"]) for pid, pos in _positions(alex, uc2_id).items() if pid in width_qty),
-    )
-    over_plan = width_lines(mixed=False)
-    over_plan[-1] = {**over_plan[-1], "immediateQty": int(over_plan[-1]["immediateQty"]) + 1}  # total 1,000,100
-    over_body = {
-        "showAndSellId": event_w,
-        "saleAt": (w_start + dt.timedelta(seconds=30)).isoformat(),
-        "buyerName": "Width over-budget",
-        "lineItems": over_plan,
-        "paymentMethodCode": "CHECK",
-        "version": {"expectedVersion": _event_version(alex, event_w)},
-        "idempotency": {"idempotencyKey": over_key},
-    }
-    over_sale = api.gql_raw(alex, RACE_DOCUMENTS["createShowAndSellSale"], {"input": over_body})
-    width_witness_after = (
-        _event_version(alex, event_w),
-        len(api.gql(alex, DOCUMENTS["showAndSellSales"], {"showAndSellId": event_w})["showAndSellSales"]["items"]),
-        sum(int(pos["kernelPhysicalQty"]) for pid, pos in _positions(alex, uc2_id).items() if pid in width_qty),
-    )
-    verdict(
-        "the widest multi-product sale batches compute to exactly the money ceiling; the first over-budget plan fails before writing; the key-consumption shape of the refusal is pinned",
-        "a 16-product plan one item past the 1,000,000-cent budget is refused on the MONEY rule; event version, sale rows and stock unmoved",
-        "refused with the 1000000-ceiling message; witness unmoved",
-        f"codes={','.join(_codes(over_sale)) or 'W'}; witness {width_witness_before}->{width_witness_after}",
-        money_refused(over_sale) and width_witness_before == width_witness_after,
-    )
-    marker_retry = api.gql_raw(
-        alex,
-        RACE_DOCUMENTS["createShowAndSellSale"],
-        {
-            "input": {
-                **{k: v for k, v in over_body.items() if k != "idempotency"},
-                "lineItems": [{"productId": p_bnd, "immediateQty": 1, "weOweQty": 0}],
-                "version": {"expectedVersion": _event_version(alex, event_w)},
-                "idempotency": {"idempotencyKey": over_key},
+        # The mixed shape keeps We Owe items on three lines (p_a, p_b, p_bnd) - mixed means both
+        # shapes in one plan; the obligations they open ride the finalization reconciliation, so
+        # the width probe tests plan WIDTH against the action budget, not obligation count.
+        owed_split = {p_a: 25, p_b: 13, p_bnd: 479} if mixed else {}
+        return [
+            {
+                "productId": pid,
+                "immediateQty": qty - owed_split.get(pid, 0),
+                "weOweQty": owed_split.get(pid, 0),
             }
-        },
-    )
-    # Measured twice (r7, r8): a MONEY-refused sale CONSUMES its idempotency key - the same key
-    # afterwards with valid, changed content answers INVALID_INPUT instead of writing. That is the
-    # opposite of the marker-free over-90 ASSIGNMENT refusal the preflight lane proves, so the
-    # honest row pins the observed key-consumption shape and the mismatch goes to the review
-    # ledger; the oracle is not moved. The witness above already carries the fail-before-write
-    # proof of the plan itself.
-    marker_sale = ((_winner_data(marker_retry).get("createShowAndSellSale") or {}).get("sale")) or {}
-    verdict(
-        "the widest multi-product sale batches compute to exactly the money ceiling; the first over-budget plan fails before writing; the key-consumption shape of the refusal is pinned",
-        "the SAME idempotency key afterwards with valid content answers INVALID_INPUT for changed content - measured: a money-refused plan consumes its key, unlike the marker-free over-90 assignment refusal the preflight lane proves; classified in the review ledger, not smoothed over",
-        "INVALID_INPUT on the reused key; no sale written",
-        f"codes={','.join(_codes(marker_retry)) or 'W'}; saleId set: {bool(marker_sale.get('saleId'))}",
-        (not _won(marker_retry)) and "INVALID_INPUT" in _codes(marker_retry) and not marker_sale.get("saleId"),
-    )
+            for pid, qty in width_qty.items()
+        ]
 
     at_w = width_sale("at-total", "limits-width-at-total", width_lines(mixed=False))
     at_w_sale = ((_winner_data(at_w).get("createShowAndSellSale") or {}).get("sale")) or {}
     verdict(
-        "the widest multi-product sale batches compute to exactly the money ceiling; the first over-budget plan fails before writing; the key-consumption shape of the refusal is pinned",
-        "the widest immediate batch: 16 lines over 16 distinct products, line-by-line cent computation exactly 1,000,000, accepted",
-        "accepted; totalCents 1000000",
+        "the widest multi-product sale batches stand ACTIVE through approval at exactly the money ceiling; the board's plan then grows to the 90-action finalization budget, and the first product past it is refused pre-write with replay witness",
+        "the widest immediate batch: 16 lines over 16 distinct products, line-by-line cent computation exactly 500,000, accepted",
+        "accepted; totalCents 500000",
         f"codes={','.join(_codes(at_w)) or 'W'}; total={at_w_sale.get('totalCents')}",
-        _won(at_w) and int(at_w_sale.get("totalCents") or 0) == 1000000,
+        _won(at_w) and int(at_w_sale.get("totalCents") or 0) == 500000,
     )
     mixed_w = width_sale("at-mixed", "limits-width-at-mixed", width_lines(mixed=True))
     mixed_w_sale = ((_winner_data(mixed_w).get("createShowAndSellSale") or {}).get("sale")) or {}
     verdict(
-        "the widest multi-product sale batches compute to exactly the money ceiling; the first over-budget plan fails before writing; the key-consumption shape of the refusal is pinned",
-        "the widest mixed batch: 16 lines over 16 distinct products splitting immediate and We Owe, total exactly 1,000,000, accepted",
-        "accepted; totalCents 1000000",
+        "the widest multi-product sale batches stand ACTIVE through approval at exactly the money ceiling; the board's plan then grows to the 90-action finalization budget, and the first product past it is refused pre-write with replay witness",
+        "the widest mixed batch: the same 16 distinct products with We Owe items on three lines, total exactly 500,000, accepted; BOTH shapes stay ACTIVE into this board's approval",
+        "accepted; totalCents 500000",
         f"codes={','.join(_codes(mixed_w)) or 'W'}; total={mixed_w_sale.get('totalCents')}",
-        _won(mixed_w) and int(mixed_w_sale.get("totalCents") or 0) == 1000000,
+        _won(mixed_w) and int(mixed_w_sale.get("totalCents") or 0) == 500000,
     )
+
+    # ---- the 90-action finalization budget of THIS board, one product at a time -----------------
+    # The shipped preflight enforces the 90-action finalization ceiling AT ASSIGNMENT against the
+    # complete plan - allocations, participant set, pending We Owe reconciliation - so the width
+    # board, already holding its two accepted 500,000-cent shape sales, grows by one product per
+    # batch until the budget refuses the next addition. The refusal must change nothing and leave
+    # no marker: the same key re-answers the same refusal with the event version and the
+    # allocation rows unmoved, the evidence shape the preflight lane pins for assignment refusals.
+    def w_alloc_rows() -> set[tuple[str, int]]:
+        return {
+            (str(a["productId"]), int(a["remainingQty"]))
+            for a in api.gql(
+                alex,
+                stage3.STAGE_THREE_DOCUMENTS["eventInventoryAllocations"],
+                {"unitCampaignId": uc2_id, "showAndSellId": event_w, "page": {"limit": 40}},
+            )["eventInventoryAllocations"]["items"]
+        }
+
+    grow_plan = [(probe_ids[13], 1), (p_pri, 1), (p_red, 4)] + [(pid, 1) for pid in overflow_ids]
+    rows_pre_grow = w_alloc_rows()
+    version_pre_grow = _event_version(alex, event_w)
+    grow_refusal: dict[str, Any] = {}
+    grow_key = ""
+    grow_content: list[tuple[str, int]] = []
+    accepted_extra = 0
+    for grow_index, (pid, qty) in enumerate(grow_plan):
+        grow_key = key_of("assignShowAndSellInventory", f"limits-w-grow-{grow_index}")
+        grow_content = [(pid, qty)]
+        attempt = api.gql_raw(
+            alex,
+            stage3.STAGE_THREE_DOCUMENTS["assignShowAndSellInventory"],
+            {
+                "input": stage3.assign_inventory_input(
+                    event_w, grow_content, _event_version(alex, event_w), idempotency_key=grow_key
+                )
+            },
+        )
+        if _won(attempt):
+            accepted_extra += 1
+        else:
+            grow_refusal = attempt
+            break
+    grow_messages = " ".join(str(err.get("message") or "") for err in (grow_refusal.get("errors") or []))
+    verdict(
+        "the widest multi-product sale batches stand ACTIVE through approval at exactly the money ceiling; the board's plan then grows to the 90-action finalization budget, and the first product past it is refused pre-write with replay witness",
+        "past the two accepted shape sales the plan grows one product at a time until the shipped 90-action finalization budget refuses the next addition naming the ceiling; the write count changes only for plans the budget can carry",
+        "refused naming the 90-action ceiling",
+        f"accepted extra={accepted_extra}; codes={','.join(_codes(grow_refusal)) or 'ACCEPTED'}; names 90: {'90' in grow_messages}; messages={grow_messages[:160]}",
+        bool(grow_refusal) and not _won(grow_refusal) and "90" in grow_messages,
+    )
+    replay_grow = api.gql_raw(
+        alex,
+        stage3.STAGE_THREE_DOCUMENTS["assignShowAndSellInventory"],
+        {
+            "input": stage3.assign_inventory_input(
+                event_w, grow_content, _event_version(alex, event_w), idempotency_key=grow_key
+            )
+        },
+    )
+    rows_post_grow = w_alloc_rows()
+    version_post_grow = _event_version(alex, event_w)
+    verdict(
+        "the widest multi-product sale batches stand ACTIVE through approval at exactly the money ceiling; the board's plan then grows to the 90-action finalization budget, and the first product past it is refused pre-write with replay witness",
+        "the same key re-answers the same refusal; no marker of a committed write exists - the event version and the allocation rows are unmoved on both sides of the refusal and its replay",
+        f"same codes={','.join(_codes(grow_refusal))}; rows unmoved; version {version_pre_grow}->{version_post_grow}",
+        _codes(replay_grow) == _codes(grow_refusal)
+        and rows_post_grow == rows_pre_grow
+        and version_post_grow == version_pre_grow,
+    )
+
     _wait_until(w_end + dt.timedelta(seconds=25))
     api.gql(
         alex,
@@ -5549,26 +5633,6 @@ def _limits_probes(
             )
         },
     )
-
-    def void_on(event_id: str, step: str, sale: Mapping[str, Any]) -> None:
-        api.gql(
-            alex,
-            RACE_DOCUMENTS["voidShowAndSellSale"],
-            {
-                "input": {
-                    "showAndSellId": event_id,
-                    "saleId": str(sale["saleId"]),
-                    "saleVersion": {"expectedVersion": int(sale.get("revision") or 1)},
-                    "version": {"expectedVersion": _event_version(alex, event_id)},
-                    "reason": "WORK-190 limits lane: probe sale released before approval (a void is the only path off the pool)",
-                    "idempotency": {"idempotencyKey": key_of("voidShowAndSellSale", f"limits-void-{step}")},
-                }
-            },
-        )
-
-    # Only the widest immediate batch stays ACTIVE: its board then approves with a pool of exactly
-    # 1,000,000 cents, the pool ceiling taken AT the boundary on its own finalization evidence.
-    void_on(event_w, "width-mixed", mixed_w_sale)
     view_w = api.gql(alex, stage3.STAGE_THREE_DOCUMENTS["showAndSell"], {"showAndSellId": event_w})["showAndSell"]
     sales_w = api.gql(alex, DOCUMENTS["showAndSellSales"], {"showAndSellId": event_w})["showAndSellSales"]["items"]
     active_w = [row for row in sales_w if str(row.get("status")) == "ACTIVE"]
@@ -5581,10 +5645,7 @@ def _limits_probes(
             "input": _finalize_input(
                 event_w,
                 [
-                    {
-                        "productId": str(a["productId"]),
-                        "actualQty": int(a["remainingQty"]),
-                    }
+                    {"productId": str(a["productId"]), "actualQty": int(a["remainingQty"])}
                     for a in view_w["allocations"]
                 ],
                 cash_w,
@@ -5595,8 +5656,8 @@ def _limits_probes(
     )["finalizeShowAndSell"]
     credit_w = finalized_w["scoutAllocations"]
     verdict(
-        "the widest multi-product sale batches compute to exactly the money ceiling; the first over-budget plan fails before writing; the key-consumption shape of the refusal is pinned",
-        "the width board finalizes with an ACTIVE sale pool of exactly 1,000,000 cents (the pool ceiling taken at the boundary accepts) and exact cent credit to the worked Scout",
+        "the widest multi-product sale batches stand ACTIVE through approval at exactly the money ceiling; the board's plan then grows to the 90-action finalization budget, and the first product past it is refused pre-write with replay witness",
+        "the width board finalizes with BOTH accepted shapes ACTIVE - an event pool of exactly 1,000,000 cents, the pool ceiling taken at the boundary accepts - and exact cent credit to the worked Scout",
         "FINALIZED; pool 1000000; one credit at 1000000",
         f"status={finalized_w['event']['status']}; pool={total_w}; credits={[(c['profileId'], c['amountCents']) for c in credit_w]}",
         str(finalized_w["event"]["status"]) == "FINALIZED"
@@ -5607,59 +5668,152 @@ def _limits_probes(
         f"warnings={json.dumps(finalized_w.get('warnings'))[:120]}",
     )
 
-    # ---- earlier-event priority reduces the later event's open allocation ----------------------
-    # Product p_pri: exactly 1,000 on the shelf, 800 allocated to the earlier event (f) and 200 to
-    # the later one (g) - nothing unassigned. The earlier board then draws 1,200 (800 immediate
-    # plus a 400-item We Owe): 200 PAST what the shelf holds once its own allocation is spent.
-    # That is a genuine shortfall against the later claim - the later event's 200 is the first
-    # thing the approval's priority order takes, and the whole path is visible: the allocation
-    # rows, the campaign balance, and the AUTOMATIC_ALLOCATION_REDUCTION warning the shipped
-    # approval emits naming the product, the reduction and the stock left.
+    # ---- the shipped sequential-allocation reduction, per the Stage 5 unit precedent ------------
+    # tests/unit/test_stage5_return_and_cash.py:345 is the shipped shape: two NON-OVERLAPPING
+    # events hold more between them than the Kernel owns (3 + 3 of 4 boxes - the assignment guard
+    # only counts overlapping windows, so the over-commit is legal until an approval settles who
+    # keeps what), the earlier one sells 2, its approval counts the honest return (1 of an
+    # expected 1, no variance) and releases the unclaimed box, and the shortfall cuts the LATER
+    # event's claim by start-time order: the later allocation row goes 3 -> 2, the later event's
+    # version moves, and the approval answers an AUTOMATIC_ALLOCATION_REDUCTION warning naming
+    # the product, the reduction and the stock left. Same numbers on the live stack with p_red.
+    r1_start = f_start + dt.timedelta(minutes=5)
+    r1_end = f_start + dt.timedelta(minutes=6)
+    r2_start = f_start + dt.timedelta(minutes=12)
+    r2_end = f_start + dt.timedelta(minutes=13)
+    event_r1 = str(
+        api.gql(
+            alex,
+            stage3.STAGE_THREE_DOCUMENTS["createShowAndSell"],
+            {
+                "input": stage3.create_event_input(
+                    uc2_id,
+                    f"Limits reduce early {data_id}",
+                    r1_start.isoformat(),
+                    r1_end.isoformat(),
+                    idempotency_key=key_of("createShowAndSell", "limits-r1"),
+                )
+            },
+        )["createShowAndSell"]["showAndSellId"]
+    )
+    event_r2 = str(
+        api.gql(
+            alex,
+            stage3.STAGE_THREE_DOCUMENTS["createShowAndSell"],
+            {
+                "input": stage3.create_event_input(
+                    uc2_id,
+                    f"Limits reduce later {data_id}",
+                    r2_start.isoformat(),
+                    r2_end.isoformat(),
+                    idempotency_key=key_of("createShowAndSell", "limits-r2"),
+                )
+            },
+        )["createShowAndSell"]["showAndSellId"]
+    )
+    ctx["limitsEventR1"] = event_r1
+    ctx["limitsEventR2"] = event_r2
     api.gql(
         alex,
         stage3.STAGE_THREE_DOCUMENTS["assignShowAndSellInventory"],
         {
             "input": stage3.assign_inventory_input(
-                event_g, [(p_pri, 200)], 1, idempotency_key=key_of("assignShowAndSellInventory", "limits-assign-g-pri")
+                event_r1, [(p_red, 3)], 1, idempotency_key=key_of("assignShowAndSellInventory", "limits-assign-r1")
             )
         },
     )
-    alloc_g_before = next(
-        (
-            a
-            for a in api.gql(
-                alex,
-                stage3.STAGE_THREE_DOCUMENTS["eventInventoryAllocations"],
-                {"unitCampaignId": uc2_id, "showAndSellId": event_g, "page": {"limit": 10}},
-            )["eventInventoryAllocations"]["items"]
-            if str(a["productId"]) == p_pri
-        ),
-        None,
+    api.gql(
+        alex,
+        stage3.STAGE_THREE_DOCUMENTS["assignShowAndSellInventory"],
+        {
+            "input": stage3.assign_inventory_input(
+                event_r2, [(p_red, 3)], 1, idempotency_key=key_of("assignShowAndSellInventory", "limits-assign-r2")
+            )
+        },
     )
-    positions_pri_before = _positions(alex, uc2_id)[p_pri]
+
+    def red_alloc(event_id: str) -> dict[str, Any]:
+        return next(
+            (
+                a
+                for a in api.gql(
+                    alex,
+                    stage3.STAGE_THREE_DOCUMENTS["eventInventoryAllocations"],
+                    {"unitCampaignId": uc2_id, "showAndSellId": event_id, "page": {"limit": 10}},
+                )["eventInventoryAllocations"]["items"]
+                if str(a["productId"]) == p_red
+            ),
+            None,
+        )
+
+    def red_view(event_id: str) -> dict[str, Any]:
+        return api.gql(alex, stage3.STAGE_THREE_DOCUMENTS["showAndSell"], {"showAndSellId": event_id})["showAndSell"]
+
+    alloc_r2_before = red_alloc(event_r2)
+    version_r2_before = int(red_view(event_r2)["version"])
+    position_red_before = _positions(alex, uc2_id)[p_red]
+    _wait_until(r1_start + dt.timedelta(seconds=20))
     api.gql(
         alex,
         RACE_DOCUMENTS["createShowAndSellSale"],
         {
             "input": {
-                "showAndSellId": event_f,
-                "saleAt": (f_start + dt.timedelta(minutes=3)).isoformat(),
-                "buyerName": "Priority draw",
-                "lineItems": [{"productId": p_pri, "immediateQty": 800, "weOweQty": 400}],
+                "showAndSellId": event_r1,
+                "saleAt": (r1_start + dt.timedelta(seconds=30)).isoformat(),
+                "buyerName": "Reduction draw",
+                "lineItems": [{"productId": p_red, "immediateQty": 2, "weOweQty": 0}],
                 "paymentMethodCode": "CHECK",
-                "version": {"expectedVersion": _event_version(alex, event_f)},
-                "idempotency": {"idempotencyKey": key_of("createShowAndSellSale", "limits-priority-sale")},
+                "version": {"expectedVersion": _event_version(alex, event_r1)},
+                "idempotency": {"idempotencyKey": key_of("createShowAndSellSale", "limits-r1-sale")},
             }
         },
+    )
+    _wait_until(r1_end + dt.timedelta(seconds=25))
+    finalized_r1 = api.gql(
+        alex,
+        RACE_DOCUMENTS["finalizeShowAndSell"],
+        {
+            "input": _finalize_input(
+                event_r1,
+                [{"productId": p_red, "actualQty": 1}],
+                0,
+                int(red_view(event_r1)["version"]),
+                key_of("finalizeShowAndSell", "limits-finalize-r1"),
+            )
+        },
+    )["finalizeShowAndSell"]
+    alloc_r2_after = red_alloc(event_r2)
+    version_r2_after = int(red_view(event_r2)["version"])
+    position_red_after = _positions(alex, uc2_id)[p_red]
+    reduction_warnings = [
+        w for w in (finalized_r1.get("warnings") or []) if str(w.get("code")) == "AUTOMATIC_ALLOCATION_REDUCTION"
+    ]
+    verdict(
+        "a later event's open allocation is reduced by earlier-event priority at finalization",
+        "four boxes, two non-overlapping events holding three each: the earlier approval sells 2, counts the honest return of 1 (no variance), releases the unclaimed box, and the shortfall cuts the LATER event's claim by start-time order - the later allocation row (identified by its event and product) goes allocatedQty 3 -> 2 and remainingQty 3 -> 2, the later event's version moves by one, the campaign balance moves with the release and the reduction, and the approval answers exactly one AUTOMATIC_ALLOCATION_REDUCTION warning naming the product with overageQty 1",
+        "later row 3 -> 2 (allocated and remaining); later event version +1; one warning naming p_red, overageQty 1",
+        f"later row {json.dumps({k: (alloc_r2_before or {}).get(k) for k in ('showAndSellId', 'productId', 'allocatedQty', 'remainingQty')})} -> {json.dumps({k: (alloc_r2_after or {}).get(k) for k in ('allocatedQty', 'remainingQty')})}; version {version_r2_before}->{version_r2_after}; position physical {position_red_before['kernelPhysicalQty']}->{position_red_after['kernelPhysicalQty']}, assignedOpen {position_red_before['assignedOpenQty']}->{position_red_after['assignedOpenQty']}, unassigned {position_red_before['unassignedKernelQty']}->{position_red_after['unassignedKernelQty']}",
+        str((alloc_r2_before or {}).get("showAndSellId")) == event_r2
+        and str((alloc_r2_before or {}).get("productId")) == p_red
+        and int((alloc_r2_before or {}).get("allocatedQty") or 0) == 3
+        and int((alloc_r2_after or {}).get("allocatedQty") or 0) == 2
+        and int((alloc_r2_after or {}).get("remainingQty") or 0) == 2
+        and version_r2_after == version_r2_before + 1
+        and len(reduction_warnings) == 1
+        and str(reduction_warnings[0].get("productId")) == p_red
+        and int(reduction_warnings[0].get("overageQty") or 0) == 1,
+        f"warnings={json.dumps(reduction_warnings)[:200]}",
     )
 
     _wait_until(f_end + dt.timedelta(seconds=25))
     # ---- the whole-event pool cap at approval --------------------------------------------------
-    # With the at-boundary sales and the priority draw ACTIVE, the event's whole sale pool is
-    # 3,179,900 cents - every individual sale legal. Approval refuses over that pool (the shipped
-    # wholePoolCents bound), before writing anything; the board and its version stay open. Then
-    # the probe sales are VOIDED (a sale leaves the pool only through the product's own void),
-    # which restores a pool the approval can take - the order's "finalization write budgets" half.
+    # With the at-boundary sales and the fresh-key control ACTIVE, the event's whole sale pool is
+    # 3,999,900 cents - every individual sale legal. Approval refuses over that pool (the shipped
+    # wholePoolCents bound, its own review-ledger entry), before writing anything; the board, its
+    # version and the finalization answer all stay unchanged. Then the probe sales are VOIDED (a
+    # sale leaves the pool only through the product's own void), restoring a pool the approval can
+    # take - the order's "finalization write budgets" half. The width board carries the pool taken
+    # AT the 1,000,000-cent bound and accepted (both shape sales ACTIVE at its approval).
     view_pre_pool = api.gql(alex, stage3.STAGE_THREE_DOCUMENTS["showAndSell"], {"showAndSellId": event_f})[
         "showAndSell"
     ]
@@ -5673,7 +5827,7 @@ def _limits_probes(
                     {"productId": str(a["productId"]), "actualQty": int(a["remainingQty"])}
                     for a in view_pre_pool["allocations"]
                 ],
-                993600,
+                999900,
                 int(view_pre_pool["version"]),
                 key_of("finalizeShowAndSell", "limits-finalize-pool-probe"),
             )
@@ -5685,7 +5839,7 @@ def _limits_probes(
     ]
     verdict(
         "the whole-event sale pool is capped at approval: a board over the pool bound is refused pre-write, and the product's own void restores a finalizable pool",
-        "approval over the 2,999,600-cent ACTIVE pool (every sale legal: max computed 993,600 + priority draw 6,000 + the two at-boundary 1,000,000-cent shapes) is refused naming wholePoolCents; read back: no finalization is answered, the event is not FINALIZED and its version is unmoved",
+        "approval over the 3,999,900-cent ACTIVE pool (every sale legal: max computed 999,900 + the two at-boundary 1,000,000-cent shapes + the 1,000,000-cent control) is refused naming wholePoolCents; read back: no finalization is answered, the event is not FINALIZED and its version is unmoved",
         "refused naming wholePoolCents; no finalization row; status not FINALIZED; version unmoved",
         f"codes={','.join(_codes(pool_probe)) or 'W'}; names wholePoolCents: {'wholePoolCents' in pool_probe_messages}; status {view_pre_pool['status']}->{view_post_pool['status']}; version {view_pre_pool['version']}->{view_post_pool['version']}; finalization answered: {bool(((_winner_data(pool_probe).get('finalizeShowAndSell') or {}).get('finalization')))}",
         (not _won(pool_probe))
@@ -5713,9 +5867,7 @@ def _limits_probes(
 
     void_sale("at-line", at_line_sale)
     void_sale("at-mixed", at_mixed_sale)
-    # The priority draw is NOT voided: it must stand ACTIVE into the approval so the genuine
-    # 1,200-from-1,000 shortfall is what the reduction runs on, and the pool it contributes
-    # (6,000 cents) is inside the ceiling alongside the largest computed sale (993,600).
+    void_sale("control", control_sale)
     view_f = api.gql(alex, stage3.STAGE_THREE_DOCUMENTS["showAndSell"], {"showAndSellId": event_f})["showAndSell"]
     returns_f = [
         {
@@ -5729,7 +5881,8 @@ def _limits_probes(
     # a return. The shortage against the later claim is not a counting variance here - it is that
     # the draw consumed 200 more than the shelf holds, which is what the priority order settles.
     # The counted cash is every sale the maximal board took, read live: the largest computed sale,
-    # the two at-boundary shapes, and the priority draw. Finalization credits the worked Scout to the
+    # the two at-boundary shapes (since VOIDED) and the fresh-key control (since VOIDED). Approval
+    # credits the worked Scout to the
     # cent of that whole, and the We Owe reconciliation rides the same approval.
     sales_f = api.gql(alex, DOCUMENTS["showAndSellSales"], {"showAndSellId": event_f})["showAndSellSales"]["items"]
     # Sale status is ACTIVE or VOIDED (schema): the credit pool counts ACTIVE sales, and the cash
@@ -5755,7 +5908,7 @@ def _limits_probes(
     verdict(
         "every accepted maximal fixture finalizes (returns/work/credit complete)",
         "finalization answers every product's returns, exact cent credit for the worked Scout",
-        f"status=FINALIZED; one credit to the worked Scout at the whole live sale pool {total_cents} (the CASH fixture {computed} plus the at-boundary CHECK sales and the priority draw; cash reconciliation counts only the {cash_cents} CASH-cent pool)",
+        f"status=FINALIZED; one credit to the worked Scout at the whole live sale pool {total_cents} (the CASH fixture {computed}; the at-boundary CHECK sales and the control stand VOIDED - the ACTIVE pool sits inside the shipped wholePoolCents bound; cash reconciliation counts only the {cash_cents} CASH-cent pool)",
         str(finalized["event"]["status"]) == "FINALIZED"
         and len(credit_rows) == 1
         and str(credit_rows[0]["profileId"]) == blake_profile
@@ -5770,48 +5923,6 @@ def _limits_probes(
         f"slots={len(board_after['slots'])}; maxCapacity={max(int(sl['capacity']) for sl in board_after['slots'])}",
         len(board_after["slots"]) == 20 and max(int(sl["capacity"]) for sl in board_after["slots"]) == 100,
     )
-    alloc_g_after = next(
-        (
-            a
-            for a in api.gql(
-                alex,
-                stage3.STAGE_THREE_DOCUMENTS["eventInventoryAllocations"],
-                {"unitCampaignId": uc2_id, "showAndSellId": event_g, "page": {"limit": 10}},
-            )["eventInventoryAllocations"]["items"]
-            if str(a["productId"]) == p_pri
-        ),
-        None,
-    )
-    alloc_f_pri_after = next(
-        (
-            a
-            for a in api.gql(
-                alex,
-                stage3.STAGE_THREE_DOCUMENTS["eventInventoryAllocations"],
-                {"unitCampaignId": uc2_id, "showAndSellId": event_f, "page": {"limit": 30}},
-            )["eventInventoryAllocations"]["items"]
-            if str(a["productId"]) == p_pri
-        ),
-        None,
-    )
-    positions_pri_after = _positions(alex, uc2_id)[p_pri]
-    reduced_after = int((alloc_g_after or {}).get("remainingQty") or 0)
-    reduction_warnings = [
-        w for w in (finalized.get("warnings") or []) if str(w.get("code")) == "AUTOMATIC_ALLOCATION_REDUCTION"
-    ]
-    verdict(
-        "a later event's open allocation is reduced by earlier-event priority at finalization",
-        "the earlier board drew 1,200 from a 1,000 shelf (800 allocated, 200 reserved to the later event, nothing unassigned): the approval's priority order takes the later claim first - g's open allocation goes 200 -> 0, the campaign's assigned balance moves with it, and the approval ANSWERS the AUTOMATIC_ALLOCATION_REDUCTION warning naming the product, the 200 reduction and the stock left",
-        "g's p_pri remaining 200 -> 0; assignedOpenQty down by exactly 200; one AUTOMATIC_ALLOCATION_REDUCTION warning for p_pri with overageQty 200",
-        f"g alloc {json.dumps({k: alloc_g_before.get(k) for k in ('allocatedQty', 'soldQty', 'remainingQty')} if alloc_g_before else {})} -> {json.dumps({k: alloc_g_after.get(k) for k in ('allocatedQty', 'soldQty', 'remainingQty')} if alloc_g_after else {})}; f p_pri alloc {json.dumps({k: (alloc_f_pri_after or {}).get(k) for k in ('allocatedQty', 'soldQty', 'remainingQty')})}; position assignedOpen {positions_pri_before['assignedOpenQty']}->{positions_pri_after['assignedOpenQty']}, physical {positions_pri_before['kernelPhysicalQty']}->{positions_pri_after['kernelPhysicalQty']}, unassigned {positions_pri_before['unassignedKernelQty']}->{positions_pri_after['unassignedKernelQty']}",
-        reduced_after == 0
-        and int(positions_pri_after["allocatedQty"] or 0) == 0
-        and int(positions_pri_after["assignedOpenQty"]) == int(positions_pri_before["assignedOpenQty"]) - 200
-        and len(reduction_warnings) == 1
-        and str(reduction_warnings[0].get("productId")) == p_pri
-        and int(reduction_warnings[0].get("overageQty") or 0) == 200,
-        f"warnings={json.dumps(reduction_warnings)[:200]}",
-    )
 
 
 def limits_teardown(tokens: Mapping[str, str], ctx: Mapping[str, Any]) -> dict[str, Any]:
@@ -5823,7 +5934,7 @@ def limits_teardown(tokens: Mapping[str, str], ctx: Mapping[str, Any]) -> dict[s
 
     data_id = str(ctx["dataId"])
     cleanup: list[dict[str, str]] = []
-    for event_key in ("limitsEventW", "limitsEventG", "limitsEventF"):
+    for event_key in ("limitsEventR2", "limitsEventR1", "limitsEventW", "limitsEventG", "limitsEventF"):
         event_id = str(ctx.get(event_key) or "")
         if not event_id:
             continue
@@ -5836,7 +5947,7 @@ def limits_teardown(tokens: Mapping[str, str], ctx: Mapping[str, Any]) -> dict[s
             stage3.run_cleanup_step(
                 f"6.4.1 close the limits event {event_id[:8]} (finalize by state; cancel only pre-start)",
                 lambda event_id=event_id: _close_event_step(
-                    tokens["alex"], event_id, data_id, f"limits-close-{event_key[-1]}"
+                    tokens["alex"], event_id, data_id, f"limits-close-{event_key.removeprefix('limitsEvent')}"
                 ),
             )
         )
@@ -5955,11 +6066,13 @@ def limits_teardown(tokens: Mapping[str, str], ctx: Mapping[str, Any]) -> dict[s
                 ("cancelShowAndSell", "limits-cancel-G"),
                 ("cancelShowAndSell", "limits-cancel-F"),
                 ("reopenShowAndSell", "limits-reopen-F"),
+                ("finalizeShowAndSell", "limits-close-R2"),
+                ("finalizeShowAndSell", "limits-close-R1"),
                 ("finalizeShowAndSell", "limits-close-W"),
                 ("finalizeShowAndSell", "limits-close-G"),
                 ("finalizeShowAndSell", "limits-close-F"),
                 ("removeUnitCampaignMembership", "limits-remove-sc3"),
-                ("removeUnitCampaignMembership", "limits-remove-sc-w"),
+                ("removeUnitCampaignMembership", "limits-remove-scw"),
                 ("removeUnitCampaignMembership", "limits-remove-second"),
             )
         ]
