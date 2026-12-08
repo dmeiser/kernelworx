@@ -5776,6 +5776,52 @@ def _limits_probes(
             }
         },
     )
+    # SPLIT-03 (measured at r11): an approval that splits a cents pool requires confirmed work on
+    # the board - the precedent test arranges Scout work for exactly this reason. The reduction
+    # board gets a worked slot (the width board's Scout, whose window does not overlap this one)
+    # before its approval, and the draw itself is unchanged.
+    slot_r1 = str(
+        api.gql(
+            alex,
+            stage3.STAGE_THREE_DOCUMENTS["upsertShowAndSellSlot"],
+            {
+                "input": stage3.upsert_slot_input(
+                    event_r1,
+                    _event_version(alex, event_r1),
+                    r1_start.isoformat(),
+                    r1_end.isoformat(),
+                    5,
+                    label="Reduction shift",
+                    idempotency_key=key_of("upsertShowAndSellSlot", "limits-slot-r1"),
+                )
+            },
+        )["upsertShowAndSellSlot"]["slotId"]
+    )
+    api.gql(
+        morgan,
+        stage3.STAGE_THREE_DOCUMENTS["signupScoutForShowAndSellSlot"],
+        {
+            "input": stage3.signup_input(
+                event_r1,
+                slot_r1,
+                str(sc4["campaignId"]),
+                profile1,
+                idempotency_key=key_of("signupScoutForShowAndSellSlot", "limits-signup-r1"),
+            )
+        },
+    )
+    api.gql(
+        alex,
+        stage3.STAGE_THREE_DOCUMENTS["confirmShowAndSellWork"],
+        {
+            "input": stage3.confirm_work_input(
+                event_r1,
+                _event_version(alex, event_r1),
+                [(slot_r1, profile1, 1)],
+                idempotency_key=key_of("confirmShowAndSellWork", "limits-work-r1"),
+            )
+        },
+    )
     _wait_until(r1_end + dt.timedelta(seconds=25))
     finalized_r1 = api.gql(
         alex,
