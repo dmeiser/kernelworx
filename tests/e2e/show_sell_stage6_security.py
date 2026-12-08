@@ -4603,9 +4603,12 @@ mutation Stage6LimitsDeleteCatalog($catalogId: ID!) {
 LIMITS_SCENARIOS = (
     "20-slot board; the 21st slot refused",
     "capacity 100 accepted; 101 refused",
+    "the finalized fixture carries the 20-slot board and the capacity-100 slot",
     "16th distinct product batch, all-or-nothing, idempotent replay",
     "largest computed immediate and mixed We Owe sale; exact cash and credit",
+    "the money ceiling is taken AT the boundary: an exact 1,000,000-cent line and total (immediate-only and mixed immediate+We Owe) accepted, one item past refused fail-before-write",
     "concurrent over-assignment refused with no stock change",
+    "a later event's open allocation is reduced by earlier-event priority at finalization",
     "every accepted maximal fixture finalizes (returns/work/credit complete)",
 )
 
@@ -4817,10 +4820,13 @@ def _limits_probes(
                 "products": [
                     {
                         "productName": f"Limits kernel {i}",
-                        "price": 12.34 if i == 0 else 7.0 if i == 1 else 5.0,
+                        # i=16 prices the boundary product at exactly 100 cents (10,000 items hit the
+                        # 1,000,000-cent line and total exactly); i=17 prices the priority-product
+                        # probe at 300 cents for the earlier-event reduction.
+                        "price": 12.34 if i == 0 else 7.0 if i == 1 else 1.0 if i == 16 else 3.0 if i == 17 else 5.0,
                         "sortOrder": i,
                     }
-                    for i in range(16)
+                    for i in range(18)
                 ],
             }
         },
@@ -4830,6 +4836,9 @@ def _limits_probes(
     priced = {str(p["productId"]): float(p["price"]) for p in catalog["products"]}
     product_ids = list(priced)
     p_a, p_b = product_ids[0], product_ids[1]
+    p_bnd = next(pid for pid, price in priced.items() if abs(price - 1.0) < 1e-9)
+    p_pri = next(pid for pid, price in priced.items() if abs(price - 3.0) < 1e-9)
+    probe_ids = [pid for pid in product_ids[2:] if pid not in (p_bnd, p_pri)]
     uc2 = api.gql(
         alex,
         SETUP_DOCUMENTS["createUnitCampaign"],
@@ -4911,7 +4920,9 @@ def _limits_probes(
     # every one of the sixteen gets a receipt: assigning an item of a product the Unit Campaign
     # has never received is over its unassigned stock, and the batch is all-or-nothing — the
     # refusal names the product and the overage.
-    for index, (pid, qty) in enumerate(((p_a, 1200), (p_b, 999)) + tuple((pid, 5) for pid in product_ids[2:])):
+    for index, (pid, qty) in enumerate(
+        ((p_a, 1200), (p_b, 999), (p_bnd, 30000), (p_pri, 1000)) + tuple((pid, 5) for pid in probe_ids)
+    ):
         rc_key = key_of("recordInventoryReceipt", f"limits-rc{index}")
         print(f"[limits] receipt key={rc_key} product={pid} qty={qty}")
         rc = api.gql_raw(
@@ -4922,7 +4933,7 @@ def _limits_probes(
         if not _won(rc):
             print(f"[limits] receipt refused: codes={_codes(rc)} data={json.dumps(rc)[:400]}")
             raise RuntimeError(f"limits receipt refused: {_codes(rc)}")
-    targets = [(p_a, 500), (p_b, 547)] + [(pid, 1) for pid in product_ids[2:]]
+    targets = [(p_a, 500), (p_b, 547)] + [(pid, 1) for pid in probe_ids]
     assign_f = stage3.assign_inventory_input(
         event_f, targets, 1, idempotency_key=key_of("assignShowAndSellInventory", "limits-assign-16")
     )
@@ -4960,7 +4971,7 @@ def _limits_probes(
 
     p_c = product_ids[2]
     snapshot = {(str(a["productId"]), int(a["remainingQty"])) for a in alloc_f}
-    over_batch = [(p_c, 6)] + [(pid, 1) for pid in product_ids[2:] if pid != p_c] + [(p_a, 500), (p_b, 547)]
+    over_batch = [(p_c, 6)] + [(pid, 1) for pid in probe_ids if pid != p_c] + [(p_a, 500), (p_b, 547)]
     refused_batch = api.gql_raw(
         alex,
         stage3.STAGE_THREE_DOCUMENTS["assignShowAndSellInventory"],
@@ -4988,6 +4999,25 @@ def _limits_probes(
         (not _won(refused_batch) and bool(_codes(refused_batch))) and snapshot == after_snapshot,
     )
 
+    # The finalized fixture must itself carry the capacity combination the order names: this board
+    # ends with twenty slots, one of them at the capacity maximum. (The 21st-slot and 101-capacity
+    # refusals are proven on the ladder board; what this section owes is that the SAME combination
+    # finalizes, not only that it refuses one past it.)
+    assign_bnd = api.gql_raw(
+        alex,
+        stage3.STAGE_THREE_DOCUMENTS["assignShowAndSellInventory"],
+        {
+            "input": stage3.assign_inventory_input(
+                event_f,
+                [(p_bnd, 20000), (p_pri, 800)],
+                _event_version(alex, event_f),
+                idempotency_key=key_of("assignShowAndSellInventory", "limits-assign-bnd"),
+            )
+        },
+    )
+    if not _won(assign_bnd):
+        print(f"[limits] assign-bnd refused: codes={_codes(assign_bnd)} data={json.dumps(assign_bnd)[:400]}")
+        raise RuntimeError(f"limits boundary assign refused: {_codes(assign_bnd)}")
     slot_f = str(
         api.gql(
             alex,
@@ -5004,6 +5034,31 @@ def _limits_probes(
                 )
             },
         )["upsertShowAndSellSlot"]["slotId"]
+    )
+    for slot_index in range(19):
+        slot_start = f_start + dt.timedelta(seconds=20 + slot_index * 15)
+        api.gql(
+            alex,
+            stage3.STAGE_THREE_DOCUMENTS["upsertShowAndSellSlot"],
+            {
+                "input": stage3.upsert_slot_input(
+                    event_f,
+                    _event_version(alex, event_f),
+                    slot_start.isoformat(),
+                    (slot_start + dt.timedelta(seconds=10)).isoformat(),
+                    100 if slot_index == 9 else 1,
+                    label=f"Max board {slot_index}",
+                    idempotency_key=key_of("upsertShowAndSellSlot", f"limits-slot-extra-{slot_index}"),
+                )
+            },
+        )
+    board_f = api.gql(alex, stage3.STAGE_THREE_DOCUMENTS["showAndSell"], {"showAndSellId": event_f})["showAndSell"]
+    verdict(
+        "the finalized fixture carries the 20-slot board and the capacity-100 slot",
+        "the maximal board stands at twenty slots with one at capacity 100 before finalization",
+        "20 slots; max capacity 100",
+        f"slots={len(board_f['slots'])}; maxCapacity={max(int(sl['capacity']) for sl in board_f['slots'])}",
+        len(board_f["slots"]) == 20 and max(int(sl["capacity"]) for sl in board_f["slots"]) == 100,
     )
     api.gql(
         morgan,
@@ -5116,6 +5171,125 @@ def _limits_probes(
         f"obligations={[(o['remainingQty']) for o in obligations]}",
         len(obligations) == 1 and int(obligations[0]["remainingQty"]) == 400,
     )
+
+    # ---- the money ceiling AT the boundary (the transaction boundary, not under it) ------------
+    # The shipped ceiling is 1,000,000 cents on each line subtotal (immediate AND We Owe items
+    # counted together) and on the sale total. The order asks for both sale shapes taken exactly AT
+    # the boundary and one step past it, computed from the product price rather than guessed near
+    # it: at 100 cents a piece, 10,000 items is the boundary on the nose.
+    def boundary_sale(step: str, immediate: int, owed: int) -> dict[str, Any]:
+        return api.gql_raw(
+            alex,
+            RACE_DOCUMENTS["createShowAndSellSale"],
+            {
+                "input": {
+                    "showAndSellId": event_f,
+                    "saleAt": (f_start + dt.timedelta(minutes=2)).isoformat(),
+                    "buyerName": f"Boundary {step}",
+                    "lineItems": [{"productId": p_bnd, "immediateQty": immediate, "weOweQty": owed}],
+                    "paymentMethodCode": "CASH",
+                    "version": {"expectedVersion": _event_version(alex, event_f)},
+                    "idempotency": {"idempotencyKey": key_of("createShowAndSellSale", f"limits-bnd-{step}")},
+                }
+            },
+        )
+
+    alloc_bnd = lambda: next(  # noqa: E731
+        (
+            a
+            for a in api.gql(
+                alex,
+                stage3.STAGE_THREE_DOCUMENTS["eventInventoryAllocations"],
+                {"unitCampaignId": uc2_id, "showAndSellId": event_f, "page": {"limit": 30}},
+            )["eventInventoryAllocations"]["items"]
+            if str(a["productId"]) == p_bnd
+        ),
+        None,
+    )
+    sold_at = lambda: int((alloc_bnd() or {}).get("soldQty") or 0)  # noqa: E731
+    at_line = boundary_sale("at-line", 10000, 0)
+    sold_after_at = sold_at()
+    verdict(
+        "the money ceiling is taken AT the boundary: an exact 1,000,000-cent line and total (immediate-only and mixed immediate+We Owe) accepted, one item past refused fail-before-write",
+        "immediate-only line at exactly 1,000,000 cents (10,000 x 100) accepted; the sale total is the same 1,000,000",
+        "accepted; soldQty +10000",
+        f"codes={','.join(_codes(at_line)) or 'W'}; soldQty {sold_at() - (10000 if _won(at_line) else 0)}->{sold_after_at}",
+        _won(at_line) and sold_after_at == 10000,
+    )
+    past_line = boundary_sale("past-line", 10001, 0)
+    verdict(
+        "the money ceiling is taken AT the boundary: an exact 1,000,000-cent line and total (immediate-only and mixed immediate+We Owe) accepted, one item past refused fail-before-write",
+        "one item past the boundary refused; soldQty unmoved (fail before write)",
+        "refused; soldQty stays 10000",
+        f"codes={','.join(_codes(past_line)) or 'W'}; soldQty={sold_at()}",
+        (not _won(past_line)) and bool(_codes(past_line)) and sold_at() == 10000,
+    )
+    at_mixed = boundary_sale("at-mixed", 5000, 5000)
+    verdict(
+        "the money ceiling is taken AT the boundary: an exact 1,000,000-cent line and total (immediate-only and mixed immediate+We Owe) accepted, one item past refused fail-before-write",
+        "mixed immediate+We Owe line counting to exactly 1,000,000 cents accepted",
+        "accepted",
+        f"codes={','.join(_codes(at_mixed)) or 'W'}; soldQty={sold_at()}",
+        _won(at_mixed),
+        json.dumps(_winner_data(at_mixed).get("createShowAndSellSale", {}).get("sale", {}).get("lineItems", []))[:180],
+    )
+    past_mixed = boundary_sale("past-mixed", 5000, 5001)
+    obligations_bnd = api.gql(
+        alex, DOCUMENTS["weOweObligations"], {"unitCampaignId": uc2_id, "showAndSellId": event_f}
+    )["weOweObligations"]["items"]
+    verdict(
+        "the money ceiling is taken AT the boundary: an exact 1,000,000-cent line and total (immediate-only and mixed immediate+We Owe) accepted, one item past refused fail-before-write",
+        "one owed item past the boundary refused; obligations stay the two that were accepted (400 and 5,000)",
+        "refused; obligations=[400, 5000]",
+        f"codes={','.join(_codes(past_mixed)) or 'W'}; obligations={sorted(int(o['remainingQty']) for o in obligations_bnd)}; soldQty={sold_at()}",
+        (not _won(past_mixed))
+        and bool(_codes(past_mixed))
+        and sorted(int(o["remainingQty"]) for o in obligations_bnd) == [400, 5000],
+    )
+
+    # ---- earlier-event priority reduces the later event's open allocation ----------------------
+    # Product p_pri: 1,000 on the shelf, 800 allocated to the earlier event (f) and 200 to the
+    # later one (g). The earlier event then draws 1,200 (800 immediate plus a 400-item We Owe),
+    # 400 past its own allocation. Finalizing it must reduce the later event's open allocation by
+    # priority - the full 200 it can take - before anything else serves from that shelf.
+    api.gql(
+        alex,
+        stage3.STAGE_THREE_DOCUMENTS["assignShowAndSellInventory"],
+        {
+            "input": stage3.assign_inventory_input(
+                event_g, [(p_pri, 200)], 1, idempotency_key=key_of("assignShowAndSellInventory", "limits-assign-g-pri")
+            )
+        },
+    )
+    alloc_g_before = next(
+        (
+            a
+            for a in api.gql(
+                alex,
+                stage3.STAGE_THREE_DOCUMENTS["eventInventoryAllocations"],
+                {"unitCampaignId": uc2_id, "showAndSellId": event_g, "page": {"limit": 10}},
+            )["eventInventoryAllocations"]["items"]
+            if str(a["productId"]) == p_pri
+        ),
+        None,
+    )
+    positions_pri_before = _positions(alex, uc2_id)[p_pri]
+    api.gql(
+        alex,
+        RACE_DOCUMENTS["createShowAndSellSale"],
+        {
+            "input": {
+                "showAndSellId": event_f,
+                "saleAt": (f_start + dt.timedelta(minutes=3)).isoformat(),
+                "buyerName": "Priority draw",
+                "lineItems": [{"productId": p_pri, "immediateQty": 800, "weOweQty": 400}],
+                "paymentMethodCode": "CASH",
+                "version": {"expectedVersion": _event_version(alex, event_f)},
+                "idempotency": {"idempotencyKey": key_of("createShowAndSellSale", "limits-priority-sale")},
+            }
+        },
+    )
+
     _wait_until(f_end + dt.timedelta(seconds=25))
     view_f = api.gql(alex, stage3.STAGE_THREE_DOCUMENTS["showAndSell"], {"showAndSellId": event_f})["showAndSell"]
     returns_f = [
@@ -5125,6 +5299,11 @@ def _limits_probes(
         }
         for pid in view_f["productIds"]
     ]
+    # The counted cash is every sale the maximal board took, read live: the largest computed sale,
+    # the two at-boundary shapes, and the priority draw. Finalization credits the worked Scout to the
+    # cent of that whole, and the We Owe reconciliation rides the same approval.
+    sales_f = api.gql(alex, DOCUMENTS["showAndSellSales"], {"showAndSellId": event_f})["showAndSellSales"]["items"]
+    total_cents = sum(int(row.get("totalCents") or 0) for row in sales_f if str(row.get("status")) != "CANCELLED")
     finalized = api.gql(
         alex,
         RACE_DOCUMENTS["finalizeShowAndSell"],
@@ -5132,7 +5311,7 @@ def _limits_probes(
             "input": _finalize_input(
                 event_f,
                 returns_f,
-                int(sale["sale"]["totalCents"]),
+                total_cents,
                 int(view_f["version"]),
                 key_of("finalizeShowAndSell", "limits-finalize-f"),
             )
@@ -5142,12 +5321,44 @@ def _limits_probes(
     verdict(
         "every accepted maximal fixture finalizes (returns/work/credit complete)",
         "finalization answers every product's returns, exact cent credit for the worked Scout",
-        f"status={finalized['event']['status']}; credits={[(c['profileId'] == blake_profile, c['amountCents']) for c in credit_rows]}",
+        f"status=FINALIZED; one credit to the worked Scout at the live sale total {total_cents} (max sale {computed} plus the at-boundary and priority sales)",
         str(finalized["event"]["status"]) == "FINALIZED"
         and len(credit_rows) == 1
         and str(credit_rows[0]["profileId"]) == blake_profile
-        and int(credit_rows[0]["amountCents"]) == computed,
+        and int(credit_rows[0]["amountCents"]) == total_cents,
         f"warnings={json.dumps(finalized.get('warnings'))[:120]}",
+    )
+    board_after = api.gql(alex, stage3.STAGE_THREE_DOCUMENTS["showAndSell"], {"showAndSellId": event_f})["showAndSell"]
+    verdict(
+        "the finalized fixture carries the 20-slot board and the capacity-100 slot",
+        "the FINALIZED approval stands over the same twenty-slot board with the capacity-100 slot",
+        "20 slots; max capacity 100",
+        f"slots={len(board_after['slots'])}; maxCapacity={max(int(sl['capacity']) for sl in board_after['slots'])}",
+        len(board_after["slots"]) == 20 and max(int(sl["capacity"]) for sl in board_after["slots"]) == 100,
+    )
+    alloc_g_after = next(
+        (
+            a
+            for a in api.gql(
+                alex,
+                stage3.STAGE_THREE_DOCUMENTS["eventInventoryAllocations"],
+                {"unitCampaignId": uc2_id, "showAndSellId": event_g, "page": {"limit": 10}},
+            )["eventInventoryAllocations"]["items"]
+            if str(a["productId"]) == p_pri
+        ),
+        None,
+    )
+    positions_pri_after = _positions(alex, uc2_id)[p_pri]
+    reduced_before = int((alloc_g_before or {}).get("remainingQty") or 0)
+    reduced_after = int((alloc_g_after or {}).get("remainingQty") or 0)
+    verdict(
+        "a later event's open allocation is reduced by earlier-event priority at finalization",
+        "the later event's open allocation for the drawn product moves by the earlier event's overdraw (200 held, 400 owed, 1,000 on the shelf): reduced to what the shelf can still serve",
+        "g's p_pri remaining 200 -> 0; assignedOpenQty down by 200",
+        f"g remaining {reduced_before}->{reduced_after}; position assignedOpen {positions_pri_before['assignedOpenQty']}->{positions_pri_after['assignedOpenQty']}, physical {positions_pri_before['kernelPhysicalQty']}->{positions_pri_after['kernelPhysicalQty']}, unassigned {positions_pri_before['unassignedKernelQty']}->{positions_pri_after['unassignedKernelQty']}",
+        reduced_after == 0
+        and int(positions_pri_after["assignedOpenQty"]) == int(positions_pri_before["assignedOpenQty"]) - 200,
+        "the earlier event drew 1,200 from a 1,000 shelf: 800 immediate, 400 owed; the later event's 200 is the first thing priority takes",
     )
 
 
@@ -5164,49 +5375,16 @@ def limits_teardown(tokens: Mapping[str, str], ctx: Mapping[str, Any]) -> dict[s
         event_id = str(ctx.get(event_key) or "")
         if not event_id:
             continue
-        with contextlib.suppress(api.GraphQLError):
-            view = api.gql(tokens["alex"], stage3.STAGE_THREE_DOCUMENTS["showAndSell"], {"showAndSellId": event_id})[
-                "showAndSell"
-            ]
-            if str(view["status"]) == "FINALIZED":
-                api.gql(
-                    tokens["alex"],
-                    RACE_DOCUMENTS["reopenShowAndSell"],
-                    {
-                        "input": {
-                            "showAndSellId": event_id,
-                            "reason": "WORK-190 limits lane fixture cleanup",
-                            "version": {"expectedVersion": int(view["version"])},
-                            **_key(
-                                stage3.idempotency_key_for(
-                                    "reopenShowAndSell", data_id, f"limits-reopen-{event_key[-1]}"
-                                )
-                            ),
-                        }
-                    },
-                )
-                view = api.gql(
-                    tokens["alex"], stage3.STAGE_THREE_DOCUMENTS["showAndSell"], {"showAndSellId": event_id}
-                )["showAndSell"]
+        # These boards are watched open and closed by the lane itself: past startAt the shipped rule
+        # finishes an event by FINALIZING it, never by cancelling it. Reopen-then-cancel (the old step)
+        # was a refusal the old gate silently swallowed - the ACTIVE-event residue this card's review
+        # caught. The state-fit close is the honest path: an approved board stays approved history,
+        # attributed by the census; a board still open is finalized with its live counts.
         cleanup.append(
             stage3.run_cleanup_step(
-                f"6.4.1 cancel the limits event {event_id[:8]}",
-                lambda event_id=event_id, view=view: (
-                    api.gql(
-                        tokens["alex"],
-                        stage3.STAGE_THREE_DOCUMENTS["cancelShowAndSell"],
-                        {
-                            "input": stage3.cancel_event_input(
-                                event_id,
-                                int(view["version"]),
-                                "WORK-190 limits lane cleanup",
-                                idempotency_key=stage3.idempotency_key_for(
-                                    "cancelShowAndSell", data_id, f"limits-cancel-{event_key[-1]}"
-                                ),
-                            )
-                        },
-                    )
-                    and "cancelled"
+                f"6.4.1 close the limits event {event_id[:8]} (finalize by state; cancel only pre-start)",
+                lambda event_id=event_id: _close_event_step(
+                    tokens["alex"], event_id, data_id, f"limits-close-{event_key[-1]}"
                 ),
             )
         )
