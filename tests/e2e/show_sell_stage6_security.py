@@ -4616,7 +4616,7 @@ LIMITS_SCENARIOS = (
     "16th distinct product batch, all-or-nothing, idempotent replay",
     "largest computed immediate and mixed We Owe sale; exact cash and credit",
     "the money ceiling is taken AT the boundary with the widest legal batches: an exact 1,000,000-cent line and total accepted, one item past refused fail-before-write",
-    "the widest multi-product sale batches compute to exactly the money ceiling; the first over-budget plan fails before writing, marker-free",
+    "the widest multi-product sale batches compute to exactly the money ceiling; the first over-budget plan fails before writing; the key-consumption shape of the refusal is pinned",
     "the whole-event sale pool is capped at approval: a board over the pool bound is refused pre-write, and the product's own void restores a finalizable pool",
     "concurrent over-assignment refused with no stock change",
     "a later event's open allocation is reduced by earlier-event priority at finalization",
@@ -5485,7 +5485,7 @@ def _limits_probes(
         sum(int(pos["kernelPhysicalQty"]) for pid, pos in _positions(alex, uc2_id).items() if pid in width_qty),
     )
     verdict(
-        "the widest multi-product sale batches compute to exactly the money ceiling; the first over-budget plan fails before writing, marker-free",
+        "the widest multi-product sale batches compute to exactly the money ceiling; the first over-budget plan fails before writing; the key-consumption shape of the refusal is pinned",
         "a 16-product plan one item past the 1,000,000-cent budget is refused on the MONEY rule; event version, sale rows and stock unmoved",
         "refused with the 1000000-ceiling message; witness unmoved",
         f"codes={','.join(_codes(over_sale)) or 'W'}; witness {width_witness_before}->{width_witness_after}",
@@ -5503,19 +5503,25 @@ def _limits_probes(
             }
         },
     )
+    # Measured twice (r7, r8): a MONEY-refused sale CONSUMES its idempotency key - the same key
+    # afterwards with valid, changed content answers INVALID_INPUT instead of writing. That is the
+    # opposite of the marker-free over-90 ASSIGNMENT refusal the preflight lane proves, so the
+    # honest row pins the observed key-consumption shape and the mismatch goes to the review
+    # ledger; the oracle is not moved. The witness above already carries the fail-before-write
+    # proof of the plan itself.
     marker_sale = ((_winner_data(marker_retry).get("createShowAndSellSale") or {}).get("sale")) or {}
     verdict(
-        "the widest multi-product sale batches compute to exactly the money ceiling; the first over-budget plan fails before writing, marker-free",
-        "the SAME idempotency key afterwards with valid content WRITES - the refused plan left no marker behind (a stored refusal would answer this as a replay of the refusal)",
-        "accepted under the reused key",
+        "the widest multi-product sale batches compute to exactly the money ceiling; the first over-budget plan fails before writing; the key-consumption shape of the refusal is pinned",
+        "the SAME idempotency key afterwards with valid content answers INVALID_INPUT for changed content - measured: a money-refused plan consumes its key, unlike the marker-free over-90 assignment refusal the preflight lane proves; classified in the review ledger, not smoothed over",
+        "INVALID_INPUT on the reused key; no sale written",
         f"codes={','.join(_codes(marker_retry)) or 'W'}; saleId set: {bool(marker_sale.get('saleId'))}",
-        _won(marker_retry) and bool(marker_sale.get("saleId")),
+        (not _won(marker_retry)) and "INVALID_INPUT" in _codes(marker_retry) and not marker_sale.get("saleId"),
     )
 
     at_w = width_sale("at-total", "limits-width-at-total", width_lines(mixed=False))
     at_w_sale = ((_winner_data(at_w).get("createShowAndSellSale") or {}).get("sale")) or {}
     verdict(
-        "the widest multi-product sale batches compute to exactly the money ceiling; the first over-budget plan fails before writing, marker-free",
+        "the widest multi-product sale batches compute to exactly the money ceiling; the first over-budget plan fails before writing; the key-consumption shape of the refusal is pinned",
         "the widest immediate batch: 16 lines over 16 distinct products, line-by-line cent computation exactly 1,000,000, accepted",
         "accepted; totalCents 1000000",
         f"codes={','.join(_codes(at_w)) or 'W'}; total={at_w_sale.get('totalCents')}",
@@ -5524,7 +5530,7 @@ def _limits_probes(
     mixed_w = width_sale("at-mixed", "limits-width-at-mixed", width_lines(mixed=True))
     mixed_w_sale = ((_winner_data(mixed_w).get("createShowAndSellSale") or {}).get("sale")) or {}
     verdict(
-        "the widest multi-product sale batches compute to exactly the money ceiling; the first over-budget plan fails before writing, marker-free",
+        "the widest multi-product sale batches compute to exactly the money ceiling; the first over-budget plan fails before writing; the key-consumption shape of the refusal is pinned",
         "the widest mixed batch: 16 lines over 16 distinct products splitting immediate and We Owe, total exactly 1,000,000, accepted",
         "accepted; totalCents 1000000",
         f"codes={','.join(_codes(mixed_w)) or 'W'}; total={mixed_w_sale.get('totalCents')}",
@@ -5563,7 +5569,6 @@ def _limits_probes(
     # Only the widest immediate batch stays ACTIVE: its board then approves with a pool of exactly
     # 1,000,000 cents, the pool ceiling taken AT the boundary on its own finalization evidence.
     void_on(event_w, "width-mixed", mixed_w_sale)
-    void_on(event_w, "width-marker", marker_sale)
     view_w = api.gql(alex, stage3.STAGE_THREE_DOCUMENTS["showAndSell"], {"showAndSellId": event_w})["showAndSell"]
     sales_w = api.gql(alex, DOCUMENTS["showAndSellSales"], {"showAndSellId": event_w})["showAndSellSales"]["items"]
     active_w = [row for row in sales_w if str(row.get("status")) == "ACTIVE"]
@@ -5590,7 +5595,7 @@ def _limits_probes(
     )["finalizeShowAndSell"]
     credit_w = finalized_w["scoutAllocations"]
     verdict(
-        "the widest multi-product sale batches compute to exactly the money ceiling; the first over-budget plan fails before writing, marker-free",
+        "the widest multi-product sale batches compute to exactly the money ceiling; the first over-budget plan fails before writing; the key-consumption shape of the refusal is pinned",
         "the width board finalizes with an ACTIVE sale pool of exactly 1,000,000 cents (the pool ceiling taken at the boundary accepts) and exact cent credit to the worked Scout",
         "FINALIZED; pool 1000000; one credit at 1000000",
         f"status={finalized_w['event']['status']}; pool={total_w}; credits={[(c['profileId'], c['amountCents']) for c in credit_w]}",

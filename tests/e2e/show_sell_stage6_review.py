@@ -197,6 +197,21 @@ LEDGER: list[dict[str, str]] = [
         "product makes; reported for the specification's limits list.",
     },
     {
+        "observed": "a createShowAndSellSale refused by the money ceiling still CONSUMES its idempotency "
+        "key: the same key afterwards with valid, changed content answers INVALID_INPUT (changed content) "
+        "instead of writing, while the over-90 assignment refusal the preflight lane proves leaves the key "
+        "free (a corrected retry under the same key writes).",
+        "classification": "implementation defect",
+        "why": "the §3.1 key contract ('reusing a key with different normalized content returns INVALID_INPUT') "
+        "presupposes a completed attempt; a plan refused pre-write by input validation has written nothing, so "
+        "burning the key on it makes the honest retry path unusable for the exact caller the idempotency "
+        "contract exists to protect. Behaviour measured twice (limits-lane runs at heads 78fb5391 and this "
+        "one) and pinned as an observed-shape row rather than an oracle the lane wishes were true; the "
+        "assignment resolver's marker-free refusal shows the shipped design intent, so this sale-side "
+        "consumption is the defect. Reported to the card that owns the sale idempotency rule; no product "
+        "code changed here.",
+    },
+    {
         "observed": "the over-allocation CONFLICT reads '1 Kernels are committed to overlapping events at "
         "<instant>, against 0 sellable' when the overage came from the SAME event's own batch against a "
         "product with zero physical stock; no other event existed.",
