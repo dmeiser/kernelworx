@@ -1785,11 +1785,16 @@ def census(tokens: Mapping[str, str]) -> dict[str, Any]:
             tokens["alex"], stage2.STAGE_TWO_SUPPORT_DOCUMENTS["unitCampaigns"], {"unitId": unit_id}
         )["unitCampaigns"]["items"]:
             campaign_id = str(campaign.get("unitCampaignId") or "")
-            campaigns.append(f"{unit_id}/{campaign_id}:{campaign.get('campaignYear')}:{campaign.get('status')}")
+            # isActive is the field the campaign document answers (round-thirteen finding: 'status'
+            # read None on every row, making the campaign half of the disturbance check blind).
+            campaigns.append(f"{unit_id}/{campaign_id}:{campaign.get('campaignYear')}:{campaign.get('isActive')}")
             try:
                 for position in api.gql(
                     tokens["alex"],
-                    stage2.STAGE_TWO_SUPPORT_DOCUMENTS["inventoryPositions"],
+                    # inventoryPositions lives in STAGE_TWO_DOCUMENTS (round-thirteen HIGH finding:
+                    # the support-dict lookup raised KeyError, swallowed below into a constant
+                    # error line - the position half of this canary never read a position at all).
+                    stage2.STAGE_TWO_DOCUMENTS["inventoryPositions"],
                     {"unitCampaignId": campaign_id},
                 )["inventoryPositions"]["items"]:
                     positions.append(
@@ -5727,7 +5732,7 @@ def _limits_probes(
     p_bnd_qty_after = int(next(a["allocatedQty"] for a in w_alloc_after_control if str(a["productId"]) == p_bnd))
     verdict(
         "the widest multi-product sale batches stand ACTIVE through approval at exactly the money ceiling; the board's plan then grows to the 90-action finalization budget, and the first product past it is refused pre-write with replay witness",
-        "valid same-key control: the refused addition's key reused with budget-carriable content WRITES (a +1 to an already-allocated product's row changes no action count) - the refusal left no idempotency marker, the opposite of the measured sale money-refusal key consumption above",
+        "valid same-key control: the refused addition's key reused with content that still fits the budget WRITES (a +1 to an already-allocated product's row changes no action count) - the refusal left no idempotency marker, the opposite of the measured sale money-refusal key consumption above",
         "accepted under the reused key; allocation row moved by one",
         f"codes={','.join(_codes(control_grow)) or 'W'}; p_bnd allocated {p_bnd_qty}->{p_bnd_qty_after}",
         _won(control_grow) and p_bnd_qty_after == p_bnd_qty + 1,
