@@ -6057,6 +6057,10 @@ def _limits_probes(
         },
     )["finalizeShowAndSell"]
     credit_rows = finalized["scoutAllocations"]
+    # The field texts of this verdict and of the width-board finalization and the preflight
+    # maximal-set row are consumed VERBATIM as lookup keys by the review (AREAS local rows in
+    # tests/e2e/show_sell_stage6_review.py) - renaming one without updating the review breaks the
+    # aggregate review with a missing-row failure. Keep notes in the detail argument, not the field.
     verdict(
         "every accepted maximal fixture finalizes (returns/work/credit complete)",
         "finalization answers every product's returns, exact cent credit for the worked Scout",
