@@ -6649,6 +6649,9 @@ def _limits_probes(
         and named_at_boundary == 91
         and named_above == 92,
     )
+    # The replay's own pair brackets only the replay (the walk's accepted width lands between
+    # the refusal and the replay, so the ladder's refusal pair is not the replay's baseline).
+    owed_before = w3_witness()
     replay_w3 = api.gql_raw(
         alex,
         RACE_DOCUMENTS["createShowAndSellSale"],
@@ -6666,9 +6669,6 @@ def _limits_probes(
             }
         },
     )
-    # The replay's own pair brackets only the replay (the walk's accepted width sits between the
-    # refusal and the replay, so the ladder's baseline is not the replay's baseline).
-    owed_before = w3_witness()
     replay_after = w3_witness()
     verdict(
         "the sale-triggered finalization preflight (unit_operations.py:11568 - the sale runs the 90-action finalization-feasibility guard, data model 8.10, over its own resulting plan before building its write plan) is located on the We Owe shape from a write-free descending boundary walk, the exact over-budget action counts are asserted, and the largest accepted mixed sale is approved on an independent equivalent fixture board with its sale and obligations present",
