@@ -3497,6 +3497,8 @@ def _race_probes(
         )["createShowAndSell"]["showAndSellId"]
     )
     ctx["raceEventId"] = race_event
+    # name the board in the run log so a stopped attempt's residue is enumerable by hand
+    print(f"[limits-race] race event {race_event}")
     race_view = api.gql(alex, stage3.STAGE_THREE_DOCUMENTS["showAndSell"], {"showAndSellId": race_event})["showAndSell"]
     api.gql(
         alex,
