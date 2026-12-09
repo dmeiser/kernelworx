@@ -861,19 +861,40 @@ def write_slice_rows(
             },
         )["upsertShowAndSellSlot"]
         progress["slots"].append({"slotId": str(slot["slotId"]), "label": f"Shift {index}"})
-    signup = api.gql(
-        morgan,
-        stage3.STAGE_THREE_DOCUMENTS["signupScoutForShowAndSellSlot"],
-        {
-            "input": stage3.signup_input(
-                event_id,
-                str(progress["slots"][0]["slotId"]),
-                str(lane["scoutCampaignId"]),
-                str(lane["profileId"]),
-                idempotency_key=key("signupScoutForShowAndSellSlot", "signup-1"),
-            )
-        },
-    )["signupScoutForShowAndSellSlot"]
+    try:
+        signup = api.gql(
+            morgan,
+            stage3.STAGE_THREE_DOCUMENTS["signupScoutForShowAndSellSlot"],
+            {
+                "input": stage3.signup_input(
+                    event_id,
+                    str(progress["slots"][0]["slotId"]),
+                    str(lane["scoutCampaignId"]),
+                    str(lane["profileId"]),
+                    idempotency_key=key("signupScoutForShowAndSellSlot", "signup-1"),
+                )
+            },
+        )["signupScoutForShowAndSellSlot"]
+    except api.GraphQLError:
+        print(
+            "[stage6-security:auth] LADDER signup CONFLICT; slot "
+            f"{(clock + dt.timedelta(hours=0)).isoformat()} -> {(clock + dt.timedelta(hours=1)).isoformat()}",
+            file=sys.stderr,
+        )
+        for probe_profile in sorted({str(p.get("profileId")) for p in api.my_profiles(morgan)}):
+            listed = api.gql(
+                morgan,
+                stage3.STAGE_THREE_DOCUMENTS["myScoutCommitments"],
+                {"profileId": probe_profile, "page": {"limit": 50}},
+            )["myScoutCommitments"]["items"]
+            for row in listed:
+                print(
+                    "[stage6-security:auth]   place:"
+                    f" profile={probe_profile[:24]} event={str(row.get('showAndSellId'))[:12]}"
+                    f" {row.get('startAt')} -> {row.get('endAt')} status={row.get('status')}",
+                    file=sys.stderr,
+                )
+        raise
     progress["signup"] = {"slotId": str(progress["slots"][0]["slotId"]), "status": str(signup.get("status") or "")}
 
     # The wave-4/5 authorized board: the ladder event sits nine days out (SCHEDULED for the whole
@@ -908,10 +929,13 @@ def write_slice_rows(
 
     placed = False
     busy_hours: list[tuple[int, int]] = []
+    scout_ids = {str(lane["profileId"]), str((ctx.get("membership2") or {}).get("profileId") or "")}
     for _slide in range(17):
-        scout_ids = {str(lane["profileId"]), str((ctx.get("membership2") or {}).get("profileId") or "")}
+        # Account-level hours: the guard counts every ACTIVE place on the Scout ACCOUNT's profiles,
+        # not just the one signing up (measured at this head: a wave place CONFLICTed against a
+        # profile the wave never touched).
         busy_hours = []
-        for profile_candidate in sorted(scout_ids - {""}):
+        for profile_candidate in sorted({str(p.get("profileId")) for p in api.my_profiles(morgan)}):
             commitments = api.gql(
                 morgan,
                 stage3.STAGE_THREE_DOCUMENTS["myScoutCommitments"],
@@ -1003,7 +1027,7 @@ def write_slice_rows(
                 )
             },
         )
-    except api.GraphQLError as exc:
+    except api.GraphQLError:
         # name the blocker exactly: every Scout place the guard could be looking at, with the
         # wave's own slot hours, before the lane dies on it.
         print(
