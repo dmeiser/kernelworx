@@ -992,14 +992,14 @@ def write_slice_rows(
                     )
                 )
         wave_lo = _minute_of_day(wave_start)
-        wave_hi = _minute_of_day(wave_start + dt.timedelta(minutes=75))  # the slot runs past the event end
+        wave_hi = _minute_of_day(wave_start + dt.timedelta(minutes=30))  # the slot spans the 18-minute board
         if not any(_hours_touch(wave_lo, wave_hi, lo, hi) for lo, hi in busy_hours):
             placed = True
             break
-        wave_start = wave_start + dt.timedelta(minutes=75)
-        wave_end = wave_end + dt.timedelta(minutes=75)
+        wave_start = wave_start + dt.timedelta(minutes=45)
+        wave_end = wave_end + dt.timedelta(minutes=45)
     if not placed:
-        raise AssertionError("no clean 75-minute hour for the wave board on the 24-hour clock of standing Scout places")
+        raise AssertionError("no clean 30-minute hour for the wave board on the 24-hour clock of standing Scout places")
     print(
         f"[stage6-security:auth] wave window {wave_start.isoformat()} -> {wave_end.isoformat()}; "
         f"Scout places considered: {len(busy_hours)}",
@@ -1039,7 +1039,7 @@ def write_slice_rows(
                 wave_event,
                 _event_version(alex, wave_event),
                 wave_start.isoformat(),
-                (wave_start + dt.timedelta(hours=1)).isoformat(),
+                wave_end.isoformat(),
                 2,
                 label="Wave shift",
                 idempotency_key=key("upsertShowAndSellSlot", "wave45"),
