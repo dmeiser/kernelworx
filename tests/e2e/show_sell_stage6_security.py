@@ -3879,6 +3879,7 @@ def _race_probes(
     # FINALIZED - taken before the reopen, so the guard under test is the finalized event's own, not
     # the reopened one; the saleAt is past endAt. The zero-partial-writes half rides on the allocation
     # read, not on the error code.
+    allocation_pre_late = _race_allocation(products[1])
     late_sale = api.gql_raw(
         alex,
         RACE_DOCUMENTS["createShowAndSellSale"],
@@ -3909,10 +3910,12 @@ def _race_probes(
             (not _won(late_sale) and bool(_codes(late_sale)))
             or bool(_winner_data(late_sale).get("createShowAndSellSale", {}).get("draftOnly"))
         )
-        # compared against the state R7 actually left (the sale may have won that race - a branch
-        # R7's own oracle accepts), never a hardcoded 2: the late sale must change nothing.
-        and int(allocation_late["soldQty"]) == sold_after_race
-        and int(allocation_late["remainingQty"]) == int(allocation_late["allocatedQty"]) - sold_after_race,
+        # the late sale must change nothing on the allocation: bracket the attempt with a read,
+        # compare against that (the row carries whatever R7, the sale-won branch, and the
+        # approval's own stock release left), never an arithmetic model of it (measured at
+        # w190sec-1209210515-df84: the released board answered remainingQty 0 where the model said 1).
+        and int(allocation_late["soldQty"]) == int(allocation_pre_late["soldQty"])
+        and int(allocation_late["remainingQty"]) == int(allocation_pre_late["remainingQty"]),
         f"soldQty {allocation_late['soldQty']} against allocatedQty {allocation_late['allocatedQty']} (the sale changed nothing)",
     )
     if str(finalized["status"]) == "FINALIZED":
