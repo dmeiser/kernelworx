@@ -6504,7 +6504,7 @@ def _limits_probes(
     owed_refusal: dict[str, Any] = {}
     owed_before: tuple[int, int, int] = (0, 0, 0)
     owed_after: tuple[int, int, int] = (0, 0, 0)
-    for k in (1, 2, 3, 4, 5, 6, 8, 10):
+    for k in (1, 2, 3, 4, 5, 6, 7, 8, 10):
         step = f"owed-{k}"
         owed_key = key_of("createShowAndSellSale", f"limits-w3-{step}")
         witness = w3_witness()
