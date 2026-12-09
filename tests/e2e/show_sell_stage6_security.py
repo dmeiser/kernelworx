@@ -5691,6 +5691,9 @@ def _limits_probes(
     active_w = [row for row in sales_w if str(row.get("status")) == "ACTIVE"]
     total_w = sum(int(row.get("totalCents") or 0) for row in active_w)
     cash_w = sum(int(row.get("expectedCashCents") or 0) for row in active_w)
+    print(
+        f"[limits] finalize-W pool={total_w} cash={cash_w} active={[(r['status'], r['totalCents'], r['expectedCashCents']) for r in sales_w]}"
+    )
     finalized_w = api.gql(
         alex,
         RACE_DOCUMENTS["finalizeShowAndSell"],
@@ -5908,6 +5911,7 @@ def _limits_probes(
     )
 
     _wait_until(f_end + dt.timedelta(seconds=25))
+    print("[limits] milestone: f-end reached; pool-cap probe next")
     # ---- the whole-event pool cap at approval --------------------------------------------------
     # With the at-boundary sales and the fresh-key control ACTIVE, the event's whole sale pool is
     # 3,999,900 cents - every individual sale legal. Approval refuses over that pool (the shipped
@@ -5986,6 +5990,7 @@ def _limits_probes(
     # the two at-boundary shapes (since VOIDED) and the fresh-key control (since VOIDED). Approval
     # credits the worked Scout to the
     # cent of that whole, and the We Owe reconciliation rides the same approval.
+    print("[limits] milestone: pool probe answered; probe sales voided; f finalize next")
     sales_f = api.gql(alex, DOCUMENTS["showAndSellSales"], {"showAndSellId": event_f})["showAndSellSales"]["items"]
     # Sale status is ACTIVE or VOIDED (schema): the credit pool counts ACTIVE sales, and the cash
     # drawer rides the shipped expectedCashCents projection - the total exactly when the
@@ -5993,6 +5998,9 @@ def _limits_probes(
     active_sales = [row for row in sales_f if str(row.get("status")) == "ACTIVE"]
     total_cents = sum(int(row.get("totalCents") or 0) for row in active_sales)
     cash_cents = sum(int(row.get("expectedCashCents") or 0) for row in active_sales)
+    print(
+        f"[limits] finalize-F pool={total_cents} cash={cash_cents} sales={[(r['status'], r['totalCents'], r['expectedCashCents']) for r in sales_f]}"
+    )
     finalized = api.gql(
         alex,
         RACE_DOCUMENTS["finalizeShowAndSell"],
@@ -6195,6 +6203,7 @@ def _limits_probes(
         f"codes={','.join(_codes(mixed_large)) or 'W'}; saleId set: {bool(mixed_sale.get('saleId'))}",
         _won(mixed_large) and bool(mixed_sale.get("saleId")),
     )
+    print(f"[limits] w2 ladder done: largest accepted={largest_accepted}, refused={refused_count or 'none'}")
     _wait_until(w2_end + dt.timedelta(seconds=25))
     api.gql(
         alex,
@@ -6213,6 +6222,9 @@ def _limits_probes(
     active_w2 = [row for row in sales_w2 if str(row.get("status")) == "ACTIVE"]
     total_w2 = sum(int(row.get("totalCents") or 0) for row in active_w2)
     cash_w2 = sum(int(row.get("expectedCashCents") or 0) for row in active_w2)
+    print(
+        f"[limits] finalize-W2 pool={total_w2} cash={cash_w2} largest={largest_accepted} refused={refused_count or 'none'}"
+    )
     finalized_w2 = api.gql(
         alex,
         RACE_DOCUMENTS["finalizeShowAndSell"],
