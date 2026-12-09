@@ -885,6 +885,37 @@ def write_slice_rows(
         return
     wave_start = dt.datetime.now(dt.timezone.utc) + dt.timedelta(minutes=2)
     wave_end = wave_start + dt.timedelta(minutes=18)
+    placed = False
+    for _slide in range(6):
+        scout_ids = {str(lane["profileId"]), str((ctx.get("membership2") or {}).get("profileId") or "")}
+        busy_hours: list[tuple[dt.datetime, dt.datetime]] = []
+        for profile_candidate in sorted(scout_ids - {""}):
+            commitments = api.gql(
+                morgan,
+                stage3.STAGE_THREE_DOCUMENTS["myScoutCommitments"],
+                {"profileId": profile_candidate, "page": {"limit": 50}},
+            )["myScoutCommitments"]["items"]
+            for row in commitments:
+                if str(row.get("status")) != "ACTIVE":
+                    continue
+                busy_hours.append(
+                    (
+                        dt.datetime.fromisoformat(str(row["startAt"]).replace("Z", "+00:00")),
+                        dt.datetime.fromisoformat(str(row["endAt"]).replace("Z", "+00:00")),
+                    )
+                )
+        if not any(start < wave_end + dt.timedelta(minutes=75) and end > wave_start for start, end in busy_hours):
+            placed = True
+            break
+        wave_start = wave_start + dt.timedelta(minutes=75)
+        wave_end = wave_end + dt.timedelta(minutes=75)
+    if not placed:
+        raise AssertionError("no clean hour for the wave board inside three hours of standing Scout places")
+    print(
+        f"[stage6-security:auth] wave window {wave_start.isoformat()} -> {wave_end.isoformat()}; "
+        f"Scout places considered: {len(busy_hours)}",
+        file=sys.stderr,
+    )
     wave_created = api.gql(
         alex,
         stage3.STAGE_THREE_DOCUMENTS["createShowAndSell"],
@@ -2586,6 +2617,37 @@ def teardown_and_sweep(tokens: Mapping[str, str], ctx: Mapping[str, Any]) -> dic
     progress = ctx.get("progress") or {}
     data_id = str(ctx["dataId"])
     cleanup_rows = lane3.teardown(tokens["alex"], tokens["morgan"], lane, progress)
+    wave = progress.get("wave") or {}
+    if wave:
+        wave_event = str(wave["showAndSellId"])
+
+        def _close_wave() -> str:
+            # release the wave place first (a signup survives its own event's end as an ACTIVE
+            # row and keeps its Scout committed), then close the board by its state rule.
+            for signup in api.gql(
+                tokens["alex"],
+                stage3.STAGE_THREE_DOCUMENTS["showAndSellSignups"],
+                {"showAndSellId": wave_event, "page": {"limit": 10}},
+            )["showAndSellSignups"]["items"]:
+                if str(signup.get("status")) == "ACTIVE":
+                    api.gql(
+                        tokens["alex"],
+                        stage3.STAGE_THREE_DOCUMENTS["cancelShowAndSellSignup"],
+                        {
+                            "input": stage3.cancel_signup_input(
+                                wave_event,
+                                str(signup["slotId"]),
+                                str(signup["profileId"]),
+                                int(signup["signupVersion"]),
+                                idempotency_key=stage3.idempotency_key_for(
+                                    "cancelShowAndSellSignup", data_id, "wave-close"
+                                ),
+                            )
+                        },
+                    )
+            return _close_event_step(tokens["alex"], wave_event, data_id, "wave-teardown")
+
+        cleanup_rows.append(stage3.run_cleanup_step("6.3 close the wave-4/5 board", _close_wave))
     if ctx.get("membership2"):
         cleanup_rows.append(
             stage3.run_cleanup_step(
