@@ -5376,7 +5376,8 @@ def _limits_probes(
         (not _won(reuse))
         and "INVALID_INPUT" in _codes(reuse)
         and not reuse_sale.get("saleId")
-        and "idempotenc" in reuse_messages.lower(),
+        and ("idempotency" in reuse_messages.lower() or "idempotency key" in reuse_messages.lower())
+        and "content" in reuse_messages.lower(),
     )
     verdict(
         "the money ceiling is taken AT the boundary with the widest legal batches: an exact 1,000,000-cent line and total (immediate-only and mixed immediate+We Owe) accepted, one item past refused fail-before-write",
