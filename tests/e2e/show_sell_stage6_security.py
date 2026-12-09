@@ -3071,15 +3071,29 @@ def _close_event_step(token: str, event_id: str, data_id: str, key_step: str) ->
     # lane's own allocation rows; whichever answers, the close is recorded with the shape that took.
     last_error: Exception | None = None
     shape_errors: list[str] = []
+
+    def return_rows(kind: str) -> list[dict[str, Any]]:
+        # FIN-03/INV-03 (measured on a 3-unit race board): a return line whose count differs from
+        # what the live allocation owes back (allocated minus sold - e.g. a draft sale holding a
+        # unit without selling it) is a stock-only adjustment and MUST carry its reason; a line
+        # with no variance may NOT carry one. Build each line to that rule.
+        rows: list[dict[str, Any]] = []
+        for a in open_view["allocations"]:
+            actual = int(a["remainingQty"]) if kind == "remaining" else int(a["allocatedQty"])
+            expected = int(a["allocatedQty"]) - int(a.get("soldQty") or 0)
+            line: dict[str, Any] = {"productId": str(a["productId"]), "actualQty": actual}
+            if actual != expected:
+                line["reason"] = (
+                    f"WORK-190 lane close ({kind} shape): {actual} handed back against {expected} owed "
+                    "back by the live allocation rows (sales take their part; held or draft reservations "
+                    "and unreturned stock are the variance)"
+                )
+            rows.append(line)
+        return rows
+
     for shape, returns in (
-        (
-            "remaining",
-            [{"productId": str(a["productId"]), "actualQty": int(a["remainingQty"])} for a in open_view["allocations"]],
-        ),
-        (
-            "allocated",
-            [{"productId": str(a["productId"]), "actualQty": int(a["allocatedQty"])} for a in open_view["allocations"]],
-        ),
+        ("remaining", return_rows("remaining")),
+        ("allocated", return_rows("allocated")),
     ):
         try:
             api.gql(
