@@ -6672,9 +6672,9 @@ def _limits_probes(
     replay_after = w3_witness()
     verdict(
         "the sale-triggered finalization preflight (unit_operations.py:11568 - the sale runs the 90-action finalization-feasibility guard, data model 8.10, over its own resulting plan before building its write plan) is located on the We Owe shape from a write-free descending boundary walk, the exact over-budget action counts are asserted, and the largest accepted mixed sale is approved on an independent equivalent fixture board with its sale and obligations present",
-        "the first over-budget request re-asked under its own key answers the same refusal, and version, sale count and obligation count stay unmoved across refusal and replay (the guard runs before any write is staged - nothing past the ceiling is committed, no marker)",
+        "the first over-budget request re-asked under its own key answers the same refusal, and version, sale count and obligation count stay unmoved across the replay itself (the walk's accepted width lands between the refusal and this replay, so the replay is bracketed by its own pair; the ladder row already asserts the per-refusal pairs - together they show the guard stages no write past the ceiling, no marker)",
         f"same codes={','.join(_codes(owed_refusal))}; witness unmoved",
-        f"replay codes={','.join(_codes(replay_w3)) or 'W'}; witness {owed_after}->{replay_after}",
+        f"replay codes={','.join(_codes(replay_w3)) or 'W'}; replay witness pair {owed_before}->{replay_after}",
         bool(owed_refusal) and _codes(replay_w3) == _codes(owed_refusal) and replay_after == owed_after,
     )
     _wait_until(w3_end + dt.timedelta(seconds=25))
