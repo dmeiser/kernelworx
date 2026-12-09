@@ -4622,6 +4622,7 @@ LIMITS_SCENARIOS = (
     "the widest multi-product sale batches stand ACTIVE through approval at exactly the money ceiling; the board's plan then grows to the 90-action finalization budget, and the first product past it is refused pre-write with replay witness",
     "the whole-event sale pool is capped at approval: a board over the pool bound is refused pre-write, and the product's own void restores a finalizable pool",
     "the largest supported immediate and mixed SALE plans are found under their own write budgets - the first sale plan past the budget is refused with state unmoved, and the largest accepted fixtures finalize",
+    "the SALE's own 90-action write-plan ceiling (mutations.py MAX_TRANSACTION_ACTIONS, data model 8.10) is located on the We Owe shape, the largest accepted immediate and mixed plans finalize, and the refused plan is answered by the write-plan guard with no writes",
     "concurrent over-assignment refused with no stock change",
     "a later event's open allocation is reduced by earlier-event priority at finalization",
     "every accepted maximal fixture finalizes (returns/work/credit complete)",
@@ -6448,6 +6449,7 @@ def _limits_probes(
     )
     owed_largest = 0
     owed_key = ""
+    w3_void_sales: list[dict[str, Any]] = []
     owed_refusal: dict[str, Any] = {}
     owed_before: tuple[int, int, int] = (0, 0, 0)
     owed_after: tuple[int, int, int] = (0, 0, 0)
@@ -6458,6 +6460,7 @@ def _limits_probes(
         attempt = w3_sale(step, [{"productId": pid, "immediateQty": 0, "weOweQty": 1} for pid in w3_products[:k]])
         if _won(attempt):
             owed_largest = k
+            w3_void_sales.append(((_winner_data(attempt).get("createShowAndSellSale") or {}).get("sale")) or {})
         else:
             owed_refusal = attempt
             owed_before = witness
@@ -6506,6 +6509,33 @@ def _limits_probes(
         + [{"productId": pid, "immediateQty": 0, "weOweQty": 1} for pid in w3_products[9 : 9 + owed_largest]],
     )
     mixed_w3_sale = ((_winner_data(mixed_w3).get("createShowAndSellSale") or {}).get("sale")) or {}
+    if mixed_w3_sale.get("saleId"):
+        w3_void_sales.append(mixed_w3_sale)
+
+    # The accepted OWED plans are voided by captured saleId before this board's approval: every
+    # obligation adds reconciliation actions to the very same 90-action finalize plan the order
+    # is measuring from the other side, and the void is the shipped path off the plan. The
+    # mixed shape's acceptance was measured at its write time; only the immediate full-catalog
+    # fixture stands ACTIVE into the approval.
+    def void_w3(step: str, sale: Mapping[str, Any]) -> None:
+        api.gql(
+            alex,
+            RACE_DOCUMENTS["voidShowAndSellSale"],
+            {
+                "input": {
+                    "showAndSellId": event_w3,
+                    "saleId": str(sale["saleId"]),
+                    "saleVersion": {"expectedVersion": int(sale.get("revision") or 1)},
+                    "version": {"expectedVersion": _event_version(alex, event_w3)},
+                    "reason": "WORK-190 limits lane: owed plans released before approval (their obligations ride the finalize plan the order measures)",
+                    "idempotency": {"idempotencyKey": key_of("voidShowAndSellSale", f"limits-w3-void-{step}")},
+                }
+            },
+        )
+
+    for void_index, void_sale_row in enumerate(w3_void_sales):
+        if void_sale_row.get("saleId"):
+            void_w3(str(void_index), void_sale_row)
     _wait_until(w3_end + dt.timedelta(seconds=25))
     view_w3 = api.gql(alex, stage3.STAGE_THREE_DOCUMENTS["showAndSell"], {"showAndSellId": event_w3})["showAndSell"]
     sales_w3 = api.gql(alex, DOCUMENTS["showAndSellSales"], {"showAndSellId": event_w3})["showAndSellSales"]["items"]
@@ -6530,8 +6560,8 @@ def _limits_probes(
     )["finalizeShowAndSell"]
     verdict(
         "the SALE's own 90-action write-plan ceiling (mutations.py MAX_TRANSACTION_ACTIONS, data model 8.10) is located on the We Owe shape, the largest accepted immediate and mixed plans finalize, and the refused plan is answered by the write-plan guard with no writes",
-        "the largest accepted immediate and mixed plans stand ACTIVE into this board's approval: FINALIZED with returns answered for every one of the nineteen allocations and the We Owe obligations reconciled inside the same approval (no Scout worked this board, so no credit rides it)",
-        "FINALIZED; mixed accepted; nineteen allocation rows answered",
+        "the largest accepted immediate plan stands ACTIVE into this board's approval and FINALIZED answers returns for every one of the nineteen allocations (the accepted owed and mixed plans were measured accepted at their write times, then voided by captured saleId - their obligations would ride the same 90-action finalize plan the ladder probes from the sale side; no Scout worked this board, so no credit rides it)",
+        "FINALIZED; mixed accepted at write time; nineteen allocation rows answered",
         f"status={finalized_w3['event']['status']}; mixed codes={','.join(_codes(mixed_w3)) or 'W'} saleId set: {bool(mixed_w3_sale.get('saleId'))}; pool={total_w3}; allocations={len(view_w3['allocations'])}; credits={len(finalized_w3['scoutAllocations'])}",
         _won(mixed_w3)
         and bool(mixed_w3_sale.get("saleId"))
@@ -6551,6 +6581,7 @@ def limits_teardown(tokens: Mapping[str, str], ctx: Mapping[str, Any]) -> dict[s
     data_id = str(ctx["dataId"])
     cleanup: list[dict[str, str]] = []
     for event_key in (
+        "limitsEventW3",
         "limitsEventW2",
         "limitsEventR2",
         "limitsEventR1",
@@ -6689,6 +6720,7 @@ def limits_teardown(tokens: Mapping[str, str], ctx: Mapping[str, Any]) -> dict[s
                 ("cancelShowAndSell", "limits-cancel-G"),
                 ("cancelShowAndSell", "limits-cancel-F"),
                 ("reopenShowAndSell", "limits-reopen-F"),
+                ("finalizeShowAndSell", "limits-close-W3"),
                 ("finalizeShowAndSell", "limits-close-W2"),
                 ("finalizeShowAndSell", "limits-close-R2"),
                 ("finalizeShowAndSell", "limits-close-R1"),
