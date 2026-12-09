@@ -6577,18 +6577,6 @@ def _limits_probes(
             )
         },
     )
-    api.gql(
-        alex,
-        stage3.STAGE_THREE_DOCUMENTS["confirmShowAndSellWork"],
-        {
-            "input": stage3.confirm_work_input(
-                event_w4,
-                _event_version(alex, event_w4),
-                [(slot_w4, profile1, 1)],
-                idempotency_key=key_of("confirmShowAndSellWork", "limits-work-w4"),
-            )
-        },
-    )
     # largest immediate: every distinct product, one unit - accepted at the whole-catalog width.
     imm_max = w3_sale("immediate-19", [{"productId": pid, "immediateQty": 1, "weOweQty": 0} for pid in w3_products])
     imm_sale = ((_winner_data(imm_max).get("createShowAndSellSale") or {}).get("sale")) or {}
@@ -6728,6 +6716,20 @@ def _limits_probes(
     # so the preflight prices it identically - that equivalence is what the fixture proves at
     # approval). It descends one owed unit at a time only if the guard refuses.
     _wait_until(w4_start + dt.timedelta(seconds=20))
+    # Work is confirmed only while the event is active/ended/reopened (r23 measured the
+    # SCHEDULED refusal) - the fixture board's confirmation waits for its own window.
+    api.gql(
+        alex,
+        stage3.STAGE_THREE_DOCUMENTS["confirmShowAndSellWork"],
+        {
+            "input": stage3.confirm_work_input(
+                event_w4,
+                _event_version(alex, event_w4),
+                [(slot_w4, profile1, 1)],
+                idempotency_key=key_of("confirmShowAndSellWork", "limits-work-w4"),
+            )
+        },
+    )
     imm_w4 = w4_sale("immediate-19", [{"productId": pid, "immediateQty": 1, "weOweQty": 0} for pid in w3_products])
     imm_w4_sale = ((_winner_data(imm_w4).get("createShowAndSellSale") or {}).get("sale")) or {}
     if not (_won(imm_w4) and imm_w4_sale.get("saleId")):
