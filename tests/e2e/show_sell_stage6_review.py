@@ -49,36 +49,49 @@ LANE_RECORDS = ("auth", "authp", "race", "idemp", "limits", "preflight")
 #: reported with its attribution, never averaged away.
 APPROVED_GAPS: dict[str, str] = {
     "AUTH-U-03 Global-ADMIN shape (no fixture identity holds a global application ADMIN)": (
-        "ruled on the card 2026-12-08: no lane may mint a grant inside the dev pool; owner Dave supplies "
-        "an approved account, and one comment restores the row; the matrix is NOT complete while it stands"
-    ),
-    "race matrix and idempotency retries (leaves 6.3.3/6.3.4)": (
-        "answered by race.json/idemp.json on this card when those lanes run; the auth records name it as "
-        "their per-lane scope"
-    ),
-    "wave-4/5 sale/finalization mutations under AUTH-U (their slice state is built by 6.3.3)": (
-        "the race lane's R7 finalize-versus-sale rows (race.json) cover the authorized answers; the "
-        "dedicated AUTH-U wave slice remains enumerated"
-    ),
-    "payment-method QR upload trio probes (needs an S3 fixture; same next order as the sale surface)": (
-        "deferred: the QR trio needs an S3 fixture the QA persona set does not carry; named next order"
-    ),
-    "confirmShowAndSellWork AUTH-U-01 authorized answer (needs an ENDED event; built by the 6.3.3 lane)": (
-        "answered by the race lane's confirmShowAndSellWork authorized row (race.json)"
+        "ruled on the card 2026-12-08 (Amendment A): no lane may mint a grant inside the dev pool; "
+        "owner Dave supplies an approved account, and one comment restores the row; the matrix is "
+        "NOT complete while it stands"
     ),
     "the AUTH-P lane runs separately (--lane authp)": "answered by authp.json on this card",
-    "the wave-4/5 mutation AUTH-P surface until the 6.3.3 fixtures exist": (
-        "the mutation surfaces' authorized answers are covered on this card by the race lane's "
-        "finalize-versus-sale rows and the idempotency lane (race.json, idemp.json); the dedicated "
-        "AUTH-P slice for those mutations remains enumerated, and the AUTH-P Profile surface itself "
-        "is answered by authp.json"
+    "the AUTH-P wave-4/5 authorized answers (sale, approval, QR trio granted to a Unit Admin) - "
+    "exercised under AUTH-U-01 in the auth lane record; the AUTH-P lane proves the denial half": (
+        "ruled by the code-review send-back round: the AUTH-P surface names no Profile grant that "
+        "could authorize these Unit-Admin mutations, so the granted-caller evidence lives once, "
+        "under AUTH-U-01 in auth.json; authp.json carries the denial half for every persona"
     ),
-    "idempotency retry matrix (leaf 6.3.4, next order on this card)": "answered by idemp.json on this card",
-    "the operating-limit boundaries (leaf 6.4.1) and the scripted product review (leaf 6.4.2), later orders on this card": (
-        "answered by limits.json on this card (6.4.1) and by this review's own record (6.4.2)"
+}
+
+#: Fields whose rows must be PRESENT in a lane record for the review to pass. The wave-4/5
+#: authorization surface was a named deferral only until the fixtures existed; they exist, so a
+#: record that silently skipped the surface now stops the review (the code-review send-back's
+#: first finding: the gap list accepted deferral entries while the cases were still absent).
+REQUIRED_EVIDENCE: dict[str, tuple[str, ...]] = {
+    "auth": (
+        "createShowAndSellSale",
+        "correctShowAndSellSale",
+        "voidShowAndSellSale",
+        "updateShowAndSellRoundingDraft",
+        "finalizeShowAndSell",
+        "reopenShowAndSell",
+        "setWeOweReservation",
+        "fulfillWeOwe",
+        "requestUnitPaymentMethodQrUpload",
+        "confirmUnitPaymentMethodQrUpload",
+        "deleteUnitPaymentMethodQrCode",
+        "unitPaymentMethodQrDownloadUrl",
+        "confirmShowAndSellWork",
     ),
-    "the scripted product review (leaf 6.4.2, the next order on this card)": (
-        "this review IS leaf 6.4.2; its artifact (review.json) is the answer"
+    "authp": (
+        "createShowAndSellSale",
+        "voidShowAndSellSale",
+        "finalizeShowAndSell",
+        "reopenShowAndSell",
+        "requestUnitPaymentMethodQrUpload",
+        "confirmUnitPaymentMethodQrUpload",
+        "deleteUnitPaymentMethodQrCode",
+        "showAndSellSales",
+        "showAndSellFinalizationPreview",
     ),
 }
 
@@ -397,6 +410,10 @@ def main(argv: list[str] | None = None) -> int:
         for item in rec.get("notRun") or []:
             if str(item) not in APPROVED_GAPS:
                 problems.append(f"{lane}: notRun item nobody has ruled: {str(item)[:90]}")
+        present_fields = {str(row.get("field") or "") for row in rec["rows"]}
+        for required in REQUIRED_EVIDENCE.get(lane, ()):
+            if not any(required in field for field in present_fields):
+                problems.append(f"{lane}: required wave-4/5 evidence row absent for field {required!r}")
         counts: dict[str, int] = {}
         for row in rec["rows"]:
             acceptance = str(row.get("acceptance") or "")

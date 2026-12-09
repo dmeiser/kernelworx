@@ -2715,8 +2715,7 @@ API_IDENTITY_ENV = ("TEST_QA_SHOW_SELL_API_EMAIL", "TEST_QA_SHOW_SELL_API_PASSWO
 #: as a pass. The global-ADMIN row needs an identity the fixture tool does not mint (an owner
 #: decision, raised on the card); the rest ride the 6.3.3/6.3.4 fixture work on this card.
 RECORD_NOT_RUN_BASE = (
-    "AUTH-U-03 Global-ADMIN shape (no fixture identity holds a global application ADMIN; owner decision, "
-    "Amendment A: the identity is supplied by the owner, no lane mints grants)",
+    "AUTH-U-03 Global-ADMIN shape (no fixture identity holds a global application ADMIN)",
 )
 
 #: Fields a participant-facing projection must never answer (§2.2 AUTH-P-04 of the GraphQL E2E
