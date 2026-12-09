@@ -478,14 +478,16 @@ def main(argv: list[str] | None = None) -> int:
         "laneRecords": {
             lane: {
                 "dataId": rec["dataId"],
-                "rows": len(rec.get("steps") or rec["rows"]),
+                "rows": len(rec.get("steps") or rec.get("rows") or []),
                 "failed": (
                     len([row for row in walk_record.get("cleanupRows") or [] if str(row.get("result")) == "failed"])
                     if lane == "journey"
                     else sum(1 for r in rec["rows"] if r.get("pass") is not True)
                 ),
+                # the journey canary's disturbed field is a dict of diff lists - always present,
+                # only meaningful when one of the lists names a row (round-nine truthiness law).
                 "canaryDisturbed": (
-                    bool((rec.get("canary") or {}).get("disturbed"))
+                    any(bool(v) for v in ((rec.get("canary") or {}).get("disturbed") or {}).values())
                     if lane == "journey"
                     else rec.get("canaryDisturbed")
                 ),

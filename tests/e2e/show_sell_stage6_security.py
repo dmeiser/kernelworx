@@ -2890,7 +2890,7 @@ RACE_DOCUMENTS: dict[str, str] = {
     "createShowAndSellSale": """
 mutation Stage6RaceSale($input: CreateShowAndSellSaleInput!) {
   createShowAndSellSale(input: $input) {
-    sale { saleId saleAt totalCents status lineItems { lineItemId productId immediateQty weOweQty unitPriceCentsSnapshot subtotalCents } }
+    sale { saleId revision saleAt totalCents status lineItems { lineItemId productId immediateQty weOweQty unitPriceCentsSnapshot subtotalCents } }
     eventVersion
     draftOnly
     allocations { unitCampaignId productId showAndSellId startAt endAt status allocatedQty soldQty releasedQty remainingQty version }
@@ -3500,7 +3500,11 @@ def _race_probes(
         {
             "input": stage3.assign_inventory_input(
                 race_event,
-                [(products[1], 2)],
+                # (ocr finding) 3 units, not 2: the R5 pair still has exactly one winner (two 2-unit
+                # sales, only one fits), and the leftover unit leaves the R7 1-unit contender genuinely
+                # eligible at the fire — a two-unit allocation would make that pair a stock refusal,
+                # not the version race it claims.
+                [(products[1], 3)],
                 int(race_view["version"]),
                 idempotency_key=key_of("assignShowAndSellInventory", "race-event"),
             )
@@ -3667,12 +3671,12 @@ def _race_probes(
     )
     verdict(
         "R5 last-unit sales",
-        "createShowAndSellSale x2 (immediateQty 2 against allocated 2)",
-        "exactly one winner; allocation soldQty=2 remainingQty=0; physical -2 exactly",
+        "createShowAndSellSale x2 (immediateQty 2 against allocated 3: exactly one 2-unit sale fits)",
+        "exactly one winner; allocation soldQty=2 remainingQty=1; physical -2 exactly",
         f"{winners_r5} winners; sold={allocation_r5['soldQty']} remaining={allocation_r5['remainingQty']} physical -{physical_delta_r5} [{_outcome(bodies_r5)}]",
         winners_r5 == 1
         and int(allocation_r5["soldQty"]) == 2
-        and int(allocation_r5["remainingQty"]) == 0
+        and int(allocation_r5["remainingQty"]) == 1
         and physical_delta_r5 == 2,
         f"cash cents {ctx['raceSaleCents']}; soldInPossession delta {sold_delta}",
     )
@@ -4229,6 +4233,9 @@ def _idemp_probes(
     )
 
     # ---- redeemUnitInvite ---------------------------------------------------------------------
+    # (ocr finding) the admin baseline is read before the replay is sent: a baseline read after
+    # it would compare two post-replay states and could never witness a replay-caused grant.
+    admins_before = api.gql(alex, DOCUMENTS["unitAdmins"], {"unitId": ctx["unitId"]})["unitAdmins"]["items"]
     replay = api.gql_raw(
         casey,
         DOCUMENTS["redeemUnitInvite"],
@@ -4246,7 +4253,6 @@ def _idemp_probes(
         f"accountId match={str(grant.get('accountId') or '') == str(ctx['caseyAccountId'])}",
         _won(replay) and str(grant.get("accountId") or "") == str(ctx["caseyAccountId"]),
     )
-    admins_before = api.gql(alex, DOCUMENTS["unitAdmins"], {"unitId": ctx["unitId"]})["unitAdmins"]["items"]
     # The redemption half of the idempotency contract, per §API 3.1 as ruled on this card: the key is
     # scoped to actor + operation + resource scope, and for redemption the content IS the scope (the
     # inviteCode). Changed-content INVALID_INPUT is therefore unreachable here by design — a different
@@ -6034,7 +6040,9 @@ def _limits_probes(
                 "input": {
                     "showAndSellId": event_f,
                     "saleId": str(sale["saleId"]),
-                    "saleVersion": {"expectedVersion": int(sale.get("revision") or 1)},
+                    # the create mutation answers revision (ocr finding: an unverified fallback to 1);
+                    # refuse loudly rather than void against a guessed version.
+                    "saleVersion": {"expectedVersion": int(sale["revision"])},
                     "version": {"expectedVersion": _event_version(alex, event_f)},
                     "reason": "WORK-190 limits lane: probe sale released before approval (a void is the only path off the pool)",
                     "idempotency": {"idempotencyKey": key_of("voidShowAndSellSale", f"limits-void-{step}")},
@@ -6047,11 +6055,14 @@ def _limits_probes(
     # SERVER-COMPUTED pool (Σ ACTIVE totalCents, payment methods included - a 999,900-cent CHECK
     # contributes in full even with zero expectedCashCents), so every CHECK probe must leave the
     # pool before this board can be approved. The void is the shipped path off the pool.
-    void_sale("at-line", at_line_sale)
-    void_sale("at-mixed", at_mixed_sale)
-    if reuse_sale.get("saleId"):
-        void_sale("changed-content-used-key", reuse_sale)
-    void_sale("control", control_sale)
+    for void_step, void_row in (
+        ("at-line", at_line_sale),
+        ("at-mixed", at_mixed_sale),
+        ("changed-content-used-key", reuse_sale),
+        ("control", control_sale),
+    ):
+        if void_row.get("saleId"):
+            void_sale(void_step, void_row)
     view_f = api.gql(alex, stage3.STAGE_THREE_DOCUMENTS["showAndSell"], {"showAndSellId": event_f})["showAndSell"]
     returns_f = [
         {
