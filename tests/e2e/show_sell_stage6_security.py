@@ -2823,7 +2823,10 @@ def run_authp_lane(app: str, evidence: Path, keep: bool) -> dict[str, Any]:
             "dataId": ctx["dataId"],
             "rows": rows,
             "notRun": [item for item in RECORD_NOT_RUN_BASE]
-            + ["the wave-4/5 mutation AUTH-P surface until the 6.3.3 fixtures exist"],
+            + [
+                "the AUTH-P wave-4/5 authorized answers (sale, approval, QR trio granted to a Unit Admin) - "
+                "exercised under AUTH-U-01 in the auth lane record; the AUTH-P lane proves the denial half"
+            ],
         }
         if not keep:
             record["cleanup"] = authp_teardown(tokens, ctx)
@@ -3274,6 +3277,127 @@ def _authp_probes(
         "taylor",
         "AUTH-P-05",
     )
+    # ---- wave 4/5 mutations under AUTH-P ------------------------------------------------------
+    # A prior round deferred these until the fixture existed; on this same live board they run
+    # now: the Show & Sell sale/correct/void pair, the approval pair, and the payment-method QR
+    # trio are unit-admin surfaces, so no Profile grant - not Owner, not READ, not WRITE on a
+    # Scout profile - reaches them, and the participant reads stay participant-safe.
+    wave_sale_input = {
+        "input": _sale_input(
+            event,
+            dt.datetime.now(dt.timezone.utc).isoformat(),
+            products[0],
+            1,
+            "AUTH-P wave 4/5 probe",
+            _event_version(tokens["alex"], event),
+            key_of(ctx, "createShowAndSellSale", "authp-denied"),
+        )
+    }
+    for actor in ("morgan", "riley", "taylor"):
+        denied(
+            "createShowAndSellSale",
+            RACE_DOCUMENTS["createShowAndSellSale"],
+            wave_sale_input,
+            actor,
+            "AUTH-P-03",
+        )
+    denied(
+        "voidShowAndSellSale (well-formed absent sale)",
+        DOCUMENTS["voidShowAndSellSale"],
+        {
+            "input": {
+                "showAndSellId": event,
+                "saleId": "SALE#stage6-does-not-exist",
+                "saleVersion": 1,
+                "version": {"expectedVersion": _event_version(tokens["alex"], event)},
+                "reason": "AUTH-P denial probe",
+                "idempotency": {"idempotencyKey": key_of(ctx, "voidShowAndSellSale", "authp-denied")},
+            }
+        },
+        "taylor",
+        "AUTH-P-03",
+    )
+    denied(
+        "finalizeShowAndSell",
+        RACE_DOCUMENTS["finalizeShowAndSell"],
+        {
+            "input": _finalize_input(
+                event, [], 0, _event_version(tokens["alex"], event), key_of(ctx, "finalizeShowAndSell", "authp-denied")
+            )
+        },
+        "morgan",
+        "AUTH-P-03",
+    )
+    denied(
+        "reopenShowAndSell",
+        RACE_DOCUMENTS["reopenShowAndSell"],
+        {
+            "input": {
+                "showAndSellId": event,
+                "reason": "AUTH-P denial probe",
+                "version": {"expectedVersion": _event_version(tokens["alex"], event)},
+                "idempotency": {"idempotencyKey": key_of(ctx, "reopenShowAndSell", "authp-denied")},
+            }
+        },
+        "riley",
+        "AUTH-P-03",
+    )
+    qr_trio = (
+        (
+            "requestUnitPaymentMethodQrUpload",
+            DOCUMENTS["requestUnitPaymentMethodQrUpload"],
+            {
+                "input": {
+                    "unitId": str(ctx["unitId"]),
+                    "paymentMethodId": str(ctx["paymentMethodId"]),
+                    "contentType": "image/png",
+                    "sha256": "0" * 64,
+                    "idempotency": {"idempotencyKey": key_of(ctx, "requestUnitPaymentMethodQrUpload", "authp-denied")},
+                }
+            },
+        ),
+        (
+            "confirmUnitPaymentMethodQrUpload",
+            DOCUMENTS["confirmUnitPaymentMethodQrUpload"],
+            {
+                "input": {
+                    "unitId": str(ctx["unitId"]),
+                    "paymentMethodId": str(ctx["paymentMethodId"]),
+                    "s3Key": f"unit-payment-qr/{ctx['unitId']}/stage6-does-not-exist",
+                    "version": {"expectedVersion": 1},
+                    "idempotency": {"idempotencyKey": key_of(ctx, "confirmUnitPaymentMethodQrUpload", "authp-denied")},
+                }
+            },
+        ),
+        (
+            "deleteUnitPaymentMethodQrCode",
+            DOCUMENTS["deleteUnitPaymentMethodQrCode"],
+            {
+                "input": {
+                    "unitId": str(ctx["unitId"]),
+                    "paymentMethodId": str(ctx["paymentMethodId"]),
+                    "version": {"expectedVersion": 1},
+                    "idempotency": {"idempotencyKey": key_of(ctx, "deleteUnitPaymentMethodQrCode", "authp-denied")},
+                }
+            },
+        ),
+    )
+    for field_name, doc, args in qr_trio:
+        for actor in ("riley", "taylor"):
+            denied(field_name, doc, args, actor, "AUTH-P-03")
+    for field_name, doc, args in (
+        (
+            "showAndSellSales",
+            DOCUMENTS["showAndSellSales"],
+            {"showAndSellId": event, "page": {"limit": 20}},
+        ),
+        (
+            "showAndSellFinalizationPreview",
+            DOCUMENTS["showAndSellFinalizationPreview"],
+            {"showAndSellId": event},
+        ),
+    ):
+        denied(field_name, doc, args, "riley", "AUTH-P-03")
     rows.append(_invariant_row("AUTH-P denial sequence", before, snapshot(tokens["alex"], ctx)))
 
 
