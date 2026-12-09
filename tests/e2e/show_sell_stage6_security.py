@@ -7337,24 +7337,12 @@ def preflight_teardown(tokens: Mapping[str, str], ctx: Mapping[str, Any]) -> dic
                 ]
             cleanup.append(
                 stage3.run_cleanup_step(
-                    "6.4.1 cancel the preflight event",
-                    lambda: (
-                        api.gql(
-                            tokens["alex"],
-                            stage3.STAGE_THREE_DOCUMENTS["cancelShowAndSell"],
-                            {
-                                "input": stage3.cancel_event_input(
-                                    event_h,
-                                    int(view["version"]),
-                                    "WORK-190 preflight lane cleanup",
-                                    idempotency_key=stage3.idempotency_key_for(
-                                        "cancelShowAndSell", data_id, "pf-cancel-h"
-                                    ),
-                                )
-                            },
-                        )
-                        and "cancelled"
-                    ),
+                    "6.4.1 close the preflight event",
+                    # The lane watched this event's window open (the 91-action probe needs a live
+                    # board), and the shipped rule finishes an under-way event by FINALIZING it -
+                    # cancellation answers only an event that has not started. Use the same
+                    # state-aware close step the other lanes take.
+                    lambda: _close_event_step(tokens["alex"], event_h, data_id, "pf-close-h"),
                 )
             )
     if ctx.get("preflightCatalog"):
