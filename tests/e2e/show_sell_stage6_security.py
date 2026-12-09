@@ -6496,7 +6496,12 @@ def _limits_probes(
     # voided obligation rows stay in the preflight budget, so an equivalent baseline for the
     # mixed probe means an equivalent event, not a voided one). Same window, same products,
     # same worked-signup participant set, its own clean rows.
-    w4_start, w4_end = w3_start, w3_end
+    # The fixture board runs immediately AFTER the boundary board's window: a Scout may not
+    # hold two overlapping Show & Sell places (r21 measured the refusal), so profile1's worked
+    # slots must sit at disjoint hours even across two equivalent boards. The sale phase for
+    # this board therefore runs after the boundary board's approval, once its own window opens.
+    w4_start = w3_end
+    w4_end = w3_end + dt.timedelta(minutes=2)
     event_w4 = str(
         api.gql(
             alex,
@@ -6594,11 +6599,6 @@ def _limits_probes(
         f"codes={','.join(_codes(imm_max)) or 'W'}; saleId set: {bool(imm_sale.get('saleId'))}",
         _won(imm_max) and bool(imm_sale.get("saleId")),
     )
-    # The fixture board carries the same whole-catalog immediate baseline as the boundary board.
-    imm_w4 = w4_sale("immediate-19", [{"productId": pid, "immediateQty": 1, "weOweQty": 0} for pid in w3_products])
-    imm_w4_sale = ((_winner_data(imm_w4).get("createShowAndSellSale") or {}).get("sale")) or {}
-    if not (_won(imm_w4) and imm_w4_sale.get("saleId")):
-        raise RuntimeError(f"limits w4 immediate fixture refused: {_codes(imm_w4)}")
 
     owed_largest = 0
     # r17/r18 measured the guard that refuses a SALE plan past the ceiling: the SALE runs the
@@ -6686,30 +6686,6 @@ def _limits_probes(
         f"replay codes={','.join(_codes(replay_w3)) or 'W'}; witness {owed_after}->{replay_after}",
         bool(owed_refusal) and _codes(replay_w3) == _codes(owed_refusal) and replay_after == owed_after,
     )
-    # The MIXED boundary is probed on the independent equivalent fixture board: two immediate
-    # lines over already-allocated products plus one We Owe line for each of `width` further
-    # products, starting at the boundary board's largest accepted owed width (mixed adds no
-    # allocations, so the preflight prices it identically - that equivalence is what the
-    # fixture proves at approval). It descends one owed unit at a time only if the guard refuses.
-    mixed_width = max(owed_largest, 1)
-    while True:
-        mixed_w4 = w4_sale(
-            f"mixed-{mixed_width}",
-            [{"productId": pid, "immediateQty": 1, "weOweQty": 0} for pid in w3_products[:2]]
-            + [{"productId": pid, "immediateQty": 0, "weOweQty": 1} for pid in w3_products[2 : 2 + mixed_width]],
-        )
-        if _won(mixed_w4) or mixed_width <= 1:
-            break
-        mixed_width -= 1
-    print(f"[limits] w4 mixed accepted at owed width={mixed_width if _won(mixed_w4) else 'none'}")
-    mixed_w4_sale = ((_winner_data(mixed_w4).get("createShowAndSellSale") or {}).get("sale")) or {}
-    verdict(
-        "the sale-triggered finalization preflight (unit_operations.py:11568 - the sale runs the 90-action finalization-feasibility guard, data model 8.10, over its own resulting plan before building its write plan) is located on the We Owe shape from a write-free descending boundary walk, the exact over-budget action counts are asserted, and the largest accepted mixed sale is approved on an independent equivalent fixture board with its sale and obligations present",
-        "on the independent equivalent fixture board - nineteen allocations, one worked signup, the whole-catalog immediate sale active, none of the boundary board's rows - the mixed plan carrying the boundary board's largest accepted obligation width (immediate lines over two already-allocated products plus one We Owe line each for further products) is accepted at write time and stands ACTIVE: the mixed shape is priced like the owed-only shape at the same width because it adds no allocations, and its refusal (if the width had descended) would name the same ceiling",
-        f"mixed accepted at owed width {mixed_width} equal to the boundary largest {owed_largest}; saleId set",
-        f"mixed codes={','.join(_codes(mixed_w4)) or 'W'}; owed width={mixed_width}; totalCents={mixed_w4_sale.get('totalCents')}",
-        _won(mixed_w4) and bool(mixed_w4_sale.get("saleId")) and mixed_width == owed_largest,
-    )
     _wait_until(w3_end + dt.timedelta(seconds=25))
     view_w3 = api.gql(alex, stage3.STAGE_THREE_DOCUMENTS["showAndSell"], {"showAndSellId": event_w3})["showAndSell"]
     sales_w3 = api.gql(alex, DOCUMENTS["showAndSellSales"], {"showAndSellId": event_w3})["showAndSellSales"]["items"]
@@ -6745,6 +6721,42 @@ def _limits_probes(
         and int(finalized_w3["scoutAllocations"][0]["amountCents"]) == total_w3,
         f"warnings={json.dumps(finalized_w3.get('warnings'))[:120]}",
     )
+    # The fixture board's own live phase, after the boundary board's approval: the same
+    # whole-catalog immediate baseline, then the MIXED boundary - two immediate lines over
+    # already-allocated products plus one We Owe line for each of `width` further products,
+    # starting at the boundary board's largest accepted owed width (mixed adds no allocations,
+    # so the preflight prices it identically - that equivalence is what the fixture proves at
+    # approval). It descends one owed unit at a time only if the guard refuses.
+    _wait_until(w4_start + dt.timedelta(seconds=20))
+    imm_w4 = w4_sale("immediate-19", [{"productId": pid, "immediateQty": 1, "weOweQty": 0} for pid in w3_products])
+    imm_w4_sale = ((_winner_data(imm_w4).get("createShowAndSellSale") or {}).get("sale")) or {}
+    if not (_won(imm_w4) and imm_w4_sale.get("saleId")):
+        raise RuntimeError(f"limits w4 immediate fixture refused: {_codes(imm_w4)}")
+    # The MIXED boundary is probed on the independent equivalent fixture board: two immediate
+    # lines over already-allocated products plus one We Owe line for each of `width` further
+    # products, starting at the boundary board's largest accepted owed width (mixed adds no
+    # allocations, so the preflight prices it identically - that equivalence is what the
+    # fixture proves at approval). It descends one owed unit at a time only if the guard refuses.
+    mixed_width = max(owed_largest, 1)
+    while True:
+        mixed_w4 = w4_sale(
+            f"mixed-{mixed_width}",
+            [{"productId": pid, "immediateQty": 1, "weOweQty": 0} for pid in w3_products[:2]]
+            + [{"productId": pid, "immediateQty": 0, "weOweQty": 1} for pid in w3_products[2 : 2 + mixed_width]],
+        )
+        if _won(mixed_w4) or mixed_width <= 1:
+            break
+        mixed_width -= 1
+    print(f"[limits] w4 mixed accepted at owed width={mixed_width if _won(mixed_w4) else 'none'}")
+    mixed_w4_sale = ((_winner_data(mixed_w4).get("createShowAndSellSale") or {}).get("sale")) or {}
+    verdict(
+        "the sale-triggered finalization preflight (unit_operations.py:11568 - the sale runs the 90-action finalization-feasibility guard, data model 8.10, over its own resulting plan before building its write plan) is located on the We Owe shape from a write-free descending boundary walk, the exact over-budget action counts are asserted, and the largest accepted mixed sale is approved on an independent equivalent fixture board with its sale and obligations present",
+        "on the independent equivalent fixture board - nineteen allocations, one worked signup, the whole-catalog immediate sale active, none of the boundary board's rows - the mixed plan carrying the boundary board's largest accepted obligation width (immediate lines over two already-allocated products plus one We Owe line each for further products) is accepted at write time and stands ACTIVE: the mixed shape is priced like the owed-only shape at the same width because it adds no allocations, and its refusal (if the width had descended) would name the same ceiling",
+        f"mixed accepted at owed width {mixed_width} equal to the boundary largest {owed_largest}; saleId set",
+        f"mixed codes={','.join(_codes(mixed_w4)) or 'W'}; owed width={mixed_width}; totalCents={mixed_w4_sale.get('totalCents')}",
+        _won(mixed_w4) and bool(mixed_w4_sale.get("saleId")) and mixed_width == owed_largest,
+    )
+    _wait_until(w4_end + dt.timedelta(seconds=25))
     # The independent fixture board approves with the largest accepted MIXED sale still ACTIVE
     # and its obligations present (round-twelve finding: the claimed maximum must be proven at
     # the approval itself, on a board whose budget was never spent by the boundary walk).
