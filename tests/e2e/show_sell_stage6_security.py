@@ -6392,6 +6392,12 @@ def _limits_probes(
     )
     ctx["limitsEventW3"] = event_w3
     w3_products = [p_a, p_b, p_bnd, p_pri] + list(probe_ids) + [overflow_ids[0]]
+    # Stock sized for two boards sharing this window: the shipped overlap guard counts
+    # concurrent commitments per product (r20 measured: 10+10 over 12 sellable is an overage
+    # CONFLICT), and every product in this set holds at least 10 - r17-r19 assigned 10 to one
+    # board without refusal - so 5+5 across the boundary and fixture boards is inside both the
+    # single-board and the overlap limit while covering every sale the lane writes (at most
+    # two immediate units of any product).
     for batch_index, batch in enumerate((w3_products[:16], w3_products[16:])):
         assign_w3 = api.gql_raw(
             alex,
@@ -6399,7 +6405,7 @@ def _limits_probes(
             {
                 "input": stage3.assign_inventory_input(
                     event_w3,
-                    [(pid, 10) for pid in batch],
+                    [(pid, 5) for pid in batch],
                     _event_version(alex, event_w3),
                     idempotency_key=key_of("assignShowAndSellInventory", f"limits-assign-w3-{batch_index}"),
                 )
@@ -6515,7 +6521,7 @@ def _limits_probes(
             {
                 "input": stage3.assign_inventory_input(
                     event_w4,
-                    [(pid, 10) for pid in batch],
+                    [(pid, 5) for pid in batch],
                     _event_version(alex, event_w4),
                     idempotency_key=key_of("assignShowAndSellInventory", f"limits-assign-w4-{batch_index}"),
                 )
