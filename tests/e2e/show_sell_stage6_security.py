@@ -4622,7 +4622,7 @@ LIMITS_SCENARIOS = (
     "the widest multi-product sale batches stand ACTIVE through approval at exactly the money ceiling; the board's plan then grows to the 90-action finalization budget, and the first product past it is refused pre-write with replay witness",
     "the whole-event sale pool is capped at approval: a board over the pool bound is refused pre-write, and the product's own void restores a finalizable pool",
     "the largest supported immediate and mixed SALE plans are found under their own write budgets - the first sale plan past the budget is refused with state unmoved, and the largest accepted fixtures finalize",
-    "the sale-triggered finalization preflight (unit_operations.py:11568 - the sale runs the 90-action finalization-feasibility guard, data model 8.10, over its own resulting plan before building its write plan) is located on the We Owe shape from equivalent baselines, the first over-budget request is refused with persisted state unmoved, and the largest accepted mixed sale stands ACTIVE into the board's approval",
+    "the sale-triggered finalization preflight (unit_operations.py:11568 - the sale runs the 90-action finalization-feasibility guard, data model 8.10, over its own resulting plan before building its write plan) is located on the We Owe shape from a write-free descending boundary walk, the exact over-budget action counts are asserted, and the largest accepted mixed sale is approved on an independent equivalent fixture board with its sale and obligations present",
     "concurrent over-assignment refused with no stock change",
     "a later event's open allocation is reduced by earlier-event priority at finalization",
     "every accepted maximal fixture finalizes (returns/work/credit complete)",
@@ -6425,6 +6425,23 @@ def _limits_probes(
             },
         )
 
+    def w4_sale(step: str, lines: list[dict[str, Any]]) -> dict[str, Any]:
+        return api.gql_raw(
+            alex,
+            RACE_DOCUMENTS["createShowAndSellSale"],
+            {
+                "input": {
+                    "showAndSellId": event_w4,
+                    "saleAt": (w4_start + dt.timedelta(seconds=30)).isoformat(),
+                    "buyerName": f"Mixed fixture {step}",
+                    "lineItems": lines,
+                    "paymentMethodCode": "CHECK",
+                    "version": {"expectedVersion": _event_version(alex, event_w4)},
+                    "idempotency": {"idempotencyKey": key_of("createShowAndSellSale", f"limits-w4-{step}")},
+                }
+            },
+        )
+
     def w3_witness() -> tuple[int, int, int]:
         return (
             _event_version(alex, event_w3),
@@ -6469,6 +6486,73 @@ def _limits_probes(
             )
         },
     )
+    # An INDEPENDENT equivalent fixture board for the mixed boundary (round-twelve finding:
+    # voided obligation rows stay in the preflight budget, so an equivalent baseline for the
+    # mixed probe means an equivalent event, not a voided one). Same window, same products,
+    # same worked-signup participant set, its own clean rows.
+    w4_start, w4_end = w3_start, w3_end
+    event_w4 = str(
+        api.gql(
+            alex,
+            stage3.STAGE_THREE_DOCUMENTS["createShowAndSell"],
+            {
+                "input": stage3.create_event_input(
+                    uc2_id,
+                    f"Limits mixed-fixture {data_id}",
+                    w4_start.isoformat(),
+                    w4_end.isoformat(),
+                    we_owe_enabled=True,
+                    idempotency_key=key_of("createShowAndSell", "limits-w4"),
+                )
+            },
+        )["createShowAndSell"]["showAndSellId"]
+    )
+    ctx["limitsEventW4"] = event_w4
+    for batch_index, batch in enumerate((w3_products[:16], w3_products[16:])):
+        assign_w4 = api.gql_raw(
+            alex,
+            stage3.STAGE_THREE_DOCUMENTS["assignShowAndSellInventory"],
+            {
+                "input": stage3.assign_inventory_input(
+                    event_w4,
+                    [(pid, 10) for pid in batch],
+                    _event_version(alex, event_w4),
+                    idempotency_key=key_of("assignShowAndSellInventory", f"limits-assign-w4-{batch_index}"),
+                )
+            },
+        )
+        if not _won(assign_w4):
+            raise RuntimeError(f"limits w4 assign refused: {_codes(assign_w4)} {json.dumps(assign_w4)[:400]}")
+    slot_w4 = str(
+        api.gql(
+            alex,
+            stage3.STAGE_THREE_DOCUMENTS["upsertShowAndSellSlot"],
+            {
+                "input": stage3.upsert_slot_input(
+                    event_w4,
+                    _event_version(alex, event_w4),
+                    w4_start.isoformat(),
+                    w4_end.isoformat(),
+                    5,
+                    label="Mixed-fixture shift",
+                    idempotency_key=key_of("upsertShowAndSellSlot", "limits-slot-w4"),
+                )
+            },
+        )["upsertShowAndSellSlot"]["slotId"]
+    )
+    api.gql(
+        morgan,
+        stage3.STAGE_THREE_DOCUMENTS["signupScoutForShowAndSellSlot"],
+        {
+            "input": stage3.signup_input(
+                event_w4,
+                slot_w4,
+                str(sc4["campaignId"]),
+                profile1,
+                idempotency_key=key_of("signupScoutForShowAndSellSlot", "limits-signup-w4"),
+            )
+        },
+    )
     _wait_until(w3_start + dt.timedelta(seconds=20))
     api.gql(
         alex,
@@ -6482,75 +6566,94 @@ def _limits_probes(
             )
         },
     )
+    api.gql(
+        alex,
+        stage3.STAGE_THREE_DOCUMENTS["confirmShowAndSellWork"],
+        {
+            "input": stage3.confirm_work_input(
+                event_w4,
+                _event_version(alex, event_w4),
+                [(slot_w4, profile1, 1)],
+                idempotency_key=key_of("confirmShowAndSellWork", "limits-work-w4"),
+            )
+        },
+    )
     # largest immediate: every distinct product, one unit - accepted at the whole-catalog width.
     imm_max = w3_sale("immediate-19", [{"productId": pid, "immediateQty": 1, "weOweQty": 0} for pid in w3_products])
     imm_sale = ((_winner_data(imm_max).get("createShowAndSellSale") or {}).get("sale")) or {}
     verdict(
-        "the sale-triggered finalization preflight (unit_operations.py:11568 - the sale runs the 90-action finalization-feasibility guard, data model 8.10, over its own resulting plan before building its write plan) is located on the We Owe shape from equivalent baselines, the first over-budget request is refused with persisted state unmoved, and the largest accepted mixed sale stands ACTIVE into the board's approval",
+        "the sale-triggered finalization preflight (unit_operations.py:11568 - the sale runs the 90-action finalization-feasibility guard, data model 8.10, over its own resulting plan before building its write plan) is located on the We Owe shape from a write-free descending boundary walk, the exact over-budget action counts are asserted, and the largest accepted mixed sale is approved on an independent equivalent fixture board with its sale and obligations present",
         "the whole-catalog immediate plan (19 distinct products, one line each) is accepted - immediate stock writes group by product and stay inside the plan ceiling at the catalog's full width",
         "accepted",
         f"codes={','.join(_codes(imm_max)) or 'W'}; saleId set: {bool(imm_sale.get('saleId'))}",
         _won(imm_max) and bool(imm_sale.get("saleId")),
     )
-
-    def void_w3_sale(step: str, sale: Mapping[str, Any]) -> None:
-        api.gql(
-            alex,
-            RACE_DOCUMENTS["voidShowAndSellSale"],
-            {
-                "input": {
-                    "showAndSellId": event_w3,
-                    "saleId": str(sale["saleId"]),
-                    "saleVersion": {"expectedVersion": int(sale.get("revision") or 1)},
-                    "version": {"expectedVersion": _event_version(alex, event_w3)},
-                    "reason": "WORK-190 limits lane: boundary candidates voided so each is priced from an equivalent baseline (a round-eleven finding: accepted probes otherwise consume the very budget the next probe measures)",
-                    "idempotency": {"idempotencyKey": key_of("voidShowAndSellSale", f"limits-w3-void-{step}")},
-                }
-            },
-        )
+    # The fixture board carries the same whole-catalog immediate baseline as the boundary board.
+    imm_w4 = w4_sale("immediate-19", [{"productId": pid, "immediateQty": 1, "weOweQty": 0} for pid in w3_products])
+    imm_w4_sale = ((_winner_data(imm_w4).get("createShowAndSellSale") or {}).get("sale")) or {}
+    if not (_won(imm_w4) and imm_w4_sale.get("saleId")):
+        raise RuntimeError(f"limits w4 immediate fixture refused: {_codes(imm_w4)}")
 
     owed_largest = 0
     # r17/r18 measured the guard that refuses a SALE plan past the ceiling: the SALE runs the
     # finalization-feasibility preflight over its own resulting plan (unit_operations.py:11568,
     # before the sale builds its write plan) - the refusal names the shipped 90-action cap
-    # ("would need 91 actions to finalize, over the 90 a single transaction allows") the moment
-    # owed obligations enter a 19-allocation board. Round eleven: every accepted candidate is
-    # VOIDED before the next attempt, so each width is priced from an EQUIVALENT baseline (the
-    # board with only the whole-catalog immediate sale active) - a cumulative ladder would
-    # understate the maximum (measured: independent 1..5-obligation candidates cost 87, 88, 89,
-    # 90, 91 actions; a cumulative run saturates at two).
-    owed_key = ""
-    owed_refused_k = 0
-    owed_refusal: dict[str, Any] = {}
-    owed_before: tuple[int, int, int] = (0, 0, 0)
-    owed_after: tuple[int, int, int] = (0, 0, 0)
-    for k in (1, 2, 3, 4, 5, 6, 7, 8, 10):
+    # ("would need 91 actions to finalize, over the 90 a single transaction allows").
+    # Round twelve: voiding a sale does NOT release its budget - the preflight counts obligation
+    # rows whatever their state (unit_operations.py:11817, :11863), so a void-restored baseline is
+    # not a clean baseline (r19 measured candidate three refused at 92 = the 89-action clean plan
+    # plus three historical rows). Equivalent baselines therefore need the walk never to write on
+    # the way down: it DESCENDS from six distinct products to the first acceptance, so every
+    # candidate is priced against the same baseline - nineteen allocations, one worked signup, and
+    # only the whole-catalog immediate sale on the board (repository estimator: 86 + k actions for
+    # k obligations). The refusals at largest+1 and largest+2 name their own plan's action counts,
+    # and the counts differ by exactly one per obligation.
+    owed_keys: dict[int, str] = {}
+    owed_refusals: dict[int, dict[str, Any]] = {}
+    for k in (6, 5, 4, 3, 2, 1):
         step = f"owed-{k}"
-        owed_key = key_of("createShowAndSellSale", f"limits-w3-{step}")
+        owed_keys[k] = key_of("createShowAndSellSale", f"limits-w3-{step}")
         witness = w3_witness()
         attempt = w3_sale(step, [{"productId": pid, "immediateQty": 0, "weOweQty": 1} for pid in w3_products[:k]])
         print(f"[limits] w3 owed k={k} won={_won(attempt)} codes={_codes(attempt) or 'W'}")
         if _won(attempt):
             owed_largest = k
-            void_w3_sale(step, ((_winner_data(attempt).get("createShowAndSellSale") or {}).get("sale")) or {})
-        else:
-            owed_refusal = attempt
-            owed_refused_k = k
-            owed_before = witness
-            owed_after = w3_witness()
             break
+        owed_refusals[k] = {"attempt": attempt, "before": witness, "after": w3_witness()}
+    owed_refused_k = owed_largest + 1
+    owed_refusal = owed_refusals.get(owed_refused_k, {}).get("attempt") or {}
+    owed_key = owed_keys.get(owed_refused_k, "")
+    owed_before = owed_refusals.get(owed_refused_k, {}).get("before") or (0, 0, 0)
+    owed_after = owed_refusals.get(owed_refused_k, {}).get("after") or (0, 0, 0)
+
+    def _named_actions(refusal: Mapping[str, Any]) -> int:
+        text = " ".join(str(err.get("message") or "") for err in (refusal.get("errors") or []))
+        marker = "would need "
+        start_at = text.find(marker)
+        if start_at < 0:
+            return -1
+        digits = ""
+        for ch in text[start_at + len(marker) :]:
+            if ch.isdigit():
+                digits += ch
+            else:
+                break
+        return int(digits) if digits else -1
+
+    named_at_boundary = _named_actions(owed_refusal)
+    named_above = _named_actions(owed_refusals.get(owed_refused_k + 1, {}).get("attempt") or {})
     owed_messages = " ".join(str(err.get("message") or "") for err in (owed_refusal.get("errors") or []))
     verdict(
-        "the sale-triggered finalization preflight (unit_operations.py:11568 - the sale runs the 90-action finalization-feasibility guard, data model 8.10, over its own resulting plan before building its write plan) is located on the We Owe shape from equivalent baselines, the first over-budget request is refused with persisted state unmoved, and the largest accepted mixed sale stands ACTIVE into the board's approval",
-        "owed-only plans across k distinct products, each priced from an equivalent baseline (accepted candidates voided by captured saleId before the next attempt): the largest accepted k is recorded and the next is refused by the sale-triggered finalization preflight naming the shipped 90-action ceiling (at nineteen allocations, one worked signup and the immediate sale active, independent candidates cost 87, 88, 89, 90, 91 actions); the refusal leaves version, sale count and obligation count unmoved",
-        f"largest accepted owed width: {owed_largest or 'none inside the ladder'}; next refused naming the ceiling; witness unmoved",
-        f"largest accepted k={owed_largest}; first refused k={owed_refused_k or 'none inside the ladder'}; codes={','.join(_codes(owed_refusal)) or 'ACCEPTED-LADDER'}; messages={owed_messages[:200]}; witness {owed_before}->{owed_after}",
+        "the sale-triggered finalization preflight (unit_operations.py:11568 - the sale runs the 90-action finalization-feasibility guard, data model 8.10, over its own resulting plan before building its write plan) is located on the We Owe shape from a write-free descending boundary walk, the exact over-budget action counts are asserted, and the largest accepted mixed sale is approved on an independent equivalent fixture board with its sale and obligations present,"
+        "owed-only plans walked DOWN from six distinct products to the first acceptance on a boundary board that never writes on the way down - a round-twelve finding: voided obligation rows still count against the preflight budget, so no void restores a clean baseline; the largest accepted k is recorded and k+1 and k+2 are refused by the sale-triggered finalization preflight naming the shipped 90-action ceiling with EXACT counts - 91 actions at the first over-budget width, 92 one obligation further, one action per obligation over the 86-action baseline of nineteen allocations, one worked signup and the whole-catalog immediate sale; every refusal leaves version, sale count and obligation count unmoved",
+        f"largest accepted owed width: {owed_largest or 'none inside the walk'}; k+1 refused naming 91 actions, k+2 naming 92; witness unmoved across every refusal",
+        f"largest accepted k={owed_largest}; named actions k+1={named_at_boundary}; named actions k+2={named_above}; refused widths={sorted(owed_refusals)}; codes={','.join(_codes(owed_refusal)) or 'NONE'}; messages={owed_messages[:200]}; witness {owed_before}->{owed_after}",
         owed_largest > 0
-        and owed_refused_k == owed_largest + 1
-        and bool(owed_refusal)
-        and not _won(owed_refusal)
-        and owed_after == owed_before
-        and ("90" in owed_messages or "action" in owed_messages.lower() or "write plan" in owed_messages.lower()),
+        and owed_refused_k in owed_refusals
+        and owed_refused_k + 1 in owed_refusals
+        and all(entry["after"] == entry["before"] for entry in owed_refusals.values())
+        and named_at_boundary == 91
+        and named_above == 92,
     )
     replay_w3 = api.gql_raw(
         alex,
@@ -6571,31 +6674,36 @@ def _limits_probes(
     )
     replay_after = w3_witness()
     verdict(
-        "the sale-triggered finalization preflight (unit_operations.py:11568 - the sale runs the 90-action finalization-feasibility guard, data model 8.10, over its own resulting plan before building its write plan) is located on the We Owe shape from equivalent baselines, the first over-budget request is refused with persisted state unmoved, and the largest accepted mixed sale stands ACTIVE into the board's approval",
+        "the sale-triggered finalization preflight (unit_operations.py:11568 - the sale runs the 90-action finalization-feasibility guard, data model 8.10, over its own resulting plan before building its write plan) is located on the We Owe shape from a write-free descending boundary walk, the exact over-budget action counts are asserted, and the largest accepted mixed sale is approved on an independent equivalent fixture board with its sale and obligations present",
         "the first over-budget request re-asked under its own key answers the same refusal, and version, sale count and obligation count stay unmoved across refusal and replay (the guard runs before any write is staged - nothing past the ceiling is committed, no marker)",
         f"same codes={','.join(_codes(owed_refusal))}; witness unmoved",
         f"replay codes={','.join(_codes(replay_w3)) or 'W'}; witness {owed_after}->{replay_after}",
-        _codes(replay_w3) == _codes(owed_refusal) and replay_after == owed_after,
+        bool(owed_refusal) and _codes(replay_w3) == _codes(owed_refusal) and replay_after == owed_after,
     )
-    # The mixed plan descends from the refused owed width until the shipped guard accepts it -
-    # the largest MIXED plan that fits the ceiling, built as two immediate lines over the owed
-    # lines (both shapes in one plan, one obligation per owed product).
+    # The MIXED boundary is probed on the independent equivalent fixture board: two immediate
+    # lines over already-allocated products plus one We Owe line for each of `width` further
+    # products, starting at the boundary board's largest accepted owed width (mixed adds no
+    # allocations, so the preflight prices it identically - that equivalence is what the
+    # fixture proves at approval). It descends one owed unit at a time only if the guard refuses.
     mixed_width = max(owed_largest, 1)
     while True:
-        mixed_w3 = w3_sale(
+        mixed_w4 = w4_sale(
             f"mixed-{mixed_width}",
             [{"productId": pid, "immediateQty": 1, "weOweQty": 0} for pid in w3_products[:2]]
             + [{"productId": pid, "immediateQty": 0, "weOweQty": 1} for pid in w3_products[2 : 2 + mixed_width]],
         )
-        if _won(mixed_w3) or mixed_width <= 1:
+        if _won(mixed_w4) or mixed_width <= 1:
             break
         mixed_width -= 1
-    print(f"[limits] w3 largest mixed owed width accepted={mixed_width if _won(mixed_w3) else 'none'}")
-    mixed_w3_sale = ((_winner_data(mixed_w3).get("createShowAndSellSale") or {}).get("sale")) or {}
-    # The largest accepted MIXED sale stands ACTIVE into this board's approval (round-eleven
-    # finding: voiding it before approval would leave the claimed maximum unproven at the
-    # approval itself). Its plan width sits at the ceiling the sale-triggered preflight guards,
-    # so the approval's own plan fits with the obligations reconciled inside it.
+    print(f"[limits] w4 mixed accepted at owed width={mixed_width if _won(mixed_w4) else 'none'}")
+    mixed_w4_sale = ((_winner_data(mixed_w4).get("createShowAndSellSale") or {}).get("sale")) or {}
+    verdict(
+        "the sale-triggered finalization preflight (unit_operations.py:11568 - the sale runs the 90-action finalization-feasibility guard, data model 8.10, over its own resulting plan before building its write plan) is located on the We Owe shape from a write-free descending boundary walk, the exact over-budget action counts are asserted, and the largest accepted mixed sale is approved on an independent equivalent fixture board with its sale and obligations present",
+        "on the independent equivalent fixture board - nineteen allocations, one worked signup, the whole-catalog immediate sale active, none of the boundary board's rows - the mixed plan carrying the boundary board's largest accepted obligation width (immediate lines over two already-allocated products plus one We Owe line each for further products) is accepted at write time and stands ACTIVE: the mixed shape is priced like the owed-only shape at the same width because it adds no allocations, and its refusal (if the width had descended) would name the same ceiling",
+        f"mixed accepted at owed width {mixed_width} equal to the boundary largest {owed_largest}; saleId set",
+        f"mixed codes={','.join(_codes(mixed_w4)) or 'W'}; owed width={mixed_width}; totalCents={mixed_w4_sale.get('totalCents')}",
+        _won(mixed_w4) and bool(mixed_w4_sale.get("saleId")) and mixed_width == owed_largest,
+    )
     _wait_until(w3_end + dt.timedelta(seconds=25))
     view_w3 = api.gql(alex, stage3.STAGE_THREE_DOCUMENTS["showAndSell"], {"showAndSellId": event_w3})["showAndSell"]
     sales_w3 = api.gql(alex, DOCUMENTS["showAndSellSales"], {"showAndSellId": event_w3})["showAndSellSales"]["items"]
@@ -6619,18 +6727,63 @@ def _limits_probes(
         },
     )["finalizeShowAndSell"]
     verdict(
-        "the sale-triggered finalization preflight (unit_operations.py:11568 - the sale runs the 90-action finalization-feasibility guard, data model 8.10, over its own resulting plan before building its write plan) is located on the We Owe shape from equivalent baselines, the first over-budget request is refused with persisted state unmoved, and the largest accepted mixed sale stands ACTIVE into the board's approval",
-        "the largest accepted MIXED sale (immediate lines plus the widest obligation count the sale-triggered preflight accepted) stands ACTIVE into this board's approval: FINALIZED answers returns for every one of the nineteen allocations, reconciles the We Owe obligations inside the same approval, and credits the worked Scout at the live pool (the intermediate boundary candidates were voided by captured saleId for baseline equivalence; SPLIT-03 was measured from this side too: a pool with cents needs confirmed work before the approval can split it)",
-        "FINALIZED; the largest mixed sale ACTIVE through approval; nineteen allocation rows answered; obligations reconciled; one credit at the live pool",
-        f"status={finalized_w3['event']['status']}; mixed owed width={mixed_width}; mixed codes={','.join(_codes(mixed_w3)) or 'W'} saleId set: {bool(mixed_w3_sale.get('saleId'))}; pool={total_w3}; allocations={len(view_w3['allocations'])}; credits={[(c['profileId'], c['amountCents']) for c in finalized_w3['scoutAllocations']]}",
-        _won(mixed_w3)
-        and bool(mixed_w3_sale.get("saleId"))
-        and str(finalized_w3["event"]["status"]) == "FINALIZED"
+        "the sale-triggered finalization preflight (unit_operations.py:11568 - the sale runs the 90-action finalization-feasibility guard, data model 8.10, over its own resulting plan before building its write plan) is located on the We Owe shape from a write-free descending boundary walk, the exact over-budget action counts are asserted, and the largest accepted mixed sale is approved on an independent equivalent fixture board with its sale and obligations present",
+        "the boundary board itself approves with its accepted owed plan and the whole-catalog immediate sale ACTIVE - the 91-action plan was refused, the 90-action plan was accepted, and this approval commits exactly that 90-action plan: FINALIZED answers returns for all nineteen allocations, settles the accepted plan's obligations inside the approval, and credits the worked Scout at the live pool (SPLIT-03 was measured from this side too: a pool with cents needs confirmed Scout work before the approval can split it)",
+        "FINALIZED; nineteen allocation rows answered; one credit at the live pool equal to the live ACTIVE pool",
+        f"status={finalized_w3['event']['status']}; accepted owed width={owed_largest}; active sales into approval={len(active_w3)}; pool={total_w3}; allocations={len(view_w3['allocations'])}; credits={[(c['profileId'], c['amountCents']) for c in finalized_w3['scoutAllocations']]}",
+        str(finalized_w3["event"]["status"]) == "FINALIZED"
+        and len(active_w3) == 2
         and len(view_w3["allocations"]) == len(w3_products)
         and len(finalized_w3["scoutAllocations"]) == 1
         and str(finalized_w3["scoutAllocations"][0]["profileId"]) == profile1
         and int(finalized_w3["scoutAllocations"][0]["amountCents"]) == total_w3,
         f"warnings={json.dumps(finalized_w3.get('warnings'))[:120]}",
+    )
+    # The independent fixture board approves with the largest accepted MIXED sale still ACTIVE
+    # and its obligations present (round-twelve finding: the claimed maximum must be proven at
+    # the approval itself, on a board whose budget was never spent by the boundary walk).
+    view_w4 = api.gql(alex, stage3.STAGE_THREE_DOCUMENTS["showAndSell"], {"showAndSellId": event_w4})["showAndSell"]
+    sales_w4 = api.gql(alex, DOCUMENTS["showAndSellSales"], {"showAndSellId": event_w4})["showAndSellSales"]["items"]
+    active_w4 = [row for row in sales_w4 if str(row.get("status")) == "ACTIVE"]
+    total_w4 = sum(int(row.get("totalCents") or 0) for row in active_w4)
+    cash_w4 = sum(int(row.get("expectedCashCents") or 0) for row in active_w4)
+    obligations_w4_pre = api.gql(
+        alex, DOCUMENTS["weOweObligations"], {"unitCampaignId": uc2_id, "showAndSellId": event_w4}
+    )["weOweObligations"]["items"]
+    finalized_w4 = api.gql(
+        alex,
+        RACE_DOCUMENTS["finalizeShowAndSell"],
+        {
+            "input": _finalize_input(
+                event_w4,
+                [
+                    {"productId": str(a["productId"]), "actualQty": int(a["remainingQty"])}
+                    for a in view_w4["allocations"]
+                ],
+                cash_w4,
+                int(view_w4["version"]),
+                key_of("finalizeShowAndSell", "limits-finalize-w4"),
+            )
+        },
+    )["finalizeShowAndSell"]
+    obligations_w4_post = api.gql(
+        alex, DOCUMENTS["weOweObligations"], {"unitCampaignId": uc2_id, "showAndSellId": event_w4}
+    )["weOweObligations"]["items"]
+    verdict(
+        "the sale-triggered finalization preflight (unit_operations.py:11568 - the sale runs the 90-action finalization-feasibility guard, data model 8.10, over its own resulting plan before building its write plan) is located on the We Owe shape from a write-free descending boundary walk, the exact over-budget action counts are asserted, and the largest accepted mixed sale is approved on an independent equivalent fixture board with its sale and obligations present",
+        "the independent fixture board approves with the largest accepted mixed sale still ACTIVE and its obligations rows present: FINALIZED answers returns for all nineteen allocations, settles those obligations against the approved version, and credits the worked Scout at the live pool - the mixed maximum lives and dies by the same 90-action plan the sale-triggered preflight guarded at write time",
+        "FINALIZED; mixed sale ACTIVE into the approval; obligation rows present before and after; nineteen allocation rows answered; one credit at the live pool",
+        f"status={finalized_w4['event']['status']}; active sales into approval={len(active_w4)} (mixed saleId among them: {any(str(r.get('saleId')) == str(mixed_w4_sale.get('saleId')) for r in active_w4)}); obligations pre={len(obligations_w4_pre)} post={len(obligations_w4_post)}; pool={total_w4}; allocations={len(view_w4['allocations'])}; credits={[(c['profileId'], c['amountCents']) for c in finalized_w4['scoutAllocations']]}",
+        str(finalized_w4["event"]["status"]) == "FINALIZED"
+        and len(active_w4) == 2
+        and any(str(r.get("saleId")) == str(mixed_w4_sale.get("saleId")) for r in active_w4)
+        and len(obligations_w4_pre) == mixed_width
+        and len(obligations_w4_post) == mixed_width
+        and len(view_w4["allocations"]) == len(w3_products)
+        and len(finalized_w4["scoutAllocations"]) == 1
+        and str(finalized_w4["scoutAllocations"][0]["profileId"]) == profile1
+        and int(finalized_w4["scoutAllocations"][0]["amountCents"]) == total_w4,
+        f"warnings={json.dumps(finalized_w4.get('warnings'))[:120]}",
     )
 
 
@@ -6644,6 +6797,7 @@ def limits_teardown(tokens: Mapping[str, str], ctx: Mapping[str, Any]) -> dict[s
     data_id = str(ctx["dataId"])
     cleanup: list[dict[str, str]] = []
     for event_key in (
+        "limitsEventW4",
         "limitsEventW3",
         "limitsEventW2",
         "limitsEventR2",
