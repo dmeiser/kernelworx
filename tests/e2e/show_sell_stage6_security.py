@@ -551,7 +551,7 @@ def build_slice(tokens: Mapping[str, str], ctx: dict[str, Any]) -> list[dict[str
     # The stage-3 ladder the lane3 writer already owns: event, receipts, assignment, two slots, one
     # signup.  Then the writes that ladder does not: event update, work confirmation, custody issue
     # and return, one door-to-door sale with a fulfillment and its reversal.
-    write_slice_rows(alex, morgan, lane, products, progress, key)
+    write_slice_rows(alex, morgan, ctx, lane, products, progress, key)
     ok("AUTH-U-01", "createShowAndSell/receipts/assign/slots/signup", "alex+morgan", str(progress["showAndSellId"]))
     event_id = str(progress["showAndSellId"])
     ctx["showAndSellId"] = event_id
@@ -781,6 +781,7 @@ def build_slice(tokens: Mapping[str, str], ctx: dict[str, Any]) -> list[dict[str
 def write_slice_rows(
     alex: str,
     morgan: str,
+    ctx: Mapping[str, Any],
     lane: Mapping[str, Any],
     products: Sequence[str],
     progress: dict[str, Any],
@@ -924,8 +925,13 @@ def write_slice_rows(
         },
     )["upsertShowAndSellSlot"]
     # The signup is minted while the wave event is SCHEDULED - the shipped pre-registration rule,
-    # the same one the ladder above rides; the scout's slot hours (today) do not overlap the
-    # ladder's (nine days out), so the commitment guard is not engaged.
+    # the same one the ladder above rides. It is Blake's place, not the lane Scout's: the overlap
+    # guard is global across Units and the lane Scout already carries the standing fixture
+    # commitments (measured: the lane Scout's today-hours signup CONFLICTed at the first wave
+    # build), while Blake joins this very campaign for the membership fixture and holds no
+    # Show & Sell place of its own.
+    if not ctx.get("membership2"):
+        raise AssertionError("the Blake fixture is absent: the wave-4/5 board needs a Scout with no standing place")
     api.gql(
         morgan,
         stage3.STAGE_THREE_DOCUMENTS["signupScoutForShowAndSellSlot"],
@@ -933,8 +939,8 @@ def write_slice_rows(
             "input": stage3.signup_input(
                 wave_event,
                 str(wave_slot["slotId"]),
-                str(lane["scoutCampaignId"]),
-                str(lane["profileId"]),
+                str(ctx["membership2"]["scoutCampaignId"]),
+                str(ctx["membership2"]["profileId"]),
                 idempotency_key=key("signupScoutForShowAndSellSlot", "wave45"),
             )
         },
