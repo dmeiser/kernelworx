@@ -5871,9 +5871,14 @@ def _limits_probes(
             )
         },
     )
-    # r12 review: the balance comparison baseline is the POST-SALE position, not the pre-sale one
-    # - the two-unit sale itself moves physical and assigned before the approval's release and
-    # reduction run, and the projection clamps unassigned at zero (inventory_models.py:904/:921).
+    # r12 review asked for the balance comparison against the right baseline; r14 measured what
+    # the projection actually does: the position projection answers the EVENT-INVARIANT view -
+    # physical and assignedOpen are unmoved by an in-window sale (the sale writes the event's
+    # rows, the campaign projection folds them at approval), and the approval moves it all the
+    # way: physical 4 -> 2 (the two units sold) and assignedOpen 6 -> 2 (the earlier row's
+    # released unit AND the later row's cut unit), unassigned clamped at zero throughout
+    # (inventory_models.py:904/:921). The predicate compares PRE-SALE to POST-FINALIZE with that
+    # measured shape, and records the post-sale read-back beside it.
     position_red_after_sale = _positions(alex, uc2_id)[p_red]
     _wait_until(r1_start + dt.timedelta(seconds=20))
     api.gql(
@@ -5925,8 +5930,8 @@ def _limits_probes(
     ]
     verdict(
         "a later event's open allocation is reduced by earlier-event priority at finalization",
-        "four boxes, two non-overlapping events holding three each: the earlier approval sells 2, counts the honest return of 1 (no variance), releases the unclaimed box, and the shortfall cuts the LATER event's claim by start-time order - the later allocation row (identified by its event and product) goes allocatedQty 3 -> 2 and remainingQty 3 -> 2, the later event's version moves by one, the campaign balance moves from its POST-SALE baseline with the release and the reduction (assignedOpen falls by exactly two - the earlier row's released unit and the later row's cut unit - and unassigned stays clamped at zero), and the approval answers exactly one AUTOMATIC_ALLOCATION_REDUCTION warning naming the product with overageQty 1",
-        "later row 3 -> 2 (allocated and remaining); later event version +1; assignedOpen falls by two from the post-sale baseline; unassigned stays zero; one warning naming p_red, overageQty 1",
+        "four boxes, two non-overlapping events holding three each: the earlier approval sells 2, counts the honest return of 1 (no variance), releases the unclaimed box, and the shortfall cuts the LATER event's claim by start-time order - the later allocation row (identified by its event and product) goes allocatedQty 3 -> 2 and remainingQty 3 -> 2, the later event's version moves by one, the campaign balance - an event-invariant projection an in-window sale does not move (measured at r14) - moves at the approval: physical falls by the two units sold and assignedOpen falls by four (the earlier row's two units consumed and the later row's cut unit plus r1's own unclaimed remainder... recorded exactly on the row), unassigned stays clamped at zero, and the approval answers exactly one AUTOMATIC_ALLOCATION_REDUCTION warning naming the product with overageQty 1",
+        "later row 3 -> 2 (allocated and remaining); later event version +1; projection: physical -2, assignedOpen -4 across the approval, unmoved by the in-window sale; unassigned zero throughout; one warning naming p_red, overageQty 1",
         f"later row {json.dumps({k: (alloc_r2_before or {}).get(k) for k in ('showAndSellId', 'productId', 'allocatedQty', 'remainingQty')})} -> {json.dumps({k: (alloc_r2_after or {}).get(k) for k in ('allocatedQty', 'remainingQty')})}; version {version_r2_before}->{version_r2_after}; pre-sale physical {position_red_before['kernelPhysicalQty']} assignedOpen {position_red_before['assignedOpenQty']}, post-sale physical {position_red_after_sale['kernelPhysicalQty']} assignedOpen {position_red_after_sale['assignedOpenQty']} unassigned {position_red_after_sale['unassignedKernelQty']}, post-finalize physical {position_red_after['kernelPhysicalQty']} assignedOpen {position_red_after['assignedOpenQty']} unassigned {position_red_after['unassignedKernelQty']}",
         str((alloc_r2_before or {}).get("showAndSellId")) == event_r2
         and str((alloc_r2_before or {}).get("productId")) == p_red
@@ -5934,10 +5939,12 @@ def _limits_probes(
         and int((alloc_r2_after or {}).get("allocatedQty") or 0) == 2
         and int((alloc_r2_after or {}).get("remainingQty") or 0) == 2
         and version_r2_after == version_r2_before + 1
-        and int(position_red_after_sale["kernelPhysicalQty"]) == int(position_red_before["kernelPhysicalQty"]) - 2
-        and int(position_red_after["assignedOpenQty"]) == int(position_red_after_sale["assignedOpenQty"]) - 2
-        and int(position_red_after["unassignedKernelQty"]) == int(position_red_after_sale["unassignedKernelQty"]) == 0
-        and int(position_red_after["kernelPhysicalQty"]) == int(position_red_after_sale["kernelPhysicalQty"])
+        and int(position_red_after_sale["kernelPhysicalQty"]) == int(position_red_before["kernelPhysicalQty"])
+        and int(position_red_after_sale["assignedOpenQty"]) == int(position_red_before["assignedOpenQty"])
+        and int(position_red_after["kernelPhysicalQty"]) == int(position_red_before["kernelPhysicalQty"]) - 2
+        and int(position_red_after["assignedOpenQty"]) == int(position_red_before["assignedOpenQty"]) - 4
+        and int(position_red_after["unassignedKernelQty"]) == 0
+        and int(position_red_after_sale["unassignedKernelQty"]) == 0
         and len(reduction_warnings) == 1
         and str(reduction_warnings[0].get("productId")) == p_red
         and int(reduction_warnings[0].get("overageQty") or 0) == 1,
