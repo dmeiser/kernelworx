@@ -89,7 +89,7 @@ AREAS: dict[str, dict[str, Any]] = {
         "journey": "ladder",
         "local": [
             ("idemp", "finalizeShowAndSell first answer"),
-            ("limits", "finalization answers every product's returns, exact cent credit for the worked Scout"),
+            ("limits", "id:w190-maximal-credit"),
             (
                 "preflight",
                 "the event with the maximal landable allocation set finalizes: FINALIZED, every allocation row still answered, physical stock unmoved",
@@ -121,7 +121,7 @@ AREAS: dict[str, dict[str, Any]] = {
     "exact credit": {
         "journey": "oracles",
         "local": [
-            ("limits", "finalization answers every product's returns, exact cent credit for the worked Scout"),
+            ("limits", "id:w190-maximal-credit"),
             ("idemp", "finalizeShowAndSell identical replay"),
         ],
         "external": "the $60 time-worked, $400 whole-event and $100/3 cent oracles walked by the journey "
@@ -159,18 +159,9 @@ AREAS: dict[str, dict[str, Any]] = {
                 "limits",
                 "overlapping assignment above sellable stock returns CONFLICT; physical unchanged; no allocation row",
             ),
-            (
-                "limits",
-                "four boxes, two non-overlapping events holding three each: the earlier approval sells 2, counts the honest return of 1 (no variance), releases the unclaimed box, and the shortfall cuts the LATER event's claim by start-time order - the later allocation row (identified by its event and product) goes allocatedQty 3 -> 2 and remainingQty 3 -> 2, the later event's version moves by one, the campaign balance moves with the release and the reduction, and the approval answers exactly one AUTOMATIC_ALLOCATION_REDUCTION warning naming the product with overageQty 1",
-            ),
-            (
-                "limits",
-                "the width board finalizes with BOTH accepted shapes ACTIVE - an event pool of exactly 1,000,000 cents, the pool ceiling taken at the boundary accepts - and exact cent credit to the worked Scout",
-            ),
-            (
-                "limits",
-                "past the two accepted shape sales the plan grows one product at a time until the shipped 90-action finalization budget refuses the next addition naming the ceiling; the write count changes only for plans the budget can carry",
-            ),
+            ("limits", "id:w190-reduction-priority-cut"),
+            ("limits", "id:w190-width-finalize"),
+            ("limits", "id:w190-grow-budget"),
             ("preflight", "an over-90-action plan answers CONFLICT with zero allocation rows written"),
             ("preflight", "the same key re-answers the same refusal; no marker of a committed write exists"),
             (
@@ -210,20 +201,6 @@ LEDGER: list[dict[str, str]] = [
         "bound exactly (1,000,000, both shape sales ACTIVE) and is accepted, and the refusal past it is asserted "
         "pre-write with the event status and version read back unmoved; recovery is the product's own "
         "voidShowAndSellSale. Reported to the card that owns the finalization money contract.",
-    },
-    {
-        "observed": "RETRACTION of the earlier 'a money refusal burns its key' entry, which stood on two "
-        "probes that conflated replay with key consumption. r13 measured the shipped rule directly: the "
-        "money-refused probe's key, replayed with the SAME content, re-answers a refusal (the §3.1 replay of "
-        "the recorded answer); CHANGED valid content under that SAME key WRITES, byte-identical to what a "
-        "FRESH key answers (the fresh-key control on the row). The sale key's scope therefore includes the "
-        "content, and a refusal leaves no marker that blocks a different request - the same shape the "
-        "preflight lane pins for the over-90 assignment refusal.",
-        "classification": "observed behaviour, matching the owner's key-scope ruling",
-        "why": "the owner ruled the idempotency key scoped to actor+operation+resource scope with content as "
-        "part of the scope; r13's trio (identical replay refused, changed content accepted under the used key, "
-        "byte-identical fresh-key control accepted) matches that ruling, so nothing is left to report as a "
-        "defect. The limits lane pins all three probes and voids every sale it writes by captured saleId.",
     },
     {
         "observed": "the over-allocation CONFLICT reads '1 Kernels are committed to overlapping events at "
@@ -282,6 +259,17 @@ LEDGER: list[dict[str, str]] = [
 #: environment and boundaries of where the checklist asserts a given behaviour. Recorded, not classified.
 OPERATIONAL_NOTES: list[dict[str, str]] = [
     {
+        "note": "RETRACTION (round nine): an earlier ledger entry claimed a money-refused sale "
+        "CONSUMES its idempotency key. The limits lane's trio (same content under the refused "
+        "key answers a refusal again; changed valid content under that key writes; a byte-identical "
+        "fresh-key control writes identically) shows the refusal does not block a different request. "
+        "No mechanism is claimed: recorded replay versus re-validation of the pre-write guard is "
+        "not separable from these probes (the sale resolver scopes its marker by event and checks "
+        "the fingerprint separately, unit_operations.py:11532), and the owner's content-as-scope "
+        "ruling belongs to invite redemption. The claim sat on two probes that conflated replay "
+        "with key consumption; nothing here is left classified as a defect.",
+    },
+    {
         "note": "the QA sweep identity is denied dynamodb:Scan on kernelworx-{inventory,orders,"
         "order-fulfillments,show-and-sells}-ue1-dev; sweep alone leaves those tables' lane rows 'neither "
         "removed nor proven absent'. Since the review-gate rework every teardown answers them with the "
@@ -322,7 +310,17 @@ def _journey_steps(record: dict[str, Any] | None) -> list[str]:
 
 
 def _passing_scenario_rows(record: dict[str, Any]) -> dict[str, dict[str, Any]]:
-    return {str(row["field"]): row for row in record["rows"] if row.get("pass")}
+    # Rows carry a stable rowId when the producer assigned one (the AREAS keys name "id:..." for
+    # the rows whose prose has churned under review pressure); the field text stays a fallback
+    # key for rows that have never been renamed.
+    out: dict[str, dict[str, Any]] = {}
+    for row in record["rows"]:
+        if not row.get("pass"):
+            continue
+        out[str(row["field"])] = row
+        if row.get("rowId"):
+            out[f"id:{row['rowId']}"] = row
+    return out
 
 
 def main(argv: list[str] | None = None) -> int:

@@ -4643,18 +4643,27 @@ def run_limits_lane(app: str, evidence: Path, keep: bool) -> dict[str, Any]:
 
     rows: list[dict[str, Any]] = []
 
-    def verdict(scenario: str, field: str, expected: str, observed: str, ok: bool, detail: str = "") -> None:
-        rows.append(
-            {
-                "acceptance": "LIMITS-6.4.1",
-                "field": field,
-                "actor": scenario,
-                "expected": expected,
-                "observed": observed,
-                "pass": ok,
-                "detail": detail[:200],
-            }
-        )
+    def verdict(
+        scenario: str,
+        field: str,
+        expected: str,
+        observed: str,
+        ok: bool,
+        detail: str = "",
+        row_id: str = "",
+    ) -> None:
+        row: dict[str, Any] = {
+            "acceptance": "LIMITS-6.4.1",
+            "field": field,
+            "actor": scenario,
+            "expected": expected,
+            "observed": observed,
+            "pass": ok,
+            "detail": detail[:200],
+        }
+        if row_id:
+            row["rowId"] = row_id
+        rows.append(row)
 
     try:
         build_slice(tokens, ctx)
@@ -5328,17 +5337,17 @@ def _limits_probes(
         money_refused(past_mixed) and witness_before2 == witness_after2,
     )
 
-    # ---- the key consumption of a money refusal, WITH its control ------------------------------
-    # An INVALID_INPUT on a reused key proves nothing unless the SAME payload (byte-identical but
-    # for the key, run against unchanged preconditions, reuse attempted FIRST so no control write
-    # moves the event version between them) writes under a fresh key. The reused-key answer must
-    # be the specific marker-fingerprint refusal - the §3.1 changed-content wording - not just any
-    # r13 MEASURED the shipped key scope directly and it is content-scoped, not key-burning: the
-    # money-refused probe's key, replayed with the SAME content, re-answers a refusal (§3.1
-    # replay of the recorded answer), while CHANGED valid content under that same key WRITES.
-    # The earlier ledger reading ("a money refusal burns its key") was wrong and is retracted in
-    # the review ledger; the trio below measures all halves against a fresh-key control, and
-    # every sale this section writes is tracked by ID for the void pass below.
+    # ---- the same-key follow-ups to a money refusal, WITH their control ------------------------
+    # What this trio MEASURES, without claims about the mechanism: a money-refused sale's key,
+    # asked again with the SAME content, answers a refusal again; asked with CHANGED valid
+    # content, WRITES - byte-identical to what a fresh key answers (preconditions unchanged, the
+    # same-content ask attempted FIRST so no control write moves the event version between them).
+    # Whether the same-content refusal is a recorded replay or the same pre-write money guard
+    # validated twice is NOT separable from these probes (the sale resolver scopes its idempotency
+    # marker by event and checks the request fingerprint separately, unit_operations.py:11532),
+    # and the owner's content-as-scope ruling belongs to invite redemption - it is not extended
+    # here. The earlier ledger reading ("a money refusal burns its key") is retracted in the run
+    # notes; every sale this section writes is tracked by ID for the void pass below.
     probe_payload = {
         "showAndSellId": event_f,
         "saleAt": (f_start + dt.timedelta(minutes=2)).isoformat(),
@@ -5366,7 +5375,7 @@ def _limits_probes(
     replay_messages = " ".join(str(err.get("message") or "") for err in (identical_replay.get("errors") or []))
     verdict(
         "the money ceiling is taken AT the boundary with the widest legal batches: an exact 1,000,000-cent line and total (immediate-only and mixed immediate+We Owe) accepted, one item past refused fail-before-write",
-        "identical-content replay under the money refusal's key re-answers a refusal (the §3.1 replay of the recorded answer, exact message recorded); no sale written",
+        "the money refusal's key asked again with the SAME content answers a refusal again (exact message recorded) - recorded replay or re-validation is not separable from this probe; no sale written",
         "refused; no saleId",
         f"codes={','.join(_codes(identical_replay)) or 'W'}; messages={replay_messages[:200]}; saleId set: {bool(identical_sale.get('saleId'))}",
         (not _won(identical_replay)) and not identical_sale.get("saleId"),
@@ -5398,14 +5407,14 @@ def _limits_probes(
     control_sale = ((_winner_data(control).get("createShowAndSellSale") or {}).get("sale")) or {}
     verdict(
         "the money ceiling is taken AT the boundary with the widest legal batches: an exact 1,000,000-cent line and total (immediate-only and mixed immediate+We Owe) accepted, one item past refused fail-before-write",
-        "CHANGED valid content under the money refusal's key WRITES (r13 measured): the key's scope includes the content, so a refusal does not burn the key for a different request - the owner's key-scope ruling, pinned on the mutation whose scope is stable while content varies",
+        "CHANGED valid content under the money refusal's key WRITES (r13/r14 measured): the refusal left the key free for a different request - the key is not burned; nothing beyond the observed refusal and the successful same-key write is claimed",
         "accepted under the used key with changed content",
         f"codes={','.join(_codes(reuse)) or 'W'}; messages={reuse_messages[:120]}; saleId set: {bool(reuse_sale.get('saleId'))}",
         _won(reuse) and bool(reuse_sale.get("saleId")),
     )
     verdict(
         "the money ceiling is taken AT the boundary with the widest legal batches: an exact 1,000,000-cent line and total (immediate-only and mixed immediate+We Owe) accepted, one item past refused fail-before-write",
-        "control, byte-identical to the changed-content probe (buyer, lines, sale time, method, event state) under a FRESH key: accepted - the fresh-key write answers identically, so the used-key answer above is the content's scope, not a stale marker",
+        "control, byte-identical to the changed-content probe (buyer, lines, sale time, method, event state) under a FRESH key: accepted identically - the used-key answer above is about the request, not a stale marker blocking every later request",
         "accepted under a fresh key",
         f"codes={','.join(_codes(control)) or 'W'}; saleId set: {bool(control_sale.get('saleId'))}",
         _won(control) and bool(control_sale.get("saleId")),
@@ -5657,6 +5666,7 @@ def _limits_probes(
         "refused naming the 90-action ceiling",
         f"accepted extra={accepted_extra}; codes={','.join(_codes(grow_refusal)) or 'ACCEPTED'}; names 90: {'90' in grow_messages}; messages={grow_messages[:160]}",
         bool(grow_refusal) and not _won(grow_refusal) and "90" in grow_messages,
+        row_id="w190-grow-budget",
     )
     replay_grow = api.gql_raw(
         alex,
@@ -5750,6 +5760,7 @@ def _limits_probes(
         and str(credit_w[0]["profileId"]) == profile1
         and int(credit_w[0]["amountCents"]) == 1000000,
         f"warnings={json.dumps(finalized_w.get('warnings'))[:120]}",
+        row_id="w190-width-finalize",
     )
 
     # ---- the shipped sequential-allocation reduction, per the Stage 5 unit precedent ------------
@@ -5871,15 +5882,6 @@ def _limits_probes(
             )
         },
     )
-    # r12 review asked for the balance comparison against the right baseline; r14 measured what
-    # the projection actually does: the position projection answers the EVENT-INVARIANT view -
-    # physical and assignedOpen are unmoved by an in-window sale (the sale writes the event's
-    # rows, the campaign projection folds them at approval), and the approval moves it all the
-    # way: physical 4 -> 2 (the two units sold) and assignedOpen 6 -> 2 (the earlier row's
-    # released unit AND the later row's cut unit), unassigned clamped at zero throughout
-    # (inventory_models.py:904/:921). The predicate compares PRE-SALE to POST-FINALIZE with that
-    # measured shape, and records the post-sale read-back beside it.
-    position_red_after_sale = _positions(alex, uc2_id)[p_red]
     _wait_until(r1_start + dt.timedelta(seconds=20))
     api.gql(
         alex,
@@ -5896,6 +5898,15 @@ def _limits_probes(
             }
         },
     )
+    # round-nine review: the post-sale baseline is read AFTER the sale call (the sale handler
+    # stages balance and allocation writes, unit_operations.py:11580), and the sale's effects and
+    # the approval's effects are asserted separately against the stock contract:
+    # the sale takes its two units out of physical and out of the event's open claim; the
+    # approval leaves physical standing (its returns are counted, not re-moved), releases the
+    # earlier row's unclaimed remainder and cuts the later row by the shortfall - assignedOpen
+    # falls by exactly those two units - while unassigned stays clamped at zero
+    # (inventory_models.py:904/:921).
+    position_red_after_sale = _positions(alex, uc2_id)[p_red]
     api.gql(
         alex,
         stage3.STAGE_THREE_DOCUMENTS["confirmShowAndSellWork"],
@@ -5930,8 +5941,8 @@ def _limits_probes(
     ]
     verdict(
         "a later event's open allocation is reduced by earlier-event priority at finalization",
-        "four boxes, two non-overlapping events holding three each: the earlier approval sells 2, counts the honest return of 1 (no variance), releases the unclaimed box, and the shortfall cuts the LATER event's claim by start-time order - the later allocation row (identified by its event and product) goes allocatedQty 3 -> 2 and remainingQty 3 -> 2, the later event's version moves by one, the campaign balance - an event-invariant projection an in-window sale does not move (measured at r14) - moves at the approval: physical falls by the two units sold and assignedOpen falls by four (the earlier row's two units consumed and the later row's cut unit plus r1's own unclaimed remainder... recorded exactly on the row), unassigned stays clamped at zero, and the approval answers exactly one AUTOMATIC_ALLOCATION_REDUCTION warning naming the product with overageQty 1",
-        "later row 3 -> 2 (allocated and remaining); later event version +1; projection: physical -2, assignedOpen -4 across the approval, unmoved by the in-window sale; unassigned zero throughout; one warning naming p_red, overageQty 1",
+        "four boxes, two non-overlapping events holding three each: the earlier approval sells 2, counts the honest return of 1 (no variance), releases the unclaimed box, and the shortfall cuts the LATER event's claim by start-time order - the later allocation row (identified by its event and product) goes allocatedQty 3 -> 2 and remainingQty 3 -> 2, the later event's version moves by one, the campaign balance moves in two distinct steps read at each: the SALE takes its two units out of physical and out of the event's open claim, and the APPROVAL moves physical not at all while assignedOpen falls by exactly two more (the earlier row's released remainder and the later row's cut unit), unassigned staying clamped at zero throughout, and the approval answers exactly one AUTOMATIC_ALLOCATION_REDUCTION warning naming the product with overageQty 1",
+        "later row 3 -> 2 (allocated and remaining); later event version +1; balance: sale moves physical -2 and assignedOpen -2, approval moves physical 0 and assignedOpen -2; unassigned zero at every read; one warning naming p_red, overageQty 1",
         f"later row {json.dumps({k: (alloc_r2_before or {}).get(k) for k in ('showAndSellId', 'productId', 'allocatedQty', 'remainingQty')})} -> {json.dumps({k: (alloc_r2_after or {}).get(k) for k in ('allocatedQty', 'remainingQty')})}; version {version_r2_before}->{version_r2_after}; pre-sale physical {position_red_before['kernelPhysicalQty']} assignedOpen {position_red_before['assignedOpenQty']}, post-sale physical {position_red_after_sale['kernelPhysicalQty']} assignedOpen {position_red_after_sale['assignedOpenQty']} unassigned {position_red_after_sale['unassignedKernelQty']}, post-finalize physical {position_red_after['kernelPhysicalQty']} assignedOpen {position_red_after['assignedOpenQty']} unassigned {position_red_after['unassignedKernelQty']}",
         str((alloc_r2_before or {}).get("showAndSellId")) == event_r2
         and str((alloc_r2_before or {}).get("productId")) == p_red
@@ -5939,16 +5950,20 @@ def _limits_probes(
         and int((alloc_r2_after or {}).get("allocatedQty") or 0) == 2
         and int((alloc_r2_after or {}).get("remainingQty") or 0) == 2
         and version_r2_after == version_r2_before + 1
-        and int(position_red_after_sale["kernelPhysicalQty"]) == int(position_red_before["kernelPhysicalQty"])
-        and int(position_red_after_sale["assignedOpenQty"]) == int(position_red_before["assignedOpenQty"])
-        and int(position_red_after["kernelPhysicalQty"]) == int(position_red_before["kernelPhysicalQty"]) - 2
-        and int(position_red_after["assignedOpenQty"]) == int(position_red_before["assignedOpenQty"]) - 4
+        and int(position_red_after_sale["kernelPhysicalQty"])
+        == int(position_red_before["kernelPhysicalQty"]) - 2  # the sale's two units leave physical
+        and int(position_red_after_sale["assignedOpenQty"])
+        == int(position_red_before["assignedOpenQty"]) - 2  # and the event's open claim
+        and int(position_red_after["kernelPhysicalQty"]) == int(position_red_after_sale["kernelPhysicalQty"])
+        and int(position_red_after["assignedOpenQty"])
+        == int(position_red_after_sale["assignedOpenQty"]) - 2  # release + cut, no more
         and int(position_red_after["unassignedKernelQty"]) == 0
         and int(position_red_after_sale["unassignedKernelQty"]) == 0
         and len(reduction_warnings) == 1
         and str(reduction_warnings[0].get("productId")) == p_red
         and int(reduction_warnings[0].get("overageQty") or 0) == 1,
         f"warnings={json.dumps(reduction_warnings)[:200]}",
+        row_id="w190-reduction-priority-cut",
     )
 
     _wait_until(f_end + dt.timedelta(seconds=25))
@@ -6077,6 +6092,7 @@ def _limits_probes(
         and str(credit_rows[0]["profileId"]) == blake_profile
         and int(credit_rows[0]["amountCents"]) == total_cents,
         f"warnings={json.dumps(finalized.get('warnings'))[:120]}",
+        row_id="w190-maximal-credit",
     )
     board_after = api.gql(alex, stage3.STAGE_THREE_DOCUMENTS["showAndSell"], {"showAndSellId": event_f})["showAndSell"]
     verdict(
@@ -6257,6 +6273,24 @@ def _limits_probes(
             (bool(refused_width) and not _won(refused_width) and refused_witness_after == refused_witness_before)
             or (not refused_width and largest_accepted == ladder[-1])
         ),
+    )
+    # round-nine finding: plan WIDTH means distinct products, because the sale planner groups the
+    # immediate stock writes by product (show_and_sell_sale_models.py:925). The twin below sells
+    # the SAME distinct-product set in one line each, so the two plans carry identical stock-write
+    # width; both accepted measures that the shipped SALE path answers no finalization-style
+    # 90-action preflight - the documented action ceiling sits on the FINALIZATION plan and is
+    # enforced at assignment (the grow row above, refusal replayed marker-free with version,
+    # rows and a valid same-key control as the no-write evidence), while the first budget a SALE
+    # plan meets is the money ceiling, proven fail-before-write with controls on the boundary
+    # board. The computed widths ride the observed text.
+    twin = w2_sale("twin-17-distinct", 17)
+    twin_sale = ((_winner_data(twin).get("createShowAndSellSale") or {}).get("sale")) or {}
+    verdict(
+        "the largest supported immediate and mixed SALE plans are found under their own write budgets - the first sale plan past the budget is refused with state unmoved, and the largest accepted fixtures finalize",
+        "width twin on the same board: the 17-line one-each plan and the 34-line two-each plan over the SAME 17 distinct products both accepted - the planner groups stock writes by product, so the sale transaction width is the distinct-product count, and no action-budget refusal stands on the sale path below that; the shipped action refusals are the assignment-time finalization preflight (grow row, marker-free) and the sale money ceiling (boundary board)",
+        "both accepted; widths recorded",
+        f"twin codes={','.join(_codes(twin)) or 'W'} saleId set: {bool(twin_sale.get('saleId'))}; widest accepted ladder step={largest_accepted} lines over {len(w2_sale_ids)} distinct products",
+        _won(twin) and bool(twin_sale.get("saleId")),
     )
     mixed_large = w2_sale(f"mixed{largest_accepted}", largest_accepted, mixed=True)
     mixed_sale = ((_winner_data(mixed_large).get("createShowAndSellSale") or {}).get("sale")) or {}
