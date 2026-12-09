@@ -5536,6 +5536,10 @@ def _limits_probes(
             for pid, qty in width_qty.items()
         ]
 
+    # r13 measured the shipped open-window rule the hard way: these shapes sold while the board
+    # was still SCHEDULED (the width section runs minutes before this board opens) and every sale
+    # was refused. The window opens first, then the board sells.
+    _wait_until(w_start + dt.timedelta(seconds=20))
     at_w = width_sale("at-total", "limits-width-at-total", width_lines(mixed=False))
     at_w_sale = ((_winner_data(at_w).get("createShowAndSellSale") or {}).get("sale")) or {}
     verdict(
@@ -5974,6 +5978,20 @@ def _limits_probes(
     void_sale("at-line", at_line_sale)
     void_sale("at-mixed", at_mixed_sale)
     void_sale("control", control_sale)
+    # r13: the approval bound lands on the SERVER-COMPUTED pool (Σ ACTIVE totalCents, methods
+    # included - the CHECK priority draw contributes its full 999,900 even though its
+    # expectedCashCents is zero), so the priority fixture must also leave the pool before this
+    # board can be approved. Its overdraw verdict rode the sale itself; the void is the shipped
+    # path off the pool, proven for the boundary probes just above.
+    sales_f_prevoid = api.gql(alex, DOCUMENTS["showAndSellSales"], {"showAndSellId": event_f})["showAndSellSales"][
+        "items"
+    ]
+    priority_sale = next(
+        row
+        for row in sales_f_prevoid
+        if str(row.get("status")) == "ACTIVE" and int(row.get("totalCents") or 0) != 999900
+    )
+    void_sale("priority-draw", priority_sale)
     view_f = api.gql(alex, stage3.STAGE_THREE_DOCUMENTS["showAndSell"], {"showAndSellId": event_f})["showAndSell"]
     returns_f = [
         {
@@ -6017,7 +6035,7 @@ def _limits_probes(
     credit_rows = finalized["scoutAllocations"]
     verdict(
         "every accepted maximal fixture finalizes (returns/work/credit complete)",
-        "finalization answers every product's returns, exact cent credit for the worked Scout",
+        "finalization answers every product's returns, exact cent credit for the worked Scout (the probe sales - boundary shapes, control, and the priority draw whose ACTIVE 999,900 would push the server-computed pool past the money bound the approval itself refuses - left through their own voids, the shipped path off the pool)",
         f"status=FINALIZED; one credit to the worked Scout at the whole live sale pool {total_cents} (the CASH fixture {computed}; the at-boundary CHECK sales and the control stand VOIDED - the ACTIVE pool sits inside the shipped wholePoolCents bound; cash reconciliation counts only the {cash_cents} CASH-cent pool)",
         str(finalized["event"]["status"]) == "FINALIZED"
         and len(credit_rows) == 1
