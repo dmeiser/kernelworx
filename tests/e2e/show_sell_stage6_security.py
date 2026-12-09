@@ -5983,7 +5983,7 @@ def _limits_probes(
     # expectedCashCents is zero), so the priority fixture must also leave the pool before this
     # board can be approved. Its overdraw verdict rode the sale itself; the void is the shipped
     # path off the pool, proven for the boundary probes just above.
-    sales_f_prevoid = api.gql(alex, DOCUMENTS["showAndSellSales"], {"showAndSellId": event_f})["showAndSellSales"][
+    sales_f_before_voids = api.gql(alex, DOCUMENTS["showAndSellSales"], {"showAndSellId": event_f})["showAndSellSales"][
         "items"
     ]
     # Both the CASH fixture and the CHECK priority draw total exactly 999,900 (r13 read-back);
@@ -5991,7 +5991,7 @@ def _limits_probes(
     # CHECK.
     priority_sale = next(
         row
-        for row in sales_f_prevoid
+        for row in sales_f_before_voids
         if str(row.get("status")) == "ACTIVE"
         and int(row.get("totalCents") or 0) == 999900
         and int(row.get("expectedCashCents") or 0) == 0
