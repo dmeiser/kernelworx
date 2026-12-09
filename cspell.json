@@ -11,8 +11,12 @@
       "addWords": true
     }
   ],
-  "dictionaries": ["kernelworx-words"],
-  "flagWords": ["Kernelworx"],
+  "dictionaries": [
+    "kernelworx-words"
+  ],
+  "flagWords": [
+    "Kernelworx"
+  ],
   "_comment": "Kernelworx (mixed case) is deprecated and flagged; kernelworx (lowercase) is the AWS resource-name token; KernelWorx (PascalCase) is the brand name",
   "ignorePaths": [
     "cspell.json",
@@ -68,5 +72,8 @@
     "\\b[a-z0-9]{26}\\b",
     "\\\\u[0-9a-fA-F]{4}",
     "arn:aws:iam::[0-9]+:role/\\S+"
+  ],
+  "words": [
+    "carriable"
   ]
 }

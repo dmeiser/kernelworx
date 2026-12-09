@@ -4618,6 +4618,7 @@ LIMITS_SCENARIOS = (
     "the money ceiling is taken AT the boundary with the widest legal batches: an exact 1,000,000-cent line and total accepted, one item past refused fail-before-write",
     "the widest multi-product sale batches stand ACTIVE through approval at exactly the money ceiling; the board's plan then grows to the 90-action finalization budget, and the first product past it is refused pre-write with replay witness",
     "the whole-event sale pool is capped at approval: a board over the pool bound is refused pre-write, and the product's own void restores a finalizable pool",
+    "the largest supported immediate and mixed SALE plans are found under their own write budgets - the first sale plan past the budget is refused with state unmoved, and the largest accepted fixtures finalize",
     "concurrent over-assignment refused with no stock change",
     "a later event's open allocation is reduced by earlier-event priority at finalization",
     "every accepted maximal fixture finalizes (returns/work/credit complete)",
@@ -4952,7 +4953,7 @@ def _limits_probes(
     for index, (pid, qty) in enumerate(
         ((p_a, 1200), (p_b, 999), (p_bnd, 60000), (p_red, 4), (p_pri, 2))
         + tuple((pid, extra_receipt_qty) for pid in probe_ids)
-        + tuple((pid, 1) for pid in overflow_ids)
+        + tuple((pid, 2) for pid in overflow_ids)
     ):
         rc_key = key_of("recordInventoryReceipt", f"limits-rc{index}")
         print(f"[limits] receipt key={rc_key} product={pid} qty={qty}")
@@ -5328,22 +5329,39 @@ def _limits_probes(
     )
 
     # ---- the key consumption of a money refusal, WITH its control ------------------------------
-    # An INVALID_INPUT on a reused key proves nothing by itself: the control says the same valid
-    # content writes fine under a FRESH key, so the refusal belongs to the content, not the key;
-    # then the SAME key with that same valid content answers INVALID_INPUT naming the idempotency
-    # contract - the contrast establishes the money refusal consumed the key (measured; the
-    # over-90 ASSIGNMENT refusal the preflight lane proves leaves its key free). Both exact
-    # answers are recorded on the row.
+    # An INVALID_INPUT on a reused key proves nothing unless the SAME payload (byte-identical but
+    # for the key, run against unchanged preconditions, reuse attempted FIRST so no control write
+    # moves the event version between them) writes under a fresh key. The reused-key answer must
+    # be the specific marker-fingerprint refusal - the §3.1 changed-content wording - not just any
+    # INVALID_INPUT; the exact message is recorded. Assignment refusals the preflight lane proves
+    # leave the key free; whether a sale money-refusal does is exactly what this pair measures.
+    probe_payload = {
+        "showAndSellId": event_f,
+        "saleAt": (f_start + dt.timedelta(minutes=2)).isoformat(),
+        "buyerName": "Boundary probe",
+        "lineItems": [{"productId": p_bnd, "immediateQty": 9999, "weOweQty": 0}],
+        "paymentMethodCode": "CHECK",
+    }
+    past_line_key = key_of("createShowAndSellSale", "limits-bnd-past-line")
+    reuse = api.gql_raw(
+        alex,
+        RACE_DOCUMENTS["createShowAndSellSale"],
+        {
+            "input": {
+                **probe_payload,
+                "version": {"expectedVersion": _event_version(alex, event_f)},
+                "idempotency": {"idempotencyKey": past_line_key},
+            }
+        },
+    )
+    reuse_sale = ((_winner_data(reuse).get("createShowAndSellSale") or {}).get("sale")) or {}
+    reuse_messages = " ".join(str(err.get("message") or "") for err in (reuse.get("errors") or []))
     control = api.gql_raw(
         alex,
         RACE_DOCUMENTS["createShowAndSellSale"],
         {
             "input": {
-                "showAndSellId": event_f,
-                "saleAt": (f_start + dt.timedelta(minutes=2)).isoformat(),
-                "buyerName": "Boundary control",
-                "lineItems": [{"productId": p_bnd, "immediateQty": 9999, "weOweQty": 0}],
-                "paymentMethodCode": "CHECK",
+                **probe_payload,
                 "version": {"expectedVersion": _event_version(alex, event_f)},
                 "idempotency": {"idempotencyKey": key_of("createShowAndSellSale", "limits-bnd-control")},
             }
@@ -5352,35 +5370,20 @@ def _limits_probes(
     control_sale = ((_winner_data(control).get("createShowAndSellSale") or {}).get("sale")) or {}
     verdict(
         "the money ceiling is taken AT the boundary with the widest legal batches: an exact 1,000,000-cent line and total (immediate-only and mixed immediate+We Owe) accepted, one item past refused fail-before-write",
-        "control for the key probe: the valid one-item-inside content writes under a FRESH key - the past-boundary refusal was the content's, not the key's",
+        "the same payload the money refusal answered, run FIRST under that refusal's key, answers the specific idempotency marker-fingerprint refusal (changed content under a used key) - exact message recorded, not any INVALID_INPUT; no sale written",
+        "INVALID_INPUT naming the idempotency fingerprint; no saleId",
+        f"codes={','.join(_codes(reuse)) or 'W'}; messages={reuse_messages[:200]}; saleId set: {bool(reuse_sale.get('saleId'))}",
+        (not _won(reuse))
+        and "INVALID_INPUT" in _codes(reuse)
+        and not reuse_sale.get("saleId")
+        and "idempotenc" in reuse_messages.lower(),
+    )
+    verdict(
+        "the money ceiling is taken AT the boundary with the widest legal batches: an exact 1,000,000-cent line and total (immediate-only and mixed immediate+We Owe) accepted, one item past refused fail-before-write",
+        "control, run second with the byte-identical payload (buyer, lines, sale time, method, event state) under a FRESH key: accepted - the content writes fine, so the reused-key answer above is the key's, not the content's",
         "accepted under a fresh key",
         f"codes={','.join(_codes(control)) or 'W'}; saleId set: {bool(control_sale.get('saleId'))}",
         _won(control) and bool(control_sale.get("saleId")),
-    )
-    past_line_key = key_of("createShowAndSellSale", "limits-bnd-past-line")
-    reuse = api.gql_raw(
-        alex,
-        RACE_DOCUMENTS["createShowAndSellSale"],
-        {
-            "input": {
-                "showAndSellId": event_f,
-                "saleAt": (f_start + dt.timedelta(minutes=2)).isoformat(),
-                "buyerName": "Boundary reuse",
-                "lineItems": [{"productId": p_bnd, "immediateQty": 9999, "weOweQty": 0}],
-                "paymentMethodCode": "CHECK",
-                "version": {"expectedVersion": _event_version(alex, event_f)},
-                "idempotency": {"idempotencyKey": past_line_key},
-            }
-        },
-    )
-    reuse_sale = ((_winner_data(reuse).get("createShowAndSellSale") or {}).get("sale")) or {}
-    reuse_messages = " ".join(str(err.get("message") or "") for err in (reuse.get("errors") or []))
-    verdict(
-        "the money ceiling is taken AT the boundary with the widest legal batches: an exact 1,000,000-cent line and total (immediate-only and mixed immediate+We Owe) accepted, one item past refused fail-before-write",
-        "with the control green, the SAME key the money refusal answered, used with that valid content, answers INVALID_INPUT naming the idempotency contract - the money refusal consumed the key (measured shape; the assignment refusal the preflight lane proves leaves the key free; classified in the review ledger)",
-        "INVALID_INPUT on the reused key; no sale written",
-        f"codes={','.join(_codes(reuse)) or 'W'}; messages={reuse_messages[:180]}; saleId set: {bool(reuse_sale.get('saleId'))}",
-        (not _won(reuse)) and "INVALID_INPUT" in _codes(reuse) and not reuse_sale.get("saleId"),
     )
 
     # ---- the widest transaction the sale write planner carries, on its own short board ---------
@@ -5589,21 +5592,27 @@ def _limits_probes(
         }
 
     grow_plan = [(probe_ids[13], 1), (p_pri, 1), (p_red, 4)] + [(pid, 1) for pid in overflow_ids]
-    rows_pre_grow = w_alloc_rows()
-    version_pre_grow = _event_version(alex, event_w)
     grow_refusal: dict[str, Any] = {}
     grow_key = ""
     grow_content: list[tuple[str, int]] = []
     accepted_extra = 0
+    # The witness snapshots belong to the REFUSED attempt, not to the top of the loop: accepted
+    # iterations legitimately write rows and move the version, and comparing across them would
+    # fail an honest product (Maintainer finding). Snapshot immediately before the first refused
+    # addition; compare after it and after its same-key replay.
+    rows_pre_refusal: set[tuple[str, int]] = set()
+    version_pre_refusal = 0
     for grow_index, (pid, qty) in enumerate(grow_plan):
         grow_key = key_of("assignShowAndSellInventory", f"limits-w-grow-{grow_index}")
         grow_content = [(pid, qty)]
+        rows_pre_refusal = w_alloc_rows()
+        version_pre_refusal = _event_version(alex, event_w)
         attempt = api.gql_raw(
             alex,
             stage3.STAGE_THREE_DOCUMENTS["assignShowAndSellInventory"],
             {
                 "input": stage3.assign_inventory_input(
-                    event_w, grow_content, _event_version(alex, event_w), idempotency_key=grow_key
+                    event_w, grow_content, version_pre_refusal, idempotency_key=grow_key
                 )
             },
         )
@@ -5629,16 +5638,51 @@ def _limits_probes(
             )
         },
     )
-    rows_post_grow = w_alloc_rows()
-    version_post_grow = _event_version(alex, event_w)
+    rows_post_refusal = w_alloc_rows()
+    version_post_refusal = _event_version(alex, event_w)
     verdict(
         "the widest multi-product sale batches stand ACTIVE through approval at exactly the money ceiling; the board's plan then grows to the 90-action finalization budget, and the first product past it is refused pre-write with replay witness",
-        "the same key re-answers the same refusal; no marker of a committed write exists - the event version and the allocation rows are unmoved on both sides of the refusal and its replay",
+        "the same key re-answers the same refusal; no marker of a committed write exists - the event version and the allocation rows are unmoved across the refused attempt and its same-key replay (snapshots taken around the refusal, not around the accepted growth)",
         f"same codes={','.join(_codes(grow_refusal))}; rows unmoved; version unmoved",
-        f"replay codes={','.join(_codes(replay_grow)) or 'W'}; rows {len(rows_pre_grow)}->{len(rows_post_grow)} ({sorted(rows_pre_grow ^ rows_post_grow)[:3]}); version {version_pre_grow}->{version_post_grow}",
+        f"replay codes={','.join(_codes(replay_grow)) or 'W'}; rows {len(rows_pre_refusal)}->{len(rows_post_refusal)} ({sorted(rows_pre_refusal ^ rows_post_refusal)[:3]}); version {version_pre_refusal}->{version_post_refusal}",
         _codes(replay_grow) == _codes(grow_refusal)
-        and rows_post_grow == rows_pre_grow
-        and version_post_grow == version_pre_grow,
+        and rows_post_refusal == rows_pre_refusal
+        and version_post_refusal == version_pre_refusal,
+    )
+    # Valid same-key control (the marker read itself would need the denied table): the refused
+    # addition's key, reused with content the budget CAN carry - bumping an already-allocated
+    # product's row changes no action count, so a free key accepts it (and a consumed key would
+    # answer the §3.1 changed-content refusal instead).
+    w_alloc_now = api.gql(
+        alex,
+        stage3.STAGE_THREE_DOCUMENTS["eventInventoryAllocations"],
+        {"unitCampaignId": uc2_id, "showAndSellId": event_w, "page": {"limit": 40}},
+    )["eventInventoryAllocations"]["items"]
+    p_bnd_qty = int(next(a["allocatedQty"] for a in w_alloc_now if str(a["productId"]) == p_bnd))
+    control_grow = api.gql_raw(
+        alex,
+        stage3.STAGE_THREE_DOCUMENTS["assignShowAndSellInventory"],
+        {
+            "input": stage3.assign_inventory_input(
+                event_w,
+                [(p_bnd, p_bnd_qty + 1)],
+                _event_version(alex, event_w),
+                idempotency_key=grow_key,
+            )
+        },
+    )
+    w_alloc_after_control = api.gql(
+        alex,
+        stage3.STAGE_THREE_DOCUMENTS["eventInventoryAllocations"],
+        {"unitCampaignId": uc2_id, "showAndSellId": event_w, "page": {"limit": 40}},
+    )["eventInventoryAllocations"]["items"]
+    p_bnd_qty_after = int(next(a["allocatedQty"] for a in w_alloc_after_control if str(a["productId"]) == p_bnd))
+    verdict(
+        "the widest multi-product sale batches stand ACTIVE through approval at exactly the money ceiling; the board's plan then grows to the 90-action finalization budget, and the first product past it is refused pre-write with replay witness",
+        "valid same-key control: the refused addition's key reused with budget-carriable content WRITES (a +1 to an already-allocated product's row changes no action count) - the refusal left no idempotency marker, the opposite of the measured sale money-refusal key consumption above",
+        "accepted under the reused key; allocation row moved by one",
+        f"codes={','.join(_codes(control_grow)) or 'W'}; p_bnd allocated {p_bnd_qty}->{p_bnd_qty_after}",
+        _won(control_grow) and p_bnd_qty_after == p_bnd_qty + 1,
     )
 
     view_w = api.gql(alex, stage3.STAGE_THREE_DOCUMENTS["showAndSell"], {"showAndSellId": event_w})["showAndSell"]
@@ -5760,26 +5804,11 @@ def _limits_probes(
     alloc_r2_before = red_alloc(event_r2)
     version_r2_before = int(red_view(event_r2)["version"])
     position_red_before = _positions(alex, uc2_id)[p_red]
-    _wait_until(r1_start + dt.timedelta(seconds=20))
-    api.gql(
-        alex,
-        RACE_DOCUMENTS["createShowAndSellSale"],
-        {
-            "input": {
-                "showAndSellId": event_r1,
-                "saleAt": (r1_start + dt.timedelta(seconds=30)).isoformat(),
-                "buyerName": "Reduction draw",
-                "lineItems": [{"productId": p_red, "immediateQty": 2, "weOweQty": 0}],
-                "paymentMethodCode": "CHECK",
-                "version": {"expectedVersion": _event_version(alex, event_r1)},
-                "idempotency": {"idempotencyKey": key_of("createShowAndSellSale", "limits-r1-sale")},
-            }
-        },
-    )
-    # SPLIT-03 (measured at r11): an approval that splits a cents pool requires confirmed work on
-    # the board - the precedent test arranges Scout work for exactly this reason. The reduction
-    # board gets a worked slot (the width board's Scout, whose window does not overlap this one)
-    # before its approval, and the draw itself is unchanged.
+    # SPLIT-03 (measured at r11) and the SCHEDULED guard (show_and_sell_models.py:843/:878, per the
+    # Maintainer's finding): slots and signups need the board SCHEDULED, and an approval that splits
+    # a cents pool needs confirmed work - the precedent test arranges Scout work for exactly this
+    # reason. The slot and signup are therefore minted while r1 is SCHEDULED (before its window),
+    # and the work is confirmed once the board is live and drawn.
     slot_r1 = str(
         api.gql(
             alex,
@@ -5808,6 +5837,22 @@ def _limits_probes(
                 profile1,
                 idempotency_key=key_of("signupScoutForShowAndSellSlot", "limits-signup-r1"),
             )
+        },
+    )
+    _wait_until(r1_start + dt.timedelta(seconds=20))
+    api.gql(
+        alex,
+        RACE_DOCUMENTS["createShowAndSellSale"],
+        {
+            "input": {
+                "showAndSellId": event_r1,
+                "saleAt": (r1_start + dt.timedelta(seconds=30)).isoformat(),
+                "buyerName": "Reduction draw",
+                "lineItems": [{"productId": p_red, "immediateQty": 2, "weOweQty": 0}],
+                "paymentMethodCode": "CHECK",
+                "version": {"expectedVersion": _event_version(alex, event_r1)},
+                "idempotency": {"idempotencyKey": key_of("createShowAndSellSale", "limits-r1-sale")},
+            }
         },
     )
     api.gql(
@@ -5853,6 +5898,8 @@ def _limits_probes(
         and int((alloc_r2_after or {}).get("allocatedQty") or 0) == 2
         and int((alloc_r2_after or {}).get("remainingQty") or 0) == 2
         and version_r2_after == version_r2_before + 1
+        and int(position_red_after["assignedOpenQty"]) == int(position_red_before["assignedOpenQty"]) - 1
+        and int(position_red_after["unassignedKernelQty"]) == int(position_red_before["unassignedKernelQty"]) + 1
         and len(reduction_warnings) == 1
         and str(reduction_warnings[0].get("productId")) == p_red
         and int(reduction_warnings[0].get("overageQty") or 0) == 1,
@@ -5978,6 +6025,219 @@ def _limits_probes(
         len(board_after["slots"]) == 20 and max(int(sl["capacity"]) for sl in board_after["slots"]) == 100,
     )
 
+    # ---- the SALE plans' own write budgets: the largest immediate and mixed sale plans ----------
+    # The width board's growth probed ASSIGNMENT against finalization feasibility; what the order
+    # still owes is the largest sale PLAN each shape supports under the sale transaction's own
+    # write budget, and the first sale plan past it. On a dedicated board (w2, disjoint window so
+    # its Scout commitments do not collide), every catalog product the board can legally hold is
+    # allocated, and immediate sales grow 16 -> 20 -> 24 -> 25 -> 30 -> 40 -> 50 one-unit lines
+    # across distinct products (duplicated lines consume one allocation - measured behaviour).
+    # The largest accepted width is then taken in the mixed shape too, the first refused plan is
+    # witnessed unmoved (event version, allocation rows, sale count read around it), and the
+    # largest accepted fixtures stand ACTIVE into this board's approval.
+    w2_start = f_start + dt.timedelta(minutes=12)
+    w2_end = f_start + dt.timedelta(minutes=14)
+    event_w2 = str(
+        api.gql(
+            alex,
+            stage3.STAGE_THREE_DOCUMENTS["createShowAndSell"],
+            {
+                "input": stage3.create_event_input(
+                    uc2_id,
+                    f"Limits sale-width {data_id}",
+                    w2_start.isoformat(),
+                    w2_end.isoformat(),
+                    we_owe_enabled=True,
+                    idempotency_key=key_of("createShowAndSell", "limits-w2"),
+                )
+            },
+        )["createShowAndSell"]["showAndSellId"]
+    )
+    ctx["limitsEventW2"] = event_w2
+    api.gql(
+        alex,
+        stage3.STAGE_THREE_DOCUMENTS["assignShowAndSellInventory"],
+        {
+            "input": stage3.assign_inventory_input(
+                event_w2,
+                [(p_a, 3), (p_b, 3), (p_bnd, 300), (p_pri, 2)] + [(pid, 3) for pid in probe_ids[:12]],
+                1,
+                idempotency_key=key_of("assignShowAndSellInventory", "limits-assign-w2a"),
+            )
+        },
+    )
+    api.gql(
+        alex,
+        stage3.STAGE_THREE_DOCUMENTS["assignShowAndSellInventory"],
+        {
+            "input": stage3.assign_inventory_input(
+                event_w2,
+                [(pid, 3) for pid in probe_ids[12:]] + [(pid, 2) for pid in overflow_ids] + [(p_red, 1)],
+                _event_version(alex, event_w2),
+                idempotency_key=key_of("assignShowAndSellInventory", "limits-assign-w2b"),
+            )
+        },
+    )
+    slot_w2 = str(
+        api.gql(
+            alex,
+            stage3.STAGE_THREE_DOCUMENTS["upsertShowAndSellSlot"],
+            {
+                "input": stage3.upsert_slot_input(
+                    event_w2,
+                    _event_version(alex, event_w2),
+                    w2_start.isoformat(),
+                    w2_end.isoformat(),
+                    5,
+                    label="Sale-width shift",
+                    idempotency_key=key_of("upsertShowAndSellSlot", "limits-slot-w2"),
+                )
+            },
+        )["upsertShowAndSellSlot"]["slotId"]
+    )
+    api.gql(
+        morgan,
+        stage3.STAGE_THREE_DOCUMENTS["signupScoutForShowAndSellSlot"],
+        {
+            "input": stage3.signup_input(
+                event_w2,
+                slot_w2,
+                str(sc4["campaignId"]),
+                profile1,
+                idempotency_key=key_of("signupScoutForShowAndSellSlot", "limits-signup-w2"),
+            )
+        },
+    )
+    # Lines cycle across the 25 products whose w2 allocation carries duplicates (p_red is excluded:
+    # its one allocated unit belongs to the reduction fixture's accounting).
+    w2_sale_ids = [p_a, p_b, p_bnd, p_pri] + probe_ids + overflow_ids
+
+    def w2_lines(count: int, mixed: bool) -> list[dict[str, Any]]:
+        lines = [
+            {"productId": w2_sale_ids[i % len(w2_sale_ids)], "immediateQty": 1, "weOweQty": 0} for i in range(count)
+        ]
+        if mixed:
+            lines[0] = {"productId": p_bnd, "immediateQty": 0, "weOweQty": 1}
+        return lines
+
+    def w2_sale(step: str, count: int, mixed: bool = False) -> dict[str, Any]:
+        return api.gql_raw(
+            alex,
+            RACE_DOCUMENTS["createShowAndSellSale"],
+            {
+                "input": {
+                    "showAndSellId": event_w2,
+                    "saleAt": (w2_start + dt.timedelta(seconds=30)).isoformat(),
+                    "buyerName": f"Sale width {step}",
+                    "lineItems": w2_lines(count, mixed),
+                    "paymentMethodCode": "CHECK",
+                    "version": {"expectedVersion": _event_version(alex, event_w2)},
+                    "idempotency": {"idempotencyKey": key_of("createShowAndSellSale", f"limits-w2-sale-{step}")},
+                }
+            },
+        )
+
+    def w2_witness() -> tuple[int, int, int]:
+        return (
+            _event_version(alex, event_w2),
+            len(
+                api.gql(
+                    alex,
+                    stage3.STAGE_THREE_DOCUMENTS["eventInventoryAllocations"],
+                    {"unitCampaignId": uc2_id, "showAndSellId": event_w2, "page": {"limit": 40}},
+                )["eventInventoryAllocations"]["items"]
+            ),
+            len(api.gql(alex, DOCUMENTS["showAndSellSales"], {"showAndSellId": event_w2})["showAndSellSales"]["items"]),
+        )
+
+    _wait_until(w2_start + dt.timedelta(seconds=20))
+    ladder = [16, 20, 24, 25, 30, 40, 50]
+    largest_accepted = 0
+    largest_sale: dict[str, Any] = {}
+    refused_width: dict[str, Any] = {}
+    refused_count = 0
+    refused_witness_before: tuple[int, int, int] = (0, 0, 0)
+    refused_witness_after: tuple[int, int, int] = (0, 0, 0)
+    for width in ladder:
+        witness_before = w2_witness()
+        attempt = w2_sale(f"imm{width}", width)
+        if _won(attempt):
+            largest_accepted = width
+            largest_sale = ((_winner_data(attempt).get("createShowAndSellSale") or {}).get("sale")) or {}
+        else:
+            refused_width = attempt
+            refused_count = width
+            refused_witness_before = witness_before
+            refused_witness_after = w2_witness()
+            break
+    refused_messages = " ".join(str(err.get("message") or "") for err in (refused_width.get("errors") or []))
+    verdict(
+        "the largest supported immediate and mixed SALE plans are found under their own write budgets - the first sale plan past the budget is refused with state unmoved, and the largest accepted fixtures finalize",
+        "immediate sale plans grow across distinct products until one is refused; the largest accepted and the first refused are both recorded, and the refusal leaves the event version, allocation rows and sale count unmoved",
+        "one accepted at the largest width; the next refused with state unmoved",
+        f"largest accepted={largest_accepted} lines (saleId set: {bool(largest_sale.get('saleId'))}); first refused={refused_count or 'none inside the ladder'}; codes={','.join(_codes(refused_width)) or 'ACCEPTED-LADDER'}; messages={refused_messages[:180]}; witness {refused_witness_before}->{refused_witness_after}",
+        largest_accepted >= 16
+        and (
+            (bool(refused_width) and not _won(refused_width) and refused_witness_after == refused_witness_before)
+            or (not refused_width and largest_accepted == ladder[-1])
+        ),
+    )
+    mixed_large = w2_sale(f"mixed{largest_accepted}", largest_accepted, mixed=True)
+    mixed_sale = ((_winner_data(mixed_large).get("createShowAndSellSale") or {}).get("sale")) or {}
+    verdict(
+        "the largest supported immediate and mixed SALE plans are found under their own write budgets - the first sale plan past the budget is refused with state unmoved, and the largest accepted fixtures finalize",
+        "the same width in the mixed shape (a We Owe line inside the full plan) is accepted at the largest supported width",
+        f"accepted at {largest_accepted} lines",
+        f"codes={','.join(_codes(mixed_large)) or 'W'}; saleId set: {bool(mixed_sale.get('saleId'))}",
+        _won(mixed_large) and bool(mixed_sale.get("saleId")),
+    )
+    _wait_until(w2_end + dt.timedelta(seconds=25))
+    api.gql(
+        alex,
+        stage3.STAGE_THREE_DOCUMENTS["confirmShowAndSellWork"],
+        {
+            "input": stage3.confirm_work_input(
+                event_w2,
+                _event_version(alex, event_w2),
+                [(slot_w2, profile1, 1)],
+                idempotency_key=key_of("confirmShowAndSellWork", "limits-work-w2"),
+            )
+        },
+    )
+    view_w2 = api.gql(alex, stage3.STAGE_THREE_DOCUMENTS["showAndSell"], {"showAndSellId": event_w2})["showAndSell"]
+    sales_w2 = api.gql(alex, DOCUMENTS["showAndSellSales"], {"showAndSellId": event_w2})["showAndSellSales"]["items"]
+    active_w2 = [row for row in sales_w2 if str(row.get("status")) == "ACTIVE"]
+    total_w2 = sum(int(row.get("totalCents") or 0) for row in active_w2)
+    cash_w2 = sum(int(row.get("expectedCashCents") or 0) for row in active_w2)
+    finalized_w2 = api.gql(
+        alex,
+        RACE_DOCUMENTS["finalizeShowAndSell"],
+        {
+            "input": _finalize_input(
+                event_w2,
+                [
+                    {"productId": str(a["productId"]), "actualQty": int(a["remainingQty"])}
+                    for a in view_w2["allocations"]
+                ],
+                cash_w2,
+                int(view_w2["version"]),
+                key_of("finalizeShowAndSell", "limits-finalize-w2"),
+            )
+        },
+    )["finalizeShowAndSell"]
+    credit_w2 = finalized_w2["scoutAllocations"]
+    verdict(
+        "the largest supported immediate and mixed SALE plans are found under their own write budgets - the first sale plan past the budget is refused with state unmoved, and the largest accepted fixtures finalize",
+        "the largest accepted immediate and mixed sale fixtures stand ACTIVE into this board's approval: FINALIZED with returns for every allocated product and exact cent credit to the worked Scout at the live pool",
+        "FINALIZED; credit equals the live ACTIVE pool",
+        f"status={finalized_w2['event']['status']}; pool={total_w2}; allocations={len(view_w2['allocations'])}; credits={[(c['profileId'], c['amountCents']) for c in credit_w2]}",
+        str(finalized_w2["event"]["status"]) == "FINALIZED"
+        and len(credit_w2) == 1
+        and str(credit_w2[0]["profileId"]) == profile1
+        and int(credit_w2[0]["amountCents"]) == total_w2,
+        f"warnings={json.dumps(finalized_w2.get('warnings'))[:120]}",
+    )
+
 
 def limits_teardown(tokens: Mapping[str, str], ctx: Mapping[str, Any]) -> dict[str, Any]:
     """Take the limits lane back: maximal fixtures cancelled, the extra Unit Campaign and catalog
@@ -5988,7 +6248,14 @@ def limits_teardown(tokens: Mapping[str, str], ctx: Mapping[str, Any]) -> dict[s
 
     data_id = str(ctx["dataId"])
     cleanup: list[dict[str, str]] = []
-    for event_key in ("limitsEventR2", "limitsEventR1", "limitsEventW", "limitsEventG", "limitsEventF"):
+    for event_key in (
+        "limitsEventW2",
+        "limitsEventR2",
+        "limitsEventR1",
+        "limitsEventW",
+        "limitsEventG",
+        "limitsEventF",
+    ):
         event_id = str(ctx.get(event_key) or "")
         if not event_id:
             continue
@@ -6120,6 +6387,7 @@ def limits_teardown(tokens: Mapping[str, str], ctx: Mapping[str, Any]) -> dict[s
                 ("cancelShowAndSell", "limits-cancel-G"),
                 ("cancelShowAndSell", "limits-cancel-F"),
                 ("reopenShowAndSell", "limits-reopen-F"),
+                ("finalizeShowAndSell", "limits-close-W2"),
                 ("finalizeShowAndSell", "limits-close-R2"),
                 ("finalizeShowAndSell", "limits-close-R1"),
                 ("finalizeShowAndSell", "limits-close-W"),
