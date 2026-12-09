@@ -3070,6 +3070,7 @@ def _close_event_step(token: str, event_id: str, data_id: str, key_step: str) ->
     # count when the event sold nothing (the SDL's first-approval wording). Both are read from the
     # lane's own allocation rows; whichever answers, the close is recorded with the shape that took.
     last_error: Exception | None = None
+    shape_errors: list[str] = []
     for shape, returns in (
         (
             "remaining",
@@ -3096,8 +3097,11 @@ def _close_event_step(token: str, event_id: str, data_id: str, key_step: str) ->
             )
             return f"finalized ({shape} counts)"
         except api.GraphQLError as exc:
+            shape_errors.append(f"{shape}: {exc}")
             last_error = exc
-    raise last_error if last_error else RuntimeError("finalize close answered neither shape")
+    if last_error:
+        raise RuntimeError("finalize close answered neither shape — " + " | ".join(shape_errors))
+    raise RuntimeError("finalize close answered neither shape")
 
 
 def run_race_lane(app: str, evidence: Path, keep: bool) -> dict[str, Any]:
