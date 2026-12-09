@@ -304,6 +304,15 @@ OPERATIONAL_NOTES: list[dict[str, str]] = [
         "known residue.",
     },
     {
+        "note": "fixture attempts that STOPPED on shipped-contract refusals during the limits-lane "
+        "rework left two named boards on the un-scannable show-and-sells table: an ACTIVE w3-shaped "
+        "board from the stopped finalize-side attempt (event id starting 6dd95a6c, dataId "
+        "w190sec-1209034743-1dd3 era) and the preflight board of w190sec-1209155316-9e48 (its "
+        "teardown drew the under-way-cannot-cancel refusal before the close-step fix). Neither id is "
+        "enumerable without the denied Scan, so they stay named residue; every later attempt runs "
+        "inside the lane's own window and closes through the state-aware close step.",
+    },
+    {
         "note": "no Stage 6 lane records browser console/accessibility warnings: the journey drives the UI "
         "only through accessible handles (visible labels, role=combobox, test ids), and the checklist's "
         "accessible stale/missing/oversize guidance is asserted at the Stage 4/5 frontend gates. That "
