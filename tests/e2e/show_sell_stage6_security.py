@@ -6493,12 +6493,18 @@ def _limits_probes(
         _won(imm_max) and bool(imm_sale.get("saleId")),
     )
     owed_largest = 0
+    # r17 measured the guard that refuses a SALE plan past the ceiling: the sale runs the
+    # finalization-feasibility preflight over its own resulting plan - the refusal names the
+    # shipped 90-action cap ("would need 91 actions to finalize, over the 90 a single
+    # transaction allows") the moment owed obligations enter a 19-allocation board. The ladder
+    # therefore walks the OBLIGATION headroom the preflight leaves at this width.
     owed_key = ""
+    owed_refused_k = 0
     w3_void_sales: list[dict[str, Any]] = []
     owed_refusal: dict[str, Any] = {}
     owed_before: tuple[int, int, int] = (0, 0, 0)
     owed_after: tuple[int, int, int] = (0, 0, 0)
-    for k in (5, 10, 14, 16, 17, 18, 19):
+    for k in (1, 2, 3, 4, 5, 6, 8, 10):
         step = f"owed-{k}"
         owed_key = key_of("createShowAndSellSale", f"limits-w3-{step}")
         witness = w3_witness()
@@ -6509,16 +6515,18 @@ def _limits_probes(
             w3_void_sales.append(((_winner_data(attempt).get("createShowAndSellSale") or {}).get("sale")) or {})
         else:
             owed_refusal = attempt
+            owed_refused_k = k
             owed_before = witness
             owed_after = w3_witness()
             break
     owed_messages = " ".join(str(err.get("message") or "") for err in (owed_refusal.get("errors") or []))
     verdict(
         "the SALE's own 90-action write-plan ceiling (mutations.py MAX_TRANSACTION_ACTIONS, data model 8.10) is located on the We Owe shape, the largest accepted immediate and mixed plans finalize, and the refused plan is answered by the write-plan guard with no writes",
-        "owed-only plans across k distinct products: the largest accepted k is recorded and the next is refused by the shipped write-plan guard naming the action ceiling (measured: obligations stage per owed product on top of the per-product stock trio); the refusal leaves version, sale count and obligation count unmoved",
+        "owed-only plans across k distinct products: the largest accepted k is recorded and the next is refused by the sale's own finalization-feasibility preflight naming the shipped 90-action ceiling (r17 measured: at nineteen allocations the first obligation tips the plan to 'would need 91 actions to finalize'); the refusal leaves version, sale count and obligation count unmoved",
         f"largest accepted owed width: {owed_largest or 'none inside the ladder'}; next refused naming the ceiling; witness unmoved",
-        f"largest accepted k={owed_largest}; first refused k={owed_largest + 1 if owed_refusal else 'none inside the ladder'}; codes={','.join(_codes(owed_refusal)) or 'ACCEPTED-LADDER'}; messages={owed_messages[:200]}; witness {owed_before}->{owed_after}",
+        f"largest accepted k={owed_largest}; first refused k={owed_refused_k or 'none inside the ladder'}; codes={','.join(_codes(owed_refusal)) or 'ACCEPTED-LADDER'}; messages={owed_messages[:200]}; witness {owed_before}->{owed_after}",
         owed_largest > 0
+        and owed_refused_k == owed_largest + 1
         and bool(owed_refusal)
         and not _won(owed_refusal)
         and owed_after == owed_before
@@ -6533,7 +6541,7 @@ def _limits_probes(
                 "saleAt": (w3_start + dt.timedelta(seconds=30)).isoformat(),
                 "buyerName": f"Sale budget owed-{owed_largest + 1}",
                 "lineItems": [
-                    {"productId": pid, "immediateQty": 0, "weOweQty": 1} for pid in w3_products[: owed_largest + 1]
+                    {"productId": pid, "immediateQty": 0, "weOweQty": 1} for pid in w3_products[:owed_refused_k]
                 ],
                 "paymentMethodCode": "CHECK",
                 "version": {"expectedVersion": _event_version(alex, event_w3)},
@@ -6552,16 +6560,16 @@ def _limits_probes(
     # The mixed plan descends from the refused owed width until the shipped guard accepts it -
     # the largest MIXED plan that fits the ceiling, built as two immediate lines over the owed
     # lines (both shapes in one plan, one obligation per owed product).
-    mixed_width = max(owed_largest - 3, 3)
+    mixed_width = max(owed_largest, 1)
     while True:
         mixed_w3 = w3_sale(
             f"mixed-{mixed_width}",
             [{"productId": pid, "immediateQty": 1, "weOweQty": 0} for pid in w3_products[:2]]
             + [{"productId": pid, "immediateQty": 0, "weOweQty": 1} for pid in w3_products[2 : 2 + mixed_width]],
         )
-        if _won(mixed_w3) or mixed_width <= 3:
+        if _won(mixed_w3) or mixed_width <= 1:
             break
-        mixed_width -= 3
+        mixed_width -= 1
     print(f"[limits] w3 largest mixed owed width accepted={mixed_width if _won(mixed_w3) else 'none'}")
     mixed_w3_sale = ((_winner_data(mixed_w3).get("createShowAndSellSale") or {}).get("sale")) or {}
     if mixed_w3_sale.get("saleId"):
