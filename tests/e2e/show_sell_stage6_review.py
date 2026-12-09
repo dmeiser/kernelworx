@@ -212,20 +212,18 @@ LEDGER: list[dict[str, str]] = [
         "voidShowAndSellSale. Reported to the card that owns the finalization money contract.",
     },
     {
-        "observed": "a createShowAndSellSale refused by the money ceiling still CONSUMES its idempotency "
-        "key: the same key afterwards with valid, changed content answers INVALID_INPUT (changed content) "
-        "instead of writing, while the over-90 assignment refusal the preflight lane proves leaves the key "
-        "free (a corrected retry under the same key writes).",
-        "classification": "implementation defect",
-        "why": "the §3.1 key contract ('reusing a key with different normalized content returns INVALID_INPUT') "
-        "presupposes a completed attempt; a plan refused pre-write by input validation has written nothing, so "
-        "burning the key on it makes the honest retry path unusable for the exact caller the idempotency "
-        "contract exists to protect. The claim now carries its CONTROL, per the Maintainer's finding: the same "
-        "valid content writes under a FRESH key (so the refusal is the content's, not the key's), the reused "
-        "key answers INVALID_INPUT with its exact message recorded on the row, and the assignment resolver's "
-        "marker-free refusal - replayed at the preflight lane with version and rows unmoved - shows the shipped "
-        "intent. Observed shape, not a moved oracle; reported to the card that owns the sale idempotency rule; "
-        "no product code changed here.",
+        "observed": "RETRACTION of the earlier 'a money refusal burns its key' entry, which stood on two "
+        "probes that conflated replay with key consumption. r13 measured the shipped rule directly: the "
+        "money-refused probe's key, replayed with the SAME content, re-answers a refusal (the §3.1 replay of "
+        "the recorded answer); CHANGED valid content under that SAME key WRITES, byte-identical to what a "
+        "FRESH key answers (the fresh-key control on the row). The sale key's scope therefore includes the "
+        "content, and a refusal leaves no marker that blocks a different request - the same shape the "
+        "preflight lane pins for the over-90 assignment refusal.",
+        "classification": "observed behaviour, matching the owner's key-scope ruling",
+        "why": "the owner ruled the idempotency key scoped to actor+operation+resource scope with content as "
+        "part of the scope; r13's trio (identical replay refused, changed content accepted under the used key, "
+        "byte-identical fresh-key control accepted) matches that ruling, so nothing is left to report as a "
+        "defect. The limits lane pins all three probes and voids every sale it writes by captured saleId.",
     },
     {
         "observed": "the over-allocation CONFLICT reads '1 Kernels are committed to overlapping events at "
