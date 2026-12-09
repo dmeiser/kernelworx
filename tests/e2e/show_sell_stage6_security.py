@@ -800,87 +800,128 @@ def write_slice_rows(
     progress.setdefault("assignedProducts", [])
     clock = dt.datetime.now(dt.timezone.utc) + dt.timedelta(days=9)
     clock = clock.replace(hour=2, minute=0, second=0, microsecond=0)
-    created = api.gql(
-        alex,
-        stage3.STAGE_THREE_DOCUMENTS["createShowAndSell"],
-        {
-            "input": stage3.create_event_input(
-                str(lane["unitCampaignId"]),
-                f"Security lane {data_id}",
-                clock.isoformat(),
-                (clock + dt.timedelta(hours=4)).isoformat(),
-                idempotency_key=key("createShowAndSell", "event"),
-            )
-        },
-    )["createShowAndSell"]
-    event_id = str(created["showAndSellId"])
-    progress["showAndSellId"] = event_id
-    progress["startAt"] = clock.isoformat()
-    progress["receipts"] = [
+    receipts_start = True  # campaign-level receipts are written once, outside the board ladder
+
+    def build_board(clock_at: dt.datetime) -> tuple[str, str]:
+        """Create the ladder board at the given clock and return (event_id, event_name_key)."""
+        created_at = api.gql(
+            alex,
+            stage3.STAGE_THREE_DOCUMENTS["createShowAndSell"],
+            {
+                "input": stage3.create_event_input(
+                    str(lane["unitCampaignId"]),
+                    f"Security lane {data_id}",
+                    clock_at.isoformat(),
+                    (clock_at + dt.timedelta(hours=4)).isoformat(),
+                    idempotency_key=key("createShowAndSell", f"event-{clock_at.hour:02d}{clock_at.minute:02d}"),
+                )
+            },
+        )["createShowAndSell"]
+        board_id = str(created_at["showAndSellId"])
         api.gql(
             alex,
-            stage2.STAGE_TWO_DOCUMENTS["recordInventoryReceipt"],
+            stage3.STAGE_THREE_DOCUMENTS["assignShowAndSellInventory"],
             {
-                "input": stage2.receipt_input(
-                    str(lane["unitCampaignId"]),
-                    product,
-                    10,
-                    idempotency_key=key("recordInventoryReceipt", f"receipt-{index}"),
+                "input": stage3.assign_inventory_input(
+                    board_id,
+                    [(product, 2) for product in products],
+                    _event_version(alex, board_id),
+                    idempotency_key=key(
+                        "assignShowAndSellInventory", f"assign-{clock_at.hour:02d}{clock_at.minute:02d}"
+                    ),
                 )
             },
-        )["recordInventoryReceipt"]
-        for index, product in enumerate(products, start=1)
-    ]
-    api.gql(
-        alex,
-        stage3.STAGE_THREE_DOCUMENTS["assignShowAndSellInventory"],
-        {
-            "input": stage3.assign_inventory_input(
-                event_id,
-                [(product, 2) for product in products],
-                _event_version(alex, event_id),
-                idempotency_key=key("assignShowAndSellInventory", "assign"),
-            )
-        },
-    )
-    progress["assignedProducts"] = list(products)
-    for index in (1, 2):
-        slot = api.gql(
-            alex,
-            stage3.STAGE_THREE_DOCUMENTS["upsertShowAndSellSlot"],
-            {
-                "input": stage3.upsert_slot_input(
-                    event_id,
-                    _event_version(alex, event_id),
-                    (clock + dt.timedelta(hours=index - 1)).isoformat(),
-                    (clock + dt.timedelta(hours=index)).isoformat(),
-                    2,
-                    label=f"Shift {index}",
-                    idempotency_key=key("upsertShowAndSellSlot", f"slot-{index}"),
-                )
-            },
-        )["upsertShowAndSellSlot"]
-        progress["slots"].append({"slotId": str(slot["slotId"]), "label": f"Shift {index}"})
-    try:
-        signup = api.gql(
-            morgan,
-            stage3.STAGE_THREE_DOCUMENTS["signupScoutForShowAndSellSlot"],
-            {
-                "input": stage3.signup_input(
-                    event_id,
-                    str(progress["slots"][0]["slotId"]),
-                    str(lane["scoutCampaignId"]),
-                    str(lane["profileId"]),
-                    idempotency_key=key("signupScoutForShowAndSellSlot", "signup-1"),
-                )
-            },
-        )["signupScoutForShowAndSellSlot"]
-    except api.GraphQLError:
-        print(
-            "[stage6-security:auth] LADDER signup CONFLICT; slot "
-            f"{(clock + dt.timedelta(hours=0)).isoformat()} -> {(clock + dt.timedelta(hours=1)).isoformat()}",
-            file=sys.stderr,
         )
+        progress["slots"] = []
+        for index in (1, 2):
+            slot = api.gql(
+                alex,
+                stage3.STAGE_THREE_DOCUMENTS["upsertShowAndSellSlot"],
+                {
+                    "input": stage3.upsert_slot_input(
+                        board_id,
+                        _event_version(alex, board_id),
+                        (clock_at + dt.timedelta(hours=index - 1)).isoformat(),
+                        (clock_at + dt.timedelta(hours=index)).isoformat(),
+                        2,
+                        label=f"Shift {index}",
+                        idempotency_key=key(
+                            "upsertShowAndSellSlot", f"slot-{index}-{clock_at.hour:02d}{clock_at.minute:02d}"
+                        ),
+                    )
+                },
+            )["upsertShowAndSellSlot"]
+            progress["slots"].append({"slotId": str(slot["slotId"]), "label": f"Shift {index}"})
+        progress["showAndSellId"] = board_id
+        progress["startAt"] = clock_at.isoformat()
+        return board_id
+
+    # campaign-level receipts first (a board re-ladder never rewrites them)
+    if receipts_start:
+        progress["receipts"] = [
+            api.gql(
+                alex,
+                stage2.STAGE_TWO_DOCUMENTS["recordInventoryReceipt"],
+                {
+                    "input": stage2.receipt_input(
+                        str(lane["unitCampaignId"]),
+                        product,
+                        10,
+                        idempotency_key=key("recordInventoryReceipt", f"receipt-{index}"),
+                    )
+                },
+            )["recordInventoryReceipt"]
+            for index, product in enumerate(products, start=1)
+        ]
+        progress["assignedProducts"] = list(products)
+
+    # The board ladder self-heals against Scout-hour poison: the overlap guard can refuse the
+    # signup for places no profile view enumerates (measured at this head: a stopped attempt's
+    # board, Unit deleted, left an ACTIVE signup row on an un-sweepable table that CONFLICTs
+    # every later signup touching its hours - the event stays reachable, the place does not).
+    # On refusal the just-created SCHEDULED board is cancelled and the whole ladder re-lands 45
+    # minutes later on the 24-hour clock, dumping the Scout places the guard might be reading.
+    event_id = ""
+    last_conflict: api.GraphQLError | None = None
+    for attempt in range(10):
+        clock = clock + dt.timedelta(minutes=45 if attempt else 0)
+        event_id = build_board(clock)
+        try:
+            signup = api.gql(
+                morgan,
+                stage3.STAGE_THREE_DOCUMENTS["signupScoutForShowAndSellSlot"],
+                {
+                    "input": stage3.signup_input(
+                        event_id,
+                        str(progress["slots"][0]["slotId"]),
+                        str(lane["scoutCampaignId"]),
+                        str(lane["profileId"]),
+                        idempotency_key=key("signupScoutForShowAndSellSlot", f"signup-1-{attempt}"),
+                    )
+                },
+            )["signupScoutForShowAndSellSlot"]
+            last_conflict = None
+            break
+        except api.GraphQLError as exc:
+            last_conflict = exc
+            print(
+                f"[stage6-security:auth] ladder signup refused at slot "
+                f"{clock.isoformat()} -> {(clock + dt.timedelta(hours=1)).isoformat()}; re-laddering +45 minutes",
+                file=sys.stderr,
+            )
+            api.gql(
+                alex,
+                stage3.STAGE_THREE_DOCUMENTS["cancelShowAndSell"],
+                {
+                    "input": stage3.cancel_event_input(
+                        event_id,
+                        _event_version(alex, event_id),
+                        "WORK-190 ladder re-lands clear of a poisoned Scout hour",
+                        idempotency_key=key("cancelShowAndSell", f"ladder-slide-{attempt}"),
+                    )
+                },
+            )
+    if last_conflict is not None:
         for probe_profile in sorted({str(p.get("profileId")) for p in api.my_profiles(morgan)}):
             listed = api.gql(
                 morgan,
@@ -890,11 +931,11 @@ def write_slice_rows(
             for row in listed:
                 print(
                     "[stage6-security:auth]   place:"
-                    f" profile={probe_profile[:24]} event={str(row.get('showAndSellId'))[:12]}"
+                    f" profile={probe_profile[:24]} event={str(row.get('showAndSellId'))}"
                     f" {row.get('startAt')} -> {row.get('endAt')} status={row.get('status')}",
                     file=sys.stderr,
                 )
-        raise
+        raise last_conflict
     progress["signup"] = {"slotId": str(progress["slots"][0]["slotId"]), "status": str(signup.get("status") or "")}
 
     # The wave-4/5 authorized board: the ladder event sits nine days out (SCHEDULED for the whole
