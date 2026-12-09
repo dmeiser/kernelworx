@@ -27,11 +27,14 @@ Persona map (smoke plan §2.1, the same identities :mod:`tests.e2e.show_sell_sta
   whose ids are the cross-tenant material for ``AUTH-U-05``.
 
 What is deliberately NOT run here, and is named as ``NOT_RUN`` in the record rather than passed:
-the ``AUTH-U-03`` Global-ADMIN shape (no fixture identity holds a global application ADMIN), the
-Profile-persona ``AUTH-P`` suite (leaf 6.3.2 — it needs a fifth API-only lane identity for Taylor),
-and the wave-4/5 sale/finalization mutations under ``AUTH-U`` (their slice state is built by the
-6.3.3/6.3.4 lanes).  A ``NOT_RUN`` row blocks the lane's exit code from claiming the leaf; it can
-never read as a pass.
+the ``AUTH-U-03`` Global-ADMIN shape (no fixture identity holds a global application ADMIN —
+Amendment A: the identity is owner-supplied, no lane mints grants) and the Profile-persona
+``AUTH-P`` suite (leaf 6.3.2 — it runs as its own lane, ``--lane authp``).  The wave-4/5 sale,
+finalization, We Owe, and payment-method QR surfaces ARE run: denial probes for every ungranted
+caller shape, and the authorized half — a real sale, the QR upload round trip through S3, work
+confirmation, the approval, and the reopen/re-approval pair — after the probe phases, on the
+lane's own live board.  A ``NOT_RUN`` row blocks the lane's exit code from claiming the leaf; it
+can never read as a pass.
 
 Run:
 
@@ -47,8 +50,10 @@ bundle when ``TEST_USER_POOL_CLIENT_ID`` is not set, the same public read the ru
 from __future__ import annotations
 
 import argparse
+import base64
 import contextlib
 import datetime as dt
+import hashlib
 import json
 import os
 import sys
@@ -147,6 +152,52 @@ query Stage6AuthQrUrl($unitId: ID!, $paymentMethodId: ID!) {
   unitPaymentMethodQrDownloadUrl(unitId: $unitId, paymentMethodId: $paymentMethodId) {
     downloadUrl expiresAt
   }
+}
+""".strip(),
+    "requestUnitPaymentMethodQrUpload": """
+mutation Stage6AuthQrUploadRequest($input: RequestUnitPaymentMethodQrUploadInput!) {
+  requestUnitPaymentMethodQrUpload(input: $input) { uploadUrl s3Key fields }
+}
+""".strip(),
+    "confirmUnitPaymentMethodQrUpload": """
+mutation Stage6AuthQrUploadConfirm($input: ConfirmUnitPaymentMethodQrUploadInput!) {
+  confirmUnitPaymentMethodQrUpload(input: $input) { paymentMethodId displayName qrCodeUrl version }
+}
+""".strip(),
+    "deleteUnitPaymentMethodQrCode": """
+mutation Stage6AuthQrDelete($input: DeleteUnitPaymentMethodQrCodeInput!) {
+  deleteUnitPaymentMethodQrCode(input: $input) { paymentMethodId displayName qrCodeUrl version }
+}
+""".strip(),
+    "correctShowAndSellSale": """
+mutation Stage6AuthCorrectSale($input: CorrectShowAndSellSaleInput!) {
+  correctShowAndSellSale(input: $input) {
+    sale { saleId status revision totalCents }
+    eventVersion
+  }
+}
+""".strip(),
+    "voidShowAndSellSale": """
+mutation Stage6AuthVoidSale($input: VoidShowAndSellSaleInput!) {
+  voidShowAndSellSale(input: $input) {
+    sale { saleId status revision totalCents }
+    eventVersion
+  }
+}
+""".strip(),
+    "updateShowAndSellRoundingDraft": """
+mutation Stage6AuthRoundingDraft($input: UpdateShowAndSellRoundingDraftInput!) {
+  updateShowAndSellRoundingDraft(input: $input) { eventVersion unassignedCents }
+}
+""".strip(),
+    "setWeOweReservation": """
+mutation Stage6AuthWeOweReserve($input: SetWeOweReservationInput!) {
+  setWeOweReservation(input: $input) { obligation { weOweId remainingQty version } }
+}
+""".strip(),
+    "fulfillWeOwe": """
+mutation Stage6AuthWeOweFulfill($input: FulfillWeOweInput!) {
+  fulfillWeOwe(input: $input) { obligation { weOweId remainingQty version } }
 }
 """.strip(),
     "createUnitPaymentMethod": """
@@ -1523,6 +1574,224 @@ def build_probe_specs(ctx: dict[str, Any]) -> list[dict[str, Any]]:
             )
         },
     )
+    # ---- wave 4/5: Show & Sell sales, finalization, We Owe, and the QR upload trio ------------
+    # (the leaf's "every privileged vertical-slice resolver"; a prior round of this card deferred
+    # these until the 6.3.3 fixtures existed - they exist, so they are probed like every other
+    # field). The own-unit arguments name real slice ids or well-formed nonexistent ones
+    # ("SALE#..." - the shipped not-found shape); denial answers before any business validation,
+    # which is what makes a denial probe legal on live state.
+    fake_sale = "SALE#stage6-does-not-exist"
+    fake_weowe = "WEOWE#stage6-does-not-exist"
+    now_iso = dt.datetime.now(dt.timezone.utc).isoformat()
+    m(
+        "createShowAndSellSale",
+        RACE_DOCUMENTS["createShowAndSellSale"],
+        lambda a: {
+            "input": _sale_input(
+                event,
+                now_iso,
+                products[0],
+                1,
+                f"denied {a}",
+                ev_version,
+                stage3.idempotency_key_for("createShowAndSellSale", data_id, f"deny-{a}"),
+            )
+        },
+        lambda a: {
+            "input": _sale_input(
+                str(outsider["showAndSellId"]),
+                now_iso,
+                products[0],
+                1,
+                f"cross denied {a}",
+                ev_version,
+                stage3.idempotency_key_for("createShowAndSellSale", data_id, f"cross-deny-{a}"),
+            )
+        },
+    )
+    m(
+        "correctShowAndSellSale",
+        DOCUMENTS["correctShowAndSellSale"],
+        lambda a: {
+            "input": {
+                "showAndSellId": event,
+                "saleId": fake_sale,
+                "saleVersion": 1,
+                "version": {"expectedVersion": ev_version},
+                "buyerName": f"denied {a}",
+                "lineItems": [{"productId": products[0], "immediateQty": 1, "weOweQty": 0}],
+                "paymentMethodCode": "CASH",
+                "reason": "AUTH denial probe",
+                "idempotency": {
+                    "idempotencyKey": stage3.idempotency_key_for("correctShowAndSellSale", data_id, f"deny-{a}")
+                },
+            }
+        },
+    )
+    m(
+        "voidShowAndSellSale",
+        DOCUMENTS["voidShowAndSellSale"],
+        lambda a: {
+            "input": {
+                "showAndSellId": event,
+                "saleId": fake_sale,
+                "saleVersion": 1,
+                "version": {"expectedVersion": ev_version},
+                "reason": "AUTH denial probe",
+                "idempotency": {
+                    "idempotencyKey": stage3.idempotency_key_for("voidShowAndSellSale", data_id, f"deny-{a}")
+                },
+            }
+        },
+    )
+    m(
+        "updateShowAndSellRoundingDraft",
+        DOCUMENTS["updateShowAndSellRoundingDraft"],
+        lambda a: {
+            "input": {
+                "showAndSellId": event,
+                "assignments": [],
+                "version": {"expectedVersion": ev_version},
+                "idempotency": {
+                    "idempotencyKey": stage3.idempotency_key_for("updateShowAndSellRoundingDraft", data_id, f"deny-{a}")
+                },
+            }
+        },
+    )
+    m(
+        "finalizeShowAndSell",
+        RACE_DOCUMENTS["finalizeShowAndSell"],
+        lambda a: {
+            "input": _finalize_input(
+                event,
+                [],
+                0,
+                ev_version,
+                stage3.idempotency_key_for("finalizeShowAndSell", data_id, f"deny-{a}"),
+            )
+        },
+        lambda a: {
+            "input": _finalize_input(
+                str(outsider["showAndSellId"]),
+                [],
+                0,
+                ev_version,
+                stage3.idempotency_key_for("finalizeShowAndSell", data_id, f"cross-deny-{a}"),
+            )
+        },
+    )
+    m(
+        "reopenShowAndSell",
+        RACE_DOCUMENTS["reopenShowAndSell"],
+        lambda a: {
+            "input": {
+                "showAndSellId": event,
+                "reason": f"denied {a}",
+                "version": {"expectedVersion": ev_version},
+                "idempotency": {
+                    "idempotencyKey": stage3.idempotency_key_for("reopenShowAndSell", data_id, f"deny-{a}")
+                },
+            }
+        },
+        lambda a: {
+            "input": {
+                "showAndSellId": str(outsider["showAndSellId"]),
+                "reason": f"cross denied {a}",
+                "version": {"expectedVersion": ev_version},
+                "idempotency": {
+                    "idempotencyKey": stage3.idempotency_key_for("reopenShowAndSell", data_id, f"cross-deny-{a}")
+                },
+            }
+        },
+    )
+    m(
+        "setWeOweReservation",
+        DOCUMENTS["setWeOweReservation"],
+        lambda a: {
+            "input": {
+                "weOweId": fake_weowe,
+                "targetReservedQty": 1,
+                "version": {"expectedVersion": 1},
+                "idempotency": {
+                    "idempotencyKey": stage3.idempotency_key_for("setWeOweReservation", data_id, f"deny-{a}")
+                },
+            }
+        },
+    )
+    m(
+        "fulfillWeOwe",
+        DOCUMENTS["fulfillWeOwe"],
+        lambda a: {
+            "input": {
+                "weOweId": fake_weowe,
+                "quantity": 1,
+                "source": "KERNEL_STOCK",
+                "version": {"expectedVersion": 1},
+                "idempotency": {"idempotencyKey": stage3.idempotency_key_for("fulfillWeOwe", data_id, f"deny-{a}")},
+            }
+        },
+    )
+    m(
+        "requestUnitPaymentMethodQrUpload",
+        DOCUMENTS["requestUnitPaymentMethodQrUpload"],
+        lambda a: {
+            "input": {
+                "unitId": unit,
+                "paymentMethodId": str(ctx["paymentMethodId"]),
+                "contentType": "image/png",
+                "sha256": "0" * 64,
+                "idempotency": {
+                    "idempotencyKey": stage3.idempotency_key_for(
+                        "requestUnitPaymentMethodQrUpload", data_id, f"deny-{a}"
+                    )
+                },
+            }
+        },
+        lambda a: {
+            "input": {
+                "unitId": str(outsider["unitId"]),
+                "paymentMethodId": str(ctx["paymentMethodId"]),
+                "contentType": "image/png",
+                "sha256": "0" * 64,
+                "idempotency": {
+                    "idempotencyKey": stage3.idempotency_key_for(
+                        "requestUnitPaymentMethodQrUpload", data_id, f"cross-deny-{a}"
+                    )
+                },
+            }
+        },
+    )
+    m(
+        "confirmUnitPaymentMethodQrUpload",
+        DOCUMENTS["confirmUnitPaymentMethodQrUpload"],
+        lambda a: {
+            "input": {
+                "unitId": unit,
+                "paymentMethodId": str(ctx["paymentMethodId"]),
+                "s3Key": f"unit-payment-qr/{unit}/stage6-does-not-exist",
+                "version": {"expectedVersion": 1},
+                "idempotency": {
+                    "idempotencyKey": stage3.idempotency_key_for(
+                        "confirmUnitPaymentMethodQrUpload", data_id, f"deny-{a}"
+                    )
+                },
+            }
+        },
+    )
+    m(
+        "deleteUnitPaymentMethodQrCode",
+        DOCUMENTS["deleteUnitPaymentMethodQrCode"],
+        lambda a: {
+            "input": {
+                "unitId": unit,
+                "paymentMethodId": str(ctx["paymentMethodId"]),
+                "version": {"expectedVersion": 1},
+                "idempotency": {
+                    "idempotencyKey": stage3.idempotency_key_for("deleteUnitPaymentMethodQrCode", data_id, f"deny-{a}")
+                },
+            }
+        },
+    )
     m(
         "createUnit",
         SETUP_DOCUMENTS["createUnit"],
@@ -1905,6 +2174,264 @@ def run_auth_lane(app: str, evidence: Path, keep: bool) -> dict[str, Any]:
         rows.append(run_probe(spec, "casey", tokens, api_key))
     rows.append(_invariant_row("phase B (revoked-grant Casey denials)", before_c, snapshot(tokens["alex"], ctx)))
 
+    # ---- AUTH-U-01 authorized wave 4/5: the sale, the QR trio, work, and the approval ---------
+    # Every denial above answers before business validation; this block is the other half of the
+    # leaf - the granted caller CAN invoke each field, on the lane's own live board. The ladder
+    # event opened when the lane built it (startAt at build time), so it is a legal sale board
+    # now; work confirmation takes the lane's one ACTIVE signup; the approval closes the event
+    # through the same state-aware close step the race teardown proved, and the reopen/re-approval
+    # pair exercises finalize's second spelling (re-approving a REOPENED event).
+    alex = tokens["alex"]
+    data_id = str(ctx["dataId"])
+    event = str(ctx["showAndSellId"])
+    pm_id = str(ctx["paymentMethodId"])
+
+    def auth_row(acceptance: str, field: str, actor: str, observed: str, passed: bool, detail: str = "") -> None:
+        rows.append(
+            {
+                "acceptance": acceptance,
+                "field": field,
+                "actor": actor,
+                "expected": "answer",
+                "observed": observed,
+                "pass": passed,
+                "detail": detail[:400],
+            }
+        )
+
+    sale_body = api.gql(
+        alex,
+        RACE_DOCUMENTS["createShowAndSellSale"],
+        {
+            "input": _sale_input(
+                event,
+                dt.datetime.now(dt.timezone.utc).isoformat(),
+                str(ctx["products"][0]),
+                1,
+                "Wave 4/5 authorized probe",
+                _event_version(alex, event),
+                stage3.idempotency_key_for("createShowAndSellSale", data_id, "wave45-authorized"),
+            )
+        },
+    )["createShowAndSellSale"]
+    ctx["laneSale"] = {
+        "saleId": str(sale_body["sale"]["saleId"]),
+        "revision": int(sale_body["sale"].get("revision") or 1),
+    }
+    auth_row(
+        "AUTH-U-01",
+        "createShowAndSellSale (authorized)",
+        "alex",
+        "answer",
+        str(sale_body["sale"]["status"]) == "ACTIVE" and int(sale_body["sale"]["totalCents"]) > 0,
+        f"saleId {ctx['laneSale']['saleId']} totalCents {sale_body['sale']['totalCents']} status {sale_body['sale']['status']}",
+    )
+
+    # The QR upload trio against a real object: request a presigned post, put a tiny PNG through
+    # it, confirm, read the download URL back, delete. The download read is the AUTH-U-01 half of
+    # the unitPaymentMethodQrDownloadUrl field the denial matrix probes.
+    tiny_png = base64.b64decode(
+        "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg=="
+    )
+    digest = hashlib.sha256(tiny_png).hexdigest()
+    upload = api.gql(
+        alex,
+        DOCUMENTS["requestUnitPaymentMethodQrUpload"],
+        {
+            "input": {
+                "unitId": str(ctx["unitId"]),
+                "paymentMethodId": pm_id,
+                "contentType": "image/png",
+                "sha256": digest,
+                "idempotency": {
+                    "idempotencyKey": stage3.idempotency_key_for(
+                        "requestUnitPaymentMethodQrUpload", data_id, "wave45-authorized"
+                    )
+                },
+            }
+        },
+    )["requestUnitPaymentMethodQrUpload"]
+    boundary = "stage6wave45"
+    # The presigned POST hands back its own form fields (key, policy, signature - the S3 contract
+    # requires them, in order, before the file part); AWSJSON spells them as a JSON string.
+    upload_fields = (
+        json.loads(upload["fields"]) if isinstance(upload.get("fields"), str) else dict(upload.get("fields") or {})
+    )
+    parts = [
+        b"--"
+        + boundary.encode()
+        + b'\r\nContent-Disposition: form-data; name="'
+        + name.encode()
+        + b'"\r\n\r\n'
+        + str(value).encode()
+        + b"\r\n"
+        for name, value in upload_fields.items()
+    ]
+    parts.append(
+        b"--"
+        + boundary.encode()
+        + b'\r\nContent-Disposition: form-data; name="file"\r\nContent-Type: image/png\r\n\r\n'
+        + tiny_png
+        + b"\r\n"
+    )
+    parts.append(b"--" + boundary.encode() + b"--\r\n")
+    form = b"".join(parts)
+    upload_request = urllib.request.Request(
+        upload["uploadUrl"],
+        data=form,
+        headers={"Content-Type": f"multipart/form-data; boundary={boundary}"},
+        method="POST",
+    )
+    with urllib.request.urlopen(upload_request, timeout=60) as put_response:
+        put_status = put_response.status
+    pm_version = next(
+        int(row["version"])
+        for row in api.gql(
+            alex, DOCUMENTS["unitPaymentMethods"], {"unitId": str(ctx["unitId"]), "includeInactive": True}
+        )["unitPaymentMethods"]["items"]
+        if str(row["paymentMethodId"]) == pm_id
+    )
+    confirmed = api.gql(
+        alex,
+        DOCUMENTS["confirmUnitPaymentMethodQrUpload"],
+        {
+            "input": {
+                "unitId": str(ctx["unitId"]),
+                "paymentMethodId": pm_id,
+                "s3Key": upload["s3Key"],
+                "version": {"expectedVersion": pm_version},
+                "idempotency": {
+                    "idempotencyKey": stage3.idempotency_key_for(
+                        "confirmUnitPaymentMethodQrUpload", data_id, "wave45-authorized"
+                    )
+                },
+            }
+        },
+    )["confirmUnitPaymentMethodQrUpload"]
+    qr_read = api.gql(
+        alex, DOCUMENTS["unitPaymentMethodQrDownloadUrl"], {"unitId": str(ctx["unitId"]), "paymentMethodId": pm_id}
+    )["unitPaymentMethodQrDownloadUrl"]
+    auth_row(
+        "AUTH-U-01",
+        "requestUnitPaymentMethodQrUpload/confirmUnitPaymentMethodQrUpload/unitPaymentMethodQrDownloadUrl (authorized round trip)",
+        "alex",
+        "answer",
+        200 <= put_status < 300 and bool(confirmed.get("qrCodeUrl")) and bool(qr_read.get("downloadUrl")),
+        f"put HTTP {put_status}; s3Key {upload['s3Key'][:60]}; downloadUrl present {bool(qr_read.get('downloadUrl'))}",
+    )
+    deleted = api.gql(
+        alex,
+        DOCUMENTS["deleteUnitPaymentMethodQrCode"],
+        {
+            "input": {
+                "unitId": str(ctx["unitId"]),
+                "paymentMethodId": pm_id,
+                "version": {"expectedVersion": int(confirmed["version"])},
+                "idempotency": {
+                    "idempotencyKey": stage3.idempotency_key_for(
+                        "deleteUnitPaymentMethodQrCode", data_id, "wave45-authorized"
+                    )
+                },
+            }
+        },
+    )["deleteUnitPaymentMethodQrCode"]
+    auth_row(
+        "AUTH-U-01",
+        "deleteUnitPaymentMethodQrCode (authorized)",
+        "alex",
+        "answer",
+        not deleted.get("qrCodeUrl"),
+        "qrCodeUrl null after delete",
+    )
+
+    signup_row = next(
+        row
+        for row in api.gql(
+            alex, stage3.STAGE_THREE_DOCUMENTS["showAndSellSignups"], {"showAndSellId": event, "page": {"limit": 10}}
+        )["showAndSellSignups"]["items"]
+        if str(row.get("status")) == "ACTIVE"
+    )
+    work = api.gql(
+        alex,
+        stage3.STAGE_THREE_DOCUMENTS["confirmShowAndSellWork"],
+        {
+            "input": stage3.confirm_work_input(
+                event,
+                _event_version(alex, event),
+                [(str(signup_row["slotId"]), str(signup_row["profileId"]), 45)],
+                idempotency_key=stage3.idempotency_key_for("confirmShowAndSellWork", data_id, "wave45-authorized"),
+            )
+        },
+    )["confirmShowAndSellWork"]
+    auth_row(
+        "AUTH-U-01",
+        "confirmShowAndSellWork (authorized, open lane event)",
+        "alex",
+        "answer",
+        True,
+        str(work)[:200],
+    )
+    cancelled_signup = api.gql(
+        alex,
+        stage3.STAGE_THREE_DOCUMENTS["cancelShowAndSellSignup"],
+        {
+            "input": stage3.cancel_signup_input(
+                event,
+                str(signup_row["slotId"]),
+                str(signup_row["profileId"]),
+                int(signup_row["signupVersion"]),
+                idempotency_key=stage3.idempotency_key_for("cancelShowAndSellSignup", data_id, "wave45-close"),
+            )
+        },
+    )["cancelShowAndSellSignup"]
+    auth_row(
+        "AUTH-U-01",
+        "cancelShowAndSellSignup (authorized, approval precondition)",
+        "alex",
+        "answer",
+        str(cancelled_signup.get("status") or "") in ("CANCELLED", "cancelled"),
+        f"status {cancelled_signup.get('status')}",
+    )
+
+    close_once = _close_event_step(alex, event, data_id, "wave45")
+    auth_row(
+        "AUTH-U-01",
+        "finalizeShowAndSell (authorized)",
+        "alex",
+        close_once,
+        close_once.startswith("finalized"),
+        close_once,
+    )
+    reopened = api.gql(
+        alex,
+        RACE_DOCUMENTS["reopenShowAndSell"],
+        {
+            "input": {
+                "showAndSellId": event,
+                "reason": "WORK-190 auth lane: wave-4/5 approval is fixture material, not a live approval",
+                "version": {"expectedVersion": _event_version(alex, event)},
+                **_key(stage3.idempotency_key_for("reopenShowAndSell", data_id, "wave45-reopen")),
+            }
+        },
+    )["reopenShowAndSell"]
+    auth_row(
+        "AUTH-U-01",
+        "reopenShowAndSell (authorized)",
+        "alex",
+        "answer",
+        str(reopened["status"]) == "REOPENED",
+        f"status {reopened['status']}",
+    )
+    close_twice = _close_event_step(alex, event, data_id, "wave45-reapprove")
+    auth_row(
+        "AUTH-U-01",
+        "finalizeShowAndSell (authorized re-approval of the reopened event)",
+        "alex",
+        close_twice,
+        close_twice.startswith("finalized") or close_twice.startswith("already"),
+        close_twice,
+    )
+
     record: dict[str, Any] = {
         "lane": "stage6-security/auth",
         "app": app,
@@ -2188,11 +2715,8 @@ API_IDENTITY_ENV = ("TEST_QA_SHOW_SELL_API_EMAIL", "TEST_QA_SHOW_SELL_API_PASSWO
 #: as a pass. The global-ADMIN row needs an identity the fixture tool does not mint (an owner
 #: decision, raised on the card); the rest ride the 6.3.3/6.3.4 fixture work on this card.
 RECORD_NOT_RUN_BASE = (
-    "AUTH-U-03 Global-ADMIN shape (no fixture identity holds a global application ADMIN)",
-    "race matrix and idempotency retries (leaves 6.3.3/6.3.4)",
-    "wave-4/5 sale/finalization mutations under AUTH-U (their slice state is built by 6.3.3)",
-    "payment-method QR upload trio probes (needs an S3 fixture; same next order as the sale surface)",
-    "confirmShowAndSellWork AUTH-U-01 authorized answer (needs an ENDED event; built by the 6.3.3 lane)",
+    "AUTH-U-03 Global-ADMIN shape (no fixture identity holds a global application ADMIN; owner decision, "
+    "Amendment A: the identity is supplied by the owner, no lane mints grants)",
 )
 
 #: Fields a participant-facing projection must never answer (§2.2 AUTH-P-04 of the GraphQL E2E
@@ -3466,20 +3990,30 @@ def _race_probes(
         r8b_rounds.append(
             f"retry: revoke={','.join(_codes(bodies_r8b[0])) or 'W'} redeem={','.join(_codes(bodies_r8b[1])) or 'W'}"
         )
-    admins_final = api.gql(casey, DOCUMENTS["unitAdmins"], {"unitId": scratch_unit})["unitAdmins"]["items"]
-    admins_final_ids = sorted(str(row["accountId"]) for row in admins_final)
     riley_grant = str((_winner_data(bodies_r8b[1]).get("redeemUnitInvite") or {}).get("accountId") or "")
     revoke_accepted = _won(bodies_r8b[0])
     revoke_refused = "CONFLICT" in _codes(bodies_r8b[0])
+    # the read-back is taken by a caller the outcome leaves holding a grant: unitAdmins requires an
+    # active grant for the reader (unit_operations.py:1206), and the accepted branch has just
+    # revoked casey's - riley, the redemption winner, is the witness there.
+    r8b_reader = riley if revoke_accepted else casey
+    admins_final = api.gql(r8b_reader, DOCUMENTS["unitAdmins"], {"unitId": scratch_unit})["unitAdmins"]["items"]
+    admins_final_ids = sorted(str(row["accountId"]) for row in admins_final)
     # The two legal orders, each with its read-back: redemption first means the revoke was no longer
     # the last grant and landed; revoke-first means the last-grant CONFLICT stands and the grant row
     # survived the racing call untouched.
     if revoke_accepted:
         r8b_ok = admins_final_ids == sorted({riley_grant}) and bool(riley_grant)
-        r8b_detail = f"revoke accepted; admins={admins_final_ids}: redemption landed first, the revoke followed it"
+        r8b_detail = (
+            f"revoke accepted; admins read by the surviving grant (riley)={admins_final_ids}: "
+            "redemption landed first, the revoke followed it, the grant set is exactly riley's"
+        )
     elif revoke_refused:
         r8b_ok = admins_final_ids == sorted({scratch_last, riley_grant}) and bool(riley_grant)
-        r8b_detail = f"revoke CONFLICTed as the last grant; admins={admins_final_ids}: the grant survived the race"
+        r8b_detail = (
+            f"revoke CONFLICTed as the last grant; admins read by casey={admins_final_ids}: "
+            "the grant survived the race, the grant set is exactly casey+riley"
+        )
     else:
         r8b_ok, r8b_detail = False, f"revoke never reached a terminal answer: {' | '.join(r8b_rounds)}"
     verdict(
@@ -3916,7 +4450,8 @@ def _race_probes(
         # w190sec-1209210515-df84: the released board answered remainingQty 0 where the model said 1).
         and int(allocation_late["soldQty"]) == int(allocation_pre_late["soldQty"])
         and int(allocation_late["remainingQty"]) == int(allocation_pre_late["remainingQty"]),
-        f"soldQty {allocation_late['soldQty']} against allocatedQty {allocation_late['allocatedQty']} (the sale changed nothing)",
+        f"soldQty {allocation_pre_late['soldQty']}->{allocation_late['soldQty']}, remainingQty "
+        f"{allocation_pre_late['remainingQty']}->{allocation_late['remainingQty']} (the sale changed nothing)",
     )
     if str(finalized["status"]) == "FINALIZED":
         reopened = api.gql(
@@ -4333,14 +4868,13 @@ def _idemp_probes(
     admins_after_consumed = api.gql(alex, DOCUMENTS["unitAdmins"], {"unitId": ctx["unitId"]})["unitAdmins"]["items"]
     verdict(
         "redeemUnitInvite consumed code under a fresh key (no cross-scope replay)",
-        "the first grant is not replayed from a key cache: a consumed invite answers for its own scope, and no admin appears",
-        f"codes={','.join(_codes(consumed_replay)) or 'W'}; admins {len(admins_after)}->{len(admins_after_consumed)}",
-        len(admins_after) == len(admins_after_consumed)
-        and (
-            bool(_codes(consumed_replay))
-            or str((_winner_data(consumed_replay).get("redeemUnitInvite") or {}).get("accountId") or "")
-            == str(ctx["caseyAccountId"])
-        ),
+        "the shipped consumed-answer: NOT_FOUND for the invite's own scope, no grant in the data, "
+        "and the admin grant SET unchanged (a key cache replaying the original grant is the named regression)",
+        f"codes={','.join(_codes(consumed_replay)) or 'W'}; data grant={(_winner_data(consumed_replay).get('redeemUnitInvite') or {}).get('accountId')!r}; admins {sorted(str(r['accountId']) for r in admins_after)}->{sorted(str(r['accountId']) for r in admins_after_consumed)}",
+        _codes(consumed_replay) == ["NOT_FOUND"]
+        and (_winner_data(consumed_replay).get("redeemUnitInvite") or {}).get("accountId") is None
+        and sorted(str(r["accountId"]) for r in admins_after)
+        == sorted(str(r["accountId"]) for r in admins_after_consumed),
         json.dumps(consumed_replay.get("errors") or consumed_replay.get("data") or {})[:180],
     )
 
