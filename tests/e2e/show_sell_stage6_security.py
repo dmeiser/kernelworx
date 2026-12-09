@@ -881,6 +881,8 @@ def write_slice_rows(
     # sale/approval surface gets its own race-shaped window: it opens minutes after the build and
     # closes inside the probe phases. Sales, work confirmation, and the approval all answer on an
     # ENDED board (only SCHEDULED refuses them), so the probe duration is not on the critical path.
+    if not ctx.get("build_wave"):
+        return
     wave_start = dt.datetime.now(dt.timezone.utc) + dt.timedelta(minutes=2)
     wave_end = wave_start + dt.timedelta(minutes=18)
     wave_created = api.gql(
@@ -2176,6 +2178,7 @@ def run_auth_lane(app: str, evidence: Path, keep: bool) -> dict[str, Any]:
     census_before = census(tokens)
     ctx: dict[str, Any] = {}
     try:
+        ctx["build_wave"] = True
         rows = build_slice(tokens, ctx)
     except Exception:
         # A lane that dies mid-build still owes its rows back: the sweep cannot reach the event
