@@ -875,6 +875,77 @@ def write_slice_rows(
     )["signupScoutForShowAndSellSlot"]
     progress["signup"] = {"slotId": str(progress["slots"][0]["slotId"]), "status": str(signup.get("status") or "")}
 
+    # The wave-4/5 authorized board: the ladder event sits nine days out (SCHEDULED for the whole
+    # run - the ladder's whole point for the denial matrix), so the granted-caller half of the
+    # sale/approval surface gets its own race-shaped window: it opens minutes after the build and
+    # closes inside the probe phases. Sales, work confirmation, and the approval all answer on an
+    # ENDED board (only SCHEDULED refuses them), so the probe duration is not on the critical path.
+    wave_start = dt.datetime.now(dt.timezone.utc) + dt.timedelta(minutes=2)
+    wave_end = wave_start + dt.timedelta(minutes=18)
+    wave_created = api.gql(
+        alex,
+        stage3.STAGE_THREE_DOCUMENTS["createShowAndSell"],
+        {
+            "input": stage3.create_event_input(
+                str(lane["unitCampaignId"]),
+                f"Security wave 4/5 {data_id}",
+                wave_start.isoformat(),
+                wave_end.isoformat(),
+                idempotency_key=key("createShowAndSell", "wave45"),
+            )
+        },
+    )["createShowAndSell"]
+    wave_event = str(wave_created["showAndSellId"])
+    api.gql(
+        alex,
+        stage3.STAGE_THREE_DOCUMENTS["assignShowAndSellInventory"],
+        {
+            "input": stage3.assign_inventory_input(
+                wave_event,
+                [(product, 2) for product in products],
+                _event_version(alex, wave_event),
+                idempotency_key=key("assignShowAndSellInventory", "wave45"),
+            )
+        },
+    )
+    wave_slot = api.gql(
+        alex,
+        stage3.STAGE_THREE_DOCUMENTS["upsertShowAndSellSlot"],
+        {
+            "input": stage3.upsert_slot_input(
+                wave_event,
+                _event_version(alex, wave_event),
+                wave_start.isoformat(),
+                (wave_start + dt.timedelta(hours=1)).isoformat(),
+                2,
+                label="Wave shift",
+                idempotency_key=key("upsertShowAndSellSlot", "wave45"),
+            )
+        },
+    )["upsertShowAndSellSlot"]
+    # The signup is minted while the wave event is SCHEDULED - the shipped pre-registration rule,
+    # the same one the ladder above rides; the scout's slot hours (today) do not overlap the
+    # ladder's (nine days out), so the commitment guard is not engaged.
+    api.gql(
+        morgan,
+        stage3.STAGE_THREE_DOCUMENTS["signupScoutForShowAndSellSlot"],
+        {
+            "input": stage3.signup_input(
+                wave_event,
+                str(wave_slot["slotId"]),
+                str(lane["scoutCampaignId"]),
+                str(lane["profileId"]),
+                idempotency_key=key("signupScoutForShowAndSellSlot", "wave45"),
+            )
+        },
+    )
+    progress["wave"] = {
+        "showAndSellId": wave_event,
+        "slotId": str(wave_slot["slotId"]),
+        "startAt": wave_start.isoformat(),
+        "endAt": wave_end.isoformat(),
+    }
+
 
 def unit_version_of(token: str, unit_id: str) -> int:
     """The Unit's current version, read through the shipped metadata query."""
@@ -2183,7 +2254,7 @@ def run_auth_lane(app: str, evidence: Path, keep: bool) -> dict[str, Any]:
     # pair exercises finalize's second spelling (re-approving a REOPENED event).
     alex = tokens["alex"]
     data_id = str(ctx["dataId"])
-    event = str(ctx["showAndSellId"])
+    event = str(ctx["progress"]["wave"]["showAndSellId"])
     pm_id = str(ctx["paymentMethodId"])
 
     def auth_row(acceptance: str, field: str, actor: str, observed: str, passed: bool, detail: str = "") -> None:
@@ -2714,9 +2785,7 @@ API_IDENTITY_ENV = ("TEST_QA_SHOW_SELL_API_EMAIL", "TEST_QA_SHOW_SELL_API_PASSWO
 #: What the shipped lanes do not yet cover, named in every record so a NOT_RUN can never read
 #: as a pass. The global-ADMIN row needs an identity the fixture tool does not mint (an owner
 #: decision, raised on the card); the rest ride the 6.3.3/6.3.4 fixture work on this card.
-RECORD_NOT_RUN_BASE = (
-    "AUTH-U-03 Global-ADMIN shape (no fixture identity holds a global application ADMIN)",
-)
+RECORD_NOT_RUN_BASE = ("AUTH-U-03 Global-ADMIN shape (no fixture identity holds a global application ADMIN)",)
 
 #: Fields a participant-facing projection must never answer (§2.2 AUTH-P-04 of the GraphQL E2E
 #: descriptions). Asserted against the *raw response bodies* of every participant read the lane
