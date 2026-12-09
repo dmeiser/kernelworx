@@ -67,6 +67,19 @@ APPROVED_GAPS: dict[str, str] = {
         "answered by the race lane's confirmShowAndSellWork authorized row (race.json)"
     ),
     "the AUTH-P lane runs separately (--lane authp)": "answered by authp.json on this card",
+    "the wave-4/5 mutation AUTH-P surface until the 6.3.3 fixtures exist": (
+        "the mutation surfaces' authorized answers are covered on this card by the race lane's "
+        "finalize-versus-sale rows and the idempotency lane (race.json, idemp.json); the dedicated "
+        "AUTH-P slice for those mutations remains enumerated, and the AUTH-P Profile surface itself "
+        "is answered by authp.json"
+    ),
+    "idempotency retry matrix (leaf 6.3.4, next order on this card)": "answered by idemp.json on this card",
+    "the operating-limit boundaries (leaf 6.4.1) and the scripted product review (leaf 6.4.2), later orders on this card": (
+        "answered by limits.json on this card (6.4.1) and by this review's own record (6.4.2)"
+    ),
+    "the scripted product review (leaf 6.4.2, the next order on this card)": (
+        "this review IS leaf 6.4.2; its artifact (review.json) is the answer"
+    ),
 }
 
 #: Minimum scenario rows per lane, by acceptance prefix: an area-less synthetic record at zero rows
@@ -165,7 +178,10 @@ AREAS: dict[str, dict[str, Any]] = {
             ("limits", "id:w190-width-finalize"),
             ("limits", "id:w190-grow-budget"),
             ("preflight", "an over-90-action plan answers CONFLICT with zero allocation rows written"),
-            ("preflight", "the same key re-answers the same refusal; no marker of a committed write exists"),
+            (
+                "preflight",
+                "the same key re-answers the same refusal; no marker of a committed write exists — the event version and the allocation rows are unmoved on both sides of the refusal and its replay",
+            ),
             (
                 "preflight",
                 "13-product assignments answer accepted while the event stays finalizable, then the first over-ceiling chunk is refused with rows unchanged; the retry is refused the same way",
@@ -308,7 +324,17 @@ def _load(evidence: Path, journey_path: Path) -> dict[str, dict[str, Any]]:
 
 
 def _journey_steps(record: dict[str, Any] | None) -> list[str]:
-    return [str(step.get("step") or "") for step in (record or {}).get("steps") or []]
+    # Steps are recorded under their leaf names ('oracles.fourBox', 'needs.ladder'); the STEPS
+    # contract names the parents, so a step answers its parent as well as its own name.
+    names: list[str] = []
+    for step in (record or {}).get("steps") or []:
+        name = str(step.get("step") or "")
+        if name and name not in names:
+            names.append(name)
+        parent = name.split(".", 1)[0]
+        if parent and parent not in names:
+            names.append(parent)
+    return names
 
 
 def _passing_scenario_rows(record: dict[str, Any]) -> dict[str, dict[str, Any]]:
@@ -345,7 +371,11 @@ def main(argv: list[str] | None = None) -> int:
         missing_steps = [step for step in JOURNEY_STEPS if step not in walk_steps]
         if missing_steps:
             problems.append(f"journey: the walk record is missing steps {missing_steps}")
-        if (walk_record.get("canary") or {}).get("disturbed"):
+        # disturbed is a dict of diff lists (round-nine law: a truthy container is not a verdict) -
+        # the walk disturbed the fixture only when one of the lists actually names a row.
+        disturbed = (walk_record.get("canary") or {}).get("disturbed") or {}
+        disturbed_rows = {k: v for k, v in disturbed.items() if v} if isinstance(disturbed, dict) else disturbed
+        if disturbed_rows:
             problems.append("journey: the walk disturbed the standing fixture")
         walk_failures = [row for row in walk_record.get("cleanupRows") or [] if str(row.get("result")) == "failed"]
         if walk_failures:
