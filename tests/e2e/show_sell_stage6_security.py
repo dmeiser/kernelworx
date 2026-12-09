@@ -5986,10 +5986,15 @@ def _limits_probes(
     sales_f_prevoid = api.gql(alex, DOCUMENTS["showAndSellSales"], {"showAndSellId": event_f})["showAndSellSales"][
         "items"
     ]
+    # Both the CASH fixture and the CHECK priority draw total exactly 999,900 (r13 read-back);
+    # the drawer projection separates them - expectedCashCents is the total for CASH and zero for
+    # CHECK.
     priority_sale = next(
         row
         for row in sales_f_prevoid
-        if str(row.get("status")) == "ACTIVE" and int(row.get("totalCents") or 0) != 999900
+        if str(row.get("status")) == "ACTIVE"
+        and int(row.get("totalCents") or 0) == 999900
+        and int(row.get("expectedCashCents") or 0) == 0
     )
     void_sale("priority-draw", priority_sale)
     view_f = api.gql(alex, stage3.STAGE_THREE_DOCUMENTS["showAndSell"], {"showAndSellId": event_f})["showAndSell"]
