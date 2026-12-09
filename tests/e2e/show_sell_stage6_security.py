@@ -989,19 +989,42 @@ def write_slice_rows(
     # Show & Sell place of its own.
     if not ctx.get("membership2"):
         raise AssertionError("the Blake fixture is absent: the wave-4/5 board needs a Scout with no standing place")
-    api.gql(
-        morgan,
-        stage3.STAGE_THREE_DOCUMENTS["signupScoutForShowAndSellSlot"],
-        {
-            "input": stage3.signup_input(
-                wave_event,
-                str(wave_slot["slotId"]),
-                str(ctx["membership2"]["scoutCampaignId"]),
-                str(ctx["membership2"]["profileId"]),
-                idempotency_key=key("signupScoutForShowAndSellSlot", "wave45"),
-            )
-        },
-    )
+    try:
+        api.gql(
+            morgan,
+            stage3.STAGE_THREE_DOCUMENTS["signupScoutForShowAndSellSlot"],
+            {
+                "input": stage3.signup_input(
+                    wave_event,
+                    str(wave_slot["slotId"]),
+                    str(ctx["membership2"]["scoutCampaignId"]),
+                    str(ctx["membership2"]["profileId"]),
+                    idempotency_key=key("signupScoutForShowAndSellSlot", "wave45"),
+                )
+            },
+        )
+    except api.GraphQLError as exc:
+        # name the blocker exactly: every Scout place the guard could be looking at, with the
+        # wave's own slot hours, before the lane dies on it.
+        print(
+            "[stage6-security:auth] wave signup CONFLICT; wave slot "
+            f"{wave_start.isoformat()} -> {(wave_start + dt.timedelta(hours=1)).isoformat()}",
+            file=sys.stderr,
+        )
+        for probe_profile in sorted(scout_ids - {""}):
+            listed = api.gql(
+                morgan,
+                stage3.STAGE_THREE_DOCUMENTS["myScoutCommitments"],
+                {"profileId": probe_profile, "page": {"limit": 50}},
+            )["myScoutCommitments"]["items"]
+            for row in listed:
+                print(
+                    "[stage6-security:auth]   place:"
+                    f" profile={probe_profile[:24]} event={str(row.get('showAndSellId'))[:12]}"
+                    f" {row.get('startAt')} -> {row.get('endAt')} status={row.get('status')}",
+                    file=sys.stderr,
+                )
+        raise
     progress["wave"] = {
         "showAndSellId": wave_event,
         "slotId": str(wave_slot["slotId"]),
