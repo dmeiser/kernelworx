@@ -6067,13 +6067,16 @@ def _limits_probes(
             )
         },
     )
+    # Seventeen allocations: the assignment-time finalization preflight refuses boards whose plan
+    # passes 90 actions, so this board stays inside what the shipped guard (and its own approval)
+    # can carry - 16 in one batch plus a 17th, mirroring the 16-product batch shape.
     api.gql(
         alex,
         stage3.STAGE_THREE_DOCUMENTS["assignShowAndSellInventory"],
         {
             "input": stage3.assign_inventory_input(
                 event_w2,
-                [(pid, 3) for pid in probe_ids[12:]] + [(pid, 2) for pid in overflow_ids] + [(p_red, 1)],
+                [(probe_ids[12], 3)],
                 _event_version(alex, event_w2),
                 idempotency_key=key_of("assignShowAndSellInventory", "limits-assign-w2b"),
             )
@@ -6109,9 +6112,9 @@ def _limits_probes(
             )
         },
     )
-    # Lines cycle across the 25 products whose w2 allocation carries duplicates (p_red is excluded:
-    # its one allocated unit belongs to the reduction fixture's accounting).
-    w2_sale_ids = [p_a, p_b, p_bnd, p_pri] + probe_ids + overflow_ids
+    # Lines cycle across the 17 allocated products (probe_ids[13] may stand on the width board's
+    # disjoint plan, and p_red belongs to the reduction fixture's accounting - both excluded).
+    w2_sale_ids = [p_a, p_b, p_bnd, p_pri] + probe_ids[:13]
 
     def w2_lines(count: int, mixed: bool) -> list[dict[str, Any]]:
         lines = [
@@ -6152,7 +6155,7 @@ def _limits_probes(
         )
 
     _wait_until(w2_start + dt.timedelta(seconds=20))
-    ladder = [16, 20, 24, 25, 30, 40, 50]
+    ladder = [16, 17, 20, 25, 30, 34]
     largest_accepted = 0
     largest_sale: dict[str, Any] = {}
     refused_width: dict[str, Any] = {}
