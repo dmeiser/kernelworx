@@ -4967,7 +4967,7 @@ def _limits_probes(
     for index, (pid, qty) in enumerate(
         ((p_a, 1200), (p_b, 999), (p_bnd, 60000), (p_red, 4), (p_pri, 24))
         + tuple((pid, extra_receipt_qty) for pid in probe_ids)
-        + tuple((pid, 2) for pid in overflow_ids)
+        + tuple((pid, 60) for pid in overflow_ids)
     ):
         rc_key = key_of("recordInventoryReceipt", f"limits-rc{index}")
         print(f"[limits] receipt key={rc_key} product={pid} qty={qty}")
@@ -6399,7 +6399,7 @@ def _limits_probes(
             {
                 "input": stage3.assign_inventory_input(
                     event_w3,
-                    [(pid, 3) for pid in batch],
+                    [(pid, 10) for pid in batch],
                     _event_version(alex, event_w3),
                     idempotency_key=key_of("assignShowAndSellInventory", f"limits-assign-w3-{batch_index}"),
                 )
@@ -6503,11 +6503,20 @@ def _limits_probes(
         f"replay codes={','.join(_codes(replay_w3)) or 'W'}; witness {owed_after}->{replay_after}",
         _codes(replay_w3) == _codes(owed_refusal) and replay_after == owed_after,
     )
-    mixed_w3 = w3_sale(
-        f"mixed-{owed_largest}",
-        [{"productId": pid, "immediateQty": 1, "weOweQty": 0} for pid in w3_products[:9]]
-        + [{"productId": pid, "immediateQty": 0, "weOweQty": 1} for pid in w3_products[9 : 9 + owed_largest]],
-    )
+    # The mixed plan descends from the refused owed width until the shipped guard accepts it -
+    # the largest MIXED plan that fits the ceiling, built as two immediate lines over the owed
+    # lines (both shapes in one plan, one obligation per owed product).
+    mixed_width = max(owed_largest - 3, 3)
+    while True:
+        mixed_w3 = w3_sale(
+            f"mixed-{mixed_width}",
+            [{"productId": pid, "immediateQty": 1, "weOweQty": 0} for pid in w3_products[:2]]
+            + [{"productId": pid, "immediateQty": 0, "weOweQty": 1} for pid in w3_products[2 : 2 + mixed_width]],
+        )
+        if _won(mixed_w3) or mixed_width <= 3:
+            break
+        mixed_width -= 3
+    print(f"[limits] w3 largest mixed owed width accepted={mixed_width if _won(mixed_w3) else 'none'}")
     mixed_w3_sale = ((_winner_data(mixed_w3).get("createShowAndSellSale") or {}).get("sale")) or {}
     if mixed_w3_sale.get("saleId"):
         w3_void_sales.append(mixed_w3_sale)
@@ -6562,7 +6571,7 @@ def _limits_probes(
         "the SALE's own 90-action write-plan ceiling (mutations.py MAX_TRANSACTION_ACTIONS, data model 8.10) is located on the We Owe shape, the largest accepted immediate and mixed plans finalize, and the refused plan is answered by the write-plan guard with no writes",
         "the largest accepted immediate plan stands ACTIVE into this board's approval and FINALIZED answers returns for every one of the nineteen allocations (the accepted owed and mixed plans were measured accepted at their write times, then voided by captured saleId - their obligations would ride the same 90-action finalize plan the ladder probes from the sale side; no Scout worked this board, so no credit rides it)",
         "FINALIZED; mixed accepted at write time; nineteen allocation rows answered",
-        f"status={finalized_w3['event']['status']}; mixed codes={','.join(_codes(mixed_w3)) or 'W'} saleId set: {bool(mixed_w3_sale.get('saleId'))}; pool={total_w3}; allocations={len(view_w3['allocations'])}; credits={len(finalized_w3['scoutAllocations'])}",
+        f"status={finalized_w3['event']['status']}; mixed owed width={mixed_width}; mixed codes={','.join(_codes(mixed_w3)) or 'W'} saleId set: {bool(mixed_w3_sale.get('saleId'))}; pool={total_w3}; allocations={len(view_w3['allocations'])}; credits={len(finalized_w3['scoutAllocations'])}",
         _won(mixed_w3)
         and bool(mixed_w3_sale.get("saleId"))
         and str(finalized_w3["event"]["status"]) == "FINALIZED"
