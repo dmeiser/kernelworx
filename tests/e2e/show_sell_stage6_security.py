@@ -2100,7 +2100,7 @@ def write_markdown(path: Path, record: Mapping[str, Any]) -> None:
         by_acceptance.setdefault(str(row["acceptance"]), []).append(row)
     for acceptance in sorted(by_acceptance):
         rows = by_acceptance[acceptance]
-        failures = [row for row in rows if not row["pass"]]
+        failures = [row for row in rows if row["pass"] is not True]
         lines.append(f"## {acceptance} — {len(rows) - len(failures)}/{len(rows)} pass")
         for row in failures:
             lines.append(
@@ -2151,7 +2151,7 @@ def main(argv: list[str] | None = None) -> int:
 def _report_lane(record: dict[str, Any], name: str) -> int:
     """Print one lane's verdict and map it to an exit code."""
     rows = record["rows"]
-    failures = [row for row in rows if not row["pass"]]
+    failures = [row for row in rows if row["pass"] is not True]
     print(
         f"[stage6-security:{name}] {len(rows) - len(failures)}/{len(rows)} probe rows pass (DATA_ID {record['dataId']})"
     )
@@ -2254,6 +2254,7 @@ def run_authp_lane(app: str, evidence: Path, keep: bool) -> dict[str, Any]:
     def verdict(
         acceptance: str, field: str, actor: str, expected: str, observed: str, ok: bool, detail: str = ""
     ) -> None:
+        ok = ok is True  # round-nine gate: pass is a boolean; a slipped positional never rides on truthiness
         rows.append(
             {
                 "acceptance": acceptance,
@@ -3113,6 +3114,7 @@ def run_race_lane(app: str, evidence: Path, keep: bool) -> dict[str, Any]:
     rows: list[dict[str, Any]] = []
 
     def verdict(race: str, field: str, expected: str, observed: str, ok: bool, detail: str = "") -> None:
+        ok = ok is True  # round-nine gate: pass is a boolean; a slipped positional never rides on truthiness
         rows.append(
             {
                 "acceptance": "RACE-6.3.3",
@@ -4118,6 +4120,7 @@ def run_idemp_lane(app: str, evidence: Path, keep: bool) -> dict[str, Any]:
     rows: list[dict[str, Any]] = []
 
     def verdict(field: str, expected: str, observed: str, ok: bool, detail: str = "") -> None:
+        ok = ok is True  # round-nine gate: pass is a boolean; a slipped positional never rides on truthiness
         rows.append(
             {
                 "acceptance": "IDEM-6.3.4",
@@ -4652,6 +4655,7 @@ def run_limits_lane(app: str, evidence: Path, keep: bool) -> dict[str, Any]:
         detail: str = "",
         row_id: str = "",
     ) -> None:
+        ok = ok is True  # round-nine gate: pass is a boolean; a slipped positional never rides on truthiness
         row: dict[str, Any] = {
             "acceptance": "LIMITS-6.4.1",
             "field": field,
@@ -4991,6 +4995,7 @@ def _limits_probes(
     verdict(
         "16th distinct product batch, all-or-nothing, idempotent replay",
         "the 16-product assignment answers all sixteen or none; never a partial batch",
+        "answered all sixteen; sixteen allocation rows",
         f"answered={_won(assigned)}; allocations={len(alloc_f)}",
         (_won(assigned) and len(alloc_f) == 16) or (not _won(assigned) and len(alloc_f) == 0),
         f"codes={_codes(assigned)}",
@@ -5005,6 +5010,7 @@ def _limits_probes(
     verdict(
         "16th distinct product batch, all-or-nothing, idempotent replay",
         "the same key replays; no new allocation rows",
+        "same answer; the same allocation rows",
         f"allocations={len(alloc_f)} (distinct {distinct_now})",
         _won(replay) == _won(assigned) and len(alloc_f) == len(allocated_ids) and distinct_now == len(allocated_ids),
         f"codes={_codes(replay)}",
@@ -5158,6 +5164,7 @@ def _limits_probes(
     verdict(
         "concurrent over-assignment refused with no stock change",
         "overlapping assignment above sellable stock returns CONFLICT; physical unchanged; no allocation row",
+        "CONFLICT; physical unchanged; no allocation row",
         f"codes={','.join(_codes(over_g)) or 'ACCEPTED'}; physical {positions_before[p_a]['kernelPhysicalQty']}->{positions_after[p_a]['kernelPhysicalQty']}; G rows={len(alloc_g)}",
         (not _won(over_g) and "CONFLICT" in _codes(over_g))
         and positions_before[p_a]["kernelPhysicalQty"] == positions_after[p_a]["kernelPhysicalQty"]
@@ -5206,6 +5213,7 @@ def _limits_probes(
     verdict(
         "largest computed immediate and mixed We Owe sale; exact cash and credit",
         "sale total equals the line-by-line cent computation",
+        "totalCents equals the line-by-line cent computation",
         f"total={sale['sale']['totalCents']} computed={computed}",
         int(sale["sale"]["totalCents"]) == computed,
         f"lines={[(line['immediateQty'], line['weOweQty']) for line in lines]}",
@@ -6086,6 +6094,7 @@ def _limits_probes(
     verdict(
         "every accepted maximal fixture finalizes (returns/work/credit complete)",
         "finalization answers every product's returns, exact cent credit for the worked Scout",
+        "FINALIZED; exactly one credit at the whole live sale pool",
         f"status=FINALIZED; one credit to the worked Scout at the whole live sale pool {total_cents} (the CASH fixture {computed}; every probe CHECK sale - boundary shapes, the changed-content used-key sale, the fresh-key control - stands VOIDED by captured saleId, the shipped path keeping the server-computed pool inside the money bound the approval reads; cash reconciliation counts only the {cash_cents} CASH-cent pool)",
         str(finalized["event"]["status"]) == "FINALIZED"
         and len(credit_rows) == 1
@@ -6352,6 +6361,185 @@ def _limits_probes(
         f"warnings={json.dumps(finalized_w2.get('warnings'))[:120]}",
     )
 
+    # ---- the SALE's own 90-action write-plan ceiling, located on its own board -----------------
+    # The sale handler runs its writes through the capped WritePlan (unit_operations.py executes
+    # the plan; mutations.py re-checks MAX_TRANSACTION_ACTIONS = 90, data model 8.10). Stock caps
+    # the immediate shape (19 products is the whole catalog this board can carry), and repeated
+    # lines share one product's writes - so the plan the SALE path can drive past 90 actions is
+    # the We Owe shape: every owed product stages its obligation row on top of the stock trio.
+    # A dedicated no-work board (w3, no slot, no signup: its own finalization plan stays inside
+    # the assignment guard at 19 allocations) sells owed-only plans across k distinct products
+    # until the shipped guard refuses one naming the ceiling; the largest accepted immediate and
+    # mixed plans then stand ACTIVE into this board's approval.
+    w3_start = f_start + dt.timedelta(minutes=16)
+    w3_end = f_start + dt.timedelta(minutes=18)
+    event_w3 = str(
+        api.gql(
+            alex,
+            stage3.STAGE_THREE_DOCUMENTS["createShowAndSell"],
+            {
+                "input": stage3.create_event_input(
+                    uc2_id,
+                    f"Limits sale-budget {data_id}",
+                    w3_start.isoformat(),
+                    w3_end.isoformat(),
+                    we_owe_enabled=True,
+                    idempotency_key=key_of("createShowAndSell", "limits-w3"),
+                )
+            },
+        )["createShowAndSell"]["showAndSellId"]
+    )
+    ctx["limitsEventW3"] = event_w3
+    w3_products = [p_a, p_b, p_bnd, p_pri] + list(probe_ids) + [overflow_ids[0]]
+    for batch_index, batch in enumerate((w3_products[:16], w3_products[16:])):
+        assign_w3 = api.gql_raw(
+            alex,
+            stage3.STAGE_THREE_DOCUMENTS["assignShowAndSellInventory"],
+            {
+                "input": stage3.assign_inventory_input(
+                    event_w3,
+                    [(pid, 3) for pid in batch],
+                    _event_version(alex, event_w3),
+                    idempotency_key=key_of("assignShowAndSellInventory", f"limits-assign-w3-{batch_index}"),
+                )
+            },
+        )
+        if not _won(assign_w3):
+            raise RuntimeError(f"limits w3 assign refused: {_codes(assign_w3)} {json.dumps(assign_w3)[:400]}")
+
+    def w3_sale(step: str, lines: list[dict[str, Any]]) -> dict[str, Any]:
+        return api.gql_raw(
+            alex,
+            RACE_DOCUMENTS["createShowAndSellSale"],
+            {
+                "input": {
+                    "showAndSellId": event_w3,
+                    "saleAt": (w3_start + dt.timedelta(seconds=30)).isoformat(),
+                    "buyerName": f"Sale budget {step}",
+                    "lineItems": lines,
+                    "paymentMethodCode": "CHECK",
+                    "version": {"expectedVersion": _event_version(alex, event_w3)},
+                    "idempotency": {"idempotencyKey": key_of("createShowAndSellSale", f"limits-w3-{step}")},
+                }
+            },
+        )
+
+    def w3_witness() -> tuple[int, int, int]:
+        return (
+            _event_version(alex, event_w3),
+            len(api.gql(alex, DOCUMENTS["showAndSellSales"], {"showAndSellId": event_w3})["showAndSellSales"]["items"]),
+            len(
+                api.gql(alex, DOCUMENTS["weOweObligations"], {"unitCampaignId": uc2_id, "showAndSellId": event_w3})[
+                    "weOweObligations"
+                ]["items"]
+            ),
+        )
+
+    _wait_until(w3_start + dt.timedelta(seconds=20))
+    # largest immediate: every distinct product, one unit - accepted at the whole-catalog width.
+    imm_max = w3_sale("immediate-19", [{"productId": pid, "immediateQty": 1, "weOweQty": 0} for pid in w3_products])
+    imm_sale = ((_winner_data(imm_max).get("createShowAndSellSale") or {}).get("sale")) or {}
+    verdict(
+        "the SALE's own 90-action write-plan ceiling (mutations.py MAX_TRANSACTION_ACTIONS, data model 8.10) is located on the We Owe shape, the largest accepted immediate and mixed plans finalize, and the refused plan is answered by the write-plan guard with no writes",
+        "the whole-catalog immediate plan (19 distinct products, one line each) is accepted - immediate stock writes group by product and stay inside the plan ceiling at the catalog's full width",
+        "accepted",
+        f"codes={','.join(_codes(imm_max)) or 'W'}; saleId set: {bool(imm_sale.get('saleId'))}",
+        _won(imm_max) and bool(imm_sale.get("saleId")),
+    )
+    owed_largest = 0
+    owed_key = ""
+    owed_refusal: dict[str, Any] = {}
+    owed_before: tuple[int, int, int] = (0, 0, 0)
+    owed_after: tuple[int, int, int] = (0, 0, 0)
+    for k in (5, 10, 14, 16, 17, 18, 19):
+        step = f"owed-{k}"
+        owed_key = key_of("createShowAndSellSale", f"limits-w3-{step}")
+        witness = w3_witness()
+        attempt = w3_sale(step, [{"productId": pid, "immediateQty": 0, "weOweQty": 1} for pid in w3_products[:k]])
+        if _won(attempt):
+            owed_largest = k
+        else:
+            owed_refusal = attempt
+            owed_before = witness
+            owed_after = w3_witness()
+            break
+    owed_messages = " ".join(str(err.get("message") or "") for err in (owed_refusal.get("errors") or []))
+    verdict(
+        "the SALE's own 90-action write-plan ceiling (mutations.py MAX_TRANSACTION_ACTIONS, data model 8.10) is located on the We Owe shape, the largest accepted immediate and mixed plans finalize, and the refused plan is answered by the write-plan guard with no writes",
+        "owed-only plans across k distinct products: the largest accepted k is recorded and the next is refused by the shipped write-plan guard naming the action ceiling (measured: obligations stage per owed product on top of the per-product stock trio); the refusal leaves version, sale count and obligation count unmoved",
+        f"largest accepted owed width: {owed_largest or 'none inside the ladder'}; next refused naming the ceiling; witness unmoved",
+        f"largest accepted k={owed_largest}; first refused k={owed_largest + 1 if owed_refusal else 'none inside the ladder'}; codes={','.join(_codes(owed_refusal)) or 'ACCEPTED-LADDER'}; messages={owed_messages[:200]}; witness {owed_before}->{owed_after}",
+        owed_largest > 0
+        and bool(owed_refusal)
+        and not _won(owed_refusal)
+        and owed_after == owed_before
+        and ("90" in owed_messages or "action" in owed_messages.lower() or "write plan" in owed_messages.lower()),
+    )
+    replay_w3 = api.gql_raw(
+        alex,
+        RACE_DOCUMENTS["createShowAndSellSale"],
+        {
+            "input": {
+                "showAndSellId": event_w3,
+                "saleAt": (w3_start + dt.timedelta(seconds=30)).isoformat(),
+                "buyerName": f"Sale budget owed-{owed_largest + 1}",
+                "lineItems": [
+                    {"productId": pid, "immediateQty": 0, "weOweQty": 1} for pid in w3_products[: owed_largest + 1]
+                ],
+                "paymentMethodCode": "CHECK",
+                "version": {"expectedVersion": _event_version(alex, event_w3)},
+                "idempotency": {"idempotencyKey": owed_key},
+            }
+        },
+    )
+    replay_after = w3_witness()
+    verdict(
+        "the SALE's own 90-action write-plan ceiling (mutations.py MAX_TRANSACTION_ACTIONS, data model 8.10) is located on the We Owe shape, the largest accepted immediate and mixed plans finalize, and the refused plan is answered by the write-plan guard with no writes",
+        "the refused plan re-asked under its own key answers the same refusal, and version, sale count and obligation count stay unmoved across refusal and replay (the write plan commits nothing past the ceiling)",
+        f"same codes={','.join(_codes(owed_refusal))}; witness unmoved",
+        f"replay codes={','.join(_codes(replay_w3)) or 'W'}; witness {owed_after}->{replay_after}",
+        _codes(replay_w3) == _codes(owed_refusal) and replay_after == owed_after,
+    )
+    mixed_w3 = w3_sale(
+        f"mixed-{owed_largest}",
+        [{"productId": pid, "immediateQty": 1, "weOweQty": 0} for pid in w3_products[:9]]
+        + [{"productId": pid, "immediateQty": 0, "weOweQty": 1} for pid in w3_products[9 : 9 + owed_largest]],
+    )
+    mixed_w3_sale = ((_winner_data(mixed_w3).get("createShowAndSellSale") or {}).get("sale")) or {}
+    _wait_until(w3_end + dt.timedelta(seconds=25))
+    view_w3 = api.gql(alex, stage3.STAGE_THREE_DOCUMENTS["showAndSell"], {"showAndSellId": event_w3})["showAndSell"]
+    sales_w3 = api.gql(alex, DOCUMENTS["showAndSellSales"], {"showAndSellId": event_w3})["showAndSellSales"]["items"]
+    active_w3 = [row for row in sales_w3 if str(row.get("status")) == "ACTIVE"]
+    total_w3 = sum(int(row.get("totalCents") or 0) for row in active_w3)
+    cash_w3 = sum(int(row.get("expectedCashCents") or 0) for row in active_w3)
+    finalized_w3 = api.gql(
+        alex,
+        RACE_DOCUMENTS["finalizeShowAndSell"],
+        {
+            "input": _finalize_input(
+                event_w3,
+                [
+                    {"productId": str(a["productId"]), "actualQty": int(a["remainingQty"])}
+                    for a in view_w3["allocations"]
+                ],
+                cash_w3,
+                int(view_w3["version"]),
+                key_of("finalizeShowAndSell", "limits-finalize-w3"),
+            )
+        },
+    )["finalizeShowAndSell"]
+    verdict(
+        "the SALE's own 90-action write-plan ceiling (mutations.py MAX_TRANSACTION_ACTIONS, data model 8.10) is located on the We Owe shape, the largest accepted immediate and mixed plans finalize, and the refused plan is answered by the write-plan guard with no writes",
+        "the largest accepted immediate and mixed plans stand ACTIVE into this board's approval: FINALIZED with returns answered for every one of the nineteen allocations and the We Owe obligations reconciled inside the same approval (no Scout worked this board, so no credit rides it)",
+        "FINALIZED; mixed accepted; nineteen allocation rows answered",
+        f"status={finalized_w3['event']['status']}; mixed codes={','.join(_codes(mixed_w3)) or 'W'} saleId set: {bool(mixed_w3_sale.get('saleId'))}; pool={total_w3}; allocations={len(view_w3['allocations'])}; credits={len(finalized_w3['scoutAllocations'])}",
+        _won(mixed_w3)
+        and bool(mixed_w3_sale.get("saleId"))
+        and str(finalized_w3["event"]["status"]) == "FINALIZED"
+        and len(view_w3["allocations"]) == len(w3_products),
+        f"warnings={json.dumps(finalized_w3.get('warnings'))[:120]}",
+    )
+
 
 def limits_teardown(tokens: Mapping[str, str], ctx: Mapping[str, Any]) -> dict[str, Any]:
     """Take the limits lane back: maximal fixtures cancelled, the extra Unit Campaign and catalog
@@ -6568,6 +6756,7 @@ def run_preflight_lane(app: str, evidence: Path, keep: bool) -> dict[str, Any]:
     rows: list[dict[str, Any]] = []
 
     def verdict(scenario: str, field: str, expected: str, observed: str, ok: bool, detail: str = "") -> None:
+        ok = ok is True  # round-nine gate: pass is a boolean; a slipped positional never rides on truthiness
         rows.append(
             {
                 "acceptance": "PREFLIGHT-6.4.1",

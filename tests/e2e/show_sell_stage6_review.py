@@ -73,7 +73,9 @@ APPROVED_GAPS: dict[str, str] = {
 #: is exactly what the review must refuse, so the expected scenario classes are gated per lane.
 EXPECTED_ROWS: dict[str, dict[str, int]] = {
     "auth": {"AUTH-U": 40, "AUTH-C": 15},
-    "authp": {"AUTHP": 20},
+    "authp": {
+        "AUTH-P": 20
+    },  # the producer stamps acceptance AUTH-P-01; the round-nine review caught the old key matching nothing
     "race": {"R": 8},
     "idemp": {"": 12},
     "limits": {"": 10},
@@ -315,7 +317,7 @@ def _passing_scenario_rows(record: dict[str, Any]) -> dict[str, dict[str, Any]]:
     # key for rows that have never been renamed.
     out: dict[str, dict[str, Any]] = {}
     for row in record["rows"]:
-        if not row.get("pass"):
+        if row.get("pass") is not True:  # a non-boolean pass is a producer bug, never a pass
             continue
         out[str(row["field"])] = row
         if row.get("rowId"):
@@ -374,7 +376,7 @@ def main(argv: list[str] | None = None) -> int:
     for lane, rec in records.items():
         if lane == "journey":
             continue  # the walk record is gated on its own shape above, not on lane rows
-        failed_rows = [row for row in rec["rows"] if not row.get("pass")]
+        failed_rows = [row for row in rec["rows"] if row.get("pass") is not True]
         if failed_rows:
             problems.append(f"{lane}: {len(failed_rows)} row(s) in its record did not pass")
         if not rec.get("cleanup"):
@@ -441,7 +443,7 @@ def main(argv: list[str] | None = None) -> int:
                 "failed": (
                     len([row for row in walk_record.get("cleanupRows") or [] if str(row.get("result")) == "failed"])
                     if lane == "journey"
-                    else sum(1 for r in rec["rows"] if not r.get("pass"))
+                    else sum(1 for r in rec["rows"] if r.get("pass") is not True)
                 ),
                 "canaryDisturbed": (
                     bool((rec.get("canary") or {}).get("disturbed"))
