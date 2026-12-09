@@ -3114,7 +3114,7 @@ def _close_event_step(token: str, event_id: str, data_id: str, key_step: str) ->
             shape_errors.append(f"{shape}: {exc}")
             last_error = exc
     if last_error:
-        raise RuntimeError("finalize close answered neither shape — " + " | ".join(shape_errors))
+        raise RuntimeError("finalize close answered neither shape — " + " | ".join(shape_errors)) from last_error
     raise RuntimeError("finalize close answered neither shape")
 
 
@@ -3909,8 +3909,10 @@ def _race_probes(
             (not _won(late_sale) and bool(_codes(late_sale)))
             or bool(_winner_data(late_sale).get("createShowAndSellSale", {}).get("draftOnly"))
         )
-        and int(allocation_late["soldQty"]) == 2
-        and int(allocation_late["remainingQty"]) == 0,
+        # compared against the state R7 actually left (the sale may have won that race - a branch
+        # R7's own oracle accepts), never a hardcoded 2: the late sale must change nothing.
+        and int(allocation_late["soldQty"]) == sold_after_race
+        and int(allocation_late["remainingQty"]) == int(allocation_late["allocatedQty"]) - sold_after_race,
         f"soldQty {allocation_late['soldQty']} against allocatedQty {allocation_late['allocatedQty']} (the sale changed nothing)",
     )
     if str(finalized["status"]) == "FINALIZED":
