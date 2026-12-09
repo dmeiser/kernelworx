@@ -6436,7 +6436,52 @@ def _limits_probes(
             ),
         )
 
+    # r16 measured the SPLIT-03 rule on this board from the finalize side: a pool with cents
+    # needs confirmed Scout work before the approval can split it - so w3 carries one slot and
+    # one signup (minted while SCHEDULED, as the shipped guard requires), confirmed once live.
+    slot_w3 = str(
+        api.gql(
+            alex,
+            stage3.STAGE_THREE_DOCUMENTS["upsertShowAndSellSlot"],
+            {
+                "input": stage3.upsert_slot_input(
+                    event_w3,
+                    _event_version(alex, event_w3),
+                    w3_start.isoformat(),
+                    w3_end.isoformat(),
+                    5,
+                    label="Sale-budget shift",
+                    idempotency_key=key_of("upsertShowAndSellSlot", "limits-slot-w3"),
+                )
+            },
+        )["upsertShowAndSellSlot"]["slotId"]
+    )
+    api.gql(
+        morgan,
+        stage3.STAGE_THREE_DOCUMENTS["signupScoutForShowAndSellSlot"],
+        {
+            "input": stage3.signup_input(
+                event_w3,
+                slot_w3,
+                str(sc4["campaignId"]),
+                profile1,
+                idempotency_key=key_of("signupScoutForShowAndSellSlot", "limits-signup-w3"),
+            )
+        },
+    )
     _wait_until(w3_start + dt.timedelta(seconds=20))
+    api.gql(
+        alex,
+        stage3.STAGE_THREE_DOCUMENTS["confirmShowAndSellWork"],
+        {
+            "input": stage3.confirm_work_input(
+                event_w3,
+                _event_version(alex, event_w3),
+                [(slot_w3, profile1, 1)],
+                idempotency_key=key_of("confirmShowAndSellWork", "limits-work-w3"),
+            )
+        },
+    )
     # largest immediate: every distinct product, one unit - accepted at the whole-catalog width.
     imm_max = w3_sale("immediate-19", [{"productId": pid, "immediateQty": 1, "weOweQty": 0} for pid in w3_products])
     imm_sale = ((_winner_data(imm_max).get("createShowAndSellSale") or {}).get("sale")) or {}
@@ -6458,6 +6503,7 @@ def _limits_probes(
         owed_key = key_of("createShowAndSellSale", f"limits-w3-{step}")
         witness = w3_witness()
         attempt = w3_sale(step, [{"productId": pid, "immediateQty": 0, "weOweQty": 1} for pid in w3_products[:k]])
+        print(f"[limits] w3 owed k={k} won={_won(attempt)} codes={_codes(attempt) or 'W'}")
         if _won(attempt):
             owed_largest = k
             w3_void_sales.append(((_winner_data(attempt).get("createShowAndSellSale") or {}).get("sale")) or {})
@@ -6569,13 +6615,16 @@ def _limits_probes(
     )["finalizeShowAndSell"]
     verdict(
         "the SALE's own 90-action write-plan ceiling (mutations.py MAX_TRANSACTION_ACTIONS, data model 8.10) is located on the We Owe shape, the largest accepted immediate and mixed plans finalize, and the refused plan is answered by the write-plan guard with no writes",
-        "the largest accepted immediate plan stands ACTIVE into this board's approval and FINALIZED answers returns for every one of the nineteen allocations (the accepted owed and mixed plans were measured accepted at their write times, then voided by captured saleId - their obligations would ride the same 90-action finalize plan the ladder probes from the sale side; no Scout worked this board, so no credit rides it)",
-        "FINALIZED; mixed accepted at write time; nineteen allocation rows answered",
-        f"status={finalized_w3['event']['status']}; mixed owed width={mixed_width}; mixed codes={','.join(_codes(mixed_w3)) or 'W'} saleId set: {bool(mixed_w3_sale.get('saleId'))}; pool={total_w3}; allocations={len(view_w3['allocations'])}; credits={len(finalized_w3['scoutAllocations'])}",
+        "the largest accepted immediate plan stands ACTIVE into this board's approval and FINALIZED answers returns for every one of the nineteen allocations with the worked Scout credited at the live pool (the accepted owed and mixed plans were measured accepted at their write times, then voided by captured saleId - their obligations would ride the same 90-action finalize plan the ladder probes from the sale side; SPLIT-03 was measured from this side too: a pool with cents needs confirmed work before the approval can split it)",
+        "FINALIZED; mixed accepted at write time; nineteen allocation rows answered; one credit at the live pool",
+        f"status={finalized_w3['event']['status']}; mixed owed width={mixed_width}; mixed codes={','.join(_codes(mixed_w3)) or 'W'} saleId set: {bool(mixed_w3_sale.get('saleId'))}; pool={total_w3}; allocations={len(view_w3['allocations'])}; credits={[(c['profileId'], c['amountCents']) for c in finalized_w3['scoutAllocations']]}",
         _won(mixed_w3)
         and bool(mixed_w3_sale.get("saleId"))
         and str(finalized_w3["event"]["status"]) == "FINALIZED"
-        and len(view_w3["allocations"]) == len(w3_products),
+        and len(view_w3["allocations"]) == len(w3_products)
+        and len(finalized_w3["scoutAllocations"]) == 1
+        and str(finalized_w3["scoutAllocations"][0]["profileId"]) == profile1
+        and int(finalized_w3["scoutAllocations"][0]["amountCents"]) == total_w3,
         f"warnings={json.dumps(finalized_w3.get('warnings'))[:120]}",
     )
 
