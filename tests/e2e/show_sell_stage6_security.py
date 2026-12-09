@@ -6675,7 +6675,7 @@ def _limits_probes(
         "the first over-budget request re-asked under its own key answers the same refusal, and version, sale count and obligation count stay unmoved across the replay itself (the walk's accepted width lands between the refusal and this replay, so the replay is bracketed by its own pair; the ladder row already asserts the per-refusal pairs - together they show the guard stages no write past the ceiling, no marker)",
         f"same codes={','.join(_codes(owed_refusal))}; witness unmoved",
         f"replay codes={','.join(_codes(replay_w3)) or 'W'}; replay witness pair {owed_before}->{replay_after}",
-        bool(owed_refusal) and _codes(replay_w3) == _codes(owed_refusal) and replay_after == owed_after,
+        bool(owed_refusal) and _codes(replay_w3) == _codes(owed_refusal) and replay_after == owed_before,
     )
     _wait_until(w3_end + dt.timedelta(seconds=25))
     view_w3 = api.gql(alex, stage3.STAGE_THREE_DOCUMENTS["showAndSell"], {"showAndSellId": event_w3})["showAndSell"]
