@@ -885,10 +885,32 @@ def write_slice_rows(
         return
     wave_start = dt.datetime.now(dt.timezone.utc) + dt.timedelta(minutes=2)
     wave_end = wave_start + dt.timedelta(minutes=18)
+
+    # The overlap guard is an hours-of-the-day rule: an ACTIVE signup row keeps its Scout out of
+    # any later place whose hours touch its own, whatever the calendar date (measured the hard way
+    # at this head: a yesterday-stopped board's unclosed place CONFLICTed today's attempt at the
+    # same hours; the ladder's ungodly 02:00 UTC band is the fleet's standing workaround). So the
+    # wave slides on the 24-hour clock until its hours touch none of the lane Scouts' places.
+    def _minute_of_day(moment: dt.datetime) -> int:
+        return moment.hour * 60 + moment.minute
+
+    def _hours_touch(a_start: int, a_end: int, b_start: int, b_end: int) -> bool:
+        # intervals on a 1440-minute clock; end exclusive, wrap allowed.
+        if a_start <= a_end:
+            spans_a = [(a_start, a_end)]
+        else:
+            spans_a = [(a_start, 1440), (0, a_end)]
+        if b_start <= b_end:
+            spans_b = [(b_start, b_end)]
+        else:
+            spans_b = [(b_start, 1440), (0, b_end)]
+        return any(x0 < y1 and y0 < x1 for x0, x1 in spans_a for y0, y1 in spans_b)
+
     placed = False
-    for _slide in range(6):
+    busy_hours: list[tuple[int, int]] = []
+    for _slide in range(17):
         scout_ids = {str(lane["profileId"]), str((ctx.get("membership2") or {}).get("profileId") or "")}
-        busy_hours: list[tuple[dt.datetime, dt.datetime]] = []
+        busy_hours = []
         for profile_candidate in sorted(scout_ids - {""}):
             commitments = api.gql(
                 morgan,
@@ -900,17 +922,19 @@ def write_slice_rows(
                     continue
                 busy_hours.append(
                     (
-                        dt.datetime.fromisoformat(str(row["startAt"]).replace("Z", "+00:00")),
-                        dt.datetime.fromisoformat(str(row["endAt"]).replace("Z", "+00:00")),
+                        _minute_of_day(dt.datetime.fromisoformat(str(row["startAt"]).replace("Z", "+00:00"))),
+                        _minute_of_day(dt.datetime.fromisoformat(str(row["endAt"]).replace("Z", "+00:00"))),
                     )
                 )
-        if not any(start < wave_end + dt.timedelta(minutes=75) and end > wave_start for start, end in busy_hours):
+        wave_lo = _minute_of_day(wave_start)
+        wave_hi = _minute_of_day(wave_start + dt.timedelta(minutes=75))  # the slot runs past the event end
+        if not any(_hours_touch(wave_lo, wave_hi, lo, hi) for lo, hi in busy_hours):
             placed = True
             break
         wave_start = wave_start + dt.timedelta(minutes=75)
         wave_end = wave_end + dt.timedelta(minutes=75)
     if not placed:
-        raise AssertionError("no clean hour for the wave board inside three hours of standing Scout places")
+        raise AssertionError("no clean 75-minute hour for the wave board on the 24-hour clock of standing Scout places")
     print(
         f"[stage6-security:auth] wave window {wave_start.isoformat()} -> {wave_end.isoformat()}; "
         f"Scout places considered: {len(busy_hours)}",
@@ -2296,6 +2320,12 @@ def run_auth_lane(app: str, evidence: Path, keep: bool) -> dict[str, Any]:
     data_id = str(ctx["dataId"])
     event = str(ctx["progress"]["wave"]["showAndSellId"])
     pm_id = str(ctx["paymentMethodId"])
+    # the slide may have parked the wave hours ahead; the granted half needs the board open
+    _wait_until(
+        dt.datetime.fromisoformat(str(ctx["progress"]["wave"]["startAt"])).replace(tzinfo=dt.timezone.utc)
+        + dt.timedelta(seconds=30),
+        cap=14400.0,
+    )
 
     def auth_row(acceptance: str, field: str, actor: str, observed: str, passed: bool, detail: str = "") -> None:
         rows.append(
