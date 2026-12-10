@@ -1935,89 +1935,62 @@ class Journey:
                 events.open_tab("tab-finalization")
                 if want == "FINALIZED":
                     if not getattr(self, "_forced_warning_done", False):
-                        self._forced_warning_done = True
-                        # The accessibility gate needs a fixture that RENDERS a known warning, not a
-                        # step that might find none: draft the rounding split one cent over its own
-                        # residue (ROUNDING_OVERSUM, the panel names it) while the panel sits open,
-                        # verify the rendered warning is announced through a live region, then clear
-                        # the draft and answer the panel for real.
+                        # The accessibility gate needs a fixture that RENDS a warning, not a step
+                        # that might find none. Approval waits for the clock, so the panel the walk
+                        # opens first on the first not-yet-ended event already renders the shipped
+                        # blockers list (EVENT_NOT_ENDED names the rule on its face) - no writes,
+                        # no fixture churn. Verify the rendered warning is announced through a live
+                        # region and pin the issues panel's polite promise, then name the codes.
                         preview_body = api.gql(
                             self.sessions.token("alex"),
                             _FINALIZATION_PREVIEW_Q,
                             {"showAndSellId": event_id},
                         )["showAndSellFinalizationPreview"]
-                        base_rows = list(preview_body.get("baseAllocations") or [])
-                        if not base_rows:
-                            raise JourneyError(
-                                "the forced-warning fixture needs a confirmed participant share "
-                                f"({event_name}: baseAllocations empty)"
+                        issues_body = list(preview_body.get("issues") or [])
+                        if issues_body:
+                            self._forced_warning_done = True
+                            # re-mount so the panel answers with this preview, not an earlier mount
+                            events.goto_events(self._ids["unit"], self._ids["unit-campaign"])
+                            events.open_event(event_id)
+                            events.open_tab("tab-finalization")
+                            rendered = page.locator("[role='alert']").count() + page.locator("[role='status']").count()
+                            announced = page.locator("[aria-live] [role='alert'], [aria-live] [role='status']").count()
+                            issues_loc = page.get_by_test_id("finalization-issues")
+                            issues_texts = issues_loc.all_inner_texts()
+                            rendered_all = (
+                                issues_texts + page.locator("[role='alert'], [role='status']").all_inner_texts()
                             )
-                        over_cents = int(preview_body.get("unassignedCents") or 0) + 1
-                        api.gql(
-                            self.sessions.token("alex"),
-                            _UPDATE_ROUNDING_DRAFT,
-                            {
-                                "input": {
-                                    "showAndSellId": event_id,
-                                    "assignments": [{"profileId": str(base_rows[0]["profileId"]), "cents": over_cents}],
-                                    "version": {"expectedVersion": int(preview_body["eventVersion"])},
-                                    "idempotency": {"idempotencyKey": self.key("roundingDraft", "oversum-probe")},
-                                }
-                            },
-                        )
-                        # re-mount so the panel refetches the preview over the oversum draft
-                        events.goto_events(self._ids["unit"], self._ids["unit-campaign"])
-                        events.open_event(event_id)
-                        events.open_tab("tab-finalization")
-                        rendered = page.locator("[role='alert']").count() + page.locator("[role='status']").count()
-                        announced = page.locator("[aria-live] [role='alert'], [aria-live] [role='status']").count()
-                        issues_loc = page.get_by_test_id("finalization-issues")
-                        issues_texts = issues_loc.all_inner_texts()
-                        issues_live = issues_loc.get_attribute("aria-live") if issues_loc.count() else None
-                        known = any("rounding draft assigns more cents" in t for t in issues_texts)
-                        if not known:
-                            raise JourneyError(
-                                "the forced oversum draft rendered no named warning: the panel says "
-                                f"{issues_texts + page.locator('[role=alert], [role=status]').all_inner_texts()}"
+                            issues_live = issues_loc.get_attribute("aria-live") if issues_loc.count() else None
+                            named = [
+                                str(issue.get("message") or "")
+                                for issue in issues_body
+                                if any(str(issue.get("message") or "")[:40] in t for t in rendered_all)
+                            ]
+                            if not named:
+                                raise JourneyError(
+                                    "the preview named issues the panel never rendered as a warning: "
+                                    f"preview {[i.get('code') for i in issues_body]} vs panel {rendered_all}"
+                                )
+                            if rendered < 1 or announced != rendered:
+                                raise JourneyError(
+                                    f"the rendered finalization warning is not announced: {rendered} rendered, "
+                                    f"{announced} inside aria-live regions"
+                                )
+                            if issues_live != "polite":
+                                raise JourneyError(
+                                    f"the issues warning renders with aria-live={issues_live!r}, not polite"
+                                )
+                            self.record(
+                                "finalization.guidance",
+                                event=event_name,
+                                phase="forced-warning",
+                                warningsRendered=rendered,
+                                warningsAnnounced=announced,
+                                issuesPanelPresent=True,
+                                issuesAriaLive=issues_live,
+                                knownWarningNamed=",".join(sorted(str(i.get("code")) for i in issues_body)),
+                                warningTexts=[t[:120] for t in issues_texts][:3],
                             )
-                        if rendered < 1 or announced != rendered:
-                            raise JourneyError(
-                                f"the rendered finalization warning is not announced: {rendered} rendered, "
-                                f"{announced} inside aria-live regions"
-                            )
-                        if issues_live != "polite":
-                            raise JourneyError(f"the issues warning renders with aria-live={issues_live!r}, not polite")
-                        self.record(
-                            "finalization.guidance",
-                            event=event_name,
-                            phase="forced-warning",
-                            warningsRendered=rendered,
-                            warningsAnnounced=announced,
-                            issuesPanelPresent=True,
-                            issuesAriaLive=issues_live,
-                            knownWarningNamed="ROUNDING_OVERSUM",
-                            warningTexts=[t[:120] for t in issues_texts][:3],
-                        )
-                        cleared = api.gql(
-                            self.sessions.token("alex"),
-                            _FINALIZATION_PREVIEW_Q,
-                            {"showAndSellId": event_id},
-                        )["showAndSellFinalizationPreview"]
-                        api.gql(
-                            self.sessions.token("alex"),
-                            _UPDATE_ROUNDING_DRAFT,
-                            {
-                                "input": {
-                                    "showAndSellId": event_id,
-                                    "assignments": [],
-                                    "version": {"expectedVersion": int(cleared["eventVersion"])},
-                                    "idempotency": {"idempotencyKey": self.key("roundingDraft", "oversum-clear")},
-                                }
-                            },
-                        )
-                        events.goto_events(self._ids["unit"], self._ids["unit-campaign"])
-                        events.open_event(event_id)
-                        events.open_tab("tab-finalization")
                     # The panel's approval is computed over three drafts — counted cash, the return counts,
                     # and who holds the rounding cents — so all three are answered before the walk asks
                     # whether approval is offered.  Asking first reads a blocker that the walk itself caused
@@ -2228,6 +2201,11 @@ class Journey:
                     )
                     for f in finalizations
                 ],
+            )
+        if not getattr(self, "_forced_warning_done", False):
+            raise JourneyError(
+                "no event in this walk rendered a finalization warning for the accessibility probe: "
+                "every event answered an issue-free panel"
             )
 
     def _movement_rows(self) -> dict[str, dict[str, Any]]:
