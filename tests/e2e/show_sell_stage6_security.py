@@ -2438,6 +2438,12 @@ def extra_sweep_tokens(ctx: Mapping[str, Any], tokens: Mapping[str, str]) -> lis
         ]
     if ctx.get("membership2"):
         tokens.append(f"campaign={bare(ctx['membership2']['scoutCampaignId'])}")
+    if ctx.get("membershipWave"):
+        # the wave Scout Campaign rides the sweep tokens too: its join guard and the
+        # pair-scoped Show & Sell total on the Unit Campaign partition are only reviewed
+        # rows when the sweep names that Campaign exactly - without the token the total
+        # answers UNKNOWN and no later run can certify it
+        tokens.append(f"campaign={bare(ctx['membershipWave']['scoutCampaignId'])}")
     if ctx.get("scratchUnitId"):
         tokens.append(f"unit={bare(ctx['scratchUnitId'])}")
     for operation, step in (
