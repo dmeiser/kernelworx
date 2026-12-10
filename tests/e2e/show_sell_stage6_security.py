@@ -2887,7 +2887,7 @@ def run_auth_lane(app: str, evidence: Path, keep: bool) -> dict[str, Any]:
         close_once,
     )
     # the We Owe obligation this lane's own finalize minted (the second sale's weOweQty line):
-    # the authorized reservation and fulfilment pair runs against it, and the denial matrix
+    # the authorized reservation and fulfillment pair runs against it, and the denial matrix
     # below probes the same real obligation - never a made-up id whose refusal could be
     # mistaken for a not-found answer.
     obligations = api.gql(
