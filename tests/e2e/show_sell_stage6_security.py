@@ -162,12 +162,12 @@ mutation Stage6AuthQrUploadRequest($input: RequestUnitPaymentMethodQrUploadInput
 """.strip(),
     "confirmUnitPaymentMethodQrUpload": """
 mutation Stage6AuthQrUploadConfirm($input: ConfirmUnitPaymentMethodQrUploadInput!) {
-  confirmUnitPaymentMethodQrUpload(input: $input) { paymentMethodId displayName qrCodeUrl version }
+  confirmUnitPaymentMethodQrUpload(input: $input) { paymentMethodId displayName qrCodeS3Key isActive version }
 }
 """.strip(),
     "deleteUnitPaymentMethodQrCode": """
 mutation Stage6AuthQrDelete($input: DeleteUnitPaymentMethodQrCodeInput!) {
-  deleteUnitPaymentMethodQrCode(input: $input) { paymentMethodId displayName qrCodeUrl version }
+  deleteUnitPaymentMethodQrCode(input: $input) { paymentMethodId displayName qrCodeS3Key isActive version }
 }
 """.strip(),
     "correctShowAndSellSale": """
@@ -1839,7 +1839,7 @@ def build_probe_specs(ctx: dict[str, Any]) -> list[dict[str, Any]]:
             "input": {
                 "showAndSellId": event,
                 "saleId": fake_sale,
-                "saleVersion": 1,
+                "saleVersion": {"expectedVersion": 1},
                 "version": {"expectedVersion": ev_version},
                 "buyerName": f"denied {a}",
                 "lineItems": [{"productId": products[0], "immediateQty": 1, "weOweQty": 0}],
@@ -1858,7 +1858,7 @@ def build_probe_specs(ctx: dict[str, Any]) -> list[dict[str, Any]]:
             "input": {
                 "showAndSellId": event,
                 "saleId": fake_sale,
-                "saleVersion": 1,
+                "saleVersion": {"expectedVersion": 1},
                 "version": {"expectedVersion": ev_version},
                 "reason": "AUTH denial probe",
                 "idempotency": {
@@ -2631,7 +2631,7 @@ def run_auth_lane(app: str, evidence: Path, keep: bool) -> dict[str, Any]:
         "requestUnitPaymentMethodQrUpload/confirmUnitPaymentMethodQrUpload/unitPaymentMethodQrDownloadUrl (authorized round trip)",
         "alex",
         "answer",
-        200 <= put_status < 300 and bool(confirmed.get("qrCodeUrl")) and bool(qr_read.get("downloadUrl")),
+        200 <= put_status < 300 and bool(confirmed.get("qrCodeS3Key")) and bool(qr_read.get("downloadUrl")),
         f"put HTTP {put_status}; s3Key {upload['s3Key'][:60]}; downloadUrl present {bool(qr_read.get('downloadUrl'))}",
     )
     deleted = api.gql(
@@ -2655,8 +2655,8 @@ def run_auth_lane(app: str, evidence: Path, keep: bool) -> dict[str, Any]:
         "deleteUnitPaymentMethodQrCode (authorized)",
         "alex",
         "answer",
-        not deleted.get("qrCodeUrl"),
-        "qrCodeUrl null after delete",
+        not deleted.get("qrCodeS3Key"),
+        "qrCodeS3Key null after delete",
     )
 
     signup_row = next(
@@ -3655,7 +3655,7 @@ def _authp_probes(
             "input": {
                 "showAndSellId": event,
                 "saleId": "SALE#stage6-does-not-exist",
-                "saleVersion": 1,
+                "saleVersion": {"expectedVersion": 1},
                 "version": {"expectedVersion": _event_version(tokens["alex"], event)},
                 "reason": "AUTH-P denial probe",
                 "idempotency": {"idempotencyKey": key_of(ctx, "voidShowAndSellSale", "authp-denied")},
