@@ -1953,9 +1953,22 @@ class Journey:
                             events.goto_events(self._ids["unit"], self._ids["unit-campaign"])
                             events.open_event(event_id)
                             events.open_tab("tab-finalization")
+                            # the panel fetches its own preview asynchronously (measured: the
+                            # blockers Alert mounts only once that fetch lands, and a locator
+                            # evaluated during the gap reads an empty page), so the walk waits
+                            # for the warning to mount before counting anything.
+                            issues_loc = page.get_by_test_id("finalization-issues")
+                            try:
+                                issues_loc.first.wait_for(state="visible", timeout=20000)
+                            except PlaywrightTimeout:
+                                raise JourneyError(
+                                    "the finalization panel never mounted its blockers warning within "
+                                    f"20s although the preview names {[i.get('code') for i in issues_body]} "
+                                    "- either the browser answer lost the issues the API just named, "
+                                    "or the fetch is slower than the walk's bound"
+                                )
                             rendered = page.locator("[role='alert']").count() + page.locator("[role='status']").count()
                             announced = page.locator("[aria-live] [role='alert'], [aria-live] [role='status']").count()
-                            issues_loc = page.get_by_test_id("finalization-issues")
                             issues_texts = issues_loc.all_inner_texts()
                             rendered_all = (
                                 issues_texts + page.locator("[role='alert'], [role='status']").all_inner_texts()
