@@ -273,9 +273,9 @@ query Stage6AuthFinalization($showAndSellId: ID!, $finalizationId: ID!) {
 }
 """.strip(),
     "campaignsByProfile": """
-query Stage6AuthCampaignsByProfile($profileId: ID!, $page: PageInput) {
-  listCampaignsByProfile(profileId: $profileId, page: $page) {
-    items { campaignId name }
+query Stage6AuthCampaignsByProfile($profileId: ID!, $limit: Int) {
+  listCampaignsByProfile(profileId: $profileId, limit: $limit) {
+    campaigns { campaignId name }
   }
 }
 """.strip(),
@@ -952,7 +952,7 @@ def write_slice_rows(
     # minutes later on the 24-hour clock, dumping the Scout places the guard might be reading.
     event_id = ""
     last_conflict: api.GraphQLError | None = None
-    for attempt in range(10):
+    for attempt in range(32):  # 45-minute steps: one full lap of the poisoned 24-hour clock
         clock = clock + dt.timedelta(minutes=45 if attempt else 0)
         event_id = build_board(clock)
         try:
@@ -2547,479 +2547,493 @@ def run_auth_lane(app: str, evidence: Path, keep: bool) -> dict[str, Any]:
         }
     )
 
-    # ---- AUTH-U-01 authorized wave 4/5: the sale, the QR trio, work, and the approval ---------
-    # Every denial above answers before business validation; this block is the other half of the
-    # leaf - the granted caller CAN invoke each field, on the lane's own live board. The ladder
-    # event opened when the lane built it (startAt at build time), so it is a legal sale board
-    # now; work confirmation takes the lane's one ACTIVE signup; the approval closes the event
-    # through the same state-aware close step the race teardown proved, and the reopen/re-approval
-    # pair exercises finalize's second spelling (re-approving a REOPENED event).
-    alex = tokens["alex"]
-    data_id = str(ctx["dataId"])
-    event = str(ctx["progress"]["wave"]["showAndSellId"])
-    products = list(ctx["products"])
-    pm_id = str(ctx["paymentMethodId"])
-    # the slide may have parked the wave hours ahead; the granted half needs the board open
-    _wait_until(
-        dt.datetime.fromisoformat(str(ctx["progress"]["wave"]["startAt"])).replace(tzinfo=dt.timezone.utc)
-        + dt.timedelta(seconds=30),
-        cap=14400.0,
-    )
-
-    def auth_row(acceptance: str, field: str, actor: str, observed: str, passed: bool, detail: str = "") -> None:
-        rows.append(
-            {
-                "acceptance": acceptance,
-                "field": field,
-                "actor": actor,
-                "expected": "answer",
-                "observed": observed,
-                "pass": passed,
-                "detail": detail[:400],
-            }
+    try:
+        # ---- AUTH-U-01 authorized wave 4/5: the sale, the QR trio, work, and the approval ---------
+        # Every denial above answers before business validation; this block is the other half of the
+        # leaf - the granted caller CAN invoke each field, on the lane's own live board. The ladder
+        # event opened when the lane built it (startAt at build time), so it is a legal sale board
+        # now; work confirmation takes the lane's one ACTIVE signup; the approval closes the event
+        # through the same state-aware close step the race teardown proved, and the reopen/re-approval
+        # pair exercises finalize's second spelling (re-approving a REOPENED event).
+        alex = tokens["alex"]
+        data_id = str(ctx["dataId"])
+        event = str(ctx["progress"]["wave"]["showAndSellId"])
+        products = list(ctx["products"])
+        pm_id = str(ctx["paymentMethodId"])
+        # the slide may have parked the wave hours ahead; the granted half needs the board open
+        _wait_until(
+            dt.datetime.fromisoformat(str(ctx["progress"]["wave"]["startAt"])).replace(tzinfo=dt.timezone.utc)
+            + dt.timedelta(seconds=30),
+            cap=14400.0,
         )
 
-    sale_body = api.gql(
-        alex,
-        RACE_DOCUMENTS["createShowAndSellSale"],
-        {
-            "input": _sale_input(
-                event,
-                dt.datetime.now(dt.timezone.utc).isoformat(),
-                str(ctx["products"][0]),
-                1,
-                "Wave 4/5 authorized probe",
-                _event_version(alex, event),
-                stage3.idempotency_key_for("createShowAndSellSale", data_id, "wave45-authorized"),
+        def auth_row(acceptance: str, field: str, actor: str, observed: str, passed: bool, detail: str = "") -> None:
+            rows.append(
+                {
+                    "acceptance": acceptance,
+                    "field": field,
+                    "actor": actor,
+                    "expected": "answer",
+                    "observed": observed,
+                    "pass": passed,
+                    "detail": detail[:400],
+                }
             )
-        },
-    )["createShowAndSellSale"]
-    ctx["laneSale"] = {
-        "saleId": str(sale_body["sale"]["saleId"]),
-        "revision": int(sale_body["sale"].get("revision") or 1),
-    }
-    auth_row(
-        "AUTH-U-01",
-        "createShowAndSellSale (authorized)",
-        "alex",
-        "answer",
-        str(sale_body["sale"]["status"]) == "ACTIVE" and int(sale_body["sale"]["totalCents"]) > 0,
-        f"saleId {ctx['laneSale']['saleId']} totalCents {sale_body['sale']['totalCents']} status {sale_body['sale']['status']}",
-    )
 
-    # The correction pair on the sale just written: correct it (real saleId, real revision),
-    # then a second line whose We Owe half becomes the obligation the denial matrix probes
-    # against a real record, then a third sale on the other product that is voided whole.
-    corrected = api.gql(
-        alex,
-        DOCUMENTS["correctShowAndSellSale"],
-        {
-            "input": {
-                "showAndSellId": event,
-                "saleId": ctx["laneSale"]["saleId"],
-                "saleVersion": {"expectedVersion": int(ctx["laneSale"]["revision"])},
-                "version": {"expectedVersion": _event_version(alex, event)},
-                "buyerName": "Wave 4/5 corrected buyer",
-                "lineItems": [{"productId": str(products[0]), "immediateQty": 1, "weOweQty": 0}],
-                "paymentMethodCode": "CASH",
-                "reason": "WORK-190 auth lane: authorized correction surface on the lane's own sale",
-                **_key(stage3.idempotency_key_for("correctShowAndSellSale", data_id, "wave45-authorized")),
-            }
-        },
-    )["correctShowAndSellSale"]
-    auth_row(
-        "AUTH-U-01",
-        "correctShowAndSellSale (authorized)",
-        "alex",
-        "answer",
-        str(corrected.get("sale", corrected).get("status") or "ACTIVE") == "ACTIVE",
-        f"saleId {ctx['laneSale']['saleId']} corrected buyer",
-    )
-    weowe_sale = api.gql(
-        alex,
-        RACE_DOCUMENTS["createShowAndSellSale"],
-        {
-            "input": {
-                "showAndSellId": event,
-                "saleAt": dt.datetime.now(dt.timezone.utc).isoformat(),
-                "buyerName": "Wave 4/5 We Owe buyer",
-                "lineItems": [{"productId": str(products[1]), "immediateQty": 0, "weOweQty": 1}],
-                "paymentMethodCode": "CASH",
-                "version": {"expectedVersion": _event_version(alex, event)},
-                "idempotency": {
-                    "idempotencyKey": stage3.idempotency_key_for("createShowAndSellSale", data_id, "wave45-weowe")
-                },
-            }
-        },
-    )["createShowAndSellSale"]
-    voided_sale = api.gql(
-        alex,
-        RACE_DOCUMENTS["createShowAndSellSale"],
-        {
-            "input": _sale_input(
-                event,
-                dt.datetime.now(dt.timezone.utc).isoformat(),
-                str(products[0]),
-                1,
-                "Wave 4/5 to be voided",
-                _event_version(alex, event),
-                stage3.idempotency_key_for("createShowAndSellSale", data_id, "wave45-void"),
-            )
-        },
-    )["createShowAndSellSale"]
-    voided = api.gql(
-        alex,
-        DOCUMENTS["voidShowAndSellSale"],
-        {
-            "input": {
-                "showAndSellId": event,
-                "saleId": str(voided_sale["sale"]["saleId"]),
-                "saleVersion": {"expectedVersion": int(voided_sale["sale"].get("revision") or 1)},
-                "version": {"expectedVersion": _event_version(alex, event)},
-                "reason": "WORK-190 auth lane: authorized void surface on the lane's own sale",
-                **_key(stage3.idempotency_key_for("voidShowAndSellSale", data_id, "wave45-authorized")),
-            }
-        },
-    )["voidShowAndSellSale"]
-    auth_row(
-        "AUTH-U-01",
-        "voidShowAndSellSale (authorized)",
-        "alex",
-        "answer",
-        str(voided.get("sale", voided).get("status") or "").upper() in ("VOIDED", "CANCELLED"),
-        f"saleId {voided_sale['sale']['saleId']} status {voided.get('sale', voided).get('status')}",
-    )
-    ctx["waveReal"] = {
-        "saleId": ctx["laneSale"]["saleId"],
-        "voidedSaleId": str(voided_sale["sale"]["saleId"]),
-        "weOweSaleId": str(weowe_sale["sale"]["saleId"]),
-    }
-
-    # The QR upload trio against a real object: request a presigned post, put a tiny PNG through
-    # it, confirm, read the download URL back, delete. The download read is the AUTH-U-01 half of
-    # the unitPaymentMethodQrDownloadUrl field the denial matrix probes.
-    tiny_png = base64.b64decode(
-        "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg=="
-    )
-    digest = hashlib.sha256(tiny_png).hexdigest()
-    upload = api.gql(
-        alex,
-        DOCUMENTS["requestUnitPaymentMethodQrUpload"],
-        {
-            "input": {
-                "unitId": str(ctx["unitId"]),
-                "paymentMethodId": pm_id,
-                "contentType": "image/png",
-                "sha256": digest,
-                "idempotency": {
-                    "idempotencyKey": stage3.idempotency_key_for(
-                        "requestUnitPaymentMethodQrUpload", data_id, "wave45-authorized"
-                    )
-                },
-            }
-        },
-    )["requestUnitPaymentMethodQrUpload"]
-    boundary = "stage6wave45"
-    # The presigned POST hands back its own form fields (key, policy, signature - the S3 contract
-    # requires them, in order, before the file part); AWSJSON spells them as a JSON string.
-    upload_fields = (
-        json.loads(upload["fields"]) if isinstance(upload.get("fields"), str) else dict(upload.get("fields") or {})
-    )
-    parts = [
-        b"--"
-        + boundary.encode()
-        + b'\r\nContent-Disposition: form-data; name="'
-        + name.encode()
-        + b'"\r\n\r\n'
-        + str(value).encode()
-        + b"\r\n"
-        for name, value in upload_fields.items()
-    ]
-    parts.append(
-        b"--"
-        + boundary.encode()
-        + b'\r\nContent-Disposition: form-data; name="file"\r\nContent-Type: image/png\r\n\r\n'
-        + tiny_png
-        + b"\r\n"
-    )
-    parts.append(b"--" + boundary.encode() + b"--\r\n")
-    form = b"".join(parts)
-    upload_request = urllib.request.Request(
-        upload["uploadUrl"],
-        data=form,
-        headers={"Content-Type": f"multipart/form-data; boundary={boundary}"},
-        method="POST",
-    )
-    with urllib.request.urlopen(upload_request, timeout=60) as put_response:
-        put_status = put_response.status
-    pm_version = next(
-        int(row["version"])
-        for row in api.gql(
-            alex, DOCUMENTS["unitPaymentMethods"], {"unitId": str(ctx["unitId"]), "includeInactive": True}
-        )["unitPaymentMethods"]["items"]
-        if str(row["paymentMethodId"]) == pm_id
-    )
-    confirmed = api.gql(
-        alex,
-        DOCUMENTS["confirmUnitPaymentMethodQrUpload"],
-        {
-            "input": {
-                "unitId": str(ctx["unitId"]),
-                "paymentMethodId": pm_id,
-                "s3Key": upload["s3Key"],
-                "version": {"expectedVersion": pm_version},
-                "idempotency": {
-                    "idempotencyKey": stage3.idempotency_key_for(
-                        "confirmUnitPaymentMethodQrUpload", data_id, "wave45-authorized"
-                    )
-                },
-            }
-        },
-    )["confirmUnitPaymentMethodQrUpload"]
-    qr_read = api.gql(
-        alex, DOCUMENTS["unitPaymentMethodQrDownloadUrl"], {"unitId": str(ctx["unitId"]), "paymentMethodId": pm_id}
-    )["unitPaymentMethodQrDownloadUrl"]
-    auth_row(
-        "AUTH-U-01",
-        "requestUnitPaymentMethodQrUpload/confirmUnitPaymentMethodQrUpload/unitPaymentMethodQrDownloadUrl (authorized round trip)",
-        "alex",
-        "answer",
-        200 <= put_status < 300 and bool(confirmed.get("qrCodeS3Key")) and bool(qr_read.get("downloadUrl")),
-        f"put HTTP {put_status}; s3Key {upload['s3Key'][:60]}; downloadUrl present {bool(qr_read.get('downloadUrl'))}",
-    )
-    deleted = api.gql(
-        alex,
-        DOCUMENTS["deleteUnitPaymentMethodQrCode"],
-        {
-            "input": {
-                "unitId": str(ctx["unitId"]),
-                "paymentMethodId": pm_id,
-                "version": {"expectedVersion": int(confirmed["version"])},
-                "idempotency": {
-                    "idempotencyKey": stage3.idempotency_key_for(
-                        "deleteUnitPaymentMethodQrCode", data_id, "wave45-authorized"
-                    )
-                },
-            }
-        },
-    )["deleteUnitPaymentMethodQrCode"]
-    auth_row(
-        "AUTH-U-01",
-        "deleteUnitPaymentMethodQrCode (authorized)",
-        "alex",
-        "answer",
-        not deleted.get("qrCodeS3Key"),
-        "qrCodeS3Key null after delete",
-    )
-
-    signup_row = next(
-        row
-        for row in api.gql(
-            alex, stage3.STAGE_THREE_DOCUMENTS["showAndSellSignups"], {"showAndSellId": event, "page": {"limit": 10}}
-        )["showAndSellSignups"]["items"]
-        if str(row.get("status")) == "ACTIVE"
-    )
-    work = api.gql(
-        alex,
-        stage3.STAGE_THREE_DOCUMENTS["confirmShowAndSellWork"],
-        {
-            "input": stage3.confirm_work_input(
-                event,
-                _event_version(alex, event),
-                [(str(signup_row["slotId"]), str(signup_row["profileId"]), 45)],
-                idempotency_key=stage3.idempotency_key_for("confirmShowAndSellWork", data_id, "wave45-authorized"),
-            )
-        },
-    )["confirmShowAndSellWork"]
-    auth_row(
-        "AUTH-U-01",
-        "confirmShowAndSellWork (authorized, open lane event)",
-        "alex",
-        "answer",
-        True,
-        str(work)[:200],
-    )
-    preview = api.gql(alex, DOCUMENTS["showAndSellFinalizationPreview"], {"showAndSellId": event})[
-        "showAndSellFinalizationPreview"
-    ]
-    rounding = api.gql(
-        alex,
-        DOCUMENTS["updateShowAndSellRoundingDraft"],
-        {
-            "input": {
-                "showAndSellId": event,
-                "assignments": [
-                    {"profileId": str(signup_row["profileId"]), "cents": int(preview.get("unassignedCents") or 0)}
-                ],
-                "version": {"expectedVersion": _event_version(alex, event)},
-                **_key(stage3.idempotency_key_for("updateShowAndSellRoundingDraft", data_id, "wave45-authorized")),
-            }
-        },
-    )["updateShowAndSellRoundingDraft"]
-    auth_row(
-        "AUTH-U-01",
-        "updateShowAndSellRoundingDraft (authorized)",
-        "alex",
-        "answer",
-        True,
-        f"unassignedCents {preview.get('unassignedCents')} drafted: {str(rounding)[:120]}",
-    )
-    cancelled_signup = api.gql(
-        alex,
-        stage3.STAGE_THREE_DOCUMENTS["cancelShowAndSellSignup"],
-        {
-            "input": stage3.cancel_signup_input(
-                event,
-                str(signup_row["slotId"]),
-                str(signup_row["profileId"]),
-                int(signup_row["signupVersion"]),
-                idempotency_key=stage3.idempotency_key_for("cancelShowAndSellSignup", data_id, "wave45-close"),
-            )
-        },
-    )["cancelShowAndSellSignup"]
-    auth_row(
-        "AUTH-U-01",
-        "cancelShowAndSellSignup (authorized, approval precondition)",
-        "alex",
-        "answer",
-        str(cancelled_signup.get("status") or "") in ("CANCELLED", "cancelled"),
-        f"status {cancelled_signup.get('status')}",
-    )
-
-    close_once = _close_event_step(alex, event, data_id, "wave45")
-    auth_row(
-        "AUTH-U-01",
-        "finalizeShowAndSell (authorized)",
-        "alex",
-        close_once,
-        close_once.startswith("finalized"),
-        close_once,
-    )
-    # the We Owe obligation this lane's own finalize minted (the second sale's weOweQty line):
-    # the authorized reservation and fulfillment pair runs against it, and the denial matrix
-    # below probes the same real obligation - never a made-up id whose refusal could be
-    # mistaken for a not-found answer.
-    obligations = api.gql(
-        alex,
-        DOCUMENTS["weOweObligations"],
-        {"unitCampaignId": str(ctx["unitCampaignId"]), "showAndSellId": event, "page": {"limit": 10}},
-    )["weOweObligations"]["items"]
-    obligation = obligations[0] if obligations else {}
-    ctx.setdefault("waveReal", {})["weOweId"] = str(obligation.get("weOweId") or "")
-    reserved = api.gql(
-        alex,
-        DOCUMENTS["setWeOweReservation"],
-        {
-            "input": {
-                "weOweId": str(obligation.get("weOweId") or "WEOWE#none"),
-                "targetReservedQty": 1,
-                "version": {"expectedVersion": int(obligation.get("version") or 1)},
-                **_key(stage3.idempotency_key_for("setWeOweReservation", data_id, "wave45-authorized")),
-            }
-        },
-    )["setWeOweReservation"]
-    auth_row(
-        "AUTH-U-01",
-        "setWeOweReservation (authorized, obligation minted by the lane's own finalize)",
-        "alex",
-        "answer",
-        int(reserved.get("targetReservedQty") or 0) >= 1,
-        f"weOweId {obligation.get('weOweId')} reserved {reserved.get('targetReservedQty')}",
-    )
-    fulfilled = api.gql(
-        alex,
-        DOCUMENTS["fulfillWeOwe"],
-        {
-            "input": {
-                "weOweId": str(obligation.get("weOweId") or "WEOWE#none"),
-                "quantity": 1,
-                "source": "KERNEL_STOCK",
-                "version": {"expectedVersion": int(reserved.get("version") or obligation.get("version") or 1)},
-                **_key(stage3.idempotency_key_for("fulfillWeOwe", data_id, "wave45-authorized")),
-            }
-        },
-    )["fulfillWeOwe"]
-    auth_row(
-        "AUTH-U-01",
-        "fulfillWeOwe (authorized, KERNEL_STOCK against the lane's own obligation)",
-        "alex",
-        "answer",
-        True,
-        f"weOweId {obligation.get('weOweId')} status {fulfilled.get('status')}",
-    )
-    reopened = api.gql(
-        alex,
-        RACE_DOCUMENTS["reopenShowAndSell"],
-        {
-            "input": {
-                "showAndSellId": event,
-                "reason": "WORK-190 auth lane: wave-4/5 approval is fixture material, not a live approval",
-                "version": {"expectedVersion": _event_version(alex, event)},
-                **_key(stage3.idempotency_key_for("reopenShowAndSell", data_id, "wave45-reopen")),
-            }
-        },
-    )["reopenShowAndSell"]
-    auth_row(
-        "AUTH-U-01",
-        "reopenShowAndSell (authorized)",
-        "alex",
-        "answer",
-        str(reopened["status"]) == "REOPENED",
-        f"status {reopened['status']}",
-    )
-    close_twice = _close_event_step(alex, event, data_id, "wave45-reapprove")
-    auth_row(
-        "AUTH-U-01",
-        "finalizeShowAndSell (authorized re-approval of the reopened event)",
-        "alex",
-        close_twice,
-        close_twice.startswith("finalized") or close_twice.startswith("already"),
-        close_twice,
-    )
-
-    specs = build_probe_specs(ctx)
-    before_a = snapshot(tokens["alex"], ctx)
-    for actor in ("riley", "cross", "anon", "api_key"):
-        for spec in specs:
-            if spec.get("only") is not None and actor not in spec["only"]:
-                continue
-            if actor == "cross" and spec.get("cross") is None:
-                continue
-            rows.append(run_probe(spec, actor, tokens, api_key))
-    rows.append(_invariant_row("phase A (riley/cross/anon/API-key denials)", before_a, snapshot(tokens["alex"], ctx)))
-
-    # AUTH-U-02: revoke Casey's grant, then probe with the token the lane signed in with *before*
-    # the revocation.  The same token string is used both sides, which is the leaf's
-    # "previously issued tokens cannot gain access" half stated as a procedure.
-    revocation = api.gql(
-        tokens["alex"],
-        DOCUMENTS["revokeUnitAccessGrant"],
-        {
-            "input": {
-                "unitId": ctx["unitId"],
-                "accountId": str(ctx["caseyAccountId"]),
-                "version": {"expectedVersion": unit_version_of(tokens["alex"], ctx["unitId"])},
-                **_key(stage3.idempotency_key_for("revokeUnitAccessGrant", ctx["dataId"], "casey")),
-            }
-        },
-    )["revokeUnitAccessGrant"]
-    rows.append(
-        {
-            "acceptance": "AUTH-U-01",
-            "field": "revokeUnitAccessGrant",
-            "actor": "alex",
-            "expected": "answer",
-            "observed": "answer",
-            "pass": True,
-            "detail": f"adminCount {revocation['adminCount']} after revoking the second grant",
+        sale_body = api.gql(
+            alex,
+            RACE_DOCUMENTS["createShowAndSellSale"],
+            {
+                "input": _sale_input(
+                    event,
+                    dt.datetime.now(dt.timezone.utc).isoformat(),
+                    str(ctx["products"][0]),
+                    1,
+                    "Wave 4/5 authorized probe",
+                    _event_version(alex, event),
+                    stage3.idempotency_key_for("createShowAndSellSale", data_id, "wave45-authorized"),
+                )
+            },
+        )["createShowAndSellSale"]
+        ctx["laneSale"] = {
+            "saleId": str(sale_body["sale"]["saleId"]),
+            "revision": int(sale_body["sale"].get("revision") or 1),
         }
-    )
-    before_c = snapshot(tokens["alex"], ctx)
-    for spec in specs:
-        if spec.get("only") is not None and "casey" not in spec["only"]:
-            continue
-        rows.append(run_probe(spec, "casey", tokens, api_key))
-    rows.append(_invariant_row("phase B (revoked-grant Casey denials)", before_c, snapshot(tokens["alex"], ctx)))
+        auth_row(
+            "AUTH-U-01",
+            "createShowAndSellSale (authorized)",
+            "alex",
+            "answer",
+            str(sale_body["sale"]["status"]) == "ACTIVE" and int(sale_body["sale"]["totalCents"]) > 0,
+            f"saleId {ctx['laneSale']['saleId']} totalCents {sale_body['sale']['totalCents']} status {sale_body['sale']['status']}",
+        )
+
+        # The correction pair on the sale just written: correct it (real saleId, real revision),
+        # then a second line whose We Owe half becomes the obligation the denial matrix probes
+        # against a real record, then a third sale on the other product that is voided whole.
+        corrected = api.gql(
+            alex,
+            DOCUMENTS["correctShowAndSellSale"],
+            {
+                "input": {
+                    "showAndSellId": event,
+                    "saleId": ctx["laneSale"]["saleId"],
+                    "saleVersion": {"expectedVersion": int(ctx["laneSale"]["revision"])},
+                    "version": {"expectedVersion": _event_version(alex, event)},
+                    "buyerName": "Wave 4/5 corrected buyer",
+                    "lineItems": [{"productId": str(products[0]), "immediateQty": 1, "weOweQty": 0}],
+                    "paymentMethodCode": "CASH",
+                    "reason": "WORK-190 auth lane: authorized correction surface on the lane's own sale",
+                    **_key(stage3.idempotency_key_for("correctShowAndSellSale", data_id, "wave45-authorized")),
+                }
+            },
+        )["correctShowAndSellSale"]
+        auth_row(
+            "AUTH-U-01",
+            "correctShowAndSellSale (authorized)",
+            "alex",
+            "answer",
+            str(corrected.get("sale", corrected).get("status") or "ACTIVE") == "ACTIVE",
+            f"saleId {ctx['laneSale']['saleId']} corrected buyer",
+        )
+        weowe_sale = api.gql(
+            alex,
+            RACE_DOCUMENTS["createShowAndSellSale"],
+            {
+                "input": {
+                    "showAndSellId": event,
+                    "saleAt": dt.datetime.now(dt.timezone.utc).isoformat(),
+                    "buyerName": "Wave 4/5 We Owe buyer",
+                    "lineItems": [{"productId": str(products[1]), "immediateQty": 0, "weOweQty": 1}],
+                    "paymentMethodCode": "CASH",
+                    "version": {"expectedVersion": _event_version(alex, event)},
+                    "idempotency": {
+                        "idempotencyKey": stage3.idempotency_key_for("createShowAndSellSale", data_id, "wave45-weowe")
+                    },
+                }
+            },
+        )["createShowAndSellSale"]
+        voided_sale = api.gql(
+            alex,
+            RACE_DOCUMENTS["createShowAndSellSale"],
+            {
+                "input": _sale_input(
+                    event,
+                    dt.datetime.now(dt.timezone.utc).isoformat(),
+                    str(products[0]),
+                    1,
+                    "Wave 4/5 to be voided",
+                    _event_version(alex, event),
+                    stage3.idempotency_key_for("createShowAndSellSale", data_id, "wave45-void"),
+                )
+            },
+        )["createShowAndSellSale"]
+        voided = api.gql(
+            alex,
+            DOCUMENTS["voidShowAndSellSale"],
+            {
+                "input": {
+                    "showAndSellId": event,
+                    "saleId": str(voided_sale["sale"]["saleId"]),
+                    "saleVersion": {"expectedVersion": int(voided_sale["sale"].get("revision") or 1)},
+                    "version": {"expectedVersion": _event_version(alex, event)},
+                    "reason": "WORK-190 auth lane: authorized void surface on the lane's own sale",
+                    **_key(stage3.idempotency_key_for("voidShowAndSellSale", data_id, "wave45-authorized")),
+                }
+            },
+        )["voidShowAndSellSale"]
+        auth_row(
+            "AUTH-U-01",
+            "voidShowAndSellSale (authorized)",
+            "alex",
+            "answer",
+            str(voided.get("sale", voided).get("status") or "").upper() in ("VOIDED", "CANCELLED"),
+            f"saleId {voided_sale['sale']['saleId']} status {voided.get('sale', voided).get('status')}",
+        )
+        ctx["waveReal"] = {
+            "saleId": ctx["laneSale"]["saleId"],
+            "voidedSaleId": str(voided_sale["sale"]["saleId"]),
+            "weOweSaleId": str(weowe_sale["sale"]["saleId"]),
+        }
+
+        # The QR upload trio against a real object: request a presigned post, put a tiny PNG through
+        # it, confirm, read the download URL back, delete. The download read is the AUTH-U-01 half of
+        # the unitPaymentMethodQrDownloadUrl field the denial matrix probes.
+        tiny_png = base64.b64decode(
+            "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg=="
+        )
+        digest = hashlib.sha256(tiny_png).hexdigest()
+        upload = api.gql(
+            alex,
+            DOCUMENTS["requestUnitPaymentMethodQrUpload"],
+            {
+                "input": {
+                    "unitId": str(ctx["unitId"]),
+                    "paymentMethodId": pm_id,
+                    "contentType": "image/png",
+                    "sha256": digest,
+                    "idempotency": {
+                        "idempotencyKey": stage3.idempotency_key_for(
+                            "requestUnitPaymentMethodQrUpload", data_id, "wave45-authorized"
+                        )
+                    },
+                }
+            },
+        )["requestUnitPaymentMethodQrUpload"]
+        boundary = "stage6wave45"
+        # The presigned POST hands back its own form fields (key, policy, signature - the S3 contract
+        # requires them, in order, before the file part); AWSJSON spells them as a JSON string.
+        upload_fields = (
+            json.loads(upload["fields"]) if isinstance(upload.get("fields"), str) else dict(upload.get("fields") or {})
+        )
+        parts = [
+            b"--"
+            + boundary.encode()
+            + b'\r\nContent-Disposition: form-data; name="'
+            + name.encode()
+            + b'"\r\n\r\n'
+            + str(value).encode()
+            + b"\r\n"
+            for name, value in upload_fields.items()
+        ]
+        parts.append(
+            b"--"
+            + boundary.encode()
+            + b'\r\nContent-Disposition: form-data; name="file"\r\nContent-Type: image/png\r\n\r\n'
+            + tiny_png
+            + b"\r\n"
+        )
+        parts.append(b"--" + boundary.encode() + b"--\r\n")
+        form = b"".join(parts)
+        upload_request = urllib.request.Request(
+            upload["uploadUrl"],
+            data=form,
+            headers={"Content-Type": f"multipart/form-data; boundary={boundary}"},
+            method="POST",
+        )
+        with urllib.request.urlopen(upload_request, timeout=60) as put_response:
+            put_status = put_response.status
+        pm_version = next(
+            int(row["version"])
+            for row in api.gql(
+                alex, DOCUMENTS["unitPaymentMethods"], {"unitId": str(ctx["unitId"]), "includeInactive": True}
+            )["unitPaymentMethods"]["items"]
+            if str(row["paymentMethodId"]) == pm_id
+        )
+        confirmed = api.gql(
+            alex,
+            DOCUMENTS["confirmUnitPaymentMethodQrUpload"],
+            {
+                "input": {
+                    "unitId": str(ctx["unitId"]),
+                    "paymentMethodId": pm_id,
+                    "s3Key": upload["s3Key"],
+                    "version": {"expectedVersion": pm_version},
+                    "idempotency": {
+                        "idempotencyKey": stage3.idempotency_key_for(
+                            "confirmUnitPaymentMethodQrUpload", data_id, "wave45-authorized"
+                        )
+                    },
+                }
+            },
+        )["confirmUnitPaymentMethodQrUpload"]
+        qr_read = api.gql(
+            alex, DOCUMENTS["unitPaymentMethodQrDownloadUrl"], {"unitId": str(ctx["unitId"]), "paymentMethodId": pm_id}
+        )["unitPaymentMethodQrDownloadUrl"]
+        auth_row(
+            "AUTH-U-01",
+            "requestUnitPaymentMethodQrUpload/confirmUnitPaymentMethodQrUpload/unitPaymentMethodQrDownloadUrl (authorized round trip)",
+            "alex",
+            "answer",
+            200 <= put_status < 300 and bool(confirmed.get("qrCodeS3Key")) and bool(qr_read.get("downloadUrl")),
+            f"put HTTP {put_status}; s3Key {upload['s3Key'][:60]}; downloadUrl present {bool(qr_read.get('downloadUrl'))}",
+        )
+        deleted = api.gql(
+            alex,
+            DOCUMENTS["deleteUnitPaymentMethodQrCode"],
+            {
+                "input": {
+                    "unitId": str(ctx["unitId"]),
+                    "paymentMethodId": pm_id,
+                    "version": {"expectedVersion": int(confirmed["version"])},
+                    "idempotency": {
+                        "idempotencyKey": stage3.idempotency_key_for(
+                            "deleteUnitPaymentMethodQrCode", data_id, "wave45-authorized"
+                        )
+                    },
+                }
+            },
+        )["deleteUnitPaymentMethodQrCode"]
+        auth_row(
+            "AUTH-U-01",
+            "deleteUnitPaymentMethodQrCode (authorized)",
+            "alex",
+            "answer",
+            not deleted.get("qrCodeS3Key"),
+            "qrCodeS3Key null after delete",
+        )
+
+        signup_row = next(
+            row
+            for row in api.gql(
+                alex,
+                stage3.STAGE_THREE_DOCUMENTS["showAndSellSignups"],
+                {"showAndSellId": event, "page": {"limit": 10}},
+            )["showAndSellSignups"]["items"]
+            if str(row.get("status")) == "ACTIVE"
+        )
+        work = api.gql(
+            alex,
+            stage3.STAGE_THREE_DOCUMENTS["confirmShowAndSellWork"],
+            {
+                "input": stage3.confirm_work_input(
+                    event,
+                    _event_version(alex, event),
+                    [(str(signup_row["slotId"]), str(signup_row["profileId"]), 45)],
+                    idempotency_key=stage3.idempotency_key_for("confirmShowAndSellWork", data_id, "wave45-authorized"),
+                )
+            },
+        )["confirmShowAndSellWork"]
+        auth_row(
+            "AUTH-U-01",
+            "confirmShowAndSellWork (authorized, open lane event)",
+            "alex",
+            "answer",
+            True,
+            str(work)[:200],
+        )
+        preview = api.gql(alex, DOCUMENTS["showAndSellFinalizationPreview"], {"showAndSellId": event})[
+            "showAndSellFinalizationPreview"
+        ]
+        rounding = api.gql(
+            alex,
+            DOCUMENTS["updateShowAndSellRoundingDraft"],
+            {
+                "input": {
+                    "showAndSellId": event,
+                    "assignments": [
+                        {"profileId": str(signup_row["profileId"]), "cents": int(preview.get("unassignedCents") or 0)}
+                    ],
+                    "version": {"expectedVersion": _event_version(alex, event)},
+                    **_key(stage3.idempotency_key_for("updateShowAndSellRoundingDraft", data_id, "wave45-authorized")),
+                }
+            },
+        )["updateShowAndSellRoundingDraft"]
+        auth_row(
+            "AUTH-U-01",
+            "updateShowAndSellRoundingDraft (authorized)",
+            "alex",
+            "answer",
+            True,
+            f"unassignedCents {preview.get('unassignedCents')} drafted: {str(rounding)[:120]}",
+        )
+        cancelled_signup = api.gql(
+            alex,
+            stage3.STAGE_THREE_DOCUMENTS["cancelShowAndSellSignup"],
+            {
+                "input": stage3.cancel_signup_input(
+                    event,
+                    str(signup_row["slotId"]),
+                    str(signup_row["profileId"]),
+                    int(signup_row["signupVersion"]),
+                    idempotency_key=stage3.idempotency_key_for("cancelShowAndSellSignup", data_id, "wave45-close"),
+                )
+            },
+        )["cancelShowAndSellSignup"]
+        auth_row(
+            "AUTH-U-01",
+            "cancelShowAndSellSignup (authorized, approval precondition)",
+            "alex",
+            "answer",
+            str(cancelled_signup.get("status") or "") in ("CANCELLED", "cancelled"),
+            f"status {cancelled_signup.get('status')}",
+        )
+
+        close_once = _close_event_step(alex, event, data_id, "wave45")
+        auth_row(
+            "AUTH-U-01",
+            "finalizeShowAndSell (authorized)",
+            "alex",
+            close_once,
+            close_once.startswith("finalized"),
+            close_once,
+        )
+        # the We Owe obligation this lane's own finalize minted (the second sale's weOweQty line):
+        # the authorized reservation and fulfillment pair runs against it, and the denial matrix
+        # below probes the same real obligation - never a made-up id whose refusal could be
+        # mistaken for a not-found answer.
+        obligations = api.gql(
+            alex,
+            DOCUMENTS["weOweObligations"],
+            {"unitCampaignId": str(ctx["unitCampaignId"]), "showAndSellId": event, "page": {"limit": 10}},
+        )["weOweObligations"]["items"]
+        obligation = obligations[0] if obligations else {}
+        ctx.setdefault("waveReal", {})["weOweId"] = str(obligation.get("weOweId") or "")
+        reserved = api.gql(
+            alex,
+            DOCUMENTS["setWeOweReservation"],
+            {
+                "input": {
+                    "weOweId": str(obligation.get("weOweId") or "WEOWE#none"),
+                    "targetReservedQty": 1,
+                    "version": {"expectedVersion": int(obligation.get("version") or 1)},
+                    **_key(stage3.idempotency_key_for("setWeOweReservation", data_id, "wave45-authorized")),
+                }
+            },
+        )["setWeOweReservation"]
+        auth_row(
+            "AUTH-U-01",
+            "setWeOweReservation (authorized, obligation minted by the lane's own finalize)",
+            "alex",
+            "answer",
+            int(reserved.get("targetReservedQty") or 0) >= 1,
+            f"weOweId {obligation.get('weOweId')} reserved {reserved.get('targetReservedQty')}",
+        )
+        fulfilled = api.gql(
+            alex,
+            DOCUMENTS["fulfillWeOwe"],
+            {
+                "input": {
+                    "weOweId": str(obligation.get("weOweId") or "WEOWE#none"),
+                    "quantity": 1,
+                    "source": "KERNEL_STOCK",
+                    "version": {"expectedVersion": int(reserved.get("version") or obligation.get("version") or 1)},
+                    **_key(stage3.idempotency_key_for("fulfillWeOwe", data_id, "wave45-authorized")),
+                }
+            },
+        )["fulfillWeOwe"]
+        auth_row(
+            "AUTH-U-01",
+            "fulfillWeOwe (authorized, KERNEL_STOCK against the lane's own obligation)",
+            "alex",
+            "answer",
+            True,
+            f"weOweId {obligation.get('weOweId')} status {fulfilled.get('status')}",
+        )
+        reopened = api.gql(
+            alex,
+            RACE_DOCUMENTS["reopenShowAndSell"],
+            {
+                "input": {
+                    "showAndSellId": event,
+                    "reason": "WORK-190 auth lane: wave-4/5 approval is fixture material, not a live approval",
+                    "version": {"expectedVersion": _event_version(alex, event)},
+                    **_key(stage3.idempotency_key_for("reopenShowAndSell", data_id, "wave45-reopen")),
+                }
+            },
+        )["reopenShowAndSell"]
+        auth_row(
+            "AUTH-U-01",
+            "reopenShowAndSell (authorized)",
+            "alex",
+            "answer",
+            str(reopened["status"]) == "REOPENED",
+            f"status {reopened['status']}",
+        )
+        close_twice = _close_event_step(alex, event, data_id, "wave45-reapprove")
+        auth_row(
+            "AUTH-U-01",
+            "finalizeShowAndSell (authorized re-approval of the reopened event)",
+            "alex",
+            close_twice,
+            close_twice.startswith("finalized") or close_twice.startswith("already"),
+            close_twice,
+        )
+
+        specs = build_probe_specs(ctx)
+        before_a = snapshot(tokens["alex"], ctx)
+        for actor in ("riley", "cross", "anon", "api_key"):
+            for spec in specs:
+                if spec.get("only") is not None and actor not in spec["only"]:
+                    continue
+                if actor == "cross" and spec.get("cross") is None:
+                    continue
+                rows.append(run_probe(spec, actor, tokens, api_key))
+        rows.append(
+            _invariant_row("phase A (riley/cross/anon/API-key denials)", before_a, snapshot(tokens["alex"], ctx))
+        )
+
+        # AUTH-U-02: revoke Casey's grant, then probe with the token the lane signed in with *before*
+        # the revocation.  The same token string is used both sides, which is the leaf's
+        # "previously issued tokens cannot gain access" half stated as a procedure.
+        revocation = api.gql(
+            tokens["alex"],
+            DOCUMENTS["revokeUnitAccessGrant"],
+            {
+                "input": {
+                    "unitId": ctx["unitId"],
+                    "accountId": str(ctx["caseyAccountId"]),
+                    "version": {"expectedVersion": unit_version_of(tokens["alex"], ctx["unitId"])},
+                    **_key(stage3.idempotency_key_for("revokeUnitAccessGrant", ctx["dataId"], "casey")),
+                }
+            },
+        )["revokeUnitAccessGrant"]
+        rows.append(
+            {
+                "acceptance": "AUTH-U-01",
+                "field": "revokeUnitAccessGrant",
+                "actor": "alex",
+                "expected": "answer",
+                "observed": "answer",
+                "pass": True,
+                "detail": f"adminCount {revocation['adminCount']} after revoking the second grant",
+            }
+        )
+        before_c = snapshot(tokens["alex"], ctx)
+        for spec in specs:
+            if spec.get("only") is not None and "casey" not in spec["only"]:
+                continue
+            rows.append(run_probe(spec, "casey", tokens, api_key))
+        rows.append(_invariant_row("phase B (revoked-grant Casey denials)", before_c, snapshot(tokens["alex"], ctx)))
+    except Exception:
+        print("[stage6-security] crash path (wave ops): release rows:", _release_signups_direct(tokens, ctx))
+        crash_cleanup = teardown_and_sweep(tokens, ctx)
+        for row in crash_cleanup.get("rows") or []:
+            print(
+                f"[stage6-security] crash cleanup {row.get('result')}: {row.get('acceptance')} {row.get('summary')[:120]}"
+            )
+        print(f"[stage6-security] crash sweep verdict: {crash_cleanup.get('verdict')}")
+        raise
 
     record: dict[str, Any] = {
         "lane": "stage6-security/auth",
@@ -3099,8 +3113,8 @@ def _sweep_orphan_wave_campaigns(casey_token: str) -> str:
         for row in api.gql(
             casey_token,
             DOCUMENTS["campaignsByProfile"],
-            {"profileId": str(api.my_profiles(casey_token)[0]["profileId"]), "page": {"limit": 25}},
-        )["listCampaignsByProfile"]["items"]
+            {"profileId": str(api.my_profiles(casey_token)[0]["profileId"]), "limit": 25},
+        )["listCampaignsByProfile"]["campaigns"]
         if str(row.get("name") or "").startswith("Stage 6 wave Scout w190sec-")
     ]
     for campaign_id in orphans:
