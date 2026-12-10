@@ -2878,7 +2878,7 @@ def run_auth_lane(app: str, evidence: Path, keep: bool) -> dict[str, Any]:
                     event,
                     str(signup_row["slotId"]),
                     str(signup_row["profileId"]),
-                    int(signup_row["signupVersion"]),
+                    int(signup_row["version"]),  # the admin signups read spells it version (measured KeyError)
                     idempotency_key=stage3.idempotency_key_for("cancelShowAndSellSignup", data_id, "wave45-close"),
                 )
             },
