@@ -1081,6 +1081,7 @@ def write_slice_rows(
                 f"Security wave 4/5 {data_id}",
                 wave_start.isoformat(),
                 wave_end.isoformat(),
+                we_owe_enabled=True,  # the second sale's We Owe line needs the event to offer it
                 idempotency_key=key("createShowAndSell", "wave45"),
             )
         },
