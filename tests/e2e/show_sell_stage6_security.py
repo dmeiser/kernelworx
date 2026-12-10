@@ -2965,8 +2965,8 @@ def run_auth_lane(app: str, evidence: Path, keep: bool) -> dict[str, Any]:
             "reopenShowAndSell (authorized)",
             "alex",
             "answer",
-            str(reopened["status"]) == "REOPENED",
-            f"status {reopened['status']}",
+            str(reopened["event"]["status"]) == "REOPENED",
+            f"status {reopened['event']['status']}",
         )
         close_twice = _close_event_step(alex, event, data_id, "wave45-reapprove")
         auth_row(
