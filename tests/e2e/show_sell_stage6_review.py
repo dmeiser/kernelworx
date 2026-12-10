@@ -422,10 +422,10 @@ def main(argv: list[str] | None = None) -> int:
     missing_lanes = [lane for lane in LANE_RECORDS if lane not in records]
 
     problems: list[str] = missing_lanes[:]
+    journey_accessibility_witness = False  # the accessibility gate answers only to a certified walk witness
     if "journey" not in records:
         problems.append("journey: no WORK-189 journey record (the golden-path/needs/finalization artifact is required)")
     else:
-        journey_accessibility_witness = False  # set below only by a certified walk witness
         walk_record = records["journey"]
         walk_steps = _journey_steps(walk_record)
         missing_steps = [step for step in JOURNEY_STEPS if step not in walk_steps]
