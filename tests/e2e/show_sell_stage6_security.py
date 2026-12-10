@@ -483,6 +483,52 @@ def build_slice(tokens: Mapping[str, str], ctx: dict[str, Any]) -> list[dict[str
         }
         ok("AUTH-U-01", "joinUnitCampaign (second)", "morgan", second_campaign["campaignId"])
 
+    # The wave-4/5 board's Scout place rides CASEY's account, not the lane Scout's.
+    # The overlap guard is account-level on a 24-hour clock, and the standing Scout
+    # fixture account carries a hundred-plus ACTIVE orphan rows on dev (measured:
+    # 102 places at the first wave build, every today-hour CONFLICTed), so any
+    # near-term wave slot the guard will ever accept must belong to an account with
+    # no commitments at all. Casey is a Unit Admin with a Cognito profile and zero
+    # Scout places; signup eligibility is ACTIVE roster membership (the shipped
+    # identity rule), which this join mints, and the admin caller rule lets this
+    # lane's admin write the place.
+    casey_profiles = api.my_profiles(casey)
+    if casey_profiles:
+        wave_join_code = next(
+            str(row.get("joinCode") or "")
+            for row in api.gql(alex, stage2.STAGE_TWO_SUPPORT_DOCUMENTS["unitCampaigns"], {"unitId": lane["unitId"]})[
+                "unitCampaigns"
+            ]["items"]
+        )
+        wave_scout_campaign = api.gql(
+            casey,
+            DOCUMENTS["createScoutCampaign"],
+            {
+                "input": {
+                    "profileId": str(casey_profiles[0]["profileId"]),
+                    "campaignName": f"Stage 6 wave Scout {data_id}",
+                    "campaignYear": CAMPAIGN_YEAR,
+                    "catalogId": catalog_id,
+                }
+            },
+        )["createCampaign"]
+        api.gql(
+            casey,
+            SETUP_DOCUMENTS["joinUnitCampaign"],
+            {
+                "input": {
+                    "joinCode": wave_join_code,
+                    "campaignId": str(wave_scout_campaign["campaignId"]),
+                    **_key(key("joinUnitCampaign", "join-wave")),
+                }
+            },
+        )
+        ctx["membershipWave"] = {
+            "scoutCampaignId": str(wave_scout_campaign["campaignId"]),
+            "profileId": str(casey_profiles[0]["profileId"]),
+        }
+        ok("AUTH-U-01", "joinUnitCampaign (wave Scout, clean account)", "casey", wave_scout_campaign["campaignId"])
+
     # Invites: one redeemed by casey (the grant the AUTH-U-02 probes revoke), one revoked, and one
     # left active as the argument for the anonymous redeem attempt.
     invite_one = api.gql(
@@ -975,7 +1021,12 @@ def write_slice_rows(
     placed = False
     busy_hours: list[tuple[int, int]] = []
     scout_ids = {str(lane["profileId"]), str((ctx.get("membership2") or {}).get("profileId") or "")}
-    for _slide in range(96):  # 15-minute granularity on the 24-hour clock
+    # The slide only guards the standing Scout account. Casey's wave place belongs to an
+    # account with no commitments at all, so its hours touch nothing and the window sits
+    # minutes from now, exactly like the race board's.
+    if ctx.get("membershipWave"):
+        placed = True
+    for _slide in range(0 if ctx.get("membershipWave") else 96):  # 15-minute granularity
         # Account-level hours: the guard counts every ACTIVE place on the Scout ACCOUNT's profiles,
         # not just the one signing up (measured at this head: a wave place CONFLICTed against a
         # profile the wave never touched).
@@ -1056,18 +1107,20 @@ def write_slice_rows(
     # commitments (measured: the lane Scout's today-hours signup CONFLICTed at the first wave
     # build), while Blake joins this very campaign for the membership fixture and holds no
     # Show & Sell place of its own.
-    if not ctx.get("membership2"):
-        raise AssertionError("the Blake fixture is absent: the wave-4/5 board needs a Scout with no standing place")
+    wave_membership = ctx.get("membershipWave") or ctx.get("membership2")
+    if not wave_membership:
+        raise AssertionError("no Scout membership is present: the wave-4/5 board needs a Scout with no standing place")
+    wave_scout_actor = "casey" if ctx.get("membershipWave") else morgan
     try:
         api.gql(
-            morgan,
+            alex,
             stage3.STAGE_THREE_DOCUMENTS["signupScoutForShowAndSellSlot"],
             {
                 "input": stage3.signup_input(
                     wave_event,
                     str(wave_slot["slotId"]),
-                    str(ctx["membership2"]["scoutCampaignId"]),
-                    str(ctx["membership2"]["profileId"]),
+                    str(wave_membership["scoutCampaignId"]),
+                    str(wave_membership["profileId"]),
                     idempotency_key=key("signupScoutForShowAndSellSlot", "wave45"),
                 )
             },
@@ -1080,19 +1133,23 @@ def write_slice_rows(
             f"{wave_start.isoformat()} -> {(wave_start + dt.timedelta(hours=1)).isoformat()}",
             file=sys.stderr,
         )
-        for probe_profile in sorted(scout_ids - {""}):
-            listed = api.gql(
-                morgan,
-                stage3.STAGE_THREE_DOCUMENTS["myScoutCommitments"],
-                {"profileId": probe_profile, "page": {"limit": 50}},
-            )["myScoutCommitments"]["items"]
-            for row in listed:
-                print(
-                    "[stage6-security:auth]   place:"
-                    f" profile={probe_profile[:24]} event={str(row.get('showAndSellId'))[:12]}"
-                    f" {row.get('startAt')} -> {row.get('endAt')} status={row.get('status')}",
-                    file=sys.stderr,
-                )
+        for dump_actor, dump_profiles in (
+            (morgan, sorted(scout_ids - {""})),
+            (casey, [str((ctx.get("membershipWave") or {}).get("profileId") or "")]),
+        ):
+            for probe_profile in [x for x in dump_profiles if x]:
+                listed = api.gql(
+                    dump_actor,
+                    stage3.STAGE_THREE_DOCUMENTS["myScoutCommitments"],
+                    {"profileId": probe_profile, "page": {"limit": 50}},
+                )["myScoutCommitments"]["items"]
+                for row in listed:
+                    print(
+                        "[stage6-security:auth]   place:"
+                        f" profile={probe_profile[:24]} event={str(row.get('showAndSellId'))[:12]}"
+                        f" {row.get('startAt')} -> {row.get('endAt')} status={row.get('status')}",
+                        file=sys.stderr,
+                    )
         raise
     progress["wave"] = {
         "showAndSellId": wave_event,
