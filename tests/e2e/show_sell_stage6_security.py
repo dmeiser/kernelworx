@@ -975,7 +975,7 @@ def write_slice_rows(
     placed = False
     busy_hours: list[tuple[int, int]] = []
     scout_ids = {str(lane["profileId"]), str((ctx.get("membership2") or {}).get("profileId") or "")}
-    for _slide in range(17):
+    for _slide in range(96):  # 15-minute granularity on the 24-hour clock
         # Account-level hours: the guard counts every ACTIVE place on the Scout ACCOUNT's profiles,
         # not just the one signing up (measured at this head: a wave place CONFLICTed against a
         # profile the wave never touched).
@@ -1000,8 +1000,8 @@ def write_slice_rows(
         if not any(_hours_touch(wave_lo, wave_hi, lo, hi) for lo, hi in busy_hours):
             placed = True
             break
-        wave_start = wave_start + dt.timedelta(minutes=45)
-        wave_end = wave_end + dt.timedelta(minutes=45)
+        wave_start = wave_start + dt.timedelta(minutes=15)
+        wave_end = wave_end + dt.timedelta(minutes=15)
     if not placed:
         raise AssertionError("no clean 30-minute hour for the wave board on the 24-hour clock of standing Scout places")
     print(
