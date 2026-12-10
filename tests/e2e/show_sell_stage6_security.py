@@ -2829,7 +2829,10 @@ def run_auth_lane(app: str, evidence: Path, keep: bool) -> dict[str, Any]:
                 "input": stage3.confirm_work_input(
                     event,
                     _event_version(alex, event),
-                    [(str(signup_row["slotId"]), str(signup_row["profileId"]), 45)],
+                    # the wave slot is the 18-minute board: the shipped rule refuses confirmed
+                    # minutes longer than the slot itself (measured: "45 minutes is longer than
+                    # this slot runs (18 minutes)")
+                    [(str(signup_row["slotId"]), str(signup_row["profileId"]), 18)],
                     idempotency_key=stage3.idempotency_key_for("confirmShowAndSellWork", data_id, "wave45-authorized"),
                 )
             },
