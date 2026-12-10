@@ -365,10 +365,9 @@ def gql(token: str, query: str, variables: dict[str, Any] | None = None) -> dict
     errors = payload.get("errors") or []
     if errors:
         messages = "; ".join(str(error.get("message", "")) for error in errors)
-        codes = [
-            str((error.get("extensions") or {}).get("code") or (error.get("extensions") or {}).get("errorType") or "")
-            for error in errors
-        ]
+        # the same four homes the summary reader knows: reading only extensions.code reports
+        # an errorCode/errorType-carrying refusal as codeless, and a code gate cannot fire
+        codes = [entry["code"] for entry in error_summaries(payload)]
         raise GraphQLError(messages, codes, payload)
     return payload.get("data") or {}
 
