@@ -3248,6 +3248,7 @@ def _authp_probes(
             "/".join(sorted(expected)),
             ",".join(codes) if codes else ("DATA" if leaked else "NO-CODE"),
             ok,
+            json.dumps(body.get("errors") or body.get("data") or {}, default=str)[:190],
         )
 
     # ---- grants: Riley READ on Avery, Taylor WRITE on Blake (API-FIX-02) --------------------
