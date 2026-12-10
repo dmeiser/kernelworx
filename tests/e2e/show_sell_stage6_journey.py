@@ -3980,7 +3980,7 @@ query Stage6JourneyPreview($showAndSellId: ID!) {
 
 _UPDATE_ROUNDING_DRAFT = """
 mutation Stage6JourneyRoundingDraft($input: UpdateShowAndSellRoundingDraftInput!) {
-  updateShowAndSellRoundingDraft(input: $input) { showAndSellId roundingDraft { profileId cents } version }
+  updateShowAndSellRoundingDraft(input: $input) { wholePoolCents unassignedCents eventVersion }
 }
 """.strip()
 
