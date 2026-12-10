@@ -2953,7 +2953,7 @@ def run_auth_lane(app: str, evidence: Path, keep: bool) -> dict[str, Any]:
                     "quantity": 1,
                     "source": "KERNEL_STOCK",
                     # the reservation response nests the obligation row - its version is the one the
-                    # fulfilment must condition on (the pre-reservation version is stale by then,
+                    # fulfillment must condition on (the pre-reservation version is stale by then,
                     # measured: "this obligation changed since you read it")
                     "version": {
                         "expectedVersion": int(
