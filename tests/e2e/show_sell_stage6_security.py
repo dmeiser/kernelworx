@@ -2870,15 +2870,27 @@ def run_auth_lane(app: str, evidence: Path, keep: bool) -> dict[str, Any]:
             True,
             f"unassignedCents {preview.get('unassignedCents')} drafted: {str(rounding)[:120]}",
         )
+        # confirmShowAndSellWork moved this signup's version: cancel on the fresh read,
+        # not on the row fetched before the confirmation (measured: "the signup changed
+        # since you read it").
+        signup_now = next(
+            row
+            for row in api.gql(
+                alex,
+                stage3.STAGE_THREE_DOCUMENTS["showAndSellSignups"],
+                {"showAndSellId": event, "page": {"limit": 10}},
+            )["showAndSellSignups"]["items"]
+            if str(row.get("profileId")) == str(signup_row["profileId"])
+        )
         cancelled_signup = api.gql(
             alex,
             stage3.STAGE_THREE_DOCUMENTS["cancelShowAndSellSignup"],
             {
                 "input": stage3.cancel_signup_input(
                     event,
-                    str(signup_row["slotId"]),
-                    str(signup_row["profileId"]),
-                    int(signup_row["version"]),  # the admin signups read spells it version (measured KeyError)
+                    str(signup_now["slotId"]),
+                    str(signup_now["profileId"]),
+                    int(signup_now["version"]),  # the admin signups read spells it version (measured KeyError)
                     idempotency_key=stage3.idempotency_key_for("cancelShowAndSellSignup", data_id, "wave45-close"),
                 )
             },
