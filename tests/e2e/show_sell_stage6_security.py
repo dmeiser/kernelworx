@@ -2897,7 +2897,7 @@ def run_auth_lane(app: str, evidence: Path, keep: bool) -> dict[str, Any]:
         )["cancelShowAndSellSignup"]
         auth_row(
             "AUTH-U-01",
-            "cancelShowAndSellSignup (authorized, approval precondition)",
+            "cancelShowAndSellSignup (authorized, releases the confirmed place after the approvals)",
             "alex",
             "answer",
             str(cancelled_signup.get("status") or "") in ("CANCELLED", "cancelled"),
