@@ -58,6 +58,7 @@ import json
 import os
 import re
 import sys
+import traceback
 import threading
 import time
 import urllib.request
@@ -268,6 +269,13 @@ query Stage6AuthFinalizations($showAndSellId: ID!) {
 query Stage6AuthFinalization($showAndSellId: ID!, $finalizationId: ID!) {
   showAndSellFinalization(showAndSellId: $showAndSellId, finalizationId: $finalizationId) {
     finalizationId status
+  }
+}
+""".strip(),
+    "campaignsByProfile": """
+query Stage6AuthCampaignsByProfile($profileId: ID!, $page: PageInput) {
+  listCampaignsByProfile(profileId: $profileId, page: $page) {
+    items { campaignId name }
   }
 }
 """.strip(),
@@ -3079,6 +3087,27 @@ def _release_signups_direct(tokens: Mapping[str, str], ctx: Mapping[str, Any]) -
     return released
 
 
+def _sweep_orphan_wave_campaigns(casey_token: str) -> str:
+    """Delete any stopped attempt's wave Scout campaign left on Casey's own campaign list.
+
+    A crash between build and teardown strands a top-level Scout campaign the census cannot
+    enumerate (no scan for the sweep identity); the owning profile's list is the one read that
+    finds it, and the fixture-name prefix keeps the sweep to this board's rows.
+    """
+    orphans = [
+        str(row.get("campaignId"))
+        for row in api.gql(
+            casey_token,
+            DOCUMENTS["campaignsByProfile"],
+            {"profileId": str(api.my_profiles(casey_token)[0]["profileId"]), "page": {"limit": 25}},
+        )["listCampaignsByProfile"]["items"]
+        if str(row.get("name") or "").startswith("Stage 6 wave Scout w190sec-")
+    ]
+    for campaign_id in orphans:
+        api.gql_raw(casey_token, stage2.STAGE_TWO_SUPPORT_DOCUMENTS["deleteCampaign"], {"campaignId": campaign_id})
+    return f"deleted {len(orphans)}" if orphans else "none"
+
+
 def teardown_and_sweep(tokens: Mapping[str, str], ctx: Mapping[str, Any]) -> dict[str, Any]:
     """Take every row this lane wrote back through the product, then the sanctioned sweep."""
     from tests.e2e import show_sell_stage3_lane as lane3
@@ -3156,6 +3185,12 @@ def teardown_and_sweep(tokens: Mapping[str, str], ctx: Mapping[str, Any]) -> dic
                 ),
             )
         )
+    cleanup_rows.append(
+        stage3.run_cleanup_step(
+            "6.3 delete any stopped attempt's orphan wave Scout campaign (Casey's own campaign list)",
+            lambda: _sweep_orphan_wave_campaigns(tokens["casey"]),
+        )
+    )
     wave_membership = ctx.get("membershipWave") or {}
     if wave_membership.get("scoutCampaignId"):
         cleanup_rows.append(
@@ -3339,6 +3374,7 @@ def main(argv: list[str] | None = None) -> int:
         try:
             record = runners[name](args.app, Path(args.evidence), args.keep)
         except Exception as exc:  # noqa: BLE001 - a lane reports its stop in words
+            traceback.print_exc()
             print(f"[stage6-security:{name}] STOPPED: {type(exc).__name__}: {exc}", file=sys.stderr)
             return 1
         exit_code = max(exit_code, _report_lane(record, name))
