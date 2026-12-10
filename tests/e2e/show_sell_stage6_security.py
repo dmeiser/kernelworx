@@ -275,7 +275,7 @@ query Stage6AuthFinalization($showAndSellId: ID!, $finalizationId: ID!) {
     "campaignsByProfile": """
 query Stage6AuthCampaignsByProfile($profileId: ID!, $limit: Int) {
   listCampaignsByProfile(profileId: $profileId, limit: $limit) {
-    campaigns { campaignId name }
+    campaigns { campaignId campaignName }
   }
 }
 """.strip(),
@@ -2757,7 +2757,7 @@ def run_auth_lane(app: str, evidence: Path, keep: bool) -> dict[str, Any]:
             int(row["version"])
             for row in api.gql(
                 alex, DOCUMENTS["unitPaymentMethods"], {"unitId": str(ctx["unitId"]), "includeInactive": True}
-            )["unitPaymentMethods"]["items"]
+            )["unitPaymentMethods"]  # the shipped payload is the list itself, not a connection
             if str(row["paymentMethodId"]) == pm_id
         )
         confirmed = api.gql(
@@ -3115,7 +3115,7 @@ def _sweep_orphan_wave_campaigns(casey_token: str) -> str:
             DOCUMENTS["campaignsByProfile"],
             {"profileId": str(api.my_profiles(casey_token)[0]["profileId"]), "limit": 25},
         )["listCampaignsByProfile"]["campaigns"]
-        if str(row.get("name") or "").startswith("Stage 6 wave Scout w190sec-")
+        if str(row.get("campaignName") or "").startswith("Stage 6 wave Scout w190sec-")
     ]
     for campaign_id in orphans:
         api.gql_raw(casey_token, stage2.STAGE_TWO_SUPPORT_DOCUMENTS["deleteCampaign"], {"campaignId": campaign_id})
@@ -3152,7 +3152,7 @@ def teardown_and_sweep(tokens: Mapping[str, str], ctx: Mapping[str, Any]) -> dic
                                 wave_event,
                                 str(signup["slotId"]),
                                 str(signup["profileId"]),
-                                int(signup["signupVersion"]),
+                                int(signup["version"]),
                                 idempotency_key=stage3.idempotency_key_for(
                                     "cancelShowAndSellSignup", data_id, "wave-close"
                                 ),
