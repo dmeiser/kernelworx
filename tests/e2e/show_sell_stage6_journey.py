@@ -1974,12 +1974,31 @@ class Journey:
                             # aria-live region (measured: the issues Alert carries role=alert plus
                             # its own aria-live=polite - a descendant-only selector matched none of
                             # those and accused the product of silence it did not have).
+                            # the population is the WARNINGS, not the live elements: a warning
+                            # is any alert/status element or a panel issues-list row that does
+                            # not already sit inside one; announced is the subset reached by
+                            # live semantics (an implicit live role, an aria-live attribute on
+                            # itself, or an aria-live ancestor). A product that rendered a
+                            # warning as a plain non-live row would now count rendered > 0 and
+                            # announced short of it - the guard can actually fire.
                             announced = page.evaluate(
-                                """() => Array.from(
-                                    document.querySelectorAll("[role='alert'], [role='status']")
-                                ).filter(
-                                    (el) => ['alert', 'status'].includes(el.getAttribute('role')) || el.closest('[aria-live]')
-                                ).length"""
+                                """() => {
+                                  const warnings = Array.from(
+                                    document.querySelectorAll(
+                                      "[role='alert'], [role='status'], [data-testid='finalization-issues'] li"
+                                    )
+                                  ).filter(
+                                    (el) =>
+                                      !el.closest(`[role='alert'], [role='status']`) ||
+                                      ['alert', 'status'].includes(el.getAttribute('role'))
+                                  );
+                                  return warnings.filter(
+                                    (el) =>
+                                      ['alert', 'status'].includes(el.getAttribute('role')) ||
+                                      el.hasAttribute('aria-live') ||
+                                      el.closest('[aria-live]')
+                                  ).length;
+                                }"""
                             )
                             issues_texts = issues_loc.all_inner_texts()
                             rendered_all = (
@@ -2050,7 +2069,10 @@ class Journey:
                     # promise on its face (aria-live=polite in FinalizationPanel.tsx). Count the
                     # rendered warnings at the approval point and name them in the record.
                     warnings_rendered = page.locator("[role='alert']").count() + page.locator("[role='status']").count()
-                    live_regions = page.locator("[aria-live]").count()
+                    # same live-semantics definition as the forced-warning probe: alert and
+                    # status ARE live regions, so they count here too - a page announcing
+                    # every warning by role alone is accessible, not a failure
+                    live_regions = page.locator("[role='alert'], [role='status'], [aria-live]").count()
                     issues_present = page.get_by_test_id("finalization-issues").count() > 0
                     issues_live = (
                         page.get_by_test_id("finalization-issues").get_attribute("aria-live")
@@ -3980,13 +4002,6 @@ query Stage6JourneyPreview($showAndSellId: ID!) {
   }
 }
 """.strip()
-
-_UPDATE_ROUNDING_DRAFT = """
-mutation Stage6JourneyRoundingDraft($input: UpdateShowAndSellRoundingDraftInput!) {
-  updateShowAndSellRoundingDraft(input: $input) { wholePoolCents unassignedCents eventVersion }
-}
-""".strip()
-
 
 def _preview_of(events: ShowSellEventPage) -> dict[str, str]:
     """The pending picture the finalization panel computed before anything was approved."""

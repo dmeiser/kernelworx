@@ -425,6 +425,7 @@ def main(argv: list[str] | None = None) -> int:
     if "journey" not in records:
         problems.append("journey: no WORK-189 journey record (the golden-path/needs/finalization artifact is required)")
     else:
+        journey_accessibility_witness = False  # set below only by a certified walk witness
         walk_record = records["journey"]
         walk_steps = _journey_steps(walk_record)
         missing_steps = [step for step in JOURNEY_STEPS if step not in walk_steps]
@@ -466,6 +467,8 @@ def main(argv: list[str] | None = None) -> int:
                     f"polite-rendered warning: {probe.get('warningsRendered')}/{probe.get('warningsAnnounced')} "
                     f"announced, aria-live={probe.get('issuesAriaLive')!r}"
                 )
+            else:
+                journey_accessibility_witness = True
     for lane, rec in records.items():
         if lane == "journey":
             continue
@@ -552,14 +555,26 @@ def main(argv: list[str] | None = None) -> int:
                 "localRows": checks,
                 "externalRecord": spec["external"],
                 "coverageNote": coverage_note,
-                # an area counts as answered when a local passing row answers it or the named external
-                # record of a sibling card stands for it; coverage-note areas carry a boundary, not a gate.
-                "answered": answered_local or bool(spec["external"]),
-                "gated": (bool(spec["local"]) or bool(spec.get("journeyGated"))) and not coverage_note,
+                # answered/gated are set per area below. A journey-gated area is answered ONLY
+                # by the walk's browser witness - the external note describes the surface but
+                # never stands in for that gate, and no lane row answers a browser behaviour.
+                # Otherwise: a local passing row answers an area, or the named external record
+                # of a sibling card stands for it. Coverage-note areas carry a boundary, not a
+                # gate.
+                "answered": False,
+                "gated": False,
             }
         )
-        if area_results[-1]["gated"] and not answered_local and not spec["external"]:
-            problems.append(f"{area}: no local passing row and no external record named")
+        if spec.get("journeyGated"):
+            area_results[-1]["answered"] = journey_accessibility_witness
+            area_results[-1]["gated"] = not coverage_note
+            if not journey_accessibility_witness:
+                problems.append(f"{area}: the journey record carries no certified forced-warning witness")
+        else:
+            area_results[-1]["answered"] = answered_local or bool(spec["external"])
+            area_results[-1]["gated"] = bool(spec["local"]) and not coverage_note
+            if area_results[-1]["gated"] and not answered_local and not spec["external"]:
+                problems.append(f"{area}: no local passing row and no external record named")
 
     ruled_gaps = sorted({str(item) for lane, rec in records.items() for item in rec.get("notRun") or []})
     unclassified = [
