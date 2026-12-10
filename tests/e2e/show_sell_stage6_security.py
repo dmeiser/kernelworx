@@ -3181,19 +3181,45 @@ def _release_wave_place(casey_token: str, wave_event: str, profile_id: str, data
         return "nothing standing: the board answers no commitment for that profile"
     if str(row.get("status")) == "CANCELLED":
         return "already cancelled: the place is history"
-    api.gql(
-        casey_token,
-        stage3.STAGE_THREE_DOCUMENTS["cancelShowAndSellSignup"],
-        {
-            "input": stage3.cancel_signup_input(
-                wave_event,
-                str(row.get("slotId")),
-                profile_id,
-                int(row.get("signupVersion") or 1),
-                idempotency_key=stage3.idempotency_key_for("cancelShowAndSellSignup", data_id, "wave-orphan-release"),
-            )
-        },
-    )
+    # the sweep deletes the board row between the commitment read and the cancel, and the
+    # orphaned signup answers with a version the projection has moved past - the product's own
+    # sentence is the instruction: re-read and retry with the version the read answered.
+    attempt_errors: list[str] = []
+    for attempt in range(4):
+        current = next(
+            (
+                item
+                for item in api.gql(
+                    casey_token,
+                    stage3.STAGE_THREE_DOCUMENTS["myScoutCommitments"],
+                    {"profileId": profile_id, "page": {"limit": 100}},
+                )["myScoutCommitments"]["items"]
+                if str(item.get("showAndSellId")) == wave_event
+            ),
+            None,
+        )
+        if current is None or str(current.get("status")) == "CANCELLED":
+            break
+        body = api.gql_raw(
+            casey_token,
+            stage3.STAGE_THREE_DOCUMENTS["cancelShowAndSellSignup"],
+            {
+                "input": stage3.cancel_signup_input(
+                    wave_event,
+                    str(current.get("slotId")),
+                    profile_id,
+                    int(current.get("signupVersion") or 1),
+                    idempotency_key=stage3.idempotency_key_for(
+                        "cancelShowAndSellSignup", data_id, f"wave-orphan-release-{attempt}"
+                    ),
+                )
+            },
+        )
+        if not body.get("errors"):
+            break
+        attempt_errors.append(f"attempt {attempt + 1}: {(body.get('errors') or [{}])[0].get('message', '')[:80]}")
+    else:
+        return "not released: " + " | ".join(attempt_errors)
     again = api.gql(
         casey_token,
         stage3.STAGE_THREE_DOCUMENTS["myScoutCommitments"],
