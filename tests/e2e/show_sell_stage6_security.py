@@ -2978,35 +2978,36 @@ def run_auth_lane(app: str, evidence: Path, keep: bool) -> dict[str, Any]:
             close_twice,
         )
 
-        # the signup release rides AFTER the approvals: cancelling the work-confirmed place
-        # before approval empties the pool of participants and finalize refuses the split
-        # (measured SPLIT-03). The confirmed place is what makes the split legal; this row is
-        # the authorized release after the approvals, on the signup version the reads answer.
-        signup_now = next(
+        # The authorized signup release runs on the LADDER board, not the wave: a finalized
+        # event refuses signup correction until reopened (measured), and releasing the wave's
+        # work-confirmed place before its approval empties the pool (measured SPLIT-03) - so
+        # the shipped legal window for an admin-signed release is before the event starts.
+        # The wave's own place is released by the teardown (reopen, release, close).
+        ladder_signup_now = next(
             row
             for row in api.gql(
                 alex,
                 stage3.STAGE_THREE_DOCUMENTS["showAndSellSignups"],
-                {"showAndSellId": event, "page": {"limit": 10}},
+                {"showAndSellId": str(ctx["showAndSellId"]), "page": {"limit": 10}},
             )["showAndSellSignups"]["items"]
-            if str(row.get("profileId")) == str(signup_row["profileId"])
+            if str(row.get("status")) == "ACTIVE"
         )
         cancelled_signup = api.gql(
             alex,
             stage3.STAGE_THREE_DOCUMENTS["cancelShowAndSellSignup"],
             {
                 "input": stage3.cancel_signup_input(
-                    event,
-                    str(signup_now["slotId"]),
-                    str(signup_now["profileId"]),
-                    int(signup_now["version"]),  # the admin signups read spells it version (measured KeyError)
-                    idempotency_key=stage3.idempotency_key_for("cancelShowAndSellSignup", data_id, "wave45-close"),
+                    str(ctx["showAndSellId"]),
+                    str(ladder_signup_now["slotId"]),
+                    str(ladder_signup_now["profileId"]),
+                    int(ladder_signup_now["version"]),  # the admin signups read spells it version (measured KeyError)
+                    idempotency_key=stage3.idempotency_key_for("cancelShowAndSellSignup", data_id, "ladder-release"),
                 )
             },
         )["cancelShowAndSellSignup"]
         auth_row(
             "AUTH-U-01",
-            "cancelShowAndSellSignup (authorized, releases the confirmed place after the approvals)",
+            "cancelShowAndSellSignup (authorized, Kernel release on the pre-start ladder board)",
             "alex",
             "answer",
             str(cancelled_signup.get("status") or "") in ("CANCELLED", "cancelled"),
