@@ -2929,15 +2929,13 @@ def run_auth_lane(app: str, evidence: Path, keep: bool) -> dict[str, Any]:
                     "quantity": 1,
                     "source": "KERNEL_STOCK",
                     # the reservation response nests the obligation row - its version is the one the
-                # fulfilment must condition on (the pre-reservation version is stale by then,
-                # measured: "this obligation changed since you read it")
-                "version": {
-                    "expectedVersion": int(
-                        (reserved.get("obligation") or {}).get("version")
-                        or obligation.get("version")
-                        or 1
-                    )
-                },
+                    # fulfilment must condition on (the pre-reservation version is stale by then,
+                    # measured: "this obligation changed since you read it")
+                    "version": {
+                        "expectedVersion": int(
+                            (reserved.get("obligation") or {}).get("version") or obligation.get("version") or 1
+                        )
+                    },
                     **_key(stage3.idempotency_key_for("fulfillWeOwe", data_id, "wave45-authorized")),
                 }
             },
@@ -3186,6 +3184,27 @@ def teardown_and_sweep(tokens: Mapping[str, str], ctx: Mapping[str, Any]) -> dic
         def _close_wave() -> str:
             # release the wave place first (a signup survives its own event's end as an ACTIVE
             # row and keeps its Scout committed), then close the board by its state rule.
+            # A lane that died after the approval leaves the board FINALIZED with the place
+            # still standing, and a finalized event refuses a signup correction until it is
+            # reopened (measured) - so the teardown reopens, releases, and closes by state rule.
+            wave_state = str(
+                api.gql(tokens["alex"], stage3.STAGE_THREE_DOCUMENTS["showAndSell"], {"showAndSellId": wave_event})[
+                    "showAndSell"
+                ]["status"]
+            )
+            if wave_state == "FINALIZED":
+                api.gql(
+                    tokens["alex"],
+                    RACE_DOCUMENTS["reopenShowAndSell"],
+                    {
+                        "input": {
+                            "showAndSellId": wave_event,
+                            "reason": "WORK-190 wave teardown: release the place before the close",
+                            "version": {"expectedVersion": _event_version(tokens["alex"], wave_event)},
+                            **_key(stage3.idempotency_key_for("reopenShowAndSell", data_id, "wave-teardown-reopen")),
+                        }
+                    },
+                )
             for signup in api.gql(
                 tokens["alex"],
                 stage3.STAGE_THREE_DOCUMENTS["showAndSellSignups"],
