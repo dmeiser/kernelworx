@@ -194,12 +194,16 @@ mutation Stage6AuthRoundingDraft($input: UpdateShowAndSellRoundingDraftInput!) {
 """.strip(),
     "setWeOweReservation": """
 mutation Stage6AuthWeOweReserve($input: SetWeOweReservationInput!) {
-  setWeOweReservation(input: $input) { obligation { weOweId remainingQty version } }
+  setWeOweReservation(input: $input) {
+    obligation { weOweId originalQty fulfilledQty cancelledQty reservedQty remainingQty uncoveredQty version }
+  }
 }
 """.strip(),
     "fulfillWeOwe": """
 mutation Stage6AuthWeOweFulfill($input: FulfillWeOweInput!) {
-  fulfillWeOwe(input: $input) { obligation { weOweId remainingQty version } }
+  fulfillWeOwe(input: $input) {
+    obligation { weOweId originalQty fulfilledQty cancelledQty reservedQty remainingQty uncoveredQty version }
+  }
 }
 """.strip(),
     "createUnitPaymentMethod": """
@@ -273,9 +277,10 @@ query Stage6AuthFinalization($showAndSellId: ID!, $finalizationId: ID!) {
 }
 """.strip(),
     "campaignsByProfile": """
-query Stage6AuthCampaignsByProfile($profileId: ID!, $limit: Int) {
-  listCampaignsByProfile(profileId: $profileId, limit: $limit) {
+query Stage6AuthCampaignsByProfile($profileId: ID!, $limit: Int, $nextToken: String) {
+  listCampaignsByProfile(profileId: $profileId, limit: $limit, nextToken: $nextToken) {
     campaigns { campaignId campaignName }
+    nextToken
   }
 }
 """.strip(),
@@ -287,7 +292,7 @@ query Stage6AuthCampaignGone($campaignId: ID!) {
     "weOweObligations": """
 query Stage6AuthWeOwe($unitCampaignId: ID!, $showAndSellId: ID) {
   weOweObligations(unitCampaignId: $unitCampaignId, showAndSellId: $showAndSellId, page: {limit: 5}) {
-    items { weOweId remainingQty version status }
+    items { weOweId originalQty fulfilledQty reservedQty remainingQty uncoveredQty version status }
   }
 }
 """.strip(),
@@ -866,10 +871,9 @@ def write_slice_rows(
     progress.setdefault("assignedProducts", [])
     clock = dt.datetime.now(dt.timezone.utc) + dt.timedelta(days=9)
     clock = clock.replace(hour=2, minute=0, second=0, microsecond=0)
-    receipts_start = True  # campaign-level receipts are written once, outside the board ladder
 
-    def build_board(clock_at: dt.datetime) -> tuple[str, str]:
-        """Create the ladder board at the given clock and return (event_id, event_name_key)."""
+    def build_board(clock_at: dt.datetime) -> str:
+        """Create the ladder board at the given clock and answer its event id."""
         created_at = api.gql(
             alex,
             stage3.STAGE_THREE_DOCUMENTS["createShowAndSell"],
@@ -925,24 +929,24 @@ def write_slice_rows(
         progress["startAt"] = clock_at.isoformat()
         return board_id
 
-    # campaign-level receipts first (a board re-ladder never rewrites them)
-    if receipts_start:
-        progress["receipts"] = [
-            api.gql(
-                alex,
-                stage2.STAGE_TWO_DOCUMENTS["recordInventoryReceipt"],
-                {
-                    "input": stage2.receipt_input(
-                        str(lane["unitCampaignId"]),
-                        product,
-                        10,
-                        idempotency_key=key("recordInventoryReceipt", f"receipt-{index}"),
-                    )
-                },
-            )["recordInventoryReceipt"]
-            for index, product in enumerate(products, start=1)
-        ]
-        progress["assignedProducts"] = list(products)
+    # campaign-level receipts first, and exactly once: the ladder loop below re-lands boards
+    # many times, and a receipt re-written on each re-land would move the stock ledger
+    progress["receipts"] = [
+        api.gql(
+            alex,
+            stage2.STAGE_TWO_DOCUMENTS["recordInventoryReceipt"],
+            {
+                "input": stage2.receipt_input(
+                    str(lane["unitCampaignId"]),
+                    product,
+                    10,
+                    idempotency_key=key("recordInventoryReceipt", f"receipt-{index}"),
+                )
+            },
+        )["recordInventoryReceipt"]
+        for index, product in enumerate(products, start=1)
+    ]
+    progress["assignedProducts"] = list(products)
 
     # The board ladder self-heals against Scout-hour poison: the overlap guard can refuse the
     # signup for places no profile view enumerates (measured at this head: a stopped attempt's
@@ -2354,6 +2358,12 @@ def post_teardown_read_back(tokens: Mapping[str, Any], ctx: Mapping[str, Any]) -
         codes = _codes(body)
         data = body.get("data")
         answered = bool(data) and any(value is not None for value in data.values())
+        if data and not answered:
+            # the other answer a deleted record gives: the read resolves, every field comes
+            # back null, no error rides along - the same removal shape the wave-campaign
+            # read-back below accepts, mirrored here so a null-answering table cannot fail
+            # the lane's read-back spuriously
+            return not codes or all(code == "NOT_FOUND" for code in codes)
         if answered:
             items = next(
                 (value.get("items") for value in data.values() if isinstance(value, Mapping) and "items" in value),
@@ -2596,6 +2606,10 @@ def run_auth_lane(app: str, evidence: Path, keep: bool) -> dict[str, Any]:
             + dt.timedelta(seconds=30),
             cap=14400.0,
         )
+        # _wait_until sleeps in capped steps and does NOT confirm the clock crossed - a wave
+        # parked past the wait horizon would leave the board SCHEDULED, and sales on a
+        # SCHEDULED board are refused. The board's own status is the gate, read after waiting.
+        _wait_board_state(alex, event, ("ACTIVE",), horizon=300.0)
 
         def auth_row(acceptance: str, field: str, actor: str, observed: str, passed: bool, detail: str = "") -> None:
             rows.append(
@@ -2910,6 +2924,9 @@ def run_auth_lane(app: str, evidence: Path, keep: bool) -> dict[str, Any]:
             + dt.timedelta(seconds=45),
             cap=3600.0,
         )
+        # same discipline before the approval: the close step is state-aware, but the row
+        # it reports must name a board the clock actually ended, not one still running
+        _wait_board_state(alex, event, ("ENDED",), horizon=600.0)
         close_once = _close_event_step(alex, event, data_id, "wave45")
         auth_row(
             "AUTH-U-01",
@@ -2942,13 +2959,21 @@ def run_auth_lane(app: str, evidence: Path, keep: bool) -> dict[str, Any]:
                 }
             },
         )["setWeOweReservation"]
+        reserved_obligation = reserved.get("obligation") or {}
         auth_row(
             "AUTH-U-01",
             "setWeOweReservation (authorized, obligation minted by the lane's own finalize)",
             "alex",
             "answer",
-            int((reserved.get("obligation") or {}).get("remainingQty") or 0) >= 1,
-            f"weOweId {obligation.get('weOweId')} reserved {reserved.get('targetReservedQty')}",
+            # the reservation moves reservedQty (remainingQty is originalQty - fulfilled - cancelled
+            # and never moves for a reservation), and it is a write, so the obligation's version
+            # must move too - targetReservedQty is an INPUT field and witnesses nothing
+            int(reserved_obligation.get("reservedQty") or 0) == 1
+            and int(reserved_obligation.get("version") or 0) > int(obligation.get("version") or 0),
+            "weOweId "
+            f"{obligation.get('weOweId')} reservedQty {reserved_obligation.get('reservedQty')} "
+            f"uncoveredQty {reserved_obligation.get('uncoveredQty')} "
+            f"version {obligation.get('version')}->{reserved_obligation.get('version')}",
         )
         fulfilled = api.gql(
             alex,
@@ -2970,13 +2995,20 @@ def run_auth_lane(app: str, evidence: Path, keep: bool) -> dict[str, Any]:
                 }
             },
         )["fulfillWeOwe"]
+        fulfilled_obligation = fulfilled.get("obligation") or {}
         auth_row(
             "AUTH-U-01",
             "fulfillWeOwe (authorized, KERNEL_STOCK against the lane's own obligation)",
             "alex",
             "answer",
-            True,
-            f"weOweId {obligation.get('weOweId')} status {fulfilled.get('status')}",
+            # derived from the fields the mutation actually moves: the payload answers no status,
+            # and a fulfillment is one more fulfilledQty and a newer version than the reservation
+            int(fulfilled_obligation.get("fulfilledQty") or 0) >= int(obligation.get("fulfilledQty") or 0) + 1
+            and int(fulfilled_obligation.get("version") or 0) > int(reserved_obligation.get("version") or 0),
+            "weOweId "
+            f"{obligation.get('weOweId')} fulfilledQty {obligation.get('fulfilledQty')}->"
+            f"{fulfilled_obligation.get('fulfilledQty')} remainingQty {fulfilled_obligation.get('remainingQty')} "
+            f"version {reserved_obligation.get('version')}->{fulfilled_obligation.get('version')}",
         )
         reopened = api.gql(
             alex,
@@ -3090,13 +3122,17 @@ def run_auth_lane(app: str, evidence: Path, keep: bool) -> dict[str, Any]:
             rows.append(run_probe(spec, "casey", tokens, api_key))
         rows.append(_invariant_row("phase B (revoked-grant Casey denials)", before_c, snapshot(tokens["alex"], ctx)))
     except Exception:
-        print("[stage6-security] crash path (wave ops): release rows:", _release_signups_direct(tokens, ctx))
-        crash_cleanup = teardown_and_sweep(tokens, ctx)
-        for row in crash_cleanup.get("rows") or []:
-            print(
-                f"[stage6-security] crash cleanup {row.get('result')}: {row.get('acceptance')} {row.get('summary')[:120]}"
-            )
-        print(f"[stage6-security] crash sweep verdict: {crash_cleanup.get('verdict')}")
+        try:
+            print("[stage6-security] crash path (wave ops): release rows:", _release_signups_direct(tokens, ctx))
+            crash_cleanup = teardown_and_sweep(tokens, ctx)
+            for row in crash_cleanup.get("rows") or []:
+                print(
+                    f"[stage6-security] crash cleanup {row.get('result')}: "
+                    f"{row.get('acceptance')} {row.get('summary')[:120]}"
+                )
+            print(f"[stage6-security] crash sweep verdict: {crash_cleanup.get('verdict')}")
+        except Exception as cleanup_exc:  # noqa: BLE001 - the stop is still the original one
+            print(f"[stage6-security] crash cleanup itself failed: {cleanup_exc}", file=sys.stderr)
         raise
 
     record: dict[str, Any] = {
@@ -3175,6 +3211,29 @@ def _payment_method_version(token: str, unit_id: str, payment_method_id: str) ->
     raise AssertionError("the payment method vanished before its teardown step")
 
 
+def _wait_board_state(admin: str, event_id: str, want: Sequence[str], horizon: float) -> None:
+    """Poll the board's own status until the clock has taken it into ``want``.
+
+    :func:`_wait_until` sleeps toward a timestamp in capped steps and returns without
+    confirming anything: a wave parked further out than the cap would otherwise fire the
+    granted-caller half against a board that never opened (sales on a SCHEDULED board are
+    refused) or approve one that never ended. The status read is the truth; the horizon
+    bounds the wait and the failure names the fixture problem.
+    """
+    deadline = time.monotonic() + horizon
+    last = ""
+    while time.monotonic() < deadline:
+        last = str(
+            api.gql(admin, stage3.STAGE_THREE_DOCUMENTS["showAndSell"], {"showAndSellId": event_id})["showAndSell"][
+                "status"
+            ]
+        )
+        if last in want:
+            return
+        time.sleep(15.0)
+    raise RuntimeError(f"wave board {event_id} answers {last!r} after the horizon; expected {'/'.join(want)}")
+
+
 def _release_wave_place(casey_token: str, wave_event: str, profile_id: str, data_id: str) -> str:
     """Free the Scout clock the approved wave board's history place still occupies."""
     commitments = api.gql(
@@ -3245,13 +3304,23 @@ def _sweep_orphan_wave_campaigns(casey_token: str, keep: set[str]) -> str:
     enumerate (no scan for the sweep identity); the owning profile's list is the one read that
     finds it, and the fixture-name prefix keeps the sweep to this board's rows.
     """
+    profile_id = str(api.my_profiles(casey_token)[0]["profileId"])
+    rows: list[dict[str, Any]] = []
+    # the list is paginated (nextToken) and this sweep exists precisely to drain an
+    # accumulation larger than one page - following the token is what makes it a sweep
+    token: str | None = None
+    while True:
+        page_args: dict[str, Any] = {"profileId": profile_id, "limit": 25}
+        if token:
+            page_args["nextToken"] = token
+        page = api.gql(casey_token, DOCUMENTS["campaignsByProfile"], page_args)["listCampaignsByProfile"]
+        rows.extend(page.get("campaigns") or [])
+        token = str(page.get("nextToken") or "") or None
+        if not token:
+            break
     orphans = [
         str(row.get("campaignId"))
-        for row in api.gql(
-            casey_token,
-            DOCUMENTS["campaignsByProfile"],
-            {"profileId": str(api.my_profiles(casey_token)[0]["profileId"]), "limit": 25},
-        )["listCampaignsByProfile"]["campaigns"]
+        for row in rows
         if (
             str(row.get("campaignName") or "").startswith("Stage 6 wave Scout w190sec-")
             and str(row.get("campaignId")) not in keep  # this run's own campaign has its own ordered steps
@@ -5403,7 +5472,10 @@ def _race_probes(
                 "changed since you read it",  # the version guard, in the product's sentence
                 "needs confirmed work",  # pool guard against the moved participants
                 "unassigned cent",  # rounding guard against the moved pool
-                "reason",  # the stock-variance guard against moved allocation
+                # the stock-variance guard against moved allocation, in the product's own
+                # full sentence (FIN-03) - a bare word like "reason" would match any
+                # INVALID_INPUT that merely mentions one
+                "changes stock only through a linked stock-only adjustment with a reason",
                 "released",  # the allocation guard: finalize released what the sale would sell
                 "no longer",
             )

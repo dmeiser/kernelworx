@@ -896,7 +896,10 @@ def _cancel_signup(
         # not earn a failed teardown row for asking twice. The write is still attempted (a
         # board row answering CANCELLED has never licensed skipping it - the cleanup gate
         # unit says so), and the refusal that repeats the release is read as the release.
-        if "already cancelled" not in str(exc).lower():
+        if "CONFLICT" not in (exc.codes or []) or "already cancelled" not in str(exc).lower():
+            # the shipped release is one specific refusal (CONFLICT + the signup-state
+            # sentence); anything else - a wrapped internal error that happens to carry
+            # the words, a different resolver's message - stays a failed cleanup row
             raise
         return "already cancelled: the place was released during the lane and stays history"
     if row is not None:

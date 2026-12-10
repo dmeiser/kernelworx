@@ -71,8 +71,7 @@ APPROVED_GAPS: dict[str, str] = {
         "preflight budget rows), and 6.4.2 is this review record itself"
     ),
     "the scripted product review (leaf 6.4.2, the next order on this card)": (
-        "6.4.2 is this review record itself - the lanes name it as the only remaining order, and "
-        "this verdict closes it"
+        "6.4.2 is this review record itself - the lanes name it as the only remaining order, and this verdict closes it"
     ),
 }
 

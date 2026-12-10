@@ -4003,6 +4003,7 @@ query Stage6JourneyPreview($showAndSellId: ID!) {
 }
 """.strip()
 
+
 def _preview_of(events: ShowSellEventPage) -> dict[str, str]:
     """The pending picture the finalization panel computed before anything was approved."""
     with contextlib.suppress(Exception):
