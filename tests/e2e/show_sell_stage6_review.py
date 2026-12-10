@@ -443,14 +443,16 @@ def main(argv: list[str] | None = None) -> int:
         # presence: the walk must have forced a known finalization warning onto the panel and
         # recorded that every rendered warning sat inside an aria-live region.
         guidance = [st for st in walk_record.get("steps") or [] if str(st.get("step")) == "finalization.guidance"]
-        forced = [st for st in guidance if str(st.get("phase") or "") == "forced-warning"]
+        # the walk record nests what the browser answered under "observed" - the phase marker
+        # and the warning counts all live there, exactly as the manifest reads them
+        forced = [st for st in guidance if str((st.get("observed") or st).get("phase") or "") == "forced-warning"]
         if not forced:
             problems.append(
                 "journey: no forced-warning finalization.guidance record - the accessibility area "
                 "needs a fixture that renders a known warning and verifies its announcement"
             )
         else:
-            probe = forced[0]
+            probe = forced[0].get("observed") or forced[0]
             rendered = int(probe.get("warningsRendered") or 0)
             announced = int(probe.get("warningsAnnounced") or 0)
             if (
