@@ -598,7 +598,7 @@ def build_slice(tokens: Mapping[str, str], ctx: dict[str, Any]) -> list[dict[str
     # The stage-3 ladder the lane3 writer already owns: event, receipts, assignment, two slots, one
     # signup.  Then the writes that ladder does not: event update, work confirmation, custody issue
     # and return, one door-to-door sale with a fulfillment and its reversal.
-    write_slice_rows(alex, morgan, ctx, lane, products, progress, key)
+    write_slice_rows(alex, morgan, casey, ctx, lane, products, progress, key)
     ok("AUTH-U-01", "createShowAndSell/receipts/assign/slots/signup", "alex+morgan", str(progress["showAndSellId"]))
     event_id = str(progress["showAndSellId"])
     ctx["showAndSellId"] = event_id
@@ -828,6 +828,7 @@ def build_slice(tokens: Mapping[str, str], ctx: dict[str, Any]) -> list[dict[str
 def write_slice_rows(
     alex: str,
     morgan: str,
+    casey: str,
     ctx: Mapping[str, Any],
     lane: Mapping[str, Any],
     products: Sequence[str],
@@ -1021,19 +1022,20 @@ def write_slice_rows(
     placed = False
     busy_hours: list[tuple[int, int]] = []
     scout_ids = {str(lane["profileId"]), str((ctx.get("membership2") or {}).get("profileId") or "")}
-    # The slide only guards the standing Scout account. Casey's wave place belongs to an
-    # account with no commitments at all, so its hours touch nothing and the window sits
-    # minutes from now, exactly like the race board's.
-    if ctx.get("membershipWave"):
-        placed = True
-    for _slide in range(0 if ctx.get("membershipWave") else 96):  # 15-minute granularity
+    # The slide searches the ACCOUNT whose place the wave actually takes. Casey's wave
+    # account starts with no commitments at all (the standing Scout account carries 100+
+    # orphan rows and is unreachable at any near-term hour), so this normally lands on
+    # the first try; stopped attempts leave at most their own wave rows behind, and the
+    # slide walks past those in 15-minute steps.
+    wave_actor = casey if ctx.get("membershipWave") else morgan
+    for _slide in range(96):  # 15-minute granularity on the 24-hour clock
         # Account-level hours: the guard counts every ACTIVE place on the Scout ACCOUNT's profiles,
         # not just the one signing up (measured at this head: a wave place CONFLICTed against a
         # profile the wave never touched).
         busy_hours = []
-        for profile_candidate in sorted({str(p.get("profileId")) for p in api.my_profiles(morgan)}):
+        for profile_candidate in sorted({str(p.get("profileId")) for p in api.my_profiles(wave_actor)}):
             commitments = api.gql(
-                morgan,
+                wave_actor,
                 stage3.STAGE_THREE_DOCUMENTS["myScoutCommitments"],
                 {"profileId": profile_candidate, "page": {"limit": 50}},
             )["myScoutCommitments"]["items"]
@@ -1110,7 +1112,6 @@ def write_slice_rows(
     wave_membership = ctx.get("membershipWave") or ctx.get("membership2")
     if not wave_membership:
         raise AssertionError("no Scout membership is present: the wave-4/5 board needs a Scout with no standing place")
-    wave_scout_actor = "casey" if ctx.get("membershipWave") else morgan
     try:
         api.gql(
             alex,
@@ -1135,7 +1136,7 @@ def write_slice_rows(
         )
         for dump_actor, dump_profiles in (
             (morgan, sorted(scout_ids - {""})),
-            (casey, [str((ctx.get("membershipWave") or {}).get("profileId") or "")]),
+            (casey, sorted({str(p.get("profileId")) for p in api.my_profiles(casey)})),
         ):
             for probe_profile in [x for x in dump_profiles if x]:
                 listed = api.gql(
