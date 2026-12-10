@@ -451,12 +451,12 @@ def main(argv: list[str] | None = None) -> int:
         # teardown; this answers that nothing of this run still answers AFTER it. A record
         # without it, or with a record still responding, stops the aggregate.
         if cleanup:
-            readback = rec.get("postTeardown") or {}
-            if readback.get("verdict") != "cleared":
+            read_back = rec.get("postTeardown") or {}
+            if read_back.get("verdict") != "cleared":
                 problems.append(
                     f"{lane}: no lane-scoped post-teardown read-back"
-                    if not readback
-                    else f"{lane}: post-teardown read-back verdict {readback.get('verdict')!r}"
+                    if not read_back
+                    else f"{lane}: post-teardown read-back verdict {read_back.get('verdict')!r}"
                 )
 
     area_results: list[dict[str, Any]] = []

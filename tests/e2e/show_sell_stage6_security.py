@@ -2207,11 +2207,11 @@ def residue_census(tokens: Mapping[str, str], ctx: Mapping[str, Any]) -> dict[st
     return stage3.stage_three_residue_census(lane3.census_transport(tokens["alex"]), campaigns, scouts, orders)
 
 
-def post_teardown_readback(tokens: Mapping[str, Any], ctx: Mapping[str, Any]) -> dict[str, Any]:
+def post_teardown_read_back(tokens: Mapping[str, Any], ctx: Mapping[str, Any]) -> dict[str, Any]:
     """Read every record this lane named back through the product, after the teardown ran.
 
     The residue census is deliberately taken BEFORE teardown (a keyed read after a partition delete
-    says nothing about its siblings); it names what must close. This readback is the other half:
+    says nothing about its siblings); it names what must close. This read_back is the other half:
     every event this lane created, every allocation/signup/sale read on those events, and the Unit
     itself must answer gone - not-found, refused, or empty - once the lane is done. A record that
     still answers here is live residue on a table no sweep identity can scan, and the lane fails
@@ -2760,7 +2760,7 @@ def run_auth_lane(app: str, evidence: Path, keep: bool) -> dict[str, Any]:
     }
     if not keep:
         record["cleanup"] = teardown_and_sweep(tokens, ctx)
-        record["postTeardown"] = post_teardown_readback(tokens, ctx)
+        record["postTeardown"] = post_teardown_read_back(tokens, ctx)
     record["censusBefore"] = census_before
     record["censusAfter"] = census(tokens)
     record["canaryDisturbed"] = (not keep) and record["censusBefore"] != record["censusAfter"]
@@ -3178,7 +3178,7 @@ def run_authp_lane(app: str, evidence: Path, keep: bool) -> dict[str, Any]:
         if not keep:
             record["cleanup"] = authp_teardown(tokens, ctx)
         if record.get("cleanup"):
-            record["postTeardown"] = post_teardown_readback(tokens, ctx)
+            record["postTeardown"] = post_teardown_read_back(tokens, ctx)
         record["censusBefore"] = census_before
         record["censusAfter"] = census(tokens)
         record["canaryDisturbed"] = (not keep) and record["censusBefore"] != record["censusAfter"]
@@ -4164,7 +4164,7 @@ def run_race_lane(app: str, evidence: Path, keep: bool) -> dict[str, Any]:
         if not keep:
             record["cleanup"] = race_teardown(tokens, ctx)
         if record.get("cleanup"):
-            record["postTeardown"] = post_teardown_readback(tokens, ctx)
+            record["postTeardown"] = post_teardown_read_back(tokens, ctx)
         record["censusBefore"] = census_before
         record["censusAfter"] = census(tokens)
         record["canaryDisturbed"] = (not keep) and record["censusBefore"] != record["censusAfter"]
@@ -5195,7 +5195,7 @@ def run_idemp_lane(app: str, evidence: Path, keep: bool) -> dict[str, Any]:
         if not keep:
             record["cleanup"] = race_teardown(tokens, ctx)
             if record.get("cleanup"):
-                record["postTeardown"] = post_teardown_readback(tokens, ctx)
+                record["postTeardown"] = post_teardown_read_back(tokens, ctx)
         record["censusBefore"] = census_before
         record["censusAfter"] = census(tokens)
         record["canaryDisturbed"] = (not keep) and record["censusBefore"] != record["censusAfter"]
@@ -5738,7 +5738,7 @@ def run_limits_lane(app: str, evidence: Path, keep: bool) -> dict[str, Any]:
         if not keep:
             record["cleanup"] = limits_teardown(tokens, ctx)
         if record.get("cleanup"):
-            record["postTeardown"] = post_teardown_readback(tokens, ctx)
+            record["postTeardown"] = post_teardown_read_back(tokens, ctx)
         record["censusBefore"] = census_before
         record["censusAfter"] = census(tokens)
         record["canaryDisturbed"] = (not keep) and record["censusBefore"] != record["censusAfter"]
@@ -8116,7 +8116,7 @@ def run_preflight_lane(app: str, evidence: Path, keep: bool) -> dict[str, Any]:
         if not keep:
             record["cleanup"] = preflight_teardown(tokens, ctx)
         if record.get("cleanup"):
-            record["postTeardown"] = post_teardown_readback(tokens, ctx)
+            record["postTeardown"] = post_teardown_read_back(tokens, ctx)
         record["censusBefore"] = census_before
         record["censusAfter"] = census(tokens)
         record["canaryDisturbed"] = (not keep) and record["censusBefore"] != record["censusAfter"]
