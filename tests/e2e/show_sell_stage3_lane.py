@@ -864,12 +864,6 @@ def _cancel_signup(
         # The board is keyed on rows the sweeper deletes, so an orphaned signup has no board read left.
         board, board_error = [], f"{exc.args[0] if exc.args else exc}"
     row = next((item for item in board if str(item.get("slotId")) == slot_id), None)
-    if row is not None and str(row.get("status")) == "CANCELLED":
-        # A cancelled place stays history and the shipped mutation says so ("this signup is
-        # already cancelled; a cancelled place stays history"). A lane that released the place
-        # during the run - an authorized cancellation witness, say - must not earn a failed
-        # teardown row for asking twice; the release already happened and the read answers it.
-        return "already cancelled: the place was released during the lane and stays history"
     if row is not None:
         # ``ShowAndSellSignup.version`` is the field the cancellation conditions on (SDL 1996-1997); the
         # ScoutCommitment projection calls the same number ``signupVersion``, and reading the wrong name
@@ -879,21 +873,32 @@ def _cancel_signup(
         source = f"the Scout's own ScoutCommitment projection, the board read having answered {board_error!r}"
     else:
         return "nothing to remove — the event answers no signup row for that slot"
-    _one(
-        api.gql(
-            scout,
-            stage3.STAGE_THREE_DOCUMENTS["cancelShowAndSellSignup"],
-            {
-                "input": stage3.cancel_signup_input(
-                    event_id,
-                    slot_id,
-                    profile_id,
-                    version,
-                    idempotency_key=stage3.idempotency_key_for("cancelShowAndSellSignup", data_id, step),
-                )
-            },
+    try:
+        _one(
+            api.gql(
+                scout,
+                stage3.STAGE_THREE_DOCUMENTS["cancelShowAndSellSignup"],
+                {
+                    "input": stage3.cancel_signup_input(
+                        event_id,
+                        slot_id,
+                        profile_id,
+                        version,
+                        idempotency_key=stage3.idempotency_key_for("cancelShowAndSellSignup", data_id, step),
+                    )
+                },
+            )
         )
-    )
+    except api.GraphQLError as exc:
+        # A cancelled place stays history and the shipped mutation says the sentence itself:
+        # "this signup is already cancelled; a cancelled place stays history". A lane that
+        # released the place during the run - an authorized cancellation witness, say - must
+        # not earn a failed teardown row for asking twice. The write is still attempted (a
+        # board row answering CANCELLED has never licensed skipping it - the cleanup gate
+        # unit says so), and the refusal that repeats the release is read as the release.
+        if "already cancelled" not in str(exc).lower():
+            raise
+        return "already cancelled: the place was released during the lane and stays history"
     if row is not None:
         again = _items(api.gql(admin, stage3.STAGE_THREE_DOCUMENTS["showAndSellSignups"], {"showAndSellId": event_id}))
         status = next((str(item.get("status")) for item in again if str(item.get("slotId")) == slot_id), "absent")
