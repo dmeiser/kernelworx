@@ -2870,39 +2870,6 @@ def run_auth_lane(app: str, evidence: Path, keep: bool) -> dict[str, Any]:
             True,
             f"unassignedCents {preview.get('unassignedCents')} drafted: {str(rounding)[:120]}",
         )
-        # confirmShowAndSellWork moved this signup's version: cancel on the fresh read,
-        # not on the row fetched before the confirmation (measured: "the signup changed
-        # since you read it").
-        signup_now = next(
-            row
-            for row in api.gql(
-                alex,
-                stage3.STAGE_THREE_DOCUMENTS["showAndSellSignups"],
-                {"showAndSellId": event, "page": {"limit": 10}},
-            )["showAndSellSignups"]["items"]
-            if str(row.get("profileId")) == str(signup_row["profileId"])
-        )
-        cancelled_signup = api.gql(
-            alex,
-            stage3.STAGE_THREE_DOCUMENTS["cancelShowAndSellSignup"],
-            {
-                "input": stage3.cancel_signup_input(
-                    event,
-                    str(signup_now["slotId"]),
-                    str(signup_now["profileId"]),
-                    int(signup_now["version"]),  # the admin signups read spells it version (measured KeyError)
-                    idempotency_key=stage3.idempotency_key_for("cancelShowAndSellSignup", data_id, "wave45-close"),
-                )
-            },
-        )["cancelShowAndSellSignup"]
-        auth_row(
-            "AUTH-U-01",
-            "cancelShowAndSellSignup (authorized, releases the confirmed place after the approvals)",
-            "alex",
-            "answer",
-            str(cancelled_signup.get("status") or "") in ("CANCELLED", "cancelled"),
-            f"status {cancelled_signup.get('status')}",
-        )
 
         # approval waits for the clock like everything else: the ops above ran inside the
         # open window (sales answer on an ACTIVE board), and finalize refuses anything that
@@ -3002,6 +2969,41 @@ def run_auth_lane(app: str, evidence: Path, keep: bool) -> dict[str, Any]:
             close_twice,
             close_twice.startswith("finalized") or close_twice.startswith("already"),
             close_twice,
+        )
+
+        # the signup release rides AFTER the approvals: cancelling the work-confirmed place
+        # before approval empties the pool of participants and finalize refuses the split
+        # (measured SPLIT-03). The confirmed place is what makes the split legal; this row is
+        # the authorized release after the approvals, on the signup version the reads answer.
+        signup_now = next(
+            row
+            for row in api.gql(
+                alex,
+                stage3.STAGE_THREE_DOCUMENTS["showAndSellSignups"],
+                {"showAndSellId": event, "page": {"limit": 10}},
+            )["showAndSellSignups"]["items"]
+            if str(row.get("profileId")) == str(signup_row["profileId"])
+        )
+        cancelled_signup = api.gql(
+            alex,
+            stage3.STAGE_THREE_DOCUMENTS["cancelShowAndSellSignup"],
+            {
+                "input": stage3.cancel_signup_input(
+                    event,
+                    str(signup_now["slotId"]),
+                    str(signup_now["profileId"]),
+                    int(signup_now["version"]),  # the admin signups read spells it version (measured KeyError)
+                    idempotency_key=stage3.idempotency_key_for("cancelShowAndSellSignup", data_id, "wave45-close"),
+                )
+            },
+        )["cancelShowAndSellSignup"]
+        auth_row(
+            "AUTH-U-01",
+            "cancelShowAndSellSignup (authorized, releases the confirmed place after the approvals)",
+            "alex",
+            "answer",
+            str(cancelled_signup.get("status") or "") in ("CANCELLED", "cancelled"),
+            f"status {cancelled_signup.get('status')}",
         )
 
         specs = build_probe_specs(ctx)
