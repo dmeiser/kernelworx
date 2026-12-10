@@ -5404,6 +5404,7 @@ def _race_probes(
                 "needs confirmed work",  # pool guard against the moved participants
                 "unassigned cent",  # rounding guard against the moved pool
                 "reason",  # the stock-variance guard against moved allocation
+                "released",  # the allocation guard: finalize released what the sale would sell
                 "no longer",
             )
         )
