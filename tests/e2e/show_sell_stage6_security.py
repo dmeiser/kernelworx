@@ -56,6 +56,7 @@ import datetime as dt
 import hashlib
 import json
 import os
+import re
 import sys
 import threading
 import time
@@ -2203,6 +2204,91 @@ def residue_census(tokens: Mapping[str, str], ctx: Mapping[str, Any]) -> dict[st
     return stage3.stage_three_residue_census(lane3.census_transport(tokens["alex"]), campaigns, scouts, orders)
 
 
+def post_teardown_readback(tokens: Mapping[str, Any], ctx: Mapping[str, Any]) -> dict[str, Any]:
+    """Read every record this lane named back through the product, after the teardown ran.
+
+    The residue census is deliberately taken BEFORE teardown (a keyed read after a partition delete
+    says nothing about its siblings); it names what must close. This readback is the other half:
+    every event this lane created, every allocation/signup/sale read on those events, and the Unit
+    itself must answer gone - not-found, refused, or empty - once the lane is done. A record that
+    still answers here is live residue on a table no sweep identity can scan, and the lane fails
+    on it. (Review-gate order, 6.4.1 cleanup: lane-scoped, post-teardown, required.)
+    """
+
+    uuid_re = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$")
+
+    def collect_events(value: Any) -> list[str]:
+        found: list[str] = []
+        if isinstance(value, Mapping):
+            for key, inner in value.items():
+                if (
+                    isinstance(inner, str)
+                    and uuid_re.match(inner)
+                    and (str(key).endswith("howAndSellId") or "Event" in str(key) or str(key).endswith("event"))
+                ):
+                    found.append(inner)
+                elif isinstance(inner, (Mapping, list)):
+                    found.extend(collect_events(inner))
+        elif isinstance(value, list):
+            for inner in value:
+                found.extend(collect_events(inner))
+        return found
+
+    events = list(dict.fromkeys(collect_events(ctx)))
+    alex = str(tokens["alex"])
+    rows: list[dict[str, Any]] = []
+
+    def gone(body: Mapping[str, Any]) -> bool:
+        codes = _codes(body)
+        data = body.get("data")
+        answered = bool(data) and any(value is not None for value in data.values())
+        if answered:
+            items = next(
+                (value.get("items") for value in data.values() if isinstance(value, Mapping) and "items" in value),
+                None,
+            )
+            if isinstance(items, list):
+                return not items
+            return False
+        return bool(codes) and all(
+            code in {"NOT_FOUND", "FORBIDDEN", "UNAUTHORIZED", "Unauthorized", "UnauthorizedException"}
+            for code in codes
+        )
+
+    def row(table: str, read: str, document: str, args: Mapping[str, Any]) -> None:
+        body = api.gql_raw(alex, document, dict(args))
+        cleared = gone(body)
+        rows.append(
+            {
+                "table": table,
+                "read": read,
+                "names": {k: str(v)[:36] for k, v in args.items()},
+                "observed": "gone" if cleared else ("DATA" if (body.get("data") or {}) else ",".join(_codes(body))),
+                "pass": cleared,
+            }
+        )
+
+    if ctx.get("unitId"):
+        row("units", "unit", SETUP_DOCUMENTS["unitMetadata"], {"unitId": str(ctx["unitId"])})
+    for event in events:
+        row("show-and-sells", "showAndSell", stage3.STAGE_THREE_DOCUMENTS["showAndSell"], {"showAndSellId": event})
+        row(
+            "allocations",
+            "eventInventoryAllocations",
+            stage3.STAGE_THREE_DOCUMENTS["eventInventoryAllocations"],
+            {"unitCampaignId": str(ctx["unitCampaignId"]), "showAndSellId": event},
+        )
+        row(
+            "signups",
+            "showAndSellSignups",
+            stage3.STAGE_THREE_DOCUMENTS["showAndSellSignups"],
+            {"showAndSellId": event, "page": {"limit": 10}},
+        )
+        row("sales", "showAndSellSales", DOCUMENTS["showAndSellSales"], {"showAndSellId": event, "page": {"limit": 10}})
+    verdict = "cleared" if rows and all(r["pass"] for r in rows) else "not-cleared"
+    return {"rows": rows, "verdict": verdict}
+
+
 def extra_sweep_tokens(ctx: Mapping[str, Any], tokens: Mapping[str, str]) -> list[str]:
     """Markers and rows this lane wrote beyond the stage-3 ladder :func:`sweep_tokens` already names."""
     data_id = str(ctx["dataId"])
@@ -2671,6 +2757,7 @@ def run_auth_lane(app: str, evidence: Path, keep: bool) -> dict[str, Any]:
     }
     if not keep:
         record["cleanup"] = teardown_and_sweep(tokens, ctx)
+        record["postTeardown"] = post_teardown_readback(tokens, ctx)
     record["censusBefore"] = census_before
     record["censusAfter"] = census(tokens)
     record["canaryDisturbed"] = (not keep) and record["censusBefore"] != record["censusAfter"]
@@ -3087,6 +3174,8 @@ def run_authp_lane(app: str, evidence: Path, keep: bool) -> dict[str, Any]:
         }
         if not keep:
             record["cleanup"] = authp_teardown(tokens, ctx)
+        if record.get("cleanup"):
+            record["postTeardown"] = post_teardown_readback(tokens, ctx)
         record["censusBefore"] = census_before
         record["censusAfter"] = census(tokens)
         record["canaryDisturbed"] = (not keep) and record["censusBefore"] != record["censusAfter"]
@@ -4070,6 +4159,8 @@ def run_race_lane(app: str, evidence: Path, keep: bool) -> dict[str, Any]:
         }
         if not keep:
             record["cleanup"] = race_teardown(tokens, ctx)
+        if record.get("cleanup"):
+            record["postTeardown"] = post_teardown_readback(tokens, ctx)
         record["censusBefore"] = census_before
         record["censusAfter"] = census(tokens)
         record["canaryDisturbed"] = (not keep) and record["censusBefore"] != record["censusAfter"]
@@ -5099,6 +5190,8 @@ def run_idemp_lane(app: str, evidence: Path, keep: bool) -> dict[str, Any]:
         }
         if not keep:
             record["cleanup"] = race_teardown(tokens, ctx)
+            if record.get("cleanup"):
+                record["postTeardown"] = post_teardown_readback(tokens, ctx)
         record["censusBefore"] = census_before
         record["censusAfter"] = census(tokens)
         record["canaryDisturbed"] = (not keep) and record["censusBefore"] != record["censusAfter"]
@@ -5636,6 +5729,8 @@ def run_limits_lane(app: str, evidence: Path, keep: bool) -> dict[str, Any]:
         }
         if not keep:
             record["cleanup"] = limits_teardown(tokens, ctx)
+        if record.get("cleanup"):
+            record["postTeardown"] = post_teardown_readback(tokens, ctx)
         record["censusBefore"] = census_before
         record["censusAfter"] = census(tokens)
         record["canaryDisturbed"] = (not keep) and record["censusBefore"] != record["censusAfter"]
@@ -8012,6 +8107,8 @@ def run_preflight_lane(app: str, evidence: Path, keep: bool) -> dict[str, Any]:
         }
         if not keep:
             record["cleanup"] = preflight_teardown(tokens, ctx)
+        if record.get("cleanup"):
+            record["postTeardown"] = post_teardown_readback(tokens, ctx)
         record["censusBefore"] = census_before
         record["censusAfter"] = census(tokens)
         record["canaryDisturbed"] = (not keep) and record["censusBefore"] != record["censusAfter"]

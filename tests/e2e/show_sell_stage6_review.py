@@ -128,13 +128,17 @@ AREAS: dict[str, dict[str, Any]] = {
         "full walk at the Stage 6.1 Deploy Dev run (WORK-189 card record, in_review)",
     },
     "accessibility warnings": {
-        "journey": "ladder",
+        # gated, not a coverage note: the journey's finalization.guidance records are the browser
+        # witness that the shipped guidance warnings (issues/notes/cash guidance) render and are
+        # announced through accessible live regions - the walk raises when a rendered warning is
+        # unannounced or the issues panel drops its aria-live promise.
+        "journey": "finalization.guidance",
         "local": [],
-        "coverageNote": True,
+        "journeyGated": True,
         "external": "the journey drives only accessible handles (visible labels, role=combobox, test ids) — "
         "see tests/e2e/pages/show_sell_page.py; the product's accessible stale/missing/oversize guidance "
-        "is asserted at the Stage 4/5 frontend gates (Stage 2-5 checklist UI orders). No Stage 6 API lane "
-        "records browser console warnings; recorded as a coverage note, not a pass",
+        "is additionally asserted at the Stage 4/5 frontend gates (Stage 2-5 checklist UI orders, green "
+        "in this PR's frontend job)",
     },
     "sales/We Owe": {
         "journey": "sale",
@@ -326,10 +330,11 @@ OPERATIONAL_NOTES: list[dict[str, str]] = [
         "inside the lane's own window and closes through the state-aware close step.",
     },
     {
-        "note": "no Stage 6 lane records browser console/accessibility warnings: the journey drives the UI "
-        "only through accessible handles (visible labels, role=combobox, test ids), and the checklist's "
-        "accessible stale/missing/oversize guidance is asserted at the Stage 4/5 frontend gates. That "
-        "boundary is a coverage note, not a Stage 6 pass.",
+        "note": "accessibility warnings are gated on the journey's finalization.guidance records: each "
+        "approval in the walk counts the rendered role=alert/status warnings, requires an announced live "
+        "region whenever any rendered, and pins the guidance panel's aria-live=polite promise; the "
+        "Stage 4/5 frontend gates keep asserting the stale/missing/oversize guidance at the component "
+        "level (this PR's frontend job). No API lane records browser console warnings.",
     },
 ]
 
@@ -442,6 +447,17 @@ def main(argv: list[str] | None = None) -> int:
         cleanup = rec.get("cleanup") or {}
         if cleanup.get("verdict") not in (None, "observed"):
             problems.append(f"{lane}: cleanup verdict {cleanup.get('verdict')!r}")
+        # lane-scoped, post-teardown read-back: the census answers what must close BEFORE the
+        # teardown; this answers that nothing of this run still answers AFTER it. A record
+        # without it, or with a record still responding, stops the aggregate.
+        if cleanup:
+            readback = rec.get("postTeardown") or {}
+            if readback.get("verdict") != "cleared":
+                problems.append(
+                    f"{lane}: no lane-scoped post-teardown read-back"
+                    if not readback
+                    else f"{lane}: post-teardown read-back verdict {readback.get('verdict')!r}"
+                )
 
     area_results: list[dict[str, Any]] = []
     for area, spec in AREAS.items():
@@ -476,7 +492,7 @@ def main(argv: list[str] | None = None) -> int:
                 # an area counts as answered when a local passing row answers it or the named external
                 # record of a sibling card stands for it; coverage-note areas carry a boundary, not a gate.
                 "answered": answered_local or bool(spec["external"]),
-                "gated": bool(spec["local"]) and not coverage_note,
+                "gated": (bool(spec["local"]) or bool(spec.get("journeyGated"))) and not coverage_note,
             }
         )
         if area_results[-1]["gated"] and not answered_local and not spec["external"]:

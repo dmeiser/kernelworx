@@ -1962,6 +1962,40 @@ class Journey:
                             f"unassigned {page.get_by_test_id('finalization-unassigned').all_inner_texts()}, "
                             f"roundingRemaining {page.get_by_test_id('rounding-remaining').all_inner_texts()}"
                         )
+                    # The accessibility warnings are gated evidence, not a coverage note: every
+                    # warning the guidance panel actually renders must be announced through an
+                    # accessible live region, and the panel's own issues warning carries the
+                    # promise on its face (aria-live=polite in FinalizationPanel.tsx). Count the
+                    # rendered warnings at the approval point and name them in the record.
+                    warnings_rendered = (
+                        page.locator("[role='alert']").count() + page.locator("[role='status']").count()
+                    )
+                    live_regions = page.locator("[aria-live]").count()
+                    issues_present = page.get_by_test_id("finalization-issues").count() > 0
+                    issues_live = (
+                        page.get_by_test_id("finalization-issues").get_attribute("aria-live")
+                        if issues_present
+                        else None
+                    )
+                    if issues_present and issues_live != "polite":
+                        raise JourneyError(
+                            "the finalization guidance warning renders without its accessible live "
+                            f"region: aria-live={issues_live!r}"
+                        )
+                    if warnings_rendered and not live_regions:
+                        raise JourneyError(
+                            f"the finalization panel renders {warnings_rendered} warning(s) and announces none"
+                        )
+                    self.record(
+                        "finalization.guidance",
+                        event=event_name,
+                        sequence=sequence,
+                        warningsRendered=warnings_rendered,
+                        liveRegions=live_regions,
+                        issuesPanelPresent=issues_present,
+                        issuesAriaLive=issues_live,
+                        cashGuidance=page.get_by_test_id("cash-guidance").count() > 0,
+                    )
                     reduce_rows_before = self._movement_rows()
                     reduce_positions_before = self.positions()
                     # The event-level shares have to be read before the approval too: the plan's numbers
