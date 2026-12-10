@@ -3104,7 +3104,17 @@ def _release_signups_direct(tokens: Mapping[str, str], ctx: Mapping[str, Any]) -
     return released
 
 
-def _sweep_orphan_wave_campaigns(casey_token: str) -> str:
+def _payment_method_version(token: str, unit_id: str, payment_method_id: str) -> int:
+    """The payment method's live version - the QR round trip moves it mid-run."""
+    for row in api.gql(token, DOCUMENTS["unitPaymentMethods"], {"unitId": unit_id, "includeInactive": True})[
+        "unitPaymentMethods"
+    ]:
+        if str(row.get("paymentMethodId")) == payment_method_id:
+            return int(row.get("version") or 1)
+    raise AssertionError("the payment method vanished before its teardown step")
+
+
+def _sweep_orphan_wave_campaigns(casey_token: str, keep: set[str]) -> str:
     """Delete any stopped attempt's wave Scout campaign left on Casey's own campaign list.
 
     A crash between build and teardown strands a top-level Scout campaign the census cannot
@@ -3118,7 +3128,10 @@ def _sweep_orphan_wave_campaigns(casey_token: str) -> str:
             DOCUMENTS["campaignsByProfile"],
             {"profileId": str(api.my_profiles(casey_token)[0]["profileId"]), "limit": 25},
         )["listCampaignsByProfile"]["campaigns"]
-        if str(row.get("campaignName") or "").startswith("Stage 6 wave Scout w190sec-")
+        if (
+            str(row.get("campaignName") or "").startswith("Stage 6 wave Scout w190sec-")
+            and str(row.get("campaignId")) not in keep  # this run's own campaign has its own ordered steps
+        )
     ]
     for campaign_id in orphans:
         api.gql_raw(casey_token, stage2.STAGE_TWO_SUPPORT_DOCUMENTS["deleteCampaign"], {"campaignId": campaign_id})
@@ -3205,7 +3218,9 @@ def teardown_and_sweep(tokens: Mapping[str, str], ctx: Mapping[str, Any]) -> dic
     cleanup_rows.append(
         stage3.run_cleanup_step(
             "6.3 delete any stopped attempt's orphan wave Scout campaign (Casey's own campaign list)",
-            lambda: _sweep_orphan_wave_campaigns(tokens["casey"]),
+            lambda: _sweep_orphan_wave_campaigns(
+                tokens["casey"], {str((ctx.get("membershipWave") or {}).get("scoutCampaignId") or "")}
+            ),
         )
     )
     wave_membership = ctx.get("membershipWave") or {}
@@ -3286,7 +3301,13 @@ def teardown_and_sweep(tokens: Mapping[str, str], ctx: Mapping[str, Any]) -> dic
                             "input": {
                                 "unitId": str(ctx["unitId"]),
                                 "paymentMethodId": str(ctx["paymentMethodId"]),
-                                "version": {"expectedVersion": 2},
+                                # not a constant: the QR round trip (upload/confirm/delete) moves this
+                                # row's version mid-run, and the teardown conditions on the live one
+                                "version": {
+                                    "expectedVersion": _payment_method_version(
+                                        tokens["alex"], str(ctx["unitId"]), str(ctx["paymentMethodId"])
+                                    )
+                                },
                                 **_key(stage3.idempotency_key_for("deactivateUnitPaymentMethod", data_id, "pm-1")),
                             }
                         },
