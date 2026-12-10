@@ -66,34 +66,52 @@ APPROVED_GAPS: dict[str, str] = {
 #: authorization surface was a named deferral only until the fixtures existed; they exist, so a
 #: record that silently skipped the surface now stops the review (the code-review send-back's
 #: first finding: the gap list accepted deferral entries while the cases were still absent).
-REQUIRED_EVIDENCE: dict[str, tuple[str, ...]] = {
-    "auth": (
-        "createShowAndSellSale",
-        "correctShowAndSellSale",
-        "voidShowAndSellSale",
-        "updateShowAndSellRoundingDraft",
-        "finalizeShowAndSell",
-        "reopenShowAndSell",
-        "setWeOweReservation",
-        "fulfillWeOwe",
-        "requestUnitPaymentMethodQrUpload",
-        "confirmUnitPaymentMethodQrUpload",
-        "deleteUnitPaymentMethodQrCode",
-        "unitPaymentMethodQrDownloadUrl",
-        "confirmShowAndSellWork",
+WAVE_45_FIELDS = (
+    "createShowAndSellSale",
+    "correctShowAndSellSale",
+    "voidShowAndSellSale",
+    "updateShowAndSellRoundingDraft",
+    "finalizeShowAndSell",
+    "reopenShowAndSell",
+    "setWeOweReservation",
+    "fulfillWeOwe",
+    "requestUnitPaymentMethodQrUpload",
+    "confirmUnitPaymentMethodQrUpload",
+    "deleteUnitPaymentMethodQrCode",
+    "unitPaymentMethodQrDownloadUrl",
+    "confirmShowAndSellWork",
+)
+
+REQUIRED_EVIDENCE: dict[str, tuple[tuple[str, str], ...]] = {
+    # (field, actor) pairs, not bare field names: the wave-4/5 surface only counts when the
+    # authorized answer AND the actor-specific denial are both on the record. A field name
+    # appearing under any actor is not evidence that the refusal was the actor's.
+    "auth": tuple(
+        [(field, "alex") for field in WAVE_45_FIELDS]
+        + [(field, "riley") for field in WAVE_45_FIELDS]
+        + [(field, "casey") for field in WAVE_45_FIELDS]
     ),
     "authp": (
-        "createShowAndSellSale",
-        "voidShowAndSellSale",
-        "finalizeShowAndSell",
-        "reopenShowAndSell",
-        "requestUnitPaymentMethodQrUpload",
-        "confirmUnitPaymentMethodQrUpload",
-        "deleteUnitPaymentMethodQrCode",
-        "showAndSellSales",
-        "showAndSellFinalizationPreview",
+        ("createShowAndSellSale", "morgan"),
+        ("createShowAndSellSale", "riley"),
+        ("createShowAndSellSale", "taylor"),
+        ("correctShowAndSellSale", "riley"),
+        ("correctShowAndSellSale", "taylor"),
+        ("voidShowAndSellSale", "riley"),
+        ("voidShowAndSellSale", "taylor"),
+        ("finalizeShowAndSell", "morgan"),
+        ("reopenShowAndSell", "riley"),
+        ("requestUnitPaymentMethodQrUpload", "riley"),
+        ("requestUnitPaymentMethodQrUpload", "taylor"),
+        ("confirmUnitPaymentMethodQrUpload", "riley"),
+        ("confirmUnitPaymentMethodQrUpload", "taylor"),
+        ("deleteUnitPaymentMethodQrCode", "riley"),
+        ("deleteUnitPaymentMethodQrCode", "taylor"),
+        ("showAndSellSales", "riley"),
+        ("showAndSellFinalizationPreview", "riley"),
     ),
 }
+
 
 #: Minimum scenario rows per lane, by acceptance prefix: an area-less synthetic record at zero rows
 #: is exactly what the review must refuse, so the expected scenario classes are gated per lane.
@@ -407,6 +425,31 @@ def main(argv: list[str] | None = None) -> int:
         walk_failures = [row for row in walk_record.get("cleanupRows") or [] if str(row.get("result")) == "failed"]
         if walk_failures:
             problems.append(f"journey: {len(walk_failures)} teardown row(s) refused a removable row")
+        # accessibility is gated on a RENDERED, ANNOUNCED warning, not on the guidance step's
+        # presence: the walk must have forced a known finalization warning onto the panel and
+        # recorded that every rendered warning sat inside an aria-live region.
+        guidance = [st for st in walk_record.get("steps") or [] if str(st.get("step")) == "finalization.guidance"]
+        forced = [st for st in guidance if str(st.get("phase") or "") == "forced-warning"]
+        if not forced:
+            problems.append(
+                "journey: no forced-warning finalization.guidance record - the accessibility area "
+                "needs a fixture that renders a known warning and verifies its announcement"
+            )
+        else:
+            probe = forced[0]
+            rendered = int(probe.get("warningsRendered") or 0)
+            announced = int(probe.get("warningsAnnounced") or 0)
+            if (
+                rendered < 1
+                or announced != rendered
+                or str(probe.get("issuesAriaLive") or "") != "polite"
+                or not probe.get("knownWarningNamed")
+            ):
+                problems.append(
+                    "journey: the forced-warning guidance record does not certify an announced, "
+                    f"polite-rendered warning: {probe.get('warningsRendered')}/{probe.get('warningsAnnounced')} "
+                    f"announced, aria-live={probe.get('issuesAriaLive')!r}"
+                )
     for lane, rec in records.items():
         if lane == "journey":
             continue
@@ -415,10 +458,14 @@ def main(argv: list[str] | None = None) -> int:
         for item in rec.get("notRun") or []:
             if str(item) not in APPROVED_GAPS:
                 problems.append(f"{lane}: notRun item nobody has ruled: {str(item)[:90]}")
-        present_fields = {str(row.get("field") or "") for row in rec["rows"]}
-        for required in REQUIRED_EVIDENCE.get(lane, ()):
-            if not any(required in field for field in present_fields):
-                problems.append(f"{lane}: required wave-4/5 evidence row absent for field {required!r}")
+        for required_field, required_actor in REQUIRED_EVIDENCE.get(lane, ()):
+            if not any(
+                required_field in str(row.get("field") or "") and str(row.get("actor") or "") == required_actor
+                for row in rec["rows"]
+            ):
+                problems.append(
+                    f"{lane}: required wave-4/5 evidence row absent for {required_field!r} as actor {required_actor!r}"
+                )
         counts: dict[str, int] = {}
         for row in rec["rows"]:
             acceptance = str(row.get("acceptance") or "")

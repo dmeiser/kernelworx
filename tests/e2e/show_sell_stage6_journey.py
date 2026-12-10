@@ -1934,6 +1934,90 @@ class Journey:
                 events.open_event(event_id)
                 events.open_tab("tab-finalization")
                 if want == "FINALIZED":
+                    if not getattr(self, "_forced_warning_done", False):
+                        self._forced_warning_done = True
+                        # The accessibility gate needs a fixture that RENDERS a known warning, not a
+                        # step that might find none: draft the rounding split one cent over its own
+                        # residue (ROUNDING_OVERSUM, the panel names it) while the panel sits open,
+                        # verify the rendered warning is announced through a live region, then clear
+                        # the draft and answer the panel for real.
+                        preview_body = api.gql(
+                            self.sessions.token("alex"),
+                            _FINALIZATION_PREVIEW_Q,
+                            {"showAndSellId": event_id},
+                        )["showAndSellFinalizationPreview"]
+                        base_rows = list(preview_body.get("baseAllocations") or [])
+                        if not base_rows:
+                            raise JourneyError(
+                                "the forced-warning fixture needs a confirmed participant share "
+                                f"({event_name}: baseAllocations empty)"
+                            )
+                        over_cents = int(preview_body.get("unassignedCents") or 0) + 1
+                        api.gql(
+                            self.sessions.token("alex"),
+                            _UPDATE_ROUNDING_DRAFT,
+                            {
+                                "input": {
+                                    "showAndSellId": event_id,
+                                    "assignments": [{"profileId": str(base_rows[0]["profileId"]), "cents": over_cents}],
+                                    "version": {"expectedVersion": int(preview_body["eventVersion"])},
+                                    "idempotency": {"idempotencyKey": self.key("roundingDraft", "oversum-probe")},
+                                }
+                            },
+                        )
+                        # re-mount so the panel refetches the preview over the oversum draft
+                        events.goto_events(self._ids["unit"], self._ids["unit-campaign"])
+                        events.open_event(event_id)
+                        events.open_tab("tab-finalization")
+                        rendered = page.locator("[role='alert']").count() + page.locator("[role='status']").count()
+                        announced = page.locator("[aria-live] [role='alert'], [aria-live] [role='status']").count()
+                        issues_loc = page.get_by_test_id("finalization-issues")
+                        issues_texts = issues_loc.all_inner_texts()
+                        issues_live = issues_loc.get_attribute("aria-live") if issues_loc.count() else None
+                        known = any("rounding draft assigns more cents" in t for t in issues_texts)
+                        if not known:
+                            raise JourneyError(
+                                "the forced oversum draft rendered no named warning: the panel says "
+                                f"{issues_texts + page.locator('[role=alert], [role=status]').all_inner_texts()}"
+                            )
+                        if rendered < 1 or announced != rendered:
+                            raise JourneyError(
+                                f"the rendered finalization warning is not announced: {rendered} rendered, "
+                                f"{announced} inside aria-live regions"
+                            )
+                        if issues_live != "polite":
+                            raise JourneyError(f"the issues warning renders with aria-live={issues_live!r}, not polite")
+                        self.record(
+                            "finalization.guidance",
+                            event=event_name,
+                            phase="forced-warning",
+                            warningsRendered=rendered,
+                            warningsAnnounced=announced,
+                            issuesPanelPresent=True,
+                            issuesAriaLive=issues_live,
+                            knownWarningNamed="ROUNDING_OVERSUM",
+                            warningTexts=[t[:120] for t in issues_texts][:3],
+                        )
+                        cleared = api.gql(
+                            self.sessions.token("alex"),
+                            _FINALIZATION_PREVIEW_Q,
+                            {"showAndSellId": event_id},
+                        )["showAndSellFinalizationPreview"]
+                        api.gql(
+                            self.sessions.token("alex"),
+                            _UPDATE_ROUNDING_DRAFT,
+                            {
+                                "input": {
+                                    "showAndSellId": event_id,
+                                    "assignments": [],
+                                    "version": {"expectedVersion": int(cleared["eventVersion"])},
+                                    "idempotency": {"idempotencyKey": self.key("roundingDraft", "oversum-clear")},
+                                }
+                            },
+                        )
+                        events.goto_events(self._ids["unit"], self._ids["unit-campaign"])
+                        events.open_event(event_id)
+                        events.open_tab("tab-finalization")
                     # The panel's approval is computed over three drafts — counted cash, the return counts,
                     # and who holds the rounding cents — so all three are answered before the walk asks
                     # whether approval is offered.  Asking first reads a blocker that the walk itself caused
@@ -1967,9 +2051,7 @@ class Journey:
                     # accessible live region, and the panel's own issues warning carries the
                     # promise on its face (aria-live=polite in FinalizationPanel.tsx). Count the
                     # rendered warnings at the approval point and name them in the record.
-                    warnings_rendered = (
-                        page.locator("[role='alert']").count() + page.locator("[role='status']").count()
-                    )
+                    warnings_rendered = page.locator("[role='alert']").count() + page.locator("[role='status']").count()
                     live_regions = page.locator("[aria-live]").count()
                     issues_present = page.get_by_test_id("finalization-issues").count() > 0
                     issues_live = (
@@ -3885,6 +3967,22 @@ def _as_int(value: Any) -> int:
         return int(value or 0)
     except TypeError, ValueError:
         return 0
+
+
+_FINALIZATION_PREVIEW_Q = """
+query Stage6JourneyPreview($showAndSellId: ID!) {
+  showAndSellFinalizationPreview(showAndSellId: $showAndSellId) {
+    wholePoolCents unassignedCents eventVersion issues { code field message }
+    baseAllocations { profileId baseAmountCents }
+  }
+}
+""".strip()
+
+_UPDATE_ROUNDING_DRAFT = """
+mutation Stage6JourneyRoundingDraft($input: UpdateShowAndSellRoundingDraftInput!) {
+  updateShowAndSellRoundingDraft(input: $input) { showAndSellId roundingDraft { profileId cents } version }
+}
+""".strip()
 
 
 def _preview_of(events: ShowSellEventPage) -> dict[str, str]:
