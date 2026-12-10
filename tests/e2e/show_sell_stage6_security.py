@@ -2904,6 +2904,15 @@ def run_auth_lane(app: str, evidence: Path, keep: bool) -> dict[str, Any]:
             f"status {cancelled_signup.get('status')}",
         )
 
+        # approval waits for the clock like everything else: the ops above ran inside the
+        # open window (sales answer on an ACTIVE board), and finalize refuses anything that
+        # has not reached its endAt (measured: "only an ended or a reopened event has a
+        # finalization to approve"). Wait the window out before closing.
+        _wait_until(
+            dt.datetime.fromisoformat(str(ctx["progress"]["wave"]["endAt"])).replace(tzinfo=dt.timezone.utc)
+            + dt.timedelta(seconds=45),
+            cap=3600.0,
+        )
         close_once = _close_event_step(alex, event, data_id, "wave45")
         auth_row(
             "AUTH-U-01",
