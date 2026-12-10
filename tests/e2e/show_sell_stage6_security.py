@@ -271,10 +271,15 @@ query Stage6AuthFinalization($showAndSellId: ID!, $finalizationId: ID!) {
   }
 }
 """.strip(),
+    "getCampaign": """
+query Stage6AuthCampaignGone($campaignId: ID!) {
+  getCampaign(campaignId: $campaignId) { campaignId name }
+}
+""".strip(),
     "weOweObligations": """
 query Stage6AuthWeOwe($unitCampaignId: ID!, $showAndSellId: ID) {
   weOweObligations(unitCampaignId: $unitCampaignId, showAndSellId: $showAndSellId, page: {limit: 5}) {
-    items { weOweId remainingQty }
+    items { weOweId remainingQty version status }
   }
 }
 """.strip(),
@@ -492,7 +497,7 @@ def build_slice(tokens: Mapping[str, str], ctx: dict[str, Any]) -> list[dict[str
     # Scout places; signup eligibility is ACTIVE roster membership (the shipped
     # identity rule), which this join mints, and the admin caller rule lets this
     # lane's admin write the place.
-    casey_profiles = api.my_profiles(casey)
+    casey_profiles = api.my_profiles(casey) if ctx.get("build_wave") else []
     if casey_profiles:
         wave_join_code = next(
             str(row.get("joinCode") or "")
@@ -512,6 +517,14 @@ def build_slice(tokens: Mapping[str, str], ctx: dict[str, Any]) -> list[dict[str
                 }
             },
         )["createCampaign"]
+        # register the moment the campaign exists: a lane that dies before the join still
+        # owes the campaign back, and teardown can only delete what it was told about.
+        ctx["membershipWave"] = {
+            "scoutCampaignId": str(wave_scout_campaign["campaignId"]),
+            "campaignId": str(wave_scout_campaign["campaignId"]),
+            "profileId": str(casey_profiles[0]["profileId"]),
+            "joined": False,
+        }
         api.gql(
             casey,
             SETUP_DOCUMENTS["joinUnitCampaign"],
@@ -523,10 +536,7 @@ def build_slice(tokens: Mapping[str, str], ctx: dict[str, Any]) -> list[dict[str
                 }
             },
         )
-        ctx["membershipWave"] = {
-            "scoutCampaignId": str(wave_scout_campaign["campaignId"]),
-            "profileId": str(casey_profiles[0]["profileId"]),
-        }
+        ctx["membershipWave"]["joined"] = True
         ok("AUTH-U-01", "joinUnitCampaign (wave Scout, clean account)", "casey", wave_scout_campaign["campaignId"])
 
     # Invites: one redeemed by casey (the grant the AUTH-U-02 probes revoke), one revoked, and one
@@ -1866,6 +1876,18 @@ def build_probe_specs(ctx: dict[str, Any]) -> list[dict[str, Any]]:
     # which is what makes a denial probe legal on live state.
     fake_sale = "SALE#stage6-does-not-exist"
     fake_weowe = "WEOWE#stage6-does-not-exist"
+
+    def real_sale() -> str:
+        # the denial probes name the lane's real sale wherever one exists: the refusal must be
+        # the authorization answer, never a not-found a made-up id would also produce.
+        return str((ctx.get("waveReal") or {}).get("saleId") or fake_sale)
+
+    def real_voided_sale() -> str:
+        return str((ctx.get("waveReal") or {}).get("voidedSaleId") or fake_sale)
+
+    def real_weowe() -> str:
+        return str((ctx.get("waveReal") or {}).get("weOweId") or fake_weowe)
+
     now_iso = dt.datetime.now(dt.timezone.utc).isoformat()
     m(
         "createShowAndSellSale",
@@ -1899,7 +1921,7 @@ def build_probe_specs(ctx: dict[str, Any]) -> list[dict[str, Any]]:
         lambda a: {
             "input": {
                 "showAndSellId": event,
-                "saleId": fake_sale,
+                "saleId": real_sale(),
                 "saleVersion": {"expectedVersion": 1},
                 "version": {"expectedVersion": ev_version},
                 "buyerName": f"denied {a}",
@@ -1918,7 +1940,7 @@ def build_probe_specs(ctx: dict[str, Any]) -> list[dict[str, Any]]:
         lambda a: {
             "input": {
                 "showAndSellId": event,
-                "saleId": fake_sale,
+                "saleId": real_voided_sale(),
                 "saleVersion": {"expectedVersion": 1},
                 "version": {"expectedVersion": ev_version},
                 "reason": "AUTH denial probe",
@@ -1993,7 +2015,7 @@ def build_probe_specs(ctx: dict[str, Any]) -> list[dict[str, Any]]:
         DOCUMENTS["setWeOweReservation"],
         lambda a: {
             "input": {
-                "weOweId": fake_weowe,
+                "weOweId": real_weowe(),
                 "targetReservedQty": 1,
                 "version": {"expectedVersion": 1},
                 "idempotency": {
@@ -2007,7 +2029,7 @@ def build_probe_specs(ctx: dict[str, Any]) -> list[dict[str, Any]]:
         DOCUMENTS["fulfillWeOwe"],
         lambda a: {
             "input": {
-                "weOweId": fake_weowe,
+                "weOweId": real_weowe(),
                 "quantity": 1,
                 "source": "KERNEL_STOCK",
                 "version": {"expectedVersion": 1},
@@ -2311,10 +2333,10 @@ def post_teardown_read_back(tokens: Mapping[str, Any], ctx: Mapping[str, Any]) -
             if isinstance(items, list):
                 return not items
             return False
-        return bool(codes) and all(
-            code in {"NOT_FOUND", "FORBIDDEN", "UNAUTHORIZED", "Unauthorized", "UnauthorizedException"}
-            for code in codes
-        )
+        # Removal, not lost access: only a NOT_FOUND answer proves the record itself went away.
+        # FORBIDDEN/UNAUTHORIZED would also be what a surviving row answers to a caller who can
+        # no longer reach it, and a read that cannot tell those apart cannot certify cleanup.
+        return bool(codes) and all(code == "NOT_FOUND" for code in codes)
 
     def row(table: str, read: str, document: str, args: Mapping[str, Any]) -> None:
         body = api.gql_raw(alex, document, dict(args))
@@ -2331,6 +2353,22 @@ def post_teardown_read_back(tokens: Mapping[str, Any], ctx: Mapping[str, Any]) -
 
     if ctx.get("unitId"):
         row("units", "unit", SETUP_DOCUMENTS["unitMetadata"], {"unitId": str(ctx["unitId"])})
+    wave_membership = ctx.get("membershipWave") or {}
+    if wave_membership.get("scoutCampaignId"):
+        body = api.gql_raw(
+            str(tokens["casey"]), DOCUMENTS["getCampaign"], {"campaignId": str(wave_membership["scoutCampaignId"])}
+        )
+        rows.append(
+            {
+                "table": "scout-campaigns",
+                "read": "getCampaign (wave Scout campaign, read by its own owner)",
+                "names": {"campaignId": str(wave_membership["scoutCampaignId"])[:36]},
+                "observed": "gone"
+                if all(code == "NOT_FOUND" for code in _codes(body)) and _codes(body)
+                else ("DATA" if (body.get("data") or {}).get("getCampaign") else ",".join(_codes(body))),
+                "pass": bool(_codes(body)) and all(code == "NOT_FOUND" for code in _codes(body)),
+            }
+        )
     for event in events:
         row("show-and-sells", "showAndSell", stage3.STAGE_THREE_DOCUMENTS["showAndSell"], {"showAndSellId": event})
         row(
@@ -2500,50 +2538,6 @@ def run_auth_lane(app: str, evidence: Path, keep: bool) -> dict[str, Any]:
         }
     )
 
-    specs = build_probe_specs(ctx)
-    before_a = snapshot(tokens["alex"], ctx)
-    for actor in ("riley", "cross", "anon", "api_key"):
-        for spec in specs:
-            if spec.get("only") is not None and actor not in spec["only"]:
-                continue
-            if actor == "cross" and spec.get("cross") is None:
-                continue
-            rows.append(run_probe(spec, actor, tokens, api_key))
-    rows.append(_invariant_row("phase A (riley/cross/anon/API-key denials)", before_a, snapshot(tokens["alex"], ctx)))
-
-    # AUTH-U-02: revoke Casey's grant, then probe with the token the lane signed in with *before*
-    # the revocation.  The same token string is used both sides, which is the leaf's
-    # "previously issued tokens cannot gain access" half stated as a procedure.
-    revocation = api.gql(
-        tokens["alex"],
-        DOCUMENTS["revokeUnitAccessGrant"],
-        {
-            "input": {
-                "unitId": ctx["unitId"],
-                "accountId": str(ctx["caseyAccountId"]),
-                "version": {"expectedVersion": unit_version_of(tokens["alex"], ctx["unitId"])},
-                **_key(stage3.idempotency_key_for("revokeUnitAccessGrant", ctx["dataId"], "casey")),
-            }
-        },
-    )["revokeUnitAccessGrant"]
-    rows.append(
-        {
-            "acceptance": "AUTH-U-01",
-            "field": "revokeUnitAccessGrant",
-            "actor": "alex",
-            "expected": "answer",
-            "observed": "answer",
-            "pass": True,
-            "detail": f"adminCount {revocation['adminCount']} after revoking the second grant",
-        }
-    )
-    before_c = snapshot(tokens["alex"], ctx)
-    for spec in specs:
-        if spec.get("only") is not None and "casey" not in spec["only"]:
-            continue
-        rows.append(run_probe(spec, "casey", tokens, api_key))
-    rows.append(_invariant_row("phase B (revoked-grant Casey denials)", before_c, snapshot(tokens["alex"], ctx)))
-
     # ---- AUTH-U-01 authorized wave 4/5: the sale, the QR trio, work, and the approval ---------
     # Every denial above answers before business validation; this block is the other half of the
     # leaf - the granted caller CAN invoke each field, on the lane's own live board. The ladder
@@ -2554,6 +2548,7 @@ def run_auth_lane(app: str, evidence: Path, keep: bool) -> dict[str, Any]:
     alex = tokens["alex"]
     data_id = str(ctx["dataId"])
     event = str(ctx["progress"]["wave"]["showAndSellId"])
+    products = list(ctx["products"])
     pm_id = str(ctx["paymentMethodId"])
     # the slide may have parked the wave hours ahead; the granted half needs the board open
     _wait_until(
@@ -2602,6 +2597,94 @@ def run_auth_lane(app: str, evidence: Path, keep: bool) -> dict[str, Any]:
         str(sale_body["sale"]["status"]) == "ACTIVE" and int(sale_body["sale"]["totalCents"]) > 0,
         f"saleId {ctx['laneSale']['saleId']} totalCents {sale_body['sale']['totalCents']} status {sale_body['sale']['status']}",
     )
+
+    # The correction pair on the sale just written: correct it (real saleId, real revision),
+    # then a second line whose We Owe half becomes the obligation the denial matrix probes
+    # against a real record, then a third sale on the other product that is voided whole.
+    corrected = api.gql(
+        alex,
+        DOCUMENTS["correctShowAndSellSale"],
+        {
+            "input": {
+                "showAndSellId": event,
+                "saleId": ctx["laneSale"]["saleId"],
+                "saleVersion": {"expectedVersion": int(ctx["laneSale"]["revision"])},
+                "version": {"expectedVersion": _event_version(alex, event)},
+                "buyerName": "Wave 4/5 corrected buyer",
+                "lineItems": [{"productId": str(products[0]), "immediateQty": 1, "weOweQty": 0}],
+                "paymentMethodCode": "CASH",
+                "reason": "WORK-190 auth lane: authorized correction surface on the lane's own sale",
+                **_key(stage3.idempotency_key_for("correctShowAndSellSale", data_id, "wave45-authorized")),
+            }
+        },
+    )["correctShowAndSellSale"]
+    auth_row(
+        "AUTH-U-01",
+        "correctShowAndSellSale (authorized)",
+        "alex",
+        "answer",
+        str(corrected.get("sale", corrected).get("status") or "ACTIVE") == "ACTIVE",
+        f"saleId {ctx['laneSale']['saleId']} corrected buyer",
+    )
+    weowe_sale = api.gql(
+        alex,
+        RACE_DOCUMENTS["createShowAndSellSale"],
+        {
+            "input": {
+                "showAndSellId": event,
+                "saleAt": dt.datetime.now(dt.timezone.utc).isoformat(),
+                "buyerName": "Wave 4/5 We Owe buyer",
+                "lineItems": [{"productId": str(products[1]), "immediateQty": 0, "weOweQty": 1}],
+                "paymentMethodCode": "CASH",
+                "version": {"expectedVersion": _event_version(alex, event)},
+                "idempotency": {
+                    "idempotencyKey": stage3.idempotency_key_for("createShowAndSellSale", data_id, "wave45-weowe")
+                },
+            }
+        },
+    )["createShowAndSellSale"]
+    voided_sale = api.gql(
+        alex,
+        RACE_DOCUMENTS["createShowAndSellSale"],
+        {
+            "input": _sale_input(
+                event,
+                dt.datetime.now(dt.timezone.utc).isoformat(),
+                str(products[0]),
+                1,
+                "Wave 4/5 to be voided",
+                _event_version(alex, event),
+                stage3.idempotency_key_for("createShowAndSellSale", data_id, "wave45-void"),
+            )
+        },
+    )["createShowAndSellSale"]
+    voided = api.gql(
+        alex,
+        DOCUMENTS["voidShowAndSellSale"],
+        {
+            "input": {
+                "showAndSellId": event,
+                "saleId": str(voided_sale["sale"]["saleId"]),
+                "saleVersion": {"expectedVersion": int(voided_sale["sale"].get("revision") or 1)},
+                "version": {"expectedVersion": _event_version(alex, event)},
+                "reason": "WORK-190 auth lane: authorized void surface on the lane's own sale",
+                **_key(stage3.idempotency_key_for("voidShowAndSellSale", data_id, "wave45-authorized")),
+            }
+        },
+    )["voidShowAndSellSale"]
+    auth_row(
+        "AUTH-U-01",
+        "voidShowAndSellSale (authorized)",
+        "alex",
+        "answer",
+        str(voided.get("sale", voided).get("status") or "").upper() in ("VOIDED", "CANCELLED"),
+        f"saleId {voided_sale['sale']['saleId']} status {voided.get('sale', voided).get('status')}",
+    )
+    ctx["waveReal"] = {
+        "saleId": ctx["laneSale"]["saleId"],
+        "voidedSaleId": str(voided_sale["sale"]["saleId"]),
+        "weOweSaleId": str(weowe_sale["sale"]["saleId"]),
+    }
 
     # The QR upload trio against a real object: request a presigned post, put a tiny PNG through
     # it, confirm, read the download URL back, delete. The download read is the AUTH-U-01 half of
@@ -2747,6 +2830,31 @@ def run_auth_lane(app: str, evidence: Path, keep: bool) -> dict[str, Any]:
         True,
         str(work)[:200],
     )
+    preview = api.gql(alex, DOCUMENTS["showAndSellFinalizationPreview"], {"showAndSellId": event})[
+        "showAndSellFinalizationPreview"
+    ]
+    rounding = api.gql(
+        alex,
+        DOCUMENTS["updateShowAndSellRoundingDraft"],
+        {
+            "input": {
+                "showAndSellId": event,
+                "assignments": [
+                    {"profileId": str(signup_row["profileId"]), "cents": int(preview.get("unassignedCents") or 0)}
+                ],
+                "version": {"expectedVersion": _event_version(alex, event)},
+                **_key(stage3.idempotency_key_for("updateShowAndSellRoundingDraft", data_id, "wave45-authorized")),
+            }
+        },
+    )["updateShowAndSellRoundingDraft"]
+    auth_row(
+        "AUTH-U-01",
+        "updateShowAndSellRoundingDraft (authorized)",
+        "alex",
+        "answer",
+        True,
+        f"unassignedCents {preview.get('unassignedCents')} drafted: {str(rounding)[:120]}",
+    )
     cancelled_signup = api.gql(
         alex,
         stage3.STAGE_THREE_DOCUMENTS["cancelShowAndSellSignup"],
@@ -2778,6 +2886,58 @@ def run_auth_lane(app: str, evidence: Path, keep: bool) -> dict[str, Any]:
         close_once.startswith("finalized"),
         close_once,
     )
+    # the We Owe obligation this lane's own finalize minted (the second sale's weOweQty line):
+    # the authorized reservation and fulfilment pair runs against it, and the denial matrix
+    # below probes the same real obligation - never a made-up id whose refusal could be
+    # mistaken for a not-found answer.
+    obligations = api.gql(
+        alex,
+        DOCUMENTS["weOweObligations"],
+        {"unitCampaignId": str(ctx["unitCampaignId"]), "showAndSellId": event, "page": {"limit": 10}},
+    )["weOweObligations"]["items"]
+    obligation = obligations[0] if obligations else {}
+    ctx.setdefault("waveReal", {})["weOweId"] = str(obligation.get("weOweId") or "")
+    reserved = api.gql(
+        alex,
+        DOCUMENTS["setWeOweReservation"],
+        {
+            "input": {
+                "weOweId": str(obligation.get("weOweId") or "WEOWE#none"),
+                "targetReservedQty": 1,
+                "version": {"expectedVersion": int(obligation.get("version") or 1)},
+                **_key(stage3.idempotency_key_for("setWeOweReservation", data_id, "wave45-authorized")),
+            }
+        },
+    )["setWeOweReservation"]
+    auth_row(
+        "AUTH-U-01",
+        "setWeOweReservation (authorized, obligation minted by the lane's own finalize)",
+        "alex",
+        "answer",
+        int(reserved.get("targetReservedQty") or 0) >= 1,
+        f"weOweId {obligation.get('weOweId')} reserved {reserved.get('targetReservedQty')}",
+    )
+    fulfilled = api.gql(
+        alex,
+        DOCUMENTS["fulfillWeOwe"],
+        {
+            "input": {
+                "weOweId": str(obligation.get("weOweId") or "WEOWE#none"),
+                "quantity": 1,
+                "source": "KERNEL_STOCK",
+                "version": {"expectedVersion": int(reserved.get("version") or obligation.get("version") or 1)},
+                **_key(stage3.idempotency_key_for("fulfillWeOwe", data_id, "wave45-authorized")),
+            }
+        },
+    )["fulfillWeOwe"]
+    auth_row(
+        "AUTH-U-01",
+        "fulfillWeOwe (authorized, KERNEL_STOCK against the lane's own obligation)",
+        "alex",
+        "answer",
+        True,
+        f"weOweId {obligation.get('weOweId')} status {fulfilled.get('status')}",
+    )
     reopened = api.gql(
         alex,
         RACE_DOCUMENTS["reopenShowAndSell"],
@@ -2807,6 +2967,50 @@ def run_auth_lane(app: str, evidence: Path, keep: bool) -> dict[str, Any]:
         close_twice.startswith("finalized") or close_twice.startswith("already"),
         close_twice,
     )
+
+    specs = build_probe_specs(ctx)
+    before_a = snapshot(tokens["alex"], ctx)
+    for actor in ("riley", "cross", "anon", "api_key"):
+        for spec in specs:
+            if spec.get("only") is not None and actor not in spec["only"]:
+                continue
+            if actor == "cross" and spec.get("cross") is None:
+                continue
+            rows.append(run_probe(spec, actor, tokens, api_key))
+    rows.append(_invariant_row("phase A (riley/cross/anon/API-key denials)", before_a, snapshot(tokens["alex"], ctx)))
+
+    # AUTH-U-02: revoke Casey's grant, then probe with the token the lane signed in with *before*
+    # the revocation.  The same token string is used both sides, which is the leaf's
+    # "previously issued tokens cannot gain access" half stated as a procedure.
+    revocation = api.gql(
+        tokens["alex"],
+        DOCUMENTS["revokeUnitAccessGrant"],
+        {
+            "input": {
+                "unitId": ctx["unitId"],
+                "accountId": str(ctx["caseyAccountId"]),
+                "version": {"expectedVersion": unit_version_of(tokens["alex"], ctx["unitId"])},
+                **_key(stage3.idempotency_key_for("revokeUnitAccessGrant", ctx["dataId"], "casey")),
+            }
+        },
+    )["revokeUnitAccessGrant"]
+    rows.append(
+        {
+            "acceptance": "AUTH-U-01",
+            "field": "revokeUnitAccessGrant",
+            "actor": "alex",
+            "expected": "answer",
+            "observed": "answer",
+            "pass": True,
+            "detail": f"adminCount {revocation['adminCount']} after revoking the second grant",
+        }
+    )
+    before_c = snapshot(tokens["alex"], ctx)
+    for spec in specs:
+        if spec.get("only") is not None and "casey" not in spec["only"]:
+            continue
+        rows.append(run_probe(spec, "casey", tokens, api_key))
+    rows.append(_invariant_row("phase B (revoked-grant Casey denials)", before_c, snapshot(tokens["alex"], ctx)))
 
     record: dict[str, Any] = {
         "lane": "stage6-security/auth",
@@ -2946,6 +3150,58 @@ def teardown_and_sweep(tokens: Mapping[str, str], ctx: Mapping[str, Any]) -> dic
                         tokens["morgan"],
                         stage2.STAGE_TWO_SUPPORT_DOCUMENTS["deleteCampaign"],
                         {"campaignId": str(ctx["membership2"]["scoutCampaignId"])},
+                    )
+                    and "deleted"
+                ),
+            )
+        )
+    wave_membership = ctx.get("membershipWave") or {}
+    if wave_membership.get("scoutCampaignId"):
+        cleanup_rows.append(
+            stage3.run_cleanup_step(
+                "6.3 remove the wave Scout roster join",
+                lambda: (
+                    (
+                        api.gql(
+                            tokens["alex"],
+                            DOCUMENTS["removeUnitCampaignMembership"],
+                            {
+                                "input": stage2.remove_membership_input(
+                                    str(ctx["unitCampaignId"]),
+                                    str(wave_membership["campaignId"]),
+                                    int(
+                                        next(
+                                            m.get("version") or 1
+                                            for m in api.gql(
+                                                tokens["alex"],
+                                                stage2.STAGE_TWO_SUPPORT_DOCUMENTS["roster"],
+                                                {"unitCampaignId": str(ctx["unitCampaignId"])},
+                                            )["unitCampaignRoster"]["items"]
+                                            if str(m.get("campaignId")) == str(wave_membership["campaignId"])
+                                        )
+                                    ),
+                                    1,
+                                    idempotency_key=stage3.idempotency_key_for(
+                                        "removeUnitCampaignMembership", data_id, "remove-wave"
+                                    ),
+                                )
+                            },
+                        )
+                        if wave_membership.get("joined")
+                        else None
+                    )
+                    and "removed"
+                ),
+            )
+        )
+        cleanup_rows.append(
+            stage3.run_cleanup_step(
+                "6.3 delete the wave Scout campaign (read back as gone post-teardown)",
+                lambda: (
+                    api.gql(
+                        tokens["casey"],
+                        stage2.STAGE_TWO_SUPPORT_DOCUMENTS["deleteCampaign"],
+                        {"campaignId": str(wave_membership["scoutCampaignId"])},
                     )
                     and "deleted"
                 ),
@@ -3725,6 +3981,42 @@ def _authp_probes(
         "taylor",
         "AUTH-P-03",
     )
+    for actor in ("riley", "taylor"):
+        denied(
+            "correctShowAndSellSale",
+            DOCUMENTS["correctShowAndSellSale"],
+            {
+                "input": {
+                    "showAndSellId": event,
+                    "saleId": "SALE#stage6-does-not-exist",
+                    "saleVersion": {"expectedVersion": 1},
+                    "version": {"expectedVersion": _event_version(tokens["alex"], event)},
+                    "buyerName": f"AUTH-P corrected {actor}",
+                    "lineItems": [{"productId": str(products[0]), "immediateQty": 1, "weOweQty": 0}],
+                    "paymentMethodCode": "CASH",
+                    "reason": "AUTH-P denial probe",
+                    "idempotency": {"idempotencyKey": key_of(ctx, "correctShowAndSellSale", f"authp-denied-{actor}")},
+                }
+            },
+            actor,
+            "AUTH-P-03",
+        )
+        denied(
+            "voidShowAndSellSale",
+            DOCUMENTS["voidShowAndSellSale"],
+            {
+                "input": {
+                    "showAndSellId": event,
+                    "saleId": "SALE#stage6-does-not-exist",
+                    "saleVersion": {"expectedVersion": 1},
+                    "version": {"expectedVersion": _event_version(tokens["alex"], event)},
+                    "reason": "AUTH-P denial probe",
+                    "idempotency": {"idempotencyKey": key_of(ctx, "voidShowAndSellSale", f"authp-denied-{actor}")},
+                }
+            },
+            actor,
+            "AUTH-P-03",
+        )
     denied(
         "finalizeShowAndSell",
         RACE_DOCUMENTS["finalizeShowAndSell"],
