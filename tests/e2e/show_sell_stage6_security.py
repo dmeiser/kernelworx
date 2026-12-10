@@ -2392,10 +2392,14 @@ def post_teardown_read_back(tokens: Mapping[str, Any], ctx: Mapping[str, Any]) -
                 "table": "scout-campaigns",
                 "read": "getCampaign (wave Scout campaign, read by its own owner)",
                 "names": {"campaignId": str(wave_membership["scoutCampaignId"])[:36]},
+                # removal answers two ways: no answer at all (NOT_FOUND), or the read
+                # answering nothing for an id that once resolved (null data)
                 "observed": "gone"
-                if all(code == "NOT_FOUND" for code in _codes(body)) and _codes(body)
+                if not (body.get("data") or {}).get("getCampaign")
+                and (not _codes(body) or all(code == "NOT_FOUND" for code in _codes(body)))
                 else ("DATA" if (body.get("data") or {}).get("getCampaign") else ",".join(_codes(body))),
-                "pass": bool(_codes(body)) and all(code == "NOT_FOUND" for code in _codes(body)),
+                "pass": not (body.get("data") or {}).get("getCampaign")
+                and (not _codes(body) or all(code == "NOT_FOUND" for code in _codes(body))),
             }
         )
     for event in events:
@@ -3165,6 +3169,43 @@ def _payment_method_version(token: str, unit_id: str, payment_method_id: str) ->
     raise AssertionError("the payment method vanished before its teardown step")
 
 
+def _release_wave_place(casey_token: str, wave_event: str, profile_id: str, data_id: str) -> str:
+    """Free the Scout clock the approved wave board's history place still occupies."""
+    commitments = api.gql(
+        casey_token,
+        stage3.STAGE_THREE_DOCUMENTS["myScoutCommitments"],
+        {"profileId": profile_id, "page": {"limit": 100}},
+    )["myScoutCommitments"]["items"]
+    row = next((item for item in commitments if str(item.get("showAndSellId")) == wave_event), None)
+    if row is None:
+        return "nothing standing: the board answers no commitment for that profile"
+    if str(row.get("status")) == "CANCELLED":
+        return "already cancelled: the place is history"
+    api.gql(
+        casey_token,
+        stage3.STAGE_THREE_DOCUMENTS["cancelShowAndSellSignup"],
+        {
+            "input": stage3.cancel_signup_input(
+                wave_event,
+                str(row.get("slotId")),
+                profile_id,
+                int(row.get("signupVersion") or 1),
+                idempotency_key=stage3.idempotency_key_for("cancelShowAndSellSignup", data_id, "wave-orphan-release"),
+            )
+        },
+    )
+    again = api.gql(
+        casey_token,
+        stage3.STAGE_THREE_DOCUMENTS["myScoutCommitments"],
+        {"profileId": profile_id, "page": {"limit": 100}},
+    )["myScoutCommitments"]["items"]
+    status = next(
+        (str(item.get("status")) for item in again if str(item.get("showAndSellId")) == wave_event),
+        "absent",
+    )
+    return f"released: the standing place answers {status}"
+
+
 def _sweep_orphan_wave_campaigns(casey_token: str, keep: set[str]) -> str:
     """Delete any stopped attempt's wave Scout campaign left on Casey's own campaign list.
 
@@ -3405,6 +3446,21 @@ def teardown_and_sweep(tokens: Mapping[str, str], ctx: Mapping[str, Any]) -> dic
     tokens_for_sweep = sweep_tokens(lane, progress) + extra_sweep_tokens(ctx, tokens)
     code, blocked, lines = stage2.fixture_sweep(tokens_for_sweep)
     classes = lane3.classify_sweep(lines)
+    # An APPROVED wave board closes with its finalization, and the cascade takes the board row -
+    # but the place Casey's Scout holds on it is history the product never releases (a finalized
+    # event refuses signup correction, and reopening one to free a place would starve the approved
+    # split of its participants - both halves measured). The row outlives its board exactly like
+    # the standing orphans this board's fixture carries, and the same release answers it: the
+    # Scout's own commitment version, cancelled after the board row is gone, which is the only
+    # read that still resolves for an orphan. Without this the wave hours poison every later
+    # lane's Scout-window search on this account.
+    if wave and wave_membership.get("profileId"):
+        cleanup_rows.append(
+            stage3.run_cleanup_step(
+                "6.3 release the wave Scout place the approved board leaves standing (post-sweep commitment cancel)",
+                lambda: _release_wave_place(tokens["casey"], wave_event, str(wave_membership["profileId"]), data_id),
+            )
+        )
     gate = _sweep_gate(classes, blocked, code, census, cleanup_rows)
     return {
         "exitCode": code,
