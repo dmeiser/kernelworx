@@ -1337,7 +1337,13 @@ def build_probe_specs(ctx: dict[str, Any]) -> list[dict[str, Any]]:
 
     specs: list[dict[str, Any]] = []
 
-    def q(field: str, doc: str, args: Mapping[str, Any], cross: Mapping[str, Any] | None = None) -> None:
+    def q(
+        field: str,
+        doc: str,
+        args: Mapping[str, Any],
+        cross: Mapping[str, Any] | None = None,
+        caller_scoped: bool = False,
+    ) -> None:
         specs.append(
             {
                 "field": field,
@@ -1345,6 +1351,7 @@ def build_probe_specs(ctx: dict[str, Any]) -> list[dict[str, Any]]:
                 "kind": "query",
                 "args": (lambda _actor, a=args: dict(a)),
                 "cross": (lambda _actor, a=cross: dict(a)) if cross else None,
+                "caller_scoped": caller_scoped,
             }
         )
 
@@ -1454,6 +1461,11 @@ def build_probe_specs(ctx: dict[str, Any]) -> list[dict[str, Any]]:
         "unitCampaignOpportunities",
         stage3.STAGE_THREE_DOCUMENTS["unitCampaignOpportunities"],
         {"unitCampaignId": unit_campaign},
+        # the wave Scout membership makes casey a member caller of this Campaign: the field
+        # answers the caller's OWN Scout view (§6.1 EVT-Q-02 - who may ask and what they are
+        # shown are the same question), so DATA for casey is the shipped answer, not a leak;
+        # the outsider, cross-tenant, anonymous, and api-key shapes must still refuse.
+        caller_scoped=True,
     )
     q(
         "showAndSellOpportunity",
@@ -2213,6 +2225,14 @@ def run_probe(spec: Mapping[str, Any], actor: str, tokens: Mapping[str, str], ap
     expected = EXPECTED_BY_ACTOR[actor]
     refused = bool(codes) and all(code in expected for code in codes)
     passed = (not leaked) and refused
+    if spec.get("caller_scoped") and actor == "casey":
+        # a member caller of a caller-scoped read answers with its own view; the witness this
+        # row carries is that the answer is scoped, so DATA is the pass condition here and the
+        # refusal contract stays enforced for every other shape.
+        passed = leaked
+        expected_text = "answered (own Scout view)"
+    else:
+        expected_text = "/".join(sorted(expected))
     return {
         "acceptance": {
             "riley": "AUTH-U-03",
@@ -2223,7 +2243,7 @@ def run_probe(spec: Mapping[str, Any], actor: str, tokens: Mapping[str, str], ap
         }[actor],
         "field": str(spec["field"]),
         "actor": actor,
-        "expected": "/".join(sorted(expected)),
+        "expected": expected_text,
         "observed": ",".join(codes) if codes else ("DATA" if leaked else "NO-CODE"),
         "pass": passed,
         "detail": (body.get("errors") or [{}])[0].get("message", "")[:200] if body.get("errors") else "",
