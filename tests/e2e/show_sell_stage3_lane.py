@@ -864,6 +864,12 @@ def _cancel_signup(
         # The board is keyed on rows the sweeper deletes, so an orphaned signup has no board read left.
         board, board_error = [], f"{exc.args[0] if exc.args else exc}"
     row = next((item for item in board if str(item.get("slotId")) == slot_id), None)
+    if row is not None and str(row.get("status")) == "CANCELLED":
+        # A cancelled place stays history and the shipped mutation says so ("this signup is
+        # already cancelled; a cancelled place stays history"). A lane that released the place
+        # during the run - an authorized cancellation witness, say - must not earn a failed
+        # teardown row for asking twice; the release already happened and the read answers it.
+        return "already cancelled: the place was released during the lane and stays history"
     if row is not None:
         # ``ShowAndSellSignup.version`` is the field the cancellation conditions on (SDL 1996-1997); the
         # ScoutCommitment projection calls the same number ``signupVersion``, and reading the wrong name

@@ -3203,29 +3203,20 @@ def teardown_and_sweep(tokens: Mapping[str, str], ctx: Mapping[str, Any]) -> dic
         wave_event = str(wave["showAndSellId"])
 
         def _close_wave() -> str:
-            # release the wave place first (a signup survives its own event's end as an ACTIVE
-            # row and keeps its Scout committed), then close the board by its state rule.
-            # A lane that died after the approval leaves the board FINALIZED with the place
-            # still standing, and a finalized event refuses a signup correction until it is
-            # reopened (measured) - so the teardown reopens, releases, and closes by state rule.
+            # a board the lane APPROVED is history the product keeps: finalization is what
+            # closes an event, and no removal path reopens a finalized split (the approval is
+            # the close). This teardown asks nothing of it - the Unit's cascade deletes the
+            # row, and the standing place it carries rides with it. A crash before approval
+            # leaves a board the teardown still closes by its state rule: release the places
+            # first (a signup survives its own event's end as an ACTIVE row and keeps its
+            # Scout committed), then close by state.
             wave_state = str(
                 api.gql(tokens["alex"], stage3.STAGE_THREE_DOCUMENTS["showAndSell"], {"showAndSellId": wave_event})[
                     "showAndSell"
                 ]["status"]
             )
             if wave_state == "FINALIZED":
-                api.gql(
-                    tokens["alex"],
-                    RACE_DOCUMENTS["reopenShowAndSell"],
-                    {
-                        "input": {
-                            "showAndSellId": wave_event,
-                            "reason": "WORK-190 wave teardown: release the place before the close",
-                            "version": {"expectedVersion": _event_version(tokens["alex"], wave_event)},
-                            **_key(stage3.idempotency_key_for("reopenShowAndSell", data_id, "wave-teardown-reopen")),
-                        }
-                    },
-                )
+                return "approved during the lane - the finalization is the close; the Unit cascade takes the row"
             for signup in api.gql(
                 tokens["alex"],
                 stage3.STAGE_THREE_DOCUMENTS["showAndSellSignups"],
