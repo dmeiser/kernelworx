@@ -1968,7 +1968,19 @@ class Journey:
                                     "or the fetch is slower than the walk's bound"
                                 )
                             rendered = page.locator("[role='alert']").count() + page.locator("[role='status']").count()
-                            announced = page.locator("[aria-live] [role='alert'], [aria-live] [role='status']").count()
+                            # announced means live semantics reach the screen reader: a warning is
+                            # announced when its element carries an implicit live role (alert and
+                            # status ARE live regions per ARIA) or sits inside an explicit
+                            # aria-live region (measured: the issues Alert carries role=alert plus
+                            # its own aria-live=polite - a descendant-only selector matched none of
+                            # those and accused the product of silence it did not have).
+                            announced = page.evaluate(
+                                """() => Array.from(
+                                    document.querySelectorAll("[role='alert'], [role='status']")
+                                ).filter(
+                                    (el) => ['alert', 'status'].includes(el.getAttribute('role')) || el.closest('[aria-live]')
+                                ).length"""
+                            )
                             issues_texts = issues_loc.all_inner_texts()
                             rendered_all = (
                                 issues_texts + page.locator("[role='alert'], [role='status']").all_inner_texts()
