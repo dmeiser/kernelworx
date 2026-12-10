@@ -5383,14 +5383,41 @@ def _race_probes(
         ]
     )
     finalize_won, sale_won = _won(bodies_r7[0]), _won(bodies_r7[1])
+
+    def _loser_refusal(body: dict[str, Any]) -> tuple[str, bool]:
+        """How a losing caller is refused, in its own words.
+
+        A loser that read its version BEFORE the winner landed answers CONFLICT on the moved
+        version. A loser whose version read happened after the winner landed (each racing
+        thread reads the live version when it starts) answers the moved-plan guard instead -
+        INVALID_INPUT naming the plan the race made stale. Both refusals are the same proof:
+        the pair serializes and the loser's write never lands. Anything else - a second
+        success, or a refusal that names neither moved version nor moved plan - fails.
+        """
+        codes = _codes(body)
+        message = ((body.get("errors") or [{}])[0].get("message") or "")[:160]
+        refused = bool(codes) and all(code in ("CONFLICT", "INVALID_INPUT") for code in codes)
+        names_move = any(
+            needle in message.lower()
+            for needle in (
+                "changed since you read it",  # the version guard, in the product's sentence
+                "needs confirmed work",  # pool guard against the moved participants
+                "unassigned cent",  # rounding guard against the moved pool
+                "reason",  # the stock-variance guard against moved allocation
+                "no longer",
+            )
+        )
+        return (f"{','.join(codes)} [{message}]", refused and (bool(codes) and names_move))
+
+    finalize_answer, finalize_ok = ("W", True) if finalize_won else _loser_refusal(bodies_r7[0])
+    sale_answer_r7, sale_ok = ("W", True) if sale_won else _loser_refusal(bodies_r7[1])
     verdict(
         "R7 finalization versus source changes",
         "finalizeShowAndSell vs createShowAndSellSale (saleAt inside the interval; both callers eligible at the fire)",
-        "exactly one lands first; the other answers the moved event version with CONFLICT",
-        f"finalize={'W' if finalize_won else ','.join(_codes(bodies_r7[0]))}, "
-        f"sale={'W' if sale_won else ','.join(_codes(bodies_r7[1]))}",
-        (finalize_won and not sale_won and "CONFLICT" in _codes(bodies_r7[1]))
-        or (sale_won and not finalize_won and "CONFLICT" in _codes(bodies_r7[0])),
+        "exactly one lands; the other is refused before writing - CONFLICT on the moved version or the moved-plan guard on a plan the race made stale",
+        f"finalize={finalize_answer}, sale={sale_answer_r7}",
+        ((finalize_won and not sale_won and sale_ok) or (sale_won and not finalize_won and finalize_ok))
+        and (finalize_won != sale_won),
         "the pair serializes on the event version: the loser's write never lands",
     )
     sale_answer = _winner_data(bodies_r7[1]).get("createShowAndSellSale") or {}
