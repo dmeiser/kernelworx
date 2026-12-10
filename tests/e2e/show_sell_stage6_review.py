@@ -60,6 +60,20 @@ APPROVED_GAPS: dict[str, str] = {
         "could authorize these Unit-Admin mutations, so the granted-caller evidence lives once, "
         "under AUTH-U-01 in auth.json; authp.json carries the denial half for every persona"
     ),
+    "idempotency retry matrix (leaf 6.3.4, next order on this card)": (
+        "answered by idemp.json on this card: the retry matrix runs as its own lane (each key "
+        "replayed against the mutation the ladder actually consumed); the race lane carries the "
+        "concurrency half and owes no idempotency rows"
+    ),
+    "the operating-limit boundaries (leaf 6.4.1) and the scripted product review (leaf 6.4.2), "
+    "later orders on this card": (
+        "answered on this card: 6.4.1 by limits.json (38 boundary rows) and preflight.json (the "
+        "preflight budget rows), and 6.4.2 is this review record itself"
+    ),
+    "the scripted product review (leaf 6.4.2, the next order on this card)": (
+        "6.4.2 is this review record itself - the lanes name it as the only remaining order, and "
+        "this verdict closes it"
+    ),
 }
 
 #: Fields whose rows must be PRESENT in a lane record for the review to pass. The wave-4/5
