@@ -819,6 +819,9 @@ def write_slice_rows(
             },
         )["createShowAndSell"]
         board_id = str(created_at["showAndSellId"])
+        # the assignment key the ladder actually consumed (a re-landed ladder consumed the
+        # stamp-named key, and the 6.3.4 replay probes must re-fire THAT key, not the pre-slide name)
+        progress["assignStep"] = f"assign-{clock_at.hour:02d}{clock_at.minute:02d}"
         api.gql(
             alex,
             stage3.STAGE_THREE_DOCUMENTS["assignShowAndSellInventory"],
@@ -5362,7 +5365,9 @@ def _idemp_probes(
                 main_event,
                 [(p, 2) for p in products],
                 1,
-                idempotency_key=stage3.idempotency_key_for("assignShowAndSellInventory", data_id, "assign"),
+                idempotency_key=stage3.idempotency_key_for(
+                    "assignShowAndSellInventory", data_id, str(ctx["progress"]["assignStep"])
+                ),
             )
         },
     )
@@ -5385,7 +5390,9 @@ def _idemp_probes(
                 main_event,
                 [(p, 3) for p in products],
                 _event_version(alex, main_event),
-                idempotency_key=stage3.idempotency_key_for("assignShowAndSellInventory", data_id, "assign"),
+                idempotency_key=stage3.idempotency_key_for(
+                    "assignShowAndSellInventory", data_id, str(ctx["progress"]["assignStep"])
+                ),
             )
         },
     )
