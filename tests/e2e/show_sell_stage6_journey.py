@@ -1967,39 +1967,18 @@ class Journey:
                                     "- either the browser answer lost the issues the API just named, "
                                     "or the fetch is slower than the walk's bound"
                                 )
-                            rendered = page.locator("[role='alert']").count() + page.locator("[role='status']").count()
-                            # announced means live semantics reach the screen reader: a warning is
-                            # announced when its element carries an implicit live role (alert and
-                            # status ARE live regions per ARIA) or sits inside an explicit
-                            # aria-live region (measured: the issues Alert carries role=alert plus
-                            # its own aria-live=polite - a descendant-only selector matched none of
-                            # those and accused the product of silence it did not have).
-                            # the population is the WARNINGS, not the live elements: a warning
-                            # is any alert/status element or a panel issues-list row that does
-                            # not already sit inside one; announced is the subset reached by
-                            # live semantics (an implicit live role, an aria-live attribute on
-                            # itself, or an aria-live ancestor). A product that rendered a
-                            # warning as a plain non-live row would now count rendered > 0 and
-                            # announced short of it - the guard can actually fire.
-                            announced = page.evaluate(
-                                """() => {
-                                  const warnings = Array.from(
-                                    document.querySelectorAll(
-                                      "[role='alert'], [role='status'], [data-testid='finalization-issues'] li"
-                                    )
-                                  ).filter(
-                                    (el) =>
-                                      !el.closest(`[role='alert'], [role='status']`) ||
-                                      ['alert', 'status'].includes(el.getAttribute('role'))
-                                  );
-                                  return warnings.filter(
-                                    (el) =>
-                                      ['alert', 'status'].includes(el.getAttribute('role')) ||
-                                      el.hasAttribute('aria-live') ||
-                                      el.closest('[aria-live]')
-                                  ).length;
-                                }"""
-                            )
+                            # announced means live semantics reach the screen reader: a warning
+                            # is announced when its element carries an implicit live role (alert
+                            # and status ARE live regions per ARIA), an aria-live attribute on
+                            # itself, or an aria-live ancestor (measured: the issues Alert carries
+                            # role=alert plus its own aria-live=polite - a descendant-only selector
+                            # matched none of those and accused the product of silence it did not
+                            # have). RENDERED and ANNOUNCED come from the ONE warnings array, so
+                            # the comparison is apples-to-apples: a warning row inside an explicit
+                            # live region counts in both; a plain non-live row counts rendered only.
+                            counts = page.evaluate(_WARNINGS_LIVE_EVAL)
+                            rendered = int(counts["rendered"])
+                            announced = int(counts["announced"])
                             issues_texts = issues_loc.all_inner_texts()
                             rendered_all = (
                                 issues_texts + page.locator("[role='alert'], [role='status']").all_inner_texts()
@@ -2068,11 +2047,12 @@ class Journey:
                     # accessible live region, and the panel's own issues warning carries the
                     # promise on its face (aria-live=polite in FinalizationPanel.tsx). Count the
                     # rendered warnings at the approval point and name them in the record.
-                    warnings_rendered = page.locator("[role='alert']").count() + page.locator("[role='status']").count()
-                    # same live-semantics definition as the forced-warning probe: alert and
-                    # status ARE live regions, so they count here too - a page announcing
-                    # every warning by role alone is accessible, not a failure
-                    live_regions = page.locator("[role='alert'], [role='status'], [aria-live]").count()
+                    # the same single-array count as the forced-warning probe above: rendered
+                    # and announced from one warnings array, so "renders warnings and announces
+                    # none" stays a check that can actually fire
+                    guidance_counts = page.evaluate(_WARNINGS_LIVE_EVAL)
+                    warnings_rendered = int(guidance_counts["rendered"])
+                    warnings_announced = int(guidance_counts["announced"])
                     issues_present = page.get_by_test_id("finalization-issues").count() > 0
                     issues_live = (
                         page.get_by_test_id("finalization-issues").get_attribute("aria-live")
@@ -2084,16 +2064,17 @@ class Journey:
                             "the finalization guidance warning renders without its accessible live "
                             f"region: aria-live={issues_live!r}"
                         )
-                    if warnings_rendered and not live_regions:
+                    if warnings_rendered and warnings_announced < warnings_rendered:
                         raise JourneyError(
-                            f"the finalization panel renders {warnings_rendered} warning(s) and announces none"
+                            f"the finalization panel renders {warnings_rendered} warning(s) and announces "
+                            f"only {warnings_announced}"
                         )
                     self.record(
                         "finalization.guidance",
                         event=event_name,
                         sequence=sequence,
                         warningsRendered=warnings_rendered,
-                        liveRegions=live_regions,
+                        warningsAnnounced=warnings_announced,
                         issuesPanelPresent=issues_present,
                         issuesAriaLive=issues_live,
                         cashGuidance=page.get_by_test_id("cash-guidance").count() > 0,
@@ -4002,6 +3983,24 @@ query Stage6JourneyPreview($showAndSellId: ID!) {
   }
 }
 """.strip()
+
+
+_WARNINGS_LIVE_EVAL = """() => {
+  const warnings = Array.from(
+    document.querySelectorAll(
+      "[role='alert'], [role='status'], [data-testid='finalization-issues'] li"
+    )
+  ).filter(
+    (el) =>
+      !el.closest(`[role='alert'], [role='status']`) ||
+      ['alert', 'status'].includes(el.getAttribute('role'))
+  );
+  const isAnnounced = (el) =>
+    ['alert', 'status'].includes(el.getAttribute('role')) ||
+    el.hasAttribute('aria-live') ||
+    el.closest('[aria-live]');
+  return { rendered: warnings.length, announced: warnings.filter(isAnnounced).length };
+}"""
 
 
 def _preview_of(events: ShowSellEventPage) -> dict[str, str]:

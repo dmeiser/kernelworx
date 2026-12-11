@@ -252,7 +252,7 @@ mutation Stage6AuthRemoveMembership($input: RemoveUnitCampaignMembershipInput!) 
 """.strip(),
     "showAndSellSales": """
 query Stage6AuthSales($showAndSellId: ID!) {
-  showAndSellSales(showAndSellId: $showAndSellId, page: {limit: 20}) { items { saleId status totalCents expectedCashCents } }
+  showAndSellSales(showAndSellId: $showAndSellId, page: {limit: 20}) { items { saleId status version totalCents expectedCashCents } }
 }
 """.strip(),
     "showAndSellFinalizationPreview": """
@@ -1099,6 +1099,14 @@ def write_slice_rows(
         },
     )["createShowAndSell"]
     wave_event = str(wave_created["showAndSellId"])
+    # registered the moment the board exists: a lane that dies before the signup still owes
+    # the board a close, and teardown can only close a target it was told about
+    progress["wave"] = {
+        "showAndSellId": wave_event,
+        "slotId": "",
+        "startAt": wave_start.isoformat(),
+        "endAt": wave_end.isoformat(),
+    }
     api.gql(
         alex,
         stage3.STAGE_THREE_DOCUMENTS["assignShowAndSellInventory"],
@@ -1126,6 +1134,7 @@ def write_slice_rows(
             )
         },
     )["upsertShowAndSellSlot"]
+    progress["wave"]["slotId"] = str(wave_slot["slotId"])
     # The signup is minted while the wave event is SCHEDULED - the shipped pre-registration rule,
     # the same one the ladder above rides. It is Blake's place, not the lane Scout's: the overlap
     # guard is global across Units and the lane Scout already carries the standing fixture
@@ -1901,6 +1910,25 @@ def build_probe_specs(ctx: dict[str, Any]) -> list[dict[str, Any]]:
     # which is what makes a denial probe legal on live state.
     fake_sale = "SALE#stage6-does-not-exist"
     fake_weowe = "WEOWE#stage6-does-not-exist"
+    wave_ev = str((ctx.get("progress") or {}).get("wave") or {}).get("showAndSellId") or event
+
+    def _live_sale_version(sale_id: str) -> int:
+        # a denial probe only proves the GRANT check when every other part of the request is
+        # valid: the sale is named under its own event at the version the read answers now
+        rows = api.gql(
+            alex_token(ctx),
+            DOCUMENTS["showAndSellSales"],
+            {"showAndSellId": wave_ev, "page": {"limit": 20}},
+        )["showAndSellSales"]["items"]
+        row = next((r for r in rows if str(r.get("saleId")) == sale_id), None)
+        return int((row or {}).get("version") or 1)
+
+    def _wave_event_version() -> int:
+        return int(
+            api.gql(alex_token(ctx), stage3.STAGE_THREE_DOCUMENTS["showAndSell"], {"showAndSellId": wave_ev})[
+                "showAndSell"
+            ]["version"]
+        )
 
     def real_sale() -> str:
         # the denial probes name the lane's real sale wherever one exists: the refusal must be
@@ -1945,10 +1973,10 @@ def build_probe_specs(ctx: dict[str, Any]) -> list[dict[str, Any]]:
         DOCUMENTS["correctShowAndSellSale"],
         lambda a: {
             "input": {
-                "showAndSellId": event,
+                "showAndSellId": wave_ev,
                 "saleId": real_sale(),
-                "saleVersion": {"expectedVersion": 1},
-                "version": {"expectedVersion": ev_version},
+                "saleVersion": {"expectedVersion": _live_sale_version(real_sale())},
+                "version": {"expectedVersion": _wave_event_version()},
                 "buyerName": f"denied {a}",
                 "lineItems": [{"productId": products[0], "immediateQty": 1, "weOweQty": 0}],
                 "paymentMethodCode": "CASH",
@@ -1964,10 +1992,10 @@ def build_probe_specs(ctx: dict[str, Any]) -> list[dict[str, Any]]:
         DOCUMENTS["voidShowAndSellSale"],
         lambda a: {
             "input": {
-                "showAndSellId": event,
+                "showAndSellId": wave_ev,
                 "saleId": real_voided_sale(),
-                "saleVersion": {"expectedVersion": 1},
-                "version": {"expectedVersion": ev_version},
+                "saleVersion": {"expectedVersion": _live_sale_version(real_voided_sale())},
+                "version": {"expectedVersion": _wave_event_version()},
                 "reason": "AUTH denial probe",
                 "idempotency": {
                     "idempotencyKey": stage3.idempotency_key_for("voidShowAndSellSale", data_id, f"deny-{a}")
@@ -2609,7 +2637,10 @@ def run_auth_lane(app: str, evidence: Path, keep: bool) -> dict[str, Any]:
         # _wait_until sleeps in capped steps and does NOT confirm the clock crossed - a wave
         # parked past the wait horizon would leave the board SCHEDULED, and sales on a
         # SCHEDULED board are refused. The board's own status is the gate, read after waiting.
-        _wait_board_state(alex, event, ("ACTIVE",), horizon=300.0)
+        # ACTIVE or ENDED - not SCHEDULED is the condition that matters: the ops below answer
+        # on an ended board too (only SCHEDULED refuses them), and a build that finishes its
+        # post-wave calls past wave_end finds exactly ENDED here
+        _wait_board_state(alex, event, ("ACTIVE", "ENDED"), horizon=300.0)
 
         def auth_row(acceptance: str, field: str, actor: str, observed: str, passed: bool, detail: str = "") -> None:
             rows.append(
@@ -3290,45 +3321,14 @@ def _release_wave_place(casey_token: str, wave_event: str, profile_id: str, data
         stage3.STAGE_THREE_DOCUMENTS["myScoutCommitments"],
         {"profileId": profile_id, "page": {"limit": 100}},
     )["myScoutCommitments"]["items"]
-    status = next(
-        (str(item.get("status")) for item in again if str(item.get("showAndSellId")) == wave_event),
-        "absent",
-    )
+    standing = next((item for item in again if str(item.get("showAndSellId")) == wave_event), None)
+    status = str(standing.get("status")) if standing is not None else "absent"
+    if standing is not None and status != "CANCELLED":
+        # the read-back is the verdict: a returned string would be recorded as a mere
+        # observation and a standing place would pass cleanup while still committing the
+        # Scout's hours
+        raise AssertionError(f"the wave place was not released: the commitment still answers {status!r}")
     return f"released: the standing place answers {status}"
-
-
-def _sweep_orphan_wave_campaigns(casey_token: str, keep: set[str]) -> str:
-    """Delete any stopped attempt's wave Scout campaign left on Casey's own campaign list.
-
-    A crash between build and teardown strands a top-level Scout campaign the census cannot
-    enumerate (no scan for the sweep identity); the owning profile's list is the one read that
-    finds it, and the fixture-name prefix keeps the sweep to this board's rows.
-    """
-    profile_id = str(api.my_profiles(casey_token)[0]["profileId"])
-    rows: list[dict[str, Any]] = []
-    # the list is paginated (nextToken) and this sweep exists precisely to drain an
-    # accumulation larger than one page - following the token is what makes it a sweep
-    token: str | None = None
-    while True:
-        page_args: dict[str, Any] = {"profileId": profile_id, "limit": 25}
-        if token:
-            page_args["nextToken"] = token
-        page = api.gql(casey_token, DOCUMENTS["campaignsByProfile"], page_args)["listCampaignsByProfile"]
-        rows.extend(page.get("campaigns") or [])
-        token = str(page.get("nextToken") or "") or None
-        if not token:
-            break
-    orphans = [
-        str(row.get("campaignId"))
-        for row in rows
-        if (
-            str(row.get("campaignName") or "").startswith("Stage 6 wave Scout w190sec-")
-            and str(row.get("campaignId")) not in keep  # this run's own campaign has its own ordered steps
-        )
-    ]
-    for campaign_id in orphans:
-        api.gql_raw(casey_token, stage2.STAGE_TWO_SUPPORT_DOCUMENTS["deleteCampaign"], {"campaignId": campaign_id})
-    return f"deleted {len(orphans)}" if orphans else "none"
 
 
 def teardown_and_sweep(tokens: Mapping[str, str], ctx: Mapping[str, Any]) -> dict[str, Any]:
@@ -3420,14 +3420,6 @@ def teardown_and_sweep(tokens: Mapping[str, str], ctx: Mapping[str, Any]) -> dic
                 ),
             )
         )
-    cleanup_rows.append(
-        stage3.run_cleanup_step(
-            "6.3 delete any stopped attempt's orphan wave Scout campaign (Casey's own campaign list)",
-            lambda: _sweep_orphan_wave_campaigns(
-                tokens["casey"], {str((ctx.get("membershipWave") or {}).get("scoutCampaignId") or "")}
-            ),
-        )
-    )
     wave_membership = ctx.get("membershipWave") or {}
     if wave_membership.get("scoutCampaignId"):
         cleanup_rows.append(
@@ -4260,14 +4252,36 @@ def _authp_probes(
             actor,
             "AUTH-P-03",
         )
+    # the correction/void denials need a REAL sale on THIS event at its CURRENT revision: a
+    # well-formed absent id lets a not-found mask a broken grant check (the resolvers load the
+    # sale under the supplied event after the grant check), so the Kernel mints the probe's
+    # target on its own board first and the refusals answer against it
+    authp_sale = api.gql(
+        tokens["alex"],
+        RACE_DOCUMENTS["createShowAndSellSale"],
+        {
+            "input": _sale_input(
+                event,
+                dt.datetime.now(dt.timezone.utc).isoformat(),
+                products[0],
+                1,
+                "AUTH-P denial target sale",
+                _event_version(tokens["alex"], event),
+                key_of(ctx, "createShowAndSellSale", "authp-deny-target"),
+            )
+        },
+    )["createShowAndSellSale"]
+    authp_sale_id = str((authp_sale.get("sale") or {}).get("saleId") or "")
+    authp_sale_version = int((authp_sale.get("sale") or {}).get("version") or 1)
+    ctx.setdefault("authpReal", {})["saleId"] = authp_sale_id
     denied(
-        "voidShowAndSellSale (well-formed absent sale)",
+        "voidShowAndSellSale (real sale, current revision, on its own event)",
         DOCUMENTS["voidShowAndSellSale"],
         {
             "input": {
                 "showAndSellId": event,
-                "saleId": "SALE#stage6-does-not-exist",
-                "saleVersion": {"expectedVersion": 1},
+                "saleId": authp_sale_id,
+                "saleVersion": {"expectedVersion": authp_sale_version},
                 "version": {"expectedVersion": _event_version(tokens["alex"], event)},
                 "reason": "AUTH-P denial probe",
                 "idempotency": {"idempotencyKey": key_of(ctx, "voidShowAndSellSale", "authp-denied")},
@@ -4283,8 +4297,8 @@ def _authp_probes(
             {
                 "input": {
                     "showAndSellId": event,
-                    "saleId": "SALE#stage6-does-not-exist",
-                    "saleVersion": {"expectedVersion": 1},
+                    "saleId": authp_sale_id,
+                    "saleVersion": {"expectedVersion": authp_sale_version},
                     "version": {"expectedVersion": _event_version(tokens["alex"], event)},
                     "buyerName": f"AUTH-P corrected {actor}",
                     "lineItems": [{"productId": str(products[0]), "immediateQty": 1, "weOweQty": 0}],
