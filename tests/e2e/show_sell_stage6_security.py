@@ -1936,9 +1936,6 @@ def build_probe_specs(ctx: dict[str, Any]) -> list[dict[str, Any]]:
         # the authorization answer, never a not-found a made-up id would also produce.
         return str((ctx.get("waveReal") or {}).get("saleId") or fake_sale)
 
-    def real_voided_sale() -> str:
-        return str((ctx.get("waveReal") or {}).get("voidedSaleId") or fake_sale)
-
     def real_weowe() -> str:
         return str((ctx.get("waveReal") or {}).get("weOweId") or fake_weowe)
 
@@ -2772,7 +2769,6 @@ def run_auth_lane(app: str, evidence: Path, keep: bool) -> dict[str, Any]:
         )
         ctx["waveReal"] = {
             "saleId": ctx["laneSale"]["saleId"],
-            "voidedSaleId": str(voided_sale["sale"]["saleId"]),
             "weOweSaleId": str(weowe_sale["sale"]["saleId"]),
         }
 
@@ -3270,78 +3266,33 @@ def _wait_board_state(admin: str, event_id: str, want: Sequence[str], horizon: f
     raise RuntimeError(f"wave board {event_id} answers {last!r} after the horizon; expected {'/'.join(want)}")
 
 
-def _wave_place_is_history(casey_token: str, alex_token: str, wave_event: str, profile_id: str, data_id: str) -> str:
-    """The approved wave board's confirmed place stays standing: finalization is the close.
+def _wave_place_released(casey_token: str, wave_event: str, profile_id: str) -> str:
+    """The wave place must not stand after teardown, whichever close path the board took.
 
-    Both release paths are attempted and both must refuse, by name. The Unit cascade takes the
-    board row but not the profile-keyed signup, and the Scout projection's signupVersion lags the
-    row after the lane's work confirmations, so the Scout-side cancel answers its version guard
-    while the admin-side cancel answers the finalized-state rule. A standing ACTIVE commitment
-    under a deleted board is shipped behaviour the environment owner's data sweep owns
-    (Amendment A); the lane records it here rather than pretending a release exists. A lane that
-    SUCCEEDS at either cancel has found a release path this witness exists to catch.
+    The FINALIZED close releases through §5 (reopen, Kernel cancel, zero-pool re-close); the
+    crash-path close releases at the state rule or the event cancel's own cascade. Either way the
+    Scout's own commitment read - the projection the window search actually consults - must no
+    longer answer a standing place. A standing row here is the residue this gate exists to catch:
+    wave hours that poison every later lane's Scout-window search on this account.
     """
     commitments = api.gql(
         casey_token,
         stage3.STAGE_THREE_DOCUMENTS["myScoutCommitments"],
         {"profileId": profile_id, "page": {"limit": 100}},
     )["myScoutCommitments"]["items"]
-    row = next((item for item in commitments if str(item.get("showAndSellId")) == wave_event), None)
-    if row is None or str(row.get("status")) == "CANCELLED":
+    standing = next(
+        (
+            item
+            for item in commitments
+            if str(item.get("showAndSellId")) == wave_event and str(item.get("status")) not in ("CANCELLED",)
+        ),
+        None,
+    )
+    if standing is not None:
         raise AssertionError(
-            f"the finalized board's place answers {None if row is None else row.get('status')!r}: "
-            "no shipped path should have released a finalized board's confirmed place"
+            f"the wave place still stands as {standing.get('status')!r} on the Scout's commitment read"
         )
-    refusals: list[str] = []
-    admin_body = api.gql_raw(
-        alex_token,
-        stage3.STAGE_THREE_DOCUMENTS["cancelShowAndSellSignup"],
-        {
-            "input": stage3.cancel_signup_input(
-                wave_event,
-                str(row.get("slotId")),
-                profile_id,
-                int(row.get("signupVersion") or 1),
-                idempotency_key=stage3.idempotency_key_for(
-                    "cancelShowAndSellSignup", data_id, "wave-finalized-admin-witness"
-                ),
-            )
-        },
-    )
-    if not admin_body.get("errors"):
-        raise AssertionError("the admin cancel RELEASED a finalized board's place: the close is not immutable")
-    refusals.append(f"admin: {(admin_body.get('errors') or [{}])[0].get('message', '')[:120]}")
-    scout_body = api.gql_raw(
-        casey_token,
-        stage3.STAGE_THREE_DOCUMENTS["cancelShowAndSellSignup"],
-        {
-            "input": stage3.cancel_signup_input(
-                wave_event,
-                str(row.get("slotId")),
-                profile_id,
-                int(row.get("signupVersion") or 1),
-                idempotency_key=stage3.idempotency_key_for(
-                    "cancelShowAndSellSignup", data_id, "wave-finalized-scout-witness"
-                ),
-            )
-        },
-    )
-    if not scout_body.get("errors"):
-        raise AssertionError("the Scout cancel RELEASED a finalized board's place: the close is not immutable")
-    refusals.append(f"scout: {(scout_body.get('errors') or [{}])[0].get('message', '')[:120]}")
-    again = api.gql(
-        casey_token,
-        stage3.STAGE_THREE_DOCUMENTS["myScoutCommitments"],
-        {"profileId": profile_id, "page": {"limit": 100}},
-    )["myScoutCommitments"]["items"]
-    standing = next((item for item in again if str(item.get("showAndSellId")) == wave_event), None)
-    if standing is None or str(standing.get("status")) == "CANCELLED":
-        raise AssertionError("the refusals answered errors yet the commitment no longer stands: half-write")
-    return (
-        f"place stands as history ({standing.get('status')}); both release paths refuse by name - "
-        + " | ".join(refusals)
-        + "; the environment owner's sweep owns the orphaned row (Amendment A)"
-    )
+    return "released: the commitment read answers no standing place for that board"
 
 
 def teardown_and_sweep(tokens: Mapping[str, str], ctx: Mapping[str, Any]) -> dict[str, Any]:
@@ -3371,10 +3322,122 @@ def teardown_and_sweep(tokens: Mapping[str, str], ctx: Mapping[str, Any]) -> dic
                 ]["status"]
             )
             if wave_state == "FINALIZED":
-                return (
-                    "approved during the lane - the finalization is the close; the Unit cascade takes the "
-                    "row, and the standing place is witnessed as history by the release-path witness below"
-                )
+                # the shipped close refuses to release a finalized board's place - witnessed
+                # HERE, while the board row and the Kernel's grant still exist, so the refusal
+                # answers the finalized rule itself (after sweep/cascade it would only answer
+                # NOT_FOUND or the grant check and prove nothing). The release that follows is
+                # the product's own ladder, §5: reopen, correct the record as the Kernel, zero
+                # the pool, close again. No residue is left on the Scout's clock.
+                notes: list[str] = []
+                active = [
+                    signup
+                    for signup in api.gql(
+                        tokens["alex"],
+                        stage3.STAGE_THREE_DOCUMENTS["showAndSellSignups"],
+                        {"showAndSellId": wave_event, "page": {"limit": 10}},
+                    )["showAndSellSignups"]["items"]
+                    if str(signup.get("status")) == "ACTIVE"
+                ]
+                for signup in active:
+                    refusal = api.gql_raw(
+                        tokens["alex"],
+                        stage3.STAGE_THREE_DOCUMENTS["cancelShowAndSellSignup"],
+                        {
+                            "input": stage3.cancel_signup_input(
+                                wave_event,
+                                str(signup["slotId"]),
+                                str(signup["profileId"]),
+                                int(signup["version"]),
+                                idempotency_key=stage3.idempotency_key_for(
+                                    "cancelShowAndSellSignup", data_id, "wave-finalized-refusal"
+                                ),
+                            )
+                        },
+                    )
+                    if not refusal.get("errors"):
+                        raise AssertionError(
+                            "the admin cancel RELEASED a finalized board's place: the approved close is not immutable"
+                        )
+                    message = str((refusal.get("errors") or [{}])[0].get("message", ""))
+                    if "finalized" not in message.lower() and "reopen" not in message.lower():
+                        raise AssertionError(
+                            f"the finalized-board cancel refused with the wrong sentence: {message[:160]!r}"
+                        )
+                    notes.append(f"finalized cancel refused by name ({message[:90]})")
+                if active:
+                    api.gql(
+                        tokens["alex"],
+                        RACE_DOCUMENTS["reopenShowAndSell"],
+                        {
+                            "input": {
+                                "showAndSellId": wave_event,
+                                "reason": "WORK-190 teardown: §5 reopen to release the place under the approval",
+                                "version": {"expectedVersion": _event_version(tokens["alex"], wave_event)},
+                                **_key(stage3.idempotency_key_for("reopenShowAndSell", data_id, "wave-teardown")),
+                            }
+                        },
+                    )
+                    for signup in active:
+                        live = next(
+                            row
+                            for row in api.gql(
+                                tokens["alex"],
+                                stage3.STAGE_THREE_DOCUMENTS["showAndSellSignups"],
+                                {"showAndSellId": wave_event, "page": {"limit": 10}},
+                            )["showAndSellSignups"]["items"]
+                            if str(row.get("slotId")) == str(signup["slotId"])
+                            and str(row.get("profileId")) == str(signup["profileId"])
+                        )
+                        api.gql(
+                            tokens["alex"],
+                            stage3.STAGE_THREE_DOCUMENTS["cancelShowAndSellSignup"],
+                            {
+                                "input": stage3.cancel_signup_input(
+                                    wave_event,
+                                    str(signup["slotId"]),
+                                    str(signup["profileId"]),
+                                    int(live["version"]),
+                                    idempotency_key=stage3.idempotency_key_for(
+                                        "cancelShowAndSellSignup", data_id, "wave-teardown-release"
+                                    ),
+                                )
+                            },
+                        )
+                        notes.append(f"place {str(signup['profileId'])[:12]} cancelled on the reopened board")
+                    # the pool must be zero to close again: a zero-pool finalization needs no
+                    # confirmed participant (SPLIT-03 guards only a pool WITH cents), so the
+                    # remaining ACTIVE sales are voided by the Kernel - fixture material, not
+                    # slice history
+                    for sale_row in api.gql(
+                        tokens["alex"],
+                        DOCUMENTS["showAndSellSales"],
+                        {"showAndSellId": wave_event, "page": {"limit": 20}},
+                    )["showAndSellSales"]["items"]:
+                        if str(sale_row.get("status")) == "VOIDED":
+                            continue
+                        api.gql(
+                            tokens["alex"],
+                            DOCUMENTS["voidShowAndSellSale"],
+                            {
+                                "input": {
+                                    "showAndSellId": wave_event,
+                                    "saleId": str(sale_row["saleId"]),
+                                    "saleVersion": {"expectedVersion": int(sale_row.get("revision") or 1)},
+                                    "version": {"expectedVersion": _event_version(tokens["alex"], wave_event)},
+                                    "reason": "WORK-190 teardown: the pool closes zero with its place released",
+                                    **_key(
+                                        stage3.idempotency_key_for(
+                                            "voidShowAndSellSale",
+                                            data_id,
+                                            f"wave-teardown-void-{sale_row['saleId'][:8]}",
+                                        )
+                                    ),
+                                }
+                            },
+                        )
+                        notes.append(f"sale {str(sale_row['saleId'])[:12]} voided")
+                notes.append(_close_event_step(tokens["alex"], wave_event, data_id, "wave-teardown-reclose"))
+                return "released by the product's own ladder: " + "; ".join(notes)
             for signup in api.gql(
                 tokens["alex"],
                 stage3.STAGE_THREE_DOCUMENTS["showAndSellSignups"],
@@ -3566,10 +3629,8 @@ def teardown_and_sweep(tokens: Mapping[str, str], ctx: Mapping[str, Any]) -> dic
     if wave and wave_membership.get("profileId"):
         cleanup_rows.append(
             stage3.run_cleanup_step(
-                "6.3 the finalized wave board's place is history: no user release path (both halves measured)",
-                lambda: _wave_place_is_history(
-                    tokens["casey"], tokens["alex"], wave_event, str(wave_membership["profileId"]), data_id
-                ),
+                "6.3 the wave place ends released: final commitment read-back on the Scout's own view",
+                lambda: _wave_place_released(tokens["casey"], wave_event, str(wave_membership["profileId"])),
             )
         )
     gate = _sweep_gate(classes, blocked, code, census, cleanup_rows)
