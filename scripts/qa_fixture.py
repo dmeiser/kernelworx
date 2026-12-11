@@ -750,6 +750,13 @@ SHOW_AND_SELL_ROW_SHAPES: frozenset[str] = frozenset(
         "ShowAndSellSaleRevision",
         "WeOweObligation",
         "WeOweFulfillment",
+        # the §5.1.1 finalization aggregate lives under the same SHOW_AND_SELL# partition;
+        # without these the rule answers unknown for rows the finalization builders mint,
+        # and a FINALIZED lane event would fail the sweep closed over its own history
+        "ShowAndSellFinalization",
+        "ShowAndSellFinalizationReturnLine",
+        "FinalizationSaleSnapshot",
+        "FinalizationWorkSnapshot",
     }
 )
 
@@ -763,7 +770,7 @@ def _rule_show_and_sells(item: dict[str, Any], tokens: dict[str, set[str]], subs
     takes this whole partition down as the lane's own cleanup, sale revisions included: the immutable
     history of one lane's transaction is cleaned with the transaction, unlike the inventory movement
     trail, which stands on its own as accounting evidence. So every row of a known shape a guard
-    clears is a ``delete`` — but only a row whose ``entityType`` is one of the seven shapes the
+    clears is a ``delete`` — but only a row whose ``entityType`` is one of the shapes the
     product's builders mint (:data:`SHOW_AND_SELL_ROW_SHAPES`); a shape that is not one of them is
     reported unresolved and left, because deleting a row this rule cannot name is exactly the
     false-clean the four verdicts exist to prevent.
@@ -813,8 +820,8 @@ def _rule_show_and_sells(item: dict[str, Any], tokens: dict[str, set[str]], subs
     if what not in SHOW_AND_SELL_ROW_SHAPES:
         return (
             "unknown",
-            f"row shape {sk!r} (entityType {what!r}) in lane Show & Sell {event} is not one of the seven "
-            "shapes the Show & Sell builders mint",
+            f"row shape {sk!r} (entityType {what!r}) in lane Show & Sell {event} is not one of the "
+            "shapes the Show & Sell, sale and finalization builders mint",
         )
     return "delete", f"{what} row in lane Show & Sell event {event}"
 

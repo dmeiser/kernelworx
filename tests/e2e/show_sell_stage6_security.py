@@ -1328,6 +1328,8 @@ def build_probe_specs(ctx: dict[str, Any]) -> list[dict[str, Any]]:
     profile = str(ctx["profileId"])
     scout_campaign = str(ctx["scoutCampaignId"])
     outsider = ctx["outsider"]
+    wave = (ctx.get("progress") or {}).get("wave") or {}
+    wave_membership = ctx.get("membershipWave") or {}
 
     def key(operation: str, actor: str) -> dict[str, Any]:
         return _key(stage3.idempotency_key_for(operation, data_id, f"deny-{actor}"))
@@ -1842,9 +1844,12 @@ def build_probe_specs(ctx: dict[str, Any]) -> list[dict[str, Any]]:
         stage3.STAGE_THREE_DOCUMENTS["confirmShowAndSellWork"],
         lambda a: {
             "input": stage3.confirm_work_input(
-                event,
-                ev_version,
-                [(slot_one, profile, 15)],
+                # the wave board in its eligible window: work confirmation refuses a SCHEDULED
+                # board outright, so on the ladder every refusal here would be the state rule
+                # standing in for the grant check (the minutes sit inside the wave slot)
+                wave_ev,
+                _wave_event_version(),
+                [(str(wave["slotId"]), str(wave_membership["profileId"]), 10)],
                 idempotency_key=stage3.idempotency_key_for("confirmShowAndSellWork", data_id, f"deny-{a}"),
             )
         },
@@ -1945,12 +1950,18 @@ def build_probe_specs(ctx: dict[str, Any]) -> list[dict[str, Any]]:
         RACE_DOCUMENTS["createShowAndSellSale"],
         lambda a: {
             "input": _sale_input(
-                event,
-                now_iso,
+                # the wave board inside its immutable interval: sale entry on the SCHEDULED
+                # ladder board is refused by business rule no matter who asks, so a refusal
+                # there could never prove the grant check
+                wave_ev,
+                str(
+                    dt.datetime.fromisoformat(str(wave["startAt"])).replace(tzinfo=dt.timezone.utc)
+                    + dt.timedelta(minutes=2)
+                ),
                 products[0],
                 1,
                 f"denied {a}",
-                ev_version,
+                _wave_event_version(),
                 stage3.idempotency_key_for("createShowAndSellSale", data_id, f"deny-{a}"),
             )
         },
@@ -2009,9 +2020,9 @@ def build_probe_specs(ctx: dict[str, Any]) -> list[dict[str, Any]]:
         DOCUMENTS["updateShowAndSellRoundingDraft"],
         lambda a: {
             "input": {
-                "showAndSellId": event,
+                "showAndSellId": wave_ev,
                 "assignments": [],
-                "version": {"expectedVersion": ev_version},
+                "version": {"expectedVersion": _wave_event_version()},
                 "idempotency": {
                     "idempotencyKey": stage3.idempotency_key_for("updateShowAndSellRoundingDraft", data_id, f"deny-{a}")
                 },
@@ -2023,10 +2034,10 @@ def build_probe_specs(ctx: dict[str, Any]) -> list[dict[str, Any]]:
         RACE_DOCUMENTS["finalizeShowAndSell"],
         lambda a: {
             "input": _finalize_input(
-                event,
+                wave_ev,
                 [],
                 0,
-                ev_version,
+                _wave_event_version(),
                 stage3.idempotency_key_for("finalizeShowAndSell", data_id, f"deny-{a}"),
             )
         },
@@ -2045,9 +2056,12 @@ def build_probe_specs(ctx: dict[str, Any]) -> list[dict[str, Any]]:
         RACE_DOCUMENTS["reopenShowAndSell"],
         lambda a: {
             "input": {
-                "showAndSellId": event,
+                # the wave board, FINALIZED when window B runs: a reopen only ever comes off
+                # a FINALIZED board, so on the SCHEDULED ladder this refusal would be the
+                # state rule, not the grant
+                "showAndSellId": wave_ev,
                 "reason": f"denied {a}",
-                "version": {"expectedVersion": ev_version},
+                "version": {"expectedVersion": _wave_event_version()},
                 "idempotency": {
                     "idempotencyKey": stage3.idempotency_key_for("reopenShowAndSell", data_id, f"deny-{a}")
                 },
@@ -2456,6 +2470,15 @@ def post_teardown_read_back(tokens: Mapping[str, Any], ctx: Mapping[str, Any]) -
             {"showAndSellId": event, "page": {"limit": 10}},
         )
         row("sales", "showAndSellSales", DOCUMENTS["showAndSellSales"], {"showAndSellId": event, "page": {"limit": 10}})
+        # the finalization aggregate is read back too: the rule that will one day weigh this
+        # partition covers the finalization rows, and the read-back must name a product read
+        # for them today, not leave them unproven
+        row(
+            "finalizations",
+            "showAndSellFinalizations",
+            DOCUMENTS["showAndSellFinalizations"],
+            {"showAndSellId": event},
+        )
     verdict = "cleared" if rows and all(r["pass"] for r in rows) else "not-cleared"
     return {"rows": rows, "verdict": verdict}
 
@@ -2470,9 +2493,12 @@ def extra_sweep_tokens(ctx: Mapping[str, Any], tokens: Mapping[str, str]) -> lis
 
     tokens = [f"data-id={data_id}"]
     # every Show & Sell event this lane was ANSWERED rides its own token: the sweeper's
-    # show-and-sells rule skips any SHOW_AND_SELL#<id> partition the lane does not name, so an
-    # event left REOPENED by a refused close (or swept after a cascade miss) would otherwise
-    # weigh nothing and report nothing
+    # show-and-sells rule skips any SHOW_AND_SELL#<id> partition the lane does not name. The
+    # table is BLOCKED to this identity today (Scan denied - the BLOCKED lines in the record
+    # say so), so the tokens weigh nothing until that changes; the rule's shapes now include
+    # the finalization aggregate, so when it is granted they weigh the WHOLE partition,
+    # FINALIZED boards included. Until then the event aggregates are certified through the
+    # product reads in post_teardown_read_back, not claimed clean here.
     answered_events = [str(ctx["showAndSellId"])] if ctx.get("showAndSellId") else []
     for key in ("wave", "authpWave"):
         entry = (ctx.get("progress") or {}).get(key) or ctx.get(key) or {}
@@ -3199,10 +3225,50 @@ def run_auth_lane(app: str, evidence: Path, keep: bool) -> dict[str, Any]:
         )
         before_c = snapshot(tokens["alex"], ctx)
         for spec in specs:
+            if str(spec.get("field")) in window_a_fields:
+                continue
             if spec.get("only") is not None and "casey" not in spec["only"]:
                 continue
             rows.append(run_probe(spec, "casey", tokens, api_key))
         rows.append(_invariant_row("phase B (revoked-grant Casey denials)", before_c, snapshot(tokens["alex"], ctx)))
+        # The removed-grant actor needs the SAME eligibility discipline as window A: the sale/
+        # approval pair is refused on a FINALIZED board even to an authorized Kernel, so Casey's
+        # probes for those fields run against a board the product itself reopens. The re-approval
+        # that follows answers because the lane's confirmed work rows still stand (the places are
+        # released only at teardown) - a refusal here is a real regression and raises.
+        api.gql(
+            tokens["alex"],
+            RACE_DOCUMENTS["reopenShowAndSell"],
+            {
+                "input": {
+                    "showAndSellId": event,
+                    "reason": "WORK-190 auth lane: eligibility window for the removed-grant sale/approval probes",
+                    "version": {"expectedVersion": _event_version(tokens["alex"], event)},
+                    **_key(stage3.idempotency_key_for("reopenShowAndSell", data_id, "casey-window")),
+                }
+            },
+        )
+        before_c2 = snapshot(tokens["alex"], ctx)
+        for spec in specs:
+            if str(spec.get("field")) not in window_a_fields:
+                continue
+            if spec.get("only") is not None and "casey" not in spec["only"]:
+                continue
+            rows.append(run_probe(spec, "casey", tokens, api_key))
+        rows.append(
+            _invariant_row(
+                "phase B2 (revoked-grant Casey denials on the reopened board)", before_c2, snapshot(tokens["alex"], ctx)
+            )
+        )
+        re_closed = _close_event_step(tokens["alex"], event, data_id, "casey-window-reapprove")
+        auth_row(
+            "AUTH-U-02",
+            "finalizeShowAndSell (re-approval after the Casey eligibility window)",
+            "alex",
+            re_closed,
+            re_closed.startswith("finalized") or re_closed.startswith("already"),
+            re_closed,
+        )
     except Exception:
         try:
             print("[stage6-security] crash path (wave ops): release rows:", _release_signups_direct(tokens, ctx))
@@ -3425,7 +3491,7 @@ def teardown_and_sweep(tokens: Mapping[str, str], ctx: Mapping[str, Any]) -> dic
                                 idempotency_key=stage3.idempotency_key_for(
                                     "cancelShowAndSellSignup",
                                     data_id,
-                                    f"wave-finalized-refusal-{str(signup['profileId'])[:8]}",
+                                    f"wave-finalized-refusal-{str(signup['slotId'])[:8]}-{str(signup['profileId'])[:8]}",
                                 ),
                             )
                         },
@@ -3476,7 +3542,7 @@ def teardown_and_sweep(tokens: Mapping[str, str], ctx: Mapping[str, Any]) -> dic
                                     idempotency_key=stage3.idempotency_key_for(
                                         "cancelShowAndSellSignup",
                                         data_id,
-                                        f"wave-teardown-release-{str(signup['profileId'])[:8]}",
+                                        f"wave-teardown-release-{str(signup['slotId'])[:8]}-{str(signup['profileId'])[:8]}",
                                     ),
                                 )
                             },
