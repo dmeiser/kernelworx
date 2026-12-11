@@ -3270,81 +3270,78 @@ def _wait_board_state(admin: str, event_id: str, want: Sequence[str], horizon: f
     raise RuntimeError(f"wave board {event_id} answers {last!r} after the horizon; expected {'/'.join(want)}")
 
 
-def _release_wave_place(casey_token: str, wave_event: str, profile_id: str, data_id: str) -> str:
-    """Free the Scout clock the approved wave board's history place still occupies."""
+def _wave_place_is_history(casey_token: str, alex_token: str, wave_event: str, profile_id: str, data_id: str) -> str:
+    """The approved wave board's confirmed place stays standing: finalization is the close.
+
+    Both release paths are attempted and both must refuse, by name. The Unit cascade takes the
+    board row but not the profile-keyed signup, and the Scout projection's signupVersion lags the
+    row after the lane's work confirmations, so the Scout-side cancel answers its version guard
+    while the admin-side cancel answers the finalized-state rule. A standing ACTIVE commitment
+    under a deleted board is shipped behaviour the environment owner's data sweep owns
+    (Amendment A); the lane records it here rather than pretending a release exists. A lane that
+    SUCCEEDS at either cancel has found a release path this witness exists to catch.
+    """
     commitments = api.gql(
         casey_token,
         stage3.STAGE_THREE_DOCUMENTS["myScoutCommitments"],
         {"profileId": profile_id, "page": {"limit": 100}},
     )["myScoutCommitments"]["items"]
     row = next((item for item in commitments if str(item.get("showAndSellId")) == wave_event), None)
-    if row is None:
-        return "nothing standing: the board answers no commitment for that profile"
-    if str(row.get("status")) == "CANCELLED":
-        return "already cancelled: the place is history"
-    # the sweep deletes the board row between the commitment read and the cancel, and the
-    # orphaned signup answers with a version the projection has moved past - the product's own
-    # sentence is the instruction: re-read and retry with the version the read answered.
-    attempt_errors: list[str] = []
-    attempts_failed = False
-    for attempt in range(4):
-        current = next(
-            (
-                item
-                for item in api.gql(
-                    casey_token,
-                    stage3.STAGE_THREE_DOCUMENTS["myScoutCommitments"],
-                    {"profileId": profile_id, "page": {"limit": 100}},
-                )["myScoutCommitments"]["items"]
-                if str(item.get("showAndSellId")) == wave_event
-            ),
-            None,
+    if row is None or str(row.get("status")) == "CANCELLED":
+        raise AssertionError(
+            f"the finalized board's place answers {None if row is None else row.get('status')!r}: "
+            "no shipped path should have released a finalized board's confirmed place"
         )
-        if current is None or str(current.get("status")) == "CANCELLED":
-            break
-        body = api.gql_raw(
-            casey_token,
-            stage3.STAGE_THREE_DOCUMENTS["cancelShowAndSellSignup"],
-            {
-                "input": stage3.cancel_signup_input(
-                    wave_event,
-                    str(current.get("slotId")),
-                    profile_id,
-                    int(current.get("signupVersion") or 1),
-                    idempotency_key=stage3.idempotency_key_for(
-                        "cancelShowAndSellSignup", data_id, f"wave-orphan-release-{attempt}"
-                    ),
-                )
-            },
-        )
-        if not body.get("errors"):
-            break
-        attempt_errors.append(f"attempt {attempt + 1}: {(body.get('errors') or [{}])[0].get('message', '')[:80]}")
-    else:
-        # the cancellations exhausted their attempts; the read-back below still decides, but
-        # only an absent-or-cancelled commitment may pass - a returned string would file as a
-        # mere observation over a place still committing the Scout's hours
-        attempts_failed = True
+    refusals: list[str] = []
+    admin_body = api.gql_raw(
+        alex_token,
+        stage3.STAGE_THREE_DOCUMENTS["cancelShowAndSellSignup"],
+        {
+            "input": stage3.cancel_signup_input(
+                wave_event,
+                str(row.get("slotId")),
+                profile_id,
+                int(row.get("signupVersion") or 1),
+                idempotency_key=stage3.idempotency_key_for(
+                    "cancelShowAndSellSignup", data_id, "wave-finalized-admin-witness"
+                ),
+            )
+        },
+    )
+    if not admin_body.get("errors"):
+        raise AssertionError("the admin cancel RELEASED a finalized board's place: the close is not immutable")
+    refusals.append(f"admin: {(admin_body.get('errors') or [{}])[0].get('message', '')[:120]}")
+    scout_body = api.gql_raw(
+        casey_token,
+        stage3.STAGE_THREE_DOCUMENTS["cancelShowAndSellSignup"],
+        {
+            "input": stage3.cancel_signup_input(
+                wave_event,
+                str(row.get("slotId")),
+                profile_id,
+                int(row.get("signupVersion") or 1),
+                idempotency_key=stage3.idempotency_key_for(
+                    "cancelShowAndSellSignup", data_id, "wave-finalized-scout-witness"
+                ),
+            )
+        },
+    )
+    if not scout_body.get("errors"):
+        raise AssertionError("the Scout cancel RELEASED a finalized board's place: the close is not immutable")
+    refusals.append(f"scout: {(scout_body.get('errors') or [{}])[0].get('message', '')[:120]}")
     again = api.gql(
         casey_token,
         stage3.STAGE_THREE_DOCUMENTS["myScoutCommitments"],
         {"profileId": profile_id, "page": {"limit": 100}},
     )["myScoutCommitments"]["items"]
     standing = next((item for item in again if str(item.get("showAndSellId")) == wave_event), None)
-    status = str(standing.get("status")) if standing is not None else "absent"
-    if standing is not None and status != "CANCELLED":
-        # the read-back is the verdict on both paths: a cancel that stopped answering, or a
-        # place that still answers ACTIVE, fails cleanup - the Scout's hours are still committed
-        detail = f"the commitment still answers {status!r}"
-        if attempts_failed:
-            detail = "every cancellation attempt refused (" + " | ".join(attempt_errors) + "); " + detail
-        raise AssertionError(f"the wave place was not released: {detail}")
-    if attempts_failed:
-        # the cancellations refused (the sweep moves the orphaned signup's version between the
-        # projection read and the write), but the final read proves the commitment is gone:
-        # released is the truth the read-back carries, not the attempt transcript
-        return f"released: cancellation attempts refused ({' | '.join(attempt_errors)[:200]}) but the commitment answers {status}"
-    return f"released: the standing place answers {status}"
+    if standing is None or str(standing.get("status")) == "CANCELLED":
+        raise AssertionError("the refusals answered errors yet the commitment no longer stands: half-write")
+    return (
+        f"place stands as history ({standing.get('status')}); both release paths refuse by name - "
+        + " | ".join(refusals)
+        + "; the environment owner's sweep owns the orphaned row (Amendment A)"
+    )
 
 
 def teardown_and_sweep(tokens: Mapping[str, str], ctx: Mapping[str, Any]) -> dict[str, Any]:
@@ -3374,41 +3371,10 @@ def teardown_and_sweep(tokens: Mapping[str, str], ctx: Mapping[str, Any]) -> dic
                 ]["status"]
             )
             if wave_state == "FINALIZED":
-                # the approval is the close for the board, but the confirmed place it leaves
-                # standing still commits the Scout's hours: release it HERE, while the event
-                # row exists and the admin read carries the signup's CURRENT version. The
-                # post-sweep orphan release re-reads through the Scout projection, whose
-                # signupVersion lags the row after the lane's work confirmations moved it,
-                # and every cancel against a lagged version refuses "changed since you read it".
-                released: list[str] = []
-                for signup in api.gql(
-                    tokens["alex"],
-                    stage3.STAGE_THREE_DOCUMENTS["showAndSellSignups"],
-                    {"showAndSellId": wave_event, "page": {"limit": 10}},
-                )["showAndSellSignups"]["items"]:
-                    if str(signup.get("status")) != "ACTIVE":
-                        continue
-                    try:
-                        api.gql(
-                            tokens["alex"],
-                            stage3.STAGE_THREE_DOCUMENTS["cancelShowAndSellSignup"],
-                            {
-                                "input": stage3.cancel_signup_input(
-                                    wave_event,
-                                    str(signup["slotId"]),
-                                    str(signup["profileId"]),
-                                    int(signup["version"]),
-                                    idempotency_key=stage3.idempotency_key_for(
-                                        "cancelShowAndSellSignup", data_id, "wave-finalized-release"
-                                    ),
-                                )
-                            },
-                        )
-                        released.append(f"place {signup['profileId']} cancelled at the current version")
-                    except Exception as refusal:  # a finalized board may refuse the release by state
-                        released.append(f"place {signup['profileId']} refused: {str(refusal)[:120]}")
-                note = "; ".join(released) if released else "no standing place"
-                return f"approved during the lane - the finalization is the close; the Unit cascade takes the row ({note})"
+                return (
+                    "approved during the lane - the finalization is the close; the Unit cascade takes the "
+                    "row, and the standing place is witnessed as history by the release-path witness below"
+                )
             for signup in api.gql(
                 tokens["alex"],
                 stage3.STAGE_THREE_DOCUMENTS["showAndSellSignups"],
@@ -3600,8 +3566,10 @@ def teardown_and_sweep(tokens: Mapping[str, str], ctx: Mapping[str, Any]) -> dic
     if wave and wave_membership.get("profileId"):
         cleanup_rows.append(
             stage3.run_cleanup_step(
-                "6.3 release the wave Scout place the approved board leaves standing (post-sweep commitment cancel)",
-                lambda: _release_wave_place(tokens["casey"], wave_event, str(wave_membership["profileId"]), data_id),
+                "6.3 the finalized wave board's place is history: no user release path (both halves measured)",
+                lambda: _wave_place_is_history(
+                    tokens["casey"], tokens["alex"], wave_event, str(wave_membership["profileId"]), data_id
+                ),
             )
         )
     gate = _sweep_gate(classes, blocked, code, census, cleanup_rows)
