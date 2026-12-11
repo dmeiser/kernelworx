@@ -2679,7 +2679,7 @@ def run_auth_lane(app: str, evidence: Path, keep: bool) -> dict[str, Any]:
         # sale whose instant falls outside the immutable [startAt, endAt] interval, so an
         # ENDED board is not a legal ops target either. A build that parks past wave_end
         # gets the named fixture failure from the wait horizon, not a business-rule INVALID.
-        _wait_board_state(alex, event, ("ACTIVE",), horizon=300.0)
+        alex = _wait_board_state(alex, event, ("ACTIVE",), horizon=300.0, persona="alex")
 
         def auth_row(acceptance: str, field: str, actor: str, observed: str, passed: bool, detail: str = "") -> None:
             rows.append(
@@ -3003,7 +3003,7 @@ def run_auth_lane(app: str, evidence: Path, keep: bool) -> dict[str, Any]:
         alex = tokens["alex"]
         # same discipline before the approval: the close step is state-aware, but the row
         # it reports must name a board the clock actually ended, not one still running
-        _wait_board_state(alex, event, ("ENDED",), horizon=600.0)
+        alex = _wait_board_state(alex, event, ("ENDED",), horizon=600.0, persona="alex")
         close_once = _close_event_step(alex, event, data_id, "wave45")
         auth_row(
             "AUTH-U-01",
@@ -3359,7 +3359,7 @@ def _payment_method_version(token: str, unit_id: str, payment_method_id: str) ->
     raise AssertionError("the payment method vanished before its teardown step")
 
 
-def _wait_board_state(admin: str, event_id: str, want: Sequence[str], horizon: float) -> None:
+def _wait_board_state(admin: str, event_id: str, want: Sequence[str], horizon: float, persona: str = "") -> str:
     """Poll the board's own status until the clock has taken it into ``want``.
 
     :func:`_wait_until` sleeps toward a timestamp in capped steps and returns without
@@ -3370,14 +3370,26 @@ def _wait_board_state(admin: str, event_id: str, want: Sequence[str], horizon: f
     """
     deadline = time.monotonic() + horizon
     last = ""
+    # Cognito expires the token on its own clock, and a board's clock can cross that expiry
+    # mid-wait (measured: "Token has expired." from an ENDED wait). The wait re-mints the
+    # persona identity on that answer and keeps polling; the caller takes the live token
+    # back so the reads after the boundary run on it too, and _TOKENS carries it to the
+    # probe table, which resolves the actor token at call time.
     while time.monotonic() < deadline:
-        last = str(
-            api.gql(admin, stage3.STAGE_THREE_DOCUMENTS["showAndSell"], {"showAndSellId": event_id})["showAndSell"][
-                "status"
-            ]
-        )
+        try:
+            last = str(
+                api.gql(admin, stage3.STAGE_THREE_DOCUMENTS["showAndSell"], {"showAndSellId": event_id})["showAndSell"][
+                    "status"
+                ]
+            )
+        except api.GraphQLError as error:
+            if persona and "Token has expired" in str(error) and persona in PERSONA_IDS:
+                admin = lane_sign_in(PERSONA_IDS[persona])
+                _TOKENS[persona] = admin
+                continue
+            raise
         if last in want:
-            return
+            return admin
         time.sleep(15.0)
     raise RuntimeError(f"wave board {event_id} answers {last!r} after the horizon; expected {'/'.join(want)}")
 
