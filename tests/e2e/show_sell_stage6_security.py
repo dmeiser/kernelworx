@@ -2469,6 +2469,17 @@ def extra_sweep_tokens(ctx: Mapping[str, Any], tokens: Mapping[str, str]) -> lis
         return str(value).split("#", 1)[1] if "#" in str(value) else str(value)
 
     tokens = [f"data-id={data_id}"]
+    # every Show & Sell event this lane was ANSWERED rides its own token: the sweeper's
+    # show-and-sells rule skips any SHOW_AND_SELL#<id> partition the lane does not name, so an
+    # event left REOPENED by a refused close (or swept after a cascade miss) would otherwise
+    # weigh nothing and report nothing
+    answered_events = [str(ctx["showAndSellId"])] if ctx.get("showAndSellId") else []
+    for key in ("wave", "authpWave"):
+        entry = (ctx.get("progress") or {}).get(key) or ctx.get(key) or {}
+        if isinstance(entry, Mapping) and entry.get("showAndSellId"):
+            answered_events.append(str(entry["showAndSellId"]))
+    for event_id in dict.fromkeys(answered_events):
+        tokens.append(f"show-and-sell={bare(event_id)}")
     if ctx.get("outsider"):
         tokens += [
             f"unit={bare(ctx['outsider']['unitId'])}",
@@ -3070,6 +3081,32 @@ def run_auth_lane(app: str, evidence: Path, keep: bool) -> dict[str, Any]:
             str(reopened["event"]["status"]) == "REOPENED",
             f"status {reopened['event']['status']}",
         )
+        # Denial-probe eligibility, per window: create/correct/void/rounding/finalize/work are
+        # writes the board ACCEPTS while ACTIVE/ENDED/REOPENED but refuses even to its own Unit
+        # Admin once FINALIZED (show_and_sell_sale_models refuses correction and void on a
+        # finalized board). Probing those denials after the re-approval would let a business-rule
+        # refusal stand in for the grant check - the masking this matrix exists to rule out - so
+        # they run now, in the REOPENED window, where the only possible refusal is the caller's
+        # missing grant.
+        specs = build_probe_specs(ctx)
+        window_a_fields = {
+            "createShowAndSellSale",
+            "correctShowAndSellSale",
+            "voidShowAndSellSale",
+            "updateShowAndSellRoundingDraft",
+            "finalizeShowAndSell",
+            "confirmShowAndSellWork",
+        }
+        window_a = [spec for spec in specs if str(spec.get("field")) in window_a_fields]
+        before_a1 = snapshot(tokens["alex"], ctx)
+        for actor in ("riley", "cross", "anon", "api_key"):
+            for spec in window_a:
+                if spec.get("only") is not None and actor not in spec["only"]:
+                    continue
+                if actor == "cross" and spec.get("cross") is None:
+                    continue
+                rows.append(run_probe(spec, actor, tokens, api_key))
+        rows.append(_invariant_row("phase A1 (reopen-window denials)", before_a1, snapshot(tokens["alex"], ctx)))
         close_twice = _close_event_step(alex, event, data_id, "wave45-reapprove")
         auth_row(
             "AUTH-U-01",
@@ -3116,10 +3153,15 @@ def run_auth_lane(app: str, evidence: Path, keep: bool) -> dict[str, Any]:
             f"status {cancelled_signup.get('status')}",
         )
 
-        specs = build_probe_specs(ctx)
+        # window B: the post-approval surface - reopen (a FINALIZED board is ITS eligible
+        # source), the QR trio and download, the We Owe pair (the obligation exists because a
+        # finalization minted it) and the participant reads. For each of these the board is in
+        # the state an authorized Kernel write would answer on, so only the grant can refuse.
         before_a = snapshot(tokens["alex"], ctx)
         for actor in ("riley", "cross", "anon", "api_key"):
             for spec in specs:
+                if str(spec.get("field")) in window_a_fields:
+                    continue
                 if spec.get("only") is not None and actor not in spec["only"]:
                     continue
                 if actor == "cross" and spec.get("cross") is None:
@@ -3381,7 +3423,9 @@ def teardown_and_sweep(tokens: Mapping[str, str], ctx: Mapping[str, Any]) -> dic
                                 str(signup["profileId"]),
                                 int(signup["version"]),
                                 idempotency_key=stage3.idempotency_key_for(
-                                    "cancelShowAndSellSignup", data_id, "wave-finalized-refusal"
+                                    "cancelShowAndSellSignup",
+                                    data_id,
+                                    f"wave-finalized-refusal-{str(signup['profileId'])[:8]}",
                                 ),
                             )
                         },
@@ -3430,7 +3474,9 @@ def teardown_and_sweep(tokens: Mapping[str, str], ctx: Mapping[str, Any]) -> dic
                                     str(signup["profileId"]),
                                     int(live["version"]),
                                     idempotency_key=stage3.idempotency_key_for(
-                                        "cancelShowAndSellSignup", data_id, "wave-teardown-release"
+                                        "cancelShowAndSellSignup",
+                                        data_id,
+                                        f"wave-teardown-release-{str(signup['profileId'])[:8]}",
                                     ),
                                 )
                             },
@@ -3450,11 +3496,15 @@ def teardown_and_sweep(tokens: Mapping[str, str], ctx: Mapping[str, Any]) -> dic
                         try:
                             _void_wave_sale(tokens["alex"], wave_event, sale_row, data_id)
                         except api.GraphQLError as refusal:
-                            # a sale whose We Owe line was already fulfilled cannot be voided -
-                            # the stock left under the buyer's feet and the product says so; the
-                            # re-close below answers whatever pool that leaves, in the product's
-                            # own words
-                            notes.append(f"sale {str(sale_row['saleId'])[:12]} void refused: {str(refusal)[:120]}")
+                            # only the ONE refusal this tolerance exists for: a fulfilled We Owe
+                            # line's stock is the buyer's (SALE-M-03-02), so the product itself
+                            # will never take that sale back and the re-close below answers the
+                            # pool it leaves. A stale-version CONFLICT or any other state refusal
+                            # is a real defect and still raises.
+                            message = str(refusal)
+                            if "SALE-M-03-02" not in message and "cannot take back stock" not in message:
+                                raise
+                            notes.append(f"sale {str(sale_row['saleId'])[:12]} void refused by name ({message[:120]})")
                             continue
                 try:
                     notes.append(_close_event_step(tokens["alex"], wave_event, data_id, "wave-teardown-re-close"))
@@ -3764,6 +3814,12 @@ def _report_lane(record: dict[str, Any], name: str) -> int:
     cleanup = record.get("cleanup") or {}
     if cleanup and cleanup.get("verdict") not in (stage2.CLEANUP_OBSERVED, None):
         print(f"[stage6-security:{name}] CLEANUP VERDICT {cleanup.get('verdict')}", file=sys.stderr)
+        return 1
+    post = record.get("postTeardown") or {}
+    # the read-back is the independent proof that no event/allocation/signup/sale row of this
+    # run survives teardown - a green sweep over an unweighed REOPENED board must not exit 0
+    if post and post.get("verdict") != "cleared":
+        print(f"[stage6-security:{name}] POST-TEARDOWN READ-BACK {post.get('verdict')}", file=sys.stderr)
         return 1
     if failures:
         return 1
