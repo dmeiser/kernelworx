@@ -3266,6 +3266,30 @@ def _wait_board_state(admin: str, event_id: str, want: Sequence[str], horizon: f
     raise RuntimeError(f"wave board {event_id} answers {last!r} after the horizon; expected {'/'.join(want)}")
 
 
+def _void_wave_sale(admin: str, wave_event: str, sale_row: Mapping[str, Any], data_id: str) -> str:
+    """Kernel-side void of one wave-board sale, read at its live revision and version."""
+    return str(
+        api.gql(
+            admin,
+            DOCUMENTS["voidShowAndSellSale"],
+            {
+                "input": {
+                    "showAndSellId": wave_event,
+                    "saleId": str(sale_row["saleId"]),
+                    "saleVersion": {"expectedVersion": int(sale_row.get("revision") or 1)},
+                    "version": {"expectedVersion": _event_version(admin, wave_event)},
+                    "reason": "WORK-190 teardown: the pool closes with what the product lets it close",
+                    **_key(
+                        stage3.idempotency_key_for(
+                            "voidShowAndSellSale", data_id, f"wave-teardown-void-{str(sale_row['saleId'])[:8]}"
+                        )
+                    ),
+                }
+            },
+        )
+    )
+
+
 def _wave_place_released(casey_token: str, wave_event: str, profile_id: str) -> str:
     """The wave place must not stand after teardown, whichever close path the board took.
 
@@ -3415,27 +3439,15 @@ def teardown_and_sweep(tokens: Mapping[str, str], ctx: Mapping[str, Any]) -> dic
                     )["showAndSellSales"]["items"]:
                         if str(sale_row.get("status")) == "VOIDED":
                             continue
-                        api.gql(
-                            tokens["alex"],
-                            DOCUMENTS["voidShowAndSellSale"],
-                            {
-                                "input": {
-                                    "showAndSellId": wave_event,
-                                    "saleId": str(sale_row["saleId"]),
-                                    "saleVersion": {"expectedVersion": int(sale_row.get("revision") or 1)},
-                                    "version": {"expectedVersion": _event_version(tokens["alex"], wave_event)},
-                                    "reason": "WORK-190 teardown: the pool closes zero with its place released",
-                                    **_key(
-                                        stage3.idempotency_key_for(
-                                            "voidShowAndSellSale",
-                                            data_id,
-                                            f"wave-teardown-void-{sale_row['saleId'][:8]}",
-                                        )
-                                    ),
-                                }
-                            },
-                        )
-                        notes.append(f"sale {str(sale_row['saleId'])[:12]} voided")
+                        try:
+                            _void_wave_sale(tokens["alex"], wave_event, sale_row, data_id)
+                        except api.GraphQLError as refusal:
+                            # a sale whose We Owe line was already fulfilled cannot be voided -
+                            # the stock left under the buyer's feet and the product says so; the
+                            # reclose below answers whatever pool that leaves, in the product's
+                            # own words
+                            notes.append(f"sale {str(sale_row['saleId'])[:12]} void refused: {str(refusal)[:120]}")
+                            continue
                 notes.append(_close_event_step(tokens["alex"], wave_event, data_id, "wave-teardown-re-close"))
                 return "released by the product's own ladder: " + "; ".join(notes)
             for signup in api.gql(
