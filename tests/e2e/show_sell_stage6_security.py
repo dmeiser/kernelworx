@@ -2956,6 +2956,14 @@ def run_auth_lane(app: str, evidence: Path, keep: bool) -> dict[str, Any]:
             + dt.timedelta(seconds=45),
             cap=3600.0,
         )
+        # Cognito mints the access token at sign-in and the auth lane outlives it on an
+        # 18-minute board (measured: "Token has expired." raised from the ENDED wait). Re-mint
+        # every persona identity at the boundary before the long wait, so the approval, the
+        # denial matrix and the teardown all run on tokens with a fresh TTL.
+        for persona, fixture in PERSONA_IDS.items():
+            tokens[persona] = lane_sign_in(fixture)
+        _TOKENS.update(tokens)
+        alex = tokens["alex"]
         # same discipline before the approval: the close step is state-aware, but the row
         # it reports must name a board the clock actually ended, not one still running
         _wait_board_state(alex, event, ("ENDED",), horizon=600.0)
