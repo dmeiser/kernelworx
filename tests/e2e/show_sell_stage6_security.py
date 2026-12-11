@@ -3444,7 +3444,7 @@ def teardown_and_sweep(tokens: Mapping[str, str], ctx: Mapping[str, Any]) -> dic
                         except api.GraphQLError as refusal:
                             # a sale whose We Owe line was already fulfilled cannot be voided -
                             # the stock left under the buyer's feet and the product says so; the
-                            # reclose below answers whatever pool that leaves, in the product's
+                            # re-close below answers whatever pool that leaves, in the product's
                             # own words
                             notes.append(f"sale {str(sale_row['saleId'])[:12]} void refused: {str(refusal)[:120]}")
                             continue
