@@ -3458,7 +3458,7 @@ def teardown_and_sweep(tokens: Mapping[str, str], ctx: Mapping[str, Any]) -> dic
                             continue
                 try:
                     notes.append(_close_event_step(tokens["alex"], wave_event, data_id, "wave-teardown-re-close"))
-                except RuntimeError as reclose_refusal:
+                except RuntimeError as close_refusal:
                     # the pool holds exactly one sale the product itself will never take back:
                     # its We Owe line was fulfilled - "a correction or void cannot take back
                     # stock the buyer has" (SALE-M-03-02) - and a pool with cents needs a
@@ -3467,13 +3467,13 @@ def teardown_and_sweep(tokens: Mapping[str, str], ctx: Mapping[str, Any]) -> dic
                     # sanctioned sweep deletes its row and every event-keyed row under it -
                     # the commitment read-back already answers the place released. Anything
                     # but that named pair of rules still raises.
-                    message = str(reclose_refusal)
+                    message = str(close_refusal)
                     if "SPLIT-03" not in message and "needs confirmed work" not in message:
                         raise
                     notes.append(
                         "re-close refused by name ("
                         + message[:120]
-                        + "); the board sits REOPENED with the unvoidable fulfilled-WeOwe sale, "
+                        + "); the board sits REOPENED with the un-voidable fulfilled-WeOwe sale, "
                         "and the lane's sweep takes the event-keyed rows - the commitment read-back below proves no place stands"
                     )
                 return "released by the product's own ladder: " + "; ".join(notes)
