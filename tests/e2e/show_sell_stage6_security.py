@@ -4235,14 +4235,71 @@ def _authp_probes(
     # now: the Show & Sell sale/correct/void pair, the approval pair, and the payment-method QR
     # trio are unit-admin surfaces, so no Profile grant - not Owner, not READ, not WRITE on a
     # Scout profile - reaches them, and the participant reads stay participant-safe.
+    # The sale pair needs a REAL sale at its CURRENT revision on a board where sales are legal:
+    # the resolvers load the sale under its own event after the grant check, so an absent sale
+    # id would let a not-found mask a broken grant check. The Kernel opens a small board on its
+    # own Campaign, assigns the lane's pooled products, and mints the denial target sale the
+    # moment that board is ACTIVE; the teardown voids it and closes the board.
+    target_start = dt.datetime.now(dt.timezone.utc) + dt.timedelta(minutes=3)
+    target_end = target_start + dt.timedelta(minutes=20)
+    target_created = api.gql(
+        tokens["alex"],
+        stage3.STAGE_THREE_DOCUMENTS["createShowAndSell"],
+        {
+            "input": stage3.create_event_input(
+                unit_campaign,
+                f"AUTH-P sale target {ctx['dataId']}",
+                target_start.isoformat(),
+                target_end.isoformat(),
+                idempotency_key=key_of(ctx, "createShowAndSell", "authp-target"),
+            )
+        },
+    )["createShowAndSell"]
+    target_event = str(target_created["showAndSellId"])
+    ctx["authpWave"] = {
+        "showAndSellId": target_event,
+        "startAt": target_start.isoformat(),
+        "endAt": target_end.isoformat(),
+    }
+    api.gql(
+        tokens["alex"],
+        stage3.STAGE_THREE_DOCUMENTS["assignShowAndSellInventory"],
+        {
+            "input": stage3.assign_inventory_input(
+                target_event,
+                [(product, 2) for product in products],
+                _event_version(tokens["alex"], target_event),
+                idempotency_key=key_of(ctx, "assignShowAndSellInventory", "authp-target"),
+            )
+        },
+    )
+    _wait_until(target_start + dt.timedelta(seconds=40), cap=300.0)
+    target_sale = api.gql(
+        tokens["alex"],
+        RACE_DOCUMENTS["createShowAndSellSale"],
+        {
+            "input": _sale_input(
+                target_event,
+                dt.datetime.now(dt.timezone.utc).isoformat(),
+                products[0],
+                1,
+                "AUTH-P denial target sale",
+                _event_version(tokens["alex"], target_event),
+                key_of(ctx, "createShowAndSellSale", "authp-deny-target"),
+            )
+        },
+    )["createShowAndSellSale"]
+    target_sale_id = str((target_sale.get("sale") or {}).get("saleId") or "")
+    target_sale_revision = int((target_sale.get("sale") or {}).get("revision") or 1)
+    ctx.setdefault("authpReal", {})["saleId"] = target_sale_id
     wave_sale_input = {
         "input": _sale_input(
-            event,
+            target_event,
             dt.datetime.now(dt.timezone.utc).isoformat(),
             products[0],
             1,
             "AUTH-P wave 4/5 probe",
-            _event_version(tokens["alex"], event),
+            _event_version(tokens["alex"], target_event),
             key_of(ctx, "createShowAndSellSale", "authp-denied"),
         )
     }
@@ -4254,36 +4311,14 @@ def _authp_probes(
             actor,
             "AUTH-P-03",
         )
-    # the correction/void denials need a REAL sale on THIS event at its CURRENT revision: a
-    # well-formed absent id lets a not-found mask a broken grant check (the resolvers load the
-    # sale under the supplied event after the grant check), so the Kernel mints the probe's
-    # target on its own board first and the refusals answer against it
-    authp_sale = api.gql(
-        tokens["alex"],
-        RACE_DOCUMENTS["createShowAndSellSale"],
-        {
-            "input": _sale_input(
-                event,
-                dt.datetime.now(dt.timezone.utc).isoformat(),
-                products[0],
-                1,
-                "AUTH-P denial target sale",
-                _event_version(tokens["alex"], event),
-                key_of(ctx, "createShowAndSellSale", "authp-deny-target"),
-            )
-        },
-    )["createShowAndSellSale"]
-    authp_sale_id = str((authp_sale.get("sale") or {}).get("saleId") or "")
-    authp_sale_version = int((authp_sale.get("sale") or {}).get("revision") or 1)
-    ctx.setdefault("authpReal", {})["saleId"] = authp_sale_id
     denied(
         "voidShowAndSellSale (real sale, current revision, on its own event)",
         DOCUMENTS["voidShowAndSellSale"],
         {
             "input": {
-                "showAndSellId": event,
-                "saleId": authp_sale_id,
-                "saleVersion": {"expectedVersion": authp_sale_version},
+                "showAndSellId": target_event,
+                "saleId": target_sale_id,
+                "saleVersion": {"expectedVersion": target_sale_revision},
                 "version": {"expectedVersion": _event_version(tokens["alex"], event)},
                 "reason": "AUTH-P denial probe",
                 "idempotency": {"idempotencyKey": key_of(ctx, "voidShowAndSellSale", "authp-denied")},
@@ -4298,10 +4333,10 @@ def _authp_probes(
             DOCUMENTS["correctShowAndSellSale"],
             {
                 "input": {
-                    "showAndSellId": event,
-                    "saleId": authp_sale_id,
-                    "saleVersion": {"expectedVersion": authp_sale_version},
-                    "version": {"expectedVersion": _event_version(tokens["alex"], event)},
+                    "showAndSellId": target_event,
+                    "saleId": target_sale_id,
+                    "saleVersion": {"expectedVersion": target_sale_revision},
+                    "version": {"expectedVersion": _event_version(tokens["alex"], target_event)},
                     "buyerName": f"AUTH-P corrected {actor}",
                     "lineItems": [{"productId": str(products[0]), "immediateQty": 1, "weOweQty": 0}],
                     "paymentMethodCode": "CASH",
@@ -4317,10 +4352,10 @@ def _authp_probes(
             DOCUMENTS["voidShowAndSellSale"],
             {
                 "input": {
-                    "showAndSellId": event,
-                    "saleId": "SALE#stage6-does-not-exist",
-                    "saleVersion": {"expectedVersion": 1},
-                    "version": {"expectedVersion": _event_version(tokens["alex"], event)},
+                    "showAndSellId": target_event,
+                    "saleId": target_sale_id,
+                    "saleVersion": {"expectedVersion": target_sale_revision},
+                    "version": {"expectedVersion": _event_version(tokens["alex"], target_event)},
                     "reason": "AUTH-P denial probe",
                     "idempotency": {"idempotencyKey": key_of(ctx, "voidShowAndSellSale", f"authp-denied-{actor}")},
                 }
@@ -4422,6 +4457,48 @@ def authp_teardown(tokens: Mapping[str, str], ctx: Mapping[str, Any]) -> dict[st
     census = residue_census(tokens, ctx)
     data_id = str(ctx["dataId"])
     cleanup: list[dict[str, str]] = []
+    target = ctx.get("authpWave") or {}
+    target_sale_id = str((ctx.get("authpReal") or {}).get("saleId") or "")
+    if target.get("showAndSellId"):
+        target_event = str(target["showAndSellId"])
+
+        def _close_authp_target_board() -> str:
+            # the denial target sale must go before the board can close: an approved pool with
+            # cents needs confirmed work, and this board never had a place to confirm - void
+            # the target (authorized Kernel cleanup), then close by state rule with a zero pool
+            if target_sale_id:
+                sale_rows = api.gql(
+                    tokens["alex"],
+                    DOCUMENTS["showAndSellSales"],
+                    {"showAndSellId": target_event, "page": {"limit": 20}},
+                )["showAndSellSales"]["items"]
+                sale_row = next((r for r in sale_rows if str(r.get("saleId")) == target_sale_id), None)
+                if sale_row is not None and str(sale_row.get("status")) != "VOID":
+                    api.gql(
+                        tokens["alex"],
+                        DOCUMENTS["voidShowAndSellSale"],
+                        {
+                            "input": {
+                                "showAndSellId": target_event,
+                                "saleId": target_sale_id,
+                                "saleVersion": {"expectedVersion": int(sale_row.get("revision") or 1)},
+                                "version": {"expectedVersion": _event_version(tokens["alex"], target_event)},
+                                "reason": "AUTH-P lane teardown: the denial target is not slice history",
+                                "idempotency": {
+                                    "idempotencyKey": stage3.idempotency_key_for(
+                                        "voidShowAndSellSale", data_id, "authp-target-void"
+                                    )
+                                },
+                            }
+                        },
+                    )
+            return _close_event_step(tokens["alex"], target_event, data_id, "authp-target-close")
+
+        cleanup.append(
+            stage3.run_cleanup_step(
+                "6.3.2 void the AUTH-P denial-target sale and close its board", _close_authp_target_board
+            )
+        )
     blake = str((ctx.get("membership2") or {}).get("campaignId") or "")
     blake_profile = str((ctx.get("membership2") or {}).get("profileId") or "")
     if ctx.get("blakeSignup") and ctx.get("showAndSellId"):
