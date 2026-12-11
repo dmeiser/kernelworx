@@ -1954,10 +1954,10 @@ def build_probe_specs(ctx: dict[str, Any]) -> list[dict[str, Any]]:
                 # ladder board is refused by business rule no matter who asks, so a refusal
                 # there could never prove the grant check
                 wave_ev,
-                str(
+                (
                     dt.datetime.fromisoformat(str(wave["startAt"])).replace(tzinfo=dt.timezone.utc)
                     + dt.timedelta(minutes=2)
-                ),
+                ).isoformat(),
                 products[0],
                 1,
                 f"denied {a}",
