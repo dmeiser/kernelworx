@@ -3374,7 +3374,41 @@ def teardown_and_sweep(tokens: Mapping[str, str], ctx: Mapping[str, Any]) -> dic
                 ]["status"]
             )
             if wave_state == "FINALIZED":
-                return "approved during the lane - the finalization is the close; the Unit cascade takes the row"
+                # the approval is the close for the board, but the confirmed place it leaves
+                # standing still commits the Scout's hours: release it HERE, while the event
+                # row exists and the admin read carries the signup's CURRENT version. The
+                # post-sweep orphan release re-reads through the Scout projection, whose
+                # signupVersion lags the row after the lane's work confirmations moved it,
+                # and every cancel against a lagged version refuses "changed since you read it".
+                released: list[str] = []
+                for signup in api.gql(
+                    tokens["alex"],
+                    stage3.STAGE_THREE_DOCUMENTS["showAndSellSignups"],
+                    {"showAndSellId": wave_event, "page": {"limit": 10}},
+                )["showAndSellSignups"]["items"]:
+                    if str(signup.get("status")) != "ACTIVE":
+                        continue
+                    try:
+                        api.gql(
+                            tokens["alex"],
+                            stage3.STAGE_THREE_DOCUMENTS["cancelShowAndSellSignup"],
+                            {
+                                "input": stage3.cancel_signup_input(
+                                    wave_event,
+                                    str(signup["slotId"]),
+                                    str(signup["profileId"]),
+                                    int(signup["version"]),
+                                    idempotency_key=stage3.idempotency_key_for(
+                                        "cancelShowAndSellSignup", data_id, "wave-finalized-release"
+                                    ),
+                                )
+                            },
+                        )
+                        released.append(f"place {signup['profileId']} cancelled at the current version")
+                    except Exception as refusal:  # a finalized board may refuse the release by state
+                        released.append(f"place {signup['profileId']} refused: {str(refusal)[:120]}")
+                note = "; ".join(released) if released else "no standing place"
+                return f"approved during the lane - the finalization is the close; the Unit cascade takes the row ({note})"
             for signup in api.gql(
                 tokens["alex"],
                 stage3.STAGE_THREE_DOCUMENTS["showAndSellSignups"],
