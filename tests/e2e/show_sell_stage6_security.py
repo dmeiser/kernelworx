@@ -4246,6 +4246,10 @@ def _authp_probes(
         "taylor",
         "AUTH-P-05",
     )
+    # the AUTH-P-02 denial half gets its own zero-partial-writes witness BEFORE the target
+    # board is written: the fixture's own event row and inventory reservation would otherwise
+    # read as movement inside this bracket
+    rows.append(_invariant_row("AUTH-P-02 denial sequence", before, snapshot(tokens["alex"], ctx)))
     # ---- wave 4/5 mutations under AUTH-P ------------------------------------------------------
     # A prior round deferred these until the fixture existed; on this same live board they run
     # now: the Show & Sell sale/correct/void pair, the approval pair, and the payment-method QR
@@ -4308,9 +4312,6 @@ def _authp_probes(
     target_sale_id = str((target_sale.get("sale") or {}).get("saleId") or "")
     target_sale_revision = int((target_sale.get("sale") or {}).get("revision") or 1)
     ctx.setdefault("authpReal", {})["saleId"] = target_sale_id
-    # the AUTH-P-02 denial half gets its own zero-partial-writes witness BEFORE the target
-    # board is written; the fixture's own inventory reservation would otherwise hide movement
-    rows.append(_invariant_row("AUTH-P-02 denial sequence", before, snapshot(tokens["alex"], ctx)))
     # the target board is a fixture write, not a probe: the denial-sequence invariant snapshots
     # AFTER it, or its own inventory reservation would read as a moved slice
     before = snapshot(tokens["alex"], ctx)
