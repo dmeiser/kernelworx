@@ -2487,6 +2487,78 @@ def post_teardown_read_back(tokens: Mapping[str, Any], ctx: Mapping[str, Any]) -
     # identity (Scan denied on show-and-sells; no grant is minted by a lane). Those tables are
     # listed as unverified and the verdict says so; only reads the caller still positively
     # holds - like the Scout campaign read by its own owner - certify removal on their own.
+    # Amendment B (acceptance 5 restated): the nine tables whose dynamodb:Scan the QA sweep
+    # identity is denied (docs/QA_FIXTURE_RUNBOOK.md, measured 2026-11-16) are enumerated per
+    # lane by table and key prefix, with the denial as attribution - never summarised as
+    # "cleared". Only key-prefixed shapes the repo itself has demonstrated (the qa_fixture
+    # sweep tests pin these pk shapes) are named as prefixes; where the attempt's row shape in
+    # a denied table is not demonstrated, the entry says so instead of inventing a prefix.
+    denied_tables: list[dict[str, Any]] = []
+
+    def collect_values(key_suffix: str, value: Any) -> list[str]:
+        found: list[str] = []
+        if isinstance(value, Mapping):
+            for key, inner in value.items():
+                if isinstance(inner, str) and str(key) == key_suffix:
+                    found.append(inner)
+                elif isinstance(inner, (Mapping, list)):
+                    found.extend(collect_values(key_suffix, inner))
+        elif isinstance(value, list):
+            for inner in value:
+                found.extend(collect_values(key_suffix, inner))
+        return found
+
+    profiles = sorted(set(collect_values("profileId", ctx)))
+    scouts = sorted({str(v) for v in [ctx.get("scoutCampaignId")] if v})
+    for extra in ("membership2", "membershipWave", "limitsScoutCampaign", "outsiderScoutCampaign"):
+        inner = ctx.get(extra) or {}
+        for key in ("scoutCampaignId", "campaignId"):
+            if isinstance(inner, Mapping) and inner.get(key):
+                scouts.append(str(inner[key]))
+    scouts = sorted(set(scouts))
+    unit_campaigns = sorted({str(v) for v in [ctx.get("unitCampaignId")] if v})
+    denial = "dynamodb:Scan denied to kernelworx-qa-ue1-dev (docs/QA_FIXTURE_RUNBOOK.md)"
+    demonstrated: dict[str, list[str]] = {
+        "show-and-sells": [f"SHOW_AND_SELL#{event}#" for event in events],
+        "user-profiles": [f"PROFILE#{profile}" for profile in profiles],
+        "user-campaigns": [f"CAMPAIGN#{campaign}" for campaign in scouts],
+        "campaign-inventory": [f"UNIT_CAMPAIGN#{unit_campaign}#" for unit_campaign in unit_campaigns],
+    }
+    for table in (
+        "user-campaigns",
+        "scout-credit",
+        "we-owe",
+        "show-and-sells",
+        "campaign-inventory",
+        "inventory",
+        "order-fulfillments",
+        "user-profiles",
+        "tokens",
+    ):
+        prefixes = sorted(set(demonstrated.get(table, [])))
+        entry: dict[str, Any] = {"table": table, "attribution": denial, "keyPrefixes": prefixes}
+        if not prefixes:
+            entry["note"] = (
+                "the lane demonstrated no pk shape writing this attempt's rows into this table; "
+                "the denial bars the table-wide check regardless"
+            )
+        denied_tables.append(entry)
+    # rows the product retains on purpose are named separately, never counted as residue:
+    # the SDL carries no deleteUnit/deleteUnitCampaign, the roster row stays as removal
+    # audit, and join-code pointers and idempotency markers are never deleted.
+    retained: list[str] = []
+    if ctx.get("unitId"):
+        retained.append(f"unit {ctx['unitId']}: the SDL carries no deleteUnit")
+    for unit_campaign in unit_campaigns:
+        retained.append(f"unit-campaign {unit_campaign}: the SDL carries no deleteUnitCampaign")
+    for join_code in sorted(set(collect_values("joinCode", ctx))):
+        retained.append(f"join-code pointer {join_code}: nothing deletes a join-code pointer")
+    retained.append(
+        f"idempotency markers: every IDEM# marker written under this run's dataId {ctx.get('dataId')!r} "
+        "(the keys are minted by idempotency_key_for and stay standing - nothing deletes an "
+        "idempotency marker once its mutation is done)"
+    )
+
     unverified: list[str] = []
     ambiguous = {"units", "show-and-sells", "allocations", "signups", "sales", "finalizations"}
     guarded = sorted({str(row["table"]) for row in rows if str(row["table"]) in ambiguous})
@@ -2501,7 +2573,13 @@ def post_teardown_read_back(tokens: Mapping[str, Any], ctx: Mapping[str, Any]) -
         verdict = "cleared-unverified" if unverified else "cleared"
     else:
         verdict = "not-cleared"
-    return {"rows": rows, "verdict": verdict, "unverified": unverified}
+    return {
+        "rows": rows,
+        "verdict": verdict,
+        "unverified": unverified,
+        "deniedTables": denied_tables,
+        "retainedByDesign": retained,
+    }
 
 
 def extra_sweep_tokens(ctx: Mapping[str, Any], tokens: Mapping[str, str]) -> list[str]:
@@ -2700,7 +2778,7 @@ def run_auth_lane(app: str, evidence: Path, keep: bool) -> dict[str, Any]:
         # sale whose instant falls outside the immutable [startAt, endAt] interval, so an
         # ENDED board is not a legal ops target either. A build that parks past wave_end
         # gets the named fixture failure from the wait horizon, not a business-rule INVALID.
-        alex = _wait_board_state(alex, event, ("ACTIVE",), horizon=300.0, persona="alex")
+        alex = _wait_board_state(alex, event, ("ACTIVE",), horizon=300.0, persona="alex", tokens=tokens)
 
         def auth_row(acceptance: str, field: str, actor: str, observed: str, passed: bool, detail: str = "") -> None:
             rows.append(
@@ -3024,7 +3102,7 @@ def run_auth_lane(app: str, evidence: Path, keep: bool) -> dict[str, Any]:
         alex = tokens["alex"]
         # same discipline before the approval: the close step is state-aware, but the row
         # it reports must name a board the clock actually ended, not one still running
-        alex = _wait_board_state(alex, event, ("ENDED",), horizon=600.0, persona="alex")
+        alex = _wait_board_state(alex, event, ("ENDED",), horizon=600.0, persona="alex", tokens=tokens)
         close_once = _close_event_step(alex, event, data_id, "wave45")
         auth_row(
             "AUTH-U-01",
@@ -3380,7 +3458,14 @@ def _payment_method_version(token: str, unit_id: str, payment_method_id: str) ->
     raise AssertionError("the payment method vanished before its teardown step")
 
 
-def _wait_board_state(admin: str, event_id: str, want: Sequence[str], horizon: float, persona: str = "") -> str:
+def _wait_board_state(
+    admin: str,
+    event_id: str,
+    want: Sequence[str],
+    horizon: float,
+    persona: str = "",
+    tokens: dict[str, str] | None = None,
+) -> str:
     """Poll the board's own status until the clock has taken it into ``want``.
 
     :func:`_wait_until` sleeps toward a timestamp in capped steps and returns without
@@ -3396,6 +3481,7 @@ def _wait_board_state(admin: str, event_id: str, want: Sequence[str], horizon: f
     # persona identity on that answer and keeps polling; the caller takes the live token
     # back so the reads after the boundary run on it too, and _TOKENS carries it to the
     # probe table, which resolves the actor token at call time.
+    remints = 0
     while time.monotonic() < deadline:
         try:
             last = str(
@@ -3405,8 +3491,21 @@ def _wait_board_state(admin: str, event_id: str, want: Sequence[str], horizon: f
             )
         except api.GraphQLError as error:
             if persona and "Token has expired" in str(error) and persona in PERSONA_IDS:
+                # bound the sign-ins: a refreshed identity that is STILL rejected is a fixture
+                # problem (clock skew, rejected identity), not something to hammer Cognito over
+                if remints >= 2:
+                    raise RuntimeError(
+                        f"identity {persona!r} answers 'Token has expired' after {remints} re-mints"
+                    ) from error
+                remints += 1
                 admin = lane_sign_in(PERSONA_IDS[persona])
                 _TOKENS[persona] = admin
+                # propagate into the caller's map the moment it is minted: the snapshots, the
+                # teardown and the post-teardown read-back all read tokens[persona] LATER, and
+                # a refresh that only reaches _TOKENS leaves the teardown on the dead token
+                if tokens is not None:
+                    tokens[persona] = admin
+                time.sleep(1.0)
                 continue
             raise
         if last in want:
@@ -3919,6 +4018,15 @@ def _report_lane(record: dict[str, Any], name: str) -> int:
     # run survives teardown - a green sweep over an unweighed REOPENED board must not exit 0
     if post and post.get("verdict") not in {"cleared", "cleared-unverified"}:
         print(f"[stage6-security:{name}] POST-TEARDOWN READ-BACK {post.get('verdict')}", file=sys.stderr)
+        return 1
+    # Amendment B: an unverified verdict passes a lane only WITH its enumeration - the denied-
+    # table list and the retained-by-design list. Omission fails the lane, not just the aggregate.
+    if (
+        post
+        and post.get("verdict") == "cleared-unverified"
+        and not (post.get("deniedTables") and post.get("retainedByDesign"))
+    ):
+        print(f"[stage6-security:{name}] POST-TEARDOWN enumeration missing (Amendment B)", file=sys.stderr)
         return 1
     if failures:
         return 1

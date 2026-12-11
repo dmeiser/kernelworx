@@ -532,6 +532,15 @@ def main(argv: list[str] | None = None) -> int:
             read_back = rec.get("postTeardown") or {}
             # cleared-unverified: every read answered gone, but the guard dies with the Unit and
             # the direct Sweep is blocked, so the record says unverified instead of claiming more
+            # Amendment B: an unverified verdict passes only with its enumeration present -
+            # the denied-table list and the retained-by-design list. Omission is a failure.
+            if read_back.get("verdict") == "cleared-unverified" and not (
+                read_back.get("deniedTables") and read_back.get("retainedByDesign")
+            ):
+                problems.append(
+                    f"{lane}: cleared-unverified teardown without the Amendment B enumeration "
+                    "(deniedTables / retainedByDesign) - a PASS must not hide an unverified teardown"
+                )
             if read_back.get("verdict") not in ("cleared", "cleared-unverified"):
                 problems.append(
                     f"{lane}: no lane-scoped post-teardown read-back"
@@ -617,6 +626,14 @@ def main(argv: list[str] | None = None) -> int:
                     else rec.get("canaryDisturbed")
                 ),
                 "cleanupVerdict": (rec.get("cleanup") or {}).get("verdict"),
+                # the post-teardown state travels WITH its limits: a reader of this summary sees
+                # the verdict and the enumeration, never a bare PASS over an unverified teardown
+                "postTeardown": {
+                    "verdict": (rec.get("postTeardown") or {}).get("verdict"),
+                    "unverified": (rec.get("postTeardown") or {}).get("unverified") or [],
+                    "deniedTables": (rec.get("postTeardown") or {}).get("deniedTables") or [],
+                    "retainedByDesign": (rec.get("postTeardown") or {}).get("retainedByDesign") or [],
+                },
             }
             for lane, rec in records.items()
         },
