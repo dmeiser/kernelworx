@@ -4240,8 +4240,8 @@ def _authp_probes(
     # id would let a not-found mask a broken grant check. The Kernel opens a small board on its
     # own Campaign, assigns the lane's pooled products, and mints the denial target sale the
     # moment that board is ACTIVE; the teardown voids it and closes the board.
-    target_start = dt.datetime.now(dt.timezone.utc) + dt.timedelta(minutes=3)
-    target_end = target_start + dt.timedelta(minutes=20)
+    target_start = dt.datetime.now(dt.timezone.utc) + dt.timedelta(minutes=2)
+    target_end = target_start + dt.timedelta(minutes=7)
     target_created = api.gql(
         tokens["alex"],
         stage3.STAGE_THREE_DOCUMENTS["createShowAndSell"],
@@ -4292,6 +4292,9 @@ def _authp_probes(
     target_sale_id = str((target_sale.get("sale") or {}).get("saleId") or "")
     target_sale_revision = int((target_sale.get("sale") or {}).get("revision") or 1)
     ctx.setdefault("authpReal", {})["saleId"] = target_sale_id
+    # the target board is a fixture write, not a probe: the denial-sequence invariant snapshots
+    # AFTER it, or its own inventory reservation would read as a moved slice
+    before = snapshot(tokens["alex"], ctx)
     wave_sale_input = {
         "input": _sale_input(
             target_event,
@@ -4492,6 +4495,8 @@ def authp_teardown(tokens: Mapping[str, str], ctx: Mapping[str, Any]) -> dict[st
                             }
                         },
                     )
+            end_at = dt.datetime.fromisoformat(str(target["endAt"]))
+            _wait_until(end_at + dt.timedelta(seconds=30), cap=900.0)
             return _close_event_step(tokens["alex"], target_event, data_id, "authp-target-close")
 
         cleanup.append(
