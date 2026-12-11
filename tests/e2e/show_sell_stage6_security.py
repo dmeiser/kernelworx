@@ -2479,8 +2479,29 @@ def post_teardown_read_back(tokens: Mapping[str, Any], ctx: Mapping[str, Any]) -
             DOCUMENTS["showAndSellFinalizations"],
             {"showAndSellId": event},
         )
-    verdict = "cleared" if rows and all(r["pass"] for r in rows) else "not-cleared"
-    return {"rows": rows, "verdict": verdict}
+    # An honest limit on what "gone" can certify here. Every Unit-scoped read below answers
+    # through a Unit-admin guard, and the teardown deletes the Unit itself - the guard dies
+    # with the record. A NOT_FOUND after that cannot distinguish "the row was removed (by the
+    # Unit cascade, the only supported deletion)" from "the row stands and the reader lost the
+    # way in", and the Sweep that could weigh the partition directly is BLOCKED to this
+    # identity (Scan denied on show-and-sells; no grant is minted by a lane). Those tables are
+    # listed as unverified and the verdict says so; only reads the caller still positively
+    # holds - like the Scout campaign read by its own owner - certify removal on their own.
+    unverified: list[str] = []
+    ambiguous = {"units", "show-and-sells", "allocations", "signups", "sales", "finalizations"}
+    guarded = sorted({str(row["table"]) for row in rows if str(row["table"]) in ambiguous})
+    if guarded:
+        unverified.append(
+            ", ".join(guarded) + ": product reads answer through a Unit-admin guard that dies with the Unit, and the "
+            "direct Sweep is BLOCKED to the QA identity (Scan denied, no grant minted by a lane) - "
+            "removal rides the Unit-cascade product path, the only supported deletion, but no "
+            "supported read distinguishes absence from lost access after it"
+        )
+    if rows and all(r["pass"] for r in rows):
+        verdict = "cleared-unverified" if unverified else "cleared"
+    else:
+        verdict = "not-cleared"
+    return {"rows": rows, "verdict": verdict, "unverified": unverified}
 
 
 def extra_sweep_tokens(ctx: Mapping[str, Any], tokens: Mapping[str, str]) -> list[str]:
