@@ -738,9 +738,10 @@ def _rule_unit_campaigns(item: dict[str, Any], tokens: dict[str, set[str]], subs
     return None
 
 
-#: The seven ``entityType`` values the Show & Sell builders mint inside one event partition
-#: (``show_and_sell_models`` and ``show_and_sell_sale_models``). A row inside a named event whose
-#: entityType is not one of these is a shape nobody reviewed, and it is left standing and reported.
+#: The ``entityType`` values the Show & Sell builders mint inside one event partition
+#: (``show_and_sell_models``, ``show_and_sell_sale_models`` and ``show_and_sell_finalization_models``,
+#: credits included). A row inside a named event whose entityType is not one of these is a shape
+#: nobody reviewed, and it is left standing and reported.
 SHOW_AND_SELL_ROW_SHAPES: frozenset[str] = frozenset(
     {
         "ShowAndSell",
@@ -757,6 +758,10 @@ SHOW_AND_SELL_ROW_SHAPES: frozenset[str] = frozenset(
         "ShowAndSellFinalizationReturnLine",
         "FinalizationSaleSnapshot",
         "FinalizationWorkSnapshot",
+        # §6.4: approving a finalization also mints CREDIT# rows in the same SHOW_AND_SELL#
+        # partition; without the credit shape the rule answers unknown for the lane's own
+        # credit history and the sweep fails closed over it
+        "ScoutSalesAllocation",
     }
 )
 
@@ -807,6 +812,10 @@ def _rule_show_and_sells(item: dict[str, Any], tokens: dict[str, set[str]], subs
             "voidedByAccountId",
             "createdByAccountId",
             "actorAccountId",
+            # the finalization aggregate carries its own authorship: a version approved or
+            # suspended by an account outside the fixture pool is not this lane's to delete
+            "approvedByAccountId",
+            "suspendedByAccountId",
         )
         if flat.get(key)
     ]

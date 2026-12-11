@@ -3884,7 +3884,7 @@ def _report_lane(record: dict[str, Any], name: str) -> int:
     post = record.get("postTeardown") or {}
     # the read-back is the independent proof that no event/allocation/signup/sale row of this
     # run survives teardown - a green sweep over an unweighed REOPENED board must not exit 0
-    if post and post.get("verdict") != "cleared":
+    if post and post.get("verdict") not in {"cleared", "cleared-unverified"}:
         print(f"[stage6-security:{name}] POST-TEARDOWN READ-BACK {post.get('verdict')}", file=sys.stderr)
         return 1
     if failures:

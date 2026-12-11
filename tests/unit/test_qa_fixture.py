@@ -1815,6 +1815,71 @@ def test_a_named_show_and_sell_partition_is_swept_whole_and_its_foreigners_survi
     assert _OTHER_SS not in text, "an event no token names is not this sweep's business"
 
 
+def test_finalization_and_credit_rows_are_swept_by_author_not_by_partition(mod: ModuleType) -> None:
+    """The finalization aggregate rides the sweep too, and its authors are checked like any other's.
+
+    Approving a finalization writes ``approvedByAccountId`` (and a reopen writes
+    ``suspendedByAccountId``) on rows the earlier actor guard never inspected, and the data model
+    mints ``ScoutSalesAllocation`` credit rows inside the same ``SHOW_AND_SELL#`` partition. A
+    finalization approved or suspended by an account outside the fixture pool is kept and reported;
+    one the lane's own admin approved is deleted, and so is the credit row that approval minted.
+    """
+    rows = {
+        "kernelworx-show-and-sells-ue1-dev": [
+            _item(
+                pk=f"SHOW_AND_SELL#{_LANE_SS}",
+                sk="FINALIZATION#fin-1",
+                entityType="ShowAndSellFinalization",
+                approvedByAccountId=f"ACCOUNT#{_ADMIN_SUB}",
+            ),
+            _item(
+                pk=f"SHOW_AND_SELL#{_LANE_SS}",
+                sk="FINALIZATION#fin-2",
+                entityType="ShowAndSellFinalization",
+                approvedByAccountId="ACCOUNT#someone-else",
+            ),
+            _item(
+                pk=f"SHOW_AND_SELL#{_LANE_SS}",
+                sk="FINALIZATION#fin-3",
+                entityType="ShowAndSellFinalization",
+                approvedByAccountId=f"ACCOUNT#{_ADMIN_SUB}",
+                suspendedByAccountId="ACCOUNT#someone-else",
+            ),
+            _item(
+                pk=f"SHOW_AND_SELL#{_LANE_SS}",
+                sk=f"CREDIT#fin-1#PROFILE#{_LANE_PROFILE}",
+                entityType="ScoutSalesAllocation",
+                profileId=f"PROFILE#{_LANE_PROFILE}",
+            ),
+        ],
+    }
+    d = StubDynamo(rows)
+    out = io.StringIO()
+
+    assert mod.sweep_lane_rows(d, {_ADMIN_SUB}, _stage4_tokens(mod), out) == 0
+    deleted = {(t, tuple(sorted(k.items()))) for t, k in d.deleted}
+    survivors = _survivors(d)
+
+    assert (
+        "kernelworx-show-and-sells-ue1-dev",
+        (("pk", f"SHOW_AND_SELL#{_LANE_SS}"), ("sk", "FINALIZATION#fin-1")),
+    ) in deleted
+    assert (
+        "kernelworx-show-and-sells-ue1-dev",
+        (("pk", f"SHOW_AND_SELL#{_LANE_SS}"), ("sk", f"CREDIT#fin-1#PROFILE#{_LANE_PROFILE}")),
+    ) in deleted, "the credit row the lane's approval minted is the lane's to take"
+    assert f"kernelworx-show-and-sells-ue1-dev/SHOW_AND_SELL#{_LANE_SS}/FINALIZATION#fin-2" in survivors, (
+        "a finalization approved by an account outside the fixture pool is not this lane's to delete"
+    )
+    assert f"kernelworx-show-and-sells-ue1-dev/SHOW_AND_SELL#{_LANE_SS}/FINALIZATION#fin-3" in survivors, (
+        "a finalization an outsider suspended carries authorship the guard must read too"
+    )
+    text = out.getvalue()
+    assert "written by ACCOUNT#someone-else, not a fixture identity" in text, (
+        "the foreign finalizations must be reported, not silently kept"
+    )
+
+
 def test_an_unruled_shape_inside_a_named_event_fails_the_sweep_closed(mod: ModuleType) -> None:
     """The event token selects the partition, and a sort key no rule describes must not pass as clean."""
     rows = {

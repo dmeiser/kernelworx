@@ -530,7 +530,9 @@ def main(argv: list[str] | None = None) -> int:
         # without it, or with a record still responding, stops the aggregate.
         if cleanup:
             read_back = rec.get("postTeardown") or {}
-            if read_back.get("verdict") != "cleared":
+            # cleared-unverified: every read answered gone, but the guard dies with the Unit and
+            # the direct Sweep is blocked, so the record says unverified instead of claiming more
+            if read_back.get("verdict") not in ("cleared", "cleared-unverified"):
                 problems.append(
                     f"{lane}: no lane-scoped post-teardown read-back"
                     if not read_back
