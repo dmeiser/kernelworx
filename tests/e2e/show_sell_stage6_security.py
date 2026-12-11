@@ -3436,7 +3436,7 @@ def teardown_and_sweep(tokens: Mapping[str, str], ctx: Mapping[str, Any]) -> dic
                             },
                         )
                         notes.append(f"sale {str(sale_row['saleId'])[:12]} voided")
-                notes.append(_close_event_step(tokens["alex"], wave_event, data_id, "wave-teardown-reclose"))
+                notes.append(_close_event_step(tokens["alex"], wave_event, data_id, "wave-teardown-re-close"))
                 return "released by the product's own ladder: " + "; ".join(notes)
             for signup in api.gql(
                 tokens["alex"],
