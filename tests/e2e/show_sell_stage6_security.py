@@ -1910,7 +1910,7 @@ def build_probe_specs(ctx: dict[str, Any]) -> list[dict[str, Any]]:
     # which is what makes a denial probe legal on live state.
     fake_sale = "SALE#stage6-does-not-exist"
     fake_weowe = "WEOWE#stage6-does-not-exist"
-    wave_ev = str((ctx.get("progress") or {}).get("wave") or {}).get("showAndSellId") or event
+    wave_ev = str(((ctx.get("progress") or {}).get("wave") or {}).get("showAndSellId") or "") or event
 
     def _live_sale_version(sale_id: str) -> int:
         # a denial probe only proves the GRANT check when every other part of the request is
