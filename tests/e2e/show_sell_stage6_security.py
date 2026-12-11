@@ -3286,6 +3286,7 @@ def _release_wave_place(casey_token: str, wave_event: str, profile_id: str, data
     # orphaned signup answers with a version the projection has moved past - the product's own
     # sentence is the instruction: re-read and retry with the version the read answered.
     attempt_errors: list[str] = []
+    attempts_failed = False
     for attempt in range(4):
         current = next(
             (
@@ -3320,9 +3321,10 @@ def _release_wave_place(casey_token: str, wave_event: str, profile_id: str, data
             break
         attempt_errors.append(f"attempt {attempt + 1}: {(body.get('errors') or [{}])[0].get('message', '')[:80]}")
     else:
-        # a returned string files as `observed` - a passing cleanup row over a place that is
-        # still ACTIVE and still committing the Scout's hours; both failure paths must raise
-        raise AssertionError("the wave place was not released: " + " | ".join(attempt_errors))
+        # the cancellations exhausted their attempts; the read-back below still decides, but
+        # only an absent-or-cancelled commitment may pass - a returned string would file as a
+        # mere observation over a place still committing the Scout's hours
+        attempts_failed = True
     again = api.gql(
         casey_token,
         stage3.STAGE_THREE_DOCUMENTS["myScoutCommitments"],
@@ -3331,10 +3333,17 @@ def _release_wave_place(casey_token: str, wave_event: str, profile_id: str, data
     standing = next((item for item in again if str(item.get("showAndSellId")) == wave_event), None)
     status = str(standing.get("status")) if standing is not None else "absent"
     if standing is not None and status != "CANCELLED":
-        # the read-back is the verdict: a returned string would be recorded as a mere
-        # observation and a standing place would pass cleanup while still committing the
-        # Scout's hours
-        raise AssertionError(f"the wave place was not released: the commitment still answers {status!r}")
+        # the read-back is the verdict on both paths: a cancel that stopped answering, or a
+        # place that still answers ACTIVE, fails cleanup - the Scout's hours are still committed
+        detail = f"the commitment still answers {status!r}"
+        if attempts_failed:
+            detail = "every cancellation attempt refused (" + " | ".join(attempt_errors) + "); " + detail
+        raise AssertionError(f"the wave place was not released: {detail}")
+    if attempts_failed:
+        # the cancellations refused (the sweep moves the orphaned signup's version between the
+        # projection read and the write), but the final read proves the commitment is gone:
+        # released is the truth the read-back carries, not the attempt transcript
+        return f"released: cancellation attempts refused ({' | '.join(attempt_errors)[:200]}) but the commitment answers {status}"
     return f"released: the standing place answers {status}"
 
 
