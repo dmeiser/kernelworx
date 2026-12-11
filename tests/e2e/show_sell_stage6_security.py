@@ -252,7 +252,7 @@ mutation Stage6AuthRemoveMembership($input: RemoveUnitCampaignMembershipInput!) 
 """.strip(),
     "showAndSellSales": """
 query Stage6AuthSales($showAndSellId: ID!) {
-  showAndSellSales(showAndSellId: $showAndSellId, page: {limit: 20}) { items { saleId status version totalCents expectedCashCents } }
+  showAndSellSales(showAndSellId: $showAndSellId, page: {limit: 20}) { items { saleId status revision totalCents expectedCashCents } }
 }
 """.strip(),
     "showAndSellFinalizationPreview": """
@@ -1921,7 +1921,9 @@ def build_probe_specs(ctx: dict[str, Any]) -> list[dict[str, Any]]:
             {"showAndSellId": wave_ev, "page": {"limit": 20}},
         )["showAndSellSales"]["items"]
         row = next((r for r in rows if str(r.get("saleId")) == sale_id), None)
-        return int((row or {}).get("version") or 1)
+        # the sale's optimistic-concurrency token is its revision counter - the field
+        # correctShowAndSellSale and voidShowAndSellSale condition saleVersion on
+        return int((row or {}).get("revision") or 1)
 
     def _wave_event_version() -> int:
         return int(
@@ -4272,7 +4274,7 @@ def _authp_probes(
         },
     )["createShowAndSellSale"]
     authp_sale_id = str((authp_sale.get("sale") or {}).get("saleId") or "")
-    authp_sale_version = int((authp_sale.get("sale") or {}).get("version") or 1)
+    authp_sale_version = int((authp_sale.get("sale") or {}).get("revision") or 1)
     ctx.setdefault("authpReal", {})["saleId"] = authp_sale_id
     denied(
         "voidShowAndSellSale (real sale, current revision, on its own event)",
