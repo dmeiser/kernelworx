@@ -1134,7 +1134,6 @@ def write_slice_rows(
             )
         },
     )["upsertShowAndSellSlot"]
-    progress["wave"]["slotId"] = str(wave_slot["slotId"])
     # The signup is minted while the wave event is SCHEDULED - the shipped pre-registration rule,
     # the same one the ladder above rides. It is Blake's place, not the lane Scout's: the overlap
     # guard is global across Units and the lane Scout already carries the standing fixture
@@ -1994,9 +1993,12 @@ def build_probe_specs(ctx: dict[str, Any]) -> list[dict[str, Any]]:
         DOCUMENTS["voidShowAndSellSale"],
         lambda a: {
             "input": {
+                # an ACTIVE sale: a void of an already-voided sale is refused by the resolver
+                # for reasons that have nothing to do with the grant, which is the very masking
+                # this probe exists to rule out
                 "showAndSellId": wave_ev,
-                "saleId": real_voided_sale(),
-                "saleVersion": {"expectedVersion": _live_sale_version(real_voided_sale())},
+                "saleId": real_sale(),
+                "saleVersion": {"expectedVersion": _live_sale_version(real_sale())},
                 "version": {"expectedVersion": _wave_event_version()},
                 "reason": "AUTH denial probe",
                 "idempotency": {
@@ -2639,10 +2641,11 @@ def run_auth_lane(app: str, evidence: Path, keep: bool) -> dict[str, Any]:
         # _wait_until sleeps in capped steps and does NOT confirm the clock crossed - a wave
         # parked past the wait horizon would leave the board SCHEDULED, and sales on a
         # SCHEDULED board are refused. The board's own status is the gate, read after waiting.
-        # ACTIVE or ENDED - not SCHEDULED is the condition that matters: the ops below answer
-        # on an ended board too (only SCHEDULED refuses them), and a build that finishes its
-        # post-wave calls past wave_end finds exactly ENDED here
-        _wait_board_state(alex, event, ("ACTIVE", "ENDED"), horizon=300.0)
+        # ACTIVE is the condition: the ops write saleAt = now, and the backend refuses any
+        # sale whose instant falls outside the immutable [startAt, endAt] interval, so an
+        # ENDED board is not a legal ops target either. A build that parks past wave_end
+        # gets the named fixture failure from the wait horizon, not a business-rule INVALID.
+        _wait_board_state(alex, event, ("ACTIVE",), horizon=300.0)
 
         def auth_row(acceptance: str, field: str, actor: str, observed: str, passed: bool, detail: str = "") -> None:
             rows.append(
@@ -3317,7 +3320,9 @@ def _release_wave_place(casey_token: str, wave_event: str, profile_id: str, data
             break
         attempt_errors.append(f"attempt {attempt + 1}: {(body.get('errors') or [{}])[0].get('message', '')[:80]}")
     else:
-        return "not released: " + " | ".join(attempt_errors)
+        # a returned string files as `observed` - a passing cleanup row over a place that is
+        # still ACTIVE and still committing the Scout's hours; both failure paths must raise
+        raise AssertionError("the wave place was not released: " + " | ".join(attempt_errors))
     again = api.gql(
         casey_token,
         stage3.STAGE_THREE_DOCUMENTS["myScoutCommitments"],
@@ -4241,7 +4246,7 @@ def _authp_probes(
     # own Campaign, assigns the lane's pooled products, and mints the denial target sale the
     # moment that board is ACTIVE; the teardown voids it and closes the board.
     target_start = dt.datetime.now(dt.timezone.utc) + dt.timedelta(minutes=2)
-    target_end = target_start + dt.timedelta(minutes=7)
+    target_end = target_start + dt.timedelta(minutes=2)
     target_created = api.gql(
         tokens["alex"],
         stage3.STAGE_THREE_DOCUMENTS["createShowAndSell"],
@@ -4292,6 +4297,9 @@ def _authp_probes(
     target_sale_id = str((target_sale.get("sale") or {}).get("saleId") or "")
     target_sale_revision = int((target_sale.get("sale") or {}).get("revision") or 1)
     ctx.setdefault("authpReal", {})["saleId"] = target_sale_id
+    # the AUTH-P-02 denial half gets its own zero-partial-writes witness BEFORE the target
+    # board is written; the fixture's own inventory reservation would otherwise hide movement
+    rows.append(_invariant_row("AUTH-P-02 denial sequence", before, snapshot(tokens["alex"], ctx)))
     # the target board is a fixture write, not a probe: the denial-sequence invariant snapshots
     # AFTER it, or its own inventory reservation would read as a moved slice
     before = snapshot(tokens["alex"], ctx)
@@ -4322,7 +4330,7 @@ def _authp_probes(
                 "showAndSellId": target_event,
                 "saleId": target_sale_id,
                 "saleVersion": {"expectedVersion": target_sale_revision},
-                "version": {"expectedVersion": _event_version(tokens["alex"], event)},
+                "version": {"expectedVersion": _event_version(tokens["alex"], target_event)},
                 "reason": "AUTH-P denial probe",
                 "idempotency": {"idempotencyKey": key_of(ctx, "voidShowAndSellSale", "authp-denied")},
             }
@@ -4476,7 +4484,7 @@ def authp_teardown(tokens: Mapping[str, str], ctx: Mapping[str, Any]) -> dict[st
                     {"showAndSellId": target_event, "page": {"limit": 20}},
                 )["showAndSellSales"]["items"]
                 sale_row = next((r for r in sale_rows if str(r.get("saleId")) == target_sale_id), None)
-                if sale_row is not None and str(sale_row.get("status")) != "VOID":
+                if sale_row is not None and str(sale_row.get("status")) != "VOIDED":
                     api.gql(
                         tokens["alex"],
                         DOCUMENTS["voidShowAndSellSale"],

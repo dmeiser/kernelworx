@@ -106,7 +106,16 @@ REQUIRED_EVIDENCE: dict[str, tuple[tuple[str, str], ...]] = {
         # the cross-Unit half of the wave-4/5 surface: these three fields run their denial
         # against another tenant's live ids too, and a grant check that only works inside the
         # own Unit is exactly what the cross pair would miss
-        + [(field, "cross") for field in ("createShowAndSellSale", "finalizeShowAndSell", "reopenShowAndSell")]
+        + [
+            (field, "cross")
+            for field in (
+                "createShowAndSellSale",
+                "finalizeShowAndSell",
+                "reopenShowAndSell",
+                "unitPaymentMethodQrDownloadUrl",
+                "requestUnitPaymentMethodQrUpload",
+            )
+        ]
     ),
     "authp": (
         ("createShowAndSellSale", "morgan"),
