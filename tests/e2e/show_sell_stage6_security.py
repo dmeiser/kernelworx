@@ -6076,6 +6076,9 @@ def _race_probes(
                 # full sentence (FIN-03) - a bare word like "reason" would match any
                 # INVALID_INPUT that merely mentions one
                 "changes stock only through a linked stock-only adjustment with a reason",
+                # the same moved-allocation guard from the other side (INV-03): the race moved
+                # stock under the finalize plan and the plan's stock delta now needs a link
+                "reason is required with a stock-only adjustment",
                 "released",  # the allocation guard: finalize released what the sale would sell
                 "no longer",
                 # the platform's own concurrency CONFLICT sentence (mutations.py conflict
