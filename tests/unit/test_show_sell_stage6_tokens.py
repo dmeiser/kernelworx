@@ -172,13 +172,19 @@ def test_the_limits_and_preflight_partitions_are_enumerated() -> None:
     assert "UNIT_CAMPAIGN#uc-2/MEMBERSHIP#PROFILE#p-morgan" in joined
 
 
-def test_we_owe_obligations_are_enumerated_with_their_stored_keys() -> None:
-    """The finalization mints a We Owe obligation the lane mutates; the we-owe entry must
-    carry its WEOWE# key (no double prefix) and count as written evidence."""
+def test_we_owe_rows_are_audited_into_the_show_and_sells_partition_not_the_table() -> None:
+    """We Owe obligations/fulfillments are WE_OWE# SORT KEYS inside the SHOW_AND_SELL
+    partition of show-and-sells (show_and_sell_sale_models.py:463) - the we-owe table is
+    NOT written by these lanes and must not carry fabricated keys or written evidence."""
     ctx = _amendment_ctx()
-    ctx["waveReal"] = {"weOweId": "WEOWE#owe-1"}
+    ctx["waveReal"] = {"weOweId": "550e8400-e29b-41d4-a716-446655440000"}
     denied, _retained = sec.amendment_b_inventories(ctx, ["evt-1"])
     by_table = {entry["table"]: entry for entry in denied}
-    assert by_table["we-owe"]["written"] and by_table["we-owe"]["keyPrefixes"] == ["WEOWE#owe-1"]
+    assert by_table["we-owe"]["written"] is False
+    assert by_table["we-owe"]["keyPrefixes"] == []
+    assert "WE_OWE#<weOweId> sort keys inside the SHOW_AND_SELL partition" in by_table["we-owe"].get("note", "")
+    assert by_table["show-and-sells"]["keyPrefixes"] == ["SHOW_AND_SELL#evt-1"], (
+        "the event partition is where the obligation row stands - named by that entry"
+    )
     assert by_table["scout-credit"]["written"] is False
     assert "CREDIT# rows inside the SHOW_AND_SELL partition" in by_table["scout-credit"].get("note", "")
