@@ -2489,7 +2489,7 @@ def post_teardown_read_back(tokens: Mapping[str, Any], ctx: Mapping[str, Any]) -
     # holds - like the Scout campaign read by its own owner - certify removal on their own.
     # Amendment B (acceptance 5 restated): the nine tables whose dynamodb:Scan the QA sweep
     # identity is denied (docs/QA_FIXTURE_RUNBOOK.md, measured 2026-11-16) are enumerated per
-    # lane by table and key prefix, with the denial as attribution - never summarised as
+    # lane by table and key prefix, with the denial as attribution - never summarized as
     # "cleared". Only key-prefixed shapes the repo itself has demonstrated (the qa_fixture
     # sweep tests pin these pk shapes) are named as prefixes; where the attempt's row shape in
     # a denied table is not demonstrated, the entry says so instead of inventing a prefix.
@@ -3481,7 +3481,7 @@ def _wait_board_state(
     # persona identity on that answer and keeps polling; the caller takes the live token
     # back so the reads after the boundary run on it too, and _TOKENS carries it to the
     # probe table, which resolves the actor token at call time.
-    remints = 0
+    re_mints = 0
     while time.monotonic() < deadline:
         try:
             last = str(
@@ -3493,11 +3493,11 @@ def _wait_board_state(
             if persona and "Token has expired" in str(error) and persona in PERSONA_IDS:
                 # bound the sign-ins: a refreshed identity that is STILL rejected is a fixture
                 # problem (clock skew, rejected identity), not something to hammer Cognito over
-                if remints >= 2:
+                if re_mints >= 2:
                     raise RuntimeError(
-                        f"identity {persona!r} answers 'Token has expired' after {remints} re-mints"
+                        f"identity {persona!r} answers 'Token has expired' after {re_mints} re-mints"
                     ) from error
-                remints += 1
+                re_mints += 1
                 admin = lane_sign_in(PERSONA_IDS[persona])
                 _TOKENS[persona] = admin
                 # propagate into the caller's map the moment it is minted: the snapshots, the
