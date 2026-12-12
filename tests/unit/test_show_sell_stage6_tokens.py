@@ -158,12 +158,27 @@ def test_the_limits_and_preflight_partitions_are_enumerated() -> None:
     ctx["limitsScoutCampaign"] = {"campaignId": "CAMPAIGN#c-limits", "profileId": "PROFILE#p-blake"}
     ctx["limitsScoutCampaign2"] = {"campaignId": "CAMPAIGN#c-limits2", "profileId": "PROFILE#p-morgan"}
     ctx["outsider"] = {"unitCampaignId": "uc-out"}
-    denied, _retained = sec.amendment_b_inventories(ctx, ["evt-1"])
+    denied, retained = sec.amendment_b_inventories(ctx, ["evt-1"])
     by_table = {entry["table"]: entry for entry in denied}
     assert by_table["inventory"]["keyPrefixes"] == [
         "UNIT_CAMPAIGN#uc-1",
         "UNIT_CAMPAIGN#uc-2",
         "UNIT_CAMPAIGN#uc-3",
-        "UNIT_CAMPAIGN#uc-out",
-    ]
+    ], "the outsider's Unit Campaign holds no stock rows this attempt wrote - it is not enumerated there"
     assert "CAMPAIGN#c-limits2" in by_table["user-campaigns"]["keyPrefixes"]
+    # the limits lane soft-removes two memberships on uc-2; both roster rows stand, keyed there
+    joined = "\n".join(retained)
+    assert "UNIT_CAMPAIGN#uc-2/MEMBERSHIP#PROFILE#p-blake" in joined
+    assert "UNIT_CAMPAIGN#uc-2/MEMBERSHIP#PROFILE#p-morgan" in joined
+
+
+def test_we_owe_obligations_are_enumerated_with_their_stored_keys() -> None:
+    """The finalization mints a We Owe obligation the lane mutates; the we-owe entry must
+    carry its WEOWE# key (no double prefix) and count as written evidence."""
+    ctx = _amendment_ctx()
+    ctx["waveReal"] = {"weOweId": "WEOWE#owe-1"}
+    denied, _retained = sec.amendment_b_inventories(ctx, ["evt-1"])
+    by_table = {entry["table"]: entry for entry in denied}
+    assert by_table["we-owe"]["written"] and by_table["we-owe"]["keyPrefixes"] == ["WEOWE#owe-1"]
+    assert by_table["scout-credit"]["written"] is False
+    assert "CREDIT# rows inside the SHOW_AND_SELL partition" in by_table["scout-credit"].get("note", "")

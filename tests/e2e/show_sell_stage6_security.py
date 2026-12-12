@@ -2238,12 +2238,14 @@ def amendment_b_inventories(ctx: Mapping[str, Any], events: Sequence[str]) -> tu
 
     Retained rows: only what the sanctioned sweep leaves standing. The sweep's units and
     unit-campaigns rules delete the UNIT#/UNIT_CAMPAIGN# metadata rows, its JOIN_CODE rule takes
-    the pointers, its MEMBERSHIP branch deletes the roster row of every profile a profile= token
-    names (qa_fixture._rule_unit_campaigns), and it routes IDEM# rows to _rule_marker - so none
-    of those belong here. What stands: the roster rows of the SECOND and WAVE joins, removed by
-    removeUnitCampaignMembership as removal audit (guard_release_action only clears the
-    active-join guard attributes) while no profile token names those profiles, keyed
-    ``UNIT_CAMPAIGN#<id>/MEMBERSHIP#<profile>`` in the unit-campaigns table.
+    the pointers, and it routes IDEM# rows to _rule_marker - so none of those belong here. What
+    stands: EVERY soft-removed roster row. The sweep deliberately sends NO profile= token
+    (show_sell_stage3_lane.sweep_tokens docstring), so _rule_unit_campaigns answers keep for
+    every ``UNIT_CAMPAIGN#<id>/MEMBERSHIP#<profile>`` row - the lane's own join included, since
+    lane3.teardown soft-removes it and enumerates it as retained rather than claiming removal.
+    Retention is keyed by the (Unit Campaign, profile) pairs the fixtures actually joined:
+    main ladder, second and wave joins on the main Unit Campaign; the limits Scout campaigns on
+    the limits Unit Campaign.
     """
 
     def collect_values(key_suffix: str, value: Any) -> list[str]:
@@ -2264,19 +2266,16 @@ def amendment_b_inventories(ctx: Mapping[str, Any], events: Sequence[str]) -> tu
 
     profiles = sorted({str(v) for v in collect_values("profileId", ctx)})
     scouts = sorted({str(v) for v in [ctx.get("scoutCampaignId")] if v})
-    for extra in (
-        "membership2",
-        "membershipWave",
-        "limitsScoutCampaign",
-        "limitsScoutCampaign2",
-        "outsiderScoutCampaign",
-    ):
+    for extra in ("membership2", "membershipWave", "limitsScoutCampaign", "limitsScoutCampaign2"):
         inner = ctx.get(extra) or {}
         for key in ("scoutCampaignId", "campaignId"):
             if isinstance(inner, Mapping) and inner.get(key):
                 scouts.append(str(inner[key]))
     scouts = sorted(set(scouts))
-    outsider = ctx.get("outsider") if isinstance(ctx.get("outsider"), Mapping) else {}
+    # the stock partitions this attempt wrote: main, limits and preflight Unit Campaigns. NOT
+    # the outsider's Unit Campaign - nothing lands in its inventory partitions (its event is
+    # created without products and every cross-tenant write is refused); that event is already
+    # enumerated under show-and-sells via events.
     unit_campaigns = sorted(
         {
             str(v)
@@ -2284,7 +2283,6 @@ def amendment_b_inventories(ctx: Mapping[str, Any], events: Sequence[str]) -> tu
                 ctx.get("unitCampaignId"),
                 ctx.get("limitsUnitCampaignId"),
                 ctx.get("preflightUnitCampaignId"),
-                outsider.get("unitCampaignId"),
             )
             if v
         }
@@ -2295,6 +2293,8 @@ def amendment_b_inventories(ctx: Mapping[str, Any], events: Sequence[str]) -> tu
     # partition is written by fulfill/reverse, not by the Order itself)
     order_fulfillments_written = bool(order.get("fulfillmentId"))
     denial = "dynamodb:Scan denied to kernelworx-qa-ue1-dev (docs/QA_FIXTURE_RUNBOOK.md)"
+    wave_real = ctx.get("waveReal") if isinstance(ctx.get("waveReal"), Mapping) else {}
+    weowe_ids = sorted({str(v) for v in [wave_real.get("weOweId"), ctx.get("weOweId")] if v})
     demonstrated: dict[str, list[str]] = {
         "show-and-sells": [f"SHOW_AND_SELL#{event}" for event in events],
         "user-profiles": [prefixed(pr, "PROFILE") for pr in profiles],
@@ -2302,6 +2302,9 @@ def amendment_b_inventories(ctx: Mapping[str, Any], events: Sequence[str]) -> tu
         "campaign-inventory": [f"UNIT_CAMPAIGN#{uc}" for uc in unit_campaigns],
         "inventory": [f"UNIT_CAMPAIGN#{uc}" for uc in unit_campaigns],
         "order-fulfillments": [prefixed(order_id, "ORDER") for order_id in order_ids],
+        # the finalization mints a We Owe obligation the lane then reads back, reserves and
+        # fulfills; weOweId answers already prefixed (WEOWE#<id>)
+        "we-owe": [prefixed(i, "WEOWE") for i in weowe_ids],
     }
     denied_tables: list[dict[str, Any]] = []
     for table in sorted(IAM_DENIED_TABLES):
@@ -2309,13 +2312,18 @@ def amendment_b_inventories(ctx: Mapping[str, Any], events: Sequence[str]) -> tu
         # written is declared from the attempt's write evidence, INDEPENDENT of whether a key
         # shape was demonstrated: a table the lane wrote whose prefix is unknown then trips the
         # consumers' "written without keys" gate instead of passing silently
-        written = table in {
-            "show-and-sells",
-            "user-profiles",
-            "user-campaigns",
-            "campaign-inventory",
-            "inventory",
-        } or (table == "order-fulfillments" and order_fulfillments_written)
+        written = (
+            table
+            in {
+                "show-and-sells",
+                "user-profiles",
+                "user-campaigns",
+                "campaign-inventory",
+                "inventory",
+            }
+            or (table == "order-fulfillments" and order_fulfillments_written)
+            or (table == "we-owe" and bool(weowe_ids))
+        )
         entry: dict[str, Any] = {
             "table": table,
             "attribution": denial,
@@ -2328,10 +2336,18 @@ def amendment_b_inventories(ctx: Mapping[str, Any], events: Sequence[str]) -> tu
                 "for it - the enumeration is incomplete and the gate fails on it"
             )
         if not written and not prefixes:
-            entry["note"] = (
-                "the lane wrote no row into this table that its own product reads and sweep "
-                "tokens demonstrate; the denial bars the table-wide check regardless"
-            )
+            if table == "scout-credit":
+                entry["note"] = (
+                    "audited: the credits this lane's finalization mints are the CREDIT# rows "
+                    "inside the SHOW_AND_SELL partition of show-and-sells (pinned by "
+                    "tests/unit/test_qa_fixture.py), not rows of this table; no write here is "
+                    "demonstrated, and the denial bars the table-wide check regardless"
+                )
+            else:
+                entry["note"] = (
+                    "the lane wrote no row into this table that its own product reads and sweep "
+                    "tokens demonstrate; the denial bars the table-wide check regardless"
+                )
         denied_tables.append(entry)
 
     # Every roster row stands. The lane's OWN join is soft-removed at teardown
@@ -2340,18 +2356,23 @@ def amendment_b_inventories(ctx: Mapping[str, Any], events: Sequence[str]) -> tu
     # deliberately sends NO profile= token (show_sell_stage3_lane.sweep_tokens docstring), so
     # _rule_unit_campaigns answers keep for every MEMBERSHIP# row on this Unit Campaign.
     retained: list[str] = []
+    memberships: list[tuple[str, str]] = []
     main_uc = str(ctx.get("unitCampaignId") or "")
-    audit_profiles = [str(ctx["profileId"])] if ctx.get("profileId") else []
+    if main_uc and ctx.get("profileId"):
+        memberships.append((main_uc, str(ctx["profileId"])))
     for key in ("membership2", "membershipWave"):
-        membership = ctx.get(key) or {}
-        if isinstance(membership, Mapping) and membership.get("profileId"):
-            audit_profiles.append(str(membership["profileId"]))
-    for profile_id in dict.fromkeys(audit_profiles):
-        if not main_uc:
-            break
+        membership = ctx.get(key) if isinstance(ctx.get(key), Mapping) else {}
+        if main_uc and membership.get("profileId"):
+            memberships.append((main_uc, str(membership["profileId"])))
+    limits_uc = str(ctx.get("limitsUnitCampaignId") or "")
+    for key in ("limitsScoutCampaign", "limitsScoutCampaign2"):
+        membership = ctx.get(key) if isinstance(ctx.get(key), Mapping) else {}
+        if limits_uc and membership.get("profileId"):
+            memberships.append((limits_uc, str(membership["profileId"])))
+    for uc, profile_id in dict.fromkeys(memberships):
         profile = prefixed(profile_id, "PROFILE")
         retained.append(
-            f"roster audit: UNIT_CAMPAIGN#{main_uc}/MEMBERSHIP#{profile} in the unit-campaigns "
+            f"roster audit: UNIT_CAMPAIGN#{uc}/MEMBERSHIP#{profile} in the unit-campaigns "
             "table - the membership was soft-removed (removeUnitCampaignMembership; "
             "guard_release_action only clears the active-join guard attributes) and the row "
             "stays as removal audit. The sweep names this Unit Campaign but sends no profile= "
