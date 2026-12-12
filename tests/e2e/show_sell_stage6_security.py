@@ -5959,6 +5959,10 @@ def _race_probes(
                 "changes stock only through a linked stock-only adjustment with a reason",
                 "released",  # the allocation guard: finalize released what the sale would sell
                 "no longer",
+                # the platform's own concurrency CONFLICT sentence (mutations.py conflict
+                # helper): the version guard speaking directly, the plainest moved-version
+                # answer a loser can give
+                "the resource changed underneath this request",
             )
         )
         return (f"{','.join(codes)} [{message}]", refused and (bool(codes) and names_move))
