@@ -2222,6 +2222,100 @@ IAM_DENIED_TABLES: frozenset[str] = frozenset(
 )
 
 
+def amendment_b_inventories(ctx: Mapping[str, Any], events: Sequence[str]) -> tuple[list[dict[str, Any]], list[str]]:
+    """The Amendment B inventories: what the denied Scan cannot see, and what the sweep provably leaves.
+
+    Pure over (ctx, events) so a unit test can hold the lane to the truth. Denied tables: the
+    nine names, each carrying the key prefixes this attempt wrote in its STORED shape - event
+    and unit-campaign ids arrive bare and partition as ``SHOW_AND_SELL#<id>`` /
+    ``UNIT_CAMPAIGN#<id>`` (show_and_sell_models.py:589, unit_campaign_models.py:105); profile,
+    Scout-campaign and Order ids arrive already prefixed (listMyProfiles answers PROFILE#<uuid>,
+    createCampaign mints CAMPAIGN#<uuid>, order ids are ORDER#<campaign>#<suffix> -
+    order_fulfillment_models.fulfillment_partition_key is idempotent for exactly this reason), so
+    re-prefixing them would name keys that exist on no row. A table the attempt demonstrably
+    wrote is marked ``written`` and MUST carry keys - the lane exit and the review aggregate
+    both reject a written table with an empty inventory.
+
+    Retained rows: only what the sanctioned sweep leaves standing. The sweep's units and
+    unit-campaigns rules delete the UNIT#/UNIT_CAMPAIGN# metadata rows, its JOIN_CODE rule takes
+    the pointers, its MEMBERSHIP branch deletes the roster row of every profile a profile= token
+    names (qa_fixture._rule_unit_campaigns), and it routes IDEM# rows to _rule_marker - so none
+    of those belong here. What stands: the roster rows of the SECOND and WAVE joins, removed by
+    removeUnitCampaignMembership as removal audit (guard_release_action only clears the
+    active-join guard attributes) while no profile token names those profiles, keyed
+    ``UNIT_CAMPAIGN#<id>/MEMBERSHIP#<profile>`` in the unit-campaigns table.
+    """
+
+    def collect_values(key_suffix: str, value: Any) -> list[str]:
+        found: list[str] = []
+        if isinstance(value, Mapping):
+            for key, inner in value.items():
+                if isinstance(inner, str) and str(key) == key_suffix:
+                    found.append(inner)
+                elif isinstance(inner, (Mapping, list)):
+                    found.extend(collect_values(key_suffix, inner))
+        elif isinstance(value, list):
+            for inner in value:
+                found.extend(collect_values(key_suffix, inner))
+        return found
+
+    def prefixed(value: str, prefix: str) -> str:
+        return value if value.startswith(f"{prefix}#") else f"{prefix}#{value}"
+
+    profiles = sorted({str(v) for v in collect_values("profileId", ctx)})
+    scouts = sorted({str(v) for v in [ctx.get("scoutCampaignId")] if v})
+    for extra in ("membership2", "membershipWave", "limitsScoutCampaign", "outsiderScoutCampaign"):
+        inner = ctx.get(extra) or {}
+        for key in ("scoutCampaignId", "campaignId"):
+            if isinstance(inner, Mapping) and inner.get(key):
+                scouts.append(str(inner[key]))
+    scouts = sorted(set(scouts))
+    unit_campaigns = sorted({str(v) for v in [ctx.get("unitCampaignId")] if v})
+    order_ids = sorted(
+        {str(order["orderId"]) for order in [ctx.get("order")] if isinstance(order, Mapping) and order.get("orderId")}
+    )
+    denial = "dynamodb:Scan denied to kernelworx-qa-ue1-dev (docs/QA_FIXTURE_RUNBOOK.md)"
+    demonstrated: dict[str, list[str]] = {
+        "show-and-sells": [f"SHOW_AND_SELL#{event}" for event in events],
+        "user-profiles": [prefixed(pr, "PROFILE") for pr in profiles],
+        "user-campaigns": [prefixed(c, "CAMPAIGN") for c in scouts],
+        "campaign-inventory": [f"UNIT_CAMPAIGN#{uc}" for uc in unit_campaigns],
+        "inventory": [f"UNIT_CAMPAIGN#{uc}" for uc in unit_campaigns],
+        "order-fulfillments": [prefixed(order_id, "ORDER") for order_id in order_ids],
+    }
+    denied_tables: list[dict[str, Any]] = []
+    for table in sorted(IAM_DENIED_TABLES):
+        prefixes = sorted(set(demonstrated.get(table, [])))
+        entry: dict[str, Any] = {
+            "table": table,
+            "attribution": denial,
+            "keyPrefixes": prefixes,
+            "written": bool(prefixes),
+        }
+        if not prefixes:
+            entry["note"] = (
+                "the lane wrote no row into this table that its own product reads and sweep "
+                "tokens demonstrate; the denial bars the table-wide check regardless"
+            )
+        denied_tables.append(entry)
+
+    retained: list[str] = []
+    main_uc = str(ctx.get("unitCampaignId") or "")
+    for key in ("membership2", "membershipWave"):
+        membership = ctx.get(key) or {}
+        if isinstance(membership, Mapping) and membership.get("profileId") and main_uc:
+            profile = prefixed(str(membership["profileId"]), "PROFILE")
+            retained.append(
+                f"roster audit: UNIT_CAMPAIGN#{main_uc}/MEMBERSHIP#{profile} in the unit-campaigns "
+                "table - the join was removed by removeUnitCampaignMembership and the row stays as "
+                "removal audit (guard_release_action only clears the active-join guard "
+                "attributes); the sweep names this Unit Campaign but no profile= token names "
+                f"{profile}, so _rule_unit_campaigns keeps it. The lane's own Scout profile IS "
+                "named by a profile token and its roster row is taken by the sweep - not residue."
+            )
+    return denied_tables, retained
+
+
 #: Tokens are threaded through a module-level handle because the version reads in the spec table
 #: happen after the grant revocation and need the Alex token without re-signing in.
 _TOKENS: dict[str, str] = {}
@@ -2506,80 +2600,10 @@ def post_teardown_read_back(tokens: Mapping[str, Any], ctx: Mapping[str, Any]) -
     # identity (Scan denied on show-and-sells; no grant is minted by a lane). Those tables are
     # listed as unverified and the verdict says so; only reads the caller still positively
     # holds - like the Scout campaign read by its own owner - certify removal on their own.
-    # Amendment B (acceptance 5 restated): the nine tables whose dynamodb:Scan the QA sweep
-    # identity is denied (docs/QA_FIXTURE_RUNBOOK.md, measured 2026-11-16) are enumerated per
-    # lane by table and key prefix, with the denial as attribution - never summarized as
-    # "cleared". Only key-prefixed shapes the repo itself has demonstrated (the qa_fixture
-    # sweep tests pin these pk shapes) are named as prefixes; where the attempt's row shape in
-    # a denied table is not demonstrated, the entry says so instead of inventing a prefix.
-    denied_tables: list[dict[str, Any]] = []
-
-    def collect_values(key_suffix: str, value: Any) -> list[str]:
-        found: list[str] = []
-        if isinstance(value, Mapping):
-            for key, inner in value.items():
-                if isinstance(inner, str) and str(key) == key_suffix:
-                    found.append(inner)
-                elif isinstance(inner, (Mapping, list)):
-                    found.extend(collect_values(key_suffix, inner))
-        elif isinstance(value, list):
-            for inner in value:
-                found.extend(collect_values(key_suffix, inner))
-        return found
-
-    profiles = sorted({str(v) for v in collect_values("profileId", ctx)})
-    scouts = sorted({str(v) for v in [ctx.get("scoutCampaignId")] if v})
-    for extra in ("membership2", "membershipWave", "limitsScoutCampaign", "outsiderScoutCampaign"):
-        inner = ctx.get(extra) or {}
-        for key in ("scoutCampaignId", "campaignId"):
-            if isinstance(inner, Mapping) and inner.get(key):
-                scouts.append(str(inner[key]))
-    scouts = sorted(set(scouts))
-    unit_campaigns = sorted({str(v) for v in [ctx.get("unitCampaignId")] if v})
-    denial = "dynamodb:Scan denied to kernelworx-qa-ue1-dev (docs/QA_FIXTURE_RUNBOOK.md)"
-    # Stored key shapes, not API shapes: event and unit-campaign ids arrive bare and their
-    # partition keys are SHOW_AND_SELL#<id> / UNIT_CAMPAIGN#<id> (show_and_sell_models.py:589,
-    # unit_campaign_models.py:105); profile and Scout-campaign ids arrive already prefixed
-    # (listMyProfiles answers PROFILE#<uuid>, createCampaign mints CAMPAIGN#<uuid>), so
-    # re-prefixing them would name keys that exist on no row.
-    demonstrated: dict[str, list[str]] = {
-        "show-and-sells": [f"SHOW_AND_SELL#{event}" for event in events],
-        "user-profiles": [pr if pr.startswith("PROFILE#") else f"PROFILE#{pr}" for pr in profiles],
-        "user-campaigns": [c if c.startswith("CAMPAIGN#") else f"CAMPAIGN#{c}" for c in scouts],
-        "campaign-inventory": [f"UNIT_CAMPAIGN#{uc}" for uc in unit_campaigns],
-    }
-    denied_tables: list[dict[str, Any]] = []
-    for table in sorted(IAM_DENIED_TABLES):
-        prefixes = sorted(set(demonstrated.get(table, [])))
-        entry: dict[str, Any] = {"table": table, "attribution": denial, "keyPrefixes": prefixes}
-        if not prefixes:
-            entry["note"] = (
-                "the lane demonstrated no pk shape writing this attempt's rows into this table; "
-                "the denial bars the table-wide check regardless"
-            )
-        denied_tables.append(entry)
-    # Retained BY DESIGN, verified against what the sanctioned sweep actually removes: the
-    # sweep's units/unit-campaigns rules delete the UNIT# and UNIT_CAMPAIGN# metadata rows the
-    # lane always names as sweep tokens, and its JOIN_CODE#<code>/POINTER rule takes the
-    # join-code pointers - so those are NOT listed here (naming removed rows as retained is
-    # what the amendment forbids). What does stand: every removeUnitCampaignMembership leaves
-    # its roster row as removal audit (guard_release_action only clears the active-join guard
-    # attributes), and the sweeper's units rule has no IDEM# branch, so the createUnit
-    # idempotency markers on the units table are neither deleted nor reported - while markers
-    # on tables the sweep reads are taken by _rule_marker and are not residue either.
-    retained: list[str] = []
-    for unit_campaign in unit_campaigns:
-        for profile in profiles:
-            retained.append(
-                f"roster audit: the membership of {profile} in unit-campaign {unit_campaign} was "
-                "removed by removeUnitCampaignMembership and the row stays as removal audit "
-                "(user-campaigns table; the lane demonstrated no roster pk shape)"
-            )
-    retained.append(
-        f"createUnit idempotency markers under this run's dataId {ctx.get('dataId')!r} on the units "
-        "table (the sweeper's units rule has no IDEM# branch, so they are neither deleted nor "
-        "reported; markers on tables the sweep reads are taken by _rule_marker)"
-    )
+    # Amendment B (acceptance 5 restated): the denied-table inventory and the retained-by-
+    # design inventory, built by the pure helper (unit-tested in
+    # tests/unit/test_show_sell_stage6_tokens.py) so the reader-verifiable claims are exact.
+    denied_tables, retained = amendment_b_inventories(ctx, events)
 
     unverified: list[str] = []
     ambiguous = {"units", "show-and-sells", "allocations", "signups", "sales", "finalizations"}
@@ -4049,6 +4073,11 @@ def _report_lane(record: dict[str, Any], name: str) -> int:
         and (
             not post.get("retainedByDesign")
             or not IAM_DENIED_TABLES <= {str(entry.get("table")) for entry in post.get("deniedTables") or []}
+            # a table the attempt demonstrably wrote must carry its keys
+            or any(
+                entry.get("written") and not entry.get("keyPrefixes")
+                for entry in post.get("deniedTables") or []
+            )
         )
     ):
         print(f"[stage6-security:{name}] POST-TEARDOWN enumeration incomplete (Amendment B)", file=sys.stderr)

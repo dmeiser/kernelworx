@@ -551,9 +551,13 @@ def main(argv: list[str] | None = None) -> int:
             # the direct Sweep is blocked, so the record says unverified instead of claiming more
             # Amendment B: an unverified verdict passes only with its enumeration present -
             # the denied-table list and the retained-by-design list. Omission is a failure.
+            denied_entries = read_back.get("deniedTables") or []
             if read_back.get("verdict") == "cleared-unverified" and (
                 not read_back.get("retainedByDesign")
-                or not IAM_DENIED_TABLES <= {str(entry.get("table")) for entry in read_back.get("deniedTables") or []}
+                or not IAM_DENIED_TABLES <= {str(entry.get("table")) for entry in denied_entries}
+                # a table the attempt demonstrably wrote must carry its keys: an inventory
+                # naming a written table with no prefixes is not an inventory
+                or any(entry.get("written") and not entry.get("keyPrefixes") for entry in denied_entries)
             ):
                 problems.append(
                     f"{lane}: cleared-unverified teardown without the Amendment B enumeration "
@@ -702,8 +706,7 @@ def main(argv: list[str] | None = None) -> int:
     lines.append("")
     # Amendment B: the linked artifact itself must show what an unverified teardown left
     # unverified and which rows stand by design - never a bare PASS over either.
-    lines.append("")
-    lines.append("post-teardown state per lane (Amendment B):")
+    lines.append("## post-teardown state per lane (Amendment B)")
     for lane, meta in review["laneRecords"].items():
         pt = meta.get("postTeardown") or {}
         if not pt.get("verdict"):
@@ -713,7 +716,7 @@ def main(argv: list[str] | None = None) -> int:
             lines.append(f"  - unverified: {entry}")
         for table in pt.get("deniedTables") or []:
             prefixes = ", ".join(table.get("keyPrefixes") or []) or table.get("note", "no demonstrated pk shape")
-            lines.append(f"  - denied {table['table']}: {prefixes}")
+            lines.append(f"  - denied {table.get('table', '<unnamed table>')}: {prefixes}")
         for kept in pt.get("retainedByDesign") or []:
             lines.append(f"  - retained by design: {kept}")
     lines.append("")

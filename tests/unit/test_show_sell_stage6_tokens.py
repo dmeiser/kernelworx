@@ -86,3 +86,49 @@ def test_the_denied_table_sets_in_lane_and_aggregate_do_not_drift() -> None:
 
     assert sec.IAM_DENIED_TABLES == review_mod.IAM_DENIED_TABLES
     assert len(sec.IAM_DENIED_TABLES) == 9
+
+
+def _amendment_ctx() -> dict[str, object]:
+    return {
+        "dataId": "w190sec-test",
+        "unitCampaignId": "uc-1",
+        "profileId": "PROFILE#p-main",
+        "scoutCampaignId": "CAMPAIGN#c-main",
+        "membership2": {"profileId": "PROFILE#p-second", "scoutCampaignId": "CAMPAIGN#c-second"},
+        "membershipWave": {"profileId": "PROFILE#p-wave", "scoutCampaignId": "CAMPAIGN#c-wave"},
+        "order": {"orderId": "ORDER#camp-1#suffix"},
+    }
+
+
+def test_the_denied_inventory_names_written_tables_with_stored_keys() -> None:
+    """A written table without keys - or a double-prefixed key - fails the Amendment B point."""
+    denied, _retained = sec.amendment_b_inventories(_amendment_ctx(), ["evt-1", "evt-2"])
+    by_table = {entry["table"]: entry for entry in denied}
+    assert set(by_table) == set(sec.IAM_DENIED_TABLES)
+    # written tables carry their stored keys
+    assert by_table["inventory"]["written"] and by_table["inventory"]["keyPrefixes"] == ["UNIT_CAMPAIGN#uc-1"]
+    assert by_table["order-fulfillments"]["written"]
+    assert by_table["order-fulfillments"]["keyPrefixes"] == ["ORDER#camp-1#suffix"], (
+        "order ids already carry the ORDER# prefix; fulfillment_partition_key is idempotent and so is this"
+    )
+    assert by_table["show-and-sells"]["keyPrefixes"] == ["SHOW_AND_SELL#evt-1", "SHOW_AND_SELL#evt-2"]
+    assert by_table["user-profiles"]["keyPrefixes"] == ["PROFILE#p-main", "PROFILE#p-second", "PROFILE#p-wave"]
+    assert all(not key.startswith("PROFILE#PROFILE#") for key in by_table["user-profiles"]["keyPrefixes"])
+    assert all(not key.startswith("CAMPAIGN#CAMPAIGN#") for key in by_table["user-campaigns"]["keyPrefixes"])
+    unwritten = [name for name in ("scout-credit", "tokens", "we-owe")]
+    assert all(not by_table[name]["written"] and by_table[name]["keyPrefixes"] == [] for name in unwritten)
+
+
+def test_the_retained_inventory_only_names_rows_the_sweep_actually_keeps() -> None:
+    """No marker rows (the sweep takes them via _rule_marker), no cross-product memberships,
+    no rows of profiles a profile= token names - only the second/wave roster rows, keyed."""
+    _denied, retained = sec.amendment_b_inventories(_amendment_ctx(), ["evt-1"])
+    assert len(retained) == 2
+    joined = "\n".join(retained)
+    assert "UNIT_CAMPAIGN#uc-1/MEMBERSHIP#PROFILE#p-second" in joined
+    assert "UNIT_CAMPAIGN#uc-1/MEMBERSHIP#PROFILE#p-wave" in joined
+    assert "unit-campaigns table" in joined and "user-campaigns table" not in joined
+    assert "PROFILE#p-main" not in joined, (
+        "the lane's own profile IS named by a profile token; its roster row is swept, not retained"
+    )
+    assert "idempotency" not in joined.lower(), "IDEM# rows go to _rule_marker - never listed as retained"
