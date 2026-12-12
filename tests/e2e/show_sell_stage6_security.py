@@ -5953,6 +5953,9 @@ def _race_probes(
                 "changed since you read it",  # the version guard, in the product's sentence
                 "needs confirmed work",  # pool guard against the moved participants
                 "unassigned cent",  # rounding guard against the moved pool
+                # the cash guard against a plan the race moved: a sale that landed first
+                # changes the pool the finalize plan was computed from (CASH-04)
+                "cash discrepancy",
                 # the stock-variance guard against moved allocation, in the product's own
                 # full sentence (FIN-03) - a bare word like "reason" would match any
                 # INVALID_INPUT that merely mentions one
