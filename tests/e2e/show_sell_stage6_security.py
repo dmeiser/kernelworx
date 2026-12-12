@@ -2293,8 +2293,6 @@ def amendment_b_inventories(ctx: Mapping[str, Any], events: Sequence[str]) -> tu
     # partition is written by fulfill/reverse, not by the Order itself)
     order_fulfillments_written = bool(order.get("fulfillmentId"))
     denial = "dynamodb:Scan denied to kernelworx-qa-ue1-dev (docs/QA_FIXTURE_RUNBOOK.md)"
-    wave_real = ctx.get("waveReal") if isinstance(ctx.get("waveReal"), Mapping) else {}
-    weowe_ids = sorted({str(v) for v in [wave_real.get("weOweId"), ctx.get("weOweId")] if v})
     demonstrated: dict[str, list[str]] = {
         "show-and-sells": [f"SHOW_AND_SELL#{event}" for event in events],
         "user-profiles": [prefixed(pr, "PROFILE") for pr in profiles],
@@ -2302,9 +2300,11 @@ def amendment_b_inventories(ctx: Mapping[str, Any], events: Sequence[str]) -> tu
         "campaign-inventory": [f"UNIT_CAMPAIGN#{uc}" for uc in unit_campaigns],
         "inventory": [f"UNIT_CAMPAIGN#{uc}" for uc in unit_campaigns],
         "order-fulfillments": [prefixed(order_id, "ORDER") for order_id in order_ids],
-        # the finalization mints a We Owe obligation the lane then reads back, reserves and
-        # fulfills; weOweId answers already prefixed (WEOWE#<id>)
-        "we-owe": [prefixed(i, "WEOWE") for i in weowe_ids],
+        # no we-owe entry: this lane writes no row into that table. The obligation its
+        # finalization mints (and the lane then reserves/fulfills) is a WE_OWE#<weOweId> SORT
+        # KEY inside the SHOW_AND_SELL partition of show-and-sells (show_and_sell_sale_models
+        # .we_owe_sk; unit_operations writes it to the show-and-sells table), which the
+        # show-and-sells entry above already names.
     }
     denied_tables: list[dict[str, Any]] = []
     for table in sorted(IAM_DENIED_TABLES):
@@ -2312,18 +2312,13 @@ def amendment_b_inventories(ctx: Mapping[str, Any], events: Sequence[str]) -> tu
         # written is declared from the attempt's write evidence, INDEPENDENT of whether a key
         # shape was demonstrated: a table the lane wrote whose prefix is unknown then trips the
         # consumers' "written without keys" gate instead of passing silently
-        written = (
-            table
-            in {
-                "show-and-sells",
-                "user-profiles",
-                "user-campaigns",
-                "campaign-inventory",
-                "inventory",
-            }
-            or (table == "order-fulfillments" and order_fulfillments_written)
-            or (table == "we-owe" and bool(weowe_ids))
-        )
+        written = table in {
+            "show-and-sells",
+            "user-profiles",
+            "user-campaigns",
+            "campaign-inventory",
+            "inventory",
+        } or (table == "order-fulfillments" and order_fulfillments_written)
         entry: dict[str, Any] = {
             "table": table,
             "attribution": denial,
@@ -2336,6 +2331,14 @@ def amendment_b_inventories(ctx: Mapping[str, Any], events: Sequence[str]) -> tu
                 "for it - the enumeration is incomplete and the gate fails on it"
             )
         if not written and not prefixes:
+            if table == "we-owe":
+                entry["note"] = (
+                    "audited: the We Owe obligations and fulfillments this lane mints are "
+                    "WE_OWE#<weOweId> sort keys inside the SHOW_AND_SELL partition of "
+                    "show-and-sells (show_and_sell_sale_models.py:463, unit_operations.py:12180), "
+                    "not rows of this table; the show-and-sells entry above already names that "
+                    "partition, and the denial bars this table's wide check regardless"
+                )
             if table == "scout-credit":
                 entry["note"] = (
                     "audited: the credits this lane's finalization mints are the CREDIT# rows "
