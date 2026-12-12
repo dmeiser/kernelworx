@@ -2339,7 +2339,7 @@ def amendment_b_inventories(ctx: Mapping[str, Any], events: Sequence[str]) -> tu
                     "not rows of this table; the show-and-sells entry above already names that "
                     "partition, and the denial bars this table's wide check regardless"
                 )
-            if table == "scout-credit":
+            elif table == "scout-credit":
                 entry["note"] = (
                     "audited: the credits this lane's finalization mints are the CREDIT# rows "
                     "inside the SHOW_AND_SELL partition of show-and-sells (pinned by "
