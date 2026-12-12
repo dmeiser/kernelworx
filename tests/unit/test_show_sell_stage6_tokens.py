@@ -96,7 +96,7 @@ def _amendment_ctx() -> dict[str, object]:
         "scoutCampaignId": "CAMPAIGN#c-main",
         "membership2": {"profileId": "PROFILE#p-second", "scoutCampaignId": "CAMPAIGN#c-second"},
         "membershipWave": {"profileId": "PROFILE#p-wave", "scoutCampaignId": "CAMPAIGN#c-wave"},
-        "order": {"orderId": "ORDER#camp-1#suffix"},
+        "order": {"orderId": "ORDER#camp-1#suffix", "fulfillmentId": "FULFILL#f-1"},
     }
 
 
@@ -120,15 +120,50 @@ def test_the_denied_inventory_names_written_tables_with_stored_keys() -> None:
 
 
 def test_the_retained_inventory_only_names_rows_the_sweep_actually_keeps() -> None:
-    """No marker rows (the sweep takes them via _rule_marker), no cross-product memberships,
-    no rows of profiles a profile= token names - only the second/wave roster rows, keyed."""
+    """The sweep sends NO profile= token, so EVERY soft-removed membership row stands as
+    audit - main join included - keyed in the unit-campaigns table. No marker rows (those go
+    to _rule_marker), no cross-product memberships."""
     _denied, retained = sec.amendment_b_inventories(_amendment_ctx(), ["evt-1"])
-    assert len(retained) == 2
+    assert len(retained) == 3
     joined = "\n".join(retained)
+    assert "UNIT_CAMPAIGN#uc-1/MEMBERSHIP#PROFILE#p-main" in joined, (
+        "sweep_tokens deliberately sends no profile= token: the main roster row stands too"
+    )
     assert "UNIT_CAMPAIGN#uc-1/MEMBERSHIP#PROFILE#p-second" in joined
     assert "UNIT_CAMPAIGN#uc-1/MEMBERSHIP#PROFILE#p-wave" in joined
     assert "unit-campaigns table" in joined and "user-campaigns table" not in joined
-    assert "PROFILE#p-main" not in joined, (
-        "the lane's own profile IS named by a profile token; its roster row is swept, not retained"
-    )
     assert "idempotency" not in joined.lower(), "IDEM# rows go to _rule_marker - never listed as retained"
+
+
+def test_a_written_table_losing_its_keys_trips_the_gate(tmp_path=None) -> None:
+    """written is declared from write evidence, NOT from the prefixes it must carry: drop the
+    evidence for a table the attempt wrote and the consumers' gate must fire."""
+    ctx = _amendment_ctx()
+    # a fulfillment ran (order.fulfillmentId present) but the order id is gone from the ctx:
+    # the table is still declared written, the inventory carries no keys - exactly the
+    # false-clean shape the gate exists to reject
+    ctx["order"] = {"orderId": None, "fulfillmentId": "FULFILL#x"}
+    denied, _retained = sec.amendment_b_inventories(ctx, ["evt-1"])
+    gate = any(entry.get("written") and not entry.get("keyPrefixes") for entry in denied)
+    assert gate, "the lane-exit/aggregate predicate must fire on a written table without keys"
+
+
+def test_the_limits_and_preflight_partitions_are_enumerated() -> None:
+    """Fixtures beyond the main ladder (limits/preflight Unit Campaigns, the second limits
+    Scout Campaign, the outsider's Unit Campaign) are written tables too - their partitions
+    must appear in the denied inventory."""
+    ctx = _amendment_ctx()
+    ctx["limitsUnitCampaignId"] = "uc-2"
+    ctx["preflightUnitCampaignId"] = "uc-3"
+    ctx["limitsScoutCampaign"] = {"campaignId": "CAMPAIGN#c-limits", "profileId": "PROFILE#p-blake"}
+    ctx["limitsScoutCampaign2"] = {"campaignId": "CAMPAIGN#c-limits2", "profileId": "PROFILE#p-morgan"}
+    ctx["outsider"] = {"unitCampaignId": "uc-out"}
+    denied, _retained = sec.amendment_b_inventories(ctx, ["evt-1"])
+    by_table = {entry["table"]: entry for entry in denied}
+    assert by_table["inventory"]["keyPrefixes"] == [
+        "UNIT_CAMPAIGN#uc-1",
+        "UNIT_CAMPAIGN#uc-2",
+        "UNIT_CAMPAIGN#uc-3",
+        "UNIT_CAMPAIGN#uc-out",
+    ]
+    assert "CAMPAIGN#c-limits2" in by_table["user-campaigns"]["keyPrefixes"]
