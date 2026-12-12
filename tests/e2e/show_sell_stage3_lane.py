@@ -873,21 +873,35 @@ def _cancel_signup(
         source = f"the Scout's own ScoutCommitment projection, the board read having answered {board_error!r}"
     else:
         return "nothing to remove — the event answers no signup row for that slot"
-    _one(
-        api.gql(
-            scout,
-            stage3.STAGE_THREE_DOCUMENTS["cancelShowAndSellSignup"],
-            {
-                "input": stage3.cancel_signup_input(
-                    event_id,
-                    slot_id,
-                    profile_id,
-                    version,
-                    idempotency_key=stage3.idempotency_key_for("cancelShowAndSellSignup", data_id, step),
-                )
-            },
+    try:
+        _one(
+            api.gql(
+                scout,
+                stage3.STAGE_THREE_DOCUMENTS["cancelShowAndSellSignup"],
+                {
+                    "input": stage3.cancel_signup_input(
+                        event_id,
+                        slot_id,
+                        profile_id,
+                        version,
+                        idempotency_key=stage3.idempotency_key_for("cancelShowAndSellSignup", data_id, step),
+                    )
+                },
+            )
         )
-    )
+    except api.GraphQLError as exc:
+        # A cancelled place stays history and the shipped mutation says the sentence itself:
+        # "this signup is already cancelled; a cancelled place stays history". A lane that
+        # released the place during the run - an authorized cancellation witness, say - must
+        # not earn a failed teardown row for asking twice. The write is still attempted (a
+        # board row answering CANCELLED has never licensed skipping it - the cleanup gate
+        # unit says so), and the refusal that repeats the release is read as the release.
+        if "CONFLICT" not in (exc.codes or []) or "already cancelled" not in str(exc).lower():
+            # the shipped release is one specific refusal (CONFLICT + the signup-state
+            # sentence); anything else - a wrapped internal error that happens to carry
+            # the words, a different resolver's message - stays a failed cleanup row
+            raise
+        return "already cancelled: the place was released during the lane and stays history"
     if row is not None:
         again = _items(api.gql(admin, stage3.STAGE_THREE_DOCUMENTS["showAndSellSignups"], {"showAndSellId": event_id}))
         status = next((str(item.get("status")) for item in again if str(item.get("slotId")) == slot_id), "absent")

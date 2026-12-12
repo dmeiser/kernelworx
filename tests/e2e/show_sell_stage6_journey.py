@@ -1934,6 +1934,86 @@ class Journey:
                 events.open_event(event_id)
                 events.open_tab("tab-finalization")
                 if want == "FINALIZED":
+                    if not getattr(self, "_forced_warning_done", False):
+                        # The accessibility gate needs a fixture that RENDS a warning, not a step
+                        # that might find none. Approval waits for the clock, so the panel the walk
+                        # opens first on the first not-yet-ended event already renders the shipped
+                        # blockers list (EVENT_NOT_ENDED names the rule on its face) - no writes,
+                        # no fixture churn. Verify the rendered warning is announced through a live
+                        # region and pin the issues panel's polite promise, then name the codes.
+                        preview_body = api.gql(
+                            self.sessions.token("alex"),
+                            _FINALIZATION_PREVIEW_Q,
+                            {"showAndSellId": event_id},
+                        )["showAndSellFinalizationPreview"]
+                        issues_body = list(preview_body.get("issues") or [])
+                        if issues_body:
+                            self._forced_warning_done = True
+                            # re-mount so the panel answers with this preview, not an earlier mount
+                            events.goto_events(self._ids["unit"], self._ids["unit-campaign"])
+                            events.open_event(event_id)
+                            events.open_tab("tab-finalization")
+                            # the panel fetches its own preview asynchronously (measured: the
+                            # blockers Alert mounts only once that fetch lands, and a locator
+                            # evaluated during the gap reads an empty page), so the walk waits
+                            # for the warning to mount before counting anything.
+                            issues_loc = page.get_by_test_id("finalization-issues")
+                            try:
+                                issues_loc.first.wait_for(state="visible", timeout=20000)
+                            except PlaywrightTimeout:
+                                raise JourneyError(
+                                    "the finalization panel never mounted its blockers warning within "
+                                    f"20s although the preview names {[i.get('code') for i in issues_body]} "
+                                    "- either the browser answer lost the issues the API just named, "
+                                    "or the fetch is slower than the walk's bound"
+                                )
+                            # announced means live semantics reach the screen reader: a warning
+                            # is announced when its element carries an implicit live role (alert
+                            # and status ARE live regions per ARIA), an aria-live attribute on
+                            # itself, or an aria-live ancestor (measured: the issues Alert carries
+                            # role=alert plus its own aria-live=polite - a descendant-only selector
+                            # matched none of those and accused the product of silence it did not
+                            # have). RENDERED and ANNOUNCED come from the ONE warnings array, so
+                            # the comparison is apples-to-apples: a warning row inside an explicit
+                            # live region counts in both; a plain non-live row counts rendered only.
+                            counts = page.evaluate(_WARNINGS_LIVE_EVAL)
+                            rendered = int(counts["rendered"])
+                            announced = int(counts["announced"])
+                            issues_texts = issues_loc.all_inner_texts()
+                            rendered_all = (
+                                issues_texts + page.locator("[role='alert'], [role='status']").all_inner_texts()
+                            )
+                            issues_live = issues_loc.get_attribute("aria-live") if issues_loc.count() else None
+                            named = [
+                                str(issue.get("message") or "")
+                                for issue in issues_body
+                                if any(str(issue.get("message") or "")[:40] in t for t in rendered_all)
+                            ]
+                            if not named:
+                                raise JourneyError(
+                                    "the preview named issues the panel never rendered as a warning: "
+                                    f"preview {[i.get('code') for i in issues_body]} vs panel {rendered_all}"
+                                )
+                            if rendered < 1 or announced != rendered:
+                                raise JourneyError(
+                                    f"the rendered finalization warning is not announced: {rendered} rendered, "
+                                    f"{announced} inside aria-live regions"
+                                )
+                            if issues_live != "polite":
+                                raise JourneyError(
+                                    f"the issues warning renders with aria-live={issues_live!r}, not polite"
+                                )
+                            self.record(
+                                "finalization.guidance",
+                                event=event_name,
+                                phase="forced-warning",
+                                warningsRendered=rendered,
+                                warningsAnnounced=announced,
+                                issuesPanelPresent=True,
+                                issuesAriaLive=issues_live,
+                                knownWarningNamed=",".join(sorted(str(i.get("code")) for i in issues_body)),
+                                warningTexts=[t[:120] for t in issues_texts][:3],
+                            )
                     # The panel's approval is computed over three drafts — counted cash, the return counts,
                     # and who holds the rounding cents — so all three are answered before the walk asks
                     # whether approval is offered.  Asking first reads a blocker that the walk itself caused
@@ -1962,6 +2042,43 @@ class Journey:
                             f"unassigned {page.get_by_test_id('finalization-unassigned').all_inner_texts()}, "
                             f"roundingRemaining {page.get_by_test_id('rounding-remaining').all_inner_texts()}"
                         )
+                    # The accessibility warnings are gated evidence, not a coverage note: every
+                    # warning the guidance panel actually renders must be announced through an
+                    # accessible live region, and the panel's own issues warning carries the
+                    # promise on its face (aria-live=polite in FinalizationPanel.tsx). Count the
+                    # rendered warnings at the approval point and name them in the record.
+                    # the same single-array count as the forced-warning probe above: rendered
+                    # and announced from one warnings array, so "renders warnings and announces
+                    # none" stays a check that can actually fire
+                    guidance_counts = page.evaluate(_WARNINGS_LIVE_EVAL)
+                    warnings_rendered = int(guidance_counts["rendered"])
+                    warnings_announced = int(guidance_counts["announced"])
+                    issues_present = page.get_by_test_id("finalization-issues").count() > 0
+                    issues_live = (
+                        page.get_by_test_id("finalization-issues").get_attribute("aria-live")
+                        if issues_present
+                        else None
+                    )
+                    if issues_present and issues_live != "polite":
+                        raise JourneyError(
+                            "the finalization guidance warning renders without its accessible live "
+                            f"region: aria-live={issues_live!r}"
+                        )
+                    if warnings_rendered and warnings_announced < warnings_rendered:
+                        raise JourneyError(
+                            f"the finalization panel renders {warnings_rendered} warning(s) and announces "
+                            f"only {warnings_announced}"
+                        )
+                    self.record(
+                        "finalization.guidance",
+                        event=event_name,
+                        sequence=sequence,
+                        warningsRendered=warnings_rendered,
+                        warningsAnnounced=warnings_announced,
+                        issuesPanelPresent=issues_present,
+                        issuesAriaLive=issues_live,
+                        cashGuidance=page.get_by_test_id("cash-guidance").count() > 0,
+                    )
                     reduce_rows_before = self._movement_rows()
                     reduce_positions_before = self.positions()
                     # The event-level shares have to be read before the approval too: the plan's numbers
@@ -2112,6 +2229,11 @@ class Journey:
                     )
                     for f in finalizations
                 ],
+            )
+        if not getattr(self, "_forced_warning_done", False):
+            raise JourneyError(
+                "no event in this walk rendered a finalization warning for the accessibility probe: "
+                "every event answered an issue-free panel"
             )
 
     def _movement_rows(self) -> dict[str, dict[str, Any]]:
@@ -3851,6 +3973,34 @@ def _as_int(value: Any) -> int:
         return int(value or 0)
     except TypeError, ValueError:
         return 0
+
+
+_FINALIZATION_PREVIEW_Q = """
+query Stage6JourneyPreview($showAndSellId: ID!) {
+  showAndSellFinalizationPreview(showAndSellId: $showAndSellId) {
+    wholePoolCents unassignedCents eventVersion issues { code field message }
+    baseAllocations { profileId baseAmountCents }
+  }
+}
+""".strip()
+
+
+_WARNINGS_LIVE_EVAL = """() => {
+  const warnings = Array.from(
+    document.querySelectorAll(
+      "[role='alert'], [role='status'], [data-testid='finalization-issues'] li"
+    )
+  ).filter(
+    (el) =>
+      !el.closest(`[role='alert'], [role='status']`) ||
+      ['alert', 'status'].includes(el.getAttribute('role'))
+  );
+  const isAnnounced = (el) =>
+    ['alert', 'status'].includes(el.getAttribute('role')) ||
+    el.hasAttribute('aria-live') ||
+    el.closest('[aria-live]');
+  return { rendered: warnings.length, announced: warnings.filter(isAnnounced).length };
+}"""
 
 
 def _preview_of(events: ShowSellEventPage) -> dict[str, str]:

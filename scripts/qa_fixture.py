@@ -2,7 +2,7 @@
 """Show & Sell QA fixture identities on the dev stack — one script, up and down.
 
     uv run python scripts/qa_fixture.py status        # pool state, no writes
-    uv run python scripts/qa_fixture.py up            # create/refresh the four identities
+    uv run python scripts/qa_fixture.py up            # create/refresh the fixture identities
     uv run python scripts/qa_fixture.py down          # delete them and sweep their rows
     uv run python scripts/qa_fixture.py down --yes    # ...without the confirmation prompt
     uv run python scripts/qa_fixture.py sweep \
@@ -15,7 +15,7 @@ Why this exists
 Every acceptance check on the Show & Sell wave that is worth anything needs a
 *signed-in* user on https://dev.kernelworx.app, and the pipeline has no way to
 produce one: the dev pool is Cognito, sign-up sends mail, and no lane holds an
-inbox. These four identities answer that with an admin-created account whose
+inbox. These fixture identities answer that with an admin-created account whose
 password is set directly, so QA can log in and run the journey itself instead
 of auditing somebody else's screenshots.
 
@@ -150,6 +150,12 @@ IDENTS: dict[str, tuple[str, bool]] = {
     "qa-show-sell-admin2": ("ADMIN2", True),
     "qa-show-sell-scout": ("SCOUT", True),
     "qa-show-sell-outside": ("OUTSIDE", False),
+    # The fifth identity is the smoke plan's ``Taylor Collaborator LNN`` (§1.1 of
+    # SHOW_AND_SELL_GRAPHQL_E2E_TEST_DESCRIPTIONS.md): an API-only lane Account with no Unit grant
+    # and no preview-group membership — AUTH-P proves Profile WRITE without ownership entirely
+    # through the GraphQL surface, and the UI behind the ``show-sell-preview`` gate is wave 7's
+    # reveal, not this lane's. Its share grants (API-FIX-02) are product mutations the lane owns.
+    "qa-show-sell-api": ("API", False),
 }
 
 # table label -> (physical name, key attributes, owner attribute)
@@ -286,7 +292,7 @@ def render_status(c: Any, out: TextIO) -> None:
 
 
 def apply_up(c: Any, out: TextIO, secrets_file: str = SECRETS_FILE) -> dict[str, str]:
-    """Create or refresh the four identities; idempotent when they exist."""
+    """Create or refresh the fixture identities; idempotent when they exist."""
     values: dict[str, str] = {"TEST_QA_SHOW_SELL_BASE_URL": BASE_URL}
     for local, (key, want_group) in IDENTS.items():
         mail = f"{local}@{DOMAIN}"
@@ -732,9 +738,10 @@ def _rule_unit_campaigns(item: dict[str, Any], tokens: dict[str, set[str]], subs
     return None
 
 
-#: The seven ``entityType`` values the Show & Sell builders mint inside one event partition
-#: (``show_and_sell_models`` and ``show_and_sell_sale_models``). A row inside a named event whose
-#: entityType is not one of these is a shape nobody reviewed, and it is left standing and reported.
+#: The ``entityType`` values the Show & Sell builders mint inside one event partition
+#: (``show_and_sell_models``, ``show_and_sell_sale_models`` and ``show_and_sell_finalization_models``,
+#: credits included). A row inside a named event whose entityType is not one of these is a shape
+#: nobody reviewed, and it is left standing and reported.
 SHOW_AND_SELL_ROW_SHAPES: frozenset[str] = frozenset(
     {
         "ShowAndSell",
@@ -744,6 +751,17 @@ SHOW_AND_SELL_ROW_SHAPES: frozenset[str] = frozenset(
         "ShowAndSellSaleRevision",
         "WeOweObligation",
         "WeOweFulfillment",
+        # the §5.1.1 finalization aggregate lives under the same SHOW_AND_SELL# partition;
+        # without these the rule answers unknown for rows the finalization builders mint,
+        # and a FINALIZED lane event would fail the sweep closed over its own history
+        "ShowAndSellFinalization",
+        "ShowAndSellFinalizationReturnLine",
+        "FinalizationSaleSnapshot",
+        "FinalizationWorkSnapshot",
+        # §6.4: approving a finalization also mints CREDIT# rows in the same SHOW_AND_SELL#
+        # partition; without the credit shape the rule answers unknown for the lane's own
+        # credit history and the sweep fails closed over it
+        "ScoutSalesAllocation",
     }
 )
 
@@ -757,7 +775,7 @@ def _rule_show_and_sells(item: dict[str, Any], tokens: dict[str, set[str]], subs
     takes this whole partition down as the lane's own cleanup, sale revisions included: the immutable
     history of one lane's transaction is cleaned with the transaction, unlike the inventory movement
     trail, which stands on its own as accounting evidence. So every row of a known shape a guard
-    clears is a ``delete`` — but only a row whose ``entityType`` is one of the seven shapes the
+    clears is a ``delete`` — but only a row whose ``entityType`` is one of the shapes the
     product's builders mint (:data:`SHOW_AND_SELL_ROW_SHAPES`); a shape that is not one of them is
     reported unresolved and left, because deleting a row this rule cannot name is exactly the
     false-clean the four verdicts exist to prevent.
@@ -794,6 +812,10 @@ def _rule_show_and_sells(item: dict[str, Any], tokens: dict[str, set[str]], subs
             "voidedByAccountId",
             "createdByAccountId",
             "actorAccountId",
+            # the finalization aggregate carries its own authorship: a version approved or
+            # suspended by an account outside the fixture pool is not this lane's to delete
+            "approvedByAccountId",
+            "suspendedByAccountId",
         )
         if flat.get(key)
     ]
@@ -807,8 +829,8 @@ def _rule_show_and_sells(item: dict[str, Any], tokens: dict[str, set[str]], subs
     if what not in SHOW_AND_SELL_ROW_SHAPES:
         return (
             "unknown",
-            f"row shape {sk!r} (entityType {what!r}) in lane Show & Sell {event} is not one of the seven "
-            "shapes the Show & Sell builders mint",
+            f"row shape {sk!r} (entityType {what!r}) in lane Show & Sell {event} is not one of the "
+            "shapes the Show & Sell, sale and finalization builders mint",
         )
     return "delete", f"{what} row in lane Show & Sell event {event}"
 

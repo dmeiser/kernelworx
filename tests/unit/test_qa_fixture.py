@@ -5,7 +5,7 @@ stack, so the properties that matter are pinned here against a stubbed boto3
 client (no AWS access, no real pool):
 
 * ``up`` is idempotent — an existing user is refreshed, not re-created, and a
-  pool that already holds the fixture ends with exactly four identities.
+  pool that already holds the fixture ends with exactly the fixture identities.
 * The ``show-sell-preview`` shape is re-asserted on every ``up``: admin, admin2
   and scout go in, ``outside`` stays out. The join step of the Stage 1 journey
   needs the scout in the group, and the closed half of the gate needs exactly
@@ -251,7 +251,7 @@ def test_up_is_idempotent_when_the_users_already_exist(mod: ModuleType, tmp_path
         assert c.calls.count(f"create-duplicate:{mail}") == 1, "the refresh path must be taken"
         assert c.calls.count(f"set-password:{mail}") == 1
     assert "refreshed" in out.getvalue()
-    assert len(c.users) == len(mod.IDENTS), "re-running up must not add a fifth identity"
+    assert len(c.users) == len(mod.IDENTS), "re-running up must not add an extra identity"
     # Membership is re-asserted in both directions: a scout that drifted out is
     # put back (the journey's join step needs it), and outside is asserted out so
     # the closed half of the gate always has an identity to prove it with.
@@ -393,7 +393,7 @@ def test_down_deletes_only_fixture_owned_rows(mod: ModuleType) -> None:
     assert ("kernelworx-unit-campaigns-ue1-dev", "UNIT#u1") in deleted
     for _t, key in d.deleted:
         assert "someone-else" not in key.values() and "u9" not in key.values()
-    assert "plan: delete 4 fixture users" in text
+    assert f"plan: delete {len(mod.IDENTS)} fixture users" in text
     assert "sweep  tables: accounts, units, unit-campaigns" in text, "the sweep's coverage must be visible"
     assert text.index("plan:") < text.index("deleted user"), "the plan must precede the write"
     assert text.index("deleted row") < text.index("deleted user"), "rows go before the users they depend on"
@@ -874,7 +874,7 @@ def test_sweep_reports_every_lane_token_match_and_deletes_only_its_own(mod: Modu
 def test_a_guard_needs_its_exact_campaign_identity(mod: ModuleType) -> None:
     """A profile token selects a person, not a Campaign, and one person holds a guard per Campaign.
 
-    All four fixture identities are shared by every lane, so a profile token says which Scout this is
+    All fixture identities are shared by every lane, so a profile token says which Scout this is
     and nothing about which of that Scout's Campaigns is joined: a profile-only prior-lane sweep would
     have deleted the guard of a Campaign another lane is still using.  ``build_membership_guard_item``
     writes one ``SCOUT_CAMPAIGN#<campaignId>/MEMBERSHIP_GUARD`` row per Scout Campaign, so the exact
@@ -1813,6 +1813,71 @@ def test_a_named_show_and_sell_partition_is_swept_whole_and_its_foreigners_survi
     assert "that profile is not this lane's" in text
     assert "written by ACCOUNT#someone-else, not a fixture identity" in text
     assert _OTHER_SS not in text, "an event no token names is not this sweep's business"
+
+
+def test_finalization_and_credit_rows_are_swept_by_author_not_by_partition(mod: ModuleType) -> None:
+    """The finalization aggregate rides the sweep too, and its authors are checked like any other's.
+
+    Approving a finalization writes ``approvedByAccountId`` (and a reopen writes
+    ``suspendedByAccountId``) on rows the earlier actor guard never inspected, and the data model
+    mints ``ScoutSalesAllocation`` credit rows inside the same ``SHOW_AND_SELL#`` partition. A
+    finalization approved or suspended by an account outside the fixture pool is kept and reported;
+    one the lane's own admin approved is deleted, and so is the credit row that approval minted.
+    """
+    rows = {
+        "kernelworx-show-and-sells-ue1-dev": [
+            _item(
+                pk=f"SHOW_AND_SELL#{_LANE_SS}",
+                sk="FINALIZATION#fin-1",
+                entityType="ShowAndSellFinalization",
+                approvedByAccountId=f"ACCOUNT#{_ADMIN_SUB}",
+            ),
+            _item(
+                pk=f"SHOW_AND_SELL#{_LANE_SS}",
+                sk="FINALIZATION#fin-2",
+                entityType="ShowAndSellFinalization",
+                approvedByAccountId="ACCOUNT#someone-else",
+            ),
+            _item(
+                pk=f"SHOW_AND_SELL#{_LANE_SS}",
+                sk="FINALIZATION#fin-3",
+                entityType="ShowAndSellFinalization",
+                approvedByAccountId=f"ACCOUNT#{_ADMIN_SUB}",
+                suspendedByAccountId="ACCOUNT#someone-else",
+            ),
+            _item(
+                pk=f"SHOW_AND_SELL#{_LANE_SS}",
+                sk=f"CREDIT#fin-1#PROFILE#{_LANE_PROFILE}",
+                entityType="ScoutSalesAllocation",
+                profileId=f"PROFILE#{_LANE_PROFILE}",
+            ),
+        ],
+    }
+    d = StubDynamo(rows)
+    out = io.StringIO()
+
+    assert mod.sweep_lane_rows(d, {_ADMIN_SUB}, _stage4_tokens(mod), out) == 0
+    deleted = {(t, tuple(sorted(k.items()))) for t, k in d.deleted}
+    survivors = _survivors(d)
+
+    assert (
+        "kernelworx-show-and-sells-ue1-dev",
+        (("pk", f"SHOW_AND_SELL#{_LANE_SS}"), ("sk", "FINALIZATION#fin-1")),
+    ) in deleted
+    assert (
+        "kernelworx-show-and-sells-ue1-dev",
+        (("pk", f"SHOW_AND_SELL#{_LANE_SS}"), ("sk", f"CREDIT#fin-1#PROFILE#{_LANE_PROFILE}")),
+    ) in deleted, "the credit row the lane's approval minted is the lane's to take"
+    assert f"kernelworx-show-and-sells-ue1-dev/SHOW_AND_SELL#{_LANE_SS}/FINALIZATION#fin-2" in survivors, (
+        "a finalization approved by an account outside the fixture pool is not this lane's to delete"
+    )
+    assert f"kernelworx-show-and-sells-ue1-dev/SHOW_AND_SELL#{_LANE_SS}/FINALIZATION#fin-3" in survivors, (
+        "a finalization an outsider suspended carries authorship the guard must read too"
+    )
+    text = out.getvalue()
+    assert "written by ACCOUNT#someone-else, not a fixture identity" in text, (
+        "the foreign finalizations must be reported, not silently kept"
+    )
 
 
 def test_an_unruled_shape_inside_a_named_event_fails_the_sweep_closed(mod: ModuleType) -> None:
