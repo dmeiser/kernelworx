@@ -73,3 +73,16 @@ def test_a_rejected_refresh_raises_after_a_bounded_number_of_sign_ins(monkeypatc
         sec._wait_board_state("STALE", "event-1", ("ENDED",), horizon=60.0, persona="alex", tokens=tokens)
 
     assert sign_ins == 2, "the wait bounded its re-mints; it did not hammer Cognito for the horizon"
+
+
+def test_the_denied_table_sets_in_lane_and_aggregate_do_not_drift() -> None:
+    """Amendment B coverage is only real if both copies of the nine-table list agree.
+
+    The lane enumerates its denied-table inventory from its own constant and the scripted
+    review validates coverage against its copy; if one gains or loses a table the gate
+    silently changes meaning. Pin the two sets equal.
+    """
+    from tests.e2e import show_sell_stage6_review as review_mod
+
+    assert sec.IAM_DENIED_TABLES == review_mod.IAM_DENIED_TABLES
+    assert len(sec.IAM_DENIED_TABLES) == 9

@@ -42,6 +42,23 @@ from typing import Any
 
 from tests.e2e.show_sell_stage6_journey import STEPS as JOURNEY_STEPS
 
+#: Amendment B: the nine tables the QA sweep identity cannot Scan (docs/QA_FIXTURE_RUNBOOK.md).
+#: The lane record's deniedTables must cover every name here; a unit test pins this set against
+#: the lane module's copy so the two cannot drift.
+IAM_DENIED_TABLES = frozenset(
+    {
+        "user-campaigns",
+        "scout-credit",
+        "we-owe",
+        "show-and-sells",
+        "campaign-inventory",
+        "inventory",
+        "order-fulfillments",
+        "user-profiles",
+        "tokens",
+    }
+)
+
 LANE_RECORDS = ("auth", "authp", "race", "idemp", "limits", "preflight")
 
 #: The gaps the lane records enumerate as NOT_RUN, each with the ruling that attributes it. A notRun
@@ -534,8 +551,9 @@ def main(argv: list[str] | None = None) -> int:
             # the direct Sweep is blocked, so the record says unverified instead of claiming more
             # Amendment B: an unverified verdict passes only with its enumeration present -
             # the denied-table list and the retained-by-design list. Omission is a failure.
-            if read_back.get("verdict") == "cleared-unverified" and not (
-                read_back.get("deniedTables") and read_back.get("retainedByDesign")
+            if read_back.get("verdict") == "cleared-unverified" and (
+                not read_back.get("retainedByDesign")
+                or not IAM_DENIED_TABLES <= {str(entry.get("table")) for entry in read_back.get("deniedTables") or []}
             ):
                 problems.append(
                     f"{lane}: cleared-unverified teardown without the Amendment B enumeration "
@@ -681,6 +699,23 @@ def main(argv: list[str] | None = None) -> int:
     lines.append("## Operational notes (recorded, not classified)")
     for note in OPERATIONAL_NOTES:
         lines.append(f"- {note['note']}")
+    lines.append("")
+    # Amendment B: the linked artifact itself must show what an unverified teardown left
+    # unverified and which rows stand by design - never a bare PASS over either.
+    lines.append("")
+    lines.append("post-teardown state per lane (Amendment B):")
+    for lane, meta in review["laneRecords"].items():
+        pt = meta.get("postTeardown") or {}
+        if not pt.get("verdict"):
+            continue
+        lines.append(f"- {lane}: {pt['verdict']}")
+        for entry in pt.get("unverified") or []:
+            lines.append(f"  - unverified: {entry}")
+        for table in pt.get("deniedTables") or []:
+            prefixes = ", ".join(table.get("keyPrefixes") or []) or table.get("note", "no demonstrated pk shape")
+            lines.append(f"  - denied {table['table']}: {prefixes}")
+        for kept in pt.get("retainedByDesign") or []:
+            lines.append(f"  - retained by design: {kept}")
     lines.append("")
     lines.append(f"verdict: {review['verdict']}")
     out.with_suffix(".md").write_text("\n".join(lines), encoding="utf-8")

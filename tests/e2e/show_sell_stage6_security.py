@@ -2203,6 +2203,25 @@ def build_probe_specs(ctx: dict[str, Any]) -> list[dict[str, Any]]:
     return specs
 
 
+#: The nine dev tables whose dynamodb:Scan the QA sweep identity is denied, measured
+#: 2026-11-16 (docs/QA_FIXTURE_RUNBOOK.md). Amendment B enumerates these per lane; the
+#: scripted review pins the same set (tests/e2e/show_sell_stage6_review.py) and a unit
+#: test fails if the two drift.
+IAM_DENIED_TABLES: frozenset[str] = frozenset(
+    {
+        "user-campaigns",
+        "scout-credit",
+        "we-owe",
+        "show-and-sells",
+        "campaign-inventory",
+        "inventory",
+        "order-fulfillments",
+        "user-profiles",
+        "tokens",
+    }
+)
+
+
 #: Tokens are threaded through a module-level handle because the version reads in the spec table
 #: happen after the grant revocation and need the Alex token without re-signing in.
 _TOKENS: dict[str, str] = {}
@@ -2508,7 +2527,7 @@ def post_teardown_read_back(tokens: Mapping[str, Any], ctx: Mapping[str, Any]) -
                 found.extend(collect_values(key_suffix, inner))
         return found
 
-    profiles = sorted(set(collect_values("profileId", ctx)))
+    profiles = sorted({str(v) for v in collect_values("profileId", ctx)})
     scouts = sorted({str(v) for v in [ctx.get("scoutCampaignId")] if v})
     for extra in ("membership2", "membershipWave", "limitsScoutCampaign", "outsiderScoutCampaign"):
         inner = ctx.get(extra) or {}
@@ -2518,23 +2537,19 @@ def post_teardown_read_back(tokens: Mapping[str, Any], ctx: Mapping[str, Any]) -
     scouts = sorted(set(scouts))
     unit_campaigns = sorted({str(v) for v in [ctx.get("unitCampaignId")] if v})
     denial = "dynamodb:Scan denied to kernelworx-qa-ue1-dev (docs/QA_FIXTURE_RUNBOOK.md)"
+    # Stored key shapes, not API shapes: event and unit-campaign ids arrive bare and their
+    # partition keys are SHOW_AND_SELL#<id> / UNIT_CAMPAIGN#<id> (show_and_sell_models.py:589,
+    # unit_campaign_models.py:105); profile and Scout-campaign ids arrive already prefixed
+    # (listMyProfiles answers PROFILE#<uuid>, createCampaign mints CAMPAIGN#<uuid>), so
+    # re-prefixing them would name keys that exist on no row.
     demonstrated: dict[str, list[str]] = {
-        "show-and-sells": [f"SHOW_AND_SELL#{event}#" for event in events],
-        "user-profiles": [f"PROFILE#{profile}" for profile in profiles],
-        "user-campaigns": [f"CAMPAIGN#{campaign}" for campaign in scouts],
-        "campaign-inventory": [f"UNIT_CAMPAIGN#{unit_campaign}#" for unit_campaign in unit_campaigns],
+        "show-and-sells": [f"SHOW_AND_SELL#{event}" for event in events],
+        "user-profiles": [pr if pr.startswith("PROFILE#") else f"PROFILE#{pr}" for pr in profiles],
+        "user-campaigns": [c if c.startswith("CAMPAIGN#") else f"CAMPAIGN#{c}" for c in scouts],
+        "campaign-inventory": [f"UNIT_CAMPAIGN#{uc}" for uc in unit_campaigns],
     }
-    for table in (
-        "user-campaigns",
-        "scout-credit",
-        "we-owe",
-        "show-and-sells",
-        "campaign-inventory",
-        "inventory",
-        "order-fulfillments",
-        "user-profiles",
-        "tokens",
-    ):
+    denied_tables: list[dict[str, Any]] = []
+    for table in sorted(IAM_DENIED_TABLES):
         prefixes = sorted(set(demonstrated.get(table, [])))
         entry: dict[str, Any] = {"table": table, "attribution": denial, "keyPrefixes": prefixes}
         if not prefixes:
@@ -2543,20 +2558,27 @@ def post_teardown_read_back(tokens: Mapping[str, Any], ctx: Mapping[str, Any]) -
                 "the denial bars the table-wide check regardless"
             )
         denied_tables.append(entry)
-    # rows the product retains on purpose are named separately, never counted as residue:
-    # the SDL carries no deleteUnit/deleteUnitCampaign, the roster row stays as removal
-    # audit, and join-code pointers and idempotency markers are never deleted.
+    # Retained BY DESIGN, verified against what the sanctioned sweep actually removes: the
+    # sweep's units/unit-campaigns rules delete the UNIT# and UNIT_CAMPAIGN# metadata rows the
+    # lane always names as sweep tokens, and its JOIN_CODE#<code>/POINTER rule takes the
+    # join-code pointers - so those are NOT listed here (naming removed rows as retained is
+    # what the amendment forbids). What does stand: every removeUnitCampaignMembership leaves
+    # its roster row as removal audit (guard_release_action only clears the active-join guard
+    # attributes), and the sweeper's units rule has no IDEM# branch, so the createUnit
+    # idempotency markers on the units table are neither deleted nor reported - while markers
+    # on tables the sweep reads are taken by _rule_marker and are not residue either.
     retained: list[str] = []
-    if ctx.get("unitId"):
-        retained.append(f"unit {ctx['unitId']}: the SDL carries no deleteUnit")
     for unit_campaign in unit_campaigns:
-        retained.append(f"unit-campaign {unit_campaign}: the SDL carries no deleteUnitCampaign")
-    for join_code in sorted(set(collect_values("joinCode", ctx))):
-        retained.append(f"join-code pointer {join_code}: nothing deletes a join-code pointer")
+        for profile in profiles:
+            retained.append(
+                f"roster audit: the membership of {profile} in unit-campaign {unit_campaign} was "
+                "removed by removeUnitCampaignMembership and the row stays as removal audit "
+                "(user-campaigns table; the lane demonstrated no roster pk shape)"
+            )
     retained.append(
-        f"idempotency markers: every IDEM# marker written under this run's dataId {ctx.get('dataId')!r} "
-        "(the keys are minted by idempotency_key_for and stay standing - nothing deletes an "
-        "idempotency marker once its mutation is done)"
+        f"createUnit idempotency markers under this run's dataId {ctx.get('dataId')!r} on the units "
+        "table (the sweeper's units rule has no IDEM# branch, so they are neither deleted nor "
+        "reported; markers on tables the sweep reads are taken by _rule_marker)"
     )
 
     unverified: list[str] = []
@@ -4024,9 +4046,12 @@ def _report_lane(record: dict[str, Any], name: str) -> int:
     if (
         post
         and post.get("verdict") == "cleared-unverified"
-        and not (post.get("deniedTables") and post.get("retainedByDesign"))
+        and (
+            not post.get("retainedByDesign")
+            or not IAM_DENIED_TABLES <= {str(entry.get("table")) for entry in post.get("deniedTables") or []}
+        )
     ):
-        print(f"[stage6-security:{name}] POST-TEARDOWN enumeration missing (Amendment B)", file=sys.stderr)
+        print(f"[stage6-security:{name}] POST-TEARDOWN enumeration incomplete (Amendment B)", file=sys.stderr)
         return 1
     if failures:
         return 1
