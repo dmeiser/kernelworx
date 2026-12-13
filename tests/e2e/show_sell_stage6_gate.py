@@ -605,7 +605,7 @@ def main(argv: list[str] | None = None) -> int:
         }
 
     qr_witnesses = [
-        dict(row["qrWitness"])
+        dict(row.get("qrWitness") or {})
         for row in (records.get("auth") or {}).get("rows") or []
         if row.get("pass") is True and "deleteUnitPaymentMethodQrCode" in str(row.get("field") or "")
     ]
