@@ -208,6 +208,7 @@ def _synthetic_records() -> tuple[dict[str, dict[str, Any]], list[dict[str, Any]
             "startedAt": "2026-01-01T01:00:00Z",
             "rows": rows,
             "notRun": [gate.STANDING_NOT_RUN, WAVE_45_GAP] if lane == "auth" else [],
+            "cleanup": {"verdict": "observed"},
             "canaryDisturbed": False,
             "postTeardown": {"verdict": "cleared"},
         }
@@ -223,6 +224,7 @@ def _synthetic_records() -> tuple[dict[str, dict[str, Any]], list[dict[str, Any]
         "steps": journey_steps,
         "cleanupRows": [],
         "cleanupVerified": {"clean": True},
+        "sweepFindings": {"verdict": "observed"},
         "canary": {"disturbed": {}},
     }
     ci = [{"name": name, "bucket": "pass", "link": "l"} for rows in gate.CI_GATE_ROWS.values() for name, _ in rows]
@@ -317,6 +319,28 @@ def test_gate_green_records_the_amended_verdict(tmp_path: Path, monkeypatch: pyt
             "balances.ledger",
         ),
         (
+            "missing golden-path transition above the floor",
+            lambda rec, ci, dep: rec["journey"]["steps"].remove(
+                next(s for s in rec["journey"]["steps"] if s["step"] == "receipt")
+            ),
+            "not fully answered",
+        ),
+        (
+            "lane sweep failed despite a cleared read-back",
+            lambda rec, ci, dep: rec["race"].update({"cleanup": {"verdict": "failed"}}),
+            "cleanup verdict",
+        ),
+        (
+            "journey fixture sweep left residue",
+            lambda rec, ci, dep: rec["journey"].update({"sweepFindings": {"verdict": "left"}}),
+            "fixture sweep verdict",
+        ),
+        (
+            "blank DATA_ID",
+            lambda rec, ci, dep: rec["idemp"].update({"dataId": ""}),
+            "DATA_ID",
+        ),
+        (
             "reversal class absent",
             lambda rec, ci, dep: rec["race"]["rows"][0].update(
                 {"field": "other", "actor": "other", "expected": "other"}
@@ -332,3 +356,15 @@ def test_gate_stops_on_broken_evidence(
     doc = json.loads((tmp_path / "out" / "gate.json").read_text(encoding="utf-8"))
     assert doc["verdict"] == "STOPPED"
     assert any(expect in p for p in doc["problems"]), (name, doc["problems"])
+
+
+def test_ci_rollup_reports_unreadable_gh_output(monkeypatch: pytest.MonkeyPatch) -> None:
+    class _Done:
+        returncode = 0
+        stdout = "not json"
+        stderr = ""
+
+    monkeypatch.setattr(gate.subprocess, "run", lambda *a, **k: _Done())
+    rows, error = gate._ci_rollup(993)
+    assert rows == []
+    assert error and "unreadable gh output" in error

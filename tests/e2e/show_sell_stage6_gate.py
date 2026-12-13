@@ -167,17 +167,13 @@ def reconcile_balances(ledger: dict[str, Any]) -> tuple[dict[str, Any], list[str
             acc[field] += _int(row.get(field))
         sums[product].setdefault("count", 0)
         sums[product]["count"] += 1
-        if str(row.get("withScoutDelta") or "0") not in ("", "0", "None"):
-            sums[product][f"custody:{row.get('profileId')}|{product}"] = sums[product].get(
-                f"custody:{row.get('profileId')}|{product}", 0
-            ) + _int(row.get("withScoutDelta"))
 
     products = [
         {
             "productId": pid,
-            "opening": {k: _int((opening.get(pid) or {}).get(k)) for k in _balance_keys(opening)},
-            "trail": {k: v for k, v in sums.get(pid, {}).items() if not k.startswith("custody:")},
-            "closing": {k: _int((closing.get(pid) or {}).get(k)) for k in _balance_keys(closing)},
+            "opening": {k: _int((opening.get(pid) or {}).get(k)) for k in _balance_keys()},
+            "trail": dict(sums.get(pid, {})),
+            "closing": {k: _int((closing.get(pid) or {}).get(k)) for k in _balance_keys()},
         }
         for pid in sorted(set(opening) | set(closing) | set(sums))
     ]
@@ -286,7 +282,7 @@ def reconcile_balances(ledger: dict[str, Any]) -> tuple[dict[str, Any], list[str
     return report, problems
 
 
-def _balance_keys(row: dict[str, Any]) -> tuple[str, ...]:
+def _balance_keys() -> tuple[str, ...]:
     return (
         "kernelPhysicalQty",
         "assignedOpenQty",
@@ -346,7 +342,10 @@ def _ci_rollup(pr_number: int | None) -> tuple[list[dict[str, Any]], str | None]
         return [], f"{type(exc).__name__}: {exc}"
     if done.returncode != 0:
         return [], (done.stderr or done.stdout).strip()[:300]
-    return list(json.loads(done.stdout or "[]")), None
+    try:
+        return list(json.loads(done.stdout or "[]")), None
+    except json.JSONDecodeError as exc:
+        return [], f"unreadable gh output: {exc}: {done.stdout[:200]}"
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -406,10 +405,15 @@ def main(argv: list[str] | None = None) -> int:
         for lane, prefix, minimum in requirements:
             if lane == "journey":
                 steps = [str(s.get("step")) for s in (records.get("journey") or {}).get("steps") or []]
-                matched = [s for s in steps if (s in JOURNEY_STEPS if prefix == "*" else s.startswith(prefix))]
+                # The walk records leaf steps under their parent transition (oracles.fourBox ->
+                # oracles), the same normalization the scripted review applies.
+                present = set(steps) | {s.split(".", 1)[0] for s in steps}
+                matched = [
+                    s for s in steps if (s.split(".", 1)[0] in JOURNEY_STEPS if prefix == "*" else s.startswith(prefix))
+                ]
                 got = len(matched)
                 answered = (
-                    got >= minimum and not [s for s in JOURNEY_STEPS if s not in steps]
+                    got >= minimum and not [s for s in JOURNEY_STEPS if s not in present]
                     if prefix == "*"
                     else got >= minimum
                 )
@@ -420,6 +424,8 @@ def main(argv: list[str] | None = None) -> int:
                 answered = got >= minimum and all(r.get("pass") is True for r in matched)
             if got < minimum:
                 problems.append(f"{suite}: {lane} class {prefix!r} has {got} rows, under the floor {minimum}")
+            elif not answered:
+                problems.append(f"{suite}: {lane} class {prefix!r} is not fully answered ({got} rows)")
             found.append({"lane": lane, "prefix": prefix, "rows": got, "answered": answered})
         suite_report[suite] = found
 
@@ -432,6 +438,9 @@ def main(argv: list[str] | None = None) -> int:
             failed = [r for r in rec.get("cleanupRows") or [] if str(r.get("result")) == "failed"]
             if failed:
                 problems.append(f"journey: {len(failed)} teardown row(s) failed")
+            sweep_verdict = str((rec.get("sweepFindings") or {}).get("verdict") or "")
+            if sweep_verdict != "observed":
+                problems.append(f"journey: the fixture sweep verdict is {sweep_verdict or '<missing>'!r}")
             disturbed = {k: v for k, v in ((rec.get("canary") or {}).get("disturbed") or {}).items() if v}
             if disturbed:
                 problems.append(f"journey: the canary was disturbed: {sorted(disturbed)}")
@@ -447,6 +456,9 @@ def main(argv: list[str] | None = None) -> int:
             problems.append(f"{lane}: {len(failed_rows)} row(s) did not pass")
         if rec.get("canaryDisturbed"):
             problems.append(f"{lane}: cleanup disturbed the standing fixture")
+        cleanup = rec.get("cleanup") or {}
+        if not cleanup or cleanup.get("verdict") != "observed":
+            problems.append(f"{lane}: cleanup verdict {cleanup.get('verdict') or '<missing>'!r}")
         post = rec.get("postTeardown") or {}
         denied = {str(d.get("table")) for d in post.get("deniedTables") or []}
         if post.get("verdict") not in ("cleared", "cleared-unverified"):
@@ -532,9 +544,14 @@ def main(argv: list[str] | None = None) -> int:
                 problems.append(f"ci: {gate_class} gate job {job_name!r} is {((row or {}).get('bucket') or 'missing')}")
         ci_report[gate_class] = checks
 
+    expected_records = len(LANE_RECORDS) + 1  # the lane records plus the journey record
     data_ids = [str((rec or {}).get("dataId")) for rec in records.values()]
-    if len(records) == 7 and len(set(data_ids)) != 7:
-        problems.append("two suites share a DATA_ID; cross-lane cleanup cannot be proven distinct")
+    if len(records) == expected_records and (
+        len(set(data_ids)) != expected_records or any(d in ("", "None") for d in data_ids)
+    ):
+        problems.append(
+            "a suite is missing its DATA_ID or two suites share one; cross-lane cleanup cannot be proven distinct"
+        )
 
     verdict = VERDICT_TEXT if not problems else "STOPPED"
     result: dict[str, Any] = {
