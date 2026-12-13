@@ -871,6 +871,15 @@ class Journey:
                 f"expected {expected}, stored {observed}"
             )
         self.record("receipt", positions=observed, reads=reads)
+        # The beginning balances §6.5.2 reconciles against, read while they are still the beginning: every
+        # field of the four-box and custody as the stack stores it, before a slot, an assignment, a sale or
+        # a custody move exists. The walk cannot re-read this state later, so the walk records it here and
+        # the gate re-adds the trail to it (``tests/e2e/show_sell_stage6_gate.py``).
+        self.record(
+            "balances.opening",
+            positions={pid: dict(row) for pid, row in self.positions().items()},
+            custody=_custody_balances(self.sessions.token("alex"), self._ids["unit-campaign"]),
+        )
 
     def _custody_key(self, product: str, profile: str) -> str:
         """The key the custody oracle records against: ``profile|product``, both bare ids."""
@@ -2515,6 +2524,49 @@ class Journey:
         }
         if moved:
             raise JourneyError(f"Scout custody moved somewhere it must not: {moved} (declared, observed)")
+        # §6.5.2's evidence, written at the walk's own read sites.
+        self.record("balances.ledger", **self._balance_ledger())
+
+    def _balance_ledger(self) -> dict[str, Any]:
+        """Both ends of every balance and the whole movement trail between them.
+
+        The walk does no arithmetic here on purpose. It records what the stack answers at the start of the
+        ladder, what it answers at the end, and every ``inventoryMovements`` row in between, and the stage
+        gate re-adds them independently: a reconciliation computed by the code that made the writes only
+        ever agrees with itself, which is the defect §6.5.2's word *independent* names.
+        """
+        token = self.sessions.token("alex")
+        campaign_id = self._ids["unit-campaign"]
+        opening = self._recorded("balances.opening")
+        events: dict[str, dict[str, Any]] = {}
+        for name, entry in (self.plan.get("events") or {}).items():
+            event_id = self._ids[str(entry["ref"])]
+            history = _finalizations(token, event_id)
+            credits: dict[str, list[dict[str, Any]]] = {}
+            for finalization in history:
+                answered = api.gql(
+                    token,
+                    _CREDITS,
+                    {"showAndSellId": event_id, "finalizationId": str(finalization.get("finalizationId"))},
+                )
+                credits[str(finalization.get("finalizationId"))] = [
+                    dict(row) for row in ((answered.get("showAndSellFinalizationCredits") or {}).get("items")) or []
+                ]
+            events[name] = {
+                "eventId": event_id,
+                "sales": _sales(token, event_id),
+                "finalizations": [dict(row) for row in history],
+                "credits": credits,
+                "assigned": _assigned_by_event(token, campaign_id, event_id),
+            }
+        return {
+            "opening": dict(opening.get("positions") or {}),
+            "openingCustody": dict(opening.get("custody") or {}),
+            "closing": {pid: dict(row) for pid, row in self.positions().items()},
+            "closingCustody": _custody_balances(token, campaign_id),
+            "movements": [row for _, row in sorted(self._movement_rows().items())],
+            "events": events,
+        }
 
     def _answer_rounding(self, page: Page, event_name: str, version: int) -> dict[str, int]:
         """Type the Kernel's answer to the cent the split cannot place.
@@ -3784,7 +3836,7 @@ _MOVEMENT_ROWS = """
 query StageSixMovements($unitCampaignId: ID!, $cursor: String) {
   inventoryMovements(unitCampaignId: $unitCampaignId, page: {limit: 100, cursor: $cursor}) {
     items {
-      movementId productId movementType kernelPhysicalDelta assignedDelta withScoutDelta
+      movementId productId movementType inventoryVersion kernelPhysicalDelta assignedDelta withScoutDelta
       soldPossessionDelta councilOnOrderDelta profileId showAndSellId saleId finalizationId reason
     }
     pageInfo { endCursor hasNextPage }
@@ -3901,6 +3953,20 @@ def _finalization_statuses(token: str, show_and_sell_id: str) -> list[tuple[int,
     return sorted(
         (_as_int(row.get("versionNumber")), str(row.get("status"))) for row in _finalizations(token, show_and_sell_id)
     )
+
+
+def _custody_balances(token: str, unit_campaign_id: str) -> dict[str, int]:
+    """Scout custody exactly as the stack stores it, keyed ``profileId|productId`` verbatim.
+
+    The ledger keys are the API's own strings rather than the walk's shorter display keys: the stage gate
+    re-adds the custody trail against these, and a key the reconciliation cannot join on is a balance
+    nobody can check.
+    """
+    payload = api.gql(token, stage2.STAGE_TWO_DOCUMENTS["scoutCustodyBalances"], {"unitCampaignId": unit_campaign_id})
+    return {
+        f"{row.get('profileId')}|{row.get('productId')}": _as_int(row.get("withScoutQty"))
+        for row in ((payload.get("scoutCustodyBalances") or {}).get("items")) or []
+    }
 
 
 def _sales(token: str, show_and_sell_id: str) -> list[dict[str, Any]]:

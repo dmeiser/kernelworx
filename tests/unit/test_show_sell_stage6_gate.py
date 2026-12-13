@@ -1,0 +1,313 @@
+"""Pins the §6.5 gate: every check is proven by breaking one known input.
+
+The failure mode this guards against is a gate whose checks read a container truthily and pass an
+empty or missing section. Each test below drops or alters exactly one fact and asserts the gate
+stops on it.
+"""
+
+from __future__ import annotations
+
+import copy
+import json
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from tests.e2e import show_sell_stage6_gate as gate
+
+
+def _clean_ledger() -> dict[str, Any]:
+    return {
+        "opening": {
+            "P1": {
+                "kernelPhysicalQty": 10,
+                "assignedOpenQty": 0,
+                "assignmentOverageQty": 0,
+                "sellableKernelQty": 10,
+                "unassignedKernelQty": 10,
+                "soldInPossessionQty": 0,
+                "withScoutQty": 0,
+                "councilOnOrderQty": 0,
+                "version": 1,
+            }
+        },
+        "openingCustody": {},
+        "closing": {
+            "P1": {
+                "kernelPhysicalQty": 9,
+                "assignedOpenQty": 0,
+                "assignmentOverageQty": 0,
+                "sellableKernelQty": 8,
+                "unassignedKernelQty": 8,
+                "soldInPossessionQty": 1,
+                "withScoutQty": 2,
+                "councilOnOrderQty": 0,
+                "version": 3,
+            }
+        },
+        "closingCustody": {"SCOUT#s1|P1": 2},
+        "movements": [
+            {
+                "movementId": "m1",
+                "productId": "P1",
+                "movementType": "SCOUT_ISSUE",
+                "inventoryVersion": 2,
+                "withScoutDelta": 2,
+                "profileId": "SCOUT#s1",
+            },
+            {
+                "movementId": "m2",
+                "productId": "P1",
+                "movementType": "EVENT_IMMEDIATE_SALE",
+                "inventoryVersion": 3,
+                "kernelPhysicalDelta": -1,
+                "soldPossessionDelta": 1,
+            },
+        ],
+        "events": {
+            "morning": {
+                "eventId": "E1",
+                "sales": [{"saleId": "s1", "status": "ACTIVE", "totalCents": 5000}],
+                "finalizations": [{"finalizationId": "f1", "status": "APPROVED", "versionNumber": 1}],
+                "credits": {
+                    "f1": [{"profileId": "s1", "baseAmountCents": 4999, "roundingCreditCents": 1, "amountCents": 5000}]
+                },
+            }
+        },
+    }
+
+
+def test_reconcile_balances_accepts_a_clean_ledger() -> None:
+    report, problems = gate.reconcile_balances(_clean_ledger())
+    assert problems == []
+    assert report["movementCount"] == 2
+    assert report["custody"]["SCOUT#s1|P1"]["matches"] is True
+
+
+@pytest.mark.parametrize(
+    "field,wrong",
+    [
+        ("kernelPhysicalQty", 10),
+        ("withScoutQty", 1),
+        ("soldInPossessionQty", 0),
+    ],
+)
+def test_reconcile_balances_catches_a_one_unit_disagreement(field: str, wrong: int) -> None:
+    ledger = _clean_ledger()
+    ledger["closing"]["P1"][field] = wrong
+    _, problems = gate.reconcile_balances(ledger)
+    assert any("opening" in p for p in problems)
+
+
+def test_reconcile_balances_catches_a_product_missing_from_the_closing_read() -> None:
+    ledger = _clean_ledger()
+    del ledger["closing"]["P1"]
+    _, problems = gate.reconcile_balances(ledger)
+    assert any("no closing balance read" in p for p in problems)
+
+
+def test_reconcile_balances_catches_a_duplicate_movement_row() -> None:
+    ledger = _clean_ledger()
+    ledger["movements"][1]["movementId"] = "m1"
+    _, problems = gate.reconcile_balances(ledger)
+    assert any("appears twice" in p for p in problems)
+
+
+def test_reconcile_balances_enforces_the_version_chain_and_names_unproven() -> None:
+    ledger = _clean_ledger()
+    ledger["movements"][1]["inventoryVersion"] = 2
+    _, problems = gate.reconcile_balances(ledger)
+    assert any("balance-version chain" in p for p in problems)
+
+    ledger = _clean_ledger()
+    ledger["movements"][1]["inventoryVersion"] = None
+    report, problems = gate.reconcile_balances(ledger)
+    assert problems == []
+    assert "unproven" in report["products"][0]["versionChain"]
+
+
+def test_reconcile_balances_checks_the_clamped_seven_formulas() -> None:
+    ledger = _clean_ledger()
+    ledger["closing"]["P1"]["unassignedKernelQty"] = 9
+    _, problems = gate.reconcile_balances(ledger)
+    assert any("unassignedKernelQty breaks §7" in p for p in problems)
+
+
+def test_reconcile_balances_reconciles_custody_against_its_own_trail() -> None:
+    ledger = _clean_ledger()
+    ledger["closingCustody"]["SCOUT#s1|P1"] = 1
+    _, problems = gate.reconcile_balances(ledger)
+    assert any("custody SCOUT#s1|P1" in p for p in problems)
+
+
+def test_reconcile_credits_checks_the_exact_cent_pool() -> None:
+    events = _clean_ledger()["events"]
+    _, problems = gate.reconcile_credits(events)
+    assert problems == []
+
+    broken = copy.deepcopy(events)
+    broken["morning"]["credits"]["f1"][0]["amountCents"] = 4999
+    _, problems = gate.reconcile_credits(broken)
+    assert any("active sale pool" in p for p in problems)
+    assert any("not base + rounding" in p for p in problems)
+
+
+def _synthetic_records() -> tuple[dict[str, dict[str, Any]], list[dict[str, Any]], dict[str, Any]]:
+    deploy = {"ok": True, "runId": "1", "headSha": "sha1", "deployedAt": "2026-01-01T00:00:00Z", "url": "u"}
+    records: dict[str, dict[str, Any]] = {}
+    for lane, prefix, count in (
+        ("auth", "AUTH-U-", 40),
+        ("authp", "AUTH-P-", 20),
+        ("race", "RACE-", 8),
+        ("idemp", "IDEM-", 12),
+        ("limits", "LIMITS-", 10),
+        ("preflight", "PREFLIGHT-", 4),
+    ):
+        rows = [
+            {
+                "acceptance": f"{prefix}01",
+                "field": "reverseIndividualOrderFulfillment" if lane == "race" else "probe",
+                "actor": "reversal" if lane == "race" else "x",
+                "pass": True,
+            }
+        ]
+        rows.append(
+            {
+                "acceptance": prefix,
+                "field": "return reconciliation finalization reduction stock adjustment",
+                "actor": "x",
+                "expected": "answer",
+                "pass": True,
+            }
+        )
+        while len(rows) < count + (15 if lane == "auth" else 0):
+            acc = "AUTH-C-01" if lane == "auth" and len(rows) >= 40 else prefix
+            rows.append({"acceptance": acc, "field": "receipt", "actor": "x", "expected": "answer", "pass": True})
+        records[lane] = {
+            "lane": lane,
+            "dataId": f"data-{lane}",
+            "startedAt": "2026-01-01T01:00:00Z",
+            "rows": rows,
+            "notRun": [gate.STANDING_NOT_RUN] if lane == "auth" else [],
+            "canaryDisturbed": False,
+            "postTeardown": {"verdict": "cleared"},
+        }
+    journey_steps = [{"step": s, "observed": {}} for s in gate.JOURNEY_STEPS] + [
+        {"step": "oracles.fourBox", "observed": {}},
+        {"step": "oracles.custody", "observed": {}},
+        {"step": "outsider", "observed": {"leaked": {}, "refused": {}}},
+        {"step": "balances.ledger", "observed": _clean_ledger()},
+    ]
+    records["journey"] = {
+        "dataId": "data-journey",
+        "t0": "2026-01-01T01:00:00Z",
+        "steps": journey_steps,
+        "cleanupRows": [],
+        "cleanupVerified": {"clean": True},
+        "canary": {"disturbed": {}},
+    }
+    ci = [{"name": name, "bucket": "pass", "link": "l"} for rows in gate.CI_GATE_ROWS.values() for name, _ in rows]
+    ci = list({r["name"]: r for r in ci}.values())
+    return records, ci, deploy
+
+
+def _run_gate(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mutate: Any = None) -> int:
+    records, ci, deploy = _synthetic_records()
+    if mutate:
+        mutate(records, ci, deploy)
+    evidence = tmp_path / "evidence"
+    evidence.mkdir(exist_ok=True)
+    for lane, rec in records.items():
+        if lane != "journey":
+            (evidence / f"{lane}.json").write_text(json.dumps(rec), encoding="utf-8")
+    journey_path = tmp_path / "journey.json"
+    journey_path.write_text(json.dumps(records["journey"]), encoding="utf-8")
+    review_path = tmp_path / "review.json"
+    review_path.write_text(
+        json.dumps(
+            {
+                "verdict": "PASS",
+                "problems": [],
+                "ruledGaps": {gate.STANDING_NOT_RUN: "owner Dave supplies the account"},
+            }
+        ),
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(gate, "deployment_identity", lambda app: deploy)
+    monkeypatch.setattr(gate, "_ci_rollup", lambda pr: (ci, None))
+    return gate.main(
+        [
+            "--evidence",
+            str(evidence),
+            "--journey",
+            str(journey_path),
+            "--review",
+            str(review_path),
+            "--out",
+            str(tmp_path / "out" / "gate"),
+            "--pr",
+            "1",
+        ]
+    )
+
+
+def test_gate_green_records_the_amended_verdict(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    assert _run_gate(tmp_path, monkeypatch) == 0
+    doc = json.loads((tmp_path / "out" / "gate.json").read_text(encoding="utf-8"))
+    assert doc["verdict"] == gate.VERDICT_TEXT
+    assert doc["notRun"]["standing"] == [gate.STANDING_NOT_RUN]
+    assert doc["notRun"]["matrixComplete"] is False
+
+
+@pytest.mark.parametrize(
+    "name,mutate,expect",
+    [
+        (
+            "unruled notRun",
+            lambda rec, ci, dep: rec["auth"].update({"notRun": ["a gap nobody ruled"]}),
+            "nobody ruled",
+        ),
+        (
+            "failing row",
+            lambda rec, ci, dep: rec["auth"]["rows"].__setitem__(0, {"acceptance": "AUTH-U-01", "pass": False}),
+            "did not pass",
+        ),
+        (
+            "missing CI job",
+            lambda rec, ci, dep: ci.__setitem__(0, {"name": "backend", "bucket": "pending", "link": "l"}),
+            "backend",
+        ),
+        (
+            "outsider disclosure",
+            lambda rec, ci, dep: next(s for s in rec["journey"]["steps"] if s["step"] == "outsider")["observed"].update(
+                {"leaked": {"sale": 1}}
+            ),
+            "disclosure",
+        ),
+        (
+            "stale lane record",
+            lambda rec, ci, dep: rec["race"].update({"startedAt": "2025-12-31T00:00:00Z"}),
+            "predates",
+        ),
+        (
+            "missing ledger",
+            lambda rec, ci, dep: rec["journey"]["steps"].pop(),
+            "balances.ledger",
+        ),
+        (
+            "reversal class absent",
+            lambda rec, ci, dep: rec["race"]["rows"][0].update(
+                {"field": "other", "actor": "other", "expected": "other"}
+            ),
+            "reversal",
+        ),
+    ],
+)
+def test_gate_stops_on_broken_evidence(
+    name: str, mutate: Any, expect: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    assert _run_gate(tmp_path, monkeypatch, mutate) == 1
+    doc = json.loads((tmp_path / "out" / "gate.json").read_text(encoding="utf-8"))
+    assert doc["verdict"] == "STOPPED"
+    assert any(expect in p for p in doc["problems"]), (name, doc["problems"])
