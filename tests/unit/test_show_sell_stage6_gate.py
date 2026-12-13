@@ -198,7 +198,14 @@ def _synthetic_records() -> tuple[dict[str, dict[str, Any]], list[dict[str, Any]
                 "physicalAfter": 10,
                 "soldPossessionBefore": 2,
                 "soldPossessionAfter": 1,
-                "reversalMovements": [{"movementId": "r1", "movementType": "REVERSAL", "kernelPhysicalDelta": 1}],
+                "reversalMovements": [
+                    {
+                        "movementId": "r1",
+                        "movementType": "REVERSAL",
+                        "kernelPhysicalDelta": 1,
+                        "soldPossessionDelta": -1,
+                    }
+                ],
             }
         if lane == "auth":
             rows.append(
