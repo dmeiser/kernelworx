@@ -195,7 +195,7 @@ def deployment_identity(app_url: str) -> dict[str, Any]:
         "--limit",
         "1",
         "--json",
-        "databaseId,headSha,updatedAt,url",
+        "databaseId,headSha,updatedAt,url,event",
     ]
     try:
         done = subprocess.run(argv, capture_output=True, text=True, check=False, timeout=90)
@@ -210,12 +210,14 @@ def deployment_identity(app_url: str) -> dict[str, Any]:
     origin = (urlsplit(app_url).netloc or app_url).lower()
     if origin not in str(latest.get("url", "")).lower() and "dev" not in origin:
         return {"ok": False, "refused": f"the Deploy Dev run does not name {app_url}: {latest}"}
+    event = str(latest.get("event") or "")
     return {
         "ok": True,
         "runId": str(latest.get("databaseId") or ""),
         "headSha": str(latest.get("headSha") or ""),
         "deployedAt": str(latest.get("updatedAt") or ""),
         "url": str(latest.get("url") or ""),
+        "event": event,
     }
 
 
@@ -339,6 +341,7 @@ class Journey:
         self.keep = False
         self.run_manifest: dict[str, Any] = {}
         self.deployment: dict[str, Any] = {}
+        self.deployment_start: dict[str, Any] = {}
         self.app_url: str = ""
         self.unit_timezone = UNIT_TIMEZONE
         self.walk_start = time.monotonic()
@@ -3606,6 +3609,7 @@ class Journey:
             "dataId": self.plan["dataId"],
             "runManifest": self.run_manifest,
             "deployment": self.deployment,
+            "deploymentStart": self.deployment_start,
             "laneToken": self.plan["lane"],
             "steps": self.steps,
             "ids": self.manifest.as_dict(),
@@ -4299,6 +4303,9 @@ def run_journey(
     config = publish_environment(app_url)
     evidence.mkdir(parents=True, exist_ok=True)
     stamp = dt.datetime.now(dt.timezone.utc)
+    # Provenance is bound at both ends of the run: a newer Deploy Dev that publishes mid-walk
+    # would change `dev` under the walk, so the start stamp and the end stamp must agree.
+    deployment_start = deployment_identity(app_url)
     deployment = deployment_identity(app_url)
     run_manifest = bind_run_manifest(manifest or (evidence / "run-manifest.json"), app_url, deployment, config)
     # The manifest travels with the record it produced.  A journey.json that names a runId, a deployed
@@ -4319,6 +4326,7 @@ def run_journey(
     journey.keep = keep
     journey.run_manifest = run_manifest
     journey.deployment = deployment
+    journey.deployment_start = deployment_start
     journey.app_url = app_url
     print(f"[stage6] {json.dumps(config, sort_keys=True)} fixture keys loaded from file: {added}", flush=True)
     print(f"[stage6] run manifest: {json.dumps(run_manifest, sort_keys=True)}", flush=True)

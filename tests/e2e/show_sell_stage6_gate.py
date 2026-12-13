@@ -46,7 +46,7 @@ import re
 import subprocess
 import sys
 from pathlib import Path
-from typing import Any
+from typing import Any, Mapping
 from urllib.parse import urlsplit
 
 from tests.e2e.show_sell_stage6_journey import STEPS as JOURNEY_STEPS
@@ -341,6 +341,26 @@ def reconcile_credits(events: dict[str, dict[str, Any]]) -> tuple[dict[str, Any]
     return report, problems
 
 
+def _deploy_stable(start: Mapping[str, Any], end: Mapping[str, Any]) -> bool:
+    """A lane ran against one deployed revision throughout: the start and end Deploy Dev stamps agree.
+
+    A lane stamped only when its probes finish cannot see a newer deploy that published while it
+    ran and changed `dev` under the suite. Requiring the lane-start stamp to equal the lane-end
+    stamp (same run, same resolved head SHA, same finish time) refuses that masked revision change
+    instead of attributing the new build's behavior to the build the lane started against.
+    """
+    return bool(
+        start.get("ok")
+        and end.get("ok")
+        and start.get("runId")
+        and start.get("runId") == end.get("runId")
+        and start.get("headSha")
+        and start.get("headSha") == end.get("headSha")
+        and start.get("deployedAt")
+        and start.get("deployedAt") == end.get("deployedAt")
+    )
+
+
 def _reversal_balances(witness: Any, reversed_fulfillment_id: str) -> bool:
     """A winning reversal's readings reconcile to its movement rows, bound to product and fulfillment.
 
@@ -364,6 +384,20 @@ def _reversal_balances(witness: Any, reversed_fulfillment_id: str) -> bool:
     if any(str(m.get("productId")) != str(witness["productId"]) for m in moves):
         return False
     if any(str(m.get("fulfillmentId")) != reversed_fulfillment_id for m in moves):
+        return False
+    # Deltas must be explicit integers, never defaulted: a movement row with a missing (or null)
+    # kernelPhysicalDelta / soldPossessionDelta is not a measurement, and `or 0` / `_int(None) == 0`
+    # would let a zero-effect fake satisfy 0 == 0. Bools are not integers here either.
+    if (
+        any(not isinstance(witness.get(f), int) or isinstance(witness.get(f), bool) for f in required)
+        or any(
+            not isinstance(m.get("kernelPhysicalDelta"), int)
+            or isinstance(m.get("kernelPhysicalDelta"), bool)
+            or not isinstance(m.get("soldPossessionDelta"), int)
+            or isinstance(m.get("soldPossessionDelta"), bool)
+            for m in moves
+        )
+    ):
         return False
     try:
         qty = _int(witness.get("quantity"))
@@ -444,13 +478,23 @@ def main(argv: list[str] | None = None) -> int:
         problems.append(
             f"deploy: latest green Deploy Dev head {deploy.get('headSha')} is not the stage SHA {stage_sha}"
         )
+    elif stage_sha and str(deploy.get("event") or "") == "workflow_dispatch" and str(deploy.get("headSha") or "") != stage_sha:
+        # A manual dispatch deploys the resolved checkout, not necessarily the stage merge SHA.
+        # Dispatch evidence is accepted only when the run's resolved head IS the stage SHA.
+        problems.append(
+            f"deploy: manual-dispatch deploy evidence does not name the stage SHA "
+            f"(run {deploy.get('runId')} deployed {deploy.get('headSha')}, stage {stage_sha})"
+        )
     if journey_rec:
         if journey_rec.get("stopped"):
             problems.append(f"journey: stopped mid-walk ({journey_rec['stopped']})")
+        walk_start = journey_rec.get("deploymentStart") or {}
         if (
             not walk_deploy.get("ok")
             or walk_deploy.get("headSha") != stage_sha
             or walk_deploy.get("runId") != deploy.get("runId")
+            or not walk_start.get("ok")
+            or not _deploy_stable(walk_start, walk_deploy)
         ):
             problems.append("journey: its recorded deployment does not match the green Deploy Dev run under test")
         if manifest.get("manifestCommitSha") != stage_sha:
@@ -529,6 +573,7 @@ def main(argv: list[str] | None = None) -> int:
             lane_head = str(lane_deploy.get("headSha") or "")
             lane_run = str(lane_deploy.get("runId") or "")
             deploy_head = str(deploy.get("headSha") or "")
+            lane_start = rec.get("deploymentStart") or {}
             if (
                 not lane_deploy.get("ok")
                 or not lane_head
@@ -536,6 +581,8 @@ def main(argv: list[str] | None = None) -> int:
                 or not (lane_head.startswith(stage_sha) or stage_sha.startswith(lane_head))
                 or not lane_run
                 or lane_run != str(deploy.get("runId") or "")
+                or not lane_start.get("ok")
+                or not _deploy_stable(lane_start, lane_deploy)
             ):
                 problems.append(
                     f"{lane}: deployment identity ({lane_head or '<missing>'}, run {lane_run or '<missing>'}) "

@@ -2819,6 +2819,11 @@ def census(tokens: Mapping[str, str]) -> dict[str, Any]:
                 positions.append(f"{campaign_id}:position-read-error:{type(exc).__name__}")
     return {
         "alexUnits": sorted(str(row.get("displayName") or "") for row in units["myUnits"]["items"]),
+        "alexUnitIds": {
+            str(row.get("unitId") or ""): str(row.get("displayName") or "")
+            for row in units["myUnits"]["items"]
+            if row.get("unitId")
+        },
         "morganProfiles": sorted(str(row.get("profileId") or "") for row in profiles),
         "alexCampaigns": sorted(campaigns),
         "alexPositions": sorted(positions),
@@ -2850,7 +2855,7 @@ def deployment_identity(app_url: str) -> dict[str, Any]:
         "--limit",
         "1",
         "--json",
-        "databaseId,headSha,updatedAt,url",
+        "databaseId,headSha,updatedAt,url,event",
     ]
     try:
         done = subprocess.run(argv, capture_output=True, text=True, check=False, timeout=90)
@@ -2871,6 +2876,7 @@ def deployment_identity(app_url: str) -> dict[str, Any]:
         "headSha": str(latest.get("headSha") or ""),
         "deployedAt": str(latest.get("updatedAt") or ""),
         "url": str(latest.get("url") or ""),
+        "event": str(latest.get("event") or ""),
     }
 
 
@@ -2884,6 +2890,8 @@ def run_auth_lane(app: str, evidence: Path, keep: bool) -> dict[str, Any]:
     _TOKENS.update(tokens)
     api_key = api_key_from_bundle(app)
     started = dt.datetime.now(dt.timezone.utc).isoformat()
+    # Bound at both ends: a newer Deploy Dev publishing mid-lane must be visible, not stamped over.
+    deployment_start = deployment_identity(app)
     census_before = census(tokens)
     ctx: dict[str, Any] = {}
     try:
@@ -3574,6 +3582,7 @@ def run_auth_lane(app: str, evidence: Path, keep: bool) -> dict[str, Any]:
         "app": app,
         "startedAt": started,
         "deployment": deployment_identity(app),
+            "deploymentStart": deployment_start,
         "dataId": ctx["dataId"],
         "rows": rows,
         "notRun": list(RECORD_NOT_RUN_BASE) + ["the AUTH-P lane runs separately (--lane authp)"],
@@ -4297,6 +4306,8 @@ def run_authp_lane(app: str, evidence: Path, keep: bool) -> dict[str, Any]:
     tokens["taylor"] = api.sign_in(api_email, api_password, api.client_id(), api.region())
     _TOKENS.update(tokens)
     started = dt.datetime.now(dt.timezone.utc).isoformat()
+    # Bound at both ends: a newer Deploy Dev publishing mid-lane must be visible, not stamped over.
+    deployment_start = deployment_identity(app)
     census_before = census(tokens)
 
     def key_of(ctx: Mapping[str, Any], operation: str, step: str) -> str:
@@ -4345,6 +4356,7 @@ def run_authp_lane(app: str, evidence: Path, keep: bool) -> dict[str, Any]:
             "app": app,
             "startedAt": started,
             "deployment": deployment_identity(app),
+            "deploymentStart": deployment_start,
             "dataId": ctx["dataId"],
             "rows": rows,
             "notRun": [item for item in RECORD_NOT_RUN_BASE]
@@ -5449,6 +5461,8 @@ def run_race_lane(app: str, evidence: Path, keep: bool) -> dict[str, Any]:
     tokens = {persona: lane_sign_in(fixture) for persona, fixture in PERSONA_IDS.items()}
     _TOKENS.update(tokens)
     started = dt.datetime.now(dt.timezone.utc).isoformat()
+    # Bound at both ends: a newer Deploy Dev publishing mid-lane must be visible, not stamped over.
+    deployment_start = deployment_identity(app)
     census_before = census(tokens)
     ctx: dict[str, Any] = {"raceKeys": []}
 
@@ -5480,6 +5494,7 @@ def run_race_lane(app: str, evidence: Path, keep: bool) -> dict[str, Any]:
             "app": app,
             "startedAt": started,
             "deployment": deployment_identity(app),
+            "deploymentStart": deployment_start,
             "dataId": ctx["dataId"],
             "rows": rows,
             "scenarios": list(RACE_SCENARIOS),
@@ -5656,16 +5671,30 @@ def _race_probes(
         if str(row.get("reversalOfFulfillmentId") or "") == race_fulfillment_id
     ]
     positions_after_reversal = _positions(alex, unit_campaign)
-    reversal_movements = [
+    # Count EVERY reversal movement this attempt wrote on the campaign before filtering by
+    # product/fulfillment: a filter-then-count could pass on one clean row while a duplicate
+    # reversal for the same fulfillment (the failure R6 exists to catch) hides outside it.
+    new_reversal_movements = [
         dict(row)
         for row in api.gql(alex, stage2.STAGE_TWO_DOCUMENTS["inventoryMovements"], {"unitCampaignId": unit_campaign})[
             "inventoryMovements"
         ]["items"]
         if str(row.get("movementId")) not in movement_ids_before_reversal
         and str(row.get("movementType")) == "REVERSAL"
-        and str(row.get("productId")) == reversal_product
-        and str(row.get("fulfillmentId")) == race_fulfillment_id
     ]
+    reversal_movements = [
+        row
+        for row in new_reversal_movements
+        if str(row.get("productId")) == reversal_product and str(row.get("fulfillmentId")) == race_fulfillment_id
+    ]
+    assert all(isinstance(row.get("kernelPhysicalDelta"), int) for row in reversal_movements), (
+        "reversal movement missing explicit kernelPhysicalDelta: "
+        + ", ".join(str(row.get("movementId")) for row in reversal_movements)
+    )
+    assert all(isinstance(row.get("soldPossessionDelta"), int) for row in reversal_movements), (
+        "reversal movement missing explicit soldPossessionDelta: "
+        + ", ".join(str(row.get("movementId")) for row in reversal_movements)
+    )
     physical_before = int(positions_before_reversal[reversal_product]["kernelPhysicalQty"])
     physical_after = int(positions_after_reversal[reversal_product]["kernelPhysicalQty"])
     sold_before = int(positions_before_reversal[reversal_product]["soldInPossessionQty"])
@@ -5680,8 +5709,9 @@ def _race_probes(
         len(won_r6) == 1
         and len(reversal_rows) == 1
         and len(reversal_movements) == 1
+        and len(new_reversal_movements) == 1
         and physical_after - physical_before == 1
-        and sum(int(m.get("kernelPhysicalDelta") or 0) for m in reversal_movements) == 1,
+        and sum(int(m["kernelPhysicalDelta"]) for m in reversal_movements) == 1,
     )
     rows[-1]["balanceWitness"] = {
         "productId": reversal_product,
@@ -6564,6 +6594,8 @@ def run_idemp_lane(app: str, evidence: Path, keep: bool) -> dict[str, Any]:
     tokens = {persona: lane_sign_in(fixture) for persona, fixture in PERSONA_IDS.items()}
     _TOKENS.update(tokens)
     started = dt.datetime.now(dt.timezone.utc).isoformat()
+    # Bound at both ends: a newer Deploy Dev publishing mid-lane must be visible, not stamped over.
+    deployment_start = deployment_identity(app)
     census_before = census(tokens)
     ctx: dict[str, Any] = {"raceKeys": []}
 
@@ -6595,6 +6627,7 @@ def run_idemp_lane(app: str, evidence: Path, keep: bool) -> dict[str, Any]:
             "app": app,
             "startedAt": started,
             "deployment": deployment_identity(app),
+            "deploymentStart": deployment_start,
             "dataId": ctx["dataId"],
             "rows": rows,
             "notRun": [item for item in RECORD_NOT_RUN_BASE if "idempotency" not in item]
@@ -7102,6 +7135,8 @@ def run_limits_lane(app: str, evidence: Path, keep: bool) -> dict[str, Any]:
     tokens = {persona: lane_sign_in(fixture) for persona, fixture in PERSONA_IDS.items()}
     _TOKENS.update(tokens)
     started = dt.datetime.now(dt.timezone.utc).isoformat()
+    # Bound at both ends: a newer Deploy Dev publishing mid-lane must be visible, not stamped over.
+    deployment_start = deployment_identity(app)
     census_before = census(tokens)
     ctx: dict[str, Any] = {"raceKeys": []}
 
@@ -7142,6 +7177,7 @@ def run_limits_lane(app: str, evidence: Path, keep: bool) -> dict[str, Any]:
             "app": app,
             "startedAt": started,
             "deployment": deployment_identity(app),
+            "deploymentStart": deployment_start,
             "dataId": ctx["dataId"],
             "rows": rows,
             "scenarios": list(LIMITS_SCENARIOS),
@@ -9492,6 +9528,8 @@ def run_preflight_lane(app: str, evidence: Path, keep: bool) -> dict[str, Any]:
     tokens = {persona: lane_sign_in(fixture) for persona, fixture in PERSONA_IDS.items()}
     _TOKENS.update(tokens)
     started = dt.datetime.now(dt.timezone.utc).isoformat()
+    # Bound at both ends: a newer Deploy Dev publishing mid-lane must be visible, not stamped over.
+    deployment_start = deployment_identity(app)
     census_before = census(tokens)
     ctx: dict[str, Any] = {"raceKeys": []}
 
@@ -9523,6 +9561,7 @@ def run_preflight_lane(app: str, evidence: Path, keep: bool) -> dict[str, Any]:
             "app": app,
             "startedAt": started,
             "deployment": deployment_identity(app),
+            "deploymentStart": deployment_start,
             "dataId": ctx["dataId"],
             "rows": rows,
             "scenarios": list(PREFLIGHT_SCENARIOS),

@@ -243,7 +243,8 @@ def _synthetic_records() -> tuple[dict[str, dict[str, Any]], list[dict[str, Any]
         records[lane] = {
             "lane": lane,
             "app": "https://dev.kernelworx.app",
-            "deployment": {"ok": True, "runId": "1", "headSha": "sha1"},
+            "deployment": {"ok": True, "runId": "1", "headSha": "sha1", "deployedAt": "2026-01-01T00:00:00Z"},
+            "deploymentStart": {"ok": True, "runId": "1", "headSha": "sha1", "deployedAt": "2026-01-01T00:00:00Z"},
             "dataId": f"data-{lane}",
             "startedAt": "2026-01-01T01:00:00Z",
             "rows": rows,
@@ -265,7 +266,8 @@ def _synthetic_records() -> tuple[dict[str, dict[str, Any]], list[dict[str, Any]
         "app": "https://dev.kernelworx.app",
         "dataId": "data-journey",
         "t0": "2026-01-01T01:00:00Z",
-        "deployment": {"ok": True, "runId": "1", "headSha": "sha1"},
+        "deployment": {"ok": True, "runId": "1", "headSha": "sha1", "deployedAt": "2026-01-01T00:00:00Z"},
+        "deploymentStart": {"ok": True, "runId": "1", "headSha": "sha1", "deployedAt": "2026-01-01T00:00:00Z"},
         "runManifest": {"manifestCommitSha": "sha1"},
         "steps": journey_steps,
         "cleanupRows": [],
@@ -460,6 +462,33 @@ def test_gate_green_records_the_amended_verdict(tmp_path: Path, monkeypatch: pyt
             "witnessed balance restoration",
         ),
         (
+            "reversal movement with coerced zero delta",
+            lambda rec, ci, dep: rec["race"]["rows"][0]["balanceWitness"]["reversalMovements"][0].pop(
+                "soldPossessionDelta"
+            ),
+            "witnessed balance restoration",
+        ),
+        (
+            "extra reversal movement",
+            lambda rec, ci, dep: rec["race"]["rows"][0]["balanceWitness"]["reversalMovements"].append(
+                {
+                    "movementType": "REVERSAL",
+                    "productId": "P1",
+                    "fulfillmentId": "11111111-2222-3333-4444-555555555555",
+                    "kernelPhysicalDelta": 1,
+                    "soldPossessionDelta": -1,
+                }
+            ),
+            "witnessed balance restoration",
+        ),
+        (
+            "deployed build changed mid-lane",
+            lambda rec, ci, dep: rec["limits"].update(
+                {"deploymentStart": {"ok": True, "runId": "2", "headSha": "sha2", "deployedAt": "2026-01-02T00:00:00Z"}}
+            ),
+            "deployment identity",
+        ),
+        (
             "empty credit ledger",
             lambda rec, ci, dep: rec["journey"]["steps"][-2]["observed"].update({"events": {}}),
             "no event ledger",
@@ -478,6 +507,10 @@ def test_gate_stops_on_broken_evidence(
 def _lane_census(unit_name: str, unit_id: str, campaign_id: str, quantity: int = 1) -> dict[str, Any]:
     return {
         "alexUnits": ["Pack 1410 - QaCity, QA", unit_name],
+        "alexUnitIds": {
+            "standing-unit": "Pack 1410 - QaCity, QA",
+            unit_id: unit_name,
+        },
         "morganProfiles": ["PROFILE#s1"],
         "alexCampaigns": ["standing-unit/standing-camp:2026:True", f"{unit_id}/{campaign_id}:2026:True"],
         "alexPositions": [
@@ -495,6 +528,31 @@ def test_gate_allows_another_lanes_temporary_unit_churn(tmp_path: Path, monkeypa
     assert _run_gate(tmp_path, monkeypatch, mutate) == 0
     doc = json.loads((tmp_path / "out" / "gate.json").read_text(encoding="utf-8"))
     assert doc["verdict"] == gate.VERDICT_TEXT
+
+
+def test_gate_stops_when_a_standing_campaign_is_lost_beneath_temporary_churn(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def mutate(rec: dict[str, Any], ci: Any, dep: Any) -> None:
+        rec["authp"]["censusBefore"] = {
+            "alexUnits": ["Pack 1410 - QaCity, QA", "Stage 6 security w190sec-1-aaa"],
+            "alexUnitIds": {"standing-unit": "Pack 1410 - QaCity, QA", "unit-a": "Stage 6 security w190sec-1-aaa"},
+            "morganProfiles": ["PROFILE#s1"],
+            "alexCampaigns": ["standing-unit/standing-camp:2026:True", "unit-a/camp-a:2026:True"],
+            "alexPositions": ["standing-camp/PRODUCT#p1:k1:s0:c0:a0:u1", "camp-a/PRODUCT#p1:k1:s0:c0:a0:u1"],
+        }
+        rec["authp"]["censusAfter"] = {
+            "alexUnits": ["Pack 1410 - QaCity, QA", "Stage 6 security w190sec-2-bbb"],
+            "alexUnitIds": {"standing-unit": "Pack 1410 - QaCity, QA", "unit-b": "Stage 6 security w190sec-2-bbb"},
+            "morganProfiles": ["PROFILE#s1"],
+            "alexCampaigns": ["unit-b/camp-b:2026:True"],
+            "alexPositions": ["camp-b/PRODUCT#p1:k1:s0:c0:a0:u1"],
+        }
+
+    assert _run_gate(tmp_path, monkeypatch, mutate) == 1
+    doc = json.loads((tmp_path / "out" / "gate.json").read_text(encoding="utf-8"))
+    assert doc["verdict"] == "STOPPED"
+    assert any("campaign rows moved" in p for p in doc["problems"])
 
 
 def test_gate_stops_on_standing_unit_position_disturbance(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
