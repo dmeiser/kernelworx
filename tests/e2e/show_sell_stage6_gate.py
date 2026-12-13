@@ -347,15 +347,21 @@ def _deploy_stable(start: Mapping[str, Any], end: Mapping[str, Any]) -> bool:
     A lane stamped only when its probes finish cannot see a newer deploy that published while it
     ran and changed `dev` under the suite. Requiring the lane-start stamp to equal the lane-end
     stamp (same run, same resolved head SHA, same finish time) refuses that masked revision change
-    instead of attributing the new build's behavior to the build the lane started against.
+    instead of attributing the new build's behavior to the build the lane started against. An
+    intervening Deploy Dev run (any status) at either stamp also fails: a pending or red run that
+    published before smoke finished could have served later suite steps.
     """
     return bool(
         start.get("ok")
         and end.get("ok")
+        and not start.get("intervening")
+        and not end.get("intervening")
         and start.get("runId")
         and start.get("runId") == end.get("runId")
         and start.get("headSha")
         and start.get("headSha") == end.get("headSha")
+        and start.get("resolvedSha")
+        and start.get("resolvedSha") == end.get("resolvedSha")
         and start.get("deployedAt")
         and start.get("deployedAt") == end.get("deployedAt")
     )
@@ -472,18 +478,27 @@ def main(argv: list[str] | None = None) -> int:
     if not deploy.get("ok"):
         problems.append(f"deploy: no green Deploy Dev evidence for {args.app}: {deploy.get('refused')}")
     elif stage_sha and not (
-        str(deploy.get("headSha") or "")
-        and (str(deploy.get("headSha")).startswith(stage_sha) or stage_sha.startswith(str(deploy.get("headSha"))))
+        str(deploy.get("resolvedSha") or deploy.get("headSha") or "")
+        and (
+            str(deploy.get("resolvedSha") or deploy.get("headSha") or "").startswith(stage_sha)
+            or stage_sha.startswith(str(deploy.get("resolvedSha") or deploy.get("headSha") or ""))
+        )
     ):
         problems.append(
             f"deploy: latest green Deploy Dev head {deploy.get('headSha')} is not the stage SHA {stage_sha}"
         )
-    elif stage_sha and str(deploy.get("event") or "") == "workflow_dispatch" and str(deploy.get("headSha") or "") != stage_sha:
-        # A manual dispatch deploys the resolved checkout, not necessarily the stage merge SHA.
-        # Dispatch evidence is accepted only when the run's resolved head IS the stage SHA.
+    if deploy.get("intervening"):
+        problems.append(
+            "deploy: a newer Deploy Dev run intervened after the green deploy "
+            f"({', '.join(str(r.get('runId')) + ':' + str(r.get('status')) for r in deploy['intervening'])})"
+        )
+    elif stage_sha and str(deploy.get("event") or "") == "workflow_dispatch" and str(deploy.get("resolvedSha") or "") != stage_sha:
+        # A manual dispatch deploys the independently resolved checkout (`resolve-ref`), so the
+        # workflow's headSha must not name what served. Dispatch evidence is accepted only when
+        # the GitHub dev deployment's resolved SHA IS the stage SHA.
         problems.append(
             f"deploy: manual-dispatch deploy evidence does not name the stage SHA "
-            f"(run {deploy.get('runId')} deployed {deploy.get('headSha')}, stage {stage_sha})"
+            f"(run {deploy.get('runId')} resolved {deploy.get('resolvedSha')}, stage {stage_sha})"
         )
     if journey_rec:
         if journey_rec.get("stopped"):
@@ -491,7 +506,7 @@ def main(argv: list[str] | None = None) -> int:
         walk_start = journey_rec.get("deploymentStart") or {}
         if (
             not walk_deploy.get("ok")
-            or walk_deploy.get("headSha") != stage_sha
+            or (walk_deploy.get("resolvedSha") or walk_deploy.get("headSha")) != stage_sha
             or walk_deploy.get("runId") != deploy.get("runId")
             or not walk_start.get("ok")
             or not _deploy_stable(walk_start, walk_deploy)
@@ -570,7 +585,7 @@ def main(argv: list[str] | None = None) -> int:
             problems.append(f"{lane}: ran against {recorded_app!r}, not {args.app!r}")
         if lane != "journey":
             lane_deploy = rec.get("deployment") or {}
-            lane_head = str(lane_deploy.get("headSha") or "")
+            lane_head = str(lane_deploy.get("resolvedSha") or lane_deploy.get("headSha") or "")
             lane_run = str(lane_deploy.get("runId") or "")
             deploy_head = str(deploy.get("headSha") or "")
             lane_start = rec.get("deploymentStart") or {}

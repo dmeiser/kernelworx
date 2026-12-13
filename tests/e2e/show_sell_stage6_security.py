@@ -57,7 +57,6 @@ import hashlib
 import json
 import os
 import re
-import subprocess
 import sys
 import threading
 import time
@@ -66,7 +65,6 @@ import urllib.error
 import urllib.request
 from pathlib import Path
 from typing import Any, Callable, Mapping, Sequence
-from urllib.parse import urlsplit
 
 from tests.e2e.show_sell_stage3_lane import (
     SETUP_DOCUMENTS,
@@ -81,6 +79,7 @@ from tests.e2e.show_sell_stage6_run_manifest import capture_deployed_app_config
 from tests.e2e.utils import show_sell_graphql as api
 from tests.e2e.utils import show_sell_stage2_support as stage2
 from tests.e2e.utils import show_sell_stage3_support as stage3
+from tests.e2e.utils import show_sell_stage6_deploy as deploy_support
 from tests.e2e.utils.show_sell_stage6_canary import census_differences
 
 __all__ = ["main", "run_auth_lane"]
@@ -2838,46 +2837,11 @@ def census(tokens: Mapping[str, str]) -> dict[str, Any]:
 def deployment_identity(app_url: str) -> dict[str, Any]:
     """Which commit the deployment under the lane was built from, and which run put it there.
 
-    Mirrors the journey's helper: a lane record without the deployed SHA and the ``Deploy Dev`` run
-    that published it proves only that some app answered, and the gate cannot tell a run against the
-    code under review from a run against whatever dev happened to be serving.
+    Thin delegation to :mod:`tests.e2e.utils.show_sell_stage6_deploy`: the release verdict needs
+    every ``Deploy Dev`` run (any status), the runs that intervened after the deployed one, and
+    the resolved checkout SHA behind a manual dispatch.
     """
-    argv = [
-        "gh",
-        "run",
-        "list",
-        "--workflow",
-        "Deploy Dev",
-        "--branch",
-        "dev",
-        "--status",
-        "success",
-        "--limit",
-        "1",
-        "--json",
-        "databaseId,headSha,updatedAt,url,event",
-    ]
-    try:
-        done = subprocess.run(argv, capture_output=True, text=True, check=False, timeout=90)
-    except Exception as exc:  # noqa: BLE001 - the identity is recorded, and its absence is recorded too
-        return {"ok": False, "refused": f"{type(exc).__name__}: {exc}"}
-    if done.returncode != 0:
-        return {"ok": False, "refused": (done.stderr or done.stdout).strip()[:400]}
-    try:
-        latest = (json.loads(done.stdout) or [{}])[0]
-    except Exception as exc:  # noqa: BLE001
-        return {"ok": False, "refused": f"unreadable gh output: {exc}: {done.stdout[:200]}"}
-    origin = (urlsplit(app_url).netloc or app_url).lower()
-    if origin not in str(latest.get("url", "")).lower() and "dev" not in origin:
-        return {"ok": False, "refused": f"the Deploy Dev run does not name {app_url}: {latest}"}
-    return {
-        "ok": True,
-        "runId": str(latest.get("databaseId") or ""),
-        "headSha": str(latest.get("headSha") or ""),
-        "deployedAt": str(latest.get("updatedAt") or ""),
-        "url": str(latest.get("url") or ""),
-        "event": str(latest.get("event") or ""),
-    }
+    return deploy_support.deployment_identity(app_url)
 
 
 def run_auth_lane(app: str, evidence: Path, keep: bool) -> dict[str, Any]:

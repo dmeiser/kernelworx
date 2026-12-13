@@ -35,13 +35,11 @@ import os
 import re
 import secrets
 import shutil
-import subprocess
 import sys
 import time
 from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
 from typing import Any
-from urllib.parse import urlsplit
 from zoneinfo import ZoneInfo
 
 from playwright.sync_api import Browser, BrowserContext, Page, sync_playwright
@@ -56,6 +54,7 @@ from tests.e2e.show_sell_stage6_run_manifest import capture_deployed_app_config
 from tests.e2e.utils import show_sell_graphql as api
 from tests.e2e.utils import show_sell_stage2_support as stage2
 from tests.e2e.utils import show_sell_stage3_support as stage3
+from tests.e2e.utils import show_sell_stage6_deploy as deploy_support
 from tests.e2e.utils import show_sell_stage6_slice as slice6
 from tests.e2e.utils.auth import login
 
@@ -178,47 +177,11 @@ def publish_environment(app_url: str) -> dict[str, str]:
 def deployment_identity(app_url: str) -> dict[str, Any]:
     """Which commit the deployment under the walk was built from, and which run put it there.
 
-    An acceptance run proves something about a tree.  Without the deployed SHA and the ``Deploy Dev``
-    run that published it, the record says only that some app answered, and a review cannot tell a
-    run against the code under review from a run against whatever dev happened to be serving.
+    Thin delegation to :mod:`tests.e2e.utils.show_sell_stage6_deploy`, which sees every
+    ``Deploy Dev`` run (any status), reports runs that intervened after the deployed one, and
+    resolves the checkout a manual dispatch actually deployed.
     """
-    argv = [
-        "gh",
-        "run",
-        "list",
-        "--workflow",
-        "Deploy Dev",
-        "--branch",
-        "dev",
-        "--status",
-        "success",
-        "--limit",
-        "1",
-        "--json",
-        "databaseId,headSha,updatedAt,url,event",
-    ]
-    try:
-        done = subprocess.run(argv, capture_output=True, text=True, check=False, timeout=90)
-    except Exception as exc:  # noqa: BLE001 - the identity is recorded, and its absence is recorded too
-        return {"ok": False, "refused": f"{type(exc).__name__}: {exc}"}
-    if done.returncode != 0:
-        return {"ok": False, "refused": (done.stderr or done.stdout).strip()[:400]}
-    try:
-        latest = (json.loads(done.stdout) or [{}])[0]
-    except Exception as exc:  # noqa: BLE001
-        return {"ok": False, "refused": f"unreadable gh output: {exc}: {done.stdout[:200]}"}
-    origin = (urlsplit(app_url).netloc or app_url).lower()
-    if origin not in str(latest.get("url", "")).lower() and "dev" not in origin:
-        return {"ok": False, "refused": f"the Deploy Dev run does not name {app_url}: {latest}"}
-    event = str(latest.get("event") or "")
-    return {
-        "ok": True,
-        "runId": str(latest.get("databaseId") or ""),
-        "headSha": str(latest.get("headSha") or ""),
-        "deployedAt": str(latest.get("updatedAt") or ""),
-        "url": str(latest.get("url") or ""),
-        "event": event,
-    }
+    return deploy_support.deployment_identity(app_url)
 
 
 # ---------------------------------------------------------------------------
@@ -3595,6 +3558,9 @@ class Journey:
                 "sweepFindings": {"verdict": stage2.CLEANUP_FAILED, "reason": "the teardown itself raised"},
                 "canary": {},
             }
+        # The end stamp is taken AFTER the walk: a newer Deploy Dev that published mid-walk
+        # must change this stamp rather than hide behind a start stamp taken minutes earlier.
+        self.deployment = deployment_identity(self.app_url)
         try:
             verification = self._verify_cleanup()
         except Exception as exc:  # noqa: BLE001 - the record is written so the failure can be read
@@ -4306,8 +4272,9 @@ def run_journey(
     # Provenance is bound at both ends of the run: a newer Deploy Dev that publishes mid-walk
     # would change `dev` under the walk, so the start stamp and the end stamp must agree.
     deployment_start = deployment_identity(app_url)
-    deployment = deployment_identity(app_url)
-    run_manifest = bind_run_manifest(manifest or (evidence / "run-manifest.json"), app_url, deployment, config)
+    # The END stamp is taken by _finish() after the walk, never here: two stamps read back-to-back
+    # before the first step prove nothing about what served the middle of the run.
+    run_manifest = bind_run_manifest(manifest or (evidence / "run-manifest.json"), app_url, deployment_start, config)
     # The manifest travels with the record it produced.  A journey.json that names a runId, a deployed
     # SHA and env files, with none of those documents attached, asks the reader to trust a description.
     manifest_source = Path(run_manifest["path"])
@@ -4325,12 +4292,12 @@ def run_journey(
     journey = Journey(clock, evidence)
     journey.keep = keep
     journey.run_manifest = run_manifest
-    journey.deployment = deployment
+    journey.deployment = {}  # stamped by _finish() after the walk
     journey.deployment_start = deployment_start
     journey.app_url = app_url
     print(f"[stage6] {json.dumps(config, sort_keys=True)} fixture keys loaded from file: {added}", flush=True)
     print(f"[stage6] run manifest: {json.dumps(run_manifest, sort_keys=True)}", flush=True)
-    print(f"[stage6] deployment: {json.dumps(deployment, sort_keys=True)}", flush=True)
+    print(f"[stage6] deployment: {json.dumps(deployment_start, sort_keys=True)}", flush=True)
     with sync_playwright() as driver:
         browser: Browser = driver.chromium.launch(headless=True)
         journey.sessions = Sessions(browser, evidence)

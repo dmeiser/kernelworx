@@ -29,36 +29,23 @@ def _as_ids(census: Mapping[str, Any]) -> dict[str, str]:
     return {str(k): str(v) for k, v in value.items()}
 
 
-def _name_keyed_differences(before: Mapping[str, Any], after: Mapping[str, Any]) -> list[str]:
-    """Legacy (pre-``alexUnitIds``) records: compare standing names and their campaign owners."""
+def _legacy_strict_differences(before: Mapping[str, Any], after: Mapping[str, Any]) -> list[str]:
+    """A snapshot without ``alexUnitIds`` cannot tell a temporary Unit from a standing one.
+
+    Identity is the only thing that separates another lane's temporary Unit lifecycle from a
+    standing Unit losing a campaign, so a pre-identity snapshot gets no exemption at all: every
+    difference is a disturbance. A record that wants churn tolerated must carry the id maps.
+    """
     problems: list[str] = []
     if _as_list(before, "morganProfiles") != _as_list(after, "morganProfiles"):
         problems.append("the standing Scout profile census moved")
-    b_units, a_units = set(_as_list(before, "alexUnits")), set(_as_list(after, "alexUnits"))
-    removed = {u for u in (b_units - a_units) if TEMPORARY_UNIT.match(u)}
-    added = {u for u in (a_units - b_units) if TEMPORARY_UNIT.match(u)}
-    for unit in sorted((b_units ^ a_units) - removed - added):
-        problems.append(f"standing Unit {unit!r} appeared or disappeared")
-    b_camp, a_camp = set(_as_list(before, "alexCampaigns")), set(_as_list(after, "alexCampaigns"))
-    removed_units_of_camp = {_campaign_owner(e) for e in (b_camp - a_camp)}
-    added_units_of_camp = {_campaign_owner(e) for e in (a_camp - b_camp)}
-    b_owner_ids = {_campaign_owner(e) for e in b_camp}
-    a_owner_ids = {_campaign_owner(e) for e in a_camp}
-    if (
-        len(removed_units_of_camp) > len(removed)
-        or removed_units_of_camp - (b_owner_ids - a_owner_ids)
-        or len(added_units_of_camp) > len(added)
-        or added_units_of_camp - (a_owner_ids - b_owner_ids)
+    for key, label in (
+        ("alexUnits", "a Unit appeared or disappeared"),
+        ("alexCampaigns", "a campaign row moved"),
+        ("alexPositions", "an inventory position moved"),
     ):
-        problems.append("a standing Unit's campaign rows moved")
-    b_pos, a_pos = set(_as_list(before, "alexPositions")), set(_as_list(after, "alexPositions"))
-    b_camp_ids = {_campaign_id(e) for e in b_camp}
-    a_camp_ids = {_campaign_id(e) for e in a_camp}
-    if (
-        not {_position_campaign(e) for e in (b_pos - a_pos)} <= (b_camp_ids - a_camp_ids)
-        or not {_position_campaign(e) for e in (a_pos - b_pos)} <= (a_camp_ids - b_camp_ids)
-    ):
-        problems.append("a standing campaign's inventory positions moved")
+        if set(_as_list(before, key)) != set(_as_list(after, key)):
+            problems.append(f"{label} in a census without unitId keying ({key})")
     return problems
 
 
@@ -75,11 +62,11 @@ def census_differences(before: Mapping[str, Any] | None, after: Mapping[str, Any
     if "alexUnits" not in before and "alexUnits" not in after:
         return [] if before == after else ["the canary census moved"]
     b_ids, a_ids = _as_ids(before), _as_ids(after)
+    if not b_ids or not a_ids:
+        return _legacy_strict_differences(before, after)
     problems: list[str] = []
     if _as_list(before, "morganProfiles") != _as_list(after, "morganProfiles"):
         problems.append("the standing Scout profile census moved")
-    if not b_ids or not a_ids:
-        return problems + _name_keyed_differences(before, after)
     removed_temp = {uid for uid, name in b_ids.items() if uid not in a_ids and TEMPORARY_UNIT.match(name)}
     added_temp = {uid for uid, name in a_ids.items() if uid not in b_ids and TEMPORARY_UNIT.match(name)}
     for uid in sorted(b_ids.keys() - a_ids.keys()):

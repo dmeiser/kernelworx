@@ -172,7 +172,15 @@ def test_reconcile_credits_checks_the_exact_cent_pool() -> None:
 
 
 def _synthetic_records() -> tuple[dict[str, dict[str, Any]], list[dict[str, Any]], dict[str, Any]]:
-    deploy = {"ok": True, "runId": "1", "headSha": "sha1", "deployedAt": "2026-01-01T00:00:00Z", "url": "u"}
+    deploy = {
+        "ok": True,
+        "runId": "1",
+        "headSha": "sha1",
+        "resolvedSha": "sha1",
+        "deployedAt": "2026-01-01T00:00:00Z",
+        "url": "u",
+        "intervening": [],
+    }
     records: dict[str, dict[str, Any]] = {}
     for lane, prefix, count in (
         ("auth", "AUTH-U-", 40),
@@ -243,8 +251,22 @@ def _synthetic_records() -> tuple[dict[str, dict[str, Any]], list[dict[str, Any]
         records[lane] = {
             "lane": lane,
             "app": "https://dev.kernelworx.app",
-            "deployment": {"ok": True, "runId": "1", "headSha": "sha1", "deployedAt": "2026-01-01T00:00:00Z"},
-            "deploymentStart": {"ok": True, "runId": "1", "headSha": "sha1", "deployedAt": "2026-01-01T00:00:00Z"},
+            "deployment": {
+                "ok": True,
+                "runId": "1",
+                "headSha": "sha1",
+                "resolvedSha": "sha1",
+                "deployedAt": "2026-01-01T00:00:00Z",
+                "intervening": [],
+            },
+            "deploymentStart": {
+                "ok": True,
+                "runId": "1",
+                "headSha": "sha1",
+                "resolvedSha": "sha1",
+                "deployedAt": "2026-01-01T00:00:00Z",
+                "intervening": [],
+            },
             "dataId": f"data-{lane}",
             "startedAt": "2026-01-01T01:00:00Z",
             "rows": rows,
@@ -266,8 +288,22 @@ def _synthetic_records() -> tuple[dict[str, dict[str, Any]], list[dict[str, Any]
         "app": "https://dev.kernelworx.app",
         "dataId": "data-journey",
         "t0": "2026-01-01T01:00:00Z",
-        "deployment": {"ok": True, "runId": "1", "headSha": "sha1", "deployedAt": "2026-01-01T00:00:00Z"},
-        "deploymentStart": {"ok": True, "runId": "1", "headSha": "sha1", "deployedAt": "2026-01-01T00:00:00Z"},
+        "deployment": {
+            "ok": True,
+            "runId": "1",
+            "headSha": "sha1",
+            "resolvedSha": "sha1",
+            "deployedAt": "2026-01-01T00:00:00Z",
+            "intervening": [],
+        },
+        "deploymentStart": {
+            "ok": True,
+            "runId": "1",
+            "headSha": "sha1",
+            "resolvedSha": "sha1",
+            "deployedAt": "2026-01-01T00:00:00Z",
+            "intervening": [],
+        },
         "runManifest": {"manifestCommitSha": "sha1"},
         "steps": journey_steps,
         "cleanupRows": [],
@@ -484,7 +520,23 @@ def test_gate_green_records_the_amended_verdict(tmp_path: Path, monkeypatch: pyt
         (
             "deployed build changed mid-lane",
             lambda rec, ci, dep: rec["limits"].update(
-                {"deploymentStart": {"ok": True, "runId": "2", "headSha": "sha2", "deployedAt": "2026-01-02T00:00:00Z"}}
+                {
+                    "deploymentStart": {
+                        "ok": True,
+                        "runId": "2",
+                        "headSha": "sha2",
+                        "resolvedSha": "sha2",
+                        "deployedAt": "2026-01-02T00:00:00Z",
+                        "intervening": [],
+                    }
+                }
+            ),
+            "deployment identity",
+        ),
+        (
+            "pending deploy intervened mid-lane",
+            lambda rec, ci, dep: rec["limits"]["deployment"].update(
+                {"intervening": [{"runId": "3", "headSha": "sha3", "event": "push", "status": "in_progress", "conclusion": "", "createdAt": "2026-01-01T00:30:00Z"}]}
             ),
             "deployment identity",
         ),
@@ -565,6 +617,29 @@ def test_gate_stops_on_standing_unit_position_disturbance(tmp_path: Path, monkey
     assert _run_gate(tmp_path, monkeypatch, mutate) == 1
     doc = json.loads((tmp_path / "out" / "gate.json").read_text(encoding="utf-8"))
     assert any("inventory positions moved" in p for p in doc["problems"])
+
+
+def test_gate_stops_on_legacy_census_without_unit_ids(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A snapshot without alexUnitIds gets no churn exemption (the reproduced legacy case)."""
+
+    def mutate(rec: dict[str, Any], ci: Any, dep: Any) -> None:
+        rec["authp"]["censusBefore"] = {
+            "alexUnits": ["Pack 1410 - QaCity, QA", "Stage 6 security w190sec-1-aaa"],
+            "morganProfiles": ["PROFILE#s1"],
+            "alexCampaigns": ["standing-unit/standing-camp:2026:True", "unit-a/camp-a:2026:True"],
+            "alexPositions": ["standing-camp/PRODUCT#p1:k1:s0:c0:a0:u1", "camp-a/PRODUCT#p1:k1:s0:c0:a0:u1"],
+        }
+        rec["authp"]["censusAfter"] = {
+            "alexUnits": ["Pack 1410 - QaCity, QA", "Stage 6 security w190sec-2-bbb"],
+            "morganProfiles": ["PROFILE#s1"],
+            "alexCampaigns": ["unit-b/camp-b:2026:True"],
+            "alexPositions": ["camp-b/PRODUCT#p1:k1:s0:c0:a0:u1"],
+        }
+
+    assert _run_gate(tmp_path, monkeypatch, mutate) == 1
+    doc = json.loads((tmp_path / "out" / "gate.json").read_text(encoding="utf-8"))
+    assert doc["verdict"] == "STOPPED"
+    assert any("without unitId keying" in p for p in doc["problems"])
 
 
 def test_ci_rollup_reports_unreadable_gh_output(monkeypatch: pytest.MonkeyPatch) -> None:
