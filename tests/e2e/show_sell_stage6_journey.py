@@ -3600,6 +3600,7 @@ class Journey:
             "scenarioId": self.clock.scenario_id,
             "laneId": self.clock.lane_id,
             "attemptId": self.clock.attempt_id,
+            "app": getattr(self, "app_url", ""),
             "t0": self.clock.t0.isoformat(),
             "dataId": self.plan["dataId"],
             "runManifest": self.run_manifest,
@@ -4317,6 +4318,7 @@ def run_journey(
     journey.keep = keep
     journey.run_manifest = run_manifest
     journey.deployment = deployment
+    journey.app_url = app_url
     print(f"[stage6] {json.dumps(config, sort_keys=True)} fixture keys loaded from file: {added}", flush=True)
     print(f"[stage6] run manifest: {json.dumps(run_manifest, sort_keys=True)}", flush=True)
     print(f"[stage6] deployment: {json.dumps(deployment, sort_keys=True)}", flush=True)

@@ -46,6 +46,7 @@ import subprocess
 import sys
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlsplit
 
 from tests.e2e.show_sell_stage6_journey import STEPS as JOURNEY_STEPS
 from tests.e2e.show_sell_stage6_journey import deployment_identity
@@ -349,7 +350,7 @@ def _reversal_balances(witness: Any) -> bool:
             and _int(witness.get("physicalAfter")) - _int(witness.get("physicalBefore")) == qty
             and _int(witness.get("soldPossessionBefore")) - _int(witness.get("soldPossessionAfter")) == qty
         )
-    except (TypeError, ValueError):
+    except TypeError, ValueError:
         return False
 
 
@@ -435,7 +436,9 @@ def main(argv: list[str] | None = None) -> int:
     reviewed_lanes = review.get("laneRecords") or {}
     for lane, rec in records.items():
         if reviewed_lanes.get(lane, {}).get("dataId") != rec.get("dataId"):
-            problems.append(f"review: the review covered a different {lane} attempt ({reviewed_lanes.get(lane, {}).get('dataId')})")
+            problems.append(
+                f"review: the review covered a different {lane} attempt ({reviewed_lanes.get(lane, {}).get('dataId')})"
+            )
     ruled = review.get("ruledGaps") or {}
     if STANDING_NOT_RUN not in ruled:
         problems.append("review: ruledGaps does not carry the attributed AUTH-U-03 row")
@@ -479,9 +482,15 @@ def main(argv: list[str] | None = None) -> int:
     for lane, rec in records.items():
         started = str(rec.get("startedAt") or rec.get("t0") or "")
         if not started or not deployed_at or started < deployed_at:
-            problems.append(f"{lane}: startedAt {started or '<missing>'} does not follow the deploy {deployed_at or '<missing>'}")
-        if rec.get("app") != args.app:
-            problems.append(f"{lane}: ran against {rec.get('app')!r}, not {args.app!r}")
+            problems.append(
+                f"{lane}: startedAt {started or '<missing>'} does not follow the deploy {deployed_at or '<missing>'}"
+            )
+        smoke_url = str(((rec.get("runManifest") or {}).get("smoke") or {}).get("app", {}).get("url") or "")
+        recorded_app = rec.get("app") or (
+            urlsplit(smoke_url)._replace(path="", query="", fragment="").geturl().rstrip("/") if smoke_url else None
+        )
+        if recorded_app != args.app:
+            problems.append(f"{lane}: ran against {recorded_app!r}, not {args.app!r}")
         if lane == "journey":
             failed = [r for r in rec.get("cleanupRows") or [] if str(r.get("result")) == "failed"]
             if failed:
