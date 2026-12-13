@@ -4357,13 +4357,14 @@ def run_journey(
                     if journey_file.is_file():
                         try:
                             persisted = json.loads(journey_file.read_text(encoding="utf-8"))
-                        except (OSError, json.JSONDecodeError) as exc:
-                            print(f"[stage6] the failure record could not be re-read: {exc}", file=sys.stderr)
-                        else:
                             persisted["steps"] = journey.steps
                             journey_file.write_text(
                                 json.dumps(persisted, indent=2, sort_keys=True, default=str), encoding="utf-8"
                             )
+                        except (OSError, json.JSONDecodeError) as exc:
+                            # The walk's own exception is the finding; losing it to a secondary
+                            # evidence-write error would replace the diagnostic the record exists for.
+                            print(f"[stage6] the failure record could not be rewritten: {exc}", file=sys.stderr)
     return record
 
 

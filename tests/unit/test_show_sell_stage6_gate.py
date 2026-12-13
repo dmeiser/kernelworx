@@ -185,7 +185,11 @@ def _synthetic_records() -> tuple[dict[str, dict[str, Any]], list[dict[str, Any]
         rows = [
             {
                 "acceptance": f"{prefix}01",
-                "field": "reverseIndividualOrderFulfillment" if lane == "race" else "probe",
+                "field": (
+                    "reverseIndividualOrderFulfillment x2 (fulfillment 11111111-2222-3333-4444-555555555555)"
+                    if lane == "race"
+                    else "probe"
+                ),
                 "actor": "reversal" if lane == "race" else "x",
                 "pass": True,
             }
@@ -202,6 +206,8 @@ def _synthetic_records() -> tuple[dict[str, dict[str, Any]], list[dict[str, Any]
                     {
                         "movementId": "r1",
                         "movementType": "REVERSAL",
+                        "productId": "P1",
+                        "fulfillmentId": "11111111-2222-3333-4444-555555555555",
                         "kernelPhysicalDelta": 1,
                         "soldPossessionDelta": -1,
                     }
@@ -215,7 +221,11 @@ def _synthetic_records() -> tuple[dict[str, dict[str, Any]], list[dict[str, Any]
                     "actor": "alex",
                     "expected": "answer",
                     "pass": True,
-                    "qrWitness": {"s3Key": "payment-qr-codes/u/p.png", "statusAfterDelete": 404, "absentVerified": True},
+                    "qrWitness": {
+                        "s3Key": "payment-qr-codes/u/p.png",
+                        "statusAfterDelete": 404,
+                        "absentVerified": True,
+                    },
                 }
             )
         rows.append(
@@ -233,6 +243,7 @@ def _synthetic_records() -> tuple[dict[str, dict[str, Any]], list[dict[str, Any]
         records[lane] = {
             "lane": lane,
             "app": "https://dev.kernelworx.app",
+            "deployment": {"ok": True, "runId": "1", "headSha": "sha1"},
             "dataId": f"data-{lane}",
             "startedAt": "2026-01-01T01:00:00Z",
             "rows": rows,
@@ -307,6 +318,8 @@ def _run_gate(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mutate: Any = Non
             str(tmp_path / "out" / "gate"),
             "--pr",
             "1",
+            "--stage-sha",
+            "sha1",
         ]
     )
 
@@ -423,6 +436,28 @@ def test_gate_green_records_the_amended_verdict(tmp_path: Path, monkeypatch: pyt
             "missing opening checkpoint",
             lambda rec, ci, dep: rec["journey"]["steps"][-2]["observed"].update({"opening": {}}),
             "opening balance read is missing",
+        ),
+        (
+            "lane without deployment identity",
+            lambda rec, ci, dep: rec["limits"].pop("deployment"),
+            "deployment identity",
+        ),
+        (
+            "lane deployment mismatch",
+            lambda rec, ci, dep: rec["race"].update({"deployment": {"ok": True, "runId": "9", "headSha": "deadbeef"}}),
+            "does not match the stage SHA",
+        ),
+        (
+            "witness missing a reading",
+            lambda rec, ci, dep: rec["race"]["rows"][0]["balanceWitness"].pop("soldPossessionAfter"),
+            "witnessed balance restoration",
+        ),
+        (
+            "unrelated reversal movement",
+            lambda rec, ci, dep: rec["race"]["rows"][0]["balanceWitness"]["reversalMovements"][0].update(
+                {"productId": "OTHER", "fulfillmentId": "99999999-8888-7777-6666-555555555555"}
+            ),
+            "witnessed balance restoration",
         ),
         (
             "empty credit ledger",

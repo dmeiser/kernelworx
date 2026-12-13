@@ -42,6 +42,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -339,13 +340,32 @@ def reconcile_credits(events: dict[str, dict[str, Any]]) -> tuple[dict[str, Any]
     return report, problems
 
 
-def _reversal_balances(witness: Any) -> bool:
-    """A winning reversal's movement deltas match the position deltas it produced."""
+def _reversal_balances(witness: Any, reversed_fulfillment_id: str) -> bool:
+    """A winning reversal's readings reconcile to its movement rows, bound to product and fulfillment.
+
+    Every reading must be present as an explicit integer: a witness missing `physicalAfter` (or any
+    other field) is not a measurement, and defaulting it to 0 would let an absent reading satisfy
+    `0 == 0`. Each reversal movement must name the reversed fulfillment and the order's product, so
+    an unrelated `REVERSAL` row cannot stand in for the one under test.
+    """
     if not isinstance(witness, dict) or not witness.get("reversalMovements"):
+        return False
+    required = (
+        "quantity",
+        "physicalBefore",
+        "physicalAfter",
+        "soldPossessionBefore",
+        "soldPossessionAfter",
+    )
+    if any(witness.get(field) is None for field in required) or not witness.get("productId"):
+        return False
+    moves = witness["reversalMovements"]
+    if any(str(m.get("productId")) != str(witness["productId"]) for m in moves):
+        return False
+    if any(str(m.get("fulfillmentId")) != reversed_fulfillment_id for m in moves):
         return False
     try:
         qty = _int(witness.get("quantity"))
-        moves = witness["reversalMovements"]
         physical_delta = sum(_int(m.get("kernelPhysicalDelta")) for m in moves)
         sold_delta = sum(_int(m.get("soldPossessionDelta")) for m in moves)
         # The witness this gate accepts is a KERNEL_STOCK reversal (physical delta == quantity); a
@@ -409,9 +429,11 @@ def main(argv: list[str] | None = None) -> int:
     journey_rec = records.get("journey") or {}
     manifest = journey_rec.get("runManifest") or {}
     walk_deploy = journey_rec.get("deployment") or {}
-    stage_sha = args.stage_sha or str(manifest.get("manifestCommitSha") or "")
+    stage_sha = args.stage_sha or ""
     if not stage_sha:
-        problems.append("stage SHA: neither --stage-sha nor the journey run manifest names a commit SHA")
+        problems.append(
+            "stage SHA: --stage-sha is required for the release verdict (a manifest default is rehearsal evidence)"
+        )
     if not deploy.get("ok"):
         problems.append(f"deploy: no green Deploy Dev evidence for {args.app}: {deploy.get('refused')}")
     elif stage_sha and not (
@@ -501,6 +523,23 @@ def main(argv: list[str] | None = None) -> int:
         )
         if recorded_app is None or recorded_app.rstrip("/") != args.app.rstrip("/"):
             problems.append(f"{lane}: ran against {recorded_app!r}, not {args.app!r}")
+        if lane != "journey":
+            lane_deploy = rec.get("deployment") or {}
+            lane_head = str(lane_deploy.get("headSha") or "")
+            lane_run = str(lane_deploy.get("runId") or "")
+            deploy_head = str(deploy.get("headSha") or "")
+            if (
+                not lane_deploy.get("ok")
+                or not lane_head
+                or not stage_sha
+                or not (lane_head.startswith(stage_sha) or stage_sha.startswith(lane_head))
+                or not lane_run
+                or lane_run != str(deploy.get("runId") or "")
+            ):
+                problems.append(
+                    f"{lane}: deployment identity ({lane_head or '<missing>'}, run {lane_run or '<missing>'}) "
+                    f"does not match the stage SHA {stage_sha or '<missing>'} / run {deploy_head or deploy.get('runId') or '<missing>'}"
+                )
         if lane == "journey":
             failed = [r for r in rec.get("cleanupRows") or [] if str(r.get("result")) == "failed"]
             if failed:
@@ -593,7 +632,14 @@ def main(argv: list[str] | None = None) -> int:
         for row in (records.get("race") or {}).get("rows") or []
         if row.get("pass") is True
         and any(k in str(row.get("field") or "").lower() for k in DELTA_CLASSES["reversal"][1])
-        and _reversal_balances(row.get("balanceWitness"))
+        and _reversal_balances(
+            row.get("balanceWitness"),
+            (
+                match.group(1)
+                if (match := re.search(r"fulfillment ([0-9a-fA-F-]{36})", str(row.get("field") or "")))
+                else ""
+            ),
+        )
     ]
     for class_name, (types, keywords) in DELTA_CLASSES.items():
         trail_hits = sum(trail_counts.get(t, 0) for t in types)

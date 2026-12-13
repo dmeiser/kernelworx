@@ -57,13 +57,16 @@ import hashlib
 import json
 import os
 import re
+import subprocess
 import sys
 import threading
 import time
 import traceback
+import urllib.error
 import urllib.request
 from pathlib import Path
 from typing import Any, Callable, Mapping, Sequence
+from urllib.parse import urlsplit
 
 from tests.e2e.show_sell_stage3_lane import (
     SETUP_DOCUMENTS,
@@ -2826,6 +2829,50 @@ def census(tokens: Mapping[str, str]) -> dict[str, Any]:
 # ---------------------------------------------------------------------------------------------
 
 
+def deployment_identity(app_url: str) -> dict[str, Any]:
+    """Which commit the deployment under the lane was built from, and which run put it there.
+
+    Mirrors the journey's helper: a lane record without the deployed SHA and the ``Deploy Dev`` run
+    that published it proves only that some app answered, and the gate cannot tell a run against the
+    code under review from a run against whatever dev happened to be serving.
+    """
+    argv = [
+        "gh",
+        "run",
+        "list",
+        "--workflow",
+        "Deploy Dev",
+        "--branch",
+        "dev",
+        "--status",
+        "success",
+        "--limit",
+        "1",
+        "--json",
+        "databaseId,headSha,updatedAt,url",
+    ]
+    try:
+        done = subprocess.run(argv, capture_output=True, text=True, check=False, timeout=90)
+    except Exception as exc:  # noqa: BLE001 - the identity is recorded, and its absence is recorded too
+        return {"ok": False, "refused": f"{type(exc).__name__}: {exc}"}
+    if done.returncode != 0:
+        return {"ok": False, "refused": (done.stderr or done.stdout).strip()[:400]}
+    try:
+        latest = (json.loads(done.stdout) or [{}])[0]
+    except Exception as exc:  # noqa: BLE001
+        return {"ok": False, "refused": f"unreadable gh output: {exc}: {done.stdout[:200]}"}
+    origin = (urlsplit(app_url).netloc or app_url).lower()
+    if origin not in str(latest.get("url", "")).lower() and "dev" not in origin:
+        return {"ok": False, "refused": f"the Deploy Dev run does not name {app_url}: {latest}"}
+    return {
+        "ok": True,
+        "runId": str(latest.get("databaseId") or ""),
+        "headSha": str(latest.get("headSha") or ""),
+        "deployedAt": str(latest.get("updatedAt") or ""),
+        "url": str(latest.get("url") or ""),
+    }
+
+
 def run_auth_lane(app: str, evidence: Path, keep: bool) -> dict[str, Any]:
     """Run §6.3.1: the AUTH-U and AUTH-C matrix against one built slice, then take it back."""
     os.environ.setdefault("TEST_QA_SHOW_SELL_BASE_URL", app)
@@ -3525,6 +3572,7 @@ def run_auth_lane(app: str, evidence: Path, keep: bool) -> dict[str, Any]:
         "lane": "stage6-security/auth",
         "app": app,
         "startedAt": started,
+        "deployment": deployment_identity(app),
         "dataId": ctx["dataId"],
         "rows": rows,
         "notRun": list(RECORD_NOT_RUN_BASE) + ["the AUTH-P lane runs separately (--lane authp)"],
@@ -4293,6 +4341,7 @@ def run_authp_lane(app: str, evidence: Path, keep: bool) -> dict[str, Any]:
             "lane": "stage6-security/authp",
             "app": app,
             "startedAt": started,
+            "deployment": deployment_identity(app),
             "dataId": ctx["dataId"],
             "rows": rows,
             "notRun": [item for item in RECORD_NOT_RUN_BASE]
@@ -5425,6 +5474,7 @@ def run_race_lane(app: str, evidence: Path, keep: bool) -> dict[str, Any]:
             "lane": "stage6-security/race",
             "app": app,
             "startedAt": started,
+            "deployment": deployment_identity(app),
             "dataId": ctx["dataId"],
             "rows": rows,
             "scenarios": list(RACE_SCENARIOS),
@@ -5604,7 +5654,10 @@ def _race_probes(
         for row in api.gql(alex, stage2.STAGE_TWO_DOCUMENTS["inventoryMovements"], {"unitCampaignId": unit_campaign})[
             "inventoryMovements"
         ]["items"]
-        if str(row.get("movementId")) not in movement_ids_before_reversal and str(row.get("movementType")) == "REVERSAL"
+        if str(row.get("movementId")) not in movement_ids_before_reversal
+        and str(row.get("movementType")) == "REVERSAL"
+        and str(row.get("productId")) == reversal_product
+        and str(row.get("fulfillmentId")) == race_fulfillment_id
     ]
     physical_before = int(positions_before_reversal[reversal_product]["kernelPhysicalQty"])
     physical_after = int(positions_after_reversal[reversal_product]["kernelPhysicalQty"])
@@ -6531,6 +6584,7 @@ def run_idemp_lane(app: str, evidence: Path, keep: bool) -> dict[str, Any]:
             "lane": "stage6-security/idemp",
             "app": app,
             "startedAt": started,
+            "deployment": deployment_identity(app),
             "dataId": ctx["dataId"],
             "rows": rows,
             "notRun": [item for item in RECORD_NOT_RUN_BASE if "idempotency" not in item]
@@ -7075,6 +7129,7 @@ def run_limits_lane(app: str, evidence: Path, keep: bool) -> dict[str, Any]:
             "lane": "stage6-security/limits",
             "app": app,
             "startedAt": started,
+            "deployment": deployment_identity(app),
             "dataId": ctx["dataId"],
             "rows": rows,
             "scenarios": list(LIMITS_SCENARIOS),
@@ -9453,6 +9508,7 @@ def run_preflight_lane(app: str, evidence: Path, keep: bool) -> dict[str, Any]:
             "lane": "stage6-security/preflight",
             "app": app,
             "startedAt": started,
+            "deployment": deployment_identity(app),
             "dataId": ctx["dataId"],
             "rows": rows,
             "scenarios": list(PREFLIGHT_SCENARIOS),
