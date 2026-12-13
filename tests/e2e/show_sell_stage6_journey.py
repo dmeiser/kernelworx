@@ -35,13 +35,11 @@ import os
 import re
 import secrets
 import shutil
-import subprocess
 import sys
 import time
 from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
 from typing import Any
-from urllib.parse import urlsplit
 from zoneinfo import ZoneInfo
 
 from playwright.sync_api import Browser, BrowserContext, Page, sync_playwright
@@ -56,6 +54,7 @@ from tests.e2e.show_sell_stage6_run_manifest import capture_deployed_app_config
 from tests.e2e.utils import show_sell_graphql as api
 from tests.e2e.utils import show_sell_stage2_support as stage2
 from tests.e2e.utils import show_sell_stage3_support as stage3
+from tests.e2e.utils import show_sell_stage6_deploy as deploy_support
 from tests.e2e.utils import show_sell_stage6_slice as slice6
 from tests.e2e.utils.auth import login
 
@@ -178,45 +177,11 @@ def publish_environment(app_url: str) -> dict[str, str]:
 def deployment_identity(app_url: str) -> dict[str, Any]:
     """Which commit the deployment under the walk was built from, and which run put it there.
 
-    An acceptance run proves something about a tree.  Without the deployed SHA and the ``Deploy Dev``
-    run that published it, the record says only that some app answered, and a review cannot tell a
-    run against the code under review from a run against whatever dev happened to be serving.
+    Thin delegation to :mod:`tests.e2e.utils.show_sell_stage6_deploy`, which sees every
+    ``Deploy Dev`` run (any status), reports runs that intervened after the deployed one, and
+    resolves the checkout a manual dispatch actually deployed.
     """
-    argv = [
-        "gh",
-        "run",
-        "list",
-        "--workflow",
-        "Deploy Dev",
-        "--branch",
-        "dev",
-        "--status",
-        "success",
-        "--limit",
-        "1",
-        "--json",
-        "databaseId,headSha,updatedAt,url",
-    ]
-    try:
-        done = subprocess.run(argv, capture_output=True, text=True, check=False, timeout=90)
-    except Exception as exc:  # noqa: BLE001 - the identity is recorded, and its absence is recorded too
-        return {"ok": False, "refused": f"{type(exc).__name__}: {exc}"}
-    if done.returncode != 0:
-        return {"ok": False, "refused": (done.stderr or done.stdout).strip()[:400]}
-    try:
-        latest = (json.loads(done.stdout) or [{}])[0]
-    except Exception as exc:  # noqa: BLE001
-        return {"ok": False, "refused": f"unreadable gh output: {exc}: {done.stdout[:200]}"}
-    origin = (urlsplit(app_url).netloc or app_url).lower()
-    if origin not in str(latest.get("url", "")).lower() and "dev" not in origin:
-        return {"ok": False, "refused": f"the Deploy Dev run does not name {app_url}: {latest}"}
-    return {
-        "ok": True,
-        "runId": str(latest.get("databaseId") or ""),
-        "headSha": str(latest.get("headSha") or ""),
-        "deployedAt": str(latest.get("updatedAt") or ""),
-        "url": str(latest.get("url") or ""),
-    }
+    return deploy_support.deployment_identity(app_url)
 
 
 # ---------------------------------------------------------------------------
@@ -239,6 +204,7 @@ class Sessions:
         self._contexts: dict[str, BrowserContext] = {}
         self._pages: dict[str, Page] = {}
         self._tokens: dict[str, str] = {}
+        self.downloads: list[str] = []
         self.calls: list[dict[str, Any]] = []
 
     def page(self, persona: str) -> Page:
@@ -248,6 +214,7 @@ class Sessions:
             # The browser sits in the Unit's zone: a datetime-local field has to mean the same wall clock
             # to the page and to the product, and a UTC browser typing a Denver clock is an hour of drift.
             context = self._browser.new_context(viewport={"width": 1440, "height": 1000}, timezone_id=UNIT_TIMEZONE)
+            context.on("download", lambda download: self.downloads.append(download.suggested_filename))
             page = context.new_page()
             login(page, identity["email"], identity["password"])
             # Tracing starts after login: a trace records request bodies, and login posts the password.
@@ -337,6 +304,8 @@ class Journey:
         self.keep = False
         self.run_manifest: dict[str, Any] = {}
         self.deployment: dict[str, Any] = {}
+        self.deployment_start: dict[str, Any] = {}
+        self.app_url: str = ""
         self.unit_timezone = UNIT_TIMEZONE
         self.walk_start = time.monotonic()
 
@@ -871,6 +840,15 @@ class Journey:
                 f"expected {expected}, stored {observed}"
             )
         self.record("receipt", positions=observed, reads=reads)
+        # The beginning balances §6.5.2 reconciles against, read while they are still the beginning: every
+        # field of the four-box and custody as the stack stores it, before a slot, an assignment, a sale or
+        # a custody move exists. The walk cannot re-read this state later, so the walk records it here and
+        # the gate re-adds the trail to it (``tests/e2e/show_sell_stage6_gate.py``).
+        self.record(
+            "balances.opening",
+            positions={pid: dict(row) for pid, row in self.positions().items()},
+            custody=_custody_balances(self.sessions.token("alex"), self._ids["unit-campaign"]),
+        )
 
     def _custody_key(self, product: str, profile: str) -> str:
         """The key the custody oracle records against: ``profile|product``, both bare ids."""
@@ -2515,6 +2493,49 @@ class Journey:
         }
         if moved:
             raise JourneyError(f"Scout custody moved somewhere it must not: {moved} (declared, observed)")
+        # §6.5.2's evidence, written at the walk's own read sites.
+        self.record("balances.ledger", **self._balance_ledger())
+
+    def _balance_ledger(self) -> dict[str, Any]:
+        """Both ends of every balance and the whole movement trail between them.
+
+        The walk does no arithmetic here on purpose. It records what the stack answers at the start of the
+        ladder, what it answers at the end, and every ``inventoryMovements`` row in between, and the stage
+        gate re-adds them independently: a reconciliation computed by the code that made the writes only
+        ever agrees with itself, which is the defect §6.5.2's word *independent* names.
+        """
+        token = self.sessions.token("alex")
+        campaign_id = self._ids["unit-campaign"]
+        opening = self._recorded("balances.opening")
+        events: dict[str, dict[str, Any]] = {}
+        for name, entry in (self.plan.get("events") or {}).items():
+            event_id = self._ids[str(entry["ref"])]
+            history = _finalizations(token, event_id)
+            credits: dict[str, list[dict[str, Any]]] = {}
+            for finalization in history:
+                answered = api.gql(
+                    token,
+                    _CREDITS,
+                    {"showAndSellId": event_id, "finalizationId": str(finalization.get("finalizationId"))},
+                )
+                credits[str(finalization.get("finalizationId"))] = [
+                    dict(row) for row in ((answered.get("showAndSellFinalizationCredits") or {}).get("items")) or []
+                ]
+            events[name] = {
+                "eventId": event_id,
+                "sales": _sales(token, event_id),
+                "finalizations": [dict(row) for row in history],
+                "credits": credits,
+                "assigned": _assigned_by_event(token, campaign_id, event_id),
+            }
+        return {
+            "opening": dict(opening.get("positions") or {}),
+            "openingCustody": dict(opening.get("custody") or {}),
+            "closing": {pid: dict(row) for pid, row in self.positions().items()},
+            "closingCustody": _custody_balances(token, campaign_id),
+            "movements": [row for _, row in sorted(self._movement_rows().items())],
+            "events": events,
+        }
 
     def _answer_rounding(self, page: Page, event_name: str, version: int) -> dict[str, int]:
         """Type the Kernel's answer to the cent the split cannot place.
@@ -3537,6 +3558,9 @@ class Journey:
                 "sweepFindings": {"verdict": stage2.CLEANUP_FAILED, "reason": "the teardown itself raised"},
                 "canary": {},
             }
+        # The end stamp is taken AFTER the walk: a newer Deploy Dev that published mid-walk
+        # must change this stamp rather than hide behind a start stamp taken minutes earlier.
+        self.deployment = deployment_identity(self.app_url)
         try:
             verification = self._verify_cleanup()
         except Exception as exc:  # noqa: BLE001 - the record is written so the failure can be read
@@ -3546,10 +3570,12 @@ class Journey:
             "scenarioId": self.clock.scenario_id,
             "laneId": self.clock.lane_id,
             "attemptId": self.clock.attempt_id,
+            "app": self.app_url,
             "t0": self.clock.t0.isoformat(),
             "dataId": self.plan["dataId"],
             "runManifest": self.run_manifest,
             "deployment": self.deployment,
+            "deploymentStart": self.deployment_start,
             "laneToken": self.plan["lane"],
             "steps": self.steps,
             "ids": self.manifest.as_dict(),
@@ -3784,7 +3810,7 @@ _MOVEMENT_ROWS = """
 query StageSixMovements($unitCampaignId: ID!, $cursor: String) {
   inventoryMovements(unitCampaignId: $unitCampaignId, page: {limit: 100, cursor: $cursor}) {
     items {
-      movementId productId movementType kernelPhysicalDelta assignedDelta withScoutDelta
+      movementId productId movementType inventoryVersion kernelPhysicalDelta assignedDelta withScoutDelta
       soldPossessionDelta councilOnOrderDelta profileId showAndSellId saleId finalizationId reason
     }
     pageInfo { endCursor hasNextPage }
@@ -3901,6 +3927,20 @@ def _finalization_statuses(token: str, show_and_sell_id: str) -> list[tuple[int,
     return sorted(
         (_as_int(row.get("versionNumber")), str(row.get("status"))) for row in _finalizations(token, show_and_sell_id)
     )
+
+
+def _custody_balances(token: str, unit_campaign_id: str) -> dict[str, int]:
+    """Scout custody exactly as the stack stores it, keyed ``profileId|productId`` verbatim.
+
+    The ledger keys are the API's own strings rather than the walk's shorter display keys: the stage gate
+    re-adds the custody trail against these, and a key the reconciliation cannot join on is a balance
+    nobody can check.
+    """
+    payload = api.gql(token, stage2.STAGE_TWO_DOCUMENTS["scoutCustodyBalances"], {"unitCampaignId": unit_campaign_id})
+    return {
+        f"{row.get('profileId')}|{row.get('productId')}": _as_int(row.get("withScoutQty"))
+        for row in ((payload.get("scoutCustodyBalances") or {}).get("items")) or []
+    }
 
 
 def _sales(token: str, show_and_sell_id: str) -> list[dict[str, Any]]:
@@ -4229,8 +4269,12 @@ def run_journey(
     config = publish_environment(app_url)
     evidence.mkdir(parents=True, exist_ok=True)
     stamp = dt.datetime.now(dt.timezone.utc)
-    deployment = deployment_identity(app_url)
-    run_manifest = bind_run_manifest(manifest or (evidence / "run-manifest.json"), app_url, deployment, config)
+    # Provenance is bound at both ends of the run: a newer Deploy Dev that publishes mid-walk
+    # would change `dev` under the walk, so the start stamp and the end stamp must agree.
+    deployment_start = deployment_identity(app_url)
+    # The END stamp is taken by _finish() after the walk, never here: two stamps read back-to-back
+    # before the first step prove nothing about what served the middle of the run.
+    run_manifest = bind_run_manifest(manifest or (evidence / "run-manifest.json"), app_url, deployment_start, config)
     # The manifest travels with the record it produced.  A journey.json that names a runId, a deployed
     # SHA and env files, with none of those documents attached, asks the reader to trust a description.
     manifest_source = Path(run_manifest["path"])
@@ -4248,18 +4292,54 @@ def run_journey(
     journey = Journey(clock, evidence)
     journey.keep = keep
     journey.run_manifest = run_manifest
-    journey.deployment = deployment
+    journey.deployment = {}  # stamped by _finish() after the walk
+    journey.deployment_start = deployment_start
+    journey.app_url = app_url
     print(f"[stage6] {json.dumps(config, sort_keys=True)} fixture keys loaded from file: {added}", flush=True)
     print(f"[stage6] run manifest: {json.dumps(run_manifest, sort_keys=True)}", flush=True)
-    print(f"[stage6] deployment: {json.dumps(deployment, sort_keys=True)}", flush=True)
+    print(f"[stage6] deployment: {json.dumps(deployment_start, sort_keys=True)}", flush=True)
     with sync_playwright() as driver:
         browser: Browser = driver.chromium.launch(headless=True)
         journey.sessions = Sessions(browser, evidence)
+        record: dict[str, Any] | None = None
         try:
             record = journey.walk(upto)
         finally:
-            journey.sessions.close()
-            browser.close()
+            contexts_closed = len(journey.sessions._contexts)
+            try:
+                journey.sessions.close()
+            finally:
+                open_contexts = len(browser.contexts)
+                browser.close()
+                # Observed browser-context and download outcome on both success and failure paths, so
+                # §6.5.3's gate reads a measured zero rather than an assumed one on any record.
+                journey.record(
+                    "browser.cleanup",
+                    contextsClosed=contexts_closed,
+                    openContexts=open_contexts,
+                    downloads=list(journey.sessions.downloads),
+                )
+                # Persist the step on both paths: on success `record` is walk's dict; on failure walk
+                # caught the error, wrote `_finish()`'s record (including `stopped`) and re-raised, so
+                # `record` is None here and the already-written file must be updated in place.
+                if record is not None:
+                    record["steps"] = journey.steps
+                    (Path(evidence) / "journey.json").write_text(
+                        json.dumps(record, indent=2, sort_keys=True, default=str), encoding="utf-8"
+                    )
+                else:
+                    journey_file = Path(evidence) / "journey.json"
+                    if journey_file.is_file():
+                        try:
+                            persisted = json.loads(journey_file.read_text(encoding="utf-8"))
+                            persisted["steps"] = journey.steps
+                            journey_file.write_text(
+                                json.dumps(persisted, indent=2, sort_keys=True, default=str), encoding="utf-8"
+                            )
+                        except (OSError, json.JSONDecodeError) as exc:
+                            # The walk's own exception is the finding; losing it to a secondary
+                            # evidence-write error would replace the diagnostic the record exists for.
+                            print(f"[stage6] the failure record could not be rewritten: {exc}", file=sys.stderr)
     return record
 
 

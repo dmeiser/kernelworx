@@ -61,6 +61,7 @@ import sys
 import threading
 import time
 import traceback
+import urllib.error
 import urllib.request
 from pathlib import Path
 from typing import Any, Callable, Mapping, Sequence
@@ -78,6 +79,8 @@ from tests.e2e.show_sell_stage6_run_manifest import capture_deployed_app_config
 from tests.e2e.utils import show_sell_graphql as api
 from tests.e2e.utils import show_sell_stage2_support as stage2
 from tests.e2e.utils import show_sell_stage3_support as stage3
+from tests.e2e.utils import show_sell_stage6_deploy as deploy_support
+from tests.e2e.utils.show_sell_stage6_canary import census_differences
 
 __all__ = ["main", "run_auth_lane"]
 
@@ -733,7 +736,12 @@ def build_slice(tokens: Mapping[str, str], ctx: dict[str, Any]) -> list[dict[str
         },
     )
     ok("AUTH-U-01", "orderFulfillments/fulfill/reverse", "alex", fulfillment["fulfillmentId"])
-    ctx["order"] = {"orderId": order["orderId"], "lineItemId": line_id, "fulfillmentId": fulfillment["fulfillmentId"]}
+    ctx["order"] = {
+        "orderId": order["orderId"],
+        "lineItemId": line_id,
+        "fulfillmentId": fulfillment["fulfillmentId"],
+        "productId": str(products[0]),
+    }
     ctx["orderCreated"] = True
 
     # An extra slot to delete during teardown (deleteShowAndSellSlot's authorized call).
@@ -2810,6 +2818,11 @@ def census(tokens: Mapping[str, str]) -> dict[str, Any]:
                 positions.append(f"{campaign_id}:position-read-error:{type(exc).__name__}")
     return {
         "alexUnits": sorted(str(row.get("displayName") or "") for row in units["myUnits"]["items"]),
+        "alexUnitIds": {
+            str(row.get("unitId") or ""): str(row.get("displayName") or "")
+            for row in units["myUnits"]["items"]
+            if row.get("unitId")
+        },
         "morganProfiles": sorted(str(row.get("profileId") or "") for row in profiles),
         "alexCampaigns": sorted(campaigns),
         "alexPositions": sorted(positions),
@@ -2819,6 +2832,16 @@ def census(tokens: Mapping[str, str]) -> dict[str, Any]:
 # ---------------------------------------------------------------------------------------------
 # The lane.
 # ---------------------------------------------------------------------------------------------
+
+
+def deployment_identity(app_url: str) -> dict[str, Any]:
+    """Which commit the deployment under the lane was built from, and which run put it there.
+
+    Thin delegation to :mod:`tests.e2e.utils.show_sell_stage6_deploy`: the release verdict needs
+    every ``Deploy Dev`` run (any status), the runs that intervened after the deployed one, and
+    the resolved checkout SHA behind a manual dispatch.
+    """
+    return deploy_support.deployment_identity(app_url)
 
 
 def run_auth_lane(app: str, evidence: Path, keep: bool) -> dict[str, Any]:
@@ -2831,6 +2854,8 @@ def run_auth_lane(app: str, evidence: Path, keep: bool) -> dict[str, Any]:
     _TOKENS.update(tokens)
     api_key = api_key_from_bundle(app)
     started = dt.datetime.now(dt.timezone.utc).isoformat()
+    # Bound at both ends: a newer Deploy Dev publishing mid-lane must be visible, not stamped over.
+    deployment_start = deployment_identity(app)
     census_before = census(tokens)
     ctx: dict[str, Any] = {}
     try:
@@ -3138,6 +3163,26 @@ def run_auth_lane(app: str, evidence: Path, keep: bool) -> dict[str, Any]:
             not deleted.get("qrCodeS3Key"),
             "qrCodeS3Key null after delete",
         )
+        # A null reference is not a deleted object: _retire_qr_objects can clear the reference while an
+        # S3 delete remains owed (unit_operations.py). Reading the freshly minted presigned GET URL again
+        # after the delete proves the object itself is gone (S3 answers 404 NoSuchKey).
+        qr_s3_status: int | None = None
+        try:
+            with urllib.request.urlopen(qr_read["downloadUrl"], timeout=30) as still_there:  # noqa: S310
+                qr_s3_status = int(still_there.status)
+        except urllib.error.HTTPError as exc:
+            qr_s3_status = int(exc.code)
+        except OSError, ValueError:
+            # A read-back that never reached S3 is not evidence of absence: record it and let the
+            # witness fail the gate rather than aborting every remaining row of the lane.
+            qr_s3_status = None
+        # The presigned URL names the confirmed attachment key, not the browser upload target, so the
+        # witness records the key that was actually probed.
+        rows[-1]["qrWitness"] = {
+            "s3Key": str(confirmed["qrCodeS3Key"]),
+            "statusAfterDelete": qr_s3_status,
+            "absentVerified": qr_s3_status == 404,
+        }
 
         signup_row = next(
             row
@@ -3500,6 +3545,8 @@ def run_auth_lane(app: str, evidence: Path, keep: bool) -> dict[str, Any]:
         "lane": "stage6-security/auth",
         "app": app,
         "startedAt": started,
+        "deployment": deployment_identity(app),
+            "deploymentStart": deployment_start,
         "dataId": ctx["dataId"],
         "rows": rows,
         "notRun": list(RECORD_NOT_RUN_BASE) + ["the AUTH-P lane runs separately (--lane authp)"],
@@ -3509,7 +3556,9 @@ def run_auth_lane(app: str, evidence: Path, keep: bool) -> dict[str, Any]:
         record["postTeardown"] = post_teardown_read_back(tokens, ctx)
     record["censusBefore"] = census_before
     record["censusAfter"] = census(tokens)
-    record["canaryDisturbed"] = (not keep) and record["censusBefore"] != record["censusAfter"]
+    record["canaryDisturbed"] = (not keep) and bool(
+            census_differences(record["censusBefore"], record["censusAfter"])
+        )
     evidence.mkdir(parents=True, exist_ok=True)
     (evidence / "auth.json").write_text(json.dumps(record, indent=2, default=str), encoding="utf-8")
     write_markdown(evidence / "auth.md", record)
@@ -4221,6 +4270,8 @@ def run_authp_lane(app: str, evidence: Path, keep: bool) -> dict[str, Any]:
     tokens["taylor"] = api.sign_in(api_email, api_password, api.client_id(), api.region())
     _TOKENS.update(tokens)
     started = dt.datetime.now(dt.timezone.utc).isoformat()
+    # Bound at both ends: a newer Deploy Dev publishing mid-lane must be visible, not stamped over.
+    deployment_start = deployment_identity(app)
     census_before = census(tokens)
 
     def key_of(ctx: Mapping[str, Any], operation: str, step: str) -> str:
@@ -4268,6 +4319,8 @@ def run_authp_lane(app: str, evidence: Path, keep: bool) -> dict[str, Any]:
             "lane": "stage6-security/authp",
             "app": app,
             "startedAt": started,
+            "deployment": deployment_identity(app),
+            "deploymentStart": deployment_start,
             "dataId": ctx["dataId"],
             "rows": rows,
             "notRun": [item for item in RECORD_NOT_RUN_BASE]
@@ -4282,7 +4335,9 @@ def run_authp_lane(app: str, evidence: Path, keep: bool) -> dict[str, Any]:
             record["postTeardown"] = post_teardown_read_back(tokens, ctx)
         record["censusBefore"] = census_before
         record["censusAfter"] = census(tokens)
-        record["canaryDisturbed"] = (not keep) and record["censusBefore"] != record["censusAfter"]
+        record["canaryDisturbed"] = (not keep) and bool(
+            census_differences(record["censusBefore"], record["censusAfter"])
+        )
     except Exception:
         try:
             print("[stage6-security] crash path: release rows:", _release_signups_direct(tokens, ctx))
@@ -5370,6 +5425,8 @@ def run_race_lane(app: str, evidence: Path, keep: bool) -> dict[str, Any]:
     tokens = {persona: lane_sign_in(fixture) for persona, fixture in PERSONA_IDS.items()}
     _TOKENS.update(tokens)
     started = dt.datetime.now(dt.timezone.utc).isoformat()
+    # Bound at both ends: a newer Deploy Dev publishing mid-lane must be visible, not stamped over.
+    deployment_start = deployment_identity(app)
     census_before = census(tokens)
     ctx: dict[str, Any] = {"raceKeys": []}
 
@@ -5400,6 +5457,8 @@ def run_race_lane(app: str, evidence: Path, keep: bool) -> dict[str, Any]:
             "lane": "stage6-security/race",
             "app": app,
             "startedAt": started,
+            "deployment": deployment_identity(app),
+            "deploymentStart": deployment_start,
             "dataId": ctx["dataId"],
             "rows": rows,
             "scenarios": list(RACE_SCENARIOS),
@@ -5412,7 +5471,9 @@ def run_race_lane(app: str, evidence: Path, keep: bool) -> dict[str, Any]:
             record["postTeardown"] = post_teardown_read_back(tokens, ctx)
         record["censusBefore"] = census_before
         record["censusAfter"] = census(tokens)
-        record["canaryDisturbed"] = (not keep) and record["censusBefore"] != record["censusAfter"]
+        record["canaryDisturbed"] = (not keep) and bool(
+            census_differences(record["censusBefore"], record["censusAfter"])
+        )
     except Exception:
         try:
             print("[stage6-security] crash path: release rows:", _release_signups_direct(tokens, ctx))
@@ -5520,6 +5581,14 @@ def _race_probes(
         )
 
     fv_after_fulfil = order_fv()
+    reversal_product = str(order_ctx["productId"])
+    positions_before_reversal = _positions(alex, unit_campaign)
+    movement_ids_before_reversal = {
+        str(row.get("movementId"))
+        for row in api.gql(alex, stage2.STAGE_TWO_DOCUMENTS["inventoryMovements"], {"unitCampaignId": unit_campaign})[
+            "inventoryMovements"
+        ]["items"]
+    }
 
     def reverse_call(step: str) -> dict[str, Any]:
         # The shipped Stage 2 lane measures the guard: a door-to-door sale never advances
@@ -5565,13 +5634,58 @@ def _race_probes(
         ]["items"]
         if str(row.get("reversalOfFulfillmentId") or "") == race_fulfillment_id
     ]
+    positions_after_reversal = _positions(alex, unit_campaign)
+    # Count EVERY reversal movement this attempt wrote on the campaign before filtering by
+    # product/fulfillment: a filter-then-count could pass on one clean row while a duplicate
+    # reversal for the same fulfillment (the failure R6 exists to catch) hides outside it.
+    new_reversal_movements = [
+        dict(row)
+        for row in api.gql(alex, stage2.STAGE_TWO_DOCUMENTS["inventoryMovements"], {"unitCampaignId": unit_campaign})[
+            "inventoryMovements"
+        ]["items"]
+        if str(row.get("movementId")) not in movement_ids_before_reversal
+        and str(row.get("movementType")) == "REVERSAL"
+    ]
+    reversal_movements = [
+        row
+        for row in new_reversal_movements
+        if str(row.get("productId")) == reversal_product and str(row.get("fulfillmentId")) == race_fulfillment_id
+    ]
+    assert all(isinstance(row.get("kernelPhysicalDelta"), int) for row in reversal_movements), (
+        "reversal movement missing explicit kernelPhysicalDelta: "
+        + ", ".join(str(row.get("movementId")) for row in reversal_movements)
+    )
+    assert all(isinstance(row.get("soldPossessionDelta"), int) for row in reversal_movements), (
+        "reversal movement missing explicit soldPossessionDelta: "
+        + ", ".join(str(row.get("movementId")) for row in reversal_movements)
+    )
+    physical_before = int(positions_before_reversal[reversal_product]["kernelPhysicalQty"])
+    physical_after = int(positions_after_reversal[reversal_product]["kernelPhysicalQty"])
+    sold_before = int(positions_before_reversal[reversal_product]["soldInPossessionQty"])
+    sold_after = int(positions_after_reversal[reversal_product]["soldInPossessionQty"])
     verdict(
         "R6 duplicate fulfillment reversal",
         f"reverseIndividualOrderFulfillment x2 (fulfillment {race_fulfillment_id})",
-        "exactly one winner; exactly one reversal record",
-        f"{len(won_r6)} winners, {len(reversal_rows)} reversal records, fv@start={fv_after_fulfil}; {' | '.join(round_lines)}",
-        len(won_r6) == 1 and len(reversal_rows) == 1,
+        "exactly one winner; exactly one reversal record and one unit restored",
+        f"{len(won_r6)} winners, {len(reversal_rows)} reversal records, physical {physical_before}->{physical_after}, "
+        f"soldPossession {sold_before}->{sold_after}, "
+        f"fv@start={fv_after_fulfil}; {' | '.join(round_lines)}",
+        len(won_r6) == 1
+        and len(reversal_rows) == 1
+        and len(reversal_movements) == 1
+        and len(new_reversal_movements) == 1
+        and physical_after - physical_before == 1
+        and sum(int(m["kernelPhysicalDelta"]) for m in reversal_movements) == 1,
     )
+    rows[-1]["balanceWitness"] = {
+        "productId": reversal_product,
+        "quantity": 1,
+        "physicalBefore": physical_before,
+        "physicalAfter": physical_after,
+        "soldPossessionBefore": sold_before,
+        "soldPossessionAfter": sold_after,
+        "reversalMovements": reversal_movements,
+    }
 
     # ---- R8: final-grant revocation versus redemption (one invite, two callers) --------------
     invite_code = str(ctx["invites"]["active"])
@@ -6069,6 +6183,9 @@ def _race_probes(
         names_move = any(
             needle in message.lower()
             for needle in (
+                # the event-state guard: finalize landed during the loser's read, so the event is
+                # FINALIZED when the sale's own state check runs (EVENT_STATE_REFUSES_SALE)
+                "pooled sales are entered while an event is active",
                 "changed since you read it",  # the version guard, in the product's sentence
                 "needs confirmed work",  # pool guard against the moved participants
                 "unassigned cent",  # rounding guard against the moved pool
@@ -6441,6 +6558,8 @@ def run_idemp_lane(app: str, evidence: Path, keep: bool) -> dict[str, Any]:
     tokens = {persona: lane_sign_in(fixture) for persona, fixture in PERSONA_IDS.items()}
     _TOKENS.update(tokens)
     started = dt.datetime.now(dt.timezone.utc).isoformat()
+    # Bound at both ends: a newer Deploy Dev publishing mid-lane must be visible, not stamped over.
+    deployment_start = deployment_identity(app)
     census_before = census(tokens)
     ctx: dict[str, Any] = {"raceKeys": []}
 
@@ -6471,6 +6590,8 @@ def run_idemp_lane(app: str, evidence: Path, keep: bool) -> dict[str, Any]:
             "lane": "stage6-security/idemp",
             "app": app,
             "startedAt": started,
+            "deployment": deployment_identity(app),
+            "deploymentStart": deployment_start,
             "dataId": ctx["dataId"],
             "rows": rows,
             "notRun": [item for item in RECORD_NOT_RUN_BASE if "idempotency" not in item]
@@ -6484,7 +6605,9 @@ def run_idemp_lane(app: str, evidence: Path, keep: bool) -> dict[str, Any]:
                 record["postTeardown"] = post_teardown_read_back(tokens, ctx)
         record["censusBefore"] = census_before
         record["censusAfter"] = census(tokens)
-        record["canaryDisturbed"] = (not keep) and record["censusBefore"] != record["censusAfter"]
+        record["canaryDisturbed"] = (not keep) and bool(
+            census_differences(record["censusBefore"], record["censusAfter"])
+        )
     except Exception:
         try:
             print("[stage6-security] crash path: release rows:", _release_signups_direct(tokens, ctx))
@@ -6976,6 +7099,8 @@ def run_limits_lane(app: str, evidence: Path, keep: bool) -> dict[str, Any]:
     tokens = {persona: lane_sign_in(fixture) for persona, fixture in PERSONA_IDS.items()}
     _TOKENS.update(tokens)
     started = dt.datetime.now(dt.timezone.utc).isoformat()
+    # Bound at both ends: a newer Deploy Dev publishing mid-lane must be visible, not stamped over.
+    deployment_start = deployment_identity(app)
     census_before = census(tokens)
     ctx: dict[str, Any] = {"raceKeys": []}
 
@@ -7015,6 +7140,8 @@ def run_limits_lane(app: str, evidence: Path, keep: bool) -> dict[str, Any]:
             "lane": "stage6-security/limits",
             "app": app,
             "startedAt": started,
+            "deployment": deployment_identity(app),
+            "deploymentStart": deployment_start,
             "dataId": ctx["dataId"],
             "rows": rows,
             "scenarios": list(LIMITS_SCENARIOS),
@@ -7027,7 +7154,9 @@ def run_limits_lane(app: str, evidence: Path, keep: bool) -> dict[str, Any]:
             record["postTeardown"] = post_teardown_read_back(tokens, ctx)
         record["censusBefore"] = census_before
         record["censusAfter"] = census(tokens)
-        record["canaryDisturbed"] = (not keep) and record["censusBefore"] != record["censusAfter"]
+        record["canaryDisturbed"] = (not keep) and bool(
+            census_differences(record["censusBefore"], record["censusAfter"])
+        )
     except Exception:
         try:
             print("[stage6-security] crash path: release rows:", _release_signups_direct(tokens, ctx))
@@ -9363,6 +9492,8 @@ def run_preflight_lane(app: str, evidence: Path, keep: bool) -> dict[str, Any]:
     tokens = {persona: lane_sign_in(fixture) for persona, fixture in PERSONA_IDS.items()}
     _TOKENS.update(tokens)
     started = dt.datetime.now(dt.timezone.utc).isoformat()
+    # Bound at both ends: a newer Deploy Dev publishing mid-lane must be visible, not stamped over.
+    deployment_start = deployment_identity(app)
     census_before = census(tokens)
     ctx: dict[str, Any] = {"raceKeys": []}
 
@@ -9393,6 +9524,8 @@ def run_preflight_lane(app: str, evidence: Path, keep: bool) -> dict[str, Any]:
             "lane": "stage6-security/preflight",
             "app": app,
             "startedAt": started,
+            "deployment": deployment_identity(app),
+            "deploymentStart": deployment_start,
             "dataId": ctx["dataId"],
             "rows": rows,
             "scenarios": list(PREFLIGHT_SCENARIOS),
@@ -9405,7 +9538,9 @@ def run_preflight_lane(app: str, evidence: Path, keep: bool) -> dict[str, Any]:
             record["postTeardown"] = post_teardown_read_back(tokens, ctx)
         record["censusBefore"] = census_before
         record["censusAfter"] = census(tokens)
-        record["canaryDisturbed"] = (not keep) and record["censusBefore"] != record["censusAfter"]
+        record["canaryDisturbed"] = (not keep) and bool(
+            census_differences(record["censusBefore"], record["censusAfter"])
+        )
     except Exception:
         try:
             print("[stage6-security] crash path: release rows:", _release_signups_direct(tokens, ctx))
