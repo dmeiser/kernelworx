@@ -619,7 +619,8 @@ def main(argv: list[str] | None = None) -> int:
     qr_witnesses = [
         dict(row.get("qrWitness") or {})
         for row in (records.get("auth") or {}).get("rows") or []
-        if row.get("pass") is True and "deleteUnitPaymentMethodQrCode" in str(row.get("field") or "")
+        if row.get("pass") is True
+        and "deleteunitpaymentmethodqrcode (authorized)" in str(row.get("field") or "").lower()
     ]
     if not qr_witnesses or any(not w.get("absentVerified") for w in qr_witnesses):
         problems.append(f"§6.5.3: the authorized QR delete's S3 object absence is not witnessed ({qr_witnesses})")
@@ -675,7 +676,10 @@ def main(argv: list[str] | None = None) -> int:
                 else None
             ),
             "qrObjects": qr_witnesses,
-            "sweepVerdicts": {lane: (rec.get("cleanup") or {}).get("verdict") for lane, rec in records.items()},
+            "sweepVerdicts": {
+                lane: (rec.get("sweepFindings") or rec.get("cleanup") or {}).get("verdict")
+                for lane, rec in records.items()
+            },
         },
         "problems": problems,
         "verdict": verdict,
