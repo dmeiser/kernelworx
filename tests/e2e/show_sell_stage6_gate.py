@@ -410,7 +410,9 @@ def main(argv: list[str] | None = None) -> int:
         problems.append("stage SHA: neither --stage-sha nor the journey run manifest names a commit SHA")
     if not deploy.get("ok"):
         problems.append(f"deploy: no green Deploy Dev evidence for {args.app}: {deploy.get('refused')}")
-    elif deploy.get("headSha") != stage_sha:
+    elif stage_sha and not (
+        str(deploy.get("headSha") or "").startswith(stage_sha) or stage_sha.startswith(str(deploy.get("headSha") or ""))
+    ):
         problems.append(
             f"deploy: latest green Deploy Dev head {deploy.get('headSha')} is not the stage SHA {stage_sha}"
         )
@@ -437,7 +439,7 @@ def main(argv: list[str] | None = None) -> int:
     for item in review.get("problems") or []:
         problems.append(f"review: {item}")
     reviewed_lanes = review.get("laneRecords") or {}
-    for lane, rec in records.items():
+    for lane, rec in records.items() if review else ():
         if reviewed_lanes.get(lane, {}).get("dataId") != rec.get("dataId"):
             problems.append(
                 f"review: the review covered a different {lane} attempt ({reviewed_lanes.get(lane, {}).get('dataId')})"
@@ -492,7 +494,7 @@ def main(argv: list[str] | None = None) -> int:
         recorded_app = rec.get("app") or (
             urlsplit(smoke_url)._replace(path="", query="", fragment="").geturl().rstrip("/") if smoke_url else None
         )
-        if recorded_app != args.app:
+        if recorded_app is None or recorded_app.rstrip("/") != args.app.rstrip("/"):
             problems.append(f"{lane}: ran against {recorded_app!r}, not {args.app!r}")
         if lane == "journey":
             failed = [r for r in rec.get("cleanupRows") or [] if str(r.get("result")) == "failed"]
@@ -622,6 +624,7 @@ def main(argv: list[str] | None = None) -> int:
         if row.get("pass") is True
         and "deleteUnitPaymentMethodQrCode" in str(row.get("field") or "")
         and "authorized" in str(row.get("field") or "").lower()
+        and "unauthorized" not in str(row.get("field") or "").lower()
     ]
     if not qr_witnesses or any(not w.get("absentVerified") for w in qr_witnesses):
         problems.append(f"§6.5.3: the authorized QR delete's S3 object absence is not witnessed ({qr_witnesses})")

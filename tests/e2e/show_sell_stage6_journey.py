@@ -339,6 +339,7 @@ class Journey:
         self.keep = False
         self.run_manifest: dict[str, Any] = {}
         self.deployment: dict[str, Any] = {}
+        self.app_url: str = ""
         self.unit_timezone = UNIT_TIMEZONE
         self.walk_start = time.monotonic()
 
@@ -3600,7 +3601,7 @@ class Journey:
             "scenarioId": self.clock.scenario_id,
             "laneId": self.clock.lane_id,
             "attemptId": self.clock.attempt_id,
-            "app": getattr(self, "app_url", ""),
+            "app": self.app_url,
             "t0": self.clock.t0.isoformat(),
             "dataId": self.plan["dataId"],
             "runManifest": self.run_manifest,
@@ -4330,21 +4331,24 @@ def run_journey(
             record = journey.walk(upto)
         finally:
             contexts_closed = len(journey.sessions._contexts)
-            journey.sessions.close()
-            browser.close()
-            if record is not None:
-                # Observed browser-context and download outcome, written after the contexts are closed so
-                # §6.5.3's gate reads a measured zero rather than an assumed one.
+            try:
+                journey.sessions.close()
+            finally:
+                open_contexts = len(browser.contexts)
+                browser.close()
+                # Observed browser-context and download outcome on both success and failure paths, so
+                # §6.5.3's gate reads a measured zero rather than an assumed one on any record.
                 journey.record(
                     "browser.cleanup",
                     contextsClosed=contexts_closed,
-                    openContexts=len(journey.sessions._contexts),
+                    openContexts=open_contexts,
                     downloads=list(journey.sessions.downloads),
                 )
-                record["steps"] = journey.steps
-                (Path(evidence) / "journey.json").write_text(
-                    json.dumps(record, indent=2, sort_keys=True, default=str), encoding="utf-8"
-                )
+                if record is not None:
+                    record["steps"] = journey.steps
+                    (Path(evidence) / "journey.json").write_text(
+                        json.dumps(record, indent=2, sort_keys=True, default=str), encoding="utf-8"
+                    )
     return record
 
 
