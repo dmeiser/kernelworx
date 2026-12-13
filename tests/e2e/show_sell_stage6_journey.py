@@ -4344,11 +4344,22 @@ def run_journey(
                     openContexts=open_contexts,
                     downloads=list(journey.sessions.downloads),
                 )
+                # Persist the step on both paths: on success `record` is walk's dict; on failure walk
+                # caught the error, wrote `_finish()`'s record (including `stopped`) and re-raised, so
+                # `record` is None here and the already-written file must be updated in place.
                 if record is not None:
                     record["steps"] = journey.steps
                     (Path(evidence) / "journey.json").write_text(
                         json.dumps(record, indent=2, sort_keys=True, default=str), encoding="utf-8"
                     )
+                else:
+                    journey_file = Path(evidence) / "journey.json"
+                    if journey_file.is_file():
+                        persisted = json.loads(journey_file.read_text(encoding="utf-8"))
+                        persisted["steps"] = journey.steps
+                        journey_file.write_text(
+                            json.dumps(persisted, indent=2, sort_keys=True, default=str), encoding="utf-8"
+                        )
     return record
 
 

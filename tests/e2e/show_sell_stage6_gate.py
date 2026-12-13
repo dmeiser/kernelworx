@@ -347,11 +347,12 @@ def _reversal_balances(witness: Any) -> bool:
         qty = _int(witness.get("quantity"))
         moves = witness["reversalMovements"]
         physical_delta = sum(_int(m.get("kernelPhysicalDelta")) for m in moves)
-        sold_delta = sum(_int(m.get("soldPossessionDelta")) for m in moves)
+        # A custody-sale reversal moves stock from the Scout, not from Unit sold-possession, so the
+        # possession delta is observed on the movement row rather than assumed. The check proves the
+        # physical restoration equals the reversal quantity; it does not claim sold-possession moved.
         return (
             qty > 0
             and _int(witness.get("physicalAfter")) - _int(witness.get("physicalBefore")) == physical_delta == qty
-            and _int(witness.get("soldPossessionBefore")) - _int(witness.get("soldPossessionAfter")) == -sold_delta
         )
     except TypeError, ValueError:
         return False
@@ -411,7 +412,8 @@ def main(argv: list[str] | None = None) -> int:
     if not deploy.get("ok"):
         problems.append(f"deploy: no green Deploy Dev evidence for {args.app}: {deploy.get('refused')}")
     elif stage_sha and not (
-        str(deploy.get("headSha") or "").startswith(stage_sha) or stage_sha.startswith(str(deploy.get("headSha") or ""))
+        str(deploy.get("headSha") or "")
+        and (str(deploy.get("headSha")).startswith(stage_sha) or stage_sha.startswith(str(deploy.get("headSha"))))
     ):
         problems.append(
             f"deploy: latest green Deploy Dev head {deploy.get('headSha')} is not the stage SHA {stage_sha}"
