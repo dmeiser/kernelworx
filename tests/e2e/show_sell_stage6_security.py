@@ -6182,6 +6182,9 @@ def _race_probes(
         names_move = any(
             needle in message.lower()
             for needle in (
+                # the event-state guard: finalize landed during the loser's read, so the event is
+                # FINALIZED when the sale's own state check runs (EVENT_STATE_REFUSES_SALE)
+                "pooled sales are entered while an event is active",
                 "changed since you read it",  # the version guard, in the product's sentence
                 "needs confirmed work",  # pool guard against the moved participants
                 "unassigned cent",  # rounding guard against the moved pool
