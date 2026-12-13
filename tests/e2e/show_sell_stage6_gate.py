@@ -347,12 +347,15 @@ def _reversal_balances(witness: Any) -> bool:
         qty = _int(witness.get("quantity"))
         moves = witness["reversalMovements"]
         physical_delta = sum(_int(m.get("kernelPhysicalDelta")) for m in moves)
-        # A custody-sale reversal moves stock from the Scout, not from Unit sold-possession, so the
-        # possession delta is observed on the movement row rather than assumed. The check proves the
-        # physical restoration equals the reversal quantity; it does not claim sold-possession moved.
+        sold_delta = sum(_int(m.get("soldPossessionDelta")) for m in moves)
+        # The witness this gate accepts is a KERNEL_STOCK reversal (physical delta == quantity); a
+        # SCOUT_CUSTODY reversal moves withScoutQty and can never satisfy that predicate. Both position
+        # deltas are reconciled against the movement rows' own deltas rather than assumed: a position
+        # that moved while its row says zero is the finding, not a modelling detail.
         return (
             qty > 0
             and _int(witness.get("physicalAfter")) - _int(witness.get("physicalBefore")) == physical_delta == qty
+            and _int(witness.get("soldPossessionBefore")) - _int(witness.get("soldPossessionAfter")) == -sold_delta
         )
     except TypeError, ValueError:
         return False
