@@ -492,13 +492,14 @@ def main(argv: list[str] | None = None) -> int:
             "deploy: a newer Deploy Dev run intervened after the green deploy "
             f"({', '.join(str(r.get('runId')) + ':' + str(r.get('status')) for r in deploy['intervening'])})"
         )
-    elif stage_sha and str(deploy.get("event") or "") == "workflow_dispatch" and str(deploy.get("resolvedSha") or "") != stage_sha:
-        # A manual dispatch deploys the independently resolved checkout (`resolve-ref`), so the
-        # workflow's headSha must not name what served. Dispatch evidence is accepted only when
-        # the GitHub dev deployment's resolved SHA IS the stage SHA.
+    elif stage_sha and str(deploy.get("event") or "") == "workflow_dispatch":
+        # A manual dispatch deploys the independently resolved checkout (`resolve-ref` ->
+        # checkout-ref in deploy-shared.yml), and no readable run fact ties that resolution to
+        # the dispatch: environment-deployment records are created for jobs, not for the resolved
+        # ref. The release verdict certifies only push runs - never a dispatch-guessed checkout.
         problems.append(
-            f"deploy: manual-dispatch deploy evidence does not name the stage SHA "
-            f"(run {deploy.get('runId')} resolved {deploy.get('resolvedSha')}, stage {stage_sha})"
+            f"deploy: manual-dispatch deploy evidence cannot be certified "
+            f"(run {deploy.get('runId')} deployed an independently resolved checkout, stage {stage_sha})"
         )
     if journey_rec:
         if journey_rec.get("stopped"):
