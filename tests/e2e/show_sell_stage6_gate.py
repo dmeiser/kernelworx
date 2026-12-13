@@ -151,6 +151,13 @@ def reconcile_balances(ledger: dict[str, Any]) -> tuple[dict[str, Any], list[str
     by_type: dict[str, int] = {}
     movement_ids: set[str] = set()
     problems: list[str] = []
+    if not opening or not closing or not movements:
+        problems.append("the balance ledger needs opening, closing and movement rows")
+    for pid, close_row in closing.items():
+        if pid not in opening:
+            problems.append(f"{pid}: the opening balance read is missing")
+        if _int(close_row.get("version")) < 1:
+            problems.append(f"{pid}: the closing balance read carries no version")
     for row in movements:
         product = str(row.get("productId") or "")
         if not product:
@@ -304,7 +311,11 @@ def reconcile_credits(events: dict[str, dict[str, Any]]) -> tuple[dict[str, Any]
     """
     report: dict[str, Any] = {}
     problems: list[str] = []
+    if not events:
+        problems.append("no event ledger recorded for credit reconciliation")
     for name, event in sorted(events.items()):
+        if not any(str(fin.get("status")) == "APPROVED" for fin in event.get("finalizations") or []):
+            problems.append(f"{name}: no APPROVED finalization in the credit ledger")
         pool = sum(
             _int(sale.get("totalCents")) for sale in event.get("sales") or [] if str(sale.get("status")) == "ACTIVE"
         )
@@ -325,6 +336,21 @@ def reconcile_credits(events: dict[str, dict[str, Any]]) -> tuple[dict[str, Any]
             versions.append({"finalizationId": fin_id, "status": fin.get("status"), "creditCents": total})
         report[name] = {"activePoolCents": pool, "finalizations": versions}
     return report, problems
+
+
+def _reversal_balances(witness: Any) -> bool:
+    """A winning reversal restored its quantity to physical and removed it from sold-in-possession."""
+    if not isinstance(witness, dict) or not witness.get("reversalMovements"):
+        return False
+    try:
+        qty = _int(witness.get("quantity"))
+        return (
+            qty > 0
+            and _int(witness.get("physicalAfter")) - _int(witness.get("physicalBefore")) == qty
+            and _int(witness.get("soldPossessionBefore")) - _int(witness.get("soldPossessionAfter")) == qty
+        )
+    except (TypeError, ValueError):
+        return False
 
 
 def _ci_rollup(pr_number: int | None) -> tuple[list[dict[str, Any]], str | None]:
@@ -372,13 +398,29 @@ def main(argv: list[str] | None = None) -> int:
     if "journey" not in records:
         problems.append("journey: no journey record at the path named")
     deploy = deployment_identity(args.app)
-    stage_sha = args.stage_sha or str(deploy.get("headSha") or "")
+    journey_rec = records.get("journey") or {}
+    manifest = journey_rec.get("runManifest") or {}
+    walk_deploy = journey_rec.get("deployment") or {}
+    stage_sha = args.stage_sha or str(manifest.get("manifestCommitSha") or "")
+    if not stage_sha:
+        problems.append("stage SHA: neither --stage-sha nor the journey run manifest names a commit SHA")
     if not deploy.get("ok"):
         problems.append(f"deploy: no green Deploy Dev evidence for {args.app}: {deploy.get('refused')}")
-    elif args.stage_sha and deploy.get("headSha") != args.stage_sha:
+    elif deploy.get("headSha") != stage_sha:
         problems.append(
-            f"deploy: latest green Deploy Dev head {deploy.get('headSha')} is not the stage SHA {args.stage_sha}"
+            f"deploy: latest green Deploy Dev head {deploy.get('headSha')} is not the stage SHA {stage_sha}"
         )
+    if journey_rec:
+        if journey_rec.get("stopped"):
+            problems.append(f"journey: stopped mid-walk ({journey_rec['stopped']})")
+        if (
+            not walk_deploy.get("ok")
+            or walk_deploy.get("headSha") != stage_sha
+            or walk_deploy.get("runId") != deploy.get("runId")
+        ):
+            problems.append("journey: its recorded deployment does not match the green Deploy Dev run under test")
+        if manifest.get("manifestCommitSha") != stage_sha:
+            problems.append("journey: its run manifest was generated for a different commit SHA")
     deployed_at = str(deploy.get("deployedAt") or "")
 
     # The review of §6.4.2 is part of the evidence, and its own problems are this gate's problems.
@@ -390,6 +432,10 @@ def main(argv: list[str] | None = None) -> int:
         problems.append(f"review: scripted product review verdict {review.get('verdict')!r}")
     for item in review.get("problems") or []:
         problems.append(f"review: {item}")
+    reviewed_lanes = review.get("laneRecords") or {}
+    for lane, rec in records.items():
+        if reviewed_lanes.get(lane, {}).get("dataId") != rec.get("dataId"):
+            problems.append(f"review: the review covered a different {lane} attempt ({reviewed_lanes.get(lane, {}).get('dataId')})")
     ruled = review.get("ruledGaps") or {}
     if STANDING_NOT_RUN not in ruled:
         problems.append("review: ruledGaps does not carry the attributed AUTH-U-03 row")
@@ -432,8 +478,10 @@ def main(argv: list[str] | None = None) -> int:
     lane_health: dict[str, Any] = {}
     for lane, rec in records.items():
         started = str(rec.get("startedAt") or rec.get("t0") or "")
-        if deploy.get("ok") and deployed_at and started and started < deployed_at:
-            problems.append(f"{lane}: startedAt {started} predates the deploy under test {deployed_at}")
+        if not started or not deployed_at or started < deployed_at:
+            problems.append(f"{lane}: startedAt {started or '<missing>'} does not follow the deploy {deployed_at or '<missing>'}")
+        if rec.get("app") != args.app:
+            problems.append(f"{lane}: ran against {rec.get('app')!r}, not {args.app!r}")
         if lane == "journey":
             failed = [r for r in rec.get("cleanupRows") or [] if str(r.get("result")) == "failed"]
             if failed:
@@ -441,9 +489,17 @@ def main(argv: list[str] | None = None) -> int:
             sweep_verdict = str((rec.get("sweepFindings") or {}).get("verdict") or "")
             if sweep_verdict != "observed":
                 problems.append(f"journey: the fixture sweep verdict is {sweep_verdict or '<missing>'!r}")
-            disturbed = {k: v for k, v in ((rec.get("canary") or {}).get("disturbed") or {}).items() if v}
+            canary = rec.get("canary") or {}
+            disturbed_map = canary.get("disturbed")
+            if not canary.get("before") or not canary.get("after") or not isinstance(disturbed_map, dict):
+                problems.append("journey: the canary before/after observation is missing")
+            disturbed = {k: v for k, v in (disturbed_map or {}).items() if v}
             if disturbed:
                 problems.append(f"journey: the canary was disturbed: {sorted(disturbed)}")
+            browser_steps = _steps_by_name(rec, "browser.cleanup")
+            browser_observed = _observed(browser_steps[-1]) if browser_steps else {}
+            if browser_observed.get("openContexts") != 0 or browser_observed.get("downloads") != []:
+                problems.append(f"journey: browser/download cleanup not observed clean ({browser_observed})")
             if not (rec.get("cleanupVerified") or {}).get("clean"):
                 problems.append(f"journey: cleanupVerified is not clean ({rec.get('cleanupVerified')})")
             outsider = [(_observed(s)) for s in rec.get("steps") or [] if str(s.get("step")) == "outsider"]
@@ -454,8 +510,10 @@ def main(argv: list[str] | None = None) -> int:
         failed_rows = [r for r in rec.get("rows") or [] if r.get("pass") is not True]
         if failed_rows:
             problems.append(f"{lane}: {len(failed_rows)} row(s) did not pass")
-        if rec.get("canaryDisturbed"):
-            problems.append(f"{lane}: cleanup disturbed the standing fixture")
+        if rec.get("canaryDisturbed") is not False:
+            problems.append(f"{lane}: cleanup disturbed the standing fixture (or the canary is unrecorded)")
+        if not rec.get("censusBefore") or rec.get("censusBefore") != rec.get("censusAfter"):
+            problems.append(f"{lane}: the canary before/after census is missing or unequal")
         cleanup = rec.get("cleanup") or {}
         if not cleanup or cleanup.get("verdict") != "observed":
             problems.append(f"{lane}: cleanup verdict {cleanup.get('verdict') or '<missing>'!r}")
@@ -511,6 +569,13 @@ def main(argv: list[str] | None = None) -> int:
         problems.extend(balance_problems + credit_problems)
     delta_report: dict[str, Any] = {}
     trail_counts = balances_report.get("movementTypes") or {}
+    reversal_witnesses = [
+        dict(row["balanceWitness"])
+        for row in (records.get("race") or {}).get("rows") or []
+        if row.get("pass") is True
+        and any(k in str(row.get("field") or "").lower() for k in DELTA_CLASSES["reversal"][1])
+        and _reversal_balances(row.get("balanceWitness"))
+    ]
     for class_name, (types, keywords) in DELTA_CLASSES.items():
         trail_hits = sum(trail_counts.get(t, 0) for t in types)
         lane_hits = [
@@ -521,6 +586,16 @@ def main(argv: list[str] | None = None) -> int:
             if r.get("pass") is True
             and any(k in (f"{r.get('field')} {r.get('actor')} {r.get('expected')}".lower()) for k in keywords)
         ]
+        if class_name == "reversal":
+            if not reversal_witnesses:
+                problems.append("delta class 'reversal' has no passing race row with a witnessed balance restoration")
+            delta_report[class_name] = {
+                "trailRows": trail_hits,
+                "laneRows": lane_hits[:8],
+                "balanceWitnesses": reversal_witnesses,
+                "sources": (["journey trail"] if trail_hits else []) + ["race"],
+            }
+            continue
         if trail_hits + len(lane_hits) == 0:
             problems.append(f"delta class {class_name!r} has no trail row and no passing lane row")
         delta_report[class_name] = {
@@ -528,6 +603,14 @@ def main(argv: list[str] | None = None) -> int:
             "laneRows": lane_hits[:8],
             "sources": (["journey trail"] if trail_hits else []) + sorted({h["lane"] for h in lane_hits}),
         }
+
+    qr_witnesses = [
+        dict(row["qrWitness"])
+        for row in (records.get("auth") or {}).get("rows") or []
+        if row.get("pass") is True and "deleteUnitPaymentMethodQrCode" in str(row.get("field") or "")
+    ]
+    if not qr_witnesses or any(not w.get("absentVerified") for w in qr_witnesses):
+        problems.append(f"§6.5.3: the authorized QR delete's S3 object absence is not witnessed ({qr_witnesses})")
 
     # §6.5.3: the PR's CI gates.
     ci_rows, ci_error = _ci_rollup(args.pr)
@@ -574,9 +657,13 @@ def main(argv: list[str] | None = None) -> int:
         "ci": ci_report,
         "cleanup": {
             "dataIds": data_ids,
-            "browserContexts": "journey record closes its browser contexts and writes traces before exit",
-            "qrObjects": "the QR rows in auth/authp include the authorized delete; sweep verdicts are in laneHealth",
-            "downloads": "no Stage 6 suite downloads a file (server-side documents are Stage 7)",
+            "browserContexts": (
+                _observed(_steps_by_name(records["journey"], "browser.cleanup")[-1])
+                if _steps_by_name(records.get("journey") or {}, "browser.cleanup")
+                else None
+            ),
+            "qrObjects": qr_witnesses,
+            "sweepVerdicts": {lane: (rec.get("cleanup") or {}).get("verdict") for lane, rec in records.items()},
         },
         "problems": problems,
         "verdict": verdict,

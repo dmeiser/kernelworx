@@ -733,7 +733,12 @@ def build_slice(tokens: Mapping[str, str], ctx: dict[str, Any]) -> list[dict[str
         },
     )
     ok("AUTH-U-01", "orderFulfillments/fulfill/reverse", "alex", fulfillment["fulfillmentId"])
-    ctx["order"] = {"orderId": order["orderId"], "lineItemId": line_id, "fulfillmentId": fulfillment["fulfillmentId"]}
+    ctx["order"] = {
+        "orderId": order["orderId"],
+        "lineItemId": line_id,
+        "fulfillmentId": fulfillment["fulfillmentId"],
+        "productId": str(products[0]),
+    }
     ctx["orderCreated"] = True
 
     # An extra slot to delete during teardown (deleteShowAndSellSlot's authorized call).
@@ -3138,6 +3143,20 @@ def run_auth_lane(app: str, evidence: Path, keep: bool) -> dict[str, Any]:
             not deleted.get("qrCodeS3Key"),
             "qrCodeS3Key null after delete",
         )
+        # A null reference is not a deleted object: _retire_qr_objects can clear the reference while an
+        # S3 delete remains owed (unit_operations.py). Reading the freshly minted presigned GET URL again
+        # after the delete proves the object itself is gone (S3 answers 404 NoSuchKey).
+        qr_s3_status: int | None = None
+        try:
+            with urllib.request.urlopen(qr_read["downloadUrl"], timeout=30) as still_there:  # noqa: S310
+                qr_s3_status = int(still_there.status)
+        except urllib.error.HTTPError as exc:
+            qr_s3_status = int(exc.code)
+        rows[-1]["qrWitness"] = {
+            "s3Key": str(upload["s3Key"]),
+            "statusAfterDelete": qr_s3_status,
+            "absentVerified": qr_s3_status == 404,
+        }
 
         signup_row = next(
             row
@@ -5520,6 +5539,14 @@ def _race_probes(
         )
 
     fv_after_fulfil = order_fv()
+    reversal_product = str(order_ctx["productId"])
+    positions_before_reversal = _positions(alex, unit_campaign)
+    movement_ids_before_reversal = {
+        str(row.get("movementId"))
+        for row in api.gql(alex, stage2.STAGE_TWO_DOCUMENTS["inventoryMovements"], {"unitCampaignId": unit_campaign})[
+            "inventoryMovements"
+        ]["items"]
+    }
 
     def reverse_call(step: str) -> dict[str, Any]:
         # The shipped Stage 2 lane measures the guard: a door-to-door sale never advances
@@ -5565,13 +5592,40 @@ def _race_probes(
         ]["items"]
         if str(row.get("reversalOfFulfillmentId") or "") == race_fulfillment_id
     ]
+    positions_after_reversal = _positions(alex, unit_campaign)
+    reversal_movements = [
+        dict(row)
+        for row in api.gql(alex, stage2.STAGE_TWO_DOCUMENTS["inventoryMovements"], {"unitCampaignId": unit_campaign})[
+            "inventoryMovements"
+        ]["items"]
+        if str(row.get("movementId")) not in movement_ids_before_reversal
+        and str(row.get("movementType")) == "REVERSAL"
+    ]
+    physical_before = int(positions_before_reversal[reversal_product]["kernelPhysicalQty"])
+    physical_after = int(positions_after_reversal[reversal_product]["kernelPhysicalQty"])
+    sold_before = int(positions_before_reversal[reversal_product]["soldInPossessionQty"])
+    sold_after = int(positions_after_reversal[reversal_product]["soldInPossessionQty"])
     verdict(
         "R6 duplicate fulfillment reversal",
         f"reverseIndividualOrderFulfillment x2 (fulfillment {race_fulfillment_id})",
-        "exactly one winner; exactly one reversal record",
-        f"{len(won_r6)} winners, {len(reversal_rows)} reversal records, fv@start={fv_after_fulfil}; {' | '.join(round_lines)}",
-        len(won_r6) == 1 and len(reversal_rows) == 1,
+        "exactly one winner; exactly one reversal record and one unit restored",
+        f"{len(won_r6)} winners, {len(reversal_rows)} reversal records, physical {physical_before}->{physical_after}, "
+        f"fv@start={fv_after_fulfil}; {' | '.join(round_lines)}",
+        len(won_r6) == 1
+        and len(reversal_rows) == 1
+        and len(reversal_movements) == 1
+        and physical_after - physical_before == 1
+        and sold_before - sold_after == 1,
     )
+    rows[-1]["balanceWitness"] = {
+        "productId": reversal_product,
+        "quantity": 1,
+        "physicalBefore": physical_before,
+        "physicalAfter": physical_after,
+        "soldPossessionBefore": sold_before,
+        "soldPossessionAfter": sold_after,
+        "reversalMovements": reversal_movements,
+    }
 
     # ---- R8: final-grant revocation versus redemption (one invite, two callers) --------------
     invite_code = str(ctx["invites"]["active"])

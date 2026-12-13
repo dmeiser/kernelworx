@@ -239,6 +239,7 @@ class Sessions:
         self._contexts: dict[str, BrowserContext] = {}
         self._pages: dict[str, Page] = {}
         self._tokens: dict[str, str] = {}
+        self.downloads: list[str] = []
         self.calls: list[dict[str, Any]] = []
 
     def page(self, persona: str) -> Page:
@@ -248,6 +249,7 @@ class Sessions:
             # The browser sits in the Unit's zone: a datetime-local field has to mean the same wall clock
             # to the page and to the product, and a UTC browser typing a Denver clock is an hour of drift.
             context = self._browser.new_context(viewport={"width": 1440, "height": 1000}, timezone_id=UNIT_TIMEZONE)
+            context.on("download", lambda download: self.downloads.append(download.suggested_filename))
             page = context.new_page()
             login(page, identity["email"], identity["password"])
             # Tracing starts after login: a trace records request bodies, and login posts the password.
@@ -4321,11 +4323,26 @@ def run_journey(
     with sync_playwright() as driver:
         browser: Browser = driver.chromium.launch(headless=True)
         journey.sessions = Sessions(browser, evidence)
+        record: dict[str, Any] | None = None
         try:
             record = journey.walk(upto)
         finally:
+            contexts_closed = len(journey.sessions._contexts)
             journey.sessions.close()
             browser.close()
+            if record is not None:
+                # Observed browser-context and download outcome, written after the contexts are closed so
+                # §6.5.3's gate reads a measured zero rather than an assumed one.
+                journey.record(
+                    "browser.cleanup",
+                    contextsClosed=contexts_closed,
+                    openContexts=len(journey.sessions._contexts),
+                    downloads=list(journey.sessions.downloads),
+                )
+                record["steps"] = journey.steps
+                (Path(evidence) / "journey.json").write_text(
+                    json.dumps(record, indent=2, sort_keys=True, default=str), encoding="utf-8"
+                )
     return record
 
 

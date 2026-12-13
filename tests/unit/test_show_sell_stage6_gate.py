@@ -190,6 +190,27 @@ def _synthetic_records() -> tuple[dict[str, dict[str, Any]], list[dict[str, Any]
                 "pass": True,
             }
         ]
+        if lane == "race":
+            rows[0]["balanceWitness"] = {
+                "productId": "P1",
+                "quantity": 1,
+                "physicalBefore": 9,
+                "physicalAfter": 10,
+                "soldPossessionBefore": 2,
+                "soldPossessionAfter": 1,
+                "reversalMovements": [{"movementId": "r1", "movementType": "REVERSAL", "kernelPhysicalDelta": 1}],
+            }
+        if lane == "auth":
+            rows.append(
+                {
+                    "acceptance": "AUTH-U-01",
+                    "field": "deleteUnitPaymentMethodQrCode (authorized)",
+                    "actor": "alex",
+                    "expected": "answer",
+                    "pass": True,
+                    "qrWitness": {"s3Key": "payment-qr-codes/u/p.png", "statusAfterDelete": 404, "absentVerified": True},
+                }
+            )
         rows.append(
             {
                 "acceptance": prefix,
@@ -204,12 +225,15 @@ def _synthetic_records() -> tuple[dict[str, dict[str, Any]], list[dict[str, Any]
             rows.append({"acceptance": acc, "field": "receipt", "actor": "x", "expected": "answer", "pass": True})
         records[lane] = {
             "lane": lane,
+            "app": "https://dev.kernelworx.app",
             "dataId": f"data-{lane}",
             "startedAt": "2026-01-01T01:00:00Z",
             "rows": rows,
             "notRun": [gate.STANDING_NOT_RUN, WAVE_45_GAP] if lane == "auth" else [],
             "cleanup": {"verdict": "observed"},
             "canaryDisturbed": False,
+            "censusBefore": {"units": 1},
+            "censusAfter": {"units": 1},
             "postTeardown": {"verdict": "cleared"},
         }
     journey_steps = [{"step": s, "observed": {}} for s in gate.JOURNEY_STEPS] + [
@@ -217,15 +241,19 @@ def _synthetic_records() -> tuple[dict[str, dict[str, Any]], list[dict[str, Any]
         {"step": "oracles.custody", "observed": {}},
         {"step": "outsider", "observed": {"leaked": {}, "refused": {}}},
         {"step": "balances.ledger", "observed": _clean_ledger()},
+        {"step": "browser.cleanup", "observed": {"openContexts": 0, "downloads": []}},
     ]
     records["journey"] = {
+        "app": "https://dev.kernelworx.app",
         "dataId": "data-journey",
         "t0": "2026-01-01T01:00:00Z",
+        "deployment": {"ok": True, "runId": "1", "headSha": "sha1"},
+        "runManifest": {"manifestCommitSha": "sha1"},
         "steps": journey_steps,
         "cleanupRows": [],
         "cleanupVerified": {"clean": True},
         "sweepFindings": {"verdict": "observed"},
-        "canary": {"disturbed": {}},
+        "canary": {"before": {"units": 1}, "after": {"units": 1}, "disturbed": {}},
     }
     ci = [{"name": name, "bucket": "pass", "link": "l"} for rows in gate.CI_GATE_ROWS.values() for name, _ in rows]
     ci = list({r["name"]: r for r in ci}.values())
@@ -253,6 +281,7 @@ def _run_gate(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mutate: Any = Non
                     gate.STANDING_NOT_RUN: "owner Dave supplies the account",
                     WAVE_45_GAP: APPROVED_GAPS[WAVE_45_GAP],
                 },
+                "laneRecords": {lane: {"dataId": rec["dataId"]} for lane, rec in records.items()},
             }
         ),
         encoding="utf-8",
@@ -311,11 +340,13 @@ def test_gate_green_records_the_amended_verdict(tmp_path: Path, monkeypatch: pyt
         (
             "stale lane record",
             lambda rec, ci, dep: rec["race"].update({"startedAt": "2025-12-31T00:00:00Z"}),
-            "predates",
+            "does not follow",
         ),
         (
             "missing ledger",
-            lambda rec, ci, dep: rec["journey"]["steps"].pop(),
+            lambda rec, ci, dep: rec["journey"]["steps"].remove(
+                next(s for s in rec["journey"]["steps"] if s["step"] == "balances.ledger")
+            ),
             "balances.ledger",
         ),
         (
@@ -346,6 +377,50 @@ def test_gate_green_records_the_amended_verdict(tmp_path: Path, monkeypatch: pyt
                 {"field": "other", "actor": "other", "expected": "other"}
             ),
             "reversal",
+        ),
+        (
+            "stopped journey",
+            lambda rec, ci, dep: rec["journey"].update({"stopped": "boom"}),
+            "stopped mid-walk",
+        ),
+        (
+            "lane on another app",
+            lambda rec, ci, dep: rec["auth"].update({"app": "https://other.example"}),
+            "ran against",
+        ),
+        (
+            "unwitnessed QR object",
+            lambda rec, ci, dep: rec["auth"]["rows"].remove(
+                next(r for r in rec["auth"]["rows"] if "deleteUnitPaymentMethodQrCode" in r["field"])
+            ),
+            "S3 object absence",
+        ),
+        (
+            "unrestored reversal",
+            lambda rec, ci, dep: rec["race"]["rows"][0]["balanceWitness"].update({"physicalAfter": 9}),
+            "witnessed balance restoration",
+        ),
+        (
+            "open browser context",
+            lambda rec, ci, dep: next(s for s in rec["journey"]["steps"] if s["step"] == "browser.cleanup")[
+                "observed"
+            ].update({"openContexts": 1}),
+            "browser/download cleanup",
+        ),
+        (
+            "unrecorded canary census",
+            lambda rec, ci, dep: rec["limits"].pop("censusAfter"),
+            "census",
+        ),
+        (
+            "missing opening checkpoint",
+            lambda rec, ci, dep: rec["journey"]["steps"][-2]["observed"].update({"opening": {}}),
+            "opening balance read is missing",
+        ),
+        (
+            "empty credit ledger",
+            lambda rec, ci, dep: rec["journey"]["steps"][-2]["observed"].update({"events": {}}),
+            "no event ledger",
         ),
     ],
 )
