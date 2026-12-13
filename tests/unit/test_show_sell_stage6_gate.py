@@ -1,6 +1,6 @@
 """Pins the §6.5 gate: every check is proven by breaking one known input.
 
-The failure mode this guards against is a gate whose checks read a container truthily and pass an
+The failure mode this guards against is a gate whose checks read a container as truthy and pass an
 empty or missing section. Each test below drops or alters exactly one fact and asserts the gate
 stops on it.
 """
@@ -49,6 +49,13 @@ def _clean_ledger() -> dict[str, Any]:
         "closingCustody": {"SCOUT#s1|P1": 2},
         "movements": [
             {
+                "movementId": "m0",
+                "productId": "P1",
+                "movementType": "RECEIPT",
+                "inventoryVersion": 1,
+                "kernelPhysicalDelta": 10,
+            },
+            {
                 "movementId": "m1",
                 "productId": "P1",
                 "movementType": "SCOUT_ISSUE",
@@ -81,7 +88,7 @@ def _clean_ledger() -> dict[str, Any]:
 def test_reconcile_balances_accepts_a_clean_ledger() -> None:
     report, problems = gate.reconcile_balances(_clean_ledger())
     assert problems == []
-    assert report["movementCount"] == 2
+    assert report["movementCount"] == 3
     assert report["custody"]["SCOUT#s1|P1"]["matches"] is True
 
 
@@ -97,7 +104,7 @@ def test_reconcile_balances_catches_a_one_unit_disagreement(field: str, wrong: i
     ledger = _clean_ledger()
     ledger["closing"]["P1"][field] = wrong
     _, problems = gate.reconcile_balances(ledger)
-    assert any("opening" in p for p in problems)
+    assert any("closing read" in p for p in problems)
 
 
 def test_reconcile_balances_catches_a_product_missing_from_the_closing_read() -> None:
@@ -109,14 +116,22 @@ def test_reconcile_balances_catches_a_product_missing_from_the_closing_read() ->
 
 def test_reconcile_balances_catches_a_duplicate_movement_row() -> None:
     ledger = _clean_ledger()
-    ledger["movements"][1]["movementId"] = "m1"
+    ledger["movements"][2]["movementId"] = "m1"
     _, problems = gate.reconcile_balances(ledger)
     assert any("appears twice" in p for p in problems)
 
 
 def test_reconcile_balances_enforces_the_version_chain_and_names_unproven() -> None:
+    # Two movement rows in one transaction share a version: legitimate. A version above closing is not.
     ledger = _clean_ledger()
-    ledger["movements"][1]["inventoryVersion"] = 2
+    ledger["movements"].append(
+        {"movementId": "m3", "productId": "P1", "movementType": "EVENT_RELEASE", "inventoryVersion": 3}
+    )
+    _, problems = gate.reconcile_balances(ledger)
+    assert problems == []
+
+    ledger = _clean_ledger()
+    ledger["movements"][1]["inventoryVersion"] = 4
     _, problems = gate.reconcile_balances(ledger)
     assert any("balance-version chain" in p for p in problems)
 
@@ -175,7 +190,7 @@ def _synthetic_records() -> tuple[dict[str, dict[str, Any]], list[dict[str, Any]
         rows.append(
             {
                 "acceptance": prefix,
-                "field": "return reconciliation finalization reduction stock adjustment",
+                "field": "return reconciliation finalize assignment reduction stock adjustment",
                 "actor": "x",
                 "expected": "answer",
                 "pass": True,

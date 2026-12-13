@@ -73,13 +73,13 @@ DELTA_CLASSES: dict[str, tuple[tuple[str, ...], tuple[str, ...]]] = {
     "adjustment": (("STOCK_ADJUSTMENT", "COUNCIL_ON_ORDER_ADJUST"), ("adjust",)),
     "assignment": (
         ("EVENT_ASSIGN", "EVENT_MANUAL_REDUCE", "EVENT_AUTO_REDUCE"),
-        ("assign", "reduc"),
+        ("assign", "reduce"),
     ),
     "sale": (("EVENT_IMMEDIATE_SALE", "SCOUT_SALE_CONSUME"), ("sale",)),
     "return": (("EVENT_RETURN_RECONCILE", "SCOUT_RETURN"), ("return",)),
     "fulfillment": (("INDIVIDUAL_FULFILL", "WE_OWE_FULFILL"), ("fulfill",)),
     "reversal": (("REVERSAL",), ("revers",)),
-    "finalization": (("EVENT_RE_FINALIZE_ADJUST", "EVENT_RELEASE"), ("finaliz", "reopen")),
+    "finalization": (("EVENT_RE_FINALIZE_ADJUST", "EVENT_RELEASE"), ("finalize", "reopen")),
 }
 
 #: The eight balance fields the trail moves. ``assignedOpenQty`` and the clamped pair are checked against
@@ -160,8 +160,8 @@ def reconcile_balances(ledger: dict[str, Any]) -> tuple[dict[str, Any], list[str
         if not mid or mid in movement_ids:
             problems.append(f"trail row id {mid or '<unnamed>'} appears twice or is blank")
         movement_ids.add(mid)
-        mtype = str(row.get("movementType") or "")
-        by_type[mtype] = by_type.get(mtype, 0) + 1
+        movement_type = str(row.get("movementType") or "")
+        by_type[movement_type] = by_type.get(movement_type, 0) + 1
         acc = sums.setdefault(product, {field: 0 for field in DELTA_FIELDS})
         for field in DELTA_FIELDS:
             acc[field] += _int(row.get(field))
@@ -201,11 +201,26 @@ def reconcile_balances(ledger: dict[str, Any]) -> tuple[dict[str, Any], list[str
             ("withScoutQty", "withScoutDelta"),
             ("councilOnOrderQty", "councilOnOrderDelta"),
         ):
-            expected = _int(open_row.get(field)) + trail.get(delta_field, 0)
+            # Zero is the beginning of a campaign's balances: every receipt and later delta is in the
+            # trail. The opening read (taken after the receipt) is a second, mid-trail checkpoint below.
+            expected = trail.get(delta_field, 0)
             if expected != _int(close_row.get(field)):
                 problems.append(
-                    f"{pid}: {field} opening {_int(open_row.get(field))} + trail {trail.get(delta_field, 0)} "
-                    f"= {expected}, but the closing read answers {_int(close_row.get(field))}"
+                    f"{pid}: {field} trail sum from zero = {expected}, "
+                    f"but the closing read answers {_int(close_row.get(field))}"
+                )
+            open_version = _int(open_row.get("version"))
+            prefix_total = sum(
+                _int(row.get(delta_field))
+                for row in movements
+                if str(row.get("productId")) == pid
+                and row.get("inventoryVersion") is not None
+                and _int(row.get("inventoryVersion")) <= open_version
+            )
+            if open_row and prefix_total != _int(open_row.get(field)):
+                problems.append(
+                    f"{pid}: {field} trail through opening version {open_version} sums to {prefix_total}, "
+                    f"but the opening checkpoint read {_int(open_row.get(field))}"
                 )
         assigned = _int(close_row.get("assignedOpenQty"))
         if trail.get("assignedDelta", 0) != assigned:
@@ -226,13 +241,15 @@ def reconcile_balances(ledger: dict[str, Any]) -> tuple[dict[str, Any], list[str
             row.get("inventoryVersion") is not None for row in movements if str(row.get("productId")) == pid
         )
         if all_versioned:
-            first_open = _int(open_row.get("version"))
+            # One finalization transaction writes several movement rows under a single version bump
+            # (an EVENT_AUTO_REDUCE and an EVENT_RELEASE sharing one version), so distinct versions are
+            # the transaction count, not the row count. The chain must cover 1..closing.version with no
+            # version above the closing read.
             last_close = _int(close_row.get("version"))
-            if sorted(versions) != list(range(first_open + 1, last_close + 1)):
+            if sorted(set(versions)) != list(range(1, last_close + 1)):
                 problems.append(
-                    f"{pid}: the balance-version chain after the opening read is {sorted(versions)} against "
-                    f"opening version {first_open} and closing version {last_close} — a version written "
-                    "twice or a movement without a version"
+                    f"{pid}: the balance-version chain is {sorted(set(versions))} against closing "
+                    f"version {last_close} — the transaction versions must run contiguously 1..{last_close}"
                 )
         else:
             prod["versionChain"] = "unproven: at least one movement row carries no inventoryVersion"
