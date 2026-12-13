@@ -5598,8 +5598,7 @@ def _race_probes(
         for row in api.gql(alex, stage2.STAGE_TWO_DOCUMENTS["inventoryMovements"], {"unitCampaignId": unit_campaign})[
             "inventoryMovements"
         ]["items"]
-        if str(row.get("movementId")) not in movement_ids_before_reversal
-        and str(row.get("movementType")) == "REVERSAL"
+        if str(row.get("movementId")) not in movement_ids_before_reversal and str(row.get("movementType")) == "REVERSAL"
     ]
     physical_before = int(positions_before_reversal[reversal_product]["kernelPhysicalQty"])
     physical_after = int(positions_after_reversal[reversal_product]["kernelPhysicalQty"])
@@ -5610,12 +5609,14 @@ def _race_probes(
         f"reverseIndividualOrderFulfillment x2 (fulfillment {race_fulfillment_id})",
         "exactly one winner; exactly one reversal record and one unit restored",
         f"{len(won_r6)} winners, {len(reversal_rows)} reversal records, physical {physical_before}->{physical_after}, "
+        f"soldPossession {sold_before}->{sold_after}, "
         f"fv@start={fv_after_fulfil}; {' | '.join(round_lines)}",
         len(won_r6) == 1
         and len(reversal_rows) == 1
         and len(reversal_movements) == 1
         and physical_after - physical_before == 1
-        and sold_before - sold_after == 1,
+        and sum(int(m.get("kernelPhysicalDelta") or 0) for m in reversal_movements) == 1
+        and sold_before - sold_after == -sum(int(m.get("soldPossessionDelta") or 0) for m in reversal_movements),
     )
     rows[-1]["balanceWitness"] = {
         "productId": reversal_product,

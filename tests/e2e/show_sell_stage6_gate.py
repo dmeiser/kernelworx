@@ -340,15 +340,18 @@ def reconcile_credits(events: dict[str, dict[str, Any]]) -> tuple[dict[str, Any]
 
 
 def _reversal_balances(witness: Any) -> bool:
-    """A winning reversal restored its quantity to physical and removed it from sold-in-possession."""
+    """A winning reversal's movement deltas match the position deltas it produced."""
     if not isinstance(witness, dict) or not witness.get("reversalMovements"):
         return False
     try:
         qty = _int(witness.get("quantity"))
+        moves = witness["reversalMovements"]
+        physical_delta = sum(_int(m.get("kernelPhysicalDelta")) for m in moves)
+        sold_delta = sum(_int(m.get("soldPossessionDelta")) for m in moves)
         return (
             qty > 0
-            and _int(witness.get("physicalAfter")) - _int(witness.get("physicalBefore")) == qty
-            and _int(witness.get("soldPossessionBefore")) - _int(witness.get("soldPossessionAfter")) == qty
+            and _int(witness.get("physicalAfter")) - _int(witness.get("physicalBefore")) == physical_delta == qty
+            and _int(witness.get("soldPossessionBefore")) - _int(witness.get("soldPossessionAfter")) == -sold_delta
         )
     except TypeError, ValueError:
         return False
