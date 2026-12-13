@@ -81,6 +81,7 @@ from tests.e2e.show_sell_stage6_run_manifest import capture_deployed_app_config
 from tests.e2e.utils import show_sell_graphql as api
 from tests.e2e.utils import show_sell_stage2_support as stage2
 from tests.e2e.utils import show_sell_stage3_support as stage3
+from tests.e2e.utils.show_sell_stage6_canary import census_differences
 
 __all__ = ["main", "run_auth_lane"]
 
@@ -3582,7 +3583,9 @@ def run_auth_lane(app: str, evidence: Path, keep: bool) -> dict[str, Any]:
         record["postTeardown"] = post_teardown_read_back(tokens, ctx)
     record["censusBefore"] = census_before
     record["censusAfter"] = census(tokens)
-    record["canaryDisturbed"] = (not keep) and record["censusBefore"] != record["censusAfter"]
+    record["canaryDisturbed"] = (not keep) and bool(
+            census_differences(record["censusBefore"], record["censusAfter"])
+        )
     evidence.mkdir(parents=True, exist_ok=True)
     (evidence / "auth.json").write_text(json.dumps(record, indent=2, default=str), encoding="utf-8")
     write_markdown(evidence / "auth.md", record)
@@ -4356,7 +4359,9 @@ def run_authp_lane(app: str, evidence: Path, keep: bool) -> dict[str, Any]:
             record["postTeardown"] = post_teardown_read_back(tokens, ctx)
         record["censusBefore"] = census_before
         record["censusAfter"] = census(tokens)
-        record["canaryDisturbed"] = (not keep) and record["censusBefore"] != record["censusAfter"]
+        record["canaryDisturbed"] = (not keep) and bool(
+            census_differences(record["censusBefore"], record["censusAfter"])
+        )
     except Exception:
         try:
             print("[stage6-security] crash path: release rows:", _release_signups_direct(tokens, ctx))
@@ -5487,7 +5492,9 @@ def run_race_lane(app: str, evidence: Path, keep: bool) -> dict[str, Any]:
             record["postTeardown"] = post_teardown_read_back(tokens, ctx)
         record["censusBefore"] = census_before
         record["censusAfter"] = census(tokens)
-        record["canaryDisturbed"] = (not keep) and record["censusBefore"] != record["censusAfter"]
+        record["canaryDisturbed"] = (not keep) and bool(
+            census_differences(record["censusBefore"], record["censusAfter"])
+        )
     except Exception:
         try:
             print("[stage6-security] crash path: release rows:", _release_signups_direct(tokens, ctx))
@@ -6601,7 +6608,9 @@ def run_idemp_lane(app: str, evidence: Path, keep: bool) -> dict[str, Any]:
                 record["postTeardown"] = post_teardown_read_back(tokens, ctx)
         record["censusBefore"] = census_before
         record["censusAfter"] = census(tokens)
-        record["canaryDisturbed"] = (not keep) and record["censusBefore"] != record["censusAfter"]
+        record["canaryDisturbed"] = (not keep) and bool(
+            census_differences(record["censusBefore"], record["censusAfter"])
+        )
     except Exception:
         try:
             print("[stage6-security] crash path: release rows:", _release_signups_direct(tokens, ctx))
@@ -7145,7 +7154,9 @@ def run_limits_lane(app: str, evidence: Path, keep: bool) -> dict[str, Any]:
             record["postTeardown"] = post_teardown_read_back(tokens, ctx)
         record["censusBefore"] = census_before
         record["censusAfter"] = census(tokens)
-        record["canaryDisturbed"] = (not keep) and record["censusBefore"] != record["censusAfter"]
+        record["canaryDisturbed"] = (not keep) and bool(
+            census_differences(record["censusBefore"], record["censusAfter"])
+        )
     except Exception:
         try:
             print("[stage6-security] crash path: release rows:", _release_signups_direct(tokens, ctx))
@@ -9524,7 +9535,9 @@ def run_preflight_lane(app: str, evidence: Path, keep: bool) -> dict[str, Any]:
             record["postTeardown"] = post_teardown_read_back(tokens, ctx)
         record["censusBefore"] = census_before
         record["censusAfter"] = census(tokens)
-        record["canaryDisturbed"] = (not keep) and record["censusBefore"] != record["censusAfter"]
+        record["canaryDisturbed"] = (not keep) and bool(
+            census_differences(record["censusBefore"], record["censusAfter"])
+        )
     except Exception:
         try:
             print("[stage6-security] crash path: release rows:", _release_signups_direct(tokens, ctx))

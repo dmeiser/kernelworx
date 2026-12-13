@@ -475,6 +475,40 @@ def test_gate_stops_on_broken_evidence(
     assert any(expect in p for p in doc["problems"]), (name, doc["problems"])
 
 
+def _lane_census(unit_name: str, unit_id: str, campaign_id: str, quantity: int = 1) -> dict[str, Any]:
+    return {
+        "alexUnits": ["Pack 1410 - QaCity, QA", unit_name],
+        "morganProfiles": ["PROFILE#s1"],
+        "alexCampaigns": ["standing-unit/standing-camp:2026:True", f"{unit_id}/{campaign_id}:2026:True"],
+        "alexPositions": [
+            "standing-camp/PRODUCT#p1:k1:s0:c0:a0:u1",
+            f"{campaign_id}/PRODUCT#p1:k{quantity}:s0:c0:a0:u{quantity}",
+        ],
+    }
+
+
+def test_gate_allows_another_lanes_temporary_unit_churn(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    def mutate(rec: dict[str, Any], ci: Any, dep: Any) -> None:
+        rec["authp"]["censusBefore"] = _lane_census("Stage 6 security w190sec-1-aaa", "unit-a", "camp-a")
+        rec["authp"]["censusAfter"] = _lane_census("Stage 6 security w190sec-2-bbb", "unit-b", "camp-b")
+
+    assert _run_gate(tmp_path, monkeypatch, mutate) == 0
+    doc = json.loads((tmp_path / "out" / "gate.json").read_text(encoding="utf-8"))
+    assert doc["verdict"] == gate.VERDICT_TEXT
+
+
+def test_gate_stops_on_standing_unit_position_disturbance(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    def mutate(rec: dict[str, Any], ci: Any, dep: Any) -> None:
+        rec["authp"]["censusBefore"] = _lane_census("Stage 6 security w190sec-1-aaa", "unit-a", "camp-a")
+        after = _lane_census("Stage 6 security w190sec-2-bbb", "unit-b", "camp-b")
+        after["alexPositions"][0] = "standing-camp/PRODUCT#p1:k99:s0:c0:a0:u99"
+        rec["authp"]["censusAfter"] = after
+
+    assert _run_gate(tmp_path, monkeypatch, mutate) == 1
+    doc = json.loads((tmp_path / "out" / "gate.json").read_text(encoding="utf-8"))
+    assert any("inventory positions moved" in p for p in doc["problems"])
+
+
 def test_ci_rollup_reports_unreadable_gh_output(monkeypatch: pytest.MonkeyPatch) -> None:
     class _Done:
         returncode = 0

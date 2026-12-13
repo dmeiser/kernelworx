@@ -52,6 +52,7 @@ from urllib.parse import urlsplit
 from tests.e2e.show_sell_stage6_journey import STEPS as JOURNEY_STEPS
 from tests.e2e.show_sell_stage6_journey import deployment_identity
 from tests.e2e.show_sell_stage6_review import APPROVED_GAPS, IAM_DENIED_TABLES, LANE_RECORDS
+from tests.e2e.utils.show_sell_stage6_canary import census_differences
 
 #: The one gap Amendment A permits to stand, attributed and never counted. Keyed by the exact text the
 #: lanes record; the review rules the same string, and this gate requires it to appear in ``ruledGaps``.
@@ -570,8 +571,9 @@ def main(argv: list[str] | None = None) -> int:
             problems.append(f"{lane}: {len(failed_rows)} row(s) did not pass")
         if rec.get("canaryDisturbed") is not False:
             problems.append(f"{lane}: cleanup disturbed the standing fixture (or the canary is unrecorded)")
-        if not rec.get("censusBefore") or rec.get("censusBefore") != rec.get("censusAfter"):
-            problems.append(f"{lane}: the canary before/after census is missing or unequal")
+        census_diff = census_differences(rec.get("censusBefore"), rec.get("censusAfter"))
+        if census_diff:
+            problems.append(f"{lane}: the canary before/after census is missing or unequal ({', '.join(census_diff)})")
         cleanup = rec.get("cleanup") or {}
         if not cleanup or cleanup.get("verdict") != "observed":
             problems.append(f"{lane}: cleanup verdict {cleanup.get('verdict') or '<missing>'!r}")
