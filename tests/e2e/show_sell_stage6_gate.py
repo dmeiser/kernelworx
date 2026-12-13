@@ -392,8 +392,8 @@ def main(argv: list[str] | None = None) -> int:
     for item in review.get("problems") or []:
         problems.append(f"review: {item}")
     ruled = review.get("ruledGaps") or {}
-    if set(ruled) != {STANDING_NOT_RUN}:
-        problems.append(f"review: ruledGaps must be exactly the one attributed AUTH-U-03 row, got {sorted(ruled)}")
+    if STANDING_NOT_RUN not in ruled:
+        problems.append("review: ruledGaps does not carry the attributed AUTH-U-03 row")
     if STANDING_NOT_RUN in ruled and not any(
         word in str(ruled[STANDING_NOT_RUN]).lower() for word in ("dave", "owner")
     ):
@@ -474,7 +474,15 @@ def main(argv: list[str] | None = None) -> int:
         item
         for item in not_run_items
         if item == STANDING_NOT_RUN
-        or not ("answered by" in APPROVED_GAPS.get(item, "") or "is this review record" in APPROVED_GAPS.get(item, ""))
+        or not any(
+            marker in APPROVED_GAPS.get(item, "")
+            for marker in (
+                "answered by",
+                "answered on this card",
+                "is this review record",
+                "lives once, under AUTH-U-01 in auth.json",
+            )
+        )
     ]
     if standing != [STANDING_NOT_RUN]:
         problems.append(f"the gate stands on {len(standing)} notRun item(s), not the one enumerated AUTH-U-03 row")

@@ -15,6 +15,9 @@ from typing import Any
 import pytest
 
 from tests.e2e import show_sell_stage6_gate as gate
+from tests.e2e.show_sell_stage6_review import APPROVED_GAPS
+
+WAVE_45_GAP = next(key for key, ruling in APPROVED_GAPS.items() if "lives once, under AUTH-U-01 in auth.json" in ruling)
 
 
 def _clean_ledger() -> dict[str, Any]:
@@ -204,7 +207,7 @@ def _synthetic_records() -> tuple[dict[str, dict[str, Any]], list[dict[str, Any]
             "dataId": f"data-{lane}",
             "startedAt": "2026-01-01T01:00:00Z",
             "rows": rows,
-            "notRun": [gate.STANDING_NOT_RUN] if lane == "auth" else [],
+            "notRun": [gate.STANDING_NOT_RUN, WAVE_45_GAP] if lane == "auth" else [],
             "canaryDisturbed": False,
             "postTeardown": {"verdict": "cleared"},
         }
@@ -244,7 +247,10 @@ def _run_gate(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mutate: Any = Non
             {
                 "verdict": "PASS",
                 "problems": [],
-                "ruledGaps": {gate.STANDING_NOT_RUN: "owner Dave supplies the account"},
+                "ruledGaps": {
+                    gate.STANDING_NOT_RUN: "owner Dave supplies the account",
+                    WAVE_45_GAP: APPROVED_GAPS[WAVE_45_GAP],
+                },
             }
         ),
         encoding="utf-8",
