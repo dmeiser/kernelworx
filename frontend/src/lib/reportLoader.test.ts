@@ -10,7 +10,10 @@
  */
 
 import { ApolloClient, InMemoryCache, createHttpLink } from '@apollo/client';
-import { gql } from '@apollo/client';
+// Built with `parse`, not the `gql` template: codegen scans `gql` documents in src/, and
+// a test-only operation has no business in the generated types. The document is still a
+// real executable one, which is what the HttpLink case below needs.
+import { parse } from 'graphql';
 import { describe, it, expect, vi } from 'vitest';
 import {
   REPORT_DEFAULT_PAGE_SIZE,
@@ -529,6 +532,7 @@ describe('reportPageFetcher reads one GraphQL connection', () => {
       client: client as never,
       query,
       field: 'unitCampaignOrderLines',
+      variables: { unitCampaignId: 'uc-1' },
       signal: controller.signal,
     });
 
@@ -561,21 +565,14 @@ describe('reportPageFetcher reads one GraphQL connection', () => {
     const controller = new AbortController();
     const fetcher = reportPageFetcher<Row>({
       client,
-      query: gql`
-        query Lines($page: ShowAndSellPageInput!) {
-          unitCampaignOrderLines(page: $page) {
-            items {
-              orderId
-              lineItemId
-              scope
-            }
-            pageInfo {
-              endCursor
-              hasNextPage
-            }
+      query: parse(
+        `query Lines($unitCampaignId: ID!, $page: PageInput) {
+          unitCampaignOrderLines(unitCampaignId: $unitCampaignId, page: $page) {
+            items { orderId lineItemId }
+            pageInfo { endCursor hasNextPage }
           }
-        }
-      `,
+        }`,
+      ),
       field: 'unitCampaignOrderLines',
       signal: controller.signal,
     });
