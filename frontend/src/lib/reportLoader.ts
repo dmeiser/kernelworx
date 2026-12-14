@@ -37,6 +37,7 @@ export type ReportLoadFailure =
   | 'no-cursor'
   | 'stalled-cursor'
   | 'empty-page'
+  | 'malformed-page'
   | 'out-of-scope'
   | 'duplicate-row'
   | 'aborted'
@@ -47,6 +48,9 @@ export interface ReportConnection<T> {
   items?: readonly T[] | null;
   pageInfo?: { endCursor?: string | null; hasNextPage?: boolean } | null;
 }
+
+/** One page the loader can read: a row list, and pagination that says something. */
+type ReadablePage<T> = { items: readonly T[]; info: NonNullable<ReportConnection<T>['pageInfo']> };
 
 /** Asks for one page of one connection; `cursor` is null for the first page. */
 export type ReportPageFetcher<T> = (cursor: string | null, limit: number) => Promise<ReportConnection<T> | undefined>;
@@ -92,11 +96,13 @@ export interface ReportLoaderOptions<T> {
   resume?: ReportResume<T>;
 }
 
-/** A dataset the loader is willing to call complete. */
+/** A dataset the loader is willing to call complete — a walk that reached its end. */
 export interface ReportDataset<T> {
   rows: T[];
   pages: number;
   limit: number;
+  /** Only a finished walk can be handed back, so a dataset always claims completion; `true` is the marker a caller checks before reporting on it. */
+  complete: true;
 }
 
 /** The load stopped, and says where it stopped. */
@@ -152,6 +158,8 @@ class Walk<T> {
   pages: number;
   cursor: string | null;
   private readonly seen = new Set<string>();
+  /** Every cursor this walk has asked for, so a page that points back at one is refused. */
+  private readonly askedCursors = new Set<string>();
 
   constructor(options: ReportLoaderOptions<T>, limit: number) {
     this.options = options;
@@ -171,9 +179,15 @@ class Walk<T> {
     this.rows = [...resumed.rows];
     this.pages = resumed.pages;
     this.cursor = resumed.cursor || null;
+    if (this.cursor) this.askedCursors.add(this.cursor);
+    this.adoptIdentities(this.rows);
+  }
+
+  /** The identities the walk already served, so a resume cannot count one twice. */
+  private adoptIdentities(rows: readonly T[]): void {
     const identity = this.options.identity;
     if (!identity) return;
-    for (const row of this.rows) this.seen.add(identity(row));
+    for (const row of rows) this.seen.add(identity(row));
   }
 
   fail(failure: ReportLoadFailure, message: string): never {
@@ -184,16 +198,44 @@ class Walk<T> {
     if (this.options.signal?.aborted) this.fail('aborted', 'The report was cancelled.');
   }
 
-  /** Every row of an accepted page, scope-checked and duplicate-checked on the way in. */
-  accept(page: ReportConnection<T>): void {
-    for (const row of page.items ?? []) this.acceptRow(row);
+  /**
+   * Validate one page in full, then keep it — rows, checkpoint, and cursor together,
+   * or nothing from it at all.
+   *
+   * A malformed page that carries rows this walk already holds must not be allowed to
+   * publish those rows as a completed dataset, and a page whose own cursor is rejected
+   * must not be retried from that rejected cursor; staging every check before any of
+   * them takes effect is what keeps both true. Returns whether the page closed the
+   * connection.
+   */
+  commit(page: ReportConnection<T>): boolean {
+    const { items, info } = this.readablePage(page);
+    const staged = this.stageRows(items);
+    const next = this.nextCursor(items, info);
+    this.keepRows(staged);
     this.pages += 1;
+    this.cursor = next;
+    this.report();
+    return next === null;
   }
 
-  private acceptRow(row: T): void {
-    this.checkScope(row);
-    this.checkDuplicate(row);
-    this.rows.push(row);
+  private keepRows(staged: T[]): void {
+    const identity = this.options.identity;
+    if (identity) {
+      for (const row of staged) this.seen.add(identity(row));
+    }
+    this.rows.push(...staged);
+  }
+
+  /** The rows of one page, every one checked, none of them kept yet. */
+  private stageRows(items: readonly T[]): T[] {
+    const staged: T[] = [];
+    for (const row of items) {
+      this.checkScope(row);
+      this.checkDuplicate(row, staged);
+      staged.push(row);
+    }
+    return staged;
   }
 
   private checkScope(row: T): void {
@@ -203,32 +245,56 @@ class Walk<T> {
     if (actual !== scope.expected) this.fail('out-of-scope', `A row answered for ${actual ?? 'no scope'}, not ${scope.expected}.`);
   }
 
-  private checkDuplicate(row: T): void {
+  private checkDuplicate(row: T, staged: readonly T[]): void {
     const identity = this.options.identity;
     if (!identity) return;
     const key = identity(row);
-    if (this.seen.has(key)) this.fail('duplicate-row', 'A row appeared twice in this report.');
-    this.seen.add(key);
+    const alreadyKept = this.seen.has(key);
+    const alreadyStaged = staged.some((candidate) => identity(candidate) === key);
+    if (alreadyKept || alreadyStaged) this.fail('duplicate-row', 'A row appeared twice in this report.');
   }
 
-  /** True when this page closes the connection. */
-  isEnd(page: ReportConnection<T>): boolean {
+  /**
+   * The page's pagination state, when the page is a page at all.
+   *
+   * The SDL answers `items: [T!]!` and a `pageInfo` whose `hasNextPage` is a Boolean, so
+   * a page with no row list, or a page that cannot say whether anything follows, is a
+   * page the loader cannot publish from — an absent `hasNextPage` is not a false one.
+   */
+  private readablePage(page: ReportConnection<T>): ReadablePage<T> {
+    const items = page?.items;
+    if (!Array.isArray(items)) return this.fail('malformed-page', 'A page of this report answered no list of rows.');
     const info = page.pageInfo;
-    if (!info) this.fail('no-cursor', 'A page of this report named no pagination state.');
-    if (!info.hasNextPage) {
-      this.cursor = null;
-      return true;
+    if (!info || typeof info.hasNextPage !== 'boolean') {
+      return this.fail('malformed-page', 'A page of this report did not say whether more rows follow.');
     }
-    this.advance(info, page);
-    return false;
+    return { items, info };
   }
 
-  private advance(info: NonNullable<ReportConnection<T>['pageInfo']>, page: ReportConnection<T>): void {
-    const next = info.endCursor;
-    if (!next) this.fail('no-cursor', 'This report says more rows exist but cannot say where they start.');
-    if (next === this.cursor) this.fail('stalled-cursor', 'This report kept answering the same page.');
-    if ((page.items ?? []).length === 0) this.fail('empty-page', 'A page of this report was empty while more rows remained.');
-    this.cursor = next;
+  /**
+   * The cursor the next page must be asked for, or null when this page is the end.
+   *
+   * A cursor the walk has already asked for — the one it stands on, or any earlier one
+   * it looped back to — is refused rather than followed: following it would re-answer
+   * a page the caller already holds, and a prefix would be published twice.
+   */
+  private nextCursor(items: readonly T[], info: NonNullable<ReportConnection<T>['pageInfo']>): string | null {
+    if (!info.hasNextPage) return null;
+    if (items.length === 0) this.fail('empty-page', 'A page of this report was empty while more rows remained.');
+    const next = this.usableCursor(info.endCursor);
+    this.askedCursors.add(next);
+    return next;
+  }
+
+  /** The cursor this page offers for the next one, or the fault that says it cannot. */
+  private usableCursor(endCursor: string | null | undefined): string {
+    if (!endCursor || typeof endCursor !== 'string') {
+      this.fail('no-cursor', 'This report says more rows exist but cannot say where they start.');
+    }
+    if (endCursor === this.cursor || this.askedCursors.has(endCursor)) {
+      this.fail('stalled-cursor', 'This report pointed a page back at one the walk already read.');
+    }
+    return endCursor;
   }
 
   report(): void {
@@ -236,7 +302,7 @@ class Walk<T> {
   }
 
   dataset(): ReportDataset<T> {
-    return { rows: this.rows, pages: this.pages, limit: this.limit };
+    return { rows: this.rows, pages: this.pages, limit: this.limit, complete: true };
   }
 }
 
@@ -334,10 +400,10 @@ export async function loadReportDataset<T>(
   for (;;) {
     walk.checkAbort();
     const page = await fetchPageWithRetry(walk, fetchPage);
-    walk.accept(page);
-    const done = walk.isEnd(page);
-    walk.report();
-    if (done) return walk.dataset();
+    // Settling is not acceptance: a cancellation that landed while the request was in
+    // flight still stops the walk, so the page that arrived after it is never kept.
+    walk.checkAbort();
+    if (walk.commit(page)) return walk.dataset();
   }
 }
 
@@ -348,6 +414,8 @@ export interface ReportConnectionRead {
   /** The root field that answers the connection. */
   field: string;
   variables?: Record<string, unknown>;
+  /** Carried into the query context so the transport can stop the request on cancel. */
+  signal?: AbortSignal;
 }
 
 /**
@@ -359,13 +427,18 @@ export interface ReportConnectionRead {
  */
 export function reportPageFetcher<T>(read: ReportConnectionRead): ReportPageFetcher<T> {
   return async (cursor, limit) => {
-    const page = { limit, ...(cursor ? { cursor } : {}) };
     const { data, error } = await read.client.query<Record<string, ReportConnection<T> | undefined>>({
       query: read.query,
-      variables: { ...(read.variables ?? {}), page },
+      variables: { ...(read.variables ?? {}), page: { limit, ...(cursor ? { cursor } : {}) } },
       fetchPolicy: 'network-only',
+      context: abortContext(read.signal),
     });
     if (error) throw error;
     return data ? data[read.field] : undefined;
   };
+}
+
+/** Carries the walk's cancellation to the transport, so a cancel stops the request too. */
+function abortContext(signal: AbortSignal | undefined): { signal?: AbortSignal } | undefined {
+  return signal ? { signal } : undefined;
 }

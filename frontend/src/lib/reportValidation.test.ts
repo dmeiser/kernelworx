@@ -37,6 +37,7 @@ interface OrderLineRow {
   unitCampaignId: string;
   campaignId: string;
   profileId: string;
+  showAndSellId: string;
 }
 
 const inventory = (productId: string, version: number): InventoryRow => ({ unitCampaignId: 'uc-fall', productId, version });
@@ -48,6 +49,7 @@ const line = (orderId: string, campaignId: string, profileId = 'prof-devon', uni
   unitCampaignId: 'uc-fall',
   campaignId,
   profileId,
+  showAndSellId: 'ss-1',
 });
 
 const inventorySource = { sourceId: (r: InventoryRow) => `balance:${r.productId}`, version: (r: InventoryRow) => r.version };
@@ -83,6 +85,18 @@ describe('validateReportDataset proves the scope', () => {
     expect(failure.subject).toBe('unitCampaignId=uc-spring');
   });
 
+  it('refuses a row that names no value for a key the report is scoped by', () => {
+    // The scope filter is what makes the answer this report's. A row that answers
+    // nothing for a bound key is not proven inside it, and a report built from such
+    // rows cannot say which of its own rows it is guessing about.
+    const rows = [line('o-1', 'camp-devon'), { ...line('o-2', 'camp-devon'), unitCampaignId: null }];
+
+    const failure = refusalOf(() => validateReportDataset({ rows, pages: 1 }, { scope: { unitCampaignId: 'uc-fall' } }));
+
+    expect(failure.failure).toBe('cross-scope');
+    expect(failure.subject).toBe('unitCampaignId=missing');
+  });
+
   it('binds every scope the caller names — Unit, Campaign, Profile, and event', () => {
     const scope = { unitId: 'unit-1', campaignId: 'camp-devon', profileId: 'prof-devon', showAndSellId: 'ss-1' };
     expect(() => validateReportDataset({ rows: [line('o-1', 'camp-devon')], pages: 1 }, { scope })).not.toThrow();
@@ -99,11 +113,14 @@ describe('validateReportDataset proves the scope', () => {
     }
   });
 
-  it('leaves a row that names no value for a scoped field alone', () => {
-    // A row written before the field existed is not a row from another scope.
-    const rows = [line('o-1', 'camp-devon', 'prof-devon', null)];
-
-    expect(validateReportDataset({ rows, pages: 1 }, { scope: { unitId: 'unit-1' } }).rows).toEqual(rows);
+  it('names the key it refused on when a row leaves it out', () => {
+    for (const field of ['unitId', 'campaignId', 'profileId', 'showAndSellId'] as const) {
+      const row = { ...line('o-1', 'camp-devon'), [field]: null };
+      const scope = { unitId: 'unit-1', campaignId: 'camp-devon', profileId: 'prof-devon', showAndSellId: 'ss-1' };
+      const failure = refusalOf(() => validateReportDataset({ rows: [row], pages: 1 }, { scope }));
+      expect(failure.failure).toBe('cross-scope');
+      expect(failure.subject).toBe(`${field}=missing`);
+    }
   });
 
   it('proves nothing about scope it was not asked about', () => {
@@ -176,20 +193,17 @@ describe('the current-state version sources', () => {
     expect(inventoryAllocationSource.sourceId({ unitCampaignId: 'uc-1', productId: 'p-1', showAndSellId: 'ss-1', version: 1 })).toBe(
       'allocation:uc-1:p-1:ss-1',
     );
-    expect(
-      custodyBalanceSource.sourceId({ unitCampaignId: 'uc-1', productId: 'p-1', profileId: 'prof-1', campaignId: 'camp-1', version: 4 }),
-    ).toBe('custody:uc-1:p-1:prof-1:camp-1');
+    expect(custodyBalanceSource.sourceId({ unitCampaignId: 'uc-1', productId: 'p-1', profileId: 'prof-1', version: 4 })).toBe(
+      'custody:uc-1:p-1:prof-1',
+    );
     expect(obligationSource.sourceId({ weOweId: 'wo-1', version: 3 })).toBe('obligation:wo-1');
   });
 
   it('refuses a record that moved between the reads one report is assembled from', () => {
     const balances = collectVersions([{ unitCampaignId: 'uc-1', productId: 'p-1', version: 2 }], inventoryBalanceSource);
-    const custody = collectVersions(
-      [{ unitCampaignId: 'uc-1', productId: 'p-1', profileId: 'prof-1', campaignId: 'camp-1', version: 5 }],
-      custodyBalanceSource,
-    );
+    const custody = collectVersions([{ unitCampaignId: 'uc-1', productId: 'p-1', profileId: 'prof-1', version: 5 }], custodyBalanceSource);
 
-    expect(mergeVersionPictures([balances, custody])).toEqual({ 'balance:uc-1:p-1': 2, 'custody:uc-1:p-1:prof-1:camp-1': 5 });
+    expect(mergeVersionPictures([balances, custody])).toEqual({ 'balance:uc-1:p-1': 2, 'custody:uc-1:p-1:prof-1': 5 });
 
     const twiceRead = collectVersions([{ weOweId: 'wo-1', version: 3 }], obligationSource);
     const moved = collectVersions([{ weOweId: 'wo-1', version: 4 }], obligationSource);
@@ -197,6 +211,17 @@ describe('the current-state version sources', () => {
 
     expect(failure.failure).toBe('version-conflict');
     expect(failure.subject).toBe('obligation:wo-1');
+  });
+
+  it('keys custody by the custody row itself, not by the campaign printed beside it', () => {
+    // One Scout's stock of one product in one Unit Campaign is one record. Two rows
+    // naming it under different Scout Campaigns are one record read twice, and one
+    // row's version cannot vouch for the other's quantity.
+    const first = { unitCampaignId: 'uc-1', productId: 'p-1', profileId: 'prof-1', version: 4 };
+    const sameRecord = { unitCampaignId: 'uc-1', productId: 'p-1', profileId: 'prof-1', version: 5 };
+
+    expect(() => collectVersions([first, sameRecord], custodyBalanceSource)).toThrow(ReportValidationError);
+    expect(refusalOf(() => collectVersions([first, sameRecord], custodyBalanceSource)).subject).toBe('custody:uc-1:p-1:prof-1');
   });
 
   it('catches one allocation read at two versions inside a single walk', () => {
@@ -215,10 +240,12 @@ describe('validateFinalizationDataset proves one historical version', () => {
     showAndSellId: 'ss-1',
     previousFinalizationId: 'fin-2',
   };
-  const previous: FinalizationRecord = { finalizationId: 'fin-2', versionNumber: 2, showAndSellId: 'ss-1', previousFinalizationId: null };
+  const previous: FinalizationRecord = { finalizationId: 'fin-2', versionNumber: 2, showAndSellId: 'ss-1', previousFinalizationId: 'fin-1' };
+  const first: FinalizationRecord = { finalizationId: 'fin-1', versionNumber: 1, showAndSellId: 'ss-1', previousFinalizationId: null };
+  const chain = [finalization, previous, first];
 
   function children(overrides: Partial<FinalizationChildren> = {}): FinalizationChildren {
-    const at = (id: string): SnapshotCollection => ({ rows: [{ finalizationId: id }], pages: 1 });
+    const at = (id: string): SnapshotCollection => ({ rows: [{ finalizationId: id }], pages: 1, limit: 50, complete: true });
     return {
       sales: at('fin-3'),
       work: at('fin-3'),
@@ -229,11 +256,9 @@ describe('validateFinalizationDataset proves one historical version', () => {
   }
 
   it('accepts a version whose four collections all belong to it', () => {
-    const chain = [finalization, previous];
-
     const versions = validateFinalizationDataset({ finalizationId: 'fin-3', showAndSellId: 'ss-1', finalization, chain, children: children() });
 
-    expect(versions).toEqual({ 'finalization:fin-3': 3, 'finalization:fin-2': 2 });
+    expect(versions).toEqual({ 'finalization:fin-3': 3, 'finalization:fin-2': 2, 'finalization:fin-1': 1 });
   });
 
   it('refuses a dataset assembled from a different version than the report names', () => {
@@ -250,8 +275,8 @@ describe('validateFinalizationDataset proves one historical version', () => {
       validateFinalizationDataset({
         finalizationId: 'fin-3',
         finalization,
-        chain: [finalization, previous],
-        children: children({ credits: { rows: [{ finalizationId: 'fin-2' }], pages: 1 } }),
+        chain,
+        children: children({ credits: { rows: [{ finalizationId: 'fin-2' }], pages: 1, limit: 50, complete: true } }),
       }),
     );
 
@@ -262,6 +287,50 @@ describe('validateFinalizationDataset proves one historical version', () => {
   it('refuses a chain that names a version the report never read', () => {
     const failure = refusalOf(() =>
       validateFinalizationDataset({ finalizationId: 'fin-3', finalization, chain: [finalization], children: children() }),
+    );
+
+    expect(failure.failure).toBe('broken-chain');
+    expect(failure.subject).toBe('fin-2');
+  });
+
+  it('refuses a chain that does not contain the version the report names', () => {
+    const failure = refusalOf(() =>
+      validateFinalizationDataset({ finalizationId: 'fin-3', finalization, chain: [previous, first], children: children() }),
+    );
+
+    expect(failure.failure).toBe('broken-chain');
+    expect(failure.subject).toBe('fin-3');
+  });
+
+  it('refuses a chain that skips a version', () => {
+    const third: FinalizationRecord = { finalizationId: 'fin-3', versionNumber: 3, previousFinalizationId: 'fin-1' };
+
+    const failure = refusalOf(() =>
+      validateFinalizationDataset({ finalizationId: 'fin-3', finalization: third, chain: [third, first], children: children() }),
+    );
+
+    expect(failure.failure).toBe('broken-chain');
+    expect(failure.subject).toBe('fin-1');
+  });
+
+  it('refuses a chain that stops short of the first approval', () => {
+    const truncated = [finalization, previous];
+
+    const failure = refusalOf(() =>
+      validateFinalizationDataset({ finalizationId: 'fin-3', finalization, chain: truncated, children: children() }),
+    );
+
+    expect(failure.failure).toBe('broken-chain');
+    expect(failure.subject).toBe('fin-1');
+  });
+
+  it('refuses a chain that ends at a version that is not the first approval', () => {
+    // A chain that stops somewhere in the middle still walks, still links, and still
+    // leaves the report describing half the event's history.
+    const stopped: FinalizationRecord = { finalizationId: 'fin-2', versionNumber: 2, showAndSellId: 'ss-1', previousFinalizationId: null };
+
+    const failure = refusalOf(() =>
+      validateFinalizationDataset({ finalizationId: 'fin-3', finalization, chain: [finalization, stopped], children: children() }),
     );
 
     expect(failure.failure).toBe('broken-chain');
@@ -299,7 +368,7 @@ describe('validateFinalizationDataset proves one historical version', () => {
     for (const name of ['sales', 'work', 'returns', 'credits'] as const) {
       const missing = children();
       delete missing[name];
-      const failure = refusalOf(() => validateFinalizationDataset({ finalizationId: 'fin-3', finalization, chain: [finalization, previous], children: missing }));
+      const failure = refusalOf(() => validateFinalizationDataset({ finalizationId: 'fin-3', finalization, chain, children: missing }));
       expect(failure.failure).toBe('missing-child');
       expect(failure.subject).toBe(name);
     }
@@ -310,8 +379,8 @@ describe('validateFinalizationDataset proves one historical version', () => {
       validateFinalizationDataset({
         finalizationId: 'fin-3',
         finalization,
-        chain: [finalization, previous],
-        children: children({ sales: { rows: [{ finalizationId: 'fin-3' }], pages: 0 } }),
+        chain,
+        children: children({ sales: { rows: [{ finalizationId: 'fin-3' }], pages: 0, limit: 50, complete: true } }),
       }),
     );
 
@@ -323,16 +392,53 @@ describe('validateFinalizationDataset proves one historical version', () => {
     const versions = validateFinalizationDataset({
       finalizationId: 'fin-3',
       finalization,
-      chain: [finalization, previous],
-      children: children({ returns: { rows: [], pages: 1 } }),
+      chain,
+      children: children({ returns: { rows: [], pages: 1, limit: 50, complete: true } }),
     });
 
     expect(versions['finalization:fin-3']).toBe(3);
   });
 
-  it('refuses a version that belongs to another event', () => {
+  it('refuses a child collection the loader stopped short of finishing', () => {
     const failure = refusalOf(() =>
-      validateFinalizationDataset({ finalizationId: 'fin-3', showAndSellId: 'ss-1', finalization: { ...finalization, showAndSellId: 'ss-2' }, children: children() }),
+      validateFinalizationDataset({
+        finalizationId: 'fin-3',
+        finalization,
+        chain,
+        children: children({ work: { rows: [{ finalizationId: 'fin-3' }], pages: 1, limit: 50, complete: false } as never }),
+      }),
+    );
+
+    expect(failure.failure).toBe('missing-child');
+    expect(failure.subject).toBe('work');
+  });
+
+  it('refuses a chain version that belongs to another event', () => {
+    const failure = refusalOf(() =>
+      validateFinalizationDataset({
+        finalizationId: 'fin-3',
+        showAndSellId: 'ss-1',
+        finalization,
+        chain: [finalization, { ...previous, showAndSellId: 'ss-2' }, first],
+        children: children(),
+      }),
+    );
+
+    expect(failure.failure).toBe('cross-scope');
+    expect(failure.subject).toBe('showAndSellId=ss-2');
+  });
+
+  it('refuses a version that belongs to another event', () => {
+    const head: FinalizationRecord = { ...finalization, showAndSellId: 'ss-2' };
+
+    const failure = refusalOf(() =>
+      validateFinalizationDataset({
+        finalizationId: 'fin-3',
+        showAndSellId: 'ss-1',
+        finalization: head,
+        chain: [head, previous, first],
+        children: children(),
+      }),
     );
 
     expect(failure.failure).toBe('cross-scope');

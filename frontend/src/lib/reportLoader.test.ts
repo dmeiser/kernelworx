@@ -144,17 +144,82 @@ describe('loadReportDataset follows the whole connection', () => {
   it('accepts a connection that answers one empty page as an empty dataset', async () => {
     const dataset = await loadReportDataset(scripted<Row>([[]]).fetch);
 
-    expect(dataset).toEqual({ rows: [], pages: 1, limit: REPORT_DEFAULT_PAGE_SIZE });
+    expect(dataset).toEqual({ rows: [], pages: 1, limit: REPORT_DEFAULT_PAGE_SIZE, complete: true });
   });
 
-  it('reads a page that answers no items at all as a page of none', async () => {
-    const closed = await loadReportDataset(async () => ({ pageInfo: { endCursor: null, hasNextPage: false } }));
-    expect(closed.rows).toEqual([]);
-
-    const more = await failureOf(() =>
-      loadReportDataset(async () => ({ pageInfo: { endCursor: 'c2', hasNextPage: true } })),
+  it('refuses a page that answers no row list, rather than reading it as none', async () => {
+    const failure = await failureOf(() =>
+      loadReportDataset(async () => ({ pageInfo: { endCursor: null, hasNextPage: false } } as never)),
     );
-    expect(more.failure).toBe('empty-page');
+
+    expect(failure.failure).toBe('malformed-page');
+  });
+
+  it('refuses a page that cannot say whether more rows follow', async () => {
+    const terminal = { items: [row(1, 1)], pageInfo: { endCursor: null } } as never;
+    const failure = await failureOf(() => loadReportDataset<Row>(async () => terminal));
+
+    expect(failure.failure).toBe('malformed-page');
+  });
+
+  it('refuses a malformed second page that repeats the first page, instead of publishing it as whole', async () => {
+    const first: ReportConnection<Row> = {
+      items: [row(1, 1)],
+      pageInfo: { endCursor: 'cursor-1', hasNextPage: true },
+    };
+    const broken = { items: first.items, pageInfo: { endCursor: null } } as never;
+    const pages: ReportConnection<Row>[] = [first, broken];
+    let asked = 0;
+
+    const failure = await failureOf(() =>
+      loadReportDataset<Row>(async () => {
+        const page = pages[asked];
+        asked += 1;
+        return page;
+      }, { identity }),
+    );
+
+    expect(failure.failure).toBe('malformed-page');
+    expect(failure.rows).toHaveLength(1);
+    expect(failure.pages).toBe(1);
+  });
+
+  it('refuses a cursor that points the walk back at a page it already read', async () => {
+    const pages: ReportConnection<Row>[] = [
+      { items: [row(1, 1)], pageInfo: { endCursor: 'cursor-1', hasNextPage: true } },
+      { items: [row(2, 1)], pageInfo: { endCursor: 'cursor-1', hasNextPage: true } },
+    ];
+    let asked = 0;
+
+    const failure = await failureOf(() =>
+      loadReportDataset<Row>(async (cursor) => {
+        const page = pages[cursor === null ? 0 : asked];
+        asked += 1;
+        return page;
+      }),
+    );
+
+    expect(failure.failure).toBe('stalled-cursor');
+  });
+
+  it('resumes from the last accepted page when a rejected page named bad metadata', async () => {
+    const good: ReportConnection<Row> = { items: [row(1, 1)], pageInfo: { endCursor: 'cursor-1', hasNextPage: true } };
+    const bad = { items: [row(2, 1)], pageInfo: { endCursor: 'cursor-2' } } as never;
+    const stopped = await failureOf<Row>(() =>
+      loadReportDataset<Row>(async (cursor) => (cursor === null ? good : bad), { identity, retry: { attempts: 1 } }),
+    );
+
+    expect(stopped.failure).toBe('malformed-page');
+    expect(stopped.cursor).toBe('cursor-1');
+
+    const second = scripted([
+      [row(1, 1)],
+      [row(2, 1)],
+    ]);
+    const dataset = await loadReportDataset(second.fetch, { identity, resume: stopped.retryPoint() });
+
+    expect(dataset.rows.map((r) => r.lineItemId)).toEqual(['line-1-1', 'line-2-1']);
+    expect(second.asked).toEqual(['cursor-1']);
   });
 });
 
@@ -167,7 +232,14 @@ describe('loadReportDataset refuses a truncated walk', () => {
     const failure = await failureOf(() => loadReportDataset(fetch));
 
     expect(failure.failure).toBe('no-cursor');
-    expect(failure.pages).toBe(1);
+    // A page that cannot say where it ended was never accepted, so nothing carries
+    // forward from it: a resume starts over rather than re-reading rows the
+    // duplicate check would then refuse.
+    expect(failure.pages).toBe(0);
+    expect(failure.rows).toHaveLength(0);
+    expect(failure.cursor).toBeNull();
+    // An empty resume cursor means the same thing to the loader: start over.
+    expect(failure.retryPoint().cursor).toBe('');
   });
 
   it('stops when the cursor does not move, so one page cannot repeat forever', async () => {
@@ -198,7 +270,7 @@ describe('loadReportDataset refuses a truncated walk', () => {
 
     const failure = await failureOf(() => loadReportDataset(fetch));
 
-    expect(failure.failure).toBe('no-cursor');
+    expect(failure.failure).toBe('malformed-page');
   });
 
   it('stops when a page comes back as nothing', async () => {
@@ -333,14 +405,13 @@ describe('loadReportDataset cancels and resumes', () => {
       [row(2, 1)],
       [row(3, 1)],
     ]);
-    const stopAfterFirstPage: ReportPageFetcher<Row> = async (cursor, limit) => {
-      const page = await fetch(cursor, limit);
-      if (cursor === null) controller.abort();
-      return page;
-    };
 
     const failure = await failureOf<Row>(() =>
-      loadReportDataset<Row>(stopAfterFirstPage, { signal: controller.signal, identity }),
+      loadReportDataset<Row>(fetch, {
+        signal: controller.signal,
+        identity,
+        onProgress: () => controller.abort(),
+      }),
     );
 
     expect(failure.failure).toBe('aborted');
@@ -370,6 +441,20 @@ describe('loadReportDataset cancels and resumes', () => {
     expect(dataset.rows.map((r) => r.lineItemId)).toEqual(['line-1-1', 'line-2-1', 'line-3-1']);
     expect(dataset.pages).toBe(3);
     expect(second.asked).toEqual(['cursor-1', 'cursor-2']);
+  });
+
+  it('drops a page that arrived after the cancel instead of keeping it', async () => {
+    const controller = new AbortController();
+    const terminal: ReportConnection<Row> = { items: [row(1, 1)], pageInfo: { endCursor: null, hasNextPage: false } };
+    const fetch: ReportPageFetcher<Row> = async () => {
+      controller.abort();
+      return terminal;
+    };
+
+    const failure = await failureOf(() => loadReportDataset(fetch, { signal: controller.signal, identity }));
+
+    expect(failure.failure).toBe('aborted');
+    expect(failure.rows).toHaveLength(0);
   });
 
   it('cancels a retry that is waiting, instead of resuming after the operator stopped it', async () => {
@@ -433,6 +518,21 @@ describe('reportPageFetcher reads one GraphQL connection', () => {
       fetchPolicy: 'network-only',
     });
     expect(page?.items).toHaveLength(1);
+  });
+
+  it('carries the walk cancellation into the request', async () => {
+    const controller = new AbortController();
+    const client = { query: vi.fn(async () => ({ data: { unitCampaignOrderLines: { items: [], pageInfo: { endCursor: null, hasNextPage: false } } } })) };
+    const fetch = reportPageFetcher<Row>({
+      client: client as never,
+      query,
+      field: 'unitCampaignOrderLines',
+      signal: controller.signal,
+    });
+
+    await fetch(null, 50);
+
+    expect(client.query).toHaveBeenCalledWith(expect.objectContaining({ context: { signal: controller.signal } }));
   });
 
   it('omits the cursor on the first page', async () => {

@@ -20,6 +20,8 @@
  * the report prints anyway.
  */
 
+import type { ReportDataset } from './reportLoader';
+
 /** Why a dataset is not fit to report on. */
 export type ReportValidationFailure =
   | 'cross-scope'
@@ -69,7 +71,17 @@ function assertScope(rows: readonly RowScope[], scope: ReportScope): void {
 function assertScopeKey(rows: readonly RowScope[], key: keyof ReportScope, wanted: string): void {
   for (const row of rows) {
     const actual = row[key];
-    if (actual != null && actual !== wanted) {
+    if (actual == null) {
+      // A row that names nothing for a bound key is not proven inside it. Letting the
+      // hole through is how a dataset assembled from a read that dropped the scope
+      // filter still looks scoped, and the report cannot say which rows it is guessing about.
+      throw new ReportValidationError(
+        'cross-scope',
+        `${String(key)}=missing`,
+        `A row names no ${String(key)}, so it cannot be shown to belong to the ${wanted} this report was asked for.`,
+      );
+    }
+    if (actual !== wanted) {
       throw new ReportValidationError(
         'cross-scope',
         `${String(key)}=${actual}`,
@@ -149,7 +161,6 @@ export interface AllocationKeyRow extends BalanceKeyRow {
 
 export interface CustodyKeyRow extends BalanceKeyRow {
   profileId: string;
-  campaignId: string;
 }
 
 export interface ObligationKeyRow {
@@ -167,8 +178,17 @@ export const inventoryAllocationSource: VersionSource<AllocationKeyRow> = {
   version: (row) => row.version,
 };
 
+/**
+ * One Scout's stock of one product in one Unit Campaign — the custody row's own key
+ * (`inventory_models.custody_key`: Unit Campaign, product, Profile).
+ *
+ * The Scout Campaign the stock was issued under is carried on the row for display, and
+ * it is not part of the identity: two rows naming the same custody key under different
+ * campaigns are one record read twice, and keying them apart would let one row's version
+ * vouch for the other's quantity.
+ */
 export const custodyBalanceSource: VersionSource<CustodyKeyRow> = {
-  sourceId: (row) => `custody:${row.unitCampaignId}:${row.productId}:${row.profileId}:${row.campaignId}`,
+  sourceId: (row) => `custody:${row.unitCampaignId}:${row.productId}:${row.profileId}`,
   version: (row) => row.version,
 };
 
@@ -205,13 +225,14 @@ export interface FinalizationRecord {
   previousFinalizationId?: string | null;
 }
 
-/** One of a finalization's four frozen collections, as the loader returned it. */
-export interface SnapshotCollection {
-  /** Every row of the collection; each names the version that froze it. */
-  rows: readonly { finalizationId: string }[];
-  /** Pages the walk accepted. Zero means the collection was never read to the end. */
-  pages: number;
-}
+/**
+ * One of a finalization's four frozen collections, as the loader returned it.
+ *
+ * `complete` is the loader's marker, and it is not decoration: an aborted walk leaves a
+ * caller with the prefix it accepted, and a prefix of one collection reported beside the
+ * whole of three others is a historical total nobody can reconcile.
+ */
+export type SnapshotCollection = ReportDataset<{ finalizationId: string }>;
 
 /** The four collections a historical report is built from. All four are required. */
 export interface FinalizationChildren {
@@ -245,13 +266,14 @@ const CHILD_NAMES: readonly (keyof FinalizationChildren)[] = ['sales', 'work', '
  */
 export function validateFinalizationDataset(expectation: FinalizationExpectation): Record<string, number> {
   const { finalization, finalizationId, showAndSellId } = expectation;
-  assertFinalizationIdentity(finalization, finalizationId, showAndSellId);
+  assertFinalizationIdentity(finalization, finalizationId);
   const chain = assertChain(expectation.chain ?? [finalization], finalizationId);
+  assertChainEvent(chain, showAndSellId);
   assertChildren(expectation.children, finalizationId);
   return Object.fromEntries(chain.map((record) => [`finalization:${record.finalizationId}`, record.versionNumber]));
 }
 
-function assertFinalizationIdentity(finalization: FinalizationRecord, finalizationId: string, showAndSellId?: string): void {
+function assertFinalizationIdentity(finalization: FinalizationRecord, finalizationId: string): void {
   if (finalization.finalizationId !== finalizationId) {
     throw new ReportValidationError(
       'wrong-finalization',
@@ -259,12 +281,19 @@ function assertFinalizationIdentity(finalization: FinalizationRecord, finalizati
       `The report names version ${finalizationId} but was assembled from ${finalization.finalizationId}.`,
     );
   }
-  if (showAndSellId !== undefined && finalization.showAndSellId !== undefined && finalization.showAndSellId !== showAndSellId) {
-    throw new ReportValidationError(
-      'cross-scope',
-      `showAndSellId=${finalization.showAndSellId}`,
-      `Version ${finalizationId} belongs to event ${finalization.showAndSellId}, not ${showAndSellId}.`,
-    );
+}
+
+/** Every version the report names belongs to the event the report was asked under. */
+function assertChainEvent(chain: readonly FinalizationRecord[], showAndSellId: string | undefined): void {
+  if (showAndSellId === undefined) return;
+  for (const record of chain) {
+    if (record.showAndSellId !== undefined && record.showAndSellId !== showAndSellId) {
+      throw new ReportValidationError(
+        'cross-scope',
+        `showAndSellId=${record.showAndSellId}`,
+        `Version ${record.finalizationId} belongs to event ${record.showAndSellId}, not ${showAndSellId}.`,
+      );
+    }
   }
 }
 
@@ -274,8 +303,16 @@ function assertChain(chain: readonly FinalizationRecord[], finalizationId: strin
     throw new ReportValidationError('missing-finalization', finalizationId, 'The report names a version chain with no versions in it.');
   }
   const byId = new Map(chain.map((record) => [record.finalizationId, record]));
+  const head = byId.get(finalizationId);
+  if (!head) {
+    throw new ReportValidationError(
+      'broken-chain',
+      finalizationId,
+      `The report names version ${finalizationId}, but the chain it was assembled from does not contain it.`,
+    );
+  }
   const walked = new Set<string>();
-  let cursor: FinalizationRecord | undefined = byId.get(finalizationId);
+  let cursor: FinalizationRecord | undefined = head;
   while (cursor) cursor = walkChainLink(cursor, byId, walked);
   return chain.filter((record) => walked.has(record.finalizationId));
 }
@@ -287,18 +324,37 @@ function walkChainLink(cursor: FinalizationRecord, byId: Map<string, Finalizatio
   }
   walked.add(cursor.finalizationId);
   const previous = cursor.previousFinalizationId;
-  if (!previous) return undefined;
+  if (!previous) return assertChainEnd(cursor);
   const next = byId.get(previous);
   if (!next) {
     throw new ReportValidationError('broken-chain', previous, `Version ${cursor.finalizationId} replaced ${previous}, which this report never read.`);
   }
+  if (next.versionNumber !== cursor.versionNumber - 1) {
+    throw new ReportValidationError(
+      'broken-chain',
+      next.finalizationId,
+      `Version ${cursor.versionNumber} is followed by ${next.versionNumber}; the chain skips a version.`,
+    );
+  }
   return next;
+}
+
+/** The oldest link has to be the first approval — otherwise the walk stopped short. */
+function assertChainEnd(oldest: FinalizationRecord): undefined {
+  if (oldest.versionNumber !== 1) {
+    throw new ReportValidationError(
+      'broken-chain',
+      oldest.finalizationId,
+      `The chain ends at version ${oldest.versionNumber}, so the versions before it were never read.`,
+    );
+  }
+  return undefined;
 }
 
 function assertChildren(children: FinalizationChildren, finalizationId: string): void {
   for (const name of CHILD_NAMES) {
     const child = children[name];
-    if (!child || child.pages === 0) {
+    if (!child || child.complete !== true || child.pages === 0) {
       throw new ReportValidationError(
         'missing-child',
         String(name),
