@@ -27,13 +27,15 @@ from __future__ import annotations
 
 from datetime import datetime, timezone
 from decimal import Decimal
+from pathlib import Path
 from typing import Any, Dict, List, Optional
 
 import pytest
 
-from src.handlers import unit_operations as uo
 from src.handlers.unit_operations import (
+    SCOUT_CAMPAIGN_CREDIT_ALLOCATIONS_FIELD,
     SCOUT_CAMPAIGN_ORDER_LINES_FIELD,
+    SCOUT_CAMPAIGN_PENDING_ALLOCATIONS_FIELD,
     UNIT_CAMPAIGN_ORDER_LINES_FIELD,
     handle_unit_operation,
 )
@@ -386,34 +388,73 @@ def test_money_is_whole_cents_and_never_float_drift(world: Dict[str, Any]) -> No
     assert items["line-b2"]["subtotalCents"] == 700
 
 
-def test_order_details_parity_with_the_order_projection(world: Dict[str, Any]) -> None:
-    """The same sale answers identically through ``getOrder``'s projection and here.
+#: The Order-level fields the Order Details screen shows for a sale: exactly what the
+#: deployed ``getOrder`` resolver answers, which is the stored row verbatim.
+ORDER_DETAILS_FIELDS = (
+    "orderId",
+    "campaignId",
+    "profileId",
+    "customerName",
+    "customerPhone",
+    "customerAddress",
+    "orderDate",
+    "paymentMethod",
+    "unitId",
+    "unitCampaignId",
+)
 
-    Order Details parity (DATA-Q-01-01) is a claim about two code paths, so it is
-    asserted against the projection the Order screen uses rather than against a copy
-    of its values in this test: the money restated in cents has to be the stored
-    decimal, and the contact and payment fields have to be the stored strings.
+
+def test_get_order_answers_the_stored_row_unchanged() -> None:
+    """The parity claim rests on what ``getOrder`` actually is: a pass-through.
+
+    If that JS resolver ever starts projecting or reshaping fields, comparing the
+    reporting row against the stored row stops proving parity with the screen, and this
+    guard is the test that says so.
     """
-    legacy_shape = uo._order_payload(FALL_ORDER)
-    row = next(item for item in _items(_admin()) if item["lineItemId"] == "line-a1")
-    for field in (
-        "orderId",
-        "campaignId",
-        "profileId",
-        "customerName",
-        "customerPhone",
-        "customerAddress",
-        "orderDate",
-        "paymentMethod",
-        "unitId",
-        "unitCampaignId",
-    ):
-        assert row[field] == legacy_shape[field]
-    line = next(item for item in legacy_shape["lineItems"] if item["lineItemId"] == "line-a1")
-    assert row["pricePerUnitCents"] == round(line["pricePerUnit"] * 100)
-    assert row["subtotalCents"] == round(line["subtotal"] * 100)
-    assert row["orderTotalCents"] == round(legacy_shape["totalAmount"] * 100)
-    assert row["fulfillmentVersion"] == legacy_shape["fulfillmentVersion"]
+    resolver = Path("tofu/application/appsync/js-resolvers/return_order_fn.js").read_text(encoding="utf-8")
+    assert "return order;" in resolver, "getOrder answers ctx.stash.order as stored"
+    assert "const projection" not in resolver, "the resolver builds no new object"
+
+
+def test_order_details_parity_with_the_order_projection(world: Dict[str, Any]) -> None:
+    """DATA-Q-01-01: the same sale answers identically through the Order screen and here.
+
+    ``getOrder`` answers the stored row verbatim (see the guard above), so the comparison
+    is against the stored row itself -- not against a Python builder the Order screen
+    never calls, which is the comparison that would pass while the screen disagreed. Both
+    shapes are exercised: a current row and a pre-Wave-3 row with no line identity, no
+    fulfilled quantity, and no version, because a Seller Report answers both.
+    """
+    rows = {row["lineItemId"]: row for row in _items(_admin())}
+    for line_item_id in ("line-a1", "line-a2"):
+        row = rows[line_item_id]
+        for field in ORDER_DETAILS_FIELDS:
+            assert row[field] == FALL_ORDER[field], f"{line_item_id}: {field}"
+        line = next(item for item in FALL_ORDER["lineItems"] if item["lineItemId"] == line_item_id)
+        assert row["productId"] == line["productId"]
+        assert row["productName"] == line["productName"]
+        assert row["quantity"] == line["quantity"]
+        assert row["fulfilledQuantity"] == line["fulfilledQuantity"]
+        assert row["pricePerUnitCents"] == round(line["pricePerUnit"] * 100)
+        assert row["subtotalCents"] == round(line["subtotal"] * 100)
+        assert row["orderTotalCents"] == round(FALL_ORDER["totalAmount"] * 100)
+        assert row["fulfillmentVersion"] == FALL_ORDER["fulfillmentVersion"]
+
+    legacy_rows = _items(_admin(unit_campaign_id=PACK_3149_OLD, campaign_id=DEVON_CAMPAIGN))
+    assert len(legacy_rows) == 1
+    legacy = legacy_rows[0]
+    for field in ORDER_DETAILS_FIELDS:
+        assert legacy[field] == SPRING_ORIGIN_ORDER[field], f"legacy: {field}"
+    legacy_line = SPRING_ORIGIN_ORDER["lineItems"][0]
+    assert legacy["productId"] == legacy_line["productId"]
+    assert legacy["quantity"] == legacy_line["quantity"]
+    assert legacy["pricePerUnitCents"] == round(legacy_line["pricePerUnit"] * 100)
+    assert legacy["subtotalCents"] == round(legacy_line["subtotal"] * 100)
+    assert legacy["orderTotalCents"] == round(SPRING_ORIGIN_ORDER["totalAmount"] * 100)
+    # Fields the stored row never carried answer the zero the screen shows, not a copy
+    # of something guessed: fulfillmentVersion is the read's own absence answer.
+    assert "fulfillmentVersion" not in SPRING_ORIGIN_ORDER
+    assert legacy["fulfillmentVersion"] == 0
 
 
 def test_legacy_line_without_identity_or_version_answers_like_every_other_line(world: Dict[str, Any]) -> None:
@@ -518,6 +559,40 @@ def _continue_walk(call: Any, first_page: Dict[str, Any]) -> List[Dict[str, Any]
     raise AssertionError("the walk never ended")
 
 
+def test_two_legacy_lines_of_one_product_on_one_order_both_reach_the_walk(
+    world: Dict[str, Any], orders_table: Any
+) -> None:
+    """PAGE-01: a pre-Wave-3 line has no id, but the page cut still counts it.
+
+    Two lines of the same product on one Order share (instant, orderId, product) --
+    the whole position when nothing else distinguishes them -- so a strict boundary
+    comparison at that cut answered the walk finished after the first of them. The line's
+    place in its Order is part of its position, which gives each row a position of its
+    own without inventing an id the stored row never had.
+    """
+    legacy_pair = _order(
+        "Devon",
+        "legacy-pair",
+        unit_id=PACK_3149,
+        unit_campaign_id=PACK_3149_FALL,
+        lines=[_legacy_line(product_id=PRODUCT_TWO), _legacy_line(product_id=PRODUCT_TWO)],
+        day=13,
+    )
+    orders_table.put_item(Item=legacy_pair)
+
+    walked = _walk_pages(lambda cursor: _admin(arguments={"page": _page(cursor, 1)}))
+    keys = _line_keys(walked)
+    assert [key for key in keys if key[0] == legacy_pair["orderId"]] == [
+        (legacy_pair["orderId"], PRODUCT_TWO, None),
+        (legacy_pair["orderId"], PRODUCT_TWO, None),
+    ], "both lines of the same product reach a walk that cuts between them"
+    assert keys.count((legacy_pair["orderId"], PRODUCT_TWO, None)) == 2
+    # Every other row reaches the walk exactly once; it is the two legacy lines of one
+    # product that cannot be told apart by identity, and the count above is what counts
+    # them -- the line ids the read may not invent stay None for both.
+    assert len(keys) == 7
+
+
 def test_a_sale_voided_ahead_of_the_cursor_does_not_short_the_walk(world: Dict[str, Any], orders_table: Any) -> None:
     """PAGE-01: a cursor names the row the caller holds, not how many rows came before it.
 
@@ -582,6 +657,37 @@ def test_cursor_is_bound_to_the_filter_set_that_issued_it(world: Dict[str, Any])
     )
 
 
+def test_a_cursor_with_every_filter_set_issued_stays_inside_the_token_the_next_page_accepts(
+    world: Dict[str, Any],
+) -> None:
+    """PAGE-01: a cursor page one issues, page two must accept.
+
+    The scope token spells out every filter, and with writer-format ids and both ends of
+    a date window it outgrows the length ``parse_page_cursor`` refuses -- over 512
+    characters, the issued token was rejected by the very next call with data still to
+    read. Every filter the read documents is set on the first page; the walk that follows
+    has to complete.
+    """
+    filters: Dict[str, Any] = {
+        "campaignId": DEVON_CAMPAIGN,
+        "profileId": DEVON_PROFILE,
+        "productId": PRODUCT_TWO,
+        "fulfilled": False,
+        "dateRange": {"startAt": _moment(9), "endAt": _moment(15)},
+    }
+    walked: List[Any] = []
+    cursor: Optional[str] = None
+    for _ in range(5):
+        page = _ok(_admin(arguments={"page": _page(cursor, 1), **filters}))
+        for row in page["items"]:
+            walked.append(row["lineItemId"])
+        cursor = page["pageInfo"]["endCursor"]
+        if cursor is None:
+            break
+        assert len(cursor) <= 512, "a cursor this read will not accept back"
+    assert walked == ["line-b2", "line-a2"]
+
+
 def test_a_failed_page_fails_the_read_rather_than_shortening_it(world: Dict[str, Any]) -> None:
     """A page that cannot be honoured answers an error, never a shorter list.
 
@@ -594,6 +700,26 @@ def test_a_failed_page_fails_the_read_rather_than_shortening_it(world: Dict[str,
     payload = _admin(arguments={"page": {"limit": 0}})
     assert_is_error(payload, "INVALID_INPUT")
     assert "items" not in payload, "a refused page returns no items at all"
+
+
+def test_a_page_that_fails_after_one_succeeded_fails_the_walk_too(world: Dict[str, Any]) -> None:
+    """PAGE-01: a failure mid-walk is not softened by the pages that came before it.
+
+    A loader that saw a good first page would otherwise be able to publish that page as
+    a report, so the failure has to answer with the same refusal on the second call as on
+    the first, with no items in it at all.
+    """
+    first = _ok(_admin(arguments={"page": {"limit": 2}}))
+    assert len(first["items"]) == 2
+    assert first["pageInfo"]["hasNextPage"] is True
+
+    too_far = _admin(arguments={"page": {"limit": 101, "cursor": first["pageInfo"]["endCursor"]}})
+    assert_is_error(too_far, "INVALID_INPUT")
+    assert "items" not in too_far, "the refused page carries no rows to publish"
+
+    tampered = _admin(arguments={"page": {"limit": 2, "cursor": f"{first['pageInfo']['endCursor']}x"}})
+    assert_is_error(tampered, "INVALID_INPUT")
+    assert "items" not in tampered
 
 
 def test_default_page_is_fifty_and_a_full_scope_fits_in_one_answer(world: Dict[str, Any]) -> None:
@@ -711,6 +837,59 @@ def test_a_scout_campaign_with_no_unit_membership_is_its_owners_to_read(
     # And a Unit Admin's report still does not answer it: no origin means no Unit
     # Campaign's Seller Report carries it, owner or not.
     assert _items(_admin(unit_campaign_id=PACK_3149_FALL, campaign_id=TAYLOR_CAMPAIGN)) == []
+
+
+def test_the_owner_fallback_does_not_open_the_credit_reads(world: Dict[str, Any], orders_table: Any) -> None:
+    """The independent-campaign fallback is the Order-line read's, and only its.
+
+    ``scoutCampaignCreditAllocations`` and ``scoutCampaignPendingAllocations`` resolve
+    access through the same roster helper, so a fallback left in the helper would quietly
+    open both: an independent campaign's owner would read credit through endpoints whose
+    authorization this reporting card was never asked to widen.
+    """
+    orders_table.put_item(Item=INDEPENDENT_CAMPAIGN_ORDER)
+
+    for field in (SCOUT_CAMPAIGN_CREDIT_ALLOCATIONS_FIELD, SCOUT_CAMPAIGN_PENDING_ALLOCATIONS_FIELD):
+        assert_is_error(
+            _read(field, "Taylor", campaign_id=TAYLOR_CAMPAIGN, arguments={"page": {"limit": 2}}), "FORBIDDEN"
+        )
+    # The control: the fallback answers the Order-line read for the same owner, and a
+    # campaign with a roster still answers its credit reads untouched.
+    assert _items(_participant("Taylor", campaign_id=TAYLOR_CAMPAIGN))
+    assert (
+        _read(
+            SCOUT_CAMPAIGN_CREDIT_ALLOCATIONS_FIELD,
+            "Devon",
+            campaign_id=DEVON_CAMPAIGN,
+            arguments={"page": {"limit": 2}},
+        )
+        is not None
+    )
+
+
+def test_a_sale_voided_ahead_of_the_participant_cursor_does_not_short_the_walk(
+    world: Dict[str, Any], orders_table: Any
+) -> None:
+    """PAGE-01 on the participant surface: a sale leaving the rebuilt list is not resurrected.
+
+    The admin door has the same drift tests; a Scout's own report needs them too, because
+    the read their Seller Report is built from is the participant one, not the admin one.
+    """
+    first = _ok(_participant("Devon", campaign_id=DEVON_CAMPAIGN, arguments={"page": {"limit": 3}}))
+    assert [row["lineItemId"] for row in first["items"]] == ["line-b2", "line-b1", "line-a2"]
+    assert first["pageInfo"]["hasNextPage"] is True
+
+    orders_table.delete_item(Key={"campaignId": DEVON_CAMPAIGN, "orderId": FALL_ORDER_LATER["orderId"]})
+
+    seen = _continue_walk(
+        lambda cursor: _participant("Devon", campaign_id=DEVON_CAMPAIGN, arguments={"page": _page(cursor, 2)}),
+        first,
+    )
+    keys = _line_keys(seen)
+    assert len(keys) == len(set(keys)), "no line twice"
+    assert {key[2] for key in keys} == {"line-b2", "line-b1", "line-d1", "line-a2", "line-a1", "line-g1", None}, (
+        "every line still there is there"
+    )
 
 
 def test_unit_admin_must_name_the_scope_it_is_reading(world: Dict[str, Any]) -> None:

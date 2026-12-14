@@ -36,6 +36,7 @@ across the Lambda boundary, and forwarding an allowlisted subcode into GraphQL
 
 from __future__ import annotations
 
+import hashlib
 import json
 from datetime import datetime, timezone
 from decimal import ROUND_HALF_UP, Decimal
@@ -3946,6 +3947,11 @@ LINE_SUBTOTAL_ATTRIBUTE = "subtotal"
 #: a cursor from a product-filtered page cannot walk the unfiltered set (PAGE-01).
 _ORDER_LINE_FILTER_ORDER: Tuple[str, ...] = ("campaignId", "profileId", "productId", "fulfilled", "startAt", "endAt")
 
+#: How much of the filter digest the cursor carries. 128 bits is far more than any
+#: plausible set of filter values needs to keep two filter sets from sharing a token,
+#: and it keeps the token inside the length ``parse_page_cursor`` will accept.
+_CURSOR_SCOPE_DIGEST_CHARS = 32
+
 
 def _money_cents(value: Any) -> int:
     """One stored Order money amount as whole cents.
@@ -3982,6 +3988,20 @@ def _order_line_filters(event: Dict[str, Any]) -> Dict[str, Any]:
 def _order_line_filter_token(filters: Mapping[str, Any]) -> str:
     """The cursor-scope token the filters contribute, in one fixed order."""
     return "#".join("" if filters[name] is None else str(filters[name]) for name in _ORDER_LINE_FILTER_ORDER)
+
+
+def _order_line_cursor_scope(field: str, scope_parts: Sequence[str], filters: Mapping[str, Any]) -> str:
+    """The cursor's binding token: this read, this scope, these filters, at a bounded size.
+
+    A keyset cursor carries this beside the row it points at, and ``parse_page_cursor``
+    refuses a token over ``_CURSOR_MAX_LENGTH``. The filter set spells out campaign ids,
+    Profile ids, product ids and both bounds of a date window, so a read with every
+    documented filter would otherwise issue a cursor the next page rejects with
+    ``INVALID_INPUT`` and the walk dies mid-report. The exact set still decides the
+    token -- a cursor from another filter set is still refused -- it is just hashed.
+    """
+    digest = hashlib.sha256(_order_line_filter_token(filters).encode("utf-8")).hexdigest()[:_CURSOR_SCOPE_DIGEST_CHARS]
+    return "#".join((field, *scope_parts, digest))
 
 
 def _order_in_date_window(order: Mapping[str, Any], filters: Mapping[str, Any]) -> bool:
@@ -4051,39 +4071,49 @@ def _order_line_rows(
     reconciliation group by, and flattening here rather than in the browser keeps the
     ``fulfilled`` filter and the page boundary honest: a page of Orders would put a
     filtered line count behind a cursor that counts Orders.
+
+    The line's position within its Order travels with the row. It is the last element of
+    the sort key because a pre-Wave-3 line has no ``lineItemId`` at all, and two such
+    lines of the same product on one Order would otherwise share a position -- the
+    strict boundary comparison would then drop the second one at a page cut and still
+    report the walk finished (PAGE-01).
     """
     rows: List[Dict[str, Any]] = []
     for order in orders:
-        for line in order_fulfillment_models.order_line_items(order):
+        for position, line in enumerate(order_fulfillment_models.order_line_items(order)):
             if _order_line_selected(order, line, filters):
-                rows.append(_order_line_row(order, line, project))
+                rows.append(_order_line_row(order, line, project, position))
     return rows
 
 
 def _order_line_row(
-    order: Mapping[str, Any], line: Mapping[str, Any], project: Callable[..., Dict[str, Any]]
+    order: Mapping[str, Any], line: Mapping[str, Any], project: Callable[..., Dict[str, Any]], line_position: int
 ) -> Dict[str, Any]:
     """One projected line with the sort key its page position is decided on.
 
     The sort key travels with the row so the two reads sort identically: newest Order
     first by the Order's own business moment compared as an instant, then ``orderId``
     breaking a tie between Orders taken in the same instant, then the line's stable id
-    (falling back to the product id for a pre-Wave-3 line that has none) so two pages
-    of one list cannot disagree about where the cut falls (PAGE-01).
+    (empty for a pre-Wave-3 line that has none), then the line's place in its Order so
+    every row has a position of its own and two pages of one list cannot disagree about
+    where the cut falls (PAGE-01).
     """
     order_date = _text(order, ORDER_DATE_ATTRIBUTE, ORDER_CREATED_AT_ATTRIBUTE)
-    line_key = _text(
-        line, order_fulfillment_models.LINE_ITEM_ID_ATTRIBUTE, order_fulfillment_models.PRODUCT_ID_ATTRIBUTE
-    )
+    line_key = _text(line, order_fulfillment_models.LINE_ITEM_ID_ATTRIBUTE)
     return {
         "sortKey": _order_line_position(
-            order_date, str(order.get(order_fulfillment_models.ORDER_ID_ATTRIBUTE) or ""), line_key
+            order_date,
+            str(order.get(order_fulfillment_models.ORDER_ID_ATTRIBUTE) or ""),
+            line_key,
+            line_position,
         ),
         "fact": project(order, line),
     }
 
 
-def _order_line_position(order_date: str, order_id: str, line_key: str) -> Tuple[str, str, str]:
+def _order_line_position(
+    order_date: str, order_id: str, line_key: str, line_position: int
+) -> Tuple[str, str, str, int]:
     """Where one line sits in the answer, in a form a cursor can carry back.
 
     The instant is normalized to UTC text rather than kept as a parsed value: these
@@ -4091,7 +4121,7 @@ def _order_line_position(order_date: str, order_id: str, line_key: str) -> Tuple
     and a cursor has to name the row it came from exactly, through a JSON round trip, or
     the next page's boundary test compares a row to something it is not.
     """
-    return (_order_sort_instant(order_date).astimezone(timezone.utc).isoformat(), order_id, line_key)
+    return (_order_sort_instant(order_date).astimezone(timezone.utc).isoformat(), order_id, line_key, line_position)
 
 
 def _page_order_line_rows(rows: List[Dict[str, Any]], scope: str, event: Dict[str, Any]) -> Dict[str, Any]:
@@ -4212,7 +4242,7 @@ def _unit_campaign_order_lines(event: Dict[str, Any], caller_id: str) -> Dict[st
             if str(order.get(order_fulfillment_models.UNIT_CAMPAIGN_ID_ATTRIBUTE) or "") == unit_campaign_id
         )
     rows = _order_line_rows(orders, filters, _admin_order_line_payload)
-    scope = f"{UNIT_CAMPAIGN_ORDER_LINES_FIELD}#{unit_campaign_id}#{_order_line_filter_token(filters)}"
+    scope = _order_line_cursor_scope(UNIT_CAMPAIGN_ORDER_LINES_FIELD, (unit_campaign_id,), filters)
     return _page_order_line_rows(rows, scope, event)
 
 
@@ -4254,7 +4284,9 @@ def _scout_campaign_order_lines(event: Dict[str, Any], caller_id: str) -> Dict[s
     answers each line exactly once, and the rows carry their own ``unitCampaignId`` so
     the browser groups them by scope instead of merging them.
     """
-    campaign_id, unit_campaign_id, profiles = _scout_campaign_read_scope(event, caller_id, subject="these Order lines")
+    campaign_id, unit_campaign_id, profiles = _scout_campaign_read_scope(
+        event, caller_id, subject="these Order lines", allow_campaign_owner=True
+    )
     filters = _order_line_filters(event)
     filters["campaignId"] = campaign_id
     orders = [
@@ -4267,9 +4299,7 @@ def _scout_campaign_order_lines(event: Dict[str, Any], caller_id: str) -> Dict[s
         and (profiles is None or str(order.get(order_fulfillment_models.PROFILE_ID_ATTRIBUTE) or "") in profiles)
     ]
     rows = _order_line_rows(orders, filters, _participant_order_line_payload)
-    scope = (
-        f"{SCOUT_CAMPAIGN_ORDER_LINES_FIELD}#{campaign_id}#{unit_campaign_id or ''}#{_order_line_filter_token(filters)}"
-    )
+    scope = _order_line_cursor_scope(SCOUT_CAMPAIGN_ORDER_LINES_FIELD, (campaign_id, unit_campaign_id or ""), filters)
     return _page_order_line_rows(rows, scope, event)
 
 
@@ -9718,7 +9748,11 @@ def _credit_version_number(row: Mapping[str, Any], cache: Dict[str, int]) -> int
 
 
 def _scout_campaign_read_scope(
-    event: Dict[str, Any], caller_id: str, *, subject: str = "credit"
+    event: Dict[str, Any],
+    caller_id: str,
+    *,
+    subject: str = "credit",
+    allow_campaign_owner: bool = False,
 ) -> Tuple[str, Optional[str], Optional[set[str]]]:
     """Resolve who may read this Scout Campaign's credit, and over what scope (§5.4.3, §5.4.4).
 
@@ -9747,7 +9781,7 @@ def _scout_campaign_read_scope(
         else inventory_models.normalize_inventory_id(raw_unit_campaign, "unitCampaignId")
     )
     if unit_campaign_id is None:
-        accessible = _campaign_roster_access(campaign_id, caller_id)
+        accessible = _campaign_roster_access(campaign_id, caller_id, allow_campaign_owner=allow_campaign_owner)
         if not accessible:
             raise AppError(
                 ErrorCode.FORBIDDEN,
@@ -9775,7 +9809,11 @@ def _scout_campaign_read_scope(
 
 
 def _campaign_roster_access(
-    campaign_id: str, caller_id: str, *, within_unit_campaign: Optional[str] = None
+    campaign_id: str,
+    caller_id: str,
+    *,
+    within_unit_campaign: Optional[str] = None,
+    allow_campaign_owner: bool = False,
 ) -> set[str]:
     """Which of this Scout Campaign's profiles the caller may read, in one scope if named.
 
@@ -9785,6 +9823,13 @@ def _campaign_roster_access(
     membership — is what expires (§5.4.3). Naming a Unit Campaign narrows the roster to
     that scope before any operational row is read, so an unrelated scope is refused rather
     than answered with an empty page or somebody else's previews.
+
+    ``allow_campaign_owner`` is the one exception, and only the Order-line reporting read
+    takes it: a Scout Campaign that has never joined a Unit has no roster row at all, and
+    its owner would lose their own sales report to a read authorized entirely by Units
+    they were never in. Credit authorization does not take the fallback -- adding a
+    membership-less campaign to the roster answer would quietly open the credit endpoints
+    to campaign owners the credit surfaces never answered before.
     """
     roster = unit_campaign_models.list_memberships_for_campaign(campaign_id)
     profile_ids = sorted(
@@ -9794,7 +9839,7 @@ def _campaign_roster_access(
             if within_unit_campaign is None or str(row.get("unitCampaignId") or "") == within_unit_campaign
         }
     )
-    if not profile_ids and within_unit_campaign is None:
+    if not profile_ids and within_unit_campaign is None and allow_campaign_owner:
         # A Scout Campaign that has never joined a Unit has no roster row to consult, and
         # its owner is not thereby locked out of their own sales: the Profile the campaign
         # record names is the authorization this surface is built on (5.4.3), so the last
