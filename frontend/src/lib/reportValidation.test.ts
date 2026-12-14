@@ -428,6 +428,43 @@ describe('validateFinalizationDataset proves one historical version', () => {
     expect(failure.subject).toBe('showAndSellId=ss-2');
   });
 
+  it('refuses a discovery chain whose head contradicts the finalization detail', () => {
+    // The discovery summary names the version and its predecessor without an event; the
+    // detail names the event. A summary that walked version 1 against a detail read at
+    // version 2 proves the chain's history, not this report's.
+    const detail: FinalizationRecord = {
+      finalizationId: 'fin-3',
+      versionNumber: 2,
+      showAndSellId: 'ss-1',
+      previousFinalizationId: 'fin-2',
+    };
+    const summaryHead: FinalizationRecord = {
+      finalizationId: 'fin-3',
+      versionNumber: 1,
+      previousFinalizationId: null,
+    };
+
+    const failure = refusalOf(() =>
+      validateFinalizationDataset({ finalizationId: 'fin-3', finalization: detail, chain: [summaryHead, previous, first], children: children() }),
+    );
+
+    expect(failure.failure).toBe('wrong-finalization');
+    expect(failure.subject).toBe('fin-3');
+  });
+
+  it('refuses a detail read that belongs to another event than the report names', () => {
+    // The detail is checked in its own right, whether or not the chain walk ever sees it:
+    // a summary chain carries no event to disagree with.
+    const detail: FinalizationRecord = { ...finalization, showAndSellId: 'ss-2' };
+
+    const failure = refusalOf(() =>
+      validateFinalizationDataset({ finalizationId: 'fin-3', showAndSellId: 'ss-1', finalization: detail, chain, children: children() }),
+    );
+
+    expect(failure.failure).toBe('cross-scope');
+    expect(failure.subject).toBe('showAndSellId=ss-2');
+  });
+
   it('refuses a version that belongs to another event', () => {
     const head: FinalizationRecord = { ...finalization, showAndSellId: 'ss-2' };
 

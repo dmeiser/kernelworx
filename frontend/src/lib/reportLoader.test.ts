@@ -9,6 +9,8 @@
  * unless the whole walk happened.
  */
 
+import { ApolloClient, InMemoryCache, createHttpLink } from '@apollo/client';
+import { gql } from '@apollo/client';
 import { describe, it, expect, vi } from 'vitest';
 import {
   REPORT_DEFAULT_PAGE_SIZE,
@@ -532,7 +534,61 @@ describe('reportPageFetcher reads one GraphQL connection', () => {
 
     await fetch(null, 50);
 
-    expect(client.query).toHaveBeenCalledWith(expect.objectContaining({ context: { signal: controller.signal } }));
+    expect(client.query).toHaveBeenCalledWith(
+      expect.objectContaining({ context: { fetchOptions: { signal: controller.signal } } }),
+    );
+  });
+
+  it('cancels the HTTP request through a real HttpLink, not just the mocked client', async () => {
+    // Apollo's HttpLink does not read `context.signal` -- it reads
+    // `context.fetchOptions.signal`, which is what a Walk passes. The mocked-client
+    // cases above cannot see that, so this one drives the real link against a
+    // fetch the test controls, and aborts it mid-flight.
+    let observedSignal: AbortSignal | null | undefined;
+    let abortObserved = false;
+    const fetch = (_url: RequestInfo | URL, init?: RequestInit): Promise<Response> =>
+      new Promise<Response>((_resolve, reject) => {
+        observedSignal = init?.signal;
+        init?.signal?.addEventListener('abort', () => {
+          abortObserved = true;
+          reject(new DOMException('The operation was aborted', 'AbortError'));
+        });
+      });
+    const client = new ApolloClient({
+      cache: new InMemoryCache(),
+      link: createHttpLink({ uri: 'https://example.test/graphql', fetch: fetch as never }),
+    });
+    const controller = new AbortController();
+    const fetcher = reportPageFetcher<Row>({
+      client,
+      query: gql`
+        query Lines($page: ShowAndSellPageInput!) {
+          unitCampaignOrderLines(page: $page) {
+            items {
+              orderId
+              lineItemId
+              scope
+            }
+            pageInfo {
+              endCursor
+              hasNextPage
+            }
+          }
+        }
+      `,
+      field: 'unitCampaignOrderLines',
+      signal: controller.signal,
+    });
+
+    const failure = failureOf(() => loadReportDataset(fetcher, { signal: controller.signal, retry: { attempts: 1 } }));
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    controller.abort();
+
+    expect((await failure).failure).toBe('aborted');
+    // HttpLink may wrap the signal it was handed in its own controller, but the
+    // walk's abort must still reach the fetch: that is what `context.signal` never did.
+    expect(observedSignal).toBeInstanceOf(AbortSignal);
+    expect(abortObserved).toBe(true);
   });
 
   it('omits the cursor on the first page', async () => {

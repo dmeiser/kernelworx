@@ -267,7 +267,9 @@ const CHILD_NAMES: readonly (keyof FinalizationChildren)[] = ['sales', 'work', '
 export function validateFinalizationDataset(expectation: FinalizationExpectation): Record<string, number> {
   const { finalization, finalizationId, showAndSellId } = expectation;
   assertFinalizationIdentity(finalization, finalizationId);
+  assertFinalizationEvent(finalization, showAndSellId);
   const chain = assertChain(expectation.chain ?? [finalization], finalizationId);
+  assertChainHeadAgreesDetail(chain[0], finalization);
   assertChainEvent(chain, showAndSellId);
   assertChildren(expectation.children, finalizationId);
   return Object.fromEntries(chain.map((record) => [`finalization:${record.finalizationId}`, record.versionNumber]));
@@ -281,6 +283,61 @@ function assertFinalizationIdentity(finalization: FinalizationRecord, finalizati
       `The report names version ${finalizationId} but was assembled from ${finalization.finalizationId}.`,
     );
   }
+}
+
+/**
+ * The detail read's own event scope, checked on the detail itself.
+ *
+ * The detail type carries ``showAndSellId`` where the discovery summary does not, so the
+ * chain walk below can walk a summary chain that never states an event against a detail
+ * read from a different one. The detail is checked in its own right, before the chain's
+ * records are asked anything.
+ */
+function assertFinalizationEvent(finalization: FinalizationRecord, showAndSellId: string | undefined): void {
+  if (showAndSellId === undefined || finalization.showAndSellId === undefined) return;
+  if (finalization.showAndSellId !== showAndSellId) {
+    throw new ReportValidationError(
+      'cross-scope',
+      `showAndSellId=${finalization.showAndSellId}`,
+      `Version ${finalization.finalizationId} belongs to event ${finalization.showAndSellId}, not ${showAndSellId}.`,
+    );
+  }
+}
+
+/**
+ * The chain's head and the detail read agree about which version this report describes.
+ *
+ * A discovery summary and a detail read can disagree while naming the same
+ * ``finalizationId`` -- the summary walked a version number the detail has since
+ * replaced. Walking the chain then proves the chain's history, not this report's, so
+ * a head that disagrees on its version number or predecessor is a wrong-version report
+ * whatever the rest of the chain does.
+ */
+function assertChainHeadAgreesDetail(head: FinalizationRecord | undefined, detail: FinalizationRecord): void {
+  if (head === undefined) return;
+  assertChainHeadVersion(head, detail.versionNumber);
+  assertChainHeadPredecessor(head, detail.previousFinalizationId ?? null);
+}
+
+/** The chain's head carries the version number the detail read answers for it. */
+function assertChainHeadVersion(head: FinalizationRecord, detailVersion: number): void {
+  if (head.versionNumber === detailVersion) return;
+  throw new ReportValidationError(
+    'wrong-finalization',
+    head.finalizationId,
+    `Version ${head.finalizationId} is version ${head.versionNumber} in the chain, but the detail read answers version ${detailVersion}.`,
+  );
+}
+
+/** The chain's head replaced what the detail read answers it replaced. */
+function assertChainHeadPredecessor(head: FinalizationRecord, detailPrevious: string | null): void {
+  const headPrevious = head.previousFinalizationId ?? null;
+  if (headPrevious === detailPrevious) return;
+  throw new ReportValidationError(
+    'wrong-finalization',
+    head.finalizationId,
+    `Version ${head.finalizationId} replaced ${headPrevious ?? 'nothing'}, but the detail read answers it replaced ${detailPrevious ?? 'nothing'}.`,
+  );
 }
 
 /** Every version the report names belongs to the event the report was asked under. */
@@ -314,7 +371,9 @@ function assertChain(chain: readonly FinalizationRecord[], finalizationId: strin
   const walked = new Set<string>();
   let cursor: FinalizationRecord | undefined = head;
   while (cursor) cursor = walkChainLink(cursor, byId, walked);
-  return chain.filter((record) => walked.has(record.finalizationId));
+  // The walk starts at the named version, so it comes first: the chain's own order in
+  // the array is the discovery order, and a check against the detail wants the head.
+  return chain.filter((record) => walked.has(record.finalizationId)).sort((a, b) => b.versionNumber - a.versionNumber);
 }
 
 /** The next older version, or the fault that says the chain cannot be walked. */

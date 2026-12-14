@@ -374,6 +374,7 @@ async function fetchPageWithRetry<T>(walk: Walk<T>, fetchPage: ReportPageFetcher
   for (let round = 0; round < policy.attempts; round += 1) {
     walk.checkAbort();
     const attempt = await attemptPage(walk, fetchPage);
+    walk.checkAbort();
     if (attempt.ok) return attempt.page;
     lastError = attempt.error;
     if (!policy.isRetryable(lastError) || round + 1 >= policy.attempts) break;
@@ -414,7 +415,7 @@ export interface ReportConnectionRead {
   /** The root field that answers the connection. */
   field: string;
   variables?: Record<string, unknown>;
-  /** Carried into the query context so the transport can stop the request on cancel. */
+  /** Carried as `context.fetchOptions.signal`, where Apollo's HttpLink reads it, so a cancel stops the HTTP request too. */
   signal?: AbortSignal;
 }
 
@@ -438,7 +439,14 @@ export function reportPageFetcher<T>(read: ReportConnectionRead): ReportPageFetc
   };
 }
 
-/** Carries the walk's cancellation to the transport, so a cancel stops the request too. */
-function abortContext(signal: AbortSignal | undefined): { signal?: AbortSignal } | undefined {
-  return signal ? { signal } : undefined;
+/**
+ * The walk's cancellation, where HttpLink reads it.
+ *
+ * Apollo's `createHttpLink` passes `context.fetchOptions` into the fetch call; a
+ * `context.signal` of its own is quietly ignored and the request runs to completion
+ * after the operator cancelled it, finishing the walk the cancel meant to stop.
+ */
+function abortContext(signal: AbortSignal | undefined): { fetchOptions: { signal: AbortSignal } } | undefined {
+  return signal ? { fetchOptions: { signal } } : undefined;
 }
+
