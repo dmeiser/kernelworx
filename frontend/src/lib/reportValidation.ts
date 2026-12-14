@@ -387,17 +387,43 @@ function assertChain(chain: readonly FinalizationRecord[], finalizationId: strin
  */
 function indexChain(chain: readonly FinalizationRecord[], showAndSellId: string | undefined): Map<string, FinalizationRecord> {
   const byId = new Map<string, FinalizationRecord>();
+  const statedEvents = new Map<string, string>();
   for (const record of chain) {
     // Every copy states its event before any copy is thrown away. The discovery summary
     // carries no ``showAndSellId`` and the detail read does, so a version can arrive twice
     // with an event on only one of them -- and the check that matters may be on the copy
     // that is about to be dropped.
     assertRecordEvent(record, showAndSellId);
+    assertOneEventPerVersion(statedEvents, record);
     const known = byId.get(record.finalizationId);
     if (known === undefined) byId.set(record.finalizationId, record);
-    else assertCopiesAgree(known, record);
+    else assertSameVersion(known, record);
   }
   return byId;
+}
+
+/**
+ * One version states one event, across every copy the report was assembled from.
+ *
+ * The copies cannot be compared only to the record that survives the index: when a bare
+ * discovery summary is indexed first, the survivor states no event, so two detail-shaped
+ * copies naming different events each pass their comparison with it and are never compared
+ * with each other. The first event a version states explicitly is therefore held by
+ * ``finalizationId`` on its own terms, and every later explicit statement is measured
+ * against that rather than against whichever copy happened to be kept.
+ */
+function assertOneEventPerVersion(statedEvents: Map<string, string>, record: FinalizationRecord): void {
+  const event = record.showAndSellId;
+  if (event === undefined) return;
+  const stated = statedEvents.get(record.finalizationId);
+  if (stated === undefined) statedEvents.set(record.finalizationId, event);
+  if (stated !== undefined && stated !== event) {
+    throw new ReportValidationError(
+      'cross-scope',
+      `showAndSellId=${event}`,
+      `${record.finalizationId} is one version described as belonging to ${stated} and to ${event}; one version belongs to one event.`,
+    );
+  }
 }
 
 /** One chain copy names the event the report is about. */
@@ -407,22 +433,6 @@ function assertRecordEvent(record: FinalizationRecord, showAndSellId: string | u
     'cross-scope',
     `showAndSellId=${record.showAndSellId}`,
     `Version ${record.finalizationId} belongs to event ${record.showAndSellId}, not ${showAndSellId}.`,
-  );
-}
-
-function assertCopiesAgree(known: FinalizationRecord, duplicate: FinalizationRecord): void {
-  assertSameVersion(known, duplicate);
-  assertSameEvent(known, duplicate);
-}
-
-/** Two copies that name different events are not two readings of one version. */
-function assertSameEvent(known: FinalizationRecord, duplicate: FinalizationRecord): void {
-  if (known.showAndSellId === undefined || duplicate.showAndSellId === undefined) return;
-  if (known.showAndSellId === duplicate.showAndSellId) return;
-  throw new ReportValidationError(
-    'cross-scope',
-    `showAndSellId=${duplicate.showAndSellId}`,
-    `${duplicate.finalizationId} is one version described as belonging to ${known.showAndSellId} and to ${duplicate.showAndSellId}; one version belongs to one event.`,
   );
 }
 

@@ -363,6 +363,44 @@ describe('validateFinalizationDataset proves one historical version', () => {
     expect(failure.subject).toBe('showAndSellId=ss-2');
   });
 
+  it('refuses a summary plus two detail copies of one version naming different events, in either order', () => {
+    // The report names no event here, so nothing above the index can catch this. The bare
+    // summary is indexed first and survives, and each detail copy is compared to that
+    // survivor -- which states no event -- so the two details are never compared to each
+    // other. Both orders have to refuse.
+    const summary: FinalizationRecord = { finalizationId: 'fin-2', versionNumber: 2, previousFinalizationId: 'fin-1' };
+    const firstDetail: FinalizationRecord = { ...summary, showAndSellId: 'ss-1' };
+    const foreignDetail: FinalizationRecord = { ...summary, showAndSellId: 'ss-2' };
+
+    for (const copies of [[firstDetail, foreignDetail], [foreignDetail, firstDetail]] as const) {
+      const failure = refusalOf(() =>
+        validateFinalizationDataset({
+          finalizationId: 'fin-3',
+          finalization,
+          chain: [finalization, summary, copies[0], copies[1], first],
+          children: children(),
+        }),
+      );
+
+      expect(failure.failure).toBe('cross-scope');
+      expect(failure.subject).toBe(`showAndSellId=${copies[1].showAndSellId}`);
+    }
+  });
+
+  it('accepts a summary plus two detail copies that agree on the event', () => {
+    const summary: FinalizationRecord = { finalizationId: 'fin-2', versionNumber: 2, previousFinalizationId: 'fin-1' };
+    const detail: FinalizationRecord = { ...summary, showAndSellId: 'ss-1' };
+
+    const versions = validateFinalizationDataset({
+      finalizationId: 'fin-3',
+      finalization,
+      chain: [finalization, summary, detail, { ...detail }, first],
+      children: children(),
+    });
+
+    expect(versions).toEqual({ 'finalization:fin-3': 3, 'finalization:fin-2': 2, 'finalization:fin-1': 1 });
+  });
+
   it('refuses a chain that does not contain the version the report names', () => {
     const failure = refusalOf(() =>
       validateFinalizationDataset({ finalizationId: 'fin-3', finalization, chain: [previous, first], children: children() }),
