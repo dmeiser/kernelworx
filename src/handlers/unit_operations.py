@@ -90,6 +90,8 @@ check_profile_access = import_from_utils("auth", "check_profile_access")
 require_profile_access = import_from_utils("auth", "require_profile_access")
 paginate_page = import_from_utils("pagination", "paginate_page")
 paginate_keyset_page = import_from_utils("pagination", "paginate_keyset_page")
+decode_keyset_cursor = import_from_utils("pagination", "decode_keyset_cursor")
+parse_page_cursor = import_from_utils("pagination", "parse_page_cursor")
 get_logger = import_from_utils("logging", "get_logger")
 (
     BOOTSTRAP_SCOPE,
@@ -3952,6 +3954,14 @@ _ORDER_LINE_FILTER_ORDER: Tuple[str, ...] = ("campaignId", "profileId", "product
 #: and it keeps the token inside the length ``parse_page_cursor`` will accept.
 _CURSOR_SCOPE_DIGEST_CHARS = 32
 
+#: How much of an Order's line-set stamp the boundary carries.
+_LINE_STAMP_CHARS = 16
+
+#: Slots of a line's cursor position: (instant, orderId, lineItemId, place in array, stamp).
+_LINE_POSITION_ORDER = 1
+_LINE_POSITION_STAMP = 4
+_LINE_POSITION_WIDTH = 5
+
 
 def _money_cents(value: Any) -> int:
     """One stored Order money amount as whole cents.
@@ -4072,56 +4082,78 @@ def _order_line_rows(
     ``fulfilled`` filter and the page boundary honest: a page of Orders would put a
     filtered line count behind a cursor that counts Orders.
 
-    The line's position within its Order travels with the row. It is the last element of
-    the sort key because a pre-Wave-3 line has no ``lineItemId`` at all, and two such
-    lines of the same product on one Order would otherwise share a position -- the
-    strict boundary comparison would then drop the second one at a page cut and still
-    report the walk finished (PAGE-01).
+    Each row carries the position its page boundary is decided on (see
+    :func:`_order_line_position`) and the line-set stamp of the Order it came from, which
+    is what makes a boundary inside a pre-Wave-3 Order safe to follow a page later.
     """
     rows: List[Dict[str, Any]] = []
     for order in orders:
-        for position, line in enumerate(order_fulfillment_models.order_line_items(order)):
+        stamp = _order_line_stamp(order)
+        for index, line in enumerate(order_fulfillment_models.order_line_items(order)):
             if _order_line_selected(order, line, filters):
-                rows.append(_order_line_row(order, line, project, position))
+                rows.append(_order_line_row(order, line, project, index, stamp))
     return rows
 
 
 def _order_line_row(
-    order: Mapping[str, Any], line: Mapping[str, Any], project: Callable[..., Dict[str, Any]], line_position: int
+    order: Mapping[str, Any],
+    line: Mapping[str, Any],
+    project: Callable[..., Dict[str, Any]],
+    line_position: int,
+    stamp: str,
 ) -> Dict[str, Any]:
-    """One projected line with the sort key its page position is decided on.
-
-    The sort key travels with the row so the two reads sort identically: newest Order
-    first by the Order's own business moment compared as an instant, then ``orderId``
-    breaking a tie between Orders taken in the same instant, then the line's stable id
-    (empty for a pre-Wave-3 line that has none), then the line's place in its Order so
-    every row has a position of its own and two pages of one list cannot disagree about
-    where the cut falls (PAGE-01).
-    """
-    order_date = _text(order, ORDER_DATE_ATTRIBUTE, ORDER_CREATED_AT_ATTRIBUTE)
-    line_key = _text(line, order_fulfillment_models.LINE_ITEM_ID_ATTRIBUTE)
+    """One projected line with the sort key its page position is decided on."""
     return {
-        "sortKey": _order_line_position(
-            order_date,
-            str(order.get(order_fulfillment_models.ORDER_ID_ATTRIBUTE) or ""),
-            line_key,
-            line_position,
-        ),
+        "sortKey": _order_line_position(order, line, line_position, stamp),
+        "stamp": stamp,
         "fact": project(order, line),
     }
 
 
 def _order_line_position(
-    order_date: str, order_id: str, line_key: str, line_position: int
-) -> Tuple[str, str, str, int]:
+    order: Mapping[str, Any], line: Mapping[str, Any], line_position: int, stamp: str
+) -> Tuple[str, str, str, int, str]:
     """Where one line sits in the answer, in a form a cursor can carry back.
 
-    The instant is normalized to UTC text rather than kept as a parsed value: these
-    legacy rows spell one instant in more than one way (see :func:`_order_sort_instant`),
-    and a cursor has to name the row it came from exactly, through a JSON round trip, or
-    the next page's boundary test compares a row to something it is not.
+    Newest Order first by the Order's own business moment compared as an instant (these
+    legacy rows spell one instant in more than one way -- see :func:`_order_sort_instant`
+    -- and a cursor has to name its row exactly through a JSON round trip), then
+    ``orderId``, then the line's own ``lineItemId``.
+
+    The array index is never what separates two lines that have an id, because
+    ``updateOrder`` accepts a replacement ``lineItems`` list and inherits the stored ids:
+    an edit can reorder the array while every line keeps its identity, and an index
+    boundary would then name a different line on the next page -- the caller would be
+    served a line it already holds and lose the one that moved below it. The id is the
+    boundary for those lines, and only a line with no id at all falls back to its place in
+    the array, which is exactly the case :func:`_order_line_stamp` guards.
     """
-    return (_order_sort_instant(order_date).astimezone(timezone.utc).isoformat(), order_id, line_key, line_position)
+    order_date = _text(order, ORDER_DATE_ATTRIBUTE, ORDER_CREATED_AT_ATTRIBUTE)
+    line_id = _text(line, order_fulfillment_models.LINE_ITEM_ID_ATTRIBUTE)
+    return (
+        _order_sort_instant(order_date).astimezone(timezone.utc).isoformat(),
+        str(order.get(order_fulfillment_models.ORDER_ID_ATTRIBUTE) or ""),
+        line_id,
+        0 if line_id else line_position,
+        stamp if not line_id else "",
+    )
+
+
+def _order_line_stamp(order: Mapping[str, Any]) -> str:
+    """A digest of which lines an Order holds, in the order it holds them.
+
+    A line with no ``lineItemId`` can only be positioned by its place in the array, and a
+    ``totalAmount`` / ``lineItems`` edit can reassign identities -- giving formerly
+    identity-less lines real ids, or reordering them -- which moves that boundary under
+    the caller. The stamp is what the next page compares against to notice, and refuse
+    rather than resume from a boundary that no longer means what it meant.
+    """
+    identities = [
+        f"{_text(line, order_fulfillment_models.LINE_ITEM_ID_ATTRIBUTE)}"
+        f"#{_text(line, order_fulfillment_models.PRODUCT_ID_ATTRIBUTE)}"
+        for line in order_fulfillment_models.order_line_items(order)
+    ]
+    return hashlib.sha256("|".join(identities).encode("utf-8")).hexdigest()[:_LINE_STAMP_CHARS]
 
 
 def _page_order_line_rows(rows: List[Dict[str, Any]], scope: str, event: Dict[str, Any]) -> Dict[str, Any]:
@@ -4135,13 +4167,42 @@ def _page_order_line_rows(rows: List[Dict[str, Any]], scope: str, event: Dict[st
     last line the caller already holds instead, and the next page is the lines that sort
     strictly after it, so nothing that moved around the boundary can move the boundary
     (PAGE-01, :func:`src.utils.pagination.paginate_keyset_page`).
+
+    One case that comparison alone cannot keep honest is a boundary inside an Order whose
+    lines have no ``lineItemId``: such a line is positioned by its place in the array, and
+    an ``updateOrder`` can rewrite that array and hand the identity-less lines real ids,
+    which moves the boundary under the caller. That boundary carries the Order's line-set
+    stamp, and a page asked across a stamp that no longer matches is refused with
+    ``CURSOR_STALE`` rather than answered from a position that no longer names the line it
+    was issued for. A refusal the browser can only answer by restarting the walk is the
+    safe half of that pair: the alternative is a report that repeats a line, or ends early
+    with lines still unread.
     """
     rows.sort(key=lambda row: row["sortKey"], reverse=True)
+    _reject_stale_line_boundary(rows, scope, event)
     page: Dict[str, Any] = paginate_keyset_page(
         rows, key_of=lambda row: row["sortKey"], scope=scope, page=_page_argument(event)
     )
     page["items"] = [row["fact"] for row in page["items"]]
     return page
+
+
+def _reject_stale_line_boundary(rows: List[Dict[str, Any]], scope: str, event: Dict[str, Any]) -> None:
+    """Refuse a page whose boundary was a line that has since lost its place."""
+    cursor = parse_page_cursor(_page_argument(event))
+    if cursor is None:
+        return
+    boundary = decode_keyset_cursor(scope, cursor)
+    if boundary is None or len(boundary) < _LINE_POSITION_WIDTH or not boundary[_LINE_POSITION_STAMP]:
+        return
+    order_id, stamp = str(boundary[_LINE_POSITION_ORDER]), str(boundary[_LINE_POSITION_STAMP])
+    held = {row["stamp"] for row in rows if row["sortKey"][_LINE_POSITION_ORDER] == order_id}
+    if held and stamp not in held:
+        raise AppError(
+            ErrorCode.INVALID_INPUT,
+            f"page.cursor named a line that {order_id} no longer holds; start the report again",
+            details={"subcode": "CURSOR_STALE", "orderId": order_id},
+        )
 
 
 def _order_line_scope(order: Mapping[str, Any], line: Mapping[str, Any]) -> Dict[str, Any]:

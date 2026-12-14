@@ -593,6 +593,77 @@ def test_two_legacy_lines_of_one_product_on_one_order_both_reach_the_walk(
     assert len(keys) == 7
 
 
+def test_reordering_one_orders_lines_does_not_repeat_a_line_the_caller_holds(
+    world: Dict[str, Any], orders_table: Any
+) -> None:
+    """PAGE-01: an ``updateOrder`` may hand back the same lines in a different array order.
+
+    ``update_order_fn`` inherits the stored ``lineItemId`` of every line it is given, so a
+    line keeps its identity while its place in the array moves. A boundary built on that
+    place would name a different line on the next page: the caller is served a line it
+    already holds and loses the one that moved below it. A line with an identity is
+    positioned by that identity, so the edit moves nothing the caller is standing on.
+    """
+    first = _ok(_admin(arguments={"page": {"limit": 1}}))
+    assert [row["lineItemId"] for row in first["items"]] == ["line-b2"]
+
+    reordered = dict(FALL_ORDER_LATER)
+    reordered["lineItems"] = list(reversed([dict(line) for line in FALL_ORDER_LATER["lineItems"]]))
+    orders_table.put_item(Item=reordered)
+
+    seen = _continue_walk(lambda cursor: _admin(arguments={"page": _page(cursor, 1)}), first)
+    keys = _line_keys(seen)
+    assert len(keys) == len(set(keys)), "no line twice"
+    assert [row["lineItemId"] for row in seen if row["orderId"] == FALL_ORDER_LATER["orderId"]] == [
+        "line-b2",
+        "line-b1",
+    ], "both lines of the reordered Order, in the order the first page promised"
+
+
+def test_an_edit_that_gives_identity_to_legacy_lines_refuses_the_stale_boundary(
+    world: Dict[str, Any], orders_table: Any
+) -> None:
+    """PAGE-01: a boundary inside an identity-less Order cannot be followed after a rewrite.
+
+    A pre-Wave-3 line has no ``lineItemId``, so it is positioned by its place in the
+    array -- and an Order edit that hands those lines real ids moves every one of them.
+    Continuing from a boundary that no longer names the line it was issued for would end
+    the walk early with lines still unread, which is what the review found. The read
+    refuses that page instead, naming why, so the browser starts the report again rather
+    than publishing a short one.
+    """
+    legacy_pair = _order(
+        "Devon",
+        "legacy-edit",
+        unit_id=PACK_3149,
+        unit_campaign_id=PACK_3149_FALL,
+        lines=[_legacy_line(product_id=PRODUCT_TWO), _legacy_line(product_id=PRODUCT_TWO)],
+        day=13,
+    )
+    orders_table.put_item(Item=legacy_pair)
+    # The page boundary has to fall inside the identity-less Order, which is what the
+    # edit below moves: productId=prod-2 puts the two legacy lines between the two
+    # identified ones, and limit 1 walks one line per page.
+    filters = {"productId": PRODUCT_TWO}
+    first = _ok(_admin(arguments={"page": {"limit": 1}, **filters}))
+    assert [row["lineItemId"] for row in first["items"]] == ["line-b2"]
+    second = _ok(_admin(arguments={"page": _page(first["pageInfo"]["endCursor"], 1), **filters}))
+    assert [row["lineItemId"] for row in second["items"]] == [None], "one legacy line"
+    cursor = second["pageInfo"]["endCursor"]
+
+    edited = dict(legacy_pair)
+    edited["lineItems"] = [
+        {**dict(line), "lineItemId": f"line-edit-{index}"} for index, line in enumerate(legacy_pair["lineItems"])
+    ]
+    orders_table.put_item(Item=edited)
+
+    stale = _admin(arguments={"page": {"limit": 1, "cursor": cursor}, **filters})
+    refused = assert_is_error(stale, "INVALID_INPUT")
+    assert "start the report again" in refused["message"], "the refusal says what to do about it"
+    assert legacy_pair["orderId"] in refused["message"], "and which Order moved under the caller"
+    assert "items" not in stale, "a refused page carries no rows to publish"
+
+
 def test_a_sale_voided_ahead_of_the_cursor_does_not_short_the_walk(world: Dict[str, Any], orders_table: Any) -> None:
     """PAGE-01: a cursor names the row the caller holds, not how many rows came before it.
 
