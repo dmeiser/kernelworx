@@ -449,4 +449,3 @@ export function reportPageFetcher<T>(read: ReportConnectionRead): ReportPageFetc
 function abortContext(signal: AbortSignal | undefined): { fetchOptions: { signal: AbortSignal } } | undefined {
   return signal ? { fetchOptions: { signal } } : undefined;
 }
-

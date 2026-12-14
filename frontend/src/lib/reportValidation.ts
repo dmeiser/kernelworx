@@ -359,7 +359,7 @@ function assertChain(chain: readonly FinalizationRecord[], finalizationId: strin
   if (chain.length === 0) {
     throw new ReportValidationError('missing-finalization', finalizationId, 'The report names a version chain with no versions in it.');
   }
-  const byId = new Map(chain.map((record) => [record.finalizationId, record]));
+  const byId = indexChain(chain);
   const head = byId.get(finalizationId);
   if (!head) {
     throw new ReportValidationError(
@@ -369,19 +369,58 @@ function assertChain(chain: readonly FinalizationRecord[], finalizationId: strin
     );
   }
   const walked = new Set<string>();
+  const traversed: FinalizationRecord[] = [];
   let cursor: FinalizationRecord | undefined = head;
-  while (cursor) cursor = walkChainLink(cursor, byId, walked);
-  // The walk starts at the named version, so it comes first: the chain's own order in
-  // the array is the discovery order, and a check against the detail wants the head.
-  return chain.filter((record) => walked.has(record.finalizationId)).sort((a, b) => b.versionNumber - a.versionNumber);
+  while (cursor) cursor = walkChainLink(cursor, byId, walked, traversed);
+  return traversed;
+}
+
+/**
+ * Index the chain by version id, refusing a version the chain describes twice.
+ *
+ * The discovery read is a list and the detail read is an object, so a report assembled
+ * from both can name one ``finalizationId`` at two version numbers. A map would silently
+ * keep whichever copy was read last, the walk would follow one copy while every check
+ * above it inspected the other, and the version picture handed back would be the one the
+ * walk happened to land on. Two copies that disagree on version number or predecessor are
+ * therefore a refusal, not a merge.
+ */
+function indexChain(chain: readonly FinalizationRecord[]): Map<string, FinalizationRecord> {
+  const byId = new Map<string, FinalizationRecord>();
+  for (const record of chain) {
+    const known = byId.get(record.finalizationId);
+    if (known === undefined) byId.set(record.finalizationId, record);
+    else assertSameVersion(known, record);
+  }
+  return byId;
+}
+
+function assertSameVersion(known: FinalizationRecord, duplicate: FinalizationRecord): void {
+  if (known.versionNumber === duplicate.versionNumber && samePredecessor(known, duplicate)) return;
+  throw new ReportValidationError(
+    'broken-chain',
+    duplicate.finalizationId,
+    `The report names ${duplicate.finalizationId} twice, at version ${known.versionNumber} and version ${duplicate.versionNumber}; one version cannot be two versions.`,
+  );
+}
+
+/** Two chain entries that disagree about which version they replaced. */
+function samePredecessor(known: FinalizationRecord, duplicate: FinalizationRecord): boolean {
+  return (known.previousFinalizationId ?? null) === (duplicate.previousFinalizationId ?? null);
 }
 
 /** The next older version, or the fault that says the chain cannot be walked. */
-function walkChainLink(cursor: FinalizationRecord, byId: Map<string, FinalizationRecord>, walked: Set<string>): FinalizationRecord | undefined {
+function walkChainLink(
+  cursor: FinalizationRecord,
+  byId: Map<string, FinalizationRecord>,
+  walked: Set<string>,
+  traversed: FinalizationRecord[],
+): FinalizationRecord | undefined {
   if (walked.has(cursor.finalizationId)) {
     throw new ReportValidationError('broken-chain', cursor.finalizationId, `The version chain repeats ${cursor.finalizationId}, so it cannot be walked to an end.`);
   }
   walked.add(cursor.finalizationId);
+  traversed.push(cursor);
   const previous = cursor.previousFinalizationId;
   if (!previous) return assertChainEnd(cursor);
   const next = byId.get(previous);

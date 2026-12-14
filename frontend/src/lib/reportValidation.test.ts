@@ -293,6 +293,42 @@ describe('validateFinalizationDataset proves one historical version', () => {
     expect(failure.subject).toBe('fin-2');
   });
 
+  it('refuses a discovery list that names one version twice at two version numbers', () => {
+    // A map over the chain would keep the last copy, so the walk would follow version 1
+    // while the detail comparison inspected version 2, and the returned picture would say
+    // version 1 for a report assembled from a version 2 detail.
+    const duplicate: FinalizationRecord = { ...finalization, versionNumber: 1, previousFinalizationId: null };
+
+    const failure = refusalOf(() =>
+      validateFinalizationDataset({ finalizationId: 'fin-3', finalization, chain: [finalization, duplicate, previous, first], children: children() }),
+    );
+
+    expect(failure.failure).toBe('broken-chain');
+    expect(failure.subject).toBe('fin-3');
+  });
+
+  it('accepts one version named twice by two reads that agree about it', () => {
+    const versions = validateFinalizationDataset({
+      finalizationId: 'fin-3',
+      finalization,
+      chain: [finalization, { ...finalization }, previous, first],
+      children: children(),
+    });
+
+    expect(versions).toEqual({ 'finalization:fin-3': 3, 'finalization:fin-2': 2, 'finalization:fin-1': 1 });
+  });
+
+  it('reports the versions the walk actually traversed, not the rows it was handed', () => {
+    const versions = validateFinalizationDataset({
+      finalizationId: 'fin-3',
+      finalization,
+      chain: [first, previous, finalization],
+      children: children(),
+    });
+
+    expect(Object.keys(versions)).toEqual(['finalization:fin-3', 'finalization:fin-2', 'finalization:fin-1']);
+  });
+
   it('refuses a chain that does not contain the version the report names', () => {
     const failure = refusalOf(() =>
       validateFinalizationDataset({ finalizationId: 'fin-3', finalization, chain: [previous, first], children: children() }),
