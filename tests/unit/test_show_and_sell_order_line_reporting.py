@@ -58,6 +58,7 @@ DEVON_CAMPAIGN = str(PROFILES["Devon"]["campaignId"])
 EMERY_PROFILE = str(PROFILES["Emery"]["profileId"])
 EMERY_CAMPAIGN = str(PROFILES["Emery"]["campaignId"])
 RILEY_CAMPAIGN = str(PROFILES["Riley"]["campaignId"])
+TAYLOR_CAMPAIGN = str(PROFILES["Taylor"]["campaignId"])
 
 PRODUCT_ONE = "CATALOG#fixture-default#prod-1"
 PRODUCT_TWO = "CATALOG#fixture-default#prod-2"
@@ -237,6 +238,10 @@ UNPARSEABLE_ORDER["orderDate"] = "not-a-date"
 # A real record can carry the field and no value in it. The read answers "" rather
 # than guessing, and the report shows an empty cell rather than a missing one.
 UNPARSEABLE_ORDER["customerName"] = ""
+#: Taylor's campaign has never joined a Unit, and this is its only sale. Seeded by the
+#: test that needs it rather than by ``world``: the read has to answer an independent
+#: campaign to its owner, and no Unit Campaign's report may answer it.
+INDEPENDENT_CAMPAIGN_ORDER = _order("Taylor", "solo", lines=[_line(line_item_id="line-h1")], day=7)
 
 ALL_ORDERS = [
     FALL_ORDER,
@@ -500,6 +505,68 @@ def test_multi_page_walks_every_line_once(world: Dict[str, Any]) -> None:
     assert [key[2] for key in walked[:2]] == ["line-b2", "line-b1"]
 
 
+def _continue_walk(call: Any, first_page: Dict[str, Any]) -> List[Dict[str, Any]]:
+    """Walk on from a page the caller already holds, the way the browser loader does."""
+    seen: List[Dict[str, Any]] = list(first_page["items"])
+    cursor = first_page["pageInfo"]["endCursor"]
+    for _ in range(10):
+        if cursor is None:
+            return seen
+        page = _ok(call(cursor))
+        seen.extend(page["items"])
+        cursor = page["pageInfo"]["endCursor"]
+    raise AssertionError("the walk never ended")
+
+
+def test_a_sale_voided_ahead_of_the_cursor_does_not_short_the_walk(world: Dict[str, Any], orders_table: Any) -> None:
+    """PAGE-01: a cursor names the row the caller holds, not how many rows came before it.
+
+    The list is rebuilt from live Orders on every request, so a sale can leave it between
+    pages. An offset counts the rows that *used to be* ahead of the caller: with two lines
+    gone from ahead, the next page would start two rows late and the walk would end having
+    never seen them, with a full page and no error to show. A boundary compares against
+    the rows themselves, so what moved around it cannot move the cut.
+    """
+    first = _ok(_admin(arguments={"page": {"limit": 2}}))
+    assert [row["lineItemId"] for row in first["items"]] == ["line-b2", "line-b1"]
+    assert first["pageInfo"]["hasNextPage"] is True
+
+    orders_table.delete_item(Key={"campaignId": DEVON_CAMPAIGN, "orderId": FALL_ORDER_LATER["orderId"]})
+
+    seen = _continue_walk(lambda cursor: _admin(arguments={"page": _page(cursor, 2)}), first)
+    keys = _line_keys(seen)
+    assert len(keys) == len(set(keys)), "no line twice"
+    assert {key[2] for key in keys} == {"line-b2", "line-b1", "line-a2", "line-a1", "line-g1"}, (
+        "the lines that were still there are all there"
+    )
+
+
+def test_a_line_fulfilling_out_of_the_active_filter_does_not_short_the_walk(
+    world: Dict[str, Any], orders_table: Any
+) -> None:
+    """PAGE-01 on a filtered walk: the filter is re-applied per page, so rows leave it.
+
+    A Council Needs list reads ``fulfilled: false`` while its Scout lane works through the
+    queue. The line the caller already holds leaves the filter mid-walk, which under an
+    offset pulls the unread rows up into its place and drops one off the end of the report.
+    """
+    first = _ok(_admin(arguments={"page": {"limit": 2}, "fulfilled": False}))
+    assert [row["lineItemId"] for row in first["items"]] == ["line-b2", "line-b1"]
+
+    fulfilled = {"lineItemId": "line-b1", "fulfilledQuantity": 1}
+    order = dict(FALL_ORDER_LATER)
+    order["lineItems"] = [dict(line) for line in order["lineItems"]]
+    order["lineItems"][0].update(fulfilled)
+    orders_table.put_item(Item=order)
+
+    seen = _continue_walk(lambda cursor: _admin(arguments={"page": _page(cursor, 2), "fulfilled": False}), first)
+    keys = _line_keys(seen)
+    assert len(keys) == len(set(keys)), "no line twice"
+    assert {key[2] for key in keys} == {"line-b2", "line-b1", "line-a2", "line-g1"}, (
+        "every line still unfulfilled, plus the one that left the filter"
+    )
+
+
 def test_cursor_is_bound_to_the_filter_set_that_issued_it(world: Dict[str, Any]) -> None:
     """PAGE-01: a cursor is a position in one result set, not a global offset."""
     first = _ok(_admin(arguments={"page": {"limit": 2}}))
@@ -614,6 +681,36 @@ def test_scouts_may_not_read_another_scouts_lines(world: Dict[str, Any]) -> None
     assert_is_error(_participant("Riley", campaign_id=DEVON_CAMPAIGN), "FORBIDDEN")
     assert_is_error(_participant(None, campaign_id=DEVON_CAMPAIGN), "UNAUTHORIZED")
     assert_is_error(_participant("Emery", campaign_id=DEVON_CAMPAIGN), "FORBIDDEN")
+
+
+def test_a_scout_campaign_with_no_unit_membership_is_its_owners_to_read(
+    world: Dict[str, Any], orders_table: Any
+) -> None:
+    """AUTH-P: independence is not invisibility to the Scout who owns the sales.
+
+    The roster is how a campaign's Profiles are found, and a campaign that never joined a
+    Unit has no roster row. Its owner is still the Profile the campaign record names, and
+    a report over their own sales is the read this surface exists for; the Profile grant,
+    not a membership, is what authorizes it.
+    """
+    orders_table.put_item(Item=INDEPENDENT_CAMPAIGN_ORDER)
+
+    items = _items(_participant("Taylor", campaign_id=TAYLOR_CAMPAIGN))
+    assert _line_keys(items) == [(INDEPENDENT_CAMPAIGN_ORDER["orderId"], PRODUCT_ONE, "line-h1")]
+    assert all(row["unitCampaignId"] is None for row in items), "an independent sale has no origin"
+    assert not (_walk_names(items) & FORBIDDEN_PARTICIPANT_NAMES)
+
+    # The owner door is the only one. Avery admins a Unit these sales were not taken in,
+    # and Blake has no grant on the Profile at all; both get the refusal a campaign they
+    # may not read always gets.
+    assert_is_error(_participant("Avery", campaign_id=TAYLOR_CAMPAIGN), "FORBIDDEN")
+    assert_is_error(_participant("Blake", campaign_id=TAYLOR_CAMPAIGN), "FORBIDDEN")
+    # A campaign id that names no campaign has no owner to fall back to either, so the
+    # last resort is a refusal, not an open door.
+    assert_is_error(_participant("Taylor", campaign_id="CAMPAIGN#camp-nobody-fixture"), "FORBIDDEN")
+    # And a Unit Admin's report still does not answer it: no origin means no Unit
+    # Campaign's Seller Report carries it, owner or not.
+    assert _items(_admin(unit_campaign_id=PACK_3149_FALL, campaign_id=TAYLOR_CAMPAIGN)) == []
 
 
 def test_unit_admin_must_name_the_scope_it_is_reading(world: Dict[str, Any]) -> None:

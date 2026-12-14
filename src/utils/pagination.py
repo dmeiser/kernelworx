@@ -232,6 +232,84 @@ def decode_page_cursor(scope: str, cursor: Optional[str]) -> int:
     return offset
 
 
+def encode_keyset_cursor(scope: str, boundary: Sequence[Any]) -> str:
+    """Issue the cursor for the page that follows ``boundary`` — the last row already served."""
+    payload = {"v": _CURSOR_VERSION, "s": scope, "k": list(boundary)}
+    return _b64encode(json.dumps(payload, separators=(",", ":"))).decode()
+
+
+def decode_keyset_cursor(scope: str, cursor: Optional[str]) -> Optional[List[Any]]:
+    """Return the boundary a cursor names, rejecting anything not issued for ``scope``.
+
+    The scope and tampering rules are the ones :func:`decode_page_cursor` states for a
+    positional cursor: a token minted for another request, a truncated one, and a
+    tampered one all fail the same way. A boundary made of anything other than the
+    scalars a sort position is built from is rejected too, because comparing it against
+    a row would raise rather than refuse.
+    """
+    if cursor is None:
+        return None
+    payload = _keyset_payload(cursor)
+    if payload is None:
+        raise AppError(ErrorCode.INVALID_INPUT, "page.cursor is not a valid cursor")
+    if payload.get("s") != scope:
+        raise AppError(ErrorCode.INVALID_INPUT, "page.cursor was issued for a different request")
+    boundary = payload.get("k")
+    if not isinstance(boundary, list) or not boundary or not all(_is_position_value(v) for v in boundary):
+        raise AppError(ErrorCode.INVALID_INPUT, "page.cursor is not a valid cursor")
+    return list(boundary)
+
+
+def _is_position_value(value: Any) -> bool:
+    """True for the JSON scalars a sort position is built from."""
+    return isinstance(value, (str, int, float)) and not isinstance(value, bool)
+
+
+def _keyset_payload(cursor: str) -> Optional[Dict[str, Any]]:
+    """The decoded keyset token, or None when it is not a token this server issued."""
+    try:
+        payload = json.loads(_b64decode(cursor))
+    except ValueError, UnicodeDecodeError:
+        return None
+    if not isinstance(payload, dict) or payload.get("v") != _CURSOR_VERSION:
+        return None
+    return payload
+
+
+def paginate_keyset_page(
+    items: Sequence[Any],
+    *,
+    key_of: Callable[[Any], Sequence[Any]],
+    scope: str,
+    page: Optional[Mapping[str, Any]],
+) -> Dict[str, Any]:
+    """Cut one page out of a sorted list at the boundary the previous page named.
+
+    ``items`` arrive in the answer's own order — newest first, the order every paged
+    read in this service answers in — and ``key_of`` returns a row's position in that
+    ordering, highest first. The cursor carries back the last row the caller was served.
+
+    ``paginate_page`` is correct for a list that cannot change underneath a walk — one
+    read fully in memory, or a key range nobody deletes mid-page. A read whose rows are
+    live records answers differently: an offset is a claim about how many rows *were*
+    ahead of the caller, and a record removed ahead of the cursor shifts the unread rows
+    into that gap, so the walk finishes short with no duplicate and no error to see.
+    A boundary names a row the caller already holds instead, so what moved around it
+    cannot move the boundary (PAGE-01).
+
+    A row whose position ties exactly with the boundary's cannot be told apart from the
+    row the cursor names, so ``key_of`` has to be unique per row: the caller's own
+    identity for the row, not just the instant it happened at.
+    """
+    limit = parse_page_limit(page)
+    boundary = decode_keyset_cursor(scope, parse_page_cursor(page))
+    remaining = list(items) if boundary is None else [item for item in items if list(key_of(item)) < boundary]
+    window = remaining[:limit]
+    has_more = len(remaining) > limit
+    end_cursor = encode_keyset_cursor(scope, key_of(window[-1])) if has_more and window else None
+    return {"items": window, "pageInfo": {"endCursor": end_cursor, "hasNextPage": has_more}}
+
+
 def paginate_page(items: Sequence[Any], scope: str, page: Optional[Mapping[str, Any]]) -> Dict[str, Any]:
     """Apply one validated ``PageInput`` to an ordered, fully-read result list.
 

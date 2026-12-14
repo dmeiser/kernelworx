@@ -88,6 +88,7 @@ batch_check_profile_access = import_from_utils("auth", "batch_check_profile_acce
 check_profile_access = import_from_utils("auth", "check_profile_access")
 require_profile_access = import_from_utils("auth", "require_profile_access")
 paginate_page = import_from_utils("pagination", "paginate_page")
+paginate_keyset_page = import_from_utils("pagination", "paginate_keyset_page")
 get_logger = import_from_utils("logging", "get_logger")
 (
     BOOTSTRAP_SCOPE,
@@ -4075,19 +4076,40 @@ def _order_line_row(
         line, order_fulfillment_models.LINE_ITEM_ID_ATTRIBUTE, order_fulfillment_models.PRODUCT_ID_ATTRIBUTE
     )
     return {
-        "sortKey": (
-            _order_sort_instant(order_date),
-            str(order.get(order_fulfillment_models.ORDER_ID_ATTRIBUTE) or ""),
-            line_key,
+        "sortKey": _order_line_position(
+            order_date, str(order.get(order_fulfillment_models.ORDER_ID_ATTRIBUTE) or ""), line_key
         ),
         "fact": project(order, line),
     }
 
 
+def _order_line_position(order_date: str, order_id: str, line_key: str) -> Tuple[str, str, str]:
+    """Where one line sits in the answer, in a form a cursor can carry back.
+
+    The instant is normalized to UTC text rather than kept as a parsed value: these
+    legacy rows spell one instant in more than one way (see :func:`_order_sort_instant`),
+    and a cursor has to name the row it came from exactly, through a JSON round trip, or
+    the next page's boundary test compares a row to something it is not.
+    """
+    return (_order_sort_instant(order_date).astimezone(timezone.utc).isoformat(), order_id, line_key)
+
+
 def _page_order_line_rows(rows: List[Dict[str, Any]], scope: str, event: Dict[str, Any]) -> Dict[str, Any]:
-    """Sort newest first and cut one page out of the flattened lines."""
+    """Sort newest first and cut one page at the boundary the caller's last page named.
+
+    Not at an offset. This list is rebuilt from live Orders on every request, so an
+    offset is a claim about how many rows *used to be* ahead of the caller: a sale voided
+    or a line fulfilled out of the active filter ahead of the cursor shifts the unread
+    rows into that gap, and the walk finishes short with no duplicate, no missing row it
+    can see, and no error — a report with a quietly short total. The cursor names the
+    last line the caller already holds instead, and the next page is the lines that sort
+    strictly after it, so nothing that moved around the boundary can move the boundary
+    (PAGE-01, :func:`src.utils.pagination.paginate_keyset_page`).
+    """
     rows.sort(key=lambda row: row["sortKey"], reverse=True)
-    page = dict(paginate_page(rows, scope, _page_argument(event)))
+    page: Dict[str, Any] = paginate_keyset_page(
+        rows, key_of=lambda row: row["sortKey"], scope=scope, page=_page_argument(event)
+    )
     page["items"] = [row["fact"] for row in page["items"]]
     return page
 
@@ -9772,7 +9794,34 @@ def _campaign_roster_access(
             if within_unit_campaign is None or str(row.get("unitCampaignId") or "") == within_unit_campaign
         }
     )
+    if not profile_ids and within_unit_campaign is None:
+        # A Scout Campaign that has never joined a Unit has no roster row to consult, and
+        # its owner is not thereby locked out of their own sales: the Profile the campaign
+        # record names is the authorization this surface is built on (5.4.3), so the last
+        # resort for an empty roster is the owner, never an empty answer. Naming a Unit
+        # Campaign does not take this path, and a campaign with no membership in the
+        # named scope stays the absence it always was.
+        profile_ids = _scout_campaign_owner_profile_ids(campaign_id)
     return batch_check_profile_access(caller_id, profile_ids, "READ") if profile_ids else set()
+
+
+def _scout_campaign_owner_profile_ids(campaign_id: str) -> List[str]:
+    """The Profile that owns a Scout Campaign, as its own record names it.
+
+    The only authorization a campaign with no Unit membership can have: there is no
+    roster to read, and the campaign's own row carries its owner. Read through
+    ``campaignId-index`` the way the campaign lookups elsewhere in this service are, so
+    a campaign id that names nothing answers with no owner and the caller stays refused.
+    """
+    response = tables.campaigns.query(
+        IndexName="campaignId-index",
+        KeyConditionExpression="campaignId = :campaignId",
+        ExpressionAttributeValues={":campaignId": campaign_id},
+        Limit=1,
+    )
+    items = response.get("Items", [])
+    owner = items[0].get("profileId") if items else None
+    return [str(owner)] if owner else []
 
 
 def _credit_event_version(row: Mapping[str, Any], cache: Dict[Tuple[str, str], int]) -> int:
