@@ -2555,3 +2555,121 @@ describe("Show & Sell Wave 6.4 credit projection SDL (schema.graphql)", () => {
     }
   });
 });
+
+describe("Show & Sell Wave 7.1 raw Order-line reporting SDL (schema.graphql)", () => {
+  test("the two raw Order-line reads exist with their arguments and return shapes", () => {
+    const admin = rootFieldByName("Query", "unitCampaignOrderLines");
+    expect(admin, "Query.unitCampaignOrderLines is missing (§2.5.1)").toBeDefined();
+    expect(admin!.text).toMatch(/unitCampaignId\s*:\s*ID!/);
+    for (const filter of ["campaignId", "profileId", "productId"]) {
+      expect(admin!.text, `the ${filter} filter is part of the contract`).toMatch(new RegExp(`${filter}\\s*:\\s*ID(?!!)`));
+    }
+    expect(admin!.text).toMatch(/fulfilled\s*:\s*Boolean/);
+    expect(admin!.text).toMatch(/dateRange\s*:\s*DateRangeFilter/);
+    expect(admin!.text).toMatch(/page\s*:\s*PageInput/);
+    expect(returnTypeName(admin!.text)).toBe("AdminOrderLineFactConnection");
+
+    const participant = rootFieldByName("Query", "scoutCampaignOrderLines");
+    expect(participant, "Query.scoutCampaignOrderLines is missing (§2.5.2)").toBeDefined();
+    expect(participant!.text).toMatch(/campaignId\s*:\s*ID!/);
+    expect(participant!.text).toMatch(/unitCampaignId\s*:\s*ID(?!!)/, "the Unit Campaign scope is optional");
+    expect(participant!.text).toMatch(/fulfilled\s*:\s*Boolean/);
+    expect(returnTypeName(participant!.text)).toBe("ParticipantOrderLineFactConnection");
+
+    for (const read of [admin, participant]) {
+      expect(read!.directives, `${read!.name} must be directive-free (Cognito-only)`).toEqual([]);
+    }
+  });
+
+  test("the two new connections carry exactly items and pageInfo", () => {
+    for (const [connection, element] of [
+      ["AdminOrderLineFactConnection", "AdminOrderLineFact"],
+      ["ParticipantOrderLineFactConnection", "ParticipantOrderLineFact"],
+    ] as const) {
+      expect([...fieldNameSet(definition(connection))]).toEqual(["items", "pageInfo"]);
+      const items = fieldsOf(definition(connection)).find((f) => f.name === "items")!;
+      expect(items.text, `${connection}.items element`).toContain(`[${element}!]!`);
+      expect(definition(connection).directives).toEqual([]);
+    }
+  });
+
+  test("the administrative line fact carries the Order Details contract in whole cents", () => {
+    // DATA-Q-01: the Seller Report and Order Details screens are assembled in the
+    // browser over these rows, so everything those screens show about one line has to
+    // be on the row — and money has to be integer cents, never a float.
+    const names = fieldNameSet(definition("AdminOrderLineFact"));
+    for (const required of [
+      "orderId",
+      "campaignId",
+      "profileId",
+      "unitId",
+      "unitCampaignId",
+      "customerName",
+      "customerPhone",
+      "customerAddress",
+      "productId",
+      "productName",
+      "lineItemId",
+      "quantity",
+      "fulfilledQuantity",
+      "pricePerUnitCents",
+      "subtotalCents",
+      "orderTotalCents",
+      "paymentMethod",
+      "orderDate",
+      "fulfillmentVersion",
+    ]) {
+      expect(names.has(required), `the admin line fact must carry ${required}`).toBe(true);
+    }
+    for (const field of fieldsOf(definition("AdminOrderLineFact"))) {
+      if (field.name.endsWith("Cents")) {
+        expect(field.text, `${field.name} is integer cents`).toMatch(/:\s*Int!/);
+      }
+    }
+    expect(definition("AdminOrderLineFact").directives).toEqual([]);
+  });
+
+  test("the participant line fact answers its own sale and nothing of the buyer or the audit", () => {
+    // §2.5.2 / DATA-Q-04: the participant projection is an allowlist, so the fields the
+    // admin type exists to carry are absent by name, not subtracted at read time.
+    const admin = fieldNameSet(definition("AdminOrderLineFact"));
+    const participant = fieldNameSet(definition("ParticipantOrderLineFact"));
+    for (const required of [
+      "orderId",
+      "campaignId",
+      "profileId",
+      "productId",
+      "productName",
+      "quantity",
+      "fulfilledQuantity",
+      "pricePerUnitCents",
+      "subtotalCents",
+      "orderTotalCents",
+      "orderDate",
+    ]) {
+      expect(participant.has(required), `the participant line fact must carry ${required}`).toBe(true);
+    }
+    for (const buyerField of ["customerName", "customerPhone", "customerAddress", "paymentMethod"]) {
+      expect(admin.has(buyerField), `the admin type is the one that carries ${buyerField}`).toBe(true);
+      expect(participant.has(buyerField), `ParticipantOrderLineFact.${buyerField} is buyer data`).toBe(false);
+    }
+    for (const forbidden of ["notes", "status", "confirmedBy", "confirmedAt", "actorAccountId", "finalizationId"]) {
+      expect(participant.has(forbidden), `ParticipantOrderLineFact.${forbidden} is audit data`).toBe(false);
+    }
+    expect(definition("ParticipantOrderLineFact").directives).toEqual([]);
+  });
+
+  test("neither reporting read answers a report type — the totals stay in the browser", () => {
+    // BROWSER_REPORTING_ARCHITECTURE §4: these are fact rows. A report-shaped return
+    // type here would put the aggregation back on the server.
+    for (const field of ["unitCampaignOrderLines", "scoutCampaignOrderLines"]) {
+      const returned = returnTypeName(rootFieldByName("Query", field)!.text);
+      expect(returned, `${field} returns a fact connection`).toMatch(/OrderLineFactConnection$/);
+    }
+    for (const type of ["AdminOrderLineFact", "ParticipantOrderLineFact"]) {
+      for (const field of fieldsOf(definition(type))) {
+        expect(field.name, `${type} carries no per-seller or per-campaign aggregate`).not.toMatch(/seller|campaignTotal|scoutTotal|summary/i);
+      }
+    }
+  });
+});
