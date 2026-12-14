@@ -268,7 +268,7 @@ export function validateFinalizationDataset(expectation: FinalizationExpectation
   const { finalization, finalizationId, showAndSellId } = expectation;
   assertFinalizationIdentity(finalization, finalizationId);
   assertFinalizationEvent(finalization, showAndSellId);
-  const chain = assertChain(expectation.chain ?? [finalization], finalizationId);
+  const chain = assertChain(expectation.chain ?? [finalization], finalizationId, showAndSellId);
   assertChainHeadAgreesDetail(chain[0], finalization);
   assertChainEvent(chain, showAndSellId);
   assertChildren(expectation.children, finalizationId);
@@ -355,11 +355,11 @@ function assertChainEvent(chain: readonly FinalizationRecord[], showAndSellId: s
 }
 
 /** The version chain the report names: it ends where it says, links exist, and none repeats. */
-function assertChain(chain: readonly FinalizationRecord[], finalizationId: string): FinalizationRecord[] {
+function assertChain(chain: readonly FinalizationRecord[], finalizationId: string, showAndSellId: string | undefined): FinalizationRecord[] {
   if (chain.length === 0) {
     throw new ReportValidationError('missing-finalization', finalizationId, 'The report names a version chain with no versions in it.');
   }
-  const byId = indexChain(chain);
+  const byId = indexChain(chain, showAndSellId);
   const head = byId.get(finalizationId);
   if (!head) {
     throw new ReportValidationError(
@@ -385,14 +385,45 @@ function assertChain(chain: readonly FinalizationRecord[], finalizationId: strin
  * walk happened to land on. Two copies that disagree on version number or predecessor are
  * therefore a refusal, not a merge.
  */
-function indexChain(chain: readonly FinalizationRecord[]): Map<string, FinalizationRecord> {
+function indexChain(chain: readonly FinalizationRecord[], showAndSellId: string | undefined): Map<string, FinalizationRecord> {
   const byId = new Map<string, FinalizationRecord>();
   for (const record of chain) {
+    // Every copy states its event before any copy is thrown away. The discovery summary
+    // carries no ``showAndSellId`` and the detail read does, so a version can arrive twice
+    // with an event on only one of them -- and the check that matters may be on the copy
+    // that is about to be dropped.
+    assertRecordEvent(record, showAndSellId);
     const known = byId.get(record.finalizationId);
     if (known === undefined) byId.set(record.finalizationId, record);
-    else assertSameVersion(known, record);
+    else assertCopiesAgree(known, record);
   }
   return byId;
+}
+
+/** One chain copy names the event the report is about. */
+function assertRecordEvent(record: FinalizationRecord, showAndSellId: string | undefined): void {
+  if (showAndSellId === undefined || record.showAndSellId === undefined || record.showAndSellId === showAndSellId) return;
+  throw new ReportValidationError(
+    'cross-scope',
+    `showAndSellId=${record.showAndSellId}`,
+    `Version ${record.finalizationId} belongs to event ${record.showAndSellId}, not ${showAndSellId}.`,
+  );
+}
+
+function assertCopiesAgree(known: FinalizationRecord, duplicate: FinalizationRecord): void {
+  assertSameVersion(known, duplicate);
+  assertSameEvent(known, duplicate);
+}
+
+/** Two copies that name different events are not two readings of one version. */
+function assertSameEvent(known: FinalizationRecord, duplicate: FinalizationRecord): void {
+  if (known.showAndSellId === undefined || duplicate.showAndSellId === undefined) return;
+  if (known.showAndSellId === duplicate.showAndSellId) return;
+  throw new ReportValidationError(
+    'cross-scope',
+    `showAndSellId=${duplicate.showAndSellId}`,
+    `${duplicate.finalizationId} is one version described as belonging to ${known.showAndSellId} and to ${duplicate.showAndSellId}; one version belongs to one event.`,
+  );
 }
 
 function assertSameVersion(known: FinalizationRecord, duplicate: FinalizationRecord): void {

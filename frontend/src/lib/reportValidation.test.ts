@@ -329,6 +329,40 @@ describe('validateFinalizationDataset proves one historical version', () => {
     expect(Object.keys(versions)).toEqual(['finalization:fin-3', 'finalization:fin-2', 'finalization:fin-1']);
   });
 
+  it('refuses a summary copy followed by a detail-shaped copy of the same version in another event', () => {
+    // The discovery summary states no event and the detail read does, so the copy that
+    // carries the disagreement can be the one a map-over-id would throw away. The older
+    // version arrives as a bare summary first and as a detail-shaped copy naming ss-2
+    // second: the event evidence of both copies is checked, not only the retained one.
+    const summary: FinalizationRecord = { finalizationId: 'fin-2', versionNumber: 2, previousFinalizationId: 'fin-1' };
+    const foreignDetail: FinalizationRecord = { ...summary, showAndSellId: 'ss-2' };
+
+    const failure = refusalOf(() =>
+      validateFinalizationDataset({
+        finalizationId: 'fin-3',
+        showAndSellId: 'ss-1',
+        finalization,
+        chain: [finalization, summary, foreignDetail, first],
+        children: children(),
+      }),
+    );
+
+    expect(failure.failure).toBe('cross-scope');
+    expect(failure.subject).toBe('showAndSellId=ss-2');
+  });
+
+  it('refuses two copies of one version that name different events, even unscoped', () => {
+    const summary: FinalizationRecord = { finalizationId: 'fin-2', versionNumber: 2, showAndSellId: 'ss-1', previousFinalizationId: 'fin-1' };
+    const foreign: FinalizationRecord = { ...summary, showAndSellId: 'ss-2' };
+
+    const failure = refusalOf(() =>
+      validateFinalizationDataset({ finalizationId: 'fin-3', finalization, chain: [finalization, summary, foreign, first], children: children() }),
+    );
+
+    expect(failure.failure).toBe('cross-scope');
+    expect(failure.subject).toBe('showAndSellId=ss-2');
+  });
+
   it('refuses a chain that does not contain the version the report names', () => {
     const failure = refusalOf(() =>
       validateFinalizationDataset({ finalizationId: 'fin-3', finalization, chain: [previous, first], children: children() }),
