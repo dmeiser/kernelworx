@@ -47,7 +47,7 @@ import {
   type ReportTable,
   type ReportTotal,
 } from './reportModel';
-import { rosterForNames, rosterStateAt, type RosterFact } from './sellerReport';
+import { currentMembership, rosterStateOf, type RosterFact } from './sellerReport';
 
 /** Who asked, in the terms the reads themselves authorize under. */
 export type ScoutAccess = 'OWNER' | 'READ' | 'WRITE' | 'UNIT_ADMIN';
@@ -192,13 +192,25 @@ export class ScoutAccessError extends Error {
   }
 }
 
+/** A dataset that names two different pictures of one pending share. */
+export class ScoutDatasetError extends Error {
+  readonly subject: string;
+  constructor(subject: string, message: string) {
+    super(message);
+    this.name = 'ScoutDatasetError';
+    this.subject = subject;
+  }
+}
+
 /**
  * Fields no Scout report may print.
  *
  * The participant projections do not return these, so a report that names one is
  * holding data it did not get from its own reads — a finalization identity, a
  * buyer, a payment method, cash, or an actor. The list is checked against the
- * columns and the rows of every table the assembler hands back.
+ * columns and the rows of every table the assembler hands back, and against the
+ * header it hands back too: an administrative finalization identity in a Scout
+ * header would leave the report through a door the tables were guarded at.
  */
 const PRIVATE_KEYS: readonly string[] = [
   'finalizationId',
@@ -325,13 +337,15 @@ export function scoutCreditKey(credit: ScoutCreditFact): string {
 /**
  * The identity of one pending picture.
  *
- * `computedAt` names the call that computed it, never the picture itself, so it is
- * deliberately outside the key: two calls that both read the event at the same
- * version are one picture, and counting them twice would owe the Scout the share
- * twice over.
+ * One event in one scope owes this Scout one pending share, so the event and the
+ * scope are the whole identity: `computedAt` names the call that computed it, and
+ * the version names which picture of the event it was, neither of which is a second
+ * obligation. Two calls that read the event at the same version are one picture;
+ * two different versions are one dataset that crossed a write, which
+ * `assertOnePendingVersion` refuses rather than adding together.
  */
 export function scoutPendingKey(pending: ScoutPendingFact): string {
-  return `pending:${scopeKey(pending.campaignId, pending.unitCampaignId)}:${pending.showAndSellId}:${pending.profileId}:${String(pending.eventVersion)}`;
+  return `pending:${scopeKey(pending.campaignId, pending.unitCampaignId)}:${pending.showAndSellId}:${pending.profileId}`;
 }
 
 function hasStableIdentity(line: ScoutOrderLineFact): boolean {
@@ -449,6 +463,23 @@ function eventKeyOf(row: { campaignId: string; unitCampaignId?: string | null; s
   return `${scopeKey(row.campaignId, row.unitCampaignId)}:${row.showAndSellId}:${row.profileId}`;
 }
 
+/**
+ * Refuse a dataset that holds two versions of one pending share.
+ *
+ * The pending read computes one current share per event and scope from the current
+ * preview. Two versions of it in one input are alternative pictures taken across a
+ * write, and adding them would owe the Scout the same share twice.
+ */
+function assertOnePendingVersion(pending: readonly ScoutPendingFact[]): void {
+  const versions = new Map<string, number>();
+  for (const row of pending) {
+    const key = eventKeyOf(row);
+    const seen = versions.get(key);
+    if (seen === undefined) versions.set(key, row.eventVersion);
+    else if (seen !== row.eventVersion) throw new ScoutDatasetError(key, `Event ${row.showAndSellId} answered its pending share at versions ${String(seen)} and ${String(row.eventVersion)} for one Scout; one event owes one picture, not their sum.`);
+  }
+}
+
 /** The events this Scout already has approved credit for, in their own scope. */
 function approvedEvents(credits: readonly ScoutCreditFact[]): Set<string> {
   const keys = new Set<string>();
@@ -491,19 +522,19 @@ function rosterFor(roster: readonly RosterFact[], group: GroupKey): RosterFact[]
   return roster.filter((row) => row.profileId === group.profileId && row.campaignId === group.campaignId && (group.unitCampaignId === null || row.unitCampaignId === group.unitCampaignId));
 }
 
-function nameAt(roster: readonly RosterFact[], group: GroupKey, asOf: string, fallback: string, pick: (row: RosterFact) => string): string {
-  const inForce = rosterForNames(rosterFor(roster, group), asOf);
-  return inForce === undefined ? fallback : pick(inForce);
+function nameAt(roster: readonly RosterFact[], group: GroupKey, fallback: string, pick: (row: RosterFact) => string): string {
+  const current = currentMembership(rosterFor(roster, group));
+  return current === undefined ? fallback : pick(current);
 }
 
-function newScout(roster: readonly RosterFact[], group: GroupKey, asOf: string): ScoutRow {
+function newScout(roster: readonly RosterFact[], group: GroupKey): ScoutRow {
   return {
     profileId: group.profileId,
-    scoutName: nameAt(roster, group, asOf, group.profileId, (row) => row.scoutName),
+    scoutName: nameAt(roster, group, group.profileId, (row) => row.scoutName),
     campaignId: group.campaignId,
-    campaignName: nameAt(roster, group, asOf, group.campaignId, (row) => row.campaignName),
+    campaignName: nameAt(roster, group, group.campaignId, (row) => row.campaignName),
     unitCampaignId: group.unitCampaignId,
-    membershipState: rosterStateAt(rosterFor(roster, group), asOf),
+    membershipState: rosterStateOf(rosterFor(roster, group)),
     individualSalesCents: 0,
     orderLineCount: 0,
     approvedAllocationCents: 0,
@@ -521,7 +552,6 @@ function scoutRows(
   pending: readonly ScoutPendingFact[],
   custody: readonly ScoutCustodyFact[],
   roster: readonly RosterFact[],
-  asOf: string,
 ): ScoutRow[] {
   const byGroup = new Map<string, ScoutRow>();
   const touch = (row: { profileId: string; campaignId: string; unitCampaignId?: string | null }): ScoutRow => {
@@ -529,7 +559,7 @@ function scoutRows(
     const key = groupLabel(group);
     const existing = byGroup.get(key);
     if (existing !== undefined) return existing;
-    const created = newScout(roster, group, asOf);
+    const created = newScout(roster, group);
     byGroup.set(key, created);
     return created;
   };
@@ -664,10 +694,38 @@ export function assertParticipantPrivacy(tables: readonly [string, ReportTable][
   }
 }
 
-function reportScope(input: ScoutReportInput, scouts: readonly ScoutRow[]): ReportHeader['scope'] {
-  const only = scouts.length === 1 ? scouts[0] : undefined;
-  if (only === undefined) return { profileId: input.profileId };
-  return { profileId: input.profileId, campaignId: only.campaignId, unitCampaignId: only.unitCampaignId ?? undefined };
+/** Refuse a header that names a field the participant projections never answer. */
+function assertHeaderPrivacy(header: ReportHeader): void {
+  for (const key of Object.keys(header)) assertPrivate(key, 'header');
+}
+
+function oneCampaignScope(scopes: readonly ScoutScopeRequest[]): string | undefined {
+  return scopes.every((asked) => asked.campaignId === scopes[0]?.campaignId) ? scopes[0]?.campaignId : undefined;
+}
+
+/** A Unit Campaign is named only when every asked scope names that same one. */
+function oneUnitScope(scopes: readonly ScoutScopeRequest[]): string | undefined {
+  if (scopes.some((asked) => unnamed(asked.unitCampaignId))) return undefined;
+  return scopes.every((asked) => asked.unitCampaignId === scopes[0]?.unitCampaignId) ? scopes[0]?.unitCampaignId ?? undefined : undefined;
+}
+
+/**
+ * The scope a Scout report answers for, taken from what was **asked**.
+ *
+ * The results never decide this. A report asked for one scope says that scope even
+ * when the scope holds no rows, and one asked under all scopes says the Scout and
+ * nothing narrower, because "every scope these grants answer" is the widest thing a
+ * Scout report can honestly name — a run that happened to return one group is not a
+ * report about one scope.
+ */
+function reportScope(input: ScoutReportInput, scopes: readonly ScoutScopeRequest[] | null): ReportHeader['scope'] {
+  if (scopes === null) return { profileId: input.profileId };
+  const scope: ReportHeader['scope'] = { profileId: input.profileId };
+  const campaign = oneCampaignScope(scopes);
+  if (campaign !== undefined) scope.campaignId = campaign;
+  const unit = oneUnitScope(scopes);
+  if (unit !== undefined) scope.unitCampaignId = unit;
+  return scope;
 }
 
 function lineIdentityOf(line: ScoutOrderLineFact): string {
@@ -690,22 +748,23 @@ function authorizeAll(input: ScoutReportInput, grants: readonly ScoutScopeGrant[
  * Campaigns two answers and two Unit Campaigns two answers without asking the
  * reader to work it out.
  */
-export function assembleScoutReport(input: ScoutReportInput, header: Omit<ReportHeader, 'report' | 'scope'>): ScoutReportResult {
+export function assembleScoutReport(input: ScoutReportInput, header: Omit<ReportHeader, 'report' | 'scope' | 'finalizationId'>): ScoutReportResult {
   const asOf = header.generatedAt;
   const grants = liveGrants(input.grants, asOf);
   const scopes = requestedScopes(input, grants);
 
   authorizeAll(input, grants, scopes);
+  assertOnePendingVersion(input.pendingAllocations);
 
   const keyed = dedupe(keyLines(input.orderLines), hasStableIdentity);
   const credits = dedupe(input.creditRows.map((row) => ({ row, key: scoutCreditKey(row) })), () => true);
   const pending = dedupe(input.pendingAllocations.map((row) => ({ row, key: scoutPendingKey(row) })), () => true);
   const retained = retireStalePending(credits.unique.map((entry) => entry.row), pending.unique);
 
-  const scouts = stableSortRows(scoutRows(keyed.unique.map((entry) => entry.row), credits.unique.map((entry) => entry.row), retained.live.map((entry) => entry.row), input.custody, input.roster, asOf), compareGroups);
+  const scouts = stableSortRows(scoutRows(keyed.unique.map((entry) => entry.row), credits.unique.map((entry) => entry.row), retained.live.map((entry) => entry.row), input.custody, input.roster), compareGroups);
   const lines = stableSortRows(lineRows(keyed.unique), (a, b) => compareText(String(a.orderDate), String(b.orderDate)) || compareText(String(a.orderId), String(b.orderId)) || compareText(String(a.productName), String(b.productName)));
   const credit = stableSortRows(creditRows(credits.unique.map((entry) => entry.row)), (a, b) => compareText(String(a.showAndSellId), String(b.showAndSellId)) || compareNumber(Number(a.eventVersion), Number(b.eventVersion)));
-  const pendingSorted = stableSortRows(pendingRows(retained.live), (a, b) => compareText(String(a.showAndSellId), String(b.showAndSellId)) || compareText(String(a.eventVersion), String(b.eventVersion)));
+  const pendingSorted = stableSortRows(pendingRows(retained.live), (a, b) => compareText(String(a.showAndSellId), String(b.showAndSellId)) || compareText(String(a.campaignId), String(b.campaignId)) || compareText(String(a.unitCampaignId), String(b.unitCampaignId)));
   const custody = stableSortRows(custodyRows(input.custody), (a, b) => compareText(String(a.campaignId), String(b.campaignId)) || compareText(String(a.unitCampaignId), String(b.unitCampaignId)) || compareText(String(a.productId), String(b.productId)));
 
   const scoutTable: ReportTable = { columns: SCOUT_COLUMNS, rows: scouts, totals: [...centsColumns(SCOUT_COLUMNS, scouts, SCOUT_CENTS_KEYS), qtyTotal(scouts, 'orderLineCount', columnLabel(SCOUT_COLUMNS, 'orderLineCount'))] };
@@ -716,6 +775,8 @@ export function assembleScoutReport(input: ScoutReportInput, header: Omit<Report
   const scopeSummary = scopeRows(scouts);
   const scopeTable: ReportTable = { columns: SCOUT_SCOPE_COLUMNS, rows: scopeSummary, totals: centsColumns(SCOUT_SCOPE_COLUMNS, scopeSummary, SCOUT_CENTS_KEYS) };
 
+  const assembled: ReportHeader = { ...header, report: 'scout', scope: reportScope(input, scopes) };
+
   assertParticipantPrivacy([
     ['scouts', scoutTable],
     ['orderLines', lineTable],
@@ -724,9 +785,10 @@ export function assembleScoutReport(input: ScoutReportInput, header: Omit<Report
     ['custody', custodyTable],
     ['scopes', scopeTable],
   ]);
+  assertHeaderPrivacy(assembled);
 
   return {
-    header: { ...header, report: 'scout', scope: reportScope(input, scouts) },
+    header: assembled,
     scouts: scoutTable,
     orderLines: lineTable,
     credit: creditTable,

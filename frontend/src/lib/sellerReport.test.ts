@@ -10,9 +10,9 @@ import { describe, it, expect } from 'vitest';
 import {
   SellerScopeError,
   assembleSellerReport,
-  membershipAt,
+  currentMembership,
   orderLineKey,
-  rosterStateAt,
+  rosterStateOf,
   type RosterFact,
   type SellerCreditFact,
   type SellerOrderLineFact,
@@ -121,74 +121,50 @@ describe('multiple Scout Campaigns (§7.2.5)', () => {
   });
 });
 
-describe('a removed and rejoined roster (§7.2.5)', () => {
-  const rejoined = [
-    roster('sc-blake', 'camp-a', 'Blake', 'Troop A', '2026-01-01T00:00:00Z', '2026-03-01T00:00:00Z', 'REMOVED'),
-    roster('sc-blake', 'camp-a', 'Blake Jr', 'Troop A', '2026-06-01T00:00:00Z', null, 'ACTIVE'),
-  ];
+describe('a roster that holds only the current membership (§7.2.5)', () => {
+  /**
+   * A rejoin reactivates the same (Unit Campaign, Scout) record: the original
+   * `joinedAt` is kept and `removedAt` is removed outright. One row is what the
+   * roster actually answers with, and it is also what keeps one seller from
+   * splitting into two.
+   */
+  const rejoinedRow = roster('sc-blake', 'camp-a', 'Blake Jr', 'Troop A', '2026-01-01T00:00:00Z', null, 'ACTIVE');
 
-  it('counts all of one Scout\'s sales in one row, labelled by the state at each sale', () => {
+  it('counts every sale of one rejoined Scout in one row, labelled as the roster now reads', () => {
     const result = report({
       orderLines: [
         line('order-1', 'li-1', 'sc-blake', 'camp-a', 3000, '2026-02-01T10:00:00Z'),
         line('order-2', 'li-2', 'sc-blake', 'camp-a', 4000, '2026-04-15T10:00:00Z'),
         line('order-3', 'li-3', 'sc-blake', 'camp-a', 2000, '2026-07-01T10:00:00Z'),
       ],
-      roster: rejoined,
+      roster: [rejoinedRow],
     });
     expect(result.sellers.rows).toHaveLength(1);
     const seller = result.sellers.rows[0];
-    expect([seller.scoutName, seller.membershipState, seller.individualSalesCents]).toEqual(['Blake Jr', 'ACTIVE', 9000]);
-    expect(result.orderLines.rows.map((row) => [row.orderId, row.scoutName, row.membershipStateAtSale])).toEqual([
-      ['order-1', 'Blake', 'ACTIVE'],
-      ['order-2', 'Blake', 'REMOVED'],
-      ['order-3', 'Blake Jr', 'ACTIVE'],
-    ]);
+    expect([seller?.scoutName, seller?.membershipState, seller?.individualSalesCents]).toEqual(['Blake Jr', 'ACTIVE', 9000]);
   });
 
-  it('names a sale taken while the Scout was out from the newest ended membership, whatever the read order', () => {
-    const bothEnded = [
-      roster('sc-blake', 'camp-a', 'Blake Jr', 'Troop A', '2026-02-01T00:00:00Z', '2026-03-15T00:00:00Z', 'REMOVED'),
-      roster('sc-blake', 'camp-a', 'Blake', 'Troop A', '2026-01-01T00:00:00Z', '2026-03-01T00:00:00Z', 'REMOVED'),
-    ];
-    const chronological = [bothEnded[1], bothEnded[0]];
-    const alsoOpen = [roster('sc-twins', 'camp-a', 'First', 'Troop A', '2026-01-01T00:00:00Z', null), roster('sc-twins', 'camp-a', 'Second', 'Troop A', '2026-02-01T00:00:00Z', null)];
-    expect(membershipAt(alsoOpen, '2026-06-01T00:00:00Z')?.scoutName).toBe('Second');
-    const result = report({
-      orderLines: [line('order-2', 'li-2', 'sc-blake', 'camp-a', 4000, '2026-04-15T10:00:00Z')],
-      roster: chronological,
-    });
-    expect(result.orderLines.rows.map((row) => [row.scoutName, row.membershipStateAtSale])).toEqual([['Blake Jr', 'REMOVED']]);
-    expect(result.sellers.rows[0]?.membershipState).toBe('REMOVED');
+  it('prints no roster state for the moment a sale was taken, because the record retains no interval', () => {
+    const result = report({ orderLines: [line('order-1', 'li-1', 'sc-blake', 'camp-a', 3000, '2026-02-01T10:00:00Z')], roster: [rejoinedRow] });
+    expect(Object.keys(result.orderLines.rows[0] ?? {})).not.toContain('membershipStateAtSale');
+    expect(result.orderLines.rows.map((row) => row.scoutName)).toEqual(['Blake Jr']);
   });
 
-  it('calls a Scout removed between membership rows, never a member by read order', () => {
-    expect(rosterStateAt(rejoined, '2026-02-01T00:00:00Z')).toBe('ACTIVE');
-    expect(rosterStateAt(rejoined, '2026-04-15T00:00:00Z')).toBe('REMOVED');
-    expect(rosterStateAt(rejoined, '2026-12-15T00:00:00Z')).toBe('ACTIVE');
-    expect(rosterStateAt([], '2026-12-15T00:00:00Z')).toBe('UNKNOWN');
-    expect(membershipAt(rejoined, '2026-04-15T00:00:00Z')).toBeUndefined();
+  it('calls a removed membership removed, and no membership at all unknown', () => {
+    const removed = roster('sc-out', 'camp-a', 'Out', 'Troop A', '2026-01-01T00:00:00Z', '2026-03-01T00:00:00Z', 'REMOVED');
+    expect(rosterStateOf([removed])).toBe('REMOVED');
+    expect(rosterStateOf([])).toBe('UNKNOWN');
   });
-  it('treats a membership with no removal recorded as open, and picks the newest when two overlap', () => {
-    const openEnded = roster('sc-ever', 'camp-a', 'Ever', 'Troop A', '2026-01-01T00:00:00Z', undefined);
-    expect(rosterStateAt([openEnded], '2026-06-01T00:00:00Z')).toBe('ACTIVE');
-    const overlapping = [
+
+  it('speaks for the newest join when a read answered two rows for one identity', () => {
+    const twoRows = [
       roster('sc-twins', 'camp-a', 'First name', 'Troop A', '2026-01-01T00:00:00Z', null, 'ACTIVE'),
       roster('sc-twins', 'camp-a', 'Newest name', 'Troop A', '2026-05-01T00:00:00Z', null, 'ACTIVE'),
     ];
-    expect(membershipAt(overlapping, '2026-06-01T00:00:00Z')?.scoutName).toBe('Newest name');
-    const reverseOrder = [overlapping[1], overlapping[0]];
-    expect(membershipAt(reverseOrder, '2026-06-01T00:00:00Z')?.scoutName).toBe('Newest name');
-    expect(rosterStateAt(overlapping, '2026-06-01T00:00:00Z')).toBe('ACTIVE');
-  });
-
-  it('labels a sale taken before any membership with the roster it has, not a guess about the state', () => {
-    const result = report({
-      orderLines: [line('order-0', 'li-0', 'sc-blake', 'camp-a', 1500, '2025-12-01T10:00:00Z')],
-      roster: [roster('sc-blake', 'camp-a', 'Blake', 'Troop A', '2026-01-01T00:00:00Z', null)],
-    });
-    expect(result.sellers.rows[0]?.membershipState).toBe('ACTIVE');
-    expect(result.orderLines.rows.map((row) => [row.scoutName, row.membershipStateAtSale])).toEqual([['Blake', 'REMOVED']]);
+    expect(currentMembership(twoRows)?.scoutName).toBe('Newest name');
+    expect(currentMembership([...twoRows].reverse())?.scoutName).toBe('Newest name');
+    expect(rosterStateOf(twoRows)).toBe('ACTIVE');
+    expect(currentMembership([])).toBeUndefined();
   });
 });
 

@@ -163,13 +163,29 @@ export function weOweRemaining(fact: Pick<WeOweObligationFact, 'originalQty' | '
   return Math.max(0, fact.originalQty - fact.fulfilledQty - fact.cancelledQty);
 }
 
-function fulfilledBy(fulfillments: readonly WeOweFulfillmentFact[], weOweId: string, source: string): number {
-  return sum(fulfillments.filter((row) => row.weOweId === weOweId && row.source === source).map((row) => row.quantity));
+/**
+ * The fulfillments grouped by the line and the source that fulfilled it.
+ *
+ * Grouping once keeps the assembly linear in the rows it read. Scanning the whole
+ * fulfillment collection per obligation per source is quadratic on a Unit's We Owe
+ * history, which is exactly the table a report is asked to print.
+ */
+function fulfillmentsBySource(fulfillments: readonly WeOweFulfillmentFact[]): Map<string, number> {
+  const totals = new Map<string, number>();
+  for (const row of fulfillments) {
+    const key = `${row.weOweId}:${row.source}`;
+    totals.set(key, (totals.get(key) ?? 0) + row.quantity);
+  }
+  return totals;
+}
+
+function fulfilledBy(bySource: ReadonlyMap<string, number>, weOweId: string, source: string): number {
+  return bySource.get(`${weOweId}:${source}`) ?? 0;
 }
 
 function weOweRow(
   fact: WeOweObligationFact,
-  fulfillments: readonly WeOweFulfillmentFact[],
+  bySource: ReadonlyMap<string, number>,
 ): WeOweRow {
   const remainingQty = weOweRemaining(fact);
   const reservedQty = Math.max(0, fact.reservedQty);
@@ -190,8 +206,8 @@ function weOweRow(
     reservedQty,
     coveredQty: coverage.coveredQty,
     uncoveredQty: coverage.uncoveredQty,
-    kernelFulfilledQty: fulfilledBy(fulfillments, fact.weOweId, 'KERNEL_STOCK'),
-    externalFulfilledQty: fulfilledBy(fulfillments, fact.weOweId, 'EXTERNAL_COUNCIL'),
+    kernelFulfilledQty: fulfilledBy(bySource, fact.weOweId, 'KERNEL_STOCK'),
+    externalFulfilledQty: fulfilledBy(bySource, fact.weOweId, 'EXTERNAL_COUNCIL'),
     status,
     closeReason: status === 'CLOSED' ? fact.closeReason ?? '' : '',
     valueCents: fact.valueCentsSnapshot,
@@ -247,8 +263,9 @@ export function assembleWeOweReport(
   input: WeOweReportInput,
   header: Omit<ReportHeader, 'report' | 'scope'>,
 ): WeOweReportResult {
+  const bySource = fulfillmentsBySource(input.fulfillments);
   const rows = stableSortRows(
-    input.obligations.map((fact) => weOweRow(fact, input.fulfillments)).filter((row) => matchesFilter(row, input.filter)),
+    input.obligations.map((fact) => weOweRow(fact, bySource)).filter((row) => matchesFilter(row, input.filter)),
     compareRows,
   );
   return {

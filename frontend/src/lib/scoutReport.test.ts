@@ -12,9 +12,11 @@ import type { ReportColumn, ReportHeader, ReportRowData } from './reportModel';
 import type { RosterFact } from './sellerReport';
 import {
   ScoutAccessError,
+  ScoutDatasetError,
   assembleScoutReport,
   assertParticipantPrivacy,
   scoutCreditKey,
+  scoutPendingKey,
   scoutLineKey,
   type ScoutCreditFact,
   type ScoutCustodyFact,
@@ -223,12 +225,37 @@ describe('a report asked with nothing in it (§7.2.6)', () => {
     ).toThrow(/asked under named scopes or under all scopes/);
   });
 
-  it('reports an empty set as empty, with zero totals rather than absent ones', () => {
+  it('reports an empty set as empty, with zero totals rather than absent ones, and keeps the asked scope', () => {
     const result = assemble({ grants: [grant('camp-a', 'OWNER')], scopes: [{ campaignId: 'camp-a' }] });
     expect(result.scouts.rows).toEqual([]);
     expect(result.orderLines.rows).toEqual([]);
-    expect(result.header.scope).toEqual({ profileId: SUBJECT });
+    expect(result.header.scope).toEqual({ profileId: SUBJECT, campaignId: 'camp-a' });
     expect(result.scopes.totals.map((total) => total.value)).toEqual([0, 0, 0, 0, 0]);
+  });
+
+  it('keeps an all-scope report all-scope when only one scope happens to hold rows', () => {
+    const result = assemble({ orderLines: [line('order-1', 'li-1', 'camp-a', 'uc-1', 1000, '2026-11-01T10:00:00Z')] });
+    expect(result.scouts.rows).toHaveLength(1);
+    expect(result.header.scope).toEqual({ profileId: SUBJECT });
+  });
+
+  it('refuses a header that carries an administrative finalization identity', () => {
+    // The type already forbids the field; the guard is for a caller that arrives with it anyway.
+    const tainted = { ...headerBase(), finalizationId: 'fin-9' } as unknown as Omit<ReportHeader, 'report' | 'scope' | 'finalizationId'>;
+    expect(() => assembleScoutReport({ profileId: SUBJECT, grants: [grant('camp-a', 'OWNER')], allScopes: true, orderLines: [], creditRows: [], pendingAllocations: [], custody: [], roster: ROSTER }, tainted)).toThrow(/no participant projection answers and no Scout report may print/);
+  });
+
+  it('names the profile alone when the asked scopes span more than one Scout Campaign', () => {
+    const result = assemble({
+      scopes: [{ campaignId: 'camp-a' }, { campaignId: 'camp-b' }],
+      orderLines: [line('order-1', 'li-1', 'camp-a', 'uc-1', 1000, '2026-11-01T10:00:00Z')],
+    });
+    expect(result.header.scope).toEqual({ profileId: SUBJECT });
+    const oneCampaign = assemble({
+      scopes: [{ campaignId: 'camp-a', unitCampaignId: 'uc-1' }, { campaignId: 'camp-a', unitCampaignId: 'uc-2' }],
+      orderLines: [line('order-1', 'li-1', 'camp-a', 'uc-1', 1000, '2026-11-01T10:00:00Z')],
+    });
+    expect(oneCampaign.header.scope).toEqual({ profileId: SUBJECT, campaignId: 'camp-a' });
   });
 
   it('names a group with no roster row by its ids and calls its state unknown', () => {
@@ -239,7 +266,7 @@ describe('a report asked with nothing in it (§7.2.6)', () => {
       orderLines: [line('order-1', 'li-1', 'camp-ghost', 'uc-9', 1000, '2026-11-01T10:00:00Z')],
     });
     expect(result.scouts.rows[0]).toMatchObject({ scoutName: SUBJECT, campaignName: 'camp-ghost', membershipState: 'UNKNOWN' });
-    expect(result.header.scope).toEqual({ profileId: SUBJECT, campaignId: 'camp-ghost', unitCampaignId: 'uc-9' });
+    expect(result.header.scope).toEqual({ profileId: SUBJECT, campaignId: 'camp-ghost' });
   });
 
   it('prints a custody row whose product name was never joined', () => {
@@ -339,24 +366,29 @@ describe('re-finalization and projection privacy (§7.2.6)', () => {
     expect(() => assemble({ grants: [grant('camp-a', 'OWNER', 'uc-1'), grant('camp-b', 'OWNER', 'uc-2')], custody: [custody('p-caramel', 'camp-b', 'uc-1', 4)] })).toThrow(/Custody balance p-caramel is not covered/);
   });
 
-  it('orders two live pictures of one reopened event by the version each was taken against', () => {
+  it('refuses a dataset that holds two versions of one pending share instead of adding them', () => {
+    const stale = pending('ev-1', 'camp-a', 'uc-1', 1100, 3, '2026-11-29T00:00:00Z');
+    const newer = pending('ev-1', 'camp-a', 'uc-1', 1300, 5, '2026-11-30T00:00:00Z');
+    const ask = { grants: [grant('camp-a', 'OWNER', 'uc-1')], scopes: [{ campaignId: 'camp-a', unitCampaignId: 'uc-1' }] };
+    expect(scoutPendingKey(stale)).toBe(scoutPendingKey(newer));
+    expect(() => assemble({ ...ask, pendingAllocations: [stale, newer] })).toThrow(ScoutDatasetError);
+    expect(() => assemble({ ...ask, pendingAllocations: [stale, newer] })).toThrow(/one event owes one picture, not their sum/);
+  });
+
+  it('keeps one pending share per event across scopes, and orders the rows by scope', () => {
     const result = assemble({
-      grants: [grant('camp-a', 'OWNER', 'uc-1')],
-      scopes: [{ campaignId: 'camp-a', unitCampaignId: 'uc-1' }],
-      creditRows: [credit('ev-1', 'camp-a', 'uc-1', 1200, 'SUSPENDED', 1)],
       pendingAllocations: [
-        pending('ev-2', 'camp-a', 'uc-1', 400, 1, '2026-11-30T00:00:00Z'),
-        pending('ev-1', 'camp-a', 'uc-1', 1300, 5, '2026-11-30T00:00:00Z'),
-        pending('ev-1', 'camp-a', 'uc-1', 1100, 3, '2026-11-29T00:00:00Z'),
+        pending('ev-1', 'camp-b', 'uc-1', 400, 1, '2026-11-30T00:00:00Z'),
+        pending('ev-1', 'camp-a', 'uc-1', 700, 2, '2026-11-30T00:00:00Z'),
+        pending('ev-1', 'camp-a', 'uc-2', 900, 4, '2026-11-30T00:00:00Z'),
       ],
     });
-    expect(result.pending.rows.map((row) => [row.showAndSellId, row.eventVersion, row.pendingAmountCents])).toEqual([
-      ['ev-1', 3, 1100],
-      ['ev-1', 5, 1300],
-      ['ev-2', 1, 400],
+    expect(result.pending.rows.map((row) => [row.showAndSellId, row.campaignId, row.unitCampaignId, row.pendingAmountCents])).toEqual([
+      ['ev-1', 'camp-a', 'uc-1', 700],
+      ['ev-1', 'camp-a', 'uc-2', 900],
+      ['ev-1', 'camp-b', 'uc-1', 400],
     ]);
-    expect(result.pending.totals[0]?.value).toBe(2800);
-    expect(result.notes.duplicatePendingRows).toBe(0);
+    expect(result.pending.totals[0]?.value).toBe(2000);
   });
 
   it('orders custody by Unit Campaign inside one Scout Campaign, then by product', () => {

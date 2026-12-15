@@ -78,7 +78,16 @@ export interface SellerPendingFact {
   pendingAmountCents: number;
 }
 
-/** One roster membership: the identity, the names, and when it joined or left. */
+/**
+ * One roster membership as it stands now.
+ *
+ * A membership is one record per (Unit Campaign, Scout), and a rejoin **reactivates
+ * that same record**: it keeps the original `joinedAt` and removes `removedAt`
+ * outright (`reactivate_membership_action`). The interval a Scout spent out of the
+ * troop is therefore not retained, and no report can say which roster state a past
+ * sale was taken under, or which name they went by then. This carries the state and
+ * the names the roster holds now, and the report says no more than that.
+ */
 export interface RosterFact {
   unitCampaignId: string;
   campaignId: string;
@@ -117,7 +126,7 @@ export interface SellerRow extends ReportRowData {
   totalApprovedSalesCents: number;
 }
 
-/** One Order line as the report prints it, with the roster state in force at the sale. */
+/** One Order line as the report prints it, with the name the roster holds for its Scout. */
 export interface SellerLineRow extends ReportRowData {
   lineKey: string;
   orderId: string;
@@ -129,7 +138,6 @@ export interface SellerLineRow extends ReportRowData {
   fulfilledQuantity: number;
   subtotalCents: number;
   orderDate: string;
-  membershipStateAtSale: string;
 }
 
 /** How many rows the identity check removed, and how many it could not judge. */
@@ -183,7 +191,6 @@ export const SELLER_LINE_COLUMNS: readonly ReportColumn[] = [
   { key: 'fulfilledQuantity', label: 'Fulfilled', kind: 'qty' },
   { key: 'subtotalCents', label: 'Line total', kind: 'cents' },
   { key: 'orderDate', label: 'Ordered', kind: 'instant' },
-  { key: 'membershipStateAtSale', label: 'Roster state at sale', kind: 'text' },
 ];
 
 /**
@@ -223,51 +230,28 @@ function identityOf(profileId: string, campaignId: string): string {
 }
 
 /**
- * The membership open at one instant, or none when the Scout was not a member.
+ * The membership that speaks for this identity now.
  *
- * A Scout removed and rejoined has two rows for one identity, and the row that
- * speaks for a sale is the one that was open on the sale's date — which is what
- * keeps a rejoin from splitting one seller into two rows, and what labels a sale
- * taken while the Scout was out with the state it was actually taken under.
+ * The roster keeps one row per (Unit Campaign, Scout), so a removed-and-rejoined
+ * Scout is still one row — which is what keeps one seller from splitting into two.
+ * A read that answered more than one row for one identity is asked for the newest
+ * join, the only row that can still be in force.
  */
-export function membershipAt(rows: readonly RosterFact[], at: string): RosterFact | undefined {
-  const open = rows.filter((row) => row.joinedAt <= at && (row.removedAt === null || row.removedAt === undefined || row.removedAt > at));
-  if (open.length === 0) return undefined;
-  return open.reduce((latest, row) => (row.joinedAt >= latest.joinedAt ? row : latest));
-}
-
-function latestMembership(rows: readonly RosterFact[]): RosterFact | undefined {
+export function currentMembership(rows: readonly RosterFact[]): RosterFact | undefined {
   if (rows.length === 0) return undefined;
   return rows.reduce((latest, row) => (row.joinedAt >= latest.joinedAt ? row : latest));
 }
 
 /**
- * The roster state at one instant.
+ * The roster state the report may print.
  *
- * A membership row stores the state it is in **now**, so a row that ended after
- * the instant being asked about was open — and therefore active — then, whatever
- * it reads as today. With no membership open, a Scout who has a roster history is
- * removed at that instant, not treated as a member because some other row was read
- * last; a Scout with no roster row at all is unknown, which a report states rather
- * than guesses.
+ * It is the state the roster row holds now, because the roster retains no interval
+ * to read a past instant from. A Scout with no roster row at all is unknown, which
+ * a report states rather than guesses at.
  */
-export function rosterStateAt(rows: readonly RosterFact[], at: string): string {
-  const open = membershipAt(rows, at);
-  if (open === undefined) return rows.length === 0 ? 'UNKNOWN' : 'REMOVED';
-  return stateOfAt(open, at);
-}
-
-function stateOfAt(row: RosterFact, at: string): string {
-  if (row.removedAt !== null && row.removedAt !== undefined && row.removedAt > at) return 'ACTIVE';
-  return row.status;
-}
-
-/** The names, from the membership open at the instant, else the last one started by then. */
-export function rosterForNames(rows: readonly RosterFact[], at: string): RosterFact | undefined {
-  const open = membershipAt(rows, at);
-  if (open !== undefined) return open;
-  const started = rows.filter((row) => row.joinedAt <= at);
-  return latestMembership(started) ?? latestMembership(rows);
+export function rosterStateOf(rows: readonly RosterFact[]): string {
+  const row = currentMembership(rows);
+  return row === undefined ? 'UNKNOWN' : row.status;
 }
 
 function rosterMap(roster: readonly RosterFact[], unitCampaignId: string): Map<string, RosterFact[]> {
@@ -286,9 +270,9 @@ function rosterRows(grouped: ReadonlyMap<string, RosterFact[]>, profileId: strin
   return grouped.get(identityOf(profileId, campaignId)) ?? [];
 }
 
-function nameAt(rows: readonly RosterFact[], at: string, fallback: string, pick: (row: RosterFact) => string): string {
-  const inForce = rosterForNames(rows, at);
-  return inForce !== undefined ? pick(inForce) : fallback;
+function nameAt(rows: readonly RosterFact[], fallback: string, pick: (row: RosterFact) => string): string {
+  const current = currentMembership(rows);
+  return current === undefined ? fallback : pick(current);
 }
 
 /** Assign each Order line its identity, counting repeats of a legacy line within one Order. */
@@ -328,7 +312,6 @@ function sellerRows(
   credits: readonly SellerCreditFact[],
   pending: readonly SellerPendingFact[],
   roster: ReadonlyMap<string, RosterFact[]>,
-  asOf: string,
 ): SellerRow[] {
   const byIdentity = new Map<string, SellerRow>();
   const touch = (profileId: string, campaignId: string): SellerRow => {
@@ -339,9 +322,9 @@ function sellerRows(
     const row: SellerRow = {
       profileId,
       campaignId,
-      scoutName: nameAt(rows, asOf, profileId, (r) => r.scoutName),
-      campaignName: nameAt(rows, asOf, campaignId, (r) => r.campaignName),
-      membershipState: rosterStateAt(rows, asOf),
+      scoutName: nameAt(rows, profileId, (r) => r.scoutName),
+      campaignName: nameAt(rows, campaignId, (r) => r.campaignName),
+      membershipState: rosterStateOf(rows),
       individualSalesCents: 0,
       orderLineCount: 0,
       approvedAllocationCents: 0,
@@ -397,14 +380,13 @@ function lineRows(
       lineKey: key,
       orderId: row.orderId,
       profileId: row.profileId,
-      scoutName: nameAt(membership, row.orderDate, row.profileId, (r) => r.scoutName),
+      scoutName: nameAt(membership, row.profileId, (r) => r.scoutName),
       campaignId: row.campaignId,
       productName: row.productName,
       quantity: row.quantity,
       fulfilledQuantity: row.fulfilledQuantity,
       subtotalCents: row.subtotalCents,
       orderDate: row.orderDate,
-      membershipStateAtSale: rosterStateAt(membership, row.orderDate),
     };
   });
 }
@@ -427,7 +409,6 @@ function compareLines(a: SellerLineRow, b: SellerLineRow): number {
 
 /** Assemble the Unit seller report: one row per roster identity, and its Order lines. */
 export function assembleSellerReport(input: SellerReportInput, header: Omit<ReportHeader, 'report' | 'scope'>): SellerReportResult {
-  const asOf = header.generatedAt;
   for (const line of input.orderLines) assertOrigin(line.unitCampaignId, input.unitCampaignId, `Order line ${line.orderId}`);
   for (const credit of input.creditRows) assertOrigin(credit.unitCampaignId, input.unitCampaignId, `Credit ${credit.allocationId}`);
   for (const share of input.pendingAllocations) assertOrigin(share.unitCampaignId, input.unitCampaignId, `Pending share ${share.showAndSellId}`);
@@ -438,7 +419,7 @@ export function assembleSellerReport(input: SellerReportInput, header: Omit<Repo
   const pending = dedupe(input.pendingAllocations.map((row) => ({ row, key: `pending:${row.showAndSellId}:${row.profileId}:${row.campaignId}` })), () => true);
   const roster = rosterMap(input.roster, input.unitCampaignId);
 
-  const sellers = stableSortRows(sellerRows(lines.unique, credits.unique.map((entry) => entry.row), pending.unique.map((entry) => entry.row), roster, asOf), compareSellers);
+  const sellers = stableSortRows(sellerRows(lines.unique, credits.unique.map((entry) => entry.row), pending.unique.map((entry) => entry.row), roster), compareSellers);
   const orderLineRows = stableSortRows(lineRows(lines.unique, roster), compareLines);
 
   return {

@@ -14,10 +14,11 @@ import {
   expectedCashCents,
   splitShares,
   wholeEventPoolCents,
+  type CurrentSaleFact,
   type EventAllocationSummaryFact,
   type FinalizationCreditFact,
   type FinalizationFact,
-  type SaleFact,
+  type FrozenSaleSnapshotFact,
   type ShowAndSellEventFact,
   type SignupFact,
 } from './showSellReport';
@@ -62,8 +63,23 @@ function line(productId: string, priceCents: number, immediateQty: number, weOwe
   };
 }
 
-function sale(saleId: string, totalCents: number, methodCode: string, lines: ReturnType<typeof line>[], status = 'ACTIVE', saleAt = '2026-11-07T15:00:00Z'): SaleFact {
-  return { saleId, showAndSellId: 'ev-1', saleAt, buyerName: 'Nora', paymentMethodCode: methodCode, paymentMethodLabel: methodCode, totalCents, status, lineItems: lines };
+function payment(methodCode: string, otherDetails: string | null = null) {
+  return { methodCode, displayName: methodCode === 'OTHER' ? 'Split at the table' : methodCode, otherDetails };
+}
+
+/** A sale at its current revision, in the shape `ShowAndSellSale` answers. */
+function sale(saleId: string, totalCents: number, methodCode: string, lines: ReturnType<typeof line>[], status = 'ACTIVE', saleAt = '2026-11-07T15:00:00Z'): CurrentSaleFact {
+  return { saleId, showAndSellId: 'ev-1', saleAt, buyerName: 'Nora', paymentMethodSnapshot: payment(methodCode), totalCents, status, lineItems: lines };
+}
+
+/**
+ * A sale as one finalization version froze it.
+ *
+ * The snapshot names no event and no state — the version is both — so building it
+ * here from the live shape would test a record the read never returns.
+ */
+function snapshot(saleId: string, totalCents: number, methodCode: string, lines: ReturnType<typeof line>[], saleAt = '2026-11-07T15:00:00Z'): FrozenSaleSnapshotFact {
+  return { finalizationId: 'fin-1', saleId, saleAt, buyerName: 'Nora', paymentMethodSnapshot: payment(methodCode), totalCents, lineItems: lines };
 }
 
 function finalization(overrides: Partial<FinalizationFact> = {}): FinalizationFact {
@@ -80,6 +96,7 @@ function finalization(overrides: Partial<FinalizationFact> = {}): FinalizationFa
     cash: {
       calculatedExpectedCents: 6000,
       manualAdjustmentCents: 0,
+      manualAdjustmentReason: null,
       adjustedExpectedCents: 6000,
       actualCashCents: 6000,
       discrepancyCents: 0,
@@ -232,6 +249,42 @@ describe('exact-cent splitting and the Kernel\'s residue (§7.2.4, SPLIT-10)', (
     expect(ineligible.error).toMatch(/sc-zed has no confirmed work/);
   });
 
+  it('assembles the $100-over-three report with the draft cents already on the shares (SPLIT-10)', () => {
+    const report = assembleCurrentShowAndSellReport(
+      {
+        event: event({ splitMethod: 'EQUAL' }),
+        sales: [sale('sale-1', 10000, 'CASH', [line('p-caramel', 10000, 1)])],
+        signups: [signup('sc-a', 'slot-1', 60), signup('sc-b', 'slot-2', 60), signup('sc-c', 'slot-3', 60)],
+        allocations: [],
+        roundingCredits: [{ profileId: 'sc-a', roundingCreditCents: 1 }],
+      },
+      HEADER,
+    );
+    expect(report.shares.rows.map((row) => [row.profileId, row.baseAmountCents, row.roundingCreditCents, row.amountCents])).toEqual([
+      ['sc-a', 3333, 1, 3334],
+      ['sc-b', 3333, 0, 3333],
+      ['sc-c', 3333, 0, 3333],
+    ]);
+    expect(report.summary.unassignedCents).toBe(0);
+    expect(report.summary.allocatedCents).toBe(10000);
+  });
+
+  it('gives no share at all when the draft cannot be a rounding answer, including a negative entry', () => {
+    const negative = assembleCurrentShowAndSellReport(
+      {
+        event: event({ splitMethod: 'EQUAL' }),
+        sales: [sale('sale-1', 10000, 'CASH', [line('p-caramel', 10000, 1)])],
+        signups: [signup('sc-a', 'slot-1', 60), signup('sc-b', 'slot-2', 60), signup('sc-c', 'slot-3', 60)],
+        allocations: [],
+        roundingCredits: [{ profileId: 'sc-a', roundingCreditCents: -1 }],
+      },
+      HEADER,
+    );
+    expect(negative.shares.rows).toEqual([]);
+    expect(negative.summary.allocatedCents).toBe(0);
+    expect(splitShares(10000, minutes, 'EQUAL', new Map([['sc-a', -1]])).error).toMatch(/no cent may be taken away by a draft/);
+  });
+
   it('never invents a rounding winner: TIME_WORKED floors each share and reports the residue', () => {
     const split = splitShares(10000, new Map([['sc-a', 1], ['sc-b', 1], ['sc-c', 1]]), 'TIME_WORKED');
     expect(split.shares.map((share) => share.baseAmountCents)).toEqual([3333, 3333, 3333]);
@@ -240,7 +293,8 @@ describe('exact-cent splitting and the Kernel\'s residue (§7.2.4, SPLIT-10)', (
 });
 
 describe('reopen and re-finalization (§7.2.4, SPLIT-07, REOPEN-03)', () => {
-  const snapshots = [sale('sale-1', 6000, 'CASH', [line('p-caramel', 3000, 2)])];
+  const snapshots = [snapshot('sale-1', 6000, 'CASH', [line('p-caramel', 3000, 2)])];
+  const live = [sale('sale-1', 6000, 'CASH', [line('p-caramel', 3000, 2)])];
   const work = [{ finalizationId: 'fin-1', slotId: 'slot-1', profileId: 'sc-avery', actualMinutes: 180 }];
   const returns = [{ finalizationId: 'fin-1', productId: 'p-caramel', allocatedQty: 4, expectedQty: 1, actualQty: 1, varianceQty: 0, netStockEffectQty: 0, reason: null }];
 
@@ -265,7 +319,7 @@ describe('reopen and re-finalization (§7.2.4, SPLIT-07, REOPEN-03)', () => {
 
   it('shows the live report\'s shares as pending again while the event is reopened', () => {
     const report = assembleCurrentShowAndSellReport(
-      { event: event({ status: 'REOPENED', splitMethod: 'TIME_WORKED' }), sales: snapshots, signups: TIME_WORKED_SIGNUPS, allocations: [] },
+      { event: event({ status: 'REOPENED', splitMethod: 'TIME_WORKED' }), sales: live, signups: TIME_WORKED_SIGNUPS, allocations: [] },
       HEADER,
     );
     expect(report.summary.state).toBe('PENDING');
@@ -311,7 +365,7 @@ describe('reopen and re-finalization (§7.2.4, SPLIT-07, REOPEN-03)', () => {
     const allocations: EventAllocationSummaryFact[] = [
       { productId: 'p-caramel', showAndSellId: 'ev-1', status: 'OPEN', allocatedQty: 4, soldQty: 2, releasedQty: 0, remainingQty: 2 },
     ];
-    const current = assembleCurrentShowAndSellReport({ event: event(), sales: snapshots, signups: [], allocations }, HEADER);
+    const current = assembleCurrentShowAndSellReport({ event: event(), sales: live, signups: [], allocations }, HEADER);
     expect(current.allocations.rows).toEqual([
       { productId: 'p-caramel', allocatedQty: 4, soldQty: 2, releasedQty: 0, remainingQty: 2 },
     ]);
@@ -336,21 +390,72 @@ describe('reopen and re-finalization (§7.2.4, SPLIT-07, REOPEN-03)', () => {
     expect(report.returns?.totals.find((total) => total.key === 'varianceQty')?.value).toBe(1);
   });
 
-  it('prints a sale with no buyer and no method label from the code it does carry', () => {
-    const bare: SaleFact = {
-      saleId: 'sale-bare',
+  it('prints each line at its own subtotal, and keeps an Other payment\'s detail (PAY-07)', () => {
+    const multi: CurrentSaleFact = {
+      saleId: 'sale-multi',
       showAndSellId: 'ev-1',
       saleAt: '2026-11-07T15:00:00Z',
       buyerName: null,
-      paymentMethodCode: 'CASH',
-      paymentMethodLabel: null,
-      totalCents: 3000,
+      paymentMethodSnapshot: { methodCode: 'OTHER', displayName: 'Split at the table', otherDetails: '$20 cash, $10 check' },
+      totalCents: 5000,
       status: 'ACTIVE',
-      lineItems: [line('p-caramel', 3000, 1)],
+      lineItems: [line('p-caramel', 1000, 2), line('p-choc', 3000, 1)],
     };
-    const report = assembleCurrentShowAndSellReport({ event: event(), sales: [bare], signups: [], allocations: [] }, HEADER);
-    const row = report.sales.rows[0];
-    expect([row?.buyerName, row?.paymentMethod, row?.status]).toEqual(['', 'CASH', 'ACTIVE']);
+    const report = assembleCurrentShowAndSellReport({ event: event(), sales: [multi], signups: [], allocations: [] }, HEADER);
+    expect(report.sales.rows.map((row) => [row.productId, row.lineSubtotalCents, row.totalCents, row.paymentOtherDetails])).toEqual([
+      ['Caramel', 2000, 5000, '$20 cash, $10 check'],
+      ['Chocolate', 3000, 5000, '$20 cash, $10 check'],
+    ]);
+    // the table adds the lines up, not the sale total repeated on each of them
+    expect(report.sales.totals.map((total) => [total.key, total.value])).toEqual([
+      ['immediateQty', 3],
+      ['weOweQty', 0],
+      ['lineSubtotalCents', 5000],
+    ]);
+    expect(report.sales.rows[0]?.buyerName).toBe('');
+    expect(report.payments.rows).toEqual([{ methodCode: 'OTHER', totalCents: 5000, saleCount: 1 }]);
+  });
+
+  it('prints a frozen snapshot as the version saw it, asking no live state of it', () => {
+    const frozen = snapshot('sale-1', 6000, 'CASH', [line('p-caramel', 3000, 2)]);
+    const report = assembleHistoricalShowAndSellReport(
+      { event: event(), finalization: finalization(), saleSnapshots: [frozen], workSnapshots: work, returnLines: returns, creditRows: [credit('sc-avery', 180, 6000, 0, 'APPROVED')] },
+      HEADER,
+    );
+    expect(report.sales.rows.map((row) => [row.saleId, row.status, row.lineSubtotalCents])).toEqual([['sale-1', null, 6000]]);
+    expect(report.payments.rows).toEqual([{ methodCode: 'CASH', totalCents: 6000, saleCount: 1 }]);
+  });
+
+  it('prints the split method the version froze, never the one a reopened draft holds now (§5.3.2, CASH-02)', () => {
+    const adjusted = {
+      calculatedExpectedCents: 6000,
+      manualAdjustmentCents: -150,
+      manualAdjustmentReason: 'one $1.50 sale was check, not cash',
+      adjustedExpectedCents: 5850,
+      actualCashCents: 5850,
+      discrepancyCents: 0,
+      discrepancyExplanation: null,
+    };
+    const report = assembleHistoricalShowAndSellReport(
+      {
+        event: event({ status: 'REOPENED', splitMethod: 'EQUAL' }),
+        finalization: finalization({ splitMethod: 'TIME_WORKED', status: 'SUSPENDED', cash: adjusted }),
+        saleSnapshots: snapshots,
+        workSnapshots: work,
+        returnLines: returns,
+        creditRows: [credit('sc-avery', 180, 6000, 0, 'SUSPENDED')],
+      },
+      HEADER,
+    );
+    expect(report.summary.splitMethod).toBe('TIME_WORKED');
+    expect(report.summary.manualAdjustmentCents).toBe(-150);
+    expect(report.summary.manualAdjustmentReason).toBe('one $1.50 sale was check, not cash');
+    expect(report.summary.adjustedExpectedCents).toBe(5850);
+    expect(report.summary.expectedCashCents).toBe(6000);
+  });
+
+  it('shows the live report\'s split method as the event holds it', () => {
+    expect(assembleCurrentShowAndSellReport({ event: event({ splitMethod: 'TIME_WORKED' }), sales: live, signups: [], allocations: [] }, HEADER).summary.splitMethod).toBe('TIME_WORKED');
   });
 
   it('breaks a sale-time tie on the sale identity, and an allocation tie on product order', () => {
