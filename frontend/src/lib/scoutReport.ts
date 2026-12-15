@@ -1,0 +1,745 @@
+/**
+ * Scout report assembly (checklist §7.2.6; spec RPT-02, DATA-Q-04, DATA-Q-04A, AUTH-P).
+ *
+ * This is the Scout's own side of the seller report, built only from the
+ * participant projections — `scoutCampaignOrderLines`,
+ * `scoutCampaignCreditAllocations`, `scoutCampaignPendingAllocations`,
+ * `myScoutCustody` — whose field sets carry no customer contact, payment detail,
+ * actor, cash, return, or finalization identity. That privacy is not a rendering
+ * choice here: the input types cannot carry those fields, and
+ * `assertParticipantPrivacy` refuses a printed table that names one, so a Scout
+ * report cannot grow a column the read was never willing to answer.
+ *
+ * **Scopes are grants, not arguments.** A Profile Owner/WRITE or READ grant for a
+ * Scout answers every Unit Campaign of the Scout Campaign it names, which is why
+ * an all-scope Scout report is legitimate; a Unit Admin grant is valid only for
+ * the one Unit Campaign it names, because the read itself demands it. A grant
+ * revoked before the report instant authorizes nothing at all — the report refuses
+ * rather than printing the copy it happens to be holding, since that is exactly
+ * the moment a revoked collaborator keeps reading somebody's sales.
+ *
+ * **Unit Campaigns are never merged.** Every identity key carries the row's own
+ * origin, so the same Order line answered by an all-scope read and by a scoped
+ * read folds to one row, while two rows of the same identity under two Unit
+ * Campaigns stay two rows in two groups. A line whose origin was never captured —
+ * a row written before the capture — keeps its own group and is counted in the
+ * notes: folding it into a Unit Campaign's total would attribute a sale to a Unit
+ * that may never have had it.
+ *
+ * **Pending is a picture, and versions retire it.** `scoutCampaignPendingAllocations`
+ * recomputes on every call, so a page read beside a finalization that was approved
+ * in between is a stale picture, not money owed. A pending row for an event this
+ * Scout already has approved credit for is retired and counted; a reopened event's
+ * SUSPENDED credit retires nothing, because reopening is precisely what brings the
+ * pending share back (DATA-Q-04A).
+ */
+
+import {
+  centsTotal,
+  columnLabel,
+  compareNumber,
+  compareText,
+  qtyTotal,
+  stableSortRows,
+  type ReportColumn,
+  type ReportHeader,
+  type ReportRowData,
+  type ReportTable,
+  type ReportTotal,
+} from './reportModel';
+import { rosterForNames, rosterStateAt, type RosterFact } from './sellerReport';
+
+/** Who asked, in the terms the reads themselves authorize under. */
+export type ScoutAccess = 'OWNER' | 'READ' | 'WRITE' | 'UNIT_ADMIN';
+
+/** One authorization the caller holds for this Scout, as the read would state it. */
+export interface ScoutScopeGrant {
+  campaignId: string;
+  profileId: string;
+  /** Left unnamed by a profile grant, which answers every Unit Campaign of the Scout Campaign. A Unit Admin grant must name one. */
+  unitCampaignId?: string | null;
+  access: ScoutAccess;
+  /** The moment the grant was revoked; while it stands there is none. */
+  revokedAt?: string | null;
+}
+
+/** One scope the caller asked the report to cover. */
+export interface ScoutScopeRequest {
+  campaignId: string;
+  unitCampaignId?: string | null;
+}
+
+/** One raw line from `scoutCampaignOrderLines`. */
+export interface ScoutOrderLineFact {
+  orderId: string;
+  /** A line written before stable line ids carries none, so it names no identity of its own. */
+  lineItemId?: string | null;
+  campaignId: string;
+  profileId: string;
+  /** The Unit Campaign the sale was taken under, captured immutably; null on a row written before that capture. */
+  unitCampaignId?: string | null;
+  productId: string;
+  productName: string;
+  quantity: number;
+  fulfilledQuantity: number;
+  pricePerUnitCents: number;
+  subtotalCents: number;
+  orderDate: string;
+}
+
+/** One row from `scoutCampaignCreditAllocations`: approved, or suspended by a reopen. */
+export interface ScoutCreditFact {
+  showAndSellId: string;
+  campaignId: string;
+  profileId: string;
+  unitCampaignId: string;
+  amountCents: number;
+  actualMinutes: number;
+  creditState: string;
+  /** The event version the credit was approved against — the projection names no finalization identity. */
+  eventVersion: number;
+  updatedAt: string;
+}
+
+/** One row from `scoutCampaignPendingAllocations`: computed on the call, approved by nothing. */
+export interface ScoutPendingFact {
+  showAndSellId: string;
+  campaignId: string;
+  profileId: string;
+  unitCampaignId: string;
+  pendingAmountCents: number;
+  eventVersion: number;
+  computedAt: string;
+}
+
+/** One balance from `myScoutCustody`. */
+export interface ScoutCustodyFact {
+  productId: string;
+  /** The participant read carries no product name; the caller joins it from the catalog. */
+  productName?: string | null;
+  campaignId: string;
+  profileId: string;
+  unitCampaignId: string;
+  withScoutQty: number;
+  version: number;
+}
+
+/** What the Scout assembler reads. */
+export interface ScoutReportInput {
+  /** The Scout the report is about; a row for anyone else is refused. */
+  profileId: string;
+  grants: readonly ScoutScopeGrant[];
+  /** The scopes asked for. Ignored when `allScopes` is set; one of the two is required. */
+  scopes?: readonly ScoutScopeRequest[];
+  allScopes?: boolean;
+  orderLines: readonly ScoutOrderLineFact[];
+  creditRows: readonly ScoutCreditFact[];
+  pendingAllocations: readonly ScoutPendingFact[];
+  custody: readonly ScoutCustodyFact[];
+  roster: readonly RosterFact[];
+}
+
+/** One Scout, in one scope: individual sales, approved credit, and pending kept apart (RPT-02). */
+export interface ScoutRow extends ReportRowData {
+  profileId: string;
+  scoutName: string;
+  campaignId: string;
+  campaignName: string;
+  unitCampaignId: string | null;
+  membershipState: string;
+  individualSalesCents: number;
+  orderLineCount: number;
+  approvedAllocationCents: number;
+  approvedEventCount: number;
+  suspendedAllocationCents: number;
+  pendingAllocationCents: number;
+  pendingEventCount: number;
+  totalApprovedSalesCents: number;
+}
+
+/** What the identity and version checks removed, so the report can say it did. */
+export interface ScoutAssemblyNotes {
+  duplicateOrderLines: number;
+  duplicateCreditRows: number;
+  duplicatePendingRows: number;
+  /** Lines carrying no stable identity: counted, never folded. */
+  unidentifiedOrderLines: number;
+  /** Pending pictures an approved version already retired. */
+  retiredPendingRows: number;
+  /** Lines whose originating Unit Campaign was never captured: their own group, never a merge. */
+  unattributedOrderLines: number;
+}
+
+/** The assembled Scout report. */
+export interface ScoutReportResult {
+  header: ReportHeader;
+  scouts: ReportTable;
+  orderLines: ReportTable;
+  credit: ReportTable;
+  pending: ReportTable;
+  custody: ReportTable;
+  scopes: ReportTable;
+  notes: ScoutAssemblyNotes;
+}
+
+/** A row the caller is not authorized to report, or a report asked for beyond its grants. */
+export class ScoutAccessError extends Error {
+  readonly subject: string;
+  constructor(subject: string, message: string) {
+    super(message);
+    this.name = 'ScoutAccessError';
+    this.subject = subject;
+  }
+}
+
+/**
+ * Fields no Scout report may print.
+ *
+ * The participant projections do not return these, so a report that names one is
+ * holding data it did not get from its own reads — a finalization identity, a
+ * buyer, a payment method, cash, or an actor. The list is checked against the
+ * columns and the rows of every table the assembler hands back.
+ */
+const PRIVATE_KEYS: readonly string[] = [
+  'finalizationId',
+  'allocationId',
+  'versionNumber',
+  'buyerName',
+  'buyerPhone',
+  'buyerAddress',
+  'customerName',
+  'paymentMethod',
+  'paymentMethodCode',
+  'paymentMethodLabel',
+  'cashCents',
+  'returnQty',
+  'actorId',
+  'actorAccountId',
+  'reason',
+];
+
+export const SCOUT_COLUMNS: readonly ReportColumn[] = [
+  { key: 'profileId', label: 'Scout', kind: 'id' },
+  { key: 'scoutName', label: 'Scout name', kind: 'text' },
+  { key: 'campaignId', label: 'Scout Campaign', kind: 'id' },
+  { key: 'campaignName', label: 'Scout Campaign name', kind: 'text' },
+  { key: 'unitCampaignId', label: 'Unit Campaign', kind: 'id' },
+  { key: 'membershipState', label: 'Roster state', kind: 'text' },
+  { key: 'individualSalesCents', label: 'Individual sales', kind: 'cents' },
+  { key: 'orderLineCount', label: 'Order lines', kind: 'qty' },
+  { key: 'approvedAllocationCents', label: 'Approved Show & Sell credit', kind: 'cents' },
+  { key: 'suspendedAllocationCents', label: 'Suspended credit', kind: 'cents' },
+  { key: 'pendingAllocationCents', label: 'Pending credit', kind: 'cents' },
+  { key: 'totalApprovedSalesCents', label: 'Total approved sales', kind: 'cents' },
+];
+
+export const SCOUT_LINE_COLUMNS: readonly ReportColumn[] = [
+  { key: 'orderDate', label: 'Ordered', kind: 'instant' },
+  { key: 'orderId', label: 'Order', kind: 'id' },
+  { key: 'productName', label: 'Product', kind: 'text' },
+  { key: 'quantity', label: 'Quantity', kind: 'qty' },
+  { key: 'fulfilledQuantity', label: 'Fulfilled', kind: 'qty' },
+  { key: 'pricePerUnitCents', label: 'Unit price', kind: 'cents' },
+  { key: 'subtotalCents', label: 'Line total', kind: 'cents' },
+  { key: 'campaignId', label: 'Scout Campaign', kind: 'id' },
+  { key: 'unitCampaignId', label: 'Unit Campaign', kind: 'id' },
+];
+
+export const SCOUT_CREDIT_COLUMNS: readonly ReportColumn[] = [
+  { key: 'showAndSellId', label: 'Event', kind: 'id' },
+  { key: 'eventVersion', label: 'Event version', kind: 'qty' },
+  { key: 'creditState', label: 'Credit state', kind: 'text' },
+  { key: 'actualMinutes', label: 'Confirmed minutes', kind: 'qty' },
+  { key: 'amountCents', label: 'Credit', kind: 'cents' },
+  { key: 'updatedAt', label: 'Last moved', kind: 'instant' },
+  { key: 'campaignId', label: 'Scout Campaign', kind: 'id' },
+  { key: 'unitCampaignId', label: 'Unit Campaign', kind: 'id' },
+];
+
+export const SCOUT_PENDING_COLUMNS: readonly ReportColumn[] = [
+  { key: 'showAndSellId', label: 'Event', kind: 'id' },
+  { key: 'eventVersion', label: 'Picture taken against', kind: 'qty' },
+  { key: 'pendingAmountCents', label: 'Pending credit', kind: 'cents' },
+  { key: 'computedAt', label: 'Computed', kind: 'instant' },
+  { key: 'campaignId', label: 'Scout Campaign', kind: 'id' },
+  { key: 'unitCampaignId', label: 'Unit Campaign', kind: 'id' },
+];
+
+export const SCOUT_CUSTODY_COLUMNS: readonly ReportColumn[] = [
+  { key: 'productId', label: 'Product', kind: 'id' },
+  { key: 'productName', label: 'Product name', kind: 'text' },
+  { key: 'withScoutQty', label: 'With Scout', kind: 'qty' },
+  { key: 'version', label: 'Custody version', kind: 'qty' },
+  { key: 'campaignId', label: 'Scout Campaign', kind: 'id' },
+  { key: 'unitCampaignId', label: 'Unit Campaign', kind: 'id' },
+];
+
+export const SCOUT_SCOPE_COLUMNS: readonly ReportColumn[] = [
+  { key: 'campaignId', label: 'Scout Campaign', kind: 'id' },
+  { key: 'unitCampaignId', label: 'Unit Campaign', kind: 'id' },
+  { key: 'orderLineCount', label: 'Order lines', kind: 'qty' },
+  { key: 'individualSalesCents', label: 'Individual sales', kind: 'cents' },
+  { key: 'approvedAllocationCents', label: 'Approved credit', kind: 'cents' },
+  { key: 'suspendedAllocationCents', label: 'Suspended credit', kind: 'cents' },
+  { key: 'pendingAllocationCents', label: 'Pending credit', kind: 'cents' },
+  { key: 'totalApprovedSalesCents', label: 'Total approved sales', kind: 'cents' },
+];
+
+/** Above every id this codebase issues, so an unattributed group sorts after the named ones. */
+const UNATTRIBUTED_LAST = '~unattributed';
+
+/** A scope as one key: the Scout Campaign plus the origin the row was taken under. */
+export function scopeKey(campaignId: string, unitCampaignId?: string | null): string {
+  return `${campaignId}:${unitCampaignId ?? 'unattributed'}`;
+}
+
+/**
+ * The identity of one Scout-side Order line.
+ *
+ * The scope comes first on purpose. Two rows with the same Order identity under
+ * two Unit Campaigns are two facts, and folding them would move money between
+ * Units; the same line answered twice under one scope — once by an all-scope read,
+ * once by a scoped read — is one fact and folds. A line written before stable line
+ * ids names no identity of its own, so it is counted and reported instead of
+ * guessed at.
+ */
+export function scoutLineKey(line: ScoutOrderLineFact, occurrence: number): string {
+  const scope = scopeKey(line.campaignId, line.unitCampaignId);
+  if (line.lineItemId) return `line:${scope}:${line.orderId}:${line.lineItemId}`;
+  return `legacy:${scope}:${line.orderId}:${line.productId}:${String(occurrence)}`;
+}
+
+/**
+ * The identity of one credit row: the event, the Scout, the scope, and the event
+ * version the credit moved with.
+ *
+ * The participant projection carries no finalization identity, so the version is
+ * what tells a reopened event's suspended row from the version that replaced it —
+ * they are two answers about one event, and a report that folds them loses the
+ * reopen. A re-read of the same version is the same answer and folds.
+ */
+export function scoutCreditKey(credit: ScoutCreditFact): string {
+  return `credit:${scopeKey(credit.campaignId, credit.unitCampaignId)}:${credit.showAndSellId}:${credit.profileId}:${String(credit.eventVersion)}`;
+}
+
+/**
+ * The identity of one pending picture.
+ *
+ * `computedAt` names the call that computed it, never the picture itself, so it is
+ * deliberately outside the key: two calls that both read the event at the same
+ * version are one picture, and counting them twice would owe the Scout the share
+ * twice over.
+ */
+export function scoutPendingKey(pending: ScoutPendingFact): string {
+  return `pending:${scopeKey(pending.campaignId, pending.unitCampaignId)}:${pending.showAndSellId}:${pending.profileId}:${String(pending.eventVersion)}`;
+}
+
+function hasStableIdentity(line: ScoutOrderLineFact): boolean {
+  return line.lineItemId !== null && line.lineItemId !== undefined && line.lineItemId !== '';
+}
+
+/** True for a scope key the caller left unnamed. */
+function unnamed(value?: string | null): boolean {
+  return value === null || value === undefined;
+}
+
+/** True while a grant stands: a revocation at or before the report instant ended it. */
+function inForce(grant: ScoutScopeGrant, asOf: string): boolean {
+  return grant.revokedAt === null || grant.revokedAt === undefined || grant.revokedAt > asOf;
+}
+
+function assertGrantShape(grant: ScoutScopeGrant): void {
+  if (grant.access !== 'UNIT_ADMIN') return;
+  if (!unnamed(grant.unitCampaignId)) return;
+  throw new ScoutAccessError(scopeKey(grant.campaignId, null), `A Unit Admin grant for Scout Campaign ${grant.campaignId} names no Unit Campaign, which would be a window onto every Unit at once.`);
+}
+
+function liveGrants(grants: readonly ScoutScopeGrant[], asOf: string): ScoutScopeGrant[] {
+  for (const grant of grants) assertGrantShape(grant);
+  return grants.filter((grant) => inForce(grant, asOf));
+}
+
+/** True when a grant answers the origin a row names: a profile grant answers every Unit Campaign. */
+function grantAnswers(grant: ScoutScopeGrant, unitCampaignId?: string | null): boolean {
+  if (unnamed(grant.unitCampaignId)) return true;
+  return grant.unitCampaignId === unitCampaignId;
+}
+
+function grantFor(row: { campaignId: string; profileId: string; unitCampaignId?: string | null }, grants: readonly ScoutScopeGrant[]): boolean {
+  return grants.some((grant) => grant.campaignId === row.campaignId && grant.profileId === row.profileId && grantAnswers(grant, row.unitCampaignId));
+}
+
+function assertSubject(row: { profileId: string }, subject: string, label: string, id: string): void {
+  if (row.profileId === subject) return;
+  throw new ScoutAccessError(id, `${label} ${id} belongs to Scout ${row.profileId}, not ${subject}: a Scout report never carries another Scout's rows.`);
+}
+
+function assertRequested(scope: ScoutScopeRequest, scopes: readonly ScoutScopeRequest[] | null, label: string, id: string): void {
+  if (scopes === null) return;
+  const named = scopes.some((asked) => asked.campaignId === scope.campaignId && (unnamed(asked.unitCampaignId) || asked.unitCampaignId === scope.unitCampaignId));
+  if (named) return;
+  throw new ScoutAccessError(id, `${label} ${id} is outside every scope this report was asked under.`);
+}
+
+function assertAuthorized(row: { campaignId: string; profileId: string; unitCampaignId?: string | null }, input: ScoutReportInput, grants: readonly ScoutScopeGrant[], scopes: readonly ScoutScopeRequest[] | null, label: string, id: string): void {
+  assertSubject(row, input.profileId, label, id);
+  assertRequested(row, scopes, label, id);
+  if (grantFor(row, grants)) return;
+  throw new ScoutAccessError(id, `${label} ${id} is not covered by a live grant for Scout ${input.profileId} at ${scopeKey(row.campaignId, row.unitCampaignId)}.`);
+}
+
+function grantCoversAsk(grant: ScoutScopeGrant, scope: ScoutScopeRequest, subject: string): boolean {
+  if (grant.campaignId !== scope.campaignId || grant.profileId !== subject) return false;
+  if (unnamed(scope.unitCampaignId)) return unnamed(grant.unitCampaignId);
+  return grantAnswers(grant, scope.unitCampaignId);
+}
+
+function scopeAsked(scope: ScoutScopeRequest, grants: readonly ScoutScopeGrant[], subject: string): boolean {
+  return grants.some((grant) => grantCoversAsk(grant, scope, subject));
+}
+
+function assertScopeGranted(scope: ScoutScopeRequest, grants: readonly ScoutScopeGrant[], subject: string): void {
+  if (scopeAsked(scope, grants, subject)) return;
+  throw new ScoutAccessError(scopeKey(scope.campaignId, scope.unitCampaignId), `Scout ${subject} holds no live grant covering ${scopeKey(scope.campaignId, scope.unitCampaignId)}.`);
+}
+
+function requestedScopes(input: ScoutReportInput, grants: readonly ScoutScopeGrant[]): readonly ScoutScopeRequest[] | null {
+  if (input.allScopes === true) return null;
+  const named = input.scopes ?? [];
+  if (named.length === 0) {
+    throw new ScoutAccessError(input.profileId, `A Scout report for ${input.profileId} is asked under named scopes or under all scopes; neither was given.`);
+  }
+  for (const scope of named) assertScopeGranted(scope, grants, input.profileId);
+  return named;
+}
+
+function dedupe<T>(rows: readonly { row: T; key: string }[], foldable: (row: T) => boolean): { unique: { row: T; key: string }[]; duplicates: number; unidentified: number } {
+  const seen = new Set<string>();
+  const unique: { row: T; key: string }[] = [];
+  let duplicates = 0;
+  let unidentified = 0;
+  for (const entry of rows) {
+    if (!foldable(entry.row)) {
+      unidentified += 1;
+      unique.push(entry);
+      continue;
+    }
+    if (seen.has(entry.key)) {
+      duplicates += 1;
+      continue;
+    }
+    seen.add(entry.key);
+    unique.push(entry);
+  }
+  return { unique, duplicates, unidentified };
+}
+
+function keyLines(lines: readonly ScoutOrderLineFact[]): { row: ScoutOrderLineFact; key: string }[] {
+  const occurrences = new Map<string, number>();
+  return lines.map((line) => {
+    const legacyKey = `${scopeKey(line.campaignId, line.unitCampaignId)}:${line.orderId}:${line.productId}`;
+    const seen = (occurrences.get(legacyKey) ?? 0) + 1;
+    occurrences.set(legacyKey, seen);
+    return { row: line, key: scoutLineKey(line, seen) };
+  });
+}
+
+/** The scope one row's money belongs to: the event, the Scout, and the origin. */
+function eventKeyOf(row: { campaignId: string; unitCampaignId?: string | null; showAndSellId: string; profileId: string }): string {
+  return `${scopeKey(row.campaignId, row.unitCampaignId)}:${row.showAndSellId}:${row.profileId}`;
+}
+
+/** The events this Scout already has approved credit for, in their own scope. */
+function approvedEvents(credits: readonly ScoutCreditFact[]): Set<string> {
+  const keys = new Set<string>();
+  for (const credit of credits) {
+    if (credit.creditState === 'APPROVED') keys.add(eventKeyOf(credit));
+  }
+  return keys;
+}
+
+/**
+ * Drop the pending pictures an approval already retired.
+ *
+ * Approving a version retires that event's pending rows; reopening brings them
+ * back, which is why a SUSPENDED credit retires nothing here. A pending row read
+ * against an older version beside an approved one is the stale half of a read that
+ * crossed a write, and counting it would owe the Scout a share the event already
+ * paid as credit.
+ */
+function retireStalePending(credits: readonly ScoutCreditFact[], pending: readonly { row: ScoutPendingFact; key: string }[]): { live: { row: ScoutPendingFact; key: string }[]; retired: number } {
+  const approved = approvedEvents(credits);
+  const live = pending.filter((entry) => !approved.has(eventKeyOf(entry.row)));
+  return { live, retired: pending.length - live.length };
+}
+
+interface GroupKey {
+  profileId: string;
+  campaignId: string;
+  unitCampaignId: string | null;
+}
+
+function groupOf(row: { profileId: string; campaignId: string; unitCampaignId?: string | null }): GroupKey {
+  return { profileId: row.profileId, campaignId: row.campaignId, unitCampaignId: row.unitCampaignId ?? null };
+}
+
+function groupLabel(group: GroupKey): string {
+  return `${group.profileId}@${scopeKey(group.campaignId, group.unitCampaignId)}`;
+}
+
+function rosterFor(roster: readonly RosterFact[], group: GroupKey): RosterFact[] {
+  return roster.filter((row) => row.profileId === group.profileId && row.campaignId === group.campaignId && (group.unitCampaignId === null || row.unitCampaignId === group.unitCampaignId));
+}
+
+function nameAt(roster: readonly RosterFact[], group: GroupKey, asOf: string, fallback: string, pick: (row: RosterFact) => string): string {
+  const inForce = rosterForNames(rosterFor(roster, group), asOf);
+  return inForce === undefined ? fallback : pick(inForce);
+}
+
+function newScout(roster: readonly RosterFact[], group: GroupKey, asOf: string): ScoutRow {
+  return {
+    profileId: group.profileId,
+    scoutName: nameAt(roster, group, asOf, group.profileId, (row) => row.scoutName),
+    campaignId: group.campaignId,
+    campaignName: nameAt(roster, group, asOf, group.campaignId, (row) => row.campaignName),
+    unitCampaignId: group.unitCampaignId,
+    membershipState: rosterStateAt(rosterFor(roster, group), asOf),
+    individualSalesCents: 0,
+    orderLineCount: 0,
+    approvedAllocationCents: 0,
+    approvedEventCount: 0,
+    suspendedAllocationCents: 0,
+    pendingAllocationCents: 0,
+    pendingEventCount: 0,
+    totalApprovedSalesCents: 0,
+  };
+}
+
+function scoutRows(
+  lines: readonly ScoutOrderLineFact[],
+  credits: readonly ScoutCreditFact[],
+  pending: readonly ScoutPendingFact[],
+  custody: readonly ScoutCustodyFact[],
+  roster: readonly RosterFact[],
+  asOf: string,
+): ScoutRow[] {
+  const byGroup = new Map<string, ScoutRow>();
+  const touch = (row: { profileId: string; campaignId: string; unitCampaignId?: string | null }): ScoutRow => {
+    const group = groupOf(row);
+    const key = groupLabel(group);
+    const existing = byGroup.get(key);
+    if (existing !== undefined) return existing;
+    const created = newScout(roster, group, asOf);
+    byGroup.set(key, created);
+    return created;
+  };
+  for (const line of lines) addLine(touch(line), line);
+  for (const credit of credits) addCredit(touch(credit), credit);
+  for (const share of pending) addPending(touch(share), share);
+  for (const balance of custody) touch(balance);
+  return [...byGroup.values()].map((row) => ({ ...row, totalApprovedSalesCents: row.individualSalesCents + row.approvedAllocationCents }));
+}
+
+function addLine(row: ScoutRow, line: ScoutOrderLineFact): void {
+  row.individualSalesCents += line.subtotalCents;
+  row.orderLineCount += 1;
+}
+
+function addCredit(row: ScoutRow, credit: ScoutCreditFact): void {
+  if (credit.creditState === 'APPROVED') {
+    row.approvedAllocationCents += credit.amountCents;
+    row.approvedEventCount += 1;
+    return;
+  }
+  row.suspendedAllocationCents += credit.amountCents;
+}
+
+function addPending(row: ScoutRow, share: ScoutPendingFact): void {
+  row.pendingAllocationCents += share.pendingAmountCents;
+  row.pendingEventCount += 1;
+}
+
+function lineRows(lines: readonly { row: ScoutOrderLineFact; key: string }[]): ReportRowData[] {
+  return lines.map(({ row }) => ({
+    orderDate: row.orderDate,
+    orderId: row.orderId,
+    productName: row.productName,
+    quantity: row.quantity,
+    fulfilledQuantity: row.fulfilledQuantity,
+    pricePerUnitCents: row.pricePerUnitCents,
+    subtotalCents: row.subtotalCents,
+    campaignId: row.campaignId,
+    unitCampaignId: row.unitCampaignId ?? null,
+  }));
+}
+
+function creditRows(credits: readonly ScoutCreditFact[]): ReportRowData[] {
+  return credits.map((row) => ({
+    showAndSellId: row.showAndSellId,
+    eventVersion: row.eventVersion,
+    creditState: row.creditState,
+    actualMinutes: row.actualMinutes,
+    amountCents: row.amountCents,
+    updatedAt: row.updatedAt,
+    campaignId: row.campaignId,
+    unitCampaignId: row.unitCampaignId,
+  }));
+}
+
+function pendingRows(pending: readonly { row: ScoutPendingFact; key: string }[]): ReportRowData[] {
+  return pending.map(({ row }) => ({
+    showAndSellId: row.showAndSellId,
+    eventVersion: row.eventVersion,
+    pendingAmountCents: row.pendingAmountCents,
+    computedAt: row.computedAt,
+    campaignId: row.campaignId,
+    unitCampaignId: row.unitCampaignId,
+  }));
+}
+
+function custodyRows(custody: readonly ScoutCustodyFact[]): ReportRowData[] {
+  return custody.map((row) => ({
+    productId: row.productId,
+    productName: row.productName ?? null,
+    withScoutQty: row.withScoutQty,
+    version: row.version,
+    campaignId: row.campaignId,
+    unitCampaignId: row.unitCampaignId,
+  }));
+}
+
+function scopeRows(scouts: readonly ScoutRow[]): ReportRowData[] {
+  return scouts.map((row) => ({
+    campaignId: row.campaignId,
+    unitCampaignId: row.unitCampaignId,
+    orderLineCount: row.orderLineCount,
+    individualSalesCents: row.individualSalesCents,
+    approvedAllocationCents: row.approvedAllocationCents,
+    suspendedAllocationCents: row.suspendedAllocationCents,
+    pendingAllocationCents: row.pendingAllocationCents,
+    totalApprovedSalesCents: row.totalApprovedSalesCents,
+  }));
+}
+
+const SCOUT_CENTS_KEYS: readonly string[] = ['individualSalesCents', 'approvedAllocationCents', 'suspendedAllocationCents', 'pendingAllocationCents', 'totalApprovedSalesCents'];
+
+function centsColumns(columns: readonly ReportColumn[], rows: readonly ReportRowData[], keys: readonly string[]): ReportTotal[] {
+  return keys.map((key) => centsTotal(rows, key, columnLabel(columns, key)));
+}
+
+/**
+ * Unit Campaign order, with the group that has no captured origin reading last.
+ *
+ * A sentinel sorts it there without a comparison arm that no group pair can reach:
+ * two groups in one Scout Campaign always differ in their origin, so a
+ * null-and-null comparison never happens, and a comparator with an arm for it is a
+ * branch no input can prove.
+ */
+function compareUnits(a: string | null, b: string | null): number {
+  return compareText(a ?? UNATTRIBUTED_LAST, b ?? UNATTRIBUTED_LAST);
+}
+
+function compareGroups(a: { campaignId: string; unitCampaignId: string | null }, b: { campaignId: string; unitCampaignId: string | null }): number {
+  return compareText(a.campaignId, b.campaignId) || compareUnits(a.unitCampaignId, b.unitCampaignId);
+}
+
+function assertPrivate(key: string, table: string): void {
+  if (!PRIVATE_KEYS.includes(key)) return;
+  throw new ScoutAccessError(table, `The ${table} table names ${key}, which no participant projection answers and no Scout report may print.`);
+}
+
+/**
+ * Refuse a table that carries a field the participant projections never return.
+ *
+ * Exported because the rule belongs to any table a Scout screen prints, not only
+ * to the ones this assembler builds: a later writer or a page that adds a column
+ * is expected to pass the result through here before it renders.
+ */
+export function assertParticipantPrivacy(tables: readonly [string, ReportTable][]): void {
+  for (const [name, table] of tables) {
+    for (const column of table.columns) assertPrivate(column.key, name);
+    for (const row of table.rows) {
+      for (const key of Object.keys(row)) assertPrivate(key, name);
+    }
+  }
+}
+
+function reportScope(input: ScoutReportInput, scouts: readonly ScoutRow[]): ReportHeader['scope'] {
+  const only = scouts.length === 1 ? scouts[0] : undefined;
+  if (only === undefined) return { profileId: input.profileId };
+  return { profileId: input.profileId, campaignId: only.campaignId, unitCampaignId: only.unitCampaignId ?? undefined };
+}
+
+function lineIdentityOf(line: ScoutOrderLineFact): string {
+  return `${line.orderId}/${line.lineItemId ?? 'no-line-id'}`;
+}
+
+function authorizeAll(input: ScoutReportInput, grants: readonly ScoutScopeGrant[], scopes: readonly ScoutScopeRequest[] | null): void {
+  for (const line of input.orderLines) assertAuthorized(line, input, grants, scopes, 'Order line', lineIdentityOf(line));
+  for (const credit of input.creditRows) assertAuthorized(credit, input, grants, scopes, 'Credit row', credit.showAndSellId);
+  for (const share of input.pendingAllocations) assertAuthorized(share, input, grants, scopes, 'Pending share', share.showAndSellId);
+  for (const balance of input.custody) assertAuthorized(balance, input, grants, scopes, 'Custody balance', balance.productId);
+}
+
+/**
+ * Assemble the Scout report.
+ *
+ * Every row is authorized before it is counted: its Scout, the scope it was asked
+ * under, and the grant that answers that scope. The report then prints one row per
+ * (Scout, Scout Campaign, Unit Campaign), which is the shape that keeps two Scout
+ * Campaigns two answers and two Unit Campaigns two answers without asking the
+ * reader to work it out.
+ */
+export function assembleScoutReport(input: ScoutReportInput, header: Omit<ReportHeader, 'report' | 'scope'>): ScoutReportResult {
+  const asOf = header.generatedAt;
+  const grants = liveGrants(input.grants, asOf);
+  const scopes = requestedScopes(input, grants);
+
+  authorizeAll(input, grants, scopes);
+
+  const keyed = dedupe(keyLines(input.orderLines), hasStableIdentity);
+  const credits = dedupe(input.creditRows.map((row) => ({ row, key: scoutCreditKey(row) })), () => true);
+  const pending = dedupe(input.pendingAllocations.map((row) => ({ row, key: scoutPendingKey(row) })), () => true);
+  const retained = retireStalePending(credits.unique.map((entry) => entry.row), pending.unique);
+
+  const scouts = stableSortRows(scoutRows(keyed.unique.map((entry) => entry.row), credits.unique.map((entry) => entry.row), retained.live.map((entry) => entry.row), input.custody, input.roster, asOf), compareGroups);
+  const lines = stableSortRows(lineRows(keyed.unique), (a, b) => compareText(String(a.orderDate), String(b.orderDate)) || compareText(String(a.orderId), String(b.orderId)) || compareText(String(a.productName), String(b.productName)));
+  const credit = stableSortRows(creditRows(credits.unique.map((entry) => entry.row)), (a, b) => compareText(String(a.showAndSellId), String(b.showAndSellId)) || compareNumber(Number(a.eventVersion), Number(b.eventVersion)));
+  const pendingSorted = stableSortRows(pendingRows(retained.live), (a, b) => compareText(String(a.showAndSellId), String(b.showAndSellId)) || compareText(String(a.eventVersion), String(b.eventVersion)));
+  const custody = stableSortRows(custodyRows(input.custody), (a, b) => compareText(String(a.campaignId), String(b.campaignId)) || compareText(String(a.unitCampaignId), String(b.unitCampaignId)) || compareText(String(a.productId), String(b.productId)));
+
+  const scoutTable: ReportTable = { columns: SCOUT_COLUMNS, rows: scouts, totals: [...centsColumns(SCOUT_COLUMNS, scouts, SCOUT_CENTS_KEYS), qtyTotal(scouts, 'orderLineCount', columnLabel(SCOUT_COLUMNS, 'orderLineCount'))] };
+  const lineTable: ReportTable = { columns: SCOUT_LINE_COLUMNS, rows: lines, totals: [centsTotal(lines, 'subtotalCents', columnLabel(SCOUT_LINE_COLUMNS, 'subtotalCents')), qtyTotal(lines, 'quantity', columnLabel(SCOUT_LINE_COLUMNS, 'quantity'))] };
+  const creditTable: ReportTable = { columns: SCOUT_CREDIT_COLUMNS, rows: credit, totals: [centsTotal(credit, 'amountCents', columnLabel(SCOUT_CREDIT_COLUMNS, 'amountCents'))] };
+  const pendingTable: ReportTable = { columns: SCOUT_PENDING_COLUMNS, rows: pendingSorted, totals: [centsTotal(pendingSorted, 'pendingAmountCents', columnLabel(SCOUT_PENDING_COLUMNS, 'pendingAmountCents'))] };
+  const custodyTable: ReportTable = { columns: SCOUT_CUSTODY_COLUMNS, rows: custody, totals: [qtyTotal(custody, 'withScoutQty', columnLabel(SCOUT_CUSTODY_COLUMNS, 'withScoutQty'))] };
+  const scopeSummary = scopeRows(scouts);
+  const scopeTable: ReportTable = { columns: SCOUT_SCOPE_COLUMNS, rows: scopeSummary, totals: centsColumns(SCOUT_SCOPE_COLUMNS, scopeSummary, SCOUT_CENTS_KEYS) };
+
+  assertParticipantPrivacy([
+    ['scouts', scoutTable],
+    ['orderLines', lineTable],
+    ['credit', creditTable],
+    ['pending', pendingTable],
+    ['custody', custodyTable],
+    ['scopes', scopeTable],
+  ]);
+
+  return {
+    header: { ...header, report: 'scout', scope: reportScope(input, scouts) },
+    scouts: scoutTable,
+    orderLines: lineTable,
+    credit: creditTable,
+    pending: pendingTable,
+    custody: custodyTable,
+    scopes: scopeTable,
+    notes: {
+      duplicateOrderLines: keyed.duplicates,
+      duplicateCreditRows: credits.duplicates,
+      duplicatePendingRows: pending.duplicates,
+      unidentifiedOrderLines: keyed.unidentified,
+      retiredPendingRows: retained.retired,
+      unattributedOrderLines: input.orderLines.filter((line) => unnamed(line.unitCampaignId)).length,
+    },
+  };
+}

@@ -263,7 +263,7 @@ function stateOfAt(row: RosterFact, at: string): string {
 }
 
 /** The names, from the membership open at the instant, else the last one started by then. */
-function rosterForNames(rows: readonly RosterFact[], at: string): RosterFact | undefined {
+export function rosterForNames(rows: readonly RosterFact[], at: string): RosterFact | undefined {
   const open = membershipAt(rows, at);
   if (open !== undefined) return open;
   const started = rows.filter((row) => row.joinedAt <= at);
