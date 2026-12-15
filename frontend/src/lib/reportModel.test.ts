@@ -12,6 +12,7 @@ import {
   assembleReport,
   assertWholeCents,
   centsTotal,
+  columnLabel,
   compareNumber,
   compareText,
   filterRows,
@@ -148,6 +149,36 @@ describe('filtering and stable sorting (§7.2.1)', () => {
     ];
     expect(stableSortRows(rows, (a, b) => compareNumber(a.qty, b.qty)).map((row) => row.id)).toEqual(['b', 'a', 'c']);
     expect(stableSortRows(rows, (a, b) => compareText(a.qty, b.qty)).map((row) => row.id)).toEqual(['a', 'b', 'c']);
+  });
+});
+
+describe('column names, comparators, and totals over absent cells (§7.2.1)', () => {
+  it('names a column, and falls back to the key when no column carries it', () => {
+    expect(columnLabel(COLUMNS, 'salesCents')).toBe('Approved sales');
+    expect(columnLabel(COLUMNS, 'notAColumn')).toBe('notAColumn');
+  });
+
+  it('orders absent values last in both comparators, and ties equal ones', () => {
+    expect(compareText(null, null)).toBe(0);
+    expect(compareText('a', 'a')).toBe(0);
+    expect(compareText(null, 'a')).toBe(1);
+    expect(compareText('a', null)).toBe(-1);
+    expect(compareText('a', 'b')).toBe(-1);
+    expect(compareText('b', 'a')).toBe(1);
+    expect(compareNumber(2, 2)).toBe(0);
+    expect(compareNumber(null, 1)).toBe(1);
+    expect(compareNumber(1, null)).toBe(-1);
+    expect(compareNumber(10, 2)).toBe(1);
+    // A text cell and a number cell holding the same figure tie once compared.
+    expect(compareText(1, '1')).toBe(0);
+    expect(compareNumber('2', 2)).toBe(0);
+  });
+
+  it('totals rows that carry no value for the key as zero, not as a hole', () => {
+    const rows: ReportRowData[] = [{ amount: 100 }, { other: 1 }, {}];
+    expect(qtyTotal(rows, 'amount', 'Amount').value).toBe(100);
+    expect(centsTotal(rows, 'amount', 'Amount').value).toBe(100);
+    expect(qtyTotal([], 'amount', 'Amount').value).toBe(0);
   });
 });
 

@@ -133,6 +133,22 @@ describe('the $60 time-worked split (§7.2.4)', () => {
     expect(report.participation.rows.filter((row) => row.eligible)).toHaveLength(4);
   });
 
+  it('lists one Scout\'s slots in slot order in the participation table', () => {
+    const report = assembleCurrentShowAndSellReport(
+      {
+        event: event({ splitMethod: 'TIME_WORKED' }),
+        sales: [sale('sale-1', 6000, 'CASH', [line('p-caramel', 3000, 2)])],
+        signups: [signup('sc-avery', 'slot-2', 90), signup('sc-avery', 'slot-1', 90)],
+        allocations: [],
+      },
+      HEADER,
+    );
+    expect(report.participation.rows.map((row) => [row.profileId, row.slotId])).toEqual([
+      ['sc-avery', 'slot-1'],
+      ['sc-avery', 'slot-2'],
+    ]);
+  });
+
   it('adds one Scout\'s minutes across slots, and ignores unconfirmed or cancelled work', () => {
     const minutes = confirmedMinutesByScout([
       signup('sc-avery', 'slot-1', 90),
@@ -300,5 +316,55 @@ describe('reopen and re-finalization (§7.2.4, SPLIT-07, REOPEN-03)', () => {
       { productId: 'p-caramel', allocatedQty: 4, soldQty: 2, releasedQty: 0, remainingQty: 2 },
     ]);
     expect(current.allocations.totals.find((total) => total.key === 'allocatedQty')?.value).toBe(4);
+    const historical = assembleHistoricalShowAndSellReport(
+      { event: event(), finalization: finalization(), saleSnapshots: snapshots, workSnapshots: work, returnLines: returns, creditRows: [credit('sc-avery', 180, 6000, 0, 'APPROVED')] },
+      HEADER,
+    );
+    expect(historical.allocations.rows).toEqual([]);
+  });
+
+  it('orders a version of the return lines by product and totals the reconciliation', () => {
+    const twoReturns = [
+      { finalizationId: 'fin-1', productId: 'p-caramel', allocatedQty: 4, expectedQty: 1, actualQty: 0, varianceQty: 1, netStockEffectQty: 0, reason: 'short one box' },
+      { finalizationId: 'fin-1', productId: 'p-choc', allocatedQty: 2, expectedQty: 2, actualQty: 2, varianceQty: 0, netStockEffectQty: 0, reason: null },
+    ];
+    const report = assembleHistoricalShowAndSellReport(
+      { event: event(), finalization: finalization(), saleSnapshots: snapshots, workSnapshots: work, returnLines: twoReturns, creditRows: [credit('sc-avery', 180, 6000, 0, 'APPROVED')] },
+      HEADER,
+    );
+    expect(report.returns?.rows.map((row) => [row.productId, row.reason])).toEqual([['p-caramel', 'short one box'], ['p-choc', '']]);
+    expect(report.returns?.totals.find((total) => total.key === 'varianceQty')?.value).toBe(1);
+  });
+
+  it('prints a sale with no buyer and no method label from the code it does carry', () => {
+    const bare: SaleFact = {
+      saleId: 'sale-bare',
+      showAndSellId: 'ev-1',
+      saleAt: '2026-11-07T15:00:00Z',
+      buyerName: null,
+      paymentMethodCode: 'CASH',
+      paymentMethodLabel: null,
+      totalCents: 3000,
+      status: 'ACTIVE',
+      lineItems: [line('p-caramel', 3000, 1)],
+    };
+    const report = assembleCurrentShowAndSellReport({ event: event(), sales: [bare], signups: [], allocations: [] }, HEADER);
+    const row = report.sales.rows[0];
+    expect([row?.buyerName, row?.paymentMethod, row?.status]).toEqual(['', 'CASH', 'ACTIVE']);
+  });
+
+  it('breaks a sale-time tie on the sale identity, and an allocation tie on product order', () => {
+    const sameMinute = [
+      sale('sale-b', 2000, 'CASH', [line('p-choc', 2000, 1)], 'ACTIVE', '2026-11-07T15:00:00Z'),
+      sale('sale-a', 1000, 'CASH', [line('p-choc', 1000, 1)], 'ACTIVE', '2026-11-07T15:00:00Z'),
+    ];
+    const tied = assembleCurrentShowAndSellReport({ event: event(), sales: sameMinute, signups: [], allocations: [] }, HEADER);
+    expect(tied.sales.rows.map((row) => row.saleId)).toEqual(['sale-a', 'sale-b']);
+    const allocations: EventAllocationSummaryFact[] = [
+      { productId: 'p-choc', showAndSellId: 'ev-2', status: 'OPEN', allocatedQty: 2, soldQty: 0, releasedQty: 0, remainingQty: 2 },
+      { productId: 'p-choc', showAndSellId: 'ev-1', status: 'OPEN', allocatedQty: 3, soldQty: 0, releasedQty: 0, remainingQty: 3 },
+    ];
+    const report = assembleCurrentShowAndSellReport({ event: event(), sales: sameMinute, signups: [], allocations }, HEADER);
+    expect(report.allocations.rows.map((row) => row.allocatedQty)).toEqual([2, 3]);
   });
 });
