@@ -40,7 +40,13 @@ function event(overrides: Partial<ShowAndSellEventFact> = {}): ShowAndSellEventF
   };
 }
 
-function signup(profileId: string, slotId: string, minutes: number, status = 'ACTIVE', confirmed = 'kernel-1'): SignupFact {
+function signup(
+  profileId: string,
+  slotId: string,
+  minutes: number,
+  status = 'ACTIVE',
+  confirmed: string | null = 'kernel-1',
+): SignupFact {
   return { showAndSellId: 'ev-1', slotId, profileId, campaignId: 'camp-1', status, actualMinutes: minutes, confirmedByAccountId: confirmed };
 }
 
