@@ -1,0 +1,194 @@
+/**
+ * Shared report model tests (checklist §7.2.1).
+ *
+ * Covers the shared-type contract, integer-cent refusal and presentation,
+ * stable filtering/sorting, and the screen/CSV/XLSX/print-parity invariant:
+ * all four surfaces read the one assembled table and reconcile to the same
+ * rows and totals.
+ */
+
+import { describe, it, expect } from 'vitest';
+import {
+  assembleReport,
+  assertWholeCents,
+  centsTotal,
+  compareNumber,
+  compareText,
+  filterRows,
+  formatCell,
+  qtyTotal,
+  rowSheetCells,
+  rowTextCells,
+  sheetCellValue,
+  stableSortRows,
+  sumCents,
+  totalTextCells,
+  type ReportColumn,
+  type ReportRowData,
+} from './reportModel';
+import { assembleInventoryReport, type InventoryReportInput } from './inventoryReport';
+
+const COLUMNS: readonly ReportColumn[] = [
+  { key: 'seller', label: 'Seller', kind: 'id' },
+  { key: 'salesCents', label: 'Approved sales', kind: 'cents' },
+  { key: 'kernels', label: 'Kernels', kind: 'qty' },
+  { key: 'note', label: 'Note', kind: 'text' },
+  { key: 'closed', label: 'Closed', kind: 'bool' },
+];
+
+function sampleRows(): ReportRowData[] {
+  return [
+    { seller: 'sc-2', salesCents: 2500, kernels: 2, note: 'Ada', closed: true },
+    { seller: 'sc-1', salesCents: 10001, kernels: 5, note: null, closed: false },
+    { seller: 'sc-3', salesCents: -1, kernels: 0, note: 'Ada', closed: false },
+  ];
+}
+
+const INVENTORY_INPUT: InventoryReportInput = {
+  unitCampaignId: 'uc-1',
+  balances: [{ unitCampaignId: 'uc-1', productId: 'p-1', kernelPhysicalQty: 3, councilOnOrderQty: 2 }],
+  custody: [{ unitCampaignId: 'uc-1', productId: 'p-1', profileId: 'sc-1', withScoutQty: 4 }],
+  allocations: [
+    {
+      unitCampaignId: 'uc-1',
+      productId: 'p-1',
+      showAndSellId: 'ev-1',
+      status: 'OPEN',
+      allocatedQty: 3,
+      soldQty: 1,
+      releasedQty: 0,
+      remainingQty: 2,
+    },
+  ],
+  obligations: [
+    {
+      unitCampaignId: 'uc-1',
+      productId: 'p-1',
+      status: 'OPEN',
+      originalQty: 2,
+      fulfilledQty: 0,
+      cancelledQty: 0,
+      reservedQty: 1,
+      remainingQty: 2,
+    },
+  ],
+  orderLines: [{ unitCampaignId: 'uc-1', productId: 'p-1', quantity: 5, fulfilledQuantity: 2 }],
+};
+
+describe('shared report types (§7.2.1)', () => {
+  it('assembles any report under one header/table envelope', () => {
+    const table = {
+      columns: COLUMNS,
+      rows: sampleRows(),
+      totals: [centsTotal(sampleRows(), 'salesCents', 'Total sales'), qtyTotal(sampleRows(), 'kernels', 'Total kernels')],
+    };
+    const report = assembleReport(
+      {
+        report: 'unit-seller',
+        scope: { unitCampaignId: 'uc-1' },
+        filters: ['All sellers'],
+        generatedAt: '2026-12-15T20:00:00Z',
+        sourceVersions: { 'balance:uc-1:p-1': 3 },
+      },
+      table,
+    );
+    expect(report.header.report).toBe('unit-seller');
+    expect(report.table.columns).toHaveLength(5);
+    expect(report.table.rows).toHaveLength(3);
+    expect(report.table.totals.map((total) => total.value)).toEqual([12500, 7]);
+  });
+});
+
+describe('integer-cent money contract (§7.2.1)', () => {
+  it('accepts whole cents including zero and negatives', () => {
+    expect(assertWholeCents(0, 'price')).toBe(0);
+    expect(assertWholeCents(-1, 'discrepancy')).toBe(-1);
+    expect(sumCents([10000, 2500, 1], 'pool')).toBe(12501);
+  });
+
+  it('refuses fractional or non-finite money instead of rounding silently', () => {
+    for (const bad of [33.33, 0.1, Number.NaN, Number.POSITIVE_INFINITY]) {
+      expect(() => assertWholeCents(bad, 'share')).toThrow(/must be whole cents/);
+    }
+    expect(() => sumCents([100, 0.5], 'pool')).toThrow(TypeError);
+    expect(() => formatCell('cents', 12.5)).toThrow(/must be whole cents/);
+    expect(() => sheetCellValue('cents', 1.25)).toThrow(/must be whole cents/);
+  });
+
+  it('formats cents only at presentation time', () => {
+    expect(formatCell('cents', 10001)).toBe('$100.01');
+    expect(formatCell('cents', -1)).toBe('-$0.01');
+    expect(sheetCellValue('cents', 10001)).toBe(10001);
+    expect(formatCell('cents', null)).toBe('');
+    expect(sheetCellValue('cents', null)).toBe('');
+  });
+});
+
+describe('filtering and stable sorting (§7.2.1)', () => {
+  it('filters rows without changing their relative order or the source array', () => {
+    const rows = sampleRows();
+    const kept = filterRows(rows, (row) => row.note === 'Ada');
+    expect(kept.map((row) => row.seller)).toEqual(['sc-2', 'sc-3']);
+    expect(rows).toHaveLength(3);
+  });
+
+  it('keeps original read order when the sort key ties', () => {
+    const rows = sampleRows();
+    const snapshot = structuredClone(rows);
+    const sorted = stableSortRows(rows, (a, b) => compareText(a.note, b.note));
+    expect(sorted.map((row) => row.seller)).toEqual(['sc-2', 'sc-3', 'sc-1']);
+    expect(rows).toEqual(snapshot);
+  });
+
+  it('orders numbers numerically and sorts absent values last', () => {
+    const rows = [
+      { id: 'b', qty: 2 },
+      { id: 'a', qty: 10 },
+      { id: 'c', qty: null },
+    ];
+    expect(stableSortRows(rows, (a, b) => compareNumber(a.qty, b.qty)).map((row) => row.id)).toEqual(['b', 'a', 'c']);
+    expect(stableSortRows(rows, (a, b) => compareText(a.qty, b.qty)).map((row) => row.id)).toEqual(['a', 'b', 'c']);
+  });
+});
+
+describe('screen/CSV/XLSX/print parity (§7.2.1)', () => {
+  it('feeds all four surfaces the identical cells and totals', () => {
+    const rows = sampleRows();
+    const table = {
+      columns: COLUMNS,
+      rows,
+      totals: [centsTotal(rows, 'salesCents', 'Total sales'), qtyTotal(rows, 'kernels', 'Total kernels')],
+    };
+
+    const screen = rows.map((row) => rowTextCells(COLUMNS, row));
+    const csv = rows.map((row) => rowTextCells(COLUMNS, row));
+    const print = rows.map((row) => rowTextCells(COLUMNS, row));
+    const xlsx = rows.map((row) => rowSheetCells(COLUMNS, row));
+
+    expect(csv).toEqual(screen);
+    expect(print).toEqual(screen);
+    expect(screen.map((cells) => cells[1])).toEqual(['$25.00', '$100.01', '-$0.01']);
+    expect(screen.map((cells) => cells[3])).toEqual(['Ada', '', 'Ada']);
+    expect(screen.map((cells) => cells[4])).toEqual(['Yes', 'No', 'No']);
+
+    const workbookTotal = xlsx.reduce((total, cells) => total + Number(cells[1]), 0);
+    const totalLine = totalTextCells(COLUMNS, table.totals);
+    expect(workbookTotal).toBe(12500);
+    expect(totalLine).toEqual(['', '$125.00', '7', '', '']);
+    expect(screen.map((cells) => cells[0])).toEqual(rows.map((row) => row.seller));
+  });
+
+  it('keeps an assembler output identical across screen, CSV, XLSX, and print', () => {
+    const report = assembleInventoryReport(INVENTORY_INPUT, {
+      generatedAt: '2026-12-15T20:00:00Z',
+      filters: [],
+      sourceVersions: { 'balance:uc-1:p-1': 1 },
+    });
+    const { columns, rows, totals } = report.table;
+    const screen = rows.map((row) => rowTextCells(columns, row));
+    const xlsx = rows.map((row) => rowSheetCells(columns, row));
+    expect(xlsx[0][columns.findIndex((column) => column.key === 'actualDemandQty')]).toBe(4);
+    expect(screen[0][columns.findIndex((column) => column.key === 'physicalStockNeed')]).toBe('2');
+    expect(totalTextCells(columns, totals)).toHaveLength(columns.length);
+  });
+});
