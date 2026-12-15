@@ -1,0 +1,263 @@
+/**
+ * We Owe assembly (checklist §7.2.3; spec §10 OWE-06, OWE-07, OWE-09).
+ *
+ * One obligation is one event/product/buyer line, and every figure on it comes
+ * from the raw quantities the obligation row carries plus its fulfillment rows:
+ *
+ * - `remainingQty` is what the sale still owes the buyer (original, less
+ *   fulfilled, less what a correction took back);
+ * - `coveredQty` is the quantity stock is currently held against — sold product
+ *   in our possession — and `uncoveredQty` is the part nothing is promised to
+ *   yet (OWE-04, OWE-05);
+ * - the two fulfillment sources are kept apart, because a Kernel fulfillment
+ *   consumed Unit stock and an external/Council fulfillment consumed none
+ *   (OWE-07), and one total would hide which one a Unit still has to buy for;
+ * - `OPEN`/`CLOSED` is derived from the quantities, not copied: the line closes
+ *   only when nothing remains and no reservation is still unresolved (OWE-09).
+ *
+ * The money figure is the sale's snapshot price for the owed quantity, and this
+ * assembler takes no live catalog price at all, which is what makes a historical
+ * We Owe line survive a later price change or a re-finalization unchanged.
+ */
+
+import {
+  centsTotal,
+  columnLabel,
+  compareText,
+  qtyTotal,
+  stableSortRows,
+  type ReportColumn,
+  type ReportEnvelope,
+  type ReportRowData,
+  type ReportTotal,
+} from './reportModel';
+import type { ReportHeader } from './reportModel';
+
+/** One We Owe obligation as the report reads it; the quantities are the SDL's own. */
+export interface WeOweObligationFact {
+  weOweId: string;
+  unitCampaignId: string;
+  showAndSellId: string;
+  saleId: string;
+  lineItemId: string;
+  buyerName: string;
+  productId: string;
+  productNameSnapshot: string;
+  originalQty: number;
+  fulfilledQty: number;
+  cancelledQty: number;
+  reservedQty: number;
+  /** The owed quantity priced at the sale's snapshot price, in whole cents. */
+  valueCentsSnapshot: number;
+  /** Set only when the obligation closed: FULFILLED or CANCELLED. */
+  closeReason?: string | null;
+}
+
+/** One fulfillment of an obligation, with the stock source it drew on. */
+export interface WeOweFulfillmentFact {
+  fulfillmentId: string;
+  weOweId: string;
+  quantity: number;
+  /** KERNEL_STOCK consumed Unit stock; EXTERNAL_COUNCIL consumed none (OWE-07). */
+  source: string;
+}
+
+/** What the We Owe assembler reads. */
+export interface WeOweReportInput {
+  unitCampaignId: string;
+  obligations: readonly WeOweObligationFact[];
+  fulfillments: readonly WeOweFulfillmentFact[];
+  /** Restrict the report to one event, one product, one buyer, or one state. */
+  filter?: {
+    showAndSellId?: string;
+    productId?: string;
+    buyerName?: string;
+    status?: 'OPEN' | 'CLOSED';
+  };
+}
+
+/** One event/product/buyer We Owe line. */
+export interface WeOweRow extends ReportRowData {
+  weOweId: string;
+  showAndSellId: string;
+  productId: string;
+  productName: string;
+  buyerName: string;
+  originalQty: number;
+  fulfilledQty: number;
+  cancelledQty: number;
+  remainingQty: number;
+  reservedQty: number;
+  coveredQty: number;
+  uncoveredQty: number;
+  kernelFulfilledQty: number;
+  externalFulfilledQty: number;
+  status: 'OPEN' | 'CLOSED';
+  closeReason: string;
+  valueCents: number;
+}
+
+/** The We Owe report: its lines plus the per-product roll-up the inventory screen cites. */
+export interface WeOweReportResult extends ReportEnvelope {
+  table: {
+    columns: readonly ReportColumn[];
+    rows: readonly WeOweRow[];
+    totals: readonly ReportTotal[];
+  };
+  productTotals: readonly ReportRowData[];
+}
+
+/** The We Owe table's columns, shared by the screen and every writer. */
+export const WE_OWE_COLUMNS: readonly ReportColumn[] = [
+  { key: 'showAndSellId', label: 'Show & Sell', kind: 'id' },
+  { key: 'productId', label: 'Product', kind: 'id' },
+  { key: 'productName', label: 'Product name', kind: 'text' },
+  { key: 'buyerName', label: 'Buyer', kind: 'text' },
+  { key: 'originalQty', label: 'Original quantity', kind: 'qty' },
+  { key: 'fulfilledQty', label: 'Fulfilled', kind: 'qty' },
+  { key: 'cancelledQty', label: 'Cancelled', kind: 'qty' },
+  { key: 'remainingQty', label: 'Remaining', kind: 'qty' },
+  { key: 'reservedQty', label: 'Reserved', kind: 'qty' },
+  { key: 'coveredQty', label: 'Covered', kind: 'qty' },
+  { key: 'uncoveredQty', label: 'Uncovered', kind: 'qty' },
+  { key: 'kernelFulfilledQty', label: 'Fulfilled from Kernel stock', kind: 'qty' },
+  { key: 'externalFulfilledQty', label: 'Fulfilled externally', kind: 'qty' },
+  { key: 'status', label: 'State', kind: 'text' },
+  { key: 'closeReason', label: 'Closed by', kind: 'text' },
+  { key: 'valueCents', label: 'Value', kind: 'cents' },
+];
+
+const TOTALLED_QTY_COLUMNS: readonly string[] = WE_OWE_COLUMNS.filter((column) => column.kind === 'qty').map(
+  (column) => column.key,
+);
+
+/**
+ * The state an obligation's own quantities state (OWE-09).
+ *
+ * Nothing remaining is not enough on its own: a quantity still held against the
+ * line is a reservation the Kernel has to fulfil or release first, so the line
+ * stays open while it stands.
+ */
+export function weOweState(remainingQty: number, reservedQty: number): 'OPEN' | 'CLOSED' {
+  if (remainingQty === 0 && reservedQty === 0) return 'CLOSED';
+  return 'OPEN';
+}
+
+/**
+ * One line's coverage of its remaining quantity (OWE-04, OWE-05).
+ *
+ * Covered is the stock held against the line and uncovered is the rest, which is
+ * the quantity Council demand counts (RPT-05). Held stock cannot cover more than
+ * the line still owes, so coverage is capped at the remaining quantity and
+ * `coveredQty + uncoveredQty` always equals `remainingQty`; a negative figure
+ * from a stale read floors to zero.
+ */
+export function weOweCoverage(remainingQty: number, reservedQty: number): { coveredQty: number; uncoveredQty: number } {
+  const remaining = Math.max(0, remainingQty);
+  const covered = Math.min(Math.max(0, reservedQty), remaining);
+  return { coveredQty: covered, uncoveredQty: remaining - covered };
+}
+
+/** What was ordered, fulfilled, and taken back: the line's remaining quantity. */
+export function weOweRemaining(fact: Pick<WeOweObligationFact, 'originalQty' | 'fulfilledQty' | 'cancelledQty'>): number {
+  return Math.max(0, fact.originalQty - fact.fulfilledQty - fact.cancelledQty);
+}
+
+function fulfilledBy(fulfillments: readonly WeOweFulfillmentFact[], weOweId: string, source: string): number {
+  return sum(fulfillments.filter((row) => row.weOweId === weOweId && row.source === source).map((row) => row.quantity));
+}
+
+function weOweRow(
+  fact: WeOweObligationFact,
+  fulfillments: readonly WeOweFulfillmentFact[],
+): WeOweRow {
+  const remainingQty = weOweRemaining(fact);
+  const reservedQty = Math.max(0, fact.reservedQty);
+  const coverage = weOweCoverage(remainingQty, reservedQty);
+  // The state reads the reservation itself, not the capped coverage: a line with
+  // nothing left to deliver is still open while stock stands held against it.
+  const status = weOweState(remainingQty, reservedQty);
+  return {
+    weOweId: fact.weOweId,
+    showAndSellId: fact.showAndSellId,
+    productId: fact.productId,
+    productName: fact.productNameSnapshot,
+    buyerName: fact.buyerName,
+    originalQty: fact.originalQty,
+    fulfilledQty: fact.fulfilledQty,
+    cancelledQty: fact.cancelledQty,
+    remainingQty,
+    reservedQty,
+    coveredQty: coverage.coveredQty,
+    uncoveredQty: coverage.uncoveredQty,
+    kernelFulfilledQty: fulfilledBy(fulfillments, fact.weOweId, 'KERNEL_STOCK'),
+    externalFulfilledQty: fulfilledBy(fulfillments, fact.weOweId, 'EXTERNAL_COUNCIL'),
+    status,
+    closeReason: status === 'CLOSED' ? fact.closeReason ?? '' : '',
+    valueCents: fact.valueCentsSnapshot,
+  };
+}
+
+/** The filters the We Owe screen offers; each is an exact match on a row's own field. */
+const FILTER_FIELDS = ['showAndSellId', 'productId', 'buyerName', 'status'] as const;
+
+function matchesFilter(row: WeOweRow, filter: WeOweReportInput['filter']): boolean {
+  if (!filter) return true;
+  return FILTER_FIELDS.every((field) => filter[field] === undefined || row[field] === filter[field]);
+}
+
+function compareRows(a: WeOweRow, b: WeOweRow): number {
+  return (
+    compareText(a.showAndSellId, b.showAndSellId) ||
+    compareText(a.productName, b.productName) ||
+    compareText(a.buyerName, b.buyerName) ||
+    compareText(a.weOweId, b.weOweId)
+  );
+}
+
+/** Per product: what open lines still need, kept apart by source of coverage. */
+function productTotalsOf(rows: readonly WeOweRow[]): ReportRowData[] {
+  const byProduct = new Map<string, WeOweRow[]>();
+  for (const row of rows) {
+    const list = byProduct.get(row.productId) ?? [];
+    list.push(row);
+    byProduct.set(row.productId, list);
+  }
+  return [...byProduct.entries()].map(([productId, productRows]) => ({
+    productId,
+    productName: productRows[0].productName,
+    openLineCount: productRows.filter((row) => row.status === 'OPEN').length,
+    remainingQty: sum(productRows.map((row) => row.remainingQty)),
+    coveredQty: sum(productRows.map((row) => row.coveredQty)),
+    uncoveredQty: sum(productRows.map((row) => row.uncoveredQty)),
+    valueCents: sum(productRows.map((row) => row.valueCents)),
+  }));
+}
+
+function weOweTotals(rows: readonly WeOweRow[]): ReportTotal[] {
+  const qtyTotals = TOTALLED_QTY_COLUMNS.map((key) => qtyTotal(rows, key, columnLabel(WE_OWE_COLUMNS, key)));
+  return [...qtyTotals, centsTotal(rows, 'valueCents', columnLabel(WE_OWE_COLUMNS, 'valueCents'))];
+}
+
+/**
+ * Assemble the We Owe report: one line per obligation, filtered and sorted, with
+ * the per-product roll-up of what is still owed.
+ */
+export function assembleWeOweReport(
+  input: WeOweReportInput,
+  header: Omit<ReportHeader, 'report' | 'scope'>,
+): WeOweReportResult {
+  const rows = stableSortRows(
+    input.obligations.map((fact) => weOweRow(fact, input.fulfillments)).filter((row) => matchesFilter(row, input.filter)),
+    compareRows,
+  );
+  return {
+    header: { ...header, report: 'we-owe', scope: { unitCampaignId: input.unitCampaignId } },
+    table: { columns: WE_OWE_COLUMNS, rows, totals: weOweTotals(rows) },
+    productTotals: productTotalsOf(rows),
+  };
+}
+
+function sum(values: readonly number[]): number {
+  return values.reduce((total, value) => total + value, 0);
+}

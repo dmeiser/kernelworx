@@ -1,0 +1,234 @@
+/**
+ * We Owe assembly tests (checklist §7.2.3).
+ *
+ * Named cases: partial reservation, both fulfillment sources, zero-remaining and
+ * zero-reserved closure, and historical-sale invariance of the snapshotted value
+ * and product name.
+ */
+
+import { describe, it, expect } from 'vitest';
+import {
+  WE_OWE_COLUMNS,
+  assembleWeOweReport,
+  weOweCoverage,
+  weOweRemaining,
+  weOweState,
+  type WeOweFulfillmentFact,
+  type WeOweObligationFact,
+  type WeOweReportInput,
+} from './weOweReport';
+
+const HEADER = {
+  generatedAt: '2026-12-15T20:00:00Z',
+  filters: [] as string[],
+  sourceVersions: { 'obligation:owe-1': 3 },
+};
+
+function obligation(overrides: Partial<WeOweObligationFact> = {}): WeOweObligationFact {
+  return {
+    weOweId: 'owe-1',
+    unitCampaignId: 'uc-1',
+    showAndSellId: 'ev-1',
+    saleId: 'sale-1',
+    lineItemId: 'line-1',
+    buyerName: 'Quinn',
+    productId: 'p-choc',
+    productNameSnapshot: 'Chocolate',
+    originalQty: 5,
+    fulfilledQty: 0,
+    cancelledQty: 0,
+    reservedQty: 0,
+    valueCentsSnapshot: 15000,
+    closeReason: null,
+    ...overrides,
+  };
+}
+
+function input(overrides: Partial<WeOweReportInput> = {}): WeOweReportInput {
+  return { unitCampaignId: 'uc-1', obligations: [obligation()], fulfillments: [], ...overrides };
+}
+
+describe('coverage of an open obligation (§7.2.3)', () => {
+  it('keeps a partial reservation split into covered and uncovered quantity', () => {
+    const row = assembleWeOweReport(input({ obligations: [obligation({ reservedQty: 2 })] }), HEADER).table.rows[0];
+    expect(row.reservedQty).toBe(2);
+    expect(row.coveredQty).toBe(2);
+    expect(row.uncoveredQty).toBe(3);
+    expect(row.coveredQty + row.uncoveredQty).toBe(row.remainingQty);
+    expect(row.status).toBe('OPEN');
+  });
+
+  it('never turns a stale reservation into coverage beyond the remaining quantity', () => {
+    expect(weOweCoverage(2, 5)).toEqual({ coveredQty: 2, uncoveredQty: 0 });
+    expect(weOweCoverage(4, -1)).toEqual({ coveredQty: 0, uncoveredQty: 4 });
+  });
+
+  it('counts a correction that took quantity back as no longer owed', () => {
+    expect(weOweRemaining({ originalQty: 6, fulfilledQty: 1, cancelledQty: 3 })).toBe(2);
+    const row = assembleWeOweReport(
+      input({ obligations: [obligation({ originalQty: 6, fulfilledQty: 1, cancelledQty: 3 })] }),
+      HEADER,
+    ).table.rows[0];
+    expect(row.remainingQty).toBe(2);
+    expect(row.uncoveredQty).toBe(2);
+  });
+});
+
+describe('both fulfillment sources stay separate (§7.2.3)', () => {
+  it('reports Kernel and external fulfillment apart, because only one moved Unit stock', () => {
+    const fulfillments: WeOweFulfillmentFact[] = [
+      { fulfillmentId: 'f-1', weOweId: 'owe-1', quantity: 3, source: 'KERNEL_STOCK' },
+      { fulfillmentId: 'f-2', weOweId: 'owe-1', quantity: 2, source: 'EXTERNAL_COUNCIL' },
+      { fulfillmentId: 'f-3', weOweId: 'owe-2', quantity: 4, source: 'EXTERNAL_COUNCIL' },
+    ];
+    const rows = assembleWeOweReport(
+      input({
+        obligations: [
+          obligation({ fulfilledQty: 5, reservedQty: 0 }),
+          obligation({ weOweId: 'owe-2', originalQty: 4, fulfilledQty: 4, productNameSnapshot: 'Butter', productId: 'p-but', buyerName: 'Nora' }),
+        ],
+        fulfillments,
+      }),
+      HEADER,
+    ).table.rows;
+    // Sorted product then buyer: Butter before Chocolate.
+    expect(rows.map((row) => [row.weOweId, row.kernelFulfilledQty, row.externalFulfilledQty, row.remainingQty, row.status])).toEqual([
+      ['owe-2', 0, 4, 0, 'CLOSED'],
+      ['owe-1', 3, 2, 0, 'CLOSED'],
+    ]);
+  });
+
+  it('totals each source across the filtered report', () => {
+    const report = assembleWeOweReport(
+      input({
+        obligations: [obligation({ fulfilledQty: 3 }), obligation({ weOweId: 'owe-2', fulfilledQty: 1 })],
+        fulfillments: [
+          { fulfillmentId: 'f-1', weOweId: 'owe-1', quantity: 2, source: 'KERNEL_STOCK' },
+          { fulfillmentId: 'f-2', weOweId: 'owe-1', quantity: 1, source: 'EXTERNAL_COUNCIL' },
+          { fulfillmentId: 'f-3', weOweId: 'owe-2', quantity: 1, source: 'EXTERNAL_COUNCIL' },
+        ],
+      }),
+      HEADER,
+    );
+    const totalFor = (key: string) => report.table.totals.find((total) => total.key === key)?.value;
+    expect(totalFor('kernelFulfilledQty')).toBe(2);
+    expect(totalFor('externalFulfilledQty')).toBe(2);
+    expect(totalFor('fulfilledQty')).toBe(4);
+    expect(totalFor('valueCents')).toBe(30000);
+  });
+});
+
+describe('OPEN/CLOSED derived from the quantities (§7.2.3)', () => {
+  it('closes only when nothing remains and no reservation stands', () => {
+    expect(weOweState(0, 0)).toBe('CLOSED');
+    expect(weOweState(0, 3)).toBe('OPEN');
+    expect(weOweState(1, 0)).toBe('OPEN');
+    expect(weOweState(1, 1)).toBe('OPEN');
+  });
+
+  it('reports a fulfilled line closed and its close reason, and a reserved line still open', () => {
+    const rows = assembleWeOweReport(
+      input({
+        obligations: [
+          obligation({ weOweId: 'owe-done', fulfilledQty: 5, closeReason: 'FULFILLED' }),
+          obligation({ weOweId: 'owe-held', fulfilledQty: 5, reservedQty: 2, closeReason: null }),
+          obligation({ weOweId: 'owe-cancel', originalQty: 4, cancelledQty: 4, closeReason: 'CANCELLED' }),
+        ],
+      }),
+      HEADER,
+    ).table.rows;
+    expect(rows.map((row) => [row.weOweId, row.status, row.closeReason])).toEqual([
+      ['owe-cancel', 'CLOSED', 'CANCELLED'],
+      ['owe-done', 'CLOSED', 'FULFILLED'],
+      ['owe-held', 'OPEN', ''],
+    ]);
+  });
+
+  it('filters by the derived state, so an open reservation is not hidden by a zero remaining quantity', () => {
+    const report = assembleWeOweReport(
+      input({
+        obligations: [
+          obligation({ weOweId: 'owe-done', fulfilledQty: 5, closeReason: 'FULFILLED' }),
+          obligation({ weOweId: 'owe-held', fulfilledQty: 5, reservedQty: 2 }),
+        ],
+        filter: { status: 'OPEN' },
+      }),
+      HEADER,
+    );
+    expect(report.table.rows.map((row) => row.weOweId)).toEqual(['owe-held']);
+    expect(report.table.totals.find((total) => total.key === 'reservedQty')?.value).toBe(2);
+  });
+});
+
+describe('historical invariance and grouping (§7.2.3)', () => {
+  it('keeps a closed obligation on an older sale at its snapshot name and value', () => {
+    const historical = obligation({
+      weOweId: 'owe-old',
+      showAndSellId: 'ev-old',
+      fulfilledQty: 8,
+      closeReason: 'FULFILLED',
+      productNameSnapshot: 'Chocolate (2025 price)',
+      valueCentsSnapshot: 18400,
+    });
+    const first = assembleWeOweReport(input({ obligations: [historical] }), HEADER).table.rows[0];
+    const second = assembleWeOweReport(
+      input({
+        obligations: [
+          historical,
+          obligation({ weOweId: 'owe-new', valueCentsSnapshot: 99900, productNameSnapshot: 'Butter', productId: 'p-but' }),
+        ],
+        fulfillments: [{ fulfillmentId: 'f-9', weOweId: 'owe-new', quantity: 1, source: 'KERNEL_STOCK' }],
+      }),
+      HEADER,
+    ).table.rows.find((row) => row.weOweId === 'owe-old');
+    expect(first).toEqual(second);
+    expect(first?.productName).toBe('Chocolate (2025 price)');
+    expect(first?.valueCents).toBe(18400);
+  });
+
+  it('groups one line per event, product, and buyer and rolls up per product', () => {
+    const report = assembleWeOweReport(
+      input({
+        obligations: [
+          obligation({ weOweId: 'owe-1', buyerName: 'Quinn', reservedQty: 1 }),
+          obligation({ weOweId: 'owe-2', buyerName: 'Sam', reservedQty: 4 }),
+          obligation({ weOweId: 'owe-3', buyerName: 'Quinn', productId: 'p-but', productNameSnapshot: 'Butter', reservedQty: 2 }),
+        ],
+      }),
+      HEADER,
+    );
+    expect(report.table.rows.map((row) => `${row.showAndSellId}/${row.productId}/${row.buyerName}`)).toEqual([
+      'ev-1/p-but/Quinn',
+      'ev-1/p-choc/Quinn',
+      'ev-1/p-choc/Sam',
+    ]);
+    expect(report.productTotals).toEqual([
+      {
+        productId: 'p-but',
+        productName: 'Butter',
+        openLineCount: 1,
+        remainingQty: 5,
+        coveredQty: 2,
+        uncoveredQty: 3,
+        valueCents: 15000,
+      },
+      {
+        productId: 'p-choc',
+        productName: 'Chocolate',
+        openLineCount: 2,
+        remainingQty: 10,
+        coveredQty: 5,
+        uncoveredQty: 5,
+        valueCents: 30000,
+      },
+    ]);
+  });
+
+  it('answers an empty report with its columns and zero totals', () => {
+    const report = assembleWeOweReport(input({ obligations: [], fulfillments: [] }), HEADER);
+    expect(report.table.columns).toBe(WE_OWE_COLUMNS);
+    expect(report.table.rows).toEqual([]);
+    expect(report.productTotals).toEqual([]);
+    expect(report.table.totals.every((total) => total.value === 0)).toBe(true);
+  });
+});
