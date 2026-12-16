@@ -162,6 +162,41 @@ function readCell(sheet: XLSX.WorkSheet, address: string): XLSX.CellObject {
   return cell;
 }
 
+describe('totals the model can carry (§7.3.2)', () => {
+  it('writes a text total, and an absent value as nothing rather than zero', async () => {
+    const envelope = assembleReport(header(), {
+      columns: [{ key: 'note', label: 'Note', kind: 'text' }],
+      rows: [{ note: 'x' }],
+      totals: [
+        { key: 'note', label: 'State', kind: 'text', value: null },
+        { key: 'amount', label: 'Amount', kind: 'cents', value: null },
+        { key: 'status', label: 'Status', kind: 'text', value: 'Open' },
+      ],
+    });
+    const sheetBlocks = splitBlocks((await workbookRows(envelope)).rows);
+    const csvBlocks = splitBlocks(parseCsvText(buildCsv(envelope)));
+    expect(sheetBlocks[2]).toEqual([['Total', 'State', ''], ['Total', 'Amount', ''], ['Total', 'Status', 'Open']]);
+    expect(csvBlocks[2]).toEqual([['Total', 'State', ''], ['Total', 'Amount', ''], ['Total', 'Status', 'Open']]);
+  });
+
+  it('writes no totals block at all when the table has none', async () => {
+    const envelope = assembleReport(header(), { columns: [{ key: 'a', label: 'A', kind: 'text' }], rows: [{ a: 'v' }], totals: [] });
+    const sheetBlocks = splitBlocks((await workbookRows(envelope)).rows);
+    const csvBlocks = splitBlocks(parseCsvText(buildCsv(envelope)));
+    expect(sheetBlocks).toHaveLength(2);
+    expect(csvBlocks).toHaveLength(sheetBlocks.length);
+  });
+
+  it('names the download when the caller names it', async () => {
+    const clicked: HTMLAnchorElement[] = [];
+    vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(function (this: HTMLAnchorElement) {
+      clicked.push(this);
+    });
+    await downloadXlsx(report(), 'show-sell-december.xlsx');
+    expect(clicked.map((anchor) => anchor.download)).toEqual(['show-sell-december.xlsx']);
+  });
+});
+
 describe('formula as text (§7.3.2)', () => {
   it('stores a formula-trigger value as a text cell, never a formula', async () => {
     const bytes = await buildWorkbookBytes(report());
@@ -279,6 +314,16 @@ describe('explicit import and write failure (§7.3.2)', () => {
       name: 'ReportWorkbookError',
       stage: 'import',
     });
+  });
+
+  it('reports a failure that is not an Error object as what it was', async () => {
+    vi.doMock('xlsx', async (importOriginal) => {
+      const mod = await importOriginal<typeof import('xlsx')>();
+      return { ...mod, write: () => { throw 'sheet refused'; } };
+    });
+    vi.resetModules();
+    const writer = await import('./reportXlsx');
+    await expect(writer.buildWorkbookBytes(report())).rejects.toThrow('The workbook could not be written: sheet refused');
   });
 
   it('names the write stage when the workbook cannot be written, and starts no download', async () => {

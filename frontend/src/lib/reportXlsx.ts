@@ -95,10 +95,17 @@ function totalRows(totals: readonly ReportTotal[]): SheetRow[] {
   return totals.map((total) => ['Total', sheetText(total.label), sanitizeReportValue(sheetTotalValue(total))]);
 }
 
-/** The workbook value for a total, honoring its column kind. */
+/**
+ * The workbook value for a total, honoring its column kind.
+ *
+ * An absent value prints as nothing, which is the rule `formatCell` already
+ * applies to an absent row cell — a total that names no figure is not a zero,
+ * and inventing one here is how a report starts agreeing with itself.
+ */
 function sheetTotalValue(total: ReportTotal): string | number {
-  if (total.kind === 'cents' || total.kind === 'qty') return Number(total.value ?? 0);
-  return String(total.value ?? '');
+  if (total.value === null) return '';
+  if (total.kind === 'cents' || total.kind === 'qty') return Number(total.value);
+  return String(total.value);
 }
 
 /** Every row of the sheet, in block order. */
