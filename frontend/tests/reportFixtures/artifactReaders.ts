@@ -1,0 +1,125 @@
+/**
+ * Readers for the artifacts the browser writes (delivery checklist §7.4.7, §7.5.3).
+ *
+ * §7.5.3 refuses a report test that asserts a button was pressed: the claim is about
+ * the file, so the suite has to read the file the way the user's application does.
+ * One reader per format, shared by every suite, so "what a CSV row is" cannot differ
+ * between the CSV suite and the XLSX parity suite — the same reason the loaders and
+ * assemblers are shared.
+ *
+ * Each reader is deliberately unforgiving in the one way that matters: it reads what
+ * is there, and a fold it does not unfold or a quote it does not un-double shows up as
+ * a failed assertion in the suite that hit it, rather than being quietly forgiven.
+ */
+
+export {
+  everyFieldQuoted,
+  parseCsvRecord,
+  parseCsvText,
+  splitBlocks,
+} from '../csvReader';
+
+/** One calendar entry, with its property values still escaped the way the file carries them. */
+export interface IcsEvent {
+  /** Every `NAME:VALUE` line of the entry; a repeated name keeps the last one. */
+  properties: Record<string, string>;
+  /** The same values with RFC 5545 text escaping undone, which is what a calendar app shows. */
+  values: Record<string, string>;
+}
+
+/** A parsed calendar: the calendar-level properties and the `VEVENT` entries in file order. */
+export interface IcsFile {
+  properties: Record<string, string>;
+  events: IcsEvent[];
+  /** The file's length in octets, which is what the 64 KiB ceiling is measured against. */
+  octets: number;
+}
+
+/** RFC 5545 folds a long property value with CRLF followed by one space; a parser unfolds first. */
+export function unfoldIcs(text: string): string[] {
+  return text.replace(/\r\n[^\S\r\n]/g, '').split(/\r?\n/);
+}
+
+/** The RFC 5545 text escapes, in lower case because `\N` means the same as `\n`. */
+const ICS_ESCAPES: Readonly<Record<string, string>> = { '\\': '\\', ';': ';', ',': ',', n: '\n' };
+
+/** Undo the RFC 5545 text escaping a property value carries. */
+export function unescapeIcs(value: string): string {
+  return value.replace(/\\(.)/g, (_matched, character: string) => ICS_ESCAPES[character.toLowerCase()] ?? character);
+}
+
+/** Parse a whole `.ics` file into its calendar properties and its `VEVENT` blocks. */
+export function parseIcs(text: string): IcsFile {
+  const { head, events: blocks } = splitCalendar(unfoldIcs(text));
+  const events = blocks.map((block) => {
+    const properties = propertyMap(block);
+    return { properties, values: valuesOf(properties) };
+  });
+  return { properties: propertyMap(head), events, octets: new TextEncoder().encode(text).length };
+}
+
+/** The `NAME:VALUE` lines of one region, with a repeated name keeping the last value. */
+function propertyMap(lines: readonly string[]): Record<string, string> {
+  const properties: Record<string, string> = {};
+  for (const line of lines) {
+    const separator = line.indexOf(':');
+    if (separator < 1) continue;
+    properties[line.slice(0, separator).split(';')[0].toUpperCase()] = line.slice(separator + 1);
+  }
+  return properties;
+}
+
+/**
+ * The calendar-level lines and each `BEGIN:VEVENT` … `END:VEVENT` region, in file order.
+ *
+ * A calendar app reads one entry at a time, and the entry — not the file — is what the
+ * UID identifies, so this split is the parser's most important decision.
+ */
+function splitCalendar(lines: readonly string[]): { head: string[]; events: string[][] } {
+  const head: string[] = [];
+  const events: string[][] = [];
+  let cursor = 0;
+  while (cursor < lines.length) {
+    if (lines[cursor] !== 'BEGIN:VEVENT') {
+      head.push(lines[cursor]);
+      cursor += 1;
+      continue;
+    }
+    const end = lines.indexOf('END:VEVENT', cursor);
+    if (end < 0) break;
+    events.push(lines.slice(cursor + 1, end));
+    cursor = end + 1;
+  }
+  return { head, events };
+}
+
+function valuesOf(properties: Record<string, string>): Record<string, string> {
+  const values: Record<string, string> = {};
+  for (const [name, value] of Object.entries(properties)) values[name] = unescapeIcs(value);
+  return values;
+}
+
+/** Parse a print sheet the way a browser renders it, so the suite can query its DOM. */
+export function parsePrintHtml(html: string): Document {
+  return new DOMParser().parseFromString(html, 'text/html');
+}
+
+/**
+ * The rows of a workbook, as a spreadsheet reads them.
+ *
+ * `xlsx` is loaded dynamically here for the same reason the writer loads it
+ * dynamically: a suite that never asks for a workbook should not pay for it, and the
+ * bundle check in `reportXlsx.test.ts` asserts the shipped code keeps that true.
+ * Cell values come back as display text, which is the form a user compares against a
+ * printed report.
+ */
+export async function parseWorkbookRows(bytes: ArrayBuffer): Promise<string[][]> {
+  const XLSX = await import('xlsx');
+  const workbook = XLSX.read(new Uint8Array(bytes), { type: 'array' });
+  const first = workbook.SheetNames[0];
+  if (first === undefined) return [];
+  const sheet = workbook.Sheets[first];
+  if (sheet === undefined) return [];
+  const rows = XLSX.utils.sheet_to_json<unknown[]>(sheet, { header: 1, raw: false, defval: '' });
+  return rows.map((row) => (Array.isArray(row) ? row.map((cell) => String(cell ?? '')) : []));
+}
