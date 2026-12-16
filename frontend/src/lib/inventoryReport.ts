@@ -17,13 +17,16 @@
  */
 
 import {
+  assertSameOrigin,
   columnLabel,
   compareText,
   qtyTotal,
   stableSortRows,
+  sumQty,
   type ReportColumn,
   type ReportEnvelope,
   type ReportRowData,
+  type ReportTableOf,
   type ReportTotal,
 } from './reportModel';
 import type { ReportHeader } from './reportModel';
@@ -127,17 +130,32 @@ export interface CustodyRow extends ReportRowData {
 
 /** The inventory and Council Needs report, with its per-Scout custody lines alongside. */
 export interface InventoryReportResult extends ReportEnvelope {
-  table: {
-    columns: readonly ReportColumn[];
-    rows: readonly InventoryProductRow[];
-    totals: readonly ReportTotal[];
-  };
-  custodyRows: readonly CustodyRow[];
+  table: ReportTableOf<InventoryProductRow>;
+  /** The per-Scout custody lines the With Scout aggregate is made of (RPT-04). */
+  custody: ReportTableOf<CustodyRow>;
+  /**
+   * Which of the two Council Needs figures this Unit asked to lead with (RPT-07).
+   *
+   * Both figures are always in the table; this names the one the screen prints
+   * first, so a Unit's stated preference reaches every renderer instead of being
+   * re-decided by each one.
+   */
+  councilNeedBasis: CouncilNeedBasis;
 }
+
+/** The per-Scout custody table's columns, so custody prints with the same kinds everywhere. */
+export const CUSTODY_COLUMNS: readonly ReportColumn[] = [
+  { key: 'productId', label: 'Product', kind: 'id' },
+  { key: 'productName', label: 'Product name', kind: 'text' },
+  { key: 'profileId', label: 'Scout', kind: 'id' },
+  { key: 'scoutName', label: 'Scout name', kind: 'text' },
+  { key: 'withScoutQty', label: 'With Scout', kind: 'qty' },
+];
 
 /** The inventory table's columns, shared by the screen and every writer. */
 export const INVENTORY_COLUMNS: readonly ReportColumn[] = [
   { key: 'productId', label: 'Product', kind: 'id' },
+  { key: 'productName', label: 'Product name', kind: 'text' },
   { key: 'kernelPhysicalQty', label: 'Kernel physical on hand', kind: 'qty' },
   { key: 'soldInPossessionQty', label: 'Sold product in our possession', kind: 'qty' },
   { key: 'sellableKernelQty', label: 'Sellable Kernel stock', kind: 'qty' },
@@ -192,6 +210,38 @@ export function orderLineDemand(line: OrderLineDemandFact): number {
 /** True when an obligation is still open; a closed row carries no open demand or reservation. */
 function isOpenObligation(row: WeOweQuantityFact): boolean {
   return row.status === 'OPEN';
+}
+
+/**
+ * What an obligation still owes, from what was ordered, fulfilled, and taken back.
+ *
+ * The row also answers with a server-side `remainingQty`, but the same read
+ * carries fulfillment rows at their own instant, so the report derives the
+ * remainder from the quantities it is counting — the arithmetic `weOweReport`
+ * uses, so the two reports cannot print two different remainders for one line.
+ */
+export function obligationRemaining(row: WeOweQuantityFact): number {
+  return Math.max(0, row.originalQty - row.fulfilledQty - row.cancelledQty);
+}
+
+/**
+ * Covered and uncovered We Owe over the open obligations of one product.
+ *
+ * Held stock cannot cover more than a line still owes, so coverage is capped at
+ * the remaining quantity exactly as `weOweReport.weOweCoverage` caps it, and
+ * `covered + uncovered` equals the remainder. Without the cap a stale row whose
+ * reservation exceeds its remainder reports more covered stock than exists, and
+ * `sellableKernelQty = kernelPhysical - covered` goes negative.
+ */
+export function weOweCoverageOf(openObligations: readonly WeOweQuantityFact[]): { coveredWeOweQty: number; uncoveredWeOweQty: number } {
+  let covered = 0;
+  let uncovered = 0;
+  for (const row of openObligations) {
+    const line = Math.min(Math.max(0, row.reservedQty), obligationRemaining(row));
+    covered += line;
+    uncovered += obligationRemaining(row) - line;
+  }
+  return { coveredWeOweQty: covered, uncoveredWeOweQty: uncovered };
 }
 
 /** One product's raw rows, gathered from every read the report consumes. */
@@ -270,27 +320,26 @@ function productIdsOf(input: InventoryReportInput): string[] {
  */
 function productQuantities(facts: ProductFacts) {
   const openObligations = facts.obligations.filter(isOpenObligation);
-  const kernelPhysicalQty = sum(facts.balances.map((row) => row.kernelPhysicalQty));
-  const coveredWeOweQty = sum(openObligations.map((row) => Math.max(0, row.reservedQty)));
-  const uncoveredWeOweQty = sum(openObligations.map((row) => Math.max(0, row.remainingQty - row.reservedQty)));
-  const sellableKernelQty = kernelPhysicalQty - coveredWeOweQty;
-  const assignedOpenQty = sum(facts.allocations.map(openAllocationQuantity));
-  const withScoutQty = sum(facts.custody.map((row) => row.withScoutQty));
-  const orderDemandQty = sum(facts.orderLines.map(orderLineDemand));
+  const kernelPhysicalQty = sumQty(facts.balances.map((row) => row.kernelPhysicalQty));
+  const coverage = weOweCoverageOf(openObligations);
+  const sellableKernelQty = kernelPhysicalQty - coverage.coveredWeOweQty;
+  const assignedOpenQty = sumQty(facts.allocations.map(openAllocationQuantity));
+  const withScoutQty = sumQty(facts.custody.map((row) => row.withScoutQty));
+  const orderDemandQty = sumQty(facts.orderLines.map(orderLineDemand));
   return {
     kernelPhysicalQty,
-    soldInPossessionQty: coveredWeOweQty,
+    soldInPossessionQty: coverage.coveredWeOweQty,
     sellableKernelQty,
     assignedOpenQty,
     unassignedKernelQty: Math.max(0, sellableKernelQty - assignedOpenQty),
     assignmentOverageQty: Math.max(0, assignedOpenQty - sellableKernelQty),
     withScoutQty,
     totalUnitOwnedUndeliveredQty: kernelPhysicalQty + withScoutQty,
-    coveredWeOweQty,
-    uncoveredWeOweQty,
-    councilOnOrderQty: sum(facts.balances.map((row) => row.councilOnOrderQty)),
+    coveredWeOweQty: coverage.coveredWeOweQty,
+    uncoveredWeOweQty: coverage.uncoveredWeOweQty,
+    councilOnOrderQty: sumQty(facts.balances.map((row) => row.councilOnOrderQty)),
     orderDemandQty,
-    actualDemandQty: orderDemandQty + uncoveredWeOweQty,
+    actualDemandQty: orderDemandQty + coverage.uncoveredWeOweQty,
   };
 }
 
@@ -338,21 +387,50 @@ function compareCustody(a: CustodyRow, b: CustodyRow): number {
   return compareText(a.productName, b.productName) || compareText(a.scoutName, b.scoutName) || compareText(a.profileId, b.profileId);
 }
 
+/** Every read the report consumes, so one scope check can walk each of them. */
+function scopeCheckedRows(input: InventoryReportInput): { subject: string; rows: readonly { unitCampaignId: string; productId: string }[] }[] {
+  return [
+    { subject: 'Inventory balance', rows: input.balances },
+    { subject: 'Custody balance', rows: input.custody },
+    { subject: 'Event allocation', rows: input.allocations },
+    { subject: 'We Owe obligation', rows: input.obligations },
+    { subject: 'Order line', rows: input.orderLines },
+  ];
+}
+
+/**
+ * Refuse a row naming another Unit Campaign.
+ *
+ * The header stamps one Unit Campaign and every figure in the table is a sum over
+ * the rows it counted, so a row from another Unit is silently summed into this
+ * Unit's product row. That is the one error an inventory report cannot show.
+ */
+function assertRowsInScope(input: InventoryReportInput): void {
+  for (const group of scopeCheckedRows(input)) {
+    for (const row of group.rows) {
+      assertSameOrigin(row.unitCampaignId, input.unitCampaignId, `${group.subject} ${row.productId}`);
+    }
+  }
+}
+
 /** Assemble the product-level inventory report and the per-Scout custody rows. */
 export function assembleInventoryReport(
   input: InventoryReportInput,
   header: Omit<ReportHeader, 'report' | 'scope'>,
 ): InventoryReportResult {
+  assertRowsInScope(input);
   const groups = groupFacts(input);
   const rows = productIdsOf(input).map((productId) => productRow(productId, factsFor(groups, productId), input));
   const sortedRows = stableSortRows(rows, compareProducts);
+  const custody = stableSortRows(custodyRowsOf(input), compareCustody);
   return {
     header: { ...header, report: 'inventory', scope: { unitCampaignId: input.unitCampaignId } },
     table: { columns: INVENTORY_COLUMNS, rows: sortedRows, totals: inventoryTotals(sortedRows) },
-    custodyRows: stableSortRows(custodyRowsOf(input), compareCustody),
+    custody: {
+      columns: CUSTODY_COLUMNS,
+      rows: custody,
+      totals: [qtyTotal(custody, 'withScoutQty', columnLabel(CUSTODY_COLUMNS, 'withScoutQty'))],
+    },
+    councilNeedBasis: input.primaryBasis ?? 'PHYSICAL_STOCK',
   };
-}
-
-function sum(values: readonly number[]): number {
-  return values.reduce((total, value) => total + value, 0);
 }

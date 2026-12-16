@@ -21,14 +21,17 @@
  */
 
 import {
+  assertSameOrigin,
   centsTotal,
   columnLabel,
   compareText,
   qtyTotal,
   stableSortRows,
+  sumQty,
   type ReportColumn,
   type ReportEnvelope,
   type ReportRowData,
+  type ReportTableOf,
   type ReportTotal,
 } from './reportModel';
 import type { ReportHeader } from './reportModel';
@@ -99,13 +102,32 @@ export interface WeOweRow extends ReportRowData {
 
 /** The We Owe report: its lines plus the per-product roll-up the inventory screen cites. */
 export interface WeOweReportResult extends ReportEnvelope {
-  table: {
-    columns: readonly ReportColumn[];
-    rows: readonly WeOweRow[];
-    totals: readonly ReportTotal[];
-  };
-  productTotals: readonly ReportRowData[];
+  table: ReportTableOf<WeOweRow>;
+  /** What open lines still need, per product, as its own columned table. */
+  productTotals: ReportTableOf<WeOweProductRow>;
 }
+
+/** One product's roll-up of what its open lines still owe. */
+export interface WeOweProductRow extends ReportRowData {
+  productId: string;
+  productName: string;
+  openLineCount: number;
+  remainingQty: number;
+  coveredQty: number;
+  uncoveredQty: number;
+  valueCents: number;
+}
+
+/** The per-product roll-up's columns, so the roll-up prints through the same contract as the lines. */
+export const WE_OWE_PRODUCT_COLUMNS: readonly ReportColumn[] = [
+  { key: 'productId', label: 'Product', kind: 'id' },
+  { key: 'productName', label: 'Product name', kind: 'text' },
+  { key: 'openLineCount', label: 'Open lines', kind: 'qty' },
+  { key: 'remainingQty', label: 'Still owed', kind: 'qty' },
+  { key: 'coveredQty', label: 'Covered', kind: 'qty' },
+  { key: 'uncoveredQty', label: 'Uncovered', kind: 'qty' },
+  { key: 'valueCents', label: 'Value of what is owed', kind: 'cents' },
+];
 
 /** The We Owe table's columns, shared by the screen and every writer. */
 export const WE_OWE_COLUMNS: readonly ReportColumn[] = [
@@ -231,23 +253,42 @@ function compareRows(a: WeOweRow, b: WeOweRow): number {
   );
 }
 
-/** Per product: what open lines still need, kept apart by source of coverage. */
-function productTotalsOf(rows: readonly WeOweRow[]): ReportRowData[] {
+/**
+ * Per product: what the open lines still need.
+ *
+ * The roll-up says "still owed", so it counts open lines only. A closed line's
+ * quantities are zero but its `valueCentsSnapshot` is the whole sale line priced
+ * at the snapshot, so including closed rows would inflate what a Unit still owes
+ * a buyer to the full price of a line it already delivered.
+ */
+function productTotalsTable(rows: readonly WeOweRow[]): ReportTableOf<WeOweProductRow> {
   const byProduct = new Map<string, WeOweRow[]>();
   for (const row of rows) {
     const list = byProduct.get(row.productId) ?? [];
     list.push(row);
     byProduct.set(row.productId, list);
   }
-  return [...byProduct.entries()].map(([productId, productRows]) => ({
-    productId,
-    productName: productRows[0].productName,
-    openLineCount: productRows.filter((row) => row.status === 'OPEN').length,
-    remainingQty: sum(productRows.map((row) => row.remainingQty)),
-    coveredQty: sum(productRows.map((row) => row.coveredQty)),
-    uncoveredQty: sum(productRows.map((row) => row.uncoveredQty)),
-    valueCents: sum(productRows.map((row) => row.valueCents)),
-  }));
+  const tableRows = [...byProduct.entries()].map(([productId, productRows]) => {
+    const open = productRows.filter((row) => row.status === 'OPEN');
+    return {
+      productId,
+      productName: productRows[0].productName,
+      openLineCount: open.length,
+      remainingQty: sumQty(open.map((row) => row.remainingQty)),
+      coveredQty: sumQty(open.map((row) => row.coveredQty)),
+      uncoveredQty: sumQty(open.map((row) => row.uncoveredQty)),
+      valueCents: sumQty(open.map((row) => row.valueCents)),
+    };
+  });
+  const sorted = stableSortRows(tableRows, (a, b) => compareText(a.productName, b.productName) || compareText(a.productId, b.productId));
+  return {
+    columns: WE_OWE_PRODUCT_COLUMNS,
+    rows: sorted,
+    totals: [
+      ...['openLineCount', 'remainingQty', 'coveredQty', 'uncoveredQty'].map((key) => qtyTotal(sorted, key, columnLabel(WE_OWE_PRODUCT_COLUMNS, key))),
+      centsTotal(sorted, 'valueCents', columnLabel(WE_OWE_PRODUCT_COLUMNS, 'valueCents')),
+    ],
+  };
 }
 
 function weOweTotals(rows: readonly WeOweRow[]): ReportTotal[] {
@@ -263,6 +304,9 @@ export function assembleWeOweReport(
   input: WeOweReportInput,
   header: Omit<ReportHeader, 'report' | 'scope'>,
 ): WeOweReportResult {
+  for (const fact of input.obligations) {
+    assertSameOrigin(fact.unitCampaignId, input.unitCampaignId, `We Owe line ${fact.weOweId}`);
+  }
   const bySource = fulfillmentsBySource(input.fulfillments);
   const rows = stableSortRows(
     input.obligations.map((fact) => weOweRow(fact, bySource)).filter((row) => matchesFilter(row, input.filter)),
@@ -271,10 +315,6 @@ export function assembleWeOweReport(
   return {
     header: { ...header, report: 'we-owe', scope: { unitCampaignId: input.unitCampaignId } },
     table: { columns: WE_OWE_COLUMNS, rows, totals: weOweTotals(rows) },
-    productTotals: productTotalsOf(rows),
+    productTotals: productTotalsTable(rows),
   };
-}
-
-function sum(values: readonly number[]): number {
-  return values.reduce((total, value) => total + value, 0);
 }

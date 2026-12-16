@@ -7,10 +7,13 @@
  */
 
 import { describe, it, expect } from 'vitest';
+import { ReportScopeError } from './reportModel';
 import {
   assembleInventoryReport,
   councilNeeds,
+  CUSTODY_COLUMNS,
   openAllocationQuantity,
+  obligationRemaining,
   type InventoryReportInput,
 } from './inventoryReport';
 
@@ -206,7 +209,7 @@ describe('empty demand, negative clamp, and custody/on-order separation (§7.2.2
     );
     expect(report.table.rows).toEqual([]);
     expect(report.table.totals.find((total) => total.key === 'physicalStockNeed')?.value).toBe(0);
-    expect(report.custodyRows).toEqual([]);
+    expect(report.custody.rows).toEqual([]);
   });
 
   it('clamps both needs at zero rather than reporting a negative need', () => {
@@ -309,8 +312,8 @@ describe('source reconciliation (§7.2.2)', () => {
     const row = report.table.rows[0];
 
     // With Scout aggregate equals the per-Scout custody rows.
-    const custodySum = report.custodyRows.reduce((total, entry) => total + entry.withScoutQty, 0);
-    expect(report.custodyRows.map((entry) => entry.scoutName)).toEqual(['Avery', 'Blake']);
+    const custodySum = report.custody.rows.reduce((total, entry) => total + Number(entry.withScoutQty), 0);
+    expect(report.custody.rows.map((entry) => entry.scoutName)).toEqual(['Avery', 'Blake']);
     expect(row.withScoutQty).toBe(10);
     expect(custodySum).toBe(row.withScoutQty);
     expect(row.totalUnitOwnedUndeliveredQty).toBe(26);
@@ -332,5 +335,59 @@ describe('source reconciliation (§7.2.2)', () => {
     const totalFor = (key: string) => report.table.totals.find((total) => total.key === key)?.value;
     expect(totalFor('physicalStockNeed')).toBe(row.physicalStockNeed);
     expect(totalFor('afterAssignmentsNeed')).toBe(row.afterAssignmentsNeed);
+  });
+});
+
+describe('stale quantities, row scope, and the tables a screen prints (review round 2)', () => {
+  it('caps coverage at what the line still owes, so sellable stock never goes negative', () => {
+    // A stale row answers a reservation of 9 against a line that owes 1. Uncapped,
+    // covered exceeds the remainder, covered+uncovered stops equalling it, and
+    // sellable = physical - covered goes negative, inflating the Council need.
+    const report = assembleInventoryReport(
+      baseInput({
+        obligations: [
+          { unitCampaignId: 'uc-1', productId: 'p-1', status: 'OPEN', originalQty: 4, fulfilledQty: 3, cancelledQty: 0, reservedQty: 9, remainingQty: 4 },
+        ],
+      }),
+      HEADER,
+    );
+    const row = report.table.rows[0];
+    expect(row.coveredWeOweQty).toBe(1);
+    expect(row.uncoveredWeOweQty).toBe(0);
+    expect(row.sellableKernelQty).toBe(15);
+    expect(row.coveredWeOweQty + row.uncoveredWeOweQty).toBe(1);
+  });
+
+  it('derives the remainder from ordered, fulfilled and cancelled, as weOweReport does', () => {
+    const row = { unitCampaignId: 'uc-1', productId: 'p-1', status: 'OPEN' as const, originalQty: 10, fulfilledQty: 4, cancelledQty: 3, reservedQty: 0, remainingQty: 10 };
+    expect(obligationRemaining(row)).toBe(3);
+    const report = assembleInventoryReport(baseInput({ obligations: [row] }), HEADER);
+    expect(report.table.rows[0].uncoveredWeOweQty).toBe(3);
+  });
+
+  it('refuses a row that belongs to another Unit Campaign', () => {
+    const foreign = { unitCampaignId: 'uc-2', productId: 'p-1', profileId: 'sc-9', withScoutQty: 7 };
+    expect(() => assembleInventoryReport(baseInput({ custody: [foreign] }), HEADER)).toThrow(ReportScopeError);
+    expect(() => assembleInventoryReport(baseInput({ custody: [foreign] }), HEADER)).toThrow(/Custody balance p-1 belongs to Unit Campaign uc-2, not uc-1/);
+    const foreignOrder = { unitCampaignId: 'uc-2', productId: 'p-1', quantity: 5, fulfilledQuantity: 0 };
+    expect(() => assembleInventoryReport(baseInput({ orderLines: [foreignOrder] }), HEADER)).toThrow(/Order line p-1 belongs to Unit Campaign uc-2/);
+  });
+
+  it('prints custody through the same table contract as the product rows', () => {
+    const report = assembleInventoryReport(baseInput(), HEADER);
+    expect(report.custody.columns).toBe(CUSTODY_COLUMNS);
+    expect(report.custody.rows.map((row) => [row.productName, row.scoutName, row.withScoutQty])).toEqual([
+      ['Caramel', 'Avery', 4],
+      ['Caramel', 'Blake', 6],
+    ]);
+    expect(report.custody.totals.map((total) => [total.key, total.value])).toEqual([['withScoutQty', 10]]);
+  });
+
+  it('shows the product name it sorted by, and names the Council need this Unit leads with', () => {
+    const report = assembleInventoryReport(baseInput({ primaryBasis: 'AFTER_ASSIGNMENTS' }), HEADER);
+    expect(report.table.columns.filter((column) => column.key === 'productName').map((column) => column.kind)).toEqual(['text']);
+    expect(report.table.rows[0]?.productName).toBe('Caramel');
+    expect(report.councilNeedBasis).toBe('AFTER_ASSIGNMENTS');
+    expect(assembleInventoryReport(baseInput(), HEADER).councilNeedBasis).toBe('PHYSICAL_STOCK');
   });
 });

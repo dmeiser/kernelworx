@@ -19,7 +19,11 @@
  *   one total object and one cell formatter behind all four;
  * - filtering and stable sorting are the only operations on a row set the model
  *   offers, so the order a report prints is the order its rows were found in,
- *   with ties broken by the identity the caller names.
+ *   with ties broken by the identity the caller names;
+ * - a row is refused when it names an origin other than the scope the report
+ *   answers for, and the fold-and-count of a duplicated read is one shared
+ *   operation rather than one per assembler, because two assemblers that fold
+ *   differently print two totals from one dataset.
  *
  * Assemblers (§7.2.2–§7.2.6) are pure functions from validated raw facts to this
  * shape. Nothing here fetches, prints, or downloads: the writers (§7.3) and the
@@ -82,6 +86,17 @@ export interface ReportTable {
   totals: readonly ReportTotal[];
 }
 
+/**
+ * A table whose rows are one assembler's own row type.
+ *
+ * The contract a writer reads is `ReportTable`; an assembler still names the row it
+ * computed, so a caller reading a figure off its own result reads a number rather
+ * than a cell value it would have to narrow again.
+ */
+export interface ReportTableOf<R extends ReportRowData> extends Omit<ReportTable, 'rows'> {
+  rows: readonly R[];
+}
+
 /** One assembled report: its header over its table. The only shape a writer reads. */
 export interface ReportEnvelope {
   header: ReportHeader;
@@ -107,6 +122,83 @@ export function sumCents(values: readonly number[], label: string): number {
   let total = 0;
   for (const value of values) total += assertWholeCents(value, label);
   return total;
+}
+
+/** The sum of quantity figures. Quantities are counted, not money, so no cent check applies. */
+export function sumQty(values: readonly number[]): number {
+  return values.reduce((total, value) => total + value, 0);
+}
+
+/**
+ * A row that does not belong to the report answering for it.
+ *
+ * Every raw fact carries the origin it was taken under — its Unit Campaign, its
+ * event, the finalization version that froze it — and a report stamps one scope on
+ * its header. A row naming any other origin is not this report's row: summing it
+ * would move money or stock between two Units, or print one version's rows beside
+ * another version's.
+ */
+export class ReportScopeError extends Error {
+  readonly subject: string;
+  constructor(subject: string, message: string) {
+    super(message);
+    this.name = 'ReportScopeError';
+    this.subject = subject;
+  }
+}
+
+/** The refusal a row deserves for naming another origin, or `null` when it names this one. */
+export function scopeMismatchMessage(actual: string | null | undefined, expected: string, subject: string, origin = 'Unit Campaign'): string | null {
+  if (actual === null || actual === undefined) {
+    return `${subject} names no originating ${origin}, so this report may not claim it.`;
+  }
+  if (actual !== expected) {
+    return `${subject} belongs to ${origin} ${actual}, not ${expected}.`;
+  }
+  return null;
+}
+
+/** Refuse a row whose own origin is not the scope this report answers for. */
+export function assertSameOrigin(actual: string | null | undefined, expected: string, subject: string, origin = 'Unit Campaign'): void {
+  const message = scopeMismatchMessage(actual, expected, subject, origin);
+  if (message !== null) throw new ReportScopeError(subject, message);
+}
+
+/** What one pass of identity deduplication removed and what it could not judge. */
+export interface DeduplicationResult<T> {
+  unique: { row: T; key: string }[];
+  duplicates: number;
+  unidentified: number;
+}
+
+/**
+ * Fold the rows a second read answered again, and count what happened.
+ *
+ * A row folds only when `foldable` says it carries a stable identity of its own:
+ * a row written before stable ids names no identity, and folding two real rows
+ * that happen to look alike is as damaging as counting one row twice. Rows that
+ * cannot be judged are passed through and counted, so the report says how many of
+ * its figures rest on an identity it could not check.
+ */
+export function dedupeByKey<T>(rows: readonly { row: T; key: string }[], foldable: (row: T) => boolean): DeduplicationResult<T> {
+  const seen = new Set<string>();
+  const unique: { row: T; key: string }[] = [];
+  let duplicates = 0;
+  let unidentified = 0;
+  for (const entry of rows) {
+    if (!foldable(entry.row)) {
+      unidentified += 1;
+      unique.push(entry);
+      continue;
+    }
+    if (seen.has(entry.key)) {
+      duplicates += 1;
+      continue;
+    }
+    seen.add(entry.key);
+    unique.push(entry);
+  }
+  return { unique, duplicates, unidentified };
 }
 
 /** One cell as text: the screen, the printed page, and the CSV row all show this. */

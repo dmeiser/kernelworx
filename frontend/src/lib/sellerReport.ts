@@ -27,7 +27,9 @@ import {
   centsTotal,
   columnLabel,
   compareText,
+  dedupeByKey,
   qtyTotal,
+  scopeMismatchMessage,
   stableSortRows,
   type ReportColumn,
   type ReportHeader,
@@ -167,6 +169,16 @@ export class SellerScopeError extends Error {
   }
 }
 
+/** A row the seller report cannot state an answer for: one identity, two answers. */
+export class SellerDatasetError extends Error {
+  readonly subject: string;
+  constructor(subject: string, message: string) {
+    super(message);
+    this.name = 'SellerDatasetError';
+    this.subject = subject;
+  }
+}
+
 export const SELLER_COLUMNS: readonly ReportColumn[] = [
   { key: 'profileId', label: 'Scout', kind: 'id' },
   { key: 'scoutName', label: 'Scout name', kind: 'text' },
@@ -216,12 +228,8 @@ function hasStableIdentity(line: SellerOrderLineFact): boolean {
 
 /** True when a row's own origin is the Unit Campaign this report answers for. */
 function assertOrigin(unitCampaignId: string | null | undefined, expected: string, subject: string): void {
-  if (unitCampaignId === null || unitCampaignId === undefined) {
-    throw new SellerScopeError(subject, `${subject} names no originating Unit Campaign, so no seller may be credited with it.`);
-  }
-  if (unitCampaignId !== expected) {
-    throw new SellerScopeError(subject, `${subject} belongs to Unit Campaign ${unitCampaignId}, not ${expected}.`);
-  }
+  const message = scopeMismatchMessage(unitCampaignId, expected, subject);
+  if (message !== null) throw new SellerScopeError(subject, message);
 }
 
 /** The roster identity a fact belongs to. */
@@ -286,25 +294,29 @@ function keyOrderLines(lines: readonly SellerOrderLineFact[]): { row: SellerOrde
   });
 }
 
-function dedupe<T>(rows: readonly { row: T; key: string }[], foldable: (row: T) => boolean): { unique: { row: T; key: string }[]; duplicates: number; unidentified: number } {
-  const seen = new Set<string>();
-  const unique: { row: T; key: string }[] = [];
-  let duplicates = 0;
-  let unidentified = 0;
-  for (const entry of rows) {
-    if (!foldable(entry.row)) {
-      unidentified += 1;
-      unique.push(entry);
-      continue;
+/**
+ * Refuse a credit read that crossed a write.
+ *
+ * One `allocationId` is one allocation, so a second read of it is the same answer
+ * and folds. The same id answered twice with two states — `APPROVED` from before
+ * a reopen, `SUSPENDED` from after it — is not a duplicate: it is two pictures of
+ * one allocation, and folding them keeps whichever row arrived first and moves the
+ * seller's total with the read order. The report refuses and says so.
+ */
+function assertOneCreditAnswer(credits: readonly SellerCreditFact[]): void {
+  const answers = new Map<string, SellerCreditFact>();
+  for (const credit of credits) {
+    const seen = answers.get(credit.allocationId);
+    if (seen === undefined) answers.set(credit.allocationId, credit);
+    else if (!sameAnswer(seen, credit)) {
+      throw new SellerDatasetError(credit.allocationId, `Allocation ${credit.allocationId} answered ${seen.status} at version ${String(seen.versionNumber)} and ${credit.status} at version ${String(credit.versionNumber)}; one allocation owes one answer, and a seller's total cannot depend on which read arrived first.`);
     }
-    if (seen.has(entry.key)) {
-      duplicates += 1;
-      continue;
-    }
-    seen.add(entry.key);
-    unique.push(entry);
   }
-  return { unique, duplicates, unidentified };
+}
+
+/** Two rows for one allocation id agree when they state the same thing about it. */
+function sameAnswer(a: SellerCreditFact, b: SellerCreditFact): boolean {
+  return a.status === b.status && a.finalizationId === b.finalizationId && a.versionNumber === b.versionNumber && a.amountCents === b.amountCents;
 }
 
 function sellerRows(
@@ -414,9 +426,10 @@ export function assembleSellerReport(input: SellerReportInput, header: Omit<Repo
   for (const share of input.pendingAllocations) assertOrigin(share.unitCampaignId, input.unitCampaignId, `Pending share ${share.showAndSellId}`);
 
   const keyed = keyOrderLines(input.orderLines);
-  const lines = dedupe(keyed, hasStableIdentity);
-  const credits = dedupe(input.creditRows.map((row) => ({ row, key: `credit:${row.allocationId}` })), () => true);
-  const pending = dedupe(input.pendingAllocations.map((row) => ({ row, key: `pending:${row.showAndSellId}:${row.profileId}:${row.campaignId}` })), () => true);
+  assertOneCreditAnswer(input.creditRows);
+  const lines = dedupeByKey(keyed, hasStableIdentity);
+  const credits = dedupeByKey(input.creditRows.map((row) => ({ row, key: `credit:${row.allocationId}` })), () => true);
+  const pending = dedupeByKey(input.pendingAllocations.map((row) => ({ row, key: `pending:${row.showAndSellId}:${row.profileId}:${row.campaignId}` })), () => true);
   const roster = rosterMap(input.roster, input.unitCampaignId);
 
   const sellers = stableSortRows(sellerRows(lines.unique, credits.unique.map((entry) => entry.row), pending.unique.map((entry) => entry.row), roster), compareSellers);

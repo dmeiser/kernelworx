@@ -39,8 +39,10 @@ import {
   columnLabel,
   compareNumber,
   compareText,
+  dedupeByKey,
   qtyTotal,
   stableSortRows,
+  type ReportCellValue,
   type ReportColumn,
   type ReportHeader,
   type ReportRowData,
@@ -357,9 +359,26 @@ function unnamed(value?: string | null): boolean {
   return value === null || value === undefined;
 }
 
-/** True while a grant stands: a revocation at or before the report instant ended it. */
-function inForce(grant: ScoutScopeGrant, asOf: string): boolean {
-  return grant.revokedAt === null || grant.revokedAt === undefined || grant.revokedAt > asOf;
+/**
+ * True while a grant stands: a revocation at or before the report instant ended it.
+ *
+ * The two instants are compared as instants, never as strings. An AWSDateTime may
+ * arrive with a non-`Z` offset or a different fractional-second precision, and a
+ * string compare then puts a revocation after an instant that came later — which
+ * would let a revoked grant keep authorizing reads. An instant neither side can
+ * read is refused, because "still in force" is not the safe default for access.
+ */
+function inForce(grant: ScoutScopeGrant, asOf: number): boolean {
+  if (grant.revokedAt === null || grant.revokedAt === undefined) return true;
+  const revokedAt = instantOf(grant.revokedAt, `A revocation at ${String(grant.revokedAt)}`);
+  return revokedAt > asOf;
+}
+
+/** One report instant as milliseconds, or a refusal naming it. */
+function instantOf(value: string, label: string): number {
+  const parsed = Date.parse(value);
+  if (Number.isNaN(parsed)) throw new ScoutDatasetError(label, `${label} is not an instant this report can read, so no grant can be judged from it.`);
+  return parsed;
 }
 
 function assertGrantShape(grant: ScoutScopeGrant): void {
@@ -368,7 +387,7 @@ function assertGrantShape(grant: ScoutScopeGrant): void {
   throw new ScoutAccessError(scopeKey(grant.campaignId, null), `A Unit Admin grant for Scout Campaign ${grant.campaignId} names no Unit Campaign, which would be a window onto every Unit at once.`);
 }
 
-function liveGrants(grants: readonly ScoutScopeGrant[], asOf: string): ScoutScopeGrant[] {
+function liveGrants(grants: readonly ScoutScopeGrant[], asOf: number): ScoutScopeGrant[] {
   for (const grant of grants) assertGrantShape(grant);
   return grants.filter((grant) => inForce(grant, asOf));
 }
@@ -427,27 +446,6 @@ function requestedScopes(input: ScoutReportInput, grants: readonly ScoutScopeGra
   return named;
 }
 
-function dedupe<T>(rows: readonly { row: T; key: string }[], foldable: (row: T) => boolean): { unique: { row: T; key: string }[]; duplicates: number; unidentified: number } {
-  const seen = new Set<string>();
-  const unique: { row: T; key: string }[] = [];
-  let duplicates = 0;
-  let unidentified = 0;
-  for (const entry of rows) {
-    if (!foldable(entry.row)) {
-      unidentified += 1;
-      unique.push(entry);
-      continue;
-    }
-    if (seen.has(entry.key)) {
-      duplicates += 1;
-      continue;
-    }
-    seen.add(entry.key);
-    unique.push(entry);
-  }
-  return { unique, duplicates, unidentified };
-}
-
 function keyLines(lines: readonly ScoutOrderLineFact[]): { row: ScoutOrderLineFact; key: string }[] {
   const occurrences = new Map<string, number>();
   return lines.map((line) => {
@@ -480,13 +478,38 @@ function assertOnePendingVersion(pending: readonly ScoutPendingFact[]): void {
   }
 }
 
-/** The events this Scout already has approved credit for, in their own scope. */
+/**
+ * The events whose pending picture an approval retired.
+ *
+ * Approving a version retires that event's pending rows. But the credit read and
+ * the pending read are separate calls, so a stale read can answer an APPROVED row
+ * for version 1 beside the SUSPENDED row a reopen wrote at version 2. Retiring on
+ * "any approved row for this event" would then delete the reopened event's pending
+ * share and lose the reopen — the very thing this module says it must not do. The
+ * newest word on the event decides: an approval retires pending only while no
+ * later-version row has taken it back.
+ */
 function approvedEvents(credits: readonly ScoutCreditFact[]): Set<string> {
-  const keys = new Set<string>();
-  for (const credit of credits) {
-    if (credit.creditState === 'APPROVED') keys.add(eventKeyOf(credit));
+  const newest = new Map<string, number>();
+  const approvedAt = new Map<string, number>();
+  for (const credit of credits) noteCreditVersion(credit, newest, approvedAt);
+  return stillApprovedKeys(newest, approvedAt);
+}
+
+/** Record which version last spoke for this event, and which version approved it. */
+function noteCreditVersion(credit: ScoutCreditFact, newest: Map<string, number>, approvedAt: Map<string, number>): void {
+  const key = eventKeyOf(credit);
+  newest.set(key, Math.max(newest.get(key) ?? 0, credit.eventVersion));
+  if (credit.creditState === 'APPROVED') approvedAt.set(key, Math.max(approvedAt.get(key) ?? 0, credit.eventVersion));
+}
+
+/** An approval stands only where it is also the newest word on the event. */
+function stillApprovedKeys(newest: ReadonlyMap<string, number>, approvedAt: ReadonlyMap<string, number>): Set<string> {
+  const retired = new Set<string>();
+  for (const [key, version] of approvedAt) {
+    if (version === newest.get(key)) retired.add(key);
   }
-  return keys;
+  return retired;
 }
 
 /**
@@ -518,8 +541,17 @@ function groupLabel(group: GroupKey): string {
   return `${group.profileId}@${scopeKey(group.campaignId, group.unitCampaignId)}`;
 }
 
+/**
+ * The roster rows that speak for this group.
+ *
+ * An unattributed group names no Unit Campaign, and rows are kept in that group
+ * precisely so no Unit is guessed for them. Matching on Scout and Campaign alone
+ * would borrow a name, a state, and a membership from whichever Unit happened to
+ * join last, so an unattributed group gets no roster row and prints `UNKNOWN`.
+ */
 function rosterFor(roster: readonly RosterFact[], group: GroupKey): RosterFact[] {
-  return roster.filter((row) => row.profileId === group.profileId && row.campaignId === group.campaignId && (group.unitCampaignId === null || row.unitCampaignId === group.unitCampaignId));
+  if (group.unitCampaignId === null) return [];
+  return roster.filter((row) => row.profileId === group.profileId && row.campaignId === group.campaignId && row.unitCampaignId === group.unitCampaignId);
 }
 
 function nameAt(roster: readonly RosterFact[], group: GroupKey, fallback: string, pick: (row: RosterFact) => string): string {
@@ -665,7 +697,7 @@ function centsColumns(columns: readonly ReportColumn[], rows: readonly ReportRow
  * null-and-null comparison never happens, and a comparator with an arm for it is a
  * branch no input can prove.
  */
-function compareUnits(a: string | null, b: string | null): number {
+function compareUnits(a: ReportCellValue, b: ReportCellValue): number {
   return compareText(a ?? UNATTRIBUTED_LAST, b ?? UNATTRIBUTED_LAST);
 }
 
@@ -749,23 +781,23 @@ function authorizeAll(input: ScoutReportInput, grants: readonly ScoutScopeGrant[
  * reader to work it out.
  */
 export function assembleScoutReport(input: ScoutReportInput, header: Omit<ReportHeader, 'report' | 'scope' | 'finalizationId'>): ScoutReportResult {
-  const asOf = header.generatedAt;
+  const asOf = instantOf(header.generatedAt, `The report instant ${header.generatedAt}`);
   const grants = liveGrants(input.grants, asOf);
   const scopes = requestedScopes(input, grants);
 
   authorizeAll(input, grants, scopes);
   assertOnePendingVersion(input.pendingAllocations);
 
-  const keyed = dedupe(keyLines(input.orderLines), hasStableIdentity);
-  const credits = dedupe(input.creditRows.map((row) => ({ row, key: scoutCreditKey(row) })), () => true);
-  const pending = dedupe(input.pendingAllocations.map((row) => ({ row, key: scoutPendingKey(row) })), () => true);
+  const keyed = dedupeByKey(keyLines(input.orderLines), hasStableIdentity);
+  const credits = dedupeByKey(input.creditRows.map((row) => ({ row, key: scoutCreditKey(row) })), () => true);
+  const pending = dedupeByKey(input.pendingAllocations.map((row) => ({ row, key: scoutPendingKey(row) })), () => true);
   const retained = retireStalePending(credits.unique.map((entry) => entry.row), pending.unique);
 
   const scouts = stableSortRows(scoutRows(keyed.unique.map((entry) => entry.row), credits.unique.map((entry) => entry.row), retained.live.map((entry) => entry.row), input.custody, input.roster), compareGroups);
   const lines = stableSortRows(lineRows(keyed.unique), (a, b) => compareText(String(a.orderDate), String(b.orderDate)) || compareText(String(a.orderId), String(b.orderId)) || compareText(String(a.productName), String(b.productName)));
   const credit = stableSortRows(creditRows(credits.unique.map((entry) => entry.row)), (a, b) => compareText(String(a.showAndSellId), String(b.showAndSellId)) || compareNumber(Number(a.eventVersion), Number(b.eventVersion)));
-  const pendingSorted = stableSortRows(pendingRows(retained.live), (a, b) => compareText(String(a.showAndSellId), String(b.showAndSellId)) || compareText(String(a.campaignId), String(b.campaignId)) || compareText(String(a.unitCampaignId), String(b.unitCampaignId)));
-  const custody = stableSortRows(custodyRows(input.custody), (a, b) => compareText(String(a.campaignId), String(b.campaignId)) || compareText(String(a.unitCampaignId), String(b.unitCampaignId)) || compareText(String(a.productId), String(b.productId)));
+  const pendingSorted = stableSortRows(pendingRows(retained.live), (a, b) => compareText(String(a.showAndSellId), String(b.showAndSellId)) || compareText(String(a.campaignId), String(b.campaignId)) || compareUnits(a.unitCampaignId, b.unitCampaignId));
+  const custody = stableSortRows(custodyRows(input.custody), (a, b) => compareText(String(a.campaignId), String(b.campaignId)) || compareUnits(a.unitCampaignId, b.unitCampaignId) || compareText(String(a.productId), String(b.productId)));
 
   const scoutTable: ReportTable = { columns: SCOUT_COLUMNS, rows: scouts, totals: [...centsColumns(SCOUT_COLUMNS, scouts, SCOUT_CENTS_KEYS), qtyTotal(scouts, 'orderLineCount', columnLabel(SCOUT_COLUMNS, 'orderLineCount'))] };
   const lineTable: ReportTable = { columns: SCOUT_LINE_COLUMNS, rows: lines, totals: [centsTotal(lines, 'subtotalCents', columnLabel(SCOUT_LINE_COLUMNS, 'subtotalCents')), qtyTotal(lines, 'quantity', columnLabel(SCOUT_LINE_COLUMNS, 'quantity'))] };
@@ -801,7 +833,9 @@ export function assembleScoutReport(input: ScoutReportInput, header: Omit<Report
       duplicatePendingRows: pending.duplicates,
       unidentifiedOrderLines: keyed.unidentified,
       retiredPendingRows: retained.retired,
-      unattributedOrderLines: input.orderLines.filter((line) => unnamed(line.unitCampaignId)).length,
+      // Counted from the rows the report printed, like every other note: a
+      // duplicate read of an unattributed line is one line on the page.
+      unattributedOrderLines: keyed.unique.filter((entry) => unnamed(entry.row.unitCampaignId)).length,
     },
   };
 }

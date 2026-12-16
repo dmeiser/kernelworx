@@ -12,6 +12,7 @@ import {
   assembleHistoricalShowAndSellReport,
   confirmedMinutesByScout,
   expectedCashCents,
+  ShowAndSellAssemblyError,
   splitShares,
   wholeEventPoolCents,
   type CurrentSaleFact,
@@ -270,7 +271,7 @@ describe('exact-cent splitting and the Kernel\'s residue (§7.2.4, SPLIT-10)', (
   });
 
   it('gives no share at all when the draft cannot be a rounding answer, including a negative entry', () => {
-    const negative = assembleCurrentShowAndSellReport(
+    expect(() => assembleCurrentShowAndSellReport(
       {
         event: event({ splitMethod: 'EQUAL' }),
         sales: [sale('sale-1', 10000, 'CASH', [line('p-caramel', 10000, 1)])],
@@ -279,10 +280,40 @@ describe('exact-cent splitting and the Kernel\'s residue (§7.2.4, SPLIT-10)', (
         roundingCredits: [{ profileId: 'sc-a', roundingCreditCents: -1 }],
       },
       HEADER,
-    );
-    expect(negative.shares.rows).toEqual([]);
-    expect(negative.summary.allocatedCents).toBe(0);
+    )).toThrow(ShowAndSellAssemblyError);
     expect(splitShares(10000, minutes, 'EQUAL', new Map([['sc-a', -1]])).error).toMatch(/no cent may be taken away by a draft/);
+  });
+
+  it('refuses an impossible draft instead of printing zero shares as a result', () => {
+    // An empty share table beside a whole unassigned pool reads like a split that
+    // paid nobody. It is really a refusal, and it has to arrive as one.
+    expect(() => assembleCurrentShowAndSellReport(
+      {
+        event: event({ splitMethod: 'EQUAL' }),
+        sales: [sale('sale-1', 10000, 'CASH', [line('p-caramel', 10000, 1)])],
+        signups: [signup('sc-a', 'slot-1', 60)],
+        allocations: [],
+        roundingCredits: [{ profileId: 'sc-absent', roundingCreditCents: 1 }],
+      },
+      HEADER,
+    )).toThrow(/has no confirmed work at this event/);
+  });
+
+  it('lets a preview list a participant it assigned nothing', () => {
+    // The preview names every participant, and an assigned Scout holds zero cents
+    // until a draft says otherwise. Zero is not a cent given to a Scout who did not work.
+    const report = assembleCurrentShowAndSellReport(
+      {
+        event: event({ splitMethod: 'EQUAL' }),
+        sales: [sale('sale-1', 10000, 'CASH', [line('p-caramel', 10000, 1)])],
+        signups: [signup('sc-a', 'slot-1', 60), signup('sc-b', 'slot-2', 60)],
+        allocations: [],
+        roundingCredits: [{ profileId: 'sc-a', roundingCreditCents: 0 }, { profileId: 'sc-absent', roundingCreditCents: 0 }],
+      },
+      HEADER,
+    );
+    expect(report.shares.rows.map((row) => row.amountCents)).toEqual([5000, 5000]);
+    expect(report.summary.unassignedCents).toBe(0);
   });
 
   it('never invents a rounding winner: TIME_WORKED floors each share and reports the residue', () => {
@@ -343,10 +374,10 @@ describe('reopen and re-finalization (§7.2.4, SPLIT-07, REOPEN-03)', () => {
       {
         event: event({ status: 'FINALIZED' }),
         finalization: finalization({ finalizationId: 'fin-2', versionNumber: 2, status: 'APPROVED', previousFinalizationId: 'fin-1' }),
-        saleSnapshots: snapshots,
+        saleSnapshots: snapshots.map((row) => ({ ...row, finalizationId: 'fin-2' })),
         workSnapshots: work.map((row) => ({ ...row, finalizationId: 'fin-2' })),
         returnLines: returns.map((row) => ({ ...row, finalizationId: 'fin-2' })),
-        creditRows: [credit('sc-avery', 180, 6000, 0, 'APPROVED')],
+        creditRows: [{ ...credit('sc-avery', 180, 6000, 0, 'APPROVED'), finalizationId: 'fin-2' }],
       },
       HEADER,
     );
@@ -402,9 +433,9 @@ describe('reopen and re-finalization (§7.2.4, SPLIT-07, REOPEN-03)', () => {
       lineItems: [line('p-caramel', 1000, 2), line('p-choc', 3000, 1)],
     };
     const report = assembleCurrentShowAndSellReport({ event: event(), sales: [multi], signups: [], allocations: [] }, HEADER);
-    expect(report.sales.rows.map((row) => [row.productId, row.lineSubtotalCents, row.totalCents, row.paymentOtherDetails])).toEqual([
-      ['Caramel', 2000, 5000, '$20 cash, $10 check'],
-      ['Chocolate', 3000, 5000, '$20 cash, $10 check'],
+    expect(report.sales.rows.map((row) => [row.productId, row.productName, row.lineSubtotalCents, row.totalCents, row.paymentOtherDetails])).toEqual([
+      ['p-caramel', 'Caramel', 2000, 5000, '$20 cash, $10 check'],
+      ['p-choc', 'Chocolate', 3000, 5000, '$20 cash, $10 check'],
     ]);
     // the table adds the lines up, not the sale total repeated on each of them
     expect(report.sales.totals.map((total) => [total.key, total.value])).toEqual([
@@ -466,10 +497,85 @@ describe('reopen and re-finalization (§7.2.4, SPLIT-07, REOPEN-03)', () => {
     const tied = assembleCurrentShowAndSellReport({ event: event(), sales: sameMinute, signups: [], allocations: [] }, HEADER);
     expect(tied.sales.rows.map((row) => row.saleId)).toEqual(['sale-a', 'sale-b']);
     const allocations: EventAllocationSummaryFact[] = [
-      { productId: 'p-choc', showAndSellId: 'ev-2', status: 'OPEN', allocatedQty: 2, soldQty: 0, releasedQty: 0, remainingQty: 2 },
+      { productId: 'p-choc', showAndSellId: 'ev-1', status: 'OPEN', allocatedQty: 2, soldQty: 0, releasedQty: 0, remainingQty: 2 },
       { productId: 'p-choc', showAndSellId: 'ev-1', status: 'OPEN', allocatedQty: 3, soldQty: 0, releasedQty: 0, remainingQty: 3 },
     ];
     const report = assembleCurrentShowAndSellReport({ event: event(), sales: sameMinute, signups: [], allocations }, HEADER);
     expect(report.allocations.rows.map((row) => row.allocatedQty)).toEqual([2, 3]);
+  });
+});
+
+describe('row scope, voids, and what the participation table totals (review round 2)', () => {
+  it('refuses a fact that belongs to another Show & Sell event', () => {
+    const foreignSale = { ...sale('sale-9', 5000, 'CASH', [line('p-caramel', 5000, 1)]), showAndSellId: 'ev-2' };
+    expect(() => assembleCurrentShowAndSellReport({ event: event(), sales: [foreignSale], signups: [], allocations: [] }, HEADER)).toThrow(/Sale sale-9 belongs to Show & Sell event ev-2, not ev-1/);
+    const foreignSignup = { ...signup('sc-a', 'slot-1', 60), showAndSellId: 'ev-2' };
+    expect(() => assembleCurrentShowAndSellReport({ event: event(), sales: [], signups: [foreignSignup], allocations: [] }, HEADER)).toThrow(/Signup of Scout sc-a belongs to Show & Sell event ev-2/);
+    const foreignAllocation: EventAllocationSummaryFact = { productId: 'p-caramel', showAndSellId: 'ev-2', status: 'OPEN', allocatedQty: 1, soldQty: 0, releasedQty: 0, remainingQty: 1 };
+    expect(() => assembleCurrentShowAndSellReport({ event: event(), sales: [], signups: [], allocations: [foreignAllocation] }, HEADER)).toThrow(/Allocation of product p-caramel belongs to Show & Sell event ev-2/);
+  });
+
+  it('excludes a voided sale from the sale rows and their totals, and says it was voided', () => {
+    const voided = sale('sale-void', 7000, 'CASH', [line('p-caramel', 7000, 1)], 'VOIDED');
+    const kept = sale('sale-keep', 6000, 'CASH', [line('p-choc', 6000, 1)]);
+    const report = assembleCurrentShowAndSellReport({ event: event(), sales: [voided, kept], signups: [], allocations: [] }, HEADER);
+    // The pool, expected cash, and the payment table all ignore a void; the sale
+    // rows have to add up to that same pool or the page contradicts its own summary.
+    expect(report.sales.rows.map((row) => row.saleId)).toEqual(['sale-keep']);
+    expect(report.sales.totals.map((total) => [total.key, total.value])).toEqual([
+      ['immediateQty', 1],
+      ['weOweQty', 0],
+      ['lineSubtotalCents', 6000],
+    ]);
+    expect(report.summary.wholePoolCents).toBe(6000);
+    expect(report.summary.voidedSaleCount).toBe(1);
+  });
+
+  it('totals only the minutes that count toward the split, and marks the rest as not counting', () => {
+    const report = assembleCurrentShowAndSellReport(
+      {
+        event: event({ splitMethod: 'TIME_WORKED' }),
+        sales: [sale('sale-1', 10000, 'CASH', [line('p-caramel', 10000, 1)])],
+        signups: [
+          signup('sc-a', 'slot-1', 120),
+          signup('sc-zero', 'slot-2', 0),
+          signup('sc-gone', 'slot-3', 60, 'CANCELLED'),
+          signup('sc-maybe', 'slot-4', 60, 'ACTIVE', null),
+        ],
+        allocations: [],
+      },
+      HEADER,
+    );
+    expect(report.participation.totals.map((total) => [total.key, total.value])).toEqual([['actualMinutes', 120]]);
+    expect(report.participation.rows.map((row) => [row.profileId, row.eligible])).toEqual([
+      ['sc-a', true],
+      ['sc-gone', false],
+      ['sc-maybe', false],
+      ['sc-zero', false],
+    ]);
+    // the split divided by exactly those minutes
+    expect(report.shares.rows.map((row) => [row.profileId, row.amountCents])).toEqual([['sc-a', 10000]]);
+  });
+
+  it('refuses a frozen collection that belongs to another version, or another event', () => {
+    const work = [{ finalizationId: 'fin-1', slotId: 'slot-1', profileId: 'sc-avery', actualMinutes: 180 }];
+    const base = {
+      event: event(),
+      finalization: finalization(),
+      saleSnapshots: [snapshot('sale-1', 6000, 'CASH', [line('p-caramel', 3000, 2)])],
+      workSnapshots: work,
+      returnLines: [{ finalizationId: 'fin-1', productId: 'p-caramel', allocatedQty: 4, expectedQty: 1, actualQty: 1, varianceQty: 0, netStockEffectQty: 0, reason: null }],
+      creditRows: [credit('sc-avery', 180, 6000, 0, 'APPROVED')],
+    };
+    // one credit row left behind from the previous version, while the rest is v2
+    const mixed = {
+      ...base,
+      finalization: finalization({ finalizationId: 'fin-2' }),
+      saleSnapshots: base.saleSnapshots.map((row) => ({ ...row, finalizationId: 'fin-2' })),
+      workSnapshots: work.map((row) => ({ ...row, finalizationId: 'fin-2' })),
+      returnLines: base.returnLines.map((row) => ({ ...row, finalizationId: 'fin-2' })),
+    };
+    expect(() => assembleHistoricalShowAndSellReport(mixed, HEADER)).toThrow(/Credit row frozen at fin-1 belongs to finalization version fin-1, not fin-2/);
+    expect(() => assembleHistoricalShowAndSellReport({ ...base, finalization: finalization({ showAndSellId: 'ev-9' }) }, HEADER)).toThrow(/Finalization fin-1 belongs to Show & Sell event ev-9, not ev-1/);
   });
 });

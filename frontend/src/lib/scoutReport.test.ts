@@ -406,3 +406,80 @@ describe('re-finalization and projection privacy (§7.2.6)', () => {
     ]);
   });
 });
+
+describe('the raw-data edges the second review named', () => {
+  it('judges a revocation written with a UTC offset as the instant it is, not as a string', () => {
+    // '2026-12-01T01:00:00+02:00' is 2026-11-30T23:00:00Z: before the report instant.
+    // A string compare reads it as later, and a revoked grant keeps authorizing reads.
+    const revoked = () => assemble({
+      grants: [grant('camp-a', 'READ', null, '2026-12-01T01:00:00+02:00')],
+      scopes: [{ campaignId: 'camp-a' }],
+      orderLines: [line('order-1', 'li-1', 'camp-a', 'uc-1', 5000, '2026-11-01T10:00:00Z')],
+    });
+    expect(revoked).toThrow(ScoutAccessError);
+    expect(revoked).toThrow(/no live grant covering camp-a:unattributed/);
+  });
+
+  it('keeps a grant that was revoked after the report instant, offset written or not', () => {
+    // '2026-11-30T23:00:00-05:00' is 2026-12-01T04:00:00Z: after the report instant,
+    // though a string compare puts it before '2026-12-01T00:00:00Z'.
+    const result = assemble({
+      grants: [grant('camp-a', 'READ', null, '2026-11-30T23:00:00-05:00')],
+      scopes: [{ campaignId: 'camp-a' }],
+      orderLines: [line('order-1', 'li-1', 'camp-a', 'uc-1', 5000, '2026-11-01T10:00:00Z')],
+    });
+    expect(result.scouts.rows.map(money)).toEqual([['camp-a', 'uc-1', 5000, 0, 0, 5000]]);
+  });
+
+  it('refuses to judge access from an instant it cannot read', () => {
+    expect(() => assemble({
+      grants: [grant('camp-a', 'READ', null, 'whenever')],
+      scopes: [{ campaignId: 'camp-a' }],
+    })).toThrow(ScoutDatasetError);
+  });
+
+  it('keeps a reopened event pending when a stale approved row sits beside the suspension', () => {
+    const result = assemble({
+      creditRows: [
+        credit('ev-1', 'camp-a', 'uc-1', 1800, 'APPROVED', 1),
+        credit('ev-1', 'camp-a', 'uc-1', 1800, 'SUSPENDED', 2),
+      ],
+      pendingAllocations: [pending('ev-1', 'camp-a', 'uc-1', 700, 2, '2026-11-25T00:00:00Z')],
+    });
+    expect(result.pending.rows.length).toBe(1);
+    expect(result.notes.retiredPendingRows).toBe(0);
+    expect(result.scouts.rows[0]?.pendingAllocationCents).toBe(700);
+    expect(result.scouts.rows[0]?.suspendedAllocationCents).toBe(1800);
+  });
+
+  it('retires the pending picture only while the approval is the newest word on the event', () => {
+    const result = assemble({
+      creditRows: [
+        credit('ev-1', 'camp-a', 'uc-1', 1800, 'SUSPENDED', 1),
+        credit('ev-1', 'camp-a', 'uc-1', 1800, 'APPROVED', 2),
+      ],
+      pendingAllocations: [pending('ev-1', 'camp-a', 'uc-1', 700, 2, '2026-11-25T00:00:00Z')],
+    });
+    expect(result.pending.rows).toEqual([]);
+    expect(result.notes.retiredPendingRows).toBe(1);
+  });
+
+  it('borrows no roster row for a line whose Unit Campaign was never captured', () => {
+    const result = assemble({ orderLines: [line('order-1', 'li-1', 'camp-a', null, 5000, '2026-11-01T10:00:00Z')] });
+    const unattributed = result.scouts.rows.filter((row) => row.unitCampaignId === null);
+    expect(unattributed.length).toBe(1);
+    // ROSTER holds camp-a memberships for uc-1 and uc-2. Neither speaks for this row:
+    // naming one would print another Unit's name and state on an unattributed line.
+    expect(unattributed[0]?.scoutName).toBe(SUBJECT);
+    expect(unattributed[0]?.campaignName).toBe('camp-a');
+    expect(unattributed[0]?.membershipState).toBe('UNKNOWN');
+  });
+
+  it('counts an unattributed line once, because it prints once', () => {
+    const once = line('order-1', 'li-1', 'camp-a', null, 5000, '2026-11-01T10:00:00Z');
+    const result = assemble({ orderLines: [once, { ...once }] });
+    expect(result.notes.duplicateOrderLines).toBe(1);
+    expect(result.notes.unattributedOrderLines).toBe(1);
+    expect(result.orderLines.rows.length).toBe(1);
+  });
+});

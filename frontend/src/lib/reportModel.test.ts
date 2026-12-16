@@ -13,8 +13,10 @@ import {
   assertWholeCents,
   centsTotal,
   columnLabel,
+  assertSameOrigin,
   compareNumber,
   compareText,
+  dedupeByKey,
   filterRows,
   formatCell,
   qtyTotal,
@@ -23,6 +25,7 @@ import {
   sheetCellValue,
   stableSortRows,
   sumCents,
+  sumQty,
   totalTextCells,
   type ReportColumn,
   type ReportRowData,
@@ -221,5 +224,32 @@ describe('screen/CSV/XLSX/print parity (§7.2.1)', () => {
     expect(xlsx[0][columns.findIndex((column) => column.key === 'actualDemandQty')]).toBe(4);
     expect(screen[0][columns.findIndex((column) => column.key === 'physicalStockNeed')]).toBe('2');
     expect(totalTextCells(columns, totals)).toHaveLength(columns.length);
+  });
+});
+
+describe('the shared origin guard and row folding (review round 2)', () => {
+  it('refuses a row whose origin is not the scope the report answers for', () => {
+    expect(() => assertSameOrigin('uc-2', 'uc-1', 'Order line order-9')).toThrow(/Order line order-9 belongs to Unit Campaign uc-2, not uc-1/);
+    expect(() => assertSameOrigin(null, 'uc-1', 'Order line order-9')).toThrow(/names no originating Unit Campaign/);
+    expect(() => assertSameOrigin('ev-2', 'ev-1', 'Sale sale-9', 'Show & Sell event')).toThrow(/belongs to Show & Sell event ev-2/);
+    assertSameOrigin('uc-1', 'uc-1', 'Order line order-9');
+  });
+
+  it('folds a row a second read answered again, and counts what it could not judge', () => {
+    const keyed = [
+      { row: { id: 'a', stable: true }, key: 'a' },
+      { row: { id: 'a', stable: true }, key: 'a' },
+      { row: { id: 'b', stable: false }, key: 'b1' },
+      { row: { id: 'b', stable: false }, key: 'b2' },
+    ];
+    const folded = dedupeByKey(keyed, (row) => row.stable);
+    expect(folded.unique.map((entry) => entry.key)).toEqual(['a', 'b1', 'b2']);
+    expect(folded.duplicates).toBe(1);
+    expect(folded.unidentified).toBe(2);
+  });
+
+  it('sums quantities without touching the money rule', () => {
+    expect(sumQty([1, 2, 3])).toBe(6);
+    expect(sumQty([])).toBe(0);
   });
 });

@@ -8,6 +8,7 @@
 
 import { describe, it, expect } from 'vitest';
 import {
+  SellerDatasetError,
   SellerScopeError,
   assembleSellerReport,
   currentMembership,
@@ -261,5 +262,24 @@ describe('each row names its own origin (§7.2.5)', () => {
     expect(result.sellers.totals.every((total) => total.value === 0)).toBe(true);
     expect(result.header.report).toBe('unit-seller');
     expect(result.header.scope).toEqual({ unitCampaignId: 'uc-1' });
+  });
+});
+
+describe('one allocation, one answer (review round 2)', () => {
+  it('folds a credit row a second read answered identically', () => {
+    const once = credit('alloc-1', 'sc-avery', 'camp-a', 1000, 'APPROVED');
+    const result = report({ creditRows: [once, { ...once }] });
+    expect(result.deduplication.duplicateCreditRows).toBe(1);
+    expect(result.sellers.rows[0]?.approvedAllocationCents).toBe(1000);
+  });
+
+  it('refuses one allocation answered with two states instead of keeping the first read', () => {
+    // A crossed read returns APPROVED from before a reopen and SUSPENDED from after
+    // it. Folding keeps whichever arrived first and moves the seller's total with
+    // the read order, which no report may do quietly.
+    const before = credit('alloc-1', 'sc-avery', 'camp-a', 1000, 'APPROVED');
+    const after = { ...before, status: 'SUSPENDED' };
+    expect(() => report({ creditRows: [before, after] })).toThrow(SellerDatasetError);
+    expect(() => report({ creditRows: [before, after] })).toThrow(/one allocation owes one answer/);
   });
 });

@@ -21,6 +21,7 @@
  */
 
 import {
+  assertSameOrigin,
   centsTotal,
   columnLabel,
   compareText,
@@ -31,7 +32,6 @@ import {
   type ReportHeader,
   type ReportRowData,
   type ReportTable,
-  type ReportTotal,
 } from './reportModel';
 
 /** One sale line as the sale record or the frozen snapshot recorded it. */
@@ -247,7 +247,8 @@ export const SALE_COLUMNS: readonly ReportColumn[] = [
   { key: 'saleId', label: 'Sale', kind: 'id' },
   { key: 'saleAt', label: 'Sold at', kind: 'instant' },
   { key: 'buyerName', label: 'Buyer', kind: 'text' },
-  { key: 'productId', label: 'Product', kind: 'text' },
+  { key: 'productId', label: 'Product id', kind: 'id' },
+  { key: 'productName', label: 'Product', kind: 'text' },
   { key: 'immediateQty', label: 'Taken immediately', kind: 'qty' },
   { key: 'weOweQty', label: 'We Owe quantity', kind: 'qty' },
   { key: 'lineSubtotalCents', label: 'Line total', kind: 'cents' },
@@ -296,6 +297,16 @@ export const RETURN_COLUMNS: readonly ReportColumn[] = [
   { key: 'netStockEffectQty', label: 'Net stock effect', kind: 'qty' },
   { key: 'reason', label: 'Reconciliation reason', kind: 'text' },
 ];
+
+/** A split that cannot be printed: the draft is impossible, or the facts are not this event's. */
+export class ShowAndSellAssemblyError extends Error {
+  readonly subject: string;
+  constructor(subject: string, message: string) {
+    super(message);
+    this.name = 'ShowAndSellAssemblyError';
+    this.subject = subject;
+  }
+}
 
 /** True for a live sale the event's pool counts: a voided sale is history, not revenue. */
 export function isCountedSale(sale: CurrentSaleFact): boolean {
@@ -409,8 +420,10 @@ function unassignedRoundingError(
   roundingCredits: ReadonlyMap<string, number>,
 ): string | null {
   const eligible = new Set(scouts.map(([profileId]) => profileId));
-  for (const profileId of roundingCredits.keys()) {
-    if (!eligible.has(profileId)) return `Scout ${profileId} has no confirmed work at this event, so no cent may be assigned to them.`;
+  for (const [profileId, cents] of roundingCredits) {
+    // A preview lists every participant, and one who holds zero cents was assigned
+    // nothing — that is not a cent given to a Scout who did not work.
+    if (cents > 0 && !eligible.has(profileId)) return `Scout ${profileId} has no confirmed work at this event, so no cent may be assigned to them.`;
   }
   const assigned = sumCents([...roundingCredits.values()], 'A rounding credit');
   if (assigned > residue) return `The rounding assigns ${assigned} cents, but the split left ${String(residue)} to assign.`;
@@ -467,7 +480,8 @@ function saleRow(sale: AnySaleFact, line: SaleLineFact): ReportRowData {
     saleId: sale.saleId,
     saleAt: sale.saleAt,
     buyerName: sale.buyerName ?? '',
-    productId: line.productNameSnapshot,
+    productId: line.productId,
+    productName: line.productNameSnapshot,
     immediateQty: line.immediateQty,
     weOweQty: line.weOweQty,
     lineSubtotalCents: line.subtotalCents,
@@ -479,17 +493,20 @@ function saleRow(sale: AnySaleFact, line: SaleLineFact): ReportRowData {
 }
 
 /**
- * One row per sale line, with the line's own subtotal.
+ * One row per sale line, for the sales the event's pool counts.
  *
  * The sale total is printed beside it as the sale's money snapshot, but the total
  * the table adds up is the line subtotal: a sale of three products appears on three
  * rows, and adding the sale total to each of them would count that sale three times.
+ * A voided sale is excluded here exactly as it is excluded from the pool, the
+ * expected-cash figure, and the payment table — the current report's sale totals
+ * have to add up to the pool the summary states, and the summary counts no void.
  * `OTHER` keeps its detail column because PAY-07 requires the explanation to stay
  * available, and the payment name is the one the Unit used at entry.
  */
 function salesTable(sales: readonly AnySaleFact[]): ReportTable {
   const rows: ReportRowData[] = [];
-  for (const sale of sales) {
+  for (const sale of sales.filter(isPoolSale)) {
     for (const line of sale.lineItems) rows.push(saleRow(sale, line));
   }
   const sorted = stableSortRows(rows, (a, b) => compareText(String(a.saleAt), String(b.saleAt)) || compareText(String(a.saleId), String(b.saleId)) || compareText(String(a.productId), String(b.productId)));
@@ -520,22 +537,29 @@ function allocationTable(allocations: readonly EventAllocationSummaryFact[]): Re
   };
 }
 
+/**
+ * The participation table.
+ *
+ * The minutes total counts only the rows that count toward the split, so the
+ * "Confirmed minutes" a reader adds up is the denominator TIME_WORKED actually
+ * divided by — cancelled and unconfirmed signups stay on the page as history, at
+ * zero contributed minutes in the total.
+ */
 function participationTable(rows: readonly ReportRowData[]): ReportTable {
   const sorted = stableSortRows([...rows], (a, b) => compareText(String(a.profileId), String(b.profileId)) || compareText(String(a.slotId), String(b.slotId)));
   return {
     columns: PARTICIPATION_COLUMNS,
     rows: sorted,
-    totals: [qtyTotal(sorted, 'actualMinutes', columnLabel(PARTICIPATION_COLUMNS, 'actualMinutes'))],
+    totals: [qtyTotal(sorted.filter((row) => row.eligible === true), 'actualMinutes', columnLabel(PARTICIPATION_COLUMNS, 'actualMinutes'))],
   };
 }
 
-function shareTable(shares: readonly SplitShareRow[], totals: readonly ReportTotal[]): ReportTable {
+function shareTable(shares: readonly SplitShareRow[]): ReportTable {
   const sorted = stableSortRows([...shares], (a, b) => compareText(a.profileId, b.profileId));
   return {
     columns: SHARE_COLUMNS,
     rows: sorted,
     totals: [
-      ...totals,
       centsTotal(sorted, 'baseAmountCents', columnLabel(SHARE_COLUMNS, 'baseAmountCents')),
       centsTotal(sorted, 'roundingCreditCents', columnLabel(SHARE_COLUMNS, 'roundingCreditCents')),
       centsTotal(sorted, 'amountCents', columnLabel(SHARE_COLUMNS, 'amountCents')),
@@ -561,30 +585,84 @@ function returnsTable(lines: readonly FinalizationReturnFact[]): ReportTable {
   };
 }
 
+/** Refuse a fact that belongs to another event than the one this report names. */
+function assertCurrentScope(input: CurrentShowAndSellInput): void {
+  const event = input.event.showAndSellId;
+  for (const sale of input.sales) assertSameOrigin(sale.showAndSellId, event, `Sale ${sale.saleId}`, 'Show & Sell event');
+  for (const signup of input.signups) assertSameOrigin(signup.showAndSellId, event, `Signup of Scout ${signup.profileId}`, 'Show & Sell event');
+  for (const allocation of input.allocations) assertSameOrigin(allocation.showAndSellId, event, `Allocation of product ${allocation.productId}`, 'Show & Sell event');
+}
+
+/**
+ * The split, or a refusal — never an empty table.
+ *
+ * `splitShares` answers an impossible draft (a cent to a Scout who did not work,
+ * more cents than the residue, a negative entry) with an error rather than a
+ * number. Printed as data, that answer would look like a split that paid nobody:
+ * zero shares and the whole pool unassigned. The event's report refuses instead.
+ */
+function splitOrRefuse(input: CurrentShowAndSellInput, poolCents: number, minutes: ReadonlyMap<string, number>): SplitResult {
+  const split = splitShares(poolCents, minutes, input.event.splitMethod, roundingMap(input.roundingCredits ?? []));
+  if (split.error !== null) throw new ShowAndSellAssemblyError(input.event.showAndSellId, `The rounding draft cannot be printed: ${split.error}`);
+  return split;
+}
+
 /** The current operational report: live facts, pending shares, previewed cash. */
 export function assembleCurrentShowAndSellReport(
   input: CurrentShowAndSellInput,
   header: Omit<ReportHeader, 'report' | 'scope'>,
 ): ShowAndSellReportResult {
+  assertCurrentScope(input);
   const poolCents = wholeEventPoolCents(input.sales);
   const minutes = confirmedMinutesByScout(input.signups);
-  const split = splitShares(poolCents, minutes, input.event.splitMethod, roundingMap(input.roundingCredits ?? []));
+  const split = splitOrRefuse(input, poolCents, minutes);
   const participation = input.signups.map((signup) => ({
     profileId: signup.profileId,
     slotId: signup.slotId,
     actualMinutes: Math.max(0, signup.actualMinutes),
-    eligible: signup.status === 'ACTIVE' && Boolean(signup.confirmedByAccountId),
+    // The split divides the pool by confirmed minutes, so a confirmed signup that
+    // worked no minutes shares nothing; the page says so on the same row.
+    eligible: signup.status === 'ACTIVE' && Boolean(signup.confirmedByAccountId) && Math.max(0, signup.actualMinutes) > 0,
   }));
   return {
     header: { ...header, report: 'show-and-sell-current', scope: { unitCampaignId: input.event.unitCampaignId, showAndSellId: input.event.showAndSellId } },
-    summary: summaryRow(input.event, poolCents, expectedCashCents(input.sales), split.shares, 'PENDING', split.unassignedCents, input.event.splitMethod),
+    summary: {
+      ...summaryRow(input.event, poolCents, expectedCashCents(input.sales), split.shares, 'PENDING', split.unassignedCents, input.event.splitMethod),
+      voidedSaleCount: input.sales.filter((sale) => !isCountedSale(sale)).length,
+    },
     sales: salesTable(input.sales),
     allocations: allocationTable(input.allocations),
     participation: participationTable(participation),
-    shares: shareTable(split.shares, []),
+    shares: shareTable(split.shares),
     payments: paymentTable(input.sales),
     returns: null,
   };
+}
+
+/** The frozen collections must all be the version this report names. */
+function frozenRowsOf(input: HistoricalShowAndSellInput): { subject: string; rows: readonly { finalizationId: string }[] }[] {
+  return [
+    { subject: 'Sale snapshot', rows: input.saleSnapshots },
+    { subject: 'Work snapshot', rows: input.workSnapshots },
+    { subject: 'Return line', rows: input.returnLines },
+    { subject: 'Credit row', rows: input.creditRows },
+  ];
+}
+
+/**
+ * Refuse a historical dataset that crossed a re-finalization.
+ *
+ * A version's four frozen collections are what make its numbers unchangeable, and
+ * the loader assembles them by separate reads. One row from the previous version
+ * beside this version's rows would print a mixture that names one version, which
+ * is exactly the promise this module exists to keep.
+ */
+function assertHistoricalScope(input: HistoricalShowAndSellInput): void {
+  const version = input.finalization.finalizationId;
+  assertSameOrigin(input.finalization.showAndSellId, input.event.showAndSellId, `Finalization ${version}`, 'Show & Sell event');
+  for (const group of frozenRowsOf(input)) {
+    for (const row of group.rows) assertSameOrigin(row.finalizationId, version, `${group.subject} frozen at ${row.finalizationId}`, 'finalization version');
+  }
 }
 
 /** The historical report for one finalization version and its four collections. */
@@ -592,6 +670,7 @@ export function assembleHistoricalShowAndSellReport(
   input: HistoricalShowAndSellInput,
   header: Omit<ReportHeader, 'report' | 'scope'>,
 ): ShowAndSellReportResult {
+  assertHistoricalScope(input);
   const poolCents = input.finalization.wholePoolCents;
   const shares: SplitShareRow[] = input.creditRows.map((row) => ({
     profileId: row.profileId,
@@ -607,7 +686,6 @@ export function assembleHistoricalShowAndSellReport(
     actualMinutes: row.actualMinutes,
     eligible: true,
   }));
-  const approved = shares.filter((share) => share.status === 'APPROVED');
   return {
     header: {
       ...header,
@@ -630,7 +708,7 @@ export function assembleHistoricalShowAndSellReport(
     sales: salesTable(input.saleSnapshots),
     allocations: allocationTable([]),
     participation: participationTable(participation),
-    shares: shareTable(shares, [centsTotal(approved, 'amountCents', 'Approved credit')]),
+    shares: shareTable(shares),
     payments: paymentTable(input.saleSnapshots),
     returns: returnsTable(input.returnLines),
   };
@@ -671,7 +749,15 @@ function summaryRow(
   };
 }
 
-/** The cents a version's approved credit actually stands at (SPLIT-07, REOPEN-03). */
+/**
+ * The cents a version's approved credit actually stands at (SPLIT-07, REOPEN-03).
+ *
+ * This is a summary figure, not a table total: a totals list is keyed by column,
+ * and the share table's `amountCents` total already names all of that version's
+ * shares, approved or suspended. Putting the approved figure under the same key
+ * would let one overwrite the other depending on reader order, and a reader that
+ * iterates keys instead of columns would print it twice.
+ */
 function approvedCreditCents(shares: readonly SplitShareRow[]): number {
   return sumCents(
     shares.filter((share) => share.status === 'APPROVED').map((share) => share.amountCents),

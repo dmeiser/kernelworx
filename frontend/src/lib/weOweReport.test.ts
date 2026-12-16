@@ -7,8 +7,10 @@
  */
 
 import { describe, it, expect } from 'vitest';
+import { ReportScopeError } from './reportModel';
 import {
   WE_OWE_COLUMNS,
+  WE_OWE_PRODUCT_COLUMNS,
   assembleWeOweReport,
   weOweCoverage,
   weOweRemaining,
@@ -202,7 +204,7 @@ describe('historical invariance and grouping (§7.2.3)', () => {
       'ev-1/p-choc/Quinn',
       'ev-1/p-choc/Sam',
     ]);
-    expect(report.productTotals).toEqual([
+    expect(report.productTotals.rows).toEqual([
       {
         productId: 'p-but',
         productName: 'Butter',
@@ -228,7 +230,52 @@ describe('historical invariance and grouping (§7.2.3)', () => {
     const report = assembleWeOweReport(input({ obligations: [], fulfillments: [] }), HEADER);
     expect(report.table.columns).toBe(WE_OWE_COLUMNS);
     expect(report.table.rows).toEqual([]);
-    expect(report.productTotals).toEqual([]);
+    expect(report.productTotals.rows).toEqual([]);
     expect(report.table.totals.every((total) => total.value === 0)).toBe(true);
+  });
+});
+
+describe('row scope and the per-product roll-up (review round 2)', () => {
+  it('refuses an obligation that belongs to another Unit Campaign', () => {
+    // The header stamps one Unit Campaign, and every total is a sum over the rows.
+    expect(() => assembleWeOweReport(input({ obligations: [obligation({ unitCampaignId: 'uc-2' })] }), HEADER)).toThrow(ReportScopeError);
+    expect(() => assembleWeOweReport(input({ obligations: [obligation({ unitCampaignId: 'uc-2' })] }), HEADER)).toThrow(/We Owe line owe-1 belongs to Unit Campaign uc-2, not uc-1/);
+  });
+
+  it('rolls up what open lines still owe, and counts a closed line at nothing', () => {
+    // A closed line's quantities are zero but its snapshot value is the whole sale
+    // line: summing it would price a Unit's remaining debt at a delivery it made.
+    const report = assembleWeOweReport(
+      input({
+        obligations: [
+          obligation({ weOweId: 'owe-open', reservedQty: 2 }),
+          obligation({ weOweId: 'owe-closed', originalQty: 8, fulfilledQty: 8, cancelledQty: 0, reservedQty: 0, valueCentsSnapshot: 24000, closeReason: 'FULFILLED' }),
+        ],
+      }),
+      HEADER,
+    );
+    expect(report.productTotals.rows).toEqual([
+      {
+        productId: 'p-choc',
+        productName: 'Chocolate',
+        openLineCount: 1,
+        remainingQty: 5,
+        coveredQty: 2,
+        uncoveredQty: 3,
+        valueCents: 15000,
+      },
+    ]);
+  });
+
+  it('gives the roll-up its own columns and totals, so a writer formats it like any table', () => {
+    const report = assembleWeOweReport(input({ obligations: [obligation({ reservedQty: 2 })] }), HEADER);
+    expect(report.productTotals.columns).toBe(WE_OWE_PRODUCT_COLUMNS);
+    expect(report.productTotals.totals.map((total) => [total.key, total.value])).toEqual([
+      ['openLineCount', 1],
+      ['remainingQty', 5],
+      ['coveredQty', 2],
+      ['uncoveredQty', 3],
+      ['valueCents', 15000],
+    ]);
   });
 });
