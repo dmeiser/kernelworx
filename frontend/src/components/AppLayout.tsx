@@ -31,7 +31,6 @@ import CampaignIcon from '@mui/icons-material/Campaign';
 import PaymentIcon from '@mui/icons-material/Payment';
 import GroupWorkIcon from '@mui/icons-material/GroupWork';
 import { useAuth } from '../contexts/AuthContext';
-import { useShowSellPreview } from '../hooks/useShowSellPreview';
 import { SHOW_SELL_BASE } from '../lib/units';
 import { Toast } from './Toast';
 import { Outlet } from 'react-router-dom';
@@ -107,10 +106,9 @@ const DrawerContent: React.FC<{
   isActive: (path: string) => boolean;
   hasSharedCampaigns: boolean;
   isAdmin: boolean;
-  showSellPreview: boolean;
   displayName: string;
   onLogout: () => void;
-}> = ({ onNavigate, isActive, hasSharedCampaigns, isAdmin, showSellPreview, displayName, onLogout }) => (
+}> = ({ onNavigate, isActive, hasSharedCampaigns, isAdmin, displayName, onLogout }) => (
   <Box sx={{ display: 'flex', flexDirection: 'column', height: '100%' }}>
     <Toolbar />
     <Divider sx={{ borderColor: brand.border.secondary }} />
@@ -175,35 +173,33 @@ const DrawerContent: React.FC<{
         <ListItemText primary="Accept Invite" />
       </ListItemButton>
 
-      {/* Show & Sell is preview-gated: the links hide together with the routes, so
-          a preview account is never offered a screen that then refuses it. */}
-      {showSellPreview && (
-        <>
-          <Divider sx={sectionDividerSx} />
-          <ListItemButton
-            onClick={() => onNavigate(`${SHOW_SELL_BASE}/units`)}
-            selected={isActive(`${SHOW_SELL_BASE}/units`)}
-            sx={navItemSx}
-            data-testid="nav-units"
-          >
-            <ListItemIcon>
-              <GroupWorkIcon />
-            </ListItemIcon>
-            <ListItemText primary="Units" />
-          </ListItemButton>
-          <ListItemButton
-            onClick={() => onNavigate(`${SHOW_SELL_BASE}/join`)}
-            selected={isActive(`${SHOW_SELL_BASE}/join`)}
-            sx={navItemSx}
-            data-testid="nav-join-campaign"
-          >
-            <ListItemIcon>
-              <CardGiftcardIcon />
-            </ListItemIcon>
-            <ListItemText primary="Join a Campaign" />
-          </ListItemButton>
-        </>
-      )}
+      {/* Show & Sell is open to every signed-in account (the wave-7 reveal): what
+          decides whether a screen has anything to show is the Unit grant the
+          resolver checks, not a group claim in the token. An account with no
+          grant sees the screen's own error/empty state. */}
+      <Divider sx={sectionDividerSx} />
+      <ListItemButton
+        onClick={() => onNavigate(`${SHOW_SELL_BASE}/units`)}
+        selected={isActive(`${SHOW_SELL_BASE}/units`)}
+        sx={navItemSx}
+        data-testid="nav-units"
+      >
+        <ListItemIcon>
+          <GroupWorkIcon />
+        </ListItemIcon>
+        <ListItemText primary="Units" />
+      </ListItemButton>
+      <ListItemButton
+        onClick={() => onNavigate(`${SHOW_SELL_BASE}/join`)}
+        selected={isActive(`${SHOW_SELL_BASE}/join`)}
+        sx={navItemSx}
+        data-testid="nav-join-campaign"
+      >
+        <ListItemIcon>
+          <CardGiftcardIcon />
+        </ListItemIcon>
+        <ListItemText primary="Join a Campaign" />
+      </ListItemButton>
 
       <Divider sx={sectionDividerSx} />
 
@@ -257,7 +253,6 @@ const DrawerContent: React.FC<{
 
 export const AppLayout: React.FC<{ children?: React.ReactNode }> = ({ children }) => {
   const { account, logout, isAdmin } = useAuth();
-  const { enabled: showSellPreview } = useShowSellPreview();
   const [mobileDrawerOpen, setMobileDrawerOpen] = React.useState(false);
   const navigate = useNavigate();
   const location = useLocation();
@@ -313,7 +308,6 @@ export const AppLayout: React.FC<{ children?: React.ReactNode }> = ({ children }
       mobileDrawerOpen={mobileDrawerOpen}
       hasSharedCampaigns={hasSharedCampaigns}
       isAdmin={Boolean(isAdmin)}
-      showSellPreview={showSellPreview}
       children={children}
     />
   );
@@ -329,7 +323,6 @@ const AppLayoutView: React.FC<{
   mobileDrawerOpen: boolean;
   hasSharedCampaigns: boolean;
   isAdmin: boolean;
-  showSellPreview: boolean;
   children?: React.ReactNode;
 }> = ({
   isDesktop,
@@ -341,7 +334,6 @@ const AppLayoutView: React.FC<{
   mobileDrawerOpen,
   hasSharedCampaigns,
   isAdmin,
-  showSellPreview,
   children,
 }) => (
   <Box sx={{ display: 'flex' }}>
@@ -455,7 +447,6 @@ const AppLayoutView: React.FC<{
           isActive={isActive}
           hasSharedCampaigns={hasSharedCampaigns}
           isAdmin={isAdmin}
-          showSellPreview={showSellPreview}
           displayName={displayName}
           onLogout={onLogout}
         />
@@ -476,7 +467,6 @@ const AppLayoutView: React.FC<{
           isActive={isActive}
           hasSharedCampaigns={hasSharedCampaigns}
           isAdmin={isAdmin}
-          showSellPreview={showSellPreview}
           displayName={displayName}
           onLogout={onLogout}
         />

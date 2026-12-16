@@ -1,31 +1,31 @@
 /**
- * The preview gate at the route (§1.6).
+ * The route tree is open (the wave-7 reveal).
  *
- * Nothing in Show & Sell is reachable outside the `show-sell-preview` group, and the
- * route is where that is decided: a session still loading is not an off switch, and
- * an off switch must not leave the screens mounted behind it.
+ * Nothing in Show & Sell is gated by a Cognito group any more: the grant behind
+ * each resolver decides what a screen can show, so an account that holds no
+ * `show-sell-preview` group reaches the route and sees the screen's own answer.
+ * A redirect back to the app root is the failure this test exists to catch — it
+ * would put the old presentation gate back and hide the feature from accounts
+ * whose Unit grants already entitle them to it.
  */
 
-import { describe, expect, it, vi } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { render, screen } from '@testing-library/react';
 import { MockedProvider } from '@apollo/client/testing/react';
 import { MemoryRouter, Route, Routes } from 'react-router-dom';
 import { ShowSellRoutes } from '../src/ShowSellRoutes';
 
-const preview = vi.fn();
-
-// The gate's children are lazy on purpose (the preview is a slice of the bundle);
-// the question here is only whether the gate opens, so each route is a marker.
-vi.mock('../src/pages/UnitsPage', () => ({ UnitsPage: () => <p>Units screen</p> }));
-vi.mock('../src/pages/UnitCampaignJoinPage', () => ({ UnitCampaignJoinPage: () => <p>Join screen</p> }));
-vi.mock('../src/hooks/useShowSellPreview', () => ({
-  SHOW_SELL_PREVIEW_GROUP: 'show-sell-preview',
-  useShowSellPreview: () => preview(),
+// The reveal is the absence of a group read, so the session is mocked the way a
+// real fixture account looks: an id token with no `cognito:groups` claim at all.
+const fetchAuthSession = vi.fn();
+vi.mock('aws-amplify/auth', () => ({
+  fetchAuthSession: () => fetchAuthSession(),
 }));
 
-// The gate's children are lazy on purpose (the preview is a slice of the bundle).
-// Here the question is only whether the gate opens, so each route stands in for a
-// marker rather than for the screen behind it.
+// The route's children are lazy on purpose (each screen is its own chunk); the
+// question here is only whether the route opens, so each stands in for a marker.
+vi.mock('../src/pages/UnitsPage', () => ({ UnitsPage: () => <p>Units screen</p> }));
+vi.mock('../src/pages/UnitCampaignJoinPage', () => ({ UnitCampaignJoinPage: () => <p>Join screen</p> }));
 
 function renderRoutes(path: string, mocks: unknown[] = []) {
   render(
@@ -40,31 +40,34 @@ function renderRoutes(path: string, mocks: unknown[] = []) {
   );
 }
 
-describe('ShowSellRoutes', () => {
-  it('waits for the session instead of refusing a screen it may allow', () => {
-    preview.mockReturnValue({ enabled: false, loading: true });
+beforeEach(() => {
+  fetchAuthSession.mockReset();
+  fetchAuthSession.mockResolvedValue({ tokens: { idToken: { payload: { sub: 'account-avery' } } } });
+});
 
+describe('ShowSellRoutes', () => {
+  it('opens the admin route for a session with no preview group', async () => {
     renderRoutes('/show-sell/units');
 
-    expect(document.querySelector('.MuiCircularProgress-root')).toBeInTheDocument();
+    expect(await screen.findByText('Units screen')).toBeInTheDocument();
     expect(screen.queryByText('Landing')).not.toBeInTheDocument();
   });
 
-  it('sends an account outside the preview group back to the app', async () => {
-    preview.mockReturnValue({ enabled: false, loading: false });
+  it('opens the Scout join route for a session with no preview group', async () => {
+    renderRoutes('/show-sell/join');
 
-    renderRoutes('/show-sell/units');
-
-    expect(await screen.findByText('Landing')).toBeInTheDocument();
+    expect(await screen.findByText('Join screen')).toBeInTheDocument();
+    expect(screen.queryByText('Landing')).not.toBeInTheDocument();
   });
 
-  it('opens the preview screens for an account in the group', async () => {
-    preview.mockReturnValue({ enabled: true, loading: false });
+  it('keeps the routes open when the session cannot be read at all', async () => {
+    // The old gate answered a failed session read with "off". The reveal leaves
+    // nothing in the browser to fail open or closed: the resolver answers.
+    fetchAuthSession.mockRejectedValue(new Error('session unavailable'));
 
     renderRoutes('/show-sell/units');
-    expect(await screen.findByText('Units screen')).toBeInTheDocument();
 
-    renderRoutes('/show-sell/join');
-    expect(await screen.findByText('Join screen')).toBeInTheDocument();
+    expect(await screen.findByText('Units screen')).toBeInTheDocument();
+    expect(screen.queryByText('Landing')).not.toBeInTheDocument();
   });
 });

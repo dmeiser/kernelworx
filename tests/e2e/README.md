@@ -195,7 +195,8 @@ ffmpeg -i <in>.webm -c:v libx264 -pix_fmt yuv420p -movflags +faststart <out>.mp4
 
 `test_smoke_show_sell.py` drives the Stage 1 journey from
 `docs/specs/show_sell/SHOW_AND_SELL_SMOKE_TEST_PLAN.md` in a real browser against
-a deployed stack: preview gate both ways, Unit create, invite and redemption, Unit
+a deployed stack: the wave-7 reveal (the routes open for a signed-in account that
+holds no `show-sell-preview` membership), Unit create, invite and redemption, Unit
 Campaign with its join code, Scout join, roster read and removal, Unit Campaign
 close, the teardown of the second admin grant, and the server-side refusal for an
 account that holds no Unit grant. Everything it observes goes into one artifact
@@ -219,10 +220,10 @@ The journey signs in as four fixture accounts that already exist on the dev pool
 
 | Persona | Username | `show-sell-preview` | Role in the journey |
 | --- | --- | --- | --- |
-| `admin` | `qa-show-sell-admin@dev.kernelworx.app` | yes | creates the Unit, invite, and Unit Campaign; reads the roster; closes and tears down |
-| `admin2` | `qa-show-sell-admin2@dev.kernelworx.app` | yes | redeems the invite and becomes a second Unit admin |
-| `scout` | `qa-show-sell-scout@dev.kernelworx.app` | **yes** | holds the catalog, Scout profile, and Scout Campaign the join needs; joins by code |
-| `outside` | `qa-show-sell-outside@dev.kernelworx.app` | **no** | the closed half of the gate, and the no-grant refusal probe |
+| `admin` | `qa-show-sell-admin@dev.kernelworx.app` | no | creates the Unit, invite, and Unit Campaign; reads the roster; closes and tears down |
+| `admin2` | `qa-show-sell-admin2@dev.kernelworx.app` | no | redeems the invite and becomes a second Unit admin |
+| `scout` | `qa-show-sell-scout@dev.kernelworx.app` | **no** | holds the catalog, Scout profile, and Scout Campaign the join needs; joins by code |
+| `outside` | `qa-show-sell-outside@dev.kernelworx.app` | **no** | reaches both routes with no group, and carries the no-grant refusal probe |
 
 `scripts/qa_fixture.py` is the **only** thing that creates, refreshes, or deletes
 those identities and their group membership — it lands with WORK-201. The four
@@ -232,18 +233,20 @@ credentials — that is structural, not a style choice: a second script provisio
 the same accounts is how the dev pool accumulated eighteen app clients named
 `KernelWorx-Web`, only one of which allows `USER_PASSWORD_AUTH`.
 
-The Scout holds the preview group because `frontend/src/ShowSellRoutes.tsx` gates
-the **whole** `/show-sell/*` tree, including `/show-sell/join`. A Scout outside the
-group cannot open its own join page, so the join step cannot run. `outside` is what
-carries the closed half of the gate assertion, and it never joins anything.
+No persona needs the group. Since the wave-7 reveal (WORK-183),
+`frontend/src/ShowSellRoutes.tsx` gates nothing: every signed-in account opens
+`/show-sell/units` and `/show-sell/join`, and the Unit grant behind each resolver
+decides what is on the page. `outside` therefore reaches the Units list and sees
+its empty state — no grant names it — and step 7 is the same account refused
+Unit data at the API. That is the reveal's live evidence.
 
-**Landed with WORK-201:** that table used to place `qa-show-sell-scout` **outside**
-`show-sell-preview`, and that is the state the pool held when this journey was
-first run — the Scout was redirected off `/show-sell/join`, `outside` was redirected
-off it too. `up` now asserts the Scout as a member and keeps only `outside` out, so
-running it repairs this journey's step-2 precondition instead of removing it. Do
-not move the Scout back out: no `up` and no manual `admin-remove-user-from-group`
-may take the group away from it.
+**Historical (superseded by the reveal, kept as the record):** that table used to
+place `qa-show-sell-scout` **outside** `show-sell-preview`, and that is the state
+the pool held when this journey was first run — the Scout was redirected off
+`/show-sell/join`, `outside` was redirected off it too. `up` then asserted the
+Scout as a member and kept only `outside` out, because the gate made membership a
+precondition of step 2. WORK-183 removed the gate and the precondition with it;
+`up` now asserts no membership for any identity and clears a leftover one.
 
 ### Environment
 
@@ -355,8 +358,8 @@ by name is not an option — see the deploy-smoke entry in `AGENTS.md`.
   on 2026-11-16 is a UUID equal to that user's `sub` (the pool's one exception is a
   `Google_<id>` federated row). Sign-in and Cognito admin lookups take the address
   and resolve it, but code that treats the stored `Username` as an address matches
-  nothing. Group membership is what the app reads (`cognito:groups`), and the
-  fixture script is what sets it.
+  nothing. Group membership is what the retired `show-sell-preview` gate used to
+  read (`cognito:groups`); since the wave-7 reveal no Show & Sell screen reads it,
 - **Ids come back in two spellings.** `listMyProfiles` answers `PROFILE#<uuid>`,
   `getMyAccount` answers `ACCOUNT#<sub>`, Unit ids are bare UUIDs. The page object
   compares them through `profile_key` and `show_sell_evidence.bare_account_id`;

@@ -139,22 +139,24 @@ BASE_URL = "https://dev.kernelworx.app"
 CLIENT_NAME = "KernelWorx-Web"
 
 # Identity local-part -> (secrets key suffix, member of GROUP?)
-# The scout is a group member because ``frontend/src/ShowSellRoutes.tsx`` gates the
-# whole ``/show-sell/*`` tree, ``/show-sell/join`` included: a scout outside the
-# group cannot open its own join page, so the joined half of the Stage 1 journey
-# cannot run. ``outside`` is the identity that carries the closed half of the gate,
-# and it is the only one kept out. (Verified by the WORK-200 journey on the dev
-# stack; see ``tests/e2e/README.md``.)
+# No identity is a member. The ``show-sell-preview`` group used to be what put a
+# persona in front of the Unit UI: ``frontend/src/ShowSellRoutes.tsx`` gated the
+# whole ``/show-sell/*`` tree, so the scout needed membership just to open its own
+# join page. WORK-183 removed that gate (the wave-7 reveal), and nothing in the
+# browser reads ``cognito:groups`` for these routes any more — the Unit grant
+# behind each resolver is what answers, so ``outside`` reaches the routes and gets
+# an empty list. The group stays provisioned and harmless (the wave-1 storage
+# contract pins it), and this script now removes any leftover membership.
 IDENTS: dict[str, tuple[str, bool]] = {
-    "qa-show-sell-admin": ("ADMIN", True),
-    "qa-show-sell-admin2": ("ADMIN2", True),
-    "qa-show-sell-scout": ("SCOUT", True),
+    "qa-show-sell-admin": ("ADMIN", False),
+    "qa-show-sell-admin2": ("ADMIN2", False),
+    "qa-show-sell-scout": ("SCOUT", False),
     "qa-show-sell-outside": ("OUTSIDE", False),
     # The fifth identity is the smoke plan's ``Taylor Collaborator LNN`` (§1.1 of
     # SHOW_AND_SELL_GRAPHQL_E2E_TEST_DESCRIPTIONS.md): an API-only lane Account with no Unit grant
-    # and no preview-group membership — AUTH-P proves Profile WRITE without ownership entirely
-    # through the GraphQL surface, and the UI behind the ``show-sell-preview`` gate is wave 7's
-    # reveal, not this lane's. Its share grants (API-FIX-02) are product mutations the lane owns.
+    # and no group membership — AUTH-P proves Profile WRITE without ownership entirely
+    # through the GraphQL surface, whose UI is open to every signed-in account since the
+    # wave-7 reveal. Its share grants (API-FIX-02) are product mutations the lane owns.
     "qa-show-sell-api": ("API", False),
 }
 

@@ -10,24 +10,25 @@ Script: `scripts/qa_fixture.py` · Tests: `tests/unit/test_qa_fixture.py`
 ## The four identities
 
 Pool `us-east-1_sDiuCOarb` (`kernelworx-users-ue1-dev`, `us-east-1`), group
-`show-sell-preview`, domain `dev.kernelworx.app`:
+`show-sell-preview` (retired, see below), domain `dev.kernelworx.app`:
 
 | Identity | Role in the journey | `show-sell-preview` |
 | --- | --- | --- |
-| `qa-show-sell-admin@dev.kernelworx.app` | creates the Unit and the Unit Campaign, invites the second admin | member |
-| `qa-show-sell-admin2@dev.kernelworx.app` | accepts the invite, redeems it, acts as the second admin | member |
-| `qa-show-sell-scout@dev.kernelworx.app` | joins a campaign by code, appears on the roster | member |
-| `qa-show-sell-outside@dev.kernelworx.app` | an account that never joins — the negative half of the preview gate | not a member |
+| `qa-show-sell-admin@dev.kernelworx.app` | creates the Unit and the Unit Campaign, invites the second admin | not a member |
+| `qa-show-sell-admin2@dev.kernelworx.app` | accepts the invite, redeems it, acts as the second admin | not a member |
+| `qa-show-sell-scout@dev.kernelworx.app` | joins a campaign by code, appears on the roster | not a member |
+| `qa-show-sell-outside@dev.kernelworx.app` | an account that never joins and holds no Unit grant | not a member |
 
-Three members and one sign-in-capable non-member is the minimum that shows the
-preview gate from both sides. The scout has to be a member because
-`frontend/src/ShowSellRoutes.tsx` gates the **whole** `/show-sell/*` tree,
-`/show-sell/join` included: a scout outside the group is redirected to `/` and
-cannot open its own join page, which is the precondition the Stage 1 journey in
-`tests/e2e/README.md` needs. `outside` is what carries the closed half of the
-gate. `up` asserts that shape every run: it adds admin, admin2 and scout to the
-group and removes `outside`, so a membership that drifted is corrected rather
-than inherited.
+No identity is a member. The group used to be what put a persona in front of the
+Unit UI: `frontend/src/ShowSellRoutes.tsx` gated the **whole** `/show-sell/*`
+tree, `/show-sell/join` included, so a scout outside the group was redirected to
+`/`. WORK-183 removed that gate — the wave-7 reveal — and no screen reads
+`cognito:groups` any more. What answers an account is the Unit grant behind each
+resolver: `outside` opens `/show-sell/units` and sees an empty list, because no
+grant names it. The Cognito group itself stays provisioned (the wave-1 storage
+contract pins it) and is simply unused. `up` asserts that shape every run: it
+removes every fixture identity from the group, so a membership left over from
+before the reveal is cleared rather than inherited.
 
 ## Commands
 
@@ -43,7 +44,7 @@ uv run python scripts/qa_fixture.py down --yes      # same, non-interactive
 ```
 
 `up` is idempotent: an existing identity is refreshed (new password, forced
-`email_verified`, correct group state) and never re-created, so re-running it
+`email_verified`, group state asserted out) and never re-created, so re-running it
 cannot grow the pool. `down` prints every user and every row it intends to
 delete before it writes anything, and refuses to delete any row it cannot tie to
 a fixture `sub`.
@@ -444,8 +445,13 @@ run against it would have removed the scout from the group and broken the journe
 step-2 precondition. The table above is the contract now, so `up` asserts the scout
 as a member and the drift cannot come back on a run.
 
+That contract ended with the wave-7 reveal (WORK-183). `frontend/src/ShowSellRoutes.tsx`
+no longer gates `/show-sell/*`, so no journey step depends on the group and the script's identity table
+asks for no membership at all; `up` now removes every fixture identity from
+`show-sell-preview`, which clears the three members recorded above.
+
 Because `up` generates a **new password every run**, rotating on purpose is
 fine but rotating by accident is not: if the passwords are already distributed
-to a QA environment and only the group membership has drifted, repair the
-membership with `admin-add-user-to-group` / `admin-remove-user-from-group`
-instead of re-running `up`.
+to a QA environment, a drifted `show-sell-preview` membership needs no repair —
+the group is retired and nothing reads it — so leave the pool alone rather than
+re-running `up`.

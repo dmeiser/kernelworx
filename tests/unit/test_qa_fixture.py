@@ -6,11 +6,10 @@ client (no AWS access, no real pool):
 
 * ``up`` is idempotent — an existing user is refreshed, not re-created, and a
   pool that already holds the fixture ends with exactly the fixture identities.
-* The ``show-sell-preview`` shape is re-asserted on every ``up``: admin, admin2
-  and scout go in, ``outside`` stays out. The join step of the Stage 1 journey
-  needs the scout in the group, and the closed half of the gate needs exactly
-  one identity held out, so a membership that drifted is corrected in both
-  directions rather than inherited.
+* No fixture identity sits in ``show-sell-preview``. The group used to be what
+  put a persona in front of the Unit UI; the wave-7 reveal (WORK-183) removed
+  that browser gate, so ``up`` asserts membership *out* for every identity and a
+  leftover membership from before the reveal is cleared rather than inherited.
 * ``down`` deletes only rows a fixture ``sub`` owns, and reports every row it
   cannot attribute instead of deleting it.
 * ``status`` renders a pool with no users, no group members and no strays.
@@ -222,7 +221,7 @@ def _fixture_users(mod: ModuleType) -> List[Dict[str, Any]]:
 # --------------------------------------------------------------------------- #
 
 
-def test_up_creates_missing_identities_and_sets_the_group(mod: ModuleType, tmp_path: Path) -> None:
+def test_up_creates_missing_identities_and_leaves_the_group_empty(mod: ModuleType, tmp_path: Path) -> None:
     c = StubCognito()
     out = io.StringIO()
     values = mod.apply_up(c, out, secrets_file=str(tmp_path / "secrets.json"))
@@ -231,11 +230,7 @@ def test_up_creates_missing_identities_and_sets_the_group(mod: ModuleType, tmp_p
         mail = f"{local}@{mod.DOMAIN}"
         assert c.calls.count(f"create:{mail}") == 1
         assert c.calls.count(f"set-password:{mail}") == 1
-    assert c.group == {
-        f"qa-show-sell-admin@{mod.DOMAIN}",
-        f"qa-show-sell-admin2@{mod.DOMAIN}",
-        f"qa-show-sell-scout@{mod.DOMAIN}",
-    }
+    assert c.group == set(), "no fixture identity belongs to the retired preview group"
     assert values["TEST_QA_SHOW_SELL_BASE_URL"] == "https://dev.kernelworx.app"
     assert len(values) == 1 + 2 * len(mod.IDENTS)
 
@@ -252,17 +247,12 @@ def test_up_is_idempotent_when_the_users_already_exist(mod: ModuleType, tmp_path
         assert c.calls.count(f"set-password:{mail}") == 1
     assert "refreshed" in out.getvalue()
     assert len(c.users) == len(mod.IDENTS), "re-running up must not add an extra identity"
-    # Membership is re-asserted in both directions: a scout that drifted out is
-    # put back (the journey's join step needs it), and outside is asserted out so
-    # the closed half of the gate always has an identity to prove it with.
-    assert f"add-group:qa-show-sell-scout@{mod.DOMAIN}" in c.calls
-    assert f"remove-group:qa-show-sell-outside@{mod.DOMAIN}" in c.calls
-    assert not any(call.startswith("remove-group:qa-show-sell-scout") for call in c.calls)
-    assert c.group == {
-        f"qa-show-sell-admin@{mod.DOMAIN}",
-        f"qa-show-sell-admin2@{mod.DOMAIN}",
-        f"qa-show-sell-scout@{mod.DOMAIN}",
-    }
+    # Membership is asserted out for every identity, so an account that was put in
+    # the group before the wave-7 reveal is taken back out; nothing in the journey
+    # needs the group any more.
+    assert f"remove-group:qa-show-sell-admin@{mod.DOMAIN}" in c.calls
+    assert not any(call.startswith("add-group:") for call in c.calls)
+    assert c.group == set(), "up must leave the retired preview group empty"
 
 
 def test_up_writes_a_readable_secrets_file_outside_the_repo(mod: ModuleType, tmp_path: Path) -> None:

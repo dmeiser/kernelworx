@@ -6,10 +6,7 @@
  * review rather than passing against a fixture that quietly supplied it.
  */
 
-import { SHOW_SELL_PREVIEW_GROUP } from '../../src/hooks/useShowSellPreview';
 import type { GqlUnit } from '../../src/types/graphql-generated';
-
-export const PREVIEW_GROUP = SHOW_SELL_PREVIEW_GROUP;
 
 export function unitFixture(overrides: Partial<GqlUnit> = {}): GqlUnit {
   return {

@@ -588,24 +588,25 @@ def test_profile_id_normalization_spans_both_spellings() -> None:
 # ---------------------------------------------------------------------------
 
 
-def test_gate_assertions_need_a_persona_outside_the_group() -> None:
-    """The closed half of the preview gate needs an identity outside the group.
+def test_reveal_assertions_need_a_persona_with_no_group() -> None:
+    """The reveal is proven by an identity that holds no group at all.
 
-    The gate reads the ``cognito:groups`` claim of whoever signs in, so a fixture
-    set that put every identity in ``show-sell-preview`` would leave the closed
-    half unproven no matter how many steps passed.
+    Nothing in the browser reads ``cognito:groups`` for ``/show-sell/*`` since the
+    wave-7 reveal, so the harness asserts the open direction with ``outside`` —
+    no ``show-sell-preview`` membership, no Unit grant — and the refusal for that
+    account comes from the resolvers in the no-grant step.
     """
     spec_source = _source(SPEC)
     assert "outside" in spec_source, "the harness has no persona outside the preview group"
-    assert PREVIEW_GROUP in spec_source
+    assert PREVIEW_GROUP in spec_source, "the harness no longer names the group the reveal retired"
 
     helper = E2E_DIR / "pages" / "show_sell_page.py"
     tree = _tree(helper)
-    gate = _function(tree, "gate_opens")
+    gate = _function(tree, "route_opens")
     arguments = [arg.arg for arg in gate.args.args]
     assert "control_test_id" in arguments, (
-        "gate_opens must probe the opened route's own control: probing one route for another route's "
-        "control reports a closed gate for an account that was admitted"
+        "route_opens must probe the opened route's own control: probing one route for another route's "
+        "control reports an unopened route for an account that was admitted"
     )
 
 

@@ -279,21 +279,22 @@ class ShowSellPage(BasePage):
         self.wait_for_loading()
 
     # ------------------------------------------------------------------
-    # Preview gate
+    # Route reachability (the wave-7 reveal)
     # ------------------------------------------------------------------
 
-    def gate_opens(self, path: str, control_test_id: str) -> bool:
-        """Return whether *path* stayed open or the gate redirected out of it.
+    def route_opens(self, path: str, control_test_id: str) -> bool:
+        """Return whether *path* stayed open or the browser was sent out of it.
 
-        The gate renders nothing of its own — ``ShowSellRoutes`` answers an
-        account outside the preview group with a redirect to the app root — so
-        that redirect is the observable, and this reports it instead of failing.
+        Nothing redirects any more: since the wave-7 reveal, ``ShowSellRoutes``
+        renders the route for every signed-in account and the resolver decides
+        what is on it.  A redirect to the app root is therefore the failure this
+        reports, and the caller asserts on it instead of the page failing here.
 
         The control that proves the route *opened* belongs to the route: the
         Units list has ``create-unit``, the join page has ``lookup-join-code``.
-        Probing one route for another's control reports a closed gate for an
+        Probing one route for another's control reports an unopened route for an
         account that was admitted, which is the wrong answer in the direction
-        that hides a broken gate.
+        that hides a broken reveal.
 
         Args:
             path: Show & Sell route to open.
@@ -309,12 +310,28 @@ class ShowSellPage(BasePage):
             return False
         return self.page.get_by_test_id(control_test_id).count() > 0
 
+    def units_show_empty_state(self) -> bool:
+        """Return whether the Unit list answered with its "no Units yet" state.
+
+        This is what an opened route looks like for an account no Unit grant
+        names: the resolver returns an empty ``myUnits``, and the page invites
+        the visitor to create a Unit.  It is the positive half of the reveal —
+        the screen was reached and answered, rather than refused in the browser.
+
+        Returns:
+            ``True`` when the empty state or a Unit list is on screen.
+        """
+        self.wait_for_loading()
+        empty = self.page.get_by_text("No Units yet", exact=False).count() > 0
+        listed = self.page.get_by_test_id(ID_UNIT_LIST).count() > 0
+        return empty or listed
+
     # ------------------------------------------------------------------
     # Units
     # ------------------------------------------------------------------
 
     def goto_units(self) -> None:
-        """Open the Unit list, failing loudly if the gate closed it."""
+        """Open the Unit list, failing loudly if the route did not open."""
         self.navigate(UNIT_ROUTE)
         self.wait_for_loading()
         expect(self.page.get_by_test_id(ID_CREATE_UNIT)).to_be_visible(timeout=15_000)
@@ -762,7 +779,7 @@ class ShowSellPage(BasePage):
     # ------------------------------------------------------------------
 
     def goto_join(self) -> None:
-        """Open the join page, failing loudly if the gate closed it."""
+        """Open the join page, failing loudly if the route did not open."""
         self.navigate(JOIN_ROUTE)
         self.wait_for_loading()
         expect(self.page.get_by_test_id(ID_LOOKUP_JOIN_CODE)).to_be_visible(timeout=15_000)
