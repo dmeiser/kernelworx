@@ -387,7 +387,9 @@ function stubFrames(options: FrameStub, atPrint?: (frame: HTMLIFrameElement) => 
   const pending: (() => void)[] = [];
   const deliver = () => pending.splice(0, pending.length).forEach((fire) => fire());
   const realCreate = Document.prototype.createElement;
-  const spies = [
+  // Typed on what the teardown uses: the two spies below wrap different signatures, so
+  // inferring the array's element type from the first one rejects the second.
+  const spies: Array<{ mockRestore: () => void }> = [
     vi.spyOn(Document.prototype, 'createElement').mockImplementation(function (this: Document, tag: string, elementOptions?: ElementCreationOptions) {
       const element = realCreate.call(this, tag, elementOptions) as HTMLElement;
       if (tag !== 'iframe') return element;
