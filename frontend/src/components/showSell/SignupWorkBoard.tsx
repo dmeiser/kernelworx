@@ -61,12 +61,9 @@ import {
 import {
   SHOW_AND_SELL_PAGE_SIZE,
   acceptsWorkConfirmation,
-  buildInvite,
   changedWorkLines,
   describeShowAndSellFailure,
-  downloadInvite,
   durationBySlot,
-  inviteFileName,
   reportWriteFailure,
   slotNameOf,
   sortBy,
@@ -74,6 +71,7 @@ import {
   workDraftsOf,
   workRowKey,
 } from '../../lib/showSell';
+import { buildInvite, downloadInvite, inviteFileName } from '../../lib/reportIcs';
 import { UNIT_PAGE_SIZE, createWriteIntent, refreshQuery } from '../../lib/units';
 import { scoutLabel } from '../../lib/inventory';
 import { ConnectionRestNotice } from '../ConnectionRestNotice';

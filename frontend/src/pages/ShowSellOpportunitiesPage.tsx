@@ -68,18 +68,16 @@ import {
 import {
   SHOW_AND_SELL_PAGE_SIZE,
   acceptsSignups,
-  buildInvite,
   collidingCommitments,
   describeShowAndSellFailure,
-  downloadInvite,
   intervalLabel,
-  inviteFileName,
   openPlaces,
   showAndSellStatusLabel,
   signupForSlot,
   slotAvailabilityLabel,
   withIdempotency,
 } from '../lib/showSell';
+import { buildInvite, downloadInvite, inviteFileName } from '../lib/reportIcs';
 import { createWriteIntent, joinableProfiles, refreshQuery } from '../lib/units';
 import { EmptyState } from '../components/EmptyState';
 import { ErrorAlert, ErrorNote } from '../components/ErrorAlert';
