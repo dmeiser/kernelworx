@@ -405,6 +405,16 @@ describe('a fixture that stops being the case it names goes red here (§7.4.7)',
     // A component closed by the wrong partner is unbalanced too.
     const mismatched = ['BEGIN:VEVENT', 'UID:mismatch-fixture', 'BEGIN:VALARM', 'END:VTODO', 'END:VEVENT'].join('\r\n');
     expect(() => parseIcs(mismatched)).toThrow('END:VTODO with no matching BEGIN inside VEVENT');
+
+    // A nameless pair balances against itself and would swallow what it wraps.
+    const nameless = ['BEGIN:VEVENT', 'UID:nameless-fixture', 'BEGIN:', 'DESCRIPTION:swallowed', 'END:', 'END:VEVENT'].join('\r\n');
+    expect(() => parseIcs(nameless)).toThrow('malformed .ics: BEGIN: with no component name');
+
+    // The refusal names the line the file actually wrote, not its upper-case form.
+    const mixedMismatch = ['BEGIN:VEVENT', 'UID:mixed-mismatch', 'begin:valarm', 'end:vtodo', 'END:VEVENT'].join('\r\n');
+    expect(() => parseIcs(mixedMismatch)).toThrow('malformed .ics: end:vtodo with no matching BEGIN inside VEVENT');
+    const lowerUnclosed = ['BEGIN:VEVENT', 'UID:lower-unclosed', 'begin:valarm', 'TRIGGER:-PT15M', 'END:VEVENT'].join('\r\n');
+    expect(() => parseIcs(lowerUnclosed)).toThrow('malformed .ics: begin:valarm with no matching END');
   });
 
   it('unfolds a calendar whose line breaks are LF only', () => {

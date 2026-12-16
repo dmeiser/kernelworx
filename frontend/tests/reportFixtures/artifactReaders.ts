@@ -109,11 +109,14 @@ function splitCalendar(lines: readonly string[]): { head: string[]; events: stri
  * RFC 5545 §3.1 makes component and property names case-insensitive, so `begin:valarm`
  * is the same boundary as `BEGIN:VALARM`. The name is upper-cased once here so every
  * comparison downstream is on equal footing; a reader that matched only the upper-case
- * spelling would let the nested component's properties overwrite the event's.
+ * spelling would let the nested component's properties overwrite the event's. A
+ * boundary with no name is refused rather than paired with itself, which would
+ * swallow everything between a bare `BEGIN:` and a bare `END:`.
  */
 function componentName(line: string): { kind: 'BEGIN' | 'END'; name: string } | null {
   const matched = /^(BEGIN|END):(\S*)/i.exec(line);
   if (matched === null) return null;
+  if (matched[2] === '') throw new Error(`malformed .ics: ${line} with no component name`);
   return { kind: matched[1].toUpperCase() as 'BEGIN' | 'END', name: matched[2].toUpperCase() };
 }
 
@@ -142,10 +145,16 @@ function findEventEnd(lines: readonly string[], from: number): number {
  */
 function ownEventLines(block: readonly string[]): string[] {
   const kept: string[] = [];
-  const open: string[] = [];
+  const open: OpenComponent[] = [];
   for (const line of block) stepEventLine(line, kept, open);
-  if (open.length !== 0) throw new Error(`malformed .ics: ${open[open.length - 1]} with no matching END`);
+  if (open.length !== 0) throw new Error(`malformed .ics: ${open[open.length - 1].line} with no matching END`);
   return kept;
+}
+
+/** An open component: its upper-cased name for comparison, and the line as written. */
+interface OpenComponent {
+  name: string;
+  line: string;
 }
 
 /**
@@ -153,20 +162,26 @@ function ownEventLines(block: readonly string[]): string[] {
  * property counts only while the entry itself is the open component.
  *
  * Boundaries and names are matched case-insensitively, per RFC 5545 §3.1; a pair naming
- * different components is still a malformed capture rather than a nesting level.
+ * different components is still a malformed capture rather than a nesting level. Error
+ * messages quote the line as the file wrote it, so a mixed-case fixture names a line
+ * that is actually in it.
  */
-function stepEventLine(line: string, kept: string[], open: string[]): void {
+function stepEventLine(line: string, kept: string[], open: OpenComponent[]): void {
   const boundary = componentName(line);
   if (boundary === null) {
     if (open.length === 0) kept.push(line);
     return;
   }
   if (boundary.kind === 'BEGIN') {
-    open.push(boundary.name);
+    open.push({ name: boundary.name, line });
     return;
   }
-  if (open.pop() !== boundary.name) {
-    throw new Error(`malformed .ics: END:${boundary.name} with no matching BEGIN inside VEVENT`);
+  closeComponent(open, boundary.name, line);
+}
+
+function closeComponent(open: OpenComponent[], name: string, line: string): void {
+  if (open.pop()?.name !== name) {
+    throw new Error(`malformed .ics: ${line} with no matching BEGIN inside VEVENT`);
   }
 }
 
