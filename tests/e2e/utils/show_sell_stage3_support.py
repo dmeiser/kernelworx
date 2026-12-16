@@ -45,7 +45,7 @@ Five rules the whole module follows:
   stock never changes" claim, measured at the write layer).
 * **The ICS validator validates what the *browser* produces.**  No server generates, stores, or serves a
   calendar file (CAL-01, CAL-02, RPT-00): the browser assembles the invite itself from the authorized
-  ``showAndSellSignupCalendarData`` read (``frontend/src/lib/showSell.ts``'s ``buildInvite``) and downloads
+  ``showAndSellSignupCalendarData`` read (``frontend/src/lib/reportIcs.ts``'s ``buildInvite``) and downloads
   it locally.  ``buildInvite`` writes UTC with a trailing ``Z`` and deliberately no ``TZID`` and no
   ``VTIMEZONE``, so :func:`validate_ics` accepts exactly that shape and rejects the opposite: a ``TZID``
   parameter, a ``VTIMEZONE`` block, a floating date-time, a UID that moves between two downloads of the
@@ -1931,7 +1931,7 @@ def show_and_sells_table() -> str:
 #
 # CAL-01/CAL-02/RPT-00: no server generates, stores, or serves a calendar
 # file.  The browser assembles the invite itself from the authorized
-# ``showAndSellSignupCalendarData`` read (``frontend/src/lib/showSell.ts``'s
+# ``showAndSellSignupCalendarData`` read (``frontend/src/lib/reportIcs.ts``'s
 # ``buildInvite``) and downloads it locally.  These helpers own the DTO the
 # read answers and the validator the lane feeds the bytes the browser
 # actually downloaded.
@@ -1970,7 +1970,7 @@ ICS_CHECKS: tuple[str, ...] = (
 #: browser actually downloaded, which is the opposite of what this validator is for.
 ICS_MAX_LINE_OCTETS = 75
 
-#: What ``buildInvite`` budgets per folded segment (``ICS_FOLD_OCTETS`` in ``frontend/src/lib/showSell.ts``).
+#: What ``buildInvite`` budgets per folded segment (``ICS_FOLD_OCTETS`` in ``frontend/src/lib/reportIcs.ts``).
 #: Not an acceptance limit: it is the emitter's own number, used to explain a capture's width.
 ICS_FOLD_OCTETS = 73
 
@@ -1988,7 +1988,7 @@ ICS_CAPTURE_NAMES: tuple[str, ...] = ("show_sell_stage3_invite_build.ics", "show
 #:
 #: .. code-block:: text
 #:
-#:     node_modules/.bin/esbuild frontend/src/lib/showSell.ts --bundle --format=esm \
+#:     node_modules/.bin/esbuild frontend/src/lib/reportIcs.ts --bundle --format=esm \
 #:         --outfile=/tmp/showSell.mjs
 #:
 #: then import ``buildInvite`` from that bundle and write one file per download, exactly one DTO
@@ -2118,7 +2118,7 @@ def _parse_property(line: str) -> _IcsLine | None:
 def _text_problems(name: str, value: str) -> list[str]:
     """Unescaped delimiters and control characters in a TEXT value.
 
-    ``escapeIcsText`` in ``frontend/src/lib/showSell.ts`` escapes ``\\``, ``;``, ``,``, and every
+    ``escapeIcsText`` in ``frontend/src/lib/reportIcs.ts`` escapes ``\\``, ``;``, ``,``, and every
     carriage return or line feed.  A value that reaches the validator with a bare ``;`` or ``,``,
     or with a backslash that escapes nothing, is a file the browser did not produce — and one a
     reader will parse as fewer properties than the invite holds.
@@ -2341,7 +2341,7 @@ def calendar_dto_violations(dto: Mapping[str, Any]) -> list[str]:
 
 def calendar_invite_uid(unit_campaign_id: str, show_and_sell_id: str, slot_id: str, profile_id: str) -> str:
     """The browser's invite UID — the identity fields make it stable across
-    downloads of the same signup (``showSell.ts``'s ``inviteUid``)."""
+    downloads of the same signup (``reportIcs.ts``'s ``inviteUid``)."""
     return f"kernelworx-show-and-sell-{unit_campaign_id}-{show_and_sell_id}-{slot_id}-{profile_id}@kernelworx.app"
 
 

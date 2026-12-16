@@ -1,5 +1,6 @@
 # Keep one word per line, sorted alphabetically.
 # Project-specific words for KernelWorx
+AKIAIOSFODNN
 About
 absolutized
 absolutizes
@@ -210,6 +211,7 @@ iconify
 idemp
 idempotently
 IDOR
+IHDR
 idpresponse
 idps
 ie

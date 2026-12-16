@@ -11,11 +11,10 @@
  * - **Duration is free.** Slots are 90, 120, 180 minutes long (SS-SM-06) and a work
  *   row may be 75 minutes of a 90-minute slot. Any hourly assumption in the copy or
  *   the validator is a rule the product rejected (SSE-03, SLOT-05).
- * - **The invite is built here and nowhere else.** The file is assembled in the tab,
- *   carries UTC instants with an explicit `Z`, and names the Unit's zone in prose.
- *   A `TZID` without a `VTIMEZONE` block is an invite that lands an hour out, and a
- *   server artifact would be a file that outlives the place it described
- *   (CAL-01, CAL-02).
+ * - **The invite is built here and nowhere else** — in `src/lib/reportIcs.ts`, and
+ *   tested there. What this file keeps is the Show & Sell rule that feeds it: slot
+ *   intervals are the Unit's wall clock converted to one instant, never the
+ *   browser's own zone (CAL-01, CAL-02).
  */
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -33,25 +32,18 @@ import {
   acceptsSlotEdits,
   acceptsWorkConfirmation,
   allocationPlan,
-  buildInvite,
   changedWorkLines,
   collidingCommitments,
   describeShowAndSellFailure,
-  downloadInvite,
   durationBySlot,
   durationLabel,
   formatInstant,
   hasAllocationChanges,
   intervalLabel,
-  inviteFileName,
-  inviteLocation,
-  inviteSummary,
-  inviteUid,
   intervalsOverlap,
   isCancellable,
   isSignupConflictError,
   isSlotAvailable,
-  icsUtc,
   minutesBetween,
   minutesUntil,
   openAllocationsByProduct,
@@ -85,7 +77,6 @@ import {
   utcToZonedWallClock,
   type AllocationTarget,
 } from '../src/lib/showSell';
-import type { GqlCalendarInviteData } from '../src/types/graphql-generated';
 
 // SS-SM-06's event: `Library on Main`, T0 + 7 days, 09:00–12:30 in America/Denver,
 // with the three slots of different length the scenario is built from.
@@ -639,123 +630,6 @@ describe('work rows', () => {
   });
 });
 
-// --- the browser-built invite (CAL-01, CAL-02) -----------------------------
-
-const inviteData: GqlCalendarInviteData = {
-  __typename: 'CalendarInviteData',
-  unitId: 'UNIT#pack-3149',
-  unitDisplayName: 'Pack 3149',
-  unitCampaignId: 'UNITCAMP#fall',
-  unitCampaignName: 'Fall Popcorn 2026',
-  showAndSellId: 'SSE#library',
-  slotId: 'SLOT#first',
-  profileId: 'PROFILE#avery',
-  slotLabel: 'First Sales',
-  locationName: 'Library on Main',
-  address: null,
-  timezone: ZONE,
-  slotStartAt: '2026-03-28T15:00:00.000Z',
-  slotEndAt: '2026-03-28T16:30:00.000Z',
-};
-
-describe('the calendar invite', () => {
-  it('names the invite after the place and the slot, and needs no street address', () => {
-    expect(inviteSummary(inviteData)).toBe('Show & Sell: First Sales — Library on Main');
-    expect(inviteLocation(inviteData)).toBe('Library on Main');
-    expect(inviteLocation({ ...inviteData, address: '200 Main St' })).toBe('Library on Main, 200 Main St');
-    expect(inviteSummary({ ...inviteData, slotLabel: null })).toBe('Show & Sell: Library on Main');
-  });
-
-  it('gives the same signup the same UID every time it is downloaded', () => {
-    expect(inviteUid(inviteData)).toBe(inviteUid({ ...inviteData }));
-    expect(inviteUid({ ...inviteData, slotId: 'SLOT#midday' })).not.toBe(inviteUid(inviteData));
-  });
-
-  it('writes instants as UTC with an explicit marker, and never invents a TZID', () => {
-    expect(icsUtc('2026-03-28T15:00:00.000Z')).toBe('20260328T150000Z');
-    expect(icsUtc('not a time')).toBe('');
-    const ics = buildInvite(inviteData, new Date('2026-03-21T12:00:00.000Z'));
-    expect(ics).toContain('DTSTART:20260328T150000Z');
-    expect(ics).toContain('DTEND:20260328T163000Z');
-    expect(ics).toContain('DTSTAMP:20260321T120000Z');
-    expect(ics).not.toContain('TZID');
-    expect(ics).not.toContain('VTIMEZONE');
-  });
-
-  it('parses as a VCALENDAR with one VEVENT carrying the stable UID and the place', () => {
-    const ics = buildInvite(inviteData, new Date('2026-03-21T12:00:00.000Z'));
-    // RFC 5545 folds a long line at 75 octets with CRLF + space, and the UID line
-    // is long by construction, so the unfolded copy is what a calendar app parses.
-    const lines = ics.split('\r\n ').join('').split('\r\n');
-    expect(lines[0]).toBe('BEGIN:VCALENDAR');
-    expect(lines).toContain('VERSION:2.0');
-    expect(lines.filter((line) => line === 'BEGIN:VEVENT')).toHaveLength(1);
-    expect(lines.filter((line) => line === 'END:VEVENT')).toHaveLength(1);
-    expect(lines).toContain(`UID:${inviteUid(inviteData)}`);
-    expect(ics).toContain('SUMMARY:Show & Sell: First Sales — Library on Main');
-    expect(ics).toContain('LOCATION:Library on Main');
-    // The Unit's zone is named in prose, with the times spelled in it. The
-    // description is folded, so it is read back unfolded.
-    const description = lines.find((line) => line.startsWith('DESCRIPTION:')) ?? '';
-    expect(description).toContain(`Times in ${ZONE}`);
-    expect(description).toContain('Pack 3149');
-    expect(description).toContain('Fall Popcorn 2026');
-  });
-
-  it('escapes and folds what the event text carries', () => {
-    const ics = buildInvite(
-      { ...inviteData, locationName: 'Library, Main; "Main"', slotLabel: 'First\nSales' },
-      new Date('2026-03-21T12:00:00.000Z'),
-    );
-    expect(ics).toContain('LOCATION:Library\\, Main\\; "Main"');
-    expect(ics).toContain('SUMMARY:Show & Sell: First\\nSales — Library\\, Main\\; "Main"');
-    for (const line of ics.split('\r\n')) expect(line.length).toBeLessThanOrEqual(75);
-  });
-
-  it('escapes a lone carriage return, which a calendar app may read as a line break', () => {
-    // `\r\n` and `\n` are both breaks to this writer, and both become the `\n` RFC 5545
-    // asks for. A bare carriage return is not one, but a reader that honours it would
-    // split the property mid-line and lose the rest of the address, so it is escaped
-    // too — and nothing but a line ending may leave a raw CR in the file.
-    const ics = buildInvite({ ...inviteData, locationName: 'Library\rMain' }, new Date('2026-03-21T12:00:00.000Z'));
-    expect(ics).toContain('LOCATION:Library\\nMain');
-    expect(ics).not.toContain('Library\rMain');
-    expect(ics.split('\r\n').join('')).not.toContain('\r');
-  });
-
-  it('folds by octets, which is what a calendar app counts', () => {
-    // An em dash is three octets, so a name measured in characters can still put a
-    // line over the limit the format allows.
-    const ics = buildInvite(
-      { ...inviteData, locationName: 'Kroger — 200 Main St, Monroe, MI 48161, United States of America — corner entrance' },
-      new Date('2026-03-21T12:00:00.000Z'),
-    );
-    for (const line of ics.split('\r\n')) expect(new TextEncoder().encode(line).length).toBeLessThanOrEqual(75);
-    expect(ics).toContain('\r\n ');
-  });
-
-  it('names the download after the signup it belongs to', () => {
-    expect(inviteFileName(inviteData)).toBe('show-and-sell-SSE#library-SLOT#first.ics');
-  });
-
-  it('hands the file to the browser and leaves no reference behind', () => {
-    const createObjectURL = vi.fn(() => 'blob:invite');
-    const revokeObjectURL = vi.fn();
-    const click = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => undefined);
-    vi.stubGlobal('URL', Object.assign(Object.create(URL), URL, { createObjectURL, revokeObjectURL }));
-    try {
-      downloadInvite('show-and-sell.ics', 'BEGIN:VCALENDAR');
-      expect(createObjectURL).toHaveBeenCalled();
-      expect(click).toHaveBeenCalled();
-      expect(revokeObjectURL).toHaveBeenCalledWith('blob:invite');
-      expect(document.querySelector('a[href="blob:invite"]')).toBeNull();
-    } finally {
-      vi.unstubAllGlobals();
-      click.mockRestore();
-    }
-  });
-});
-
 // --- refusal copy ----------------------------------------------------------
 
 describe('failure copy', () => {
@@ -873,15 +747,6 @@ describe('degenerate answers', () => {
     expect(isSlotAvailable(slot, 'SCHEDULED')).toBe(true);
     expect(isSlotAvailable({ ...slot, openCapacity: 0 }, 'SCHEDULED')).toBe(false);
     expect(isSlotAvailable(slot, 'ACTIVE')).toBe(false);
-  });
-
-  it('never writes an Invalid Date stamp, and names the Unit when its display name is missing', () => {
-    const broken = buildInvite(inviteData, new Date('not a time'));
-    expect(broken).toContain('DTSTAMP:19700101T000000Z');
-    const anonymous = buildInvite({ ...inviteData, unitDisplayName: null, slotLabel: null }, new Date('2026-03-21T12:00:00.000Z'));
-    const description = anonymous.split('\r\n ').join('').split('\r\n').find((line) => line.startsWith('DESCRIPTION:')) ?? '';
-    expect(description).toContain('Unit: UNIT#pack-3149');
-    expect(description).not.toContain('Slot:');
   });
 
   it('only calls a refusal a signup conflict when the code and the sentence both say so', () => {
