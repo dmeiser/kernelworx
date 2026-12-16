@@ -36,7 +36,7 @@ the emitter, bundle the frontend module and build one invite per download:
 
 .. code-block:: text
 
-    node_modules/.bin/esbuild frontend/src/lib/showSell.ts --bundle --format=esm \
+    node_modules/.bin/esbuild frontend/src/lib/reportIcs.ts --bundle --format=esm \
         --outfile=/tmp/showSell.mjs
     node -e "import('/tmp/showSell.mjs').then(async (m) => { ... buildInvite(dto, date) ... })"
 
