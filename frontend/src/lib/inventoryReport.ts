@@ -20,7 +20,10 @@ import {
   assertSameOrigin,
   columnLabel,
   compareText,
+  coverageOf,
+  isQuantityRowOpen,
   qtyTotal,
+  remainingQuantity,
   stableSortRows,
   sumQty,
   type ReportColumn,
@@ -207,39 +210,43 @@ export function orderLineDemand(line: OrderLineDemandFact): number {
   return Math.max(0, line.quantity - line.fulfilledQuantity);
 }
 
-/** True when an obligation is still open; a closed row carries no open demand or reservation. */
+/**
+ * Whether an obligation still owes anything — read from its quantities.
+ *
+ * The row also carries a stored status, which a write can leave behind its numbers.
+ * `weOweReport` derives openness from the quantities, so a row stored closed while
+ * it still carries quantity would otherwise count as demand in one report and not
+ * in the other, and the two screens would state different needs for one line.
+ */
 function isOpenObligation(row: WeOweQuantityFact): boolean {
-  return row.status === 'OPEN';
+  return isQuantityRowOpen(obligationRemaining(row), Math.max(0, row.reservedQty));
 }
 
 /**
  * What an obligation still owes, from what was ordered, fulfilled, and taken back.
  *
- * The row also answers with a server-side `remainingQty`, but the same read
- * carries fulfillment rows at their own instant, so the report derives the
- * remainder from the quantities it is counting — the arithmetic `weOweReport`
- * uses, so the two reports cannot print two different remainders for one line.
+ * One copy of this arithmetic with `weOweReport`, so the two reports cannot print
+ * two different remainders for one line.
  */
 export function obligationRemaining(row: WeOweQuantityFact): number {
-  return Math.max(0, row.originalQty - row.fulfilledQty - row.cancelledQty);
+  return remainingQuantity(row);
 }
 
 /**
  * Covered and uncovered We Owe over the open obligations of one product.
  *
- * Held stock cannot cover more than a line still owes, so coverage is capped at
- * the remaining quantity exactly as `weOweReport.weOweCoverage` caps it, and
- * `covered + uncovered` equals the remainder. Without the cap a stale row whose
- * reservation exceeds its remainder reports more covered stock than exists, and
- * `sellableKernelQty = kernelPhysical - covered` goes negative.
+ * Coverage is capped at the remainder exactly as the We Owe lines cap it, so
+ * `covered + uncovered` equals the remainder, and a stale row whose reservation
+ * exceeds it cannot report more covered stock than exists or drive
+ * `sellableKernelQty = kernelPhysical - covered` negative.
  */
 export function weOweCoverageOf(openObligations: readonly WeOweQuantityFact[]): { coveredWeOweQty: number; uncoveredWeOweQty: number } {
   let covered = 0;
   let uncovered = 0;
   for (const row of openObligations) {
-    const line = Math.min(Math.max(0, row.reservedQty), obligationRemaining(row));
-    covered += line;
-    uncovered += obligationRemaining(row) - line;
+    const coverage = coverageOf(obligationRemaining(row), row.reservedQty);
+    covered += coverage.coveredQty;
+    uncovered += coverage.uncoveredQty;
   }
   return { coveredWeOweQty: covered, uncoveredWeOweQty: uncovered };
 }

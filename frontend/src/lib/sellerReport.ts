@@ -309,14 +309,22 @@ function assertOneCreditAnswer(credits: readonly SellerCreditFact[]): void {
     const seen = answers.get(credit.allocationId);
     if (seen === undefined) answers.set(credit.allocationId, credit);
     else if (!sameAnswer(seen, credit)) {
-      throw new SellerDatasetError(credit.allocationId, `Allocation ${credit.allocationId} answered ${seen.status} at version ${String(seen.versionNumber)} and ${credit.status} at version ${String(credit.versionNumber)}; one allocation owes one answer, and a seller's total cannot depend on which read arrived first.`);
+      throw new SellerDatasetError(credit.allocationId, `Allocation ${credit.allocationId} answered twice, disagreeing on ${differingFields(seen, credit).join(', ')}; one allocation owes one answer, and a seller's total cannot depend on which read arrived first.`);
     }
   }
 }
 
-/** Two rows for one allocation id agree when they state the same thing about it. */
+/** The fields that state what one allocation is worth and in what state it stands. */
+const CREDIT_ANSWER_FIELDS: readonly (keyof SellerCreditFact)[] = ['status', 'finalizationId', 'versionNumber', 'amountCents'];
+
+/** Two rows for one allocation id agree when every field that answers it agrees. */
 function sameAnswer(a: SellerCreditFact, b: SellerCreditFact): boolean {
-  return a.status === b.status && a.finalizationId === b.finalizationId && a.versionNumber === b.versionNumber && a.amountCents === b.amountCents;
+  return CREDIT_ANSWER_FIELDS.every((field) => a[field] === b[field]);
+}
+
+/** The fields that disagree, each named with both answers, so the refusal is diagnosable. */
+function differingFields(a: SellerCreditFact, b: SellerCreditFact): string[] {
+  return CREDIT_ANSWER_FIELDS.filter((field) => a[field] !== b[field]).map((field) => `${String(field)} (${String(a[field])} against ${String(b[field])})`);
 }
 
 function sellerRows(

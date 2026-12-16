@@ -483,3 +483,32 @@ describe('the raw-data edges the second review named', () => {
     expect(result.orderLines.rows.length).toBe(1);
   });
 });
+
+describe('which pending picture an approval retires (third verdict)', () => {
+  it('keeps a newer pending share when the credit read only reached the older approval', () => {
+    // The event was reopened and previewed again at version 3; the credit read is
+    // stale and answers only the APPROVED row at version 1. Retiring on the event
+    // key alone deletes the reopened share.
+    const result = assemble({
+      creditRows: [credit('ev-1', 'camp-a', 'uc-1', 1800, 'APPROVED', 1)],
+      pendingAllocations: [pending('ev-1', 'camp-a', 'uc-1', 900, 3, '2026-11-28T00:00:00Z')],
+    });
+    expect(result.pending.rows.map((row) => [row.eventVersion, row.pendingAmountCents])).toEqual([[3, 900]]);
+    expect(result.notes.retiredPendingRows).toBe(0);
+  });
+
+  it('retires a pending picture the approval at its own version already retired', () => {
+    // Here the pending row is the stale half: it pictures version 1, which the
+    // version-1 approval already paid as credit. A SUSPENDED row at version 2 does
+    // not bring a version-1 picture back.
+    const result = assemble({
+      creditRows: [
+        credit('ev-1', 'camp-a', 'uc-1', 1800, 'APPROVED', 1),
+        credit('ev-1', 'camp-a', 'uc-1', 1800, 'SUSPENDED', 2),
+      ],
+      pendingAllocations: [pending('ev-1', 'camp-a', 'uc-1', 900, 1, '2026-11-20T00:00:00Z')],
+    });
+    expect(result.pending.rows).toEqual([]);
+    expect(result.notes.retiredPendingRows).toBe(1);
+  });
+});

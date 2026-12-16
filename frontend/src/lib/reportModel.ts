@@ -130,6 +130,44 @@ export function sumQty(values: readonly number[]): number {
 }
 
 /**
+ * What one quantity row still owes: ordered, less fulfilled, less taken back.
+ *
+ * This is the arithmetic every report that counts a debt shares — the We Owe lines
+ * and the inventory position both answer it for the same obligation, and one copy
+ * is the only way the two can never print two different remainders for one row.
+ * A read that crossed a write can answer a reservation larger than the remainder,
+ * which is why the floor is zero.
+ */
+export function remainingQuantity(row: { originalQty: number; fulfilledQty: number; cancelledQty: number }): number {
+  return Math.max(0, row.originalQty - row.fulfilledQty - row.cancelledQty);
+}
+
+/**
+ * How much of a remainder stock is held against, and how much nothing is promised to.
+ *
+ * Held stock cannot cover more than the row still owes, so coverage is capped at
+ * the remainder and `coveredQty + uncoveredQty` always equals it.
+ */
+export function coverageOf(remainingQty: number, reservedQty: number): { coveredQty: number; uncoveredQty: number } {
+  const remaining = Math.max(0, remainingQty);
+  const covered = Math.min(Math.max(0, reservedQty), remaining);
+  return { coveredQty: covered, uncoveredQty: remaining - covered };
+}
+
+/**
+ * Whether a quantity row is still open, from its quantities alone.
+ *
+ * Nothing remaining is not enough on its own: a quantity still held against the row
+ * is a reservation that has to be fulfilled or released first. The stored status is
+ * a separate field that can lag the quantities by a write, so a report that counted
+ * by the stored word and a report that counted by the numbers would disagree on one
+ * row — every report counts by the numbers.
+ */
+export function isQuantityRowOpen(remainingQty: number, reservedQty: number): boolean {
+  return remainingQty !== 0 || Math.max(0, reservedQty) !== 0;
+}
+
+/**
  * A row that does not belong to the report answering for it.
  *
  * Every raw fact carries the origin it was taken under — its Unit Campaign, its

@@ -16,7 +16,10 @@ import {
   assertSameOrigin,
   compareNumber,
   compareText,
+  coverageOf,
   dedupeByKey,
+  isQuantityRowOpen,
+  remainingQuantity,
   filterRows,
   formatCell,
   qtyTotal,
@@ -251,5 +254,17 @@ describe('the shared origin guard and row folding (review round 2)', () => {
   it('sums quantities without touching the money rule', () => {
     expect(sumQty([1, 2, 3])).toBe(6);
     expect(sumQty([])).toBe(0);
+  });
+});
+
+describe('the shared quantity arithmetic (third verdict)', () => {
+  it('answers one remainder, one coverage, and one openness for every report', () => {
+    const row = { originalQty: 5, fulfilledQty: 1, cancelledQty: 1 };
+    expect(remainingQuantity(row)).toBe(3);
+    expect(coverageOf(3, 9)).toEqual({ coveredQty: 3, uncoveredQty: 0 });
+    expect(coverageOf(3, 1)).toEqual({ coveredQty: 1, uncoveredQty: 2 });
+    expect(isQuantityRowOpen(0, 2)).toBe(true);
+    expect(isQuantityRowOpen(0, 0)).toBe(false);
+    expect(isQuantityRowOpen(4, 0)).toBe(true);
   });
 });

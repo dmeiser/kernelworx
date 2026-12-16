@@ -281,5 +281,14 @@ describe('one allocation, one answer (review round 2)', () => {
     const after = { ...before, status: 'SUSPENDED' };
     expect(() => report({ creditRows: [before, after] })).toThrow(SellerDatasetError);
     expect(() => report({ creditRows: [before, after] })).toThrow(/one allocation owes one answer/);
+    expect(() => report({ creditRows: [before, after] })).toThrow(/status \(APPROVED against SUSPENDED\)/);
+  });
+
+  it('names the field that disagreed, not just status and version', () => {
+    // Two rows can agree on state and version and disagree on the amount: the
+    // refusal has to say which field it caught, or it reads as a contradiction.
+    const a = credit('alloc-1', 'sc-avery', 'camp-a', 1000, 'APPROVED');
+    const b = { ...a, amountCents: 1200 };
+    expect(() => report({ creditRows: [a, b] })).toThrow(/amountCents \(1000 against 1200\)/);
   });
 });

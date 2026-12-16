@@ -279,3 +279,11 @@ describe('row scope and the per-product roll-up (review round 2)', () => {
     ]);
   });
 });
+
+describe('the money rule over the roll-up (third verdict)', () => {
+  it('refuses a fractional value instead of summing it into a printed total', () => {
+    // valueCents is a cents column: the roll-up adds it under the same contract the
+    // lines and the money totals use, so a float from upstream fails here.
+    expect(() => assembleWeOweReport(input({ obligations: [obligation({ valueCentsSnapshot: 1000.5 })] }), HEADER)).toThrow(/must be whole cents/);
+  });
+});

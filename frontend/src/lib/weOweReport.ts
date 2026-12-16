@@ -25,8 +25,12 @@ import {
   centsTotal,
   columnLabel,
   compareText,
+  coverageOf,
+  isQuantityRowOpen,
   qtyTotal,
+  remainingQuantity,
   stableSortRows,
+  sumCents,
   sumQty,
   type ReportColumn,
   type ReportEnvelope,
@@ -161,8 +165,7 @@ const TOTALLED_QTY_COLUMNS: readonly string[] = WE_OWE_COLUMNS.filter((column) =
  * stays open while it stands.
  */
 export function weOweState(remainingQty: number, reservedQty: number): 'OPEN' | 'CLOSED' {
-  if (remainingQty === 0 && reservedQty === 0) return 'CLOSED';
-  return 'OPEN';
+  return isQuantityRowOpen(remainingQty, reservedQty) ? 'OPEN' : 'CLOSED';
 }
 
 /**
@@ -175,14 +178,12 @@ export function weOweState(remainingQty: number, reservedQty: number): 'OPEN' | 
  * from a stale read floors to zero.
  */
 export function weOweCoverage(remainingQty: number, reservedQty: number): { coveredQty: number; uncoveredQty: number } {
-  const remaining = Math.max(0, remainingQty);
-  const covered = Math.min(Math.max(0, reservedQty), remaining);
-  return { coveredQty: covered, uncoveredQty: remaining - covered };
+  return coverageOf(remainingQty, reservedQty);
 }
 
 /** What was ordered, fulfilled, and taken back: the line's remaining quantity. */
 export function weOweRemaining(fact: Pick<WeOweObligationFact, 'originalQty' | 'fulfilledQty' | 'cancelledQty'>): number {
-  return Math.max(0, fact.originalQty - fact.fulfilledQty - fact.cancelledQty);
+  return remainingQuantity(fact);
 }
 
 /**
@@ -277,7 +278,9 @@ function productTotalsTable(rows: readonly WeOweRow[]): ReportTableOf<WeOweProdu
       remainingQty: sumQty(open.map((row) => row.remainingQty)),
       coveredQty: sumQty(open.map((row) => row.coveredQty)),
       uncoveredQty: sumQty(open.map((row) => row.uncoveredQty)),
-      valueCents: sumQty(open.map((row) => row.valueCents)),
+      // A money column is summed under the money rule, so a fraction introduced
+      // upstream fails here instead of reaching a printed dollar figure.
+      valueCents: sumCents(open.map((row) => row.valueCents), 'A We Owe value'),
     };
   });
   const sorted = stableSortRows(tableRows, (a, b) => compareText(a.productName, b.productName) || compareText(a.productId, b.productId));

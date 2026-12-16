@@ -479,52 +479,41 @@ function assertOnePendingVersion(pending: readonly ScoutPendingFact[]): void {
 }
 
 /**
- * The events whose pending picture an approval retired.
+ * The highest version an approval stands at, per event and Scout in its own scope.
  *
- * Approving a version retires that event's pending rows. But the credit read and
- * the pending read are separate calls, so a stale read can answer an APPROVED row
- * for version 1 beside the SUSPENDED row a reopen wrote at version 2. Retiring on
- * "any approved row for this event" would then delete the reopened event's pending
- * share and lose the reopen — the very thing this module says it must not do. The
- * newest word on the event decides: an approval retires pending only while no
- * later-version row has taken it back.
+ * One number per event, not a yes/no: a pending row is a picture of one event
+ * version, so the question is which side of the approval that picture sits on, and
+ * an event key alone cannot say.
  */
-function approvedEvents(credits: readonly ScoutCreditFact[]): Set<string> {
-  const newest = new Map<string, number>();
+function approvedVersions(credits: readonly ScoutCreditFact[]): Map<string, number> {
   const approvedAt = new Map<string, number>();
-  for (const credit of credits) noteCreditVersion(credit, newest, approvedAt);
-  return stillApprovedKeys(newest, approvedAt);
-}
-
-/** Record which version last spoke for this event, and which version approved it. */
-function noteCreditVersion(credit: ScoutCreditFact, newest: Map<string, number>, approvedAt: Map<string, number>): void {
-  const key = eventKeyOf(credit);
-  newest.set(key, Math.max(newest.get(key) ?? 0, credit.eventVersion));
-  if (credit.creditState === 'APPROVED') approvedAt.set(key, Math.max(approvedAt.get(key) ?? 0, credit.eventVersion));
-}
-
-/** An approval stands only where it is also the newest word on the event. */
-function stillApprovedKeys(newest: ReadonlyMap<string, number>, approvedAt: ReadonlyMap<string, number>): Set<string> {
-  const retired = new Set<string>();
-  for (const [key, version] of approvedAt) {
-    if (version === newest.get(key)) retired.add(key);
+  for (const credit of credits) {
+    if (credit.creditState !== 'APPROVED') continue;
+    const key = eventKeyOf(credit);
+    approvedAt.set(key, Math.max(approvedAt.get(key) ?? 0, credit.eventVersion));
   }
-  return retired;
+  return approvedAt;
 }
 
 /**
  * Drop the pending pictures an approval already retired.
  *
- * Approving a version retires that event's pending rows; reopening brings them
- * back, which is why a SUSPENDED credit retires nothing here. A pending row read
- * against an older version beside an approved one is the stale half of a read that
- * crossed a write, and counting it would owe the Scout a share the event already
- * paid as credit.
+ * An approval at version V retired the picture of the event as it stood at V. A
+ * pending row at a version **above** V is a picture of a later state — the share a
+ * reopened event owes again — and stands, however stale the credit read beside it
+ * is. A pending row at V or below is the half of a read that crossed the approval,
+ * and counting it would owe the Scout a share the event already paid as credit.
+ * Filtering on the event key alone mis-decides both cases in opposite directions.
  */
 function retireStalePending(credits: readonly ScoutCreditFact[], pending: readonly { row: ScoutPendingFact; key: string }[]): { live: { row: ScoutPendingFact; key: string }[]; retired: number } {
-  const approved = approvedEvents(credits);
-  const live = pending.filter((entry) => !approved.has(eventKeyOf(entry.row)));
+  const approvedAt = approvedVersions(credits);
+  const live = pending.filter((entry) => stillPending(approvedAt.get(eventKeyOf(entry.row)), entry.row.eventVersion));
   return { live, retired: pending.length - live.length };
+}
+
+/** Does this pending picture sit above the approval that could have retired it? */
+function stillPending(approvedVersion: number | undefined, pendingVersion: number): boolean {
+  return approvedVersion === undefined || pendingVersion > approvedVersion;
 }
 
 interface GroupKey {

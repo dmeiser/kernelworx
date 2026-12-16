@@ -391,3 +391,25 @@ describe('stale quantities, row scope, and the tables a screen prints (review ro
     expect(assembleInventoryReport(baseInput(), HEADER).councilNeedBasis).toBe('PHYSICAL_STOCK');
   });
 });
+
+describe('openness read from quantities, not the stored word (third verdict)', () => {
+  it('counts a row stored closed that still carries quantity, as We Owe does', () => {
+    // A write can leave the status behind the quantities. weOweReport derives the
+    // state from the numbers, so an inventory report filtering on the stored word
+    // would drop demand its own We Owe screen still shows.
+    const lagging = { unitCampaignId: 'uc-1', productId: 'p-1', status: 'CLOSED', originalQty: 5, fulfilledQty: 0, cancelledQty: 0, reservedQty: 1, remainingQty: 0 };
+    const report = assembleInventoryReport(baseInput({ obligations: [lagging], orderLines: [] }), HEADER);
+    const row = report.table.rows[0];
+    expect(row.coveredWeOweQty).toBe(1);
+    expect(row.uncoveredWeOweQty).toBe(4);
+    expect(row.actualDemandQty).toBe(4);
+    expect(row.sellableKernelQty).toBe(15);
+  });
+
+  it('still excludes a line whose quantities say it is closed', () => {
+    const closed = { unitCampaignId: 'uc-1', productId: 'p-1', status: 'OPEN', originalQty: 5, fulfilledQty: 5, cancelledQty: 0, reservedQty: 0, remainingQty: 0 };
+    const row = assembleInventoryReport(baseInput({ obligations: [closed] }), HEADER).table.rows[0];
+    expect(row.coveredWeOweQty).toBe(0);
+    expect(row.uncoveredWeOweQty).toBe(0);
+  });
+});
