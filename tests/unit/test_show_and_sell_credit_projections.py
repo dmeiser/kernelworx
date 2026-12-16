@@ -878,8 +878,8 @@ def test_the_pending_read_pages_and_its_cursor_is_scoped_to_the_scout_campaign(w
 def test_a_pending_page_that_cannot_be_honoured_fails_the_walk(world: Dict[str, Any]) -> None:
     """§7.4.5 failed-page: a pending figure the read cannot page answers nothing.
 
-    Pending rows are computed per call, so an unpageable request could not be answered
-    from a stale window either; it is the same refusal, with no rows to sum.
+    Pending rows are computed per call, so a request this read cannot page cannot
+    be answered from a stale window either; it is the same refusal, with no rows to sum.
     """
     _ended(world, boxes=12, split="TIME_WORKED")
     _two_shares(world)
