@@ -311,9 +311,12 @@ describe('a fixture that stops being the case it names goes red here (§7.4.7)',
 
   it('refuses a cursor it never issued instead of answering an empty last page', async () => {
     // `[]` with no next cursor is a complete dataset to the loader: a mangled cursor
-    // would end the walk over a prefix and call it the report.
-    await expect(pagedFetcher(adminOrderLines(4))('not-a-cursor', 2)).rejects.toThrow('unexpected cursor');
-    await expect(pagedFetcher(adminOrderLines(4))('p-1', 2)).rejects.toThrow('unexpected cursor');
+    // would end the walk over a prefix and call it the report. The shape is checked,
+    // not just the digits — `''` and `'p'` coerce to page 0 and restart the walk.
+    for (const cursor of ['not-a-cursor', 'p-1', '', 'p', 'x5', 'q50']) {
+      await expect(pagedFetcher(adminOrderLines(4))(cursor, 2)).rejects.toThrow('unexpected cursor');
+    }
+    await expect(pagedFetcher(adminOrderLines(4))('p2', 2)).resolves.toMatchObject({ items: { length: 2 } });
   });
 
   it('refuses a truncated calendar rather than parsing a smaller one', () => {
@@ -343,6 +346,33 @@ describe('a fixture that stops being the case it names goes red here (§7.4.7)',
     expect(event.properties).not.toHaveProperty('TRIGGER');
     expect(event.properties).not.toHaveProperty('BEGIN');
     expect(event.properties).not.toHaveProperty('END');
+  });
+
+  it('refuses an unbalanced component instead of a shortened event', () => {
+    // A stray END, or a BEGIN whose END is missing, would otherwise drop every
+    // property after it and leave an event that looks well formed but is partial.
+    const strayEnd = [
+      'BEGIN:VEVENT',
+      'UID:stray-fixture',
+      'END:VALARM',
+      'DESCRIPTION:The slot',
+      'END:VEVENT',
+    ].join('\r\n');
+    expect(() => parseIcs(strayEnd)).toThrow('END:VALARM with no matching BEGIN inside VEVENT');
+
+    const unclosed = [
+      'BEGIN:VEVENT',
+      'UID:unclosed-fixture',
+      'SUMMARY:Pack fixture',
+      'BEGIN:VALARM',
+      'TRIGGER:-PT15M',
+      'END:VEVENT',
+    ].join('\r\n');
+    expect(() => parseIcs(unclosed)).toThrow('VALARM with no matching END');
+
+    // A component closed by the wrong partner is unbalanced too.
+    const mismatched = ['BEGIN:VEVENT', 'UID:mismatch-fixture', 'BEGIN:VALARM', 'END:VTODO', 'END:VEVENT'].join('\r\n');
+    expect(() => parseIcs(mismatched)).toThrow('END:VTODO with no matching BEGIN inside VEVENT');
   });
 
   it('unfolds a calendar whose line breaks are LF only', () => {

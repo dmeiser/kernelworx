@@ -345,8 +345,10 @@ function connection<T>(items: readonly T[], endCursor: string | null, hasNextPag
  */
 export function pagedFetcher<T>(rows: readonly T[]): ReportPageFetcher<T> {
   return async (cursor, limit) => {
+    if (cursor !== null && !/^p\d+$/.test(cursor)) {
+      throw new Error(`pagedFetcher: unexpected cursor ${String(cursor)}`);
+    }
     const start = cursor === null ? 0 : Number(cursor.slice(1));
-    if (!Number.isInteger(start) || start < 0) throw new Error(`pagedFetcher: unexpected cursor ${String(cursor)}`);
     const window = rows.slice(start, start + limit);
     const end = start + window.length;
     return connection(window, end < rows.length ? `p${end}` : null, end < rows.length);

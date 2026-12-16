@@ -108,17 +108,39 @@ function splitCalendar(lines: readonly string[]): { head: string[]; events: stri
  *
  * A `VALARM` inside an entry carries its own `TRIGGER` and `DESCRIPTION`; read as entry
  * properties they overwrite the event's own values, because a property map keeps the
- * last write.
+ * last write. An unbalanced pair is refused rather than survived: a stray `END:`, a
+ * `BEGIN:` whose `END:` is missing, or a pair naming different components would
+ * otherwise shave the properties after it off and hand the suite a partial event that
+ * looks well formed.
  */
 function ownEventLines(block: readonly string[]): string[] {
   const kept: string[] = [];
-  let nested = 0;
-  for (const line of block) {
-    if (/^BEGIN:/i.test(line)) nested += 1;
-    else if (/^END:/i.test(line)) nested -= 1;
-    else if (nested === 0) kept.push(line);
-  }
+  const open: string[] = [];
+  for (const line of block) stepEventLine(line, kept, open);
+  if (open.length !== 0) throw new Error(`malformed .ics: ${open[open.length - 1]} with no matching END`);
   return kept;
+}
+
+/**
+ * One line of a `VEVENT`: a component boundary opens or closes a nesting level, and a
+ * property counts only while the entry itself is the open component.
+ *
+ * Component names are upper case by RFC 5545, which is also what `splitCalendar`
+ * compares against, so the names are matched exactly and a mismatched pair is a
+ * malformed capture rather than a nesting level.
+ */
+function stepEventLine(line: string, kept: string[], open: string[]): void {
+  const begin = /^BEGIN:(\S*)/.exec(line);
+  if (begin !== null) {
+    open.push(begin[1]);
+    return;
+  }
+  const end = /^END:(\S*)/.exec(line);
+  if (end !== null) {
+    if (open.pop() !== end[1]) throw new Error(`malformed .ics: END:${end[1]} with no matching BEGIN inside VEVENT`);
+    return;
+  }
+  if (open.length === 0) kept.push(line);
 }
 
 function valuesOf(properties: Record<string, string>): Record<string, string> {
