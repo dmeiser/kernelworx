@@ -22,7 +22,7 @@
  *        - passing (clean) and failing (malicious SDL) fixtures exercise the
  *          same detectors the live schema is checked with.
  *
- *   2. BROWSER-ONLY REPORTING (WEB-MIG-04)
+ *   2. BROWSER-ONLY REPORTING (WEB-MIG-04, and the §7.4.8 Phase 1 guard)
  *        - no new server-side report / document / ICS path. A complete new
  *          server document path is SDL field + real AppSync resolver block +
  *          handler writing the artifact to S3 + frontend caller, so the seam
@@ -32,7 +32,15 @@
  *        - `reportId` / `reportUrl` are scoped to the `CampaignReport` owner
  *          type - the same bare names on any other type are a new surface;
  *        - QR image GETs (`qrCodeUrl`, `unitPaymentMethodQrDownloadUrl`) are
- *          recognized by exact name as NON-reporting;
+ *          recognized by exact name as NON-reporting, and the QR image store
+ *          (`src/utils/qr_objects.py`) by exact path, so the one bucket writer
+ *          that is not a report stays while a report hidden behind a QR-ish
+ *          name does not;
+ *        - §7.4.8 widens the seam to the two legs Stage 1 did not reach: an
+ *          `aws_s3_object` in the IaC (the server writing the artifact itself)
+ *          and any S3 writer anywhere under `src/`, plus the frontend surface
+ *          that names a served artifact (the S3 SDK, a `ReportDownload` type,
+ *          a hard-coded artifact path);
  *        - passing (clean) and failing (malicious) fixtures exercise the same
  *          detectors the live repo is checked with.
  *
@@ -61,7 +69,7 @@ import {
 const __dirname = fileURLToPath(new URL(".", import.meta.url));
 const REPO_ROOT = join(__dirname, "..", "..");
 const APPSYNC_MODULE_DIR = join(REPO_ROOT, "tofu", "application", "modules", "appsync");
-const HANDLERS_DIR = join(REPO_ROOT, "src", "handlers");
+const SRC_DIR = join(REPO_ROOT, "src");
 const FRONTEND_SRC_DIR = join(REPO_ROOT, "frontend", "src");
 
 const SCHEMA = loadCodeOnlySchema();
@@ -650,6 +658,52 @@ export function reportFrontendOperations(tsSource: string): string[] {
   );
 }
 
+/**
+ * The Phase 1 §7.4.8 legs the Stage 1 seam did not reach.
+ *
+ * Stage 1's guard proved the SDL, the resolver wiring, one handler directory, and the
+ * GraphQL operations. A server artifact can also arrive as an `aws_s3_object` in the
+ * IaC (the server writing the file itself), as a writer outside `src/handlers`, or as
+ * a frontend module that reaches for S3 or a served document path. All three are the
+ * same forbidden shape, and each is checked the same narrow way: the artifact words,
+ * with the QR image store recognized by exact path — a QR image is not a report, and
+ * a writer that hides behind a QR-ish name is still a writer.
+ */
+const QR_OBJECT_STORE_PATHS = new Set(["src/utils/qr_objects.py"]);
+
+/** Every `aws_s3_object` in IaC whose name or key is a report/document artifact. */
+export function reportS3Output(tfSource: string): string[] {
+  const offenders: string[] = [];
+  for (const block of tfSource.matchAll(/resource\s+"aws_s3_object"\s+"(\w+)"([\s\S]*?)\n\}/g)) {
+    if (isReportArtifact(block[1]) || /\/reports?\/|\.(?:pdf|ics|xlsx|csv)"/.test(block[2])) offenders.push(block[1]);
+  }
+  return offenders;
+}
+
+/** True when a Python source under `src/` writes an object, and it is not the QR image store. */
+export function s3WriterOffender(relativePath: string, pySource: string): boolean {
+  return handlerWritesS3Object(pySource) && !QR_OBJECT_STORE_PATHS.has(relativePath.replace(/\\/g, "/"));
+}
+
+/**
+ * The frontend surface that means a served artifact: the S3 SDK, a `ReportDownload`
+ * type, or a hard-coded path to a generated artifact file.
+ *
+ * The SDL seam is what forbids a *field* carrying a report URL, so this leg catches the
+ * other way a served document reaches a user: code that names the path itself. An
+ * existing route such as `/campaign-reports` is not an artifact path and stays out of
+ * the rule — Phase 2 migrates that page, and this guard does not decide that.
+ */
+export function frontendArtifactSurface(tsSource: string): string[] {
+  const offenders: string[] = [];
+  if (/from\s+["'](?:aws-sdk|@aws-sdk\/client-s3)["']/.test(tsSource)) offenders.push("s3-sdk");
+  if (/\bReportDownload\b/.test(tsSource)) offenders.push("ReportDownload");
+  for (const literal of tsSource.matchAll(/["'](\/[A-Za-z0-9_/.-]*\.(?:pdf|ics|xlsx|html?))["']/gi)) {
+    offenders.push(literal[1]);
+  }
+  return offenders;
+}
+
 describe("Show & Sell Stage 1 - browser-only reporting (WEB-MIG-04)", () => {
   test("the on-disk schema exposes no new report/document/ICS path", () => {
     expect(reportOffenders(SCHEMA), "a new server report/document/ICS path has appeared").toEqual([]);
@@ -665,10 +719,23 @@ describe("Show & Sell Stage 1 - browser-only reporting (WEB-MIG-04)", () => {
       expect(reportResolverWiring(source), "a report-shaped AppSync resolver is wired").toEqual([]);
     }
 
-    const handlerOffenders = [...walkFiles(HANDLERS_DIR, [".py"])]
-      .filter((file) => handlerWritesS3Object(readFileSync(file, "utf8")))
-      .map((file) => relative(REPO_ROOT, file));
-    expect(handlerOffenders, "a Lambda handler writes a report artifact to S3").toEqual([]);
+    const handlerOffenders = [...walkFiles(SRC_DIR, [".py"])]
+      .map((file) => relative(REPO_ROOT, file))
+      .filter((file) => s3WriterOffender(file, readFileSync(join(REPO_ROOT, file), "utf8")));
+    expect(handlerOffenders, "a Lambda writer writes a report artifact to S3").toEqual([]);
+
+    // §7.4.8 Phase 1: the IaC must not write the artifact either, and the frontend must
+    // not reach for S3 or a served document path.
+    const iacOffenders = [...walkFiles(join(REPO_ROOT, "tofu"), [".tf"])]
+      .flatMap((file) => reportS3Output(readFileSync(file, "utf8")).map((name) => `${relative(REPO_ROOT, file)}:${name}`));
+    expect(iacOffenders, "the IaC writes a report artifact to S3").toEqual([]);
+
+    const frontendArtifactOffenders = [...walkFiles(FRONTEND_SRC_DIR, [".ts", ".tsx"])]
+      .filter((file) => !file.endsWith(join("types", "graphql-generated.ts")))
+      .flatMap((file) =>
+        frontendArtifactSurface(readFileSync(file, "utf8")).map((name) => `${relative(REPO_ROOT, file)}:${name}`),
+      );
+    expect(frontendArtifactOffenders, "a frontend module reaches for a served artifact").toEqual([]);
 
     // The generated type mirror is owned by the SDL guard; scan the hand-written
     // client surface for report-shaped operations.
@@ -717,6 +784,42 @@ describe("Show & Sell Stage 1 - browser-only reporting (WEB-MIG-04)", () => {
       "`;",
     ].join("\n");
     expect(reportFrontendOperations(badClient)).toEqual(["CouncilNeedsReport"]);
+  });
+
+  test("the §7.4.8 Phase 1 legs reject the artifact at the S3, writer, and frontend seams (failing fixtures)", () => {
+    // IaC leg: the server writing the artifact itself into the bucket.
+    const iac = [
+      'resource "aws_s3_object" "council_needs_report" {',
+      '  bucket = aws_s3_bucket.artifacts.bucket',
+      '  key    = "reports/council-needs.json"',
+      "}",
+    ].join("\n");
+    expect(reportS3Output(iac)).toEqual(["council_needs_report"]);
+    // The QR image store writes an object too, and it is not a report artifact.
+    const qrObject = ['resource "aws_s3_object" "payment_qr" {', '  key = "payments/qr/unit-7.png"', "}"].join("\n");
+    expect(reportS3Output(qrObject)).toEqual([]);
+
+    // Writer leg: the scan covers `src/`, not only `src/handlers`, so a writer that
+    // lives beside the models is caught; the QR image store is exempted by exact path.
+    const writer = "def write(bucket: str, key: str, body: bytes) -> None:\n    s3.put_object(Bucket=bucket, Key=key, Body=body)\n";
+    expect(s3WriterOffender("src/utils/report_writer.py", writer)).toBe(true);
+    expect(s3WriterOffender("src/utils/qr_objects.py", writer)).toBe(false);
+    // The exemption is a path, not a substring — a QR-ish name elsewhere is still a writer.
+    expect(s3WriterOffender("src/utils/qr_report_objects.py", writer)).toBe(true);
+    // Cleaning an object up is not writing an artifact.
+    expect(s3WriterOffender("src/utils/cleanup.py", "s3.delete_object(Bucket=b, Key=k)\n")).toBe(false);
+
+    // Frontend leg: the S3 SDK, the ReportDownload type, and a served document path.
+    expect(frontendArtifactSurface("import { S3Client } from '@aws-sdk/client-s3';")).toEqual(["s3-sdk"]);
+    expect(frontendArtifactSurface("export interface ReportDownload { url: string }")).toEqual(["ReportDownload"]);
+    expect(frontendArtifactSurface('const path = "/reports/council-needs.xlsx";')).toEqual(["/reports/council-needs.xlsx"]);
+    // The QR false positive stays a false positive: the image GET and its object URL are
+    // not reporting, and no download the browser made itself names a server path.
+    expect(
+      frontendArtifactSurface(
+        'const href = "/payment-methods/qr/unit-7.png";\nconst url = URL.createObjectURL(blob);\ndownloadCsv(report, csvFileName(report.header));',
+      ),
+    ).toEqual([]);
   });
 
   test("the only pre-signed (AWSURL) output is the legacy campaign reportUrl", () => {
