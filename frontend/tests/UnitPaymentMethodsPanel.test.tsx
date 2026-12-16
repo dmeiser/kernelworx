@@ -477,6 +477,49 @@ describe('UnitPaymentMethodsPanel', () => {
     expect(within(dialog).getByAltText('QR code for Wise')).toBeInTheDocument();
   });
 
+  it('a download the browser refuses still revokes the object URL holding the QR bytes', async () => {
+    const user = userEvent.setup();
+    const bytes = new Uint8Array([0x89, 0x50, 0x4e, 0x47]);
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue({ ok: true, blob: async () => new Blob([bytes], { type: 'image/png' }) }));
+    const objectUrl = vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:kernelworx/qr-blocked');
+    const revoked = vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => undefined);
+    const click = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {
+      throw new Error('download refused');
+    });
+
+    renderPanel([
+      listRead([customMethod({ qrCodeS3Key: QR_KEY })]),
+      {
+        request: { query: GET_UNIT_PAYMENT_METHOD_QR_DOWNLOAD, variables: { unitId: UNIT_ID, paymentMethodId: WISE } },
+        result: {
+          data: {
+            unitPaymentMethodQrDownloadUrl: {
+              __typename: 'UnitPaymentMethodQrDownload',
+              downloadUrl: SIGNED_URL,
+              expiresAt: '2026-02-06T15:05:00Z',
+            },
+          },
+        },
+      },
+    ]);
+
+    await user.click(await screen.findByTestId(`view-qr-${WISE}`));
+    const dialog = await screen.findByRole('dialog');
+    await user.click(await within(dialog).findByTestId('save-qr-file'));
+
+    // The bytes were fetched and addressed locally before the browser said no, so the
+    // only thing that can be done afterwards is not leave that address alive: the
+    // revoke happens on the refusal path too, and the anchor is removed.
+    expect(objectUrl).toHaveBeenCalled();
+    await waitFor(() => expect(revoked).toHaveBeenCalledWith('blob:kernelworx/qr-blocked'));
+    expect(document.querySelectorAll('a[download]')).toHaveLength(0);
+    expect(await within(dialog).findByRole('alert')).toHaveTextContent('The image could not be saved: download refused');
+    expect(within(dialog).getByAltText('QR code for Wise')).toBeInTheDocument();
+    click.mockRestore();
+    objectUrl.mockRestore();
+    revoked.mockRestore();
+  });
+
   it('a QR image that cannot be opened says so in the dialog, with no broken picture', async () => {
     const user = userEvent.setup();
     renderPanel([

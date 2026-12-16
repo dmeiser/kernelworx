@@ -908,13 +908,19 @@ const SaveQrButton: React.FC<{ url: string; fileName: string }> = ({ url, fileNa
       const response = await fetch(url);
       if (!response.ok) throw new Error(`storage answered ${response.status}`);
       const objectUrl = URL.createObjectURL(await response.blob());
+      // Revoked in `finally`, not on the success path only: a browser that refuses the
+      // download still held the bytes of this Unit's QR picture under that address, and
+      // a refused click is exactly the case where nobody is left holding the file.
       const anchor = document.createElement('a');
-      anchor.href = objectUrl;
-      anchor.download = fileName;
-      document.body.appendChild(anchor);
-      anchor.click();
-      anchor.remove();
-      URL.revokeObjectURL(objectUrl);
+      try {
+        anchor.href = objectUrl;
+        anchor.download = fileName;
+        document.body.appendChild(anchor);
+        anchor.click();
+      } finally {
+        anchor.remove();
+        URL.revokeObjectURL(objectUrl);
+      }
     } catch (error) {
       setFailure(`The image could not be saved: ${(error as Error)?.message || 'the request failed'}`);
     }
