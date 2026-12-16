@@ -226,9 +226,14 @@ describe('a picture that is not available is a sheet without a picture', () => {
     const fetchImage = vi.fn();
     expect((await loadPaymentQrImage(reader(null).read, UNIT_ID, wise, { now: NOW, fetchImage })).reason).toBe('denied');
     expect((await loadPaymentQrImage(reader({ downloadUrl: '', expiresAt: '2026-11-14T15:05:00.000Z' }).read, UNIT_ID, wise, { now: NOW, fetchImage })).reason).toBe('denied');
-    // A Scout who asks is answered FORBIDDEN by the server; the sheet prints the
-    // method's name and moves on.
-    expect((await loadPaymentQrImage(reader(null, new Error('FORBIDDEN')).read, UNIT_ID, wise, { now: NOW, fetchImage })).reason).toBe('denied');
+    // A read the server answered and refused is `null`; the sheet prints the method's
+    // name and moves on.
+    expect((await loadPaymentQrImage(reader(null).read, UNIT_ID, wise, { now: NOW, fetchImage })).reason).toBe('denied');
+    // A reader that throws answered nothing at all — the transport failed — so the copy
+    // must not blame a role the Admin does have.
+    const disconnected = await loadPaymentQrImage(reader(null, new TypeError('Failed to fetch')).read, UNIT_ID, wise, { now: NOW, fetchImage });
+    expect(disconnected.reason).toBe('unreachable');
+    expect(describeQrLoad(disconnected.reason)).not.toContain('Unit Admin');
     expect(fetchImage).not.toHaveBeenCalled();
   });
 
@@ -328,6 +333,7 @@ describe('the link behind the picture leaks nowhere', () => {
     }
     expect(describeQrLoad('denied')).toContain('Unit Admin');
     expect(describeQrLoad('offline')).toContain('offline');
+    expect(describeQrLoad('unreachable')).not.toContain('Unit Admin');
     expect(methodsWithoutImage([{ reason: 'embedded', image: { dataUrl: 'data:image/png;base64,', altText: 'x' } }, { reason: 'expired', image: null }])).toEqual(['expired']);
   });
 });
@@ -371,9 +377,24 @@ describe('the Admin read behind the writer', () => {
     expect(options.fetchPolicy).toBe('network-only');
   });
 
-  it('answers nothing when the read is refused, throws, or has no payload', async () => {
-    expect(await apolloQrDownloadReader(client(null, new Error('FORBIDDEN')) as never)(UNIT_ID, 'WISE')).toBeNull();
-    expect(await apolloQrDownloadReader(client(null, { message: 'FORBIDDEN' }) as never)(UNIT_ID, 'WISE')).toBeNull();
+  it('answers nothing when the server refused, and throws when the transport failed', async () => {
+    // Apollo reports a server refusal on `graphQLErrors` and a failed request on
+    // `networkError`. The reader keeps that difference, because the sheet's copy does
+    // too: "only a Unit Admin can open it" is a lie about a connection that dropped.
+    const refusedByServer = Object.assign(new Error('FORBIDDEN'), { graphQLErrors: [{ message: 'FORBIDDEN' }] });
+    expect(await apolloQrDownloadReader(client(null, refusedByServer) as never)(UNIT_ID, 'WISE')).toBeNull();
+    expect(await apolloQrDownloadReader(client(null, { graphQLErrors: [{ message: 'FORBIDDEN' }] }) as never)(UNIT_ID, 'WISE')).toBeNull();
     expect(await apolloQrDownloadReader(client(null) as never)(UNIT_ID, 'WISE')).toBeNull();
+    await expect(apolloQrDownloadReader(client(null, new TypeError('Failed to fetch')) as never)(UNIT_ID, 'WISE')).rejects.toThrow('Failed to fetch');
+    await expect(apolloQrDownloadReader(client(null, { networkError: new Error('socket hang up') }) as never)(UNIT_ID, 'WISE')).rejects.toThrow();
+  });
+
+  it('says the link could not be reached, not that the Admin lacks a role', async () => {
+    const fetchImage = vi.fn();
+    const dropped = await loadPaymentQrImage(apolloQrDownloadReader(client(null, new TypeError('Failed to fetch')) as never), UNIT_ID, wise, { now: NOW, fetchImage });
+    const refused = await loadPaymentQrImage(apolloQrDownloadReader(client(null, { graphQLErrors: [{ message: 'FORBIDDEN' }] }) as never), UNIT_ID, wise, { now: NOW, fetchImage });
+    expect(dropped.reason).toBe('unreachable');
+    expect(refused.reason).toBe('denied');
+    expect(fetchImage).not.toHaveBeenCalled();
   });
 });

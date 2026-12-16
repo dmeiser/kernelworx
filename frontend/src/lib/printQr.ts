@@ -50,6 +50,9 @@ const QR_MEDIA_TYPES = new Map([
   ['image/webp', 'image/webp'],
 ]);
 
+/** What a read of the download link came back as: an answer, or no answer at all. */
+type QrRead = { transportFailed: true } | { transportFailed: false; answer: QrDownloadAnswer | null };
+
 /** Why a printed sheet carries no picture for a method, in words the screen can use. */
 export type QrLoadReason = 'embedded' | 'no-image' | 'wrong-unit' | 'offline' | 'unreachable' | 'expired' | 'denied' | 'too-large' | 'unreadable';
 
@@ -72,7 +75,14 @@ export interface QrDownloadAnswer {
   expiresAt: string;
 }
 
-/** Reads one method's download answer; `null` means the read was refused or answered nothing. */
+/**
+ * Reads one method's download answer.
+ *
+ * The contract carries the difference between the two ways a read comes back empty:
+ * `null` means the server answered and refused (not an Admin, not this Unit, no such
+ * method), and a **thrown** error means the transport failed — no answer arrived.
+ * Collapsing them means telling an Admin whose network dropped that they lack a role.
+ */
 export type QrDownloadReader = (unitId: string, paymentMethodId: string) => Promise<QrDownloadAnswer | null>;
 
 export interface QrLoadOptions {
@@ -84,28 +94,52 @@ export interface QrLoadOptions {
   fetchImage?: typeof fetch;
 }
 
+/** A GraphQL answer from the server is a refusal; anything else is the transport. */
+function wasRefusedByServer(error: unknown): boolean {
+  const graphQLErrors = (error as { graphQLErrors?: unknown[] } | undefined)?.graphQLErrors;
+  return Array.isArray(graphQLErrors) && graphQLErrors.length > 0;
+}
+
+/** The download answer a GraphQL payload carries, or `null` when it carries none. */
+function payloadAnswer(data: GqlUnitPaymentMethodQrDownloadUrlQuery | undefined): QrDownloadAnswer | null {
+  const payload = data?.unitPaymentMethodQrDownloadUrl;
+  return payload ? { downloadUrl: payload.downloadUrl, expiresAt: payload.expiresAt } : null;
+}
+
+/** One read of the link. A server refusal arrives as a GraphQL error and answers `null`. */
+async function readDownloadAnswer(client: ApolloClient, unitId: string, paymentMethodId: string): Promise<QrDownloadAnswer | null> {
+  const { data, error } = await client.query<GqlUnitPaymentMethodQrDownloadUrlQuery>({
+    query: GET_UNIT_PAYMENT_METHOD_QR_DOWNLOAD,
+    variables: { unitId, paymentMethodId },
+    fetchPolicy: 'network-only',
+  });
+  if (error !== undefined) {
+    if (!wasRefusedByServer(error)) throw error;
+    return null;
+  }
+  return payloadAnswer(data);
+}
+
 /**
  * The Admin read behind a {@link QrDownloadReader}.
  *
  * `network-only` because the answer is a credential with an expiry baked into its
- * signature: a cached copy is an expired link the next print would fetch against. A
- * GraphQL error (a Scout, a method from another Unit, a deleted key) answers `null`,
- * which is the same shape as "there is no picture", because that is what the sheet
- * prints either way.
+ * signature: a cached copy is an expired link the next print would fetch against.
+ *
+ * The reader's contract is kept whole. A GraphQL error means the server answered and
+ * refused (a Scout, a method from another Unit, a deleted key) and answers `null`, the
+ * same shape as "there is no picture", which is what the sheet prints either way.
+ * Anything else — a dropped connection, a failed fetch — is thrown: no answer arrived,
+ * and the copy the screen shows says the link could not be reached instead of naming a
+ * role the Admin already has.
  */
 export function apolloQrDownloadReader(client: ApolloClient): QrDownloadReader {
   return async (unitId, paymentMethodId) => {
     try {
-      const { data, error } = await client.query<GqlUnitPaymentMethodQrDownloadUrlQuery>({
-        query: GET_UNIT_PAYMENT_METHOD_QR_DOWNLOAD,
-        variables: { unitId, paymentMethodId },
-        fetchPolicy: 'network-only',
-      });
-      if (error) return null;
-      const answer = data?.unitPaymentMethodQrDownloadUrl;
-      return answer ? { downloadUrl: answer.downloadUrl, expiresAt: answer.expiresAt } : null;
-    } catch {
-      return null;
+      return await readDownloadAnswer(client, unitId, paymentMethodId);
+    } catch (error) {
+      if (wasRefusedByServer(error)) return null;
+      throw error;
     }
   };
 }
@@ -203,19 +237,45 @@ function loadContext(options: QrLoadOptions): { now: Date; fetchImage: typeof fe
   return { now: options.now ?? new Date(), fetchImage: options.fetchImage ?? fetch };
 }
 
+/**
+ * Runs the read and keeps the difference the contract carries: `null` is a read the
+ * server answered and refused, a thrown error is a read that never got an answer.
+ * They are different failures, and the copy the screen shows says which.
+ */
+async function attemptRead(read: QrDownloadReader, unitId: string, paymentMethodId: string): Promise<QrRead> {
+  return read(unitId, paymentMethodId).then(
+    (answer) => ({ transportFailed: false, answer }),
+    () => ({ transportFailed: true, answer: null }),
+  );
+}
+
 /** A read that answered nothing, or answered with no URL, is a refusal in every shape. */
 function usableAnswer(answer: QrDownloadAnswer | null): answer is QrDownloadAnswer {
   return Boolean(answer && answer.downloadUrl);
 }
 
+/**
+ * The read, classified: a link that is still live, or the reason there is no picture.
+ *
+ * The expiry is judged before anything is fetched. A pre-signed link outlives the read
+ * that produced it, and fetching through a link this sheet has already decided is dead
+ * puts a credential to use for nothing.
+ */
+async function readLiveAnswer(read: QrDownloadReader, actorUnitId: string, method: QrPaymentMethodRef, now: Date): Promise<{ answer: QrDownloadAnswer } | { reason: QrLoadReason }> {
+  const attempt = await attemptRead(read, actorUnitId, method.paymentMethodId);
+  if (attempt.transportFailed) return { reason: 'unreachable' };
+  if (!usableAnswer(attempt.answer)) return { reason: 'denied' };
+  if (!linkIsLive(attempt.answer.expiresAt, now)) return { reason: 'expired' };
+  return { answer: attempt.answer };
+}
+
 export async function loadPaymentQrImage(read: QrDownloadReader, actorUnitId: string, method: QrPaymentMethodRef, options: QrLoadOptions = {}): Promise<QrLoadResult> {
   const blocked = blockedReason(method, actorUnitId, options);
   if (blocked) return { reason: blocked, image: null };
-  const answer = await read(actorUnitId, method.paymentMethodId).catch(() => null);
-  if (!usableAnswer(answer)) return { reason: 'denied', image: null };
   const context = loadContext(options);
-  if (!linkIsLive(answer.expiresAt, context.now)) return { reason: 'expired', image: null };
-  return embedImage(answer, method, context.fetchImage);
+  const answer = await readLiveAnswer(read, actorUnitId, method, context.now);
+  if ('reason' in answer) return { reason: answer.reason, image: null };
+  return embedImage(answer.answer, method, context.fetchImage);
 }
 
 /**

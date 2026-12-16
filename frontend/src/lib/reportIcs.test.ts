@@ -249,6 +249,21 @@ describe('the slot interval a calendar app receives (CAL-01)', () => {
     expect(descriptionOf(ics)).not.toContain(inviteData.profileId);
   });
 
+  it('drops the control characters RFC 5545 does not allow in text', () => {
+    // A NUL, a vertical tab or a DEL inside an Admin's location name is not escaped by
+    // the separator rules below: it travels into the file as-is, and a strict calendar
+    // reader rejects the whole calendar for one stray byte. Dropping it loses nothing a
+    // Scout reads; the printable text and the separators around it survive.
+    const ics = buildInvite({ ...inviteData, locationName: 'Basement\u0000 stall\u000B\u007F row\u001F 4', slotLabel: 'Sat\u0001 09:00' }, AT);
+    const controls = [...ics].filter((character) => {
+      const code = character.codePointAt(0) ?? 0;
+      return code !== 0x0a && code !== 0x0d && (code < 0x20 || code === 0x7f);
+    });
+    expect(controls).toEqual([]);
+    expect(ics).toContain('Basement stall row 4');
+    expect(ics).toContain('Sat 09:00');
+  });
+
   it('escapes the separators a calendar app reads as structure', () => {
     const ics = buildInvite({ ...inviteData, locationName: 'Back \\ slash, semi; colon: and\nnewline\r\nplus a no-break space' }, AT);
     expect(property(ics, 'LOCATION')).toBe('Back \\\\ slash\\, semi\\; colon: and\\nnewline\\nplus a no-break space');

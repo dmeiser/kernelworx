@@ -410,6 +410,10 @@ function printLoadedFrame(innerWindow: Window): void {
  * write's own tick can put a page in front of a buyer with the code missing — the one
  * thing on the sheet a buyer acts on.
  *
+ * The listener is attached after `inner.open()`, not before it: `open()` discards the
+ * listeners on the document's window, which would leave only the two-second bound
+ * between the sheet and the print.
+ *
  * The frame is removed in `finally`. `print()` is blocking in every browser whose
  * print flow this application targets, so returning from it means the preview has the
  * document; a frame left behind for a print that never happened would attach a whole
@@ -430,9 +434,13 @@ export async function printDocument(html: string): Promise<void> {
     throw new PrintDocumentError('frame', 'The browser would not open a frame to print from.');
   }
   try {
-    // Registered before the write: a written document's `load` can arrive on `close()`.
-    const loaded = frameLoaded(innerWindow);
     inner.open();
+    // Registered after `open()` and before the write. `Document.open()` discards the
+    // listeners its window already carries, so a listener attached before `open()` is
+    // gone before the document that would fire it exists, and the print would fall to
+    // the bound below instead of following the load. A written document's `load` can
+    // arrive on `close()`, so it has to be listening before that call.
+    const loaded = frameLoaded(innerWindow);
     inner.write(html);
     inner.close();
     await loaded;

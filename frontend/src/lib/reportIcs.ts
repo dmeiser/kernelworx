@@ -62,6 +62,25 @@ function icsOctets(value: string): number {
 }
 
 /**
+ * RFC 5545 text is printable characters only: a NUL, a vertical tab or a DEL inside a
+ * `SUMMARY` is not escaped by the rules below and can invalidate the whole file in a
+ * strict reader. They are dropped rather than replaced — a control character carries no
+ * text a Scout needs, and a substituted space invents a word boundary the event never
+ * had. Line breaks are left for `escapeIcsText`, which turns them into the `\\n` the
+ * format asks for.
+ */
+/** Printable text, or a line break, which `escapeIcsText` turns into the `\n` the format asks for. */
+function printableIcsCharacter(code: number): boolean {
+  return code === 0x0a || code === 0x0d || (code >= 0x20 && code !== 0x7f);
+}
+
+function withoutIcsControls(value: string): string {
+  return [...value]
+    .filter((character) => printableIcsCharacter(character.charCodeAt(0)))
+    .join('');
+}
+
+/**
  * RFC 5545 escaping: backslashes, semicolons, commas and newlines.
  *
  * A lone carriage return is escaped too. `\r\n` and `\n` both mean a line break, but
@@ -70,7 +89,7 @@ function icsOctets(value: string): number {
  * return, paired or not, becomes the `\n` the standard asks for.
  */
 function escapeIcsText(value: string): string {
-  return value
+  return withoutIcsControls(value)
     .replace(/\\/g, '\\\\')
     .replace(/;/g, '\\;')
     .replace(/,/g, '\\,')

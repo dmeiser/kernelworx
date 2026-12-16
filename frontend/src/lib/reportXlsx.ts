@@ -121,17 +121,46 @@ export function buildSheetRows(report: ReportEnvelope): SheetRow[] {
   return [...headerRows(report.header), [], ...tableRows(columns, rows), ...(totals.length > 0 ? [[], ...totalRows(totals)] : [])];
 }
 
+/** One part of a sheet name, reduced to what Excel accepts and a tab can show. */
+function sheetNamePart(value: string): string {
+  return value.replace(SHEET_NAME_UNSAFE_RE, ' ').replace(/\s+/g, ' ').trim();
+}
+
+/** A part cut to the room that is left, without leaving half a word on the tab. */
+function cutTo(value: string, room: number): string {
+  if (value.length <= room) return value;
+  return value.slice(0, room).replace(/\s\S*$/, '').trim();
+}
+
+/** The scope the rows were proven inside, as one tab-sized identifier. */
+function scopePart(header: ReportHeader): string {
+  return REPORT_SCOPE_FIELDS.map(([, key]) => sheetNamePart(header.scope[key] ?? ''))
+    .filter((part) => part !== '')
+    .join(' ');
+}
+
+/** The tab once a scope exists: the report cut to the room the scope leaves it. */
+function scopedSheetName(report: string, scope: string): string {
+  const room = MAX_SHEET_NAME - scope.length - 1;
+  const head = room < 1 ? '' : cutTo(report, room);
+  return head === '' ? cutTo(scope, MAX_SHEET_NAME) : `${head} ${scope}`;
+}
+
 /**
- * A sheet name the workbook can actually carry.
+ * A sheet name the workbook can actually carry, and one that names its scope.
  *
- * Excel refuses `: \ / ? * [ ]` and anything over 31 characters, and a workbook
- * whose sheet cannot be named is a write failure the user sees. The report name
- * is free text, so it is reduced, not trusted.
+ * Excel refuses `: \ / ? * [ ]` and anything over 31 characters, and a workbook whose
+ * sheet cannot be named is a write failure the user sees. The report name alone is not
+ * a tab anyone can tell apart: two Units exporting `unit-seller` get the same tab,
+ * which is the same ambiguity the file name carries the scope to avoid. The scope is
+ * kept whole and the report is cut to the room that is left, because the scope is the
+ * part that distinguishes the two files.
  */
 export function sheetName(header: ReportHeader): string {
-  const cleaned = header.report.replace(SHEET_NAME_UNSAFE_RE, ' ').replace(/\s+/g, ' ').trim();
-  const cut = cleaned.length > MAX_SHEET_NAME ? cleaned.slice(0, MAX_SHEET_NAME).replace(/\s\S*$/, '') : cleaned;
-  return cut === '' ? FALLBACK_SHEET_NAME : cut;
+  const report = sheetNamePart(header.report);
+  const scope = scopePart(header);
+  if (scope === '') return cutTo(report, MAX_SHEET_NAME) || FALLBACK_SHEET_NAME;
+  return scopedSheetName(report, scope);
 }
 
 /** The same scoped name the CSV gets, with the workbook extension. */

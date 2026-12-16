@@ -68,7 +68,7 @@ async function workbookRows(envelope: ReportEnvelope): Promise<{ name: string; r
 describe('parsed workbook (§7.3.2)', () => {
   it('writes one sheet named after the report', async () => {
     const { name, rows } = await workbookRows(report());
-    expect(name).toBe('unit-seller');
+    expect(name).toBe('unit-seller unit-7 uc-7');
     const [head, table, totals] = splitBlocks(rows);
     expect(head[0]).toEqual(['Report', 'unit-seller']);
     expect(table[0]).toEqual(['Seller', 'Note', 'Approved sales', 'Kernels', 'Closed']);
@@ -230,7 +230,8 @@ describe('totals the model can carry (§7.3.2)', () => {
 describe('formula as text (§7.3.2)', () => {
   it('stores a formula-trigger value as a text cell, never a formula', async () => {
     const bytes = await buildWorkbookBytes(report());
-    const sheet = XLSX.read(new Uint8Array(bytes), { type: 'array' }).Sheets['unit-seller'];
+    const book = XLSX.read(new Uint8Array(bytes), { type: 'array' });
+    const sheet = book.Sheets[book.SheetNames[0]];
     const secondDataRow = readCell(sheet, 'A11');
     expect(secondDataRow.t).toBe('s');
     expect(secondDataRow.v).toBe("'=HYPERLINK(\"http://evil\",\"x\")");
@@ -240,7 +241,8 @@ describe('formula as text (§7.3.2)', () => {
 
   it('never writes a formula cell type into the sheet', async () => {
     const bytes = await buildWorkbookBytes(report([{ seller: '=cmd', note: '@evil', salesCents: -5, kernels: 1, closed: false }]));
-    const sheet = XLSX.read(new Uint8Array(bytes), { type: 'array' }).Sheets['unit-seller'];
+    const book = XLSX.read(new Uint8Array(bytes), { type: 'array' });
+    const sheet = book.Sheets[book.SheetNames[0]];
     expect(Object.keys(sheet).filter((key) => !key.startsWith('!') && sheet[key].t === 'f')).toEqual([]);
     expect(readCell(sheet, 'A10').v).toBe("'=cmd");
     expect(readCell(sheet, 'B10').v).toBe("'@evil");
@@ -270,10 +272,33 @@ describe('dynamic import and bundle (§7.3.2)', () => {
     expect(xlsxFileName(header())).toBe('unit-seller-unit-7-uc-7-2026-12-16.xlsx');
   });
 
-  it('gives the sheet a name Excel accepts', () => {
-    expect(sheetName(header({ report: 'Show & Sell: [November] *final*? /we-owe/' }))).toBe('Show & Sell November final');
-    expect(sheetName(header({ report: '/////\\\\\\' }))).toBe('Report');
-    expect(sheetName(header({ report: 'x'.repeat(80) }))).toHaveLength(31);
+  it('gives the sheet a name Excel accepts, and names its scope', () => {
+    // The scope is kept whole and the report is cut to the room that is left: the scope
+    // is the part that tells two files apart.
+    expect(sheetName(header({ report: 'Show & Sell: [November] *final*? /we-owe/' }))).toBe('Show & Sell unit-7 uc-7');
+    expect(sheetName(header({ report: '/////\\\\\\' }))).toBe('unit-7 uc-7');
+    expect(sheetName(header({ report: 'x'.repeat(80) }))).toBe('xxxxxxxxxxxxxxxxxxx unit-7 uc-7');
+    expect(sheetName(header({ scope: {} }))).toBe('unit-seller');
+    expect(sheetName(header({ report: '/////\\\\\\', scope: {} }))).toBe('Report');
+    expect(sheetName(header({ report: '', scope: { unitId: 'u'.repeat(90) } }))).toHaveLength(31);
+    for (const candidate of [sheetName(header()), sheetName(header({ report: 'x'.repeat(80) }))]) {
+      expect(candidate).toMatch(/^[A-Za-z0-9 .&-]+$/);
+      expect(candidate.length).toBeLessThanOrEqual(31);
+    }
+  });
+
+  it('names two scopes of the same report apart in the workbook itself', async () => {
+    // §7.3.2 requires scoped sheet names, not only scoped file names: two Units
+    // exporting `unit-seller` must not land on the same tab in the workbook a buyer
+    // or an Admin opens.
+    const unitSeven = await workbookRows(report(SAMPLE_ROWS, header()));
+    const unitNine = await workbookRows(report(SAMPLE_ROWS, header({ scope: { unitId: 'unit-9', unitCampaignId: 'uc-9' } })));
+    expect(unitSeven.name).toBe('unit-seller unit-7 uc-7');
+    expect(unitNine.name).toBe('unit-seller unit-9 uc-9');
+    // A long report name does not push the scope off the tab.
+    const long = sheetName(header({ report: 'show and sell kernel reconciliation for november', scope: { unitId: 'unit-1042', unitCampaignId: 'uc-3391' } }));
+    expect(long).toBe('show and unit-1042 uc-3391');
+    expect(long.length).toBeLessThanOrEqual(31);
   });
 });
 

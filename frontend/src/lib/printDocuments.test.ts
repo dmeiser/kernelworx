@@ -309,6 +309,17 @@ describe('native print', () => {
     expect(document.querySelectorAll('iframe')).toHaveLength(0);
   });
 
+  it('attaches the load listener after open(), which discards the listeners it finds', async () => {
+    // `Document.open()` removes the event listeners registered on the document's window.
+    // A listener attached before it — where an obvious reading of "wait for load" puts it
+    // — is gone before the document that would fire it exists, so the print would wait for
+    // the two-second bound instead of following the load. This ordering is what the
+    // assertion below pins: it fails if the listener is registered before `open()`.
+    const printed = await framesFor(() => printDocument(paymentSheet()), { load: 'immediate', openClearsListeners: true });
+    expect(printed.order).toEqual(['open', 'register:load', 'load', 'print']);
+    expect(printed.prints).toHaveLength(1);
+  });
+
   it('removes the frame whether the print finished or was refused', async () => {
     await framesFor(() => printDocument(salesSheet()));
     expect(document.querySelectorAll('iframe')).toHaveLength(0);
@@ -347,6 +358,8 @@ const PRINT_LOAD_BOUND_MS = 2000;
 interface FrameStub {
   print?: () => void;
   load?: 'immediate' | 'held' | 'never';
+  /** Model `Document.open()`, which discards the listeners its window already carries. */
+  openClearsListeners?: boolean;
   withoutFrame?: boolean;
 }
 
@@ -369,41 +382,72 @@ function stubFrames(options: FrameStub, atPrint?: (frame: HTMLIFrameElement) => 
   // One object, mutated in place: a test reads it after the print resolved, so the
   // values have to be the same object's, not a copy taken when it was built.
   const state: FrameStubState = { frames: [], prints: [], written: [], order: [], restore: () => undefined };
-  const hold: (() => void)[] = [];
+  // Live list, fired by whatever microtask releases it: clearing it models a window
+  // whose listeners were discarded, so a listener attached before that point never runs.
+  const pending: (() => void)[] = [];
+  const deliver = () => pending.splice(0, pending.length).forEach((fire) => fire());
   const realCreate = Document.prototype.createElement;
-  const spy = vi.spyOn(Document.prototype, 'createElement').mockImplementation(function (this: Document, tag: string, elementOptions?: ElementCreationOptions) {
-    const element = realCreate.call(this, tag, elementOptions) as HTMLElement;
-    if (tag !== 'iframe') return element;
-    const frame = element as HTMLIFrameElement;
-    const stub = {
-      print:
-        options.print ??
-        (() => {
-          state.prints.push(true);
-          state.order.push('print');
-          state.written.push(frame.contentDocument?.body.textContent ?? '');
-          atPrint?.(frame);
-        }),
-      addEventListener: (type: string, handler: EventListenerOrEventListenerObject) => {
-        state.order.push(`register:${type}`);
-        if (type !== 'load' || options.load === 'never') return;
-        if (options.load === 'held') hold.push(() => { state.order.push('load'); (handler as () => void)(); });
-        else
-          queueMicrotask(() => {
+  const spies = [
+    vi.spyOn(Document.prototype, 'createElement').mockImplementation(function (this: Document, tag: string, elementOptions?: ElementCreationOptions) {
+      const element = realCreate.call(this, tag, elementOptions) as HTMLElement;
+      if (tag !== 'iframe') return element;
+      const frame = element as HTMLIFrameElement;
+      const stub = {
+        print:
+          options.print ??
+          (() => {
+            state.prints.push(true);
+            state.order.push('print');
+            state.written.push(frame.contentDocument?.body.textContent ?? '');
+            atPrint?.(frame);
+          }),
+        addEventListener: (type: string, handler: EventListenerOrEventListenerObject) => {
+          state.order.push(`register:${type}`);
+          if (type !== 'load' || options.load === 'never') return;
+          pending.push(() => {
             state.order.push('load');
             (handler as () => void)();
           });
-      },
-    };
-    Object.defineProperty(frame, 'contentWindow', { value: stub, configurable: true });
-    if (options.withoutFrame) Object.defineProperty(frame, 'contentDocument', { value: null, configurable: true });
-    state.frames.push(frame);
-    // The write and close happen synchronously inside the print call, so a held load is
-    // released once the document is there — one microtask later than a real browser.
-    queueMicrotask(() => hold.forEach((release) => release()));
-    return frame;
-  });
-  state.restore = () => spy.mockRestore();
+          queueMicrotask(deliver);
+        },
+      };
+      Object.defineProperty(frame, 'contentWindow', { value: stub, configurable: true });
+      if (options.withoutFrame) Object.defineProperty(frame, 'contentDocument', { value: null, configurable: true });
+      state.frames.push(frame);
+      // The write and close happen synchronously inside the print call, so a held load is
+      // released once the document is there — one microtask later than a real browser.
+      if (options.load === 'held') queueMicrotask(deliver);
+      return frame;
+    }),
+  ];
+  if (options.openClearsListeners) {
+    // Model what `Document.open()` does to a window's listeners: it discards them. The
+    // frame's document only exists once the frame is in the page, so the wrapper is
+    // installed the first time the code under test reads it.
+    const seen = new Set<Document>();
+    const readContentDocument = Object.getOwnPropertyDescriptor(HTMLIFrameElement.prototype, 'contentDocument')?.get;
+    spies.push(
+      vi.spyOn(HTMLIFrameElement.prototype, 'contentDocument', 'get').mockImplementation(function (this: HTMLIFrameElement) {
+        const doc = readContentDocument?.call(this) ?? null;
+        if (doc !== null && !seen.has(doc)) {
+          seen.add(doc);
+          const realOpen = doc.open.bind(doc);
+          Object.defineProperty(doc, 'open', {
+            value: () => {
+              const opened = realOpen();
+              state.order.push('open');
+              pending.length = 0;
+              return opened;
+            },
+            configurable: true,
+            writable: true,
+          });
+        }
+        return doc;
+      }),
+    );
+  }
+  state.restore = () => spies.forEach((spy) => spy.mockRestore());
   return state;
 }
 
