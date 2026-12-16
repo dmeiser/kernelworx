@@ -179,6 +179,36 @@ describe('totals the model can carry (§7.3.2)', () => {
     expect(csvBlocks[2]).toEqual([['Total', 'State', ''], ['Total', 'Amount', ''], ['Total', 'Status', 'Open']]);
   });
 
+  it('says Yes/No for a boolean total, exactly as the CSV line does', async () => {
+    // A total re-serialized by the workbook instead of by the model is where parity
+    // quietly dies: `String(true)` is 'true', the screen and the CSV say 'Yes'.
+    const envelope = assembleReport(header(), {
+      columns: [{ key: 'note', label: 'Note', kind: 'text' }],
+      rows: [{ note: 'x' }],
+      totals: [
+        { key: 'closed', label: 'Closed', kind: 'bool', value: true },
+        { key: 'open', label: 'Open', kind: 'bool', value: false },
+      ],
+    });
+    const sheetBlocks = splitBlocks((await workbookRows(envelope)).rows);
+    const csvBlocks = splitBlocks(parseCsvText(buildCsv(envelope)));
+    expect(sheetBlocks[2]).toEqual([
+      ['Total', 'Closed', 'Yes'],
+      ['Total', 'Open', 'No'],
+    ]);
+    expect(sheetBlocks[2]).toEqual(csvBlocks[2]);
+  });
+
+  it('refuses a fractional-cent total in both files, rather than writing a float in one', () => {
+    const envelope = assembleReport(header(), {
+      columns: [{ key: 'note', label: 'Note', kind: 'text' }],
+      rows: [{ note: 'x' }],
+      totals: [{ key: 'amount', label: 'Amount', kind: 'cents', value: 10.5 }],
+    });
+    expect(() => buildCsv(envelope)).toThrow(/whole cents/);
+    expect(() => buildSheetRows(envelope)).toThrow(/whole cents/);
+  });
+
   it('writes no totals block at all when the table has none', async () => {
     const envelope = assembleReport(header(), { columns: [{ key: 'a', label: 'A', kind: 'text' }], rows: [{ a: 'v' }], totals: [] });
     const sheetBlocks = splitBlocks((await workbookRows(envelope)).rows);

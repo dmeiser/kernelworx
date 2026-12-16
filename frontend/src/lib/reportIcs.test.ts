@@ -323,6 +323,31 @@ describe('one calendar for several selected signups (BROWSER §6.3)', () => {
     }
   });
 
+  it('refuses a slot whose time it cannot read, instead of writing an empty DTSTART', () => {
+    // An empty `DTSTART:` is a file every calendar app rejects without naming the entry
+    // that broke, so a half-imported calendar is not an option here.
+    for (const broken of ['not a time', '', '2026-13-45T99:99:99Z']) {
+      expect(() => buildInvite({ ...inviteData, slotEndAt: broken }, AT)).toThrow(IcsBuildError);
+      expect(() => buildInvite({ ...inviteData, slotStartAt: broken }, AT)).toThrow(/carries a time this writer cannot read/);
+    }
+    expect(() => buildCalendar([inviteData, { ...inviteData, slotId: 'SLOT#midday', slotEndAt: 'nope' }], AT)).toThrow(/carries a time this writer cannot read/);
+  });
+
+  it('writes a file name with no path in it, however the ids are shaped', () => {
+    // The ids are server-minted and normally ordinary, but the name goes to the browser
+    // as an attachment name, and a `../` or a separator there is a path.
+    const hostile = inviteFileName({ showAndSellId: 'SSE#../../etc', slotId: 'SLOT|first' });
+    // The separators collapse; `#` survives because it is legal in a file name and the
+    // ids this application mints carry it.
+    expect(hostile).toBe('show-and-sell-SSE#..-..-etc-SLOT-first.ics');
+    for (const forbidden of ['/', '\\', ':', '*', '?', '"', '<', '>', '|']) expect(hostile).not.toContain(forbidden);
+    expect(calendarFileName([inviteData, { ...inviteData, slotId: 'SLOT#b' }])).toBe('show-and-sell-SSE#library-2-slots.ics');
+    expect(inviteFileName({ showAndSellId: 'SSE#a'.repeat(300), slotId: 'SLOT#b'.repeat(300) })).toHaveLength(184);
+    expect(inviteFileName({ showAndSellId: '', slotId: '' })).toBe('show-and-sell.ics');
+    // An id that survives the reduction as nothing but separators has no name in it.
+    expect(inviteFileName({ showAndSellId: '-', slotId: '//' })).toBe('show-and-sell.ics');
+  });
+
   it('refuses an empty selection, and names a file after what is inside it', () => {
     expect(() => buildCalendar([], AT)).toThrow(/no selected signup/);
     expect(calendarFileName([])).toBe('show-and-sell.ics');

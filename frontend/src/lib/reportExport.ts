@@ -132,3 +132,27 @@ export async function downloadAsXLSX(orders: ReportOrder[], campaignId: string):
   // Download
   XLSX.writeFile(wb, `campaign-${campaignId}.xlsx`);
 }
+
+/**
+ * Hands bytes to the browser as a named download and revokes the object URL.
+ *
+ * The revoke runs in `finally`, and the anchor is removed with it: a click that
+ * throws — a blocked download, a detached document — would otherwise leave the
+ * whole file addressable by a blob URL for the rest of the tab's life. The shared
+ * report writers (`reportCsv`, `reportXlsx`, `reportIcs`) all route their download
+ * through here so revoke timing has one answer; the two order-shaped helpers above
+ * are the older campaign-orders path with their own call sites, unchanged here.
+ */
+export function downloadBlob(blob: Blob, fileName: string): void {
+  const url = URL.createObjectURL(blob);
+  const anchor = document.createElement('a');
+  anchor.href = url;
+  anchor.download = fileName;
+  try {
+    document.body.append(anchor);
+    anchor.click();
+  } finally {
+    anchor.remove();
+    URL.revokeObjectURL(url);
+  }
+}

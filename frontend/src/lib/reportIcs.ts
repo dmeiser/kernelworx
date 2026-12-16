@@ -33,6 +33,7 @@
  *   reported as itself and the screen offers a narrower selection.
  */
 
+import { downloadBlob } from './reportExport';
 import { formatInstant } from './showSell';
 import type { GqlCalendarInviteData } from '../types/graphql-generated';
 
@@ -47,7 +48,7 @@ export const ICS_MAX_OCTETS = 65536;
 
 /** Why a calendar could not be produced, in the screen's words. */
 export class IcsBuildError extends Error {
-  readonly kind: 'empty' | 'duplicate-uid' | 'oversize';
+  readonly kind: 'empty' | 'duplicate-uid' | 'unusable-time' | 'oversize';
   constructor(kind: IcsBuildError['kind'], message: string) {
     super(message);
     this.name = 'IcsBuildError';
@@ -153,12 +154,19 @@ const CALENDAR_HEAD: readonly string[] = ['BEGIN:VCALENDAR', 'VERSION:2.0', 'PRO
  * correctly without anything here assuming an hour.
  */
 function eventLines(data: GqlCalendarInviteData, stamp: string): string[] {
+  const start = icsUtc(data.slotStartAt);
+  const end = icsUtc(data.slotEndAt);
+  // `DTSTAMP` has an epoch fallback because the clock belongs to the browser; a slot's
+  // start and end belong to the event, and an empty `DTSTART:` is a file every calendar
+  // app rejects without saying which entry broke. One unreadable slot refuses the whole
+  // download, because a calendar that half-imported is worse than a download that failed.
+  if (start === '' || end === '') throw new IcsBuildError('unusable-time', `The slot for ${inviteUid(data)} carries a time this writer cannot read; no calendar was written.`);
   return [
     'BEGIN:VEVENT',
     `UID:${inviteUid(data)}`,
     `DTSTAMP:${stamp}`,
-    `DTSTART:${icsUtc(data.slotStartAt)}`,
-    `DTEND:${icsUtc(data.slotEndAt)}`,
+    `DTSTART:${start}`,
+    `DTEND:${end}`,
     `SUMMARY:${escapeIcsText(inviteSummary(data))}`,
     `LOCATION:${escapeIcsText(inviteLocation(data))}`,
     `DESCRIPTION:${escapeIcsText(inviteDescription(data))}`,
@@ -212,9 +220,38 @@ export function buildInvite(data: GqlCalendarInviteData, generatedAt: Date = new
   return buildCalendar([data], generatedAt);
 }
 
+/**
+ * What a file name is allowed to be built from: letters, digits, `#`, `.`, `_`, space
+ * and the hyphen that joins the parts. Everything else — path separators, wildcards,
+ * quotes, control characters — collapses to a separator, because an attachment name
+ * that contains a `/` is a path. `#` survives on purpose: the ids this application
+ * mints carry it (`SSE#library`), it is legal in a file name on every filesystem a
+ * browser writes to, and it is the download name a Scout already knows.
+ */
+const ICS_NAME_UNSAFE_RE = /[^A-Za-z0-9#._ -]+/g;
+
+/** A download name is bounded end to end, not per piece: an over-long name is truncated by the browser without telling anyone. */
+const MAX_ICS_NAME = 180;
+
+/** One id as it may appear in a file name. */
+function icsNameSegment(value: string): string {
+  return value.replace(ICS_NAME_UNSAFE_RE, '-').replace(/^[.\s]+|[.\s]+$/g, '');
+}
+
+/**
+ * The bounded, path-safe name a calendar download gets.
+ *
+ * Every caller leads with `show-and-sell`, so the name is never empty: an id that
+ * reduces to nothing leaves the prefix and its trailing separator, not a bare `.ics`.
+ */
+function icsFileName(parts: readonly string[]): string {
+  const name = parts.filter((part) => part !== '').join('-').slice(0, MAX_ICS_NAME).replace(/-+$/g, '');
+  return `${name}.ics`;
+}
+
 /** A file name an invite download gets: stable per signup, readable per event. */
 export function inviteFileName(data: Pick<GqlCalendarInviteData, 'showAndSellId' | 'slotId'>): string {
-  return `show-and-sell-${data.showAndSellId}-${data.slotId}.ics`;
+  return icsFileName(['show-and-sell', icsNameSegment(data.showAndSellId), icsNameSegment(data.slotId)]);
 }
 
 /**
@@ -225,7 +262,7 @@ export function inviteFileName(data: Pick<GqlCalendarInviteData, 'showAndSellId'
 export function calendarFileName(events: readonly GqlCalendarInviteData[]): string {
   if (events.length === 0) return 'show-and-sell.ics';
   if (events.length === 1) return inviteFileName(events[0]);
-  return `show-and-sell-${events[0].showAndSellId}-${String(events.length)}-slots.ics`;
+  return icsFileName(['show-and-sell', icsNameSegment(events[0].showAndSellId), `${String(events.length)}-slots`]);
 }
 
 /**
@@ -237,15 +274,5 @@ export function calendarFileName(events: readonly GqlCalendarInviteData[]): stri
  * whole calendar addressable by a blob URL.
  */
 export function downloadInvite(fileName: string, contents: string): void {
-  const url = URL.createObjectURL(new Blob([contents], { type: 'text/calendar;charset=utf-8' }));
-  const anchor = document.createElement('a');
-  anchor.href = url;
-  anchor.download = fileName;
-  try {
-    document.body.append(anchor);
-    anchor.click();
-  } finally {
-    anchor.remove();
-    URL.revokeObjectURL(url);
-  }
+  downloadBlob(new Blob([contents], { type: 'text/calendar;charset=utf-8' }), fileName);
 }

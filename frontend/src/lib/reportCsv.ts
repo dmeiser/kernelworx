@@ -24,7 +24,7 @@
  * the same formatted value the screen shows under its column.
  */
 
-import { sanitizeReportValue } from './reportExport';
+import { downloadBlob, sanitizeReportValue } from './reportExport';
 import {
   formatCell,
   rowTextCells,
@@ -55,6 +55,9 @@ const FILE_NAME_UNSAFE_RE = /[^A-Za-z0-9_-]+/g;
 
 /** A file name is a label, not a container: a hostile id must not sprawl across it. */
 const MAX_FILE_NAME_SEGMENT = 64;
+
+/** The ceiling on the assembled name, not just on each segment inside it. */
+const MAX_FILE_NAME_TOTAL = 180;
 
 /** What a file name collapses to when its scope and report name hold nothing usable. */
 const FALLBACK_FILE_NAME = 'report';
@@ -157,6 +160,23 @@ function fileDate(generatedAt: string): string {
  * Campaign name is free text — so every segment is reduced to safe characters
  * and no separator, quote, or path element survives into it.
  */
+/**
+ * The parts joined into one bounded name.
+ *
+ * Each segment is capped above, but a report can carry six of them: the assembled name
+ * is capped too, or a long campaign name plus five scope ids exceeds what a filesystem
+ * accepts and the browser truncates whatever falls off the end — usually the date,
+ * sometimes the extension.
+ */
+function assembledName(parts: readonly string[]): string {
+  const joined = parts.filter((part) => part !== '').join('-');
+  if (joined === '') return FALLBACK_FILE_NAME;
+  // A `fileNameSegment` never begins or ends with a separator, so the slice below
+  // cannot leave an empty name; the trailing-hyphen trim is for a slice that cut in
+  // the middle of a join.
+  return joined.slice(0, MAX_FILE_NAME_TOTAL).replace(/-+$/g, '');
+}
+
 export function csvFileName(header: ReportHeader): string {
   const parts = [fileNameSegment(header.report)];
   for (const [, key] of REPORT_SCOPE_FIELDS) {
@@ -165,8 +185,7 @@ export function csvFileName(header: ReportHeader): string {
   }
   const date = fileDate(header.generatedAt);
   if (date !== '') parts.push(date);
-  const name = parts.filter((part) => part !== '').join('-');
-  return `${name === '' ? FALLBACK_FILE_NAME : name}.csv`;
+  return `${assembledName(parts)}.csv`;
 }
 
 /**
@@ -177,15 +196,5 @@ export function csvFileName(header: ReportHeader): string {
  * blob URL for the life of the tab.
  */
 export function downloadCsv(report: ReportEnvelope, fileName = csvFileName(report.header)): void {
-  const url = URL.createObjectURL(new Blob([buildCsv(report)], { type: 'text/csv;charset=utf-8' }));
-  const anchor = document.createElement('a');
-  anchor.href = url;
-  anchor.download = fileName;
-  try {
-    document.body.append(anchor);
-    anchor.click();
-  } finally {
-    anchor.remove();
-    URL.revokeObjectURL(url);
-  }
+  downloadBlob(new Blob([buildCsv(report)], { type: 'text/csv;charset=utf-8' }), fileName);
 }

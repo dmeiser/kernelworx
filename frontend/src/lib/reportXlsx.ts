@@ -27,13 +27,14 @@
 import { csvFileName, REPORT_HEADER_FIELDS, REPORT_SCOPE_FIELDS } from './reportCsv';
 import {
   rowSheetCells,
+  sheetCellValue,
   type ReportColumn,
   type ReportEnvelope,
   type ReportHeader,
   type ReportRowData,
   type ReportTotal,
 } from './reportModel';
-import { sanitizeReportValue } from './reportExport';
+import { downloadBlob, sanitizeReportValue } from './reportExport';
 
 /** Excel's own limit on a sheet name. */
 const MAX_SHEET_NAME = 31;
@@ -102,10 +103,16 @@ function totalRows(totals: readonly ReportTotal[]): SheetRow[] {
  * applies to an absent row cell — a total that names no figure is not a zero,
  * and inventing one here is how a report starts agreeing with itself.
  */
+/**
+ * A total as a spreadsheet value, through the model's one cell formatter.
+ *
+ * A total re-implemented here is a parity break waiting to happen: `formatCell` says
+ * `Yes`/`No` for a boolean and refuses a fractional cent, and the CSV line the screen
+ * shows comes from it. Anything narrower in the workbook means the two files disagree
+ * on the same figure.
+ */
 function sheetTotalValue(total: ReportTotal): string | number {
-  if (total.value === null) return '';
-  if (total.kind === 'cents' || total.kind === 'qty') return Number(total.value);
-  return String(total.value);
+  return sheetCellValue(total.kind, total.value);
 }
 
 /** Every row of the sheet, in block order. */
@@ -197,15 +204,5 @@ export async function buildWorkbookBytes(report: ReportEnvelope): Promise<ArrayB
  */
 export async function downloadXlsx(report: ReportEnvelope, fileName = xlsxFileName(report.header)): Promise<void> {
   const bytes = await buildWorkbookBytes(report);
-  const url = URL.createObjectURL(new Blob([bytes], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' }));
-  const anchor = document.createElement('a');
-  anchor.href = url;
-  anchor.download = fileName;
-  try {
-    document.body.append(anchor);
-    anchor.click();
-  } finally {
-    anchor.remove();
-    URL.revokeObjectURL(url);
-  }
+  downloadBlob(new Blob([bytes], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' }), fileName);
 }

@@ -261,8 +261,10 @@ function totalsTable(products: readonly PrintCatalogProduct[]): string {
 /** The sheet's footer: who filled it in, and when, so late entry has a source. */
 function entryFooter(): string {
   return `<h2>Entered by a Kernel</h2>
-<p class="note">Kernel who took this sheet: <span class="box" aria-hidden="true"></span> ${'<span class="rules"></span>'}</p>
-<p class="note">Date entered: <span class="rules"></span></p>
+<p class="note">Kernel who took this sheet: <span class="box" aria-hidden="true"></span></p>
+<div class="rules"></div>
+<p class="note">Date entered:</p>
+<div class="rules"></div>
 <p class="note">Every sale on this sheet has to be entered in the app before the event is finalized. The paper sheet is not a sale by itself.</p>`;
 }
 
@@ -295,10 +297,18 @@ ${entryFooter()}
 </html>`;
 }
 
-/** One method's QR image, or the sentence that says it has none (PRINT-02). */
+/**
+ * One method's QR image, or the sentence that says it has none (PRINT-02).
+ *
+ * Only a `data:` URL becomes an `<img>`. Escaping keeps a value inside its attribute,
+ * but a remote `src` in a printed page is a network request the sheet was written not
+ * to make: this document is printed where there may be no signal, and it is printed
+ * from bytes that were fetched while there was one. Anything else falls back to the
+ * sentence, which is also what a missing or blank image gets.
+ */
 function qrFigure(method: PrintPaymentMethod): string {
   const qr = method.qr;
-  if (qr === null || qr === undefined || qr.dataUrl === '') {
+  if (qr === null || qr === undefined || !qr.dataUrl.startsWith('data:')) {
     return '<p class="note">No QR code for this method.</p>';
   }
   return `<figure><img src="${escapeText(qr.dataUrl)}" alt="${escapeText(qr.altText)}" width="120" height="120"><figcaption>Scan this code to pay by ${escapeText(method.displayName)}.</figcaption></figure>`;
@@ -360,15 +370,57 @@ function printFrame(): HTMLIFrameElement {
 }
 
 /**
+ * How long the frame is given to finish loading before the sheet prints anyway.
+ *
+ * A bound, not a hope: a browser that never fires `load` for a written document would
+ * otherwise hold the print forever, and a sheet printed a beat late is a sheet while a
+ * sheet never printed is nothing.
+ */
+const PRINT_LOAD_TIMEOUT_MS = 2000;
+
+/** Resolves when the frame's document has loaded, or when the bound above expires. */
+function frameLoaded(innerWindow: Window): Promise<void> {
+  return new Promise((resolve) => {
+    const timer = setTimeout(resolve, PRINT_LOAD_TIMEOUT_MS);
+    innerWindow.addEventListener(
+      'load',
+      () => {
+        clearTimeout(timer);
+        resolve();
+      },
+      { once: true },
+    );
+  });
+}
+
+function printLoadedFrame(innerWindow: Window): void {
+  try {
+    innerWindow.print();
+  } catch (error) {
+    throw new PrintDocumentError('print', error instanceof Error ? error.message : String(error));
+  }
+}
+
+/**
  * Sends the sheet to the browser's native print flow (BROWSER §6.2).
  *
- * The document goes into a frame that is never part of the page, print is called
- * on it, and the frame is removed in `finally` — a print the user cancelled or a
- * browser that refused the dialog both leave nothing attached to the app. There
- * is no server call in this path: a printable sheet exists precisely because the
+ * The document goes into a frame that is never part of the page, and the frame's own
+ * `load` is awaited before `print()` is called: a payment/help sheet carries its QR
+ * codes as embedded images, and images decode asynchronously, so printing on the
+ * write's own tick can put a page in front of a buyer with the code missing — the one
+ * thing on the sheet a buyer acts on.
+ *
+ * The frame is removed in `finally`. `print()` is blocking in every browser whose
+ * print flow this application targets, so returning from it means the preview has the
+ * document; a frame left behind for a print that never happened would attach a whole
+ * printable page to the app, which is the leak this path is written against. A print
+ * the user cancelled, a browser that refused the dialog, and a failure that is not an
+ * `Error` object all leave nothing attached.
+ *
+ * There is no server call in this path: a printable sheet exists precisely because the
  * network may not.
  */
-export function printDocument(html: string): void {
+export async function printDocument(html: string): Promise<void> {
   const frame = printFrame();
   document.body.append(frame);
   const inner = frame.contentDocument;
@@ -378,12 +430,13 @@ export function printDocument(html: string): void {
     throw new PrintDocumentError('frame', 'The browser would not open a frame to print from.');
   }
   try {
+    // Registered before the write: a written document's `load` can arrive on `close()`.
+    const loaded = frameLoaded(innerWindow);
     inner.open();
     inner.write(html);
     inner.close();
-    innerWindow.print();
-  } catch (error) {
-    throw new PrintDocumentError('print', error instanceof Error ? error.message : String(error));
+    await loaded;
+    printLoadedFrame(innerWindow);
   } finally {
     frame.remove();
   }

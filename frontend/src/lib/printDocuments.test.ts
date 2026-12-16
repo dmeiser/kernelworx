@@ -14,6 +14,7 @@ import { describe, it, expect, vi, afterEach } from 'vitest';
 import {
   buildPaymentHelpHtml,
   buildSalesSheetHtml,
+  PrintDocumentError,
   printDocument,
   type PrintCatalogProduct,
   type PrintEventIdentity,
@@ -48,6 +49,10 @@ const METHODS: readonly PrintPaymentMethod[] = [
 
 const GENERATED = new Date('2026-11-13T21:04:00.000Z');
 
+const QR_METHODS: readonly PrintPaymentMethod[] = [
+  { paymentMethodId: 'pm-1', displayName: 'Troop 7 Venmo', qr: { dataUrl: 'data:image/png;base64,iVBORw0KGgo=', altText: 'Troop 7 Venmo QR code' } },
+];
+
 function salesSheet(
   event: PrintEventIdentity = EVENT,
   products: readonly PrintCatalogProduct[] = PRODUCTS,
@@ -55,6 +60,10 @@ function salesSheet(
   options: Parameters<typeof buildSalesSheetHtml>[3] = {},
 ): string {
   return buildSalesSheetHtml(event, products, methods, { generatedAt: GENERATED, ...options });
+}
+
+function paymentSheet(methods: readonly PrintPaymentMethod[] = QR_METHODS): string {
+  return buildPaymentHelpHtml(EVENT, methods, { generatedAt: GENERATED });
 }
 
 function parse(html: string): Document {
@@ -148,7 +157,12 @@ describe('We Owe indicator, payment names, and the Other area (PRINT-01)', () =>
 
   it('prints the Other area and the split-payment guidance the app gives on screen', () => {
     const document = parse(salesSheet());
-    expect([...document.querySelectorAll('div.rules')].filter((element) => element.parentElement?.tagName !== 'P')).toHaveLength(3);
+    // A write-in area is a box a pen fills in, so it is block-level: `height` on an
+    // inline `<span>` is ignored and the area collapses to a single rule.
+    expect(document.querySelectorAll('div.rules').length).toBeGreaterThanOrEqual(3);
+    expect(document.querySelectorAll('span.rules')).toHaveLength(0);
+    const footer = [...document.querySelectorAll('div.rules')];
+    expect(footer.every((element) => element.parentElement?.tagName === 'BODY')).toBe(true);
     expect(document.body.textContent).toContain(SPLIT_PAYMENT_TOOLTIP);
   });
 
@@ -241,8 +255,8 @@ describe('accessible layout', () => {
     expect(styles).not.toMatch(/color:\s*(red|green|#f00|#00f)/);
   });
 
-  it('hides the print frame from assistive technology and gives it a name', () => {
-    const printed = framesFor(() => printDocument(salesSheet()));
+  it('hides the print frame from assistive technology and gives it a name', async () => {
+    const printed = await framesFor(() => printDocument(salesSheet()));
     expect(printed.frames[0].getAttribute('aria-hidden')).toBe('true');
     expect(printed.frames[0].getAttribute('title')).toBe('Print document');
   });
@@ -251,10 +265,12 @@ describe('accessible layout', () => {
 describe('native print', () => {
   afterEach(() => {
     document.body.innerHTML = '';
+    vi.useRealTimers();
   });
 
-  it('writes the sheet into an off-screen frame and calls the browser print once', () => {
-    const printed = framesFor(() => printDocument(salesSheet()));
+  it('writes the sheet into an off-screen frame and calls the browser print once', async () => {
+    const printed = await framesFor(() => printDocument(salesSheet()));
+    expect(printed.order).toEqual(['register:load', 'load', 'print']);
     expect(printed.prints).toHaveLength(1);
     expect(printed.written).toHaveLength(1);
     expect(printed.written[0]).toContain('Show & Sell sales sheet');
@@ -262,61 +278,177 @@ describe('native print', () => {
     expect(printed.written[0]).toContain('$5.00');
   });
 
-  it('removes the frame whether the print finished or was refused', () => {
-    framesFor(() => printDocument(salesSheet()));
+  it('prints only once the frame has reported its document loaded', async () => {
+    // The QR codes on a payment sheet are images, and images arrive after the
+    // document does. A print fired on the write's own tick is a page with the code
+    // missing, which is the one thing on the sheet a buyer acts on.
+    let imagesAtPrint = 0;
+    const printed = await framesFor(() => printDocument(paymentSheet()), { load: 'held' }, (frame) => {
+      // What the frame holds at the moment print is called is what the paper carries.
+      imagesAtPrint = frame.contentDocument?.querySelectorAll('img').length ?? 0;
+    });
+    expect(printed.prints).toHaveLength(1);
+    // Registered before the write, delivered before the print: the print cannot be
+    // fired at a document whose images are still on their way.
+    expect(printed.order).toEqual(['register:load', 'load', 'print']);
+    expect(imagesAtPrint).toBe(1);
+  });
+
+  it('prints anyway when the frame never reports a load, and still removes the frame', async () => {
+    // A browser that never fires the event must not strand the print: the wait is
+    // bounded, and the sheet goes out when the bound expires.
+    vi.useFakeTimers();
+    const stub = stubFrames({ load: 'never' });
+    const pending = printDocument(paymentSheet());
+    await vi.advanceTimersByTimeAsync(PRINT_LOAD_BOUND_MS - 10);
+    expect(stub.prints).toHaveLength(0);
+    await vi.advanceTimersByTimeAsync(20);
+    await pending;
+    stub.restore();
+    expect(stub.prints).toHaveLength(1);
     expect(document.querySelectorAll('iframe')).toHaveLength(0);
-    const thrown = framesFor(() => printDocument(salesSheet()), () => {
-      throw new Error('print blocked');
+  });
+
+  it('removes the frame whether the print finished or was refused', async () => {
+    await framesFor(() => printDocument(salesSheet()));
+    expect(document.querySelectorAll('iframe')).toHaveLength(0);
+    const thrown = await framesFor(() => printDocument(salesSheet()), {
+      print: () => {
+        throw new Error('print blocked');
+      },
     });
     expect(document.querySelectorAll('iframe')).toHaveLength(0);
     expect(thrown.error).toBeInstanceOf(Error);
     expect((thrown.error as Error).message).toBe('print blocked');
   });
 
-  it('reports a print failure that is not an Error object as what it was', () => {
-    const thrown = framesFor(() => printDocument(salesSheet()), () => {
-      throw 'dialog refused';
+  it('reports a print failure that is not an Error object as what it was', async () => {
+    const thrown = await framesFor(() => printDocument(salesSheet()), {
+      print: () => {
+        throw 'dialog refused';
+      },
     });
     expect((thrown.error as Error).message).toBe('dialog refused');
     expect(document.querySelectorAll('iframe')).toHaveLength(0);
   });
 
-  it('names the frame as the failure when the browser will not open one', () => {
-    const printed = framesFor(() => printDocument(salesSheet()), undefined, true);
-    expect(printed.error).toBeInstanceOf(Error);
+  it('names the frame as the failure when the browser will not open one', async () => {
+    const printed = await framesFor(() => printDocument(salesSheet()), { withoutFrame: true });
+    expect(printed.error).toBeInstanceOf(PrintDocumentError);
     expect((printed.error as Error).message).toContain('would not open a frame');
     expect(document.querySelectorAll('iframe')).toHaveLength(0);
   });
 });
 
-/** Create iframes with a stubbed `print`, run `action`, and report what happened. */
-function framesFor(action: () => void, print?: () => void, withoutFrame = false): { frames: HTMLIFrameElement[]; prints: unknown[]; written: string[]; error: unknown } {
-  const frames: HTMLIFrameElement[] = [];
-  const prints: unknown[] = [];
-  const written: string[] = [];
+/** How long `printDocument` waits for a frame's document before printing anyway. */
+const PRINT_LOAD_BOUND_MS = 2000;
+
+/** What one stubbed frame recorded. */
+interface FrameStub {
+  print?: () => void;
+  load?: 'immediate' | 'held' | 'never';
+  withoutFrame?: boolean;
+}
+
+interface FrameStubState {
+  frames: HTMLIFrameElement[];
+  prints: unknown[];
+  written: string[];
+  order: string[];
+  restore: () => void;
+}
+
+/**
+ * Replace `createElement('iframe')` with a frame whose content window is a stub.
+ *
+ * `load: 'held'` keeps the load event pending until the write has finished, which is
+ * the order a real frame delivers it in; `load: 'never'` is the browser that never
+ * fires it at all.
+ */
+function stubFrames(options: FrameStub, atPrint?: (frame: HTMLIFrameElement) => void): FrameStubState {
+  // One object, mutated in place: a test reads it after the print resolved, so the
+  // values have to be the same object's, not a copy taken when it was built.
+  const state: FrameStubState = { frames: [], prints: [], written: [], order: [], restore: () => undefined };
+  const hold: (() => void)[] = [];
   const realCreate = Document.prototype.createElement;
-  const spy = vi.spyOn(Document.prototype, 'createElement').mockImplementation(function (this: Document, tag: string, options?: ElementCreationOptions) {
-    const element = realCreate.call(this, tag, options) as HTMLElement;
+  const spy = vi.spyOn(Document.prototype, 'createElement').mockImplementation(function (this: Document, tag: string, elementOptions?: ElementCreationOptions) {
+    const element = realCreate.call(this, tag, elementOptions) as HTMLElement;
     if (tag !== 'iframe') return element;
     const frame = element as HTMLIFrameElement;
-    const stub = { print: print ?? (() => { prints.push(true); written.push(frame.contentDocument?.body.textContent ?? ''); }) };
-    Object.defineProperty(frame, 'contentWindow', { value: withoutFrame ? null : stub, configurable: true });
-    if (withoutFrame) Object.defineProperty(frame, 'contentDocument', { value: null, configurable: true });
-    frames.push(frame);
+    const stub = {
+      print:
+        options.print ??
+        (() => {
+          state.prints.push(true);
+          state.order.push('print');
+          state.written.push(frame.contentDocument?.body.textContent ?? '');
+          atPrint?.(frame);
+        }),
+      addEventListener: (type: string, handler: EventListenerOrEventListenerObject) => {
+        state.order.push(`register:${type}`);
+        if (type !== 'load' || options.load === 'never') return;
+        if (options.load === 'held') hold.push(() => { state.order.push('load'); (handler as () => void)(); });
+        else
+          queueMicrotask(() => {
+            state.order.push('load');
+            (handler as () => void)();
+          });
+      },
+    };
+    Object.defineProperty(frame, 'contentWindow', { value: stub, configurable: true });
+    if (options.withoutFrame) Object.defineProperty(frame, 'contentDocument', { value: null, configurable: true });
+    state.frames.push(frame);
+    // The write and close happen synchronously inside the print call, so a held load is
+    // released once the document is there — one microtask later than a real browser.
+    queueMicrotask(() => hold.forEach((release) => release()));
     return frame;
   });
+  state.restore = () => spy.mockRestore();
+  return state;
+}
+
+/**
+ * Create iframes whose content window is a stub, run the print, and report what
+ * happened.
+ *
+ * `load: 'held'` keeps the load event pending until the write has finished, which is
+ * the order a real frame delivers it in; `load: 'never'` is the browser that never
+ * fires it. The stub records whether the print happened after a load was delivered.
+ */
+async function framesFor(
+  run: () => Promise<void>,
+  options: FrameStub = {},
+  atPrint?: (frame: HTMLIFrameElement) => void,
+):
+  Promise<{ frames: HTMLIFrameElement[]; prints: unknown[]; written: string[]; order: string[]; error: unknown }
+> {
+  const stub = stubFrames(options, atPrint);
   let error: unknown = null;
   try {
-    action();
+    await run();
   } catch (caught) {
     error = caught;
   } finally {
-    spy.mockRestore();
+    stub.restore();
   }
-  return { frames, prints, written, error };
+  return { frames: stub.frames, prints: stub.prints, written: stub.written, order: stub.order, error };
 }
 
 describe('the payment/help sheet (PRINT-02)', () => {
+  it('refuses a QR value that is not embedded bytes, because a remote image is a network request', () => {
+    // The sheet is printed where there may be no signal, and it carries the picture it
+    // fetched while there was one. A `src` that is a URL would make the printed page
+    // reach out for it — and would print nothing at all once the link expired.
+    const document = parse(
+      paymentSheet([
+        { paymentMethodId: 'pm-1', displayName: 'Remote code', qr: { dataUrl: 'https://kernelworx-uploads.s3.amazonaws.com/qr.png', altText: 'Remote QR code' } },
+        { paymentMethodId: 'pm-2', displayName: 'Relative code', qr: { dataUrl: '//example.com/qr.png', altText: 'Relative QR code' } },
+      ]),
+    );
+    expect(document.querySelectorAll('img')).toHaveLength(0);
+    expect(document.body.textContent).toContain('No QR code for this method.');
+  });
+
   it('lists each method, embeds the QR image that applies, and says where there is none', () => {
     const document = parse(
       buildPaymentHelpHtml(EVENT, [{ paymentMethodId: 'pm-1', displayName: 'Troop 7 Venmo', qr: { dataUrl: 'data:image/png;base64,AAAA', altText: 'Troop 7 Venmo QR code' } }, { paymentMethodId: 'CASH', displayName: 'Cash' }], {

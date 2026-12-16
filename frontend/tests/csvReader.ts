@@ -35,9 +35,18 @@ function unwrapField(field: string): string {
   return field.replace(/,$/, '').replace(/^"/, '').replace(/"$/, '').replace(/""/g, '"');
 }
 
-/** Every field of the record is quoted — the writer's own guarantee. */
+/**
+ * Every field of the record is quoted — the writer's own guarantee.
+ *
+ * Counting comma splits would call a correct row wrong the moment a field carries a
+ * comma, which is exactly the case the quoting exists for. The match list carries each
+ * field plus the separator that followed it, so the check is that those matches cover
+ * the line and leave nothing outside them.
+ */
 export function everyFieldQuoted(line: string): boolean {
-  return line === '' || line.split(',').length === (line.match(QUOTED_FIELD_RE) ?? []).length;
+  if (line === '') return true;
+  const matches = line.match(QUOTED_FIELD_RE) ?? [];
+  return matches.length > 0 && matches.join('') === line;
 }
 
 /**

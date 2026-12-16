@@ -93,6 +93,20 @@ describe('CSV quoting (§7.3.1)', () => {
     const lines = buildCsv(report(SAMPLE_ROWS)).replace(/^\uFEFF/, '').split(/\r\n(?=(?:[^"]*"[^"]*")*[^"]*$)/);
     expect(lines.filter((line) => line !== '').every(everyFieldQuoted)).toBe(true);
   });
+
+  it('keeps a comma inside one field, where counting separators would count fields wrong', () => {
+    const rows = parseCsvText(buildCsv(report([{ seller: 'Ada', note: 'evening shift, then home', salesCents: 250, kernels: 1, closed: true }])));
+    expect(splitBlocks(rows)[1][1][1]).toBe('evening shift, then home');
+    const records = buildCsv(report([{ seller: 'Ada', note: 'evening, home', salesCents: 250, kernels: 1, closed: true }]))
+      .replace(/^\uFEFF/, '')
+      .split(/\r\n(?=(?:[^"]*"[^"]*")*[^"]*$)/);
+    const row = records.find((record) => record.includes('evening, home')) ?? '';
+    expect(row).not.toBe('');
+    // Five quoted fields, six commas — counting separators calls this row unquoted,
+    // which is exactly the row the quoting exists for.
+    expect((row.match(/,/g) ?? []).length).toBe(5);
+    expect(everyFieldQuoted(row)).toBe(true);
+  });
 });
 
 describe('CSV Unicode and separators (§7.3.1)', () => {
@@ -198,6 +212,21 @@ describe('CSV scoped file names (§7.3.1)', () => {
   it('drops a date it cannot read and falls back when nothing is nameable', () => {
     expect(csvFileName(header({ generatedAt: 'yesterday' }))).toBe('unit-seller-unit-7-uc-7.csv');
     expect(csvFileName(header({ report: '???', scope: {}, generatedAt: 'yesterday' }))).toBe('report.csv');
+  });
+
+  it('bounds the assembled name, not only each segment inside it', () => {
+    const name = csvFileName(
+      header({
+        report: 'r'.repeat(64),
+        scope: { unitId: 'u'.repeat(64), unitCampaignId: 'c'.repeat(64), campaignId: 'a'.repeat(64), profileId: 'p'.repeat(64), showAndSellId: 's'.repeat(64) },
+        generatedAt: '2026-12-16T04:00:00.000Z',
+      }),
+    );
+    // Six capped segments still assemble past what a filesystem accepts, and the
+    // browser then truncates whatever falls off the end — the date, or the extension.
+    expect(name.length).toBeLessThanOrEqual(184);
+    expect(name.endsWith('.csv')).toBe(true);
+    expect(name).not.toMatch(/-\.csv$/);
   });
 
   it('bounds a runaway scope value', () => {

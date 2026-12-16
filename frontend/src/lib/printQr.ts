@@ -21,7 +21,9 @@
  * - **An image that is not live is not fetched.** A method with no `qrCodeS3Key`, a
  *   browser that is offline, and an expiry the writer cannot read or that has passed
  *   all stop before the network, so an expired signature never reaches S3 and an
- *   offline Kernel gets an answer rather than a spinner.
+ *   offline Kernel gets an answer rather than a spinner. A link that was tried and
+ *   could not be reached is its own answer, so a dropped signal at a store table is
+ *   never reported to an Admin as a permissions problem.
  * - **Bytes are checked before they are trusted.** Only `image/png`, `image/jpeg` and
  *   `image/webp` are embedded, the request sends no credentials of this application,
  *   and an image over `MAX_QR_IMAGE_BYTES` is dropped: a print page carries its
@@ -49,7 +51,7 @@ const QR_MEDIA_TYPES = new Map([
 ]);
 
 /** Why a printed sheet carries no picture for a method, in words the screen can use. */
-export type QrLoadReason = 'embedded' | 'no-image' | 'wrong-unit' | 'offline' | 'expired' | 'denied' | 'too-large' | 'unreadable';
+export type QrLoadReason = 'embedded' | 'no-image' | 'wrong-unit' | 'offline' | 'unreachable' | 'expired' | 'denied' | 'too-large' | 'unreadable';
 
 export interface QrLoadResult {
   reason: QrLoadReason;
@@ -145,6 +147,18 @@ function isOnline(online: boolean | undefined): boolean {
  * cookies and auth out of a request to a bucket, and a non-2xx answer (an expired
  * signature is a 403) is reported as a refusal rather than retried.
  */
+/** The size the storage layer claims the object has, or `null` when it says nothing. */
+function declaredBytes(response: Response): number | null {
+  const declared = Number.parseInt(response.headers?.get('content-length') ?? '', 10);
+  return Number.isFinite(declared) ? declared : null;
+}
+
+/** Whether the length the storage layer declares is already over the ceiling. */
+function declaredTooLarge(response: Response): boolean {
+  const declared = declaredBytes(response);
+  return declared !== null && declared > MAX_QR_IMAGE_BYTES;
+}
+
 async function readImageBytes(response: Response): Promise<{ media: string; bytes: Uint8Array } | null> {
   const media = mediaTypeOf(response.headers?.get('content-type') ?? '');
   if (!media) return null;
@@ -152,11 +166,7 @@ async function readImageBytes(response: Response): Promise<{ media: string; byte
   return bytes.byteLength === 0 ? null : { media, bytes };
 }
 
-async function embedImage(answer: QrDownloadAnswer, method: QrPaymentMethodRef, fetchImage: typeof fetch): Promise<QrLoadResult> {
-  const response = await fetchImage(answer.downloadUrl, { method: 'GET', cache: 'no-store', credentials: 'omit' }).catch(() => null);
-  if (!response || !response.ok) return { reason: 'denied', image: null };
-  const loaded = await readImageBytes(response);
-  if (!loaded) return { reason: 'unreadable', image: null };
+function embeddedResult(method: QrPaymentMethodRef, loaded: { media: string; bytes: Uint8Array }): QrLoadResult {
   if (loaded.bytes.byteLength > MAX_QR_IMAGE_BYTES) return { reason: 'too-large', image: null };
   return {
     reason: 'embedded',
@@ -164,13 +174,23 @@ async function embedImage(answer: QrDownloadAnswer, method: QrPaymentMethodRef, 
   };
 }
 
-/**
- * One method's QR image, ready to sit inside a print snapshot.
- *
- * Nothing about the answer carries the link: a {@link QrLoadResult} is a reason and,
- * when there is one, the bytes. So the caller can log, render, or hand the result to
- * `buildPaymentHelpHtml` without a short-lived credential traveling with it.
- */
+async function embedImage(answer: QrDownloadAnswer, method: QrPaymentMethodRef, fetchImage: typeof fetch): Promise<QrLoadResult> {
+  const response = await fetchImage(answer.downloadUrl, { method: 'GET', cache: 'no-store', credentials: 'omit' }).catch(() => null);
+  // A link that could not be reached is weather, not a permissions answer: an Admin at a
+  // store table with no signal must not be pointed at a role they already hold.
+  if (!response) return { reason: 'unreachable', image: null };
+  if (!response.ok) return { reason: 'denied', image: null };
+  // Refuse an oversized object by the length the storage layer declares, before
+  // buffering it: the ceiling exists to keep a mis-uploaded poster out of every printed
+  // sheet, and reading the body first would pay for a download the answer refuses.
+  if (declaredTooLarge(response)) return { reason: 'too-large', image: null };
+  // A body that fails mid-read (a stream reset over a weak connection) costs the sheet
+  // this one picture. Through `attachQrImages` it must not sink the whole snapshot.
+  const loaded = await readImageBytes(response).catch(() => null);
+  if (!loaded) return { reason: 'unreadable', image: null };
+  return embeddedResult(method, loaded);
+}
+
 /** Why the picture is already out before anything is read, or `null` when it is not. */
 function blockedReason(method: QrPaymentMethodRef, actorUnitId: string, options: QrLoadOptions): QrLoadReason | null {
   if (!method.qrCodeS3Key) return 'no-image';
@@ -206,13 +226,28 @@ export async function loadPaymentQrImage(read: QrDownloadReader, actorUnitId: st
  * whoever is holding it: renaming the method, replacing the QR, or retiring the method
  * afterwards reaches only a snapshot built afterwards.
  */
-export async function attachQrImages(read: QrDownloadReader, actorUnitId: string, methods: readonly QrPaymentMethodRef[], options: QrLoadOptions = {}): Promise<PrintPaymentMethod[]> {
-  const loaded = await Promise.all(methods.map((method) => loadPaymentQrImage(read, actorUnitId, method, options)));
-  return methods.map((method, index) => ({
-    paymentMethodId: method.paymentMethodId,
-    displayName: method.displayName,
-    qr: loaded[index].image,
-  }));
+export interface QrSnapshot {
+  methods: PrintPaymentMethod[];
+  results: QrLoadResult[];
+}
+
+/**
+ * The snapshot and the reasons behind it, from one pass.
+ *
+ * Both halves come back because a screen printing this sheet has to say *why* a
+ * method lost its picture — offline, too large, refused — and a second pass to learn
+ * that would be another GraphQL read and another image fetch for every method.
+ */
+export async function attachQrImages(read: QrDownloadReader, actorUnitId: string, methods: readonly QrPaymentMethodRef[], options: QrLoadOptions = {}): Promise<QrSnapshot> {
+  const results = await Promise.all(methods.map((method) => loadPaymentQrImage(read, actorUnitId, method, options)));
+  return {
+    methods: methods.map((method, index) => ({
+      paymentMethodId: method.paymentMethodId,
+      displayName: method.displayName,
+      qr: results[index].image,
+    })),
+    results,
+  };
 }
 
 /** Which methods carried no picture, so the screen can say why before a sheet is printed. */
@@ -225,6 +260,7 @@ const QR_LOAD_COPY: Record<QrLoadReason, string> = {
   'no-image': 'This method has no QR image attached, so the sheet names it without a picture.',
   'wrong-unit': 'That method belongs to another Unit, and its QR image is not available here.',
   offline: 'This device is offline, so the QR image could not be loaded. Everything else on the sheet still prints.',
+  unreachable: 'The QR image could not be reached from here — the signal may have dropped. Everything else on the sheet still prints.',
   expired: 'The link to the QR image had expired; open the payment methods and try again.',
   denied: 'The QR image could not be read. Only a Unit Admin can open it.',
   'too-large': 'The stored QR image is too large to print; upload a smaller picture.',
