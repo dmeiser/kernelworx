@@ -90,17 +90,44 @@ function splitCalendar(lines: readonly string[]): { head: string[]; events: stri
   const events: string[][] = [];
   let cursor = 0;
   while (cursor < lines.length) {
-    if (lines[cursor] !== 'BEGIN:VEVENT') {
+    if (!isEventStart(lines[cursor])) {
       head.push(lines[cursor]);
       cursor += 1;
       continue;
     }
-    const end = lines.indexOf('END:VEVENT', cursor);
+    const end = findEventEnd(lines, cursor + 1);
     if (end < 0) throw new Error('truncated .ics: BEGIN:VEVENT with no END:VEVENT');
     events.push(ownEventLines(lines.slice(cursor + 1, end)));
     cursor = end + 1;
   }
   return { head, events };
+}
+
+/**
+ * The component boundary of a line, or `null` when the line is a property.
+ *
+ * RFC 5545 §3.1 makes component and property names case-insensitive, so `begin:valarm`
+ * is the same boundary as `BEGIN:VALARM`. The name is upper-cased once here so every
+ * comparison downstream is on equal footing; a reader that matched only the upper-case
+ * spelling would let the nested component's properties overwrite the event's.
+ */
+function componentName(line: string): { kind: 'BEGIN' | 'END'; name: string } | null {
+  const matched = /^(BEGIN|END):(\S*)/i.exec(line);
+  if (matched === null) return null;
+  return { kind: matched[1].toUpperCase() as 'BEGIN' | 'END', name: matched[2].toUpperCase() };
+}
+
+function isEventStart(line: string): boolean {
+  const boundary = componentName(line);
+  return boundary !== null && boundary.kind === 'BEGIN' && boundary.name === 'VEVENT';
+}
+
+function findEventEnd(lines: readonly string[], from: number): number {
+  for (let index = from; index < lines.length; index += 1) {
+    const boundary = componentName(lines[index]);
+    if (boundary !== null && boundary.kind === 'END' && boundary.name === 'VEVENT') return index;
+  }
+  return -1;
 }
 
 /**
@@ -125,22 +152,22 @@ function ownEventLines(block: readonly string[]): string[] {
  * One line of a `VEVENT`: a component boundary opens or closes a nesting level, and a
  * property counts only while the entry itself is the open component.
  *
- * Component names are upper case by RFC 5545, which is also what `splitCalendar`
- * compares against, so the names are matched exactly and a mismatched pair is a
- * malformed capture rather than a nesting level.
+ * Boundaries and names are matched case-insensitively, per RFC 5545 §3.1; a pair naming
+ * different components is still a malformed capture rather than a nesting level.
  */
 function stepEventLine(line: string, kept: string[], open: string[]): void {
-  const begin = /^BEGIN:(\S*)/.exec(line);
-  if (begin !== null) {
-    open.push(begin[1]);
+  const boundary = componentName(line);
+  if (boundary === null) {
+    if (open.length === 0) kept.push(line);
     return;
   }
-  const end = /^END:(\S*)/.exec(line);
-  if (end !== null) {
-    if (open.pop() !== end[1]) throw new Error(`malformed .ics: END:${end[1]} with no matching BEGIN inside VEVENT`);
+  if (boundary.kind === 'BEGIN') {
+    open.push(boundary.name);
     return;
   }
-  if (open.length === 0) kept.push(line);
+  if (open.pop() !== boundary.name) {
+    throw new Error(`malformed .ics: END:${boundary.name} with no matching BEGIN inside VEVENT`);
+  }
 }
 
 function valuesOf(properties: Record<string, string>): Record<string, string> {

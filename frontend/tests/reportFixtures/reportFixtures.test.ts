@@ -348,6 +348,38 @@ describe('a fixture that stops being the case it names goes red here (§7.4.7)',
     expect(event.properties).not.toHaveProperty('END');
   });
 
+  it('reads component names case-insensitively, as RFC 5545 §3.1 requires', () => {
+    // `begin:valarm` is the same boundary as `BEGIN:VALARM`. A reader that matched only
+    // the upper-case spelling would treat the alarm's DESCRIPTION as the event's own.
+    const lowerCaseAlarm = [
+      'BEGIN:VEVENT',
+      'UID:case-fixture',
+      'DESCRIPTION:The slot',
+      'begin:valarm',
+      'TRIGGER:-PT15M',
+      'DESCRIPTION:an alarm',
+      'end:valarm',
+      'END:VEVENT',
+    ].join('\r\n');
+    const event = parseIcs(lowerCaseAlarm).events[0];
+    expect(event.values.DESCRIPTION).toBe('The slot');
+    expect(event.properties).not.toHaveProperty('TRIGGER');
+
+    const mixedCaseEntry = [
+      'BEGIN:VCALENDAR',
+      'VERSION:2.0',
+      'begin:vevent',
+      'UID:mixed-fixture',
+      'SUMMARY:Pack fixture',
+      'end:VEVENT',
+      'END:VCALENDAR',
+    ].join('\r\n');
+    const mixed = parseIcs(mixedCaseEntry);
+    expect(mixed.events).toHaveLength(1);
+    expect(mixed.events[0].values.UID).toBe('mixed-fixture');
+    expect(mixed.properties).not.toHaveProperty('UID');
+  });
+
   it('refuses an unbalanced component instead of a shortened event', () => {
     // A stray END, or a BEGIN whose END is missing, would otherwise drop every
     // property after it and leave an event that looks well formed but is partial.
