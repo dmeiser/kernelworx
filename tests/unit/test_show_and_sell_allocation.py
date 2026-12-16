@@ -1203,6 +1203,36 @@ def test_page_01_an_allocation_cursor_belongs_to_one_filtered_page(world: Dict[s
     )
 
 
+def test_a_page_the_read_cannot_honour_fails_rather_than_shortening_it(world: Dict[str, Any]) -> None:
+    """§7.4.4 failed-page: an impossible page is a refusal, never a shorter answer.
+
+    The browser loader hands a report to the assembler only when the walk reached its end,
+    so what a refused page must never do is answer an empty or truncated page: that ends
+    the walk successfully and publishes a Council Needs report quietly missing the events
+    behind the boundary. Every refusal here answers with no ``items`` key at all.
+    """
+    _seed_event(world["show_and_sells"], MORNING)
+    _seed_balance(world["inventory"], PRODUCT, physical=40)
+    for index in range(4):
+        _seed_allocation(world["inventory"], f"SSE#page-{index}", PRODUCT, allocated=index + 1)
+
+    for limit in (0, 101):
+        refused = _read_allocations(page={"limit": limit})
+        assert_is_error(refused, "INVALID_INPUT")
+        assert "items" not in refused, "a refused page returns no rows to publish"
+
+    first = _ok(_read_allocations(page={"limit": 2}))
+    cursor = first["pageInfo"]["endCursor"]
+    assert cursor is not None
+    assert len(_ok(_read_allocations(page={"limit": 2, "cursor": cursor}))["items"]) == 2
+
+    # Mid-walk: a tampered or truncated token fails the same way the first page would.
+    for tampered in (f"{cursor}x", cursor[:-4]):
+        refused = _read_allocations(page={"limit": 2, "cursor": tampered})
+        assert_is_error(refused, "INVALID_INPUT")
+        assert "items" not in refused
+
+
 def test_the_read_sees_the_allocation_a_mutation_just_committed(world: Dict[str, Any]) -> None:
     """DATA-Q-03's reconciliation depends on a consistent read, not an index that lags."""
     _two_events(world)

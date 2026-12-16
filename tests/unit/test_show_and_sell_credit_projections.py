@@ -514,6 +514,34 @@ def test_a_credit_cursor_only_continues_the_filtered_read_it_came_from(world: Di
     )
 
 
+def test_a_credit_page_that_cannot_be_honoured_fails_the_walk(world: Dict[str, Any]) -> None:
+    """§7.4.4 failed-page: a page this read cannot serve is an error, not a short page.
+
+    A seller report is the sum of every page the browser fetched, so a refusal that came
+    back as ``items: []`` would be indistinguishable from the end of the data and would
+    publish a total missing the Scouts behind the boundary. The refusal carries no rows.
+    """
+    _seed_credit_history(world)
+    for limit in (0, 101):
+        refused = _query(
+            UNIT_CAMPAIGN_CREDIT_ALLOCATIONS_FIELD, "Avery", unitCampaignId=CAMPAIGN, page={"limit": limit}
+        )
+        assert_is_error(refused, "INVALID_INPUT")
+        assert "items" not in refused, "a refused page returns no rows to publish"
+
+    first = _ok(_query(UNIT_CAMPAIGN_CREDIT_ALLOCATIONS_FIELD, "Avery", unitCampaignId=CAMPAIGN, page={"limit": 1}))
+    cursor = first["pageInfo"]["endCursor"]
+    assert cursor is not None
+    assert len(_admin_rows(page={"limit": 1, "cursor": cursor})) == 1
+
+    for tampered in (f"{cursor}x", cursor[:-4]):
+        refused = _query(
+            UNIT_CAMPAIGN_CREDIT_ALLOCATIONS_FIELD, "Avery", unitCampaignId=CAMPAIGN, page={"cursor": tampered}
+        )
+        assert_is_error(refused, "INVALID_INPUT")
+        assert "items" not in refused
+
+
 def test_a_pending_preview_never_enters_the_admin_credit_rows(world: Dict[str, Any]) -> None:
     """SPLIT-06: pending shares are computed by the preview, and this read answers none of them."""
     _ended(world, boxes=12, split="TIME_WORKED")
@@ -624,6 +652,32 @@ def test_the_participant_projection_carries_no_administrative_fact(world: Dict[s
         assert not forbidden & set(row)
         assert row["eventVersion"] == 4
         assert row["creditState"] in {"APPROVED", "SUSPENDED"}
+
+
+def test_a_participant_credit_page_that_cannot_be_honoured_fails_the_walk(world: Dict[str, Any]) -> None:
+    """§7.4.5 failed-page: the participant walk refuses too, with no rows behind it.
+
+    The Scout's own report is assembled the same way — every page or nothing — so the
+    participant door answers the impossible page with the same refusal the admin door gives.
+    """
+    _seed_participant_credit(world)
+    for limit in (0, 101):
+        refused = _query(
+            SCOUT_CAMPAIGN_CREDIT_ALLOCATIONS_FIELD, "Devon", campaignId=DEVON_CAMPAIGN, page={"limit": limit}
+        )
+        assert_is_error(refused, "INVALID_INPUT")
+        assert "items" not in refused
+
+    first = _ok(_query(SCOUT_CAMPAIGN_CREDIT_ALLOCATIONS_FIELD, "Devon", campaignId=DEVON_CAMPAIGN, page={"limit": 1}))
+    assert len(first["items"]) == 1
+    tampered = _query(
+        SCOUT_CAMPAIGN_CREDIT_ALLOCATIONS_FIELD,
+        "Devon",
+        campaignId=DEVON_CAMPAIGN,
+        page={"limit": 1, "cursor": "not-a-cursor"},
+    )
+    assert_is_error(tampered, "INVALID_INPUT")
+    assert "items" not in tampered
 
 
 def test_anonymous_and_cross_tenant_callers_get_no_participant_credit(world: Dict[str, Any]) -> None:
@@ -816,6 +870,36 @@ def test_the_pending_read_pages_and_its_cursor_is_scoped_to_the_scout_campaign(w
             campaignId=DEVON_CAMPAIGN,
             unitCampaignId=CAMPAIGN,
             page={"limit": 2, "cursor": cursor},
+        ),
+        "INVALID_INPUT",
+    )
+
+
+def test_a_pending_page_that_cannot_be_honoured_fails_the_walk(world: Dict[str, Any]) -> None:
+    """§7.4.5 failed-page: a pending figure the read cannot page answers nothing.
+
+    Pending rows are computed per call, so an unpageable request could not be answered
+    from a stale window either; it is the same refusal, with no rows to sum.
+    """
+    _ended(world, boxes=12, split="TIME_WORKED")
+    _two_shares(world)
+    _sell(world, boxes=12, key="page-fail")
+    refused = _query(
+        SCOUT_CAMPAIGN_PENDING_ALLOCATIONS_FIELD,
+        "Avery",
+        campaignId=SCOUT_CAMPAIGN,
+        unitCampaignId=CAMPAIGN,
+        page={"limit": 101},
+    )
+    assert_is_error(refused, "INVALID_INPUT")
+    assert "items" not in refused
+    assert_is_error(
+        _query(
+            SCOUT_CAMPAIGN_PENDING_ALLOCATIONS_FIELD,
+            "Avery",
+            campaignId=SCOUT_CAMPAIGN,
+            unitCampaignId=CAMPAIGN,
+            page={"cursor": "not-a-cursor"},
         ),
         "INVALID_INPUT",
     )

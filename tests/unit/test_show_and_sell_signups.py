@@ -1486,6 +1486,73 @@ def test_a_read_only_share_or_a_foreign_kernel_is_refused(world: Dict[str, Any])
     assert _stored_signup(world["show_and_sells"], OTHER_EVENT) is not None
 
 
+def test_an_event_with_no_address_still_answers_the_invite_inputs(world: Dict[str, Any]) -> None:
+    """§7.4.6 no-address: the place is required, the street address is not.
+
+    A signup at a church lot has no address to publish, and the browser still has to build
+    a complete invite from it. The answer keeps every key — ``address`` answers null rather
+    than the read refusing, and rather than the key disappearing on the wire, which is how
+    a browser ends up writing the literal word ``undefined`` into a ``LOCATION`` line.
+    """
+    _seed_signup(world["show_and_sells"])
+    stored = dict(world["show_and_sells"].get_item(Key=ssm.event_metadata_key(EVENT))["Item"])
+    del stored[ssm.ADDRESS_ATTRIBUTE]
+    world["show_and_sells"].put_item(Item=stored)
+
+    answer = _ok(_calendar("Avery"))
+    assert "address" in answer, "the key is answered, not dropped"
+    assert answer["address"] is None
+    assert (answer["locationName"], answer["timezone"]) == (LOCATION, "America/Denver")
+    assert (answer["slotStartAt"], answer["slotEndAt"]) == (FIRST_START, FIRST_END)
+
+
+def test_the_calendar_answer_is_the_inputs_to_an_ics_and_never_one(world: Dict[str, Any]) -> None:
+    """§7.4.6 / RPT-00: no file, no download URL, no notification reaches this read.
+
+    A server artifact needs a name, a byte payload, or a fetch address, and a notification
+    needs a moment of its own. None of those are here: the keys are identity, place and
+    interval alone, and no value is a URI or a serialized ``VEVENT``. The browser owns the
+    file, the name it is saved under, and the ``DTSTAMP`` that says when it was made.
+    """
+    _seed_signup(world["show_and_sells"])
+    answer = _ok(_calendar("Avery"))
+    assert set(answer) == {
+        "unitId",
+        "unitDisplayName",
+        "unitCampaignId",
+        "unitCampaignName",
+        "showAndSellId",
+        "slotId",
+        "profileId",
+        "slotLabel",
+        "locationName",
+        "address",
+        "timezone",
+        "slotStartAt",
+        "slotEndAt",
+    }
+    for name in answer:
+        lowered = name.lower()
+        assert not any(
+            token in lowered
+            for token in (
+                "url",
+                "ics",
+                "attachment",
+                "notification",
+                "download",
+                "bucket",
+                "filename",
+                "contenttype",
+                "base64",
+            )
+        ), f"{name} would be a server artifact surface"
+    for value in answer.values():
+        if isinstance(value, str):
+            assert not value.startswith(("http://", "https://", "s3://", "BEGIN:"))
+            assert "VCALENDAR" not in value and "VEVENT" not in value
+
+
 def test_calendar_data_for_a_signup_that_never_happened_is_not_found(world: Dict[str, Any]) -> None:
     """There is no empty-but-successful answer here to confuse with one (PAGE-01)."""
     _refusal(_calendar("Avery"), "NOT_FOUND")
