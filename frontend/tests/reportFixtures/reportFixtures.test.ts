@@ -244,12 +244,20 @@ describe('the artifact readers parse what the writers write (§7.5.3)', () => {
     expect(file.properties.VERSION).toBe('2.0');
     expect(file.events).toHaveLength(2);
     const [spring, fall] = file.events;
-    expect([spring.values.DTSTART, spring.values.DTEND]).toEqual(['20260308T113000Z', '20260308T133000Z']);
-    expect([fall.values.DTSTART, fall.values.DTEND]).toEqual(['20261101T130000Z', '20261101T150000Z']);
+    expect([spring.values.DTSTART, spring.values.DTEND]).toEqual(['20260308T083000Z', '20260308T103000Z']);
+    expect([fall.values.DTSTART, fall.values.DTEND]).toEqual(['20261101T070000Z', '20261101T090000Z']);
     expect(file.octets).toBeLessThan(65536);
 
+    // The fixture has to be the boundary it claims: each slot opens on one offset and
+    // closes on the other, so a writer that dropped the offset, or the `Z`, lands the
+    // Scout an hour out instead of passing unnoticed.
+    expect(denverOffsetAt('2026-03-08T08:30:00.000Z')).not.toBe(denverOffsetAt('2026-03-08T10:30:00.000Z'));
+    expect(denverOffsetAt('2026-11-01T07:00:00.000Z')).not.toBe(denverOffsetAt('2026-11-01T09:00:00.000Z'));
+
     // The UID is the entry's identity: the same signup rebuilds to the same UID.
-    const rebuilt = parseIcs(buildCalendar([invite('slot-dst-spring', '2026-03-08T11:30:00.000Z', '2026-03-08T13:30:00.000Z', 'Spring Fixture')], generatedAt));
+    const rebuilt = parseIcs(
+      buildCalendar([invite('slot-dst-spring', '2026-03-08T08:30:00.000Z', '2026-03-08T10:30:00.000Z', 'Spring Fixture')], generatedAt),
+    );
     expect(rebuilt.events[0].values.UID).toBe(spring.values.UID);
     expect(rebuilt.events[0].values.DTSTAMP).toBe('20261116T040000Z');
   });
@@ -280,8 +288,92 @@ describe('the QR fixture is an image, and the responder answers like the short-l
     const ok = await qrImageResponder('ok')('https://example.invalid/qr');
     expect(ok.status).toBe(200);
     expect(ok.headers.get('content-type')).toBe('image/png');
+    // The body is the image bytes, not the text of a data URL: `printQr` re-encodes
+    // whatever `arrayBuffer()` hands it, so text here embeds base64-of-base64 and the
+    // sheet's image never equals the fixture.
+    const served = new Uint8Array(await ok.arrayBuffer());
+    expect([...served]).toEqual([...bytes]);
     expect((await qrImageResponder('expired')('https://example.invalid/qr')).status).toBe(404);
     expect((await qrImageResponder('denied')('https://example.invalid/qr')).status).toBe(403);
     await expect(qrImageResponder('offline')('https://example.invalid/qr')).rejects.toBeInstanceOf(TypeError);
   });
 });
+
+describe('a fixture that stops being the case it names goes red here (§7.4.7)', () => {
+  it('serves exactly the pages it promises before refusing one', async () => {
+    // A test that pins the prefix a stopped walk holds has to be able to name its
+    // length, so `afterPages` counts the pages that arrive.
+    const fetcher = forbiddenPageFetcher(adminOrderLines(120), 2);
+    await expect(fetcher(null, 50)).resolves.toMatchObject({ items: { length: 50 } });
+    await expect(fetcher('p50', 50)).resolves.toMatchObject({ items: { length: 50 } });
+    await expect(fetcher('p100', 50)).rejects.toThrow('not authorized');
+  });
+
+  it('refuses a cursor it never issued instead of answering an empty last page', async () => {
+    // `[]` with no next cursor is a complete dataset to the loader: a mangled cursor
+    // would end the walk over a prefix and call it the report.
+    await expect(pagedFetcher(adminOrderLines(4))('not-a-cursor', 2)).rejects.toThrow('unexpected cursor');
+    await expect(pagedFetcher(adminOrderLines(4))('p-1', 2)).rejects.toThrow('unexpected cursor');
+  });
+
+  it('refuses a truncated calendar rather than parsing a smaller one', () => {
+    const full = buildCalendar(denverDstInvites(), new Date('2026-11-16T04:00:00.000Z'));
+    const cut = full.slice(0, full.lastIndexOf('END:VEVENT'));
+    expect(() => parseIcs(cut)).toThrow('BEGIN:VEVENT with no END:VEVENT');
+  });
+
+  it('keeps a nested component inside itself', () => {
+    // An alarm carries its own DESCRIPTION; read as event properties it would
+    // overwrite the entry the Scout reads.
+    const text = [
+      'BEGIN:VCALENDAR',
+      'VERSION:2.0',
+      'BEGIN:VEVENT',
+      'UID:nested-fixture',
+      'DESCRIPTION:The slot',
+      'BEGIN:VALARM',
+      'TRIGGER:-PT15M',
+      'DESCRIPTION:an alarm',
+      'END:VALARM',
+      'END:VEVENT',
+      'END:VCALENDAR',
+    ].join('\r\n');
+    const event = parseIcs(text).events[0];
+    expect(event.values.DESCRIPTION).toBe('The slot');
+    expect(event.properties).not.toHaveProperty('TRIGGER');
+    expect(event.properties).not.toHaveProperty('BEGIN');
+    expect(event.properties).not.toHaveProperty('END');
+  });
+
+  it('unfolds a calendar whose line breaks are LF only', () => {
+    // A committed fixture can reach the reader carrying LF alone, and a continuation
+    // that is not unfolded has no `:` in it, so the reader would drop it in silence.
+    const text = 'BEGIN:VEVENT\nDESCRIPTION:Line one fold\n ed\nEND:VEVENT';
+    expect(unfoldIcs(text)).toContain('DESCRIPTION:Line one folded');
+    expect(parseIcs(text).events[0].values.DESCRIPTION).toBe('Line one folded');
+  });
+
+  it('orders the order-line dataset newest first, and keeps one Order consistent', () => {
+    const rows = adminOrderLines(3);
+    expect(rows.map((row) => row.orderDate)).toEqual([
+      '2026-11-14T18:00:00.000Z',
+      '2026-11-14T17:59:00.000Z',
+      '2026-11-14T17:58:00.000Z',
+    ]);
+
+    const stale = versionMismatchOrderLines([3, 4]);
+    expect(stale.map((row) => row.fulfillmentVersion)).toEqual([3, 4]);
+    expect(new Set(stale.map((row) => row.orderId))).toEqual(new Set(['ORDER#line-000-fixture']));
+    expect(new Set(stale.map((row) => row.orderTotalCents))).toEqual(new Set([600]));
+    expect(new Set(stale.map((row) => row.customerName))).toHaveLength(1);
+  });
+});
+
+/** The offset `America/Denver` applies at that instant, as a calendar app would print it. */
+function denverOffsetAt(stamp: string): string {
+  const parts = new Intl.DateTimeFormat('en-US', {
+    timeZone: 'America/Denver',
+    timeZoneName: 'shortOffset',
+  }).formatToParts(new Date(stamp));
+  return parts.find((part) => part.type === 'timeZoneName')?.value ?? '';
+}

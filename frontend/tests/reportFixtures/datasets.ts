@@ -78,7 +78,7 @@ export function adminOrderLine(index: number, overrides: Partial<GqlAdminOrderLi
     subtotalCents: 600 * (1 + (index % 3)),
     orderTotalCents: 600 * (1 + (index % 3)),
     paymentMethod: 'Cash',
-    orderDate: moment(2026, 11, 14, 18, 0, -index),
+    orderDate: moment(2026, 11, 14, 18, 0, index),
     fulfillmentVersion: 1,
     ...overrides,
   };
@@ -137,7 +137,7 @@ export function inventoryAllocation(
   };
 }
 
-/** The Council Needs shape the checklist names: 4 allocated, 4 remaining, twice, then 3/7. */
+/** The Council Needs shape the checklist names: two events holding 4 of 8 each, still unreconciled. */
 export function councilNeedsAllocations(): GqlShowAndSellAllocation[] {
   return [
     inventoryAllocation(FIXTURE_SCOPE.showAndSellId, 'PRODUCT#quart-fixture', { allocated: 4 }),
@@ -227,7 +227,7 @@ export const UNICODE_VALUES: readonly string[] = [
   '\u05DC\u05B6\u05DB \u05E9\u05B8\u05DC\u05D5\u05DD',
   '\u6771\u4EAC \u30DD\u30B3\u30B3\u30FC\u30F3',
   '\u2014 em dash \u00A0 kept',
-  '\uD83D\uDFE2 badge',
+  '\uD83D\uDFE2\uFE0F badge',
   'null\u0000byte',
 ];
 
@@ -253,16 +253,19 @@ export function noSalesEvent(): PrintEventIdentity {
  * Two Denver slots that straddle a daylight-saving boundary.
  *
  * Spring forward: 2026-03-08 at 09:00Z is 02:00 MST, and the instant after it is
- * 04:00 MDT — the wall clock jumps an hour, so a writer that carried local times
- * would put the Scout an hour out or invent a negative duration.
- * Fall back: 2026-11-01 at 14:00Z is 08:00 MST, and the hour before it is also
- * 08:00 local — the same wall-clock hour twice, which is why the file has to carry
- * the offset (or the `Z` form) and never a bare local stamp.
+ * 03:00 MDT — the wall clock jumps an hour. The slot runs 08:30Z–10:30Z, so it opens at
+ * 01:30 MST and closes at 04:30 MDT: 120 minutes of UTC that read as three hours of
+ * local time, which a writer carrying bare local stamps would turn into an hour or a
+ * negative duration.
+ * Fall back: 2026-11-01 at 08:00Z is 02:00 MDT, and the instant after it is 01:00 MST.
+ * The slot runs 07:00Z–09:00Z, so it opens at 01:00 MDT and closes at 02:00 MST: the
+ * wall-clock hour 01:00–02:00 happens twice that morning, and only the offset (or the
+ * `Z` form) says which one the Scout holds.
  */
 export function denverDstInvites(): GqlCalendarInviteData[] {
   return [
-    invite('slot-dst-spring', '2026-03-08T11:30:00.000Z', '2026-03-08T13:30:00.000Z', 'Spring Fixture'),
-    invite('slot-dst-fall', '2026-11-01T13:00:00.000Z', '2026-11-01T15:00:00.000Z', 'Fall Fixture'),
+    invite('slot-dst-spring', '2026-03-08T08:30:00.000Z', '2026-03-08T10:30:00.000Z', 'Spring Fixture'),
+    invite('slot-dst-fall', '2026-11-01T07:00:00.000Z', '2026-11-01T09:00:00.000Z', 'Fall Fixture'),
   ];
 }
 
@@ -309,11 +312,19 @@ export function qrImageResponder(outcome: 'ok' | 'expired' | 'denied' | 'offline
     if (outcome === 'offline') throw new TypeError('Failed to fetch');
     if (outcome === 'expired') return new Response('', { status: 404 });
     if (outcome === 'denied') return new Response('', { status: 403 });
-    return new Response(QR_IMAGE_DATA_URL.split(',')[1], {
+    return new Response(qrImageBytes(), {
       status: 200,
       headers: { 'content-type': 'image/png' },
     });
   };
+}
+
+/** The fixture image as the bytes the short-lived URL actually serves. */
+function qrImageBytes(): Uint8Array<ArrayBuffer> {
+  const decoded = atob(QR_IMAGE_DATA_URL.split(',')[1]);
+  const bytes = new Uint8Array(decoded.length);
+  for (let index = 0; index < decoded.length; index += 1) bytes[index] = decoded.charCodeAt(index);
+  return bytes;
 }
 
 // --- Pagination fixtures ------------------------------------------------------
@@ -328,10 +339,14 @@ function connection<T>(items: readonly T[], endCursor: string | null, hasNextPag
  *
  * The cursor is `p<index>`, which is opaque to the caller and positional here, and
  * the last page names no cursor — the shape the loader accepts as the end of a walk.
+ * A cursor this fetcher did not issue is refused loudly: answering `[]` for it would
+ * end the walk as a complete dataset over a prefix, the silent truncation every other
+ * fixture here exists to expose.
  */
 export function pagedFetcher<T>(rows: readonly T[]): ReportPageFetcher<T> {
   return async (cursor, limit) => {
     const start = cursor === null ? 0 : Number(cursor.slice(1));
+    if (!Number.isInteger(start) || start < 0) throw new Error(`pagedFetcher: unexpected cursor ${String(cursor)}`);
     const window = rows.slice(start, start + limit);
     const end = start + window.length;
     return connection(window, end < rows.length ? `p${end}` : null, end < rows.length);
@@ -339,19 +354,23 @@ export function pagedFetcher<T>(rows: readonly T[]): ReportPageFetcher<T> {
 }
 
 /**
- * A fetcher whose page `afterPages` comes back forbidden.
+ * A fetcher that answers `afterPages` pages and then comes back forbidden.
  *
  * The dataset behind a report is only complete when every page arrived, so the
- * loader has to stop rather than assemble the prefix it has. This is that page.
+ * loader has to stop rather than assemble the prefix it has. This is that page, and
+ * `afterPages` is exactly how many arrive first — a test that pins the prefix the
+ * loader stopped on has to be able to name its length.
  */
-export function forbiddenPageFetcher<T>(rows: readonly T[], afterPages: number, message = 'not authorized'): ReportPageFetcher<T> {
+export function forbiddenPageFetcher<T>(
+  rows: readonly T[],
+  afterPages: number,
+  message = 'not authorized',
+): ReportPageFetcher<T> {
   const inner = pagedFetcher(rows);
-  let pages = 0;
+  let served = 0;
   return async (cursor, limit) => {
-    if (cursor !== null) {
-      pages += 1;
-      if (pages > afterPages) throw new Error(message);
-    }
+    if (served >= afterPages) throw new Error(message);
+    served += 1;
     return inner(cursor, limit);
   };
 }
@@ -375,7 +394,7 @@ export function repeatingPageFetcher<T>(rows: readonly T[], limit: number): Repo
  */
 export function versionMismatchOrderLines(versions: readonly number[]): GqlAdminOrderLineFact[] {
   return versions.map((version, index) =>
-    adminOrderLine(index, {
+    adminOrderLine(0, {
       orderId: 'ORDER#line-000-fixture',
       lineItemId: `LINE#stale-${String(index)}-fixture`,
       fulfillmentVersion: version,

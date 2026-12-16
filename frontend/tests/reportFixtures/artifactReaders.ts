@@ -35,9 +35,16 @@ export interface IcsFile {
   octets: number;
 }
 
-/** RFC 5545 folds a long property value with CRLF followed by one space; a parser unfolds first. */
+/**
+ * RFC 5545 folds a long property value with a line break followed by one space or tab.
+ *
+ * The fold is undone before the split, and for both line-break forms: a committed
+ * fixture can reach the reader carrying LF alone, and a continuation left standing as
+ * its own line has no `:` in it, so the reader would drop it and hand the suite a value
+ * the writer never produced.
+ */
 export function unfoldIcs(text: string): string[] {
-  return text.replace(/\r\n[^\S\r\n]/g, '').split(/\r?\n/);
+  return text.replace(/\r?\n[ \t]/g, '').split(/\r?\n/);
 }
 
 /** The RFC 5545 text escapes, in lower case because `\N` means the same as `\n`. */
@@ -73,7 +80,10 @@ function propertyMap(lines: readonly string[]): Record<string, string> {
  * The calendar-level lines and each `BEGIN:VEVENT` … `END:VEVENT` region, in file order.
  *
  * A calendar app reads one entry at a time, and the entry — not the file — is what the
- * UID identifies, so this split is the parser's most important decision.
+ * UID identifies, so this split is the parser's most important decision. A `BEGIN:VEVENT`
+ * with no matching end is refused rather than skipped: a truncated capture would
+ * otherwise parse as a smaller, well-formed calendar, which is the failure this reader
+ * exists to surface.
  */
 function splitCalendar(lines: readonly string[]): { head: string[]; events: string[][] } {
   const head: string[] = [];
@@ -86,11 +96,29 @@ function splitCalendar(lines: readonly string[]): { head: string[]; events: stri
       continue;
     }
     const end = lines.indexOf('END:VEVENT', cursor);
-    if (end < 0) break;
-    events.push(lines.slice(cursor + 1, end));
+    if (end < 0) throw new Error('truncated .ics: BEGIN:VEVENT with no END:VEVENT');
+    events.push(ownEventLines(lines.slice(cursor + 1, end)));
     cursor = end + 1;
   }
   return { head, events };
+}
+
+/**
+ * The `VEVENT`'s own lines, with any nested component left to itself.
+ *
+ * A `VALARM` inside an entry carries its own `TRIGGER` and `DESCRIPTION`; read as entry
+ * properties they overwrite the event's own values, because a property map keeps the
+ * last write.
+ */
+function ownEventLines(block: readonly string[]): string[] {
+  const kept: string[] = [];
+  let nested = 0;
+  for (const line of block) {
+    if (/^BEGIN:/i.test(line)) nested += 1;
+    else if (/^END:/i.test(line)) nested -= 1;
+    else if (nested === 0) kept.push(line);
+  }
+  return kept;
 }
 
 function valuesOf(properties: Record<string, string>): Record<string, string> {
@@ -105,13 +133,14 @@ export function parsePrintHtml(html: string): Document {
 }
 
 /**
- * The rows of a workbook, as a spreadsheet reads them.
+ * The rows of a workbook, exactly as the file stores them.
  *
  * `xlsx` is loaded dynamically here for the same reason the writer loads it
  * dynamically: a suite that never asks for a workbook should not pay for it, and the
- * bundle check in `reportXlsx.test.ts` asserts the shipped code keeps that true.
- * Cell values come back as display text, which is the form a user compares against a
- * printed report.
+ * bundle check in `reportXlsx.test.ts` asserts the shipped code keeps that true. Values
+ * come back raw (`raw: true`), the same way `reportXlsx.test.ts` reads them: a formatted
+ * read compares the workbook's number format instead of its data, and a future currency
+ * or date format would make a parity assertion wrong without saying so.
  */
 export async function parseWorkbookRows(bytes: ArrayBuffer): Promise<string[][]> {
   const XLSX = await import('xlsx');
@@ -120,6 +149,6 @@ export async function parseWorkbookRows(bytes: ArrayBuffer): Promise<string[][]>
   if (first === undefined) return [];
   const sheet = workbook.Sheets[first];
   if (sheet === undefined) return [];
-  const rows = XLSX.utils.sheet_to_json<unknown[]>(sheet, { header: 1, raw: false, defval: '' });
-  return rows.map((row) => (Array.isArray(row) ? row.map((cell) => String(cell ?? '')) : []));
+  const rows = XLSX.utils.sheet_to_json<unknown[]>(sheet, { header: 1, raw: true, defval: '' });
+  return rows.map((row) => row.map((cell) => String(cell ?? '')));
 }
