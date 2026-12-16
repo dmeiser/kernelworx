@@ -33,6 +33,7 @@ import {
   councilNeedsAllocations,
   denverDstInvites,
   forbiddenPageFetcher,
+  forgedCursorFetcher,
   FORMULA_INJECTION_VALUES,
   invite,
   missingCursorFetcher,
@@ -193,26 +194,47 @@ describe('the artifact readers parse what the writers write (§7.5.3)', () => {
     }
   });
 
-  it('reads a workbook back to the same rows, notes and totals as the CSV', async () => {
+  it('reads a workbook back to the same three blocks, values and types as the CSV', async () => {
     const report = awkwardReport();
-    const workbook = splitBlocks(await parseWorkbookRows(await buildWorkbookBytes(report)))[1] ?? [];
-    const csvTable = splitBlocks(parseCsvText(buildCsv(report)))[1] ?? [];
+    const workbook = splitBlocks(await parseWorkbookRows(await buildWorkbookBytes(report)));
+    const csv = splitBlocks(parseCsvText(buildCsv(report)));
     const money = COLUMNS.findIndex((column) => column.kind === 'cents');
-    expect(workbook).toHaveLength(csvTable.length);
-    csvTable.slice(1).forEach((csvRow, position) => {
-      const index = position + 1;
-      expect(workbook[index]).toHaveLength(csvRow.length);
-      csvRow.forEach((cell, column) => {
-        if (column === money) {
-          // The workbook keeps the cents as a number the spreadsheet can add, and the
-          // CSV keeps the label the screen prints. Parity means the same money.
-          expect(Number(workbook[index][column])).toBe(centsOfLabel(cell));
+    const quantity = COLUMNS.findIndex((column) => column.kind === 'qty');
+
+    // The header claim, the table, the totals — a workbook that drops the totals block is
+    // the same report saying one fewer thing than the CSV.
+    expect(workbook, 'the workbook carries the CSV blocks').toHaveLength(csv.length);
+    expect(workbook.map((block) => block.length)).toEqual(csv.map((block) => block.length));
+
+    csv[0].forEach((row, index) => {
+      row.forEach((cell, column) => expect(workbook[0][index][column], `header ${cell}`).toBe(cell));
+    });
+
+    // Table block: the labels match, and money and quantity keep the type the file stores.
+    // Coercing here would let a cents cell that shipped as text pass as a number.
+    csv[1].forEach((row, index) => {
+      row.forEach((cell, column) => {
+        const stored = workbook[1][index][column];
+        if (index === 0) {
+          expect(stored, `label ${cell}`).toBe(cell);
+        } else if (column === money) {
+          expect(typeof stored, 'cents travel as a number the spreadsheet can add').toBe('number');
+          expect(stored).toBe(centsOfLabel(cell));
+        } else if (column === quantity) {
+          expect(typeof stored, 'a quantity travels as a number').toBe('number');
+          expect(stored).toBe(Number(cell));
         } else {
-          expect(workbook[index][column]).toBe(cell);
+          expect(stored).toBe(cell);
         }
       });
     });
-    expect(Number(workbook[1]?.[money])).toBe(1000);
+
+    report.table.totals.forEach((total, index) => {
+      expect([workbook[2][index][0], workbook[2][index][1]]).toEqual(['Total', csv[2][index][1]]);
+      const stored = workbook[2][index][2];
+      expect(typeof stored, `${total.kind} totals travel as numbers`).toBe('number');
+      expect(stored).toBe(total.kind === 'cents' ? centsOfLabel(String(csv[2][index][2])) : Number(csv[2][index][2]));
+    });
   });
 
   it('unfolds a folded property and undoes the RFC 5545 escapes', () => {
@@ -260,6 +282,35 @@ describe('the artifact readers parse what the writers write (§7.5.3)', () => {
     );
     expect(rebuilt.events[0].values.UID).toBe(spring.values.UID);
     expect(rebuilt.events[0].values.DTSTAMP).toBe('20261116T040000Z');
+  });
+
+  it('refuses a walk whose continuation cursor no page issued (§7.1.1)', async () => {
+    // The loader certifies a walk by the cursors it was given. A fetcher that answers a
+    // cursor it never issued can stop the walk early and still call it complete: `p1`
+    // skips a row, `p999` answers an empty terminal page. Neither may come back complete.
+    for (const forge of [
+      (first: string) => `p${Number(first.slice(1)) - 1}`,
+      (first: string) => `p${Number(first.slice(1)) + 1}`,
+      () => 'p999',
+      (first: string) => `0${first}`,
+    ]) {
+      const error = await loadReportDataset(forgedCursorFetcher(adminOrderLines(4), forge), {
+        limit: 2,
+        identity: (row) => String(row.lineItemId),
+        retry: { attempts: 1 },
+      }).catch((seen: unknown) => seen);
+      expect(error, 'a forged continuation never certifies a dataset').toBeInstanceOf(ReportLoadError);
+      expect((error as ReportLoadError).failure).toBe('failed-page');
+    }
+  });
+
+  it('refuses a calendar whose outer component never closes', () => {
+    // The writer always wraps the file in BEGIN/END VCALENDAR. A capture cut off at the
+    // last entry would otherwise parse as a shorter, well-formed calendar.
+    const full = buildCalendar(denverDstInvites(), new Date('2026-11-16T04:00:00.000Z'));
+    expect(() => parseIcs(full.slice(0, full.lastIndexOf('END:VCALENDAR')))).toThrow('VCALENDAR with no matching END');
+    // The same file, complete, still parses.
+    expect(parseIcs(full).events).toHaveLength(2);
   });
 
   it('reads a no-sales print sheet as a document with its catalog and its blank rows', () => {
@@ -311,12 +362,17 @@ describe('a fixture that stops being the case it names goes red here (§7.4.7)',
 
   it('refuses a cursor it never issued instead of answering an empty last page', async () => {
     // `[]` with no next cursor is a complete dataset to the loader: a mangled cursor
-    // would end the walk over a prefix and call it the report. The shape is checked,
-    // not just the digits — `''` and `'p'` coerce to page 0 and restart the walk.
-    for (const cursor of ['not-a-cursor', 'p-1', '', 'p', 'x5', 'q50']) {
-      await expect(pagedFetcher(adminOrderLines(4))(cursor, 2)).rejects.toThrow('unexpected cursor');
+    // would end the walk over a prefix and call it the report. What is checked is whether
+    // this fetcher issued the cursor — `''` and `'p'` coerce to page 0, and `p999` answers
+    // an empty terminal page, so a shape rule alone lets both through.
+    for (const cursor of ['not-a-cursor', 'p-1', '', 'p', 'p01', 'x5', 'q50', 'p999']) {
+      const fetcher = pagedFetcher(adminOrderLines(4));
+      await fetcher(null, 2); // the honest first page, which issues `p2`
+      await expect(fetcher(cursor, 2)).rejects.toThrow('unexpected cursor');
     }
-    await expect(pagedFetcher(adminOrderLines(4))('p2', 2)).resolves.toMatchObject({ items: { length: 2 } });
+    const walked = pagedFetcher(adminOrderLines(4));
+    await expect(walked(null, 2)).resolves.toMatchObject({ items: { length: 2 } });
+    await expect(walked('p2', 2)).resolves.toMatchObject({ items: { length: 2 } });
   });
 
   it('refuses a truncated calendar rather than parsing a smaller one', () => {

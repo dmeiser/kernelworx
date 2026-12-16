@@ -205,7 +205,9 @@ export function pendingAllocationRows(): GqlParticipantPendingAllocation[] {
 
 /**
  * Every formula trigger the CSV writer neutralizes (§7.3.1), plus the ones a
- * spreadsheet evaluates without a leading `=`.
+ * spreadsheet evaluates without a leading `=`. The leading carriage return is one of
+ * them: the writer's trigger set is `[=+-@\t\r]`, and a fixture that stops short of the
+ * last two lets a writer that forgets them pass.
  */
 export const FORMULA_INJECTION_VALUES: readonly string[] = [
   '=1+1',
@@ -213,6 +215,7 @@ export const FORMULA_INJECTION_VALUES: readonly string[] = [
   '-2+3',
   '@SUM(A1:A2)',
   '\t=cmd|"/C calc"!',
+  '\r=1+1',
   '=HYPERLINK("http://example.invalid","click")',
 ];
 
@@ -337,21 +340,52 @@ function connection<T>(items: readonly T[], endCursor: string | null, hasNextPag
 /**
  * A fetcher that walks `rows` at the requested page size.
  *
- * The cursor is `p<index>`, which is opaque to the caller and positional here, and
- * the last page names no cursor — the shape the loader accepts as the end of a walk.
- * A cursor this fetcher did not issue is refused loudly: answering `[]` for it would
- * end the walk as a complete dataset over a prefix, the silent truncation every other
- * fixture here exists to expose.
+ * The cursor is `p<index>`, which is opaque to the caller and positional here, and the
+ * last page names no cursor — the shape the loader accepts as the end of a walk. Every
+ * other cursor is refused: `p1` would skip a row and `p999` would answer an empty
+ * terminal page, and the loader would certify either as a complete dataset. Tracking the
+ * cursors this fetcher actually issued is what makes "unknown cursor" mean unknown, not
+ * merely malformed.
  */
 export function pagedFetcher<T>(rows: readonly T[]): ReportPageFetcher<T> {
+  const issued = new Set<string>();
   return async (cursor, limit) => {
-    if (cursor !== null && !/^p\d+$/.test(cursor)) {
-      throw new Error(`pagedFetcher: unexpected cursor ${String(cursor)}`);
-    }
+    requireIssued(issued, cursor);
     const start = cursor === null ? 0 : Number(cursor.slice(1));
     const window = rows.slice(start, start + limit);
     const end = start + window.length;
-    return connection(window, end < rows.length ? `p${end}` : null, end < rows.length);
+    const next = end < rows.length ? `p${end}` : null;
+    if (next !== null) issued.add(next);
+    return connection(window, next, next !== null);
+  };
+}
+
+/** A cursor this fetcher never handed out is not a continuation, it is a new question. */
+function requireIssued(issued: ReadonlySet<string>, cursor: string | null): void {
+  if (cursor !== null && !issued.has(cursor)) {
+    throw new Error(`pagedFetcher: unexpected cursor ${String(cursor)}`);
+  }
+}
+
+/**
+ * A fetcher that continues from a cursor no page ever handed out.
+ *
+ * This is what a mangled cursor looks like from the loader's side: the first page is
+ * honest, and the second request is a number nobody issued.
+ */
+export function forgedCursorFetcher<T>(
+  rows: readonly T[],
+  forge: (firstCursor: string) => string,
+): ReportPageFetcher<T> {
+  const inner = pagedFetcher(rows);
+  let firstCursor = '';
+  return async (cursor, requested) => {
+    if (cursor === null) {
+      const first = await inner(null, requested);
+      firstCursor = first?.pageInfo?.endCursor ?? '';
+      return first;
+    }
+    return inner(forge(firstCursor), requested);
   };
 }
 

@@ -33,14 +33,16 @@
  *          type - the same bare names on any other type are a new surface;
  *        - QR image GETs (`qrCodeUrl`, `unitPaymentMethodQrDownloadUrl`) are
  *          recognized by exact name as NON-reporting, and the QR image store
- *          (`src/utils/qr_objects.py`) by exact path, so the one bucket writer
- *          that is not a report stays while a report hidden behind a QR-ish
- *          name does not;
+ *          (`src/utils/qr_objects.py`) by exact path AND by the one function
+ *          that writes the image, so that write stays while any other write in
+ *          the same module does not;
  *        - §7.4.8 widens the seam to the two legs Stage 1 did not reach: an
  *          `aws_s3_object` in the IaC (the server writing the artifact itself)
  *          and any S3 writer anywhere under `src/`, plus the frontend surface
  *          that names a served artifact (the S3 SDK, a `ReportDownload` type,
- *          a hard-coded artifact path);
+ *          a hard-coded artifact path in any of the URL forms a browser can be
+ *          handed: root-relative, absolute, protocol-relative or template
+ *          literal, with a query or fragment);
  *        - passing (clean) and failing (malicious) fixtures exercise the same
  *          detectors the live repo is checked with.
  *
@@ -527,6 +529,30 @@ const LEGACY_REPORT_NAMES = new Set(["getUnitReport", "UnitReport", "CampaignRep
 const LEGACY_REPORT_URL = { owner: "CampaignReport", field: "reportUrl" } as const;
 
 /**
+ * The `Url`-named fields the schema may carry, as exact `Owner.field` pairs.
+ *
+ * A served artifact does not have to be typed `AWSURL`: the live QR contract hands the
+ * browser a `downloadUrl: String!` pointing at an object in the bucket. So a field whose
+ * name ends in `Url` AND names a download/document is a server artifact whatever scalar it
+ * carries, and only these exact pairs stay — the dead legacy campaign report, the QR
+ * download shape and the root read that returns it. A URL field that names no artifact
+ * (`receiptUrl`, `uploadUrl`, `qrCodeUrl`) is outside this rule; a new one that names an
+ * artifact has to be added here on purpose, which is the review point.
+ */
+const ALLOWED_ARTIFACT_URL_FIELDS = new Set([
+  "CampaignReport.reportUrl",
+  "UnitPaymentMethodQrDownload.downloadUrl",
+  "Query.unitPaymentMethodQrDownloadUrl",
+]);
+
+/** The words that make a `Url`-named field a served artifact rather than a link. */
+const ARTIFACT_URL_WORD = /download|report|export|artifact|file|attachment|ics|pdf|xlsx|workbook|sheet|document|calendar/i;
+
+function isArtifactUrlField(name: string): boolean {
+  return /url$/i.test(name) && ARTIFACT_URL_WORD.test(name);
+}
+
+/**
  * Narrow QR image-GET recognition: the exact two names only (a regex such as
  * /[Qq]r(Code|Download)Url$/ is an escape hatch - unitSalesReportQrDownloadUrl
  * must NOT pass).
@@ -605,6 +631,9 @@ function reportOffenders(source: string): string[] {
       if (isReportArtifact(field.name)) {
         offenders.push(`${def.name}.${field.name}`);
       }
+      if (isArtifactUrlField(field.name) && !ALLOWED_ARTIFACT_URL_FIELDS.has(`${def.name}.${field.name}`)) {
+        offenders.push(`${def.name}.${field.name}`);
+      }
     }
   }
   for (const entry of urlFields(source)) {
@@ -666,10 +695,45 @@ export function reportFrontendOperations(tsSource: string): string[] {
  * IaC (the server writing the file itself), as a writer outside `src/handlers`, or as
  * a frontend module that reaches for S3 or a served document path. All three are the
  * same forbidden shape, and each is checked the same narrow way: the artifact words,
- * with the QR image store recognized by exact path — a QR image is not a report, and
- * a writer that hides behind a QR-ish name is still a writer.
+ * with the QR image store recognized by exact path AND by the one write it is allowed to
+ * make — a QR image is not a report, a writer hiding behind a QR-ish name is still a
+ * writer, and a writer added inside the QR module is a writer too.
  */
 const QR_OBJECT_STORE_PATHS = new Set(["src/utils/qr_objects.py"]);
+
+/**
+ * The exempt write: the `publish_qr_attachment` header and its indented body — the step
+ * that publishes the bytes the attachment row is about to reference.
+ *
+ * The exemption has to be the write, not the file. Leaving the whole module exempt means
+ * a report writer added next to the QR code passes the guard forever, and that module is
+ * exactly where such a writer would be hidden.
+ */
+function exemptQrWrite(pySource: string): string {
+  const block = /^def publish_qr_attachment\b[^\n]*(?:\n(?:[ \t]+\S.*|[ \t]*))*/m.exec(pySource);
+  return block === null ? '' : block[0];
+}
+
+/** The top-level `def`/`class` a position falls under, or `<module>` for top-level code. */
+function enclosingBlock(pySource: string, offset: number): string {
+  const before = [...pySource.slice(0, offset).matchAll(/^(?:def|class) (\w+)/gm)];
+  return before.length === 0 ? '<module>' : before[before.length - 1][1];
+}
+
+/**
+ * Every S3 write in the QR store that is not the publish step, named by its block.
+ *
+ * The module-level scan is what catches a bare `put_object` sitting between functions,
+ * and the block name is what makes a planted writer findable in the CI failure.
+ */
+export function qrStoreWriteOffender(pySource: string): string[] {
+  const rest = pySource.replace(exemptQrWrite(pySource), '');
+  const offenders = new Set<string>();
+  for (const match of rest.matchAll(/\b(?:put_object|upload_fileobj|upload_file)\s*\(/g)) {
+    offenders.add(enclosingBlock(rest, match.index));
+  }
+  return [...offenders];
+}
 
 /** Every `aws_s3_object` in IaC whose name or key is a report/document artifact. */
 export function reportS3Output(tfSource: string): string[] {
@@ -680,9 +744,25 @@ export function reportS3Output(tfSource: string): string[] {
   return offenders;
 }
 
-/** True when a Python source under `src/` writes an object, and it is not the QR image store. */
+/**
+ * True when a Python source under `src/` writes an object it may not write.
+ *
+ * Anywhere but the QR store, a writer is the forbidden shape. Inside the QR store, only
+ * the publish step is exempt, so a report writer added beside the QR code is still an
+ * offender.
+ */
 export function s3WriterOffender(relativePath: string, pySource: string): boolean {
-  return handlerWritesS3Object(pySource) && !QR_OBJECT_STORE_PATHS.has(relativePath.replace(/\\/g, "/"));
+  if (QR_OBJECT_STORE_PATHS.has(relativePath.replace(/\\/g, "/"))) {
+    return qrStoreWriteOffender(pySource).length > 0;
+  }
+  return handlerWritesS3Object(pySource);
+}
+
+/** Every AppSync resolver file in the module: root queries, mutations, and object fields. */
+export function appSyncResolverFiles(dir: string): string[] {
+  return readdirSync(dir)
+    .filter((name) => name.startsWith("resolvers") && name.endsWith(".tf"))
+    .sort();
 }
 
 /**
@@ -694,11 +774,22 @@ export function s3WriterOffender(relativePath: string, pySource: string): boolea
  * existing route such as `/campaign-reports` is not an artifact path and stays out of
  * the rule — Phase 2 migrates that page, and this guard does not decide that.
  */
+/**
+ * A quoted or template literal that names a served artifact path.
+ *
+ * Every form a browser can actually be handed has to match: root-relative, absolute with
+ * a scheme, protocol-relative, and a template literal with `${...}` seams; a query string
+ * or fragment may follow the file name. A bare download name the browser chose itself
+ * (`sales-nov-2026.csv`) has no path separator and stays outside the rule.
+ */
+const ARTIFACT_URL_LITERAL =
+  /[`"']([^`"']*\/[^`"'?#\s]*\.(?:pdf|ics|xlsx|csv|html?)(?:[?#][^`"'\s]*)?)[`"']/gi;
+
 export function frontendArtifactSurface(tsSource: string): string[] {
   const offenders: string[] = [];
   if (/from\s+["'](?:aws-sdk|@aws-sdk\/client-s3)["']/.test(tsSource)) offenders.push("s3-sdk");
   if (/\bReportDownload\b/.test(tsSource)) offenders.push("ReportDownload");
-  for (const literal of tsSource.matchAll(/["'](\/[A-Za-z0-9_/.-]*\.(?:pdf|ics|xlsx|html?))["']/gi)) {
+  for (const literal of tsSource.matchAll(ARTIFACT_URL_LITERAL)) {
     offenders.push(literal[1]);
   }
   return offenders;
@@ -712,9 +803,11 @@ describe("Show & Sell Stage 1 - browser-only reporting (WEB-MIG-04)", () => {
   test("the reporting seam is guarded across SDL, resolver wiring, Lambda handlers, and frontend callers", () => {
     // SDL leg (above) plus the three implementation legs: a complete new
     // server document path cannot reach production with any leg unguarded.
-    const tfSources = ["resolvers_queries.tf", "resolvers_mutations.tf"].map((file) =>
-      readFileSync(join(APPSYNC_MODULE_DIR, file), "utf8"),
-    );
+    const resolverFiles = appSyncResolverFiles(APPSYNC_MODULE_DIR);
+    // The object-field resolvers live in their own file. A scan that names two of them
+    // leaves the third unguarded, so the file list is read from the module and asserted.
+    expect(resolverFiles, "the field-resolver file is inside the resolver scan").toContain("resolvers_fields.tf");
+    const tfSources = resolverFiles.map((file) => readFileSync(join(APPSYNC_MODULE_DIR, file), "utf8"));
     for (const source of tfSources) {
       expect(reportResolverWiring(source), "a report-shaped AppSync resolver is wired").toEqual([]);
     }
@@ -800,19 +893,38 @@ describe("Show & Sell Stage 1 - browser-only reporting (WEB-MIG-04)", () => {
     expect(reportS3Output(qrObject)).toEqual([]);
 
     // Writer leg: the scan covers `src/`, not only `src/handlers`, so a writer that
-    // lives beside the models is caught; the QR image store is exempted by exact path.
+    // lives beside the models is caught.
     const writer = "def write(bucket: str, key: str, body: bytes) -> None:\n    s3.put_object(Bucket=bucket, Key=key, Body=body)\n";
     expect(s3WriterOffender("src/utils/report_writer.py", writer)).toBe(true);
-    expect(s3WriterOffender("src/utils/qr_objects.py", writer)).toBe(false);
     // The exemption is a path, not a substring — a QR-ish name elsewhere is still a writer.
     expect(s3WriterOffender("src/utils/qr_report_objects.py", writer)).toBe(true);
     // Cleaning an object up is not writing an artifact.
     expect(s3WriterOffender("src/utils/cleanup.py", "s3.delete_object(Bucket=b, Key=k)\n")).toBe(false);
 
-    // Frontend leg: the S3 SDK, the ReportDownload type, and a served document path.
+    // The QR store is exempt for its one publish step, not for the file. Against the real
+    // module the scan is clean; a report writer added beside the QR code is not.
+    const qrStore = readFileSync(join(REPO_ROOT, "src", "utils", "qr_objects.py"), "utf8");
+    expect(qrStoreWriteOffender(qrStore), "the QR store's publish step is the exempt write").toEqual([]);
+    expect(s3WriterOffender("src/utils/qr_objects.py", qrStore)).toBe(false);
+    const qrStoreWithReport = `${qrStore}\n\ndef write_council_needs_report(bucket: str, key: str, body: bytes) -> None:\n    get_s3_client().put_object(Bucket=bucket, Key=key, Body=body)\n`;
+    expect(qrStoreWriteOffender(qrStoreWithReport)).toEqual(["write_council_needs_report"]);
+    expect(s3WriterOffender("src/utils/qr_objects.py", qrStoreWithReport)).toBe(true);
+    // A write sitting at module level, outside every function, is named too.
+    expect(qrStoreWriteOffender(`s3.put_object(Bucket=b, Key=k, Body=b)\n${qrStore}\n`)).toEqual(["<module>"]);
+
+    // Frontend leg: the S3 SDK, the ReportDownload type, and a served document path in
+    // every form a browser can be handed.
     expect(frontendArtifactSurface("import { S3Client } from '@aws-sdk/client-s3';")).toEqual(["s3-sdk"]);
     expect(frontendArtifactSurface("export interface ReportDownload { url: string }")).toEqual(["ReportDownload"]);
-    expect(frontendArtifactSurface('const path = "/reports/council-needs.xlsx";')).toEqual(["/reports/council-needs.xlsx"]);
+    for (const served of [
+      'const path = "/reports/council-needs.xlsx";',
+      'const href = "https://cdn.example.com/reports/council-needs.pdf?token=abc";',
+      'const href = "//cdn.example.com/downloads/sheet.ics";',
+      'const href = `https://api.kernelworx.app/reports/${id}/export.csv`;',
+      'const href = "/reports/finalization.ics#totals";',
+    ]) {
+      expect(frontendArtifactSurface(served), served).toHaveLength(1);
+    }
     // The QR false positive stays a false positive: the image GET and its object URL are
     // not reporting, and no download the browser made itself names a server path.
     expect(
@@ -820,6 +932,62 @@ describe("Show & Sell Stage 1 - browser-only reporting (WEB-MIG-04)", () => {
         'const href = "/payment-methods/qr/unit-7.png";\nconst url = URL.createObjectURL(blob);\ndownloadCsv(report, csvFileName(report.header));',
       ),
     ).toEqual([]);
+  });
+
+  test("every AppSync resolver file is scanned, including the object-field resolvers", () => {
+    // A report field resolver wired in resolvers_fields.tf is the same forbidden path as
+    // one wired in resolvers_queries.tf; only scanning the latter let it through.
+    const fields = readFileSync(join(APPSYNC_MODULE_DIR, "resolvers_fields.tf"), "utf8");
+    expect(reportResolverWiring(fields), "the live field resolvers wire no report path").toEqual([]);
+    const planted = [
+      fields,
+      'resource "aws_appsync_resolver" "council_needs_report_field" {',
+      '  type  = "Unit"',
+      '  field = "councilNeedsReport"',
+      "}",
+    ].join("\n");
+    expect(reportResolverWiring(planted)).toEqual(["councilNeedsReport"]);
+  });
+
+  test("a String-typed report download URL is rejected, and the QR pair stays exempt", () => {
+    // The AWSURL scalar is not the only way to hand a browser a served file: the live QR
+    // contract hands back `downloadUrl: String!`. So the name, not the scalar, is the rule.
+    const bad = [
+      "type CouncilNeedsData {",
+      "  rows: [String!]",
+      "  downloadUrl: String",
+      "}",
+      "type Query {",
+      "  signupCalendarFile: SignupFileLink",
+      "}",
+      "type SignupFileLink {",
+      "  fileUrl: String!",
+      "}",
+    ].join("\n");
+    const offenders = reportOffenders(bad);
+    expect(offenders).toContain("CouncilNeedsData.downloadUrl");
+    expect(offenders).toContain("SignupFileLink.fileUrl");
+
+    // The QR contract, exactly as it exists today, stays clean.
+    const qrContract = [
+      "type Query {",
+      "  unitPaymentMethodQrDownloadUrl: UnitPaymentMethodQrDownload",
+      "}",
+      "type UnitPaymentMethodQrDownload {",
+      "  downloadUrl: String!",
+      "  expiresAt: AWSDateTime",
+      "}",
+      "type PaymentMethod {",
+      "  qrCodeUrl: String",
+      "}",
+      "type PublicOrderReceipt {",
+      "  receiptUrl: String",
+      "}",
+    ].join("\n");
+    expect(reportOffenders(qrContract)).toEqual([]);
+    // And the live schema carries no artifact URL outside the allowlist: the QR pair, the
+    // QR root read and the dead legacy report URL are the only three it names.
+    expect(reportOffenders(SCHEMA).filter((name) => /url$/i.test(name.split(".").pop() ?? ""))).toEqual([]);
   });
 
   test("the only pre-signed (AWSURL) output is the legacy campaign reportUrl", () => {
@@ -855,9 +1023,9 @@ describe("Show & Sell Stage 1 - browser-only reporting (WEB-MIG-04)", () => {
       "  qrCodeUrl: String",
       "}",
       "type Query {",
-      "  unitPaymentMethodQrDownloadUrl: UnitPaymentMethodQrDownloadUrl",
+      "  unitPaymentMethodQrDownloadUrl: UnitPaymentMethodQrDownload",
       "}",
-      "type UnitPaymentMethodQrDownloadUrl {",
+      "type UnitPaymentMethodQrDownload {",
       "  downloadUrl: String",
       "  expiresAt: AWSDateTime",
       "}",

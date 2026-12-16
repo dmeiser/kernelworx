@@ -57,12 +57,39 @@ export function unescapeIcs(value: string): string {
 
 /** Parse a whole `.ics` file into its calendar properties and its `VEVENT` blocks. */
 export function parseIcs(text: string): IcsFile {
-  const { head, events: blocks } = splitCalendar(unfoldIcs(text));
+  const lines = unfoldIcs(text);
+  const { head, events: blocks } = splitCalendar(lines);
+  assertOuterComponentsBalanced(lines);
   const events = blocks.map((block) => {
     const properties = propertyMap(block);
     return { properties, values: valuesOf(properties) };
   });
   return { properties: propertyMap(head), events, octets: new TextEncoder().encode(text).length };
+}
+
+/**
+ * The calendar's own components have to close.
+ *
+ * Each entry is balanced when it is read, and the writer always wraps the file in
+ * `BEGIN:VCALENDAR` … `END:VCALENDAR`, so a capture cut off after the last entry would
+ * otherwise parse as a shorter but well-formed calendar — the same silent truncation the
+ * per-entry checks refuse.
+ */
+function assertOuterComponentsBalanced(lines: readonly string[]): void {
+  const open: string[] = [];
+  for (const line of lines) stepOuterComponent(line, open);
+  if (open.length !== 0) throw new Error(`malformed .ics: ${open[open.length - 1]} with no matching END`);
+}
+
+/** One line outside an entry: `VEVENT` itself is balanced where the entry is read. */
+function stepOuterComponent(line: string, open: string[]): void {
+  const boundary = componentName(line);
+  if (boundary === null || boundary.name === 'VEVENT') return;
+  if (boundary.kind === 'BEGIN') {
+    open.push(boundary.name);
+    return;
+  }
+  if (open.pop() !== boundary.name) throw new Error(`malformed .ics: ${line} with no matching BEGIN`);
 }
 
 /** The `NAME:VALUE` lines of one region, with a repeated name keeping the last value. */
@@ -191,6 +218,9 @@ function valuesOf(properties: Record<string, string>): Record<string, string> {
   return values;
 }
 
+/** A workbook cell as the file stores it: text stays text, a number stays a number. */
+export type WorkbookCell = string | number | boolean | null;
+
 /** Parse a print sheet the way a browser renders it, so the suite can query its DOM. */
 export function parsePrintHtml(html: string): Document {
   return new DOMParser().parseFromString(html, 'text/html');
@@ -201,12 +231,14 @@ export function parsePrintHtml(html: string): Document {
  *
  * `xlsx` is loaded dynamically here for the same reason the writer loads it
  * dynamically: a suite that never asks for a workbook should not pay for it, and the
- * bundle check in `reportXlsx.test.ts` asserts the shipped code keeps that true. Values
- * come back raw (`raw: true`), the same way `reportXlsx.test.ts` reads them: a formatted
- * read compares the workbook's number format instead of its data, and a future currency
- * or date format would make a parity assertion wrong without saying so.
+ * bundle check in `reportXlsx.test.ts` asserts the shipped code keeps that true.
+ *
+ * A cell keeps its type. Flattening everything to text makes a money cell that shipped
+ * as the string `"1000"` indistinguishable from one that shipped as the number 1000, and
+ * a parity suite that then calls `Number()` on it can never fail for the wrong type —
+ * which is the whole point of comparing a workbook against a CSV.
  */
-export async function parseWorkbookRows(bytes: ArrayBuffer): Promise<string[][]> {
+export async function parseWorkbookRows(bytes: ArrayBuffer): Promise<WorkbookCell[][]> {
   const XLSX = await import('xlsx');
   const workbook = XLSX.read(new Uint8Array(bytes), { type: 'array' });
   const first = workbook.SheetNames[0];
@@ -214,5 +246,5 @@ export async function parseWorkbookRows(bytes: ArrayBuffer): Promise<string[][]>
   const sheet = workbook.Sheets[first];
   if (sheet === undefined) return [];
   const rows = XLSX.utils.sheet_to_json<unknown[]>(sheet, { header: 1, raw: true, defval: '' });
-  return rows.map((row) => row.map((cell) => String(cell ?? '')));
+  return rows.map((row) => row.map((cell) => (cell === undefined ? '' : (cell as WorkbookCell))));
 }
