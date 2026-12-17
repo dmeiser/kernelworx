@@ -298,6 +298,91 @@ describe('InventoryReportPage', () => {
     expect(screen.getByTestId('report-names-retry')).toBeEnabled();
   }, 60000);
 
+  it('reads the Scout roster to its end when the names are tried again', async () => {
+    // Apollo answers a refetch with the same `data` object, so the drain that follows the
+    // first page would never re-run on a data identity alone: the hook owns the attempt.
+    // Without it this button re-asks the page it already has and the walk never starts.
+    const rosterPage1 = (cursor: string) =>
+      read(
+        LIST_UNIT_CAMPAIGN_ROSTER,
+        { unitCampaignId: CAMPAIGN_ID, status: undefined, page: { limit: 100 } },
+        connection(
+          'unitCampaignRoster',
+          [membershipFixture({ unitCampaignId: CAMPAIGN_ID, unitId: UNIT_ID, profileId: 'PROFILE-devon', scoutName: 'Devon Scout' })],
+          cursor,
+        ),
+      );
+    const rosterPage2 = read(
+      LIST_UNIT_CAMPAIGN_ROSTER,
+      { unitCampaignId: CAMPAIGN_ID, status: undefined, page: { limit: 100, cursor: 'roster-2' } },
+      connection(
+        'unitCampaignRoster',
+        [membershipFixture({ unitCampaignId: CAMPAIGN_ID, unitId: UNIT_ID, profileId: 'PROFILE-ivo', scoutName: 'Ivo Scout' })],
+      ),
+    );
+    renderInventory([
+      ...contextMocks().slice(0, 3),
+      rosterPage1('roster-2'),
+      readError(LIST_UNIT_CAMPAIGN_ROSTER, { unitCampaignId: CAMPAIGN_ID, status: undefined, page: { limit: 100, cursor: 'roster-2' } }),
+      // The retry asks for the catalog and the roster's first page again, then follows the cursor.
+      read(GET_UNIT_CAMPAIGN_CATALOG, { unitCampaignId: CAMPAIGN_ID }, { unitCampaignCatalog: catalogViewFixture() }),
+      rosterPage1('roster-2'),
+      // The refetch and the retry land as two answers to the drain, so the page two the
+      // second one asks for has to be waiting as well.
+      rosterPage2,
+      // The names land after the first page of the walk was already open, so the screen
+      // walks twice over the same reads; both answers have to be waiting.
+      ...inventoryReadMocks(),
+      ...inventoryReadMocks(),
+    ]);
+
+    await screen.findByTestId('report-names-failure');
+    const user = userEvent.setup();
+    await user.click(screen.getByTestId('report-names-retry'));
+
+    expect(await screen.findByTestId('inventory-table')).toBeInTheDocument();
+    expect(screen.queryByTestId('report-names-failure')).toBeNull();
+  }, 60000);
+
+  it('says the same thing when the names are tried again and still cannot finish', async () => {
+    // A retry that fails is not a new failure and not a half-start: the screen keeps one
+    // reason, keeps the report shut, and keeps the way to try again.
+    const shortContinuation = { unitCampaignId: CAMPAIGN_ID, status: undefined, page: { limit: 100, cursor: 'roster-2' } };
+    renderInventory([
+      ...contextMocks().slice(0, 3),
+      read(
+        LIST_UNIT_CAMPAIGN_ROSTER,
+        { unitCampaignId: CAMPAIGN_ID, status: undefined, page: { limit: 100 } },
+        connection(
+          'unitCampaignRoster',
+          [membershipFixture({ unitCampaignId: CAMPAIGN_ID, unitId: UNIT_ID, profileId: 'PROFILE-devon', scoutName: 'Devon Scout' })],
+          'roster-2',
+        ),
+      ),
+      readError(LIST_UNIT_CAMPAIGN_ROSTER, shortContinuation),
+      // The retry's answers: the same short first page, and the same failed continuation.
+      read(GET_UNIT_CAMPAIGN_CATALOG, { unitCampaignId: CAMPAIGN_ID }, { unitCampaignCatalog: catalogViewFixture() }),
+      read(
+        LIST_UNIT_CAMPAIGN_ROSTER,
+        { unitCampaignId: CAMPAIGN_ID, status: undefined, page: { limit: 100 } },
+        connection(
+          'unitCampaignRoster',
+          [membershipFixture({ unitCampaignId: CAMPAIGN_ID, unitId: UNIT_ID, profileId: 'PROFILE-devon', scoutName: 'Devon Scout' })],
+          'roster-2',
+        ),
+      ),
+      readError(LIST_UNIT_CAMPAIGN_ROSTER, shortContinuation),
+    ]);
+
+    const before = await screen.findByTestId('report-names-failure');
+    const reason = before.textContent;
+    await userEvent.click(screen.getByTestId('report-names-retry'));
+
+    expect(await screen.findByTestId('report-names-failure')).toHaveTextContent(reason as string);
+    expect(screen.queryByTestId('inventory-table')).toBeNull();
+    expect(screen.getByTestId('report-names-retry')).toBeEnabled();
+  }, 60000);
+
   it('refuses a row that belongs to another campaign, and keeps the downloads shut', async () => {
     renderInventory([...contextMocks(), ...inventoryReadMocks({ balances: [balance('PROD#cheese', 30, 4, 3), { ...balance('PROD#caramel', 5, 0, 1), unitCampaignId: 'UNITCAMP-someone-else' }] })]);
 

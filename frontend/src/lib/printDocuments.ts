@@ -421,6 +421,13 @@ function printLoadedFrame(innerWindow: Window): void {
   }
 }
 
+/** A cancel that lands before the dialog opened still prevents the dialog. */
+function throwIfPrintCancelled(signal: AbortSignal | undefined): void {
+  if (signal?.aborted === true) {
+    throw new PrintDocumentError('print', 'The print was cancelled before the dialog opened.');
+  }
+}
+
 /**
  * Sends the sheet to the browser's native print flow (BROWSER §6.2).
  *
@@ -446,11 +453,6 @@ function printLoadedFrame(innerWindow: Window): void {
  * checks it once the frame has loaded, which is the last moment a dialog can still be
  * prevented.
  */
-/** A cancel that lands before the dialog opened still prevents the dialog. */
-function throwIfPrintCancelled(signal: AbortSignal | undefined): void {
-  if (signal?.aborted === true) throw new PrintDocumentError('print', 'The print was cancelled before the dialog opened.');
-}
-
 export async function printDocument(html: string, options: { signal?: AbortSignal } = {}): Promise<void> {
   const frame = printFrame();
   document.body.append(frame);

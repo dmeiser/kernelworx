@@ -30,6 +30,15 @@ const TABLE: ReportTableModel = {
 };
 
 describe('ReportTable', () => {
+  it('renders no stray text above the table', () => {
+    // A `//` comment left inside the JSX children is not a comment: it renders as text,
+    // above every report table in the app, in the accessibility tree as well.
+    render(<ReportTable table={TABLE} testId="inventory" caption="Stock" />);
+
+    expect(document.body.textContent).not.toMatch(/\/\/|Styled through/);
+    expect(screen.getByTestId('inventory-table').firstElementChild?.tagName).toBe('TABLE');
+  });
+
   it('renders every cell through the report formatters, so a screen cell and a CSV cell agree', () => {
     render(<ReportTable table={TABLE} testId="weowe" caption="We Owe obligations" />);
 

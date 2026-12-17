@@ -75,6 +75,10 @@ export interface UseReportScreenInput<R> {
  */
 export function useReportScreen<R>(input: UseReportScreenInput<R>) {
   const [state, setState] = useState<ReportScreenState<R>>(LOADING as ReportScreenState<R>);
+  // Whether a walk is actually owned right now, which is what says whether a Stop control
+  // has anything to stop. `phase === 'loading'` does not: a screen that stopped a walk, or
+  // whose gate went back into flight, shows `loading` over a walk nobody owns.
+  const [walking, setWalking] = useState(false);
   const controller = useRef<AbortController | null>(null);
   const mounted = useRef(true);
   const current = useRef(input);
@@ -99,6 +103,7 @@ export function useReportScreen<R>(input: UseReportScreenInput<R>) {
     controller.current?.abort();
     const abort = new AbortController();
     controller.current = abort;
+    setWalking(true);
     setState({ phase: 'loading' });
     const onProgress = (label: string, progress: ReportProgress) => progressState(setState, mounted, label, progress);
     const { client, reads, scope, assemble } = current.current;
@@ -106,7 +111,10 @@ export function useReportScreen<R>(input: UseReportScreenInput<R>) {
     // A walk this one replaced may end in `cancelled`; writing its answer over the
     // screen would be the old run speaking after being superseded, so only the walk
     // that still owns the controller may report.
-    if (mounted.current && controller.current === abort) setState(next);
+    if (mounted.current && controller.current === abort) {
+      setWalking(false);
+      setState(next);
+    }
   }, []);
 
   useEffect(() => {
@@ -117,9 +125,10 @@ export function useReportScreen<R>(input: UseReportScreenInput<R>) {
       // would be showing "Stop loading" for a walk nobody owns.
       controller.current?.abort();
       controller.current = null;
-      // And the screen's own account of it: leaving the walk's progress on screen would
-      // show a live-looking Stop control over a walk nobody owns, with figures from a
-      // question the page stopped asking.
+      // And the screen's own account of it: the walk's progress and its Stop control both
+      // belong to a walk nobody owns now, so both go — a button that cancels nothing is
+      // worse than no button, because it says the screen is still working.
+      setWalking(false);
       setState({ phase: 'loading' });
       return;
     }
@@ -132,7 +141,9 @@ export function useReportScreen<R>(input: UseReportScreenInput<R>) {
 
   const cancel = useCallback(() => controller.current?.abort(), []);
 
-  return useMemo(() => ({ state, reload, cancel }), [state, reload, cancel]);
+  // `cancel` is offered only while a walk is owned, which is what lets the controls hide
+  // "Stop loading" instead of showing an action that does nothing.
+  return useMemo(() => ({ state, reload, cancel: walking ? cancel : undefined }), [state, reload, cancel, walking]);
 }
 
 /**

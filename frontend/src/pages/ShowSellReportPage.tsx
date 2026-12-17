@@ -25,7 +25,7 @@ import React, { useCallback, useMemo, useState } from 'react';
 import { useParams } from 'react-router-dom';
 import { useApolloClient, useQuery } from '@apollo/client/react';
 import type { DocumentNode, OperationVariables } from '@apollo/client';
-import { Box, LinearProgress, MenuItem, Select, Typography } from '@mui/material';
+import { Box, Button, LinearProgress, MenuItem, Select, Stack, Typography } from '@mui/material';
 import {
   GET_SHOW_AND_SELL,
   GET_SHOW_AND_SELL_FINALIZATION,
@@ -431,7 +431,17 @@ const ShowSellReportBody: React.FC<{ unitId: string; campaignName: string; event
       variables: { showAndSellId },
     },
   );
-  const versionState = versionStateOf(versionsQuery, { loadingRest: versionPages.loadingRest, failedRest: versionPages.failedRest });
+  const versionState = versionStateOf(versionsQuery, {
+    loadingRest: versionPages.loadingRest,
+    failedRest: versionPages.failedRest,
+  });
+  // The picker's own way back, because `onRetry` on the screen re-walks the report reads
+  // and never touches this list: a short history would stay short until the reader
+  // reloaded the whole page.
+  const retryVersions = () => {
+    void versionsQuery.refetch().catch(() => undefined);
+    versionPages.retry();
+  };
   const reads = useMemo(
     () => readsFor(event.unitCampaignId, showAndSellId, finalizationId),
     [event.unitCampaignId, showAndSellId, finalizationId],
@@ -481,6 +491,7 @@ const ShowSellReportBody: React.FC<{ unitId: string; campaignName: string; event
           versions={versionPages.items}
           loading={versionState.loading}
           incomplete={versionState.incomplete}
+          onRetry={retryVersions}
           onSelect={setSelection}
         />
       }
@@ -567,13 +578,6 @@ function creditFact(row: GqlScoutSalesAllocation): FinalizationCreditFact {
   };
 }
 
-/**
- * Which report the reader is asking for: the live picture, or one approved version.
- *
- * The version list is a connection the screen drained. When the drain failed, the list
- * says so inside the picker rather than offering the prefix as the whole history — a
- * version that exists but cannot be named is a report the reader cannot ask for.
- */
 /** Whether the version list is still loading, and whether it is short of the whole history. */
 function versionStateOf(
   query: { loading: boolean; data?: GqlListShowAndSellFinalizationsQuery; error?: Error },
@@ -588,42 +592,69 @@ function versionStateOf(
   };
 }
 
+/**
+ * Which report the reader is asking for: the live picture, or one approved version.
+ *
+ * The version list is a connection the screen drained. When the drain failed, the list
+ * says so inside the picker rather than offering the prefix as the whole history — a
+ * version that exists but cannot be named is a report the reader cannot ask for.
+ */
 const VersionPicker: React.FC<{
   selection: string;
   versions: readonly GqlShowAndSellFinalizationSummary[];
   loading: boolean;
   incomplete: boolean;
+  onRetry: () => void;
   onSelect: (selection: string) => void;
-}> = ({ selection, versions, loading, incomplete, onSelect }) => (
-  <Select
-    value={selection}
-    onChange={(choice) => onSelect(choice.target.value)}
-    inputProps={{ 'aria-label': 'Which report to show' }}
-    data-testid="report-finalization-select"
-    sx={{ minWidth: 280 }}
-  >
-    <MenuItem value={CURRENT}>Current operational facts</MenuItem>
-    {versions.map((version) => (
-      <MenuItem key={version.finalizationId} value={version.finalizationId}>
-        {`Version ${String(version.versionNumber)} — ${version.status}, approved ${version.approvedAt}`}
-      </MenuItem>
-    ))}
-    {/* A select that has not answered yet must not read as a history of none. */}
-    {loading && (
-      <MenuItem value="__loading__" disabled data-testid="report-finalizations-loading">
-        Loading version history…
-      </MenuItem>
-    )}
-    {/* Either half can be missing: the first page itself, or the pages after it. Both
-        say so in the control the list would have appeared in, because that is where the
-        reader is looking for a version that is not there. */}
+}> = ({ selection, versions, loading, incomplete, onRetry, onSelect }) => (
+  <Stack direction="row" spacing={1} alignItems="center" data-testid="report-finalization-picker">
+    <Select
+      value={selection}
+      onChange={(choice) => onSelect(choice.target.value)}
+      inputProps={{ 'aria-label': 'Which report to show' }}
+      data-testid="report-finalization-select"
+      sx={{ minWidth: 280 }}
+    >
+      <MenuItem value={CURRENT}>Current operational facts</MenuItem>
+      {versions.map((version) => (
+        <MenuItem key={version.finalizationId} value={version.finalizationId}>
+          {`Version ${String(version.versionNumber)} — ${version.status}, approved ${version.approvedAt}`}
+        </MenuItem>
+      ))}
+      {/* A select that has not answered yet must not read as a history of none, and one
+          that has answered its first page must not say the whole list is loading. */}
+      {loading && (
+        <MenuItem value="__loading__" disabled data-testid="report-finalizations-loading">
+          {loadingLabel(versions.length)}
+        </MenuItem>
+      )}
+      {/* Either half can be missing: the first page itself, or the pages after it. Both
+          say so in the control the list would have appeared in, because that is where the
+          reader is looking for a version that is not there. */}
+      {incomplete && (
+        <MenuItem value="__unavailable__" disabled data-testid="report-finalizations-incomplete">
+          {incompleteLabel(versions.length)}
+        </MenuItem>
+      )}
+    </Select>
+    {/* The report's retry re-walks the report reads; this list is a separate read, and a
+        reader who is told a version is missing needs the way to ask for it again. */}
     {incomplete && (
-      <MenuItem value="__unavailable__" disabled data-testid="report-finalizations-incomplete">
-        {versions.length === 0 ? 'The version history could not be loaded' : 'More versions could not be loaded'}
-      </MenuItem>
+      <Button size="small" variant="outlined" onClick={onRetry} data-testid="report-finalizations-retry">
+        Load the version history again
+      </Button>
     )}
-  </Select>
+  </Stack>
 );
+
+/** What the list says while it is still open, and what it says when it came back short. */
+function loadingLabel(count: number): string {
+  return count === 0 ? 'Loading version history…' : 'Loading more versions…';
+}
+
+function incompleteLabel(count: number): string {
+  return count === 0 ? 'The version history could not be loaded' : 'More versions could not be loaded';
+}
 
 /** Which version the reader chose: nothing means the live picture. */
 function finalizationOf(selection: string): string | null {

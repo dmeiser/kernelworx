@@ -86,10 +86,35 @@ describe('readProfileCampaigns', () => {
     ]);
   });
 
-  it('treats a first page that answers no payload as an empty one', async () => {
+  it('refuses a campaign read whose first page answers no connection at all', async () => {
+    // A page this code fetched itself and that answers nothing is not "this profile sells
+    // in nothing": falling back to the profile's newest campaign would build a report over
+    // a scope list missing every campaign after that page.
     const client = { query: async () => ({ data: {} }) } as never;
 
-    expect(await readProfileCampaigns(client, identity.profileId)).toEqual([]);
+    await expect(readProfileCampaigns(client, identity.profileId)).rejects.toMatchObject({ failure: 'malformed-page' });
+  });
+
+  it('sends the cancel where Apollo reads it, on the page request too', async () => {
+    // `fetchOptions` is read off the operation's `context`. Spread among the query options
+    // it is a property Apollo never looks at, and the in-flight request keeps running
+    // after the reader has left the screen — which is the only reason the signal is here.
+    const abort = new AbortController();
+    const asked: Record<string, unknown>[] = [];
+    const client = {
+      query: async (options: Record<string, unknown>) => {
+        asked.push(options);
+        return { data: { listCampaignsByProfile: { campaigns: [], nextToken: 'p2' } } };
+      },
+    } as never;
+
+    await readProfileCampaigns(client, identity.profileId, abort.signal).catch(() => undefined);
+
+    expect(asked).toHaveLength(2);
+    for (const options of asked) {
+      expect((options.context as { fetchOptions: { signal: AbortSignal } }).fetchOptions.signal).toBe(abort.signal);
+      expect(options.fetchOptions).toBeUndefined();
+    }
   });
 
   it('refuses a list whose cursor answers the same page twice, instead of asking forever', async () => {
@@ -153,6 +178,26 @@ describe('scoutIdentities', () => {
 
     expect(identities.map((entry) => entry.profileId)).toEqual(['PROFILE#ana', 'PROFILE#bo']);
     expect(identities[0].access).toBe('OWNER');
+  });
+
+  it('keeps the newest campaign either answer named when it merges a profile', async () => {
+    // The stronger grant decides what the account may do with the profile; the newest
+    // campaign is a fact about the profile, and the campaign list comes back empty for a
+    // profile that sells in one campaign the identity read still names. Replacing the whole
+    // entry on the stronger answer would drop that scope.
+    const ownWithoutCampaign = [
+      { profileId: 'PROFILE#ana', sellerName: 'Ana Scout', isOwner: false, permissions: ['WRITE'], latestCampaign: null },
+    ];
+    const sharedAsOwner = {
+      listMyShares: [
+        { profileId: 'PROFILE#ana', sellerName: 'Ana Scout', permissions: ['READ'], latestCampaign: { campaignId: 'CAMPAIGN#newest' } },
+      ],
+    } as never;
+
+    const client = { query: async () => ({ data: { listCampaignsByProfile: { campaigns: [], nextToken: null } } }) } as never;
+    const scopes = await discoverScopes(client, { listMyProfiles: { profiles: ownWithoutCampaign, nextToken: null } } as never, sharedAsOwner);
+
+    expect(scopes).toMatchObject([{ campaignId: 'CAMPAIGN#newest', profileId: 'PROFILE#ana', access: 'WRITE' }]);
   });
 
   it('reads one profile’s campaigns once, whatever the identity reads answered', async () => {

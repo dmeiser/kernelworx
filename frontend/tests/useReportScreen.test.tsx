@@ -129,7 +129,7 @@ describe('useReportScreen', () => {
     const client = new WalkingClient();
     const { result } = renderScreen({ client });
 
-    act(() => result.current.cancel());
+    act(() => result.current.cancel?.());
     // The walk notices the cancel when the request settles, because the page that
     // arrived after a cancel is not kept — it is the reason the walk stops.
     act(() => client.settle([ROW]));
@@ -204,7 +204,7 @@ describe('useReportScreen', () => {
     act(() => client.settle([ROW]));
     await waitFor(() => expect(gate).toBeDefined());
 
-    act(() => result.current.cancel());
+    act(() => result.current.cancel?.());
     act(() => gate?.reject(new Error('This operation was aborted')));
 
     await waitFor(() => expect(result.current.state.phase).toBe('cancelled'));
@@ -261,9 +261,13 @@ describe('useReportScreen', () => {
     act(() => client.settle([ROW], 'cursor-2'));
     await waitFor(() => expect(result.current.state.progress).toBeDefined());
 
+    // A Stop control is offered only while a walk is owned.
+    expect(result.current.cancel).toBeInstanceOf(Function);
+
     rerender({ enabled: false });
 
     expect(result.current.state).toEqual({ phase: 'loading' });
+    expect(result.current.cancel).toBeUndefined();
   });
 
   it('re-walks when the filters change, and does not re-walk on a plain re-render', async () => {
@@ -274,7 +278,7 @@ describe('useReportScreen', () => {
     rerender();
     expect(client.open).toBe(1);
 
-    act(() => result.current.cancel());
+    act(() => result.current.cancel?.());
     act(() => client.settle([ROW]));
     await waitFor(() => expect(result.current.state.phase).toBe('cancelled'));
 

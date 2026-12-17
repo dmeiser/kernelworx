@@ -83,6 +83,16 @@ const ScoutScopeGate: React.FC<{ unitCampaignId: string | null; profileId: strin
   });
   const shares = useQuery<GqlListMySharesQuery>(LIST_MY_SHARES);
   const discovery = useScoutScopes(client, profiles, shares);
+  // The scope list is a read like any other, and the report is counted over it. Asking
+  // for it again is part of loading the report again: a caveat about a half-read list is
+  // the one thing the reader can act on to make the report wider.
+  const retryScopes = useCallback(
+    () => {
+      void profiles.refetch().catch(() => undefined);
+      void shares.refetch().catch(() => undefined);
+    },
+    [profiles, shares],
+  );
 
   if (profiles.loading || shares.loading || discovery === null) return <ScopeLoading />;
   if ('failure' in discovery)
@@ -93,6 +103,7 @@ const ScoutScopeGate: React.FC<{ unitCampaignId: string | null; profileId: strin
       profileId={profileId}
       unitCampaignId={unitCampaignId}
       partialFailure={discovery.partialFailure}
+      retryScopes={retryScopes}
     />
   );
 };
@@ -132,7 +143,9 @@ function useScoutScopes(
         // A read that never answered must not answer "this account holds no Scout
         // profile": that sentence is only true when both reads said so.
         if (scopes.length === 0 && reads.kind === 'partial') {
-          setDiscovery({ failure: `${reads.why} Until it answers, this screen cannot say whether the account holds a Scout profile at all.` });
+          setDiscovery({
+            failure: `${reads.why} Until it answers, this screen cannot say whether the account holds a Scout profile at all.`,
+          });
           return;
         }
         setDiscovery({ scopes, partialFailure: reads.kind === 'partial' ? reads.why : null });
@@ -188,7 +201,12 @@ function scopeCaveatsOf(partialFailure: string | null): string[] {
 }
 
 /** What this report was counted over: the Scout, the campaign, the scopes, their completeness. */
-function walkKeyOf(unitCampaignId: string | null, profileId: string, scopeKey: string, partialFailure: string | null): string {
+function walkKeyOf(
+  unitCampaignId: string | null,
+  profileId: string,
+  scopeKey: string,
+  partialFailure: string | null,
+): string {
   return `${profileId}:${unitCampaignId ?? 'all'}:${scopeKey}:${partialFailure ?? 'complete'}`;
 }
 
@@ -223,25 +241,31 @@ const ScopeDecision: React.FC<{
   profileId: string | null;
   unitCampaignId: string | null;
   partialFailure: string | null;
-}> = ({ scopes, profileId, unitCampaignId, partialFailure }) => {
+  retryScopes: () => void;
+}> = ({ scopes, profileId, unitCampaignId, partialFailure, retryScopes }) => {
   // An empty list beside a failed identity read never reaches this sentence: discovery
   // answers that case itself, because "the account holds no Scout profile" would state as
   // fact the very possibility the failure raised.
   if (scopes.length === 0) {
-    return <ErrorAlert message="This account holds no Scout profile and no shared Scout profile, so there is no Scout report to assemble." />;
+    return (
+      <ErrorAlert message="This account holds no Scout profile and no shared Scout profile, so there is no Scout report to assemble." />
+    );
   }
   const subjects = subjectsOf(scopes);
   if (profileId !== null && !subjects.includes(profileId))
     return <UnknownSubject profileId={profileId} scopes={scopes} partialFailure={partialFailure} />;
   const subject = chosenSubject(scopes, profileId);
   if (subject === null)
-    return <ScoutPicker scopes={scopes} subjects={subjects} unitCampaignId={unitCampaignId} partialFailure={partialFailure} />;
+    return (
+      <ScoutPicker scopes={scopes} subjects={subjects} unitCampaignId={unitCampaignId} partialFailure={partialFailure} />
+    );
   return (
     <ScoutReportBody
       unitCampaignId={unitCampaignId}
       profileId={subject}
       scopes={scopes}
       partialFailure={partialFailure}
+      retryScopes={retryScopes}
     />
   );
 };
@@ -261,16 +285,29 @@ const UnknownSubject: React.FC<{
   <Stack spacing={2}>
     {/* The reason first, in prose: "I cannot report on that Scout, and here is why" is a
         sentence the reader can act on, where a lone Alert icon is not. */}
-    <Typography data-testid="scout-report-unknown-subject">
+    <Typography role="alert" data-testid="scout-report-unknown-subject">
       {`This screen cannot report on Scout ${profileId}. The Scout scopes this account can report on are `}
-      {/* The name is what the reader recognizes, the id is what the link has to carry, so
-          the sentence that refuses a URL says both about every scope it does hold. */}
-      {subjectsOf(scopes).map((subject) => `${labelOf(scopes, subject)}, ${subject}`).join('; ')}
+      {/* Every scope, named. Listing one profile once hides a Scout's other campaigns
+          behind its first, and this sentence is how the reader finds a link that works;
+          the name is what they recognize, the id is what the link has to carry. */}
+      {heldScopesOf(scopes)}
       {'. Change the Scout in the link, or open the report from a page that already names one.'}
     </Typography>
     <ScopePartialAlert failure={partialFailure} />
   </Stack>
 );
+
+/**
+ * Every scope the account can report on, each named.
+ *
+ * Not deduplicated by profile: a Scout who sells in three campaigns holds three scopes,
+ * and a refusal that lists one of them sends the reader to a link that will be refused too.
+ */
+function heldScopesOf(scopes: readonly ScoutScope[]): string {
+  return scopes
+    .map((scope) => `${scope.scoutName} (${scope.profileId}), ${scope.campaignName ?? scope.campaignId}`)
+    .join('; ');
+}
 
 const ScoutPicker: React.FC<{
   scopes: readonly ScoutScope[];
@@ -280,7 +317,10 @@ const ScoutPicker: React.FC<{
 }> = ({ scopes, subjects, unitCampaignId, partialFailure }) => (
   <Stack spacing={2} data-testid="scout-report-picker" sx={{ maxWidth: 620 }}>
     <ScopePartialAlert failure={partialFailure} />
-    <Typography variant="h2" sx={{ m: 0 }}>
+    {/* The picker is this screen's only heading when it shows: the report chrome, which
+        carries the page's level-one heading, is not on screen. Level one keeps the
+        document's heading order whole; the size stays the one this screen has. */}
+    <Typography variant="h2" component="h1" sx={{ m: 0, fontSize: '1.3rem' }}>
       Which Scout?
     </Typography>
     <Typography variant="body2" color="text.secondary">
@@ -334,7 +374,8 @@ const ScoutReportBody: React.FC<{
   profileId: string;
   scopes: readonly ScoutScope[];
   partialFailure: string | null;
-}> = ({ unitCampaignId, profileId, scopes, partialFailure }) => {
+  retryScopes: () => void;
+}> = ({ unitCampaignId, profileId, scopes, partialFailure, retryScopes }) => {
   const client = useApolloClient();
   const own = useMemo(() => scopes.filter((scope) => scope.profileId === profileId), [scopes, profileId]);
   const reads = useMemo(() => readsFor(own, unitCampaignId), [own, unitCampaignId]);
@@ -362,7 +403,11 @@ const ScoutReportBody: React.FC<{
           pendingAllocations,
           joinProductNames(custody, orderLines),
         ),
-        { filters: filterLabels(unitCampaignId, profileId).concat(scopeCaveatsOf(partialFailure)), generatedAt, sourceVersions: walk.versions },
+        {
+          filters: filterLabels(unitCampaignId, profileId).concat(scopeCaveatsOf(partialFailure)),
+          generatedAt,
+          sourceVersions: walk.versions,
+        },
       );
     },
     [client, own, profileId, unitCampaignId, partialFailure],
@@ -379,6 +424,15 @@ const ScoutReportBody: React.FC<{
     assemble,
   });
 
+  // The walk and the scope list are separate reads, and the report is only as wide as the
+  // list. If the list comes back wider or complete, `walkKey` changes and the walk starts
+  // again over the new picture — which is the point: a walk begun across a half-read scope
+  // set cannot stand once the set is known.
+  const retryReport = () => {
+    retryScopes();
+    screen.reload();
+  };
+
   const report = screen.state.report;
   return (
     <>
@@ -390,7 +444,7 @@ const ScoutReportBody: React.FC<{
         offered={['csv', 'xlsx', 'print']}
         note={report === undefined ? undefined : <ScoutNotes report={report} />}
         load={screen.state}
-        onRetry={screen.reload}
+        onRetry={retryReport}
         onCancel={screen.cancel}
         report={report}
         versions={screen.state.versions}

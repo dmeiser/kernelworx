@@ -13,8 +13,10 @@
  */
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { configure, render, screen, within } from '@testing-library/react';
+import { configure, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
+import { ApolloLink } from '@apollo/client';
+import { MockLink } from '@apollo/client/testing';
 import { MockedProvider } from '@apollo/client/testing/react';
 import { MemoryRouter, Route, Routes } from 'react-router-dom';
 import { print } from 'graphql';
@@ -268,9 +270,41 @@ function oneScout(
   ];
 }
 
-function renderAt(entry: string, mocks: readonly unknown[]) {
+/**
+ * Render the screen, optionally recording every operation the link sees.
+ *
+ * The recorder is how a test says a read never happened: an unmounted screen has no
+ * reader for page two, and a re-walk has to ask for the rows again rather than reprint
+ * the ones the earlier walk answered.
+ */
+/** An operation the mocked link was asked to run. */
+type RecordedOperation = { query: unknown; variables?: Record<string, unknown> };
+
+/**
+ * How often an operation named by its root field went through the recorder.
+ *
+ * By name rather than document identity: Apollo may hand the link a different document
+ * object than the one the caller passed.
+ */
+function asked(operations: readonly RecordedOperation[], fieldName: string): number {
+  return operations.filter((operation) => print(operation.query as never).includes(fieldName)).length;
+}
+
+function renderAt(entry: string, mocks: readonly unknown[], operations?: RecordedOperation[]) {
+  // MockedProvider's `link` prop replaces the mock link rather than joining it, so the
+  // recorder is composed in front of a MockLink built by hand.
+  const link =
+    operations === undefined
+      ? undefined
+      : ApolloLink.from([
+          new ApolloLink((operation, forward) => {
+            operations.push(operation as unknown as RecordedOperation);
+            return forward(operation);
+          }),
+          new MockLink(mocks as never[]),
+        ]);
   return render(
-    <MockedProvider mocks={mocks as never[]}>
+    <MockedProvider mocks={mocks as never[]} link={link}>
       <MemoryRouter initialEntries={[entry]}>
         <Routes>
           <Route path="/show-sell/scout/report" element={<ScoutReportPage />} />
@@ -787,9 +821,11 @@ describe('ScoutReportPage', () => {
         },
       },
       myShares([]),
+      // Answered empty, rather than malformed: a page that never named its rows is a
+      // refusal now, and this test is about the case where the list really is empty.
       {
         request: { query: LIST_CAMPAIGNS_BY_PROFILE, variables: { profileId: PROFILE, limit: 100, nextToken: null } },
-        result: { data: {} },
+        result: { data: { listCampaignsByProfile: { __typename: 'CampaignConnection', campaigns: [], nextToken: null } } },
       },
     ]);
     const alert = await screen.findByText(/no Scout profile/);
@@ -893,6 +929,66 @@ describe('ScoutReportPage', () => {
     expect(dedupeScopes([owned, shared])).toEqual([owned]);
     expect(dedupeScopes([shared, owned])).toEqual([owned]);
   });
+
+  it('walks the report again over the scopes the refresh read back complete', async () => {
+    // The caveat is not page chrome: the file carries it, and the numbers are counted
+    // over what a half-read scope list happened to answer. Refreshing asks for the scope
+    // list as well, and a list that comes back complete re-walks the rows rather than
+    // reprinting the short picture with the old warning beside it.
+    const operations: RecordedOperation[] = [];
+    renderAt(ALL_SCOPES_URL, [
+      myProfiles([{ profileId: PROFILE, name: 'Ana Scout' }]),
+      { request: { query: LIST_MY_SHARES }, error: new Error('The share list is not answering.') },
+      profileCampaigns(PROFILE, [{ campaignId: CAMPAIGN, name: 'Camp Shop' }]),
+      ...scopeReads(CAMPAIGN, null, { lines: [line()], credits: [], pending: [] }),
+      custodyRead(PROFILE, UC_ONE, []),
+      // The refresh's second answer: the share list is back, the campaign list is read
+      // again behind it, and the walk runs over the scopes that came back complete.
+      myShares([]),
+      profileCampaigns(PROFILE, [{ campaignId: CAMPAIGN, name: 'Camp Shop' }]),
+      ...scopeReads(CAMPAIGN, null, { lines: [line()], credits: [], pending: [] }),
+      custodyRead(PROFILE, UC_ONE, []),
+    ], operations);
+
+    await screen.findByTestId('scouts-table');
+    expect(screen.getByTestId('scout-scopes-partial')).toBeInTheDocument();
+
+    await userEvent.click(screen.getByTestId('report-refresh'));
+
+    await waitFor(() => expect(screen.queryByTestId('scout-scopes-partial')).toBeNull());
+    // The rows were asked for again rather than reprinted from the walk that began short.
+    expect(asked(operations, 'query ListScoutCampaignOrderLines')).toBeGreaterThanOrEqual(2);
+  }, 60000);
+
+  it('stops the scope reads when the screen goes away mid-list', async () => {
+    // The identity list is paged, and following its cursor is a chain of reads nobody
+    // asked for once the screen is gone. The walk's abort signal is handed to that chain,
+    // so the pages stop rather than running to the end of a list with no reader.
+    const operations: RecordedOperation[] = [];
+    const firstPage = { ...myProfilesPage([{ profileId: PROFILE, name: 'Ana Scout' }], 'page-2'), delay: 400 };
+    const secondPage = { ...myProfilesPage([{ profileId: 'PROFILE#bo', name: 'Bo Scout' }], null, 'page-2'), delay: 400 };
+    const { unmount } = renderAt(
+      ALL_SCOPES_URL,
+      [
+        firstPage,
+        secondPage,
+        myShares([]),
+        profileCampaigns(PROFILE, [{ campaignId: CAMPAIGN, name: 'Camp Shop' }]),
+        profileCampaigns('PROFILE#bo', [{ campaignId: CAMPAIGN, name: 'Camp Shop' }]),
+        ...scopeReads(CAMPAIGN, null, { lines: [line()], credits: [], pending: [] }),
+        custodyRead(PROFILE, UC_ONE, []),
+      ],
+      operations,
+    );
+
+    await waitFor(() => expect(operations.length).toBeGreaterThan(0));
+    const askedBefore = operations.length;
+    unmount();
+
+    // Long past when page two would have been requested and answered.
+    await new Promise((resolve) => setTimeout(resolve, 1200));
+    expect(operations.length).toBe(askedBefore);
+  }, 60000);
 
   it('shows nothing but the reason while the walk is still asking', async () => {
     renderAt(ALL_SCOPES_URL, [...oneScout({ lines: [line()], credits: [], pending: [] }), custodyRead(PROFILE, UC_ONE, [custody()])]);

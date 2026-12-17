@@ -472,6 +472,7 @@ describe('ShowSellReportPage', () => {
     // The second page arrives after the first, which is the point of following the cursor.
     expect(await screen.findByText('Version 1 — APPROVED, approved 2026-03-08T15:00:00Z')).toBeInTheDocument();
     expect(await screen.findByText('Version 2 — APPROVED, approved 2026-03-09T15:00:00Z')).toBeInTheDocument();
+
     expect(screen.queryByTestId('report-finalizations-incomplete')).toBeNull();
   }, 60000);
 
@@ -491,6 +492,50 @@ describe('ShowSellReportPage', () => {
     expect(await screen.findByTestId('report-finalizations-incomplete')).toHaveTextContent(
       'The version history could not be loaded',
     );
+  }, 60000);
+
+  it('says the version history is loading, rather than offering one choice', async () => {
+    // Same shape as the failure: a select holding only "Current operational facts" reads
+    // as an event that has never been finalized, when the history read is simply open.
+    const delayed = liveReadMocks().map((mock) =>
+      mock.request.query === LIST_SHOW_AND_SELL_FINALIZATIONS ? { ...mock, delay: 800 } : mock,
+    );
+    renderReport(delayed);
+
+    await screen.findByTestId('sales-table');
+    await userEvent.setup().click(screen.getByRole('combobox', { name: 'Which report to show' }));
+
+    expect(await screen.findByTestId('report-finalizations-loading')).toHaveTextContent('Loading version history…');
+    expect(screen.queryByTestId('report-finalizations-incomplete')).toBeNull();
+  }, 60000);
+
+  it('asks the version history again when it came back short', async () => {
+    // The screen's own retry re-walks the report reads; this list is a separate read, and
+    // a reader told a version is missing needs the way to ask for it again.
+    const older = { __typename: 'ShowAndSellFinalizationSummary', finalizationId: 'FINAL#1', versionNumber: 1, status: 'APPROVED', approvedAt: '2026-03-08T15:00:00Z', previousFinalizationId: null };
+    const newer = { __typename: 'ShowAndSellFinalizationSummary', finalizationId: 'FINAL#2', versionNumber: 2, status: 'APPROVED', approvedAt: '2026-03-09T15:00:00Z', previousFinalizationId: 'FINAL#1' };
+    const base = liveReadMocks().filter((mock) => (mock as { request: { query: unknown } }).request.query !== LIST_SHOW_AND_SELL_FINALIZATIONS);
+    renderReport([
+      ...base,
+      read(LIST_SHOW_AND_SELL_FINALIZATIONS, { showAndSellId: EVENT_ID, page: { limit: 50 } }, connection('showAndSellFinalizations', [older], 'final-2')),
+      {
+        request: { query: LIST_SHOW_AND_SELL_FINALIZATIONS, variables: { showAndSellId: EVENT_ID, page: { limit: 50, cursor: 'final-2' } } },
+        error: new Error('The version history dropped mid-list.'),
+      },
+      read(LIST_SHOW_AND_SELL_FINALIZATIONS, { showAndSellId: EVENT_ID, page: { limit: 50, cursor: 'final-2' } }, connection('showAndSellFinalizations', [newer])),
+      // The retry asks for both halves, so both need an answer waiting.
+      read(LIST_SHOW_AND_SELL_FINALIZATIONS, { showAndSellId: EVENT_ID, page: { limit: 50 } }, connection('showAndSellFinalizations', [older], 'final-2')),
+    ]);
+
+    await screen.findByTestId('sales-table');
+    const user = userEvent.setup();
+    await user.click(screen.getByRole('combobox', { name: 'Which report to show' }));
+    expect(await screen.findByTestId('report-finalizations-incomplete')).toHaveTextContent('More versions could not be loaded');
+
+    await user.click(screen.getByTestId('report-finalizations-retry'));
+
+    expect(await screen.findByText('Version 2 — APPROVED, approved 2026-03-09T15:00:00Z')).toBeInTheDocument();
+    expect(screen.queryByTestId('report-finalizations-incomplete')).toBeNull();
   }, 60000);
 
   it('refuses a version that no longer answers, instead of printing the collections alone', async () => {

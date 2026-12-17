@@ -56,7 +56,13 @@ export interface ReportScreenViewProps<R> {
   note?: React.ReactNode;
   load: ReportLoadState;
   onRetry: () => void;
-  onCancel: () => void;
+  /**
+   * Stop a walk in flight, when the screen owns one.
+   *
+   * Optional because a screen that stopped its walk, or whose gate went back into flight,
+   * has nothing to stop: the control hides rather than showing an action that does nothing.
+   */
+  onCancel?: () => void;
   /** The assembled report, absent while the screen has none. */
   report?: R;
   /** The source records the figures came from. */

@@ -60,11 +60,13 @@ export const ReportTable: React.FC<{ table: ReportTableModel; testId: string; ca
   caption,
 }) => (
   <TableContainer component={Paper} variant="outlined" data-testid={`${testId}-table`}>
-    // Styled through `sx`, like the rest of the component, so the theme's palette and
-    // typography apply to the caption as they do to the cells.
     <Table
       size="small"
-      sx={{ '& > caption': { captionSide: 'top', textAlign: 'left', fontWeight: 600, px: 1.5, py: 1, color: 'text.primary' } }}
+      // The caption is styled through `sx`, like the rest of the component, so the theme's
+      // palette and typography apply to it as they do to the cells.
+      sx={{
+        '& > caption': { captionSide: 'top', textAlign: 'left', fontWeight: 600, px: 1.5, py: 1, color: 'text.primary' },
+      }}
     >
       {/* The caption is visible, not only an accessible name: a report screen stacks
           several tables, and unlabeled ones cannot be told apart — while the CSV and

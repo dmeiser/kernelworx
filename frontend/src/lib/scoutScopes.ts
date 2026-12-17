@@ -60,15 +60,33 @@ const ACCESS_RANK: Record<ScoutAccess, number> = { READ: 0, WRITE: 1, OWNER: 2, 
  * A profile can arrive from both reads — the account owns it and also holds a share of
  * it — and two entries mean the profile's campaign list is read twice over, doubling the
  * paginated requests for it. So the identity is merged here, before any read is opened,
- * keeping the stronger access (the owner grant outranks a share of the same profile).
+ * keeping the stronger access (the owner grant outranks a share of the same profile) and
+ * the newest campaign either answer named.
  */
 export function scoutIdentities(ownProfiles: readonly OwnProfile[], shareData: ShareData | undefined): ScoutIdentity[] {
   const byProfile = new Map<string, ScoutIdentity>();
   for (const identity of [...ownIdentities(ownProfiles), ...sharedIdentities(shareData)]) {
     const held = byProfile.get(identity.profileId);
-    if (held === undefined || ACCESS_RANK[identity.access] > ACCESS_RANK[held.access]) byProfile.set(identity.profileId, identity);
+    byProfile.set(identity.profileId, held === undefined ? identity : mergedIdentity(held, identity));
   }
   return [...byProfile.values()];
+}
+
+/**
+ * One profile as both reads answered it.
+ *
+ * The grant is taken from whichever answer carries the stronger one, and the newest
+ * campaign from whichever named it. Replacing the whole entry on the stronger grant would
+ * drop the other answer's campaign, and a profile whose campaign list comes back empty
+ * falls back to exactly that campaign — so dropping it silently removes a scope the
+ * account can report on.
+ */
+function mergedIdentity(held: ScoutIdentity, arrived: ScoutIdentity): ScoutIdentity {
+  const stronger = ACCESS_RANK[arrived.access] > ACCESS_RANK[held.access] ? arrived : held;
+  return {
+    ...stronger,
+    latestCampaignId: stronger.latestCampaignId ?? held.latestCampaignId ?? arrived.latestCampaignId,
+  };
 }
 
 function ownIdentities(ownProfiles: readonly OwnProfile[]): ScoutIdentity[] {
@@ -115,7 +133,10 @@ export async function readOwnProfiles(
             query: LIST_MY_PROFILES,
             variables: { limit: SCOUT_IDENTITY_PAGE_SIZE, nextToken: cursor },
             fetchPolicy: 'network-only',
-            ...(abortContext(signal) ?? {}),
+            // `fetchOptions` is read off the operation's `context`; spread at the top
+            // level of these options it is a property Apollo never looks at, and the
+            // request runs to completion after the reader has left the screen.
+            context: abortContext(signal),
           })
         ).data,
       ),
@@ -141,21 +162,42 @@ export async function readProfileCampaigns(
   const variables = { profileId, limit: SCOUT_IDENTITY_PAGE_SIZE, nextToken: null };
   return drainByToken(
     'Scout Campaign',
-    campaignsPageOf(await campaignPage(client, variables, signal)),
+    firstFetchedPage('Scout Campaign', campaignsPageOf(await campaignPage(client, variables, signal))),
     async (cursor) => campaignsPageOf(await campaignPage(client, { ...variables, nextToken: cursor }, signal)),
     signal,
   );
 }
 
 /** One page of a profile's campaign list, asked by cursor when one is given. */
-async function campaignPage(client: ApolloClient, variables: Record<string, unknown>, signal?: AbortSignal): Promise<unknown> {
+async function campaignPage(
+  client: ApolloClient,
+  variables: Record<string, unknown>,
+  signal?: AbortSignal,
+): Promise<unknown> {
   const { data } = await client.query({
     query: LIST_CAMPAIGNS_BY_PROFILE,
     variables,
     fetchPolicy: 'network-only',
-    ...(abortContext(signal) ?? {}),
+    context: abortContext(signal),
   });
   return data;
+}
+
+/**
+ * The first page of a read this module opened itself.
+ *
+ * Silence from a page the caller already holds is a question not asked yet; silence from
+ * a page this code just fetched is a connection that did not answer. Accepting it as "this
+ * profile sells in nothing" narrows the scope list to the profile's newest campaign and
+ * builds a report that quietly omits every campaign after that page.
+ */
+function firstFetchedPage<T>(label: string, page: TokenPage<T> | null): TokenPage<T> {
+  if (page !== null) return page;
+  throw new ReportLoadError('malformed-page', `A ${label} read answered no connection, so the list cannot be proven complete.`, {
+    pages: 0,
+    rows: [],
+    cursor: null,
+  });
 }
 
 /** One page of a profile's campaigns; `null` when the answer carried no connection. */
@@ -285,7 +327,8 @@ export async function discoverScopes(
   // Each profile's campaign list is its own paginated read, and an account holding
   // several of them should not wait through each in turn; the fan-out is bounded, and
   // the results stay in identity order so the scope list is the same list every time.
-  const perIdentity = await mapBounded(scoutIdentities(own, shareData), (identity) => scopesForIdentity(client, identity, signal), { signal });
+  const identities = scoutIdentities(own, shareData);
+  const perIdentity = await mapBounded(identities, (identity) => scopesForIdentity(client, identity, signal), { signal });
   return dedupeScopes(perIdentity);
 }
 

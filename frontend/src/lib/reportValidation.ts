@@ -66,23 +66,27 @@ const SCOPE_KEYS: readonly (keyof ReportScope)[] = [
 /** The scope a row names; a row may name fewer keys than the scope binds, never a different value. */
 export type RowScope = Partial<Record<keyof ReportScope, string | null | undefined>>;
 
-/** True when no row names a scope value other than the one the report was asked for. */
-function assertScope(
-  rows: readonly RowScope[],
-  scope: ReportScope,
-  mayBeUnset: readonly (keyof ReportScope)[] = [],
-): void {
+/**
+ * True when no row names a scope value other than the one the report was asked for, and
+ * every row names the keys the scope binds.
+ *
+ * There is no exemption for a row that names none: a read addressed by a key filters on
+ * it, so a row of that read naming nothing is a schema regression rather than a row from
+ * before the origin was captured; and the reads that can genuinely answer across scopes
+ * are the ones whose scope key the walk does not carry (see `reportScreen.ts` on identity
+ * reads), which bind through their subject instead.
+ */
+function assertScope(rows: readonly RowScope[], scope: ReportScope): void {
   for (const key of SCOPE_KEYS) {
     const wanted = scope[key];
-    if (wanted !== undefined) assertScopeKey(rows, key, wanted, mayBeUnset.includes(key));
+    if (wanted !== undefined) assertScopeKey(rows, key, wanted);
   }
 }
 
-function assertScopeKey(rows: readonly RowScope[], key: keyof ReportScope, wanted: string, mayBeUnset: boolean): void {
+function assertScopeKey(rows: readonly RowScope[], key: keyof ReportScope, wanted: string): void {
   for (const row of rows) {
     const actual = row[key];
     if (actual == null) {
-      if (mayBeUnset) continue;
       // A row that names nothing for a bound key is not proven inside it. Letting the
       // hole through is how a dataset assembled from a read that dropped the scope
       // filter still looks scoped, and the report cannot say which rows it is guessing about.
@@ -564,15 +568,6 @@ export interface ValidatedReport<T> {
 export interface ReportValidation<T> {
   /** The scope every row must answer for. */
   scope?: ReportScope;
-  /**
-   * Keys a row is allowed to name nothing for.
-   *
-   * For a read the server already addressed by that key, a row naming none is a row from
-   * before the origin was captured (API-FIX-05 left Order lines like that), not a row from
-   * another scope: the read cannot have answered outside the variables it was given. A row
-   * naming a *different* value is still refused, which is what the guard exists for.
-   */
-  scopeMayBeUnset?: readonly (keyof ReportScope)[];
   /** How a row names its source record and version; omit for a dataset with no current-state records. */
   versions?: VersionSource<T>;
   /** The versions the screen held when the walk began; a row that moved is refused. */
@@ -590,7 +585,7 @@ export function validateReportDataset<T extends RowScope>(
   validation: ReportValidation<T> = {},
 ): ValidatedReport<T> {
   const scope = validation.scope ?? {};
-  assertScope(dataset.rows, scope, validation.scopeMayBeUnset ?? []);
+  assertScope(dataset.rows, scope);
   const versions = validation.versions
     ? collectVersions(dataset.rows, validation.versions, validation.startedWith)
     : {};

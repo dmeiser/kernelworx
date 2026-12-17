@@ -142,6 +142,91 @@ describe('ReportAccessGate', () => {
     expect(await screen.findByTestId('gate-child')).toHaveTextContent('Report on');
   });
 
+  it('keeps refusing a mismatched URL when a background revalidation fails', async () => {
+    // A held campaign is not a licence to render: the wire blipping says nothing about
+    // whether the scope the reader asked for is a consistent one, and campaign A's figures
+    // with Unit B's lead figure is exactly what SCOPE_MISMATCH stops.
+    const client = new ApolloClient({
+      link: new MockLink([read(campaignData({ unitId: 'UNIT-OTHER' })), resolverBlip] as never),
+      cache: new InMemoryCache(),
+      defaultOptions: apolloClient.defaultOptions,
+    });
+    render(
+      <ApolloProvider client={client}>
+        <ReportAccessGate unitCampaignId={CAMPAIGN_ID} unitId={UNIT_ID}>
+          {(campaign) => <div data-testid="gate-child">Report on {campaign.campaignName}</div>}
+        </ReportAccessGate>
+      </ApolloProvider>,
+    );
+
+    expect(await screen.findByText(/not part of that Unit/)).toBeInTheDocument();
+    await act(async () => {
+      await client.reFetchObservableQueries(true);
+    });
+
+    expect(screen.getByText(/not part of that Unit/)).toBeInTheDocument();
+    expect(screen.queryByTestId('gate-child')).toBeNull();
+  });
+
+  it('honours a campaign that answers null a second time, whatever it held before', async () => {
+    // A withdrawn or deleted campaign is a refusal, not a stale copy of the report that
+    // used to read it.
+    const client = new ApolloClient({
+      link: new MockLink([read(campaignData()), read({ unitCampaign: null })] as never),
+      cache: new InMemoryCache(),
+      defaultOptions: apolloClient.defaultOptions,
+    });
+    render(
+      <ApolloProvider client={client}>
+        <ReportAccessGate unitCampaignId={CAMPAIGN_ID} unitId={UNIT_ID}>
+          {(campaign) => <div data-testid="gate-child">Report on {campaign.campaignName}</div>}
+        </ReportAccessGate>
+      </ApolloProvider>,
+    );
+
+    expect(await screen.findByTestId('gate-child')).toHaveTextContent('Report on');
+    await act(async () => {
+      await client.reFetchObservableQueries(true);
+    });
+
+    expect(await screen.findByText(REFUSAL)).toBeInTheDocument();
+    expect(screen.queryByTestId('gate-child')).toBeNull();
+  });
+
+  it('never carries the previous campaign onto a route asking for a different one', async () => {
+    // The held campaign belongs to the campaign it names, not to whichever route was on
+    // screen when it was read. Moving to another campaign whose read then fails is a
+    // failure to report on, not the old campaign's report under a new address.
+    const otherId = 'UNITCAMP-spring';
+    const client = new ApolloClient({
+      link: new MockLink([
+        read(campaignData()),
+        { request: { query: GET_UNIT_CAMPAIGN, variables: { unitCampaignId: otherId } }, error: new TypeError('Failed to fetch') },
+      ] as never),
+      cache: new InMemoryCache(),
+      defaultOptions: apolloClient.defaultOptions,
+    });
+    const rendered = render(
+      <ApolloProvider client={client}>
+        <ReportAccessGate unitCampaignId={CAMPAIGN_ID} unitId={UNIT_ID}>
+          {(campaign) => <div data-testid="gate-child">Report on {campaign.campaignName}</div>}
+        </ReportAccessGate>
+      </ApolloProvider>,
+    );
+
+    expect(await screen.findByTestId('gate-child')).toHaveTextContent('Report on');
+    rendered.rerender(
+      <ApolloProvider client={client}>
+        <ReportAccessGate unitCampaignId={otherId} unitId={UNIT_ID}>
+          {(campaign) => <div data-testid="gate-child">Report on {campaign.campaignName}</div>}
+        </ReportAccessGate>
+      </ApolloProvider>,
+    );
+
+    expect(await screen.findByTestId('report-gate-failure')).toBeInTheDocument();
+    expect(screen.queryByTestId('gate-child')).toBeNull();
+  });
+
   it('shows a failed read that is neither a refusal nor a transport failure in the server’s own words', async () => {
     // A resolver error that is not the campaign guard has something worth saying, and the
     // gate's transport sentence would hide it. Only the guard's refusal codes are rewritten.

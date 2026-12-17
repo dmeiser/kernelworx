@@ -155,12 +155,14 @@ function xlsxBlob(bytes: ArrayBuffer): Blob {
 /**
  * Write one artifact, honouring a cancel that lands part-way through.
  *
- * The XLSX path is the only one with an await — the spreadsheet library is
- * imported on first use (BROWSER §7) — and the abort is checked again after it:
- * a spreadsheet that finished building after the reader pressed Cancel must not
- * land in their downloads anyway. The download itself is synchronous in every
- * path, so there is no later step to cancel, and each writer revokes its object
- * URL in a `finally` of its own.
+ * Two paths await, and both check the cancel at the point where it still changes
+ * what the reader gets. The spreadsheet library is imported on first use
+ * (BROWSER §7), and a workbook that finished building after the reader pressed
+ * Cancel must not land in their downloads anyway. The print path awaits the
+ * frame's load, and a cancel landing there prevents the dialog — the only
+ * moment one still can. CSV and the calendar write synchronously, so the check
+ * before them is the whole check. Each writer revokes its object URL in a
+ * `finally` of its own.
  *
  * Returns what was produced, so the screen can read back exactly what the reader
  * now holds.
@@ -187,7 +189,11 @@ function writeCsv(header: ReportHeader, source: ReportArtifactSource): ReportArt
 }
 
 /** The workbook, held until the bytes exist and dropped if the reader stopped first. */
-async function writeXlsx(header: ReportHeader, source: ReportArtifactSource, signal: AbortSignal | undefined): Promise<ReportArtifactReceipt> {
+async function writeXlsx(
+  header: ReportHeader,
+  source: ReportArtifactSource,
+  signal: AbortSignal | undefined,
+): Promise<ReportArtifactReceipt> {
   const fileName = xlsxFileName(header);
   const bytes = await buildWorkbookBytes(source.report());
   throwIfAborted(signal);
@@ -203,7 +209,10 @@ async function writeXlsx(header: ReportHeader, source: ReportArtifactSource, sig
  * reader stopped keeps the one vocabulary the controls speak, and anything the browser
  * itself refused keeps its own words.
  */
-async function printArtifact(source: ReportArtifactSource, signal: AbortSignal | undefined): Promise<ReportArtifactReceipt> {
+async function printArtifact(
+  source: ReportArtifactSource,
+  signal: AbortSignal | undefined,
+): Promise<ReportArtifactReceipt> {
   const html = printableHtml(source);
   throwIfAborted(signal);
   try {
@@ -245,16 +254,19 @@ export function artifactErrorMessage(error: unknown): string {
 /**
  * Whether a failure is worth the same click again.
  *
- * Three failures are not worth the same click: a calendar too large for its own limit
- * (which needs a narrower selection), a control this screen cannot build (its wiring is
- * wrong, not transient), and a print the reader stopped — the control says so rather
- * than prompting for a click the reader just withdrew. Everything else — the library
- * failing to load, a browser that refused a frame or a print job, a network read that
- * dropped — is worth one more try.
+ * Two failures are not worth the same click: a calendar too large for its own limit
+ * (which needs a narrower selection, not another attempt at the same one) and a control
+ * this screen cannot build (its wiring is wrong, not transient). A cancel is not among
+ * them: it is the reader's own act, the control stays enabled, and the same click is
+ * what they usually want next — the advice beside a non-retryable failure would send
+ * them somewhere they do not need to go. Everything else — the library failing to load,
+ * a browser that refused a frame or a print job, a network read that dropped — is worth
+ * one more try.
  *
  * A `PrintDocumentError` is always worth retrying, including its `frame` stage: that
  * stage is the browser refusing to open a frame, which a second attempt often settles.
- * A screen with no printable sheet is a different failure and carries its own type.
+ * A screen with no printable sheet is a different failure and carries its own type,
+ * `ReportArtifactUnavailableError`.
  */
 export function artifactErrorRetryable(error: unknown): boolean {
   if (error instanceof ReportArtifactUnavailableError) return false;
