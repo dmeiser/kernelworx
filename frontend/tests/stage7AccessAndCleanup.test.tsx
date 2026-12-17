@@ -386,7 +386,7 @@ describe('the printed report sheet is readable by assistive technology (§7.5.6)
     expect([...sales.querySelectorAll('li')].map((item) => String(item.textContent))).toContain('Cash');
   });
 
-  it('the paper sheet never makes meaning out of colour alone', () => {
+  it('the paper sheet never makes meaning out of color alone', () => {
     const html = buildSalesSheetHtml(noSalesEvent(), CATALOG, [], { generatedAt: NOW });
     const styles = String(html.match(/<style>([\s\S]*?)<\/style>/)?.[1] ?? '');
     expect(styles).toContain('color: #000');
