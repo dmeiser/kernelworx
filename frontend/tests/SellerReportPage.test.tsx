@@ -27,7 +27,8 @@ import {
   LIST_UNIT_CAMPAIGN_ORDER_LINES,
   LIST_UNIT_CAMPAIGN_ROSTER,
 } from '../src/lib/graphql';
-import { assembleSellerReport, type SellerReportInput, type SellerRow } from '../src/lib/sellerReport';
+import { assembleSellerReport, type SellerReportInput } from '../src/lib/sellerReport';
+import type { ReportRowData } from '../src/lib/reportModel';
 import { formatCell } from '../src/lib/reportModel';
 import { REPORT_DEFAULT_PAGE_SIZE } from '../src/lib/reportLoader';
 import { campaignFixture, membershipFixture } from './helpers/unitFixtures';
@@ -217,7 +218,7 @@ function assemblerInput(): SellerReportInput {
  * A report that has no such row is a failed expectation, said in the report's terms
  * rather than as `undefined` propagating through a dozen property reads.
  */
-function sellerOf(rows: readonly SellerRow[], profileId: string, campaignId: string): SellerRow {
+function sellerOf(rows: readonly ReportRowData[], profileId: string, campaignId: string): ReportRowData {
   const row = rows.find((candidate) => candidate.profileId === profileId && candidate.campaignId === campaignId);
   if (row === undefined) throw new Error(`no seller row for ${profileId} under ${campaignId}`);
   return row;
