@@ -6906,6 +6906,89 @@ export type GqlAdminOrderLineFactFieldsFragment = {
     | undefined;
 };
 
+export type GqlSellerCreditRowFieldsFragment = {
+  __typename?: 'ScoutSalesAllocation';
+  allocationId: string;
+  finalizationId: string;
+  versionNumber: number;
+  showAndSellId: string;
+  unitCampaignId: string;
+  campaignId: string;
+  profileId: string;
+  actualMinutes: number;
+  baseAmountCents: number;
+  roundingCreditCents: number;
+  amountCents: number;
+  status: string;
+};
+
+export type GqlListUnitCampaignCreditAllocationsQueryVariables = Exact<{
+  unitCampaignId: Scalars['ID']['input'];
+  campaignId?: InputMaybe<Scalars['ID']['input']>;
+  profileId?: InputMaybe<Scalars['ID']['input']>;
+  status?: InputMaybe<Scalars['String']['input']>;
+  showAndSellId?: InputMaybe<Scalars['ID']['input']>;
+  page?: InputMaybe<GqlPageInput>;
+}>;
+
+export type GqlListUnitCampaignCreditAllocationsQuery = {
+  __typename?: 'Query';
+  unitCampaignCreditAllocations: {
+    __typename?: 'ScoutSalesAllocationConnection';
+    items: Array<{
+      __typename?: 'ScoutSalesAllocation';
+      allocationId: string;
+      finalizationId: string;
+      versionNumber: number;
+      showAndSellId: string;
+      unitCampaignId: string;
+      campaignId: string;
+      profileId: string;
+      actualMinutes: number;
+      baseAmountCents: number;
+      roundingCreditCents: number;
+      amountCents: number;
+      status: string;
+    }>;
+    pageInfo: { __typename?: 'PageInfo'; endCursor?: string | null | undefined; hasNextPage: boolean };
+  };
+};
+
+export type GqlParticipantPendingAllocationFieldsFragment = {
+  __typename?: 'ParticipantPendingAllocation';
+  showAndSellId: string;
+  unitCampaignId: string;
+  campaignId: string;
+  profileId: string;
+  pendingAmountCents: number;
+  eventVersion: number;
+  computedAt: string;
+};
+
+export type GqlListScoutCampaignPendingAllocationsQueryVariables = Exact<{
+  campaignId: Scalars['ID']['input'];
+  unitCampaignId?: InputMaybe<Scalars['ID']['input']>;
+  page?: InputMaybe<GqlPageInput>;
+}>;
+
+export type GqlListScoutCampaignPendingAllocationsQuery = {
+  __typename?: 'Query';
+  scoutCampaignPendingAllocations: {
+    __typename?: 'ParticipantPendingAllocationConnection';
+    items: Array<{
+      __typename?: 'ParticipantPendingAllocation';
+      showAndSellId: string;
+      unitCampaignId: string;
+      campaignId: string;
+      profileId: string;
+      pendingAmountCents: number;
+      eventVersion: number;
+      computedAt: string;
+    }>;
+    pageInfo: { __typename?: 'PageInfo'; endCursor?: string | null | undefined; hasNextPage: boolean };
+  };
+};
+
 export type GqlListUnitCampaignOrderLinesQueryVariables = Exact<{
   unitCampaignId: Scalars['ID']['input'];
   campaignId?: InputMaybe<Scalars['ID']['input']>;

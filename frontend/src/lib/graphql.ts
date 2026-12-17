@@ -1602,6 +1602,99 @@ export const ADMIN_ORDER_LINE_FACT_FRAGMENT = gql`
   }
 `;
 
+/**
+ * Every Show & Sell credit row one Unit Campaign holds — approved, suspended, and
+ * superseded together (§5.4.2, SPLIT-08).
+ *
+ * The seller report needs the three states apart: an approved share counts in the
+ * Scout's total, a suspended one (its event reopened) and a superseded one (a
+ * re-finalization replaced it) are reported and audited but never counted. The
+ * read answers all three at once so a report cannot state a total while hiding the
+ * rows that moved out of it. This projection is the report's own: it names the
+ * event, the version, and the originating scope, which the mutation-facing
+ * projection does not carry.
+ */
+export const SELLER_CREDIT_ROW_FRAGMENT = gql`
+  fragment SellerCreditRowFields on ScoutSalesAllocation {
+    allocationId
+    finalizationId
+    versionNumber
+    showAndSellId
+    unitCampaignId
+    campaignId
+    profileId
+    actualMinutes
+    baseAmountCents
+    roundingCreditCents
+    amountCents
+    status
+  }
+`;
+
+export const LIST_UNIT_CAMPAIGN_CREDIT_ALLOCATIONS = gql`
+  ${SELLER_CREDIT_ROW_FRAGMENT}
+  query ListUnitCampaignCreditAllocations(
+    $unitCampaignId: ID!
+    $campaignId: ID
+    $profileId: ID
+    $status: String
+    $showAndSellId: ID
+    $page: PageInput
+  ) {
+    unitCampaignCreditAllocations(
+      unitCampaignId: $unitCampaignId
+      campaignId: $campaignId
+      profileId: $profileId
+      status: $status
+      showAndSellId: $showAndSellId
+      page: $page
+    ) {
+      items {
+        ...SellerCreditRowFields
+      }
+      pageInfo {
+        endCursor
+        hasNextPage
+      }
+    }
+  }
+`;
+
+/**
+ * The pending Scout shares for one Scout Campaign of a Unit Campaign (SPLIT-06).
+ *
+ * A pending share is computed from the current picture and stored nowhere, so it is
+ * always this read's own moment — which is why it is its own column on every report
+ * and never part of an approved total. The read is addressed by Scout Campaign, so
+ * a report over a whole Unit Campaign reads one per campaign the roster names.
+ */
+export const PARTICIPANT_PENDING_ALLOCATION_FRAGMENT = gql`
+  fragment ParticipantPendingAllocationFields on ParticipantPendingAllocation {
+    showAndSellId
+    unitCampaignId
+    campaignId
+    profileId
+    pendingAmountCents
+    eventVersion
+    computedAt
+  }
+`;
+
+export const LIST_SCOUT_CAMPAIGN_PENDING_ALLOCATIONS = gql`
+  ${PARTICIPANT_PENDING_ALLOCATION_FRAGMENT}
+  query ListScoutCampaignPendingAllocations($campaignId: ID!, $unitCampaignId: ID, $page: PageInput) {
+    scoutCampaignPendingAllocations(campaignId: $campaignId, unitCampaignId: $unitCampaignId, page: $page) {
+      items {
+        ...ParticipantPendingAllocationFields
+      }
+      pageInfo {
+        endCursor
+        hasNextPage
+      }
+    }
+  }
+`;
+
 export const LIST_UNIT_CAMPAIGN_ORDER_LINES = gql`
   ${ADMIN_ORDER_LINE_FACT_FRAGMENT}
   query ListUnitCampaignOrderLines(

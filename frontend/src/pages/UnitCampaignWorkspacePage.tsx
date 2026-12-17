@@ -178,6 +178,9 @@ const CampaignReportsPanel: React.FC<{ unitId: string; unitCampaignId: string }>
           <Button component={Link} to={`${base}/we-owe`} data-testid="report-link-we-owe" sx={{ minHeight: 44 }}>
             We Owe
           </Button>
+          <Button component={Link} to={`${base}/sellers`} data-testid="report-link-sellers" sx={{ minHeight: 44 }}>
+            Unit sellers
+          </Button>
         </Stack>
         <Typography variant="body2" color="text.secondary" sx={{ mt: 1 }}>
           Each report reads every page of the campaign's records before it shows a figure, names its scope, filters,

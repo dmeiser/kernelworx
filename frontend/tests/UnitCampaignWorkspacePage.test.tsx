@@ -79,6 +79,10 @@ describe('UnitCampaignWorkspacePage', () => {
       'href',
       '/show-sell/units/UNIT#pack-3149/campaigns/UNITCAMP#pack-3149-fall/reports/we-owe',
     );
+    expect(screen.getByTestId('report-link-sellers')).toHaveAttribute(
+      'href',
+      '/show-sell/units/UNIT#pack-3149/campaigns/UNITCAMP#pack-3149-fall/reports/sellers',
+    );
   });
 
   it('shows the campaign, its status, and that its catalog cannot change', async () => {
