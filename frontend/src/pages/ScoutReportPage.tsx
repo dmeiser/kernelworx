@@ -26,7 +26,7 @@
  * one campaign with another's sale.
  */
 
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useParams } from 'react-router-dom';
 import { useApolloClient, useQuery } from '@apollo/client/react';
 import { Alert, Box, Button, LinearProgress, Stack, Typography } from '@mui/material';
@@ -85,14 +85,21 @@ const ScoutScopeGate: React.FC<{ unitCampaignId: string | null; profileId: strin
   const [awaitingPair, setAwaitingPair] = useState(false);
   const discovery = useScoutScopes(client, profiles, shares, awaitingPair);
   // Asking for the scope list again is a request, not a walk: the walk follows the answer.
-  // Reloading the report here as well would walk the very list this retry exists to widen,
-  // and throw that walk away when the wider answer lands. A failed refetch is already said
-  // out loud by the query's own error state, which is what discovery reads.
+  // A failed refetch is already said out loud by the query's own error state, which is what
+  // discovery reads.
+  //
+  // One pair at a time. Discovery reads both halves together, and a second pair opened while
+  // the first is still open would let the first answering declare the pair settled with the
+  // second still half-applied — which is the race this flag exists to keep out.
+  const pairsOpen = useRef(0);
   const retryScopes = () => {
+    if (pairsOpen.current > 0) return;
+    pairsOpen.current += 1;
     setAwaitingPair(true);
-    void Promise.all([profiles.refetch().catch(() => undefined), shares.refetch().catch(() => undefined)]).then(
-      () => setAwaitingPair(false),
-    );
+    void Promise.all([profiles.refetch().catch(() => undefined), shares.refetch().catch(() => undefined)]).then(() => {
+      pairsOpen.current -= 1;
+      if (pairsOpen.current === 0) setAwaitingPair(false);
+    });
   };
 
   // The first load waits for both identity reads. A retry does not blank the screen: the
@@ -102,10 +109,13 @@ const ScoutScopeGate: React.FC<{ unitCampaignId: string | null; profileId: strin
   if ('failure' in discovery)
     return (
       <Stack spacing={2}>
-        <ErrorAlert
-          message={`The scopes this account can report on could not be read. ${discovery.failure}`}
-        />
-        <Button onClick={retryScopes} sx={{ alignSelf: 'flex-start', minHeight: 44 }} data-testid="scout-scopes-retry">
+        <ErrorAlert message={`The scopes this account can report on could not be read. ${discovery.failure}`} />
+        <Button
+          onClick={retryScopes}
+          disabled={awaitingPair}
+          sx={{ alignSelf: 'flex-start', minHeight: 44 }}
+          data-testid="scout-scopes-retry"
+        >
           Read the Scout scopes again
         </Button>
       </Stack>
@@ -117,6 +127,7 @@ const ScoutScopeGate: React.FC<{ unitCampaignId: string | null; profileId: strin
       unitCampaignId={unitCampaignId}
       partialFailure={discovery.partialFailure}
       retryScopes={retryScopes}
+      retrying={awaitingPair}
     />
   );
 };
@@ -261,7 +272,8 @@ const ScopeDecision: React.FC<{
   unitCampaignId: string | null;
   partialFailure: string | null;
   retryScopes: () => void;
-}> = ({ scopes, profileId, unitCampaignId, partialFailure, retryScopes }) => {
+  retrying: boolean;
+}> = ({ scopes, profileId, unitCampaignId, partialFailure, retryScopes, retrying }) => {
   // An empty list beside a failed identity read never reaches this sentence: discovery
   // answers that case itself, because "the account holds no Scout profile" would state as
   // fact the very possibility the failure raised.
@@ -273,7 +285,13 @@ const ScopeDecision: React.FC<{
   const subjects = subjectsOf(scopes);
   if (profileId !== null && !subjects.includes(profileId))
     return (
-      <UnknownSubject profileId={profileId} scopes={scopes} partialFailure={partialFailure} onRetry={retryScopes} />
+      <UnknownSubject
+        profileId={profileId}
+        scopes={scopes}
+        partialFailure={partialFailure}
+        onRetry={retryScopes}
+        retrying={retrying}
+      />
     );
   const subject = chosenSubject(scopes, profileId);
   if (subject === null)
@@ -284,6 +302,7 @@ const ScopeDecision: React.FC<{
         unitCampaignId={unitCampaignId}
         partialFailure={partialFailure}
         onRetry={retryScopes}
+        retrying={retrying}
       />
     );
   return (
@@ -293,6 +312,7 @@ const ScopeDecision: React.FC<{
       scopes={scopes}
       partialFailure={partialFailure}
       retryScopes={retryScopes}
+      retrying={retrying}
     />
   );
 };
@@ -309,7 +329,8 @@ const UnknownSubject: React.FC<{
   scopes: readonly ScoutScope[];
   partialFailure: string | null;
   onRetry: () => void;
-}> = ({ profileId, scopes, partialFailure, onRetry }) => (
+  retrying: boolean;
+}> = ({ profileId, scopes, partialFailure, onRetry, retrying }) => (
   <Stack spacing={2}>
     {/* The reason first, in prose: "I cannot report on that Scout, and here is why" is a
         sentence the reader can act on, where a lone Alert icon is not. */}
@@ -321,7 +342,7 @@ const UnknownSubject: React.FC<{
       {heldScopesOf(scopes)}
       {'. Change the Scout in the link, or open the report from a page that already names one.'}
     </Typography>
-    <ScopePartialAlert failure={partialFailure} onRetry={onRetry} />
+    <ScopePartialAlert failure={partialFailure} onRetry={onRetry} retrying={retrying} />
   </Stack>
 );
 
@@ -343,9 +364,10 @@ const ScoutPicker: React.FC<{
   unitCampaignId: string | null;
   partialFailure: string | null;
   onRetry: () => void;
-}> = ({ scopes, subjects, unitCampaignId, partialFailure, onRetry }) => (
+  retrying: boolean;
+}> = ({ scopes, subjects, unitCampaignId, partialFailure, onRetry, retrying }) => (
   <Stack spacing={2} data-testid="scout-report-picker" sx={{ maxWidth: 620 }}>
-    <ScopePartialAlert failure={partialFailure} onRetry={onRetry} />
+    <ScopePartialAlert failure={partialFailure} onRetry={onRetry} retrying={retrying} />
     {/* The picker is this screen's only heading when it shows: the report chrome, which
         carries the page's level-one heading, is not on screen. Level one keeps the
         document's heading order whole; the size stays the one this screen has. */}
@@ -384,26 +406,31 @@ function labelOf(scopes: readonly ScoutScope[], profileId: string): string {
 }
 
 /**
- * The one identity read that did not answer, said out loud above the report.
- *
- * The report is still true for the scopes that did answer; it is not a claim about the
- * rest. A warning rather than a refusal, because a Scout whose own profile came through
- * is entitled to their report — and a refusal would be its own kind of wrong answer.
- */
-/**
  * The caveat that a scope read did not answer, beside the one action that widens it.
  *
  * The action travels with the sentence: on the picker and on the refusal there is no
- * report control to press, and a warning the reader cannot act on is a dead end.
+ * report control to press, and a warning the reader cannot act on is a dead end. It is
+ * disabled while a pair of reads is already open rather than queued behind it.
  */
-const ScopePartialAlert: React.FC<{ failure: string | null; onRetry: () => void }> = ({ failure, onRetry }) =>
+const ScopePartialAlert: React.FC<{ failure: string | null; onRetry: () => void; retrying: boolean }> = ({
+  failure,
+  onRetry,
+  retrying,
+}) =>
   failure === null ? null : (
     <Alert
       severity="warning"
       sx={{ mb: 2 }}
       data-testid="scout-scopes-partial"
       action={
-        <Button size="small" color="inherit" onClick={onRetry} data-testid="scout-scopes-retry">
+        <Button
+          size="small"
+          color="inherit"
+          onClick={onRetry}
+          disabled={retrying}
+          sx={{ minHeight: 44 }}
+          data-testid="scout-scopes-retry"
+        >
           Read again
         </Button>
       }
@@ -419,7 +446,8 @@ const ScoutReportBody: React.FC<{
   scopes: readonly ScoutScope[];
   partialFailure: string | null;
   retryScopes: () => void;
-}> = ({ unitCampaignId, profileId, scopes, partialFailure, retryScopes }) => {
+  retrying: boolean;
+}> = ({ unitCampaignId, profileId, scopes, partialFailure, retryScopes, retrying }) => {
   const client = useApolloClient();
   const own = useMemo(() => scopes.filter((scope) => scope.profileId === profileId), [scopes, profileId]);
   const reads = useMemo(() => readsFor(own, unitCampaignId), [own, unitCampaignId]);
@@ -474,17 +502,23 @@ const ScoutReportBody: React.FC<{
   // on that answer. Walking the old list as well would read a whole report the answer then
   // discards, and a list that answers the same says so in the caveat it keeps.
   const retryReport = () => {
-    if (partialFailure === null) {
-      screen.reload();
-      return;
-    }
+    // The identity reads belong to every retry: the report is only ever as wide as the scope
+    // list, so a Scout shared or a campaign opened since this screen mounted stays invisible
+    // until they are asked again.
     retryScopes();
+    // What is re-walked depends on what is on screen. A report that answered is a live one:
+    // reloading it now would read the scope list this retry is replacing and throw that walk
+    // away when the wider answer lands, so the answer re-keys the walk instead. A failure or
+    // a cancel has nothing to preserve — and the scopes may answer the same short list this
+    // retry produced, which would leave "Load the report again" offering an action that does
+    // nothing at all.
+    if (screen.state.phase === 'failed' || screen.state.phase === 'cancelled') screen.reload();
   };
 
   const report = screen.state.report;
   return (
     <>
-      <ScopePartialAlert failure={partialFailure} onRetry={retryScopes} />
+      <ScopePartialAlert failure={partialFailure} onRetry={retryScopes} retrying={retrying} />
       <ReportScreenView<ScoutReportResult>
         title="Scout report"
         subtitle={`One Scout: ${profileId} — ${unitCampaignId === null ? 'every Scout Campaign this account can report on' : unitCampaignId}`}

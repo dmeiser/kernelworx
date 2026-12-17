@@ -171,15 +171,19 @@ export const ReportAccessGate: React.FC<{
 }> = ({ unitCampaignId, unitId, children }) => {
   const query = useQuery<GqlGetUnitCampaignQuery>(GET_UNIT_CAMPAIGN, { variables: { unitCampaignId } });
   // `data: undefined` is a read that has not answered (or lost its answer to a failed
-  // revalidation); `data.unitCampaign: null` is that read answering "no such campaign",
-  // which stays a refusal whatever was held before it.
+  // revalidation); `data.unitCampaign: null` is that read answering "no such campaign".
   const answered = query.data === undefined ? undefined : query.data.unitCampaign;
-  const held = useHeldAnswer(answered, unitCampaignId);
+  // The campaign guard refuses as a GraphQL error (`NOT_FOUND` and friends), not as a null
+  // field, so a refusal can arrive on either half of the answer — and both have to be kept.
+  const refusedByGuard = query.error !== undefined && isGuardRefusal(query.error);
+  const held = useHeldAnswer(answered, refusedByGuard, unitCampaignId);
   // `undefined` and `null` are different answers, and `??` cannot tell them apart: a read
   // that has not answered may stand on what this gate already saw, but a read that answered
   // "no such campaign" may not — whatever later reads are loading or failing around it. The
-  // held record keeps that answer, so the refusal outlives the blip that followed it.
-  const refusalStands = answered === null || heldRefusal(held, unitCampaignId);
+  // held record keeps that answer, so the refusal outlives the blip that followed it. A held
+  // refusal is consulted only while the read itself has said nothing: an answer that names a
+  // campaign is that answer, not a memory of an earlier refusal.
+  const refusalStands = answered === null || (answered === undefined && heldRefusal(held, unitCampaignId));
   const campaign = answeredCampaignOf(answered, held, unitCampaignId, query.loading, query.error !== undefined);
   const gate = gateOf(campaign, query.loading, query.error, refusalStands, unitId);
   return (
@@ -207,19 +211,25 @@ function answeredCampaignOf(
 
 /** The campaign the held answer named, and only for the route that answer belongs to. */
 function heldCampaign(held: HeldAnswer | null, unitCampaignId: string): GqlUnitCampaignAdmin | null {
-  return held !== null && held.unitCampaignId === unitCampaignId ? held.campaign : null;
+  return held !== null && held.routeId === unitCampaignId ? held.campaign : null;
 }
 
 /** True when the held answer for this route was a refusal rather than a campaign. */
 function heldRefusal(held: HeldAnswer | null, unitCampaignId: string): boolean {
-  return held !== null && held.unitCampaignId === unitCampaignId && held.campaign === null;
+  return held !== null && held.routeId === unitCampaignId && held.campaign === null;
 }
 
-/** The last answer this route's read gave: a campaign, or the refusal. */
-type HeldAnswer = { unitCampaignId: string; campaign: GqlUnitCampaignAdmin | null };
+/**
+ * The last answer this route's read gave: a campaign, or the refusal.
+ *
+ * A campaign answers under its own id; a refusal — which carries no campaign to name —
+ * answers under the route it was asked for. That is what keeps an answer arriving during a
+ * route transition from being stamped onto the route that follows it.
+ */
+type HeldAnswer = { routeId: string; campaign: GqlUnitCampaignAdmin | null };
 
 /**
- * The campaign this gate last saw.
+ * The last answer this route's read gave, kept across the reads that follow it.
  *
  * Apollo does not keep the data for a revalidation that failed: the observable answers
  * `data: undefined` beside the error, so a screen reading only `query.data` loses the
@@ -228,20 +238,25 @@ type HeldAnswer = { unitCampaignId: string; campaign: GqlUnitCampaignAdmin | nul
  * working in — their filters, their walk in flight, the figures they were reading — and
  * says "could not be loaded" instead. The gate keeps the answer it already had; the
  * campaign's own id, not the route parameter, says which route it belongs to, so a
- * transition to a different campaign never carries the previous one's scope. A refusal
- * from the campaign guard still replaces the report: that is a grant withdrawn, not the
- * network blipping.
+ * transition to a different campaign never carries the previous one's scope.
  */
 function useHeldAnswer(
   answered: GqlUnitCampaignAdmin | null | undefined,
+  refusedByGuard: boolean,
   unitCampaignId: string,
 ): HeldAnswer | null {
   const [held, setHeld] = useState<HeldAnswer | null>(null);
   useEffect(() => {
     // `undefined` is not an answer — it is the read losing its answer to a failed
-    // revalidation — so it neither replaces nor clears what this route last answered.
-    if (answered === undefined) return;
-    setHeld({ unitCampaignId, campaign: answered });
-  }, [answered, unitCampaignId]);
+    // revalidation — so it neither replaces nor clears what this route last answered. One
+    // shape of it does answer, though: the campaign guard's refusal arrives as a GraphQL
+    // error with no data beside it, and a refusal that is not recorded here leaves the
+    // campaign held before it standing, which is a withdrawn grant walking back in.
+    if (answered === undefined) {
+      if (refusedByGuard) setHeld({ routeId: unitCampaignId, campaign: null });
+      return;
+    }
+    setHeld({ routeId: answered === null ? unitCampaignId : answered.unitCampaignId, campaign: answered });
+  }, [answered, refusedByGuard, unitCampaignId]);
   return held;
 }

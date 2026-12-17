@@ -271,6 +271,20 @@ function oneScout(
 }
 
 /**
+ * Every attempt a walk makes at the order-line read, failing.
+ *
+ * A page is tried more than once before the walk gives up, so a report that is to be seen
+ * failing needs the whole ladder to fail — one blip is weather the walk waits out.
+ */
+function linesFailures(campaignId: string, unitCampaignId: string | null) {
+  const request = {
+    query: LIST_SCOUT_CAMPAIGN_ORDER_LINES,
+    variables: { campaignId, unitCampaignId, productId: undefined, fulfilled: undefined, page: PAGE },
+  };
+  return [1, 2, 3].map(() => ({ request, error: new Error('the network went away') }));
+}
+
+/**
  * Render the screen, optionally recording every operation the link sees.
  *
  * The recorder is how a test says a read never happened: an unmounted screen has no
@@ -1000,6 +1014,74 @@ describe('ScoutReportPage', () => {
     expect(asked(operations, 'query ListMyProfiles')).toBe(2);
     expect(screen.getByTestId('scout-scopes-partial')).toBeInTheDocument();
     expect(screen.getByTestId('scouts-table')).toBeInTheDocument();
+  }, 60000);
+
+  it('starts the walk again when a failed report is asked for, even when the scopes answer the same', async () => {
+    // "Load the report again" has to be an action, not a sentence. With a caveat up top the
+    // retry asks the identity reads, and the half that failed may well fail again: the scope
+    // picture answers exactly as short, the walk's question is unchanged, and a report that
+    // already failed would sit there unfetched behind a button that does nothing.
+    const operations: RecordedOperation[] = [];
+    renderAt(ALL_SCOPES_URL, [
+      myProfiles([{ profileId: PROFILE, name: 'Ana Scout' }]),
+      { request: { query: LIST_MY_SHARES }, error: new Error('The share list is not answering.') },
+      profileCampaigns(PROFILE, [{ campaignId: CAMPAIGN, name: 'Camp Shop' }]),
+      ...linesFailures(CAMPAIGN, null),
+      // The retry's identity pair: the same short list, the same failed half.
+      myProfiles([{ profileId: PROFILE, name: 'Ana Scout' }]),
+      { request: { query: LIST_MY_SHARES }, error: new Error('The share list is not answering.') },
+      profileCampaigns(PROFILE, [{ campaignId: CAMPAIGN, name: 'Camp Shop' }]),
+      // The report, walked again over the scopes it was already given.
+      ...scopeReads(CAMPAIGN, null, { lines: [line()], credits: [], pending: [] }),
+      custodyRead(PROFILE, UC_ONE, []),
+    ], operations);
+
+    const waiting = await screen.findByText(/the network went away/);
+    expect(within(screen.getByTestId('report-waiting')).getByText(waiting.textContent as string)).toBeInTheDocument();
+    const retry = screen.getByTestId('report-retry');
+    expect(screen.getByTestId('scout-scopes-partial')).toBeInTheDocument();
+    await userEvent.click(retry);
+
+    expect(await screen.findByTestId('scouts-table')).toBeInTheDocument();
+    // Three attempts the failed walk made and one the restarted walk needed: the report the
+    // reader was offered again was read, not remembered.
+    expect(asked(operations, 'query ListScoutCampaignOrderLines')).toBe(4);
+    // The scopes were part of that retry too, and the caveat stays said while it is true.
+    expect(asked(operations, 'query ListMyShares')).toBe(2);
+    expect(screen.getByTestId('scout-scopes-partial')).toBeInTheDocument();
+  }, 60000);
+
+  it('asks one pair of identity reads however often the scopes are tried again', async () => {
+    // Discovery reads both halves together, so two pairs open at once is how a half-updated
+    // list gets answered: the first pair finishing declares the pair settled while the second
+    // is still applying. One pair at a time, and the action says so while it is open.
+    const operations: RecordedOperation[] = [];
+    renderAt(ALL_SCOPES_URL, [
+      myProfiles([{ profileId: PROFILE, name: 'Ana Scout' }]),
+      { request: { query: LIST_MY_SHARES }, error: new Error('The share list is not answering.') },
+      profileCampaigns(PROFILE, [{ campaignId: CAMPAIGN, name: 'Camp Shop' }]),
+      ...scopeReads(CAMPAIGN, null, { lines: [line()], credits: [], pending: [] }),
+      custodyRead(PROFILE, UC_ONE, []),
+      // The pair, held open by the share list's delay.
+      myProfiles([{ profileId: PROFILE, name: 'Ana Scout' }]),
+      { ...myShares([]), delay: 700 },
+      profileCampaigns(PROFILE, [{ campaignId: CAMPAIGN, name: 'Camp Shop' }]),
+      ...scopeReads(CAMPAIGN, null, { lines: [line()], credits: [], pending: [] }),
+      custodyRead(PROFILE, UC_ONE, []),
+    ], operations);
+
+    await screen.findByTestId('scouts-table');
+    const alert = screen.getByTestId('scout-scopes-partial');
+    await userEvent.click(within(alert).getByTestId('scout-scopes-retry'));
+    await waitFor(() => expect(asked(operations, 'query ListMyShares')).toBe(2));
+    expect(within(alert).getByTestId('scout-scopes-retry')).toBeDisabled();
+
+    // The report's own Refresh takes the same route through the same guard: asking again
+    // while a pair is open asks for nothing.
+    await userEvent.click(screen.getByTestId('report-refresh'));
+    await new Promise((resolve) => setTimeout(resolve, 150));
+    expect(asked(operations, 'query ListMyShares')).toBe(2);
+    expect(asked(operations, 'query ListMyProfiles')).toBe(2);
   }, 60000);
 
   it('offers the way to re-ask the scopes on the picker, and uses it', async () => {

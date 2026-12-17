@@ -39,7 +39,9 @@ const notFound: { request: { query: unknown; variables: Record<string, string> }
 
 /** An Error carrying the GraphQL errors Apollo v3 shaped; v4's `CombinedGraphQLErrors` carries `.errors`. */
 function graphqlError(code: string, message: string): unknown {
-  const error = new Error(message) as Error & { graphQLErrors: Array<{ message: string; extensions: { code: string } }> };
+  const error = new Error(message) as Error & {
+    graphQLErrors: Array<{ message: string; extensions: { code: string } }>;
+  };
   error.graphQLErrors = [{ message, extensions: { code } }];
   return error;
 }
@@ -133,6 +135,69 @@ describe('ReportAccessGate', () => {
     expect(screen.queryByTestId('gate-child')).toBeNull();
   });
 
+  it('keeps refusing a campaign the guard refused as an error, when a later read fails on the wire', async () => {
+    // The refusal this guard actually makes is a GraphQL error with no data beside it, not a
+    // null field. A gate that records only `query.data` as the answer of record therefore
+    // holds the campaign read before the refusal, and the next revalidation — which fails on
+    // the wire and answers nothing — restores it. That is a withdrawn grant walking back in
+    // through a network blip, with the cached report underneath it.
+    const client = new ApolloClient({
+      link: new MockLink([read(campaignData()), notFound, transportFailure] as never),
+      cache: new InMemoryCache(),
+      defaultOptions: apolloClient.defaultOptions,
+    });
+    render(
+      <ApolloProvider client={client}>
+        <ReportAccessGate unitCampaignId={CAMPAIGN_ID} unitId={UNIT_ID}>
+          {(campaign) => <div data-testid="gate-child">Report on {campaign.campaignName}</div>}
+        </ReportAccessGate>
+      </ApolloProvider>,
+    );
+
+    expect(await screen.findByTestId('gate-child')).toHaveTextContent('Report on');
+    await act(async () => {
+      await client.reFetchObservableQueries(true);
+    });
+
+    expect(await screen.findByText(REFUSAL)).toBeInTheDocument();
+    expect(screen.queryByTestId('gate-child')).toBeNull();
+
+    await act(async () => {
+      // The blip after the refusal. It says nothing about who may read this campaign, so the
+      // gate stands on the answer it has — which is the refusal, not the campaign before it.
+      await client.reFetchObservableQueries(true);
+    });
+
+    await waitFor(() => expect(screen.getByText(REFUSAL)).toBeInTheDocument());
+    expect(screen.queryByTestId('gate-child')).toBeNull();
+  }, 60000);
+
+  it('renders an answer that names a campaign beside an error, rather than an older refusal', async () => {
+    // The other direction of the same calculation: a read that came back with a campaign and
+    // an error beside it (a partial answer) is that campaign. A refusal remembered from an
+    // earlier read must not outvote an answer that is standing in front of it.
+    const client = new ApolloClient({
+      link: new MockLink([read({ unitCampaign: null }), read(campaignData()), resolverBlip] as never),
+      cache: new InMemoryCache(),
+      defaultOptions: apolloClient.defaultOptions,
+    });
+    render(
+      <ApolloProvider client={client}>
+        <ReportAccessGate unitCampaignId={CAMPAIGN_ID} unitId={UNIT_ID}>
+          {(campaign) => <div data-testid="gate-child">Report on {campaign.campaignName}</div>}
+        </ReportAccessGate>
+      </ApolloProvider>,
+    );
+
+    expect(await screen.findByText(REFUSAL)).toBeInTheDocument();
+    await act(async () => {
+      await client.reFetchObservableQueries(true);
+    });
+
+    // The campaign came back: the grant is there again, and the earlier refusal is history.
+    expect(await screen.findByTestId('gate-child')).toHaveTextContent('Report on');
+  }, 60000);
+
   it('keeps refusing a campaign that answered it is not there, while a later read is open', async () => {
     // `data: undefined` and `data.unitCampaign: null` are different answers, and the gate
     // may stand on what it held only for the first of them: a read that answered "no such
@@ -144,7 +209,7 @@ describe('ReportAccessGate', () => {
         read({ unitCampaign: null }),
         // And then the wire blips over that cached refusal: the gate holds nothing but a
         // "not there" answer, so a held campaign must not return on the strength of the
-        // read that was held before it.      
+        // read that was held before it.
       ] as never),
       cache: new InMemoryCache(),
       defaultOptions: apolloClient.defaultOptions,
@@ -241,7 +306,10 @@ describe('ReportAccessGate', () => {
     const client = new ApolloClient({
       link: new MockLink([
         read(campaignData()),
-        { request: { query: GET_UNIT_CAMPAIGN, variables: { unitCampaignId: otherId } }, error: new TypeError('Failed to fetch') },
+        {
+          request: { query: GET_UNIT_CAMPAIGN, variables: { unitCampaignId: otherId } },
+          error: new TypeError('Failed to fetch'),
+        },
       ] as never),
       cache: new InMemoryCache(),
       defaultOptions: apolloClient.defaultOptions,
@@ -316,7 +384,10 @@ describe('ReportAccessGate', () => {
     // The pages take `unitId` from the same URL and build a figure basis and back links
     // from it, so a campaign reached under the wrong Unit would report campaign A's
     // numbers with Unit B's lead figure — a wrong figure, not a wrong link.
-    renderGate([read({ unitCampaign: campaignFixture({ unitCampaignId: CAMPAIGN_ID, unitId: 'UNIT-9999' }) })], UNIT_ID);
+    renderGate(
+      [read({ unitCampaign: campaignFixture({ unitCampaignId: CAMPAIGN_ID, unitId: 'UNIT-9999' }) })],
+      UNIT_ID,
+    );
 
     expect(await screen.findByText(/not part of that Unit/)).toBeInTheDocument();
     expect(screen.queryByTestId('gate-child')).toBeNull();
