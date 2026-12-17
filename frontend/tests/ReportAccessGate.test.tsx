@@ -172,6 +172,107 @@ describe('ReportAccessGate', () => {
     expect(screen.queryByTestId('gate-child')).toBeNull();
   }, 60000);
 
+  it('answers neither the campaign nor the refusal of a route the reader has left', async () => {
+    // On the render that changes the route, the query still answers with the campaign — or
+    // the guard's refusal — of the route before it, and neither is a verdict about the route
+    // the reader just asked for. The gate is mounted per campaign so that result cannot be
+    // spoken here: a new route says nothing until its own read has.
+    const other = 'UNITCAMP-winter';
+    const client = new ApolloClient({
+      link: new MockLink([
+        read(campaignData()),
+        notFound,
+        {
+          request: { query: GET_UNIT_CAMPAIGN, variables: { unitCampaignId: other } },
+          result: { data: { unitCampaign: campaignFixture({ unitCampaignId: other, unitId: UNIT_ID }) } },
+          delay: 4000,
+        },
+      ] as never),
+      cache: new InMemoryCache(),
+      defaultOptions: apolloClient.defaultOptions,
+    });
+    const view = (campaignId: string) => (
+      <ApolloProvider client={client}>
+        <ReportAccessGate unitCampaignId={campaignId} unitId={UNIT_ID}>
+          {(campaign) => <div data-testid="gate-child">Report on {campaign.campaignName}</div>}
+        </ReportAccessGate>
+      </ApolloProvider>
+    );
+    const { rerender } = render(view(CAMPAIGN_ID));
+
+    expect(await screen.findByTestId('gate-child')).toHaveTextContent('Report on');
+    await act(async () => {
+      await client.reFetchObservableQueries(true);
+    });
+    expect(await screen.findByText(REFUSAL)).toBeInTheDocument();
+
+    rerender(view(other));
+
+    // The route transition is not an answer: neither the report the reader left nor the
+    // refusal beside it is this route's, and the gate says nothing until its read does.
+    await new Promise((resolve) => setTimeout(resolve, 200));
+    expect(screen.queryByTestId('gate-child')).toBeNull();
+    expect(screen.queryByText(REFUSAL)).toBeNull();
+  }, 60000);
+
+  it('speaks from a warm cache on a fresh mount, and keeps that answer when its first read fails', async () => {
+    // Another component has already read this campaign: the cache holds it, and the mount's
+    // own `cache-and-network` read starts from there. A gate that answers nothing while that
+    // read is open spins over data the app already has — and loses it outright when the read
+    // fails on the wire, which is the very thing the held answer exists to prevent.
+    const client = new ApolloClient({
+      link: new MockLink([read(campaignData()), { ...transportFailure, delay: 400 }] as never),
+      cache: new InMemoryCache(),
+      defaultOptions: apolloClient.defaultOptions,
+    });
+    await client.query({ query: GET_UNIT_CAMPAIGN, variables: { unitCampaignId: CAMPAIGN_ID } });
+
+    render(
+      <ApolloProvider client={client}>
+        <ReportAccessGate unitCampaignId={CAMPAIGN_ID} unitId={UNIT_ID}>
+          {(campaign) => <div data-testid="gate-child">Report on {campaign.campaignName}</div>}
+        </ReportAccessGate>
+      </ApolloProvider>,
+    );
+
+    expect(screen.getByTestId('gate-child')).toHaveTextContent('Report on');
+    await act(async () => {
+      // The mount's read settles: a wire failure, and nothing beside it.
+      await new Promise((resolve) => setTimeout(resolve, 700));
+    });
+
+    expect(screen.getByTestId('gate-child')).toHaveTextContent('Report on');
+    expect(screen.queryByTestId('report-gate-failure')).toBeNull();
+  }, 60000);
+
+  it('speaks a cached refusal on a fresh mount instead of waiting for the wire', async () => {
+    // A cached "no such campaign" is an answer this route can give immediately, and a first
+    // read that fails says nothing to take it away.
+    const client = new ApolloClient({
+      link: new MockLink([read({ unitCampaign: null }), { ...resolverBlip, delay: 400 }] as never),
+      cache: new InMemoryCache(),
+      defaultOptions: apolloClient.defaultOptions,
+    });
+    await client.query({ query: GET_UNIT_CAMPAIGN, variables: { unitCampaignId: CAMPAIGN_ID } });
+
+    render(
+      <ApolloProvider client={client}>
+        <ReportAccessGate unitCampaignId={CAMPAIGN_ID} unitId={UNIT_ID}>
+          {(campaign) => <div data-testid="gate-child">Report on {campaign.campaignName}</div>}
+        </ReportAccessGate>
+      </ApolloProvider>,
+    );
+
+    expect(screen.getByText(REFUSAL)).toBeInTheDocument();
+    expect(screen.queryByTestId('gate-child')).toBeNull();
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 700));
+    });
+
+    expect(screen.getByText(REFUSAL)).toBeInTheDocument();
+    expect(screen.queryByTestId('report-gate-failure')).toBeNull();
+  }, 60000);
+
   it('keeps refusing a campaign the guard refused beside the campaign it refused', async () => {
     // `errorPolicy: 'all'` lets a result carry the answer and the guard's refusal together,
     // which is the shape the cache-and-network read produces when the server refuses a

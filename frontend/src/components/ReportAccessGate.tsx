@@ -22,7 +22,7 @@
  * accounts the resolver would have let through.
  */
 
-import React, { useEffect, useRef, useState, type ReactNode } from 'react';
+import React, { useEffect, useState, type ReactNode } from 'react';
 import { useQuery } from '@apollo/client/react';
 import { Button, Stack } from '@mui/material';
 import { GET_UNIT_CAMPAIGN } from '../lib/graphql';
@@ -168,6 +168,20 @@ export const ReportAccessGate: React.FC<{
   unitId?: string;
   /** Rendered only once the API answered with a campaign this caller may read. */
   children: (campaign: GqlUnitCampaignAdmin) => ReactNode;
+}> = (props) => <RouteGate key={props.unitCampaignId} {...props} />;
+
+/**
+ * The gate for one campaign route — mounted per route, by the key above.
+ *
+ * Ownership is settled by remounting rather than by inspecting the result, because the
+ * result cannot say who it belongs to: on the render that changes the route, `useQuery`
+ * still answers with the campaign — or the refusal — of the route the reader has just left,
+ * and speaking that under the new route is what this key prevents.
+ */
+const RouteGate: React.FC<{
+  unitCampaignId: string;
+  unitId?: string;
+  children: (campaign: GqlUnitCampaignAdmin) => ReactNode;
 }> = ({ unitCampaignId, unitId, children }) => {
   const query = useQuery<GqlGetUnitCampaignQuery>(GET_UNIT_CAMPAIGN, { variables: { unitCampaignId } });
   // `data: undefined` is a read that has not answered (or lost its answer to a failed
@@ -176,16 +190,9 @@ export const ReportAccessGate: React.FC<{
   // The campaign guard refuses as a GraphQL error (`NOT_FOUND` and friends), not as a null
   // field, so a refusal can arrive on either half of the answer — and both have to be kept.
   const refusedByGuard = query.error !== undefined && isGuardRefusal(query.error);
-  const held = useHeldAnswer(answered, refusedByGuard, query.loading, unitCampaignId);
-  // `undefined` and `null` are different answers, and `??` cannot tell them apart: a read
-  // that has not answered may stand on what this gate already saw, but a read that answered
-  // "no such campaign" may not — whatever later reads are loading or failing around it. The
-  // held record keeps that answer, so a refusal outlives the revalidation that starts from
-  // cache and the wire failure that follows it; and a read that settles with a campaign in
-  // hand outranks any refusal remembered before it.
-  const refusalStands = refusalStandsFor(answered, held, unitCampaignId, query.loading);
-  const campaign = currentCampaignOf(answered, held, unitCampaignId, query.loading);
-  const gate = gateOf(campaign, query.loading, query.error, refusalStands, unitId);
+  const held = useHeldAnswer(answered, refusedByGuard, query.loading);
+  const answer = answerOfTheMoment(answered, held, query.loading);
+  const gate = gateOfAnswer(answer, refusedByGuard, query.loading, query.error, unitId);
   return (
     <GateView gate={gate} onRetry={() => void query.refetch()}>
       {children}
@@ -194,57 +201,51 @@ export const ReportAccessGate: React.FC<{
 };
 
 /**
- * What the gate renders with: the settled read's own answer, or the answer this route
- * already learned when the read has none to give. A read still open answers nothing — its
- * data is the cache copy under `cache-and-network` — and a read that failed with nothing
- * beside it says nothing either.
+ * The gate this answer puts on screen.
+ *
+ * The guard's refusal outranks every half of the result it arrives with, and a settled
+ * `unitCampaign: null` is that same verdict in the other shape: neither leaves a campaign to
+ * render, whatever a later read is loading or failing around it.
  */
-function currentCampaignOf(
-  answered: GqlUnitCampaignAdmin | null | undefined,
-  held: HeldAnswer | null,
-  unitCampaignId: string,
+function gateOfAnswer(
+  answer: GqlUnitCampaignAdmin | null | undefined,
+  refusedByGuard: boolean,
   loading: boolean,
-): GqlUnitCampaignAdmin | null {
-  if (!loading && answered !== undefined) return answered;
-  return heldCampaign(held, unitCampaignId);
+  error: Error | undefined,
+  unitId: string | undefined,
+): Gate {
+  const refusalStands = refusedByGuard || answer === null;
+  return gateOf(refusalStands ? null : (answer ?? null), loading, error, refusalStands, unitId);
 }
 
 /**
- * Whether a refusal is what this route is answering.
+ * The answer this gate speaks with.
  *
- * A settled read that named a campaign answers that campaign: a refusal learned earlier is
- * history, not a verdict still in force. Anything else — a read still open, one that failed
- * and lost its data — stands on the answer of record, which is how a refusal outlives both
- * the revalidation that starts from cache and the wire failure that follows it.
+ * A read that has settled and answered speaks for itself — a campaign it names outranks any
+ * refusal remembered from before it. While a read is open, the answer of record speaks: its
+ * data is the cache copy under `cache-and-network`, and letting that copy speak is how a
+ * withdrawn campaign walks back in. And on a mount whose cache is already warm, nothing is
+ * held yet, so the cached answer the read started from is what this route knows — throwing
+ * it away would show a spinner over data the app already has, and lose it to a first read
+ * that fails on the wire.
  */
-function refusalStandsFor(
+function answerOfTheMoment(
   answered: GqlUnitCampaignAdmin | null | undefined,
   held: HeldAnswer | null,
-  unitCampaignId: string,
   loading: boolean,
-): boolean {
-  if (!loading && answered !== undefined) return answered === null;
-  return heldRefusal(held, unitCampaignId);
-}
-
-/** The campaign the held answer named, and only for the route that answer belongs to. */
-function heldCampaign(held: HeldAnswer | null, unitCampaignId: string): GqlUnitCampaignAdmin | null {
-  return held !== null && held.routeId === unitCampaignId ? held.campaign : null;
-}
-
-/** True when the held answer for this route was a refusal rather than a campaign. */
-function heldRefusal(held: HeldAnswer | null, unitCampaignId: string): boolean {
-  return held !== null && held.routeId === unitCampaignId && held.campaign === null;
+): GqlUnitCampaignAdmin | null | undefined {
+  if (!loading && answered !== undefined) return answered;
+  if (held !== null) return held.campaign;
+  return answered;
 }
 
 /**
  * The last answer this route's read gave: a campaign, or the refusal.
  *
- * A campaign answers under its own id; a refusal — which carries no campaign to name —
- * answers under the route it was asked for. That is what keeps an answer arriving during a
- * route transition from being stamped onto the route that follows it.
+ * Which route the answer belongs to is the mount's business — the gate is keyed by its
+ * campaign, so the record cannot outlive the route that learned it.
  */
-type HeldAnswer = { routeId: string; campaign: GqlUnitCampaignAdmin | null };
+type HeldAnswer = { campaign: GqlUnitCampaignAdmin | null };
 
 /**
  * The last answer this route's read gave, kept across the reads that follow it.
@@ -254,53 +255,40 @@ type HeldAnswer = { routeId: string; campaign: GqlUnitCampaignAdmin | null };
  * campaign it rendered. That is the moment a background refresh (another component's
  * `refetchQueries`, a window regaining focus) silently drops a report the reader is
  * working in — their filters, their walk in flight, the figures they were reading — and
- * says "could not be loaded" instead. The gate keeps the answer it already had; the
- * campaign's own id, not the route parameter, says which route it belongs to, so a
- * transition to a different campaign never carries the previous one's scope.
+ * says "could not be loaded" instead. The gate keeps the answer it already had.
  */
 function useHeldAnswer(
   answered: GqlUnitCampaignAdmin | null | undefined,
   refusedByGuard: boolean,
   loading: boolean,
-  unitCampaignId: string,
 ): HeldAnswer | null {
   const [held, setHeld] = useState<HeldAnswer | null>(null);
-  const route = useRef(unitCampaignId);
   useEffect(() => {
-    // On the render that changed the route, the result on screen still belongs to the
-    // variables before it — its error names the campaign the reader has just left. Nothing
-    // produced by that render is an answer for the route that follows.
-    if (route.current !== unitCampaignId) {
-      route.current = unitCampaignId;
-      return;
-    }
-    // The guard's refusal is the answer whichever half of the result carries it. With
-    // `errorPolicy: 'all'` the cached campaign sits beside that error, and writing the
-    // campaign into the record there is what lets the next wire failure restore a report
-    // the caller has just been refused.
-    const next = nextHeldAnswer(answered, refusedByGuard, loading, unitCampaignId);
-    if (next !== null) setHeld(next);
-  }, [answered, refusedByGuard, loading, unitCampaignId]);
+    // The updater form, because `held` cannot be a dependency: a record written from a
+    // settled answer would otherwise re-run this effect and write it again forever.
+    setHeld((current) => nextHeldAnswer(answered, refusedByGuard, loading, current));
+  }, [answered, refusedByGuard, loading]);
   return held;
 }
 
 /**
- * What the answer of record becomes after this result, or `null` when it changes nothing.
+ * What the answer of record becomes after this result.
  *
- * The guard's refusal is the answer whichever half of the result carries it. With
+ * The guard's refusal is the answer whichever half of the result carries it: with
  * `errorPolicy: 'all'` the cached campaign sits beside that error, and writing the campaign
  * into the record there is what lets the next wire failure restore a report the caller has
- * just been refused. A read still open answers nothing either: its data is the cache copy,
- * and a cached campaign would overwrite the refusal this route already learned while the
- * network confirms it.
+ * just been refused. A read still open carries the cache copy — which may not replace an
+ * answer already held, but is worth recording when nothing is held yet, because it is what
+ * this route already knows.
  */
 function nextHeldAnswer(
   answered: GqlUnitCampaignAdmin | null | undefined,
   refusedByGuard: boolean,
   loading: boolean,
-  unitCampaignId: string,
+  current: HeldAnswer | null,
 ): HeldAnswer | null {
-  if (refusedByGuard) return { routeId: unitCampaignId, campaign: null };
-  if (loading || answered === undefined) return null;
-  return { routeId: answered === null ? unitCampaignId : answered.unitCampaignId, campaign: answered };
+  if (refusedByGuard) return { campaign: null };
+  if (answered === undefined) return current;
+  if (loading && current !== null) return current;
+  return { campaign: answered };
 }
