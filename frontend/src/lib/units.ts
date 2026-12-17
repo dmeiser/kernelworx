@@ -279,7 +279,7 @@ export function joinableProfiles<T extends { profileId: string }>(
 interface ShareWithPermissions {
   permissions?: readonly string[] | null;
 }
-import type { ApolloClient, DocumentNode } from '@apollo/client';
+import type { ApolloClient, DocumentNode, FetchPolicy } from '@apollo/client';
 
 /**
  * One page of a Show & Sell connection, in the shape every Show & Sell list query
@@ -295,6 +295,14 @@ interface ConnectionRead {
   field: string;
   limit: number;
   variables?: Record<string, unknown>;
+  /**
+   * The fetch policy for the continuation pages, defaulting to `network-only`.
+   *
+   * A screen that treats its rows as a claim about the current records — the reporting
+   * screens, which must leave nothing of their scenario in the shared store (§7.5.6) —
+   * asks for `no-cache`; every other caller keeps the default.
+   */
+  fetchPolicy?: FetchPolicy;
 }
 
 /** One page of a connection, read by cursor; a GraphQL error is thrown, not swallowed. */
@@ -306,7 +314,7 @@ async function readConnectionPage<T>(
   const { data, error } = await client.query<Record<string, Partial<ConnectionPage<T>> | undefined>>({
     query: read.query,
     variables: { ...(read.variables ?? {}), page: { limit: read.limit, cursor } },
-    fetchPolicy: 'network-only',
+    fetchPolicy: read.fetchPolicy ?? 'network-only',
   });
   if (error) throw error;
   return data ? data[read.field] : undefined;

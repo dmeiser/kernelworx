@@ -578,22 +578,82 @@ describe('the session leaves nothing behind (§7.5.6)', () => {
     expect(screen.getByTestId('report-ready')).toHaveTextContent('Data checked. Choose a format.');
   });
 
-  it('the rows a report walked never enter the shared cache', async () => {
+  it('a report session leaves no scenario data in the shared store, and the other lane’s row is untouched', async () => {
     const client = scriptedClient({ signals: [] });
-    client.cache.writeQuery({
-      query: CANARY_QUERY,
-      data: { canaryLane: { __typename: 'LaneCanary', id: 'LANE#other-lane', label: 'another lane owns this row' } },
-    });
+    const canary = { canaryLane: { __typename: 'LaneCanary', id: 'LANE#other-lane', label: 'another lane owns this row' } };
+    client.cache.writeQuery({ query: CANARY_QUERY, data: canary });
+
+    // The whole session: gate and context reads, the walked connections, all three
+    // writers, and the QR read a print of a payment sheet would make — on one store.
     const view = renderReport(client);
     await screen.findByTestId('inventory-table');
     await waitFor(() => expect(screen.getByTestId('report-csv')).toBeEnabled());
     await userEvent.click(screen.getByTestId('report-csv'));
     await waitFor(() => expect(capturedFiles).toHaveLength(1));
+    await userEvent.click(screen.getByTestId('report-xlsx'));
+    await waitFor(() => expect(capturedFiles).toHaveLength(2));
+    await userEvent.click(screen.getByTestId('report-print'));
+    await waitFor(() => expect(screen.getByTestId('report-written')).toBeInTheDocument());
+    const qr = await apolloQrDownloadReader(client as never)(FIXTURE_SCOPE.unitId, 'PM#qr');
+    expect(qr?.downloadUrl).toBe('https://example.invalid/qr.png');
+
+    // The gate's own read is the one report read that runs through the cache — it has to,
+    // so it can speak a campaign or a refusal another component already loaded. It is
+    // removed when the report closes rather than never written.
+    const open = client.cache.extract() as Record<string, Record<string, unknown>>;
+    expect(Object.keys(open.ROOT_QUERY ?? {}).some((field) => field.startsWith('unitCampaign(')), 'the gate read wrote the campaign').toBe(true);
     view.unmount();
 
-    const snapshot = JSON.stringify(client.cache.extract());
-    for (const scenarioId of ['ORD#756', 'OWE#756', 'SSE#library-756', 'SALE-OWE#756']) {
-      expect(snapshot, `${scenarioId} stayed out of the cache`).not.toContain(scenarioId);
+    // Nothing the report read is left in the store: its root fields are only the canary's.
+    const store = client.cache.extract() as Record<string, Record<string, unknown>>;
+    const rootFields = Object.keys(store.ROOT_QUERY ?? {}).filter((field) => !field.startsWith('__'));
+    expect(rootFields, 'the store holds no report read at all').toEqual(['canaryLane']);
+
+    // And no piece of the scenario — campaign, Unit, roster/Scout, catalog/product, the
+    // walked rows, the join code, or the QR link — appears anywhere in it.
+    const snapshot = JSON.stringify(store);
+    for (const marker of [
+      CAMPAIGN_ID,
+      UNIT_ID,
+      'PROFILE-scout-756',
+      'PROD#cheese',
+      'CATALOG#popcorn-2026',
+      'ORD#756',
+      'OWE#756',
+      'SSE#library-756',
+      'JOIN1234CODE5678',
+      'Scout Of This Report',
+      'Rosa Buyer Fixture',
+      'example.invalid',
+    ]) {
+      expect(snapshot, `${marker} stayed out of the shared store`).not.toContain(marker);
+    }
+
+    // The unrelated lane's row survives, byte for byte.
+    expect(client.readQuery({ query: CANARY_QUERY })).toEqual(canary);
+    expect(snapshot).toContain('another lane owns this row');
+  });
+
+  it('every read a report screen owns is cache-free at its call site', async () => {
+    const files = [
+      'src/pages/InventoryReportPage.tsx',
+      'src/pages/WeOweReportPage.tsx',
+      'src/pages/ShowSellReportPage.tsx',
+      'src/pages/SellerReportPage.tsx',
+      'src/pages/ScoutReportPage.tsx',
+      'src/lib/reportLoader.ts',
+      'src/lib/reportScreen.ts',
+      'src/lib/scoutScopes.ts',
+      'src/lib/printQr.ts',
+    ];
+    for (const file of files) {
+      const source = await readFile(`${process.cwd()}/${file}`, 'utf8');
+      for (const [label, block] of callSites(source)) {
+        expect(block, `${file}: ${label} leaves its answer in the shared store`).toContain("fetchPolicy: 'no-cache'");
+      }
+      for (const [label, block] of callSites(source, ['useCompleteConnection('])) {
+        expect(block, `${file}: ${label} continues into the shared store`).toContain("fetchPolicy: 'no-cache'");
+      }
     }
   });
 
@@ -618,6 +678,21 @@ describe('the session leaves nothing behind (§7.5.6)', () => {
     expect(client.readQuery({ query: CANARY_QUERY })).toEqual(canary);
   });
 });
+
+/** Every call site of `patterns`, paired with the source up to the next one of its kind. */
+function callSites(source: string, patterns: readonly string[] = ['useQuery<', 'client.query<', 'client.query(']): [string, string][] {
+  const sites: { index: number; label: string }[] = [];
+  for (const pattern of patterns) {
+    for (let index = source.indexOf(pattern); index >= 0; index = source.indexOf(pattern, index + 1)) {
+      sites.push({ index, label: pattern });
+    }
+  }
+  sites.sort((left, right) => left.index - right.index);
+  return sites.map((site, position) => {
+    const next = sites[position + 1]?.index ?? site.index + 600;
+    return [site.label, source.slice(site.index, Math.max(next, site.index + 260))];
+  });
+}
 
 // ---------------------------------------------------------------------------
 // The cache canary of another lane, used by the two cleanup checks above.

@@ -16,7 +16,7 @@
 
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { useApolloClient } from '@apollo/client/react';
-import type { DocumentNode } from '@apollo/client';
+import type { DocumentNode, FetchPolicy } from '@apollo/client';
 import { drainConnection } from '../lib/units';
 
 export interface ConnectionQuery {
@@ -24,6 +24,8 @@ export interface ConnectionQuery {
   field: string;
   limit: number;
   variables?: Record<string, unknown>;
+  /** The policy the continuation pages are read with; see {@link ConnectionRead}. */
+  fetchPolicy?: FetchPolicy;
 }
 
 /** The connection shape as a generated query result carries it. */

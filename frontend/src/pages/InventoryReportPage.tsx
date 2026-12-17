@@ -204,19 +204,28 @@ function inventoryInput(
   };
 }
 
-/** The display names the report prints, read from the campaign's catalog and roster. */
+/**
+ * The display names the report prints, read from the campaign's catalog and roster.
+ *
+ * `no-cache` on both: the products and the roster rows a report prints by name are part of
+ * its scenario, and leaving them in the shared store after the screen closes is what the
+ * cleanup gate refuses (§7.5.6).
+ */
 function useCampaignNames(unitCampaignId: string, basis: 'PHYSICAL_STOCK' | 'AFTER_ASSIGNMENTS') {
   const catalogQuery = useQuery<GqlGetUnitCampaignCatalogQuery>(GET_UNIT_CAMPAIGN_CATALOG, {
     variables: { unitCampaignId },
+    fetchPolicy: 'no-cache',
   });
   const rosterQuery = useQuery<GqlListUnitCampaignRosterQuery>(LIST_UNIT_CAMPAIGN_ROSTER, {
     variables: { unitCampaignId, status: undefined, page: { limit: ROSTER_PAGE_SIZE } },
+    fetchPolicy: 'no-cache',
   });
   const roster = useCompleteConnection<GqlUnitCampaignMembership>(rosterQuery.data?.unitCampaignRoster, {
     query: LIST_UNIT_CAMPAIGN_ROSTER,
     field: 'unitCampaignRoster',
     limit: ROSTER_PAGE_SIZE,
     variables: { unitCampaignId, status: undefined },
+    fetchPolicy: 'no-cache',
   });
   const products = useMemo(() => catalogQuery.data?.unitCampaignCatalog?.products ?? [], [catalogQuery.data]);
   // The names are part of the report, not decoration beside it: the assembler puts
@@ -301,7 +310,7 @@ const UnitBasisGate: React.FC<{
   unitCampaignId: string;
   campaign: GqlUnitCampaignAdmin;
 }> = ({ unitId, unitCampaignId, campaign }) => {
-  const unitQuery = useQuery<GqlGetUnitQuery>(GET_UNIT, { variables: { unitId } });
+  const unitQuery = useQuery<GqlGetUnitQuery>(GET_UNIT, { variables: { unitId }, fetchPolicy: 'no-cache' });
   if (unitQuery.error !== undefined) return <ErrorAlert message={unitQuery.error.message} />;
   if (unitQuery.loading) return <LoadingState />;
   return (

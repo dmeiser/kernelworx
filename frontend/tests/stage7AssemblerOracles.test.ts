@@ -1251,8 +1251,3 @@ describe('Unit seller money by state (§7.5.1)', () => {
     expect(() => seller({ pendingAllocations: [crossedPending] })).toThrow(/uc-2/);
   });
 });
-
-
-
-
-
