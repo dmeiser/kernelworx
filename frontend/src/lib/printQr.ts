@@ -111,7 +111,7 @@ async function readDownloadAnswer(client: ApolloClient, unitId: string, paymentM
   const { data, error } = await client.query<GqlUnitPaymentMethodQrDownloadUrlQuery>({
     query: GET_UNIT_PAYMENT_METHOD_QR_DOWNLOAD,
     variables: { unitId, paymentMethodId },
-    fetchPolicy: 'network-only',
+    fetchPolicy: 'no-cache',
   });
   if (error !== undefined) {
     if (!wasRefusedByServer(error)) throw error;
@@ -123,8 +123,9 @@ async function readDownloadAnswer(client: ApolloClient, unitId: string, paymentM
 /**
  * The Admin read behind a {@link QrDownloadReader}.
  *
- * `network-only` because the answer is a credential with an expiry baked into its
- * signature: a cached copy is an expired link the next print would fetch against.
+ * `no-cache` because the answer is a credential with an expiry baked into its
+ * signature: a cached copy is an expired link the next print would fetch against, and a
+ * pre-signed address left in the store outlives the sheet it was read for (§7.5.6).
  *
  * The reader's contract is kept whole. A GraphQL error means the server answered and
  * refused (a Scout, a method from another Unit, a deleted key) and answers `null`, the

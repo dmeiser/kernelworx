@@ -271,7 +271,7 @@ async function readRecord<T>(
   const answer = await client.query({
     query,
     variables: variables as OperationVariables,
-    fetchPolicy: 'network-only',
+    fetchPolicy: 'no-cache',
     context: abortContext(signal),
   });
   if (signal.aborted) throw new Error('The report was cancelled.');

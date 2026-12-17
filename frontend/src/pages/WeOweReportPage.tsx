@@ -95,7 +95,7 @@ async function readFulfillmentHistory(
   const { data, error } = await client.query<GqlGetWeOweObligationQuery>({
     query: GET_WE_OWE_OBLIGATION,
     variables: { weOweId },
-    fetchPolicy: 'network-only',
+    fetchPolicy: 'no-cache',
     context: abortContext(signal),
   });
   if (error) throw error;

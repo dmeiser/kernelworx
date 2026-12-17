@@ -59,7 +59,10 @@ export const ReportTable: React.FC<{ table: ReportTableModel; testId: string; ca
   testId,
   caption,
 }) => (
-  <TableContainer component={Paper} variant="outlined" data-testid={`${testId}-table`}>
+  // `tabIndex` on the scroll container: at phone width a wide report does not fit, and
+  // an overflow container nobody can focus cannot be scrolled by keyboard. The table
+  // itself stays in the reading order; the container is what moves.
+  <TableContainer component={Paper} variant="outlined" tabIndex={0} data-testid={`${testId}-table`}>
     <Table
       size="small"
       // The caption is styled through `sx`, like the rest of the component, so the theme's

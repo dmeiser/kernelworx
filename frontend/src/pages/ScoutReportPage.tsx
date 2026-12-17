@@ -669,7 +669,7 @@ async function custodyOf(
   signal: AbortSignal,
 ): Promise<ScoutCustodyFact[]> {
   if (signal.aborted) throw new Error('The report was cancelled.');
-  const answer = await client.query({ query: MY_SCOUT_CUSTODY, variables: pair, fetchPolicy: 'network-only' });
+  const answer = await client.query({ query: MY_SCOUT_CUSTODY, variables: pair, fetchPolicy: 'no-cache' });
   if (signal.aborted) throw new Error('The report was cancelled.');
   return ((answer.data as GqlMyScoutCustodyQuery | undefined)?.myScoutCustody ?? []).map(custodyFact);
 }

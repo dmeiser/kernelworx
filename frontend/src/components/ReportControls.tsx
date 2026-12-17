@@ -126,9 +126,21 @@ function severityOf(phase: ReportLoadState['phase']): 'info' | 'error' | 'warnin
   return phase === 'cancelled' ? 'warning' : 'error';
 }
 
+/**
+ * The role the waiting sentence carries.
+ *
+ * The box around every one of these sentences is already the screen's live region, so a
+ * progress line that also announces itself as an `alert` interrupts the reader twice and
+ * at the loudest setting — on every page that arrives. Only a stopped report is worth an
+ * assertive announcement; the rest stay decoration inside the polite region.
+ */
+function waitingRole(phase: ReportLoadState['phase']): 'alert' | 'none' {
+  return phase === 'failed' ? 'alert' : 'none';
+}
+
 /** The sentence beside a dataset that is not ready. */
 const WaitingStatus: React.FC<{ load: ReportLoadState }> = ({ load }) => (
-  <Alert severity={severityOf(load.phase)} data-testid="report-waiting">
+  <Alert severity={severityOf(load.phase)} role={waitingRole(load.phase)} data-testid="report-waiting">
     <Typography variant="body2">{waitingMessage(load)}</Typography>
   </Alert>
 );

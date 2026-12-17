@@ -24,7 +24,7 @@ import { csvFileName, downloadCsv } from '../src/lib/reportCsv';
 import { sanitizeReportValue } from '../src/lib/reportExport';
 import { buildCsv } from '../src/lib/reportCsv';
 import { downloadXlsx, sheetName, xlsxFileName } from '../src/lib/reportXlsx';
-import { reportPrintHtml } from '../src/lib/reportPrint';
+import { reportPrintHtml, type ReportPrintSection } from '../src/lib/reportPrint';
 import {
   buildCalendar,
   buildInvite,
@@ -519,6 +519,17 @@ function cellTextsFrom(nodes: readonly Element[]): string[] {
 /** A printable sheet for an event with nothing sold yet, built once for the two checks below. */
 const noSalesSheetHtml = buildSalesSheetHtml(noSalesEvent(), [{ productId: PRODUCT, productName: PRODUCT_LABEL, priceCents: 600 }], [], { blankRows: 12 });
 
+/**
+ * Whether the printed foot has to speak the word "Total" in its first cell: the foot is
+ * column-aligned, so where the first column carries no figure of its own the row would be
+ * bare numbers without it.
+ */
+function printedFootLabel(section: ReportPrintSection): number {
+  const first = section.table.columns[0];
+  if (first === undefined) return 0;
+  return section.table.totals.some((total) => total.key === first.key) ? 0 : 1;
+}
+
 describe('the print sheet renders the assembled report (§7.5.3)', () => {
   it('the DOM holds every row and the totals as a foot of the same table', () => {
     const html = reportPrintHtml('Inventory', inventory, datasetTables(inventoryDataset));
@@ -532,7 +543,8 @@ describe('the print sheet renders the assembled report (§7.5.3)', () => {
       const firstRow = [...(table.querySelectorAll('tbody tr')[0]?.querySelectorAll('td') ?? [])].map((td) => td.textContent);
       expect(firstRow).toEqual(screenRowCells(section.table)[0]);
       const foot = [...(table.querySelectorAll('tfoot td') ?? [])].map((td) => td.textContent);
-      expect(foot.filter((cell) => cell !== '')).toHaveLength(section.table.totals.length);
+      const labelled = printedFootLabel(section);
+      expect(foot.filter((cell) => cell !== '')).toHaveLength(section.table.totals.length + labelled);
     });
   });
 
