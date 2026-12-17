@@ -55,6 +55,7 @@ const InventoryReportPage = lazyRoute(() =>
 );
 const WeOweReportPage = lazyRoute(() => import('./pages/WeOweReportPage').then((m) => ({ default: m.WeOweReportPage })));
 const SellerReportPage = lazyRoute(() => import('./pages/SellerReportPage').then((m) => ({ default: m.SellerReportPage })));
+const ShowSellReportPage = lazyRoute(() => import('./pages/ShowSellReportPage').then((m) => ({ default: m.ShowSellReportPage })));
 
 export const ShowSellRoutes: React.FC = () => {
   return (
@@ -75,6 +76,12 @@ export const ShowSellRoutes: React.FC = () => {
       <Route path="units/:unitId/campaigns/:unitCampaignId/reports/inventory" element={<InventoryReportPage />} />
       <Route path="units/:unitId/campaigns/:unitCampaignId/reports/we-owe" element={<WeOweReportPage />} />
       <Route path="units/:unitId/campaigns/:unitCampaignId/reports/sellers" element={<SellerReportPage />} />
+      {/* One event's report sits beside the event it reports on: the current picture
+          and any approved finalization version are both answers about this event. */}
+      <Route
+        path="units/:unitId/campaigns/:unitCampaignId/show-sell/:showAndSellId/report"
+        element={<ShowSellReportPage />}
+      />
       <Route path="campaigns/:unitCampaignId/opportunities" element={<ShowSellOpportunitiesPage />} />
       <Route path="join" element={<UnitCampaignJoinPage />} />
       <Route path="*" element={<Navigate to="units" replace />} />

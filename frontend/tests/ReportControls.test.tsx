@@ -246,6 +246,20 @@ describe('progress, cancel, retry, errors (§7.4.3)', () => {
     expect(onCancel).toHaveBeenCalledTimes(1);
   });
 
+  it('reads a stopped walk as a warning, not a failure, and says who stopped it', () => {
+    // The reader pressed Stop. Telling them the report "failed" sends them looking for
+    // a fault in the data, and offers a retry as if something broke.
+    const onCancel = vi.fn();
+    const onRetry = vi.fn();
+    renderControls({ phase: 'cancelled' }, { onCancel, onRetry });
+
+    const alert = screen.getByTestId('report-waiting');
+    expect(alert).toHaveClass('MuiAlert-standardWarning');
+    expect(alert).toHaveTextContent('The report was cancelled.');
+    expect(screen.getByTestId('report-csv')).toBeDisabled();
+    expect(within(screen.getByTestId('report-control-actions')).getByTestId('report-retry')).toBeInTheDocument();
+  });
+
   it('names the failure and offers the walk again', async () => {
     const user = userEvent.setup();
     const onRetry = vi.fn();

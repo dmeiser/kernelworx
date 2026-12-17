@@ -320,6 +320,15 @@ describe('CSV of a report with several tables (§7.4.2)', () => {
     expect(texts).toContain('Total|Total custody|$5.00');
   });
 
+  it('names only the tables that carry a caption, and writes the rest in screen order', () => {
+    const rows = parseCsvText(
+      buildCsv({ header: header(), tables: [{ caption: 'Sellers', table: report(SAMPLE_ROWS).table }, { caption: '', table: custodyTable.table }] }),
+    );
+    const texts = rows.map((row) => row.join('|'));
+    expect(texts.filter((line) => line.startsWith('Table|'))).toEqual(['Table|Sellers']);
+    expect(texts).toContain('Seller|Custody');
+  });
+
   it('leaves a one-table file exactly as it was, with no caption line', () => {
     const envelope = report(SAMPLE_ROWS);
     expect(buildCsv(envelope)).toBe(buildCsv({ header: envelope.header, tables: [{ caption: '', table: envelope.table }] }));

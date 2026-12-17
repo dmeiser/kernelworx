@@ -9030,6 +9030,149 @@ export type GqlGetShowAndSellFinalizationQuery = {
     | undefined;
 };
 
+export type GqlFinalizationSaleSnapshotFieldsFragment = {
+  __typename?: 'FinalizationSaleSnapshot';
+  finalizationId: string;
+  saleId: string;
+  saleAt: string;
+  buyerName?: string | null | undefined;
+  buyerPhone?: string | null | undefined;
+  buyerEmail?: string | null | undefined;
+  totalCents: number;
+  revision: number;
+  paymentMethodSnapshot: {
+    __typename?: 'SalePaymentSnapshot';
+    methodCode: string;
+    displayName: string;
+    otherDetails?: string | null | undefined;
+  };
+  lineItems: Array<{
+    __typename?: 'ShowAndSellSaleLine';
+    lineItemId: string;
+    productId: string;
+    productNameSnapshot: string;
+    unitPriceCentsSnapshot: number;
+    immediateQty: number;
+    weOweQty: number;
+    subtotalCents: number;
+  }>;
+};
+
+export type GqlListFinalizationSaleSnapshotsQueryVariables = Exact<{
+  showAndSellId: Scalars['ID']['input'];
+  finalizationId: Scalars['ID']['input'];
+  page?: InputMaybe<GqlPageInput>;
+}>;
+
+export type GqlListFinalizationSaleSnapshotsQuery = {
+  __typename?: 'Query';
+  showAndSellFinalizationSaleSnapshots: {
+    __typename?: 'FinalizationSaleSnapshotConnection';
+    items: Array<{
+      __typename?: 'FinalizationSaleSnapshot';
+      finalizationId: string;
+      saleId: string;
+      saleAt: string;
+      buyerName?: string | null | undefined;
+      buyerPhone?: string | null | undefined;
+      buyerEmail?: string | null | undefined;
+      totalCents: number;
+      revision: number;
+      paymentMethodSnapshot: {
+        __typename?: 'SalePaymentSnapshot';
+        methodCode: string;
+        displayName: string;
+        otherDetails?: string | null | undefined;
+      };
+      lineItems: Array<{
+        __typename?: 'ShowAndSellSaleLine';
+        lineItemId: string;
+        productId: string;
+        productNameSnapshot: string;
+        unitPriceCentsSnapshot: number;
+        immediateQty: number;
+        weOweQty: number;
+        subtotalCents: number;
+      }>;
+    }>;
+    pageInfo: { __typename?: 'PageInfo'; hasNextPage: boolean; endCursor?: string | null | undefined };
+  };
+};
+
+export type GqlListFinalizationWorkSnapshotsQueryVariables = Exact<{
+  showAndSellId: Scalars['ID']['input'];
+  finalizationId: Scalars['ID']['input'];
+  page?: InputMaybe<GqlPageInput>;
+}>;
+
+export type GqlListFinalizationWorkSnapshotsQuery = {
+  __typename?: 'Query';
+  showAndSellFinalizationWorkSnapshots: {
+    __typename?: 'FinalizationWorkSnapshotConnection';
+    items: Array<{
+      __typename?: 'FinalizationWorkSnapshot';
+      finalizationId: string;
+      slotId: string;
+      profileId: string;
+      campaignId: string;
+      actualMinutes: number;
+      sourceSignupVersion: number;
+    }>;
+    pageInfo: { __typename?: 'PageInfo'; hasNextPage: boolean; endCursor?: string | null | undefined };
+  };
+};
+
+export type GqlListFinalizationReturnLinesQueryVariables = Exact<{
+  showAndSellId: Scalars['ID']['input'];
+  finalizationId: Scalars['ID']['input'];
+  page?: InputMaybe<GqlPageInput>;
+}>;
+
+export type GqlListFinalizationReturnLinesQuery = {
+  __typename?: 'Query';
+  showAndSellFinalizationReturnLines: {
+    __typename?: 'ReturnReconciliationLineConnection';
+    items: Array<{
+      __typename?: 'ReturnReconciliationLine';
+      finalizationId: string;
+      productId: string;
+      allocatedQty: number;
+      expectedQty: number;
+      actualQty: number;
+      varianceQty: number;
+      netStockEffectQty: number;
+      reason?: string | null | undefined;
+    }>;
+    pageInfo: { __typename?: 'PageInfo'; hasNextPage: boolean; endCursor?: string | null | undefined };
+  };
+};
+
+export type GqlListFinalizationCreditsQueryVariables = Exact<{
+  showAndSellId: Scalars['ID']['input'];
+  finalizationId: Scalars['ID']['input'];
+  page?: InputMaybe<GqlPageInput>;
+}>;
+
+export type GqlListFinalizationCreditsQuery = {
+  __typename?: 'Query';
+  showAndSellFinalizationCredits: {
+    __typename?: 'ScoutSalesAllocationConnection';
+    items: Array<{
+      __typename?: 'ScoutSalesAllocation';
+      allocationId: string;
+      finalizationId: string;
+      profileId: string;
+      campaignId: string;
+      actualMinutes: number;
+      baseAmountCents: number;
+      roundingCreditCents: number;
+      amountCents: number;
+      status: string;
+    }>;
+    pageInfo: { __typename?: 'PageInfo'; hasNextPage: boolean; endCursor?: string | null | undefined };
+  };
+};
+
 export type GqlUpdateShowAndSellRoundingDraftMutationVariables = Exact<{
   input: GqlUpdateShowAndSellRoundingDraftInput;
 }>;

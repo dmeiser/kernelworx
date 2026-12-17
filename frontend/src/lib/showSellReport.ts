@@ -21,6 +21,7 @@
  */
 
 import {
+  assembleReport,
   assertSameOrigin,
   centsTotal,
   columnLabel,
@@ -763,4 +764,63 @@ function approvedCreditCents(shares: readonly SplitShareRow[]): number {
     shares.filter((share) => share.status === 'APPROVED').map((share) => share.amountCents),
     'A share',
   );
+}
+
+/**
+ * The event's one-line money summary, as a table (checklist §7.4.2).
+ *
+ * The summary is where the pool, the expected cash, and the allocated credit live.
+ * Rendered only on the screen, those figures would be absent from the CSV, the
+ * workbook, and the printed sheet — and a reader reconciling a downloaded report
+ * against a cash count would find no pool line at all. Column sets differ by
+ * report: an operational summary has no cash reconciliation to print, and a version's
+ * summary has adjustments and a discrepancy that a live event has not settled.
+ */
+const SUMMARY_IDENTITY_COLUMNS: readonly ReportColumn[] = [
+  { key: 'showAndSellId', label: 'Event', kind: 'id' },
+  { key: 'unitCampaignId', label: 'Unit Campaign', kind: 'id' },
+  { key: 'locationName', label: 'Location', kind: 'text' },
+  { key: 'startAt', label: 'Starts', kind: 'instant' },
+  { key: 'endAt', label: 'Ends', kind: 'instant' },
+  { key: 'status', label: 'Event state', kind: 'text' },
+  { key: 'splitMethod', label: 'Split method', kind: 'text' },
+  { key: 'weOweEnabled', label: 'We Owe enabled', kind: 'bool' },
+  { key: 'wholePoolCents', label: 'Whole pool', kind: 'cents' },
+];
+
+const SUMMARY_SHARING_COLUMNS: readonly ReportColumn[] = [
+  { key: 'expectedCashCents', label: 'Expected cash', kind: 'cents' },
+  { key: 'allocatedCents', label: 'Allocated credit', kind: 'cents' },
+  { key: 'unassignedCents', label: 'Unassigned cents', kind: 'cents' },
+  { key: 'state', label: 'Credit state', kind: 'text' },
+];
+
+export const CURRENT_SUMMARY_COLUMNS: readonly ReportColumn[] = [
+  ...SUMMARY_IDENTITY_COLUMNS,
+  ...SUMMARY_SHARING_COLUMNS,
+  { key: 'voidedSaleCount', label: 'Voided sales', kind: 'qty' },
+];
+
+export const HISTORICAL_SUMMARY_COLUMNS: readonly ReportColumn[] = [
+  ...SUMMARY_IDENTITY_COLUMNS,
+  { key: 'versionNumber', label: 'Version', kind: 'qty' },
+  { key: 'sourceEventVersion', label: 'Event version finalized', kind: 'qty' },
+  { key: 'state', label: 'Version state', kind: 'text' },
+  { key: 'calculatedExpectedCents', label: 'Expected cash', kind: 'cents' },
+  { key: 'manualAdjustmentCents', label: 'Cash adjustment', kind: 'cents' },
+  { key: 'manualAdjustmentReason', label: 'Adjustment reason', kind: 'text' },
+  { key: 'adjustedExpectedCents', label: 'Adjusted expected cash', kind: 'cents' },
+  { key: 'actualCashCents', label: 'Actual cash', kind: 'cents' },
+  { key: 'cashDiscrepancyCents', label: 'Cash discrepancy', kind: 'cents' },
+  { key: 'discrepancyExplanation', label: 'Discrepancy explanation', kind: 'text' },
+  { key: 'approvedCreditCents', label: 'Approved credit', kind: 'cents' },
+];
+
+/** The summary row wrapped as a one-row table, so every writer carries it. */
+export function summaryTableOf(header: ReportHeader, summary: ReportRowData, historical: boolean): ReportTable {
+  return assembleReport(header, {
+    columns: historical ? HISTORICAL_SUMMARY_COLUMNS : CURRENT_SUMMARY_COLUMNS,
+    rows: [summary],
+    totals: [],
+  }).table;
 }

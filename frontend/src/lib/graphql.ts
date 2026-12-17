@@ -2775,6 +2775,109 @@ export const GET_SHOW_AND_SELL_FINALIZATION = gql`
   }
 `;
 
+/**
+ * The four frozen collections of one finalization version (§5.16, §7.2.4).
+ *
+ * A historical report is assembled from these rows and nothing else, because they
+ * are what make a version's numbers unchangeable: the sale as the approval saw it,
+ * the minutes as the approval counted them, the returns as it reconciled them, and
+ * the credit as it granted it. Each is its own paginated read — the detail record
+ * deliberately does not carry them, so no read can hide a size limit — and a
+ * reporting screen walks every one of them to its last page before it prints a
+ * figure.
+ */
+export const FINALIZATION_SALE_SNAPSHOT_FRAGMENT = gql`
+  ${SHOW_AND_SELL_SALE_LINE_FRAGMENT}
+  fragment FinalizationSaleSnapshotFields on FinalizationSaleSnapshot {
+    finalizationId
+    saleId
+    saleAt
+    buyerName
+    buyerPhone
+    buyerEmail
+    totalCents
+    paymentMethodSnapshot {
+      methodCode
+      displayName
+      otherDetails
+    }
+    lineItems {
+      ...ShowAndSellSaleLineFields
+    }
+    revision
+  }
+`;
+
+export const LIST_FINALIZATION_SALE_SNAPSHOTS = gql`
+  ${FINALIZATION_SALE_SNAPSHOT_FRAGMENT}
+  query ListFinalizationSaleSnapshots($showAndSellId: ID!, $finalizationId: ID!, $page: PageInput) {
+    showAndSellFinalizationSaleSnapshots(showAndSellId: $showAndSellId, finalizationId: $finalizationId, page: $page) {
+      items {
+        ...FinalizationSaleSnapshotFields
+      }
+      pageInfo {
+        hasNextPage
+        endCursor
+      }
+    }
+  }
+`;
+
+export const LIST_FINALIZATION_WORK_SNAPSHOTS = gql`
+  query ListFinalizationWorkSnapshots($showAndSellId: ID!, $finalizationId: ID!, $page: PageInput) {
+    showAndSellFinalizationWorkSnapshots(showAndSellId: $showAndSellId, finalizationId: $finalizationId, page: $page) {
+      items {
+        finalizationId
+        slotId
+        profileId
+        campaignId
+        actualMinutes
+        sourceSignupVersion
+      }
+      pageInfo {
+        hasNextPage
+        endCursor
+      }
+    }
+  }
+`;
+
+export const LIST_FINALIZATION_RETURN_LINES = gql`
+  query ListFinalizationReturnLines($showAndSellId: ID!, $finalizationId: ID!, $page: PageInput) {
+    showAndSellFinalizationReturnLines(showAndSellId: $showAndSellId, finalizationId: $finalizationId, page: $page) {
+      items {
+        finalizationId
+        productId
+        allocatedQty
+        expectedQty
+        actualQty
+        varianceQty
+        netStockEffectQty
+        reason
+      }
+      pageInfo {
+        hasNextPage
+        endCursor
+      }
+    }
+  }
+`;
+
+export const LIST_FINALIZATION_CREDITS = gql`
+  ${SCOUT_SALES_ALLOCATION_FRAGMENT}
+  query ListFinalizationCredits($showAndSellId: ID!, $finalizationId: ID!, $page: PageInput) {
+    showAndSellFinalizationCredits(showAndSellId: $showAndSellId, finalizationId: $finalizationId, page: $page) {
+      items {
+        ...ScoutSalesAllocationFields
+      }
+      pageInfo {
+        hasNextPage
+        endCursor
+      }
+    }
+  }
+`;
+
 export const UPDATE_SHOW_AND_SELL_ROUNDING_DRAFT = gql`
   ${FINALIZATION_PREVIEW_FRAGMENT}
   mutation UpdateShowAndSellRoundingDraft($input: UpdateShowAndSellRoundingDraftInput!) {

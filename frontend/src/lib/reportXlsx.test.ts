@@ -450,6 +450,15 @@ describe('a workbook with several tables (§7.4.2)', () => {
     expect(new Set(names).size).toBe(3);
   });
 
+  it('names a table with no caption by its position, and the workbook by its kind when nothing names it', () => {
+    const tables = [
+      { caption: '', table: report().table },
+      { caption: '', table: custodyTable.table },
+    ];
+    expect(sheetNamesFor(header(), tables)).toEqual([sheetName(header()), 'unit-seller 2']);
+    expect(sheetNamesFor(header({ report: '' }), tables)).toEqual([sheetName(header({ report: '' })), 'Report 2']);
+  });
+
   it('keeps one tab, named as it always was, for a one-table report', () => {
     expect(sheetNamesFor(header(), [{ caption: 'Sellers', table: report().table }])).toEqual([sheetName(header())]);
   });

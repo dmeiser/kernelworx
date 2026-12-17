@@ -360,6 +360,17 @@ describe('SellerReportPage', () => {
     expect(screen.queryByTestId('sellers-table')).toBeNull();
     expect(screen.getByTestId('report-csv')).toBeDisabled();
   }, 60000);
+  it('counts a line written before stable line ids without folding it', async () => {
+    // A line with no stable id cannot be recognized as a repeat, so it is counted as
+    // it stands and the report says how many of its lines were in that position.
+    const legacy = { ...orderLineRows[0], lineItemId: null };
+    renderSellers([gateMock(), ...sellerReadMocks({ orderLines: [legacy], secondPage: [], cursor: null })]);
+
+    await screen.findByTestId('sellers-table');
+    expect(screen.getByTestId('report-deduplication')).toHaveTextContent('1 Order line(s) carry no stable line id');
+    expect(screen.getByTestId('sellers-cell-orderLineCount-0')).toHaveTextContent('1');
+  }, 60000);
+
   it('refuses to report on a campaign that is not the caller’s, without redirecting', async () => {
     renderSellers([read(GET_UNIT_CAMPAIGN, { unitCampaignId: CAMPAIGN_ID }, { unitCampaign: null }), ...sellerReadMocks()]);
 

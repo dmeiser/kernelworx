@@ -608,6 +608,12 @@ describe('EVT-M-02, EVT-M-03: the four actions follow the event’s state', () =
     expect(screen.getByTestId('cancel-event')).toBeEnabled();
     expect(screen.getByTestId('recreate-event')).toBeDisabled();
     expect(screen.queryByTestId('cancel-refusal-note')).toBeNull();
+    // The event's report is reached from the event, and its URL names the event: the
+    // current picture and any approved version are both answers about this event.
+    expect(screen.getByTestId('show-sell-report-link')).toHaveAttribute(
+      'href',
+      `/show-sell/units/${UNIT}/campaigns/${UC}/show-sell/${SSE}/report`,
+    );
   });
 
   it('SSE-06: a running event offers no Cancel and says why where the button is', async () => {

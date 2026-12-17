@@ -293,6 +293,29 @@ describe('validateFinalizationDataset proves one historical version', () => {
     expect(failure.subject).toBe('fin-2');
   });
 
+  it('refuses a chain head that disagrees with the detail read about the version number', () => {
+    // The chain walks cleanly on its own; only the detail read answers a different
+    // version number for the same id. The picture would then be published from a
+    // version the chain no longer holds, which no amount of consistent history fixes.
+    const detail: FinalizationRecord = { ...finalization, versionNumber: 5 };
+    const failure = refusalOf(() =>
+      validateFinalizationDataset({ finalizationId: 'fin-3', showAndSellId: 'ss-1', finalization: detail, chain, children: children() }),
+    );
+
+    expect(failure.failure).toBe('wrong-finalization');
+    expect(failure.subject).toBe('fin-3');
+  });
+
+  it('refuses a chain head that disagrees with the detail read about what it replaced', () => {
+    const detail: FinalizationRecord = { ...finalization, previousFinalizationId: 'fin-9' };
+    const failure = refusalOf(() =>
+      validateFinalizationDataset({ finalizationId: 'fin-3', showAndSellId: 'ss-1', finalization: detail, chain, children: children() }),
+    );
+
+    expect(failure.failure).toBe('wrong-finalization');
+    expect(failure.subject).toBe('fin-3');
+  });
+
   it('refuses a discovery list that names one version twice at two version numbers', () => {
     // A map over the chain would keep the last copy, so the walk would follow version 1
     // while the detail comparison inspected version 2, and the returned picture would say

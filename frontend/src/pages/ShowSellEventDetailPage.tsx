@@ -22,7 +22,7 @@
 
 import React, { useState } from 'react';
 import { useQuery } from '@apollo/client/react';
-import { useNavigate, useParams } from 'react-router-dom';
+import { Link, useNavigate, useParams } from 'react-router-dom';
 import { Box, Button, Card, CardContent, Chip, Stack, Tab, Tabs, Typography } from '@mui/material';
 import { GET_SHOW_AND_SELL, GET_UNIT } from '../lib/graphql';
 import {
@@ -312,6 +312,15 @@ const EventHeaderActions: React.FC<{
       data-testid="recreate-event"
     >
       Create another at a new time
+    </Button>
+    {/* The report is reached from the event, and its URL names the event: a version's
+        report is an answer about this event, not about the campaign around it. */}
+    <Button
+      component={Link}
+      to={`${SHOW_SELL_BASE}/units/${event.unitId}/campaigns/${event.unitCampaignId}/show-sell/${event.showAndSellId}/report`}
+      data-testid="show-sell-report-link"
+    >
+      Report
     </Button>
   </>
 );
