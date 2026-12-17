@@ -53,10 +53,18 @@ const ShowSellOpportunitiesPage = lazyRoute(() =>
 const InventoryReportPage = lazyRoute(() =>
   import('./pages/InventoryReportPage').then((m) => ({ default: m.InventoryReportPage })),
 );
-const WeOweReportPage = lazyRoute(() => import('./pages/WeOweReportPage').then((m) => ({ default: m.WeOweReportPage })));
-const SellerReportPage = lazyRoute(() => import('./pages/SellerReportPage').then((m) => ({ default: m.SellerReportPage })));
-const ShowSellReportPage = lazyRoute(() => import('./pages/ShowSellReportPage').then((m) => ({ default: m.ShowSellReportPage })));
-const ScoutReportPage = lazyRoute(() => import('./pages/ScoutReportPage').then((m) => ({ default: m.ScoutReportPage })));
+const WeOweReportPage = lazyRoute(() =>
+  import('./pages/WeOweReportPage').then((m) => ({ default: m.WeOweReportPage })),
+);
+const SellerReportPage = lazyRoute(() =>
+  import('./pages/SellerReportPage').then((m) => ({ default: m.SellerReportPage })),
+);
+const ShowSellReportPage = lazyRoute(() =>
+  import('./pages/ShowSellReportPage').then((m) => ({ default: m.ShowSellReportPage })),
+);
+const ScoutReportPage = lazyRoute(() =>
+  import('./pages/ScoutReportPage').then((m) => ({ default: m.ScoutReportPage })),
+);
 
 export const ShowSellRoutes: React.FC = () => {
   return (

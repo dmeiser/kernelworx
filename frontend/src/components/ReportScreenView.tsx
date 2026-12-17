@@ -16,12 +16,11 @@
  */
 
 import React from 'react';
-import { Link } from 'react-router-dom';
-import { Button, Stack } from '@mui/material';
-import ArrowBackIcon from '@mui/icons-material/ArrowBack';
+import { Stack } from '@mui/material';
 import type { ReportArtifactKind, ReportArtifactSource } from '../lib/reportArtifacts';
 import { reportPrintHtml, type ReportPrintSection } from '../lib/reportPrint';
 import type { ReportDataset, ReportEnvelope, ReportHeader, ReportTable } from '../lib/reportModel';
+import type { GqlCalendarInviteData } from '../types/graphql-generated';
 import { ReportControls, type ReportLoadState } from './ReportControls';
 import { ReportMeta } from './ReportMeta';
 import { ReportTable as ReportTableView } from './ReportTable';
@@ -47,7 +46,11 @@ export interface ReportScreenViewProps<R> {
   backTo?: { to: string; label: string };
   /** The screen's own filter controls, above the download controls. */
   filters?: React.ReactNode;
-  /** Which formats this report can produce; a report with no calendar rows does not offer ICS. */
+  /**
+   * Which formats this report can produce. A format the screen cannot actually
+   * build is disabled by the controls rather than offered: no report screen in this
+   * wave hands in calendar rows, so none of them offers ICS.
+   */
   offered?: readonly ReportArtifactKind[];
   /** What this kind of report adds beside the scope line — which figure leads, which finalization is described. */
   note?: React.ReactNode;
@@ -62,6 +65,14 @@ export interface ReportScreenViewProps<R> {
   envelopeOf: (report: R) => ReportEnvelope;
   /** Every table this report has, in display and print order. */
   sectionsOf: (report: R) => readonly ReportScreenSection[];
+  /**
+   * The calendar rows this report can hand a calendar file.
+   *
+   * A screen that has none leaves this out and never lists 'ics' in `offered`; the
+   * controls disable a format with no source anyway, so offering it would be a dead
+   * button rather than an absent one.
+   */
+  calendarEventsOf?: (report: R) => readonly GqlCalendarInviteData[];
 }
 
 /**
@@ -73,8 +84,16 @@ export interface ReportScreenViewProps<R> {
  * the download is that the reader can add the rows up themselves.
  */
 function datasetOf(envelope: ReportEnvelope, sections: readonly ReportScreenSection[]): ReportEnvelope | ReportDataset {
-  if (sections.length <= 1) return envelope;
-  return { header: envelope.header, tables: sections.map((section) => ({ caption: section.caption, table: section.table })) };
+  if (sections.length === 0) return envelope;
+  // The section list is the single source of truth for what the reader was shown, so
+  // the file is built from it even when there is one table — `envelopeOf` is free to
+  // name a different leading table, and a download that quietly swapped which table
+  // it wrote is exactly the screen-vs-file disagreement this component exists to stop.
+  if (sections.length === 1) return { header: envelope.header, table: sections[0].table };
+  return {
+    header: envelope.header,
+    tables: sections.map((section) => ({ caption: section.caption, table: section.table })),
+  };
 }
 
 /** The same tables as a printed sheet. */
@@ -88,12 +107,14 @@ function sourcesOf<R>(
   title: string,
   envelopeOf: (report: R) => ReportEnvelope,
   sectionsOf: (report: R) => readonly ReportScreenSection[],
+  calendarEventsOf?: (report: R) => readonly GqlCalendarInviteData[],
 ): ReportArtifactSource | undefined {
   if (report === undefined) return undefined;
   const envelope = envelopeOf(report);
   return {
     report: () => datasetOf(envelope, sectionsOf(report)),
     printHtml: () => reportPrintHtml(title, envelope, printSections(sectionsOf(report))),
+    ...(calendarEventsOf === undefined ? {} : { calendarEvents: () => calendarEventsOf(report) }),
   };
 }
 
@@ -137,18 +158,26 @@ function ReportReady<R>({
   if (report === undefined) return null;
   return (
     <Stack spacing={2} sx={{ mt: 3 }}>
-      <ReportMeta header={headerOf(report)} versions={versions ?? {}} onRefresh={onRefresh} />
+      <ReportMeta
+        header={headerOf(report)}
+        versions={versions ?? headerOf(report).sourceVersions}
+        onRefresh={onRefresh}
+      />
       <ReportSections report={report} sectionsOf={sectionsOf} />
     </Stack>
   );
 }
 
-/** Where the reader came from, if the screen knows. */
-const BackAction: React.FC<{ backTo: { to: string; label: string } }> = ({ backTo }) => (
-  <Button component={Link} to={backTo.to} startIcon={<ArrowBackIcon />}>
-    {backTo.label}
-  </Button>
-);
+/**
+ * Where the reader came from, if the screen knows.
+ *
+ * It is the header's back slot rather than its action slot, like every other page:
+ * the action slot sits at the far right on desktop and below the title on a phone,
+ * which is where the status chips belong, not the way out.
+ */
+function backButtonOf(backTo: { to: string; label: string } | undefined) {
+  return backTo === undefined ? undefined : { to: backTo.to, label: backTo.label, 'aria-label': backTo.label };
+}
 
 export function ReportScreenView<R>({
   title,
@@ -165,16 +194,17 @@ export function ReportScreenView<R>({
   headerOf,
   envelopeOf,
   sectionsOf,
+  calendarEventsOf,
 }: ReportScreenViewProps<R>) {
-  const source = sourcesOf(report, title, envelopeOf, sectionsOf);
+  const source = sourcesOf(report, title, envelopeOf, sectionsOf, calendarEventsOf);
   return (
     <>
-      <PageHeader
-        title={title}
-        subtitle={subtitle}
-        action={backTo === undefined ? undefined : <BackAction backTo={backTo} />}
-      />
-      {filters !== undefined && <Stack direction="row" spacing={1} sx={{ mb: 2 }} data-testid="report-filters-form">{filters}</Stack>}
+      <PageHeader title={title} subtitle={subtitle} backButton={backButtonOf(backTo)} />
+      {filters !== undefined && (
+        <Stack direction="row" spacing={1} flexWrap="wrap" useFlexGap sx={{ mb: 2 }} data-testid="report-filters-form">
+          {filters}
+        </Stack>
+      )}
       {note !== undefined && note}
       <ReportControls
         load={load}
@@ -184,7 +214,13 @@ export function ReportScreenView<R>({
         onRetry={onRetry}
         onCancel={onCancel}
       />
-      <ReportReady report={report} versions={versions} headerOf={headerOf} sectionsOf={sectionsOf} onRefresh={onRetry} />
+      <ReportReady
+        report={report}
+        versions={versions}
+        headerOf={headerOf}
+        sectionsOf={sectionsOf}
+        onRefresh={onRetry}
+      />
     </>
   );
 }

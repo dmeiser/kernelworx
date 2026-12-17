@@ -185,7 +185,10 @@ const EventPanels: React.FC<{
 };
 
 /** Which panel each tab names. */
-const EVENT_PANELS: Record<EventTab, React.FC<{ event: Event; timezone: string; onChanged: () => Promise<unknown> }>> = {
+const EVENT_PANELS: Record<
+  EventTab,
+  React.FC<{ event: Event; timezone: string; onChanged: () => Promise<unknown> }>
+> = {
   allocations: AllocationEditor,
   slots: SlotBoard,
   signups: SignupWorkBoard,
@@ -288,12 +291,7 @@ const EventHeaderActions: React.FC<{
   onRecreate: () => void;
 }> = ({ event, onEdit, onCancel, onRecreate }) => (
   <>
-    <Button
-      variant="outlined"
-      onClick={onEdit}
-      disabled={!acceptsEventEdits(event.status)}
-      data-testid="edit-event"
-    >
+    <Button variant="outlined" onClick={onEdit} disabled={!acceptsEventEdits(event.status)} data-testid="edit-event">
       Edit location or settings
     </Button>
     <Button
@@ -335,8 +333,8 @@ const CancelRefusalNote: React.FC<{ event: Event }> = ({ event }) => {
   if (isCancellable(event.status) || event.status === 'CANCELLED') return null;
   return (
     <Typography variant="body2" color="text.secondary" data-testid="cancel-refusal-note">
-      This event has already started. A started event is finished by finalizing it — cancellation is only for a Show &amp;
-      Sell that has not begun.
+      This event has already started. A started event is finished by finalizing it — cancellation is only for a Show
+      &amp; Sell that has not begun.
     </Typography>
   );
 };

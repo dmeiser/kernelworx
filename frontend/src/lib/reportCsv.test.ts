@@ -40,7 +40,11 @@ function header(overrides: Partial<ReportHeader> = {}): ReportHeader {
   };
 }
 
-function report(rows: readonly ReportRowData[], columns: readonly ReportColumn[] = COLUMNS, head = header()): ReportEnvelope {
+function report(
+  rows: readonly ReportRowData[],
+  columns: readonly ReportColumn[] = COLUMNS,
+  head = header(),
+): ReportEnvelope {
   const totals = columns.some((column) => column.key === 'salesCents')
     ? [centsTotal(rows, 'salesCents', 'Total sales'), qtyTotal(rows, 'kernels', 'Total kernels')]
     : [];
@@ -67,17 +71,19 @@ describe('CSV injection neutralization (§7.3.1)', () => {
   });
 
   it('carries the marker on a negative money cell, which Excel would otherwise evaluate', () => {
-    expect(csvCell('cents', -1)).toBe("'-" + "$0.01");
+    expect(csvCell('cents', -1)).toBe("'-" + '$0.01');
   });
 
   it('writes the marker into the file, not just the cell', () => {
     const rows = parseCsvText(
       buildCsv(
-        report([{ seller: 'Ada', note: '=HYPERLINK("http://evil","click")', salesCents: 100, kernels: 1, closed: false }]),
+        report([
+          { seller: 'Ada', note: '=HYPERLINK("http://evil","click")', salesCents: 100, kernels: 1, closed: false },
+        ]),
       ),
     );
     const table = splitBlocks(rows)[1];
-    expect(table[1][1]).toBe("'=HYPERLINK(\"http://evil\",\"click\")");
+    expect(table[1][1]).toBe('\'=HYPERLINK("http://evil","click")');
     // The quotes inside the field survived doubling and re-parsing exactly once.
     expect(table[1][1]).toContain('"http://evil"');
   });
@@ -90,14 +96,22 @@ describe('CSV injection neutralization (§7.3.1)', () => {
 
 describe('CSV quoting (§7.3.1)', () => {
   it('quotes every field of every record, which is what the reader relies on', () => {
-    const lines = buildCsv(report(SAMPLE_ROWS)).replace(/^\uFEFF/, '').split(/\r\n(?=(?:[^"]*"[^"]*")*[^"]*$)/);
+    const lines = buildCsv(report(SAMPLE_ROWS))
+      .replace(/^\uFEFF/, '')
+      .split(/\r\n(?=(?:[^"]*"[^"]*")*[^"]*$)/);
     expect(lines.filter((line) => line !== '').every(everyFieldQuoted)).toBe(true);
   });
 
   it('keeps a comma inside one field, where counting separators would count fields wrong', () => {
-    const rows = parseCsvText(buildCsv(report([{ seller: 'Ada', note: 'evening shift, then home', salesCents: 250, kernels: 1, closed: true }])));
+    const rows = parseCsvText(
+      buildCsv(
+        report([{ seller: 'Ada', note: 'evening shift, then home', salesCents: 250, kernels: 1, closed: true }]),
+      ),
+    );
     expect(splitBlocks(rows)[1][1][1]).toBe('evening shift, then home');
-    const records = buildCsv(report([{ seller: 'Ada', note: 'evening, home', salesCents: 250, kernels: 1, closed: true }]))
+    const records = buildCsv(
+      report([{ seller: 'Ada', note: 'evening, home', salesCents: 250, kernels: 1, closed: true }]),
+    )
       .replace(/^\uFEFF/, '')
       .split(/\r\n(?=(?:[^"]*"[^"]*")*[^"]*$)/);
     const row = records.find((record) => record.includes('evening, home')) ?? '';
@@ -153,7 +167,9 @@ describe('CSV layout: header, table, totals (§7.3.1)', () => {
   });
 
   it('names the one finalization a historical report describes', () => {
-    const [head] = splitBlocks(parseCsvText(buildCsv(report(SAMPLE_ROWS, COLUMNS, header({ finalizationId: 'fin-3' })))));
+    const [head] = splitBlocks(
+      parseCsvText(buildCsv(report(SAMPLE_ROWS, COLUMNS, header({ finalizationId: 'fin-3' })))),
+    );
     expect(head[1]).toEqual(['Finalization', 'fin-3']);
   });
 
@@ -174,7 +190,9 @@ describe('CSV layout: header, table, totals (§7.3.1)', () => {
   });
 
   it('keeps money as the display of whole cents, never a float', () => {
-    const table = splitBlocks(parseCsvText(buildCsv(report([{ seller: 'Ada', note: '', salesCents: 10001, kernels: 1, closed: false }]))))[1];
+    const table = splitBlocks(
+      parseCsvText(buildCsv(report([{ seller: 'Ada', note: '', salesCents: 10001, kernels: 1, closed: false }]))),
+    )[1];
     expect(table[1][2]).toBe('$100.01');
   });
 });
@@ -182,7 +200,7 @@ describe('CSV layout: header, table, totals (§7.3.1)', () => {
 describe('CSV blank report (§7.3.1)', () => {
   it('still writes the header, the columns, and the zero totals', () => {
     const blocksOf = splitBlocks(parseCsvText(buildCsv(report([]))));
-    expect(blocksOf[1]).toEqual([[ 'Seller', 'Note', 'Approved sales', 'Kernels', 'Closed']]);
+    expect(blocksOf[1]).toEqual([['Seller', 'Note', 'Approved sales', 'Kernels', 'Closed']]);
     expect(blocksOf[2]).toEqual([
       ['Total', 'Total sales', '$0.00'],
       ['Total', 'Total kernels', '0'],
@@ -190,7 +208,9 @@ describe('CSV blank report (§7.3.1)', () => {
   });
 
   it('writes a file with columns when the table has no totals at all', () => {
-    const blocksOf = splitBlocks(parseCsvText(buildCsv(report([{ a: 'only' }], [{ key: 'a', label: 'A', kind: 'text' }]))));
+    const blocksOf = splitBlocks(
+      parseCsvText(buildCsv(report([{ a: 'only' }], [{ key: 'a', label: 'A', kind: 'text' }]))),
+    );
     expect(blocksOf).toHaveLength(2);
     expect(blocksOf[1][1]).toEqual(['only']);
   });
@@ -202,7 +222,13 @@ describe('CSV scoped file names (§7.3.1)', () => {
   });
 
   it('reduces a free-text id to safe characters', () => {
-    const name = csvFileName(header({ report: '../../etc/passwd', scope: { unitCampaignId: 'Pop "Corn", LLC/../x' }, generatedAt: 'not-a-date' }));
+    const name = csvFileName(
+      header({
+        report: '../../etc/passwd',
+        scope: { unitCampaignId: 'Pop "Corn", LLC/../x' },
+        generatedAt: 'not-a-date',
+      }),
+    );
     expect(name).toBe('etc-passwd-Pop-Corn-LLC-x.csv');
     expect(name).not.toContain('/');
     expect(name).not.toContain('"');
@@ -218,7 +244,13 @@ describe('CSV scoped file names (§7.3.1)', () => {
     const name = csvFileName(
       header({
         report: 'r'.repeat(64),
-        scope: { unitId: 'u'.repeat(64), unitCampaignId: 'c'.repeat(64), campaignId: 'a'.repeat(64), profileId: 'p'.repeat(64), showAndSellId: 's'.repeat(64) },
+        scope: {
+          unitId: 'u'.repeat(64),
+          unitCampaignId: 'c'.repeat(64),
+          campaignId: 'a'.repeat(64),
+          profileId: 'p'.repeat(64),
+          showAndSellId: 's'.repeat(64),
+        },
         generatedAt: '2026-12-16T04:00:00.000Z',
       }),
     );
@@ -230,7 +262,9 @@ describe('CSV scoped file names (§7.3.1)', () => {
   });
 
   it('bounds a runaway scope value', () => {
-    expect(csvFileName(header({ scope: { unitId: 'x'.repeat(500) } }))).toBe(`unit-seller-${'x'.repeat(64)}-2026-12-16.csv`);
+    expect(csvFileName(header({ scope: { unitId: 'x'.repeat(500) } }))).toBe(
+      `unit-seller-${'x'.repeat(64)}-2026-12-16.csv`,
+    );
   });
 });
 
@@ -272,7 +306,10 @@ describe('CSV download and object-URL cleanup (§7.3.1)', () => {
     });
     downloadCsv(report(SAMPLE_ROWS));
     downloadCsv(report(SAMPLE_ROWS), 'seller-november.csv');
-    expect(clicked.map((anchor) => anchor.download)).toEqual(['unit-seller-unit-7-uc-7-2026-12-16.csv', 'seller-november.csv']);
+    expect(clicked.map((anchor) => anchor.download)).toEqual([
+      'unit-seller-unit-7-uc-7-2026-12-16.csv',
+      'seller-november.csv',
+    ]);
   });
 
   it('serves a text/csv blob and nothing else', () => {
@@ -307,7 +344,15 @@ describe('CSV of a report with several tables (§7.4.2)', () => {
   });
 
   it('writes every table, captioned, with its own rows and totals', () => {
-    const rows = parseCsvText(buildCsv({ header: header(), tables: [{ caption: 'Sellers', table: report(SAMPLE_ROWS).table }, { caption: 'Custody', table: custodyTable.table }] }));
+    const rows = parseCsvText(
+      buildCsv({
+        header: header(),
+        tables: [
+          { caption: 'Sellers', table: report(SAMPLE_ROWS).table },
+          { caption: 'Custody', table: custodyTable.table },
+        ],
+      }),
+    );
     const texts = rows.map((row) => row.join('|'));
 
     expect(texts).toContain('Table|Sellers');
@@ -322,7 +367,13 @@ describe('CSV of a report with several tables (§7.4.2)', () => {
 
   it('names only the tables that carry a caption, and writes the rest in screen order', () => {
     const rows = parseCsvText(
-      buildCsv({ header: header(), tables: [{ caption: 'Sellers', table: report(SAMPLE_ROWS).table }, { caption: '', table: custodyTable.table }] }),
+      buildCsv({
+        header: header(),
+        tables: [
+          { caption: 'Sellers', table: report(SAMPLE_ROWS).table },
+          { caption: '', table: custodyTable.table },
+        ],
+      }),
     );
     const texts = rows.map((row) => row.join('|'));
     expect(texts.filter((line) => line.startsWith('Table|'))).toEqual(['Table|Sellers']);
@@ -331,7 +382,9 @@ describe('CSV of a report with several tables (§7.4.2)', () => {
 
   it('leaves a one-table file exactly as it was, with no caption line', () => {
     const envelope = report(SAMPLE_ROWS);
-    expect(buildCsv(envelope)).toBe(buildCsv({ header: envelope.header, tables: [{ caption: '', table: envelope.table }] }));
+    expect(buildCsv(envelope)).toBe(
+      buildCsv({ header: envelope.header, tables: [{ caption: '', table: envelope.table }] }),
+    );
     expect(buildCsv(envelope)).not.toContain('"Table"');
   });
 });

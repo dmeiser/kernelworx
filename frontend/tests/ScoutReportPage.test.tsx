@@ -19,6 +19,7 @@ import { MockedProvider } from '@apollo/client/testing/react';
 import { MemoryRouter, Route, Routes } from 'react-router-dom';
 import { print } from 'graphql';
 import { ScoutReportPage } from '../src/pages/ScoutReportPage';
+import { dedupeScopes } from '../src/lib/scoutScopes';
 import {
   LIST_CAMPAIGNS_BY_PROFILE,
   LIST_MY_PROFILES,
@@ -147,27 +148,35 @@ const CONNECTION_TYPES: Readonly<Record<string, readonly [string, string]>> = {
 };
 
 /** `listMyProfiles`: the Scout profiles this account owns. */
+function profileRows(profiles: readonly { profileId: string; name: string }[]) {
+  return profiles.map((profile) => ({
+    profileId: profile.profileId,
+    ownerAccountId: 'ACCOUNT-me',
+    sellerName: profile.name,
+    createdAt: '2026-01-01T00:00:00Z',
+    updatedAt: '2026-01-01T00:00:00Z',
+    isOwner: true,
+    permissions: [],
+    latestCampaign: { campaignId: CAMPAIGN, campaignName: 'Camp Shop', campaignYear: 2026, isActive: true, __typename: 'Campaign' },
+    __typename: 'SellerProfile',
+  }));
+}
+
 function myProfiles(profiles: readonly { profileId: string; name: string }[]) {
+  return read(LIST_MY_PROFILES, { limit: 100 }, { listMyProfiles: { __typename: 'SellerProfileConnection', profiles: profileRows(profiles), nextToken: null } });
+}
+
+/**
+ * One page of the account's own Scout profiles.
+ *
+ * `nextToken` says the list continues; `cursor` says which page this one is, which is
+ * the variables discovery sends when it follows that cursor.
+ */
+function myProfilesPage(profiles: readonly { profileId: string; name: string }[], nextToken: string | null, cursor?: string) {
   return read(
     LIST_MY_PROFILES,
-    { limit: 100 },
-    {
-      listMyProfiles: {
-        __typename: 'SellerProfileConnection',
-        profiles: profiles.map((profile) => ({
-          profileId: profile.profileId,
-          ownerAccountId: 'ACCOUNT-me',
-          sellerName: profile.name,
-          createdAt: '2026-01-01T00:00:00Z',
-          updatedAt: '2026-01-01T00:00:00Z',
-          isOwner: true,
-          permissions: [],
-          latestCampaign: { campaignId: CAMPAIGN, campaignName: 'Camp Shop', campaignYear: 2026, isActive: true, __typename: 'Campaign' },
-          __typename: 'SellerProfile',
-        })),
-        nextToken: null,
-      },
-    },
+    { limit: 100, ...(cursor === undefined ? {} : { nextToken: cursor }) },
+    { listMyProfiles: { __typename: 'SellerProfileConnection', profiles: profileRows(profiles), nextToken } },
   );
 }
 
@@ -768,6 +777,77 @@ describe('ScoutReportPage', () => {
     await screen.findByTestId('scouts-table');
     expect(screen.getByTestId('custody-table')).toBeInTheDocument();
     expect(document.querySelectorAll('[data-testid^="custody-row-"]')).toHaveLength(0);
+  });
+
+  it('follows the cursor past the first page of the account’s own Scout profiles', async () => {
+    // `listMyProfiles` answers 100 at a time. A screen that reads one page reports on the
+    // first 100 Scouts the account holds and calls that everything, and the 101st is a
+    // person whose sales simply do not appear in the report.
+    renderAt(ALL_SCOPES_URL, [
+      myProfilesPage([{ profileId: PROFILE, name: 'Ana Scout' }], 'page-2'),
+      myProfilesPage([{ profileId: SHARED, name: 'Bo Scout' }], null, 'page-2'),
+      myShares([]),
+      profileCampaigns(PROFILE, [{ campaignId: CAMPAIGN, name: 'Camp Shop' }]),
+      profileCampaigns(SHARED, [{ campaignId: CAMPAIGN, name: 'Camp Shop' }]),
+    ]);
+
+    // Two Scouts, none named in the URL: the screen asks which, and both are offered.
+    await screen.findByTestId('scout-report-picker');
+    expect(screen.getByTestId(`scout-report-choice-${PROFILE}`)).toBeInTheDocument();
+    expect(screen.getByTestId(`scout-report-choice-${SHARED}`)).toBeInTheDocument();
+  });
+
+  it('does not answer “no Scout profile” when neither identity read answered', async () => {
+    renderAt(ALL_SCOPES_URL, [
+      { request: { query: LIST_MY_PROFILES, variables: { limit: 100 } }, error: new Error('the profile service is down') },
+      { request: { query: LIST_MY_SHARES }, error: new Error('the share service is down') },
+    ]);
+
+    const alert = await screen.findByRole('alert');
+    expect(alert.textContent).toContain('Neither own nor shared Scout profiles could be read.');
+    expect(alert.textContent).not.toContain('holds no Scout profile');
+  });
+
+  it('does not answer “no Scout profile” when only the failing read came back empty', async () => {
+    // The shares read answered an empty list; the own-profile read never answered at all.
+    // The two together say nothing about whether this account is a Scout.
+    renderAt(ALL_SCOPES_URL, [
+      { request: { query: LIST_MY_PROFILES, variables: { limit: 100 } }, error: new Error('the profile service is down') },
+      myShares([]),
+    ]);
+
+    const alert = await screen.findByRole('alert');
+    expect(alert.textContent).toContain('Own Scout profiles could not be read');
+    expect(alert.textContent).not.toContain('holds no Scout profile');
+  });
+
+  it('says the scope list may be shorter than the account when one identity read failed', async () => {
+    // The own profile answered, so the report is real and goes ahead — but a shared
+    // profile may be missing from it, and a report that reads as complete over a
+    // half-read scope list is what this screen exists to avoid.
+    renderAt(ALL_SCOPES_URL, [
+      myProfiles([{ profileId: PROFILE, name: 'Ana Scout' }]),
+      { request: { query: LIST_MY_SHARES }, error: new Error('The share list is not answering.') },
+      profileCampaigns(PROFILE, [{ campaignId: CAMPAIGN, name: 'Camp Shop' }]),
+      ...scopeReads(CAMPAIGN, null, { lines: [line()], credits: [], pending: [] }),
+      custodyRead(PROFILE, UC_ONE, []),
+    ]);
+
+    await screen.findByTestId('scouts-table');
+    const warning = screen.getByTestId('scout-scopes-partial');
+    expect(warning.textContent).toContain('Shared Scout profiles could not be read');
+    expect(warning.textContent).toContain('may not cover every one');
+  });
+
+  it('keeps the stronger access when both identity reads answer the same scope', () => {
+    // Own profiles are read first and shares second. Last-write-wins would report the
+    // share's READ over the account's own OWNER, and the grant the assembler checks is
+    // the one that decides whether a row the caller may have is refused.
+    const shared = { campaignId: CAMPAIGN, campaignName: 'Camp Shop', profileId: PROFILE, scoutName: 'Ana Scout', access: 'READ' as const };
+    const owned = { ...shared, access: 'OWNER' as const };
+
+    expect(dedupeScopes([owned, shared])).toEqual([owned]);
+    expect(dedupeScopes([shared, owned])).toEqual([owned]);
   });
 
   it('shows nothing but the reason while the walk is still asking', async () => {

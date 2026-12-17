@@ -182,7 +182,9 @@ export function weOweCoverage(remainingQty: number, reservedQty: number): { cove
 }
 
 /** What was ordered, fulfilled, and taken back: the line's remaining quantity. */
-export function weOweRemaining(fact: Pick<WeOweObligationFact, 'originalQty' | 'fulfilledQty' | 'cancelledQty'>): number {
+export function weOweRemaining(
+  fact: Pick<WeOweObligationFact, 'originalQty' | 'fulfilledQty' | 'cancelledQty'>,
+): number {
   return remainingQuantity(fact);
 }
 
@@ -206,10 +208,7 @@ function fulfilledBy(bySource: ReadonlyMap<string, number>, weOweId: string, sou
   return bySource.get(`${weOweId}:${source}`) ?? 0;
 }
 
-function weOweRow(
-  fact: WeOweObligationFact,
-  bySource: ReadonlyMap<string, number>,
-): WeOweRow {
+function weOweRow(fact: WeOweObligationFact, bySource: ReadonlyMap<string, number>): WeOweRow {
   const remainingQty = weOweRemaining(fact);
   const reservedQty = Math.max(0, fact.reservedQty);
   const coverage = weOweCoverage(remainingQty, reservedQty);
@@ -232,7 +231,7 @@ function weOweRow(
     kernelFulfilledQty: fulfilledBy(bySource, fact.weOweId, 'KERNEL_STOCK'),
     externalFulfilledQty: fulfilledBy(bySource, fact.weOweId, 'EXTERNAL_COUNCIL'),
     status,
-    closeReason: status === 'CLOSED' ? fact.closeReason ?? '' : '',
+    closeReason: status === 'CLOSED' ? (fact.closeReason ?? '') : '',
     valueCents: fact.valueCentsSnapshot,
   };
 }
@@ -280,15 +279,23 @@ function productTotalsTable(rows: readonly WeOweRow[]): ReportTableOf<WeOweProdu
       uncoveredQty: sumQty(open.map((row) => row.uncoveredQty)),
       // A money column is summed under the money rule, so a fraction introduced
       // upstream fails here instead of reaching a printed dollar figure.
-      valueCents: sumCents(open.map((row) => row.valueCents), 'A We Owe value'),
+      valueCents: sumCents(
+        open.map((row) => row.valueCents),
+        'A We Owe value',
+      ),
     };
   });
-  const sorted = stableSortRows(tableRows, (a, b) => compareText(a.productName, b.productName) || compareText(a.productId, b.productId));
+  const sorted = stableSortRows(
+    tableRows,
+    (a, b) => compareText(a.productName, b.productName) || compareText(a.productId, b.productId),
+  );
   return {
     columns: WE_OWE_PRODUCT_COLUMNS,
     rows: sorted,
     totals: [
-      ...['openLineCount', 'remainingQty', 'coveredQty', 'uncoveredQty'].map((key) => qtyTotal(sorted, key, columnLabel(WE_OWE_PRODUCT_COLUMNS, key))),
+      ...['openLineCount', 'remainingQty', 'coveredQty', 'uncoveredQty'].map((key) =>
+        qtyTotal(sorted, key, columnLabel(WE_OWE_PRODUCT_COLUMNS, key)),
+      ),
       centsTotal(sorted, 'valueCents', columnLabel(WE_OWE_PRODUCT_COLUMNS, 'valueCents')),
     ],
   };

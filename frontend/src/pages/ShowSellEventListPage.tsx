@@ -218,26 +218,28 @@ const LandingCard: React.FC<{ unitCampaignId: string }> = ({ unitCampaignId }) =
 );
 
 /** The state filter. An empty value is "all", which is what the read sends when it omits `status`. */
-const EventFilterTabs: React.FC<{ status: GqlShowAndSellStatus | ''; onChange: (value: GqlShowAndSellStatus | '') => void }> =
-  ({ status, onChange }) => (
-    <Box sx={{ mb: 2 }}>
-      <Tabs
-        value={status}
-        onChange={(_event, value: GqlShowAndSellStatus | '') => onChange(value)}
-        aria-label="Event state filter"
-        variant="scrollable"
-        scrollButtons="auto"
-      >
-        <Tab label="All" value="" data-testid="filter-all" />
-        <Tab label="Scheduled" value="SCHEDULED" data-testid="filter-scheduled" />
-        <Tab label="Running" value="ACTIVE" data-testid="filter-active" />
-        <Tab label="Ended" value="ENDED" data-testid="filter-ended" />
-        <Tab label="Finalized" value="FINALIZED" data-testid="filter-finalized" />
-        <Tab label="Reopened" value="REOPENED" data-testid="filter-reopened" />
-        <Tab label="Cancelled" value="CANCELLED" data-testid="filter-cancelled" />
-      </Tabs>
-    </Box>
-  );
+const EventFilterTabs: React.FC<{
+  status: GqlShowAndSellStatus | '';
+  onChange: (value: GqlShowAndSellStatus | '') => void;
+}> = ({ status, onChange }) => (
+  <Box sx={{ mb: 2 }}>
+    <Tabs
+      value={status}
+      onChange={(_event, value: GqlShowAndSellStatus | '') => onChange(value)}
+      aria-label="Event state filter"
+      variant="scrollable"
+      scrollButtons="auto"
+    >
+      <Tab label="All" value="" data-testid="filter-all" />
+      <Tab label="Scheduled" value="SCHEDULED" data-testid="filter-scheduled" />
+      <Tab label="Running" value="ACTIVE" data-testid="filter-active" />
+      <Tab label="Ended" value="ENDED" data-testid="filter-ended" />
+      <Tab label="Finalized" value="FINALIZED" data-testid="filter-finalized" />
+      <Tab label="Reopened" value="REOPENED" data-testid="filter-reopened" />
+      <Tab label="Cancelled" value="CANCELLED" data-testid="filter-cancelled" />
+    </Tabs>
+  </Box>
+);
 
 /**
  * The row's own standing, in one chip and one sentence.

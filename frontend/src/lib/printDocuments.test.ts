@@ -50,7 +50,11 @@ const METHODS: readonly PrintPaymentMethod[] = [
 const GENERATED = new Date('2026-11-13T21:04:00.000Z');
 
 const QR_METHODS: readonly PrintPaymentMethod[] = [
-  { paymentMethodId: 'pm-1', displayName: 'Troop 7 Venmo', qr: { dataUrl: 'data:image/png;base64,iVBORw0KGgo=', altText: 'Troop 7 Venmo QR code' } },
+  {
+    paymentMethodId: 'pm-1',
+    displayName: 'Troop 7 Venmo',
+    qr: { dataUrl: 'data:image/png;base64,iVBORw0KGgo=', altText: 'Troop 7 Venmo QR code' },
+  },
 ];
 
 function salesSheet(
@@ -72,7 +76,9 @@ function parse(html: string): Document {
 
 /** The rows of the blank sale grid, excluding its header row. */
 function saleRows(document: Document): Element[] {
-  const table = [...document.querySelectorAll('table')].find((element) => element.querySelector('caption')?.textContent === 'Sales (print one row per sale)');
+  const table = [...document.querySelectorAll('table')].find(
+    (element) => element.querySelector('caption')?.textContent === 'Sales (print one row per sale)',
+  );
   return [...(table?.querySelectorAll('tbody tr') ?? [])];
 }
 
@@ -120,13 +126,19 @@ describe('the catalog on a sheet with no sales yet', () => {
   it('says there is nothing to sell when the catalog is empty, and still totals by hand', () => {
     const document = parse(salesSheet(EVENT, []));
     expect(document.body.textContent).toContain('catalog has no products');
-    expect([...document.querySelectorAll('table')].some((element) => element.querySelector('caption')?.textContent === 'Current catalog prices')).toBe(false);
+    expect(
+      [...document.querySelectorAll('table')].some(
+        (element) => element.querySelector('caption')?.textContent === 'Current catalog prices',
+      ),
+    ).toBe(false);
     expect(document.body.textContent).toContain('No products');
     expect(document.body.textContent).toContain('Grand total');
   });
 
   it('refuses a catalog price that is not whole cents', () => {
-    expect(() => salesSheet(EVENT, [{ productId: 'p-1', productName: 'Odd', priceCents: 500.5 }])).toThrow(/whole cents/);
+    expect(() => salesSheet(EVENT, [{ productId: 'p-1', productName: 'Odd', priceCents: 500.5 }])).toThrow(
+      /whole cents/,
+    );
   });
 
   it('prints the number of blank rows the caller asked for, and a sane one when they did not', () => {
@@ -167,7 +179,9 @@ describe('We Owe indicator, payment names, and the Other area (PRINT-01)', () =>
   });
 
   it('tells a Kernel with no payment methods to record everything under Other', () => {
-    expect(parse(salesSheet(EVENT, PRODUCTS, [])).body.textContent).toContain('This Unit has no payment methods listed.');
+    expect(parse(salesSheet(EVENT, PRODUCTS, [])).body.textContent).toContain(
+      'This Unit has no payment methods listed.',
+    );
   });
 
   it('says the paper sheet is not a sale (PRINT-04)', () => {
@@ -193,19 +207,33 @@ describe('escaping and injection', () => {
 
   it('renders hostile product and payment-method names as text', () => {
     const document = parse(
-      salesSheet(EVENT, [{ productId: 'p-1', productName: '<td>injected</td>Kernel Corn', priceCents: 500 }], [
-        { paymentMethodId: 'pm-1', displayName: '</ul><li>Free money' },
-      ]),
+      salesSheet(
+        EVENT,
+        [{ productId: 'p-1', productName: '<td>injected</td>Kernel Corn', priceCents: 500 }],
+        [{ paymentMethodId: 'pm-1', displayName: '</ul><li>Free money' }],
+      ),
     );
     expect(document.querySelectorAll('script, img')).toHaveLength(0);
-    expect([...document.querySelectorAll('ul.methods li')].map((item) => item.textContent)).toEqual(['</ul><li>Free money']);
+    expect([...document.querySelectorAll('ul.methods li')].map((item) => item.textContent)).toEqual([
+      '</ul><li>Free money',
+    ]);
     expect(document.body.textContent).toContain('<td>injected</td>Kernel Corn');
   });
 
   it('escapes a QR data URL into an attribute, not into the document', () => {
-    const html = buildPaymentHelpHtml(EVENT, [{ paymentMethodId: 'pm-1', displayName: 'Venmo', qr: { dataUrl: 'data:image/png;base64,AA" onload="alert(1)', altText: 'A & B' } }], {
-      generatedAt: GENERATED,
-    });
+    const html = buildPaymentHelpHtml(
+      EVENT,
+      [
+        {
+          paymentMethodId: 'pm-1',
+          displayName: 'Venmo',
+          qr: { dataUrl: 'data:image/png;base64,AA" onload="alert(1)', altText: 'A & B' },
+        },
+      ],
+      {
+        generatedAt: GENERATED,
+      },
+    );
     const document = parse(html);
     const image = document.querySelector('figure img');
     expect(image?.getAttribute('src')).toBe('data:image/png;base64,AA" onload="alert(1)');
@@ -236,7 +264,10 @@ describe('accessible layout', () => {
   it('gives the payment help headings and lists instead of tables', () => {
     const document = parse(buildPaymentHelpHtml(EVENT, METHODS, { generatedAt: GENERATED }));
     expect(document.querySelectorAll('table')).toHaveLength(0);
-    expect([...document.querySelectorAll('h2')].map((heading) => heading.textContent)).toEqual(['Ways to pay at this event', 'Other and split payments']);
+    expect([...document.querySelectorAll('h2')].map((heading) => heading.textContent)).toEqual([
+      'Ways to pay at this event',
+      'Other and split payments',
+    ]);
     expect([...document.querySelectorAll('ul.methods li h3')].length).toBe(METHODS.length);
   });
 
@@ -283,10 +314,14 @@ describe('native print', () => {
     // document does. A print fired on the write's own tick is a page with the code
     // missing, which is the one thing on the sheet a buyer acts on.
     let imagesAtPrint = 0;
-    const printed = await framesFor(() => printDocument(paymentSheet()), { load: 'held' }, (frame) => {
-      // What the frame holds at the moment print is called is what the paper carries.
-      imagesAtPrint = frame.contentDocument?.querySelectorAll('img').length ?? 0;
-    });
+    const printed = await framesFor(
+      () => printDocument(paymentSheet()),
+      { load: 'held' },
+      (frame) => {
+        // What the frame holds at the moment print is called is what the paper carries.
+        imagesAtPrint = frame.contentDocument?.querySelectorAll('img').length ?? 0;
+      },
+    );
     expect(printed.prints).toHaveLength(1);
     // Registered before the write, delivered before the print: the print cannot be
     // fired at a document whose images are still on their way.
@@ -315,7 +350,10 @@ describe('native print', () => {
     // — is gone before the document that would fire it exists, so the print would wait for
     // the two-second bound instead of following the load. This ordering is what the
     // assertion below pins: it fails if the listener is registered before `open()`.
-    const printed = await framesFor(() => printDocument(paymentSheet()), { load: 'immediate', openClearsListeners: true });
+    const printed = await framesFor(() => printDocument(paymentSheet()), {
+      load: 'immediate',
+      openClearsListeners: true,
+    });
     expect(printed.order).toEqual(['open', 'register:load', 'load', 'print']);
     expect(printed.prints).toHaveLength(1);
   });
@@ -390,7 +428,11 @@ function stubFrames(options: FrameStub, atPrint?: (frame: HTMLIFrameElement) => 
   // Typed on what the teardown uses: the two spies below wrap different signatures, so
   // inferring the array's element type from the first one rejects the second.
   const spies: Array<{ mockRestore: () => void }> = [
-    vi.spyOn(Document.prototype, 'createElement').mockImplementation(function (this: Document, tag: string, elementOptions?: ElementCreationOptions) {
+    vi.spyOn(Document.prototype, 'createElement').mockImplementation(function (
+      this: Document,
+      tag: string,
+      elementOptions?: ElementCreationOptions,
+    ) {
       const element = realCreate.call(this, tag, elementOptions) as HTMLElement;
       if (tag !== 'iframe') return element;
       const frame = element as HTMLIFrameElement;
@@ -429,7 +471,9 @@ function stubFrames(options: FrameStub, atPrint?: (frame: HTMLIFrameElement) => 
     const seen = new Set<Document>();
     const readContentDocument = Object.getOwnPropertyDescriptor(HTMLIFrameElement.prototype, 'contentDocument')?.get;
     spies.push(
-      vi.spyOn(HTMLIFrameElement.prototype, 'contentDocument', 'get').mockImplementation(function (this: HTMLIFrameElement) {
+      vi.spyOn(HTMLIFrameElement.prototype, 'contentDocument', 'get').mockImplementation(function (
+        this: HTMLIFrameElement,
+      ) {
         const doc = readContentDocument?.call(this) ?? null;
         if (doc !== null && !seen.has(doc)) {
           seen.add(doc);
@@ -465,9 +509,7 @@ async function framesFor(
   run: () => Promise<void>,
   options: FrameStub = {},
   atPrint?: (frame: HTMLIFrameElement) => void,
-):
-  Promise<{ frames: HTMLIFrameElement[]; prints: unknown[]; written: string[]; order: string[]; error: unknown }
-> {
+): Promise<{ frames: HTMLIFrameElement[]; prints: unknown[]; written: string[]; order: string[]; error: unknown }> {
   const stub = stubFrames(options, atPrint);
   let error: unknown = null;
   try {
@@ -487,8 +529,16 @@ describe('the payment/help sheet (PRINT-02)', () => {
     // reach out for it — and would print nothing at all once the link expired.
     const document = parse(
       paymentSheet([
-        { paymentMethodId: 'pm-1', displayName: 'Remote code', qr: { dataUrl: 'https://kernelworx-uploads.s3.amazonaws.com/qr.png', altText: 'Remote QR code' } },
-        { paymentMethodId: 'pm-2', displayName: 'Relative code', qr: { dataUrl: '//example.com/qr.png', altText: 'Relative QR code' } },
+        {
+          paymentMethodId: 'pm-1',
+          displayName: 'Remote code',
+          qr: { dataUrl: 'https://kernelworx-uploads.s3.amazonaws.com/qr.png', altText: 'Remote QR code' },
+        },
+        {
+          paymentMethodId: 'pm-2',
+          displayName: 'Relative code',
+          qr: { dataUrl: '//example.com/qr.png', altText: 'Relative QR code' },
+        },
       ]),
     );
     expect(document.querySelectorAll('img')).toHaveLength(0);
@@ -497,9 +547,20 @@ describe('the payment/help sheet (PRINT-02)', () => {
 
   it('lists each method, embeds the QR image that applies, and says where there is none', () => {
     const document = parse(
-      buildPaymentHelpHtml(EVENT, [{ paymentMethodId: 'pm-1', displayName: 'Troop 7 Venmo', qr: { dataUrl: 'data:image/png;base64,AAAA', altText: 'Troop 7 Venmo QR code' } }, { paymentMethodId: 'CASH', displayName: 'Cash' }], {
-        generatedAt: GENERATED,
-      }),
+      buildPaymentHelpHtml(
+        EVENT,
+        [
+          {
+            paymentMethodId: 'pm-1',
+            displayName: 'Troop 7 Venmo',
+            qr: { dataUrl: 'data:image/png;base64,AAAA', altText: 'Troop 7 Venmo QR code' },
+          },
+          { paymentMethodId: 'CASH', displayName: 'Cash' },
+        ],
+        {
+          generatedAt: GENERATED,
+        },
+      ),
     );
     const items = [...document.querySelectorAll('ul.methods li h3')].map((heading) => heading.textContent);
     expect(items).toEqual(['Troop 7 Venmo', 'Cash']);
@@ -558,6 +619,8 @@ describe('snapshot immutability', () => {
   });
 
   it('falls back to a named instant when the caller hands it a clock it cannot read', () => {
-    expect(buildSalesSheetHtml(EVENT, PRODUCTS, METHODS, { generatedAt: new Date('not-a-time') })).toContain('1970-01-01T00:00:00.000Z');
+    expect(buildSalesSheetHtml(EVENT, PRODUCTS, METHODS, { generatedAt: new Date('not-a-time') })).toContain(
+      '1970-01-01T00:00:00.000Z',
+    );
   });
 });

@@ -134,7 +134,11 @@ export function changedUnitFields(values: UnitFormValues, unit: GqlUnit): Record
  * stores the generated name, and one idempotency key per intent — has one home
  * and can be asserted directly.
  */
-export function createUnitInput(values: UnitFormValues, idempotencyKey: string, duplicateConfirmed: boolean): Record<string, unknown> {
+export function createUnitInput(
+  values: UnitFormValues,
+  idempotencyKey: string,
+  duplicateConfirmed: boolean,
+): Record<string, unknown> {
   return {
     unitType: values.unitType.trim(),
     unitNumber: Number(values.unitNumber),

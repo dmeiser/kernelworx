@@ -90,4 +90,34 @@ describe('reportPrintHtml', () => {
     // A table with no totals prints no totals row at all — an empty tfoot reads as zero.
     expect(html).not.toContain('<tfoot>');
   });
+  it('prints which finalization a historical report describes', () => {
+    // A printed sheet leaves the screen, and the version its figures were frozen at is
+    // the one thing a reader cannot recover from the paper.
+    const html = reportPrintHtml('Show & Sell', { ...ENVELOPE, header: { ...ENVELOPE.header, finalizationId: 'FINAL#2' } }, [
+      { caption: 'Sales', table: ENVELOPE.table },
+    ]);
+
+    expect(html).toContain('<li>Finalization FINAL#2</li>');
+  });
+
+  it('escapes a value that carries markup', () => {
+    // The sheet is a real HTML document opened in a browser; a product name or buyer
+    // name containing a tag would otherwise be markup the reader's browser executes.
+    const table = { ...ENVELOPE.table, rows: [{ ...ENVELOPE.table.rows[0], productId: '<script>' } as never] };
+    const html = reportPrintHtml('Sellers', { ...ENVELOPE, table }, [{ caption: 'Sellers', table }]);
+
+    expect(html).toContain('&lt;script&gt;');
+    expect(html).not.toContain('<script>');
+  });
+
+  it('prints no heading for a table with no caption', () => {
+    // A one-table report has nothing to name: the page title is the caption. An empty
+    // <h2> is a blank heading on the sheet, and a screen-reader announcement of nothing.
+    const html = reportPrintHtml('We Owe', { ...ENVELOPE, table: ENVELOPE.table }, [{ caption: '', table: ENVELOPE.table }]);
+
+    expect(html).not.toContain('<h2>');
+    expect(html).toContain('<table>');
+  });
+
+  
 });

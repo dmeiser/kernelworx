@@ -60,6 +60,26 @@ export interface UseReportArtifactsInput {
 }
 
 /**
+ * One generation: write, then report what happened — only if the run still owns the
+ * controller, which is what stops a cancelled or superseded generation from speaking
+ * over the state the reader is acting on.
+ */
+async function writeAndPublish(
+  kind: ReportArtifactKind,
+  header: ReportHeader,
+  source: ReportArtifactSource,
+  abort: AbortController,
+  publishIfOwner: (abort: AbortController, next: () => ReportArtifactState) => void,
+): Promise<void> {
+  try {
+    const receipt = await writeReportArtifact({ kind, header, source, signal: abort.signal });
+    publishIfOwner(abort, () => writtenState(kind, receipt.label, receipt.fileName));
+  } catch (error) {
+    publishIfOwner(abort, () => failureState(kind, error));
+  }
+}
+
+/**
  * Write an artifact on request, and report what happened.
  *
  * One generation runs at a time: a second click while a workbook is building would
@@ -83,9 +103,13 @@ export function useReportArtifacts(input: UseReportArtifactsInput) {
     };
   }, []);
 
-  // A new report is a new answer, so the sentence about the last one goes with it.
+  // A new report is a new answer, so the sentence about the last one goes with it --
+  // and a file still being built from the previous dataset is stopped with it, rather
+  // than arriving under the name of a report the reader is no longer looking at.
   const reportId = `${header?.report ?? ''}:${header?.generatedAt ?? ''}`;
   useEffect(() => {
+    controller.current?.abort();
+    controller.current = null;
     setState(IDLE);
   }, [reportId]);
 
@@ -94,29 +118,47 @@ export function useReportArtifacts(input: UseReportArtifactsInput) {
     if (mounted.current) setState(next);
   }, []);
 
+  /**
+   * A state change only the generation in flight may make.
+   *
+   * A cancelled or superseded run reporting here would overwrite the state the reader
+   * is acting on — the message under a button they are about to press again.
+   */
+  const publishIfOwner = useCallback(
+    (abort: AbortController, next: () => ReportArtifactState) => {
+      if (controller.current === abort) publish(next());
+    },
+    [publish],
+  );
+
   const generate = useCallback(
     async (kind: ReportArtifactKind): Promise<void> => {
       if (header === undefined || source === undefined) return;
       if (controller.current !== null) return;
       const abort = new AbortController();
       controller.current = abort;
-      publish({ phase: 'writing', kind, message: '', fileName: null, retryable: true });
-      try {
-        const receipt = await writeReportArtifact({ kind, header, source, signal: abort.signal });
-        publish(writtenState(kind, receipt.label, receipt.fileName));
-      } catch (error) {
-        publish(failureState(kind, error));
-      } finally {
-        controller.current = null;
-      }
+      publishIfOwner(abort, () => ({ phase: 'writing', kind, message: '', fileName: null, retryable: true }));
+      await writeAndPublish(kind, header, source, abort, publishIfOwner);
+      // Released only by the run that still owns it; a cancelled generation released
+      // the controller when the reader pressed Stop, and this must not touch the new one.
+      if (controller.current === abort) controller.current = null;
     },
-    [header, source, publish],
+    [header, source, publishIfOwner],
   );
 
-  /** Stop the generation in flight before its file exists. */
+  /**
+   * Stop the generation in flight before its file exists.
+   *
+   * The controller is released here, not when the aborted run settles: the xlsx build
+   * and the print dialog do not observe the signal until after their awaits, so a lock
+   * held until then leaves the controls enabled (this published a state) while every
+   * click is silently dropped by the single-flight guard.
+   */
   const cancel = useCallback(() => {
-    controller.current?.abort();
-    publish({ ...IDLE, phase: 'failed', message: 'The download was cancelled.', retryable: true });
+    if (controller.current === null) return;
+    controller.current.abort();
+    controller.current = null;
+    publish({ ...IDLE, phase: 'failed', message: 'The download was cancelled.', retryable: false });
   }, [publish]);
 
   return useMemo(() => ({ state, generate, cancel }), [state, generate, cancel]);

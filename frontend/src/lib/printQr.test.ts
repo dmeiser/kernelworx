@@ -46,7 +46,12 @@ const SIGNED_URL =
 const NOW = new Date('2026-11-14T15:00:00.000Z');
 const LIVE: QrDownloadAnswer = { downloadUrl: SIGNED_URL, expiresAt: '2026-11-14T15:05:00.000Z' };
 
-const wise: QrPaymentMethodRef = { paymentMethodId: 'WISE', unitId: UNIT_ID, displayName: 'Park Market QR', qrCodeS3Key: 'units/UNIT#troop-7/qr/wise.png' };
+const wise: QrPaymentMethodRef = {
+  paymentMethodId: 'WISE',
+  unitId: UNIT_ID,
+  displayName: 'Park Market QR',
+  qrCodeS3Key: 'units/UNIT#troop-7/qr/wise.png',
+};
 
 const EVENT: PrintEventIdentity = {
   unitId: UNIT_ID,
@@ -113,7 +118,10 @@ function decodeDataUrl(dataUrl: string): Uint8Array {
 
 describe('the QR image a printed sheet carries', () => {
   it('embeds the picture so the sheet can be read offline, byte for byte', async () => {
-    const snapshot = await attachQrImages(reader(LIVE).read, UNIT_ID, [wise], { now: NOW, fetchImage: transport(okPng).fetchImage });
+    const snapshot = await attachQrImages(reader(LIVE).read, UNIT_ID, [wise], {
+      now: NOW,
+      fetchImage: transport(okPng).fetchImage,
+    });
     const html = buildPaymentHelpHtml(EVENT, snapshot.methods, { generatedAt: NOW });
     const bytes = decodeDataUrl(embeddedSrc(html));
     expect(Array.from(bytes)).toEqual(Array.from(PNG_BYTES));
@@ -141,13 +149,17 @@ describe('the QR image a printed sheet carries', () => {
     expect(urls).toEqual([SIGNED_URL]);
     expect(init[0]).toMatchObject({ method: 'GET', cache: 'no-store', credentials: 'omit' });
   });
-  it('uses the browser\'s own clock and transport when the caller names neither', async () => {
+  it("uses the browser's own clock and transport when the caller names neither", async () => {
     // The answer below is live for a minute from whenever "now" actually is, so an
     // embedded result proves the writer read the clock itself instead of assuming one.
     const future = new Date(Date.now() + 60_000).toISOString();
     vi.stubGlobal('fetch', transport(okPng).fetchImage);
     try {
-      const result = await loadPaymentQrImage(reader({ downloadUrl: SIGNED_URL, expiresAt: future }).read, UNIT_ID, wise);
+      const result = await loadPaymentQrImage(
+        reader({ downloadUrl: SIGNED_URL, expiresAt: future }).read,
+        UNIT_ID,
+        wise,
+      );
       expect(result.reason).toBe('embedded');
       expect(result.image?.dataUrl).toBe(`data:image/png;base64,${PNG_BASE64}`);
     } finally {
@@ -157,7 +169,10 @@ describe('the QR image a printed sheet carries', () => {
 
   it('reads a response that names no media type at all as no picture', async () => {
     const noHeaders = { ok: true, status: 200, arrayBuffer: async () => PNG_BYTES.slice().buffer } as Response;
-    const result = await loadPaymentQrImage(reader(LIVE).read, UNIT_ID, wise, { now: NOW, fetchImage: transport(noHeaders).fetchImage });
+    const result = await loadPaymentQrImage(reader(LIVE).read, UNIT_ID, wise, {
+      now: NOW,
+      fetchImage: transport(noHeaders).fetchImage,
+    });
     expect(result.reason).toBe('unreadable');
   });
 
@@ -166,7 +181,10 @@ describe('the QR image a printed sheet carries', () => {
     const saved = window.navigator;
     Object.defineProperty(window, 'navigator', { value: undefined, configurable: true });
     try {
-      const result = await loadPaymentQrImage(reader(LIVE).read, UNIT_ID, wise, { now: NOW, fetchImage: transport(okPng).fetchImage });
+      const result = await loadPaymentQrImage(reader(LIVE).read, UNIT_ID, wise, {
+        now: NOW,
+        fetchImage: transport(okPng).fetchImage,
+      });
       expect(result.reason).toBe('embedded');
       expect(injected).not.toHaveBeenCalled();
     } finally {
@@ -192,7 +210,12 @@ describe('a picture that is not available is a sheet without a picture', () => {
     // of a picture this Unit has no claim on.
     const { read, calls } = reader(LIVE);
     const fetchImage = vi.fn();
-    const result = await loadPaymentQrImage(read, UNIT_ID, { ...wise, unitId: 'UNIT#other-42' }, { now: NOW, fetchImage });
+    const result = await loadPaymentQrImage(
+      read,
+      UNIT_ID,
+      { ...wise, unitId: 'UNIT#other-42' },
+      { now: NOW, fetchImage },
+    );
     expect(result).toEqual({ reason: 'wrong-unit', image: null });
     expect(calls).toEqual([]);
     expect(fetchImage).not.toHaveBeenCalled();
@@ -201,7 +224,9 @@ describe('a picture that is not available is a sheet without a picture', () => {
   it('does not reach the network when the browser is offline', async () => {
     const { read, calls } = reader(LIVE);
     const fetchImage = vi.fn();
-    expect((await loadPaymentQrImage(read, UNIT_ID, wise, { now: NOW, online: false, fetchImage })).reason).toBe('offline');
+    expect((await loadPaymentQrImage(read, UNIT_ID, wise, { now: NOW, online: false, fetchImage })).reason).toBe(
+      'offline',
+    );
     expect(calls).toEqual([]);
     expect(fetchImage).not.toHaveBeenCalled();
     // The default is the browser's own answer, not a constant.
@@ -215,8 +240,18 @@ describe('a picture that is not available is a sheet without a picture', () => {
 
   it('refuses an expired link and one whose expiry cannot be read, without fetching it', async () => {
     const fetchImage = vi.fn();
-    const expired = await loadPaymentQrImage(reader({ downloadUrl: SIGNED_URL, expiresAt: '2026-11-14T14:59:00.000Z' }).read, UNIT_ID, wise, { now: NOW, fetchImage });
-    const unreadable = await loadPaymentQrImage(reader({ downloadUrl: SIGNED_URL, expiresAt: 'tomorrow' }).read, UNIT_ID, wise, { now: NOW, fetchImage });
+    const expired = await loadPaymentQrImage(
+      reader({ downloadUrl: SIGNED_URL, expiresAt: '2026-11-14T14:59:00.000Z' }).read,
+      UNIT_ID,
+      wise,
+      { now: NOW, fetchImage },
+    );
+    const unreadable = await loadPaymentQrImage(
+      reader({ downloadUrl: SIGNED_URL, expiresAt: 'tomorrow' }).read,
+      UNIT_ID,
+      wise,
+      { now: NOW, fetchImage },
+    );
     expect(expired.reason).toBe('expired');
     expect(unreadable.reason).toBe('expired');
     expect(fetchImage).not.toHaveBeenCalled();
@@ -224,22 +259,44 @@ describe('a picture that is not available is a sheet without a picture', () => {
 
   it('treats a refused or empty read the way it treats no picture at all', async () => {
     const fetchImage = vi.fn();
-    expect((await loadPaymentQrImage(reader(null).read, UNIT_ID, wise, { now: NOW, fetchImage })).reason).toBe('denied');
-    expect((await loadPaymentQrImage(reader({ downloadUrl: '', expiresAt: '2026-11-14T15:05:00.000Z' }).read, UNIT_ID, wise, { now: NOW, fetchImage })).reason).toBe('denied');
+    expect((await loadPaymentQrImage(reader(null).read, UNIT_ID, wise, { now: NOW, fetchImage })).reason).toBe(
+      'denied',
+    );
+    expect(
+      (
+        await loadPaymentQrImage(
+          reader({ downloadUrl: '', expiresAt: '2026-11-14T15:05:00.000Z' }).read,
+          UNIT_ID,
+          wise,
+          { now: NOW, fetchImage },
+        )
+      ).reason,
+    ).toBe('denied');
     // A read the server answered and refused is `null`; the sheet prints the method's
     // name and moves on.
-    expect((await loadPaymentQrImage(reader(null).read, UNIT_ID, wise, { now: NOW, fetchImage })).reason).toBe('denied');
+    expect((await loadPaymentQrImage(reader(null).read, UNIT_ID, wise, { now: NOW, fetchImage })).reason).toBe(
+      'denied',
+    );
     // A reader that throws answered nothing at all — the transport failed — so the copy
     // must not blame a role the Admin does have.
-    const disconnected = await loadPaymentQrImage(reader(null, new TypeError('Failed to fetch')).read, UNIT_ID, wise, { now: NOW, fetchImage });
+    const disconnected = await loadPaymentQrImage(reader(null, new TypeError('Failed to fetch')).read, UNIT_ID, wise, {
+      now: NOW,
+      fetchImage,
+    });
     expect(disconnected.reason).toBe('unreachable');
     expect(describeQrLoad(disconnected.reason)).not.toContain('Unit Admin');
     expect(fetchImage).not.toHaveBeenCalled();
   });
 
   it('reads a storage refusal as a refusal, not a retry, and a network failure as one too', async () => {
-    const refused = await loadPaymentQrImage(reader(LIVE).read, UNIT_ID, wise, { now: NOW, fetchImage: transport(response(false, 403, 'application/xml', PNG_BYTES)).fetchImage });
-    const dropped = await loadPaymentQrImage(reader(LIVE).read, UNIT_ID, wise, { now: NOW, fetchImage: transport(new Error('signal lost')).fetchImage });
+    const refused = await loadPaymentQrImage(reader(LIVE).read, UNIT_ID, wise, {
+      now: NOW,
+      fetchImage: transport(response(false, 403, 'application/xml', PNG_BYTES)).fetchImage,
+    });
+    const dropped = await loadPaymentQrImage(reader(LIVE).read, UNIT_ID, wise, {
+      now: NOW,
+      fetchImage: transport(new Error('signal lost')).fetchImage,
+    });
     expect(refused.reason).toBe('denied');
     // A link that was tried and could not be reached is not a permissions answer: an
     // Admin at a store table with no signal is told the truth about the signal.
@@ -251,13 +308,28 @@ describe('a picture that is not available is a sheet without a picture', () => {
   it('treats a body that fails mid-read as no picture, not as a failed sheet', async () => {
     // A truncated stream over a weak connection is weather. It costs the sheet one
     // picture; it must not sink the snapshot through `attachQrImages`.
-    const torn = { ok: true, status: 200, headers: { get: () => 'image/png' }, arrayBuffer: async () => { throw new Error('stream reset'); } } as unknown as Response;
-    const single = await loadPaymentQrImage(reader(LIVE).read, UNIT_ID, wise, { now: NOW, fetchImage: transport(torn).fetchImage });
-    expect(single).toEqual({ reason: 'unreadable', image: null });
-    const snapshot = await attachQrImages(reader(LIVE).read, UNIT_ID, [wise, { ...wise, paymentMethodId: 'OTHER-QR' }], {
+    const torn = {
+      ok: true,
+      status: 200,
+      headers: { get: () => 'image/png' },
+      arrayBuffer: async () => {
+        throw new Error('stream reset');
+      },
+    } as unknown as Response;
+    const single = await loadPaymentQrImage(reader(LIVE).read, UNIT_ID, wise, {
       now: NOW,
       fetchImage: transport(torn).fetchImage,
     });
+    expect(single).toEqual({ reason: 'unreadable', image: null });
+    const snapshot = await attachQrImages(
+      reader(LIVE).read,
+      UNIT_ID,
+      [wise, { ...wise, paymentMethodId: 'OTHER-QR' }],
+      {
+        now: NOW,
+        fetchImage: transport(torn).fetchImage,
+      },
+    );
     expect(snapshot.results.map((result) => result.reason)).toEqual(['unreadable', 'unreadable']);
     expect(snapshot.methods).toHaveLength(2);
   });
@@ -275,15 +347,27 @@ describe('a picture that is not available is a sheet without a picture', () => {
         return new Uint8Array(4).buffer;
       },
     } as Response;
-    const result = await loadPaymentQrImage(reader(LIVE).read, UNIT_ID, wise, { now: NOW, fetchImage: transport(huge).fetchImage });
+    const result = await loadPaymentQrImage(reader(LIVE).read, UNIT_ID, wise, {
+      now: NOW,
+      fetchImage: transport(huge).fetchImage,
+    });
     expect(result.reason).toBe('too-large');
     expect(bodyRead).toBe(false);
   });
 
   it('embeds only image bytes, and only within the size a printed page can carry', async () => {
-    const svg = await loadPaymentQrImage(reader(LIVE).read, UNIT_ID, wise, { now: NOW, fetchImage: transport(response(true, 200, 'image/svg+xml', PNG_BYTES)).fetchImage });
-    const htmlAnswer = await loadPaymentQrImage(reader(LIVE).read, UNIT_ID, wise, { now: NOW, fetchImage: transport(response(true, 200, 'text/html; charset=utf-8', PNG_BYTES)).fetchImage });
-    const empty = await loadPaymentQrImage(reader(LIVE).read, UNIT_ID, wise, { now: NOW, fetchImage: transport(response(true, 200, 'image/png', new Uint8Array(0))).fetchImage });
+    const svg = await loadPaymentQrImage(reader(LIVE).read, UNIT_ID, wise, {
+      now: NOW,
+      fetchImage: transport(response(true, 200, 'image/svg+xml', PNG_BYTES)).fetchImage,
+    });
+    const htmlAnswer = await loadPaymentQrImage(reader(LIVE).read, UNIT_ID, wise, {
+      now: NOW,
+      fetchImage: transport(response(true, 200, 'text/html; charset=utf-8', PNG_BYTES)).fetchImage,
+    });
+    const empty = await loadPaymentQrImage(reader(LIVE).read, UNIT_ID, wise, {
+      now: NOW,
+      fetchImage: transport(response(true, 200, 'image/png', new Uint8Array(0))).fetchImage,
+    });
     const huge = await loadPaymentQrImage(reader(LIVE).read, UNIT_ID, wise, {
       now: NOW,
       fetchImage: transport(response(true, 200, 'image/png', new Uint8Array(MAX_QR_IMAGE_BYTES + 1))).fetchImage,
@@ -305,7 +389,10 @@ describe('a picture that is not available is a sheet without a picture', () => {
 
 describe('the link behind the picture leaks nowhere', () => {
   it('keeps the pre-signed URL out of the result, the snapshot, and the document', async () => {
-    const snapshot = await attachQrImages(reader(LIVE).read, UNIT_ID, [wise], { now: NOW, fetchImage: transport(okPng).fetchImage });
+    const snapshot = await attachQrImages(reader(LIVE).read, UNIT_ID, [wise], {
+      now: NOW,
+      fetchImage: transport(okPng).fetchImage,
+    });
     const html = buildPaymentHelpHtml(EVENT, snapshot.methods, { generatedAt: NOW });
     const everything = `${JSON.stringify(snapshot)}${JSON.stringify(await loadPaymentQrImage(reader(LIVE).read, UNIT_ID, wise, { now: NOW, fetchImage: transport(okPng).fetchImage }))}${html}`;
     for (const marker of ['X-Amz', 'amazonaws.com', 'AKIAIOSFODNN7EXAMPLE', '6f1d2a9c0b7e', SIGNED_URL]) {
@@ -325,7 +412,17 @@ describe('the link behind the picture leaks nowhere', () => {
   });
 
   it('names the reason without naming the link', () => {
-    for (const reason of ['embedded', 'no-image', 'wrong-unit', 'offline', 'unreachable', 'expired', 'denied', 'too-large', 'unreadable'] as const) {
+    for (const reason of [
+      'embedded',
+      'no-image',
+      'wrong-unit',
+      'offline',
+      'unreachable',
+      'expired',
+      'denied',
+      'too-large',
+      'unreadable',
+    ] as const) {
       const copy = describeQrLoad(reason);
       expect(copy.length).toBeGreaterThan(0);
       expect(copy).not.toContain('X-Amz');
@@ -334,13 +431,21 @@ describe('the link behind the picture leaks nowhere', () => {
     expect(describeQrLoad('denied')).toContain('Unit Admin');
     expect(describeQrLoad('offline')).toContain('offline');
     expect(describeQrLoad('unreachable')).not.toContain('Unit Admin');
-    expect(methodsWithoutImage([{ reason: 'embedded', image: { dataUrl: 'data:image/png;base64,', altText: 'x' } }, { reason: 'expired', image: null }])).toEqual(['expired']);
+    expect(
+      methodsWithoutImage([
+        { reason: 'embedded', image: { dataUrl: 'data:image/png;base64,', altText: 'x' } },
+        { reason: 'expired', image: null },
+      ]),
+    ).toEqual(['expired']);
   });
 });
 
 describe('a built sheet is a snapshot', () => {
   it('is unchanged when the method is renamed or its QR replaced afterwards', async () => {
-    const snapshot = await attachQrImages(reader(LIVE).read, UNIT_ID, [wise], { now: NOW, fetchImage: transport(okPng).fetchImage });
+    const snapshot = await attachQrImages(reader(LIVE).read, UNIT_ID, [wise], {
+      now: NOW,
+      fetchImage: transport(okPng).fetchImage,
+    });
     const html = buildPaymentHelpHtml(EVENT, snapshot.methods, { generatedAt: NOW });
     const later = { ...wise, displayName: 'Renamed after printing', qrCodeS3Key: null };
     snapshot.methods[0].displayName = 'Mutated in place';
@@ -348,7 +453,10 @@ describe('a built sheet is a snapshot', () => {
     expect(html).not.toContain('Renamed after printing');
     expect(embeddedSrc(html)).toBe(embeddedSrc(buildPaymentHelpHtml(EVENT, snapshot.methods, { generatedAt: NOW })));
     // The next sheet sees the change; the one already printed does not.
-    const next = await attachQrImages(reader(null).read, UNIT_ID, [later], { now: NOW, fetchImage: transport(okPng).fetchImage });
+    const next = await attachQrImages(reader(null).read, UNIT_ID, [later], {
+      now: NOW,
+      fetchImage: transport(okPng).fetchImage,
+    });
     expect(next.methods).toEqual([{ paymentMethodId: 'WISE', displayName: 'Renamed after printing', qr: null }]);
     // The method that lost its QR shows the reason, without a second read to learn it.
     expect(next.results.map((result) => result.reason)).toEqual(['no-image']);
@@ -363,7 +471,13 @@ describe('the Admin read behind the writer', () => {
       query: vi.fn(async (options: unknown) => {
         calls.push(options);
         if (error instanceof Error) throw error;
-        return error ? { error } : { data: answer ? { unitPaymentMethodQrDownloadUrl: { ...answer, __typename: 'UnitPaymentMethodQrDownload' } } : {} };
+        return error
+          ? { error }
+          : {
+              data: answer
+                ? { unitPaymentMethodQrDownloadUrl: { ...answer, __typename: 'UnitPaymentMethodQrDownload' } }
+                : {},
+            };
       }),
     };
   }
@@ -383,16 +497,35 @@ describe('the Admin read behind the writer', () => {
     // too: "only a Unit Admin can open it" is a lie about a connection that dropped.
     const refusedByServer = Object.assign(new Error('FORBIDDEN'), { graphQLErrors: [{ message: 'FORBIDDEN' }] });
     expect(await apolloQrDownloadReader(client(null, refusedByServer) as never)(UNIT_ID, 'WISE')).toBeNull();
-    expect(await apolloQrDownloadReader(client(null, { graphQLErrors: [{ message: 'FORBIDDEN' }] }) as never)(UNIT_ID, 'WISE')).toBeNull();
+    expect(
+      await apolloQrDownloadReader(client(null, { graphQLErrors: [{ message: 'FORBIDDEN' }] }) as never)(
+        UNIT_ID,
+        'WISE',
+      ),
+    ).toBeNull();
     expect(await apolloQrDownloadReader(client(null) as never)(UNIT_ID, 'WISE')).toBeNull();
-    await expect(apolloQrDownloadReader(client(null, new TypeError('Failed to fetch')) as never)(UNIT_ID, 'WISE')).rejects.toThrow('Failed to fetch');
-    await expect(apolloQrDownloadReader(client(null, { networkError: new Error('socket hang up') }) as never)(UNIT_ID, 'WISE')).rejects.toThrow();
+    await expect(
+      apolloQrDownloadReader(client(null, new TypeError('Failed to fetch')) as never)(UNIT_ID, 'WISE'),
+    ).rejects.toThrow('Failed to fetch');
+    await expect(
+      apolloQrDownloadReader(client(null, { networkError: new Error('socket hang up') }) as never)(UNIT_ID, 'WISE'),
+    ).rejects.toThrow();
   });
 
   it('says the link could not be reached, not that the Admin lacks a role', async () => {
     const fetchImage = vi.fn();
-    const dropped = await loadPaymentQrImage(apolloQrDownloadReader(client(null, new TypeError('Failed to fetch')) as never), UNIT_ID, wise, { now: NOW, fetchImage });
-    const refused = await loadPaymentQrImage(apolloQrDownloadReader(client(null, { graphQLErrors: [{ message: 'FORBIDDEN' }] }) as never), UNIT_ID, wise, { now: NOW, fetchImage });
+    const dropped = await loadPaymentQrImage(
+      apolloQrDownloadReader(client(null, new TypeError('Failed to fetch')) as never),
+      UNIT_ID,
+      wise,
+      { now: NOW, fetchImage },
+    );
+    const refused = await loadPaymentQrImage(
+      apolloQrDownloadReader(client(null, { graphQLErrors: [{ message: 'FORBIDDEN' }] }) as never),
+      UNIT_ID,
+      wise,
+      { now: NOW, fetchImage },
+    );
     expect(dropped.reason).toBe('unreachable');
     expect(refused.reason).toBe('denied');
     expect(fetchImage).not.toHaveBeenCalled();

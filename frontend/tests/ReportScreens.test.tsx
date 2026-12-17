@@ -256,6 +256,56 @@ describe('InventoryReportPage', () => {
     expect(screen.getByTestId('report-csv')).toBeEnabled();
   }, 60000);
 
+  it('keeps a legacy Order line that names no Unit Campaign, and counts its demand here', async () => {
+    // API-FIX-05 left Order lines written before the sale-origin capture with no Unit
+    // Campaign on the row. The read is addressed by campaign, so such a line is this
+    // campaign's; a scope guard that refused a row naming nothing used to fail the whole
+    // report over exactly the rows the reporting stage exists to keep answering.
+    const legacy = { ...orderLine('ORD-legacy', 'PROD#caramel', 3, 0), unitCampaignId: null };
+    const lines = [orderLine('ORD-1', 'PROD#cheese', 6, 2), legacy];
+    renderInventory([...contextMocks(), ...inventoryReadMocks({ orderLine: lines })]);
+
+    const table = await screen.findByTestId('inventory-table');
+    expect(screen.queryByTestId('report-waiting')).toBeNull();
+
+    // The demand total is the proof the line was kept: the assembler counts it against
+    // this campaign, and the screen prints the assembler's total.
+    const expected = assembleInventoryReport(assemblerInput({ orderLines: [orderLine('ORD-1', 'PROD#cheese', 6, 2), { ...legacy, unitCampaignId: CAMPAIGN_ID }] }), {
+      filters: [],
+      generatedAt: 'unused',
+      sourceVersions: {},
+    });
+    expect(within(table).getByTestId('inventory-total-orderDemandQty')).toHaveTextContent(
+      formatCell('qty', expected.table.totals.find((total) => total.key === 'orderDemandQty')?.value ?? 0),
+    );
+  }, 60000);
+
+  it('refuses to walk a report whose Scout roster could not be read to its end', async () => {
+    // The roster supplies the Scout names in the custody rows and the product filter
+    // options. A roster the loader could not finish means a report with fewer names than
+    // the campaign has, printed as if it were the whole campaign — so the walk does not
+    // start, and the screen says which read is missing.
+    renderInventory([
+      ...contextMocks().slice(0, 3),
+      read(
+        LIST_UNIT_CAMPAIGN_ROSTER,
+        { unitCampaignId: CAMPAIGN_ID, status: undefined, page: { limit: 100 } },
+        connection(
+          'unitCampaignRoster',
+          [membershipFixture({ unitCampaignId: CAMPAIGN_ID, unitId: UNIT_ID, profileId: 'PROFILE-devon', scoutName: 'Devon Scout' })],
+          'roster-2',
+        ),
+      ),
+      readError(LIST_UNIT_CAMPAIGN_ROSTER, { unitCampaignId: CAMPAIGN_ID, status: undefined, page: { ...PAGE, cursor: 'roster-2' } }),
+      ...inventoryReadMocks(),
+    ]);
+
+    const alert = await screen.findByTestId('report-names-failure');
+    expect(alert.textContent).toContain('roster could not be read to its end');
+    expect(screen.queryByTestId('inventory-table')).toBeNull();
+    expect(screen.getByTestId('report-names-retry')).toBeEnabled();
+  }, 60000);
+
   it('refuses a row that belongs to another campaign, and keeps the downloads shut', async () => {
     renderInventory([...contextMocks(), ...inventoryReadMocks({ balances: [balance('PROD#cheese', 30, 4, 3), { ...balance('PROD#caramel', 5, 0, 1), unitCampaignId: 'UNITCAMP-someone-else' }] })]);
 
@@ -442,6 +492,14 @@ describe('WeOweReportPage', () => {
       ...contextMocks(),
       read(LIST_WE_OWE_OBLIGATIONS, { ...WE_OWE_VARS, page: PAGE }, connection('weOweObligations', OBLIGATION_PAGE_1, 'owe-2')),
       read(LIST_WE_OWE_OBLIGATIONS, { ...WE_OWE_VARS, page: { ...PAGE, cursor: 'owe-2' } }, connection('weOweObligations', OBLIGATION_PAGE_2)),
+      // The histories are read a few at a time rather than one after another, so the
+      // other obligation's history is answered as well. The refusal is OWE-1's, and a
+      // refusal anywhere still refuses the report.
+      read(
+        GET_WE_OWE_OBLIGATION,
+        { weOweId: 'OWE-2' },
+        { weOweObligation: { obligation: OBLIGATION_PAGE_2[0], fulfillments: [fulfillment('OWE-2', 'F-3', 3, 'EXTERNAL_COUNCIL')] } },
+      ),
       { request: { query: GET_WE_OWE_OBLIGATION, variables: { weOweId: 'OWE-1' } }, error: new Error('the history read was refused') },
     ]);
 

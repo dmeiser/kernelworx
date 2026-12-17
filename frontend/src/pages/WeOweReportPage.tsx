@@ -18,10 +18,15 @@ import React, { useCallback, useMemo, useState } from 'react';
 import { useApolloClient, useQuery } from '@apollo/client/react';
 import { MenuItem, TextField } from '@mui/material';
 import { GET_UNIT_CAMPAIGN_CATALOG, GET_WE_OWE_OBLIGATION, LIST_WE_OWE_OBLIGATIONS } from '../lib/graphql';
-import { abortContext } from '../lib/reportLoader';
+import { abortContext, mapBounded } from '../lib/reportLoader';
 import { obligationSource } from '../lib/reportValidation';
 import { reportRead, type ReportRead, type ReportWalkResult } from '../lib/reportScreen';
-import { assembleWeOweReport, type WeOweFulfillmentFact, type WeOweObligationFact, type WeOweReportResult } from '../lib/weOweReport';
+import {
+  assembleWeOweReport,
+  type WeOweFulfillmentFact,
+  type WeOweObligationFact,
+  type WeOweReportResult,
+} from '../lib/weOweReport';
 import { useReportScreen } from '../hooks/useReportScreen';
 import { ReportScreenView, type ReportScreenSection } from '../components/ReportScreenView';
 import { ReportAccessGate } from '../components/ReportAccessGate';
@@ -108,19 +113,18 @@ async function readFulfillments(
   obligations: readonly WeOweObligationFact[],
   signal: AbortSignal,
 ): Promise<WeOweFulfillmentFact[]> {
-  const facts: WeOweFulfillmentFact[] = [];
-  for (const obligation of obligations) {
-    if (signal.aborted) throw new Error('The report was cancelled.');
-    facts.push(...(await readFulfillmentHistory(client, obligation.weOweId, signal)));
-  }
-  return facts;
+  return mapBounded(obligations, async (obligation) => readFulfillmentHistory(client, obligation.weOweId, signal), {
+    signal,
+  });
 }
 
 export const WeOweReportPage: React.FC = () => {
   const { unitId, unitCampaignId } = useReportParams();
   return (
-    <ReportAccessGate unitCampaignId={unitCampaignId}>
-      {(campaign) => <WeOweReportBody unitId={unitId} unitCampaignId={unitCampaignId} campaignName={campaign.campaignName} />}
+    <ReportAccessGate unitCampaignId={unitCampaignId} unitId={unitId}>
+      {(campaign) => (
+        <WeOweReportBody unitId={unitId} unitCampaignId={unitCampaignId} campaignName={campaign.campaignName} />
+      )}
     </ReportAccessGate>
   );
 };
@@ -134,7 +138,9 @@ const WeOweReportBody: React.FC<{ unitId: string; unitCampaignId: string; campai
   const client = useApolloClient();
   const [filter, setFilter] = useState<WeOweFilterValues>({ status: '', productId: '' });
 
-  const catalogQuery = useQuery<GqlGetUnitCampaignCatalogQuery>(GET_UNIT_CAMPAIGN_CATALOG, { variables: { unitCampaignId } });
+  const catalogQuery = useQuery<GqlGetUnitCampaignCatalogQuery>(GET_UNIT_CAMPAIGN_CATALOG, {
+    variables: { unitCampaignId },
+  });
   const products = catalogQuery.data?.unitCampaignCatalog?.products ?? [];
   const reads = useMemo(() => weOweReads(unitCampaignId), [unitCampaignId]);
   const assemble = useCallback(
@@ -184,7 +190,13 @@ const WeOweFilters: React.FC<{
   onChange: (value: WeOweFilterValues) => void;
 }> = ({ value, products, onChange }) => (
   <>
-    <TextField select label="State" value={value.status} onChange={(event) => onChange({ ...value, status: event.target.value as WeOweFilterValues['status'] })} sx={{ minWidth: 160 }}>
+    <TextField
+      select
+      label="State"
+      value={value.status}
+      onChange={(event) => onChange({ ...value, status: event.target.value as WeOweFilterValues['status'] })}
+      sx={{ minWidth: 160 }}
+    >
       <MenuItem value="">All obligations</MenuItem>
       <MenuItem value="OPEN">Still owed</MenuItem>
       <MenuItem value="CLOSED">Closed</MenuItem>

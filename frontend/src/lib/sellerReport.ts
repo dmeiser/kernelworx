@@ -309,13 +309,21 @@ function assertOneCreditAnswer(credits: readonly SellerCreditFact[]): void {
     const seen = answers.get(credit.allocationId);
     if (seen === undefined) answers.set(credit.allocationId, credit);
     else if (!sameAnswer(seen, credit)) {
-      throw new SellerDatasetError(credit.allocationId, `Allocation ${credit.allocationId} answered twice, disagreeing on ${differingFields(seen, credit).join(', ')}; one allocation owes one answer, and a seller's total cannot depend on which read arrived first.`);
+      throw new SellerDatasetError(
+        credit.allocationId,
+        `Allocation ${credit.allocationId} answered twice, disagreeing on ${differingFields(seen, credit).join(', ')}; one allocation owes one answer, and a seller's total cannot depend on which read arrived first.`,
+      );
     }
   }
 }
 
 /** The fields that state what one allocation is worth and in what state it stands. */
-const CREDIT_ANSWER_FIELDS: readonly (keyof SellerCreditFact)[] = ['status', 'finalizationId', 'versionNumber', 'amountCents'];
+const CREDIT_ANSWER_FIELDS: readonly (keyof SellerCreditFact)[] = [
+  'status',
+  'finalizationId',
+  'versionNumber',
+  'amountCents',
+];
 
 /** Two rows for one allocation id agree when every field that answers it agrees. */
 function sameAnswer(a: SellerCreditFact, b: SellerCreditFact): boolean {
@@ -324,7 +332,9 @@ function sameAnswer(a: SellerCreditFact, b: SellerCreditFact): boolean {
 
 /** The fields that disagree, each named with both answers, so the refusal is diagnosable. */
 function differingFields(a: SellerCreditFact, b: SellerCreditFact): string[] {
-  return CREDIT_ANSWER_FIELDS.filter((field) => a[field] !== b[field]).map((field) => `${String(field)} (${String(a[field])} against ${String(b[field])})`);
+  return CREDIT_ANSWER_FIELDS.filter((field) => a[field] !== b[field]).map(
+    (field) => `${String(field)} (${String(a[field])} against ${String(b[field])})`,
+  );
 }
 
 function sellerRows(
@@ -412,7 +422,14 @@ function lineRows(
 }
 
 function sellerTotals(rows: readonly SellerRow[]): ReportTotal[] {
-  const centsKeys = ['individualSalesCents', 'approvedAllocationCents', 'suspendedAllocationCents', 'supersededAllocationCents', 'pendingAllocationCents', 'totalApprovedSalesCents'];
+  const centsKeys = [
+    'individualSalesCents',
+    'approvedAllocationCents',
+    'suspendedAllocationCents',
+    'supersededAllocationCents',
+    'pendingAllocationCents',
+    'totalApprovedSalesCents',
+  ];
   return [
     ...centsKeys.map((key) => centsTotal(rows, key, columnLabel(SELLER_COLUMNS, key))),
     qtyTotal(rows, 'orderLineCount', columnLabel(SELLER_COLUMNS, 'orderLineCount')),
@@ -420,27 +437,56 @@ function sellerTotals(rows: readonly SellerRow[]): ReportTotal[] {
 }
 
 function compareSellers(a: SellerRow, b: SellerRow): number {
-  return compareText(a.scoutName, b.scoutName) || compareText(a.profileId, b.profileId) || compareText(a.campaignId, b.campaignId);
+  return (
+    compareText(a.scoutName, b.scoutName) ||
+    compareText(a.profileId, b.profileId) ||
+    compareText(a.campaignId, b.campaignId)
+  );
 }
 
 function compareLines(a: SellerLineRow, b: SellerLineRow): number {
-  return compareText(a.orderDate, b.orderDate) || compareText(a.orderId, b.orderId) || compareText(a.lineKey, b.lineKey);
+  return (
+    compareText(a.orderDate, b.orderDate) || compareText(a.orderId, b.orderId) || compareText(a.lineKey, b.lineKey)
+  );
 }
 
 /** Assemble the Unit seller report: one row per roster identity, and its Order lines. */
-export function assembleSellerReport(input: SellerReportInput, header: Omit<ReportHeader, 'report' | 'scope'>): SellerReportResult {
-  for (const line of input.orderLines) assertOrigin(line.unitCampaignId, input.unitCampaignId, `Order line ${line.orderId}`);
-  for (const credit of input.creditRows) assertOrigin(credit.unitCampaignId, input.unitCampaignId, `Credit ${credit.allocationId}`);
-  for (const share of input.pendingAllocations) assertOrigin(share.unitCampaignId, input.unitCampaignId, `Pending share ${share.showAndSellId}`);
+export function assembleSellerReport(
+  input: SellerReportInput,
+  header: Omit<ReportHeader, 'report' | 'scope'>,
+): SellerReportResult {
+  for (const line of input.orderLines)
+    assertOrigin(line.unitCampaignId, input.unitCampaignId, `Order line ${line.orderId}`);
+  for (const credit of input.creditRows)
+    assertOrigin(credit.unitCampaignId, input.unitCampaignId, `Credit ${credit.allocationId}`);
+  for (const share of input.pendingAllocations)
+    assertOrigin(share.unitCampaignId, input.unitCampaignId, `Pending share ${share.showAndSellId}`);
 
   const keyed = keyOrderLines(input.orderLines);
   assertOneCreditAnswer(input.creditRows);
   const lines = dedupeByKey(keyed, hasStableIdentity);
-  const credits = dedupeByKey(input.creditRows.map((row) => ({ row, key: `credit:${row.allocationId}` })), () => true);
-  const pending = dedupeByKey(input.pendingAllocations.map((row) => ({ row, key: `pending:${row.showAndSellId}:${row.profileId}:${row.campaignId}` })), () => true);
+  const credits = dedupeByKey(
+    input.creditRows.map((row) => ({ row, key: `credit:${row.allocationId}` })),
+    () => true,
+  );
+  const pending = dedupeByKey(
+    input.pendingAllocations.map((row) => ({
+      row,
+      key: `pending:${row.showAndSellId}:${row.profileId}:${row.campaignId}`,
+    })),
+    () => true,
+  );
   const roster = rosterMap(input.roster, input.unitCampaignId);
 
-  const sellers = stableSortRows(sellerRows(lines.unique, credits.unique.map((entry) => entry.row), pending.unique.map((entry) => entry.row), roster), compareSellers);
+  const sellers = stableSortRows(
+    sellerRows(
+      lines.unique,
+      credits.unique.map((entry) => entry.row),
+      pending.unique.map((entry) => entry.row),
+      roster,
+    ),
+    compareSellers,
+  );
   const orderLineRows = stableSortRows(lineRows(lines.unique, roster), compareLines);
 
   return {

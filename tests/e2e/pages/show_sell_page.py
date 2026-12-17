@@ -31,6 +31,7 @@ JOIN_ROUTE = "/show-sell/join"
 # --- Units list -------------------------------------------------------------
 ID_CREATE_UNIT = "create-unit"
 ID_UNIT_LIST = "unit-list"
+ID_UNIT_LIST_EMPTY = "unit-list-empty"
 ID_INVITE_CODE_INPUT = "invite-code"
 ID_REDEEM_INVITE = "redeem-invite"
 ID_REDEEM_SUCCESS = "redeem-success"
@@ -318,11 +319,16 @@ class ShowSellPage(BasePage):
         the visitor to create a Unit.  It is the positive half of the reveal —
         the screen was reached and answered, rather than refused in the browser.
 
+        The empty state is matched by its ``data-testid``, like every other
+        selector here: ``No Units yet`` is product copy and changes without
+        warning, and a copy tweak would otherwise read as "the units route
+        opened but showed neither the Unit list nor its empty state".
+
         Returns:
             ``True`` when the empty state or a Unit list is on screen.
         """
         self.wait_for_loading()
-        empty = self.page.get_by_text("No Units yet", exact=False).count() > 0
+        empty = self.page.get_by_test_id(ID_UNIT_LIST_EMPTY).count() > 0
         listed = self.page.get_by_test_id(ID_UNIT_LIST).count() > 0
         return empty or listed
 

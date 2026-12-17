@@ -377,14 +377,21 @@ function inForce(grant: ScoutScopeGrant, asOf: number): boolean {
 /** One report instant as milliseconds, or a refusal naming it. */
 function instantOf(value: string, label: string): number {
   const parsed = Date.parse(value);
-  if (Number.isNaN(parsed)) throw new ScoutDatasetError(label, `${label} is not an instant this report can read, so no grant can be judged from it.`);
+  if (Number.isNaN(parsed))
+    throw new ScoutDatasetError(
+      label,
+      `${label} is not an instant this report can read, so no grant can be judged from it.`,
+    );
   return parsed;
 }
 
 function assertGrantShape(grant: ScoutScopeGrant): void {
   if (grant.access !== 'UNIT_ADMIN') return;
   if (!unnamed(grant.unitCampaignId)) return;
-  throw new ScoutAccessError(scopeKey(grant.campaignId, null), `A Unit Admin grant for Scout Campaign ${grant.campaignId} names no Unit Campaign, which would be a window onto every Unit at once.`);
+  throw new ScoutAccessError(
+    scopeKey(grant.campaignId, null),
+    `A Unit Admin grant for Scout Campaign ${grant.campaignId} names no Unit Campaign, which would be a window onto every Unit at once.`,
+  );
 }
 
 function liveGrants(grants: readonly ScoutScopeGrant[], asOf: number): ScoutScopeGrant[] {
@@ -398,27 +405,57 @@ function grantAnswers(grant: ScoutScopeGrant, unitCampaignId?: string | null): b
   return grant.unitCampaignId === unitCampaignId;
 }
 
-function grantFor(row: { campaignId: string; profileId: string; unitCampaignId?: string | null }, grants: readonly ScoutScopeGrant[]): boolean {
-  return grants.some((grant) => grant.campaignId === row.campaignId && grant.profileId === row.profileId && grantAnswers(grant, row.unitCampaignId));
+function grantFor(
+  row: { campaignId: string; profileId: string; unitCampaignId?: string | null },
+  grants: readonly ScoutScopeGrant[],
+): boolean {
+  return grants.some(
+    (grant) =>
+      grant.campaignId === row.campaignId &&
+      grant.profileId === row.profileId &&
+      grantAnswers(grant, row.unitCampaignId),
+  );
 }
 
 function assertSubject(row: { profileId: string }, subject: string, label: string, id: string): void {
   if (row.profileId === subject) return;
-  throw new ScoutAccessError(id, `${label} ${id} belongs to Scout ${row.profileId}, not ${subject}: a Scout report never carries another Scout's rows.`);
+  throw new ScoutAccessError(
+    id,
+    `${label} ${id} belongs to Scout ${row.profileId}, not ${subject}: a Scout report never carries another Scout's rows.`,
+  );
 }
 
-function assertRequested(scope: ScoutScopeRequest, scopes: readonly ScoutScopeRequest[] | null, label: string, id: string): void {
+function assertRequested(
+  scope: ScoutScopeRequest,
+  scopes: readonly ScoutScopeRequest[] | null,
+  label: string,
+  id: string,
+): void {
   if (scopes === null) return;
-  const named = scopes.some((asked) => asked.campaignId === scope.campaignId && (unnamed(asked.unitCampaignId) || asked.unitCampaignId === scope.unitCampaignId));
+  const named = scopes.some(
+    (asked) =>
+      asked.campaignId === scope.campaignId &&
+      (unnamed(asked.unitCampaignId) || asked.unitCampaignId === scope.unitCampaignId),
+  );
   if (named) return;
   throw new ScoutAccessError(id, `${label} ${id} is outside every scope this report was asked under.`);
 }
 
-function assertAuthorized(row: { campaignId: string; profileId: string; unitCampaignId?: string | null }, input: ScoutReportInput, grants: readonly ScoutScopeGrant[], scopes: readonly ScoutScopeRequest[] | null, label: string, id: string): void {
+function assertAuthorized(
+  row: { campaignId: string; profileId: string; unitCampaignId?: string | null },
+  input: ScoutReportInput,
+  grants: readonly ScoutScopeGrant[],
+  scopes: readonly ScoutScopeRequest[] | null,
+  label: string,
+  id: string,
+): void {
   assertSubject(row, input.profileId, label, id);
   assertRequested(row, scopes, label, id);
   if (grantFor(row, grants)) return;
-  throw new ScoutAccessError(id, `${label} ${id} is not covered by a live grant for Scout ${input.profileId} at ${scopeKey(row.campaignId, row.unitCampaignId)}.`);
+  throw new ScoutAccessError(
+    id,
+    `${label} ${id} is not covered by a live grant for Scout ${input.profileId} at ${scopeKey(row.campaignId, row.unitCampaignId)}.`,
+  );
 }
 
 function grantCoversAsk(grant: ScoutScopeGrant, scope: ScoutScopeRequest, subject: string): boolean {
@@ -433,14 +470,23 @@ function scopeAsked(scope: ScoutScopeRequest, grants: readonly ScoutScopeGrant[]
 
 function assertScopeGranted(scope: ScoutScopeRequest, grants: readonly ScoutScopeGrant[], subject: string): void {
   if (scopeAsked(scope, grants, subject)) return;
-  throw new ScoutAccessError(scopeKey(scope.campaignId, scope.unitCampaignId), `Scout ${subject} holds no live grant covering ${scopeKey(scope.campaignId, scope.unitCampaignId)}.`);
+  throw new ScoutAccessError(
+    scopeKey(scope.campaignId, scope.unitCampaignId),
+    `Scout ${subject} holds no live grant covering ${scopeKey(scope.campaignId, scope.unitCampaignId)}.`,
+  );
 }
 
-function requestedScopes(input: ScoutReportInput, grants: readonly ScoutScopeGrant[]): readonly ScoutScopeRequest[] | null {
+function requestedScopes(
+  input: ScoutReportInput,
+  grants: readonly ScoutScopeGrant[],
+): readonly ScoutScopeRequest[] | null {
   if (input.allScopes === true) return null;
   const named = input.scopes ?? [];
   if (named.length === 0) {
-    throw new ScoutAccessError(input.profileId, `A Scout report for ${input.profileId} is asked under named scopes or under all scopes; neither was given.`);
+    throw new ScoutAccessError(
+      input.profileId,
+      `A Scout report for ${input.profileId} is asked under named scopes or under all scopes; neither was given.`,
+    );
   }
   for (const scope of named) assertScopeGranted(scope, grants, input.profileId);
   return named;
@@ -457,7 +503,12 @@ function keyLines(lines: readonly ScoutOrderLineFact[]): { row: ScoutOrderLineFa
 }
 
 /** The scope one row's money belongs to: the event, the Scout, and the origin. */
-function eventKeyOf(row: { campaignId: string; unitCampaignId?: string | null; showAndSellId: string; profileId: string }): string {
+function eventKeyOf(row: {
+  campaignId: string;
+  unitCampaignId?: string | null;
+  showAndSellId: string;
+  profileId: string;
+}): string {
   return `${scopeKey(row.campaignId, row.unitCampaignId)}:${row.showAndSellId}:${row.profileId}`;
 }
 
@@ -474,7 +525,11 @@ function assertOnePendingVersion(pending: readonly ScoutPendingFact[]): void {
     const key = eventKeyOf(row);
     const seen = versions.get(key);
     if (seen === undefined) versions.set(key, row.eventVersion);
-    else if (seen !== row.eventVersion) throw new ScoutDatasetError(key, `Event ${row.showAndSellId} answered its pending share at versions ${String(seen)} and ${String(row.eventVersion)} for one Scout; one event owes one picture, not their sum.`);
+    else if (seen !== row.eventVersion)
+      throw new ScoutDatasetError(
+        key,
+        `Event ${row.showAndSellId} answered its pending share at versions ${String(seen)} and ${String(row.eventVersion)} for one Scout; one event owes one picture, not their sum.`,
+      );
   }
 }
 
@@ -505,7 +560,10 @@ function approvedVersions(credits: readonly ScoutCreditFact[]): Map<string, numb
  * and counting it would owe the Scout a share the event already paid as credit.
  * Filtering on the event key alone mis-decides both cases in opposite directions.
  */
-function retireStalePending(credits: readonly ScoutCreditFact[], pending: readonly { row: ScoutPendingFact; key: string }[]): { live: { row: ScoutPendingFact; key: string }[]; retired: number } {
+function retireStalePending(
+  credits: readonly ScoutCreditFact[],
+  pending: readonly { row: ScoutPendingFact; key: string }[],
+): { live: { row: ScoutPendingFact; key: string }[]; retired: number } {
   const approvedAt = approvedVersions(credits);
   const live = pending.filter((entry) => stillPending(approvedAt.get(eventKeyOf(entry.row)), entry.row.eventVersion));
   return { live, retired: pending.length - live.length };
@@ -540,10 +598,20 @@ function groupLabel(group: GroupKey): string {
  */
 function rosterFor(roster: readonly RosterFact[], group: GroupKey): RosterFact[] {
   if (group.unitCampaignId === null) return [];
-  return roster.filter((row) => row.profileId === group.profileId && row.campaignId === group.campaignId && row.unitCampaignId === group.unitCampaignId);
+  return roster.filter(
+    (row) =>
+      row.profileId === group.profileId &&
+      row.campaignId === group.campaignId &&
+      row.unitCampaignId === group.unitCampaignId,
+  );
 }
 
-function nameAt(roster: readonly RosterFact[], group: GroupKey, fallback: string, pick: (row: RosterFact) => string): string {
+function nameAt(
+  roster: readonly RosterFact[],
+  group: GroupKey,
+  fallback: string,
+  pick: (row: RosterFact) => string,
+): string {
   const current = currentMembership(rosterFor(roster, group));
   return current === undefined ? fallback : pick(current);
 }
@@ -588,7 +656,10 @@ function scoutRows(
   for (const credit of credits) addCredit(touch(credit), credit);
   for (const share of pending) addPending(touch(share), share);
   for (const balance of custody) touch(balance);
-  return [...byGroup.values()].map((row) => ({ ...row, totalApprovedSalesCents: row.individualSalesCents + row.approvedAllocationCents }));
+  return [...byGroup.values()].map((row) => ({
+    ...row,
+    totalApprovedSalesCents: row.individualSalesCents + row.approvedAllocationCents,
+  }));
 }
 
 function addLine(row: ScoutRow, line: ScoutOrderLineFact): void {
@@ -672,9 +743,19 @@ function scopeRows(scouts: readonly ScoutRow[]): ReportRowData[] {
   }));
 }
 
-const SCOUT_CENTS_KEYS: readonly string[] = ['individualSalesCents', 'approvedAllocationCents', 'suspendedAllocationCents', 'pendingAllocationCents', 'totalApprovedSalesCents'];
+const SCOUT_CENTS_KEYS: readonly string[] = [
+  'individualSalesCents',
+  'approvedAllocationCents',
+  'suspendedAllocationCents',
+  'pendingAllocationCents',
+  'totalApprovedSalesCents',
+];
 
-function centsColumns(columns: readonly ReportColumn[], rows: readonly ReportRowData[], keys: readonly string[]): ReportTotal[] {
+function centsColumns(
+  columns: readonly ReportColumn[],
+  rows: readonly ReportRowData[],
+  keys: readonly string[],
+): ReportTotal[] {
   return keys.map((key) => centsTotal(rows, key, columnLabel(columns, key)));
 }
 
@@ -690,13 +771,19 @@ function compareUnits(a: ReportCellValue, b: ReportCellValue): number {
   return compareText(a ?? UNATTRIBUTED_LAST, b ?? UNATTRIBUTED_LAST);
 }
 
-function compareGroups(a: { campaignId: string; unitCampaignId: string | null }, b: { campaignId: string; unitCampaignId: string | null }): number {
+function compareGroups(
+  a: { campaignId: string; unitCampaignId: string | null },
+  b: { campaignId: string; unitCampaignId: string | null },
+): number {
   return compareText(a.campaignId, b.campaignId) || compareUnits(a.unitCampaignId, b.unitCampaignId);
 }
 
 function assertPrivate(key: string, table: string): void {
   if (!PRIVATE_KEYS.includes(key)) return;
-  throw new ScoutAccessError(table, `The ${table} table names ${key}, which no participant projection answers and no Scout report may print.`);
+  throw new ScoutAccessError(
+    table,
+    `The ${table} table names ${key}, which no participant projection answers and no Scout report may print.`,
+  );
 }
 
 /**
@@ -727,7 +814,9 @@ function oneCampaignScope(scopes: readonly ScoutScopeRequest[]): string | undefi
 /** A Unit Campaign is named only when every asked scope names that same one. */
 function oneUnitScope(scopes: readonly ScoutScopeRequest[]): string | undefined {
   if (scopes.some((asked) => unnamed(asked.unitCampaignId))) return undefined;
-  return scopes.every((asked) => asked.unitCampaignId === scopes[0]?.unitCampaignId) ? scopes[0]?.unitCampaignId ?? undefined : undefined;
+  return scopes.every((asked) => asked.unitCampaignId === scopes[0]?.unitCampaignId)
+    ? (scopes[0]?.unitCampaignId ?? undefined)
+    : undefined;
 }
 
 /**
@@ -753,11 +842,19 @@ function lineIdentityOf(line: ScoutOrderLineFact): string {
   return `${line.orderId}/${line.lineItemId ?? 'no-line-id'}`;
 }
 
-function authorizeAll(input: ScoutReportInput, grants: readonly ScoutScopeGrant[], scopes: readonly ScoutScopeRequest[] | null): void {
-  for (const line of input.orderLines) assertAuthorized(line, input, grants, scopes, 'Order line', lineIdentityOf(line));
-  for (const credit of input.creditRows) assertAuthorized(credit, input, grants, scopes, 'Credit row', credit.showAndSellId);
-  for (const share of input.pendingAllocations) assertAuthorized(share, input, grants, scopes, 'Pending share', share.showAndSellId);
-  for (const balance of input.custody) assertAuthorized(balance, input, grants, scopes, 'Custody balance', balance.productId);
+function authorizeAll(
+  input: ScoutReportInput,
+  grants: readonly ScoutScopeGrant[],
+  scopes: readonly ScoutScopeRequest[] | null,
+): void {
+  for (const line of input.orderLines)
+    assertAuthorized(line, input, grants, scopes, 'Order line', lineIdentityOf(line));
+  for (const credit of input.creditRows)
+    assertAuthorized(credit, input, grants, scopes, 'Credit row', credit.showAndSellId);
+  for (const share of input.pendingAllocations)
+    assertAuthorized(share, input, grants, scopes, 'Pending share', share.showAndSellId);
+  for (const balance of input.custody)
+    assertAuthorized(balance, input, grants, scopes, 'Custody balance', balance.productId);
 }
 
 /**
@@ -769,7 +866,10 @@ function authorizeAll(input: ScoutReportInput, grants: readonly ScoutScopeGrant[
  * Campaigns two answers and two Unit Campaigns two answers without asking the
  * reader to work it out.
  */
-export function assembleScoutReport(input: ScoutReportInput, header: Omit<ReportHeader, 'report' | 'scope' | 'finalizationId'>): ScoutReportResult {
+export function assembleScoutReport(
+  input: ScoutReportInput,
+  header: Omit<ReportHeader, 'report' | 'scope' | 'finalizationId'>,
+): ScoutReportResult {
   const asOf = instantOf(header.generatedAt, `The report instant ${header.generatedAt}`);
   const grants = liveGrants(input.grants, asOf);
   const scopes = requestedScopes(input, grants);
@@ -778,23 +878,94 @@ export function assembleScoutReport(input: ScoutReportInput, header: Omit<Report
   assertOnePendingVersion(input.pendingAllocations);
 
   const keyed = dedupeByKey(keyLines(input.orderLines), hasStableIdentity);
-  const credits = dedupeByKey(input.creditRows.map((row) => ({ row, key: scoutCreditKey(row) })), () => true);
-  const pending = dedupeByKey(input.pendingAllocations.map((row) => ({ row, key: scoutPendingKey(row) })), () => true);
-  const retained = retireStalePending(credits.unique.map((entry) => entry.row), pending.unique);
+  const credits = dedupeByKey(
+    input.creditRows.map((row) => ({ row, key: scoutCreditKey(row) })),
+    () => true,
+  );
+  const pending = dedupeByKey(
+    input.pendingAllocations.map((row) => ({ row, key: scoutPendingKey(row) })),
+    () => true,
+  );
+  const retained = retireStalePending(
+    credits.unique.map((entry) => entry.row),
+    pending.unique,
+  );
 
-  const scouts = stableSortRows(scoutRows(keyed.unique.map((entry) => entry.row), credits.unique.map((entry) => entry.row), retained.live.map((entry) => entry.row), input.custody, input.roster), compareGroups);
-  const lines = stableSortRows(lineRows(keyed.unique), (a, b) => compareText(String(a.orderDate), String(b.orderDate)) || compareText(String(a.orderId), String(b.orderId)) || compareText(String(a.productName), String(b.productName)));
-  const credit = stableSortRows(creditRows(credits.unique.map((entry) => entry.row)), (a, b) => compareText(String(a.showAndSellId), String(b.showAndSellId)) || compareNumber(Number(a.eventVersion), Number(b.eventVersion)));
-  const pendingSorted = stableSortRows(pendingRows(retained.live), (a, b) => compareText(String(a.showAndSellId), String(b.showAndSellId)) || compareText(String(a.campaignId), String(b.campaignId)) || compareUnits(a.unitCampaignId, b.unitCampaignId));
-  const custody = stableSortRows(custodyRows(input.custody), (a, b) => compareText(String(a.campaignId), String(b.campaignId)) || compareUnits(a.unitCampaignId, b.unitCampaignId) || compareText(String(a.productId), String(b.productId)));
+  const scouts = stableSortRows(
+    scoutRows(
+      keyed.unique.map((entry) => entry.row),
+      credits.unique.map((entry) => entry.row),
+      retained.live.map((entry) => entry.row),
+      input.custody,
+      input.roster,
+    ),
+    compareGroups,
+  );
+  const lines = stableSortRows(
+    lineRows(keyed.unique),
+    (a, b) =>
+      compareText(String(a.orderDate), String(b.orderDate)) ||
+      compareText(String(a.orderId), String(b.orderId)) ||
+      compareText(String(a.productName), String(b.productName)),
+  );
+  const credit = stableSortRows(
+    creditRows(credits.unique.map((entry) => entry.row)),
+    (a, b) =>
+      compareText(String(a.showAndSellId), String(b.showAndSellId)) ||
+      compareNumber(Number(a.eventVersion), Number(b.eventVersion)),
+  );
+  const pendingSorted = stableSortRows(
+    pendingRows(retained.live),
+    (a, b) =>
+      compareText(String(a.showAndSellId), String(b.showAndSellId)) ||
+      compareText(String(a.campaignId), String(b.campaignId)) ||
+      compareUnits(a.unitCampaignId, b.unitCampaignId),
+  );
+  const custody = stableSortRows(
+    custodyRows(input.custody),
+    (a, b) =>
+      compareText(String(a.campaignId), String(b.campaignId)) ||
+      compareUnits(a.unitCampaignId, b.unitCampaignId) ||
+      compareText(String(a.productId), String(b.productId)),
+  );
 
-  const scoutTable: ReportTable = { columns: SCOUT_COLUMNS, rows: scouts, totals: [...centsColumns(SCOUT_COLUMNS, scouts, SCOUT_CENTS_KEYS), qtyTotal(scouts, 'orderLineCount', columnLabel(SCOUT_COLUMNS, 'orderLineCount'))] };
-  const lineTable: ReportTable = { columns: SCOUT_LINE_COLUMNS, rows: lines, totals: [centsTotal(lines, 'subtotalCents', columnLabel(SCOUT_LINE_COLUMNS, 'subtotalCents')), qtyTotal(lines, 'quantity', columnLabel(SCOUT_LINE_COLUMNS, 'quantity'))] };
-  const creditTable: ReportTable = { columns: SCOUT_CREDIT_COLUMNS, rows: credit, totals: [centsTotal(credit, 'amountCents', columnLabel(SCOUT_CREDIT_COLUMNS, 'amountCents'))] };
-  const pendingTable: ReportTable = { columns: SCOUT_PENDING_COLUMNS, rows: pendingSorted, totals: [centsTotal(pendingSorted, 'pendingAmountCents', columnLabel(SCOUT_PENDING_COLUMNS, 'pendingAmountCents'))] };
-  const custodyTable: ReportTable = { columns: SCOUT_CUSTODY_COLUMNS, rows: custody, totals: [qtyTotal(custody, 'withScoutQty', columnLabel(SCOUT_CUSTODY_COLUMNS, 'withScoutQty'))] };
+  const scoutTable: ReportTable = {
+    columns: SCOUT_COLUMNS,
+    rows: scouts,
+    totals: [
+      ...centsColumns(SCOUT_COLUMNS, scouts, SCOUT_CENTS_KEYS),
+      qtyTotal(scouts, 'orderLineCount', columnLabel(SCOUT_COLUMNS, 'orderLineCount')),
+    ],
+  };
+  const lineTable: ReportTable = {
+    columns: SCOUT_LINE_COLUMNS,
+    rows: lines,
+    totals: [
+      centsTotal(lines, 'subtotalCents', columnLabel(SCOUT_LINE_COLUMNS, 'subtotalCents')),
+      qtyTotal(lines, 'quantity', columnLabel(SCOUT_LINE_COLUMNS, 'quantity')),
+    ],
+  };
+  const creditTable: ReportTable = {
+    columns: SCOUT_CREDIT_COLUMNS,
+    rows: credit,
+    totals: [centsTotal(credit, 'amountCents', columnLabel(SCOUT_CREDIT_COLUMNS, 'amountCents'))],
+  };
+  const pendingTable: ReportTable = {
+    columns: SCOUT_PENDING_COLUMNS,
+    rows: pendingSorted,
+    totals: [centsTotal(pendingSorted, 'pendingAmountCents', columnLabel(SCOUT_PENDING_COLUMNS, 'pendingAmountCents'))],
+  };
+  const custodyTable: ReportTable = {
+    columns: SCOUT_CUSTODY_COLUMNS,
+    rows: custody,
+    totals: [qtyTotal(custody, 'withScoutQty', columnLabel(SCOUT_CUSTODY_COLUMNS, 'withScoutQty'))],
+  };
   const scopeSummary = scopeRows(scouts);
-  const scopeTable: ReportTable = { columns: SCOUT_SCOPE_COLUMNS, rows: scopeSummary, totals: centsColumns(SCOUT_SCOPE_COLUMNS, scopeSummary, SCOUT_CENTS_KEYS) };
+  const scopeTable: ReportTable = {
+    columns: SCOUT_SCOPE_COLUMNS,
+    rows: scopeSummary,
+    totals: centsColumns(SCOUT_SCOPE_COLUMNS, scopeSummary, SCOUT_CENTS_KEYS),
+  };
 
   const assembled: ReportHeader = { ...header, report: 'scout', scope: reportScope(input, scopes) };
 

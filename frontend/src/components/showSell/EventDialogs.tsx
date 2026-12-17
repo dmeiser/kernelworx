@@ -28,11 +28,7 @@ import {
   TextField,
   Typography,
 } from '@mui/material';
-import {
-  CANCEL_SHOW_AND_SELL,
-  CREATE_SHOW_AND_SELL,
-  UPDATE_SHOW_AND_SELL,
-} from '../../lib/graphql';
+import { CANCEL_SHOW_AND_SELL, CREATE_SHOW_AND_SELL, UPDATE_SHOW_AND_SELL } from '../../lib/graphql';
 import {
   MAX_CANCELLATION_REASON_LENGTH,
   acceptsEventEdits,
@@ -181,7 +177,9 @@ function cancelPending(pending: PendingEventAction) {
 }
 
 /** The event a dialog was opened for, or null while it is closed. */
-function eventOf(pending: { event: GqlShowAndSellAdminFieldsFragment } | null): GqlShowAndSellAdminFieldsFragment | null {
+function eventOf(
+  pending: { event: GqlShowAndSellAdminFieldsFragment } | null,
+): GqlShowAndSellAdminFieldsFragment | null {
   return pending?.event ?? null;
 }
 
@@ -412,8 +410,8 @@ const EventFormFields: React.FC<{
     </Stack>
     {!timesEditable ? (
       <Alert severity="info" data-testid="times-immutable-note">
-        These times are read-only. An event’s interval is fixed when it is created, and the edit write cannot carry a new
-        one — cancel the event and create a new one to move it.
+        These times are read-only. An event’s interval is fixed when it is created, and the edit write cannot carry a
+        new one — cancel the event and create a new one to move it.
       </Alert>
     ) : null}
     <TextField
@@ -711,7 +709,13 @@ export const EventCancelDialog: React.FC<{
         <Button onClick={onClose} data-testid="keep-event">
           Keep the event
         </Button>
-        <Button variant="contained" color="error" onClick={() => void confirm()} disabled={loading} data-testid="submit-cancel-event">
+        <Button
+          variant="contained"
+          color="error"
+          onClick={() => void confirm()}
+          disabled={loading}
+          data-testid="submit-cancel-event"
+        >
           {loading ? 'Cancelling…' : 'Cancel the event'}
         </Button>
       </DialogActions>

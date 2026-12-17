@@ -29,9 +29,8 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { Link, useParams } from 'react-router-dom';
 import { useApolloClient, useQuery } from '@apollo/client/react';
-import { Box, Button, LinearProgress, Stack, Typography } from '@mui/material';
+import { Alert, Box, Button, LinearProgress, Stack, Typography } from '@mui/material';
 import {
-  LIST_CAMPAIGNS_BY_PROFILE,
   LIST_MY_PROFILES,
   LIST_MY_SHARES,
   LIST_SCOUT_CAMPAIGN_CREDIT_ALLOCATIONS,
@@ -40,9 +39,9 @@ import {
   MY_SCOUT_CUSTODY,
 } from '../lib/graphql';
 import { reportRead, type ReportRead, type ReportWalkResult } from '../lib/reportScreen';
+import { discoverScopes, SCOUT_IDENTITY_PAGE_SIZE, type ScoutScope } from '../lib/scoutScopes';
 import {
   assembleScoutReport,
-  type ScoutAccess,
   type ScoutCreditFact,
   type ScoutCustodyFact,
   type ScoutOrderLineFact,
@@ -54,10 +53,9 @@ import {
 import { useReportScreen } from '../hooks/useReportScreen';
 import { ReportScreenView, type ReportScreenSection } from '../components/ReportScreenView';
 import { ErrorAlert } from '../components/ErrorAlert';
+import { getErrorMessage } from '../lib/api-utils';
 import { SHOW_SELL_BASE } from '../lib/units';
 import type {
-  GqlCampaign,
-  GqlListCampaignsByProfileQuery,
   GqlListMyProfilesQuery,
   GqlListMySharesQuery,
   GqlMyScoutCustodyQuery,
@@ -67,15 +65,6 @@ import type {
   GqlScoutCustodyBalance,
 } from '../types/graphql-generated';
 
-/** One (Scout, Scout Campaign) pair this account may report on. */
-interface ScoutScope {
-  campaignId: string;
-  campaignName: string | null;
-  profileId: string;
-  scoutName: string;
-  access: ScoutAccess;
-}
-
 export const ScoutReportPage: React.FC = () => {
   const params = useParams<{ unitCampaignId: string; profileId: string }>();
   const unitCampaignId = params.unitCampaignId || null;
@@ -84,15 +73,28 @@ export const ScoutReportPage: React.FC = () => {
 };
 
 /** What the screen must know before it can build a walk: the caller's own scopes. */
-const ScoutScopeGate: React.FC<{ unitCampaignId: string | null; profileId: string | null }> = ({ unitCampaignId, profileId }) => {
+const ScoutScopeGate: React.FC<{ unitCampaignId: string | null; profileId: string | null }> = ({
+  unitCampaignId,
+  profileId,
+}) => {
   const client = useApolloClient();
-  const profiles = useQuery<GqlListMyProfilesQuery>(LIST_MY_PROFILES, { variables: { limit: 100 } });
+  const profiles = useQuery<GqlListMyProfilesQuery>(LIST_MY_PROFILES, {
+    variables: { limit: SCOUT_IDENTITY_PAGE_SIZE },
+  });
   const shares = useQuery<GqlListMySharesQuery>(LIST_MY_SHARES);
   const discovery = useScoutScopes(client, profiles, shares);
 
   if (profiles.loading || shares.loading || discovery === null) return <ScopeLoading />;
-  if ('failure' in discovery) return <ErrorAlert message={`The scopes this account can report on could not be read. ${discovery.failure}`} />;
-  return <ScopeDecision scopes={discovery.scopes} profileId={profileId} unitCampaignId={unitCampaignId} />;
+  if ('failure' in discovery)
+    return <ErrorAlert message={`The scopes this account can report on could not be read. ${discovery.failure}`} />;
+  return (
+    <ScopeDecision
+      scopes={discovery.scopes}
+      profileId={profileId}
+      unitCampaignId={unitCampaignId}
+      partialFailure={discovery.partialFailure}
+    />
+  );
 };
 
 /**
@@ -105,16 +107,33 @@ const ScoutScopeGate: React.FC<{ unitCampaignId: string | null; profileId: strin
  */
 function useScoutScopes(
   client: ReturnType<typeof useApolloClient>,
-  profiles: { data?: GqlListMyProfilesQuery; loading: boolean },
-  shares: { data?: GqlListMySharesQuery; loading: boolean },
-): { scopes: ScoutScope[] } | { failure: string } | null {
-  const [discovery, setDiscovery] = useState<{ scopes: ScoutScope[] } | { failure: string } | null>(null);
+  profiles: { data?: GqlListMyProfilesQuery; loading: boolean; error?: Error },
+  shares: { data?: GqlListMySharesQuery; loading: boolean; error?: Error },
+): Discovery | null {
+  const [discovery, setDiscovery] = useState<Discovery | null>(null);
   useEffect(() => {
     if (profiles.loading || shares.loading) return undefined;
+    // Neither identity read answered: nothing is known about who this account is, and
+    // that is a failure, not an empty scope list.
+    const both = identityFailure(profiles.error, shares.error);
+    if (both !== null) {
+      setDiscovery({ failure: both });
+      return undefined;
+    }
     let cancelled = false;
     discoverScopes(client, profiles.data, shares.data).then(
       (scopes) => {
-        if (!cancelled) setDiscovery({ scopes });
+        if (cancelled) return;
+        const partial = partialFailureOf(profiles.error, shares.error);
+        // A read that never answered must not answer "this account holds no Scout
+        // profile": that sentence is only true when both reads said so.
+        if (scopes.length === 0 && partial !== null) {
+          setDiscovery({
+            failure: `${partial} Until it answers, this screen cannot say whether the account holds a Scout profile at all.`,
+          });
+          return;
+        }
+        setDiscovery({ scopes, partialFailure: partial });
       },
       (error: unknown) => {
         if (!cancelled) setDiscovery({ failure: error instanceof Error ? error.message : String(error) });
@@ -123,8 +142,38 @@ function useScoutScopes(
     return () => {
       cancelled = true;
     };
-  }, [client, profiles.data, profiles.loading, shares.data, shares.loading]);
+  }, [client, profiles.data, profiles.loading, profiles.error, shares.data, shares.loading, shares.error]);
   return discovery;
+}
+
+/** What discovery learned: the scopes, or why there are none to build a walk from. */
+type Discovery = { scopes: ScoutScope[]; partialFailure: string | null } | { failure: string };
+
+/** Why the account's identity could not be read at all, or nothing when one read answered. */
+function identityFailure(profilesError: Error | undefined, sharesError: Error | undefined): string | null {
+  if (profilesError === undefined || sharesError === undefined) return null;
+  return `${ONE_READ(profilesError, sharesError)} Neither own nor shared Scout profiles could be read.`;
+}
+
+/**
+ * One identity read failed and the other answered.
+ *
+ * The scopes built from the read that answered are still reportable — a Scout whose own
+ * profile came through can have their report — but the list may be missing a shared
+ * profile, and a report that reads as complete over a half-read scope list is the thing
+ * this screen exists to avoid. So the half-known state is carried to the report as a
+ * warning rather than dropped.
+ */
+function partialFailureOf(profilesError: Error | undefined, sharesError: Error | undefined): string | null {
+  if (profilesError === undefined && sharesError === undefined) return null;
+  if (profilesError !== undefined && sharesError !== undefined) return null;
+  return ONE_READ(profilesError, sharesError);
+}
+
+function ONE_READ(profilesError: Error | undefined, sharesError: Error | undefined): string {
+  return profilesError !== undefined
+    ? `Own Scout profiles could not be read: ${getErrorMessage(profilesError, 'the profile service is not answering.')}.`
+    : `Shared Scout profiles could not be read: ${getErrorMessage(sharesError, 'the sharing service is not answering.')}.`;
 }
 
 /**
@@ -135,15 +184,30 @@ function useScoutScopes(
  * because an empty report reads like "no sales" when the truth is "not yours to ask"; and
  * several Scouts with none named is a question, not a guess.
  */
-const ScopeDecision: React.FC<{ scopes: readonly ScoutScope[]; profileId: string | null; unitCampaignId: string | null }> = ({ scopes, profileId, unitCampaignId }) => {
+const ScopeDecision: React.FC<{
+  scopes: readonly ScoutScope[];
+  profileId: string | null;
+  unitCampaignId: string | null;
+  partialFailure: string | null;
+}> = ({ scopes, profileId, unitCampaignId, partialFailure }) => {
   if (scopes.length === 0) {
-    return <ErrorAlert message="This account holds no Scout profile and no shared Scout profile, so there is no Scout report to assemble." />;
+    return (
+      <ErrorAlert message="This account holds no Scout profile and no shared Scout profile, so there is no Scout report to assemble." />
+    );
   }
   const subjects = subjectsOf(scopes);
-  if (profileId !== null && !subjects.includes(profileId)) return <UnknownSubject profileId={profileId} scopes={scopes} />;
+  if (profileId !== null && !subjects.includes(profileId))
+    return <UnknownSubject profileId={profileId} scopes={scopes} />;
   const subject = chosenSubject(scopes, profileId);
   if (subject === null) return <ScoutPicker scopes={scopes} subjects={subjects} unitCampaignId={unitCampaignId} />;
-  return <ScoutReportBody unitCampaignId={unitCampaignId} profileId={subject} scopes={scopes} />;
+  return (
+    <ScoutReportBody
+      unitCampaignId={unitCampaignId}
+      profileId={subject}
+      scopes={scopes}
+      partialFailure={partialFailure}
+    />
+  );
 };
 
 const ScopeLoading: React.FC = () => (
@@ -153,7 +217,10 @@ const ScopeLoading: React.FC = () => (
   </Box>
 );
 
-const UnknownSubject: React.FC<{ profileId: string | null; scopes: readonly ScoutScope[] }> = ({ profileId, scopes }) => (
+const UnknownSubject: React.FC<{ profileId: string | null; scopes: readonly ScoutScope[] }> = ({
+  profileId,
+  scopes,
+}) => (
   <ErrorAlert
     message={`This account cannot report on Scout ${profileId}. It holds ${subjectsOf(scopes).length} Scout profile(s): ${subjectsOf(scopes).join(', ')}.`}
     sx={{ mb: 3 }}
@@ -177,13 +244,18 @@ function subjectsOf(scopes: readonly ScoutScope[]): string[] {
 }
 
 /** Several Scouts, one report: the screen asks which, in the account's own terms. */
-const ScoutPicker: React.FC<{ scopes: readonly ScoutScope[]; subjects: readonly string[]; unitCampaignId: string | null }> = ({ scopes, subjects, unitCampaignId }) => (
+const ScoutPicker: React.FC<{
+  scopes: readonly ScoutScope[];
+  subjects: readonly string[];
+  unitCampaignId: string | null;
+}> = ({ scopes, subjects, unitCampaignId }) => (
   <Stack spacing={1.5} sx={{ maxWidth: 520, mx: 'auto' }} data-testid="scout-report-picker">
     <Typography variant="h1" sx={{ fontSize: '1.3rem' }}>
       Which Scout?
     </Typography>
     <Typography variant="body2" color="text.secondary">
-      This account holds more than one Scout profile, and a Scout report counts one Scout: its sales, its credit, its stock. Choose the one to report on.
+      This account holds more than one Scout profile, and a Scout report counts one Scout: its sales, its credit, its
+      stock. Choose the one to report on.
     </Typography>
     {subjects.map((subject) => (
       <Button
@@ -213,92 +285,26 @@ function labelOf(scopes: readonly ScoutScope[], profileId: string): string {
 }
 
 /**
- * Every (Scout, Scout Campaign) this account may report on.
+ * The one identity read that did not answer, said out loud above the report.
  *
- * `listMyProfiles` answers own profiles and `listMyShares` the profiles shared to this
- * account; neither names more than the newest campaign, so each profile's campaigns are
- * read from `listCampaignsByProfile`. An access level this screen does not recognize is
- * treated as READ — the narrower of the two — because widening an unknown grant is how a
- * report comes to include a Scout nobody authorized it to show.
+ * The report is still true for the scopes that did answer; it is not a claim about the
+ * rest. A warning rather than a refusal, because a Scout whose own profile came through
+ * is entitled to their report — and a refusal would be its own kind of wrong answer.
  */
-async function discoverScopes(
-  client: ReturnType<typeof useApolloClient>,
-  profileData: GqlListMyProfilesQuery | undefined,
-  shareData: GqlListMySharesQuery | undefined,
-): Promise<ScoutScope[]> {
-  const scopes: ScoutScope[] = [];
-  for (const identity of scoutIdentities(profileData, shareData)) {
-    scopes.push(...(await scopesForIdentity(client, identity)));
-  }
-  return dedupeScopes(scopes);
-}
-
-/** The Scout profiles this account holds: its own first, then the profiles shared to it. */
-function scoutIdentities(profileData: GqlListMyProfilesQuery | undefined, shareData: GqlListMySharesQuery | undefined): ScoutIdentity[] {
-  const own = (profileData?.listMyProfiles.profiles ?? []).map((profile) => ({
-    profileId: profile.profileId,
-    scoutName: profile.sellerName,
-    access: profile.isOwner ? ('OWNER' as ScoutAccess) : shareAccess(profile.permissions),
-    latestCampaignId: profile.latestCampaign?.campaignId ?? null,
-  }));
-  const shared = (shareData?.listMyShares ?? []).map((share) => ({
-    profileId: share.profileId,
-    scoutName: share.sellerName,
-    access: shareAccess(share.permissions),
-    latestCampaignId: share.latestCampaign?.campaignId ?? null,
-  }));
-  return [...own, ...shared];
-}
-
-/** The campaigns one profile sells in; a profile with no campaign list falls back to its newest. */
-async function scopesForIdentity(client: ReturnType<typeof useApolloClient>, identity: ScoutIdentity): Promise<ScoutScope[]> {
-  const campaigns = await readProfileCampaigns(client, identity.profileId);
-  if (campaigns.length > 0) {
-    return campaigns.map((campaign) => ({ campaignId: campaign.campaignId, campaignName: campaign.campaignName, ...identity }));
-  }
-  return identity.latestCampaignId === null ? [] : [{ campaignId: identity.latestCampaignId, campaignName: null, ...identity }];
-}
-
-/** One Scout profile as the identity reads answered it. */
-interface ScoutIdentity {
-  profileId: string;
-  scoutName: string;
-  access: ScoutAccess;
-  latestCampaignId: string | null;
-}
-
-/** Every Scout Campaign one profile sells in, to the end of its pages. */
-async function readProfileCampaigns(
-  client: ReturnType<typeof useApolloClient>,
-  profileId: string,
-): Promise<Pick<GqlCampaign, 'campaignId' | 'campaignName'>[]> {
-  const campaigns: Pick<GqlCampaign, 'campaignId' | 'campaignName'>[] = [];
-  let nextToken: string | null = null;
-  do {
-    const answer: { data?: unknown } = await client.query({
-      query: LIST_CAMPAIGNS_BY_PROFILE,
-      variables: { profileId, limit: 100, nextToken },
-      fetchPolicy: 'network-only',
-    });
-    const page = ((answer.data as GqlListCampaignsByProfileQuery | undefined)?.listCampaignsByProfile) ?? { campaigns: [], nextToken: null };
-    campaigns.push(...page.campaigns.map((campaign) => ({ campaignId: campaign.campaignId, campaignName: campaign.campaignName })));
-    nextToken = page.nextToken ?? null;
-  } while (nextToken !== null);
-  return campaigns;
-}
-
-function dedupeScopes(scopes: readonly ScoutScope[]): ScoutScope[] {
-  const byIdentity = new Map<string, ScoutScope>();
-  for (const scope of scopes) byIdentity.set(`${scope.profileId}:${scope.campaignId}`, scope);
-  return [...byIdentity.values()];
-}
-
-function shareAccess(permissions: readonly string[] | null | undefined): ScoutAccess {
-  return (permissions ?? []).includes('WRITE') ? 'WRITE' : 'READ';
-}
+const ScopePartialAlert: React.FC<{ failure: string | null }> = ({ failure }) =>
+  failure === null ? null : (
+    <Alert severity="warning" sx={{ mb: 2 }} data-testid="scout-scopes-partial">
+      {`${failure} This report covers the Scout campaigns that did answer, and may not cover every one this account can report on.`}
+    </Alert>
+  );
 
 /** The report itself, once the Scout it counts is known. */
-const ScoutReportBody: React.FC<{ unitCampaignId: string | null; profileId: string; scopes: readonly ScoutScope[] }> = ({ unitCampaignId, profileId, scopes }) => {
+const ScoutReportBody: React.FC<{
+  unitCampaignId: string | null;
+  profileId: string;
+  scopes: readonly ScoutScope[];
+  partialFailure: string | null;
+}> = ({ unitCampaignId, profileId, scopes, partialFailure }) => {
   const client = useApolloClient();
   const own = useMemo(() => scopes.filter((scope) => scope.profileId === profileId), [scopes, profileId]);
   const reads = useMemo(() => readsFor(own, unitCampaignId), [own, unitCampaignId]);
@@ -312,7 +318,15 @@ const ScoutReportBody: React.FC<{ unitCampaignId: string | null; profileId: stri
       const pendingAllocations = grouped.pending.map(pendingFact);
       const custody = await readCustody(client, profileId, orderLines, creditRows, unitCampaignId, signal);
       return assembleScoutReport(
-        scoutInput(profileId, own, unitCampaignId, orderLines, creditRows, pendingAllocations, joinProductNames(custody, orderLines)),
+        scoutInput(
+          profileId,
+          own,
+          unitCampaignId,
+          orderLines,
+          creditRows,
+          pendingAllocations,
+          joinProductNames(custody, orderLines),
+        ),
         { filters: filterLabels(unitCampaignId, profileId), generatedAt, sourceVersions: walk.versions },
       );
     },
@@ -332,21 +346,24 @@ const ScoutReportBody: React.FC<{ unitCampaignId: string | null; profileId: stri
 
   const report = screen.state.report;
   return (
-    <ReportScreenView<ScoutReportResult>
-      title="Scout report"
-      subtitle={`One Scout: ${profileId} — ${unitCampaignId === null ? 'every Scout Campaign this account can report on' : unitCampaignId}`}
-      backTo={backToOf(unitCampaignId)}
-      offered={['csv', 'xlsx', 'print']}
-      note={report === undefined ? undefined : <ScoutNotes report={report} />}
-      load={screen.state}
-      onRetry={screen.reload}
-      onCancel={screen.cancel}
-      report={report}
-      versions={screen.state.versions}
-      headerOf={(value) => value.header}
-      envelopeOf={(value) => ({ header: value.header, table: value.scouts })}
-      sectionsOf={screenSections}
-    />
+    <>
+      <ScopePartialAlert failure={partialFailure} />
+      <ReportScreenView<ScoutReportResult>
+        title="Scout report"
+        subtitle={`One Scout: ${profileId} — ${unitCampaignId === null ? 'every Scout Campaign this account can report on' : unitCampaignId}`}
+        backTo={backToOf(unitCampaignId)}
+        offered={['csv', 'xlsx', 'print']}
+        note={report === undefined ? undefined : <ScoutNotes report={report} />}
+        load={screen.state}
+        onRetry={screen.reload}
+        onCancel={screen.cancel}
+        report={report}
+        versions={screen.state.versions}
+        headerOf={(value) => value.header}
+        envelopeOf={(value) => ({ header: value.header, table: value.scouts })}
+        sectionsOf={screenSections}
+      />
+    </>
   );
 };
 
@@ -390,7 +407,11 @@ function readsFor(scopes: readonly ScoutScope[], unitCampaignId: string | null):
 }
 
 /** The walked rows, by which kind of read answered them (the reads come in triples). */
-function groupRows(reads: readonly { rows: readonly unknown[] }[]): { lines: readonly unknown[]; credits: readonly unknown[]; pending: readonly unknown[] } {
+function groupRows(reads: readonly { rows: readonly unknown[] }[]): {
+  lines: readonly unknown[];
+  credits: readonly unknown[];
+  pending: readonly unknown[];
+} {
   const lines: unknown[] = [];
   const credits: unknown[] = [];
   const pending: unknown[] = [];
@@ -470,11 +491,15 @@ async function readCustody(
   return balances;
 }
 
-async function custodyOf(client: ReturnType<typeof useApolloClient>, pair: { profileId: string; unitCampaignId: string }, signal: AbortSignal): Promise<ScoutCustodyFact[]> {
+async function custodyOf(
+  client: ReturnType<typeof useApolloClient>,
+  pair: { profileId: string; unitCampaignId: string },
+  signal: AbortSignal,
+): Promise<ScoutCustodyFact[]> {
   if (signal.aborted) throw new Error('The report was cancelled.');
   const answer = await client.query({ query: MY_SCOUT_CUSTODY, variables: pair, fetchPolicy: 'network-only' });
   if (signal.aborted) throw new Error('The report was cancelled.');
-  return (((answer.data as GqlMyScoutCustodyQuery | undefined)?.myScoutCustody) ?? []).map(custodyFact);
+  return ((answer.data as GqlMyScoutCustodyQuery | undefined)?.myScoutCustody ?? []).map(custodyFact);
 }
 
 function custodyPairs(
@@ -501,7 +526,13 @@ function lineUnits(orderLines: readonly ScoutOrderLineFact[], unitCampaignId: st
 }
 
 function creditUnits(creditRows: readonly ScoutCreditFact[], unitCampaignId: string | null): string[] {
-  return [...new Set(creditRows.filter((row) => unitCampaignId === null || row.unitCampaignId === unitCampaignId).map((row) => row.unitCampaignId))];
+  return [
+    ...new Set(
+      creditRows
+        .filter((row) => unitCampaignId === null || row.unitCampaignId === unitCampaignId)
+        .map((row) => row.unitCampaignId),
+    ),
+  ];
 }
 
 function custodyFact(balance: GqlScoutCustodyBalance): ScoutCustodyFact {
@@ -516,7 +547,10 @@ function custodyFact(balance: GqlScoutCustodyBalance): ScoutCustodyFact {
 }
 
 /** The participant custody read carries no product name; the sales rows in the same report do. */
-function joinProductNames(custody: readonly ScoutCustodyFact[], orderLines: readonly ScoutOrderLineFact[]): ScoutCustodyFact[] {
+function joinProductNames(
+  custody: readonly ScoutCustodyFact[],
+  orderLines: readonly ScoutOrderLineFact[],
+): ScoutCustodyFact[] {
   const names = new Map(orderLines.map((line) => [line.productId, line.productName]));
   return custody.map((row) => ({ ...row, productName: names.get(row.productId) ?? null }));
 }
@@ -532,7 +566,12 @@ function scoutInput(
 ): ScoutReportInput {
   return {
     profileId,
-    grants: scopes.map((scope) => ({ campaignId: scope.campaignId, profileId: scope.profileId, unitCampaignId: null, access: scope.access })),
+    grants: scopes.map((scope) => ({
+      campaignId: scope.campaignId,
+      profileId: scope.profileId,
+      unitCampaignId: null,
+      access: scope.access,
+    })),
     scopes: scopeRequests(scopes, unitCampaignId),
     orderLines,
     creditRows,
@@ -547,14 +586,17 @@ function scoutInput(
 function scopeRequests(scopes: readonly ScoutScope[], unitCampaignId: string | null): ScoutScopeRequest[] {
   const requests = new Map<string, ScoutScopeRequest>();
   for (const scope of scopes) {
-    const request = unitCampaignId === null ? { campaignId: scope.campaignId } : { campaignId: scope.campaignId, unitCampaignId };
+    const request =
+      unitCampaignId === null ? { campaignId: scope.campaignId } : { campaignId: scope.campaignId, unitCampaignId };
     requests.set(`${request.campaignId}:${request.unitCampaignId ?? ''}`, request);
   }
   return [...requests.values()];
 }
 
 function filterLabels(unitCampaignId: string | null, profileId: string): string[] {
-  return unitCampaignId === null ? [`Scout ${profileId}`, 'all scopes this account holds'] : [`Scout ${profileId}`, `Unit Campaign ${unitCampaignId}`];
+  return unitCampaignId === null
+    ? [`Scout ${profileId}`, 'all scopes this account holds']
+    : [`Scout ${profileId}`, `Unit Campaign ${unitCampaignId}`];
 }
 
 /** Where the reader came from: the campaign they are selling in, or the report hub. */

@@ -153,8 +153,12 @@ const CAMPAIGN_TAB_PANELS: Readonly<Record<CampaignTab, React.FC<{ unitId: strin
   reports: ({ unitId, unitCampaignId }) => <CampaignReportsPanel unitId={unitId} unitCampaignId={unitCampaignId} />,
 };
 
-const CampaignTabPanel: React.FC<{ tab: CampaignTab; unitId: string; unitCampaignId: string }> = ({ tab, unitId, unitCampaignId }) => {
-  const Panel = CAMPAIGN_TAB_PANELS[tab] ?? CAMPAIGN_TAB_PANELS.roster;
+const CampaignTabPanel: React.FC<{ tab: CampaignTab; unitId: string; unitCampaignId: string }> = ({
+  tab,
+  unitId,
+  unitCampaignId,
+}) => {
+  const Panel = CAMPAIGN_TAB_PANELS[tab];
   return <Panel unitId={unitId} unitCampaignId={unitCampaignId} />;
 };
 

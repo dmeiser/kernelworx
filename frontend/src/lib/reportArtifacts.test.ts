@@ -23,6 +23,7 @@ import {
 import { csvFileName } from './reportCsv';
 import { xlsxFileName } from './reportXlsx';
 import { calendarFileName, IcsBuildError } from './reportIcs';
+import { PrintDocumentError } from './printDocuments';
 import { assembleReport, type ReportColumn, type ReportEnvelope, type ReportHeader } from './reportModel';
 import type { GqlCalendarInviteData } from '../types/graphql-generated';
 
@@ -258,7 +259,10 @@ describe('one error sentence per failure (§7.4.3)', () => {
   });
 
   it('maps a writer failure to its own words, and marks the ones a retry cannot fix', () => {
-    const oversize = new IcsBuildError('oversize', 'These invites would make an over-large file. Fewer slots at a time.');
+    const oversize = new IcsBuildError(
+      'oversize',
+      'These invites would make an over-large file. Fewer slots at a time.',
+    );
 
     expect(artifactErrorMessage(oversize)).toBe('These invites would make an over-large file. Fewer slots at a time.');
     expect(artifactErrorRetryable(oversize)).toBe(false);
@@ -266,7 +270,12 @@ describe('one error sentence per failure (§7.4.3)', () => {
       'The workbook could not be written.',
     );
     expect(artifactErrorRetryable(new Error('anything else'))).toBe(true);
+    // A cancel is the reader's own act: it gets the sentence that says so, and no Retry.
+    expect(artifactErrorRetryable(new ReportArtifactCancelledError())).toBe(false);
+    expect(artifactErrorRetryable(new PrintDocumentError('frame', 'This screen has no printable sheet.'))).toBe(false);
     expect(artifactErrorMessage(new ReportArtifactCancelledError())).toBe('The download was cancelled.');
-    expect(artifactErrorMessage('a writer that threw a string')).toBe('a writer that threw a string');
+    // A throwable this module never meant to produce gets a reader-facing sentence, not
+    // the object's own repr: `[object Object]` is not something an operator can act on.
+    expect(artifactErrorMessage('a writer that threw a string')).toBe('The report could not be generated.');
   });
 });

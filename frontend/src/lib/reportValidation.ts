@@ -55,23 +55,34 @@ export interface ReportScope {
   showAndSellId?: string;
 }
 
-const SCOPE_KEYS: readonly (keyof ReportScope)[] = ['unitId', 'unitCampaignId', 'campaignId', 'profileId', 'showAndSellId'];
+const SCOPE_KEYS: readonly (keyof ReportScope)[] = [
+  'unitId',
+  'unitCampaignId',
+  'campaignId',
+  'profileId',
+  'showAndSellId',
+];
 
 /** The scope a row names; a row may name fewer keys than the scope binds, never a different value. */
 export type RowScope = Partial<Record<keyof ReportScope, string | null | undefined>>;
 
 /** True when no row names a scope value other than the one the report was asked for. */
-function assertScope(rows: readonly RowScope[], scope: ReportScope): void {
+function assertScope(
+  rows: readonly RowScope[],
+  scope: ReportScope,
+  mayBeUnset: readonly (keyof ReportScope)[] = [],
+): void {
   for (const key of SCOPE_KEYS) {
     const wanted = scope[key];
-    if (wanted !== undefined) assertScopeKey(rows, key, wanted);
+    if (wanted !== undefined) assertScopeKey(rows, key, wanted, mayBeUnset.includes(key));
   }
 }
 
-function assertScopeKey(rows: readonly RowScope[], key: keyof ReportScope, wanted: string): void {
+function assertScopeKey(rows: readonly RowScope[], key: keyof ReportScope, wanted: string, mayBeUnset: boolean): void {
   for (const row of rows) {
     const actual = row[key];
     if (actual == null) {
+      if (mayBeUnset) continue;
       // A row that names nothing for a bound key is not proven inside it. Letting the
       // hole through is how a dataset assembled from a read that dropped the scope
       // filter still looks scoped, and the report cannot say which rows it is guessing about.
@@ -107,7 +118,11 @@ export interface VersionSource<T> {
  * was showing when the walk began; a row that moved off it is stale, and the
  * answer is a refresh, not a merged report.
  */
-export function collectVersions<T>(rows: readonly T[], source: VersionSource<T>, startedWith?: Record<string, number>): Record<string, number> {
+export function collectVersions<T>(
+  rows: readonly T[],
+  source: VersionSource<T>,
+  startedWith?: Record<string, number>,
+): Record<string, number> {
   const seen: Record<string, number> = {};
   for (const row of rows) {
     const id = source.sourceId(row);
@@ -355,9 +370,17 @@ function assertChainEvent(chain: readonly FinalizationRecord[], showAndSellId: s
 }
 
 /** The version chain the report names: it ends where it says, links exist, and none repeats. */
-function assertChain(chain: readonly FinalizationRecord[], finalizationId: string, showAndSellId: string | undefined): FinalizationRecord[] {
+function assertChain(
+  chain: readonly FinalizationRecord[],
+  finalizationId: string,
+  showAndSellId: string | undefined,
+): FinalizationRecord[] {
   if (chain.length === 0) {
-    throw new ReportValidationError('missing-finalization', finalizationId, 'The report names a version chain with no versions in it.');
+    throw new ReportValidationError(
+      'missing-finalization',
+      finalizationId,
+      'The report names a version chain with no versions in it.',
+    );
   }
   const byId = indexChain(chain, showAndSellId);
   const head = byId.get(finalizationId);
@@ -385,7 +408,10 @@ function assertChain(chain: readonly FinalizationRecord[], finalizationId: strin
  * walk happened to land on. Two copies that disagree on version number or predecessor are
  * therefore a refusal, not a merge.
  */
-function indexChain(chain: readonly FinalizationRecord[], showAndSellId: string | undefined): Map<string, FinalizationRecord> {
+function indexChain(
+  chain: readonly FinalizationRecord[],
+  showAndSellId: string | undefined,
+): Map<string, FinalizationRecord> {
   const byId = new Map<string, FinalizationRecord>();
   const statedEvents = new Map<string, string>();
   for (const record of chain) {
@@ -428,7 +454,8 @@ function assertOneEventPerVersion(statedEvents: Map<string, string>, record: Fin
 
 /** One chain copy names the event the report is about. */
 function assertRecordEvent(record: FinalizationRecord, showAndSellId: string | undefined): void {
-  if (showAndSellId === undefined || record.showAndSellId === undefined || record.showAndSellId === showAndSellId) return;
+  if (showAndSellId === undefined || record.showAndSellId === undefined || record.showAndSellId === showAndSellId)
+    return;
   throw new ReportValidationError(
     'cross-scope',
     `showAndSellId=${record.showAndSellId}`,
@@ -458,7 +485,11 @@ function walkChainLink(
   traversed: FinalizationRecord[],
 ): FinalizationRecord | undefined {
   if (walked.has(cursor.finalizationId)) {
-    throw new ReportValidationError('broken-chain', cursor.finalizationId, `The version chain repeats ${cursor.finalizationId}, so it cannot be walked to an end.`);
+    throw new ReportValidationError(
+      'broken-chain',
+      cursor.finalizationId,
+      `The version chain repeats ${cursor.finalizationId}, so it cannot be walked to an end.`,
+    );
   }
   walked.add(cursor.finalizationId);
   traversed.push(cursor);
@@ -466,7 +497,11 @@ function walkChainLink(
   if (!previous) return assertChainEnd(cursor);
   const next = byId.get(previous);
   if (!next) {
-    throw new ReportValidationError('broken-chain', previous, `Version ${cursor.finalizationId} replaced ${previous}, which this report never read.`);
+    throw new ReportValidationError(
+      'broken-chain',
+      previous,
+      `Version ${cursor.finalizationId} replaced ${previous}, which this report never read.`,
+    );
   }
   if (next.versionNumber !== cursor.versionNumber - 1) {
     throw new ReportValidationError(
@@ -529,6 +564,15 @@ export interface ValidatedReport<T> {
 export interface ReportValidation<T> {
   /** The scope every row must answer for. */
   scope?: ReportScope;
+  /**
+   * Keys a row is allowed to name nothing for.
+   *
+   * For a read the server already addressed by that key, a row naming none is a row from
+   * before the origin was captured (API-FIX-05 left Order lines like that), not a row from
+   * another scope: the read cannot have answered outside the variables it was given. A row
+   * naming a *different* value is still refused, which is what the guard exists for.
+   */
+  scopeMayBeUnset?: readonly (keyof ReportScope)[];
   /** How a row names its source record and version; omit for a dataset with no current-state records. */
   versions?: VersionSource<T>;
   /** The versions the screen held when the walk began; a row that moved is refused. */
@@ -546,7 +590,9 @@ export function validateReportDataset<T extends RowScope>(
   validation: ReportValidation<T> = {},
 ): ValidatedReport<T> {
   const scope = validation.scope ?? {};
-  assertScope(dataset.rows, scope);
-  const versions = validation.versions ? collectVersions(dataset.rows, validation.versions, validation.startedWith) : {};
+  assertScope(dataset.rows, scope, validation.scopeMayBeUnset ?? []);
+  const versions = validation.versions
+    ? collectVersions(dataset.rows, validation.versions, validation.startedWith)
+    : {};
   return { rows: dataset.rows, pages: dataset.pages, scope, versions };
 }

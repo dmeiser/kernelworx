@@ -372,8 +372,15 @@ export function splitShares(
 ): SplitResult {
   const scouts = [...minutesByScout.entries()].filter(([, minutes]) => minutes > 0);
   const totalMinutes = minutesOf(scouts);
-  const shares = scouts.map(([profileId, minutes]) => baseShare(profileId, minutes, scouts.length, totalMinutes, splitMethod, wholePoolCents));
-  const residue = wholePoolCents - sumCents(shares.map((share) => share.baseAmountCents), 'A base share');
+  const shares = scouts.map(([profileId, minutes]) =>
+    baseShare(profileId, minutes, scouts.length, totalMinutes, splitMethod, wholePoolCents),
+  );
+  const residue =
+    wholePoolCents -
+    sumCents(
+      shares.map((share) => share.baseAmountCents),
+      'A base share',
+    );
   const error = roundingError(residue, scouts, roundingCredits);
   if (error !== null) return { wholePoolCents, shares: [], unassignedCents: residue, error };
   applyRoundingCredits(shares, roundingCredits);
@@ -394,8 +401,18 @@ function baseShare(
   splitMethod: string,
   wholePoolCents: number,
 ): SplitShareRow {
-  const base = splitMethod === 'TIME_WORKED' ? Math.floor((wholePoolCents * minutes) / totalMinutes) : Math.floor(wholePoolCents / eligibleScoutCount);
-  return { profileId, actualMinutes: minutes, baseAmountCents: base, roundingCreditCents: 0, amountCents: base, status: 'PENDING' };
+  const base =
+    splitMethod === 'TIME_WORKED'
+      ? Math.floor((wholePoolCents * minutes) / totalMinutes)
+      : Math.floor(wholePoolCents / eligibleScoutCount);
+  return {
+    profileId,
+    actualMinutes: minutes,
+    baseAmountCents: base,
+    roundingCreditCents: 0,
+    amountCents: base,
+    status: 'PENDING',
+  };
 }
 
 /** The two ways a rounding answer is wrong: a cent to a Scout who did not work, or more cents than the residue. */
@@ -410,7 +427,8 @@ function roundingError(
 /** A draft entry below zero is not a rounding answer; the raw contract names cents, never a debit. */
 function negativeRoundingError(roundingCredits: ReadonlyMap<string, number>): string | null {
   for (const [profileId, cents] of roundingCredits) {
-    if (cents < 0) return `Scout ${profileId} holds a rounding draft of ${String(cents)} cents, and no cent may be taken away by a draft.`;
+    if (cents < 0)
+      return `Scout ${profileId} holds a rounding draft of ${String(cents)} cents, and no cent may be taken away by a draft.`;
   }
   return null;
 }
@@ -424,10 +442,12 @@ function unassignedRoundingError(
   for (const [profileId, cents] of roundingCredits) {
     // A preview lists every participant, and one who holds zero cents was assigned
     // nothing — that is not a cent given to a Scout who did not work.
-    if (cents > 0 && !eligible.has(profileId)) return `Scout ${profileId} has no confirmed work at this event, so no cent may be assigned to them.`;
+    if (cents > 0 && !eligible.has(profileId))
+      return `Scout ${profileId} has no confirmed work at this event, so no cent may be assigned to them.`;
   }
   const assigned = sumCents([...roundingCredits.values()], 'A rounding credit');
-  if (assigned > residue) return `The rounding assigns ${assigned} cents, but the split left ${String(residue)} to assign.`;
+  if (assigned > residue)
+    return `The rounding assigns ${assigned} cents, but the split left ${String(residue)} to assign.`;
   return null;
 }
 
@@ -450,7 +470,9 @@ function applyRoundingCredits(shares: SplitShareRow[], roundingCredits: Readonly
 /** Expected cash from the snapshotted method code alone; **Other** is never parsed (CASH-01). */
 export function expectedCashCents(sales: readonly CurrentSaleFact[]): number {
   return sumCents(
-    sales.filter((sale) => isCountedSale(sale) && sale.paymentMethodSnapshot.methodCode === 'CASH').map((sale) => sale.totalCents),
+    sales
+      .filter((sale) => isCountedSale(sale) && sale.paymentMethodSnapshot.methodCode === 'CASH')
+      .map((sale) => sale.totalCents),
     'A sale total',
   );
 }
@@ -468,7 +490,10 @@ function paymentTable(sales: readonly AnySaleFact[]): ReportTable {
   return {
     columns: PAYMENT_COLUMNS,
     rows: sorted,
-    totals: [qtyTotal(sorted, 'saleCount', columnLabel(PAYMENT_COLUMNS, 'saleCount')), centsTotal(sorted, 'totalCents', columnLabel(PAYMENT_COLUMNS, 'totalCents'))],
+    totals: [
+      qtyTotal(sorted, 'saleCount', columnLabel(PAYMENT_COLUMNS, 'saleCount')),
+      centsTotal(sorted, 'totalCents', columnLabel(PAYMENT_COLUMNS, 'totalCents')),
+    ],
   };
 }
 
@@ -510,7 +535,13 @@ function salesTable(sales: readonly AnySaleFact[]): ReportTable {
   for (const sale of sales.filter(isPoolSale)) {
     for (const line of sale.lineItems) rows.push(saleRow(sale, line));
   }
-  const sorted = stableSortRows(rows, (a, b) => compareText(String(a.saleAt), String(b.saleAt)) || compareText(String(a.saleId), String(b.saleId)) || compareText(String(a.productId), String(b.productId)));
+  const sorted = stableSortRows(
+    rows,
+    (a, b) =>
+      compareText(String(a.saleAt), String(b.saleAt)) ||
+      compareText(String(a.saleId), String(b.saleId)) ||
+      compareText(String(a.productId), String(b.productId)),
+  );
   return {
     columns: SALE_COLUMNS,
     rows: sorted,
@@ -534,7 +565,9 @@ function allocationTable(allocations: readonly EventAllocationSummaryFact[]): Re
   return {
     columns: ALLOCATION_COLUMNS,
     rows: sorted,
-    totals: ['allocatedQty', 'soldQty', 'releasedQty', 'remainingQty'].map((key) => qtyTotal(sorted, key, columnLabel(ALLOCATION_COLUMNS, key))),
+    totals: ['allocatedQty', 'soldQty', 'releasedQty', 'remainingQty'].map((key) =>
+      qtyTotal(sorted, key, columnLabel(ALLOCATION_COLUMNS, key)),
+    ),
   };
 }
 
@@ -547,11 +580,20 @@ function allocationTable(allocations: readonly EventAllocationSummaryFact[]): Re
  * zero contributed minutes in the total.
  */
 function participationTable(rows: readonly ReportRowData[]): ReportTable {
-  const sorted = stableSortRows([...rows], (a, b) => compareText(String(a.profileId), String(b.profileId)) || compareText(String(a.slotId), String(b.slotId)));
+  const sorted = stableSortRows(
+    [...rows],
+    (a, b) => compareText(String(a.profileId), String(b.profileId)) || compareText(String(a.slotId), String(b.slotId)),
+  );
   return {
     columns: PARTICIPATION_COLUMNS,
     rows: sorted,
-    totals: [qtyTotal(sorted.filter((row) => row.eligible === true), 'actualMinutes', columnLabel(PARTICIPATION_COLUMNS, 'actualMinutes'))],
+    totals: [
+      qtyTotal(
+        sorted.filter((row) => row.eligible === true),
+        'actualMinutes',
+        columnLabel(PARTICIPATION_COLUMNS, 'actualMinutes'),
+      ),
+    ],
   };
 }
 
@@ -582,16 +624,26 @@ function returnsTable(lines: readonly FinalizationReturnFact[]): ReportTable {
   return {
     columns: RETURN_COLUMNS,
     rows: sorted,
-    totals: ['allocatedQty', 'expectedQty', 'actualQty', 'varianceQty', 'netStockEffectQty'].map((key) => qtyTotal(sorted, key, columnLabel(RETURN_COLUMNS, key))),
+    totals: ['allocatedQty', 'expectedQty', 'actualQty', 'varianceQty', 'netStockEffectQty'].map((key) =>
+      qtyTotal(sorted, key, columnLabel(RETURN_COLUMNS, key)),
+    ),
   };
 }
 
 /** Refuse a fact that belongs to another event than the one this report names. */
 function assertCurrentScope(input: CurrentShowAndSellInput): void {
   const event = input.event.showAndSellId;
-  for (const sale of input.sales) assertSameOrigin(sale.showAndSellId, event, `Sale ${sale.saleId}`, 'Show & Sell event');
-  for (const signup of input.signups) assertSameOrigin(signup.showAndSellId, event, `Signup of Scout ${signup.profileId}`, 'Show & Sell event');
-  for (const allocation of input.allocations) assertSameOrigin(allocation.showAndSellId, event, `Allocation of product ${allocation.productId}`, 'Show & Sell event');
+  for (const sale of input.sales)
+    assertSameOrigin(sale.showAndSellId, event, `Sale ${sale.saleId}`, 'Show & Sell event');
+  for (const signup of input.signups)
+    assertSameOrigin(signup.showAndSellId, event, `Signup of Scout ${signup.profileId}`, 'Show & Sell event');
+  for (const allocation of input.allocations)
+    assertSameOrigin(
+      allocation.showAndSellId,
+      event,
+      `Allocation of product ${allocation.productId}`,
+      'Show & Sell event',
+    );
 }
 
 /**
@@ -602,9 +654,17 @@ function assertCurrentScope(input: CurrentShowAndSellInput): void {
  * number. Printed as data, that answer would look like a split that paid nobody:
  * zero shares and the whole pool unassigned. The event's report refuses instead.
  */
-function splitOrRefuse(input: CurrentShowAndSellInput, poolCents: number, minutes: ReadonlyMap<string, number>): SplitResult {
+function splitOrRefuse(
+  input: CurrentShowAndSellInput,
+  poolCents: number,
+  minutes: ReadonlyMap<string, number>,
+): SplitResult {
   const split = splitShares(poolCents, minutes, input.event.splitMethod, roundingMap(input.roundingCredits ?? []));
-  if (split.error !== null) throw new ShowAndSellAssemblyError(input.event.showAndSellId, `The rounding draft cannot be printed: ${split.error}`);
+  if (split.error !== null)
+    throw new ShowAndSellAssemblyError(
+      input.event.showAndSellId,
+      `The rounding draft cannot be printed: ${split.error}`,
+    );
   return split;
 }
 
@@ -623,12 +683,25 @@ export function assembleCurrentShowAndSellReport(
     actualMinutes: Math.max(0, signup.actualMinutes),
     // The split divides the pool by confirmed minutes, so a confirmed signup that
     // worked no minutes shares nothing; the page says so on the same row.
-    eligible: signup.status === 'ACTIVE' && Boolean(signup.confirmedByAccountId) && Math.max(0, signup.actualMinutes) > 0,
+    eligible:
+      signup.status === 'ACTIVE' && Boolean(signup.confirmedByAccountId) && Math.max(0, signup.actualMinutes) > 0,
   }));
   return {
-    header: { ...header, report: 'show-and-sell-current', scope: { unitCampaignId: input.event.unitCampaignId, showAndSellId: input.event.showAndSellId } },
+    header: {
+      ...header,
+      report: 'show-and-sell-current',
+      scope: { unitCampaignId: input.event.unitCampaignId, showAndSellId: input.event.showAndSellId },
+    },
     summary: {
-      ...summaryRow(input.event, poolCents, expectedCashCents(input.sales), split.shares, 'PENDING', split.unassignedCents, input.event.splitMethod),
+      ...summaryRow(
+        input.event,
+        poolCents,
+        expectedCashCents(input.sales),
+        split.shares,
+        'PENDING',
+        split.unassignedCents,
+        input.event.splitMethod,
+      ),
       voidedSaleCount: input.sales.filter((sale) => !isCountedSale(sale)).length,
     },
     sales: salesTable(input.sales),
@@ -641,7 +714,9 @@ export function assembleCurrentShowAndSellReport(
 }
 
 /** The frozen collections must all be the version this report names. */
-function frozenRowsOf(input: HistoricalShowAndSellInput): { subject: string; rows: readonly { finalizationId: string }[] }[] {
+function frozenRowsOf(
+  input: HistoricalShowAndSellInput,
+): { subject: string; rows: readonly { finalizationId: string }[] }[] {
   return [
     { subject: 'Sale snapshot', rows: input.saleSnapshots },
     { subject: 'Work snapshot', rows: input.workSnapshots },
@@ -660,9 +735,20 @@ function frozenRowsOf(input: HistoricalShowAndSellInput): { subject: string; row
  */
 function assertHistoricalScope(input: HistoricalShowAndSellInput): void {
   const version = input.finalization.finalizationId;
-  assertSameOrigin(input.finalization.showAndSellId, input.event.showAndSellId, `Finalization ${version}`, 'Show & Sell event');
+  assertSameOrigin(
+    input.finalization.showAndSellId,
+    input.event.showAndSellId,
+    `Finalization ${version}`,
+    'Show & Sell event',
+  );
   for (const group of frozenRowsOf(input)) {
-    for (const row of group.rows) assertSameOrigin(row.finalizationId, version, `${group.subject} frozen at ${row.finalizationId}`, 'finalization version');
+    for (const row of group.rows)
+      assertSameOrigin(
+        row.finalizationId,
+        version,
+        `${group.subject} frozen at ${row.finalizationId}`,
+        'finalization version',
+      );
   }
 }
 
@@ -695,7 +781,15 @@ export function assembleHistoricalShowAndSellReport(
       finalizationId: input.finalization.finalizationId,
     },
     summary: {
-      ...summaryRow(input.event, poolCents, input.finalization.cash.calculatedExpectedCents, shares, input.finalization.status, 0, input.finalization.splitMethod),
+      ...summaryRow(
+        input.event,
+        poolCents,
+        input.finalization.cash.calculatedExpectedCents,
+        shares,
+        input.finalization.status,
+        0,
+        input.finalization.splitMethod,
+      ),
       manualAdjustmentCents: input.finalization.cash.manualAdjustmentCents,
       manualAdjustmentReason: input.finalization.cash.manualAdjustmentReason ?? '',
       adjustedExpectedCents: input.finalization.cash.adjustedExpectedCents,
@@ -744,7 +838,10 @@ function summaryRow(
     weOweEnabled: event.weOweEnabled,
     wholePoolCents: poolCents,
     expectedCashCents: expectedCash,
-    allocatedCents: sumCents(shares.map((share) => share.amountCents), 'A share'),
+    allocatedCents: sumCents(
+      shares.map((share) => share.amountCents),
+      'A share',
+    ),
     unassignedCents,
     state,
   };

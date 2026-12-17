@@ -44,7 +44,8 @@ function scopeLine(header: ReportHeader): string {
 function headerHtml(title: string, header: ReportHeader): string {
   const filters = header.filters.length === 0 ? 'none' : header.filters.join(', ');
   const sourceCount = String(Object.keys(header.sourceVersions).length);
-  const finalization = header.finalizationId === undefined ? '' : `<li>Finalization ${escapeHtml(header.finalizationId)}</li>`;
+  const finalization =
+    header.finalizationId === undefined ? '' : `<li>Finalization ${escapeHtml(header.finalizationId)}</li>`;
   return `<header><h1>${escapeHtml(title)}</h1><ul>
 <li>Scope ${escapeHtml(scopeLine(header))}</li>
 <li>Filters ${escapeHtml(filters)}</li>
@@ -57,7 +58,10 @@ ${finalization}</ul></header>`;
 function tableHtml(section: ReportPrintSection): string {
   const head = section.table.columns.map((column) => `<th>${escapeHtml(column.label)}</th>`).join('');
   const body = section.table.rows
-    .map((row) => `<tr>${section.table.columns.map((column) => `<td>${escapeHtml(formatCell(column.kind, row[column.key] ?? null))}</td>`).join('')}</tr>`)
+    .map(
+      (row) =>
+        `<tr>${section.table.columns.map((column) => `<td>${escapeHtml(formatCell(column.kind, row[column.key] ?? null))}</td>`).join('')}</tr>`,
+    )
     .join('');
   const totals = new Map(section.table.totals.map((total) => [total.key, total]));
   const foot =
@@ -69,11 +73,16 @@ function tableHtml(section: ReportPrintSection): string {
             return `<td>${total === undefined ? '' : escapeHtml(formatCell(total.kind, total.value))}</td>`;
           })
           .join('')}</tr></tfoot>`;
-  return `<section><h2>${escapeHtml(section.caption)}</h2><table><thead><tr>${head}</tr></thead><tbody>${body}</tbody>${foot}</table></section>`;
+  const heading = section.caption === '' ? '' : `<h2>${escapeHtml(section.caption)}</h2>`;
+  return `<section>${heading}<table><thead><tr>${head}</tr></thead><tbody>${body}</tbody>${foot}</table></section>`;
 }
 
 /** The whole print document for one assembled report. */
-export function reportPrintHtml(title: string, envelope: ReportEnvelope, sections: readonly ReportPrintSection[]): string {
+export function reportPrintHtml(
+  title: string,
+  envelope: ReportEnvelope,
+  sections: readonly ReportPrintSection[],
+): string {
   return [
     '<!doctype html><html><head><meta charset="utf-8">',
     `<title>${escapeHtml(title)}</title>`,

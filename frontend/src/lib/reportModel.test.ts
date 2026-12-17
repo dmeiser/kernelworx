@@ -87,7 +87,10 @@ describe('shared report types (§7.2.1)', () => {
     const table = {
       columns: COLUMNS,
       rows: sampleRows(),
-      totals: [centsTotal(sampleRows(), 'salesCents', 'Total sales'), qtyTotal(sampleRows(), 'kernels', 'Total kernels')],
+      totals: [
+        centsTotal(sampleRows(), 'salesCents', 'Total sales'),
+        qtyTotal(sampleRows(), 'kernels', 'Total kernels'),
+      ],
     };
     const report = assembleReport(
       {
@@ -232,9 +235,13 @@ describe('screen/CSV/XLSX/print parity (§7.2.1)', () => {
 
 describe('the shared origin guard and row folding (review round 2)', () => {
   it('refuses a row whose origin is not the scope the report answers for', () => {
-    expect(() => assertSameOrigin('uc-2', 'uc-1', 'Order line order-9')).toThrow(/Order line order-9 belongs to Unit Campaign uc-2, not uc-1/);
+    expect(() => assertSameOrigin('uc-2', 'uc-1', 'Order line order-9')).toThrow(
+      /Order line order-9 belongs to Unit Campaign uc-2, not uc-1/,
+    );
     expect(() => assertSameOrigin(null, 'uc-1', 'Order line order-9')).toThrow(/names no originating Unit Campaign/);
-    expect(() => assertSameOrigin('ev-2', 'ev-1', 'Sale sale-9', 'Show & Sell event')).toThrow(/belongs to Show & Sell event ev-2/);
+    expect(() => assertSameOrigin('ev-2', 'ev-1', 'Sale sale-9', 'Show & Sell event')).toThrow(
+      /belongs to Show & Sell event ev-2/,
+    );
     assertSameOrigin('uc-1', 'uc-1', 'Order line order-9');
   });
 

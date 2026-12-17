@@ -452,6 +452,29 @@ describe('ShowSellReportPage', () => {
     expect(screen.getByTestId('report-mode-note')).toHaveTextContent('This event is FINALIZED, so no pending share is computed');
   }, 60000);
 
+  it('offers a finalization version past the first page of the event’s history', async () => {
+    // The version picker is the reader's only way to ask for a historical report, and an
+    // event's history is a connection: offering its first 50 rows as if they were the
+    // whole history leaves a version that exists but cannot be asked for, with nothing
+    // on the screen saying so.
+    const base = liveReadMocks().filter((mock) => (mock as { request: { query: unknown } }).request.query !== LIST_SHOW_AND_SELL_FINALIZATIONS);
+    const older = { __typename: 'ShowAndSellFinalizationSummary', finalizationId: 'FINAL#1', versionNumber: 1, status: 'APPROVED', approvedAt: '2026-03-08T15:00:00Z', previousFinalizationId: null };
+    const newer = { __typename: 'ShowAndSellFinalizationSummary', finalizationId: 'FINAL#2', versionNumber: 2, status: 'APPROVED', approvedAt: '2026-03-09T15:00:00Z', previousFinalizationId: 'FINAL#1' };
+    renderReport([
+      ...base,
+      read(LIST_SHOW_AND_SELL_FINALIZATIONS, { showAndSellId: EVENT_ID, page: { limit: 50 } }, connection('showAndSellFinalizations', [older], 'final-2')),
+      read(LIST_SHOW_AND_SELL_FINALIZATIONS, { showAndSellId: EVENT_ID, page: { limit: 50, cursor: 'final-2' } }, connection('showAndSellFinalizations', [newer])),
+    ]);
+
+    await screen.findByTestId('report-finalization-select');
+    await userEvent.setup().click(screen.getByRole('combobox', { name: 'Which report to show' }));
+
+    // The second page arrives after the first, which is the point of following the cursor.
+    expect(await screen.findByText('Version 1 — APPROVED, approved 2026-03-08T15:00:00Z')).toBeInTheDocument();
+    expect(await screen.findByText('Version 2 — APPROVED, approved 2026-03-09T15:00:00Z')).toBeInTheDocument();
+    expect(screen.queryByTestId('report-finalizations-incomplete')).toBeNull();
+  }, 60000);
+
   it('refuses a version that no longer answers, instead of printing the collections alone', async () => {
     const mocks = [...liveReadMocks(), ...historicalReadMocks()].map((mock) =>
       mock.request.query === GET_SHOW_AND_SELL_FINALIZATION

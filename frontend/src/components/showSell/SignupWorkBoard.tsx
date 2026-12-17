@@ -200,8 +200,8 @@ export const SignupWorkBoard: React.FC<{
   return (
     <Box sx={{ pt: 2 }}>
       <Alert severity="info" sx={{ mb: 2 }} data-testid="signup-note">
-        Confirmed work is what a Kernel saw, entered per Scout and per slot. Entering 0 takes a confirmation back. Worked
-        minutes decide a split by worked time; they are not approved credit until the event is finalized.
+        Confirmed work is what a Kernel saw, entered per Scout and per slot. Entering 0 takes a confirmation back.
+        Worked minutes decide a split by worked time; they are not approved credit until the event is finalized.
       </Alert>
       {writable ? null : (
         <Alert severity="warning" sx={{ mb: 2 }} data-testid="work-locked-note">
@@ -309,12 +309,7 @@ const WorkSaveButton: React.FC<{ writable: boolean; loading: boolean; onSave: ()
   loading,
   onSave,
 }) => (
-  <Button
-    variant="contained"
-    onClick={onSave}
-    disabled={!writable || loading}
-    data-testid="save-work"
-  >
+  <Button variant="contained" onClick={onSave} disabled={!writable || loading} data-testid="save-work">
     {loading ? 'Saving…' : 'Save worked time'}
   </Button>
 );
@@ -391,7 +386,9 @@ const SignupRow: React.FC<{
   onDownload: (signup: Signup) => void;
 }> = ({ rowKey, signup, slotName, scoutName, draft, writable, loading, onDraft, onDownload }) => (
   <TableRow data-testid={`signup-row-${rowKey}`}>
-    <TableCell data-testid={`signup-scout-${rowKey}`}>{scoutLabel({ profileId: signup.profileId, scoutName })}</TableCell>
+    <TableCell data-testid={`signup-scout-${rowKey}`}>
+      {scoutLabel({ profileId: signup.profileId, scoutName })}
+    </TableCell>
     <TableCell data-testid={`signup-slot-${rowKey}`}>{slotName}</TableCell>
     <TableCell data-testid={`signup-status-${rowKey}`}>
       {signup.status === 'ACTIVE' ? 'Holding a place' : 'Cancelled'}
@@ -462,8 +459,8 @@ const WorkPreviewAbsent: React.FC = () => (
   <Card variant="outlined" sx={{ mt: 3 }} data-testid="work-preview-empty">
     <CardContent>
       <Typography color="text.secondary">
-        The pending work picture appears after worked time is saved. It is computed, never approved — approving credit is
-        what finalization does.
+        The pending work picture appears after worked time is saved. It is computed, never approved — approving credit
+        is what finalization does.
       </Typography>
     </CardContent>
   </Card>

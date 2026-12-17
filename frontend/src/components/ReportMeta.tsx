@@ -40,7 +40,8 @@ const VISIBLE_VERSIONS = 6;
 function versionsSentence(entries: readonly string[]): string {
   const named = entries.length === 0 ? '' : `: ${entries.slice(0, VISIBLE_VERSIONS).join(', ')}`;
   const remainder = entries.length > VISIBLE_VERSIONS ? ` … (+${String(entries.length - VISIBLE_VERSIONS)})` : '';
-  return `Assembled from ${String(entries.length)} source records${named}${remainder}`;
+  const noun = entries.length === 1 ? 'source record' : 'source records';
+  return `Assembled from ${String(entries.length)} ${noun}${named}${remainder}`;
 }
 
 /** The scope line, with the finalization a historical report describes and the refresh. */
@@ -53,7 +54,13 @@ const ScopeLine: React.FC<{ header: ReportHeader; onRefresh?: () => void }> = ({
       <Chip size="small" label={`Finalization ${header.finalizationId}`} data-testid="report-finalization" />
     )}
     {onRefresh !== undefined && (
-      <Button size="small" startIcon={<RefreshIcon />} onClick={onRefresh} data-testid="report-refresh" sx={{ minHeight: 44, ml: 'auto' }}>
+      <Button
+        size="small"
+        startIcon={<RefreshIcon />}
+        onClick={onRefresh}
+        data-testid="report-refresh"
+        sx={{ minHeight: 44, ml: 'auto' }}
+      >
         Refresh
       </Button>
     )}

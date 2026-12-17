@@ -171,8 +171,14 @@ function identification(event: PrintEventIdentity, generatedAt: Date): string {
     ['Unit Campaign', `${escapeText(event.unitCampaignName)} (${escapeText(event.unitCampaignId)})`],
     ['Show & Sell', escapeText(event.locationName)],
     ['Where', escapeMaybe(event.address)],
-    ['When', `${escapeText(intervalLabel(event.startAt, event.endAt, event.timezone))} · ${escapeText(event.timezone)}`],
-    ['Printed at', `${escapeText(formatInstant(generatedAt.toISOString(), event.timezone))} (${escapeText(generatedAt.toISOString())})`],
+    [
+      'When',
+      `${escapeText(intervalLabel(event.startAt, event.endAt, event.timezone))} · ${escapeText(event.timezone)}`,
+    ],
+    [
+      'Printed at',
+      `${escapeText(formatInstant(generatedAt.toISOString(), event.timezone))} (${escapeText(generatedAt.toISOString())})`,
+    ],
     ['Split', escapeText(splitMethodLabel(event.splitMethod))],
   ];
   const definition = rows
@@ -229,7 +235,10 @@ function paymentBlock(methods: readonly PrintPaymentMethod[]): string {
   const items = methods
     .map((method) => `<li><span class="box" aria-hidden="true"></span>${escapeText(method.displayName)}</li>`)
     .join('');
-  const names = methods.length === 0 ? '<p class="note">This Unit has no payment methods listed. Record every sale under Other.</p>' : `<ul class="methods">${items}</ul>`;
+  const names =
+    methods.length === 0
+      ? '<p class="note">This Unit has no payment methods listed. Record every sale under Other.</p>'
+      : `<ul class="methods">${items}</ul>`;
   const rules = '<div class="rules"></div>'.repeat(OTHER_DETAIL_LINES);
   return `<h2>Payment</h2>
 ${names}
@@ -251,8 +260,16 @@ function salesTable(blankRowsCount: number, weOweEnabled: boolean): string {
 
 /** The totals block: per-product quantity and value, then the grand total. */
 function totalsTable(products: readonly PrintCatalogProduct[]): string {
-  const rows = products.map((product) => `<tr><th scope="row">${escapeText(product.productName)}</th><td class="blank"></td><td class="blank"></td></tr>`).join('');
-  const empty = products.length === 0 ? '<tr><th scope="row">No products</th><td class="blank"></td><td class="blank"></td></tr>' : rows;
+  const rows = products
+    .map(
+      (product) =>
+        `<tr><th scope="row">${escapeText(product.productName)}</th><td class="blank"></td><td class="blank"></td></tr>`,
+    )
+    .join('');
+  const empty =
+    products.length === 0
+      ? '<tr><th scope="row">No products</th><td class="blank"></td><td class="blank"></td></tr>'
+      : rows;
   return `<table><caption>Totals (add up after the event)</caption>
 <thead><tr><th scope="col">Product</th>${headerCell('Quantity sold')}${headerCell('Value')}</tr></thead>
 <tbody>${empty}<tr><th scope="row">Grand total</th><td class="blank"></td><td class="blank"></td></tr></tbody></table>`;
@@ -330,7 +347,10 @@ export function buildPaymentHelpHtml(
   const items = methods
     .map((method) => `<li><h3>${escapeText(method.displayName)}</h3>${qrFigure(method)}</li>`)
     .join('');
-  const list = methods.length === 0 ? '<p class="note">This Unit has no payment methods listed. Pay by cash or check and ask a Kernel.</p>' : `<ul class="methods">${items}</ul>`;
+  const list =
+    methods.length === 0
+      ? '<p class="note">This Unit has no payment methods listed. Pay by cash or check and ask a Kernel.</p>'
+      : `<ul class="methods">${items}</ul>`;
   return `${documentHead(`Payment help — ${event.locationName}`)}
 <body>
 <h1>Payment help</h1>

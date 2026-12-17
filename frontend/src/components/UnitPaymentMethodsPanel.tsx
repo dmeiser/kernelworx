@@ -100,7 +100,9 @@ function countActiveCustom(methods: GqlUnitPaymentMethod[]): number {
   return methods.filter((method) => !isComputedMethod(method) && method.isActive).length;
 }
 
-function readDownloadUrl(data?: { unitPaymentMethodQrDownloadUrl?: GqlUnitPaymentMethodQrDownload } | null): string | null {
+function readDownloadUrl(
+  data?: { unitPaymentMethodQrDownloadUrl?: GqlUnitPaymentMethodQrDownload } | null,
+): string | null {
   return data?.unitPaymentMethodQrDownloadUrl?.downloadUrl ?? null;
 }
 
@@ -136,8 +138,7 @@ interface UnitPaymentMethodsPanelProps {
  * than an optional field a later callback has to re-check.
  */
 type NameDialog =
-  | { kind: 'create'; idempotencyKey: string }
-  | { kind: 'rename'; method: GqlUnitPaymentMethod; idempotencyKey: string };
+  { kind: 'create'; idempotencyKey: string } | { kind: 'rename'; method: GqlUnitPaymentMethod; idempotencyKey: string };
 
 /** A destructive write waiting on one confirmation. */
 interface PendingWrite {
@@ -355,7 +356,8 @@ function usePaymentMethodWrites({ unitId, refetch, setActionError }: WritesArgs)
   const submitName = useCallback(
     async (dialog: NameDialog, targetUnitId: string, displayName: string): Promise<string | null> => {
       try {
-        if (dialog.kind === 'create') await createMethod({ variables: { input: createInput(dialog, targetUnitId, displayName) } });
+        if (dialog.kind === 'create')
+          await createMethod({ variables: { input: createInput(dialog, targetUnitId, displayName) } });
         else await renameMethod({ variables: { input: renameInput(dialog, targetUnitId, displayName) } });
       } catch (error) {
         return failed(error, 'That payment method could not be saved.');
@@ -411,7 +413,11 @@ function createInput(dialog: NameDialog, unitId: string, displayName: string): R
   return { unitId, displayName: displayName.trim(), idempotency: { idempotencyKey: dialog.idempotencyKey } };
 }
 
-function renameInput(dialog: Extract<NameDialog, { kind: 'rename' }>, unitId: string, displayName: string): Record<string, unknown> {
+function renameInput(
+  dialog: Extract<NameDialog, { kind: 'rename' }>,
+  unitId: string,
+  displayName: string,
+): Record<string, unknown> {
   return {
     unitId,
     paymentMethodId: dialog.method.paymentMethodId,
@@ -935,7 +941,6 @@ const SaveQrButton: React.FC<{ url: string; fileName: string }> = ({ url, fileNa
     </>
   );
 };
-
 
 /** The two confirmations say what actually happens to history, in their own words. */
 function pendingCopy(pending: PendingWrite): { title: string; label: string; notice: string } {

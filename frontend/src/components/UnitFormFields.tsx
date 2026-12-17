@@ -29,7 +29,13 @@ interface UnitFormFieldsProps {
 
 type FieldSetter = <K extends keyof UnitFormValues>(field: K, value: UnitFormValues[K]) => void;
 
-export const UnitFormFields: React.FC<UnitFormFieldsProps> = ({ values, onChange, errors = {}, disabled, isCreate }) => {
+export const UnitFormFields: React.FC<UnitFormFieldsProps> = ({
+  values,
+  onChange,
+  errors = {},
+  disabled,
+  isCreate,
+}) => {
   const set: FieldSetter = (field, value) => onChange({ ...values, [field]: value });
 
   return (
@@ -73,7 +79,12 @@ export const UnitFormFields: React.FC<UnitFormFieldsProps> = ({ values, onChange
         data-testid="unit-city"
       />
       <Box data-testid="unit-state">
-        <StateAutocomplete value={values.state} onChange={(state) => set('state', state)} disabled={disabled} required />
+        <StateAutocomplete
+          value={values.state}
+          onChange={(state) => set('state', state)}
+          disabled={disabled}
+          required
+        />
       </Box>
       <TextField
         select

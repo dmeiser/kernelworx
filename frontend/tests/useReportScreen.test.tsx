@@ -12,8 +12,8 @@ import { describe, expect, it } from 'vitest';
 import { act, renderHook, waitFor } from '@testing-library/react';
 import { gql } from '@apollo/client';
 import type { ApolloClient } from '@apollo/client';
-import { useReportScreen } from '../src/hooks/useReportScreen';
-import { reportRead, type ReportRead } from '../src/lib/reportScreen';
+import { useReportScreen, type UseReportScreenInput } from '../src/hooks/useReportScreen';
+import { reportRead, type ReportRead, type ReportWalkResult } from '../src/lib/reportScreen';
 
 const QUERY = gql`
   query Walking($page: PageInput) {
@@ -93,9 +93,10 @@ interface ScreenArgs {
   client: WalkingClient;
   enabled?: boolean;
   walkKey?: string;
+  assemble?: UseReportScreenInput<{ report: string; rows: number }>['assemble'];
 }
 
-function renderScreen({ client, enabled, walkKey = 'UNITCAMP-fall' }: ScreenArgs) {
+function renderScreen({ client, enabled, walkKey = 'UNITCAMP-fall', assemble }: ScreenArgs) {
   return renderHook(() =>
     useReportScreen<{ report: string; rows: number }>({
       client: client as unknown as ApolloClient,
@@ -103,7 +104,7 @@ function renderScreen({ client, enabled, walkKey = 'UNITCAMP-fall' }: ScreenArgs
       reads: READS,
       walkKey,
       ...(enabled === undefined ? {} : { enabled }),
-      assemble: (walk) => ({ report: 'inventory', rows: walk.reads[0].rows.length }),
+      ...(assemble === undefined ? { assemble: (walk: ReportWalkResult) => ({ report: 'inventory', rows: walk.reads[0].rows.length }) } : { assemble }),
     }),
   );
 }
@@ -180,6 +181,62 @@ describe('useReportScreen', () => {
     act(() => client.settle([ROW]));
     await waitFor(() => expect(result.current.state.phase).toBe('failed'));
     expect(result.current.state.message).toBe('a thing that is not an Error');
+  });
+
+  it('calls a cancel that lands in the assembler its own reads make a cancel, not a failure', async () => {
+    // The walk's own abort is a ReportLoadError, but a follow-up read an assembler runs
+    // rejects with the transport's abort text ("This operation was aborted"). Shown as a
+    // failure, that is raw transport wording plus a Retry prompt for a read the reader
+    // asked to stop; the hook checks the signal, so every shape of cancel lands neutral.
+    const client = new WalkingClient();
+    let gate: { resolve: () => void; reject: (error: Error) => void } | undefined;
+    const { result } = renderScreen({
+      client,
+      assemble: async (walk, _generatedAt, signal) => {
+        await new Promise<void>((resolve, reject) => {
+          gate = { resolve, reject };
+        });
+        if (signal?.aborted === true) throw new Error('This operation was aborted');
+        return { report: 'inventory', rows: walk.reads[0].rows.length };
+      },
+    });
+
+    act(() => client.settle([ROW]));
+    await waitFor(() => expect(gate).toBeDefined());
+
+    act(() => result.current.cancel());
+    act(() => gate?.reject(new Error('This operation was aborted')));
+
+    await waitFor(() => expect(result.current.state.phase).toBe('cancelled'));
+    expect(result.current.state.message).toBe('The report was cancelled.');
+    expect(result.current.state.report).toBeUndefined();
+  });
+
+  it('stops a walk already in flight when the screen stops being ready to answer it', async () => {
+    // A page whose name reads went back into flight flips `enabled` false mid-walk. The
+    // walk that was running is over a question the page no longer asks: finishing it would
+    // show a report the controls offer no way to stop, because the walk is not owned.
+    const client = new WalkingClient();
+    const { result, rerender } = renderHook(
+      ({ enabled }: { enabled: boolean }) =>
+        useReportScreen<{ report: string; rows: number }>({
+          client: client as unknown as ApolloClient,
+          scope: { unitCampaignId: 'UNITCAMP-fall' },
+          reads: READS,
+          walkKey: 'UNITCAMP-fall',
+          enabled,
+          assemble: (walk: ReportWalkResult) => ({ report: 'inventory', rows: walk.reads[0].rows.length }),
+        }),
+      { initialProps: { enabled: true } },
+    );
+
+    expect(client.open).toBe(1);
+    rerender({ enabled: false });
+    act(() => client.settle([ROW]));
+
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(result.current.state.report).toBeUndefined();
+    expect(result.current.state.phase).not.toBe('ready');
   });
 
   it('re-walks when the filters change, and does not re-walk on a plain re-render', async () => {

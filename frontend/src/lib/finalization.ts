@@ -74,7 +74,10 @@ export function parseSignedNumber(raw: string, label: string, maximum: number): 
   }
   const value = Number(text);
   if (!Number.isSafeInteger(value) || Math.abs(value) > maximum) {
-    return { value: null, error: `${label} must be between -${maximum.toLocaleString('en-US')} and ${maximum.toLocaleString('en-US')}.` };
+    return {
+      value: null,
+      error: `${label} must be between -${maximum.toLocaleString('en-US')} and ${maximum.toLocaleString('en-US')}.`,
+    };
   }
   return { value, error: null };
 }
@@ -97,7 +100,10 @@ export interface ReturnAnswer {
  * wherever the count differs. A missing line is refused here rather than treated as
  * zero — zero is an answer the Kernel has to type, not a default someone assumed.
  */
-export function returnPlan(lines: readonly GqlFinalizationReturnLineFieldsFragment[], drafts: ReadonlyMap<string, ReturnDraft>): ReturnAnswer {
+export function returnPlan(
+  lines: readonly GqlFinalizationReturnLineFieldsFragment[],
+  drafts: ReadonlyMap<string, ReturnDraft>,
+): ReturnAnswer {
   const returns: ReturnAnswer['returns'] = [];
   for (const line of lines) {
     const draft = drafts.get(line.productId) ?? emptyReturnOf(line);
@@ -131,7 +137,12 @@ function returnAnswerForLine(line: GqlFinalizationReturnLineFieldsFragment, draf
 }
 
 /** The reason the count differs, required exactly when it does (FIN-04). */
-function varianceOf(line: GqlFinalizationReturnLineFieldsFragment, draft: ReturnDraft, actualQty: number, label: string): LineAnswer {
+function varianceOf(
+  line: GqlFinalizationReturnLineFieldsFragment,
+  draft: ReturnDraft,
+  actualQty: number,
+  label: string,
+): LineAnswer {
   const reason = draft.reason.trim();
   if (actualQty !== line.expectedQty && reason === '') {
     return {
@@ -140,7 +151,10 @@ function varianceOf(line: GqlFinalizationReturnLineFieldsFragment, draft: Return
     };
   }
   if (reason.length > MAX_FINALIZATION_REASON_LENGTH) {
-    return { ok: false, error: `${label}’s reason is too long (${MAX_FINALIZATION_REASON_LENGTH} characters maximum).` };
+    return {
+      ok: false,
+      error: `${label}’s reason is too long (${MAX_FINALIZATION_REASON_LENGTH} characters maximum).`,
+    };
   }
   return {
     ok: true,
@@ -246,7 +260,12 @@ function cashNumbers(draft: CashDraft): { actual: number | null; adjustment: num
 }
 
 /** An adjustment needs its reason; a difference between counted and expected needs an explanation. */
-function explanationRequiredFor(adjustment: number, adjusted: number, discrepancy: number, draft: CashDraft): string | null {
+function explanationRequiredFor(
+  adjustment: number,
+  adjusted: number,
+  discrepancy: number,
+  draft: CashDraft,
+): string | null {
   if (adjustment !== 0 && draft.adjustmentReason.trim() === '') {
     return 'A manual cash adjustment needs a reason. Say what the adjustment is for.';
   }

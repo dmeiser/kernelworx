@@ -14,7 +14,7 @@
  * merely in this button's visibility).
  */
 
-import React, {useCallback, useState} from 'react';
+import React, { useCallback, useState } from 'react';
 import { useMutation, useQuery } from '@apollo/client/react';
 import {
   Box,
@@ -245,13 +245,15 @@ function useAccessMutations(args: AccessMutationArgs) {
     } catch (mutationError) {
       args.setActionError(describeGrantFailure(mutationError));
     }
-    await Promise.all([refreshQuery(args.admins.refetch), refreshQuery(args.invites.refetch), refreshQuery(args.onUnitChanged)]);
+    await Promise.all([
+      refreshQuery(args.admins.refetch),
+      refreshQuery(args.invites.refetch),
+      refreshQuery(args.onUnitChanged),
+    ]);
   }, [args, revokeGrant]);
 
   return { handleCreateInvite, handleRevokeInvite, handleRevokeGrant, creatingInvite };
 }
-
-
 
 function readInviteCode(result: unknown): string | null {
   const code = (result as { data?: { createUnitInvite?: { inviteCode?: string } } } | undefined)?.data?.createUnitInvite
@@ -445,7 +447,11 @@ const InviteRow: React.FC<{ invite: GqlUnitInvite; onRequestRevoke: (code: strin
     <TableCell>{invite.createdByAccountId}</TableCell>
     <TableCell>{formatDate(invite.expiresAt)}</TableCell>
     <TableCell align="right">
-      <Button size="small" onClick={() => onRequestRevoke(invite.inviteCode)} data-testid={`revoke-invite-${invite.inviteCode}`}>
+      <Button
+        size="small"
+        onClick={() => onRequestRevoke(invite.inviteCode)}
+        data-testid={`revoke-invite-${invite.inviteCode}`}
+      >
         Revoke
       </Button>
     </TableCell>

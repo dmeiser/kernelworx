@@ -17,12 +17,7 @@
  */
 
 import type { ApolloClient, DocumentNode } from '@apollo/client';
-import {
-  loadReportDataset,
-  reportPageFetcher,
-  type ReportProgress,
-  type ReportScopeRule,
-} from './reportLoader';
+import { loadReportDataset, reportPageFetcher, type ReportProgress, type ReportScopeRule } from './reportLoader';
 import {
   mergeVersionPictures,
   validateReportDataset,
@@ -45,6 +40,8 @@ export interface ReportReadSpec<T> {
   versions?: VersionSource<T>;
   /** The scope every row must answer for; a row outside it ends the walk. */
   scope?: ReportScopeRule<T>;
+  /** Keys a row of this read may name nothing for, because the read itself is addressed by them. */
+  scopeMayBeUnset?: readonly (keyof ReportScope)[];
 }
 
 /** A read the walk finished, with every page it holds. */
@@ -75,6 +72,7 @@ export interface ReportRead {
   identity?: (row: never) => string;
   versions?: VersionSource<never>;
   scope?: ReportScopeRule<never>;
+  scopeMayBeUnset?: readonly (keyof ReportScope)[];
 }
 
 export interface ReportWalkOptions {
@@ -119,6 +117,7 @@ async function walkOne<T extends RowScope>(
   );
   const validated = validateReportDataset<T>(dataset, {
     scope: options.scope,
+    scopeMayBeUnset: read.scopeMayBeUnset,
     versions: read.versions,
     startedWith: options.startedWith,
   });

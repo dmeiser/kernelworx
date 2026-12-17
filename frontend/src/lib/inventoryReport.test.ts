@@ -183,10 +183,7 @@ describe('Stage 6 Council Needs oracle: 4/8 → 4/8 → 3/7 (§7.2.2)', () => {
 
 describe('empty demand, negative clamp, and custody/on-order separation (§7.2.2)', () => {
   it('answers zero need for a stocked product with no demand rows', () => {
-    const report = assembleInventoryReport(
-      baseInput({ orderLines: [], obligations: [], productNames: {} }),
-      HEADER,
-    );
+    const report = assembleInventoryReport(baseInput({ orderLines: [], obligations: [], productNames: {} }), HEADER);
     const row = report.table.rows[0];
     expect(row.productName).toBe('p-1');
     expect(row.actualDemandQty).toBe(0);
@@ -276,9 +273,7 @@ describe('empty demand, negative clamp, and custody/on-order separation (§7.2.2
         const variant = assembleInventoryReport(
           {
             ...base,
-            custody: [
-              { unitCampaignId: 'uc-1', productId: 'p-1', profileId: 'sc-1', withScoutQty: withScout },
-            ],
+            custody: [{ unitCampaignId: 'uc-1', productId: 'p-1', profileId: 'sc-1', withScoutQty: withScout }],
             balances: [{ unitCampaignId: 'uc-1', productId: 'p-1', kernelPhysicalQty: 16, councilOnOrderQty: onOrder }],
           },
           HEADER,
@@ -346,7 +341,16 @@ describe('stale quantities, row scope, and the tables a screen prints (review ro
     const report = assembleInventoryReport(
       baseInput({
         obligations: [
-          { unitCampaignId: 'uc-1', productId: 'p-1', status: 'OPEN', originalQty: 4, fulfilledQty: 3, cancelledQty: 0, reservedQty: 9, remainingQty: 4 },
+          {
+            unitCampaignId: 'uc-1',
+            productId: 'p-1',
+            status: 'OPEN',
+            originalQty: 4,
+            fulfilledQty: 3,
+            cancelledQty: 0,
+            reservedQty: 9,
+            remainingQty: 4,
+          },
         ],
       }),
       HEADER,
@@ -359,7 +363,16 @@ describe('stale quantities, row scope, and the tables a screen prints (review ro
   });
 
   it('derives the remainder from ordered, fulfilled and cancelled, as weOweReport does', () => {
-    const row = { unitCampaignId: 'uc-1', productId: 'p-1', status: 'OPEN' as const, originalQty: 10, fulfilledQty: 4, cancelledQty: 3, reservedQty: 0, remainingQty: 10 };
+    const row = {
+      unitCampaignId: 'uc-1',
+      productId: 'p-1',
+      status: 'OPEN' as const,
+      originalQty: 10,
+      fulfilledQty: 4,
+      cancelledQty: 3,
+      reservedQty: 0,
+      remainingQty: 10,
+    };
     expect(obligationRemaining(row)).toBe(3);
     const report = assembleInventoryReport(baseInput({ obligations: [row] }), HEADER);
     expect(report.table.rows[0].uncoveredWeOweQty).toBe(3);
@@ -368,9 +381,13 @@ describe('stale quantities, row scope, and the tables a screen prints (review ro
   it('refuses a row that belongs to another Unit Campaign', () => {
     const foreign = { unitCampaignId: 'uc-2', productId: 'p-1', profileId: 'sc-9', withScoutQty: 7 };
     expect(() => assembleInventoryReport(baseInput({ custody: [foreign] }), HEADER)).toThrow(ReportScopeError);
-    expect(() => assembleInventoryReport(baseInput({ custody: [foreign] }), HEADER)).toThrow(/Custody balance p-1 belongs to Unit Campaign uc-2, not uc-1/);
+    expect(() => assembleInventoryReport(baseInput({ custody: [foreign] }), HEADER)).toThrow(
+      /Custody balance p-1 belongs to Unit Campaign uc-2, not uc-1/,
+    );
     const foreignOrder = { unitCampaignId: 'uc-2', productId: 'p-1', quantity: 5, fulfilledQuantity: 0 };
-    expect(() => assembleInventoryReport(baseInput({ orderLines: [foreignOrder] }), HEADER)).toThrow(/Order line p-1 belongs to Unit Campaign uc-2/);
+    expect(() => assembleInventoryReport(baseInput({ orderLines: [foreignOrder] }), HEADER)).toThrow(
+      /Order line p-1 belongs to Unit Campaign uc-2/,
+    );
   });
 
   it('prints custody through the same table contract as the product rows', () => {
@@ -385,7 +402,9 @@ describe('stale quantities, row scope, and the tables a screen prints (review ro
 
   it('shows the product name it sorted by, and names the Council need this Unit leads with', () => {
     const report = assembleInventoryReport(baseInput({ primaryBasis: 'AFTER_ASSIGNMENTS' }), HEADER);
-    expect(report.table.columns.filter((column) => column.key === 'productName').map((column) => column.kind)).toEqual(['text']);
+    expect(report.table.columns.filter((column) => column.key === 'productName').map((column) => column.kind)).toEqual([
+      'text',
+    ]);
     expect(report.table.rows[0]?.productName).toBe('Caramel');
     expect(report.councilNeedBasis).toBe('AFTER_ASSIGNMENTS');
     expect(assembleInventoryReport(baseInput(), HEADER).councilNeedBasis).toBe('PHYSICAL_STOCK');
@@ -397,7 +416,16 @@ describe('openness read from quantities, not the stored word (third verdict)', (
     // A write can leave the status behind the quantities. weOweReport derives the
     // state from the numbers, so an inventory report filtering on the stored word
     // would drop demand its own We Owe screen still shows.
-    const lagging = { unitCampaignId: 'uc-1', productId: 'p-1', status: 'CLOSED', originalQty: 5, fulfilledQty: 0, cancelledQty: 0, reservedQty: 1, remainingQty: 0 };
+    const lagging = {
+      unitCampaignId: 'uc-1',
+      productId: 'p-1',
+      status: 'CLOSED',
+      originalQty: 5,
+      fulfilledQty: 0,
+      cancelledQty: 0,
+      reservedQty: 1,
+      remainingQty: 0,
+    };
     const report = assembleInventoryReport(baseInput({ obligations: [lagging], orderLines: [] }), HEADER);
     const row = report.table.rows[0];
     expect(row.coveredWeOweQty).toBe(1);
@@ -407,7 +435,16 @@ describe('openness read from quantities, not the stored word (third verdict)', (
   });
 
   it('still excludes a line whose quantities say it is closed', () => {
-    const closed = { unitCampaignId: 'uc-1', productId: 'p-1', status: 'OPEN', originalQty: 5, fulfilledQty: 5, cancelledQty: 0, reservedQty: 0, remainingQty: 0 };
+    const closed = {
+      unitCampaignId: 'uc-1',
+      productId: 'p-1',
+      status: 'OPEN',
+      originalQty: 5,
+      fulfilledQty: 5,
+      cancelledQty: 0,
+      reservedQty: 0,
+      remainingQty: 0,
+    };
     const row = assembleInventoryReport(baseInput({ obligations: [closed] }), HEADER).table.rows[0];
     expect(row.coveredWeOweQty).toBe(0);
     expect(row.uncoveredWeOweQty).toBe(0);

@@ -54,6 +54,12 @@ describe('ReportMeta', () => {
     expect(screen.getByTestId('report-source-versions')).not.toHaveTextContent('record-8');
   });
 
+  it('says “1 source record” when there is one, not “1 source records”', () => {
+    render(<ReportMeta header={header()} versions={{ 'balance:uc-7:PROD#cheese': 3 }} />);
+
+    expect(screen.getByTestId('report-source-versions')).toHaveTextContent('Assembled from 1 source record: balance:uc-7:PROD#cheese v3');
+  });
+
   it('says plainly when the report was assembled from nothing, rather than printing a bare zero', () => {
     render(<ReportMeta header={header()} versions={{}} />);
 

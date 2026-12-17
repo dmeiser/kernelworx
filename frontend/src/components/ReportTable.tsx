@@ -10,8 +10,25 @@
  * figure would disagree with its own download.
  */
 
-import { Table, TableBody, TableCell, TableContainer, TableHead, TableRow, Paper } from '@mui/material';
-import { formatCell, type ReportTable as ReportTableModel, type ReportTotal } from '../lib/reportModel';
+import React from 'react';
+import { Table, TableBody, TableCell, TableContainer, TableFooter, TableHead, TableRow, Paper } from '@mui/material';
+import {
+  formatCell,
+  type ReportColumn,
+  type ReportTable as ReportTableModel,
+  type ReportTotal,
+} from '../lib/reportModel';
+
+/**
+ * One cell of the total line.
+ *
+ * A column with no total is blank except the first, which carries the word "Total" so
+ * the line reads as a line; a figure is keyed so a test can read one number out of it.
+ */
+function totalCell(testId: string, column: ReportColumn, total: ReportTotal | undefined, index: number) {
+  if (total === undefined) return index === 0 ? 'Total' : '';
+  return <span data-testid={`${testId}-total-${column.key}`}>{formatCell(total.kind, total.value)}</span>;
+}
 
 /** The total line, keyed so a test can read one figure out of it. */
 const TotalRow: React.FC<{ columns: ReportTableModel['columns']; totals: readonly ReportTotal[]; testId: string }> = ({
@@ -22,16 +39,18 @@ const TotalRow: React.FC<{ columns: ReportTableModel['columns']; totals: readonl
   if (totals.length === 0) return null;
   const byKey = new Map(totals.map((total) => [total.key, total]));
   return (
-    <TableRow component="tfoot" data-testid={`${testId}-totals`}>
-      {columns.map((column, index) => {
-        const total = byKey.get(column.key);
-        return (
+    // A real table footer, not a `tfoot` borrowed onto a row: footer cells outside a
+    // footer element are markup the browser repairs, and the footer is what says these
+    // figures are the table's totals rather than another row of data.
+    <TableFooter data-testid={`${testId}-totals`}>
+      <TableRow>
+        {columns.map((column, index) => (
           <TableCell key={column.key} sx={{ fontWeight: index === 0 ? 700 : 600 }}>
-            {total === undefined ? (index === 0 ? 'Total' : '') : <span data-testid={`${testId}-total-${column.key}`}>{formatCell(total.kind, total.value)}</span>}
+            {totalCell(testId, column, byKey.get(column.key), index)}
           </TableCell>
-        );
-      })}
-    </TableRow>
+        ))}
+      </TableRow>
+    </TableFooter>
   );
 };
 
@@ -41,7 +60,18 @@ export const ReportTable: React.FC<{ table: ReportTableModel; testId: string; ca
   caption,
 }) => (
   <TableContainer component={Paper} variant="outlined" data-testid={`${testId}-table`}>
-    <Table size="small" aria-label={caption}>
+    <Table size="small">
+      {/* The caption is visible, not only an accessible name: a report screen stacks
+          several tables, and unlabeled ones cannot be told apart — while the CSV and
+          the workbook already caption every one of the same tables. */}
+      {caption !== '' && (
+        <caption
+          data-testid={`${testId}-caption`}
+          style={{ captionSide: 'top', textAlign: 'left', fontWeight: 600, padding: '0.25rem 0' }}
+        >
+          {caption}
+        </caption>
+      )}
       <TableHead>
         <TableRow>
           {table.columns.map((column) => (

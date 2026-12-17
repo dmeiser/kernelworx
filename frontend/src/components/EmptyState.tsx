@@ -23,6 +23,12 @@ const EmptyStateAction: React.FC<EmptyStateActionProps> = ({ label, icon: Action
 );
 
 interface EmptyStateProps {
+  /**
+   * Stable hook for a test that asserts this empty state is on screen.
+   * The copy below is product wording and changes without warning; a test that
+   * matches it fails for reasons the page has nothing to do with.
+   */
+  testId?: string;
   title?: string;
   message: string;
   actionLabel?: string;
@@ -30,8 +36,15 @@ interface EmptyStateProps {
   onAction?: () => void;
 }
 
-export const EmptyState: React.FC<EmptyStateProps> = ({ title, message, actionLabel, actionIcon, onAction }) => (
-  <Card variant="outlined" sx={{ textAlign: 'center' }}>
+export const EmptyState: React.FC<EmptyStateProps> = ({
+  testId,
+  title,
+  message,
+  actionLabel,
+  actionIcon,
+  onAction,
+}) => (
+  <Card variant="outlined" data-testid={testId} sx={{ textAlign: 'center' }}>
     <CardContent sx={{ p: { xs: 3, sm: 4 }, '&:last-child': { pb: { xs: 3, sm: 4 } } }}>
       {title && (
         <Typography variant="h6" color="text.secondary" gutterBottom>

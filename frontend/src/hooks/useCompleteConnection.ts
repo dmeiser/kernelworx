@@ -38,7 +38,7 @@ interface RestState<T> {
   failed: boolean;
 }
 
-const noRest = <T,>(): RestState<T> => ({ items: [], loading: false, failed: false });
+const noRest = <T>(): RestState<T> => ({ items: [], loading: false, failed: false });
 
 /** Where the first page leaves off, and whether anything is left to fetch. */
 function continuationOf<T>(firstPage: ConnectionLike<T> | undefined): { cursor: string | null; more: boolean } {

@@ -124,7 +124,8 @@ function methodError(option: PaymentMethodOption | undefined): string | null {
 
 /** The Other note: the server’s 250-character ceiling, then the fact that Other requires one. */
 function otherDetailsError(option: PaymentMethodOption | undefined, otherDetails: string): string | null {
-  if (otherDetails.length > OTHER_DETAILS_MAX_CHARS) return `Other details may not exceed ${OTHER_DETAILS_MAX_CHARS} characters.`;
+  if (otherDetails.length > OTHER_DETAILS_MAX_CHARS)
+    return `Other details may not exceed ${OTHER_DETAILS_MAX_CHARS} characters.`;
   if (option?.isOther === true && otherDetails === '') return 'Say what makes this payment an Other one.';
   return null;
 }
@@ -297,15 +298,23 @@ export const SalesDesk: React.FC<{
       return;
     }
     /* v8 ignore stop */
-    const body = createBody(plan, event, form, method as PaymentMethodOption, saleInstant as Date, otherDetails, intent.current);
+    const body = createBody(
+      plan,
+      event,
+      form,
+      method as PaymentMethodOption,
+      saleInstant as Date,
+      otherDetails,
+      intent.current,
+    );
     await submitSale(body);
   };
 
   return (
     <Box sx={{ pt: 2 }}>
       <Alert severity="info" sx={{ mb: 2 }} data-testid="sale-desk-note">
-        Enter a sale at the table: one instant, one payment method, and one line per product with what the buyer takes now and
-        what the Unit owes them later. Every sale of this event is listed here.
+        Enter a sale at the table: one instant, one payment method, and one line per product with what the buyer takes
+        now and what the Unit owes them later. Every sale of this event is listed here.
       </Alert>
       <SalesNotices event={event} editable={editable} draftOnly={draftOnly} />
       <SaleList
@@ -364,7 +373,23 @@ const DeskPanel: React.FC<{
   onRefetch: () => Promise<void>;
   onClose: () => void;
   onSubmit: () => void;
-}> = ({ correctionSale, voidSale, event, timezone, products, options, form, setForm, loading, editable, obligations, onChanged, onRefetch, onClose, onSubmit }) => {
+}> = ({
+  correctionSale,
+  voidSale,
+  event,
+  timezone,
+  products,
+  options,
+  form,
+  setForm,
+  loading,
+  editable,
+  obligations,
+  onChanged,
+  onRefetch,
+  onClose,
+  onSubmit,
+}) => {
   if (correctionSale !== null) {
     return (
       <SaleCorrectionPanel
@@ -416,18 +441,22 @@ function rowToDraft(row: LineRowDraft) {
 }
 
 /** What the desk refuses to do right now, and why. */
-const SalesNotices: React.FC<{ event: Event; editable: boolean; draftOnly: boolean }> = ({ event, editable, draftOnly }) => (
+const SalesNotices: React.FC<{ event: Event; editable: boolean; draftOnly: boolean }> = ({
+  event,
+  editable,
+  draftOnly,
+}) => (
   <>
     {draftOnly ? (
       <Alert severity="warning" sx={{ mb: 2 }} data-testid="sale-draft-note">
-        This event is reopened: what you save here is a draft. The campaign’s stock answer belongs to re-finalization, which
-        is what decides the real balances.
+        This event is reopened: what you save here is a draft. The campaign’s stock answer belongs to re-finalization,
+        which is what decides the real balances.
       </Alert>
     ) : null}
     {!editable ? (
       <Alert severity="warning" sx={{ mb: 2 }} data-testid="sale-locked-note">
-        Pooled sales are entered while an event is ACTIVE, ENDED or REOPENED; this event is {event.status}. Its sales stand
-        as the history they were entered with.
+        Pooled sales are entered while an event is ACTIVE, ENDED or REOPENED; this event is {event.status}. Its sales
+        stand as the history they were entered with.
       </Alert>
     ) : null}
     {!event.weOweEnabled ? (
@@ -480,7 +509,9 @@ const SaleList: React.FC<{
               <TableCell>{sale.lineItems.length}</TableCell>
               <TableCell>{formatCents(sale.totalCents)}</TableCell>
               <TableCell>{sale.paymentMethodSnapshot.displayName}</TableCell>
-              <TableCell data-testid={`sale-expected-cash-${sale.saleId}`}>{formatCents(sale.expectedCashCents)}</TableCell>
+              <TableCell data-testid={`sale-expected-cash-${sale.saleId}`}>
+                {formatCents(sale.expectedCashCents)}
+              </TableCell>
               <TableCell>{sale.buyerName ?? '—'}</TableCell>
               <TableCell>{sale.status}</TableCell>
               <TableCell>
@@ -605,112 +636,155 @@ const SaleEntryFormView: React.FC<{
   otherDetailsRequired: boolean;
   totalCents: number;
   onSubmit: () => void;
-}> = ({ event, products, options, form, setForm, loading, disabled, canSubmit, error, otherDetailsRequired, totalCents, onSubmit }) => (
-    <Card variant="outlined" data-testid="sale-entry-form">
-      <CardContent>
-        <Typography variant="subtitle1" gutterBottom>
-          Enter a sale
-        </Typography>
-        <SaleLineTable
-          rows={form.rows}
-          products={products}
-          idPrefix="sale-line"
-          weOweAllowed={event.weOweEnabled}
+}> = ({
+  event,
+  products,
+  options,
+  form,
+  setForm,
+  loading,
+  disabled,
+  canSubmit,
+  error,
+  otherDetailsRequired,
+  totalCents,
+  onSubmit,
+}) => (
+  <Card variant="outlined" data-testid="sale-entry-form">
+    <CardContent>
+      <Typography variant="subtitle1" gutterBottom>
+        Enter a sale
+      </Typography>
+      <SaleLineTable
+        rows={form.rows}
+        products={products}
+        idPrefix="sale-line"
+        weOweAllowed={event.weOweEnabled}
+        disabled={disabled}
+        onRow={(index, patch) =>
+          setForm((current) => ({
+            ...current,
+            rows: current.rows.map((row, i) => (i === index ? { ...row, ...patch } : row)),
+          }))
+        }
+        onRemove={(index) =>
+          setForm((current) => ({ ...current, rows: current.rows.filter((_row, i) => i !== index) }))
+        }
+        onAdd={() => setForm((current) => ({ ...current, rows: [...current.rows, emptyLineRow()] }))}
+      />
+      <Stack direction="row" spacing={2} flexWrap="wrap" useFlexGap sx={{ mt: 2 }}>
+        <TextField
+          label="When the sale happened"
+          type="datetime-local"
+          size="small"
+          value={form.saleAt}
+          onChange={(change) => setForm((current) => ({ ...current, saleAt: change.target.value }))}
           disabled={disabled}
-          onRow={(index, patch) => setForm((current) => ({ ...current, rows: current.rows.map((row, i) => (i === index ? { ...row, ...patch } : row)) }))}
-          onRemove={(index) => setForm((current) => ({ ...current, rows: current.rows.filter((_row, i) => i !== index) }))}
-          onAdd={() => setForm((current) => ({ ...current, rows: [...current.rows, emptyLineRow()] }))}
+          inputProps={{ 'aria-label': 'When the sale happened', 'data-testid': 'sale-at' }}
         />
-        <Stack direction="row" spacing={2} flexWrap="wrap" useFlexGap sx={{ mt: 2 }}>
-          <TextField
-            label="When the sale happened"
-            type="datetime-local"
+        <Stack direction="row" spacing={1} alignItems="center" sx={{ minWidth: 220 }}>
+          <Select
             size="small"
-            value={form.saleAt}
-            onChange={(change) => setForm((current) => ({ ...current, saleAt: change.target.value }))}
-            disabled={disabled}
-            inputProps={{ 'aria-label': 'When the sale happened', 'data-testid': 'sale-at' }}
-          />
-          <Stack direction="row" spacing={1} alignItems="center" sx={{ minWidth: 220 }}>
-            <Select
-              size="small"
-              label="Payment method"
-              value={form.paymentMethod}
-              displayEmpty
-              onChange={(change) => setForm((current) => ({
+            label="Payment method"
+            value={form.paymentMethod}
+            displayEmpty
+            onChange={(change) =>
+              setForm((current) => ({
                 ...current,
                 paymentMethod: change.target.value,
                 otherDetails: otherDetailsAfterMethod(options, change.target.value, current.otherDetails),
-              }))}
+              }))
+            }
+            disabled={disabled}
+            data-testid="sale-payment-method"
+            inputProps={{ 'aria-label': 'Payment method' }}
+            sx={{ minWidth: 220, flex: 1 }}
+          >
+            <MenuItem value="">Choose a payment method</MenuItem>
+            {options.map((entry) => (
+              <MenuItem key={entry.value} value={entry.value} data-testid={`payment-method-${entry.value}`}>
+                {entry.label}
+              </MenuItem>
+            ))}
+          </Select>
+          <Tooltip title={SPLIT_PAYMENT_TOOLTIP} describeChild>
+            <IconButton
+              size="small"
+              aria-label="How split payments are recorded"
+              data-testid="sale-payment-help"
               disabled={disabled}
-              data-testid="sale-payment-method"
-              inputProps={{ 'aria-label': 'Payment method' }}
-              sx={{ minWidth: 220, flex: 1 }}
             >
-              <MenuItem value="">Choose a payment method</MenuItem>
-              {options.map((entry) => (
-                <MenuItem key={entry.value} value={entry.value} data-testid={`payment-method-${entry.value}`}>
-                  {entry.label}
-                </MenuItem>
-              ))}
-            </Select>
-            <Tooltip title={SPLIT_PAYMENT_TOOLTIP} describeChild>
-              <IconButton size="small" aria-label="How split payments are recorded" data-testid="sale-payment-help" disabled={disabled}>
-                <HelpOutlineIcon fontSize="small" />
-              </IconButton>
-            </Tooltip>
-          </Stack>
-          {otherDetailsRequired ? (
-            <TextField
-              label="Other details (required)"
-              value={form.otherDetails}
-              onChange={(change) => setForm((current) => ({ ...current, otherDetails: change.target.value }))}
-              disabled={disabled}
-              inputProps={{ 'aria-label': 'Other payment details', 'data-testid': 'sale-other-details', maxLength: OTHER_DETAILS_MAX_CHARS }}
-              sx={{ minWidth: 220 }}
-            />
-          ) : null}
-        </Stack>
-        <Stack direction="row" spacing={2} flexWrap="wrap" useFlexGap sx={{ mt: 2 }}>
-          <TextField
-            label="Buyer name"
-            value={form.buyerName}
-            onChange={(change) => setForm((current) => ({ ...current, buyerName: change.target.value }))}
-            disabled={disabled}
-            inputProps={{ 'aria-label': 'Buyer name', 'data-testid': 'sale-buyer-name', maxLength: BUYER_NAME_MAX_CHARS }}
-            sx={{ minWidth: 200 }}
-          />
-          <TextField
-            label="Buyer phone"
-            value={form.buyerPhone}
-            onChange={(change) => setForm((current) => ({ ...current, buyerPhone: change.target.value }))}
-            disabled={disabled}
-            inputProps={{ 'aria-label': 'Buyer phone', 'data-testid': 'sale-buyer-phone', maxLength: BUYER_PHONE_MAX_CHARS }}
-            sx={{ minWidth: 160 }}
-          />
-          <TextField
-            label="Buyer email"
-            value={form.buyerEmail}
-            onChange={(change) => setForm((current) => ({ ...current, buyerEmail: change.target.value }))}
-            disabled={disabled}
-            inputProps={{ 'aria-label': 'Buyer email', 'data-testid': 'sale-buyer-email', maxLength: BUYER_EMAIL_MAX_CHARS }}
-            sx={{ minWidth: 200 }}
-          />
-        </Stack>
-        <Typography variant="body2" color="text.secondary" data-testid="sale-draft-total" sx={{ mt: 2 }}>
-          Draft total: {formatCents(totalCents)} — the server prices the lines from the catalog; this is what the typed quantities add up to
-        </Typography>
-        {error !== null ? <ErrorNote message={error} data-testid="sale-entry-error" /> : null}
-        <Stack direction="row" spacing={2} sx={{ mt: 2 }} alignItems="center">
-          <Button variant="contained" onClick={onSubmit} disabled={!canSubmit} data-testid="save-sale">
-            {loading ? 'Saving…' : 'Enter the sale'}
-          </Button>
-          <Tooltip title="A sale is written against this event’s current version, and the same body reuses one idempotency key." describeChild>
-            <IconButton size="small" aria-label="Why the sale is saved this way" data-testid="sale-entry-help">
               <HelpOutlineIcon fontSize="small" />
             </IconButton>
           </Tooltip>
         </Stack>
-      </CardContent>
-    </Card>
+        {otherDetailsRequired ? (
+          <TextField
+            label="Other details (required)"
+            value={form.otherDetails}
+            onChange={(change) => setForm((current) => ({ ...current, otherDetails: change.target.value }))}
+            disabled={disabled}
+            inputProps={{
+              'aria-label': 'Other payment details',
+              'data-testid': 'sale-other-details',
+              maxLength: OTHER_DETAILS_MAX_CHARS,
+            }}
+            sx={{ minWidth: 220 }}
+          />
+        ) : null}
+      </Stack>
+      <Stack direction="row" spacing={2} flexWrap="wrap" useFlexGap sx={{ mt: 2 }}>
+        <TextField
+          label="Buyer name"
+          value={form.buyerName}
+          onChange={(change) => setForm((current) => ({ ...current, buyerName: change.target.value }))}
+          disabled={disabled}
+          inputProps={{ 'aria-label': 'Buyer name', 'data-testid': 'sale-buyer-name', maxLength: BUYER_NAME_MAX_CHARS }}
+          sx={{ minWidth: 200 }}
+        />
+        <TextField
+          label="Buyer phone"
+          value={form.buyerPhone}
+          onChange={(change) => setForm((current) => ({ ...current, buyerPhone: change.target.value }))}
+          disabled={disabled}
+          inputProps={{
+            'aria-label': 'Buyer phone',
+            'data-testid': 'sale-buyer-phone',
+            maxLength: BUYER_PHONE_MAX_CHARS,
+          }}
+          sx={{ minWidth: 160 }}
+        />
+        <TextField
+          label="Buyer email"
+          value={form.buyerEmail}
+          onChange={(change) => setForm((current) => ({ ...current, buyerEmail: change.target.value }))}
+          disabled={disabled}
+          inputProps={{
+            'aria-label': 'Buyer email',
+            'data-testid': 'sale-buyer-email',
+            maxLength: BUYER_EMAIL_MAX_CHARS,
+          }}
+          sx={{ minWidth: 200 }}
+        />
+      </Stack>
+      <Typography variant="body2" color="text.secondary" data-testid="sale-draft-total" sx={{ mt: 2 }}>
+        Draft total: {formatCents(totalCents)} — the server prices the lines from the catalog; this is what the typed
+        quantities add up to
+      </Typography>
+      {error !== null ? <ErrorNote message={error} data-testid="sale-entry-error" /> : null}
+      <Stack direction="row" spacing={2} sx={{ mt: 2 }} alignItems="center">
+        <Button variant="contained" onClick={onSubmit} disabled={!canSubmit} data-testid="save-sale">
+          {loading ? 'Saving…' : 'Enter the sale'}
+        </Button>
+        <Tooltip
+          title="A sale is written against this event’s current version, and the same body reuses one idempotency key."
+          describeChild
+        >
+          <IconButton size="small" aria-label="Why the sale is saved this way" data-testid="sale-entry-help">
+            <HelpOutlineIcon fontSize="small" />
+          </IconButton>
+        </Tooltip>
+      </Stack>
+    </CardContent>
+  </Card>
 );

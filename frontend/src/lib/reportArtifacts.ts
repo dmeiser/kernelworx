@@ -91,7 +91,9 @@ export function artifactLabel(kind: ReportArtifactKind): string {
  * a saved PDF takes the printable document's title, which the HTML builder owns.
  * Inventing a file name here would be a claim the browser does not honour.
  */
-const FILE_NAMES: Readonly<Record<Exclude<ReportArtifactKind, 'print'>, (header: ReportHeader, source: ReportArtifactSource) => string>> = {
+const FILE_NAMES: Readonly<
+  Record<Exclude<ReportArtifactKind, 'print'>, (header: ReportHeader, source: ReportArtifactSource) => string>
+> = {
   csv: (header) => csvFileName(header),
   xlsx: (header) => xlsxFileName(header),
   ics: (_header, source) => calendarFileName(source.calendarEvents?.() ?? []),
@@ -176,7 +178,13 @@ export async function writeReportArtifact(request: {
     return { fileName, label: fileName };
   }
   if (kind === 'print') {
-    await printDocument(printableHtml(source));
+    // Building the sheet and opening the frame both take time, and a cancel that
+    // lands in either must stop the dialog, not merely hide the spinner: the reader
+    // asked not to print.
+    const html = printableHtml(source);
+    throwIfAborted(signal);
+    await printDocument(html);
+    throwIfAborted(signal);
     return { fileName: null, label: 'The print dialog' };
   }
   const events = calendarRows(source);
@@ -195,16 +203,27 @@ export async function writeReportArtifact(request: {
  * was, rather than "something went wrong".
  */
 export function artifactErrorMessage(error: unknown): string {
-  if (error instanceof ReportArtifactCancelledError) return 'The download was cancelled.';
   // ReportWorkbookError, PrintDocumentError and IcsBuildError each already say what
   // they refused, in the reader's terms, so passing their message through is the
   // whole mapping.
   if (error instanceof Error) return error.message;
-  return String(error);
+  // Anything else is a throwable this module never meant to produce; a reader-facing
+  // sentence beats "[object Object]".
+  return 'The report could not be generated.';
 }
 
-/** Whether a failure is worth retrying as-is, or means the screen is wrong. */
+/**
+ * Whether a failure is worth the same click again.
+ *
+ * Three failures are not: a cancel the reader asked for, a calendar too large for
+ * its own limit (which needs a narrower selection), and a screen that has no
+ * printable sheet (which is a misconfigured screen, not a transient failure).
+ * Everything else — the library failing to load, the browser refusing a print job,
+ * a network read that dropped — is worth one more try.
+ */
 export function artifactErrorRetryable(error: unknown): boolean {
-  // A calendar over its size limit needs a narrower selection, not the same click.
-  return !(error instanceof IcsBuildError && error.kind === 'oversize');
+  if (error instanceof ReportArtifactCancelledError) return false;
+  if (error instanceof IcsBuildError) return error.kind !== 'oversize';
+  if (error instanceof PrintDocumentError) return error.stage !== 'frame';
+  return true;
 }

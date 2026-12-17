@@ -112,11 +112,13 @@ function csvLine(fields: readonly string[]): string {
 
 /** The report's own claim about itself, as `Label,value` lines. */
 function headerLines(header: ReportHeader): string[] {
-  const scopeLines = REPORT_SCOPE_FIELDS.filter(([, key]) => header.scope[key] !== undefined).map(
-    ([label, key]) => csvLine([label, sanitizeText(String(header.scope[key]))]),
+  const scopeLines = REPORT_SCOPE_FIELDS.filter(([, key]) => header.scope[key] !== undefined).map(([label, key]) =>
+    csvLine([label, sanitizeText(String(header.scope[key]))]),
   );
   const otherLines = REPORT_HEADER_FIELDS.map(([label, read]) => csvLine([label, sanitizeText(read(header))]));
-  const versionLines = Object.entries(header.sourceVersions).map(([source, version]) => csvLine(['Source version', sanitizeText(`${source}=${String(version)}`)]));
+  const versionLines = Object.entries(header.sourceVersions).map(([source, version]) =>
+    csvLine(['Source version', sanitizeText(`${source}=${String(version)}`)]),
+  );
   return [...otherLines, ...scopeLines, ...versionLines];
 }
 
@@ -129,9 +131,18 @@ function totalLine(total: ReportTotal): string {
 const CSV_TABLE_LABEL = 'Table';
 
 /** The lines of one table: an optional caption, the labels, then the rows the screen prints. */
-function tableBlock(columns: readonly ReportColumn[], rows: readonly ReportRowData[], caption: string, nameTable: boolean): string[] {
+function tableBlock(
+  columns: readonly ReportColumn[],
+  rows: readonly ReportRowData[],
+  caption: string,
+  nameTable: boolean,
+): string[] {
   const lines = nameTable ? [csvLine([CSV_TABLE_LABEL, sanitizeText(caption)])] : [];
-  return [...lines, csvLine(columns.map((column) => sanitizeText(column.label))), ...rows.map((row) => csvLine(rowTextCells(columns, row).map(sanitizeText)))];
+  return [
+    ...lines,
+    csvLine(columns.map((column) => sanitizeText(column.label))),
+    ...rows.map((row) => csvLine(rowTextCells(columns, row).map(sanitizeText))),
+  ];
 }
 
 /**
@@ -160,7 +171,10 @@ export function buildCsv(subject: ReportEnvelope | ReportDataset): string {
 
 /** One readable, non-escaping segment of a scoped file name. */
 function fileNameSegment(value: string): string {
-  const cleaned = value.replace(FILE_NAME_UNSAFE_RE, '-').replace(/^-+|-+$/g, '').slice(0, MAX_FILE_NAME_SEGMENT);
+  const cleaned = value
+    .replace(FILE_NAME_UNSAFE_RE, '-')
+    .replace(/^-+|-+$/g, '')
+    .slice(0, MAX_FILE_NAME_SEGMENT);
   return cleaned.replace(/-+$/g, '');
 }
 

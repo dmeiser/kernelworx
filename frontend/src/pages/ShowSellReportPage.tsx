@@ -39,7 +39,10 @@ import {
   LIST_SHOW_AND_SELL_SALES,
   LIST_SHOW_AND_SELL_SIGNUPS,
 } from '../lib/graphql';
+import { abortContext } from '../lib/reportLoader';
+import { useCompleteConnection } from '../hooks/useCompleteConnection';
 import { reportRead, type ReportRead, type ReportWalkResult } from '../lib/reportScreen';
+import type { ReportScope } from '../lib/reportValidation';
 import type { ReportTable } from '../lib/reportModel';
 import {
   assembleCurrentShowAndSellReport,
@@ -202,7 +205,10 @@ function readsFor(unitCampaignId: string, showAndSellId: string, finalizationId:
         field: 'showAndSellSignups',
         variables: { showAndSellId, status: undefined },
         identity: (row) => `signup:${row.showAndSellId}:${row.slotId}:${row.profileId}`,
-        versions: { sourceId: (row) => `signup:${row.showAndSellId}:${row.slotId}:${row.profileId}`, version: (row) => row.version },
+        versions: {
+          sourceId: (row) => `signup:${row.showAndSellId}:${row.slotId}:${row.profileId}`,
+          version: (row) => row.version,
+        },
       }),
       reportRead<GqlShowAndSellAllocation>({
         label: 'Allocations',
@@ -210,7 +216,10 @@ function readsFor(unitCampaignId: string, showAndSellId: string, finalizationId:
         field: 'eventInventoryAllocations',
         variables: { unitCampaignId, showAndSellId },
         identity: (row) => `allocation:${row.showAndSellId}:${row.productId}`,
-        versions: { sourceId: (row) => `allocation:${row.showAndSellId}:${row.productId}`, version: (row) => row.version },
+        versions: {
+          sourceId: (row) => `allocation:${row.showAndSellId}:${row.productId}`,
+          version: (row) => row.version,
+        },
       }),
     ];
   }
@@ -247,6 +256,9 @@ function readsFor(unitCampaignId: string, showAndSellId: string, finalizationId:
   ];
 }
 
+/** How many finalization versions one page answers; the history is walked past it. */
+const FINALIZATION_PAGE_SIZE = 50;
+
 /** One read of a single record, stopped by the same signal the walk carries. */
 async function readRecord<T>(
   client: ReturnType<typeof useApolloClient>,
@@ -256,7 +268,12 @@ async function readRecord<T>(
   signal: AbortSignal,
 ): Promise<T | null> {
   if (signal.aborted) throw new Error('The report was cancelled.');
-  const answer = await client.query({ query, variables: variables as OperationVariables, fetchPolicy: 'network-only' });
+  const answer = await client.query({
+    query,
+    variables: variables as OperationVariables,
+    fetchPolicy: 'network-only',
+    context: abortContext(signal),
+  });
   if (signal.aborted) throw new Error('The report was cancelled.');
   return ((answer.data as Record<string, unknown> | undefined)?.[field] as T | undefined) ?? null;
 }
@@ -274,15 +291,25 @@ async function roundingDrafts(
     'showAndSellFinalizationPreview',
     signal,
   );
-  return (preview?.baseAllocations ?? []).map((row) => ({ profileId: row.profileId, roundingCreditCents: row.roundingCreditCents }));
+  return (preview?.baseAllocations ?? []).map((row) => ({
+    profileId: row.profileId,
+    roundingCreditCents: row.roundingCreditCents,
+  }));
 }
 
 export const ShowSellReportPage: React.FC = () => {
   const { unitId, unitCampaignId } = useReportParams();
   const { showAndSellId = '' } = useParams<{ showAndSellId: string }>();
   return (
-    <ReportAccessGate unitCampaignId={unitCampaignId}>
-      {(campaign) => <EventGate unitId={unitId} unitCampaignId={unitCampaignId} showAndSellId={showAndSellId} campaignName={campaign.campaignName} />}
+    <ReportAccessGate unitCampaignId={unitCampaignId} unitId={unitId}>
+      {(campaign) => (
+        <EventGate
+          unitId={unitId}
+          unitCampaignId={unitCampaignId}
+          showAndSellId={showAndSellId}
+          campaignName={campaign.campaignName}
+        />
+      )}
     </ReportAccessGate>
   );
 };
@@ -301,7 +328,9 @@ const EventGate: React.FC<{ unitId: string; unitCampaignId: string; showAndSellI
   showAndSellId,
   campaignName,
 }) => {
-  const { data, loading, error } = useQuery<GqlGetShowAndSellQuery>(GET_SHOW_AND_SELL, { variables: { showAndSellId } });
+  const { data, loading, error } = useQuery<GqlGetShowAndSellQuery>(GET_SHOW_AND_SELL, {
+    variables: { showAndSellId },
+  });
   return (
     <EventGateBody
       loading={loading}
@@ -326,11 +355,21 @@ interface EventGateBodyProps {
   campaignName: string;
 }
 
-const EventGateBody: React.FC<EventGateBodyProps> = ({ loading, error, event, unitId, unitCampaignId, showAndSellId, campaignName }) => {
+const EventGateBody: React.FC<EventGateBodyProps> = ({
+  loading,
+  error,
+  event,
+  unitId,
+  unitCampaignId,
+  showAndSellId,
+  campaignName,
+}) => {
   if (loading) return <EventLoading />;
   const refusal = eventRefusal(error, event, unitCampaignId, showAndSellId);
   if (event === null || refusal !== null) return <ErrorAlert message={refusal ?? 'This event is not readable.'} />;
-  return <ShowSellReportBody unitId={unitId} campaignName={campaignName} event={event} />;
+  // Keyed by the event, so navigating from one event's report to another's starts a new
+  // body instead of carrying the previous event's version selection into it.
+  return <ShowSellReportBody key={event.showAndSellId} unitId={unitId} campaignName={campaignName} event={event} />;
 };
 
 /** The event is loading: a report of an unknown event would be a report of nothing. */
@@ -364,16 +403,35 @@ function eventRefusal(
 }
 
 /** The report itself, once the event it describes is known to be the caller's. */
-const ShowSellReportBody: React.FC<{ unitId: string; campaignName: string; event: GqlShowAndSellAdmin }> = ({ unitId, campaignName, event }) => {
+const ShowSellReportBody: React.FC<{ unitId: string; campaignName: string; event: GqlShowAndSellAdmin }> = ({
+  unitId,
+  campaignName,
+  event,
+}) => {
   const client = useApolloClient();
   const [selection, setSelection] = useState(CURRENT);
-  const finalizationId = selection === CURRENT ? null : selection;
+  const finalizationId = finalizationOf(selection);
   const showAndSellId = event.showAndSellId;
 
-  const versions = useQuery<GqlListShowAndSellFinalizationsQuery>(LIST_SHOW_AND_SELL_FINALIZATIONS, {
-    variables: { showAndSellId, page: { limit: 50 } },
+  const versionsQuery = useQuery<GqlListShowAndSellFinalizationsQuery>(LIST_SHOW_AND_SELL_FINALIZATIONS, {
+    variables: { showAndSellId, page: { limit: FINALIZATION_PAGE_SIZE } },
   });
-  const reads = useMemo(() => readsFor(event.unitCampaignId, showAndSellId, finalizationId), [event.unitCampaignId, showAndSellId, finalizationId]);
+  // An event can have more finalization versions than one page, and the select is the
+  // reader's only way to ask for one: the walk continues past the first page rather than
+  // offering a truncated history as if it were the whole one.
+  const versionPages = useCompleteConnection<GqlShowAndSellFinalizationSummary>(
+    versionsQuery.data?.showAndSellFinalizations,
+    {
+      query: LIST_SHOW_AND_SELL_FINALIZATIONS,
+      field: 'showAndSellFinalizations',
+      limit: FINALIZATION_PAGE_SIZE,
+      variables: { showAndSellId },
+    },
+  );
+  const reads = useMemo(
+    () => readsFor(event.unitCampaignId, showAndSellId, finalizationId),
+    [event.unitCampaignId, showAndSellId, finalizationId],
+  );
 
   const assemble = useCallback(
     async (walk: ReportWalkResult, generatedAt: string, signal: AbortSignal): Promise<ShowAndSellReportResult> => {
@@ -386,7 +444,9 @@ const ShowSellReportBody: React.FC<{ unitId: string; campaignName: string; event
             sales: (first as readonly GqlShowAndSellSale[]).map(currentSaleFact),
             signups: (second as readonly GqlShowAndSellSignup[]).map(signupFact),
             allocations: (third as readonly GqlShowAndSellAllocation[]).map(allocationFact),
-            roundingCredits: NO_PENDING_PICTURE.includes(event.status) ? [] : await roundingDrafts(client, showAndSellId, signal),
+            roundingCredits: NO_PENDING_PICTURE.includes(event.status)
+              ? []
+              : await roundingDrafts(client, showAndSellId, signal),
           },
           header,
         );
@@ -398,11 +458,7 @@ const ShowSellReportBody: React.FC<{ unitId: string; campaignName: string; event
 
   const screen = useReportScreen<ShowAndSellReportResult>({
     client,
-    // The live rows all name this event and this campaign, so the walk proves each row
-    // sits inside them. A version's frozen rows name only the version — that is what a
-    // frozen row is — and the binding that matters is stronger than a scope key: the
-    // assembler refuses any row not frozen at the version this report was asked for.
-    scope: finalizationId === null ? { unitCampaignId: event.unitCampaignId, showAndSellId } : {},
+    scope: walkScopeOf(finalizationId, event.unitCampaignId, showAndSellId),
     reads,
     walkKey: `${showAndSellId}:${selection}`,
     assemble,
@@ -416,22 +472,16 @@ const ShowSellReportBody: React.FC<{ unitId: string; campaignName: string; event
       backTo={{ to: `${SHOW_SELL_BASE}/units/${unitId}/campaigns/${event.unitCampaignId}`, label: 'Campaign' }}
       offered={['csv', 'xlsx', 'print']}
       filters={
-        <Select
-          value={selection}
-          onChange={(choice) => setSelection(choice.target.value)}
-          inputProps={{ 'aria-label': 'Which report to show' }}
-          data-testid="report-finalization-select"
-          sx={{ minWidth: 280 }}
-        >
-          <MenuItem value={CURRENT}>Current operational facts</MenuItem>
-          {versionOptions(versions.data).map((version) => (
-            <MenuItem key={version.finalizationId} value={version.finalizationId}>
-              {`Version ${String(version.versionNumber)} — ${version.status}, approved ${version.approvedAt}`}
-            </MenuItem>
-          ))}
-        </Select>
+        <VersionPicker
+          selection={selection}
+          versions={versionPages.items}
+          incomplete={versionPages.failedRest}
+          onSelect={setSelection}
+        />
       }
-      note={report === undefined ? undefined : <ReportNote event={event} finalizationId={finalizationId} report={report} />}
+      note={
+        report === undefined ? undefined : <ReportNote event={event} finalizationId={finalizationId} report={report} />
+      }
       load={screen.state}
       onRetry={screen.reload}
       onCancel={screen.cancel}
@@ -478,7 +528,12 @@ async function assembleHistorical(
 }
 
 function workFact(row: GqlFinalizationWorkSnapshot): FinalizationWorkFact {
-  return { finalizationId: row.finalizationId, slotId: row.slotId, profileId: row.profileId, actualMinutes: row.actualMinutes };
+  return {
+    finalizationId: row.finalizationId,
+    slotId: row.slotId,
+    profileId: row.profileId,
+    actualMinutes: row.actualMinutes,
+  };
 }
 
 function returnFact(row: GqlReturnReconciliationLine): FinalizationReturnFact {
@@ -508,14 +563,53 @@ function creditFact(row: GqlScoutSalesAllocation): FinalizationCreditFact {
 }
 
 /**
- * The versions offered for a historical report.
+ * Which report the reader is asking for: the live picture, or one approved version.
  *
- * Newest last is fine here: the list is the event's own history, oldest first, and a
- * reader chooses by version number. A finalized event always has at least one, and an
- * event never finalized offers the operational report alone.
+ * The version list is a connection the screen drained. When the drain failed, the list
+ * says so inside the picker rather than offering the prefix as the whole history — a
+ * version that exists but cannot be named is a report the reader cannot ask for.
  */
-function versionOptions(data: GqlListShowAndSellFinalizationsQuery | undefined): GqlShowAndSellFinalizationSummary[] {
-  return data?.showAndSellFinalizations.items ?? [];
+const VersionPicker: React.FC<{
+  selection: string;
+  versions: readonly GqlShowAndSellFinalizationSummary[];
+  incomplete: boolean;
+  onSelect: (selection: string) => void;
+}> = ({ selection, versions, incomplete, onSelect }) => (
+  <Select
+    value={selection}
+    onChange={(choice) => onSelect(choice.target.value)}
+    inputProps={{ 'aria-label': 'Which report to show' }}
+    data-testid="report-finalization-select"
+    sx={{ minWidth: 280 }}
+  >
+    <MenuItem value={CURRENT}>Current operational facts</MenuItem>
+    {versions.map((version) => (
+      <MenuItem key={version.finalizationId} value={version.finalizationId}>
+        {`Version ${String(version.versionNumber)} — ${version.status}, approved ${version.approvedAt}`}
+      </MenuItem>
+    ))}
+    {incomplete && (
+      <MenuItem value="__unavailable__" disabled data-testid="report-finalizations-incomplete">
+        More versions could not be loaded
+      </MenuItem>
+    )}
+  </Select>
+);
+
+/** Which version the reader chose: nothing means the live picture. */
+function finalizationOf(selection: string): string | null {
+  return selection === CURRENT ? null : selection;
+}
+
+/**
+ * What the walk proves its rows inside of.
+ *
+ * The live rows all name this event and this campaign. A version's frozen rows name only
+ * the version — that is what a frozen row is — and the binding that matters is stronger
+ * than a scope key: the assembler refuses any row not frozen at the version asked for.
+ */
+function walkScopeOf(finalizationId: string | null, unitCampaignId: string, showAndSellId: string): ReportScope {
+  return finalizationId === null ? { unitCampaignId, showAndSellId } : {};
 }
 
 /** What the header's filter line says about the selection. */
@@ -539,7 +633,8 @@ function screenSections(report: ShowAndSellReportResult): readonly ReportScreenS
     { testId: 'shares', caption: 'Shares', table: report.shares },
     { testId: 'payments', caption: 'Payments', table: report.payments },
   ];
-  if (report.returns !== null) sections.push({ testId: 'returns', caption: 'Return reconciliation', table: report.returns });
+  if (report.returns !== null)
+    sections.push({ testId: 'returns', caption: 'Return reconciliation', table: report.returns });
   return sections;
 }
 
@@ -549,16 +644,23 @@ function summaryTable(report: ShowAndSellReportResult): ReportTable {
 }
 
 /** The line that tells a reader which world the figures came from. */
-const ReportNote: React.FC<{ event: GqlShowAndSellAdmin; finalizationId: string | null; report: ShowAndSellReportResult }> = ({
-  event,
-  finalizationId,
-  report,
-}) => (
+const ReportNote: React.FC<{
+  event: GqlShowAndSellAdmin;
+  finalizationId: string | null;
+  report: ShowAndSellReportResult;
+}> = ({ event, finalizationId, report }) => (
   <Typography variant="body2" color="text.secondary" data-testid="report-mode-note">
-    {finalizationId === null
-      ? NO_PENDING_PICTURE.includes(event.status)
-        ? `This event is ${event.status}, so no pending share is computed; its approved figures live in a finalization version below.`
-        : 'The shares below are what a finalization would compute. None of them is approved credit.'
-      : `Assembled only from the rows frozen at version ${String(report.summary.versionNumber ?? '')} (${report.summary.state}). Live corrections and voids are not part of this report.`}
+    {modeNote(event, finalizationId, report)}
   </Typography>
 );
+
+/** Which world the figures came from, in one sentence. */
+function modeNote(event: GqlShowAndSellAdmin, finalizationId: string | null, report: ShowAndSellReportResult): string {
+  if (finalizationId !== null) {
+    return `Assembled only from the rows frozen at version ${String(report.summary.versionNumber ?? '')} (${report.summary.state}). Live corrections and voids are not part of this report.`;
+  }
+  if (NO_PENDING_PICTURE.includes(event.status)) {
+    return `This event is ${event.status}, so no pending share is computed; its approved figures live in a finalization version below.`;
+  }
+  return 'The shares below are what a finalization would compute. None of them is approved credit.';
+}

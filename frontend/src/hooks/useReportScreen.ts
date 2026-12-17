@@ -110,7 +110,15 @@ export function useReportScreen<R>(input: UseReportScreenInput<R>) {
   }, []);
 
   useEffect(() => {
-    if (input.enabled === false) return;
+    if (input.enabled === false) {
+      // The screen no longer considers its question answerable (a gate is still
+      // resolving display names, say). A walk already running would otherwise finish
+      // over a dataset the page has decided is not ready to show, and the controls
+      // would be showing "Stop loading" for a walk nobody owns.
+      controller.current?.abort();
+      controller.current = null;
+      return;
+    }
     void run();
     // `walkKey` is the page's own identity for "the same question": a filter change
     // changes it and re-walks; a re-render does not.
@@ -144,6 +152,12 @@ async function attempt<R>(
     const report = await assemble(walk, new Date().toISOString(), signal);
     return { phase: 'ready', report, versions: walk.versions };
   } catch (error) {
+    // A cancel can arrive in several shapes: the walk's own ReportLoadError, an
+    // assembler's follow-up read rejecting with an abort, or a page's own "the report
+    // was cancelled" Error. The signal is the one fact all of them share, and a cancel
+    // is the neutral state the hook promises -- not a failure carrying "This operation
+    // was aborted".
+    if (signal.aborted) return { phase: 'cancelled', message: 'The report was cancelled.' };
     return { phase: phaseOf(error), message: messageOf(error) };
   }
 }
@@ -155,7 +169,11 @@ function progressState<R>(
   label: string,
   progress: ReportProgress,
 ): void {
-  if (mounted.current) setState({ phase: 'loading', progress: { label, pages: progress.pages, rows: progress.rows, nextCursor: progress.nextCursor } });
+  if (mounted.current)
+    setState({
+      phase: 'loading',
+      progress: { label, pages: progress.pages, rows: progress.rows, nextCursor: progress.nextCursor },
+    });
 }
 
 /** Which state a stopped walk left the screen in. */

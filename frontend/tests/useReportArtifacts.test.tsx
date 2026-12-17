@@ -128,6 +128,59 @@ describe('the generation state (§7.4.3)', () => {
     expect(downloads).toHaveLength(0);
   });
 
+  it('stops a file still being built when the screen moves to another report', async () => {
+    // A report screen that re-walks (a filter change, a refresh) hands in a new header.
+    // A workbook still building from the old dataset would otherwise land in the
+    // downloads a moment later, under the name of a report nobody is looking at.
+    let release: () => void = () => undefined;
+    workbook.gate = new Promise<void>((resolve) => {
+      release = () => resolve();
+    });
+    workbook.release = release;
+    const { result, rerender } = renderHook(({ header }: { header: ReportHeader }) => useReportArtifacts({ header, source }), {
+      initialProps: { header: HEADER },
+    });
+
+    await act(async () => {
+      void result.current.generate('xlsx');
+    });
+    expect(result.current.state.phase).toBe('writing');
+
+    rerender({ header: { ...HEADER, generatedAt: '2026-12-16T05:00:00.000Z' } });
+    workbook.release();
+    await new Promise((resolve) => setTimeout(resolve, 50));
+
+    expect(downloads).toHaveLength(0);
+    expect(result.current.state.phase).toBe('idle');
+  });
+
+  it('gives the controls back to the reader when a generation is cancelled', async () => {
+    // The xlsx build does not notice the abort until after its await, so a controller
+    // held until the run settles would leave every later click dropped by the
+    // single-flight guard: enabled buttons that do nothing.
+    let release: () => void = () => undefined;
+    workbook.gate = new Promise<void>((resolve) => {
+      release = () => resolve();
+    });
+    workbook.release = release;
+    const { result } = renderHook(() => useReportArtifacts({ header: HEADER, source }));
+
+    await act(async () => {
+      void result.current.generate('xlsx');
+    });
+    act(() => result.current.cancel());
+
+    expect(result.current.state).toMatchObject({ phase: 'failed', message: 'The download was cancelled.', retryable: false });
+
+    workbook.release();
+    await act(async () => {
+      await result.current.generate('csv');
+    });
+
+    expect(downloads).toEqual([csvFileName(HEADER)]);
+    expect(result.current.state.phase).toBe('written');
+  });
+
   it('reports a failed write in the writer’s words, and says whether to retry', async () => {
     const { result } = renderHook(() =>
       useReportArtifacts({ header: HEADER, source: { report: () => ({ header: HEADER, table: { columns: [], rows: [], totals: [] } }) } }),

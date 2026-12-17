@@ -19,6 +19,7 @@
  * finger-sized target, all of it reachable with the keyboard alone.
  */
 
+import React from 'react';
 import { Alert, Box, Button, CircularProgress, Stack, Typography } from '@mui/material';
 import DownloadIcon from '@mui/icons-material/Download';
 import EventIcon from '@mui/icons-material/Event';
@@ -133,8 +134,14 @@ const WaitingStatus: React.FC<{ load: ReportLoadState }> = ({ load }) => (
 );
 
 /** One renderer per generation phase, so the live region cannot miss one of them. */
-const GENERATION_STATUS: Readonly<Record<ReportArtifactState['phase'], (state: ReportArtifactState) => React.ReactNode>> = {
-  idle: () => <Typography variant="body2" data-testid="report-ready">{WAITING_DEFAULTS.ready}</Typography>,
+const GENERATION_STATUS: Readonly<
+  Record<ReportArtifactState['phase'], (state: ReportArtifactState) => React.ReactNode>
+> = {
+  idle: () => (
+    <Typography variant="body2" data-testid="report-ready">
+      {WAITING_DEFAULTS.ready}
+    </Typography>
+  ),
   writing: (state) => (
     <Typography variant="body2" data-testid="report-writing">
       Writing {artifactLabel(state.kind ?? 'csv')}…

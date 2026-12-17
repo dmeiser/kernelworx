@@ -211,7 +211,12 @@ export class ReportScopeError extends Error {
 }
 
 /** The refusal a row deserves for naming another origin, or `null` when it names this one. */
-export function scopeMismatchMessage(actual: string | null | undefined, expected: string, subject: string, origin = 'Unit Campaign'): string | null {
+export function scopeMismatchMessage(
+  actual: string | null | undefined,
+  expected: string,
+  subject: string,
+  origin = 'Unit Campaign',
+): string | null {
   if (actual === null || actual === undefined) {
     return `${subject} names no originating ${origin}, so this report may not claim it.`;
   }
@@ -222,7 +227,12 @@ export function scopeMismatchMessage(actual: string | null | undefined, expected
 }
 
 /** Refuse a row whose own origin is not the scope this report answers for. */
-export function assertSameOrigin(actual: string | null | undefined, expected: string, subject: string, origin = 'Unit Campaign'): void {
+export function assertSameOrigin(
+  actual: string | null | undefined,
+  expected: string,
+  subject: string,
+  origin = 'Unit Campaign',
+): void {
   const message = scopeMismatchMessage(actual, expected, subject, origin);
   if (message !== null) throw new ReportScopeError(subject, message);
 }
@@ -243,7 +253,10 @@ export interface DeduplicationResult<T> {
  * cannot be judged are passed through and counted, so the report says how many of
  * its figures rest on an identity it could not check.
  */
-export function dedupeByKey<T>(rows: readonly { row: T; key: string }[], foldable: (row: T) => boolean): DeduplicationResult<T> {
+export function dedupeByKey<T>(
+  rows: readonly { row: T; key: string }[],
+  foldable: (row: T) => boolean,
+): DeduplicationResult<T> {
   const seen = new Set<string>();
   const unique: { row: T; key: string }[] = [];
   let duplicates = 0;

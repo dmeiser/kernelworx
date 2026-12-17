@@ -71,16 +71,27 @@ function sheetText(value: string): string {
 
 /** The header block: `label, value`, one claim per row. */
 function headerRows(header: ReportHeader): SheetRow[] {
-  const scopeRows = REPORT_SCOPE_FIELDS.filter(([, key]) => header.scope[key] !== undefined).map(
-    ([label, key]) => [label, sheetText(String(header.scope[key]))],
-  );
-  const versionRows = Object.entries(header.sourceVersions).map(([source, version]) => ['Source version', sheetText(`${source}=${String(version)}`)]);
-  return [...REPORT_HEADER_FIELDS.map(([label, read]) => [label, sheetText(read(header))]), ...scopeRows, ...versionRows];
+  const scopeRows = REPORT_SCOPE_FIELDS.filter(([, key]) => header.scope[key] !== undefined).map(([label, key]) => [
+    label,
+    sheetText(String(header.scope[key])),
+  ]);
+  const versionRows = Object.entries(header.sourceVersions).map(([source, version]) => [
+    'Source version',
+    sheetText(`${source}=${String(version)}`),
+  ]);
+  return [
+    ...REPORT_HEADER_FIELDS.map(([label, read]) => [label, sheetText(read(header))]),
+    ...scopeRows,
+    ...versionRows,
+  ];
 }
 
 /** The table block: labels, then the same rows the screen prints, with numbers kept numeric. */
 function tableRows(columns: readonly ReportColumn[], rows: readonly ReportRowData[]): SheetRow[] {
-  return [columns.map((column) => sheetText(column.label)), ...rows.map((row) => rowSheetCells(columns, row).map(sheetValue))];
+  return [
+    columns.map((column) => sheetText(column.label)),
+    ...rows.map((row) => rowSheetCells(columns, row).map(sheetValue)),
+  ];
 }
 
 /** A workbook cell: text is neutralized as the CSV neutralizes it, numbers stay numbers. */
@@ -144,7 +155,10 @@ function sheetNamePart(value: string): string {
 /** A part cut to the room that is left, without leaving half a word on the tab. */
 function cutTo(value: string, room: number): string {
   if (value.length <= room) return value;
-  return value.slice(0, room).replace(/\s\S*$/, '').trim();
+  return value
+    .slice(0, room)
+    .replace(/\s\S*$/, '')
+    .trim();
 }
 
 /** The scope the rows were proven inside, as one tab-sized identifier. */
@@ -217,16 +231,27 @@ function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
 
-/** A tab name that does not collide with one already in the workbook. */
+/**
+ * A tab name that does not collide with one already in the workbook.
+ *
+ * The numbering starts past the name that collided and walks until it lands on a
+ * free tab: assuming `Stock 3` is free because this table is the third one is wrong
+ * when an earlier caption was already "Stock 3", and Excel answers a duplicate tab
+ * name by repairing (or refusing) the workbook — a file the reader cannot open.
+ */
 function uniqueSheetName(name: string, index: number, taken: Set<string>): string {
   if (!taken.has(name)) {
     taken.add(name);
     return name;
   }
-  const suffix = ` ${String(index + 1)}`;
-  const candidate = `${name.slice(0, MAX_SHEET_NAME - suffix.length)}${suffix}`;
-  taken.add(candidate);
-  return candidate;
+  for (let next = index + 1; ; next += 1) {
+    const suffix = ` ${String(next)}`;
+    const candidate = cutTo(`${name.slice(0, MAX_SHEET_NAME - suffix.length)}${suffix}`, MAX_SHEET_NAME);
+    if (!taken.has(candidate)) {
+      taken.add(candidate);
+      return candidate;
+    }
+  }
 }
 
 /**
@@ -244,7 +269,10 @@ export function sheetNamesFor(header: ReportHeader, tables: readonly ReportTable
   const taken = new Set<string>();
   return tables.map((section, index) =>
     uniqueSheetName(
-      index === 0 ? sheetName(header) : cutTo(sheetNamePart(section.caption), MAX_SHEET_NAME) || `${base} ${String(index + 1)}`,
+      index === 0
+        ? sheetName(header)
+        : cutTo(sheetNamePart(section.caption), MAX_SHEET_NAME) ||
+            cutTo(`${base} ${String(index + 1)}`, MAX_SHEET_NAME),
       index,
       taken,
     ),
@@ -257,13 +285,16 @@ export async function buildWorkbookBytes(subject: ReportEnvelope | ReportDataset
   const tables = datasetTables(subject);
   const names = sheetNamesFor(subject.header, tables);
   const book = XLSX.utils.book_new();
-  tables.forEach((section, index) => {
-    const rows = sectionSheetRows(subject.header, section);
-    const sheet = XLSX.utils.aoa_to_sheet(rows.map((row) => [...row]));
-    sheet['!cols'] = sheetColumnWidths(rows);
-    XLSX.utils.book_append_sheet(book, sheet, names[index]);
-  });
   try {
+    // Appending is inside the wrap on purpose: the library refuses a tab name it
+    // cannot take, and that is "the workbook could not be written" in the reader's
+    // terms, not a raw library message to show them.
+    tables.forEach((section, index) => {
+      const rows = sectionSheetRows(subject.header, section);
+      const sheet = XLSX.utils.aoa_to_sheet(rows.map((row) => [...row]));
+      sheet['!cols'] = sheetColumnWidths(rows);
+      XLSX.utils.book_append_sheet(book, sheet, names[index]);
+    });
     const bytes = XLSX.write(book, { bookType: 'xlsx', type: 'array' });
     return new Uint8Array(bytes).buffer;
   } catch (error) {
@@ -278,7 +309,13 @@ export async function buildWorkbookBytes(subject: ReportEnvelope | ReportDataset
  * throws leaves nothing addressable behind; and a failure in the library never
  * reaches the download step at all.
  */
-export async function downloadXlsx(report: ReportEnvelope | ReportDataset, fileName = xlsxFileName(report.header)): Promise<void> {
+export async function downloadXlsx(
+  report: ReportEnvelope | ReportDataset,
+  fileName = xlsxFileName(report.header),
+): Promise<void> {
   const bytes = await buildWorkbookBytes(report);
-  downloadBlob(new Blob([bytes], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' }), fileName);
+  downloadBlob(
+    new Blob([bytes], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' }),
+    fileName,
+  );
 }

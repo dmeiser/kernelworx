@@ -14,12 +14,7 @@
  * offer a signup or an assignment it has no authority to make.
  */
 
-import {
-  graphQLErrorCode,
-  isStaleVersionError,
-  refreshQuery,
-  type WriteIntent,
-} from './units';
+import { graphQLErrorCode, isStaleVersionError, refreshQuery, type WriteIntent } from './units';
 import type {
   GqlAllocationWarning,
   GqlParticipantSignupFieldsFragment,
@@ -154,7 +149,10 @@ function zonePartsOf(instant: Date, timeZone: string): { wallClockUtc: number; h
   const value = (type: Intl.DateTimeFormatPartTypes): number =>
     Number(parts.find((part) => part.type === type)?.value ?? '0');
   const hour = value('hour') === 24 ? 0 : value('hour');
-  return { wallClockUtc: Date.UTC(value('year'), value('month') - 1, value('day'), hour, value('minute'), value('second')), hour };
+  return {
+    wallClockUtc: Date.UTC(value('year'), value('month') - 1, value('day'), hour, value('minute'), value('second')),
+    hour,
+  };
 }
 
 /** How many minutes east of UTC the zone is at this instant. */
@@ -391,7 +389,8 @@ export function minutesUntil(startAt: string, now: Date = new Date()): number | 
 export function parseLocationName(raw: string): string | null {
   const text = raw.trim();
   if (text === '') return 'Name where the event is, such as “Kroger on Monroe”.';
-  if (text.length > MAX_LOCATION_NAME_LENGTH) return `Keep the location name under ${MAX_LOCATION_NAME_LENGTH} characters.`;
+  if (text.length > MAX_LOCATION_NAME_LENGTH)
+    return `Keep the location name under ${MAX_LOCATION_NAME_LENGTH} characters.`;
   return null;
 }
 
@@ -565,10 +564,7 @@ export function parseSlotInterval(
 }
 
 /** Whether the slot sits inside the event's immutable window (§3.3.2). */
-function slotFitError(
-  interval: IntervalParse,
-  event: { startAt: string; endAt: string },
-): string | null {
+function slotFitError(interval: IntervalParse, event: { startAt: string; endAt: string }): string | null {
   if (new Date(interval.startAt as string) < new Date(event.startAt)) {
     return 'The slot has to fit inside the event — it cannot start before it or end after it.';
   }
@@ -599,7 +595,10 @@ export function parseWorkMinutes(raw: string, slotMinutes: number): { value: num
   if (!/^\d+$/.test(text)) return { value: null, error: 'Enter a whole number of minutes.' };
   const value = Number(text);
   if (value > slotMinutes) {
-    return { value: null, error: `This slot is ${durationLabel(slotMinutes)} long, so a Scout cannot have worked more than that.` };
+    return {
+      value: null,
+      error: `This slot is ${durationLabel(slotMinutes)} long, so a Scout cannot have worked more than that.`,
+    };
   }
   return { value, error: null };
 }
@@ -748,9 +747,7 @@ export function hasAllocationChanges(
  * anything, and a caller that stopped at page one would understate the total, which is
  * why the screens that use this drain the connection first (§3.2.4, DATA-Q-03).
  */
-export function productQuantityOf(
-  allocations: readonly GqlShowAndSellAllocationFieldsFragment[],
-): Map<string, number> {
+export function productQuantityOf(allocations: readonly GqlShowAndSellAllocationFieldsFragment[]): Map<string, number> {
   const totals = new Map<string, number>();
   for (const allocation of allocations) {
     if (allocation.status !== 'OPEN') continue;
@@ -766,9 +763,7 @@ export function productQuantityOf(
  * four Kernels, and that is a warning naming the product, the stock, the assigned
  * total and the overage — never a clamp and never a refusal.
  */
-export function overageWarnings(
-  warnings: readonly GqlAllocationWarning[] | null | undefined,
-): GqlAllocationWarning[] {
+export function overageWarnings(warnings: readonly GqlAllocationWarning[] | null | undefined): GqlAllocationWarning[] {
   return [...(warnings ?? [])].sort((left, right) => right.overageQty - left.overageQty);
 }
 
@@ -995,5 +990,8 @@ function failureMessage(error: unknown): string {
  * cannot see from a slot they were refused at.
  */
 export function isSignupConflictError(error: unknown): boolean {
-  return graphQLErrorCode(error) === 'CONFLICT' && /overlap|already holds|full|duplicate/i.test(String((error as { message?: string } | undefined)?.message ?? ''));
+  return (
+    graphQLErrorCode(error) === 'CONFLICT' &&
+    /overlap|already holds|full|duplicate/i.test(String((error as { message?: string } | undefined)?.message ?? ''))
+  );
 }

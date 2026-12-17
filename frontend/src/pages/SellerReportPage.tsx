@@ -31,7 +31,7 @@ import {
   LIST_UNIT_CAMPAIGN_ORDER_LINES,
   LIST_UNIT_CAMPAIGN_ROSTER,
 } from '../lib/graphql';
-import { loadReportDataset, reportPageFetcher } from '../lib/reportLoader';
+import { loadReportDataset, mapBounded, reportPageFetcher } from '../lib/reportLoader';
 import { reportRead, type ReportRead, type ReportWalkResult } from '../lib/reportScreen';
 import type { VersionSource } from '../lib/reportValidation';
 import {
@@ -165,29 +165,32 @@ async function pendingFacts(
   roster: readonly RosterFact[],
   signal: AbortSignal,
 ): Promise<SellerPendingFact[]> {
-  const facts: SellerPendingFact[] = [];
-  for (const campaignId of campaignIdsOf(roster)) {
-    if (signal.aborted) throw new Error('The report was cancelled.');
-    const dataset = await loadReportDataset<GqlParticipantPendingAllocation>(
-      reportPageFetcher<GqlParticipantPendingAllocation>({
-        client,
-        query: LIST_SCOUT_CAMPAIGN_PENDING_ALLOCATIONS,
-        field: 'scoutCampaignPendingAllocations',
-        variables: { campaignId, unitCampaignId },
-        signal,
-      }),
-      { signal },
-    );
-    facts.push(...dataset.rows.map(pendingFact));
-  }
-  return facts;
+  return mapBounded(
+    campaignIdsOf(roster),
+    async (campaignId) => {
+      const dataset = await loadReportDataset<GqlParticipantPendingAllocation>(
+        reportPageFetcher<GqlParticipantPendingAllocation>({
+          client,
+          query: LIST_SCOUT_CAMPAIGN_PENDING_ALLOCATIONS,
+          field: 'scoutCampaignPendingAllocations',
+          variables: { campaignId, unitCampaignId },
+          signal,
+        }),
+        { signal },
+      );
+      return dataset.rows.map(pendingFact);
+    },
+    { signal },
+  );
 }
 
 export const SellerReportPage: React.FC = () => {
   const { unitId, unitCampaignId } = useReportParams();
   return (
-    <ReportAccessGate unitCampaignId={unitCampaignId}>
-      {(campaign) => <SellerReportBody unitId={unitId} unitCampaignId={unitCampaignId} campaignName={campaign.campaignName} />}
+    <ReportAccessGate unitCampaignId={unitCampaignId} unitId={unitId}>
+      {(campaign) => (
+        <SellerReportBody unitId={unitId} unitCampaignId={unitCampaignId} campaignName={campaign.campaignName} />
+      )}
     </ReportAccessGate>
   );
 };
@@ -207,7 +210,13 @@ const SellerReportBody: React.FC<{ unitId: string; unitCampaignId: string; campa
       const roster = rosterFacts(rosterRows);
       const pendingAllocations = await pendingFacts(client, unitCampaignId, roster, signal);
       return assembleSellerReport(
-        { unitCampaignId, orderLines: orderLineFacts(lineRows), creditRows: creditFacts(creditRows), pendingAllocations, roster },
+        {
+          unitCampaignId,
+          orderLines: orderLineFacts(lineRows),
+          creditRows: creditFacts(creditRows),
+          pendingAllocations,
+          roster,
+        },
         { filters: [], generatedAt, sourceVersions: walk.versions },
       );
     },

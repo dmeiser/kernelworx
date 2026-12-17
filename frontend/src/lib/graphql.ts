@@ -1768,8 +1768,18 @@ export const PARTICIPANT_SALES_CREDIT_FRAGMENT = gql`
 
 export const LIST_SCOUT_CAMPAIGN_CREDIT_ALLOCATIONS = gql`
   ${PARTICIPANT_SALES_CREDIT_FRAGMENT}
-  query ListScoutCampaignCreditAllocations($campaignId: ID!, $unitCampaignId: ID, $creditState: String, $page: PageInput) {
-    scoutCampaignCreditAllocations(campaignId: $campaignId, unitCampaignId: $unitCampaignId, creditState: $creditState, page: $page) {
+  query ListScoutCampaignCreditAllocations(
+    $campaignId: ID!
+    $unitCampaignId: ID
+    $creditState: String
+    $page: PageInput
+  ) {
+    scoutCampaignCreditAllocations(
+      campaignId: $campaignId
+      unitCampaignId: $unitCampaignId
+      creditState: $creditState
+      page: $page
+    ) {
       items {
         ...ParticipantSalesCreditFields
       }

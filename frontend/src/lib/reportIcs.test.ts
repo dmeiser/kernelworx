@@ -45,13 +45,21 @@ function unfoldedLines(ics: string): string[] {
 }
 
 function property(ics: string, name: string): string {
-  return unfoldedLines(ics).find((line) => line.startsWith(`${name}:`))?.slice(name.length + 1) ?? '';
+  return (
+    unfoldedLines(ics)
+      .find((line) => line.startsWith(`${name}:`))
+      ?.slice(name.length + 1) ?? ''
+  );
 }
 
 function descriptionOf(ics: string): string {
   // A property value arrives escaped; unescaping it is what the calendar app does
   // before it shows the Scout anything, so this is the text worth asserting on.
-  return property(ics, 'DESCRIPTION').replace(/\\\\/g, '\\').replace(/\\n/g, '\n').replace(/\\;/g, ';').replace(/\\,/g, ',');
+  return property(ics, 'DESCRIPTION')
+    .replace(/\\\\/g, '\\')
+    .replace(/\\n/g, '\n')
+    .replace(/\\;/g, ';')
+    .replace(/\\,/g, ',');
 }
 
 function octets(value: string): number {
@@ -61,7 +69,9 @@ function octets(value: string): number {
 /** Minutes between two `YYYYMMDDTHHMMSSZ` stamps as the file writes them. */
 function minutesApart(from: string, to: string): number {
   const parse = (stamp: string) =>
-    Date.parse(`${stamp.slice(0, 4)}-${stamp.slice(4, 6)}-${stamp.slice(6, 8)}T${stamp.slice(9, 11)}:${stamp.slice(11, 13)}:${stamp.slice(13, 15)}Z`);
+    Date.parse(
+      `${stamp.slice(0, 4)}-${stamp.slice(4, 6)}-${stamp.slice(6, 8)}T${stamp.slice(9, 11)}:${stamp.slice(11, 13)}:${stamp.slice(13, 15)}Z`,
+    );
   return (parse(from) - parse(to)) / 60000;
 }
 
@@ -162,7 +172,10 @@ describe('the calendar invite', () => {
     // An em dash is three octets, so a name measured in characters can still put a
     // line over the limit the format allows.
     const ics = buildInvite(
-      { ...inviteData, locationName: 'Kroger — 200 Main St, Monroe, MI 48161, United States of America — corner entrance' },
+      {
+        ...inviteData,
+        locationName: 'Kroger — 200 Main St, Monroe, MI 48161, United States of America — corner entrance',
+      },
       new Date('2026-03-21T12:00:00.000Z'),
     );
     for (const line of ics.split('\r\n')) expect(new TextEncoder().encode(line).length).toBeLessThanOrEqual(75);
@@ -191,15 +204,22 @@ describe('the calendar invite', () => {
   });
 });
 
-  it('never writes an Invalid Date stamp, and names the Unit when its display name is missing', () => {
-    const broken = buildInvite(inviteData, new Date('not a time'));
-    expect(broken).toContain('DTSTAMP:19700101T000000Z');
-    const anonymous = buildInvite({ ...inviteData, unitDisplayName: null, slotLabel: null }, new Date('2026-03-21T12:00:00.000Z'));
-    const description = anonymous.split('\r\n ').join('').split('\r\n').find((line) => line.startsWith('DESCRIPTION:')) ?? '';
-    expect(description).toContain('Unit: UNIT#pack-3149');
-    expect(description).not.toContain('Slot:');
-  });
-
+it('never writes an Invalid Date stamp, and names the Unit when its display name is missing', () => {
+  const broken = buildInvite(inviteData, new Date('not a time'));
+  expect(broken).toContain('DTSTAMP:19700101T000000Z');
+  const anonymous = buildInvite(
+    { ...inviteData, unitDisplayName: null, slotLabel: null },
+    new Date('2026-03-21T12:00:00.000Z'),
+  );
+  const description =
+    anonymous
+      .split('\r\n ')
+      .join('')
+      .split('\r\n')
+      .find((line) => line.startsWith('DESCRIPTION:')) ?? '';
+  expect(description).toContain('Unit: UNIT#pack-3149');
+  expect(description).not.toContain('Slot:');
+});
 
 // --- arbitrary durations, the Unit's zone, and a Scout who is not the Admin ----
 
@@ -221,14 +241,26 @@ describe('the slot interval a calendar app receives (CAL-01)', () => {
     // spells moves from 8:00 AM (MST) to 9:00 AM (MDT). A writer that stored wall
     // times, or that attached a TZID with no VTIMEZONE behind it, is an invite that
     // lands an hour out — which is the whole harm CAL-01 exists to prevent.
-    const before = buildInvite({ ...inviteData, slotStartAt: '2026-03-07T15:00:00.000Z', slotEndAt: '2026-03-07T16:30:00.000Z' }, AT);
-    const after = buildInvite({ ...inviteData, slotStartAt: '2026-03-09T15:00:00.000Z', slotEndAt: '2026-03-09T16:30:00.000Z' }, AT);
+    const before = buildInvite(
+      { ...inviteData, slotStartAt: '2026-03-07T15:00:00.000Z', slotEndAt: '2026-03-07T16:30:00.000Z' },
+      AT,
+    );
+    const after = buildInvite(
+      { ...inviteData, slotStartAt: '2026-03-09T15:00:00.000Z', slotEndAt: '2026-03-09T16:30:00.000Z' },
+      AT,
+    );
     expect(property(before, 'DTSTART')).toBe('20260307T150000Z');
     expect(property(after, 'DTSTART')).toBe('20260309T150000Z');
     expect(descriptionOf(before)).toContain('Times in America/Denver: Mar 7, 2026, 8:00 AM – Mar 7, 2026, 9:30 AM');
     expect(descriptionOf(after)).toContain('Times in America/Denver: Mar 9, 2026, 9:00 AM – Mar 9, 2026, 10:30 AM');
     // The escaped property round-trips to exactly the description the writer built.
-    expect(descriptionOf(after)).toBe(inviteDescription({ ...inviteData, slotStartAt: '2026-03-09T15:00:00.000Z', slotEndAt: '2026-03-09T16:30:00.000Z' }));
+    expect(descriptionOf(after)).toBe(
+      inviteDescription({
+        ...inviteData,
+        slotStartAt: '2026-03-09T15:00:00.000Z',
+        slotEndAt: '2026-03-09T16:30:00.000Z',
+      }),
+    );
     for (const ics of [before, after]) {
       expect(ics).not.toContain('TZID');
       expect(ics).not.toContain('VTIMEZONE');
@@ -254,7 +286,10 @@ describe('the slot interval a calendar app receives (CAL-01)', () => {
     // the separator rules below: it travels into the file as-is, and a strict calendar
     // reader rejects the whole calendar for one stray byte. Dropping it loses nothing a
     // Scout reads; the printable text and the separators around it survive.
-    const ics = buildInvite({ ...inviteData, locationName: 'Basement\u0000 stall\u000B\u007F row\u001F 4', slotLabel: 'Sat\u0001 09:00' }, AT);
+    const ics = buildInvite(
+      { ...inviteData, locationName: 'Basement\u0000 stall\u000B\u007F row\u001F 4', slotLabel: 'Sat\u0001 09:00' },
+      AT,
+    );
     const controls = [...ics].filter((character) => {
       const code = character.codePointAt(0) ?? 0;
       return code !== 0x0a && code !== 0x0d && (code < 0x20 || code === 0x7f);
@@ -265,7 +300,10 @@ describe('the slot interval a calendar app receives (CAL-01)', () => {
   });
 
   it('escapes the separators a calendar app reads as structure', () => {
-    const ics = buildInvite({ ...inviteData, locationName: 'Back \\ slash, semi; colon: and\nnewline\r\nplus a no-break space' }, AT);
+    const ics = buildInvite(
+      { ...inviteData, locationName: 'Back \\ slash, semi; colon: and\nnewline\r\nplus a no-break space' },
+      AT,
+    );
     expect(property(ics, 'LOCATION')).toBe('Back \\\\ slash\\, semi\\; colon: and\\nnewline\\nplus a no-break space');
     // The escaped value survives unfolding intact, which is the only way a location
     // with a comma in it arrives at the Scout's calendar as one location.
@@ -279,7 +317,12 @@ describe('the slot interval a calendar app receives (CAL-01)', () => {
 describe('a downloaded invite stays the file it was', () => {
   it('is not rewritten when the signup is cancelled or the slot moves afterwards', () => {
     const downloaded = buildInvite(inviteData, AT);
-    const moved = { ...inviteData, slotLabel: 'Moved to the fire station', slotStartAt: '2026-04-11T15:00:00.000Z', slotEndAt: '2026-04-11T17:00:00.000Z' };
+    const moved = {
+      ...inviteData,
+      slotLabel: 'Moved to the fire station',
+      slotStartAt: '2026-04-11T15:00:00.000Z',
+      slotEndAt: '2026-04-11T17:00:00.000Z',
+    };
     const later = buildInvite(moved, new Date('2026-04-01T12:00:00.000Z'));
     expect(downloaded).toContain('DTSTART:20260328T150000Z');
     expect(downloaded).toContain('SUMMARY:Show & Sell: First Sales — Library on Main');
@@ -298,7 +341,13 @@ describe('a downloaded invite stays the file it was', () => {
 
 describe('one calendar for several selected signups (BROWSER §6.3)', () => {
   it('writes one VEVENT per signup, each with its own UID', () => {
-    const second = { ...inviteData, slotId: 'SLOT#midday', slotLabel: 'Midday', slotStartAt: '2026-03-28T17:00:00.000Z', slotEndAt: '2026-03-28T19:00:00.000Z' };
+    const second = {
+      ...inviteData,
+      slotId: 'SLOT#midday',
+      slotLabel: 'Midday',
+      slotStartAt: '2026-03-28T17:00:00.000Z',
+      slotEndAt: '2026-03-28T19:00:00.000Z',
+    };
     const ics = buildCalendar([inviteData, second], AT);
     const lines = unfoldedLines(ics);
     expect(lines.filter((line) => line === 'BEGIN:VEVENT')).toHaveLength(2);
@@ -315,7 +364,9 @@ describe('one calendar for several selected signups (BROWSER §6.3)', () => {
     // The refusal covers the same signup arriving twice (a double-click, a stale
     // selection), even when the copy carries different text: no partial file is
     // produced for the Scout to half-import.
-    expect(() => buildCalendar([inviteData, { ...inviteData, locationName: 'Same slot, renamed event' }], AT)).toThrow(IcsBuildError);
+    expect(() => buildCalendar([inviteData, { ...inviteData, locationName: 'Same slot, renamed event' }], AT)).toThrow(
+      IcsBuildError,
+    );
     expect(() => buildCalendar([inviteData, { ...inviteData }], AT)).toThrow(/same slot for the same Scout/);
   });
 
@@ -343,9 +394,13 @@ describe('one calendar for several selected signups (BROWSER §6.3)', () => {
     // that broke, so a half-imported calendar is not an option here.
     for (const broken of ['not a time', '', '2026-13-45T99:99:99Z']) {
       expect(() => buildInvite({ ...inviteData, slotEndAt: broken }, AT)).toThrow(IcsBuildError);
-      expect(() => buildInvite({ ...inviteData, slotStartAt: broken }, AT)).toThrow(/carries a time this writer cannot read/);
+      expect(() => buildInvite({ ...inviteData, slotStartAt: broken }, AT)).toThrow(
+        /carries a time this writer cannot read/,
+      );
     }
-    expect(() => buildCalendar([inviteData, { ...inviteData, slotId: 'SLOT#midday', slotEndAt: 'nope' }], AT)).toThrow(/carries a time this writer cannot read/);
+    expect(() => buildCalendar([inviteData, { ...inviteData, slotId: 'SLOT#midday', slotEndAt: 'nope' }], AT)).toThrow(
+      /carries a time this writer cannot read/,
+    );
   });
 
   it('writes a file name with no path in it, however the ids are shaped', () => {
@@ -356,7 +411,9 @@ describe('one calendar for several selected signups (BROWSER §6.3)', () => {
     // ids this application mints carry it.
     expect(hostile).toBe('show-and-sell-SSE#..-..-etc-SLOT-first.ics');
     for (const forbidden of ['/', '\\', ':', '*', '?', '"', '<', '>', '|']) expect(hostile).not.toContain(forbidden);
-    expect(calendarFileName([inviteData, { ...inviteData, slotId: 'SLOT#b' }])).toBe('show-and-sell-SSE#library-2-slots.ics');
+    expect(calendarFileName([inviteData, { ...inviteData, slotId: 'SLOT#b' }])).toBe(
+      'show-and-sell-SSE#library-2-slots.ics',
+    );
     expect(inviteFileName({ showAndSellId: 'SSE#a'.repeat(300), slotId: 'SLOT#b'.repeat(300) })).toHaveLength(184);
     expect(inviteFileName({ showAndSellId: '', slotId: '' })).toBe('show-and-sell.ics');
     // An id that survives the reduction as nothing but separators has no name in it.
@@ -367,7 +424,9 @@ describe('one calendar for several selected signups (BROWSER §6.3)', () => {
     expect(() => buildCalendar([], AT)).toThrow(/no selected signup/);
     expect(calendarFileName([])).toBe('show-and-sell.ics');
     expect(calendarFileName([inviteData])).toBe(inviteFileName(inviteData));
-    expect(calendarFileName([inviteData, { ...inviteData, slotId: 'SLOT#midday' }])).toBe('show-and-sell-SSE#library-2-slots.ics');
+    expect(calendarFileName([inviteData, { ...inviteData, slotId: 'SLOT#midday' }])).toBe(
+      'show-and-sell-SSE#library-2-slots.ics',
+    );
   });
 
   it('hands the file to the browser and revokes the address even when the click is refused', () => {
@@ -387,7 +446,7 @@ describe('one calendar for several selected signups (BROWSER §6.3)', () => {
     }
   });
 
-  it('describes the slot in the Unit words, not in the browser\'s own zone', () => {
+  it("describes the slot in the Unit words, not in the browser's own zone", () => {
     const description = inviteDescription({ ...inviteData, slotLabel: null, unitDisplayName: null });
     expect(description).not.toContain('Slot:');
     expect(description).toContain('Unit: UNIT#pack-3149');

@@ -75,9 +75,7 @@ function printableIcsCharacter(code: number): boolean {
 }
 
 function withoutIcsControls(value: string): string {
-  return [...value]
-    .filter((character) => printableIcsCharacter(character.charCodeAt(0)))
-    .join('');
+  return [...value].filter((character) => printableIcsCharacter(character.charCodeAt(0))).join('');
 }
 
 /**
@@ -118,7 +116,10 @@ function foldIcsLine(line: string): string {
 export function icsUtc(instant: string): string {
   const date = new Date(instant);
   if (Number.isNaN(date.getTime())) return '';
-  return date.toISOString().replace(/[-:]/g, '').replace(/\.\d{3}Z$/, 'Z');
+  return date
+    .toISOString()
+    .replace(/[-:]/g, '')
+    .replace(/\.\d{3}Z$/, 'Z');
 }
 
 /**
@@ -130,7 +131,9 @@ export function icsUtc(instant: string): string {
  * four parts the calendar data is keyed on — and it deliberately contains no
  * timestamp, because the generation timestamp belongs in DTSTAMP.
  */
-export function inviteUid(data: Pick<GqlCalendarInviteData, 'unitCampaignId' | 'showAndSellId' | 'slotId' | 'profileId'>): string {
+export function inviteUid(
+  data: Pick<GqlCalendarInviteData, 'unitCampaignId' | 'showAndSellId' | 'slotId' | 'profileId'>,
+): string {
   return `kernelworx-show-and-sell-${data.unitCampaignId}-${data.showAndSellId}-${data.slotId}-${data.profileId}@kernelworx.app`;
 }
 
@@ -162,7 +165,13 @@ export function inviteDescription(data: GqlCalendarInviteData): string {
 }
 
 /** The five property lines every `VCALENDAR` carries before its events. */
-const CALENDAR_HEAD: readonly string[] = ['BEGIN:VCALENDAR', 'VERSION:2.0', 'PRODID:-//KernelWorx//Show and Sell//EN', 'CALSCALE:GREGORIAN', 'METHOD:PUBLISH'];
+const CALENDAR_HEAD: readonly string[] = [
+  'BEGIN:VCALENDAR',
+  'VERSION:2.0',
+  'PRODID:-//KernelWorx//Show and Sell//EN',
+  'CALSCALE:GREGORIAN',
+  'METHOD:PUBLISH',
+];
 
 /**
  * One signup as its `VEVENT` lines.
@@ -179,7 +188,11 @@ function eventLines(data: GqlCalendarInviteData, stamp: string): string[] {
   // start and end belong to the event, and an empty `DTSTART:` is a file every calendar
   // app rejects without saying which entry broke. One unreadable slot refuses the whole
   // download, because a calendar that half-imported is worse than a download that failed.
-  if (start === '' || end === '') throw new IcsBuildError('unusable-time', `The slot for ${inviteUid(data)} carries a time this writer cannot read; no calendar was written.`);
+  if (start === '' || end === '')
+    throw new IcsBuildError(
+      'unusable-time',
+      `The slot for ${inviteUid(data)} carries a time this writer cannot read; no calendar was written.`,
+    );
   return [
     'BEGIN:VEVENT',
     `UID:${inviteUid(data)}`,
@@ -203,7 +216,11 @@ function assertNoRepeatedUid(events: readonly GqlCalendarInviteData[]): void {
   const seen = new Set<string>();
   for (const event of events) {
     const uid = inviteUid(event);
-    if (seen.has(uid)) throw new IcsBuildError('duplicate-uid', `Two selected signups are the same slot for the same Scout (${uid}); one invite is written per signup.`);
+    if (seen.has(uid))
+      throw new IcsBuildError(
+        'duplicate-uid',
+        `Two selected signups are the same slot for the same Scout (${uid}); one invite is written per signup.`,
+      );
     seen.add(uid);
   }
 }
@@ -212,7 +229,10 @@ function assertNoRepeatedUid(events: readonly GqlCalendarInviteData[]): void {
 function assertFits(text: string, eventCount: number): void {
   const octets = icsOctets(text);
   if (octets > ICS_MAX_OCTETS) {
-    throw new IcsBuildError('oversize', `These ${String(eventCount)} invites would make a ${String(octets)}-octet file, over the ${String(ICS_MAX_OCTETS)}-octet limit. Fewer slots at a time.`);
+    throw new IcsBuildError(
+      'oversize',
+      `These ${String(eventCount)} invites would make a ${String(octets)}-octet file, over the ${String(ICS_MAX_OCTETS)}-octet limit. Fewer slots at a time.`,
+    );
   }
 }
 
@@ -264,7 +284,11 @@ function icsNameSegment(value: string): string {
  * reduces to nothing leaves the prefix and its trailing separator, not a bare `.ics`.
  */
 function icsFileName(parts: readonly string[]): string {
-  const name = parts.filter((part) => part !== '').join('-').slice(0, MAX_ICS_NAME).replace(/-+$/g, '');
+  const name = parts
+    .filter((part) => part !== '')
+    .join('-')
+    .slice(0, MAX_ICS_NAME)
+    .replace(/-+$/g, '');
   return `${name}.ics`;
 }
 

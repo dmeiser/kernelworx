@@ -25,7 +25,7 @@ function unitBasis(unit?: GqlUnit | null): 'PHYSICAL_STOCK' | 'AFTER_ASSIGNMENTS
 
 import React, { useCallback, useMemo, useState } from 'react';
 import { useApolloClient, useQuery } from '@apollo/client/react';
-import { MenuItem, TextField, Typography } from '@mui/material';
+import { Button, MenuItem, TextField, Typography } from '@mui/material';
 import {
   GET_INVENTORY_POSITIONS,
   GET_SCOUT_CUSTODY_BALANCES,
@@ -57,6 +57,7 @@ import { useCompleteConnection } from '../hooks/useCompleteConnection';
 import { ReportScreenView, type ReportScreenSection } from '../components/ReportScreenView';
 import { ReportAccessGate } from '../components/ReportAccessGate';
 import { ErrorAlert } from '../components/ErrorAlert';
+import { getErrorMessage } from '../lib/api-utils';
 import { LoadingState } from '../components/LoadingState';
 import { useReportParams } from '../lib/reportScope';
 import { SHOW_SELL_BASE } from '../lib/units';
@@ -126,6 +127,12 @@ function inventoryReads(unitCampaignId: string, productId: string): ReportRead[]
       field: 'unitCampaignOrderLines',
       variables: byProduct,
       identity: (row) => `${row.orderId}:${row.lineItemId ?? row.productId}`,
+      // The read is addressed by Unit Campaign, so a line naming none is a line from
+      // before the sale-origin capture (API-FIX-05), not a line from another campaign.
+      // Without this the walk refused the whole report over exactly the legacy rows the
+      // assembler below attributes to this campaign. A line naming a *different*
+      // campaign is still refused.
+      scopeMayBeUnset: ['unitCampaignId'],
     }),
   ];
 }
@@ -134,62 +141,56 @@ function inventoryReads(unitCampaignId: string, productId: string): ReportRead[]
 function inventoryInput(
   walk: ReportWalkResult,
   unitCampaignId: string,
-  names: { productNames: Readonly<Record<string, string>>; scoutNames: Readonly<Record<string, string>>; basis: 'PHYSICAL_STOCK' | 'AFTER_ASSIGNMENTS' },
+  names: {
+    productNames: Readonly<Record<string, string>>;
+    scoutNames: Readonly<Record<string, string>>;
+    basis: 'PHYSICAL_STOCK' | 'AFTER_ASSIGNMENTS';
+  },
 ) {
   const [balances, custody, allocations, obligations, orderLines] = walk.reads.map((read) => read.rows);
   return {
     unitCampaignId,
-    balances: (balances as readonly GqlInventoryPosition[]).map(
-      (row): InventoryBalanceFact => ({
-        unitCampaignId: row.unitCampaignId,
-        productId: row.productId,
-        kernelPhysicalQty: row.kernelPhysicalQty,
-        councilOnOrderQty: row.councilOnOrderQty,
-      }),
-    ),
-    custody: (custody as readonly GqlScoutCustodyBalance[]).map(
-      (row): CustodyFact => ({
-        unitCampaignId: row.unitCampaignId,
-        productId: row.productId,
-        profileId: row.profileId,
-        withScoutQty: row.withScoutQty,
-      }),
-    ),
-    allocations: (allocations as readonly GqlShowAndSellAllocation[]).map(
-      (row): EventAllocationFact => ({
-        unitCampaignId: row.unitCampaignId,
-        productId: row.productId,
-        showAndSellId: row.showAndSellId,
-        status: row.status,
-        allocatedQty: row.allocatedQty,
-        soldQty: row.soldQty,
-        releasedQty: row.releasedQty,
-        remainingQty: row.remainingQty,
-      }),
-    ),
-    obligations: (obligations as readonly GqlWeOweObligation[]).map(
-      (row): WeOweQuantityFact => ({
-        unitCampaignId: row.unitCampaignId,
-        productId: row.productId,
-        status: row.status,
-        originalQty: row.originalQty,
-        fulfilledQty: row.fulfilledQty,
-        cancelledQty: row.cancelledQty,
-        reservedQty: row.reservedQty,
-        remainingQty: row.remainingQty,
-      }),
-    ),
+    balances: (balances as readonly GqlInventoryPosition[]).map((row): InventoryBalanceFact => ({
+      unitCampaignId: row.unitCampaignId,
+      productId: row.productId,
+      kernelPhysicalQty: row.kernelPhysicalQty,
+      councilOnOrderQty: row.councilOnOrderQty,
+    })),
+    custody: (custody as readonly GqlScoutCustodyBalance[]).map((row): CustodyFact => ({
+      unitCampaignId: row.unitCampaignId,
+      productId: row.productId,
+      profileId: row.profileId,
+      withScoutQty: row.withScoutQty,
+    })),
+    allocations: (allocations as readonly GqlShowAndSellAllocation[]).map((row): EventAllocationFact => ({
+      unitCampaignId: row.unitCampaignId,
+      productId: row.productId,
+      showAndSellId: row.showAndSellId,
+      status: row.status,
+      allocatedQty: row.allocatedQty,
+      soldQty: row.soldQty,
+      releasedQty: row.releasedQty,
+      remainingQty: row.remainingQty,
+    })),
+    obligations: (obligations as readonly GqlWeOweObligation[]).map((row): WeOweQuantityFact => ({
+      unitCampaignId: row.unitCampaignId,
+      productId: row.productId,
+      status: row.status,
+      originalQty: row.originalQty,
+      fulfilledQty: row.fulfilledQty,
+      cancelledQty: row.cancelledQty,
+      reservedQty: row.reservedQty,
+      remainingQty: row.remainingQty,
+    })),
     // A row written before the sale-origin capture (API-FIX-05) may name no Unit
     // Campaign; the read is origin-scoped server-side, so such a line belongs to
     // the campaign being reported on.
-    orderLines: (orderLines as readonly GqlAdminOrderLineFact[]).map(
-      (row): OrderLineDemandFact => ({
-        unitCampaignId: row.unitCampaignId ?? unitCampaignId,
-        productId: row.productId,
-        quantity: row.quantity,
-        fulfilledQuantity: row.fulfilledQuantity,
-      }),
-    ),
+    orderLines: (orderLines as readonly GqlAdminOrderLineFact[]).map((row): OrderLineDemandFact => ({
+      unitCampaignId: row.unitCampaignId ?? unitCampaignId,
+      productId: row.productId,
+      quantity: row.quantity,
+      fulfilledQuantity: row.fulfilledQuantity,
+    })),
     primaryBasis: names.basis,
     productNames: names.productNames,
     scoutNames: names.scoutNames,
@@ -198,7 +199,9 @@ function inventoryInput(
 
 /** The display names the report prints, read from the campaign's catalog and roster. */
 function useCampaignNames(unitCampaignId: string, basis: 'PHYSICAL_STOCK' | 'AFTER_ASSIGNMENTS') {
-  const catalogQuery = useQuery<GqlGetUnitCampaignCatalogQuery>(GET_UNIT_CAMPAIGN_CATALOG, { variables: { unitCampaignId } });
+  const catalogQuery = useQuery<GqlGetUnitCampaignCatalogQuery>(GET_UNIT_CAMPAIGN_CATALOG, {
+    variables: { unitCampaignId },
+  });
   const rosterQuery = useQuery<GqlListUnitCampaignRosterQuery>(LIST_UNIT_CAMPAIGN_ROSTER, {
     variables: { unitCampaignId, status: undefined, page: { limit: ROSTER_PAGE_SIZE } },
   });
@@ -211,7 +214,20 @@ function useCampaignNames(unitCampaignId: string, basis: 'PHYSICAL_STOCK' | 'AFT
   const products = useMemo(() => catalogQuery.data?.unitCampaignCatalog?.products ?? [], [catalogQuery.data]);
   // The names are part of the report, not decoration beside it: the assembler puts
   // them in the rows the CSV and the print are made of, so the walk waits for them.
-  const ready = !catalogQuery.loading && !rosterQuery.loading && !roster.loadingRest;
+  // Waiting is not the same as giving up quietly, though. A catalog that failed, a
+  // first roster page that failed, or a roster the loader could not finish would all
+  // produce a report that prints fewer names and no filter options and reads like a
+  // smaller campaign, so the failure is reported instead of walked over.
+  const blockers = [
+    catalogQuery.loading,
+    catalogQuery.error !== undefined,
+    rosterQuery.loading,
+    rosterQuery.error !== undefined,
+    roster.loadingRest,
+    roster.failedRest,
+  ];
+  const ready = !blockers.some(Boolean);
+  const namesFailure = namesFailureOf(catalogQuery.error, rosterQuery.error, roster.failedRest);
   const names = useMemo(
     () => ({
       productNames: Object.fromEntries(products.map((product) => [product.productId, product.productName])),
@@ -220,7 +236,31 @@ function useCampaignNames(unitCampaignId: string, basis: 'PHYSICAL_STOCK' | 'AFT
     }),
     [basis, products, roster.items],
   );
-  return { names, products, ready };
+  return {
+    names,
+    products,
+    ready,
+    namesFailure,
+    retry: () => {
+      void catalogQuery.refetch();
+      void rosterQuery.refetch();
+    },
+  };
+}
+
+/** Why the display names are unavailable, or nothing when they are. */
+function namesFailureOf(
+  catalogError: Error | undefined,
+  rosterError: Error | undefined,
+  rosterIncomplete: boolean,
+): string | null {
+  if (catalogError !== undefined)
+    return `The campaign's products could not be read: ${getErrorMessage(catalogError, 'the product catalog is not answering.')}`;
+  if (rosterError !== undefined)
+    return `The campaign's roster could not be read: ${getErrorMessage(rosterError, 'the roster is not answering.')}`;
+  if (rosterIncomplete)
+    return 'The roster could not be read to its end, so the Scout names in this report would be incomplete.';
+  return null;
 }
 
 /** A Scout's name on the report, falling back to the Profile id when the roster names none. */
@@ -232,7 +272,7 @@ function scoutLabel(row: GqlUnitCampaignMembership): string {
 export const InventoryReportPage: React.FC = () => {
   const { unitId, unitCampaignId } = useReportParams();
   return (
-    <ReportAccessGate unitCampaignId={unitCampaignId}>
+    <ReportAccessGate unitCampaignId={unitCampaignId} unitId={unitId}>
       {(campaign) => <UnitBasisGate unitId={unitId} unitCampaignId={unitCampaignId} campaign={campaign} />}
     </ReportAccessGate>
   );
@@ -272,7 +312,7 @@ const InventoryReportBody: React.FC<{
 }> = ({ unitId, unitCampaignId, campaign, basis }) => {
   const client = useApolloClient();
   const [productId, setProductId] = useState('');
-  const { names, products, ready } = useCampaignNames(unitCampaignId, basis);
+  const { names, products, ready, namesFailure, retry } = useCampaignNames(unitCampaignId, basis);
 
   const reads = useMemo(() => inventoryReads(unitCampaignId, productId), [unitCampaignId, productId]);
   const assemble = useCallback(
@@ -295,6 +335,19 @@ const InventoryReportBody: React.FC<{
   });
 
   const report = screen.state.report;
+  if (namesFailure !== null) {
+    return (
+      <>
+        <ErrorAlert
+          message={`The report cannot be assembled yet. ${namesFailure}`}
+          data-testid="report-names-failure"
+        />
+        <Button onClick={retry} data-testid="report-names-retry" sx={{ minHeight: 44 }}>
+          Try again
+        </Button>
+      </>
+    );
+  }
   return (
     <ReportScreenView<InventoryReportResult>
       title="Inventory and Council Needs"
@@ -321,7 +374,13 @@ const ProductFilter: React.FC<{
   value: string;
   onChange: (productId: string) => void;
 }> = ({ products, value, onChange }) => (
-  <TextField select label="Product" value={value} onChange={(event) => onChange(event.target.value)} sx={{ minWidth: 240 }}>
+  <TextField
+    select
+    label="Product"
+    value={value}
+    onChange={(event) => onChange(event.target.value)}
+    sx={{ minWidth: 240 }}
+  >
     <MenuItem value="">All products</MenuItem>
     {products.map((product) => (
       <MenuItem key={product.productId} value={product.productId}>
@@ -332,14 +391,18 @@ const ProductFilter: React.FC<{
 );
 
 /** Which figure leads: the assembled report names it, and until one exists the Unit's own preference speaks. */
-function leadingBasis(report: InventoryReportResult | undefined, unitBasis: 'PHYSICAL_STOCK' | 'AFTER_ASSIGNMENTS'): 'PHYSICAL_STOCK' | 'AFTER_ASSIGNMENTS' {
+function leadingBasis(
+  report: InventoryReportResult | undefined,
+  unitBasis: 'PHYSICAL_STOCK' | 'AFTER_ASSIGNMENTS',
+): 'PHYSICAL_STOCK' | 'AFTER_ASSIGNMENTS' {
   return report?.councilNeedBasis ?? unitBasis;
 }
 
 /** Which Council Needs figure this Unit asked to lead with; both are always in the table (RPT-07). */
 const CouncilNeedBasisLine: React.FC<{ basis: 'PHYSICAL_STOCK' | 'AFTER_ASSIGNMENTS' }> = ({ basis }) => (
   <Typography variant="body2" color="text.secondary" data-testid="report-council-need-basis">
-    Leading figure: {basis === 'PHYSICAL_STOCK' ? 'physical-stock need' : 'after-assignments need'}. Both are printed in the table.
+    Leading figure: {basis === 'PHYSICAL_STOCK' ? 'physical-stock need' : 'after-assignments need'}. Both are printed in
+    the table.
   </Typography>
 );
 
