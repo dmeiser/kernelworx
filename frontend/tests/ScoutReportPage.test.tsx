@@ -942,8 +942,10 @@ describe('ScoutReportPage', () => {
       profileCampaigns(PROFILE, [{ campaignId: CAMPAIGN, name: 'Camp Shop' }]),
       ...scopeReads(CAMPAIGN, null, { lines: [line()], credits: [], pending: [] }),
       custodyRead(PROFILE, UC_ONE, []),
-      // The refresh's second answer: the share list is back, the campaign list is read
-      // again behind it, and the walk runs over the scopes that came back complete.
+      // The refresh asks for both identity reads, so both need a second answer waiting:
+      // the share list is back, the campaign list is read again behind it, and the walk
+      // runs over the scopes that came back complete.
+      myProfiles([{ profileId: PROFILE, name: 'Ana Scout' }]),
       myShares([]),
       profileCampaigns(PROFILE, [{ campaignId: CAMPAIGN, name: 'Camp Shop' }]),
       ...scopeReads(CAMPAIGN, null, { lines: [line()], credits: [], pending: [] }),
