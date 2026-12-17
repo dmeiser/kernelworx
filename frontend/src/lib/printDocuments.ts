@@ -442,9 +442,16 @@ function printLoadedFrame(innerWindow: Window): void {
  * `Error` object all leave nothing attached.
  *
  * There is no server call in this path: a printable sheet exists precisely because the
- * network may not.
+ * network may not. A caller holding a cancel passes it as `options.signal`; the print
+ * checks it once the frame has loaded, which is the last moment a dialog can still be
+ * prevented.
  */
-export async function printDocument(html: string): Promise<void> {
+/** A cancel that lands before the dialog opened still prevents the dialog. */
+function throwIfPrintCancelled(signal: AbortSignal | undefined): void {
+  if (signal?.aborted === true) throw new PrintDocumentError('print', 'The print was cancelled before the dialog opened.');
+}
+
+export async function printDocument(html: string, options: { signal?: AbortSignal } = {}): Promise<void> {
   const frame = printFrame();
   document.body.append(frame);
   const inner = frame.contentDocument;
@@ -464,6 +471,12 @@ export async function printDocument(html: string): Promise<void> {
     inner.write(html);
     inner.close();
     await loaded;
+    // The caller's cancel is honored here, before the print, and not only beside it: a
+    // check after `print()` can only reclassify a dialog the reader already saw, while a
+    // reader who pressed Stop asked not to see one. The frame is detached in `finally`
+    // either way.
+
+    throwIfPrintCancelled(options.signal);
     printLoadedFrame(innerWindow);
   } finally {
     frame.remove();

@@ -27,7 +27,7 @@ import type { ReportDataset, ReportEnvelope, ReportHeader } from './reportModel'
 import { csvFileName, downloadCsv } from './reportCsv';
 import { buildWorkbookBytes, xlsxFileName } from './reportXlsx';
 import { downloadBlob } from './reportExport';
-import { printDocument, PrintDocumentError } from './printDocuments';
+import { printDocument } from './printDocuments';
 import type { GqlCalendarInviteData } from '../types/graphql-generated';
 
 /** What a reporting screen can hand the reader. */
@@ -125,10 +125,18 @@ function throwIfAborted(signal: AbortSignal | undefined): void {
   if (signal?.aborted) throw new ReportArtifactCancelledError();
 }
 
+/** A control this screen cannot build: its wiring is wrong, and the same click cannot fix it. */
+export class ReportArtifactUnavailableError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'ReportArtifactUnavailableError';
+  }
+}
+
 /** The printable HTML this screen offers, or a refusal naming the control. */
 function printableHtml(source: ReportArtifactSource): string {
   const html = source.printHtml?.();
-  if (html === undefined) throw new PrintDocumentError('frame', 'This screen has no printable sheet.');
+  if (html === undefined) throw new ReportArtifactUnavailableError('This screen has no printable sheet.');
   return html;
 }
 
@@ -165,28 +173,50 @@ export async function writeReportArtifact(request: {
 }): Promise<ReportArtifactReceipt> {
   const { kind, header, source, signal } = request;
   throwIfAborted(signal);
-  if (kind === 'csv') {
-    const fileName = csvFileName(header);
-    downloadCsv(source.report(), fileName);
-    return { fileName, label: fileName };
+  if (kind === 'csv') return writeCsv(header, source);
+  if (kind === 'xlsx') return await writeXlsx(header, source, signal);
+  if (kind === 'print') return await printArtifact(source, signal);
+  return writeCalendar(source);
+}
+
+/** The CSV of every table the screen is showing. */
+function writeCsv(header: ReportHeader, source: ReportArtifactSource): ReportArtifactReceipt {
+  const fileName = csvFileName(header);
+  downloadCsv(source.report(), fileName);
+  return { fileName, label: fileName };
+}
+
+/** The workbook, held until the bytes exist and dropped if the reader stopped first. */
+async function writeXlsx(header: ReportHeader, source: ReportArtifactSource, signal: AbortSignal | undefined): Promise<ReportArtifactReceipt> {
+  const fileName = xlsxFileName(header);
+  const bytes = await buildWorkbookBytes(source.report());
+  throwIfAborted(signal);
+  downloadBlob(xlsxBlob(bytes), fileName);
+  return { fileName, label: fileName };
+}
+
+/**
+ * The print dialog, with the signal reaching the print itself.
+ *
+ * The frame load is the last moment a dialog can still be prevented; a check after
+ * `print()` could only relabel a sheet the reader had already been shown. A print the
+ * reader stopped keeps the one vocabulary the controls speak, and anything the browser
+ * itself refused keeps its own words.
+ */
+async function printArtifact(source: ReportArtifactSource, signal: AbortSignal | undefined): Promise<ReportArtifactReceipt> {
+  const html = printableHtml(source);
+  throwIfAborted(signal);
+  try {
+    await printDocument(html, { signal });
+  } catch (error) {
+    if (signal?.aborted) throw new ReportArtifactCancelledError();
+    throw error;
   }
-  if (kind === 'xlsx') {
-    const fileName = xlsxFileName(header);
-    const bytes = await buildWorkbookBytes(source.report());
-    throwIfAborted(signal);
-    downloadBlob(xlsxBlob(bytes), fileName);
-    return { fileName, label: fileName };
-  }
-  if (kind === 'print') {
-    // Building the sheet and opening the frame both take time, and a cancel that
-    // lands in either must stop the dialog, not merely hide the spinner: the reader
-    // asked not to print.
-    const html = printableHtml(source);
-    throwIfAborted(signal);
-    await printDocument(html);
-    throwIfAborted(signal);
-    return { fileName: null, label: 'The print dialog' };
-  }
+  return { fileName: null, label: 'The print dialog' };
+}
+
+/** The calendar invite for the signups the screen already read. */
+function writeCalendar(source: ReportArtifactSource): ReportArtifactReceipt {
   const events = calendarRows(source);
   const fileName = calendarFileName(events);
   downloadInvite(fileName, buildCalendar(events));
@@ -215,15 +245,18 @@ export function artifactErrorMessage(error: unknown): string {
 /**
  * Whether a failure is worth the same click again.
  *
- * Three failures are not: a cancel the reader asked for, a calendar too large for
- * its own limit (which needs a narrower selection), and a screen that has no
- * printable sheet (which is a misconfigured screen, not a transient failure).
- * Everything else — the library failing to load, the browser refusing a print job,
- * a network read that dropped — is worth one more try.
+ * Three failures are not worth the same click: a calendar too large for its own limit
+ * (which needs a narrower selection), a control this screen cannot build (its wiring is
+ * wrong, not transient), and a print the reader stopped — the control says so rather
+ * than prompting for a click the reader just withdrew. Everything else — the library
+ * failing to load, a browser that refused a frame or a print job, a network read that
+ * dropped — is worth one more try.
+ *
+ * A `PrintDocumentError` is always worth retrying, including its `frame` stage: that
+ * stage is the browser refusing to open a frame, which a second attempt often settles.
+ * A screen with no printable sheet is a different failure and carries its own type.
  */
 export function artifactErrorRetryable(error: unknown): boolean {
-  if (error instanceof ReportArtifactCancelledError) return false;
-  if (error instanceof IcsBuildError) return error.kind !== 'oversize';
-  if (error instanceof PrintDocumentError) return error.stage !== 'frame';
-  return true;
+  if (error instanceof ReportArtifactUnavailableError) return false;
+  return !(error instanceof IcsBuildError && error.kind === 'oversize');
 }

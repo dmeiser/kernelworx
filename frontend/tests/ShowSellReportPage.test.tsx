@@ -475,6 +475,24 @@ describe('ShowSellReportPage', () => {
     expect(screen.queryByTestId('report-finalizations-incomplete')).toBeNull();
   }, 60000);
 
+  it('says the version history could not be loaded, rather than offering only the live picture', async () => {
+    // A select holding just "Current operational facts" reads as an event that has never
+    // been finalized. The history read failed, and that is what the control says.
+    const base = liveReadMocks().map((mock) =>
+      mock.request.query === LIST_SHOW_AND_SELL_FINALIZATIONS
+        ? { request: mock.request, error: new Error('The version history is not answering.') }
+        : mock,
+    );
+    renderReport(base);
+
+    await screen.findByTestId('sales-table');
+    await userEvent.setup().click(screen.getByRole('combobox', { name: 'Which report to show' }));
+
+    expect(await screen.findByTestId('report-finalizations-incomplete')).toHaveTextContent(
+      'The version history could not be loaded',
+    );
+  }, 60000);
+
   it('refuses a version that no longer answers, instead of printing the collections alone', async () => {
     const mocks = [...liveReadMocks(), ...historicalReadMocks()].map((mock) =>
       mock.request.query === GET_SHOW_AND_SELL_FINALIZATION

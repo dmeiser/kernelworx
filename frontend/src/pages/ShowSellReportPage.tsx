@@ -413,6 +413,9 @@ const ShowSellReportBody: React.FC<{ unitId: string; campaignName: string; event
   const finalizationId = finalizationOf(selection);
   const showAndSellId = event.showAndSellId;
 
+  // What the version select knows about the history it lists: not yet answered, or
+  // answered short. The first page failing is as incomplete as the pages after it, and a
+  // select showing only "Current operational facts" cannot tell the two apart on its own.
   const versionsQuery = useQuery<GqlListShowAndSellFinalizationsQuery>(LIST_SHOW_AND_SELL_FINALIZATIONS, {
     variables: { showAndSellId, page: { limit: FINALIZATION_PAGE_SIZE } },
   });
@@ -428,6 +431,7 @@ const ShowSellReportBody: React.FC<{ unitId: string; campaignName: string; event
       variables: { showAndSellId },
     },
   );
+  const versionState = versionStateOf(versionsQuery, { loadingRest: versionPages.loadingRest, failedRest: versionPages.failedRest });
   const reads = useMemo(
     () => readsFor(event.unitCampaignId, showAndSellId, finalizationId),
     [event.unitCampaignId, showAndSellId, finalizationId],
@@ -475,7 +479,8 @@ const ShowSellReportBody: React.FC<{ unitId: string; campaignName: string; event
         <VersionPicker
           selection={selection}
           versions={versionPages.items}
-          incomplete={versionPages.failedRest}
+          loading={versionState.loading}
+          incomplete={versionState.incomplete}
           onSelect={setSelection}
         />
       }
@@ -569,12 +574,27 @@ function creditFact(row: GqlScoutSalesAllocation): FinalizationCreditFact {
  * says so inside the picker rather than offering the prefix as the whole history — a
  * version that exists but cannot be named is a report the reader cannot ask for.
  */
+/** Whether the version list is still loading, and whether it is short of the whole history. */
+function versionStateOf(
+  query: { loading: boolean; data?: GqlListShowAndSellFinalizationsQuery; error?: Error },
+  rest: { loadingRest: boolean; failedRest: boolean },
+): { loading: boolean; incomplete: boolean } {
+  return {
+    // Either half can still be open: the first page, or the pages behind it. A select
+    // that shows the first page while the drain runs offers a short history as if it
+    // were the whole one, which is the thing this hook exists to prevent.
+    loading: (query.loading && query.data === undefined) || rest.loadingRest,
+    incomplete: rest.failedRest || query.error !== undefined,
+  };
+}
+
 const VersionPicker: React.FC<{
   selection: string;
   versions: readonly GqlShowAndSellFinalizationSummary[];
+  loading: boolean;
   incomplete: boolean;
   onSelect: (selection: string) => void;
-}> = ({ selection, versions, incomplete, onSelect }) => (
+}> = ({ selection, versions, loading, incomplete, onSelect }) => (
   <Select
     value={selection}
     onChange={(choice) => onSelect(choice.target.value)}
@@ -588,9 +608,18 @@ const VersionPicker: React.FC<{
         {`Version ${String(version.versionNumber)} — ${version.status}, approved ${version.approvedAt}`}
       </MenuItem>
     ))}
+    {/* A select that has not answered yet must not read as a history of none. */}
+    {loading && (
+      <MenuItem value="__loading__" disabled data-testid="report-finalizations-loading">
+        Loading version history…
+      </MenuItem>
+    )}
+    {/* Either half can be missing: the first page itself, or the pages after it. Both
+        say so in the control the list would have appeared in, because that is where the
+        reader is looking for a version that is not there. */}
     {incomplete && (
       <MenuItem value="__unavailable__" disabled data-testid="report-finalizations-incomplete">
-        More versions could not be loaded
+        {versions.length === 0 ? 'The version history could not be loaded' : 'More versions could not be loaded'}
       </MenuItem>
     )}
   </Select>

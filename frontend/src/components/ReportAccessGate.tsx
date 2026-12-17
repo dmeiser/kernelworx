@@ -22,7 +22,7 @@
  * accounts the resolver would have let through.
  */
 
-import React, { type ReactNode } from 'react';
+import React, { useEffect, useMemo, useState, type ReactNode } from 'react';
 import { useQuery } from '@apollo/client/react';
 import { Button, Stack } from '@mui/material';
 import { GET_UNIT_CAMPAIGN } from '../lib/graphql';
@@ -51,8 +51,7 @@ const TRANSPORT_FAILURE = 'This campaign could not be loaded, so there is nothin
  * an operator can act on, so the gate says what it knows instead: the read did not
  * answer, and the report is waiting on it.
  */
-function failureMessageOf(error: Error | undefined): string {
-  if (error === undefined) return TRANSPORT_FAILURE;
+function failureMessageOf(error: Error): string {
   return isApolloLikeError(error) ? getErrorMessage(error, TRANSPORT_FAILURE) : TRANSPORT_FAILURE;
 }
 const LoadFailure: React.FC<{ message: string; onRetry: () => void }> = ({ message, onRetry }) => (
@@ -73,8 +72,8 @@ type Gate =
   | { kind: 'ready'; campaign: GqlUnitCampaignAdmin };
 
 /** A GraphQL refusal from the campaign guard, whichever half of the tenant it names. */
-function isGuardRefusal(error: Error | undefined): boolean {
-  const code = error === undefined ? undefined : getErrorCode(error);
+function isGuardRefusal(error: Error): boolean {
+  const code = getErrorCode(error);
   return code !== undefined && REFUSAL_CODES.includes(code);
 }
 
@@ -93,7 +92,7 @@ function gateOf(
   unitId?: string,
 ): Gate {
   if (isWaiting(loading, campaign)) return { kind: 'waiting' };
-  if (error !== undefined) return failureGateOf(error);
+  if (error !== undefined) return failureGateOf(error, campaign);
   if (campaign === null) return { kind: 'refused' };
   return namesAnotherUnit(campaign, unitId) ? { kind: 'mismatch' } : { kind: 'ready', campaign };
 }
@@ -108,14 +107,31 @@ function isWaiting(loading: boolean, campaign: GqlUnitCampaignAdmin | null): boo
   return loading && campaign === null;
 }
 
-/** A failed read: the guard's refusal, or a failure worth asking about again. */
-function failureGateOf(error: Error): Gate {
-  return isGuardRefusal(error) ? { kind: 'refused' } : { kind: 'failed', message: failureMessageOf(error) };
+/**
+ * How a failed read is answered, given what the gate already holds.
+ *
+ * The guard's refusal is a refusal whichever way it arrives, and it replaces the report.
+ * A transport blip does not: `watchQuery` defaults to `cache-and-network` with
+ * `errorPolicy: 'all'`, so a failed background revalidation arrives beside the campaign
+ * already on screen, and replacing a rendered report with an alert would drop its
+ * filters and any walk in flight — the same reason `isWaiting` exists. Only a failure
+ * with nothing held behind it is a failure the reader sees.
+ */
+function failureGateOf(error: Error, campaign: GqlUnitCampaignAdmin | null): Gate {
+  // A refusal is about the caller, not the wire, and it wins over anything held.
+  if (isGuardRefusal(error)) return { kind: 'refused' };
+  if (campaign === null) return { kind: 'failed', message: failureMessageOf(error) };
+  return { kind: 'ready', campaign };
 }
 
-/** True when the URL's Unit and the campaign's own Unit are not the same place. */
+/**
+ * True when the URL's Unit and the campaign's own Unit are not the same place.
+ *
+ * An empty `unitId` means the route named no Unit (`useParams` answers `''`), which is
+ * not a claim about which Unit the campaign belongs to.
+ */
 function namesAnotherUnit(campaign: GqlUnitCampaignAdmin, unitId: string | undefined): boolean {
-  return unitId !== undefined && campaign.unitId !== unitId;
+  return unitId !== undefined && unitId !== '' && campaign.unitId !== unitId;
 }
 
 const GateView: React.FC<{
@@ -145,10 +161,41 @@ export const ReportAccessGate: React.FC<{
   children: (campaign: GqlUnitCampaignAdmin) => ReactNode;
 }> = ({ unitCampaignId, unitId, children }) => {
   const query = useQuery<GqlGetUnitCampaignQuery>(GET_UNIT_CAMPAIGN, { variables: { unitCampaignId } });
-  const gate = gateOf(query.data?.unitCampaign ?? null, query.loading, query.error, unitId);
+  const held = useHeldCampaign(unitCampaignId, query.data?.unitCampaign ?? undefined);
+  const gate = gateOf(query.data?.unitCampaign ?? held, query.loading, query.error, unitId);
   return (
     <GateView gate={gate} onRetry={() => void query.refetch()}>
       {children}
     </GateView>
   );
 };
+
+/** The held campaign, and only while it belongs to the campaign the route is on. */
+function heldCampaignOf(held: { id: string; campaign: GqlUnitCampaignAdmin } | null, unitCampaignId: string): GqlUnitCampaignAdmin | null {
+  if (held === null || held.id !== unitCampaignId) return null;
+  return held.campaign;
+}
+
+/**
+ * The campaign this gate last saw for this campaign id.
+ *
+ * Apollo does not keep the data for a revalidation that failed: the observable answers
+ * `data: undefined` beside the error, so a screen that reads only `query.data` loses the
+ * campaign it rendered. That is the moment a background refresh (another component's
+ * `refetchQueries`, a window regaining focus) silently drops a report the reader is
+ * working in — their filters, their walk in flight, the figures they were reading — and
+ * says "could not be loaded" instead. The gate keeps the answer it already had, keyed by
+ * the campaign id so a route change to a different campaign never shows the previous
+ * one's scope. A refusal from the campaign guard still replaces the report: that is the
+ * grant being withdrawn, not the network blipping.
+ */
+function useHeldCampaign(
+  unitCampaignId: string,
+  campaign: GqlUnitCampaignAdmin | undefined,
+): GqlUnitCampaignAdmin | null {
+  const [held, setHeld] = useState<{ id: string; campaign: GqlUnitCampaignAdmin } | null>(null);
+  useEffect(() => {
+    if (campaign !== undefined) setHeld({ id: unitCampaignId, campaign });
+  }, [unitCampaignId, campaign]);
+  return useMemo(() => heldCampaignOf(held, unitCampaignId), [held, unitCampaignId]);
+}

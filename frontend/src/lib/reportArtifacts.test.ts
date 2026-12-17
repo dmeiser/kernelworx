@@ -20,6 +20,7 @@ import {
   writeReportArtifact,
   type ReportArtifactSource,
 } from './reportArtifacts';
+import { ReportArtifactUnavailableError } from './reportArtifacts';
 import { csvFileName } from './reportCsv';
 import { xlsxFileName } from './reportXlsx';
 import { calendarFileName, IcsBuildError } from './reportIcs';
@@ -202,6 +203,23 @@ describe('object URLs are cleaned up (§7.4.3)', () => {
     expect(revokedUrls).toEqual(createdUrls);
   });
 
+  it('hands a print the browser refused back as the printer’s own failure', async () => {
+    // The receipt keeps the printer's classification: a browser that will not open a
+    // frame is worth clicking again, and turning it into a cancel would tell the reader
+    // they stopped something they did not.
+    const frame = vi.spyOn(HTMLIFrameElement.prototype, 'contentWindow', 'get').mockReturnValue(null as never);
+
+    const failure = await writeReportArtifact({ kind: 'print', header: header(), source: source() }).then(
+      () => null,
+      (error: unknown) => error as Error,
+    );
+    frame.mockRestore();
+
+    expect(failure).not.toBeNull();
+    expect(failure).not.toBeInstanceOf(ReportArtifactCancelledError);
+    expect(failure?.message).toContain('frame');
+  });
+
   it('prints without attaching a frame or minting an object URL that outlives it', async () => {
     const receipt = await writeReportArtifact({ kind: 'print', header: header(), source: source() });
 
@@ -223,6 +241,18 @@ describe('cancel stops the file, not just the spinner (§7.4.3)', () => {
     ).rejects.toBeInstanceOf(ReportArtifactCancelledError);
     expect(downloads).toHaveLength(0);
     expect(createdUrls).toHaveLength(0);
+  });
+
+  it('stops a print the reader cancelled while its frame was loading', async () => {
+    // The download path checked its cancel; the print path handed the signal to the
+    // printer and could only notice afterwards. The frame load is where a Stop still
+    // means no dialog.
+    const abort = new AbortController();
+    const running = writeReportArtifact({ kind: 'print', header: header(), source: source(), signal: abort.signal });
+    abort.abort();
+
+    await expect(running).rejects.toBeInstanceOf(ReportArtifactCancelledError);
+    expect(document.querySelectorAll('iframe')).toHaveLength(0);
   });
 
   it('drops a workbook that finished building after the reader cancelled', async () => {
@@ -270,9 +300,14 @@ describe('one error sentence per failure (§7.4.3)', () => {
       'The workbook could not be written.',
     );
     expect(artifactErrorRetryable(new Error('anything else'))).toBe(true);
-    // A cancel is the reader's own act: it gets the sentence that says so, and no Retry.
-    expect(artifactErrorRetryable(new ReportArtifactCancelledError())).toBe(false);
-    expect(artifactErrorRetryable(new PrintDocumentError('frame', 'This screen has no printable sheet.'))).toBe(false);
+    // A cancel is the reader's own act, and the same click is what they usually want
+    // next: the control says "The download was cancelled." and stays enabled. The advice
+    // beside a non-retryable failure is for a failure the same click cannot fix.
+    expect(artifactErrorRetryable(new ReportArtifactCancelledError())).toBe(true);
+    // A browser that refused to open a frame is worth clicking again; a screen that has
+    // no printable sheet at all is a wiring fault, and only that one is refused.
+    expect(artifactErrorRetryable(new PrintDocumentError('frame', 'The browser would not open a print frame.'))).toBe(true);
+    expect(artifactErrorRetryable(new ReportArtifactUnavailableError('This screen has no printable sheet.'))).toBe(false);
     expect(artifactErrorMessage(new ReportArtifactCancelledError())).toBe('The download was cancelled.');
     // A throwable this module never meant to produce gets a reader-facing sentence, not
     // the object's own repr: `[object Object]` is not something an operator can act on.

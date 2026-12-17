@@ -14,7 +14,7 @@
  * otherwise conclude do not exist.
  */
 
-import { useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { useApolloClient } from '@apollo/client/react';
 import type { DocumentNode } from '@apollo/client';
 import { drainConnection } from '../lib/units';
@@ -50,9 +50,15 @@ function continuationOf<T>(firstPage: ConnectionLike<T> | undefined): { cursor: 
 export function useCompleteConnection<T>(
   firstPage: ConnectionLike<T> | undefined,
   read: ConnectionQuery,
-): { items: T[]; loadingRest: boolean; failedRest: boolean } {
+): { items: T[]; loadingRest: boolean; failedRest: boolean; retry: () => void } {
   const client = useApolloClient();
   const [rest, setRest] = useState<RestState<T>>(noRest);
+  // A retry counter of the caller's own: a panel whose continuation failed has to be
+  // able to try the drain again. Apollo keeps the same `data` reference when a refetch
+  // answers the same rows, so `firstPage` alone never re-runs the effect below, and a
+  // "Try again" button wired only to the page queries would sit there doing nothing.
+  const [attempt, setAttempt] = useState(0);
+  const retry = useCallback(() => setAttempt((previous) => previous + 1), []);
 
   // Held in a ref so the read below is not re-issued every time the caller rebuilds
   // its variables object; the effect that fetches is keyed on the cursor and page,
@@ -88,8 +94,8 @@ export function useCompleteConnection<T>(
     return () => {
       active = false;
     };
-  }, [client, firstPage, cursor, more]);
+  }, [client, firstPage, cursor, more, attempt]);
 
   const firstItems = firstPage ? [...(firstPage.items ?? [])] : [];
-  return { items: [...firstItems, ...rest.items], loadingRest: rest.loading, failedRest: rest.failed };
+  return { items: [...firstItems, ...rest.items], loadingRest: rest.loading, failedRest: rest.failed, retry };
 }

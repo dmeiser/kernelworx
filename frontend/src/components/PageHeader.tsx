@@ -12,79 +12,80 @@ import { Box, Card, CardContent, Typography, Stack, IconButton, Button } from '@
 import { ArrowBack as BackIcon, type SvgIconComponent } from '@mui/icons-material';
 import { brand } from '../lib/theme';
 
-interface BackButtonProps {
-  onClick?: () => void;
-  /**
-   * A route to navigate to, rendered as a real link. A screen whose back affordance
-   * is a destination (a report reached from the campaign it reports on) hands `to`
-   * instead of `onClick`: the address stays visible, copyable, and openable in a new
-   * tab, which is how a report link gets handed to the person it is about.
-   */
-  to?: string;
+type BackButtonProps = {
   label?: string;
   'aria-label'?: string;
   disabled?: boolean;
-}
+} &
+  (
+    | {
+        /**
+         * A route to navigate to, rendered as a real link. A screen whose back
+         * affordance is a destination (a report reached from the campaign it reports
+         * on) hands `to` rather than `onClick`: the address stays visible, copyable,
+         * and openable in a new tab, which is how a report link gets handed to the
+         * person it is about.
+         */
+        to: string;
+        onClick?: never;
+      }
+    | {
+        to?: never;
+        onClick: () => void;
+      }
+  );
 
 interface HeaderBackButtonProps {
   backButton: BackButtonProps;
 }
 
 const HeaderBackButton: React.FC<HeaderBackButtonProps> = ({ backButton }) => {
-  if (backButton.to !== undefined) {
-    const { to, label, 'aria-label': ariaLabel, disabled } = backButton;
-    return (
-      <BackLinkButton to={to} {...(label ? { label } : {})} {...(ariaLabel ? { ariaLabel } : {})} disabled={disabled} />
-    );
-  }
-  if (backButton.label) return <BackLabelButton backButton={backButton} />;
-  return <BackIconButton backButton={backButton} />;
+  const { label, 'aria-label': ariaLabel, disabled } = backButton;
+  if (backButton.to !== undefined) return <BackLinkButton to={backButton.to} label={label} ariaLabel={ariaLabel} disabled={disabled} />;
+  if (label) return <BackLabelButton label={label} onClick={backButton.onClick} ariaLabel={ariaLabel} disabled={disabled} />;
+  return <BackIconButton onClick={backButton.onClick} ariaLabel={ariaLabel} disabled={disabled} />;
 };
 
-/** A back destination: a real link, so the address is copyable and openable elsewhere. */
-const BackLinkButton: React.FC<{ to: string; label?: string; ariaLabel?: string; disabled?: boolean }> = ({
-  to,
-  label,
-  ariaLabel,
-  disabled,
-}) => (
-  <Button
-    component={Link}
-    to={to}
-    startIcon={<BackIcon />}
-    {...(ariaLabel ? { 'aria-label': ariaLabel } : {})}
-    disabled={disabled}
-    size="small"
-    sx={{ mr: 1 }}
-  >
-    {label ?? 'Back'}
-  </Button>
-);
+interface BackVariantProps {
+  label?: string;
+  ariaLabel?: string;
+  disabled?: boolean;
+}
+
+/**
+ * A back destination: a real link, so the address is copyable and openable elsewhere.
+ *
+ * While disabled it is a button instead. MUI disables a link-styled button by dropping
+ * its click handler, but the `<a href>` underneath still navigates on a middle-click or
+ * an "open link in new tab", and a disabled affordance that still goes somewhere is not
+ * disabled.
+ */
+const BackLinkButton: React.FC<{ to: string } & BackVariantProps> = ({ to, label, ariaLabel, disabled }) => {
+  const text = label ?? 'Back';
+  if (disabled === true) {
+    return (
+      <Button startIcon={<BackIcon />} disabled size="small" sx={{ mr: 1 }} aria-label={ariaLabel}>
+        {text}
+      </Button>
+    );
+  }
+  return (
+    <Button component={Link} to={to} startIcon={<BackIcon />} aria-label={ariaLabel} size="small" sx={{ mr: 1 }}>
+      {text}
+    </Button>
+  );
+};
 
 /** A back action named in words. */
-const BackLabelButton: React.FC<HeaderBackButtonProps> = ({ backButton }) => (
-  <Button
-    startIcon={<BackIcon />}
-    onClick={backButton.onClick}
-    {...(backButton['aria-label'] ? { 'aria-label': backButton['aria-label'] } : {})}
-    disabled={backButton.disabled}
-    size="small"
-    sx={{ mr: 1 }}
-  >
-    {backButton.label}
+const BackLabelButton: React.FC<{ label: string; onClick: () => void } & BackVariantProps> = ({ label, onClick, ariaLabel, disabled }) => (
+  <Button startIcon={<BackIcon />} onClick={onClick} aria-label={ariaLabel} disabled={disabled} size="small" sx={{ mr: 1 }}>
+    {label}
   </Button>
 );
 
 /** A back action with only an icon, announced as 'Back' unless a label says otherwise. */
-const BackIconButton: React.FC<HeaderBackButtonProps> = ({ backButton }) => (
-  <IconButton
-    onClick={backButton.onClick}
-    edge="start"
-    aria-label={backButton['aria-label'] ?? 'Back'}
-    disabled={backButton.disabled}
-    size="small"
-    sx={{ mr: 1 }}
-  >
+const BackIconButton: React.FC<{ onClick: () => void } & BackVariantProps> = ({ onClick, ariaLabel, disabled }) => (
+  <IconButton onClick={onClick} edge="start" aria-label={ariaLabel ?? 'Back'} disabled={disabled} size="small" sx={{ mr: 1 }}>
     <BackIcon />
   </IconButton>
 );

@@ -158,7 +158,10 @@ export function useReportArtifacts(input: UseReportArtifactsInput) {
     if (controller.current === null) return;
     controller.current.abort();
     controller.current = null;
-    publish({ ...IDLE, phase: 'failed', message: 'The download was cancelled.', retryable: false });
+    // Retryable: the control is enabled again and the same click is exactly what the
+    // reader usually wants next. The advice beside a non-retryable failure ("narrow the
+    // selection") is for a failure the same click cannot fix, which a cancel is not.
+    publish({ ...IDLE, phase: 'failed', message: 'The download was cancelled.', retryable: true });
   }, [publish]);
 
   return useMemo(() => ({ state, generate, cancel }), [state, generate, cancel]);

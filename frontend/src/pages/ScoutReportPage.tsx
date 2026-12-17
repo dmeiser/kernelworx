@@ -114,33 +114,37 @@ function useScoutScopes(
   useEffect(() => {
     if (profiles.loading || shares.loading) return undefined;
     // Neither identity read answered: nothing is known about who this account is, and
-    // that is a failure, not an empty scope list.
-    const both = identityFailure(profiles.error, shares.error);
-    if (both !== null) {
-      setDiscovery({ failure: both });
+    // that is a failure, not an empty scope list. One read answering is not: its scopes
+    // are reportable, and what the other one cost is carried forward as a caveat.
+    const reads = identityReadsOf(profiles.error, shares.error);
+    if (reads.kind === 'failed') {
+      setDiscovery({ failure: reads.why });
       return undefined;
     }
     let cancelled = false;
-    discoverScopes(client, profiles.data, shares.data).then(
+    // The campaign lists are paged reads, and a screen unmounted or re-keyed mid-drain
+    // has no reader for the answer. The cursor walk checks this signal between pages, so
+    // the calls stop rather than running to the end of a list nobody is waiting on.
+    const controller = new AbortController();
+    discoverScopes(client, profiles.data, shares.data, controller.signal).then(
       (scopes) => {
         if (cancelled) return;
-        const partial = partialFailureOf(profiles.error, shares.error);
         // A read that never answered must not answer "this account holds no Scout
         // profile": that sentence is only true when both reads said so.
-        if (scopes.length === 0 && partial !== null) {
-          setDiscovery({
-            failure: `${partial} Until it answers, this screen cannot say whether the account holds a Scout profile at all.`,
-          });
+        if (scopes.length === 0 && reads.kind === 'partial') {
+          setDiscovery({ failure: `${reads.why} Until it answers, this screen cannot say whether the account holds a Scout profile at all.` });
           return;
         }
-        setDiscovery({ scopes, partialFailure: partial });
+        setDiscovery({ scopes, partialFailure: reads.kind === 'partial' ? reads.why : null });
       },
       (error: unknown) => {
-        if (!cancelled) setDiscovery({ failure: error instanceof Error ? error.message : String(error) });
+        if (cancelled || controller.signal.aborted) return;
+        setDiscovery({ failure: error instanceof Error ? error.message : String(error) });
       },
     );
     return () => {
       cancelled = true;
+      controller.abort();
     };
   }, [client, profiles.data, profiles.loading, profiles.error, shares.data, shares.loading, shares.error]);
   return discovery;
@@ -149,31 +153,61 @@ function useScoutScopes(
 /** What discovery learned: the scopes, or why there are none to build a walk from. */
 type Discovery = { scopes: ScoutScope[]; partialFailure: string | null } | { failure: string };
 
-/** Why the account's identity could not be read at all, or nothing when one read answered. */
-function identityFailure(profilesError: Error | undefined, sharesError: Error | undefined): string | null {
-  if (profilesError === undefined || sharesError === undefined) return null;
-  return `${ONE_READ(profilesError, sharesError)} Neither own nor shared Scout profiles could be read.`;
-}
-
 /**
- * One identity read failed and the other answered.
+ * What the account's two identity reads say.
  *
- * The scopes built from the read that answered are still reportable — a Scout whose own
- * profile came through can have their report — but the list may be missing a shared
- * profile, and a report that reads as complete over a half-read scope list is the thing
- * this screen exists to avoid. So the half-known state is carried to the report as a
- * warning rather than dropped.
+ * One classifier, because the two cases are one question asked three ways — and a
+ * separate `identityFailure` and `partialFailure` probe disagreeing about which read
+ * answered would decide what this screen says about who the account is.
  */
-function partialFailureOf(profilesError: Error | undefined, sharesError: Error | undefined): string | null {
-  if (profilesError === undefined && sharesError === undefined) return null;
-  if (profilesError !== undefined && sharesError !== undefined) return null;
-  return ONE_READ(profilesError, sharesError);
+type IdentityReads = { kind: 'complete' } | { kind: 'partial'; why: string } | { kind: 'failed'; why: string };
+
+function identityReadsOf(profilesError: Error | undefined, sharesError: Error | undefined): IdentityReads {
+  if (profilesError === undefined && sharesError === undefined) return { kind: 'complete' };
+  const why = oneReadFailed(profilesError, sharesError);
+  if (profilesError === undefined || sharesError === undefined) return { kind: 'partial', why };
+  return { kind: 'failed', why: `${why} Neither own nor shared Scout profiles could be read.` };
 }
 
-function ONE_READ(profilesError: Error | undefined, sharesError: Error | undefined): string {
+/** Why the account's identity could not be read at all, or nothing when one read answered. */
+function oneReadFailed(profilesError: Error | undefined, sharesError: Error | undefined): string {
   return profilesError !== undefined
     ? `Own Scout profiles could not be read: ${getErrorMessage(profilesError, 'the profile service is not answering.')}.`
     : `Shared Scout profiles could not be read: ${getErrorMessage(sharesError, 'the sharing service is not answering.')}.`;
+}
+
+/**
+ * The caveat the report header carries when a scope read did not answer.
+ *
+ * The warning above the report is seen by whoever is standing at the screen; the CSV,
+ * workbook and printout go to someone else, and a report of one Scout's sales that
+ * quietly left out a campaign they also sells in has to say so on the sheet itself.
+ */
+function scopeCaveatsOf(partialFailure: string | null): string[] {
+  return partialFailure === null ? [] : [`Scout scopes: incomplete — ${partialFailure}`];
+}
+
+/** What this report was counted over: the Scout, the campaign, the scopes, their completeness. */
+function walkKeyOf(unitCampaignId: string | null, profileId: string, scopeKey: string, partialFailure: string | null): string {
+  return `${profileId}:${unitCampaignId ?? 'all'}:${scopeKey}:${partialFailure ?? 'complete'}`;
+}
+
+/** The Scouts this account can report on, in the order their scopes were read. */
+function subjectsOf(scopes: readonly ScoutScope[]): string[] {
+  return [...new Set(scopes.map((scope) => scope.profileId))];
+}
+
+/**
+ * The Scout this report is about.
+ *
+ * A URL naming one is that choice; with no name in the URL and exactly one Scout in the
+ * account, that Scout is the only answer there is. Several Scouts and no name is a
+ * question the screen asks rather than a guess it makes.
+ */
+function chosenSubject(scopes: readonly ScoutScope[], profileId: string | null): string | null {
+  if (profileId !== null) return profileId;
+  const subjects = subjectsOf(scopes);
+  return subjects.length === 1 ? subjects[0] : null;
 }
 
 /**
@@ -190,16 +224,18 @@ const ScopeDecision: React.FC<{
   unitCampaignId: string | null;
   partialFailure: string | null;
 }> = ({ scopes, profileId, unitCampaignId, partialFailure }) => {
+  // An empty list beside a failed identity read never reaches this sentence: discovery
+  // answers that case itself, because "the account holds no Scout profile" would state as
+  // fact the very possibility the failure raised.
   if (scopes.length === 0) {
-    return (
-      <ErrorAlert message="This account holds no Scout profile and no shared Scout profile, so there is no Scout report to assemble." />
-    );
+    return <ErrorAlert message="This account holds no Scout profile and no shared Scout profile, so there is no Scout report to assemble." />;
   }
   const subjects = subjectsOf(scopes);
   if (profileId !== null && !subjects.includes(profileId))
-    return <UnknownSubject profileId={profileId} scopes={scopes} />;
+    return <UnknownSubject profileId={profileId} scopes={scopes} partialFailure={partialFailure} />;
   const subject = chosenSubject(scopes, profileId);
-  if (subject === null) return <ScoutPicker scopes={scopes} subjects={subjects} unitCampaignId={unitCampaignId} />;
+  if (subject === null)
+    return <ScoutPicker scopes={scopes} subjects={subjects} unitCampaignId={unitCampaignId} partialFailure={partialFailure} />;
   return (
     <ScoutReportBody
       unitCampaignId={unitCampaignId}
@@ -217,40 +253,34 @@ const ScopeLoading: React.FC = () => (
   </Box>
 );
 
-const UnknownSubject: React.FC<{ profileId: string | null; scopes: readonly ScoutScope[] }> = ({
-  profileId,
-  scopes,
-}) => (
-  <ErrorAlert
-    message={`This account cannot report on Scout ${profileId}. It holds ${subjectsOf(scopes).length} Scout profile(s): ${subjectsOf(scopes).join(', ')}.`}
-    sx={{ mb: 3 }}
-  />
+const UnknownSubject: React.FC<{
+  profileId: string | null;
+  scopes: readonly ScoutScope[];
+  partialFailure: string | null;
+}> = ({ profileId, scopes, partialFailure }) => (
+  <Stack spacing={2}>
+    {/* The reason first, in prose: "I cannot report on that Scout, and here is why" is a
+        sentence the reader can act on, where a lone Alert icon is not. */}
+    <Typography data-testid="scout-report-unknown-subject">
+      {`This screen cannot report on Scout ${profileId}. The Scout scopes this account can report on are `}
+      {/* The name is what the reader recognizes, the id is what the link has to carry, so
+          the sentence that refuses a URL says both about every scope it does hold. */}
+      {subjectsOf(scopes).map((subject) => `${labelOf(scopes, subject)}, ${subject}`).join('; ')}
+      {'. Change the Scout in the link, or open the report from a page that already names one.'}
+    </Typography>
+    <ScopePartialAlert failure={partialFailure} />
+  </Stack>
 );
 
-/**
- * The Scout to count when the URL named none.
- *
- * One Scout on the account answers itself. Several is a question: a report that picked
- * one would publish a person's sales figure because of an iteration order.
- */
-function chosenSubject(scopes: readonly ScoutScope[], profileId: string | null): string | null {
-  if (profileId !== null) return profileId;
-  const subjects = subjectsOf(scopes);
-  return subjects.length === 1 ? subjects[0] : null;
-}
-
-function subjectsOf(scopes: readonly ScoutScope[]): string[] {
-  return [...new Set(scopes.map((scope) => scope.profileId))];
-}
-
-/** Several Scouts, one report: the screen asks which, in the account's own terms. */
 const ScoutPicker: React.FC<{
   scopes: readonly ScoutScope[];
   subjects: readonly string[];
   unitCampaignId: string | null;
-}> = ({ scopes, subjects, unitCampaignId }) => (
-  <Stack spacing={1.5} sx={{ maxWidth: 520, mx: 'auto' }} data-testid="scout-report-picker">
-    <Typography variant="h1" sx={{ fontSize: '1.3rem' }}>
+  partialFailure: string | null;
+}> = ({ scopes, subjects, unitCampaignId, partialFailure }) => (
+  <Stack spacing={2} data-testid="scout-report-picker" sx={{ maxWidth: 620 }}>
+    <ScopePartialAlert failure={partialFailure} />
+    <Typography variant="h2" sx={{ m: 0 }}>
       Which Scout?
     </Typography>
     <Typography variant="body2" color="text.secondary">
@@ -308,7 +338,12 @@ const ScoutReportBody: React.FC<{
   const client = useApolloClient();
   const own = useMemo(() => scopes.filter((scope) => scope.profileId === profileId), [scopes, profileId]);
   const reads = useMemo(() => readsFor(own, unitCampaignId), [own, unitCampaignId]);
-  const walkKey = `${profileId}:${unitCampaignId ?? 'all'}:${own.map((scope) => scope.campaignId).join(',')}`;
+  // What the report was counted over, including how complete the scope set behind it is.
+  // The scope list and its completeness are both in the figure: a list that grew from
+  // partial to complete has to re-walk, or the screen would reprint the old short list
+  // with the old caveat beside it while `own` already names another campaign.
+  const scopeKey = own.map((scope) => `${scope.campaignId}:${scope.access}`).join(',');
+  const walkKey = walkKeyOf(unitCampaignId, profileId, scopeKey, partialFailure);
 
   const assemble = useCallback(
     async (walk: ReportWalkResult, generatedAt: string, signal: AbortSignal): Promise<ScoutReportResult> => {
@@ -327,10 +362,10 @@ const ScoutReportBody: React.FC<{
           pendingAllocations,
           joinProductNames(custody, orderLines),
         ),
-        { filters: filterLabels(unitCampaignId, profileId), generatedAt, sourceVersions: walk.versions },
+        { filters: filterLabels(unitCampaignId, profileId).concat(scopeCaveatsOf(partialFailure)), generatedAt, sourceVersions: walk.versions },
       );
     },
-    [client, own, profileId, unitCampaignId],
+    [client, own, profileId, unitCampaignId, partialFailure],
   );
 
   const screen = useReportScreen<ScoutReportResult>({

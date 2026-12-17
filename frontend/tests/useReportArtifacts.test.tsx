@@ -170,7 +170,10 @@ describe('the generation state (§7.4.3)', () => {
     });
     act(() => result.current.cancel());
 
-    expect(result.current.state).toMatchObject({ phase: 'failed', message: 'The download was cancelled.', retryable: false });
+    // Retryable, because the same click is what the reader usually wants next. The advice
+    // beside a non-retryable failure ("narrow the selection") is for a failure the same
+    // click cannot fix, and a cancel is not one.
+    expect(result.current.state).toMatchObject({ phase: 'failed', message: 'The download was cancelled.', retryable: true });
 
     workbook.release();
     await act(async () => {
@@ -179,6 +182,18 @@ describe('the generation state (§7.4.3)', () => {
 
     expect(downloads).toEqual([csvFileName(HEADER)]);
     expect(result.current.state.phase).toBe('written');
+  });
+
+  it('has nothing to stop when no control is running', async () => {
+    // Stop is wired to the same control in every state. With no generation in flight it
+    // releases nothing and leaves the state alone — it does not publish a cancel the
+    // reader never asked for.
+    const { result } = renderHook(() => useReportArtifacts({ header: HEADER, source }));
+
+    act(() => result.current.cancel());
+
+    expect(result.current.state.phase).toBe('idle');
+    expect(downloads).toHaveLength(0);
   });
 
   it('reports a failed write in the writer’s words, and says whether to retry', async () => {

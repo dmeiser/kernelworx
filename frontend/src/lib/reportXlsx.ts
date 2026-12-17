@@ -244,9 +244,15 @@ function uniqueSheetName(name: string, index: number, taken: Set<string>): strin
     taken.add(name);
     return name;
   }
+  // The number records which occurrence this is; the walk past it is what keeps the name
+  // unique, since an earlier caption may already be "Stock 3" (Excel repairs or refuses a
+  // workbook with two tabs of one name).
   for (let next = index + 1; ; next += 1) {
     const suffix = ` ${String(next)}`;
-    const candidate = cutTo(`${name.slice(0, MAX_SHEET_NAME - suffix.length)}${suffix}`, MAX_SHEET_NAME);
+    // The room is cut from the caption before the number is appended, not from the pair
+    // after: cutting the pair trims the caption back to the very name that is already
+    // taken, and the walk then asks for the same tab forever.
+    const candidate = `${cutTo(name, MAX_SHEET_NAME - suffix.length)}${suffix}`;
     if (!taken.has(candidate)) {
       taken.add(candidate);
       return candidate;

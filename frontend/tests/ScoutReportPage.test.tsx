@@ -590,6 +590,50 @@ describe('ScoutReportPage', () => {
     expect(document.querySelector('[data-testid="scouts-table"]')).toBeNull();
   });
 
+  it('carries a half-read scope list into the Scout picker, where the choice is made', async () => {
+    // The reader is choosing a Scout from a list that may be missing one, so the warning
+    // belongs above the choices — not only beside a report they have not reached yet.
+    renderAt(ALL_SCOPES_URL, [
+      myProfiles([
+        { profileId: PROFILE, name: 'Ana Scout' },
+        { profileId: SHARED, name: 'Bo Scout' },
+      ]),
+      { request: { query: LIST_MY_SHARES }, error: new Error('The share list is not answering.') },
+      profileCampaigns(PROFILE, [{ campaignId: CAMPAIGN, name: 'Camp Shop' }]),
+      profileCampaigns(SHARED, [{ campaignId: CAMPAIGN, name: 'Camp Shop' }]),
+    ]);
+
+    const picker = await screen.findByTestId('scout-report-picker');
+    expect(within(picker).getByTestId('scout-scopes-partial')).toBeInTheDocument();
+  });
+
+  it('says a profile may be missing, rather than that the account holds none', async () => {
+    // One identity read failed, so the empty list is what answered, not what exists.
+    // "This account holds no Scout profile" would state as fact the exact possibility the
+    // failure raised.
+    renderAt(ALL_SCOPES_URL, [
+      myProfiles([]),
+      { request: { query: LIST_MY_SHARES }, error: new Error('The share list is not answering.') },
+    ]);
+
+    const alert = await screen.findByText(/Until it answers, this screen cannot say whether the account holds a Scout profile at all/i);
+    expect(alert.textContent).toContain('Shared Scout profiles could not be read');
+    expect(alert.textContent).not.toContain('holds no Scout profile and no shared Scout profile');
+  });
+
+  it('refuses a report the URL asks for and still says the scope list is half-read', async () => {
+    // The refusal names what the account does hold, and that list is exactly what the
+    // failed read may have cut short.
+    renderAt(`/show-sell/scout/report/${encodeURIComponent('PROFILE#stranger')}`, [
+      myProfiles([{ profileId: PROFILE, name: 'Ana Scout' }]),
+      { request: { query: LIST_MY_SHARES }, error: new Error('The share list is not answering.') },
+      profileCampaigns(PROFILE, [{ campaignId: CAMPAIGN, name: 'Camp Shop' }]),
+    ]);
+
+    await screen.findByText(/cannot report on Scout/);
+    expect(screen.getByTestId('scout-scopes-partial')).toBeInTheDocument();
+  });
+
   it('reports one Unit Campaign when the URL names one, and asks custody only for it', async () => {
     const rows = { lines: [line()], credits: [credit()], pending: [pending()] };
     // The reads are addressed by the Unit Campaign the URL names, so the walk opens no

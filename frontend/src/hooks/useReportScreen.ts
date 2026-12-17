@@ -117,6 +117,10 @@ export function useReportScreen<R>(input: UseReportScreenInput<R>) {
       // would be showing "Stop loading" for a walk nobody owns.
       controller.current?.abort();
       controller.current = null;
+      // And the screen's own account of it: leaving the walk's progress on screen would
+      // show a live-looking Stop control over a walk nobody owns, with figures from a
+      // question the page stopped asking.
+      setState({ phase: 'loading' });
       return;
     }
     void run();

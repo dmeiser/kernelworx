@@ -381,6 +381,22 @@ describe('native print', () => {
     expect(document.querySelectorAll('iframe')).toHaveLength(0);
   });
 
+  it('honors a cancel that lands while the frame is loading, and opens no dialog', async () => {
+    // The reader pressed Stop. A cancel checked only beside the print could relabel a
+    // sheet they had already been shown; the frame load is the last moment one can still
+    // be prevented, so the print checks the signal there.
+    const abort = new AbortController();
+    const printed = await framesFor(async () => {
+      const pending = printDocument(salesSheet(), { signal: abort.signal });
+      abort.abort();
+      await pending;
+    });
+
+    expect(printed.prints).toHaveLength(0);
+    expect((printed.error as Error).message).toContain('cancelled before the dialog');
+    expect(document.querySelectorAll('iframe')).toHaveLength(0);
+  });
+
   it('names the frame as the failure when the browser will not open one', async () => {
     const printed = await framesFor(() => printDocument(salesSheet()), { withoutFrame: true });
     expect(printed.error).toBeInstanceOf(PrintDocumentError);

@@ -8,7 +8,14 @@
  */
 
 import { describe, expect, it } from 'vitest';
-import { scopesForIdentity, readProfileCampaigns, type ScoutIdentity } from './scoutScopes';
+import {
+  discoverScopes,
+  readProfileCampaigns,
+  scopesForIdentity,
+  scoutIdentities,
+  type ScoutIdentity,
+} from './scoutScopes';
+import { ReportLoadError } from './reportLoader';
 
 const identity: ScoutIdentity = {
   profileId: 'PROFILE#ana',
@@ -79,9 +86,90 @@ describe('readProfileCampaigns', () => {
     ]);
   });
 
-  it('treats a page that answers no payload as an empty one', async () => {
+  it('treats a first page that answers no payload as an empty one', async () => {
     const client = { query: async () => ({ data: {} }) } as never;
 
     expect(await readProfileCampaigns(client, identity.profileId)).toEqual([]);
+  });
+
+  it('refuses a list whose cursor answers the same page twice, instead of asking forever', async () => {
+    // The cursor is the walk's only way forward. One that does not move is a broken
+    // pagination contract, and a walk that trusts it asks for the same page while the
+    // screen sits on a spinner and the report never appears.
+    const client = {
+      query: async () => ({
+        data: { listCampaignsByProfile: { campaigns: [{ campaignId: 'CAMPAIGN#one', campaignName: 'One' }], nextToken: 'p2' } },
+      }),
+    } as never;
+
+    await expect(readProfileCampaigns(client, identity.profileId)).rejects.toBeInstanceOf(ReportLoadError);
+    await expect(readProfileCampaigns(client, identity.profileId)).rejects.toMatchObject({ failure: 'stalled-cursor' });
+  });
+
+  it('refuses a continuation page that answers no connection at all', async () => {
+    // Silence in the middle of a list is not its end: ending the walk there would hand
+    // back a scope list short of every campaign after that page, and the report would
+    // read as if it had asked everywhere.
+    let page = 0;
+    const client = {
+      query: async () => {
+        page += 1;
+        return page === 1
+          ? { data: { listCampaignsByProfile: { campaigns: [{ campaignId: 'CAMPAIGN#one', campaignName: 'One' }], nextToken: 'p2' } } }
+          : { data: {} };
+      },
+    } as never;
+
+    await expect(readProfileCampaigns(client, identity.profileId)).rejects.toMatchObject({ failure: 'malformed-page' });
+  });
+
+  it('stops between pages when the reader left the screen', async () => {
+    const abort = new AbortController();
+    abort.abort();
+    const client = {
+      query: async () => ({ data: { listCampaignsByProfile: { campaigns: [], nextToken: 'p2' } } }),
+    } as never;
+
+    await expect(readProfileCampaigns(client, identity.profileId, abort.signal)).rejects.toMatchObject({ failure: 'aborted' });
+  });
+});
+
+describe('scoutIdentities', () => {
+  const own = [
+    { profileId: 'PROFILE#ana', sellerName: 'Ana Scout', isOwner: true, permissions: [], latestCampaign: { campaignId: 'CAMPAIGN#newest' } },
+  ];
+  const shareData = {
+    listMyShares: [
+      { profileId: 'PROFILE#ana', sellerName: 'Ana Scout', permissions: ['READ'], latestCampaign: { campaignId: 'CAMPAIGN#newest' } },
+      { profileId: 'PROFILE#bo', sellerName: 'Bo Scout', permissions: ['WRITE'], latestCampaign: null },
+    ],
+  } as never;
+
+  it('names each profile once, keeping the stronger grant when both reads list it', () => {
+    // A profile the account owns and also holds a share of arrives from both reads. Two
+    // entries ask for its campaign list twice, doubling the paginated calls for one
+    // profile; the merge happens before any read is opened.
+    const identities = scoutIdentities(own as never, shareData);
+
+    expect(identities.map((entry) => entry.profileId)).toEqual(['PROFILE#ana', 'PROFILE#bo']);
+    expect(identities[0].access).toBe('OWNER');
+  });
+
+  it('reads one profile’s campaigns once, whatever the identity reads answered', async () => {
+    let campaignReads = 0;
+    const client = {
+      query: async () => {
+        campaignReads += 1;
+        return { data: { listCampaignsByProfile: { campaigns: [{ campaignId: 'CAMPAIGN#shop', campaignName: 'Shop' }], nextToken: null } } };
+      },
+    } as never;
+
+    const scopes = await discoverScopes(client, { listMyProfiles: { profiles: own, nextToken: null } } as never, shareData);
+
+    expect(campaignReads).toBe(2);
+    expect(scopes).toMatchObject([
+      { campaignId: 'CAMPAIGN#shop', campaignName: 'Shop', profileId: 'PROFILE#ana', scoutName: 'Ana Scout', access: 'OWNER' },
+      { campaignId: 'CAMPAIGN#shop', campaignName: 'Shop', profileId: 'PROFILE#bo', scoutName: 'Bo Scout', access: 'WRITE' },
+    ]);
   });
 });

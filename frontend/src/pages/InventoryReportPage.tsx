@@ -127,14 +127,24 @@ function inventoryReads(unitCampaignId: string, productId: string): ReportRead[]
       field: 'unitCampaignOrderLines',
       variables: byProduct,
       identity: (row) => `${row.orderId}:${row.lineItemId ?? row.productId}`,
-      // The read is addressed by Unit Campaign, so a line naming none is a line from
-      // before the sale-origin capture (API-FIX-05), not a line from another campaign.
-      // Without this the walk refused the whole report over exactly the legacy rows the
-      // assembler below attributes to this campaign. A line naming a *different*
-      // campaign is still refused.
-      scopeMayBeUnset: ['unitCampaignId'],
     }),
   ];
+}
+
+/**
+ * The Unit Campaign an Order line names.
+ *
+ * The schema keeps the field nullable because rows written before the sale-origin
+ * capture (API-FIX-05) carry no origin — but `unitCampaignOrderLines` filters the Orders
+ * it flattens by that origin, so a line naming none is never in the answer. A row
+ * arriving without one is a resolver or schema regression, and inventing an origin for
+ * it would count a sale whose tenant cannot be named. The walk's scope guard refuses the
+ * row (`unitCampaignId=missing`); this is the same refusal where the type asks for a
+ * value.
+ */
+function lineOrigin(row: GqlAdminOrderLineFact): string {
+  if (row.unitCampaignId == null) throw new Error(`An Order line (${row.orderId}) names no Unit Campaign, so this report cannot attribute it.`);
+  return row.unitCampaignId;
 }
 
 /** The five fact lists the assembler takes, in the order the reads were asked for. */
@@ -182,11 +192,8 @@ function inventoryInput(
       reservedQty: row.reservedQty,
       remainingQty: row.remainingQty,
     })),
-    // A row written before the sale-origin capture (API-FIX-05) may name no Unit
-    // Campaign; the read is origin-scoped server-side, so such a line belongs to
-    // the campaign being reported on.
     orderLines: (orderLines as readonly GqlAdminOrderLineFact[]).map((row): OrderLineDemandFact => ({
-      unitCampaignId: row.unitCampaignId ?? unitCampaignId,
+      unitCampaignId: lineOrigin(row),
       productId: row.productId,
       quantity: row.quantity,
       fulfilledQuantity: row.fulfilledQuantity,
@@ -242,8 +249,12 @@ function useCampaignNames(unitCampaignId: string, basis: 'PHYSICAL_STOCK' | 'AFT
     ready,
     namesFailure,
     retry: () => {
-      void catalogQuery.refetch();
-      void rosterQuery.refetch();
+      // Both halves: the first page (whose failure this reports) and the drain this hook
+      // owns. `refetch()` rejects when the retry fails again — the query's own error
+      // state already renders the failure, so the rejection has nowhere useful to go.
+      void catalogQuery.refetch().catch(() => undefined);
+      void rosterQuery.refetch().catch(() => undefined);
+      roster.retry();
     },
   };
 }

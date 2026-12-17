@@ -493,6 +493,25 @@ describe('a workbook with several tables (§7.4.2)', () => {
     expect(new Set(names).size).toBe(3);
   });
 
+  it('numbers a caption at the tab-name limit without cutting the number off', () => {
+    // Tab names take 31 characters. A caption that fills the limit has to lose characters
+    // to make room for the number, and the room has to be cut from the caption: cutting
+    // the pair instead trims the caption back to the very name that is already taken, so
+    // the walk asks for the same tab forever and the workbook is never written.
+    const caption = 'Unit campaign inventory report';
+    const names = sheetNamesFor(header(), [
+      { caption, table: report().table },
+      { caption, table: report().table },
+      { caption, table: report().table },
+    ]);
+
+    expect(names[0]).toBe(sheetName(header()));
+    expect(names[1]).toBe(caption);
+    expect(names[2]).toBe('Unit campaign inventory 3');
+    expect(names[2]).not.toMatch(/ {2}/);
+    expect(names.every((name) => name.length <= 31)).toBe(true);
+  });
+
   it('names a table with no caption by its position, and the workbook by its kind when nothing names it', () => {
     const tables = [
       { caption: '', table: report().table },

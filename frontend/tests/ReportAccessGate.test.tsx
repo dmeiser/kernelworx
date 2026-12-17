@@ -10,9 +10,14 @@
  */
 
 import { describe, expect, it } from 'vitest';
-import { render, screen, waitFor } from '@testing-library/react';
+import { act, render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
+import { ApolloClient, InMemoryCache } from '@apollo/client';
+import { MockLink } from '@apollo/client/testing';
+import { GraphQLError } from 'graphql';
 import { MockedProvider } from '@apollo/client/testing/react';
+import { ApolloProvider } from '@apollo/client/react';
+import { apolloClient } from '../src/lib/apollo';
 import { ReportAccessGate } from '../src/components/ReportAccessGate';
 import { GET_UNIT_CAMPAIGN } from '../src/lib/graphql';
 import { campaignFixture } from './helpers/unitFixtures';
@@ -39,11 +44,21 @@ function graphqlError(code: string, message: string): unknown {
   return error;
 }
 
+/** A read that failed for a reason that is not about the caller at all. */
+const resolverBlip = {
+  request: { query: GET_UNIT_CAMPAIGN, variables: { unitCampaignId: CAMPAIGN_ID } },
+  error: new GraphQLError('The campaign read timed out'),
+};
+
 /** A transport failure, in the shape Apollo v4 hands a screen: the fetch's own TypeError. */
 const transportFailure = {
   request: { query: GET_UNIT_CAMPAIGN, variables: { unitCampaignId: CAMPAIGN_ID } },
   error: new TypeError('Failed to fetch'),
 };
+
+function campaignData(overrides: Record<string, unknown> = {}) {
+  return { unitCampaign: campaignFixture({ unitCampaignId: CAMPAIGN_ID, unitId: UNIT_ID, ...overrides }) };
+}
 
 function renderGate(mocks: unknown[], unitId: string | undefined = UNIT_ID) {
   return render(
@@ -60,6 +75,80 @@ describe('ReportAccessGate', () => {
     renderGate([read({ unitCampaign: campaignFixture({ unitCampaignId: CAMPAIGN_ID, unitId: UNIT_ID }) })]);
 
     expect(await screen.findByTestId('gate-child')).toHaveTextContent('Report on');
+  });
+
+  it('keeps a report that is already on screen through a revalidation that failed', async () => {
+    // `watchQuery` defaults to `cache-and-network` with `errorPolicy: 'all'`, so another
+    // component refetching active queries delivers its failure beside the campaign the
+    // gate is already holding. The report was assembled from data the reader asked for:
+    // swapping it for an alert would drop their filters and any walk in flight, which is
+    // the same reason the gate waits rather than blanks during a background reload.
+    const client = new ApolloClient({
+      link: new MockLink([read(campaignData()), resolverBlip] as never),
+      cache: new InMemoryCache(),
+      defaultOptions: apolloClient.defaultOptions,
+    });
+    render(
+      <ApolloProvider client={client}>
+        <ReportAccessGate unitCampaignId={CAMPAIGN_ID} unitId={UNIT_ID}>
+          {(campaign) => <div data-testid="gate-child">Report on {campaign.campaignName}</div>}
+        </ReportAccessGate>
+      </ApolloProvider>,
+    );
+
+    expect(await screen.findByTestId('gate-child')).toHaveTextContent('Report on');
+    await act(async () => {
+      // What another component's `refetchQueries({ include: 'active' })` does to this
+      // gate's own watchQuery: the same read, again, in the background.
+      await client.reFetchObservableQueries(true);
+    });
+
+    expect(screen.getByTestId('gate-child')).toHaveTextContent('Report on');
+    expect(screen.queryByTestId('report-gate-failure')).toBeNull();
+  });
+
+  it('replaces a rendered report when the campaign guard refuses it a second time', async () => {
+    // The other half of the same moment: a failed refresh that says "not yours any more"
+    // is a withdrawn grant, and a report that stays on screen after that is data the
+    // caller is no longer entitled to see.
+    const client = new ApolloClient({
+      link: new MockLink([read(campaignData()), notFound] as never),
+      cache: new InMemoryCache(),
+      defaultOptions: apolloClient.defaultOptions,
+    });
+    render(
+      <ApolloProvider client={client}>
+        <ReportAccessGate unitCampaignId={CAMPAIGN_ID} unitId={UNIT_ID}>
+          {(campaign) => <div data-testid="gate-child">Report on {campaign.campaignName}</div>}
+        </ReportAccessGate>
+      </ApolloProvider>,
+    );
+
+    expect(await screen.findByTestId('gate-child')).toHaveTextContent('Report on');
+    await act(async () => {
+      await client.reFetchObservableQueries(true);
+    });
+
+    expect(await screen.findByText(REFUSAL)).toBeInTheDocument();
+    expect(screen.queryByTestId('gate-child')).toBeNull();
+  });
+
+  it('treats a route that names no Unit as naming nothing, not as a different Unit', async () => {
+    // `useParams` answers `''` for a parameter the route does not carry. Comparing that
+    // with the campaign's own Unit would refuse every campaign on the Unit-less routes
+    // with "not part of that Unit" — a scope error for a scope the URL never claimed.
+    renderGate([read(campaignData({ unitId: 'UNIT-OTHER' }))], '');
+
+    expect(await screen.findByTestId('gate-child')).toHaveTextContent('Report on');
+  });
+
+  it('shows a failed read that is neither a refusal nor a transport failure in the server’s own words', async () => {
+    // A resolver error that is not the campaign guard has something worth saying, and the
+    // gate's transport sentence would hide it. Only the guard's refusal codes are rewritten.
+    renderGate([{ ...notFound, error: graphqlError('INTERNAL_SERVER_ERROR', 'The campaign read timed out') }]);
+
+    const failure = await screen.findByTestId('report-gate-failure');
+    expect(failure.textContent).toContain('The campaign read timed out');
   });
 
   it('refuses a campaign that is null, in the gate’s own words', async () => {

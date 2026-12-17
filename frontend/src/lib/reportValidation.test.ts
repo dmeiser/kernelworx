@@ -113,37 +113,6 @@ describe('validateReportDataset proves the scope', () => {
     expect(failure.subject).toBe('unitCampaignId=missing');
   });
 
-  it('lets a row name no value for a key the read itself is addressed by', () => {
-    // A Order line written before the sale-origin capture (API-FIX-05) names no Unit
-    // Campaign. The read that answered it was addressed by that campaign, so the line is
-    // inside the scope by construction — and a report that refused it would refuse exactly
-    // the legacy rows the reporting stage exists to keep answering.
-    const rows = [line('o-1', 'camp-devon'), { ...line('o-2', 'camp-devon'), unitCampaignId: null }];
-
-    const validated = validateReportDataset(
-      { rows, pages: 1 },
-      { scope: { unitCampaignId: 'uc-fall' }, scopeMayBeUnset: ['unitCampaignId'] },
-    );
-
-    expect(validated.rows).toHaveLength(2);
-  });
-
-  it('still refuses a row naming a different value for a key that may be unset', () => {
-    // The permission is about a row naming nothing, never about a row naming someone
-    // else's campaign: that is the case the scope guard exists to catch.
-    const rows = [{ ...line('o-1', 'camp-devon'), unitCampaignId: 'uc-spring' }];
-
-    const failure = refusalOf(() =>
-      validateReportDataset(
-        { rows, pages: 1 },
-        { scope: { unitCampaignId: 'uc-fall' }, scopeMayBeUnset: ['unitCampaignId'] },
-      ),
-    );
-
-    expect(failure.failure).toBe('cross-scope');
-    expect(failure.subject).toBe('unitCampaignId=uc-spring');
-  });
-
   it('binds every scope the caller names — Unit, Campaign, Profile, and event', () => {
     const scope = { unitId: 'unit-1', campaignId: 'camp-devon', profileId: 'prof-devon', showAndSellId: 'ss-1' };
     expect(() => validateReportDataset({ rows: [line('o-1', 'camp-devon')], pages: 1 }, { scope })).not.toThrow();

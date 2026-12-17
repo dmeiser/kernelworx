@@ -468,22 +468,45 @@ export const REPORT_FOLLOWUP_CONCURRENCY = 4;
  * order the items went in, because the assembler's row order is what the screen and the
  * file both print.
  */
+/**
+ * One follow-up read, with the failure notice.
+ *
+ * A refused follow-up ends the report, so the lanes still running stop taking work: the
+ * reader is not waiting on, and did not ask for, reads whose answer cannot be used.
+ */
+async function runItem<T, R>(
+  worker: (item: T) => Promise<readonly R[]>,
+  item: T,
+  stop: { failed: boolean },
+): Promise<R[]> {
+  try {
+    return [...(await worker(item))];
+  } catch (error) {
+    stop.failed = true;
+    throw error;
+  }
+}
+
 export async function mapBounded<T, R>(
   items: readonly T[],
   worker: (item: T) => Promise<readonly R[]>,
   options: { concurrency?: number; signal?: AbortSignal } = {},
 ): Promise<R[]> {
   const results: R[][] = items.map(() => []);
+  const stop = { failed: false };
   let next = 0;
   const runner = async (): Promise<void> => {
-    while (next < items.length) {
+    while (next < items.length && !stop.failed) {
       if (options.signal?.aborted === true) throw new Error('The report was cancelled.');
       const index = next;
       next += 1;
-      results[index] = [...(await worker(items[index]))];
+      results[index] = await runItem(worker, items[index], stop);
     }
   };
-  const lanes = Math.min(options.concurrency ?? REPORT_FOLLOWUP_CONCURRENCY, items.length);
+  // A bound under one would silently answer with nothing: zero lanes means no worker
+  // ever runs, and an empty result set looks exactly like a report with no rows.
+  const concurrency = options.concurrency ?? REPORT_FOLLOWUP_CONCURRENCY;
+  const lanes = items.length === 0 ? 0 : Math.max(1, Math.min(concurrency, items.length));
   await Promise.all(Array.from({ length: lanes }, () => runner()));
   return results.flat();
 }

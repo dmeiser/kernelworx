@@ -239,6 +239,33 @@ describe('useReportScreen', () => {
     expect(result.current.state.phase).not.toBe('ready');
   });
 
+  it('gives up the progress it was showing when the screen stops being ready', async () => {
+    // Aborting the walk is half of it. A `loading` state with progress figures from the
+    // question the page stopped asking would keep a live-looking Stop control on screen
+    // over a walk nobody owns, and the figures would read as current work.
+    const client = new WalkingClient();
+    const { result, rerender } = renderHook(
+      ({ enabled }: { enabled: boolean }) =>
+        useReportScreen<{ report: string; rows: number }>({
+          client: client as unknown as ApolloClient,
+          scope: { unitCampaignId: 'UNITCAMP-fall' },
+          reads: READS,
+          walkKey: 'UNITCAMP-fall',
+          enabled,
+          assemble: (walk: ReportWalkResult) => ({ report: 'inventory', rows: walk.reads[0].rows.length }),
+        }),
+      { initialProps: { enabled: true } },
+    );
+
+    // A walk that is actually mid-flight, so the screen has progress on it.
+    act(() => client.settle([ROW], 'cursor-2'));
+    await waitFor(() => expect(result.current.state.progress).toBeDefined());
+
+    rerender({ enabled: false });
+
+    expect(result.current.state).toEqual({ phase: 'loading' });
+  });
+
   it('re-walks when the filters change, and does not re-walk on a plain re-render', async () => {
     const client = new WalkingClient();
     const { result, rerender } = renderScreen({ client });

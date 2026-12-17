@@ -37,6 +37,18 @@ describe('PageHeader', () => {
     expect(link).toHaveAttribute('href', '/show-sell/units/U-1/campaigns/UC-1');
   });
 
+  it('leaves no destination behind when the back link is disabled', () => {
+    // MUI dims a link-styled disabled button but the `<a href>` underneath still answers
+    // a middle-click or "open link in new tab". A disabled affordance that still goes
+    // somewhere is not disabled, so the link is dropped entirely.
+    render(<PageHeader title="Page" backButton={{ to: '/show-sell/campaigns/UC-1', label: 'Campaign', disabled: true }} />);
+
+    const button = screen.getByRole('button', { name: 'Campaign' });
+    expect(button).toBeDisabled();
+    expect(button.tagName).not.toBe('A');
+    expect(screen.queryByRole('link', { name: 'Campaign' })).toBeNull();
+  });
+
   it('names an unlabelled back link Back', () => {
     render(
       <MemoryRouter>

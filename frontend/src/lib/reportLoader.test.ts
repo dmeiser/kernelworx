@@ -702,6 +702,38 @@ describe('mapBounded fans a report out without losing its order', () => {
     expect(started).toBeLessThan(8);
   });
 
+  it('still runs when the bound is smaller than one', async () => {
+    // Zero lanes means no worker is ever started, and an empty answer is indistinguishable
+    // from a report that had no rows to fan out over. A bound under one is a mistake in the
+    // caller, and the fan-out answers rather than silently doing nothing.
+    const results = await mapBounded([1, 2, 3], async (index) => [index], { concurrency: 0 });
+
+    expect(results).toEqual([1, 2, 3]);
+  });
+
+  it('stops the other lanes the moment one follow-up was refused', async () => {
+    // One refused read ends the report, so the lanes still running are asking for rows
+    // the caller has already thrown away — a reader waiting on, and not asking for,
+    // requests whose answers cannot be used.
+    let started = 0;
+    const failure = await mapBounded(
+      Array.from({ length: 12 }, (_unused, index) => index),
+      async (index) => {
+        started += 1;
+        if (index === 0) throw new Error('the history read was refused');
+        await new Promise((resolve) => setTimeout(resolve, 20));
+        return [index];
+      },
+      { concurrency: 4 },
+    ).then(
+      () => null,
+      (error: unknown) => error as Error,
+    );
+
+    expect(failure?.message).toBe('the history read was refused');
+    expect(started).toBeLessThanOrEqual(4);
+  });
+
   it('lets a failed follow-up end the report rather than answer with a hole in it', async () => {
     const failure = await mapBounded([1, 2], async (index) => {
       if (index === 1) throw new Error('the history read was refused');

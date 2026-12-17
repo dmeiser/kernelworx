@@ -256,28 +256,20 @@ describe('InventoryReportPage', () => {
     expect(screen.getByTestId('report-csv')).toBeEnabled();
   }, 60000);
 
-  it('keeps a legacy Order line that names no Unit Campaign, and counts its demand here', async () => {
-    // API-FIX-05 left Order lines written before the sale-origin capture with no Unit
-    // Campaign on the row. The read is addressed by campaign, so such a line is this
-    // campaign's; a scope guard that refused a row naming nothing used to fail the whole
-    // report over exactly the rows the reporting stage exists to keep answering.
-    const legacy = { ...orderLine('ORD-legacy', 'PROD#caramel', 3, 0), unitCampaignId: null };
-    const lines = [orderLine('ORD-1', 'PROD#cheese', 6, 2), legacy];
-    renderInventory([...contextMocks(), ...inventoryReadMocks({ orderLine: lines })]);
+  it('refuses an Order line that names no Unit Campaign, rather than inventing one', async () => {
+    // `unitCampaignOrderLines` filters the Orders it flattens by their captured origin, so
+    // a line written before that capture (API-FIX-05) is never in this read's answer — the
+    // schema keeps the field nullable, the resolver never returns it empty. A row arriving
+    // without one is therefore a resolver or schema regression, and the report's only
+    // honest move is to refuse: attributing the line to whichever campaign happens to be
+    // asked about would count a sale whose tenant cannot be named.
+    const unattributed = { ...orderLine('ORD-legacy', 'PROD#caramel', 3, 0), unitCampaignId: null };
+    renderInventory([...contextMocks(), ...inventoryReadMocks({ orderLine: [orderLine('ORD-1', 'PROD#cheese', 6, 2), unattributed] })]);
 
-    const table = await screen.findByTestId('inventory-table');
-    expect(screen.queryByTestId('report-waiting')).toBeNull();
-
-    // The demand total is the proof the line was kept: the assembler counts it against
-    // this campaign, and the screen prints the assembler's total.
-    const expected = assembleInventoryReport(assemblerInput({ orderLines: [orderLine('ORD-1', 'PROD#cheese', 6, 2), { ...legacy, unitCampaignId: CAMPAIGN_ID }] }), {
-      filters: [],
-      generatedAt: 'unused',
-      sourceVersions: {},
-    });
-    expect(within(table).getByTestId('inventory-total-orderDemandQty')).toHaveTextContent(
-      formatCell('qty', expected.table.totals.find((total) => total.key === 'orderDemandQty')?.value ?? 0),
-    );
+    const waiting = await screen.findByText(/names no unitCampaignId|unitCampaignId=missing/i);
+    expect(within(screen.getByTestId('report-waiting')).getByText(waiting.textContent as string)).toBeInTheDocument();
+    expect(screen.queryByTestId('inventory-table')).toBeNull();
+    expect(screen.getByTestId('report-csv')).toBeDisabled();
   }, 60000);
 
   it('refuses to walk a report whose Scout roster could not be read to its end', async () => {
