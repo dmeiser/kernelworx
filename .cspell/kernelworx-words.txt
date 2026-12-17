@@ -92,8 +92,10 @@ componentkit
 conditionalcheck
 confirmable
 confirmer
+cloudconvert
 conftest
 contrib
+convertapi
 COOLDOWN
 Cooldown
 cooldown
@@ -623,6 +625,7 @@ webauthn
 webp
 weowe
 wordmark
+wkhtml
 worktree
 worx
 wrongpassword
@@ -645,6 +648,7 @@ zod
 zoneinfo
 zxing
 émoji
+Émile
 Émojis
 Ñuñez
 Škoda

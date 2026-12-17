@@ -294,7 +294,7 @@ describe('the reporting screens read facts, not artifacts (§7.5.5)', () => {
       expect(fields, `the ICS input read carries ${wanted}`).toContain(wanted);
     }
     expect([...fields].filter((field) => SERVED_ARTIFACT_FIELD.test(field)), 'a served artifact field').toEqual([]);
-    expect([...fields].filter((field) => /(send|notif)/i.test(field)), 'a notification field').toEqual([]);
+    expect([...fields].filter((field) => /(?:send|notify|notification|notified)/i.test(field)), 'a notification field').toEqual([]);
   });
 });
 

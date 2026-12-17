@@ -82,7 +82,7 @@ const HEADER: Omit<ReportHeader, 'report' | 'scope'> = {
 // a leading `-`, which a spreadsheet would evaluate.
 // ---------------------------------------------------------------------------
 
-const PRODUCT = 'PROD#quart-ünïcode';
+const PRODUCT = 'PROD#quart-café';
 const PRODUCT_LABEL = '=Quart "Jar" —東京';
 
 const inventoryInput: InventoryReportInput = {
