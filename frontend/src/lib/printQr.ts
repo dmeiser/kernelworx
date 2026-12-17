@@ -54,16 +54,7 @@ const QR_MEDIA_TYPES = new Map([
 type QrRead = { transportFailed: true } | { transportFailed: false; answer: QrDownloadAnswer | null };
 
 /** Why a printed sheet carries no picture for a method, in words the screen can use. */
-export type QrLoadReason =
-  | 'embedded'
-  | 'no-image'
-  | 'wrong-unit'
-  | 'offline'
-  | 'unreachable'
-  | 'expired'
-  | 'denied'
-  | 'too-large'
-  | 'unreadable';
+export type QrLoadReason = 'embedded' | 'no-image' | 'wrong-unit' | 'offline' | 'unreachable' | 'expired' | 'denied' | 'too-large' | 'unreadable';
 
 export interface QrLoadResult {
   reason: QrLoadReason;
@@ -116,11 +107,7 @@ function payloadAnswer(data: GqlUnitPaymentMethodQrDownloadUrlQuery | undefined)
 }
 
 /** One read of the link. A server refusal arrives as a GraphQL error and answers `null`. */
-async function readDownloadAnswer(
-  client: ApolloClient,
-  unitId: string,
-  paymentMethodId: string,
-): Promise<QrDownloadAnswer | null> {
+async function readDownloadAnswer(client: ApolloClient, unitId: string, paymentMethodId: string): Promise<QrDownloadAnswer | null> {
   const { data, error } = await client.query<GqlUnitPaymentMethodQrDownloadUrlQuery>({
     query: GET_UNIT_PAYMENT_METHOD_QR_DOWNLOAD,
     variables: { unitId, paymentMethodId },
@@ -217,23 +204,12 @@ function embeddedResult(method: QrPaymentMethodRef, loaded: { media: string; byt
   if (loaded.bytes.byteLength > MAX_QR_IMAGE_BYTES) return { reason: 'too-large', image: null };
   return {
     reason: 'embedded',
-    image: {
-      dataUrl: `data:${loaded.media};base64,${base64Of(loaded.bytes)}`,
-      altText: `QR code for ${method.displayName}`,
-    },
+    image: { dataUrl: `data:${loaded.media};base64,${base64Of(loaded.bytes)}`, altText: `QR code for ${method.displayName}` },
   };
 }
 
-async function embedImage(
-  answer: QrDownloadAnswer,
-  method: QrPaymentMethodRef,
-  fetchImage: typeof fetch,
-): Promise<QrLoadResult> {
-  const response = await fetchImage(answer.downloadUrl, {
-    method: 'GET',
-    cache: 'no-store',
-    credentials: 'omit',
-  }).catch(() => null);
+async function embedImage(answer: QrDownloadAnswer, method: QrPaymentMethodRef, fetchImage: typeof fetch): Promise<QrLoadResult> {
+  const response = await fetchImage(answer.downloadUrl, { method: 'GET', cache: 'no-store', credentials: 'omit' }).catch(() => null);
   // A link that could not be reached is weather, not a permissions answer: an Admin at a
   // store table with no signal must not be pointed at a role they already hold.
   if (!response) return { reason: 'unreachable', image: null };
@@ -285,12 +261,7 @@ function usableAnswer(answer: QrDownloadAnswer | null): answer is QrDownloadAnsw
  * that produced it, and fetching through a link this sheet has already decided is dead
  * puts a credential to use for nothing.
  */
-async function readLiveAnswer(
-  read: QrDownloadReader,
-  actorUnitId: string,
-  method: QrPaymentMethodRef,
-  now: Date,
-): Promise<{ answer: QrDownloadAnswer } | { reason: QrLoadReason }> {
+async function readLiveAnswer(read: QrDownloadReader, actorUnitId: string, method: QrPaymentMethodRef, now: Date): Promise<{ answer: QrDownloadAnswer } | { reason: QrLoadReason }> {
   const attempt = await attemptRead(read, actorUnitId, method.paymentMethodId);
   if (attempt.transportFailed) return { reason: 'unreachable' };
   if (!usableAnswer(attempt.answer)) return { reason: 'denied' };
@@ -298,12 +269,7 @@ async function readLiveAnswer(
   return { answer: attempt.answer };
 }
 
-export async function loadPaymentQrImage(
-  read: QrDownloadReader,
-  actorUnitId: string,
-  method: QrPaymentMethodRef,
-  options: QrLoadOptions = {},
-): Promise<QrLoadResult> {
+export async function loadPaymentQrImage(read: QrDownloadReader, actorUnitId: string, method: QrPaymentMethodRef, options: QrLoadOptions = {}): Promise<QrLoadResult> {
   const blocked = blockedReason(method, actorUnitId, options);
   if (blocked) return { reason: blocked, image: null };
   const context = loadContext(options);
@@ -332,12 +298,7 @@ export interface QrSnapshot {
  * method lost its picture — offline, too large, refused — and a second pass to learn
  * that would be another GraphQL read and another image fetch for every method.
  */
-export async function attachQrImages(
-  read: QrDownloadReader,
-  actorUnitId: string,
-  methods: readonly QrPaymentMethodRef[],
-  options: QrLoadOptions = {},
-): Promise<QrSnapshot> {
+export async function attachQrImages(read: QrDownloadReader, actorUnitId: string, methods: readonly QrPaymentMethodRef[], options: QrLoadOptions = {}): Promise<QrSnapshot> {
   const results = await Promise.all(methods.map((method) => loadPaymentQrImage(read, actorUnitId, method, options)));
   return {
     methods: methods.map((method, index) => ({
@@ -359,8 +320,7 @@ const QR_LOAD_COPY: Record<QrLoadReason, string> = {
   'no-image': 'This method has no QR image attached, so the sheet names it without a picture.',
   'wrong-unit': 'That method belongs to another Unit, and its QR image is not available here.',
   offline: 'This device is offline, so the QR image could not be loaded. Everything else on the sheet still prints.',
-  unreachable:
-    'The QR image could not be reached from here — the signal may have dropped. Everything else on the sheet still prints.',
+  unreachable: 'The QR image could not be reached from here — the signal may have dropped. Everything else on the sheet still prints.',
   expired: 'The link to the QR image had expired; open the payment methods and try again.',
   denied: 'The QR image could not be read. Only a Unit Admin can open it.',
   'too-large': 'The stored QR image is too large to print; upload a smaller picture.',

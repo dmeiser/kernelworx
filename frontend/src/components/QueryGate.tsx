@@ -32,3 +32,4 @@ export const QueryGate: React.FC<QueryGateProps> = ({ query, loading, failure, c
   if (!query.data) return <>{failure}</>;
   return <>{children}</>;
 };
+
