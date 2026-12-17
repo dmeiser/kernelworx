@@ -12,7 +12,15 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import * as XLSX from 'xlsx';
 import { readFileSync } from 'node:fs';
 import { parseCsvText, splitBlocks } from '../../tests/csvReader';
-import { buildSheetRows, buildWorkbookBytes, downloadXlsx, sheetColumnWidths, sheetName, xlsxFileName } from './reportXlsx';
+import {
+  buildSheetRows,
+  buildWorkbookBytes,
+  downloadXlsx,
+  sheetColumnWidths,
+  sheetName,
+  sheetNamesFor,
+  xlsxFileName,
+} from './reportXlsx';
 import { buildCsv, csvFileName } from './reportCsv';
 import {
   assembleReport,
@@ -105,7 +113,9 @@ describe('parsed workbook (§7.3.2)', () => {
   });
 
   it('measures column widths without letting one long note run the sheet', () => {
-    const rows = buildSheetRows(report([{ seller: 'Ada', note: 'x'.repeat(200), salesCents: 123456, kernels: 1, closed: false }]));
+    const rows = buildSheetRows(
+      report([{ seller: 'Ada', note: 'x'.repeat(200), salesCents: 123456, kernels: 1, closed: false }]),
+    );
     expect(sheetColumnWidths(rows).map((column) => column.wch)).toEqual([16, 50, 16, 9, 8]);
     expect(sheetColumnWidths([])).toEqual([]);
   });
@@ -122,7 +132,10 @@ describe('parsed workbook (§7.3.2)', () => {
 
 describe('CSV parity (§7.3.2)', () => {
   it('writes the same header block the CSV writes', async () => {
-    const envelope = report(SAMPLE_ROWS, header({ finalizationId: 'fin-9', filters: ['approved only', 'since 2026-11-01'] }));
+    const envelope = report(
+      SAMPLE_ROWS,
+      header({ finalizationId: 'fin-9', filters: ['approved only', 'since 2026-11-01'] }),
+    );
     const sheetHead = splitBlocks((await workbookRows(envelope)).rows)[0];
     const csvHead = splitBlocks(parseCsvText(buildCsv(envelope)))[0];
     expect(sheetHead).toEqual(csvHead);
@@ -134,7 +147,9 @@ describe('CSV parity (§7.3.2)', () => {
     const csvTable = splitBlocks(parseCsvText(buildCsv(envelope)))[1];
     expect(sheetTable).toHaveLength(csvTable.length);
     csvTable.forEach((csvRow, rowIndex) => {
-      expect(sheetTable[rowIndex].map((cell, columnIndex) => reconcile(COLUMNS[columnIndex].kind, cell, rowIndex === 0))).toEqual(csvRow);
+      expect(
+        sheetTable[rowIndex].map((cell, columnIndex) => reconcile(COLUMNS[columnIndex].kind, cell, rowIndex === 0)),
+      ).toEqual(csvRow);
     });
   });
 
@@ -175,8 +190,16 @@ describe('totals the model can carry (§7.3.2)', () => {
     });
     const sheetBlocks = splitBlocks((await workbookRows(envelope)).rows);
     const csvBlocks = splitBlocks(parseCsvText(buildCsv(envelope)));
-    expect(sheetBlocks[2]).toEqual([['Total', 'State', ''], ['Total', 'Amount', ''], ['Total', 'Status', 'Open']]);
-    expect(csvBlocks[2]).toEqual([['Total', 'State', ''], ['Total', 'Amount', ''], ['Total', 'Status', 'Open']]);
+    expect(sheetBlocks[2]).toEqual([
+      ['Total', 'State', ''],
+      ['Total', 'Amount', ''],
+      ['Total', 'Status', 'Open'],
+    ]);
+    expect(csvBlocks[2]).toEqual([
+      ['Total', 'State', ''],
+      ['Total', 'Amount', ''],
+      ['Total', 'Status', 'Open'],
+    ]);
   });
 
   it('says Yes/No for a boolean total, exactly as the CSV line does', async () => {
@@ -210,7 +233,11 @@ describe('totals the model can carry (§7.3.2)', () => {
   });
 
   it('writes no totals block at all when the table has none', async () => {
-    const envelope = assembleReport(header(), { columns: [{ key: 'a', label: 'A', kind: 'text' }], rows: [{ a: 'v' }], totals: [] });
+    const envelope = assembleReport(header(), {
+      columns: [{ key: 'a', label: 'A', kind: 'text' }],
+      rows: [{ a: 'v' }],
+      totals: [],
+    });
     const sheetBlocks = splitBlocks((await workbookRows(envelope)).rows);
     const csvBlocks = splitBlocks(parseCsvText(buildCsv(envelope)));
     expect(sheetBlocks).toHaveLength(2);
@@ -234,13 +261,15 @@ describe('formula as text (§7.3.2)', () => {
     const sheet = book.Sheets[book.SheetNames[0]];
     const secondDataRow = readCell(sheet, 'A11');
     expect(secondDataRow.t).toBe('s');
-    expect(secondDataRow.v).toBe("'=HYPERLINK(\"http://evil\",\"x\")");
+    expect(secondDataRow.v).toBe('\'=HYPERLINK("http://evil","x")');
     expect(readCell(sheet, 'B11').v).toBe('pop, corn; 東京');
     expect(readCell(sheet, 'C10').v).toBe(2500);
   });
 
   it('never writes a formula cell type into the sheet', async () => {
-    const bytes = await buildWorkbookBytes(report([{ seller: '=cmd', note: '@evil', salesCents: -5, kernels: 1, closed: false }]));
+    const bytes = await buildWorkbookBytes(
+      report([{ seller: '=cmd', note: '@evil', salesCents: -5, kernels: 1, closed: false }]),
+    );
     const book = XLSX.read(new Uint8Array(bytes), { type: 'array' });
     const sheet = book.Sheets[book.SheetNames[0]];
     expect(Object.keys(sheet).filter((key) => !key.startsWith('!') && sheet[key].t === 'f')).toEqual([]);
@@ -292,11 +321,18 @@ describe('dynamic import and bundle (§7.3.2)', () => {
     // exporting `unit-seller` must not land on the same tab in the workbook a buyer
     // or an Admin opens.
     const unitSeven = await workbookRows(report(SAMPLE_ROWS, header()));
-    const unitNine = await workbookRows(report(SAMPLE_ROWS, header({ scope: { unitId: 'unit-9', unitCampaignId: 'uc-9' } })));
+    const unitNine = await workbookRows(
+      report(SAMPLE_ROWS, header({ scope: { unitId: 'unit-9', unitCampaignId: 'uc-9' } })),
+    );
     expect(unitSeven.name).toBe('unit-seller unit-7 uc-7');
     expect(unitNine.name).toBe('unit-seller unit-9 uc-9');
     // A long report name does not push the scope off the tab.
-    const long = sheetName(header({ report: 'show and sell kernel reconciliation for november', scope: { unitId: 'unit-1042', unitCampaignId: 'uc-3391' } }));
+    const long = sheetName(
+      header({
+        report: 'show and sell kernel reconciliation for november',
+        scope: { unitId: 'unit-1042', unitCampaignId: 'uc-3391' },
+      }),
+    );
     expect(long).toBe('show and unit-1042 uc-3391');
     expect(long.length).toBeLessThanOrEqual(31);
   });
@@ -374,11 +410,18 @@ describe('explicit import and write failure (§7.3.2)', () => {
   it('reports a failure that is not an Error object as what it was', async () => {
     vi.doMock('xlsx', async (importOriginal) => {
       const mod = await importOriginal<typeof import('xlsx')>();
-      return { ...mod, write: () => { throw 'sheet refused'; } };
+      return {
+        ...mod,
+        write: () => {
+          throw 'sheet refused';
+        },
+      };
     });
     vi.resetModules();
     const writer = await import('./reportXlsx');
-    await expect(writer.buildWorkbookBytes(report())).rejects.toThrow('The workbook could not be written: sheet refused');
+    await expect(writer.buildWorkbookBytes(report())).rejects.toThrow(
+      'The workbook could not be written: sheet refused',
+    );
   });
 
   it('names the write stage when the workbook cannot be written, and starts no download', async () => {
@@ -397,5 +440,102 @@ describe('explicit import and write failure (§7.3.2)', () => {
     await expect(writer.downloadXlsx(report())).rejects.toMatchObject({ name: 'ReportWorkbookError', stage: 'write' });
     expect(created).not.toHaveBeenCalled();
     expect(document.querySelectorAll('a')).toHaveLength(0);
+  });
+});
+
+/**
+ * Several tables, several sheets (§7.4.2).
+ *
+ * The screen shows the whole report, so the workbook holds the whole report: one tab
+ * per table, each carrying the header block that says what scope and generation it
+ * came from. A single-tab workbook for a multi-table screen would leave the reader to
+ * discover the missing tables by arithmetic.
+ */
+describe('a workbook with several tables (§7.4.2)', () => {
+  const custodyTable = assembleReport(header(), {
+    columns: [
+      { key: 'seller', label: 'Seller', kind: 'id' },
+      { key: 'custodyCents', label: 'Custody', kind: 'cents' },
+    ],
+    rows: [{ seller: 'Ada', custodyCents: 500 }],
+    totals: [centsTotal([{ custodyCents: 500 }], 'custodyCents', 'Total custody')],
+  });
+
+  it('gives each table its own tab, named for the table', async () => {
+    const bytes = await buildWorkbookBytes({
+      header: header(),
+      tables: [
+        { caption: 'Sellers', table: report().table },
+        { caption: 'Custody', table: custodyTable.table },
+        { caption: 'Custody again', table: custodyTable.table },
+      ],
+    });
+    const book = XLSX.read(new Uint8Array(bytes), { type: 'array' });
+    expect(book.SheetNames).toEqual([sheetName(header()), 'Custody', 'Custody again']);
+
+    const sellers = XLSX.utils.sheet_to_json(book.Sheets[book.SheetNames[0]], { header: 1, raw: true }) as unknown[][];
+    const custody = XLSX.utils.sheet_to_json(book.Sheets['Custody'], { header: 1, raw: true }) as unknown[][];
+    expect(sellers.some((row) => row[0] === 'Sellers')).toBe(true);
+    expect(custody.some((row) => row[0] === 'Custody')).toBe(true);
+    // Every tab stands on its own: the scope and generation block opens each one.
+    expect(custody[0]).toEqual(['Report', 'unit-seller']);
+    expect(custody.some((row) => row[0] === 'Ada' && row[1] === 500)).toBe(true);
+    expect(custody.some((row) => row[0] === 'Total' && row[1] === 'Total custody')).toBe(true);
+  });
+
+  it('numbers a repeated caption, because Excel refuses two tabs one name', () => {
+    const names = sheetNamesFor(header(), [
+      { caption: 'Sellers', table: report().table },
+      { caption: 'Custody', table: custodyTable.table },
+      { caption: 'Custody', table: custodyTable.table },
+    ]);
+    expect(names).toEqual([sheetName(header()), 'Custody', 'Custody 3']);
+    expect(new Set(names).size).toBe(3);
+  });
+
+  it('numbers a caption at the tab-name limit without cutting the number off', () => {
+    // Tab names take 31 characters. A caption that fills the limit has to lose characters
+    // to make room for the number, and the room has to be cut from the caption: cutting
+    // the pair instead trims the caption back to the very name that is already taken, so
+    // the walk asks for the same tab forever and the workbook is never written.
+    const caption = 'Unit campaign inventory report';
+    const names = sheetNamesFor(header(), [
+      { caption, table: report().table },
+      { caption, table: report().table },
+      { caption, table: report().table },
+    ]);
+
+    expect(names[0]).toBe(sheetName(header()));
+    expect(names[1]).toBe(caption);
+    expect(names[2]).toBe('Unit campaign inventory 3');
+    expect(names[2]).not.toMatch(/ {2}/);
+    expect(names.every((name) => name.length <= 31)).toBe(true);
+  });
+
+  it('names a table with no caption by its position, and the workbook by its kind when nothing names it', () => {
+    const tables = [
+      { caption: '', table: report().table },
+      { caption: '', table: custodyTable.table },
+    ];
+    expect(sheetNamesFor(header(), tables)).toEqual([sheetName(header()), 'unit-seller 2']);
+    expect(sheetNamesFor(header({ report: '' }), tables)).toEqual([sheetName(header({ report: '' })), 'Report 2']);
+  });
+
+  it('looks past a numbered name that is already taken', () => {
+    // The tab name is the reader's map of the workbook. Numbering stops at the next
+    // index, and a report whose own caption happens to be that name would otherwise
+    // lose a table — Excel refuses two tabs one name, and the library drops the second.
+    const tables = [
+      { caption: 'Sellers', table: report().table },
+      { caption: 'Sales', table: custodyTable.table },
+      { caption: 'Sales 4', table: custodyTable.table },
+      { caption: 'Sales', table: custodyTable.table },
+    ];
+
+    expect(sheetNamesFor(header(), tables)).toEqual([sheetName(header()), 'Sales', 'Sales 4', 'Sales 5']);
+  });
+
+  it('keeps one tab, named as it always was, for a one-table report', () => {
+    expect(sheetNamesFor(header(), [{ caption: 'Sellers', table: report().table }])).toEqual([sheetName(header())]);
   });
 });

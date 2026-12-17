@@ -88,8 +88,11 @@ function initialSourceOf(reservedQty: number, uncoveredQty: number): GqlWeOweFul
 }
 
 /** The source the draft will send: the picked one while it is still on offer, else the first the obligation offers. */
-function draftSourceOf(sources: readonly GqlWeOweFulfillmentSource[], source: GqlWeOweFulfillmentSource): GqlWeOweFulfillmentSource {
-  return sources.includes(source) ? source : sources[0] ?? 'KERNEL_STOCK';
+function draftSourceOf(
+  sources: readonly GqlWeOweFulfillmentSource[],
+  source: GqlWeOweFulfillmentSource,
+): GqlWeOweFulfillmentSource {
+  return sources.includes(source) ? source : (sources[0] ?? 'KERNEL_STOCK');
 }
 
 /** The sentence for the reservation button, in the words the screen already uses. */
@@ -110,7 +113,11 @@ function fulfillmentNoteOf(fulfillQty: string, fulfillmentOutcome: FulfillmentPl
 }
 
 /** The first refusal the browser can make, in the order the card reads it. */
-function planErrorOf(reservationError: string | null, fulfillmentError: string | null, serverError: string | null): string | null {
+function planErrorOf(
+  reservationError: string | null,
+  fulfillmentError: string | null,
+  serverError: string | null,
+): string | null {
   return reservationError ?? fulfillmentError ?? serverError;
 }
 
@@ -121,7 +128,11 @@ function reservationBodyOf(obligation: Obligation, planned: number, intent: Writ
     targetReservedQty: planned,
     version: { expectedVersion: obligation.version },
     idempotency: {
-      idempotencyKey: intent.keyFor({ weOweId: obligation.weOweId, targetReservedQty: planned, version: obligation.version }),
+      idempotencyKey: intent.keyFor({
+        weOweId: obligation.weOweId,
+        targetReservedQty: planned,
+        version: obligation.version,
+      }),
     },
   };
 }
@@ -237,7 +248,9 @@ const BoardNotice: React.FC<{ loading: boolean; hasData: boolean; rowCount: numb
 /** The empty board, in the filter's own words. */
 const EmptyNotice: React.FC<{ filter: StatusFilter }> = ({ filter }) => (
   <Alert severity="info" data-testid="we-owe-empty" sx={{ mb: 2 }}>
-    {filter === 'ALL' ? 'No obligations yet. Obligations are created when a sale takes an owed quantity.' : `No ${filter.toLowerCase()} obligations.`}
+    {filter === 'ALL'
+      ? 'No obligations yet. Obligations are created when a sale takes an owed quantity.'
+      : `No ${filter.toLowerCase()} obligations.`}
   </Alert>
 );
 
@@ -266,7 +279,13 @@ const ObligationCard: React.FC<{
     setFulfillQty('');
     setSource(initialSourceOf(obligation.reservedQty, obligation.uncoveredQty));
     setServerError(null);
-  }, [obligation.version, obligation.weOweId, obligation.reservedQty, obligation.uncoveredQty, obligation.remainingQty]);
+  }, [
+    obligation.version,
+    obligation.weOweId,
+    obligation.reservedQty,
+    obligation.uncoveredQty,
+    obligation.remainingQty,
+  ]);
 
   const isOpen = obligation.status === 'OPEN';
   const sources = fulfillmentSources(obligation);
@@ -456,16 +475,26 @@ const ObligationHeader: React.FC<{ obligation: Obligation }> = ({ obligation }) 
 
 /** The arithmetic behind the card: what was owed, held, and still uncovered. */
 const ObligationMeta: React.FC<{ obligation: Obligation; timezone: string }> = ({ obligation, timezone }) => (
-  <Typography variant="caption" color="text.secondary" data-testid={`we-owe-meta-${obligation.weOweId}`} sx={{ mt: 0.5, display: 'block' }}>
-    Original {obligation.originalQty} · fulfilled {obligation.fulfilledQty} · reserved {obligation.reservedQty} · uncovered{' '}
-    {obligation.uncoveredQty} · remaining {obligation.remainingQty}
+  <Typography
+    variant="caption"
+    color="text.secondary"
+    data-testid={`we-owe-meta-${obligation.weOweId}`}
+    sx={{ mt: 0.5, display: 'block' }}
+  >
+    Original {obligation.originalQty} · fulfilled {obligation.fulfilledQty} · reserved {obligation.reservedQty} ·
+    uncovered {obligation.uncoveredQty} · remaining {obligation.remainingQty}
     {obligation.createdAt ? ` · opened ${formatInstant(obligation.createdAt, timezone)}` : ''}
   </Typography>
 );
 
 /** What a closed obligation says: the history it is, and the one thing it is not. */
 const ClosedObligation: React.FC<{ obligation: Obligation }> = ({ obligation }) => (
-  <Typography variant="caption" color="text.secondary" data-testid={`we-owe-closed-${obligation.weOweId}`} sx={{ mt: 1, display: 'block' }}>
+  <Typography
+    variant="caption"
+    color="text.secondary"
+    data-testid={`we-owe-closed-${obligation.weOweId}`}
+    sx={{ mt: 1, display: 'block' }}
+  >
     Closed — the obligation is history. A mistake is corrected by a later fulfillment, never by rewriting this one.
   </Typography>
 );
@@ -485,7 +514,12 @@ const ReleaseHint: React.FC<{ obligation: Obligation; plannedTarget: number; isR
 
 /** The note under the fulfillment row when the obligation offers no source at all. */
 const NoSourceNote: React.FC<{ obligation: Obligation }> = ({ obligation }) => (
-  <Typography variant="caption" color="text.secondary" data-testid={`we-owe-no-source-${obligation.weOweId}`} sx={{ mt: 1, display: 'block' }}>
+  <Typography
+    variant="caption"
+    color="text.secondary"
+    data-testid={`we-owe-no-source-${obligation.weOweId}`}
+    sx={{ mt: 1, display: 'block' }}
+  >
     No source: nothing is reserved and nothing is uncovered.
   </Typography>
 );
@@ -502,7 +536,18 @@ const ReservationRow: React.FC<{
   plannedTarget: number | null;
   reservingNow: boolean;
   onSave: () => void;
-}> = ({ obligation, target, onTargetChange, disabled, error, targetChanged, isRelease, plannedTarget, reservingNow, onSave }) => {
+}> = ({
+  obligation,
+  target,
+  onTargetChange,
+  disabled,
+  error,
+  targetChanged,
+  isRelease,
+  plannedTarget,
+  reservingNow,
+  onSave,
+}) => {
   const hintTarget = hintTargetOf(targetChanged, error, plannedTarget);
   return (
     <Stack direction="row" spacing={2} flexWrap="wrap" useFlexGap alignItems="center" sx={{ mt: 2 }}>
@@ -529,7 +574,9 @@ const ReservationRow: React.FC<{
       >
         {reservationButtonLabel(reservingNow, isRelease)}
       </Button>
-      {hintTarget !== null ? <ReleaseHint obligation={obligation} plannedTarget={hintTarget} isRelease={isRelease} /> : null}
+      {hintTarget !== null ? (
+        <ReleaseHint obligation={obligation} plannedTarget={hintTarget} isRelease={isRelease} />
+      ) : null}
     </Stack>
   );
 };
@@ -546,7 +593,18 @@ const FulfillmentRow: React.FC<{
   error: string | null;
   fulfillingNow: boolean;
   onSave: () => void;
-}> = ({ obligation, sources, fulfillQty, onFulfillQtyChange, source, onSourceChange, disabled, error, fulfillingNow, onSave }) => (
+}> = ({
+  obligation,
+  sources,
+  fulfillQty,
+  onFulfillQtyChange,
+  source,
+  onSourceChange,
+  disabled,
+  error,
+  fulfillingNow,
+  onSave,
+}) => (
   <Stack direction="row" spacing={2} flexWrap="wrap" useFlexGap alignItems="center" sx={{ mt: 1 }}>
     <TextField
       size="small"
@@ -657,8 +715,15 @@ const OpenObligation: React.FC<{
       onSave={onSaveFulfillment}
     />
     {sources.length === 0 ? <NoSourceNote obligation={obligation} /> : null}
-    <Tooltip title="KERNEL_STOCK may only reach what is reserved; EXTERNAL_COUNCIL may only reach what is not covered. A covered portion must be released first." describeChild>
-      <IconButton size="small" aria-label="Why fulfillment is limited this way" data-testid={`we-owe-help-${obligation.weOweId}`}>
+    <Tooltip
+      title="KERNEL_STOCK may only reach what is reserved; EXTERNAL_COUNCIL may only reach what is not covered. A covered portion must be released first."
+      describeChild
+    >
+      <IconButton
+        size="small"
+        aria-label="Why fulfillment is limited this way"
+        data-testid={`we-owe-help-${obligation.weOweId}`}
+      >
         <HelpOutlineIcon fontSize="small" />
       </IconButton>
     </Tooltip>

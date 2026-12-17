@@ -32,7 +32,14 @@ import { LoadingState } from '../components/LoadingState';
 import { PageHeader } from '../components/PageHeader';
 import { UnitFormFields } from '../components/UnitFormFields';
 import { createUnitInput, emptyUnitForm, unitFormErrors, type UnitFormValues } from '../lib/unitForm';
-import { SHOW_SELL_BASE, UNIT_PAGE_SIZE, isDuplicateUnitError, newIdempotencyKey, refreshQuery, unitDisplayName } from '../lib/units';
+import {
+  SHOW_SELL_BASE,
+  UNIT_PAGE_SIZE,
+  isDuplicateUnitError,
+  newIdempotencyKey,
+  refreshQuery,
+  unitDisplayName,
+} from '../lib/units';
 import type { GqlMyUnitsQuery, GqlUnit } from '../types/graphql-generated';
 
 export const UnitsPage: React.FC = () => {
@@ -78,11 +85,7 @@ const UnitListSection: React.FC<{
   rest: { loadingRest: boolean; failedRest: boolean };
   onCreate: () => void;
 }> = ({ result, units, rest, onCreate }) => (
-  <QueryGate
-    query={result}
-    loading={<LoadingState />}
-    failure={<ErrorAlert message="Could not load your Units." />}
-  >
+  <QueryGate query={result} loading={<LoadingState />} failure={<ErrorAlert message="Could not load your Units." />}>
     <UnitListBody units={units} onCreate={onCreate} />
     <ConnectionRestNotice loading={rest.loadingRest} failed={rest.failedRest} />
   </QueryGate>
@@ -92,6 +95,7 @@ const UnitListSection: React.FC<{
 const UnitListBody: React.FC<{ units: GqlUnit[]; onCreate: () => void }> = ({ units, onCreate }) =>
   units.length === 0 ? (
     <EmptyState
+      testId="unit-list-empty"
       title="No Units yet"
       message="Create a Unit to run its campaigns, roster, and inventory."
       actionLabel="Create Unit"
@@ -268,8 +272,8 @@ const CreateUnitDialog: React.FC<{ onClose: () => void; onCreated: () => Promise
         }}
       >
         <Typography>
-          Another Unit already uses exactly this type, number, city, and state. Creating this one keeps them separate: no
-          shared admins, no merged history.
+          Another Unit already uses exactly this type, number, city, and state. Creating this one keeps them separate:
+          no shared admins, no merged history.
         </Typography>
       </ConfirmDialog>
     </>

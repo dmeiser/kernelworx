@@ -22,7 +22,7 @@
 
 import React, { useState } from 'react';
 import { useQuery } from '@apollo/client/react';
-import { useNavigate, useParams } from 'react-router-dom';
+import { Link, useNavigate, useParams } from 'react-router-dom';
 import { Box, Button, Card, CardContent, Chip, Stack, Tab, Tabs, Typography } from '@mui/material';
 import { GET_SHOW_AND_SELL, GET_UNIT } from '../lib/graphql';
 import {
@@ -185,7 +185,10 @@ const EventPanels: React.FC<{
 };
 
 /** Which panel each tab names. */
-const EVENT_PANELS: Record<EventTab, React.FC<{ event: Event; timezone: string; onChanged: () => Promise<unknown> }>> = {
+const EVENT_PANELS: Record<
+  EventTab,
+  React.FC<{ event: Event; timezone: string; onChanged: () => Promise<unknown> }>
+> = {
   allocations: AllocationEditor,
   slots: SlotBoard,
   signups: SignupWorkBoard,
@@ -288,12 +291,7 @@ const EventHeaderActions: React.FC<{
   onRecreate: () => void;
 }> = ({ event, onEdit, onCancel, onRecreate }) => (
   <>
-    <Button
-      variant="outlined"
-      onClick={onEdit}
-      disabled={!acceptsEventEdits(event.status)}
-      data-testid="edit-event"
-    >
+    <Button variant="outlined" onClick={onEdit} disabled={!acceptsEventEdits(event.status)} data-testid="edit-event">
       Edit location or settings
     </Button>
     <Button
@@ -313,6 +311,15 @@ const EventHeaderActions: React.FC<{
     >
       Create another at a new time
     </Button>
+    {/* The report is reached from the event, and its URL names the event: a version's
+        report is an answer about this event, not about the campaign around it. */}
+    <Button
+      component={Link}
+      to={`${SHOW_SELL_BASE}/units/${event.unitId}/campaigns/${event.unitCampaignId}/show-sell/${event.showAndSellId}/report`}
+      data-testid="show-sell-report-link"
+    >
+      Report
+    </Button>
   </>
 );
 
@@ -326,8 +333,8 @@ const CancelRefusalNote: React.FC<{ event: Event }> = ({ event }) => {
   if (isCancellable(event.status) || event.status === 'CANCELLED') return null;
   return (
     <Typography variant="body2" color="text.secondary" data-testid="cancel-refusal-note">
-      This event has already started. A started event is finished by finalizing it — cancellation is only for a Show &amp;
-      Sell that has not begun.
+      This event has already started. A started event is finished by finalizing it — cancellation is only for a Show
+      &amp; Sell that has not begun.
     </Typography>
   );
 };

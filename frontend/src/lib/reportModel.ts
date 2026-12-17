@@ -103,6 +103,31 @@ export interface ReportEnvelope {
   table: ReportTable;
 }
 
+/** One named table of a report that carries more than one. */
+export interface ReportTableSection {
+  caption: string;
+  table: ReportTable;
+}
+
+/**
+ * What a file writer is handed when a report has more than one table.
+ *
+ * A screen shows every table the assembler produced. A file that carries only the
+ * first of them is a different dataset from the one the reader was shown, and the
+ * reader reconciling a workbook against the screen finds rows missing without being
+ * told which table never arrived. A one-table report keeps writing exactly the shape
+ * it always wrote: no caption line, one sheet.
+ */
+export interface ReportDataset {
+  header: ReportHeader;
+  tables: readonly ReportTableSection[];
+}
+
+/** Either shape, as the tables a writer has to produce. */
+export function datasetTables(subject: ReportEnvelope | ReportDataset): readonly ReportTableSection[] {
+  return 'table' in subject ? [{ caption: '', table: subject.table }] : subject.tables;
+}
+
 /**
  * Whole cents, or a refusal.
  *
@@ -186,7 +211,12 @@ export class ReportScopeError extends Error {
 }
 
 /** The refusal a row deserves for naming another origin, or `null` when it names this one. */
-export function scopeMismatchMessage(actual: string | null | undefined, expected: string, subject: string, origin = 'Unit Campaign'): string | null {
+export function scopeMismatchMessage(
+  actual: string | null | undefined,
+  expected: string,
+  subject: string,
+  origin = 'Unit Campaign',
+): string | null {
   if (actual === null || actual === undefined) {
     return `${subject} names no originating ${origin}, so this report may not claim it.`;
   }
@@ -197,7 +227,12 @@ export function scopeMismatchMessage(actual: string | null | undefined, expected
 }
 
 /** Refuse a row whose own origin is not the scope this report answers for. */
-export function assertSameOrigin(actual: string | null | undefined, expected: string, subject: string, origin = 'Unit Campaign'): void {
+export function assertSameOrigin(
+  actual: string | null | undefined,
+  expected: string,
+  subject: string,
+  origin = 'Unit Campaign',
+): void {
   const message = scopeMismatchMessage(actual, expected, subject, origin);
   if (message !== null) throw new ReportScopeError(subject, message);
 }
@@ -218,7 +253,10 @@ export interface DeduplicationResult<T> {
  * cannot be judged are passed through and counted, so the report says how many of
  * its figures rest on an identity it could not check.
  */
-export function dedupeByKey<T>(rows: readonly { row: T; key: string }[], foldable: (row: T) => boolean): DeduplicationResult<T> {
+export function dedupeByKey<T>(
+  rows: readonly { row: T; key: string }[],
+  foldable: (row: T) => boolean,
+): DeduplicationResult<T> {
   const seen = new Set<string>();
   const unique: { row: T; key: string }[] = [];
   let duplicates = 0;

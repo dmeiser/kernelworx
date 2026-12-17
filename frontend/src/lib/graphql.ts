@@ -1564,6 +1564,286 @@ export const LIST_UNIT_SCOUT_CAMPAIGN_ORDERS = gql`
   }
 `;
 
+/**
+ * Every Order line one Unit Campaign holds, raw and paginated (§2.5.1, DATA-Q-01).
+ *
+ * The report reads this to the end and adds the totals itself: the server answers
+ * facts, never a per-seller or per-campaign summary, so a screen and its CSV cannot
+ * disagree by deriving the same figure twice. `unitCampaignId` is also the sale
+ * origin the rows are filtered to, which is why a Unit taking a shared Scout
+ * Campaign's Order elsewhere does not appear here.
+ */
+export const ADMIN_ORDER_LINE_FACT_FRAGMENT = gql`
+  fragment AdminOrderLineFactFields on AdminOrderLineFact {
+    orderId
+    campaignId
+    profileId
+    unitId
+    unitCampaignId
+    customerName
+    customerPhone
+    customerAddress {
+      street
+      city
+      state
+      zipCode
+    }
+    productId
+    productName
+    lineItemId
+    quantity
+    fulfilledQuantity
+    pricePerUnitCents
+    subtotalCents
+    orderTotalCents
+    paymentMethod
+    orderDate
+    fulfillmentVersion
+  }
+`;
+
+/**
+ * Every Show & Sell credit row one Unit Campaign holds — approved, suspended, and
+ * superseded together (§5.4.2, SPLIT-08).
+ *
+ * The seller report needs the three states apart: an approved share counts in the
+ * Scout's total, a suspended one (its event reopened) and a superseded one (a
+ * re-finalization replaced it) are reported and audited but never counted. The
+ * read answers all three at once so a report cannot state a total while hiding the
+ * rows that moved out of it. This projection is the report's own: it names the
+ * event, the version, and the originating scope, which the mutation-facing
+ * projection does not carry.
+ */
+export const SELLER_CREDIT_ROW_FRAGMENT = gql`
+  fragment SellerCreditRowFields on ScoutSalesAllocation {
+    allocationId
+    finalizationId
+    versionNumber
+    showAndSellId
+    unitCampaignId
+    campaignId
+    profileId
+    actualMinutes
+    baseAmountCents
+    roundingCreditCents
+    amountCents
+    status
+  }
+`;
+
+export const LIST_UNIT_CAMPAIGN_CREDIT_ALLOCATIONS = gql`
+  ${SELLER_CREDIT_ROW_FRAGMENT}
+  query ListUnitCampaignCreditAllocations(
+    $unitCampaignId: ID!
+    $campaignId: ID
+    $profileId: ID
+    $status: String
+    $showAndSellId: ID
+    $page: PageInput
+  ) {
+    unitCampaignCreditAllocations(
+      unitCampaignId: $unitCampaignId
+      campaignId: $campaignId
+      profileId: $profileId
+      status: $status
+      showAndSellId: $showAndSellId
+      page: $page
+    ) {
+      items {
+        ...SellerCreditRowFields
+      }
+      pageInfo {
+        endCursor
+        hasNextPage
+      }
+    }
+  }
+`;
+
+/**
+ * The pending Scout shares for one Scout Campaign of a Unit Campaign (SPLIT-06).
+ *
+ * A pending share is computed from the current picture and stored nowhere, so it is
+ * always this read's own moment — which is why it is its own column on every report
+ * and never part of an approved total. The read is addressed by Scout Campaign, so
+ * a report over a whole Unit Campaign reads one per campaign the roster names.
+ */
+export const PARTICIPANT_PENDING_ALLOCATION_FRAGMENT = gql`
+  fragment ParticipantPendingAllocationFields on ParticipantPendingAllocation {
+    showAndSellId
+    unitCampaignId
+    campaignId
+    profileId
+    pendingAmountCents
+    eventVersion
+    computedAt
+  }
+`;
+
+export const LIST_SCOUT_CAMPAIGN_PENDING_ALLOCATIONS = gql`
+  ${PARTICIPANT_PENDING_ALLOCATION_FRAGMENT}
+  query ListScoutCampaignPendingAllocations($campaignId: ID!, $unitCampaignId: ID, $page: PageInput) {
+    scoutCampaignPendingAllocations(campaignId: $campaignId, unitCampaignId: $unitCampaignId, page: $page) {
+      items {
+        ...ParticipantPendingAllocationFields
+      }
+      pageInfo {
+        endCursor
+        hasNextPage
+      }
+    }
+  }
+`;
+
+/**
+ * The participant-safe reporting reads (checklist §7.4.5, §7.2.6, RPT-03).
+ *
+ * These projections are what a Scout — or a partner Scout holding READ — can see about
+ * sales and credit: no buyer name, phone, email, or address, no payment detail, no
+ * actor account, and no finalization identity. The admin reads beside them
+ * (`unitCampaignOrderLines`, `unitCampaignCreditAllocations`) carry the buyer and audit
+ * fields an admin needs, and the two must never be conflated: `assembleScoutReport`
+ * refuses a table that carries an administrative field, so a projection mistake shows up
+ * as a refused report rather than a leaked page.
+ */
+export const PARTICIPANT_ORDER_LINE_FACT_FRAGMENT = gql`
+  fragment ParticipantOrderLineFactFields on ParticipantOrderLineFact {
+    orderId
+    lineItemId
+    campaignId
+    profileId
+    unitId
+    unitCampaignId
+    productId
+    productName
+    quantity
+    fulfilledQuantity
+    pricePerUnitCents
+    subtotalCents
+    orderDate
+    fulfillmentVersion
+  }
+`;
+
+export const LIST_SCOUT_CAMPAIGN_ORDER_LINES = gql`
+  ${PARTICIPANT_ORDER_LINE_FACT_FRAGMENT}
+  query ListScoutCampaignOrderLines(
+    $campaignId: ID!
+    $unitCampaignId: ID
+    $productId: ID
+    $fulfilled: Boolean
+    $page: PageInput
+  ) {
+    scoutCampaignOrderLines(
+      campaignId: $campaignId
+      unitCampaignId: $unitCampaignId
+      productId: $productId
+      fulfilled: $fulfilled
+      page: $page
+    ) {
+      items {
+        ...ParticipantOrderLineFactFields
+      }
+      pageInfo {
+        endCursor
+        hasNextPage
+      }
+    }
+  }
+`;
+
+export const PARTICIPANT_SALES_CREDIT_FRAGMENT = gql`
+  fragment ParticipantSalesCreditFields on ParticipantSalesCredit {
+    showAndSellId
+    unitCampaignId
+    campaignId
+    profileId
+    actualMinutes
+    amountCents
+    creditState
+    eventVersion
+    updatedAt
+  }
+`;
+
+export const LIST_SCOUT_CAMPAIGN_CREDIT_ALLOCATIONS = gql`
+  ${PARTICIPANT_SALES_CREDIT_FRAGMENT}
+  query ListScoutCampaignCreditAllocations(
+    $campaignId: ID!
+    $unitCampaignId: ID
+    $creditState: String
+    $page: PageInput
+  ) {
+    scoutCampaignCreditAllocations(
+      campaignId: $campaignId
+      unitCampaignId: $unitCampaignId
+      creditState: $creditState
+      page: $page
+    ) {
+      items {
+        ...ParticipantSalesCreditFields
+      }
+      pageInfo {
+        endCursor
+        hasNextPage
+      }
+    }
+  }
+`;
+
+/**
+ * What one Scout is holding for one Unit Campaign, as that Scout reads it.
+ *
+ * `myScoutCustody` is addressed by profile and Unit Campaign — there is no
+ * campaign-wide custody connection a participant may read — so a Scout report reads it
+ * once per (profile, Unit Campaign) pair its own rows name. A pair nobody sold under has
+ * no custody to report, which is why the pairs come from the walked rows rather than
+ * from a scope list.
+ */
+export const MY_SCOUT_CUSTODY = gql`
+  query MyScoutCustody($profileId: ID!, $unitCampaignId: ID!) {
+    myScoutCustody(profileId: $profileId, unitCampaignId: $unitCampaignId) {
+      unitCampaignId
+      productId
+      profileId
+      campaignId
+      withScoutQty
+      version
+    }
+  }
+`;
+
+export const LIST_UNIT_CAMPAIGN_ORDER_LINES = gql`
+  ${ADMIN_ORDER_LINE_FACT_FRAGMENT}
+  query ListUnitCampaignOrderLines(
+    $unitCampaignId: ID!
+    $campaignId: ID
+    $profileId: ID
+    $productId: ID
+    $fulfilled: Boolean
+    $dateRange: DateRangeFilter
+    $page: PageInput
+  ) {
+    unitCampaignOrderLines(
+      unitCampaignId: $unitCampaignId
+      campaignId: $campaignId
+      profileId: $profileId
+      productId: $productId
+      fulfilled: $fulfilled
+      dateRange: $dateRange
+      page: $page
+    ) {
+      items {
+        ...AdminOrderLineFactFields
+      }
+      pageInfo {
+        endCursor
+        hasNextPage
+      }
+    }
+  }
+`;
+
 export const RECORD_INVENTORY_RECEIPT = gql`
   ${INVENTORY_POSITION_FRAGMENT}
   mutation RecordInventoryReceipt($input: RecordInventoryReceiptInput!) {
@@ -2280,6 +2560,42 @@ export const LIST_WE_OWE_OBLIGATIONS = gql`
   }
 `;
 
+/**
+ * One We Owe obligation with its whole fulfillment history (§4.4.4).
+ *
+ * The We Owe report needs the split by stock source — what Unit stock covered and
+ * what the Council supplied externally (OWE-07) — and the obligation connection
+ * does not carry it. So the screen walks the obligations first, then reads each
+ * obligation's detail for its history: more round trips, and no bulk surface that
+ * could answer another Unit's obligations.
+ */
+export const WE_OWE_FULFILLMENT_FRAGMENT = gql`
+  fragment WeOweFulfillmentFields on WeOweFulfillment {
+    fulfillmentId
+    weOweId
+    quantity
+    source
+    inventoryMovementId
+    actorAccountId
+    createdAt
+  }
+`;
+
+export const GET_WE_OWE_OBLIGATION = gql`
+  ${WE_OWE_OBLIGATION_FRAGMENT}
+  ${WE_OWE_FULFILLMENT_FRAGMENT}
+  query GetWeOweObligation($weOweId: ID!) {
+    weOweObligation(weOweId: $weOweId) {
+      obligation {
+        ...WeOweObligationFields
+      }
+      fulfillments {
+        ...WeOweFulfillmentFields
+      }
+    }
+  }
+`;
+
 export const CREATE_SHOW_AND_SELL_SALE = gql`
   ${SHOW_AND_SELL_SALE_FRAGMENT}
   ${WE_OWE_OBLIGATION_FRAGMENT}
@@ -2573,6 +2889,109 @@ export const GET_SHOW_AND_SELL_FINALIZATION = gql`
   query GetShowAndSellFinalization($showAndSellId: ID!, $finalizationId: ID!) {
     showAndSellFinalization(showAndSellId: $showAndSellId, finalizationId: $finalizationId) {
       ...ShowAndSellFinalizationFields
+    }
+  }
+`;
+
+/**
+ * The four frozen collections of one finalization version (§5.16, §7.2.4).
+ *
+ * A historical report is assembled from these rows and nothing else, because they
+ * are what make a version's numbers unchangeable: the sale as the approval saw it,
+ * the minutes as the approval counted them, the returns as it reconciled them, and
+ * the credit as it granted it. Each is its own paginated read — the detail record
+ * deliberately does not carry them, so no read can hide a size limit — and a
+ * reporting screen walks every one of them to its last page before it prints a
+ * figure.
+ */
+export const FINALIZATION_SALE_SNAPSHOT_FRAGMENT = gql`
+  ${SHOW_AND_SELL_SALE_LINE_FRAGMENT}
+  fragment FinalizationSaleSnapshotFields on FinalizationSaleSnapshot {
+    finalizationId
+    saleId
+    saleAt
+    buyerName
+    buyerPhone
+    buyerEmail
+    totalCents
+    paymentMethodSnapshot {
+      methodCode
+      displayName
+      otherDetails
+    }
+    lineItems {
+      ...ShowAndSellSaleLineFields
+    }
+    revision
+  }
+`;
+
+export const LIST_FINALIZATION_SALE_SNAPSHOTS = gql`
+  ${FINALIZATION_SALE_SNAPSHOT_FRAGMENT}
+  query ListFinalizationSaleSnapshots($showAndSellId: ID!, $finalizationId: ID!, $page: PageInput) {
+    showAndSellFinalizationSaleSnapshots(showAndSellId: $showAndSellId, finalizationId: $finalizationId, page: $page) {
+      items {
+        ...FinalizationSaleSnapshotFields
+      }
+      pageInfo {
+        hasNextPage
+        endCursor
+      }
+    }
+  }
+`;
+
+export const LIST_FINALIZATION_WORK_SNAPSHOTS = gql`
+  query ListFinalizationWorkSnapshots($showAndSellId: ID!, $finalizationId: ID!, $page: PageInput) {
+    showAndSellFinalizationWorkSnapshots(showAndSellId: $showAndSellId, finalizationId: $finalizationId, page: $page) {
+      items {
+        finalizationId
+        slotId
+        profileId
+        campaignId
+        actualMinutes
+        sourceSignupVersion
+      }
+      pageInfo {
+        hasNextPage
+        endCursor
+      }
+    }
+  }
+`;
+
+export const LIST_FINALIZATION_RETURN_LINES = gql`
+  query ListFinalizationReturnLines($showAndSellId: ID!, $finalizationId: ID!, $page: PageInput) {
+    showAndSellFinalizationReturnLines(showAndSellId: $showAndSellId, finalizationId: $finalizationId, page: $page) {
+      items {
+        finalizationId
+        productId
+        allocatedQty
+        expectedQty
+        actualQty
+        varianceQty
+        netStockEffectQty
+        reason
+      }
+      pageInfo {
+        hasNextPage
+        endCursor
+      }
+    }
+  }
+`;
+
+export const LIST_FINALIZATION_CREDITS = gql`
+  ${SCOUT_SALES_ALLOCATION_FRAGMENT}
+  query ListFinalizationCredits($showAndSellId: ID!, $finalizationId: ID!, $page: PageInput) {
+    showAndSellFinalizationCredits(showAndSellId: $showAndSellId, finalizationId: $finalizationId, page: $page) {
+      items {
+        ...ScoutSalesAllocationFields
+      }
+      pageInfo {
+        hasNextPage
+        endCursor
+      }
     }
   }
 `;

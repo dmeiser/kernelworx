@@ -242,7 +242,8 @@ class Walk<T> {
     const scope = this.options.scope;
     if (!scope) return;
     const actual = scope.actual(row);
-    if (actual !== scope.expected) this.fail('out-of-scope', `A row answered for ${actual ?? 'no scope'}, not ${scope.expected}.`);
+    if (actual !== scope.expected)
+      this.fail('out-of-scope', `A row answered for ${actual ?? 'no scope'}, not ${scope.expected}.`);
   }
 
   private checkDuplicate(row: T, staged: readonly T[]): void {
@@ -340,7 +341,10 @@ function retryTiming(options: ReportLoaderOptions<unknown>): { attempts: number;
   };
 }
 
-function retryJudgement(options: ReportLoaderOptions<unknown>): { sleep: RetryPolicy['sleep']; isRetryable: RetryPolicy['isRetryable'] } {
+function retryJudgement(options: ReportLoaderOptions<unknown>): {
+  sleep: RetryPolicy['sleep'];
+  isRetryable: RetryPolicy['isRetryable'];
+} {
   return {
     sleep: options.sleep ?? defaultSleep,
     isRetryable: options.retry?.isRetryable ?? isRetryableReportError,
@@ -446,6 +450,63 @@ export function reportPageFetcher<T>(read: ReportConnectionRead): ReportPageFetc
  * `context.signal` of its own is quietly ignored and the request runs to completion
  * after the operator cancelled it, finishing the walk the cancel meant to stop.
  */
-function abortContext(signal: AbortSignal | undefined): { fetchOptions: { signal: AbortSignal } } | undefined {
+export function abortContext(signal: AbortSignal | undefined): { fetchOptions: { signal: AbortSignal } } | undefined {
   return signal ? { fetchOptions: { signal } } : undefined;
+}
+
+/** How many of a report's independent follow-up reads run at once. */
+export const REPORT_FOLLOWUP_CONCURRENCY = 4;
+
+/**
+ * The independent follow-up reads a report needs, a few at a time.
+ *
+ * A page's follow-ups — a pending picture per Scout Campaign, a fulfillment history per
+ * obligation — do not depend on each other, and running them one after another makes the
+ * report wait O(n) round trips and leaves a cancel queued behind all of them. Running
+ * them all at once is its own problem: a Unit with hundreds of obligations would open
+ * hundreds of requests. So the fan-out is bounded, and the results come back in the
+ * order the items went in, because the assembler's row order is what the screen and the
+ * file both print.
+ */
+/**
+ * One follow-up read, with the failure notice.
+ *
+ * A refused follow-up ends the report, so the lanes still running stop taking work: the
+ * reader is not waiting on, and did not ask for, reads whose answer cannot be used.
+ */
+async function runItem<T, R>(
+  worker: (item: T) => Promise<readonly R[]>,
+  item: T,
+  stop: { failed: boolean },
+): Promise<R[]> {
+  try {
+    return [...(await worker(item))];
+  } catch (error) {
+    stop.failed = true;
+    throw error;
+  }
+}
+
+export async function mapBounded<T, R>(
+  items: readonly T[],
+  worker: (item: T) => Promise<readonly R[]>,
+  options: { concurrency?: number; signal?: AbortSignal } = {},
+): Promise<R[]> {
+  const results: R[][] = items.map(() => []);
+  const stop = { failed: false };
+  let next = 0;
+  const runner = async (): Promise<void> => {
+    while (next < items.length && !stop.failed) {
+      if (options.signal?.aborted === true) throw new Error('The report was cancelled.');
+      const index = next;
+      next += 1;
+      results[index] = await runItem(worker, items[index], stop);
+    }
+  };
+  // A bound under one would silently answer with nothing: zero lanes means no worker
+  // ever runs, and an empty result set looks exactly like a report with no rows.
+  const concurrency = options.concurrency ?? REPORT_FOLLOWUP_CONCURRENCY;
+  const lanes = items.length === 0 ? 0 : Math.max(1, Math.min(concurrency, items.length));
+  await Promise.all(Array.from({ length: lanes }, () => runner()));
+  return results.flat();
 }

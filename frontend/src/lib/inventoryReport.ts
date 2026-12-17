@@ -182,11 +182,10 @@ const TOTALLED_COLUMNS: readonly string[] = INVENTORY_COLUMNS.filter((column) =>
 );
 
 /** The two Council Needs calculations (RPT-06). Neither reads custody or on-order supply. */
-export function councilNeeds(input: {
-  demandQty: number;
-  sellableKernelQty: number;
-  unassignedKernelQty: number;
-}): { physicalStockNeed: number; afterAssignmentsNeed: number } {
+export function councilNeeds(input: { demandQty: number; sellableKernelQty: number; unassignedKernelQty: number }): {
+  physicalStockNeed: number;
+  afterAssignmentsNeed: number;
+} {
   return {
     physicalStockNeed: Math.max(0, input.demandQty - input.sellableKernelQty),
     afterAssignmentsNeed: Math.max(0, input.demandQty - input.unassignedKernelQty),
@@ -240,7 +239,10 @@ export function obligationRemaining(row: WeOweQuantityFact): number {
  * exceeds it cannot report more covered stock than exists or drive
  * `sellableKernelQty = kernelPhysical - covered` negative.
  */
-export function weOweCoverageOf(openObligations: readonly WeOweQuantityFact[]): { coveredWeOweQty: number; uncoveredWeOweQty: number } {
+export function weOweCoverageOf(openObligations: readonly WeOweQuantityFact[]): {
+  coveredWeOweQty: number;
+  uncoveredWeOweQty: number;
+} {
   let covered = 0;
   let uncovered = 0;
   for (const row of openObligations) {
@@ -391,11 +393,17 @@ function compareProducts(a: InventoryProductRow, b: InventoryProductRow): number
 }
 
 function compareCustody(a: CustodyRow, b: CustodyRow): number {
-  return compareText(a.productName, b.productName) || compareText(a.scoutName, b.scoutName) || compareText(a.profileId, b.profileId);
+  return (
+    compareText(a.productName, b.productName) ||
+    compareText(a.scoutName, b.scoutName) ||
+    compareText(a.profileId, b.profileId)
+  );
 }
 
 /** Every read the report consumes, so one scope check can walk each of them. */
-function scopeCheckedRows(input: InventoryReportInput): { subject: string; rows: readonly { unitCampaignId: string; productId: string }[] }[] {
+function scopeCheckedRows(
+  input: InventoryReportInput,
+): { subject: string; rows: readonly { unitCampaignId: string; productId: string }[] }[] {
   return [
     { subject: 'Inventory balance', rows: input.balances },
     { subject: 'Custody balance', rows: input.custody },

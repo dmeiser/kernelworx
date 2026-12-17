@@ -1,10 +1,11 @@
 """Show & Sell Stage 1 journey, driven end to end against a deployed stack.
 
 This is the regression harness for the Stage 1 journey (§1.8.4 of
-``docs/specs/show_sell/SHOW_AND_SELL_DELIVERY_CHECKLIST.md``): the preview gate
-both ways, Unit creation, invite and redemption, Unit Campaign with its join
-code, Scout join, roster removal and Unit Campaign close, plus the server-side
-refusal for an account that holds no Unit grant.  It runs in a real browser
+``docs/specs/show_sell/SHOW_AND_SELL_DELIVERY_CHECKLIST.md``): the wave-7 reveal
+that opened ``/show-sell/*`` to every signed-in account, Unit creation, invite
+and redemption, Unit Campaign with its join code, Scout join, roster removal and
+Unit Campaign close, plus the server-side refusal for an account that holds no
+Unit grant.  It runs in a real browser
 against the deployed app with the standing QA fixture identities and writes
 everything it observes into one artifact directory
 (``SS_ACCEPTANCE_EVIDENCE_DIR``): per-step screenshots, one Playwright trace per
@@ -25,21 +26,25 @@ collected eighteen app clients named ``KernelWorx-Web``.
 
 Persona roles:
 
-* ``admin`` — gate open; creates the Unit, its invite, and the Unit Campaign
+* ``admin`` — reaches the routes with no preview-group membership; creates the Unit, its invite, and the Unit Campaign
   with its join code; reads the roster, removes the Scout, closes the campaign,
   and revokes the second admin grant on the way out.
 * ``admin2`` — redeems the invite and becomes a second Unit admin.
 * ``scout`` — holds the catalog, Scout profile, and Scout Campaign the join
   needs; joins the Unit Campaign by code and appears on the roster.
-* ``outside`` — never joins.  It is the closed half of the gate and the
-  server-side refusal for an account with no Unit grant.
+* ``outside`` — never joins, and holds no ``show-sell-preview`` membership.  It
+  is the reveal's own evidence: it reaches ``/show-sell/units`` and
+  ``/show-sell/join`` in the browser, and the resolvers answer it with nothing.
+  Step 7 is that same account refused at the API.
 
 Sharp edges this module has to respect:
 
-* **The preview gate covers ``/show-sell/join``, not only the admin screens.**
-  ``frontend/src/ShowSellRoutes.tsx`` gates the whole route tree, so the Scout
-  persona must hold the ``show-sell-preview`` group or the join step cannot open
-  its own page.  ``outside`` is what carries the closed half of the assertion.
+* **No persona needs the ``show-sell-preview`` group any more.**  The wave-7
+  reveal (WORK-183) deleted the browser gate over the whole ``/show-sell/*``
+  tree, including ``/show-sell/join``, and ``scripts/qa_fixture.py`` no longer
+  places any fixture identity in the group.  What refuses an account is the Unit
+  grant behind each resolver: ``outside`` sees an empty Units list, and step 7
+  proves the same account is refused Unit data at the API.
 * **One persona session at a time.**  Each session is its own ``BrowserContext``,
   which is what keeps four authenticated sessions apart; sessions are opened in
   the order the journey needs them rather than nested, so no step depends on
@@ -630,11 +635,11 @@ def _write_evidence(evidence_dir: Path, evidence: dict[str, Any]) -> None:
         f"- Preview group: `{evidence['previewGroup']}`",
         f"- Identities: {', '.join(f'`{email}`' for email in evidence['identities'])}",
         "",
-        "Ordering: the closed half of the gate is read from `outside`, which never",
-        "joins anything, and the open half from the three personas that do.  The Scout",
-        "holds the preview group because the gate covers `/show-sell/join` as well as",
-        "the admin screens; the grant-denial probe runs last, against the Unit this run",
-        "created.",
+        "Ordering: the reveal is read from `outside`, which holds no preview-group",
+        "membership and joins nothing — it opens both routes and is answered by empty",
+        "state.  The three personas that do join reach the same routes with no group",
+        "membership either, and the grant-denial probe runs last, against the Unit this",
+        "run created.",
         "",
         "Fixture codes (the Unit invite and the Unit Campaign join code) are deliberately",
         "absent: the checklist requires that they do not appear in evidence.  Every screenshot",
@@ -696,29 +701,48 @@ def test_show_sell_stage1_journey(
         steps.append({"order": len(steps) + 1, "name": name, "result": result, "facts": facts})
 
     try:
-        # --- Step 1: the gate is closed for `outside`, which holds no group ----
+        # --- Step 1: the reveal — `outside` reaches both routes ---------------
+        # `outside` holds no `show-sell-preview` membership, and nothing in the
+        # browser consults a group claim any more.  The route opens and the
+        # resolver answers for it: an empty Units list, because no grant names
+        # this account — not a redirect back to the app root, which is the
+        # regression this step exists to catch.  Step 7 refuses the same account
+        # at the API.
         with _persona_session(browser, "01-outside", identities["outside"], evidence_dir) as (outside_page, _):
             outside = ShowSellPage(outside_page)
-            units_closed = not outside.gate_opens(UNIT_ROUTE, "create-unit")
-            join_closed = not outside.gate_opens(JOIN_ROUTE, "lookup-join-code")
-            shot = _screenshot(outside_page, "01-gate-closed-outside", evidence_dir, masks=outside.code_mask_locators())
-            assert units_closed, "the units route opened for an account outside the preview group"
-            assert join_closed, "the join route opened for an account outside the preview group"
+            units_open = outside.route_opens(UNIT_ROUTE, "create-unit")
+            units_empty_state = outside.units_show_empty_state()
+            join_open = outside.route_opens(JOIN_ROUTE, "lookup-join-code")
+            shot = _screenshot(outside_page, "01-reveal-open-outside", evidence_dir, masks=outside.code_mask_locators())
+            assert units_open, "the units route did not open for an account with no preview-group membership"
+            assert join_open, "the join route did not open for an account with no preview-group membership"
+            assert units_empty_state, (
+                "the units route opened but showed neither the Unit list nor its empty state: "
+                "the reveal is expected to be answered by the resolver, not by a browser refusal"
+            )
             record(
-                "Preview gate refuses an account outside the group",
+                "The reveal: an account with no preview-group membership reaches both routes",
                 "passed",
-                {"unitsRouteClosed": units_closed, "joinRouteClosed": join_closed, "screenshot": shot},
+                {
+                    "unitsRouteOpened": units_open,
+                    "unitsShowEmptyState": units_empty_state,
+                    "joinRouteOpened": join_open,
+                    "screenshot": shot,
+                },
             )
 
-        # --- Step 2: the Scout's fixtures, and its gate is open ---------------
+        # --- Step 2: the Scout's fixtures, and its join route is open ---------
         # The join attaches a Scout Campaign that already exists, so the Scout's
         # own catalog, profile, and campaign are arranged before any code exists.
+        # The Scout holds no preview-group membership: the reveal covers the
+        # participant tree exactly as it covers the admin one.
         with _persona_session(browser, "02-scout", identities["scout"], evidence_dir) as (scout_page, scout_token):
             scout = ShowSellPage(scout_page)
-            join_open = scout.gate_opens(JOIN_ROUTE, "lookup-join-code")
+            join_open = scout.route_opens(JOIN_ROUTE, "lookup-join-code")
             assert join_open, (
-                "the join route is closed for the Scout: the preview gate covers /show-sell/join "
-                "(frontend/src/ShowSellRoutes.tsx), so the fixture Scout must hold show-sell-preview"
+                "the join route did not open for the Scout: the wave-7 reveal removed the "
+                "preview gate over /show-sell/join (frontend/src/ShowSellRoutes.tsx), so the "
+                "fixture Scout needs no show-sell-preview membership to reach its own join page"
             )
             scout_catalog_state = _ensure_catalog(scout_page, lane["scout_catalog"])
             profile_state = _ensure_scout_profile(scout_page, lane["scout_name"])
@@ -726,7 +750,7 @@ def test_show_sell_stage1_journey(
             campaign_state = _ensure_scout_campaign(scout_page, lane["campaign_name"], scout_profile_id)
             shot = _screenshot(scout_page, "02-scout-fixtures", evidence_dir, masks=scout.code_mask_locators())
             record(
-                "The Scout holds the preview gate and the fixtures the join needs",
+                "The Scout reaches the join route with no group and has the fixtures the join needs",
                 "passed",
                 {
                     "joinRouteOpened": join_open,
@@ -741,8 +765,8 @@ def test_show_sell_stage1_journey(
         # --- Step 3: the admin creates the Unit, invite, and Unit Campaign ----
         with _persona_session(browser, "03-admin", identities["admin"], evidence_dir) as (admin_page, admin_token):
             admin = ShowSellPage(admin_page)
-            units_open = admin.gate_opens(UNIT_ROUTE, "create-unit")
-            assert units_open, "the units route did not open for an account inside the preview group"
+            units_open = admin.route_opens(UNIT_ROUTE, "create-unit")
+            assert units_open, "the units route did not open for the admin persona"
             admin_catalog_state = _ensure_catalog(admin_page, lane["admin_catalog"])
 
             # The catalog step navigated away, so return to the Unit list before
@@ -992,7 +1016,7 @@ def test_show_sell_stage1_journey(
                 "browserOrigin": os.environ.get("E2E_BASE_URL", ""),
                 "poolId": api.pool_id(),
                 "region": api.region(),
-                "previewGroup": "show-sell-preview",
+                "previewGroup": "show-sell-preview (retired by the wave-7 reveal; no fixture persona is placed in it)",
                 "identities": [identity["email"] for identity in identities.values()],
                 "lane": lane,
                 "steps": steps,

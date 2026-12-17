@@ -1,9 +1,11 @@
 /**
- * Show & Sell navigation is hidden and shown by the same flag as the routes.
+ * Show & Sell navigation is open to every signed-in account (the wave-7 reveal).
  *
- * A preview account that is offered a link and then refused by the route is the
- * failure mode this pairing prevents; an account outside the group should never see
- * the links at all.
+ * There is no preview flag to honour any more: the links render for whoever the
+ * app lets in, and the Unit grant behind each screen decides what they see once
+ * they arrive. This test asserts the open direction — an account with no
+ * `show-sell-preview` group is offered both links — because hiding them again is
+ * the regression that would undo the reveal.
  */
 
 import { beforeEach, describe, expect, it, vi } from 'vitest';
@@ -20,12 +22,6 @@ vi.mock('react-router-dom', async () => {
   const actual = await vi.importActual('react-router-dom');
   return { ...actual, useNavigate: () => navigate };
 });
-
-const preview = vi.fn();
-vi.mock('../src/hooks/useShowSellPreview', () => ({
-  SHOW_SELL_PREVIEW_GROUP: 'show-sell-preview',
-  useShowSellPreview: () => preview(),
-}));
 
 vi.mock('../src/contexts/AuthContext', () => ({
   useAuth: () => ({
@@ -61,8 +57,7 @@ function renderLayout() {
 }
 
 describe('AppLayout Show & Sell navigation', () => {
-  it('offers Units and the join screen to a preview account, and routes both', async () => {
-    preview.mockReturnValue({ enabled: true, loading: false });
+  it('offers Units and the join screen to an account with no preview group, and routes both', async () => {
     renderLayout();
 
     await userEvent.setup().click(await screen.findByTestId('nav-units'));
@@ -70,14 +65,5 @@ describe('AppLayout Show & Sell navigation', () => {
 
     await userEvent.setup().click(await screen.findByTestId('nav-join-campaign'));
     expect(navigate).toHaveBeenCalledWith('/show-sell/join');
-  });
-
-  it('hides both links from an account outside the preview group', async () => {
-    preview.mockReturnValue({ enabled: false, loading: false });
-    renderLayout();
-
-    expect(await screen.findByText('Page')).toBeInTheDocument();
-    expect(screen.queryByTestId('nav-units')).not.toBeInTheDocument();
-    expect(screen.queryByTestId('nav-join-campaign')).not.toBeInTheDocument();
   });
 });

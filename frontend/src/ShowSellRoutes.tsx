@@ -1,20 +1,20 @@
 /**
- * Show & Sell routes, gated behind the `show-sell-preview` Cognito group.
+ * Show & Sell routes, open to every signed-in account (the wave-7 reveal).
  *
- * The gate belongs at the route rather than inside each page: every screen here
- * calls a Unit resolver, and an account outside the group has no grant to resolve,
- * so it would spend the round trip learning nothing. Gating the route also keeps
- * the navigation honest — the links are hidden by the same flag that hides the
- * screens, so a preview user is never offered a page that then refuses them.
+ * Nothing here reads a group claim any more. What decides whether a screen has
+ * anything to show is the Unit grant behind the resolver it calls, so an account
+ * with no grant reaches the screen and gets the API's tenant-isolating refusal —
+ * the screen's error/empty state, not a redirect to the app root. Hiding the
+ * route behind a Cognito group was presentation only, and it hid the feature
+ * from accounts whose grants already entitled them to it.
  *
- * A flag off means nothing about the data: Units and campaigns a Unit admin
- * already holds stay exactly where they are; only this browser path is closed.
+ * A grant is per Unit: an account that administers one Unit is refused every
+ * other Unit exactly as before.
  */
 
 import React, { Suspense } from 'react';
 import { Navigate, Route, Routes } from 'react-router-dom';
 import { Box, CircularProgress } from '@mui/material';
-import { useShowSellPreview } from './hooks/useShowSellPreview';
 
 function lazyRoute(factory: () => Promise<{ default: React.ComponentType }>): React.FC {
   const Component = React.lazy(factory);
@@ -50,21 +50,23 @@ const ShowSellEventDetailPage = lazyRoute(() =>
 const ShowSellOpportunitiesPage = lazyRoute(() =>
   import('./pages/ShowSellOpportunitiesPage').then((m) => ({ default: m.ShowSellOpportunitiesPage })),
 );
+const InventoryReportPage = lazyRoute(() =>
+  import('./pages/InventoryReportPage').then((m) => ({ default: m.InventoryReportPage })),
+);
+const WeOweReportPage = lazyRoute(() =>
+  import('./pages/WeOweReportPage').then((m) => ({ default: m.WeOweReportPage })),
+);
+const SellerReportPage = lazyRoute(() =>
+  import('./pages/SellerReportPage').then((m) => ({ default: m.SellerReportPage })),
+);
+const ShowSellReportPage = lazyRoute(() =>
+  import('./pages/ShowSellReportPage').then((m) => ({ default: m.ShowSellReportPage })),
+);
+const ScoutReportPage = lazyRoute(() =>
+  import('./pages/ScoutReportPage').then((m) => ({ default: m.ScoutReportPage })),
+);
 
 export const ShowSellRoutes: React.FC = () => {
-  const { enabled, loading } = useShowSellPreview();
-
-  // Loading is not "off": redirecting while the session is still resolving would
-  // bounce a preview user out of a screen they are allowed to see.
-  if (loading) {
-    return (
-      <Box sx={{ display: 'flex', justifyContent: 'center', alignItems: 'center', minHeight: '50vh' }}>
-        <CircularProgress />
-      </Box>
-    );
-  }
-  if (!enabled) return <Navigate to="/" replace />;
-
   return (
     <Routes>
       <Route path="units" element={<UnitsPage />} />
@@ -78,7 +80,24 @@ export const ShowSellRoutes: React.FC = () => {
         path="units/:unitId/campaigns/:unitCampaignId/show-sell/:showAndSellId"
         element={<ShowSellEventDetailPage />}
       />
+      {/* The reports hang off the campaign they report on: the scope is in the URL,
+          so a report link can be handed to another admin of the same campaign. */}
+      <Route path="units/:unitId/campaigns/:unitCampaignId/reports/inventory" element={<InventoryReportPage />} />
+      <Route path="units/:unitId/campaigns/:unitCampaignId/reports/we-owe" element={<WeOweReportPage />} />
+      <Route path="units/:unitId/campaigns/:unitCampaignId/reports/sellers" element={<SellerReportPage />} />
+      {/* One event's report sits beside the event it reports on: the current picture
+          and any approved finalization version are both answers about this event. */}
+      <Route
+        path="units/:unitId/campaigns/:unitCampaignId/show-sell/:showAndSellId/report"
+        element={<ShowSellReportPage />}
+      />
       <Route path="campaigns/:unitCampaignId/opportunities" element={<ShowSellOpportunitiesPage />} />
+      {/* A Scout's own report is addressed by the Scout it counts, because the assembler
+          counts exactly one Scout: an account holding several is asked which. */}
+      <Route path="scout/report" element={<ScoutReportPage />} />
+      <Route path="scout/report/:profileId" element={<ScoutReportPage />} />
+      <Route path="campaigns/:unitCampaignId/scout-report" element={<ScoutReportPage />} />
+      <Route path="campaigns/:unitCampaignId/scout-report/:profileId" element={<ScoutReportPage />} />
       <Route path="join" element={<UnitCampaignJoinPage />} />
       <Route path="*" element={<Navigate to="units" replace />} />
     </Routes>

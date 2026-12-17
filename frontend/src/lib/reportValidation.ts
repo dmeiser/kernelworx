@@ -55,12 +55,27 @@ export interface ReportScope {
   showAndSellId?: string;
 }
 
-const SCOPE_KEYS: readonly (keyof ReportScope)[] = ['unitId', 'unitCampaignId', 'campaignId', 'profileId', 'showAndSellId'];
+const SCOPE_KEYS: readonly (keyof ReportScope)[] = [
+  'unitId',
+  'unitCampaignId',
+  'campaignId',
+  'profileId',
+  'showAndSellId',
+];
 
 /** The scope a row names; a row may name fewer keys than the scope binds, never a different value. */
 export type RowScope = Partial<Record<keyof ReportScope, string | null | undefined>>;
 
-/** True when no row names a scope value other than the one the report was asked for. */
+/**
+ * True when no row names a scope value other than the one the report was asked for, and
+ * every row names the keys the scope binds.
+ *
+ * There is no exemption for a row that names none: a read addressed by a key filters on
+ * it, so a row of that read naming nothing is a schema regression rather than a row from
+ * before the origin was captured; and the reads that can genuinely answer across scopes
+ * are the ones whose scope key the walk does not carry (see `reportScreen.ts` on identity
+ * reads), which bind through their subject instead.
+ */
 function assertScope(rows: readonly RowScope[], scope: ReportScope): void {
   for (const key of SCOPE_KEYS) {
     const wanted = scope[key];
@@ -107,7 +122,11 @@ export interface VersionSource<T> {
  * was showing when the walk began; a row that moved off it is stale, and the
  * answer is a refresh, not a merged report.
  */
-export function collectVersions<T>(rows: readonly T[], source: VersionSource<T>, startedWith?: Record<string, number>): Record<string, number> {
+export function collectVersions<T>(
+  rows: readonly T[],
+  source: VersionSource<T>,
+  startedWith?: Record<string, number>,
+): Record<string, number> {
   const seen: Record<string, number> = {};
   for (const row of rows) {
     const id = source.sourceId(row);
@@ -355,9 +374,17 @@ function assertChainEvent(chain: readonly FinalizationRecord[], showAndSellId: s
 }
 
 /** The version chain the report names: it ends where it says, links exist, and none repeats. */
-function assertChain(chain: readonly FinalizationRecord[], finalizationId: string, showAndSellId: string | undefined): FinalizationRecord[] {
+function assertChain(
+  chain: readonly FinalizationRecord[],
+  finalizationId: string,
+  showAndSellId: string | undefined,
+): FinalizationRecord[] {
   if (chain.length === 0) {
-    throw new ReportValidationError('missing-finalization', finalizationId, 'The report names a version chain with no versions in it.');
+    throw new ReportValidationError(
+      'missing-finalization',
+      finalizationId,
+      'The report names a version chain with no versions in it.',
+    );
   }
   const byId = indexChain(chain, showAndSellId);
   const head = byId.get(finalizationId);
@@ -385,7 +412,10 @@ function assertChain(chain: readonly FinalizationRecord[], finalizationId: strin
  * walk happened to land on. Two copies that disagree on version number or predecessor are
  * therefore a refusal, not a merge.
  */
-function indexChain(chain: readonly FinalizationRecord[], showAndSellId: string | undefined): Map<string, FinalizationRecord> {
+function indexChain(
+  chain: readonly FinalizationRecord[],
+  showAndSellId: string | undefined,
+): Map<string, FinalizationRecord> {
   const byId = new Map<string, FinalizationRecord>();
   const statedEvents = new Map<string, string>();
   for (const record of chain) {
@@ -428,7 +458,8 @@ function assertOneEventPerVersion(statedEvents: Map<string, string>, record: Fin
 
 /** One chain copy names the event the report is about. */
 function assertRecordEvent(record: FinalizationRecord, showAndSellId: string | undefined): void {
-  if (showAndSellId === undefined || record.showAndSellId === undefined || record.showAndSellId === showAndSellId) return;
+  if (showAndSellId === undefined || record.showAndSellId === undefined || record.showAndSellId === showAndSellId)
+    return;
   throw new ReportValidationError(
     'cross-scope',
     `showAndSellId=${record.showAndSellId}`,
@@ -458,7 +489,11 @@ function walkChainLink(
   traversed: FinalizationRecord[],
 ): FinalizationRecord | undefined {
   if (walked.has(cursor.finalizationId)) {
-    throw new ReportValidationError('broken-chain', cursor.finalizationId, `The version chain repeats ${cursor.finalizationId}, so it cannot be walked to an end.`);
+    throw new ReportValidationError(
+      'broken-chain',
+      cursor.finalizationId,
+      `The version chain repeats ${cursor.finalizationId}, so it cannot be walked to an end.`,
+    );
   }
   walked.add(cursor.finalizationId);
   traversed.push(cursor);
@@ -466,7 +501,11 @@ function walkChainLink(
   if (!previous) return assertChainEnd(cursor);
   const next = byId.get(previous);
   if (!next) {
-    throw new ReportValidationError('broken-chain', previous, `Version ${cursor.finalizationId} replaced ${previous}, which this report never read.`);
+    throw new ReportValidationError(
+      'broken-chain',
+      previous,
+      `Version ${cursor.finalizationId} replaced ${previous}, which this report never read.`,
+    );
   }
   if (next.versionNumber !== cursor.versionNumber - 1) {
     throw new ReportValidationError(
@@ -547,6 +586,8 @@ export function validateReportDataset<T extends RowScope>(
 ): ValidatedReport<T> {
   const scope = validation.scope ?? {};
   assertScope(dataset.rows, scope);
-  const versions = validation.versions ? collectVersions(dataset.rows, validation.versions, validation.startedWith) : {};
+  const versions = validation.versions
+    ? collectVersions(dataset.rows, validation.versions, validation.startedWith)
+    : {};
   return { rows: dataset.rows, pages: dataset.pages, scope, versions };
 }

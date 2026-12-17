@@ -19,5 +19,7 @@ export const ConnectionRestNotice: React.FC<{ loading: boolean; failed: boolean 
       </Box>
     );
   }
-  return <ErrorNote message={failed ? 'The rest of this list could not be loaded, so some rows are not shown.' : null} />;
+  return (
+    <ErrorNote message={failed ? 'The rest of this list could not be loaded, so some rows are not shown.' : null} />
+  );
 };

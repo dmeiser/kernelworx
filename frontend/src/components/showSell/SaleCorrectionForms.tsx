@@ -94,7 +94,10 @@ function omittedOf(existing: readonly ExistingLine[], rows: readonly LineRowDraf
 }
 
 /** The method choices, plus the sale's own method when the Unit no longer offers it. */
-function methodOptionsOf(options: readonly PaymentMethodOption[], stored: PaymentMethodSnapshot): PaymentMethodOption[] {
+function methodOptionsOf(
+  options: readonly PaymentMethodOption[],
+  stored: PaymentMethodSnapshot,
+): PaymentMethodOption[] {
   const list = [...options];
   if (list.some((option) => option.value === stored.methodCode)) return list;
   list.push({
@@ -135,12 +138,18 @@ function otherDetailsErrorOf(otherSelected: boolean, otherDetails: string): stri
   // come from a race between the draft and the write; the field is not offered.
   if (!otherSelected) return null;
   if (otherDetails === '') return 'Say what makes this payment an Other one.';
-  if (otherDetails.length > OTHER_DETAILS_MAX_CHARS) return `Other details may not exceed ${OTHER_DETAILS_MAX_CHARS} characters.`;
+  if (otherDetails.length > OTHER_DETAILS_MAX_CHARS)
+    return `Other details may not exceed ${OTHER_DETAILS_MAX_CHARS} characters.`;
   return null;
 }
 
 /** The first sentence for a correction that cannot be sent, in the order the panel reads it. */
-function correctionFormError(plan: CorrectionPlan, reasonError: string | null, buyerError: string | null, otherDetailsError: string | null): string | null {
+function correctionFormError(
+  plan: CorrectionPlan,
+  reasonError: string | null,
+  buyerError: string | null,
+  otherDetailsError: string | null,
+): string | null {
   return plan.error ?? reasonError ?? buyerError ?? otherDetailsError;
 }
 
@@ -290,7 +299,10 @@ export const SaleCorrectionPanel: React.FC<{
     () => obligations.filter((obligation) => obligation.saleId === sale.saleId),
     [obligations, sale.saleId],
   );
-  const methodOptions = useMemo(() => methodOptionsOf(options, sale.paymentMethodSnapshot), [options, sale.paymentMethodSnapshot]);
+  const methodOptions = useMemo(
+    () => methodOptionsOf(options, sale.paymentMethodSnapshot),
+    [options, sale.paymentMethodSnapshot],
+  );
 
   const changedMethod = method !== sale.paymentMethodSnapshot.methodCode;
   const otherSelected = methodOptions.some((option) => option.value === method && option.isOther === true);
@@ -518,7 +530,11 @@ const CorrectionFormView: React.FC<{
         value={reason}
         onChange={(change) => setReason(change.target.value)}
         disabled={loading}
-        inputProps={{ 'aria-label': 'Why the correction', 'data-testid': 'correction-reason', maxLength: REASON_MAX_CHARS }}
+        inputProps={{
+          'aria-label': 'Why the correction',
+          'data-testid': 'correction-reason',
+          maxLength: REASON_MAX_CHARS,
+        }}
         sx={{ mt: 2, width: '100%' }}
       />
       <Typography variant="body2" color="text.secondary" data-testid="correction-draft-total" sx={{ mt: 2 }}>
@@ -526,13 +542,21 @@ const CorrectionFormView: React.FC<{
       </Typography>
       <CorrectionOutcomes error={error} notices={notices} priorRevisionNote={priorRevisionNote} />
       <Stack direction="row" spacing={2} sx={{ mt: 2 }} alignItems="center">
-        <Button variant="contained" onClick={onSubmit} disabled={!canSubmit || priorRevisionNote !== null} data-testid="save-correction">
+        <Button
+          variant="contained"
+          onClick={onSubmit}
+          disabled={!canSubmit || priorRevisionNote !== null}
+          data-testid="save-correction"
+        >
           {loading ? 'Saving…' : 'Save the correction'}
         </Button>
         <Button variant="text" onClick={onClose} data-testid="cancel-correction">
           {priorRevisionNote !== null ? 'Done' : 'Cancel'}
         </Button>
-        <Tooltip title="The correction is written against this event’s current version and the sale’s current revision." describeChild>
+        <Tooltip
+          title="The correction is written against this event’s current version and the sale’s current revision."
+          describeChild
+        >
           <IconButton size="small" aria-label="Why the correction is saved this way" data-testid="sale-correction-help">
             <HelpOutlineIcon fontSize="small" />
           </IconButton>
@@ -545,15 +569,16 @@ const CorrectionFormView: React.FC<{
 /** The sale the correction is aimed at, as the panel reads it back. */
 const CorrectionSaleSummary: React.FC<{ sale: Sale; timezone: string }> = ({ sale, timezone }) => (
   <Typography color="text.secondary" data-testid="sale-correction-summary" sx={{ mb: 2 }}>
-    {formatInstant(sale.saleAt, timezone)} · {formatCents(sale.totalCents)} · {sale.paymentMethodSnapshot.displayName} · revision{' '}
-    {sale.revision}
+    {formatInstant(sale.saleAt, timezone)} · {formatCents(sale.totalCents)} · {sale.paymentMethodSnapshot.displayName} ·
+    revision {sale.revision}
   </Typography>
 );
 
 /** What leaving these lines out will do, said before the admin commits. */
 const OmittedLinesNotice: React.FC<{ omitted: readonly ExistingLine[] }> = ({ omitted }) => (
   <Alert severity="warning" sx={{ mb: 2 }} data-testid="correction-omission-warning">
-    Leaving out {omitted.map((line) => `${line.productNameSnapshot} (${line.immediateQty + line.weOweQty} Kernels)`).join(', ')}{' '}
+    Leaving out{' '}
+    {omitted.map((line) => `${line.productNameSnapshot} (${line.immediateQty + line.weOweQty} Kernels)`).join(', ')}{' '}
     voids {omitted.length === 1 ? 'that line' : 'those lines'} — their We Owe obligations close as cancelled and any
     reservation is released.
   </Alert>
@@ -595,7 +620,12 @@ const CorrectionPaymentFields: React.FC<{
         ))}
       </Select>
       <Tooltip title={SPLIT_PAYMENT_TOOLTIP} describeChild>
-        <IconButton size="small" aria-label="How split payments are recorded" data-testid="correction-payment-help" disabled={loading}>
+        <IconButton
+          size="small"
+          aria-label="How split payments are recorded"
+          data-testid="correction-payment-help"
+          disabled={loading}
+        >
           <HelpOutlineIcon fontSize="small" />
         </IconButton>
       </Tooltip>
@@ -606,7 +636,11 @@ const CorrectionPaymentFields: React.FC<{
         value={otherDetails}
         onChange={(change) => setOtherDetails(change.target.value)}
         disabled={loading}
-        inputProps={{ 'aria-label': 'Other payment details', 'data-testid': 'correction-other-details', maxLength: OTHER_DETAILS_MAX_CHARS }}
+        inputProps={{
+          'aria-label': 'Other payment details',
+          'data-testid': 'correction-other-details',
+          maxLength: OTHER_DETAILS_MAX_CHARS,
+        }}
         sx={{ minWidth: 220 }}
       />
     ) : null}
@@ -628,7 +662,11 @@ const CorrectionBuyerFields: React.FC<{
       value={buyerName}
       onChange={(change) => setBuyerName(change.target.value)}
       disabled={loading}
-      inputProps={{ 'aria-label': 'Buyer name', 'data-testid': 'correction-buyer-name', maxLength: BUYER_NAME_MAX_CHARS }}
+      inputProps={{
+        'aria-label': 'Buyer name',
+        'data-testid': 'correction-buyer-name',
+        maxLength: BUYER_NAME_MAX_CHARS,
+      }}
       sx={{ minWidth: 200 }}
     />
     <TextField
@@ -636,7 +674,11 @@ const CorrectionBuyerFields: React.FC<{
       value={buyerPhone}
       onChange={(change) => setBuyerPhone(change.target.value)}
       disabled={loading}
-      inputProps={{ 'aria-label': 'Buyer phone', 'data-testid': 'correction-buyer-phone', maxLength: BUYER_PHONE_MAX_CHARS }}
+      inputProps={{
+        'aria-label': 'Buyer phone',
+        'data-testid': 'correction-buyer-phone',
+        maxLength: BUYER_PHONE_MAX_CHARS,
+      }}
       sx={{ minWidth: 160 }}
     />
     <TextField
@@ -644,7 +686,11 @@ const CorrectionBuyerFields: React.FC<{
       value={buyerEmail}
       onChange={(change) => setBuyerEmail(change.target.value)}
       disabled={loading}
-      inputProps={{ 'aria-label': 'Buyer email', 'data-testid': 'correction-buyer-email', maxLength: BUYER_EMAIL_MAX_CHARS }}
+      inputProps={{
+        'aria-label': 'Buyer email',
+        'data-testid': 'correction-buyer-email',
+        maxLength: BUYER_EMAIL_MAX_CHARS,
+      }}
       sx={{ minWidth: 200 }}
     />
   </Stack>
@@ -732,8 +778,8 @@ export const SaleVoidPanel: React.FC<{
         </Typography>
         <Alert severity="warning" sx={{ mb: 2 }} data-testid="sale-void-note">
           A void takes the whole sale down: the stock it consumed is handed back through one movement per product, every
-          We Owe obligation it created closes as cancelled and any reservation is released. A line whose quantity the buyer
-          already holds makes the void impossible. This cannot be undone — a new sale replaces it.
+          We Owe obligation it created closes as cancelled and any reservation is released. A line whose quantity the
+          buyer already holds makes the void impossible. This cannot be undone — a new sale replaces it.
         </Alert>
         <Typography color="text.secondary" data-testid="sale-void-summary" sx={{ mb: 2 }}>
           {formatInstant(sale.saleAt, timezone)} · {formatCents(sale.totalCents)} · {sale.lineItems.length}{' '}
@@ -749,7 +795,13 @@ export const SaleVoidPanel: React.FC<{
         />
         {error ? <ErrorNote message={error} data-testid="sale-void-error" /> : null}
         <Stack direction="row" spacing={2} sx={{ mt: 2 }} alignItems="center">
-          <Button variant="contained" color="error" onClick={() => void submit()} disabled={!canSubmit} data-testid="save-void">
+          <Button
+            variant="contained"
+            color="error"
+            onClick={() => void submit()}
+            disabled={!canSubmit}
+            data-testid="save-void"
+          >
             {loading ? 'Voiding…' : 'Void the sale'}
           </Button>
           <Button variant="text" onClick={onClose} data-testid="cancel-void">

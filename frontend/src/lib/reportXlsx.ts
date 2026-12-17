@@ -26,10 +26,13 @@
 
 import { csvFileName, REPORT_HEADER_FIELDS, REPORT_SCOPE_FIELDS } from './reportCsv';
 import {
+  datasetTables,
   rowSheetCells,
   sheetCellValue,
   type ReportColumn,
   type ReportEnvelope,
+  type ReportDataset,
+  type ReportTableSection,
   type ReportHeader,
   type ReportRowData,
   type ReportTotal,
@@ -68,16 +71,27 @@ function sheetText(value: string): string {
 
 /** The header block: `label, value`, one claim per row. */
 function headerRows(header: ReportHeader): SheetRow[] {
-  const scopeRows = REPORT_SCOPE_FIELDS.filter(([, key]) => header.scope[key] !== undefined).map(
-    ([label, key]) => [label, sheetText(String(header.scope[key]))],
-  );
-  const versionRows = Object.entries(header.sourceVersions).map(([source, version]) => ['Source version', sheetText(`${source}=${String(version)}`)]);
-  return [...REPORT_HEADER_FIELDS.map(([label, read]) => [label, sheetText(read(header))]), ...scopeRows, ...versionRows];
+  const scopeRows = REPORT_SCOPE_FIELDS.filter(([, key]) => header.scope[key] !== undefined).map(([label, key]) => [
+    label,
+    sheetText(String(header.scope[key])),
+  ]);
+  const versionRows = Object.entries(header.sourceVersions).map(([source, version]) => [
+    'Source version',
+    sheetText(`${source}=${String(version)}`),
+  ]);
+  return [
+    ...REPORT_HEADER_FIELDS.map(([label, read]) => [label, sheetText(read(header))]),
+    ...scopeRows,
+    ...versionRows,
+  ];
 }
 
 /** The table block: labels, then the same rows the screen prints, with numbers kept numeric. */
 function tableRows(columns: readonly ReportColumn[], rows: readonly ReportRowData[]): SheetRow[] {
-  return [columns.map((column) => sheetText(column.label)), ...rows.map((row) => rowSheetCells(columns, row).map(sheetValue))];
+  return [
+    columns.map((column) => sheetText(column.label)),
+    ...rows.map((row) => rowSheetCells(columns, row).map(sheetValue)),
+  ];
 }
 
 /** A workbook cell: text is neutralized as the CSV neutralizes it, numbers stay numbers. */
@@ -117,8 +131,20 @@ function sheetTotalValue(total: ReportTotal): string | number {
 
 /** Every row of the sheet, in block order. */
 export function buildSheetRows(report: ReportEnvelope): SheetRow[] {
-  const { columns, rows, totals } = report.table;
-  return [...headerRows(report.header), [], ...tableRows(columns, rows), ...(totals.length > 0 ? [[], ...totalRows(totals)] : [])];
+  return sectionSheetRows(report.header, { caption: '', table: report.table });
+}
+
+/** One table's rows on its own sheet, captioned when the workbook carries several. */
+function sectionSheetRows(header: ReportHeader, section: ReportTableSection): SheetRow[] {
+  const { columns, rows, totals } = section.table;
+  const captionRows: SheetRow[] = section.caption === '' ? [] : [[sheetText(section.caption)], []];
+  return [
+    ...headerRows(header),
+    [],
+    ...captionRows,
+    ...tableRows(columns, rows),
+    ...(totals.length > 0 ? [[], ...totalRows(totals)] : []),
+  ];
 }
 
 /** One part of a sheet name, reduced to what Excel accepts and a tab can show. */
@@ -129,7 +155,10 @@ function sheetNamePart(value: string): string {
 /** A part cut to the room that is left, without leaving half a word on the tab. */
 function cutTo(value: string, room: number): string {
   if (value.length <= room) return value;
-  return value.slice(0, room).replace(/\s\S*$/, '').trim();
+  return value
+    .slice(0, room)
+    .replace(/\s\S*$/, '')
+    .trim();
 }
 
 /** The scope the rows were proven inside, as one tab-sized identifier. */
@@ -203,20 +232,75 @@ function errorMessage(error: unknown): string {
 }
 
 /**
- * The workbook bytes for a report, as an array buffer.
+ * A tab name that does not collide with one already in the workbook.
  *
- * `type: 'array'` keeps the bytes in memory, which is what lets the caller revoke
- * the object URL after the click and what makes a write failure a clean refusal
- * rather than a partial file.
+ * The numbering starts past the name that collided and walks until it lands on a
+ * free tab: assuming `Stock 3` is free because this table is the third one is wrong
+ * when an earlier caption was already "Stock 3", and Excel answers a duplicate tab
+ * name by repairing (or refusing) the workbook — a file the reader cannot open.
  */
-export async function buildWorkbookBytes(report: ReportEnvelope): Promise<ArrayBuffer> {
+function uniqueSheetName(name: string, index: number, taken: Set<string>): string {
+  if (!taken.has(name)) {
+    taken.add(name);
+    return name;
+  }
+  // The number records which occurrence this is; the walk past it is what keeps the name
+  // unique, since an earlier caption may already be "Stock 3" (Excel repairs or refuses a
+  // workbook with two tabs of one name).
+  for (let next = index + 1; ; next += 1) {
+    const suffix = ` ${String(next)}`;
+    // The room is cut from the caption before the number is appended, not from the pair
+    // after: cutting the pair trims the caption back to the very name that is already
+    // taken, and the walk then asks for the same tab forever.
+    const candidate = `${cutTo(name, MAX_SHEET_NAME - suffix.length)}${suffix}`;
+    if (!taken.has(candidate)) {
+      taken.add(candidate);
+      return candidate;
+    }
+  }
+}
+
+/**
+ * One tab per table, each nameable, none repeated.
+ *
+ * A workbook with one table keeps the single scoped tab it always had. With several,
+ * every table gets its own tab — the scoped name for the first, the caption for the
+ * rest — because a workbook that silently holds only the screen's leading table is a
+ * smaller dataset than the reader was shown. Two sections can carry the same caption,
+ * and Excel refuses two tabs with one name, so a repeat is numbered.
+ */
+export function sheetNamesFor(header: ReportHeader, tables: readonly ReportTableSection[]): string[] {
+  if (tables.length <= 1) return [sheetName(header)];
+  const base = cutTo(sheetNamePart(header.report), MAX_SHEET_NAME) || FALLBACK_SHEET_NAME;
+  const taken = new Set<string>();
+  return tables.map((section, index) =>
+    uniqueSheetName(
+      index === 0
+        ? sheetName(header)
+        : cutTo(sheetNamePart(section.caption), MAX_SHEET_NAME) ||
+            cutTo(`${base} ${String(index + 1)}`, MAX_SHEET_NAME),
+      index,
+      taken,
+    ),
+  );
+}
+
+/** The workbook bytes for a report, as an array buffer: one sheet per table. */
+export async function buildWorkbookBytes(subject: ReportEnvelope | ReportDataset): Promise<ArrayBuffer> {
   const XLSX = await loadWorkbookLibrary();
-  const rows = buildSheetRows(report);
-  const sheet = XLSX.utils.aoa_to_sheet(rows.map((row) => [...row]));
-  sheet['!cols'] = sheetColumnWidths(rows);
+  const tables = datasetTables(subject);
+  const names = sheetNamesFor(subject.header, tables);
   const book = XLSX.utils.book_new();
-  XLSX.utils.book_append_sheet(book, sheet, sheetName(report.header));
   try {
+    // Appending is inside the wrap on purpose: the library refuses a tab name it
+    // cannot take, and that is "the workbook could not be written" in the reader's
+    // terms, not a raw library message to show them.
+    tables.forEach((section, index) => {
+      const rows = sectionSheetRows(subject.header, section);
+      const sheet = XLSX.utils.aoa_to_sheet(rows.map((row) => [...row]));
+      sheet['!cols'] = sheetColumnWidths(rows);
+      XLSX.utils.book_append_sheet(book, sheet, names[index]);
+    });
     const bytes = XLSX.write(book, { bookType: 'xlsx', type: 'array' });
     return new Uint8Array(bytes).buffer;
   } catch (error) {
@@ -231,7 +315,13 @@ export async function buildWorkbookBytes(report: ReportEnvelope): Promise<ArrayB
  * throws leaves nothing addressable behind; and a failure in the library never
  * reaches the download step at all.
  */
-export async function downloadXlsx(report: ReportEnvelope, fileName = xlsxFileName(report.header)): Promise<void> {
+export async function downloadXlsx(
+  report: ReportEnvelope | ReportDataset,
+  fileName = xlsxFileName(report.header),
+): Promise<void> {
   const bytes = await buildWorkbookBytes(report);
-  downloadBlob(new Blob([bytes], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' }), fileName);
+  downloadBlob(
+    new Blob([bytes], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' }),
+    fileName,
+  );
 }

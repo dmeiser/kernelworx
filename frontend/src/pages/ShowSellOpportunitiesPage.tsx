@@ -40,19 +40,8 @@
 
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { useApolloClient, useMutation, useQuery } from '@apollo/client/react';
-import { useParams } from 'react-router-dom';
-import {
-  Alert,
-  Box,
-  Button,
-  Card,
-  CardContent,
-  Chip,
-  MenuItem,
-  Stack,
-  TextField,
-  Typography,
-} from '@mui/material';
+import { Link, useParams } from 'react-router-dom';
+import { Alert, Box, Button, Card, CardContent, Chip, MenuItem, Stack, TextField, Typography } from '@mui/material';
 import FileDownloadIcon from '@mui/icons-material/FileDownload';
 import {
   CANCEL_SHOW_AND_SELL_SIGNUP,
@@ -78,7 +67,7 @@ import {
   withIdempotency,
 } from '../lib/showSell';
 import { buildInvite, downloadInvite, inviteFileName } from '../lib/reportIcs';
-import { createWriteIntent, joinableProfiles, refreshQuery } from '../lib/units';
+import { createWriteIntent, joinableProfiles, refreshQuery, SHOW_SELL_BASE } from '../lib/units';
 import { EmptyState } from '../components/EmptyState';
 import { ErrorAlert, ErrorNote } from '../components/ErrorAlert';
 import { LoadingState } from '../components/LoadingState';
@@ -197,10 +186,7 @@ const ScoutWorkspace: React.FC<{
     variables: { profileId, includeCancelled: false },
   });
 
-  const scoutCampaignId = useMemo(
-    () => scoutCampaignOf(joins.data, unitCampaignId),
-    [joins.data, unitCampaignId],
-  );
+  const scoutCampaignId = useMemo(() => scoutCampaignOf(joins.data, unitCampaignId), [joins.data, unitCampaignId]);
   const items = useMemo(() => opportunitiesOf(opportunities.data), [opportunities.data]);
 
   const [pendingInvite, setPendingInvite] = useState<string | null>(null);
@@ -276,8 +262,20 @@ const ScoutWorkspace: React.FC<{
         title="Show & Sell signups"
         subtitle="The events this campaign is offering your Scouts, and the places they hold"
       />
-      <Box sx={{ mb: 3 }}>
+      <Box sx={{ mb: 3, display: 'flex', gap: 1.5, alignItems: 'center', flexWrap: 'wrap' }}>
         <ProfilePicker options={options} value={profileId} onPick={setPicked} />
+        {/* The report is about the Scout this page is already working as, so it names that
+            profile rather than asking again. */}
+        <Button
+          component={Link}
+          to={`${SHOW_SELL_BASE}/campaigns/${unitCampaignId}/scout-report/${encodeURIComponent(profileId)}`}
+          variant="outlined"
+          disabled={profileId === ''}
+          data-testid="scout-report-link"
+          sx={{ minHeight: 44 }}
+        >
+          My Scout report
+        </Button>
       </Box>
       <RosterNotice joined={scoutCampaignId !== null && profileId !== ''} />
       <SignupNotice message={notice} />
@@ -389,7 +387,18 @@ const OpportunityList: React.FC<{
   onTake: (event: Opportunity, slotId: string) => void;
   onGive: (event: Opportunity, signup: GqlParticipantSignupFieldsFragment) => void;
   onInvite: (event: Opportunity, slotId: string) => void;
-}> = ({ items, profileId, scoutViewToken, canSignup, signingUp, pendingInvite, commitments, onTake, onGive, onInvite }) => {
+}> = ({
+  items,
+  profileId,
+  scoutViewToken,
+  canSignup,
+  signingUp,
+  pendingInvite,
+  commitments,
+  onTake,
+  onGive,
+  onInvite,
+}) => {
   if (items.length === 0) {
     return (
       <EmptyState
@@ -611,7 +620,19 @@ const SlotOfferRow: React.FC<{
         </Typography>
         <SlotConflictNote slot={slot} collisions={collisions} />
       </Box>
-      {slotActions({ slot, event, signup, actionsKnown, open, canSignup, signingUp, inviteRequested, onTake, onGive, onInvite })}
+      {slotActions({
+        slot,
+        event,
+        signup,
+        actionsKnown,
+        open,
+        canSignup,
+        signingUp,
+        inviteRequested,
+        onTake,
+        onGive,
+        onInvite,
+      })}
     </Stack>
   );
 };
@@ -641,7 +662,13 @@ function slotActions(args: {
   if (!args.actionsKnown) return null;
   if (args.signup !== undefined && args.signup.status === 'ACTIVE') {
     return (
-      <HeldPlaceActions slot={args.slot} signup={args.signup} event={args.event} onGive={args.onGive} onInvite={args.onInvite} />
+      <HeldPlaceActions
+        slot={args.slot}
+        signup={args.signup}
+        event={args.event}
+        onGive={args.onGive}
+        onInvite={args.onInvite}
+      />
     );
   }
   return (
@@ -756,7 +783,12 @@ const CommitmentPanel: React.FC<{
       ) : (
         <Stack spacing={1}>
           {commitments.map((commitment) => (
-            <CommitmentRow key={`${commitment.showAndSellId}:${commitment.slotId}`} commitment={commitment} timezone={timezone} onInvite={onInvite} />
+            <CommitmentRow
+              key={`${commitment.showAndSellId}:${commitment.slotId}`}
+              commitment={commitment}
+              timezone={timezone}
+              onInvite={onInvite}
+            />
           ))}
         </Stack>
       )}

@@ -26,12 +26,16 @@
 
 import { downloadBlob, sanitizeReportValue } from './reportExport';
 import {
+  datasetTables,
   formatCell,
   rowTextCells,
   type ReportCellKind,
   type ReportCellValue,
+  type ReportColumn,
+  type ReportDataset,
   type ReportEnvelope,
   type ReportHeader,
+  type ReportRowData,
   type ReportTotal,
 } from './reportModel';
 
@@ -108,11 +112,13 @@ function csvLine(fields: readonly string[]): string {
 
 /** The report's own claim about itself, as `Label,value` lines. */
 function headerLines(header: ReportHeader): string[] {
-  const scopeLines = REPORT_SCOPE_FIELDS.filter(([, key]) => header.scope[key] !== undefined).map(
-    ([label, key]) => csvLine([label, sanitizeText(String(header.scope[key]))]),
+  const scopeLines = REPORT_SCOPE_FIELDS.filter(([, key]) => header.scope[key] !== undefined).map(([label, key]) =>
+    csvLine([label, sanitizeText(String(header.scope[key]))]),
   );
   const otherLines = REPORT_HEADER_FIELDS.map(([label, read]) => csvLine([label, sanitizeText(read(header))]));
-  const versionLines = Object.entries(header.sourceVersions).map(([source, version]) => csvLine(['Source version', sanitizeText(`${source}=${String(version)}`)]));
+  const versionLines = Object.entries(header.sourceVersions).map(([source, version]) =>
+    csvLine(['Source version', sanitizeText(`${source}=${String(version)}`)]),
+  );
   return [...otherLines, ...scopeLines, ...versionLines];
 }
 
@@ -121,27 +127,54 @@ function totalLine(total: ReportTotal): string {
   return csvLine(['Total', sanitizeText(total.label), csvCell(total.kind, total.value)]);
 }
 
+/** One table of a multi-table report, named so the reader knows which table arrived. */
+const CSV_TABLE_LABEL = 'Table';
+
+/** The lines of one table: an optional caption, the labels, then the rows the screen prints. */
+function tableBlock(
+  columns: readonly ReportColumn[],
+  rows: readonly ReportRowData[],
+  caption: string,
+  nameTable: boolean,
+): string[] {
+  const lines = nameTable ? [csvLine([CSV_TABLE_LABEL, sanitizeText(caption)])] : [];
+  return [
+    ...lines,
+    csvLine(columns.map((column) => sanitizeText(column.label))),
+    ...rows.map((row) => csvLine(rowTextCells(columns, row).map(sanitizeText))),
+  ];
+}
+
 /**
- * The whole file: header block, blank line, table block, blank line, totals.
+ * The whole file: header block, blank line, every table with its totals.
  *
  * A report with no rows still writes its columns and its totals, because a blank
  * report is an answer — it says this scope holds nothing — and an empty file is
  * indistinguishable from a download that failed.
+ *
+ * A multi-table report writes each of its tables, captioned. Which tables a screen
+ * showed is which tables the file holds; a file that quietly carried only the first
+ * one would be a smaller dataset than the one the reader was shown, and the
+ * difference would only surface when someone added up rows in a spreadsheet.
  */
-export function buildCsv(report: ReportEnvelope): string {
-  const { columns, rows, totals } = report.table;
-  const tableLines = [
-    csvLine(columns.map((column) => sanitizeText(column.label))),
-    ...rows.map((row) => csvLine(rowTextCells(columns, row).map(sanitizeText))),
-  ];
-  const blocks = [headerLines(report.header), tableLines];
-  if (totals.length > 0) blocks.push(totals.map(totalLine));
+export function buildCsv(subject: ReportEnvelope | ReportDataset): string {
+  const tables = datasetTables(subject);
+  const nameTables = tables.length > 1;
+  const blocks: string[][] = [headerLines(subject.header)];
+  for (const section of tables) {
+    const { columns, rows, totals } = section.table;
+    blocks.push(tableBlock(columns, rows, section.caption, nameTables && section.caption !== ''));
+    if (totals.length > 0) blocks.push(totals.map(totalLine));
+  }
   return CSV_BOM + blocks.map((block) => block.join(CSV_NEWLINE)).join(CSV_NEWLINE + CSV_NEWLINE) + CSV_NEWLINE;
 }
 
 /** One readable, non-escaping segment of a scoped file name. */
 function fileNameSegment(value: string): string {
-  const cleaned = value.replace(FILE_NAME_UNSAFE_RE, '-').replace(/^-+|-+$/g, '').slice(0, MAX_FILE_NAME_SEGMENT);
+  const cleaned = value
+    .replace(FILE_NAME_UNSAFE_RE, '-')
+    .replace(/^-+|-+$/g, '')
+    .slice(0, MAX_FILE_NAME_SEGMENT);
   return cleaned.replace(/-+$/g, '');
 }
 
@@ -195,6 +228,6 @@ export function csvFileName(header: ReportHeader): string {
  * detached document — would otherwise leave the whole dataset addressable by a
  * blob URL for the life of the tab.
  */
-export function downloadCsv(report: ReportEnvelope, fileName = csvFileName(report.header)): void {
+export function downloadCsv(report: ReportEnvelope | ReportDataset, fileName = csvFileName(report.header)): void {
   downloadBlob(new Blob([buildCsv(report)], { type: 'text/csv;charset=utf-8' }), fileName);
 }

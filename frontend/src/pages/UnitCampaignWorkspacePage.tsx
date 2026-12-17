@@ -12,7 +12,7 @@
 
 import React, { useRef, useState } from 'react';
 import { useMutation, useQuery } from '@apollo/client/react';
-import { useNavigate, useParams } from 'react-router-dom';
+import { Link, useNavigate, useParams } from 'react-router-dom';
 import {
   Alert,
   Box,
@@ -53,7 +53,7 @@ import type {
   GqlUnitCampaignAdmin,
 } from '../types/graphql-generated';
 
-type CampaignTab = 'roster' | 'catalog' | 'inventory' | 'custody' | 'orders';
+type CampaignTab = 'roster' | 'catalog' | 'inventory' | 'custody' | 'orders' | 'reports';
 type Campaign = GqlUnitCampaignAdmin;
 
 interface PendingToggle {
@@ -106,9 +106,10 @@ const CampaignWorkspaceBody: React.FC<{
           <Tab label="Stock" value="inventory" data-testid="tab-inventory" />
           <Tab label="Scout custody" value="custody" data-testid="tab-custody" />
           <Tab label="Order fulfillment" value="orders" data-testid="tab-orders" />
+          <Tab label="Reports" value="reports" data-testid="tab-reports" />
         </Tabs>
       </Box>
-      <CampaignTabPanel tab={tab} unitCampaignId={unitCampaignId} />
+      <CampaignTabPanel tab={tab} unitId={campaign.unitId} unitCampaignId={unitCampaignId} />
     </>
   );
 };
@@ -135,15 +136,63 @@ const CampaignHeader: React.FC<{ campaign: Campaign }> = ({ campaign }) => {
   );
 };
 
-const CampaignTabPanel: React.FC<{ tab: CampaignTab; unitCampaignId: string }> = ({ tab, unitCampaignId }) => {
-  if (tab === 'catalog') return <CampaignCatalogCard unitCampaignId={unitCampaignId} />;
-  // The stock, custody, and fulfillment surfaces are separate because they answer
-  // different questions — what the Unit owns, what a Scout is holding, and what an
-  // Order still owes — and each one writes a different pair of rows.
-  if (tab === 'inventory') return <InventoryPanel unitCampaignId={unitCampaignId} />;
-  if (tab === 'custody') return <ScoutCustodyPanel unitCampaignId={unitCampaignId} />;
-  if (tab === 'orders') return <OrderFulfillmentPanel unitCampaignId={unitCampaignId} />;
-  return <UnitRosterPanel unitCampaignId={unitCampaignId} />;
+/**
+ * Which surface answers a tab.
+ *
+ * The stock, custody, and fulfillment surfaces are separate because they answer
+ * different questions — what the Unit owns, what a Scout is holding, and what an
+ * Order still owes — and each one writes a different pair of rows. A report is a
+ * third kind of surface: it reads the whole campaign before it shows a figure.
+ */
+const CAMPAIGN_TAB_PANELS: Readonly<Record<CampaignTab, React.FC<{ unitId: string; unitCampaignId: string }>>> = {
+  roster: ({ unitCampaignId }) => <UnitRosterPanel unitCampaignId={unitCampaignId} />,
+  catalog: ({ unitCampaignId }) => <CampaignCatalogCard unitCampaignId={unitCampaignId} />,
+  inventory: ({ unitCampaignId }) => <InventoryPanel unitCampaignId={unitCampaignId} />,
+  custody: ({ unitCampaignId }) => <ScoutCustodyPanel unitCampaignId={unitCampaignId} />,
+  orders: ({ unitCampaignId }) => <OrderFulfillmentPanel unitCampaignId={unitCampaignId} />,
+  reports: ({ unitId, unitCampaignId }) => <CampaignReportsPanel unitId={unitId} unitCampaignId={unitCampaignId} />,
+};
+
+const CampaignTabPanel: React.FC<{ tab: CampaignTab; unitId: string; unitCampaignId: string }> = ({
+  tab,
+  unitId,
+  unitCampaignId,
+}) => {
+  const Panel = CAMPAIGN_TAB_PANELS[tab];
+  return <Panel unitId={unitId} unitCampaignId={unitCampaignId} />;
+};
+
+/**
+ * Where a campaign's reports live.
+ *
+ * The panels above answer one question at a time against the current records. A
+ * report answers a question across the whole campaign, walks every page to do it,
+ * and can be handed to someone as a file — which is why it is its own screen with
+ * its own loading and refusal states rather than another panel here.
+ */
+const CampaignReportsPanel: React.FC<{ unitId: string; unitCampaignId: string }> = ({ unitId, unitCampaignId }) => {
+  const base = `${SHOW_SELL_BASE}/units/${unitId}/campaigns/${unitCampaignId}/reports`;
+  return (
+    <Card variant="outlined" sx={{ mb: 3 }}>
+      <CardContent>
+        <Stack direction={{ xs: 'column', sm: 'row' }} spacing={1} data-testid="campaign-reports">
+          <Button component={Link} to={`${base}/inventory`} data-testid="report-link-inventory" sx={{ minHeight: 44 }}>
+            Inventory and Council Needs
+          </Button>
+          <Button component={Link} to={`${base}/we-owe`} data-testid="report-link-we-owe" sx={{ minHeight: 44 }}>
+            We Owe
+          </Button>
+          <Button component={Link} to={`${base}/sellers`} data-testid="report-link-sellers" sx={{ minHeight: 44 }}>
+            Unit sellers
+          </Button>
+        </Stack>
+        <Typography variant="body2" color="text.secondary" sx={{ mt: 1 }}>
+          Each report reads every page of the campaign's records before it shows a figure, names its scope, filters,
+          generation time, and the records it was assembled from, and offers CSV, spreadsheet, and print.
+        </Typography>
+      </CardContent>
+    </Card>
+  );
 };
 
 const JoinCodeCard: React.FC<{ campaign: Campaign }> = ({ campaign }) => {

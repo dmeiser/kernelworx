@@ -22,7 +22,9 @@ import {
   ReportLoadError,
   isRetryableReportError,
   loadReportDataset,
+  mapBounded,
   reportPageFetcher,
+  REPORT_FOLLOWUP_CONCURRENCY,
   type ReportConnection,
   type ReportPageFetcher,
 } from './reportLoader';
@@ -85,11 +87,7 @@ async function failureOf<T = unknown>(run: () => Promise<unknown>): Promise<Repo
 
 describe('loadReportDataset follows the whole connection', () => {
   it('walks every cursor and keeps the rows in the server order', async () => {
-    const pages = [
-      [row(1, 1), row(1, 2)],
-      [row(2, 1)],
-      [row(3, 1), row(3, 2)],
-    ];
+    const pages = [[row(1, 1), row(1, 2)], [row(2, 1)], [row(3, 1), row(3, 2)]];
     const { fetch, asked } = scripted(pages);
 
     const dataset = await loadReportDataset(fetch, { identity, scope: scopeRule });
@@ -132,10 +130,7 @@ describe('loadReportDataset follows the whole connection', () => {
   });
 
   it('reports progress after every accepted page, naming the cursor it will ask for next', async () => {
-    const { fetch } = scripted([
-      [row(1, 1), row(1, 2)],
-      [row(2, 1)],
-    ]);
+    const { fetch } = scripted([[row(1, 1), row(1, 2)], [row(2, 1)]]);
     const seen: { pages: number; rows: number; nextCursor: string | null }[] = [];
 
     await loadReportDataset(fetch, { onProgress: (p) => seen.push(p) });
@@ -154,7 +149,7 @@ describe('loadReportDataset follows the whole connection', () => {
 
   it('refuses a page that answers no row list, rather than reading it as none', async () => {
     const failure = await failureOf(() =>
-      loadReportDataset(async () => ({ pageInfo: { endCursor: null, hasNextPage: false } } as never)),
+      loadReportDataset(async () => ({ pageInfo: { endCursor: null, hasNextPage: false } }) as never),
     );
 
     expect(failure.failure).toBe('malformed-page');
@@ -177,11 +172,14 @@ describe('loadReportDataset follows the whole connection', () => {
     let asked = 0;
 
     const failure = await failureOf(() =>
-      loadReportDataset<Row>(async () => {
-        const page = pages[asked];
-        asked += 1;
-        return page;
-      }, { identity }),
+      loadReportDataset<Row>(
+        async () => {
+          const page = pages[asked];
+          asked += 1;
+          return page;
+        },
+        { identity },
+      ),
     );
 
     expect(failure.failure).toBe('malformed-page');
@@ -217,10 +215,7 @@ describe('loadReportDataset follows the whole connection', () => {
     expect(stopped.failure).toBe('malformed-page');
     expect(stopped.cursor).toBe('cursor-1');
 
-    const second = scripted([
-      [row(1, 1)],
-      [row(2, 1)],
-    ]);
+    const second = scripted([[row(1, 1)], [row(2, 1)]]);
     const dataset = await loadReportDataset(second.fetch, { identity, resume: stopped.retryPoint() });
 
     expect(dataset.rows.map((r) => r.lineItemId)).toEqual(['line-1-1', 'line-2-1']);
@@ -230,9 +225,7 @@ describe('loadReportDataset follows the whole connection', () => {
 
 describe('loadReportDataset refuses a truncated walk', () => {
   it('stops when a page claims more rows but names no cursor', async () => {
-    const { fetch } = shaped<Row>([
-      { items: [row(1, 1)], pageInfo: { endCursor: null, hasNextPage: true } },
-    ]);
+    const { fetch } = shaped<Row>([{ items: [row(1, 1)], pageInfo: { endCursor: null, hasNextPage: true } }]);
 
     const failure = await failureOf(() => loadReportDataset(fetch));
 
@@ -303,10 +296,7 @@ describe('loadReportDataset keeps one scope and one copy of each row', () => {
   });
 
   it('stops when the same row answers twice, after a rejoin or a replayed cursor', async () => {
-    const { fetch } = scripted([
-      [row(1, 1)],
-      [row(1, 1)],
-    ]);
+    const { fetch } = scripted([[row(1, 1)], [row(1, 1)]]);
 
     const failure = await failureOf(() => loadReportDataset(fetch, { identity }));
 
@@ -378,9 +368,12 @@ describe('loadReportDataset survives a transient page and stops on a refusal', (
 
   it('says what failed even when the failure carries no message', async () => {
     const failure = await failureOf(() =>
-      loadReportDataset(async () => {
-        throw 'connection closed';
-      }, { retry: { attempts: 1 } }),
+      loadReportDataset(
+        async () => {
+          throw 'connection closed';
+        },
+        { retry: { attempts: 1 } },
+      ),
     );
 
     expect(failure.failure).toBe('failed-page');
@@ -405,11 +398,7 @@ describe('loadReportDataset survives a transient page and stops on a refusal', (
 describe('loadReportDataset cancels and resumes', () => {
   it('stops between pages when the walk is cancelled, and says where it stopped', async () => {
     const controller = new AbortController();
-    const { fetch } = scripted([
-      [row(1, 1)],
-      [row(2, 1)],
-      [row(3, 1)],
-    ]);
+    const { fetch } = scripted([[row(1, 1)], [row(2, 1)], [row(3, 1)]]);
 
     const failure = await failureOf<Row>(() =>
       loadReportDataset<Row>(fetch, {
@@ -425,11 +414,7 @@ describe('loadReportDataset cancels and resumes', () => {
   });
 
   it('finishes from the retry point without re-reading or duplicating the accepted rows', async () => {
-    const pages = [
-      [row(1, 1)],
-      [row(2, 1)],
-      [row(3, 1)],
-    ];
+    const pages = [[row(1, 1)], [row(2, 1)], [row(3, 1)]];
     const first = scripted(pages);
     const stopOnSecondPage: ReportPageFetcher<Row> = async (cursor, limit) => {
       if (cursor === 'cursor-1') throw new Error('connection reset');
@@ -513,7 +498,12 @@ describe('reportPageFetcher reads one GraphQL connection', () => {
         data: { unitCampaignOrderLines: { items: [row(1, 1)], pageInfo: { endCursor: null, hasNextPage: false } } },
       })),
     };
-    const fetch = reportPageFetcher<Row>({ client: client as never, query, field: 'unitCampaignOrderLines', variables: { unitCampaignId: 'uc-1' } });
+    const fetch = reportPageFetcher<Row>({
+      client: client as never,
+      query,
+      field: 'unitCampaignOrderLines',
+      variables: { unitCampaignId: 'uc-1' },
+    });
 
     const page = await fetch('c1', 50);
 
@@ -527,7 +517,11 @@ describe('reportPageFetcher reads one GraphQL connection', () => {
 
   it('carries the walk cancellation into the request', async () => {
     const controller = new AbortController();
-    const client = { query: vi.fn(async () => ({ data: { unitCampaignOrderLines: { items: [], pageInfo: { endCursor: null, hasNextPage: false } } } })) };
+    const client = {
+      query: vi.fn(async () => ({
+        data: { unitCampaignOrderLines: { items: [], pageInfo: { endCursor: null, hasNextPage: false } } },
+      })),
+    };
     const fetch = reportPageFetcher<Row>({
       client: client as never,
       query,
@@ -589,7 +583,11 @@ describe('reportPageFetcher reads one GraphQL connection', () => {
   });
 
   it('omits the cursor on the first page', async () => {
-    const client = { query: vi.fn(async () => ({ data: { scoutCampaignOrderLines: { items: [], pageInfo: { endCursor: null, hasNextPage: false } } } })) };
+    const client = {
+      query: vi.fn(async () => ({
+        data: { scoutCampaignOrderLines: { items: [], pageInfo: { endCursor: null, hasNextPage: false } } },
+      })),
+    };
     const fetch = reportPageFetcher<Row>({ client: client as never, query, field: 'scoutCampaignOrderLines' });
 
     await fetch(null, 25);
@@ -637,5 +635,114 @@ describe('reportPageFetcher reads one GraphQL connection', () => {
 
     expect(dataset.rows).toHaveLength(2);
     expect(dataset.pages).toBe(2);
+  });
+});
+
+describe('mapBounded fans a report out without losing its order', () => {
+  it('keeps the results in the order the items went in, however they finish', async () => {
+    // The assembler's row order is what the screen prints and what the file carries, so
+    // a fan-out that returns answers in finish order would shuffle the report.
+    const finished: number[] = [];
+    const results = await mapBounded(
+      [30, 10, 20],
+      async (delay) => {
+        await new Promise((resolve) => setTimeout(resolve, delay));
+        finished.push(delay);
+        return [delay];
+      },
+      { concurrency: 3 },
+    );
+
+    expect(results).toEqual([30, 10, 20]);
+    // The answers themselves came back in a different order — that is what the first
+    // assertion is protecting.
+    expect(finished).toEqual([10, 20, 30]);
+  });
+
+  it('keeps at most the bounded number of reads open at once', async () => {
+    // Hundreds of obligations, one history read each: one at a time is an O(n) chain that
+    // a cancel queues behind, and all at once is hundreds of requests. The bound is the
+    // middle, and a test that never watches the high-water mark would not know it held.
+    let open = 0;
+    let highWater = 0;
+    await mapBounded(
+      Array.from({ length: 12 }, (_unused, index) => index),
+      async (index) => {
+        open += 1;
+        highWater = Math.max(highWater, open);
+        await new Promise((resolve) => setTimeout(resolve, 5 - (index % 5)));
+        open -= 1;
+        return [index];
+      },
+    );
+
+    expect(highWater).toBeLessThanOrEqual(REPORT_FOLLOWUP_CONCURRENCY);
+    expect(highWater).toBeGreaterThan(1);
+  });
+
+  it('stops taking work once the walk was cancelled', async () => {
+    const controller = new AbortController();
+    let started = 0;
+
+    const failure = await mapBounded(
+      Array.from({ length: 8 }, (_unused, index) => index),
+      async (index) => {
+        started += 1;
+        if (started === 2) controller.abort();
+        await Promise.resolve();
+        return [index];
+      },
+      { concurrency: 1, signal: controller.signal },
+    ).then(
+      () => null,
+      (error: unknown) => error as Error,
+    );
+
+    expect(failure?.message).toBe('The report was cancelled.');
+    expect(started).toBeLessThan(8);
+  });
+
+  it('still runs when the bound is smaller than one', async () => {
+    // Zero lanes means no worker is ever started, and an empty answer is indistinguishable
+    // from a report that had no rows to fan out over. A bound under one is a mistake in the
+    // caller, and the fan-out answers rather than silently doing nothing.
+    const results = await mapBounded([1, 2, 3], async (index) => [index], { concurrency: 0 });
+
+    expect(results).toEqual([1, 2, 3]);
+  });
+
+  it('stops the other lanes the moment one follow-up was refused', async () => {
+    // One refused read ends the report, so the lanes still running are asking for rows
+    // the caller has already thrown away — a reader waiting on, and not asking for,
+    // requests whose answers cannot be used.
+    let started = 0;
+    const failure = await mapBounded(
+      Array.from({ length: 12 }, (_unused, index) => index),
+      async (index) => {
+        started += 1;
+        if (index === 0) throw new Error('the history read was refused');
+        await new Promise((resolve) => setTimeout(resolve, 20));
+        return [index];
+      },
+      { concurrency: 4 },
+    ).then(
+      () => null,
+      (error: unknown) => error as Error,
+    );
+
+    expect(failure?.message).toBe('the history read was refused');
+    expect(started).toBeLessThanOrEqual(4);
+  });
+
+  it('lets a failed follow-up end the report rather than answer with a hole in it', async () => {
+    const failure = await mapBounded([1, 2], async (index) => {
+      if (index === 1) throw new Error('the history read was refused');
+      return [index];
+    }).then(
+      () => null,
+      (error: unknown) => error as Error,
+    );
+
+    expect(failure?.message).toBe('the history read was refused');
   });
 });
