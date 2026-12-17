@@ -143,7 +143,7 @@ describe('ReportAccessGate', () => {
   });
 
   it('keeps refusing a mismatched URL when a background revalidation fails', async () => {
-    // A held campaign is not a licence to render: the wire blipping says nothing about
+    // A held campaign is not a license to render: the wire blipping says nothing about
     // whether the scope the reader asked for is a consistent one, and campaign A's figures
     // with Unit B's lead figure is exactly what SCOPE_MISMATCH stops.
     const client = new ApolloClient({
