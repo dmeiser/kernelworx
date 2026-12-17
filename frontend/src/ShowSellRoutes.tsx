@@ -50,6 +50,10 @@ const ShowSellEventDetailPage = lazyRoute(() =>
 const ShowSellOpportunitiesPage = lazyRoute(() =>
   import('./pages/ShowSellOpportunitiesPage').then((m) => ({ default: m.ShowSellOpportunitiesPage })),
 );
+const InventoryReportPage = lazyRoute(() =>
+  import('./pages/InventoryReportPage').then((m) => ({ default: m.InventoryReportPage })),
+);
+const WeOweReportPage = lazyRoute(() => import('./pages/WeOweReportPage').then((m) => ({ default: m.WeOweReportPage })));
 
 export const ShowSellRoutes: React.FC = () => {
   return (
@@ -65,6 +69,10 @@ export const ShowSellRoutes: React.FC = () => {
         path="units/:unitId/campaigns/:unitCampaignId/show-sell/:showAndSellId"
         element={<ShowSellEventDetailPage />}
       />
+      {/* The reports hang off the campaign they report on: the scope is in the URL,
+          so a report link can be handed to another admin of the same campaign. */}
+      <Route path="units/:unitId/campaigns/:unitCampaignId/reports/inventory" element={<InventoryReportPage />} />
+      <Route path="units/:unitId/campaigns/:unitCampaignId/reports/we-owe" element={<WeOweReportPage />} />
       <Route path="campaigns/:unitCampaignId/opportunities" element={<ShowSellOpportunitiesPage />} />
       <Route path="join" element={<UnitCampaignJoinPage />} />
       <Route path="*" element={<Navigate to="units" replace />} />

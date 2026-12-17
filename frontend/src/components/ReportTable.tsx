@@ -1,0 +1,68 @@
+/**
+ * One assembled table on the screen (checklist §7.4.1).
+ *
+ * The screen and the file must not be two arithmetic stories. This component is
+ * given the assembler's `ReportTable` — its columns, its rows in print order, and
+ * its totals — and renders each cell through `formatCell`, the same formatter the
+ * CSV and the workbook already use. A total is therefore read from the assembler's
+ * `totals`, never re-added here: a test that reads the screen's total line and the
+ * assembler's total line gets one number, and a screen that quietly re-derived a
+ * figure would disagree with its own download.
+ */
+
+import { Table, TableBody, TableCell, TableContainer, TableHead, TableRow, Paper } from '@mui/material';
+import { formatCell, type ReportTable as ReportTableModel, type ReportTotal } from '../lib/reportModel';
+
+/** The total line, keyed so a test can read one figure out of it. */
+const TotalRow: React.FC<{ columns: ReportTableModel['columns']; totals: readonly ReportTotal[]; testId: string }> = ({
+  columns,
+  totals,
+  testId,
+}) => {
+  if (totals.length === 0) return null;
+  const byKey = new Map(totals.map((total) => [total.key, total]));
+  return (
+    <TableRow component="tfoot" data-testid={`${testId}-totals`}>
+      {columns.map((column, index) => {
+        const total = byKey.get(column.key);
+        return (
+          <TableCell key={column.key} sx={{ fontWeight: index === 0 ? 700 : 600 }}>
+            {total === undefined ? (index === 0 ? 'Total' : '') : <span data-testid={`${testId}-total-${column.key}`}>{formatCell(total.kind, total.value)}</span>}
+          </TableCell>
+        );
+      })}
+    </TableRow>
+  );
+};
+
+export const ReportTable: React.FC<{ table: ReportTableModel; testId: string; caption: string }> = ({
+  table,
+  testId,
+  caption,
+}) => (
+  <TableContainer component={Paper} variant="outlined" data-testid={`${testId}-table`}>
+    <Table size="small" aria-label={caption}>
+      <TableHead>
+        <TableRow>
+          {table.columns.map((column) => (
+            <TableCell key={column.key} sx={{ whiteSpace: 'nowrap', fontWeight: 700 }}>
+              {column.label}
+            </TableCell>
+          ))}
+        </TableRow>
+      </TableHead>
+      <TableBody>
+        {table.rows.map((row, index) => (
+          <TableRow key={String(row[table.columns[0].key] ?? index)} data-testid={`${testId}-row-${String(index)}`}>
+            {table.columns.map((column) => (
+              <TableCell key={column.key} data-testid={`${testId}-cell-${column.key}-${String(index)}`}>
+                {formatCell(column.kind, row[column.key] ?? null)}
+              </TableCell>
+            ))}
+          </TableRow>
+        ))}
+      </TableBody>
+      <TotalRow columns={table.columns} totals={table.totals} testId={testId} />
+    </Table>
+  </TableContainer>
+);

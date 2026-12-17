@@ -43,7 +43,7 @@ export interface ReportLoadState {
    * the dataset validated and assembled, `failed` when the walk stopped, and
    * `incomplete` when it finished but the validator refused it.
    */
-  phase: 'loading' | 'ready' | 'failed' | 'incomplete';
+  phase: 'loading' | 'ready' | 'failed' | 'incomplete' | 'cancelled';
   /** How far the walk came, while it is walking. */
   progress?: ReportProgress | null;
   /** What went wrong, in the reader's words. */
@@ -62,6 +62,7 @@ const WAITING_DEFAULTS: Readonly<Record<ReportLoadState['phase'], string>> = {
   loading: 'Loading the report data…',
   failed: 'The report data could not be loaded.',
   incomplete: 'The data did not check out, so there is nothing to download yet.',
+  cancelled: 'The report was cancelled.',
   ready: 'Data checked. Choose a format.',
 };
 
@@ -118,9 +119,15 @@ const ArtifactButton: React.FC<{
   );
 };
 
+/** How loudly a dataset that is not ready speaks. */
+function severityOf(phase: ReportLoadState['phase']): 'info' | 'error' | 'warning' {
+  if (phase === 'loading') return 'info';
+  return phase === 'cancelled' ? 'warning' : 'error';
+}
+
 /** The sentence beside a dataset that is not ready. */
 const WaitingStatus: React.FC<{ load: ReportLoadState }> = ({ load }) => (
-  <Alert severity={load.phase === 'loading' ? 'info' : 'error'} data-testid="report-waiting">
+  <Alert severity={severityOf(load.phase)} data-testid="report-waiting">
     <Typography variant="body2">{waitingMessage(load)}</Typography>
   </Alert>
 );
@@ -172,7 +179,7 @@ function walkStopAction(load: ReportLoadState, onCancel?: () => void): ControlAc
 
 /** Offer the same walk again after a page failed or the validator refused it. */
 function walkRetryAction(load: ReportLoadState, onRetry?: () => void): ControlAction[] {
-  const refused = load.phase === 'failed' || load.phase === 'incomplete';
+  const refused = load.phase !== 'loading' && load.phase !== 'ready';
   if (!refused || onRetry === undefined) return [];
   return [{ testId: 'report-retry', label: 'Load the report again', onClick: onRetry }];
 }

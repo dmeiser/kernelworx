@@ -63,6 +63,24 @@ function renderWorkspace(mocks: unknown[]) {
 }
 
 describe('UnitCampaignWorkspacePage', () => {
+  it("links the campaign's two reports from its Reports tab", async () => {
+    renderWorkspace([campaignMock(), rosterMock([membershipFixture()])]);
+
+    const user = userEvent.setup();
+    await user.click(await screen.findByTestId('tab-reports'));
+
+    // The reports are their own screens, addressed by the campaign they report on,
+    // so a report link can be handed to another admin of the same campaign.
+    expect(screen.getByTestId('report-link-inventory')).toHaveAttribute(
+      'href',
+      '/show-sell/units/UNIT#pack-3149/campaigns/UNITCAMP#pack-3149-fall/reports/inventory',
+    );
+    expect(screen.getByTestId('report-link-we-owe')).toHaveAttribute(
+      'href',
+      '/show-sell/units/UNIT#pack-3149/campaigns/UNITCAMP#pack-3149-fall/reports/we-owe',
+    );
+  });
+
   it('shows the campaign, its status, and that its catalog cannot change', async () => {
       renderWorkspace([campaignMock(), rosterMock([membershipFixture()])]);
 

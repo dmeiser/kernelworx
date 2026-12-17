@@ -446,6 +446,6 @@ export function reportPageFetcher<T>(read: ReportConnectionRead): ReportPageFetc
  * `context.signal` of its own is quietly ignored and the request runs to completion
  * after the operator cancelled it, finishing the walk the cancel meant to stop.
  */
-function abortContext(signal: AbortSignal | undefined): { fetchOptions: { signal: AbortSignal } } | undefined {
+export function abortContext(signal: AbortSignal | undefined): { fetchOptions: { signal: AbortSignal } } | undefined {
   return signal ? { fetchOptions: { signal } } : undefined;
 }

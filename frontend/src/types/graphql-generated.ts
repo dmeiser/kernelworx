@@ -6874,6 +6874,87 @@ export type GqlListUnitScoutCampaignOrdersQuery = {
   };
 };
 
+export type GqlAdminOrderLineFactFieldsFragment = {
+  __typename?: 'AdminOrderLineFact';
+  orderId: string;
+  campaignId: string;
+  profileId: string;
+  unitId?: string | null | undefined;
+  unitCampaignId?: string | null | undefined;
+  customerName: string;
+  customerPhone?: string | null | undefined;
+  productId: string;
+  productName: string;
+  lineItemId?: string | null | undefined;
+  quantity: number;
+  fulfilledQuantity: number;
+  pricePerUnitCents: number;
+  subtotalCents: number;
+  orderTotalCents: number;
+  paymentMethod: string;
+  orderDate: string;
+  fulfillmentVersion: number;
+  customerAddress?:
+    | {
+        __typename?: 'Address';
+        street?: string | null | undefined;
+        city?: string | null | undefined;
+        state?: string | null | undefined;
+        zipCode?: string | null | undefined;
+      }
+    | null
+    | undefined;
+};
+
+export type GqlListUnitCampaignOrderLinesQueryVariables = Exact<{
+  unitCampaignId: Scalars['ID']['input'];
+  campaignId?: InputMaybe<Scalars['ID']['input']>;
+  profileId?: InputMaybe<Scalars['ID']['input']>;
+  productId?: InputMaybe<Scalars['ID']['input']>;
+  fulfilled?: InputMaybe<Scalars['Boolean']['input']>;
+  dateRange?: InputMaybe<GqlDateRangeFilter>;
+  page?: InputMaybe<GqlPageInput>;
+}>;
+
+export type GqlListUnitCampaignOrderLinesQuery = {
+  __typename?: 'Query';
+  unitCampaignOrderLines: {
+    __typename?: 'AdminOrderLineFactConnection';
+    items: Array<{
+      __typename?: 'AdminOrderLineFact';
+      orderId: string;
+      campaignId: string;
+      profileId: string;
+      unitId?: string | null | undefined;
+      unitCampaignId?: string | null | undefined;
+      customerName: string;
+      customerPhone?: string | null | undefined;
+      productId: string;
+      productName: string;
+      lineItemId?: string | null | undefined;
+      quantity: number;
+      fulfilledQuantity: number;
+      pricePerUnitCents: number;
+      subtotalCents: number;
+      orderTotalCents: number;
+      paymentMethod: string;
+      orderDate: string;
+      fulfillmentVersion: number;
+      customerAddress?:
+        | {
+            __typename?: 'Address';
+            street?: string | null | undefined;
+            city?: string | null | undefined;
+            state?: string | null | undefined;
+            zipCode?: string | null | undefined;
+          }
+        | null
+        | undefined;
+    }>;
+    pageInfo: { __typename?: 'PageInfo'; endCursor?: string | null | undefined; hasNextPage: boolean };
+  };
+};
+
 export type GqlRecordInventoryReceiptMutationVariables = Exact<{
   input: GqlRecordInventoryReceiptInput;
 }>;
@@ -8212,6 +8293,61 @@ export type GqlListWeOweObligationsQuery = {
       closedAt?: string | null | undefined;
     }>;
     pageInfo: { __typename?: 'PageInfo'; endCursor?: string | null | undefined; hasNextPage: boolean };
+  };
+};
+
+export type GqlWeOweFulfillmentFieldsFragment = {
+  __typename?: 'WeOweFulfillment';
+  fulfillmentId: string;
+  weOweId: string;
+  quantity: number;
+  source: GqlWeOweFulfillmentSource;
+  inventoryMovementId?: string | null | undefined;
+  actorAccountId: string;
+  createdAt: string;
+};
+
+export type GqlGetWeOweObligationQueryVariables = Exact<{
+  weOweId: Scalars['ID']['input'];
+}>;
+
+export type GqlGetWeOweObligationQuery = {
+  __typename?: 'Query';
+  weOweObligation: {
+    __typename?: 'WeOweObligationDetail';
+    obligation: {
+      __typename?: 'WeOweObligation';
+      weOweId: string;
+      unitCampaignId: string;
+      showAndSellId: string;
+      saleId: string;
+      lineItemId: string;
+      buyerName: string;
+      productId: string;
+      productNameSnapshot: string;
+      originalQty: number;
+      fulfilledQty: number;
+      cancelledQty: number;
+      reservedQty: number;
+      remainingQty: number;
+      uncoveredQty: number;
+      valueCentsSnapshot: number;
+      status: GqlWeOweStatus;
+      closeReason?: GqlWeOweCloseReason | null | undefined;
+      version: number;
+      createdAt?: string | null | undefined;
+      closedAt?: string | null | undefined;
+    };
+    fulfillments: Array<{
+      __typename?: 'WeOweFulfillment';
+      fulfillmentId: string;
+      weOweId: string;
+      quantity: number;
+      source: GqlWeOweFulfillmentSource;
+      inventoryMovementId?: string | null | undefined;
+      actorAccountId: string;
+      createdAt: string;
+    }>;
   };
 };
 

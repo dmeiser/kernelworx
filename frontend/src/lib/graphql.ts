@@ -1564,6 +1564,75 @@ export const LIST_UNIT_SCOUT_CAMPAIGN_ORDERS = gql`
   }
 `;
 
+/**
+ * Every Order line one Unit Campaign holds, raw and paginated (§2.5.1, DATA-Q-01).
+ *
+ * The report reads this to the end and adds the totals itself: the server answers
+ * facts, never a per-seller or per-campaign summary, so a screen and its CSV cannot
+ * disagree by deriving the same figure twice. `unitCampaignId` is also the sale
+ * origin the rows are filtered to, which is why a Unit taking a shared Scout
+ * Campaign's Order elsewhere does not appear here.
+ */
+export const ADMIN_ORDER_LINE_FACT_FRAGMENT = gql`
+  fragment AdminOrderLineFactFields on AdminOrderLineFact {
+    orderId
+    campaignId
+    profileId
+    unitId
+    unitCampaignId
+    customerName
+    customerPhone
+    customerAddress {
+      street
+      city
+      state
+      zipCode
+    }
+    productId
+    productName
+    lineItemId
+    quantity
+    fulfilledQuantity
+    pricePerUnitCents
+    subtotalCents
+    orderTotalCents
+    paymentMethod
+    orderDate
+    fulfillmentVersion
+  }
+`;
+
+export const LIST_UNIT_CAMPAIGN_ORDER_LINES = gql`
+  ${ADMIN_ORDER_LINE_FACT_FRAGMENT}
+  query ListUnitCampaignOrderLines(
+    $unitCampaignId: ID!
+    $campaignId: ID
+    $profileId: ID
+    $productId: ID
+    $fulfilled: Boolean
+    $dateRange: DateRangeFilter
+    $page: PageInput
+  ) {
+    unitCampaignOrderLines(
+      unitCampaignId: $unitCampaignId
+      campaignId: $campaignId
+      profileId: $profileId
+      productId: $productId
+      fulfilled: $fulfilled
+      dateRange: $dateRange
+      page: $page
+    ) {
+      items {
+        ...AdminOrderLineFactFields
+      }
+      pageInfo {
+        endCursor
+        hasNextPage
+      }
+    }
+  }
+`;
+
 export const RECORD_INVENTORY_RECEIPT = gql`
   ${INVENTORY_POSITION_FRAGMENT}
   mutation RecordInventoryReceipt($input: RecordInventoryReceiptInput!) {
@@ -2275,6 +2344,42 @@ export const LIST_WE_OWE_OBLIGATIONS = gql`
       pageInfo {
         endCursor
         hasNextPage
+      }
+    }
+  }
+`;
+
+/**
+ * One We Owe obligation with its whole fulfillment history (§4.4.4).
+ *
+ * The We Owe report needs the split by stock source — what Unit stock covered and
+ * what the Council supplied externally (OWE-07) — and the obligation connection
+ * does not carry it. So the screen walks the obligations first, then reads each
+ * obligation's detail for its history: more round trips, and no bulk surface that
+ * could answer another Unit's obligations.
+ */
+export const WE_OWE_FULFILLMENT_FRAGMENT = gql`
+  fragment WeOweFulfillmentFields on WeOweFulfillment {
+    fulfillmentId
+    weOweId
+    quantity
+    source
+    inventoryMovementId
+    actorAccountId
+    createdAt
+  }
+`;
+
+export const GET_WE_OWE_OBLIGATION = gql`
+  ${WE_OWE_OBLIGATION_FRAGMENT}
+  ${WE_OWE_FULFILLMENT_FRAGMENT}
+  query GetWeOweObligation($weOweId: ID!) {
+    weOweObligation(weOweId: $weOweId) {
+      obligation {
+        ...WeOweObligationFields
+      }
+      fulfillments {
+        ...WeOweFulfillmentFields
       }
     }
   }
