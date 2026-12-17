@@ -82,21 +82,34 @@ const ScoutScopeGate: React.FC<{ unitCampaignId: string | null; profileId: strin
     variables: { limit: SCOUT_IDENTITY_PAGE_SIZE },
   });
   const shares = useQuery<GqlListMySharesQuery>(LIST_MY_SHARES);
-  const discovery = useScoutScopes(client, profiles, shares);
-  // The scope list is a read like any other, and the report is counted over it. Asking
-  // for it again is part of loading the report again: a caveat about a half-read list is
-  // the one thing the reader can act on to make the report wider.
-  const retryScopes = useCallback(
-    () => {
-      void profiles.refetch().catch(() => undefined);
-      void shares.refetch().catch(() => undefined);
-    },
-    [profiles, shares],
-  );
+  const [awaitingPair, setAwaitingPair] = useState(false);
+  const discovery = useScoutScopes(client, profiles, shares, awaitingPair);
+  // Asking for the scope list again is a request, not a walk: the walk follows the answer.
+  // Reloading the report here as well would walk the very list this retry exists to widen,
+  // and throw that walk away when the wider answer lands. A failed refetch is already said
+  // out loud by the query's own error state, which is what discovery reads.
+  const retryScopes = () => {
+    setAwaitingPair(true);
+    void Promise.all([profiles.refetch().catch(() => undefined), shares.refetch().catch(() => undefined)]).then(
+      () => setAwaitingPair(false),
+    );
+  };
 
-  if (profiles.loading || shares.loading || discovery === null) return <ScopeLoading />;
+  // The first load waits for both identity reads. A retry does not blank the screen: the
+  // scopes are being re-read, and the report the reader was working in is still the report
+  // of the picture discovery already answered with.
+  if (discovery === null) return <ScopeLoading />;
   if ('failure' in discovery)
-    return <ErrorAlert message={`The scopes this account can report on could not be read. ${discovery.failure}`} />;
+    return (
+      <Stack spacing={2}>
+        <ErrorAlert
+          message={`The scopes this account can report on could not be read. ${discovery.failure}`}
+        />
+        <Button onClick={retryScopes} sx={{ alignSelf: 'flex-start', minHeight: 44 }} data-testid="scout-scopes-retry">
+          Read the Scout scopes again
+        </Button>
+      </Stack>
+    );
   return (
     <ScopeDecision
       scopes={discovery.scopes}
@@ -120,10 +133,16 @@ function useScoutScopes(
   client: ReturnType<typeof useApolloClient>,
   profiles: { data?: GqlListMyProfilesQuery; loading: boolean; error?: Error },
   shares: { data?: GqlListMySharesQuery; loading: boolean; error?: Error },
+  awaitingPair: boolean,
 ): Discovery | null {
   const [discovery, setDiscovery] = useState<Discovery | null>(null);
   useEffect(() => {
     if (profiles.loading || shares.loading) return undefined;
+    // A retry asks for both identity reads. Apollo reports each half's answer on its own,
+    // so one half landing before the other would answer discovery with a half-updated pair:
+    // the report would walk over the old picture and then walk again over the new one.
+    // Waiting for the pair means discovery answers once, with both halves from the retry.
+    if (awaitingPair) return undefined;
     // Neither identity read answered: nothing is known about who this account is, and
     // that is a failure, not an empty scope list. One read answering is not: its scopes
     // are reportable, and what the other one cost is carried forward as a caveat.
@@ -159,7 +178,7 @@ function useScoutScopes(
       cancelled = true;
       controller.abort();
     };
-  }, [client, profiles.data, profiles.loading, profiles.error, shares.data, shares.loading, shares.error]);
+  }, [client, profiles.data, profiles.loading, profiles.error, shares.data, shares.loading, shares.error, awaitingPair]);
   return discovery;
 }
 
@@ -253,11 +272,19 @@ const ScopeDecision: React.FC<{
   }
   const subjects = subjectsOf(scopes);
   if (profileId !== null && !subjects.includes(profileId))
-    return <UnknownSubject profileId={profileId} scopes={scopes} partialFailure={partialFailure} />;
+    return (
+      <UnknownSubject profileId={profileId} scopes={scopes} partialFailure={partialFailure} onRetry={retryScopes} />
+    );
   const subject = chosenSubject(scopes, profileId);
   if (subject === null)
     return (
-      <ScoutPicker scopes={scopes} subjects={subjects} unitCampaignId={unitCampaignId} partialFailure={partialFailure} />
+      <ScoutPicker
+        scopes={scopes}
+        subjects={subjects}
+        unitCampaignId={unitCampaignId}
+        partialFailure={partialFailure}
+        onRetry={retryScopes}
+      />
     );
   return (
     <ScoutReportBody
@@ -281,7 +308,8 @@ const UnknownSubject: React.FC<{
   profileId: string | null;
   scopes: readonly ScoutScope[];
   partialFailure: string | null;
-}> = ({ profileId, scopes, partialFailure }) => (
+  onRetry: () => void;
+}> = ({ profileId, scopes, partialFailure, onRetry }) => (
   <Stack spacing={2}>
     {/* The reason first, in prose: "I cannot report on that Scout, and here is why" is a
         sentence the reader can act on, where a lone Alert icon is not. */}
@@ -293,7 +321,7 @@ const UnknownSubject: React.FC<{
       {heldScopesOf(scopes)}
       {'. Change the Scout in the link, or open the report from a page that already names one.'}
     </Typography>
-    <ScopePartialAlert failure={partialFailure} />
+    <ScopePartialAlert failure={partialFailure} onRetry={onRetry} />
   </Stack>
 );
 
@@ -314,9 +342,10 @@ const ScoutPicker: React.FC<{
   subjects: readonly string[];
   unitCampaignId: string | null;
   partialFailure: string | null;
-}> = ({ scopes, subjects, unitCampaignId, partialFailure }) => (
+  onRetry: () => void;
+}> = ({ scopes, subjects, unitCampaignId, partialFailure, onRetry }) => (
   <Stack spacing={2} data-testid="scout-report-picker" sx={{ maxWidth: 620 }}>
-    <ScopePartialAlert failure={partialFailure} />
+    <ScopePartialAlert failure={partialFailure} onRetry={onRetry} />
     {/* The picker is this screen's only heading when it shows: the report chrome, which
         carries the page's level-one heading, is not on screen. Level one keeps the
         document's heading order whole; the size stays the one this screen has. */}
@@ -361,9 +390,24 @@ function labelOf(scopes: readonly ScoutScope[], profileId: string): string {
  * rest. A warning rather than a refusal, because a Scout whose own profile came through
  * is entitled to their report — and a refusal would be its own kind of wrong answer.
  */
-const ScopePartialAlert: React.FC<{ failure: string | null }> = ({ failure }) =>
+/**
+ * The caveat that a scope read did not answer, beside the one action that widens it.
+ *
+ * The action travels with the sentence: on the picker and on the refusal there is no
+ * report control to press, and a warning the reader cannot act on is a dead end.
+ */
+const ScopePartialAlert: React.FC<{ failure: string | null; onRetry: () => void }> = ({ failure, onRetry }) =>
   failure === null ? null : (
-    <Alert severity="warning" sx={{ mb: 2 }} data-testid="scout-scopes-partial">
+    <Alert
+      severity="warning"
+      sx={{ mb: 2 }}
+      data-testid="scout-scopes-partial"
+      action={
+        <Button size="small" color="inherit" onClick={onRetry} data-testid="scout-scopes-retry">
+          Read again
+        </Button>
+      }
+    >
       {`${failure} This report covers the Scout campaigns that did answer, and may not cover every one this account can report on.`}
     </Alert>
   );
@@ -424,19 +468,23 @@ const ScoutReportBody: React.FC<{
     assemble,
   });
 
-  // The walk and the scope list are separate reads, and the report is only as wide as the
-  // list. If the list comes back wider or complete, `walkKey` changes and the walk starts
-  // again over the new picture — which is the point: a walk begun across a half-read scope
-  // set cannot stand once the set is known.
+  // What a retry asks depends on what is in question. With no caveat, the report reads
+  // themselves are what the reader wants again. With one, it is the scope list: the answer
+  // re-keys the walk when the list comes back wider or complete, and the walk starts over
+  // on that answer. Walking the old list as well would read a whole report the answer then
+  // discards, and a list that answers the same says so in the caveat it keeps.
   const retryReport = () => {
+    if (partialFailure === null) {
+      screen.reload();
+      return;
+    }
     retryScopes();
-    screen.reload();
   };
 
   const report = screen.state.report;
   return (
     <>
-      <ScopePartialAlert failure={partialFailure} />
+      <ScopePartialAlert failure={partialFailure} onRetry={retryScopes} />
       <ReportScreenView<ScoutReportResult>
         title="Scout report"
         subtitle={`One Scout: ${profileId} — ${unitCampaignId === null ? 'every Scout Campaign this account can report on' : unitCampaignId}`}

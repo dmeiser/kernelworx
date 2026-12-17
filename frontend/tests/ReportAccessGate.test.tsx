@@ -133,6 +133,46 @@ describe('ReportAccessGate', () => {
     expect(screen.queryByTestId('gate-child')).toBeNull();
   });
 
+  it('keeps refusing a campaign that answered it is not there, while a later read is open', async () => {
+    // `data: undefined` and `data.unitCampaign: null` are different answers, and the gate
+    // may stand on what it held only for the first of them: a read that answered "no such
+    // campaign" refused this caller, and a background read coming back with that cached
+    // answer beside a loading flag must not resurrect the campaign from before it.
+    const client = new ApolloClient({
+      link: new MockLink([
+        read(campaignData()),
+        read({ unitCampaign: null }),
+        // And then the wire blips over that cached refusal: the gate holds nothing but a
+        // "not there" answer, so a held campaign must not return on the strength of the
+        // read that was held before it.      
+      ] as never),
+      cache: new InMemoryCache(),
+      defaultOptions: apolloClient.defaultOptions,
+    });
+    render(
+      <ApolloProvider client={client}>
+        <ReportAccessGate unitCampaignId={CAMPAIGN_ID} unitId={UNIT_ID}>
+          {(campaign) => <div data-testid="gate-child">Report on {campaign.campaignName}</div>}
+        </ReportAccessGate>
+      </ApolloProvider>,
+    );
+
+    expect(await screen.findByTestId('gate-child')).toHaveTextContent('Report on');
+    await act(async () => {
+      await client.reFetchObservableQueries(true);
+    });
+
+    // The held campaign does not come back because a later read failed: the read that
+    // failed sits beside a cached "not there", and that answer is the gate's own.
+    expect(screen.queryByTestId('gate-child')).toBeNull();
+    expect(await screen.findByText(REFUSAL)).toBeInTheDocument();
+    await act(async () => {
+      await client.reFetchObservableQueries(true);
+    });
+    await waitFor(() => expect(screen.getByText(REFUSAL)).toBeInTheDocument());
+    expect(screen.queryByTestId('gate-child')).toBeNull();
+  }, 60000);
+
   it('treats a route that names no Unit as naming nothing, not as a different Unit', async () => {
     // `useParams` answers `''` for a parameter the route does not carry. Comparing that
     // with the campaign's own Unit would refuse every campaign on the Unit-less routes

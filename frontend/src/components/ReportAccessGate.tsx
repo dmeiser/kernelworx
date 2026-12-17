@@ -89,10 +89,11 @@ function gateOf(
   campaign: GqlUnitCampaignAdmin | null,
   loading: boolean,
   error: Error | undefined,
+  refusalStands: boolean,
   unitId?: string,
 ): Gate {
-  if (isWaiting(loading, campaign)) return { kind: 'waiting' };
-  if (error !== undefined) return failureGateOf(error, campaign, unitId);
+  if (isWaiting(loading, campaign, refusalStands)) return { kind: 'waiting' };
+  if (error !== undefined) return failureGateOf(error, campaign, refusalStands, unitId);
   if (campaign === null) return { kind: 'refused' };
   return namesAnotherUnit(campaign, unitId) ? { kind: 'mismatch' } : { kind: 'ready', campaign };
 }
@@ -103,8 +104,8 @@ function gateOf(
  * gate already has, and unmounting the report then would drop the reader's filters and
  * any walk in flight.
  */
-function isWaiting(loading: boolean, campaign: GqlUnitCampaignAdmin | null): boolean {
-  return loading && campaign === null;
+function isWaiting(loading: boolean, campaign: GqlUnitCampaignAdmin | null, refusalStands: boolean): boolean {
+  return loading && campaign === null && !refusalStands;
 }
 
 /**
@@ -120,8 +121,14 @@ function isWaiting(loading: boolean, campaign: GqlUnitCampaignAdmin | null): boo
  * the scope the reader asked for is a consistent one, and a report of campaign A printed
  * with Unit B's lead figure is the failure `SCOPE_MISMATCH` exists to stop.
  */
-function failureGateOf(error: Error, campaign: GqlUnitCampaignAdmin | null, unitId: string | undefined): Gate {
-  if (isGuardRefusal(error)) return { kind: 'refused' };
+function failureGateOf(
+  error: Error,
+  campaign: GqlUnitCampaignAdmin | null,
+  refusalStands: boolean,
+  unitId: string | undefined,
+): Gate {
+  // A refusal the read already gave is not undone by the read that failed after it.
+  if (isGuardRefusal(error) || refusalStands) return { kind: 'refused' };
   if (campaign === null) return { kind: 'failed', message: failureMessageOf(error) };
   return namesAnotherUnit(campaign, unitId) ? { kind: 'mismatch' } : { kind: 'ready', campaign };
 }
@@ -167,9 +174,14 @@ export const ReportAccessGate: React.FC<{
   // revalidation); `data.unitCampaign: null` is that read answering "no such campaign",
   // which stays a refusal whatever was held before it.
   const answered = query.data === undefined ? undefined : query.data.unitCampaign;
-  const held = useHeldCampaign(answered);
-  const campaign = answered ?? (query.loading || query.error !== undefined ? heldFor(held, unitCampaignId) : null);
-  const gate = gateOf(campaign, query.loading, query.error, unitId);
+  const held = useHeldAnswer(answered, unitCampaignId);
+  // `undefined` and `null` are different answers, and `??` cannot tell them apart: a read
+  // that has not answered may stand on what this gate already saw, but a read that answered
+  // "no such campaign" may not — whatever later reads are loading or failing around it. The
+  // held record keeps that answer, so the refusal outlives the blip that followed it.
+  const refusalStands = answered === null || heldRefusal(held, unitCampaignId);
+  const campaign = answeredCampaignOf(answered, held, unitCampaignId, query.loading, query.error !== undefined);
+  const gate = gateOf(campaign, query.loading, query.error, refusalStands, unitId);
   return (
     <GateView gate={gate} onRetry={() => void query.refetch()}>
       {children}
@@ -177,10 +189,34 @@ export const ReportAccessGate: React.FC<{
   );
 };
 
-/** The held campaign, and only when it is the campaign this route is asking about. */
-function heldFor(held: GqlUnitCampaignAdmin | null, unitCampaignId: string): GqlUnitCampaignAdmin | null {
-  return held !== null && held.unitCampaignId === unitCampaignId ? held : null;
+/**
+ * What the gate renders with: the read's own answer, or the answer it held for this route
+ * when the read has none. A read that failed or is still open keeps the held answer; a read
+ * that answered, campaign or refusal, is answered on its own terms.
+ */
+function answeredCampaignOf(
+  answered: GqlUnitCampaignAdmin | null | undefined,
+  held: HeldAnswer | null,
+  unitCampaignId: string,
+  loading: boolean,
+  failed: boolean,
+): GqlUnitCampaignAdmin | null {
+  if (answered !== undefined) return answered;
+  return loading || failed ? heldCampaign(held, unitCampaignId) : null;
 }
+
+/** The campaign the held answer named, and only for the route that answer belongs to. */
+function heldCampaign(held: HeldAnswer | null, unitCampaignId: string): GqlUnitCampaignAdmin | null {
+  return held !== null && held.unitCampaignId === unitCampaignId ? held.campaign : null;
+}
+
+/** True when the held answer for this route was a refusal rather than a campaign. */
+function heldRefusal(held: HeldAnswer | null, unitCampaignId: string): boolean {
+  return held !== null && held.unitCampaignId === unitCampaignId && held.campaign === null;
+}
+
+/** The last answer this route's read gave: a campaign, or the refusal. */
+type HeldAnswer = { unitCampaignId: string; campaign: GqlUnitCampaignAdmin | null };
 
 /**
  * The campaign this gate last saw.
@@ -196,10 +232,16 @@ function heldFor(held: GqlUnitCampaignAdmin | null, unitCampaignId: string): Gql
  * from the campaign guard still replaces the report: that is a grant withdrawn, not the
  * network blipping.
  */
-function useHeldCampaign(campaign: GqlUnitCampaignAdmin | null | undefined): GqlUnitCampaignAdmin | null {
-  const [held, setHeld] = useState<GqlUnitCampaignAdmin | null>(null);
+function useHeldAnswer(
+  answered: GqlUnitCampaignAdmin | null | undefined,
+  unitCampaignId: string,
+): HeldAnswer | null {
+  const [held, setHeld] = useState<HeldAnswer | null>(null);
   useEffect(() => {
-    if (campaign != null) setHeld(campaign);
-  }, [campaign]);
+    // `undefined` is not an answer — it is the read losing its answer to a failed
+    // revalidation — so it neither replaces nor clears what this route last answered.
+    if (answered === undefined) return;
+    setHeld({ unitCampaignId, campaign: answered });
+  }, [answered, unitCampaignId]);
   return held;
 }
