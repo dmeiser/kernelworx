@@ -14,7 +14,7 @@
  * new participation, and touches no balance, obligation, or history.
  */
 
-import React, { useCallback, useState } from 'react';
+import React, {useCallback, useState} from 'react';
 import { useMutation, useQuery } from '@apollo/client/react';
 import { useNavigate } from 'react-router-dom';
 import {
@@ -61,6 +61,7 @@ function toIsActiveFilter(filter: ActiveFilter): boolean | undefined {
   if (filter === 'all') return undefined;
   return filter === 'active';
 }
+
 
 function readCreatedCampaign(result: unknown): GqlUnitCampaignAdmin | null {
   const created = (result as { data?: { createUnitCampaign?: GqlUnitCampaignAdmin } } | undefined)?.data
@@ -116,12 +117,7 @@ export const UnitCampaignsPanel: React.FC<UnitCampaignsPanelProps> = ({ unit }) 
         <CreatedCampaignNote campaign={createdCampaign} onDismiss={() => setCreatedCampaign(null)} />
 
         <Stack direction="row" spacing={2} alignItems="center" sx={{ mb: 2 }}>
-          <Button
-            variant="contained"
-            startIcon={<AddIcon />}
-            onClick={() => setCreateOpen(true)}
-            data-testid="create-campaign"
-          >
+          <Button variant="contained" startIcon={<AddIcon />} onClick={() => setCreateOpen(true)} data-testid="create-campaign">
             Create campaign
           </Button>
           <TextField
@@ -140,12 +136,7 @@ export const UnitCampaignsPanel: React.FC<UnitCampaignsPanelProps> = ({ unit }) 
 
         <CampaignTable rows={rows} onAskToggle={setPendingToggle} />
         <ConnectionRestNotice loading={completeCampaigns.loadingRest} failed={completeCampaigns.failedRest} />
-        <CreateCampaignDialog
-          unit={unit}
-          open={createOpen}
-          onClose={() => setCreateOpen(false)}
-          onCreated={handleCreated}
-        />
+        <CreateCampaignDialog unit={unit} open={createOpen} onClose={() => setCreateOpen(false)} onCreated={handleCreated} />
         <ToggleConfirm
           pending={pendingToggle}
           onCancel={() => setPendingToggle(null)}
@@ -168,27 +159,24 @@ export const UnitCampaignsPanel: React.FC<UnitCampaignsPanelProps> = ({ unit }) 
  */
 function useCampaignToggle() {
   const [updateCampaign] = useMutation(UPDATE_UNIT_CAMPAIGN);
-  return useCallback(
-    async (pending: PendingToggle): Promise<string | null> => {
-      const { campaign, idempotencyKey } = pending;
-      try {
-        await updateCampaign({
-          variables: {
-            input: {
-              unitCampaignId: campaign.unitCampaignId,
-              isActive: !campaign.isActive,
-              version: { expectedVersion: campaign.version },
-              idempotency: { idempotencyKey },
-            },
+  return useCallback(async (pending: PendingToggle): Promise<string | null> => {
+    const { campaign, idempotencyKey } = pending;
+    try {
+      await updateCampaign({
+        variables: {
+          input: {
+            unitCampaignId: campaign.unitCampaignId,
+            isActive: !campaign.isActive,
+            version: { expectedVersion: campaign.version },
+            idempotency: { idempotencyKey },
           },
-        });
-        return null;
-      } catch (mutationError) {
-        return (mutationError as Error).message || 'Could not change this campaign.';
-      }
-    },
-    [updateCampaign],
-  );
+        },
+      });
+      return null;
+    } catch (mutationError) {
+      return (mutationError as Error).message || 'Could not change this campaign.';
+    }
+  }, [updateCampaign]);
 }
 
 const ToggleConfirm: React.FC<{
@@ -311,9 +299,7 @@ const CampaignRow: React.FC<{ campaign: GqlUnitCampaignAdmin; onAskToggle: (pend
         <Stack direction="row" spacing={1} justifyContent="flex-end">
           <Button
             size="small"
-            onClick={() =>
-              void navigate(`${SHOW_SELL_BASE}/units/${campaign.unitId}/campaigns/${campaign.unitCampaignId}`)
-            }
+            onClick={() => void navigate(`${SHOW_SELL_BASE}/units/${campaign.unitId}/campaigns/${campaign.unitCampaignId}`)}
             data-testid={`roster-${campaign.unitCampaignId}`}
           >
             Roster
@@ -338,9 +324,7 @@ const JoinCodeCell: React.FC<{ campaign: GqlUnitCampaignAdmin; revealed: boolean
   onToggle,
 }) => (
   <Stack direction="row" spacing={1} alignItems="center">
-    <span data-testid={`join-code-${campaign.unitCampaignId}`}>
-      {revealed ? campaign.joinCode : '••••••••••••••••'}
-    </span>
+    <span data-testid={`join-code-${campaign.unitCampaignId}`}>{revealed ? campaign.joinCode : '••••••••••••••••'}</span>
     <IconButton
       size="small"
       aria-label={revealed ? 'Hide join code' : 'Show join code'}
@@ -450,8 +434,8 @@ const CreateCampaignDialog: React.FC<{
           label="Catalog"
         />
         <Typography variant="body2" color="text.secondary" data-testid="catalog-immutability-note">
-          The catalog is fixed once the campaign exists. Selling from a different catalog means creating a new campaign
-          — inventory, orders, and event products all point at the one chosen here.
+          The catalog is fixed once the campaign exists. Selling from a different catalog means creating a new campaign —
+          inventory, orders, and event products all point at the one chosen here.
         </Typography>
       </Stack>
     </FormDialog>
@@ -463,3 +447,4 @@ function missingCreateField(name: string, catalogId: string): string | null {
   if (!catalogId) return 'Choose the catalog this campaign sells from.';
   return null;
 }
+

@@ -34,14 +34,7 @@ function headerBase(): Omit<ReportHeader, 'report' | 'scope'> {
   return { generatedAt: AS_OF, filters: [], sourceVersions: {} };
 }
 
-function line(
-  orderId: string,
-  lineItemId: string | null,
-  campaignId: string,
-  unitCampaignId: string | null,
-  subtotalCents: number,
-  orderDate: string,
-): ScoutOrderLineFact {
+function line(orderId: string, lineItemId: string | null, campaignId: string, unitCampaignId: string | null, subtotalCents: number, orderDate: string): ScoutOrderLineFact {
   return {
     orderId,
     lineItemId,
@@ -58,75 +51,23 @@ function line(
   };
 }
 
-function credit(
-  showAndSellId: string,
-  campaignId: string,
-  unitCampaignId: string,
-  amountCents: number,
-  creditState: string,
-  eventVersion: number,
-  profileId = SUBJECT,
-): ScoutCreditFact {
-  return {
-    showAndSellId,
-    campaignId,
-    profileId,
-    unitCampaignId,
-    amountCents,
-    actualMinutes: 90,
-    creditState,
-    eventVersion,
-    updatedAt: '2026-11-20T00:00:00Z',
-  };
+function credit(showAndSellId: string, campaignId: string, unitCampaignId: string, amountCents: number, creditState: string, eventVersion: number, profileId = SUBJECT): ScoutCreditFact {
+  return { showAndSellId, campaignId, profileId, unitCampaignId, amountCents, actualMinutes: 90, creditState, eventVersion, updatedAt: '2026-11-20T00:00:00Z' };
 }
 
-function pending(
-  showAndSellId: string,
-  campaignId: string,
-  unitCampaignId: string,
-  pendingAmountCents: number,
-  eventVersion: number,
-  computedAt: string,
-  profileId = SUBJECT,
-): ScoutPendingFact {
+function pending(showAndSellId: string, campaignId: string, unitCampaignId: string, pendingAmountCents: number, eventVersion: number, computedAt: string, profileId = SUBJECT): ScoutPendingFact {
   return { showAndSellId, campaignId, profileId, unitCampaignId, pendingAmountCents, eventVersion, computedAt };
 }
 
-function custody(
-  productId: string,
-  campaignId: string,
-  unitCampaignId: string,
-  withScoutQty: number,
-  profileId = SUBJECT,
-): ScoutCustodyFact {
+function custody(productId: string, campaignId: string, unitCampaignId: string, withScoutQty: number, profileId = SUBJECT): ScoutCustodyFact {
   return { productId, productName: 'Caramel popcorn', campaignId, profileId, unitCampaignId, withScoutQty, version: 3 };
 }
 
-function rosterFact(
-  unitCampaignId: string,
-  campaignId: string,
-  scoutName: string,
-  joinedAt: string,
-  removedAt: string | null = null,
-): RosterFact {
-  return {
-    unitCampaignId,
-    campaignId,
-    profileId: SUBJECT,
-    scoutName,
-    campaignName: `Troop ${campaignId.slice(-1)}`,
-    status: removedAt === null ? 'ACTIVE' : 'REMOVED',
-    joinedAt,
-    removedAt,
-  };
+function rosterFact(unitCampaignId: string, campaignId: string, scoutName: string, joinedAt: string, removedAt: string | null = null): RosterFact {
+  return { unitCampaignId, campaignId, profileId: SUBJECT, scoutName, campaignName: `Troop ${campaignId.slice(-1)}`, status: removedAt === null ? 'ACTIVE' : 'REMOVED', joinedAt, removedAt };
 }
 
-function grant(
-  campaignId: string,
-  access: ScoutScopeGrant['access'],
-  unitCampaignId: string | null = null,
-  revokedAt: string | null = null,
-): ScoutScopeGrant {
+function grant(campaignId: string, access: ScoutScopeGrant['access'], unitCampaignId: string | null = null, revokedAt: string | null = null): ScoutScopeGrant {
   return { campaignId, profileId: SUBJECT, unitCampaignId, access, revokedAt };
 }
 
@@ -201,25 +142,15 @@ describe('scoped and all-scope Scout assembly (§7.2.6)', () => {
   });
 
   it('answers a Unit Admin grant only for the scope it names, and refuses one that names none', () => {
-    const narrowed = () =>
-      assemble({
-        grants: [grant('camp-a', 'UNIT_ADMIN', 'uc-1')],
-        orderLines: [line('order-9', 'li-9', 'camp-a', 'uc-2', 4000, '2026-11-01T10:00:00Z')],
-      });
+    const narrowed = () => assemble({ grants: [grant('camp-a', 'UNIT_ADMIN', 'uc-1')], orderLines: [line('order-9', 'li-9', 'camp-a', 'uc-2', 4000, '2026-11-01T10:00:00Z')] });
     expect(narrowed).toThrow(ScoutAccessError);
     expect(narrowed).toThrow(/not covered by a live grant/);
-    expect(() => assemble({ grants: [grant('camp-a', 'UNIT_ADMIN')], orderLines: [] })).toThrow(
-      /names no Unit Campaign/,
-    );
-    expect(() =>
-      assemble({ grants: [grant('camp-a', 'UNIT_ADMIN', 'uc-1')], scopes: [{ campaignId: 'camp-a' }], orderLines: [] }),
-    ).toThrow(/holds no live grant covering camp-a:unattributed/);
+    expect(() => assemble({ grants: [grant('camp-a', 'UNIT_ADMIN')], orderLines: [] })).toThrow(/names no Unit Campaign/);
+    expect(() => assemble({ grants: [grant('camp-a', 'UNIT_ADMIN', 'uc-1')], scopes: [{ campaignId: 'camp-a' }], orderLines: [] })).toThrow(/holds no live grant covering camp-a:unattributed/);
   });
 
   it('refuses a scope the caller holds no grant for, and a row outside the scopes asked under', () => {
-    expect(() =>
-      assemble({ grants: [grant('camp-a', 'OWNER')], scopes: [{ campaignId: 'camp-b' }], orderLines: [] }),
-    ).toThrow(/camp-b:unattributed/);
+    expect(() => assemble({ grants: [grant('camp-a', 'OWNER')], scopes: [{ campaignId: 'camp-b' }], orderLines: [] })).toThrow(/camp-b:unattributed/);
     expect(() => assemble({ scopes: [], orderLines: [] })).toThrow(/asked under named scopes or under all scopes/);
     expect(() =>
       assemble({
@@ -233,23 +164,15 @@ describe('scoped and all-scope Scout assembly (§7.2.6)', () => {
   it('revoked access authorizes nothing, and a revocation after the report instant does not end it', () => {
     const revoked = [grant('camp-a', 'READ', null, '2026-11-01T00:00:00Z')];
     const orderLines = [line('order-1', 'li-1', 'camp-a', 'uc-1', 5000, '2026-11-05T10:00:00Z')];
-    expect(() => assemble({ grants: revoked, orderLines })).toThrow(
-      /not covered by a live grant for Scout sc-avery at camp-a:uc-1/,
-    );
+    expect(() => assemble({ grants: revoked, orderLines })).toThrow(/not covered by a live grant for Scout sc-avery at camp-a:uc-1/);
     const later = [grant('camp-a', 'READ', null, '2027-01-01T00:00:00Z')];
-    expect(assemble({ grants: later, orderLines }).scouts.rows.map(money)).toEqual([
-      ['camp-a', 'uc-1', 5000, 0, 0, 5000],
-    ]);
+    expect(assemble({ grants: later, orderLines }).scouts.rows.map(money)).toEqual([['camp-a', 'uc-1', 5000, 0, 0, 5000]]);
   });
 
   it('refuses another Scout rows rather than reporting them beside the subject', () => {
     const foreign = line('order-4', 'li-4', 'camp-a', 'uc-1', 7000, '2026-11-01T10:00:00Z');
-    expect(() => assemble({ orderLines: [{ ...foreign, profileId: 'sc-blake' }] })).toThrow(
-      /never carries another Scout's rows/,
-    );
-    expect(() => assemble({ creditRows: [credit('ev-1', 'camp-a', 'uc-1', 900, 'APPROVED', 1, 'sc-blake')] })).toThrow(
-      /Credit row ev-1 belongs to Scout sc-blake/,
-    );
+    expect(() => assemble({ orderLines: [{ ...foreign, profileId: 'sc-blake' }] })).toThrow(/never carries another Scout's rows/);
+    expect(() => assemble({ creditRows: [credit('ev-1', 'camp-a', 'uc-1', 900, 'APPROVED', 1, 'sc-blake')] })).toThrow(/Credit row ev-1 belongs to Scout sc-blake/);
   });
 });
 
@@ -268,12 +191,7 @@ describe('deduplication by stable identity (§7.2.6)', () => {
   });
 
   it('counts a line with no captured origin as its own answer, never a Unit Campaign total', () => {
-    const result = assemble({
-      orderLines: [
-        line('order-7', null, 'camp-a', null, 1500, '2026-11-01T10:00:00Z'),
-        line('order-8', 'li-8', 'camp-a', 'uc-1', 2000, '2026-11-02T10:00:00Z'),
-      ],
-    });
+    const result = assemble({ orderLines: [line('order-7', null, 'camp-a', null, 1500, '2026-11-01T10:00:00Z'), line('order-8', 'li-8', 'camp-a', 'uc-1', 2000, '2026-11-02T10:00:00Z')] });
     expect(result.notes.unattributedOrderLines).toBe(1);
     expect(result.notes.unidentifiedOrderLines).toBe(1);
     expect(result.scouts.rows.map(money)).toEqual([
@@ -284,27 +202,16 @@ describe('deduplication by stable identity (§7.2.6)', () => {
 
   it('folds a re-read of one pending picture while keeping two versions of one event apart', () => {
     const first = pending('ev-1', 'camp-a', 'uc-1', 1200, 1, '2026-11-10T00:00:00Z');
-    const credits = [
-      credit('ev-1', 'camp-a', 'uc-1', 1200, 'SUSPENDED', 1),
-      credit('ev-1', 'camp-a', 'uc-1', 1500, 'APPROVED', 2),
-    ];
+    const credits = [credit('ev-1', 'camp-a', 'uc-1', 1200, 'SUSPENDED', 1), credit('ev-1', 'camp-a', 'uc-1', 1500, 'APPROVED', 2)];
     expect(scoutCreditKey(credits[0]!)).not.toBe(scoutCreditKey(credits[1]!));
-    const result = assemble({
-      orderLines: [line('order-1', 'li-1', 'camp-a', 'uc-1', 5000, '2026-11-01T10:00:00Z')],
-      creditRows: [credits[0]!, { ...credits[0]! }, credits[1]!],
-      pendingAllocations: [first, { ...first, computedAt: '2026-11-11T00:00:00Z' }],
-    });
+    const result = assemble({ orderLines: [line('order-1', 'li-1', 'camp-a', 'uc-1', 5000, '2026-11-01T10:00:00Z')], creditRows: [credits[0]!, { ...credits[0]! }, credits[1]!], pendingAllocations: [first, { ...first, computedAt: '2026-11-11T00:00:00Z' }] });
     expect(result.notes.duplicateCreditRows).toBe(1);
     expect(result.notes.duplicatePendingRows).toBe(1);
     expect(result.credit.rows.map((row) => [row.eventVersion, row.creditState, row.amountCents])).toEqual([
       [1, 'SUSPENDED', 1200],
       [2, 'APPROVED', 1500],
     ]);
-    expect(result.scouts.rows[0]).toMatchObject({
-      approvedAllocationCents: 1500,
-      suspendedAllocationCents: 1200,
-      totalApprovedSalesCents: 6500,
-    });
+    expect(result.scouts.rows[0]).toMatchObject({ approvedAllocationCents: 1500, suspendedAllocationCents: 1200, totalApprovedSalesCents: 6500 });
   });
 });
 
@@ -312,15 +219,7 @@ describe('a report asked with nothing in it (§7.2.6)', () => {
   it('refuses to guess a scope when neither named scopes nor all scopes were given', () => {
     expect(() =>
       assembleScoutReport(
-        {
-          profileId: SUBJECT,
-          grants: [grant('camp-a', 'OWNER')],
-          orderLines: [],
-          creditRows: [],
-          pendingAllocations: [],
-          custody: [],
-          roster: [],
-        },
+        { profileId: SUBJECT, grants: [grant('camp-a', 'OWNER')], orderLines: [], creditRows: [], pendingAllocations: [], custody: [], roster: [] },
         headerBase(),
       ),
     ).toThrow(/asked under named scopes or under all scopes/);
@@ -342,25 +241,8 @@ describe('a report asked with nothing in it (§7.2.6)', () => {
 
   it('refuses a header that carries an administrative finalization identity', () => {
     // The type already forbids the field; the guard is for a caller that arrives with it anyway.
-    const tainted = { ...headerBase(), finalizationId: 'fin-9' } as unknown as Omit<
-      ReportHeader,
-      'report' | 'scope' | 'finalizationId'
-    >;
-    expect(() =>
-      assembleScoutReport(
-        {
-          profileId: SUBJECT,
-          grants: [grant('camp-a', 'OWNER')],
-          allScopes: true,
-          orderLines: [],
-          creditRows: [],
-          pendingAllocations: [],
-          custody: [],
-          roster: ROSTER,
-        },
-        tainted,
-      ),
-    ).toThrow(/no participant projection answers and no Scout report may print/);
+    const tainted = { ...headerBase(), finalizationId: 'fin-9' } as unknown as Omit<ReportHeader, 'report' | 'scope' | 'finalizationId'>;
+    expect(() => assembleScoutReport({ profileId: SUBJECT, grants: [grant('camp-a', 'OWNER')], allScopes: true, orderLines: [], creditRows: [], pendingAllocations: [], custody: [], roster: ROSTER }, tainted)).toThrow(/no participant projection answers and no Scout report may print/);
   });
 
   it('names the profile alone when the asked scopes span more than one Scout Campaign', () => {
@@ -370,10 +252,7 @@ describe('a report asked with nothing in it (§7.2.6)', () => {
     });
     expect(result.header.scope).toEqual({ profileId: SUBJECT });
     const oneCampaign = assemble({
-      scopes: [
-        { campaignId: 'camp-a', unitCampaignId: 'uc-1' },
-        { campaignId: 'camp-a', unitCampaignId: 'uc-2' },
-      ],
+      scopes: [{ campaignId: 'camp-a', unitCampaignId: 'uc-1' }, { campaignId: 'camp-a', unitCampaignId: 'uc-2' }],
       orderLines: [line('order-1', 'li-1', 'camp-a', 'uc-1', 1000, '2026-11-01T10:00:00Z')],
     });
     expect(oneCampaign.header.scope).toEqual({ profileId: SUBJECT, campaignId: 'camp-a' });
@@ -386,21 +265,13 @@ describe('a report asked with nothing in it (§7.2.6)', () => {
       roster: [],
       orderLines: [line('order-1', 'li-1', 'camp-ghost', 'uc-9', 1000, '2026-11-01T10:00:00Z')],
     });
-    expect(result.scouts.rows[0]).toMatchObject({
-      scoutName: SUBJECT,
-      campaignName: 'camp-ghost',
-      membershipState: 'UNKNOWN',
-    });
+    expect(result.scouts.rows[0]).toMatchObject({ scoutName: SUBJECT, campaignName: 'camp-ghost', membershipState: 'UNKNOWN' });
     expect(result.header.scope).toEqual({ profileId: SUBJECT, campaignId: 'camp-ghost' });
   });
 
   it('prints a custody row whose product name was never joined', () => {
     const bare = { ...custody('p-mystery', 'camp-a', 'uc-1', 3), productName: undefined };
-    const result = assemble({
-      grants: [grant('camp-a', 'OWNER', 'uc-1')],
-      scopes: [{ campaignId: 'camp-a', unitCampaignId: 'uc-1' }],
-      custody: [bare],
-    });
+    const result = assemble({ grants: [grant('camp-a', 'OWNER', 'uc-1')], scopes: [{ campaignId: 'camp-a', unitCampaignId: 'uc-1' }], custody: [bare] });
     expect(result.custody.rows[0]).toMatchObject({ productId: 'p-mystery', productName: null, withScoutQty: 3 });
   });
 
@@ -438,11 +309,7 @@ describe('re-finalization and projection privacy (§7.2.6)', () => {
     expect(result.notes.retiredPendingRows).toBe(1);
     expect(result.pending.rows).toEqual([]);
     expect(result.pending.totals[0]?.value).toBe(0);
-    expect(result.scouts.rows[0]).toMatchObject({
-      approvedAllocationCents: 1500,
-      pendingAllocationCents: 0,
-      totalApprovedSalesCents: 6500,
-    });
+    expect(result.scouts.rows[0]).toMatchObject({ approvedAllocationCents: 1500, pendingAllocationCents: 0, totalApprovedSalesCents: 6500 });
   });
 
   it('keeps the pending share a reopening brought back, beside the suspended credit it belongs to', () => {
@@ -453,12 +320,7 @@ describe('re-finalization and projection privacy (§7.2.6)', () => {
     });
     expect(result.notes.retiredPendingRows).toBe(0);
     expect(result.pending.rows.map((row) => [row.eventVersion, row.pendingAmountCents])).toEqual([[3, 1300]]);
-    expect(result.scouts.rows[0]).toMatchObject({
-      approvedAllocationCents: 0,
-      suspendedAllocationCents: 1200,
-      pendingAllocationCents: 1300,
-      totalApprovedSalesCents: 5000,
-    });
+    expect(result.scouts.rows[0]).toMatchObject({ approvedAllocationCents: 0, suspendedAllocationCents: 1200, pendingAllocationCents: 1300, totalApprovedSalesCents: 5000 });
   });
 
   it('prints no field the participant projections never answer', () => {
@@ -469,26 +331,11 @@ describe('re-finalization and projection privacy (§7.2.6)', () => {
       custody: [custody('p-caramel', 'camp-a', 'uc-1', 6)],
     });
     const keys = new Set<string>();
-    for (const table of [
-      result.scouts,
-      result.orderLines,
-      result.credit,
-      result.pending,
-      result.custody,
-      result.scopes,
-    ]) {
+    for (const table of [result.scouts, result.orderLines, result.credit, result.pending, result.custody, result.scopes]) {
       table.columns.forEach((column) => keys.add(column.key));
       table.rows.forEach((row) => Object.keys(row).forEach((key) => keys.add(key)));
     }
-    for (const forbidden of [
-      'finalizationId',
-      'allocationId',
-      'buyerName',
-      'paymentMethod',
-      'cashCents',
-      'actorId',
-      'reason',
-    ]) {
+    for (const forbidden of ['finalizationId', 'allocationId', 'buyerName', 'paymentMethod', 'cashCents', 'actorId', 'reason']) {
       expect(keys.has(forbidden)).toBe(false);
     }
     expect(result.credit.rows[0]).toMatchObject({ showAndSellId: 'ev-1', eventVersion: 2 });
@@ -496,13 +343,9 @@ describe('re-finalization and projection privacy (§7.2.6)', () => {
 
   it('refuses a table that names a field the participant projections never answer', () => {
     const columns: readonly ReportColumn[] = [{ key: 'finalizationId', label: 'Finalization', kind: 'id' }];
-    expect(() => assertParticipantPrivacy([['credit', { columns, rows: [], totals: [] }]])).toThrow(
-      /no participant projection answers and no Scout report may print/,
-    );
+    expect(() => assertParticipantPrivacy([['credit', { columns, rows: [], totals: [] }]])).toThrow(/no participant projection answers and no Scout report may print/);
     const rows: ReportRowData[] = [{ showAndSellId: 'ev-1', buyerPhone: '555-0100' }];
-    expect(() => assertParticipantPrivacy([['orderLines', { columns: [], rows, totals: [] }]])).toThrow(
-      /orderLines table names buyerPhone/,
-    );
+    expect(() => assertParticipantPrivacy([['orderLines', { columns: [], rows, totals: [] }]])).toThrow(/orderLines table names buyerPhone/);
   });
 
   it('keeps custody in its own scope, and opens a scope row for custody alone', () => {
@@ -520,26 +363,16 @@ describe('re-finalization and projection privacy (§7.2.6)', () => {
       ['camp-a', 1],
       ['camp-b', 0],
     ]);
-    expect(() =>
-      assemble({
-        grants: [grant('camp-a', 'OWNER', 'uc-1'), grant('camp-b', 'OWNER', 'uc-2')],
-        custody: [custody('p-caramel', 'camp-b', 'uc-1', 4)],
-      }),
-    ).toThrow(/Custody balance p-caramel is not covered/);
+    expect(() => assemble({ grants: [grant('camp-a', 'OWNER', 'uc-1'), grant('camp-b', 'OWNER', 'uc-2')], custody: [custody('p-caramel', 'camp-b', 'uc-1', 4)] })).toThrow(/Custody balance p-caramel is not covered/);
   });
 
   it('refuses a dataset that holds two versions of one pending share instead of adding them', () => {
     const stale = pending('ev-1', 'camp-a', 'uc-1', 1100, 3, '2026-11-29T00:00:00Z');
     const newer = pending('ev-1', 'camp-a', 'uc-1', 1300, 5, '2026-11-30T00:00:00Z');
-    const ask = {
-      grants: [grant('camp-a', 'OWNER', 'uc-1')],
-      scopes: [{ campaignId: 'camp-a', unitCampaignId: 'uc-1' }],
-    };
+    const ask = { grants: [grant('camp-a', 'OWNER', 'uc-1')], scopes: [{ campaignId: 'camp-a', unitCampaignId: 'uc-1' }] };
     expect(scoutPendingKey(stale)).toBe(scoutPendingKey(newer));
     expect(() => assemble({ ...ask, pendingAllocations: [stale, newer] })).toThrow(ScoutDatasetError);
-    expect(() => assemble({ ...ask, pendingAllocations: [stale, newer] })).toThrow(
-      /one event owes one picture, not their sum/,
-    );
+    expect(() => assemble({ ...ask, pendingAllocations: [stale, newer] })).toThrow(/one event owes one picture, not their sum/);
   });
 
   it('keeps one pending share per event across scopes, and orders the rows by scope', () => {
@@ -550,9 +383,7 @@ describe('re-finalization and projection privacy (§7.2.6)', () => {
         pending('ev-1', 'camp-a', 'uc-2', 900, 4, '2026-11-30T00:00:00Z'),
       ],
     });
-    expect(
-      result.pending.rows.map((row) => [row.showAndSellId, row.campaignId, row.unitCampaignId, row.pendingAmountCents]),
-    ).toEqual([
+    expect(result.pending.rows.map((row) => [row.showAndSellId, row.campaignId, row.unitCampaignId, row.pendingAmountCents])).toEqual([
       ['ev-1', 'camp-a', 'uc-1', 700],
       ['ev-1', 'camp-a', 'uc-2', 900],
       ['ev-1', 'camp-b', 'uc-1', 400],
@@ -580,12 +411,11 @@ describe('the raw-data edges the second review named', () => {
   it('judges a revocation written with a UTC offset as the instant it is, not as a string', () => {
     // '2026-12-01T01:00:00+02:00' is 2026-11-30T23:00:00Z: before the report instant.
     // A string compare reads it as later, and a revoked grant keeps authorizing reads.
-    const revoked = () =>
-      assemble({
-        grants: [grant('camp-a', 'READ', null, '2026-12-01T01:00:00+02:00')],
-        scopes: [{ campaignId: 'camp-a' }],
-        orderLines: [line('order-1', 'li-1', 'camp-a', 'uc-1', 5000, '2026-11-01T10:00:00Z')],
-      });
+    const revoked = () => assemble({
+      grants: [grant('camp-a', 'READ', null, '2026-12-01T01:00:00+02:00')],
+      scopes: [{ campaignId: 'camp-a' }],
+      orderLines: [line('order-1', 'li-1', 'camp-a', 'uc-1', 5000, '2026-11-01T10:00:00Z')],
+    });
     expect(revoked).toThrow(ScoutAccessError);
     expect(revoked).toThrow(/no live grant covering camp-a:unattributed/);
   });
@@ -602,12 +432,10 @@ describe('the raw-data edges the second review named', () => {
   });
 
   it('refuses to judge access from an instant it cannot read', () => {
-    expect(() =>
-      assemble({
-        grants: [grant('camp-a', 'READ', null, 'whenever')],
-        scopes: [{ campaignId: 'camp-a' }],
-      }),
-    ).toThrow(ScoutDatasetError);
+    expect(() => assemble({
+      grants: [grant('camp-a', 'READ', null, 'whenever')],
+      scopes: [{ campaignId: 'camp-a' }],
+    })).toThrow(ScoutDatasetError);
   });
 
   it('keeps a reopened event pending when a stale approved row sits beside the suspension', () => {

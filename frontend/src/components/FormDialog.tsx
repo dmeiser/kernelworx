@@ -12,7 +12,14 @@
  */
 
 import React, { useState, type ReactNode } from 'react';
-import { Button, CircularProgress, Dialog, DialogActions, DialogContent, DialogTitle } from '@mui/material';
+import {
+  Button,
+  CircularProgress,
+  Dialog,
+  DialogActions,
+  DialogContent,
+  DialogTitle,
+} from '@mui/material';
 import { ErrorNote } from './ErrorAlert';
 
 interface FormDialogProps {

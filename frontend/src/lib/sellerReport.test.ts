@@ -48,14 +48,7 @@ function line(
   };
 }
 
-function credit(
-  allocationId: string,
-  profileId: string,
-  campaignId: string,
-  amountCents: number,
-  status: string,
-  showAndSellId = 'ev-1',
-): SellerCreditFact {
+function credit(allocationId: string, profileId: string, campaignId: string, amountCents: number, status: string, showAndSellId = 'ev-1'): SellerCreditFact {
   return {
     allocationId,
     finalizationId: `fin-${showAndSellId}`,
@@ -72,12 +65,7 @@ function credit(
   };
 }
 
-function pending(
-  profileId: string,
-  campaignId: string,
-  pendingAmountCents: number,
-  showAndSellId = 'ev-9',
-): SellerPendingFact {
+function pending(profileId: string, campaignId: string, pendingAmountCents: number, showAndSellId = 'ev-9'): SellerPendingFact {
   return { showAndSellId, unitCampaignId: 'uc-1', campaignId, profileId, pendingAmountCents };
 }
 
@@ -95,10 +83,7 @@ function roster(
 }
 
 function report(input: Partial<SellerReportInput> = {}) {
-  return assembleSellerReport(
-    { unitCampaignId: 'uc-1', orderLines: [], creditRows: [], pendingAllocations: [], roster: [], ...input },
-    HEADER,
-  );
+  return assembleSellerReport({ unitCampaignId: 'uc-1', orderLines: [], creditRows: [], pendingAllocations: [], roster: [], ...input }, HEADER);
 }
 
 describe('multiple Scout Campaigns (§7.2.5)', () => {
@@ -113,9 +98,7 @@ describe('multiple Scout Campaigns (§7.2.5)', () => {
         roster('sc-avery', 'camp-b', 'Avery', 'Troop B', '2026-02-01T00:00:00Z', null),
       ],
     });
-    expect(
-      result.sellers.rows.map((row) => [row.profileId, row.campaignId, row.campaignName, row.individualSalesCents]),
-    ).toEqual([
+    expect(result.sellers.rows.map((row) => [row.profileId, row.campaignId, row.campaignName, row.individualSalesCents])).toEqual([
       ['sc-avery', 'camp-a', 'Troop A', 5000],
       ['sc-avery', 'camp-b', 'Troop B', 7000],
     ]);
@@ -134,9 +117,7 @@ describe('multiple Scout Campaigns (§7.2.5)', () => {
   });
 
   it('reports an unknown roster state rather than inventing one', () => {
-    const result = report({
-      orderLines: [line('order-1', 'li-1', 'sc-ghost', 'camp-a', 1000, '2026-11-01T10:00:00Z')],
-    });
+    const result = report({ orderLines: [line('order-1', 'li-1', 'sc-ghost', 'camp-a', 1000, '2026-11-01T10:00:00Z')] });
     expect(result.sellers.rows.map((row) => [row.scoutName, row.membershipState])).toEqual([['sc-ghost', 'UNKNOWN']]);
   });
 });
@@ -161,32 +142,17 @@ describe('a roster that holds only the current membership (§7.2.5)', () => {
     });
     expect(result.sellers.rows).toHaveLength(1);
     const seller = result.sellers.rows[0];
-    expect([seller?.scoutName, seller?.membershipState, seller?.individualSalesCents]).toEqual([
-      'Blake Jr',
-      'ACTIVE',
-      9000,
-    ]);
+    expect([seller?.scoutName, seller?.membershipState, seller?.individualSalesCents]).toEqual(['Blake Jr', 'ACTIVE', 9000]);
   });
 
   it('prints no roster state for the moment a sale was taken, because the record retains no interval', () => {
-    const result = report({
-      orderLines: [line('order-1', 'li-1', 'sc-blake', 'camp-a', 3000, '2026-02-01T10:00:00Z')],
-      roster: [rejoinedRow],
-    });
+    const result = report({ orderLines: [line('order-1', 'li-1', 'sc-blake', 'camp-a', 3000, '2026-02-01T10:00:00Z')], roster: [rejoinedRow] });
     expect(Object.keys(result.orderLines.rows[0] ?? {})).not.toContain('membershipStateAtSale');
     expect(result.orderLines.rows.map((row) => row.scoutName)).toEqual(['Blake Jr']);
   });
 
   it('calls a removed membership removed, and no membership at all unknown', () => {
-    const removed = roster(
-      'sc-out',
-      'camp-a',
-      'Out',
-      'Troop A',
-      '2026-01-01T00:00:00Z',
-      '2026-03-01T00:00:00Z',
-      'REMOVED',
-    );
+    const removed = roster('sc-out', 'camp-a', 'Out', 'Troop A', '2026-01-01T00:00:00Z', '2026-03-01T00:00:00Z', 'REMOVED');
     expect(rosterStateOf([removed])).toBe('REMOVED');
     expect(rosterStateOf([])).toBe('UNKNOWN');
   });
@@ -234,12 +200,7 @@ describe('pending versus approved credit (§7.2.5)', () => {
   it('reports a seller whose only activity is a pending share, with nothing approved', () => {
     const result = report({ pendingAllocations: [pending('sc-dana', 'camp-a', 4000, 'ev-4')] });
     const seller = result.sellers.rows[0];
-    expect([
-      seller.individualSalesCents,
-      seller.approvedAllocationCents,
-      seller.pendingAllocationCents,
-      seller.totalApprovedSalesCents,
-    ]).toEqual([0, 0, 4000, 0]);
+    expect([seller.individualSalesCents, seller.approvedAllocationCents, seller.pendingAllocationCents, seller.totalApprovedSalesCents]).toEqual([0, 0, 4000, 0]);
   });
 });
 
@@ -248,17 +209,9 @@ describe('cross-origin deduplication (§7.2.5)', () => {
     const twice = line('order-1', 'li-1', 'sc-avery', 'camp-a', 5000, '2026-11-01T10:00:00Z');
     const result = report({
       orderLines: [twice, { ...twice }, line('order-2', 'li-2', 'sc-avery', 'camp-a', 2000, '2026-11-02T10:00:00Z')],
-      creditRows: [
-        credit('alloc-1', 'sc-avery', 'camp-a', 1000, 'APPROVED'),
-        credit('alloc-1', 'sc-avery', 'camp-a', 1000, 'APPROVED'),
-      ],
+      creditRows: [credit('alloc-1', 'sc-avery', 'camp-a', 1000, 'APPROVED'), credit('alloc-1', 'sc-avery', 'camp-a', 1000, 'APPROVED')],
     });
-    expect(result.deduplication).toEqual({
-      duplicateOrderLines: 1,
-      duplicateCreditRows: 1,
-      duplicatePendingRows: 0,
-      unidentifiedOrderLines: 0,
-    });
+    expect(result.deduplication).toEqual({ duplicateOrderLines: 1, duplicateCreditRows: 1, duplicatePendingRows: 0, unidentifiedOrderLines: 0 });
     expect(result.sellers.rows[0]?.individualSalesCents).toBe(7000);
     expect(result.sellers.rows[0]?.approvedAllocationCents).toBe(1000);
     expect(result.orderLines.rows).toHaveLength(2);
@@ -291,34 +244,15 @@ describe('cross-origin deduplication (§7.2.5)', () => {
 
 describe('each row names its own origin (§7.2.5)', () => {
   it('refuses an Order line that names no originating Unit Campaign', () => {
-    const unscoped = line('order-1', 'li-1', 'sc-avery', 'camp-a', 5000, '2026-11-01T10:00:00Z', {
-      unitCampaignId: null,
-    });
+    const unscoped = line('order-1', 'li-1', 'sc-avery', 'camp-a', 5000, '2026-11-01T10:00:00Z', { unitCampaignId: null });
     expect(() => report({ orderLines: [unscoped] })).toThrow(SellerScopeError);
     expect(() => report({ orderLines: [unscoped] })).toThrow(/names no originating Unit Campaign/);
   });
 
   it('refuses a fact from another Unit Campaign instead of crediting this one with it', () => {
-    expect(() =>
-      report({
-        orderLines: [
-          line('order-1', 'li-1', 'sc-avery', 'camp-a', 5000, '2026-11-01T10:00:00Z', { unitCampaignId: 'uc-2' }),
-        ],
-      }),
-    ).toThrow(/belongs to Unit Campaign uc-2/);
-    expect(() =>
-      report({
-        creditRows: [credit('alloc-1', 'sc-avery', 'camp-a', 1000, 'APPROVED')].map((row) => ({
-          ...row,
-          unitCampaignId: 'uc-2',
-        })),
-      }),
-    ).toThrow(/Credit alloc-1 belongs to Unit Campaign uc-2/);
-    expect(() =>
-      report({
-        pendingAllocations: [pending('sc-avery', 'camp-a', 900)].map((row) => ({ ...row, unitCampaignId: 'uc-2' })),
-      }),
-    ).toThrow(/Pending share ev-9 belongs to Unit Campaign uc-2/);
+    expect(() => report({ orderLines: [line('order-1', 'li-1', 'sc-avery', 'camp-a', 5000, '2026-11-01T10:00:00Z', { unitCampaignId: 'uc-2' })] })).toThrow(/belongs to Unit Campaign uc-2/);
+    expect(() => report({ creditRows: [credit('alloc-1', 'sc-avery', 'camp-a', 1000, 'APPROVED')].map((row) => ({ ...row, unitCampaignId: 'uc-2' })) })).toThrow(/Credit alloc-1 belongs to Unit Campaign uc-2/);
+    expect(() => report({ pendingAllocations: [pending('sc-avery', 'camp-a', 900)].map((row) => ({ ...row, unitCampaignId: 'uc-2' })) })).toThrow(/Pending share ev-9 belongs to Unit Campaign uc-2/);
   });
 
   it('answers an empty report with zero totals and no deduplication to report', () => {

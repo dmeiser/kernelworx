@@ -116,14 +116,18 @@ export const AllocationEditor: React.FC<{
     [products, event.productIds],
   );
   const held = useMemo(() => openAllocationsByProduct(event.allocations), [event.allocations]);
-  const assignedEverywhere = useMemo(() => productQuantityOf(campaignAllocations.items), [campaignAllocations.items]);
+  const assignedEverywhere = useMemo(
+    () => productQuantityOf(campaignAllocations.items),
+    [campaignAllocations.items],
+  );
 
   const [drafts, setDrafts] = useState<Map<string, string>>(new Map());
   const [warnings, setWarnings] = useState<GqlAllocationWarning[]>([]);
   const [error, setError] = useState<string | null>(null);
   const intent = React.useRef(createWriteIntent());
-  const [assignInventory, { loading }] =
-    useMutation<GqlAssignShowAndSellInventoryMutation>(ASSIGN_SHOW_AND_SELL_INVENTORY);
+  const [assignInventory, { loading }] = useMutation<GqlAssignShowAndSellInventoryMutation>(
+    ASSIGN_SHOW_AND_SELL_INVENTORY,
+  );
 
   const editable = acceptsAllocationEdits(event.status);
   const valueOf = (productId: string): string =>
@@ -167,10 +171,7 @@ export const AllocationEditor: React.FC<{
   };
 
   const dirty = hasAllocationChanges(held, mergeDrafts(rows, held, drafts));
-  const lines = useMemo(
-    () => rows.map((row) => allocationLine(row, held, assignedEverywhere)),
-    [rows, held, assignedEverywhere],
-  );
+  const lines = useMemo(() => rows.map((row) => allocationLine(row, held, assignedEverywhere)), [rows, held, assignedEverywhere]);
 
   return (
     <Box sx={{ pt: 2 }}>
@@ -251,7 +252,12 @@ const AllocationSaveButton: React.FC<{
   dirty: boolean;
   onSave: () => void;
 }> = ({ editable, loading, dirty, onSave }) => (
-  <Button variant="contained" onClick={onSave} disabled={!editable || loading || !dirty} data-testid="save-allocations">
+  <Button
+    variant="contained"
+    onClick={onSave}
+    disabled={!editable || loading || !dirty}
+    data-testid="save-allocations"
+  >
     {loading ? 'Saving…' : 'Save stock targets'}
   </Button>
 );
@@ -359,8 +365,8 @@ const OverageWarnings: React.FC<{ warnings: GqlAllocationWarning[] }> = ({ warni
         </Typography>
         <Typography color="text.secondary" gutterBottom>
           This campaign’s open allocations promise more than it holds for {warnings.length}{' '}
-          {warnings.length === 1 ? 'product' : 'products'}. Nothing was clamped, and the write stands: a campaign may
-          hold events at different times against the same stock.
+          {warnings.length === 1 ? 'product' : 'products'}. Nothing was clamped, and the write stands: a campaign may hold
+          events at different times against the same stock.
         </Typography>
         <Stack spacing={1}>
           {warnings.map((warning) => (

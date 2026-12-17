@@ -12,12 +12,7 @@ interface ErrorAlertProps {
   'data-testid'?: string;
 }
 
-export const ErrorAlert: React.FC<ErrorAlertProps> = ({
-  message,
-  sx = { mb: 3 },
-  onDismiss,
-  'data-testid': testId,
-}) => (
+export const ErrorAlert: React.FC<ErrorAlertProps> = ({ message, sx = { mb: 3 }, onDismiss, 'data-testid': testId }) => (
   <Alert severity="error" sx={sx} onClose={onDismiss} data-testid={testId}>
     {message}
   </Alert>

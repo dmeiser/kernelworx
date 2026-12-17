@@ -21,11 +21,7 @@ import { JoinProfilePicker } from '../components/JoinProfilePicker';
 import { ErrorAlert, ErrorNote } from '../components/ErrorAlert';
 import { PageHeader } from '../components/PageHeader';
 import { joinableProfiles, newIdempotencyKey, refreshQuery } from '../lib/units';
-import type {
-  GqlGetUnitCampaignJoinInfoQuery,
-  GqlListMyProfilesQuery,
-  GqlListMySharesQuery,
-} from '../types/graphql-generated';
+import type { GqlGetUnitCampaignJoinInfoQuery, GqlListMyProfilesQuery, GqlListMySharesQuery } from '../types/graphql-generated';
 
 interface JoinedNotice {
   campaignName: string;
@@ -232,7 +228,12 @@ const JoinSubmit: React.FC<{ loading: boolean; disabled: boolean; onJoin: () => 
   disabled,
   onJoin,
 }) => (
-  <Button variant="contained" onClick={() => void onJoin()} disabled={loading || disabled} data-testid="submit-join">
+  <Button
+    variant="contained"
+    onClick={() => void onJoin()}
+    disabled={loading || disabled}
+    data-testid="submit-join"
+  >
     {loading ? 'Joining…' : 'Join campaign'}
   </Button>
 );

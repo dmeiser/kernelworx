@@ -159,7 +159,10 @@ function saleAtWindowErrorOf(instant: number, start: number, end: number): strin
 }
 
 /** Why a typed sale instant cannot be written, or null when the interval holds it. */
-export function saleAtWindowError(saleAt: Date | null, event: { startAt: string; endAt: string }): string | null {
+export function saleAtWindowError(
+  saleAt: Date | null,
+  event: { startAt: string; endAt: string },
+): string | null {
   if (saleAt === null) return 'Enter when the sale happened, as a date and time.';
   const start = Date.parse(event.startAt);
   const end = Date.parse(event.endAt);
@@ -254,7 +257,10 @@ export function validateSaleLine(
 }
 
 /** The whole sale, from the typed lines, or the first line that cannot be sent. */
-export function salePlan(drafts: readonly SaleLineDraft[], catalog: readonly CatalogEntry[]): SalePlan {
+export function salePlan(
+  drafts: readonly SaleLineDraft[],
+  catalog: readonly CatalogEntry[],
+): SalePlan {
   if (drafts.length === 0) return emptySalePlan();
   const lines: ValidatedSaleLine[] = [];
   for (const draft of drafts) {
@@ -327,10 +333,7 @@ function correctionIdentityError(
 }
 
 /** The fulfilled quantity of one line, from the obligations the sale created. */
-function fulfilledQtyOf(
-  lineItemId: string | undefined,
-  obligations: readonly GqlWeOweObligationFieldsFragment[],
-): number {
+function fulfilledQtyOf(lineItemId: string | undefined, obligations: readonly GqlWeOweObligationFieldsFragment[]): number {
   /* v8 ignore next -- a line that reaches here kept its stable id: a draft without one is a supplemental line, which never arrives */
   if (lineItemId == null) return 0;
   return obligations.find((entry) => entry.lineItemId === lineItemId)?.fulfilledQty ?? 0;
@@ -484,7 +487,10 @@ function reservationErrorOf(raw: string, obligation: GqlWeOweObligationFieldsFra
   return null;
 }
 
-export function reservationPlan(raw: string, obligation: GqlWeOweObligationFieldsFragment): ReservationPlan {
+export function reservationPlan(
+  raw: string,
+  obligation: GqlWeOweObligationFieldsFragment,
+): ReservationPlan {
   const current = obligation.reservedQty;
   const error = reservationErrorOf(raw, obligation);
   if (error !== null) {
@@ -534,42 +540,18 @@ export function fulfillmentPlan(
 ): FulfillmentPlan {
   const text = raw.trim();
   if (!WHOLE_NUMBER.test(text)) {
-    return {
-      quantity: null,
-      error: 'Enter a whole number of Kernels to fulfill.',
-      maxBySource: 0,
-      source,
-      blocked: false,
-    };
+    return { quantity: null, error: 'Enter a whole number of Kernels to fulfill.', maxBySource: 0, source, blocked: false };
   }
   const quantity = Number(text);
   const maxBySource = sourceCapacityOf(source, obligation);
   if (quantity < 1) {
-    return {
-      quantity: null,
-      error: 'Enter at least one Kernel to fulfill.',
-      maxBySource,
-      source,
-      blocked: maxBySource < 1,
-    };
+    return { quantity: null, error: 'Enter at least one Kernel to fulfill.', maxBySource, source, blocked: maxBySource < 1 };
   }
   if (quantity > obligation.remainingQty) {
-    return {
-      quantity: null,
-      error: `This obligation owes ${obligation.remainingQty} more; ${quantity} cannot be fulfilled against it.`,
-      maxBySource,
-      source,
-      blocked: false,
-    };
+    return { quantity: null, error: `This obligation owes ${obligation.remainingQty} more; ${quantity} cannot be fulfilled against it.`, maxBySource, source, blocked: false };
   }
   if (quantity > maxBySource) {
-    return {
-      quantity: null,
-      error: overSourceError(source, obligation),
-      maxBySource,
-      source,
-      blocked: maxBySource < 1,
-    };
+    return { quantity: null, error: overSourceError(source, obligation), maxBySource, source, blocked: maxBySource < 1 };
   }
   return { quantity, error: null, maxBySource, source, blocked: maxBySource < 1 };
 }

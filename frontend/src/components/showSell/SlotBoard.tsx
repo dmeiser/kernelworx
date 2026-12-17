@@ -124,11 +124,7 @@ export const SlotBoard: React.FC<{
   };
 
   const remove = async (slot: Slot) => {
-    const body = {
-      showAndSellId: event.showAndSellId,
-      slotId: slot.slotId,
-      version: { expectedVersion: event.version },
-    };
+    const body = { showAndSellId: event.showAndSellId, slotId: slot.slotId, version: { expectedVersion: event.version } };
     try {
       await deleteSlot({ variables: { input: withIdempotency(body, intent.current) } });
     } catch (mutationError) {
@@ -167,7 +163,13 @@ export const SlotBoard: React.FC<{
         <SlotLimitNote full={full} editable={editable} />
       </Stack>
       <ErrorNote message={error} />
-      <SlotTable slots={slots} timezone={timezone} editable={editable} onEdit={openEdit} onDelete={setDeleting} />
+      <SlotTable
+        slots={slots}
+        timezone={timezone}
+        editable={editable}
+        onEdit={openEdit}
+        onDelete={setDeleting}
+      />
       <SlotFormDialog
         draft={draft}
         editing={editing}
@@ -462,9 +464,7 @@ const SlotDeleteDialog: React.FC<{
     <DialogTitle data-testid="slot-delete-title">Delete this slot?</DialogTitle>
     <DialogContent>
       <Typography data-testid="slot-delete-body">
-        {pending === null
-          ? ''
-          : `${pending.label || 'This slot'} holds no Scouts, so deleting it removes only the slot.`}
+        {pending === null ? '' : `${pending.label || 'This slot'} holds no Scouts, so deleting it removes only the slot.`}
       </Typography>
     </DialogContent>
     <DialogActions>

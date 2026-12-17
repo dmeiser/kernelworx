@@ -12,7 +12,7 @@
  * query returns is a button that cannot work.
  */
 
-import React, { useState } from 'react';
+import React, {useState} from 'react';
 import { useMutation, useQuery } from '@apollo/client/react';
 import {
   Box,
@@ -143,18 +143,7 @@ const RosterBody: React.FC<{
   onCancelRemove: () => void;
   onConfirmRemove: () => Promise<void>;
   rest: { loading: boolean; failed: boolean };
-}> = ({
-  rest,
-  rows,
-  status,
-  onStatusChange,
-  actionError,
-  loading,
-  pending,
-  onAskRemove,
-  onCancelRemove,
-  onConfirmRemove,
-}) => (
+}> = ({ rest, rows, status, onStatusChange, actionError, loading, pending, onAskRemove, onCancelRemove, onConfirmRemove }) => (
   <Box sx={{ pt: 2 }}>
     <ErrorNote message={actionError} />
     <Stack direction="row" spacing={2} alignItems="center" sx={{ mb: 2 }}>
@@ -233,11 +222,7 @@ const RosterRow: React.FC<{
 );
 
 const MembershipStatusChip: React.FC<{ status: GqlMembershipStatus }> = ({ status }) => (
-  <Chip
-    size="small"
-    color={status === 'ACTIVE' ? 'success' : 'default'}
-    label={status === 'ACTIVE' ? 'Joined' : 'Removed'}
-  />
+  <Chip size="small" color={status === 'ACTIVE' ? 'success' : 'default'} label={status === 'ACTIVE' ? 'Joined' : 'Removed'} />
 );
 
 /** The removal audit is shown, not hidden: a removed row is history, not debris. */

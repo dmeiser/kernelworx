@@ -137,10 +137,7 @@ type SaveFailure = { kind: 'duplicate' | 'stale' | 'error'; message?: string };
 function classifySaveFailure(mutationError: unknown): SaveFailure {
   if (isDuplicateUnitError(mutationError)) return { kind: 'duplicate' };
   if (isStaleVersionError(mutationError)) {
-    return {
-      kind: 'stale',
-      message: 'This Unit changed while you were editing. Reload it and apply your change again.',
-    };
+    return { kind: 'stale', message: 'This Unit changed while you were editing. Reload it and apply your change again.' };
   }
   return { kind: 'error', message: (mutationError as Error).message || 'Could not save the Unit settings.' };
 }
