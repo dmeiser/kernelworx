@@ -12,7 +12,7 @@
 import { describe, expect, it } from 'vitest';
 import { act, render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import { ApolloClient, InMemoryCache } from '@apollo/client';
+import { ApolloClient, ApolloLink, InMemoryCache, Observable, type FetchResult } from '@apollo/client';
 import { MockLink } from '@apollo/client/testing';
 import { GraphQLError } from 'graphql';
 import { MockedProvider } from '@apollo/client/testing/react';
@@ -170,6 +170,109 @@ describe('ReportAccessGate', () => {
 
     await waitFor(() => expect(screen.getByText(REFUSAL)).toBeInTheDocument());
     expect(screen.queryByTestId('gate-child')).toBeNull();
+  }, 60000);
+
+  it('keeps refusing a campaign the guard refused beside the campaign it refused', async () => {
+    // `errorPolicy: 'all'` lets a result carry the answer and the guard's refusal together,
+    // which is the shape the cache-and-network read produces when the server refuses a
+    // campaign it had already handed over. A gate that records the campaign half of that
+    // result has forgotten the refusal, and the next wire failure restores a report the
+    // caller has just been told is not theirs.
+    let calls = 0;
+    const link = new ApolloLink(() => {
+      calls += 1;
+      return new Observable<FetchResult>((observer) => {
+        if (calls === 1) {
+          observer.next({ data: campaignData() });
+          observer.complete();
+          return;
+        }
+        if (calls === 2) {
+          observer.next({
+            data: campaignData(),
+            errors: [new GraphQLError('Unit not found', { extensions: { code: 'NOT_FOUND' } })],
+          });
+          observer.complete();
+          return;
+        }
+        observer.error(new TypeError('Failed to fetch'));
+      });
+    });
+    const client = new ApolloClient({
+      link,
+      cache: new InMemoryCache(),
+      defaultOptions: apolloClient.defaultOptions,
+    });
+    render(
+      <ApolloProvider client={client}>
+        <ReportAccessGate unitCampaignId={CAMPAIGN_ID} unitId={UNIT_ID}>
+          {(campaign) => <div data-testid="gate-child">Report on {campaign.campaignName}</div>}
+        </ReportAccessGate>
+      </ApolloProvider>,
+    );
+
+    expect(await screen.findByTestId('gate-child')).toHaveTextContent('Report on');
+    await act(async () => {
+      await client.reFetchObservableQueries(true);
+    });
+
+    expect(await screen.findByText(REFUSAL)).toBeInTheDocument();
+    expect(screen.queryByTestId('gate-child')).toBeNull();
+
+    await act(async () => {
+      // The blip after the refusal says nothing about who may read this campaign, so the
+      // gate stands on the answer it has — which is the refusal, not the campaign that came
+      // back beside it.
+      await client.reFetchObservableQueries(true);
+    });
+
+    expect(screen.queryByTestId('gate-child')).toBeNull();
+    expect(screen.getByText(REFUSAL)).toBeInTheDocument();
+  }, 60000);
+
+  it('keeps refusing a withdrawn campaign while the next read runs from cache', async () => {
+    // `cache-and-network` starts a revalidation from the cache copy, so the withdrawn
+    // campaign is on screen again beside `loading: true` before the network says anything.
+    // A gate that reads that as an answer shows the refused report for the length of the
+    // read — and records the campaign it was told to refuse, which restores the report for
+    // good when the read then fails on the wire.
+    const client = new ApolloClient({
+      link: new MockLink([read(campaignData()), notFound, { ...transportFailure, delay: 500 }] as never),
+      cache: new InMemoryCache(),
+      defaultOptions: apolloClient.defaultOptions,
+    });
+    render(
+      <ApolloProvider client={client}>
+        <ReportAccessGate unitCampaignId={CAMPAIGN_ID} unitId={UNIT_ID}>
+          {(campaign) => <div data-testid="gate-child">Report on {campaign.campaignName}</div>}
+        </ReportAccessGate>
+      </ApolloProvider>,
+    );
+
+    expect(await screen.findByTestId('gate-child')).toHaveTextContent('Report on');
+    await act(async () => {
+      await client.reFetchObservableQueries(true);
+    });
+
+    expect(await screen.findByText(REFUSAL)).toBeInTheDocument();
+    expect(screen.queryByTestId('gate-child')).toBeNull();
+
+    await act(async () => {
+      // The read after the refusal, opened but not answered: the cache still holds the
+      // campaign the guard refused, and that copy is not a fresh answer.
+      void client.reFetchObservableQueries(true);
+    });
+    await new Promise((resolve) => setTimeout(resolve, 200));
+
+    expect(screen.queryByTestId('gate-child')).toBeNull();
+    expect(screen.getByText(REFUSAL)).toBeInTheDocument();
+    await act(async () => {
+      // Past the delay the read was carrying: it failed on the wire, and the answer of
+      // record is still the refusal.
+      await new Promise((resolve) => setTimeout(resolve, 700));
+    });
+    expect(screen.queryByTestId('gate-child')).toBeNull();
+    expect(screen.getByText(REFUSAL)).toBeInTheDocument();
   }, 60000);
 
   it('renders an answer that names a campaign beside an error, rather than an older refusal', async () => {

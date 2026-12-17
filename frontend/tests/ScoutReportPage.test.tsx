@@ -1084,6 +1084,59 @@ describe('ScoutReportPage', () => {
     expect(asked(operations, 'query ListMyProfiles')).toBe(2);
   }, 60000);
 
+  it('re-reads the report rows when a complete report is refreshed and the scopes answer the same', async () => {
+    // The header Refresh is how a Scout checks that the figures still stand. Asking only the
+    // identity reads and getting the same scope list back leaves the walk's question
+    // unchanged, so nothing is re-read and the numbers on screen stay exactly as stale as
+    // they were. The rows are what this Refresh owes the reader.
+    const operations: RecordedOperation[] = [];
+    renderAt(ALL_SCOPES_URL, [
+      myProfiles([{ profileId: PROFILE, name: 'Ana Scout' }]),
+      myShares([]),
+      profileCampaigns(PROFILE, [{ campaignId: CAMPAIGN, name: 'Camp Shop' }]),
+      ...scopeReads(CAMPAIGN, null, { lines: [line()], credits: [], pending: [] }),
+      custodyRead(PROFILE, UC_ONE, []),
+      // The retry's identity pair: the same scopes, answered the same.
+      myProfiles([{ profileId: PROFILE, name: 'Ana Scout' }]),
+      myShares([]),
+      profileCampaigns(PROFILE, [{ campaignId: CAMPAIGN, name: 'Camp Shop' }]),
+      // And the report, read again.
+      ...scopeReads(CAMPAIGN, null, { lines: [line()], credits: [], pending: [] }),
+      custodyRead(PROFILE, UC_ONE, []),
+    ], operations);
+
+    await screen.findByTestId('scouts-table');
+    await userEvent.click(screen.getByTestId('report-refresh'));
+
+    expect(await screen.findByTestId('scouts-table')).toBeInTheDocument();
+    await waitFor(() => expect(asked(operations, 'query ListScoutCampaignOrderLines')).toBe(2));
+    expect(asked(operations, 'query ListMyShares')).toBe(2);
+  }, 60000);
+
+  it('walks a refused report again when the rows it answers with are tried a second time', async () => {
+    // The validation refusal says "reload the report to read it against the current
+    // records", and its Retry is the only way to do that. A walk that failed validation has
+    // nothing on screen to preserve, so the retry re-walks — and this time the rows belong
+    // to the campaign the report was asked for.
+    const operations: RecordedOperation[] = [];
+    renderAt(`/show-sell/campaigns/${encodeURIComponent(UC_ONE)}/scout-report`, [
+      ...oneScout({ lines: [line({ unitCampaignId: UC_TWO })], credits: [], pending: [] }, UC_ONE),
+      // The retry: the same scopes, and rows that answer the question.
+      myProfiles([{ profileId: PROFILE, name: 'Ana Scout' }]),
+      myShares([]),
+      profileCampaigns(PROFILE, [{ campaignId: CAMPAIGN, name: 'Camp Shop' }]),
+      ...scopeReads(CAMPAIGN, UC_ONE, { lines: [line()], credits: [], pending: [] }),
+      custodyRead(PROFILE, UC_ONE, []),
+    ], operations);
+
+    const retry = await screen.findByTestId('report-retry');
+    expect(screen.getByText(/belongs to unitCampaignId/)).toBeInTheDocument();
+    await userEvent.click(retry);
+
+    expect(await screen.findByTestId('scouts-table')).toBeInTheDocument();
+    expect(asked(operations, 'query ListScoutCampaignOrderLines')).toBe(2);
+  }, 60000);
+
   it('offers the way to re-ask the scopes on the picker, and uses it', async () => {
     // The picker carries the caveat, and there is no report control on that screen to
     // press instead: the action has to be where the warning is.

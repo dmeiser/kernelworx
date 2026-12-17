@@ -91,14 +91,14 @@ const ScoutScopeGate: React.FC<{ unitCampaignId: string | null; profileId: strin
   // One pair at a time. Discovery reads both halves together, and a second pair opened while
   // the first is still open would let the first answering declare the pair settled with the
   // second still half-applied — which is the race this flag exists to keep out.
-  const pairsOpen = useRef(0);
+  const pairsOpen = useRef(false);
   const retryScopes = () => {
-    if (pairsOpen.current > 0) return;
-    pairsOpen.current += 1;
+    if (pairsOpen.current) return;
+    pairsOpen.current = true;
     setAwaitingPair(true);
     void Promise.all([profiles.refetch().catch(() => undefined), shares.refetch().catch(() => undefined)]).then(() => {
-      pairsOpen.current -= 1;
-      if (pairsOpen.current === 0) setAwaitingPair(false);
+      pairsOpen.current = false;
+      setAwaitingPair(false);
     });
   };
 
@@ -506,13 +506,14 @@ const ScoutReportBody: React.FC<{
     // list, so a Scout shared or a campaign opened since this screen mounted stays invisible
     // until they are asked again.
     retryScopes();
-    // What is re-walked depends on what is on screen. A report that answered is a live one:
-    // reloading it now would read the scope list this retry is replacing and throw that walk
-    // away when the wider answer lands, so the answer re-keys the walk instead. A failure or
-    // a cancel has nothing to preserve — and the scopes may answer the same short list this
-    // retry produced, which would leave "Load the report again" offering an action that does
-    // nothing at all.
-    if (screen.state.phase === 'failed' || screen.state.phase === 'cancelled') screen.reload();
+    // Only a report that answered *under a caveat* may leave the walking to that answer:
+    // there the walk would read the very scope list this retry exists to replace, and the
+    // wider answer would discard it. Every other state re-walks on the spot — a complete
+    // report whose figures have to be read again, a failure or a cancel with nothing to
+    // preserve, and the validation refusal whose own sentence says to reload and read the
+    // current records.
+    if (screen.state.phase === 'ready' && partialFailure !== null) return;
+    screen.reload();
   };
 
   const report = screen.state.report;
