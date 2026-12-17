@@ -10,6 +10,7 @@
  */
 
 import { describe, expect, it } from 'vitest';
+import { StrictMode } from 'react';
 import { act, render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { ApolloClient, ApolloLink, InMemoryCache, Observable, type FetchResult } from '@apollo/client';
@@ -243,6 +244,39 @@ describe('ReportAccessGate', () => {
 
     expect(screen.getByTestId('gate-child')).toHaveTextContent('Report on');
     expect(screen.queryByTestId('report-gate-failure')).toBeNull();
+  }, 60000);
+
+  it('keeps the answer another component left when StrictMode mounts it twice', async () => {
+    // The app renders under StrictMode (src/main.tsx), which tears an effect down and sets
+    // it up again immediately after mount. A cleanup that removed the campaign this gate read
+    // would take away the very answer it is answering from: the route would fall to a loading
+    // state, ask for the campaign again, and be left with the failure behind it.
+    const client = new ApolloClient({
+      link: new MockLink([read(campaignData()), { ...transportFailure, delay: 400 }] as never),
+      cache: new InMemoryCache(),
+      defaultOptions: apolloClient.defaultOptions,
+    });
+    await client.query({ query: GET_UNIT_CAMPAIGN, variables: { unitCampaignId: CAMPAIGN_ID } });
+
+    render(
+      <StrictMode>
+        <ApolloProvider client={client}>
+          <ReportAccessGate unitCampaignId={CAMPAIGN_ID} unitId={UNIT_ID}>
+            {(campaign) => <div data-testid="gate-child">Report on {campaign.campaignName}</div>}
+          </ReportAccessGate>
+        </ApolloProvider>
+      </StrictMode>,
+    );
+
+    expect(screen.getByTestId('gate-child')).toHaveTextContent('Report on');
+    await act(async () => {
+      // Past the tick a pending eviction waits for, while the gate is still mounted.
+      await new Promise((resolve) => setTimeout(resolve, 700));
+    });
+
+    expect(screen.getByTestId('gate-child'), 'the remount cost the gate its answer').toHaveTextContent('Report on');
+    expect(screen.queryByTestId('report-gate-failure')).toBeNull();
+    expect(JSON.stringify(client.cache.extract()), 'the remount evicted the campaign').toContain(CAMPAIGN_ID);
   }, 60000);
 
   it('speaks a cached refusal on a fresh mount instead of waiting for the wire', async () => {

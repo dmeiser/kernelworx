@@ -69,13 +69,13 @@ function tableHtml(section: ReportPrintSection, index: number): string {
     section.table.totals.length === 0
       ? ''
       : `<tfoot><tr>${section.table.columns
-          .map((column, index) => {
+          .map((column, columnIndex) => {
             const total = totals.get(column.key);
             // The word that says this row is the totals and not another Scout's line:
             // the screen and the CSV both speak it, and a foot of bare numbers under
             // unlabelled columns is the one thing a reader cannot recover on paper.
             if (total !== undefined) return `<td>${escapeHtml(formatCell(total.kind, total.value))}</td>`;
-            return `<td>${index === 0 ? 'Total' : ''}</td>`;
+            return `<td>${columnIndex === 0 ? 'Total' : ''}</td>`;
           })
           .join('')}</tr></tfoot>`;
   const heading = section.caption === '' ? '' : `<h2 id="${sectionId}">${escapeHtml(section.caption)}</h2>`;

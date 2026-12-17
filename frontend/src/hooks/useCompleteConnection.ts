@@ -16,17 +16,13 @@
 
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { useApolloClient } from '@apollo/client/react';
-import type { DocumentNode, FetchPolicy } from '@apollo/client';
-import { drainConnection } from '../lib/units';
+import { drainConnection, type ConnectionRead } from '../lib/units';
 
-export interface ConnectionQuery {
-  query: DocumentNode;
-  field: string;
-  limit: number;
-  variables?: Record<string, unknown>;
-  /** The policy the continuation pages are read with; see {@link ConnectionRead}. */
-  fetchPolicy?: FetchPolicy;
-}
+/**
+ * The drain contract as a caller hands it to this hook — the same shape {@link ConnectionRead}
+ * defines, so a change to what a continuation needs is written once.
+ */
+export type ConnectionQuery = ConnectionRead;
 
 /** The connection shape as a generated query result carries it. */
 export interface ConnectionLike<T> {

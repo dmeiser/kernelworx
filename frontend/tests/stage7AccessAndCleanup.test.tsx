@@ -485,7 +485,44 @@ describe('the screen announces what it is doing and can be worked without a mous
       expect([...heads].every((th) => th.getAttribute('scope') === 'col')).toBe(true);
       expect(container.querySelector('tfoot')).not.toBeNull();
       expect(container.getAttribute('tabindex'), 'a wide report at phone width is read by scrolling it').toBe('0');
+      // The tab stop names the table it moves: a screen reader landing on an unnamed
+      // container in a stack of tables cannot tell which one a scroll key presses.
+      expect(container.getAttribute('role'), 'the scroll container is a landmark the reader can stop on').toBe('region');
+      const caption = within(container).getByTestId(`${testId}-caption`).textContent;
+      expect(container, 'the scroll container carries the name of the table it scrolls').toHaveAccessibleName(caption ?? '');
     }
+  });
+
+  it('a dataset the validator refused speaks as loudly as a read that failed', () => {
+    // Both leave nothing to download and need the reader to act, so both interrupt; only
+    // progress and the reader's own Stop stay inside the polite region.
+    render(
+      <ReportControls
+        load={{ phase: 'incomplete', message: 'Two rows carried the same order id.' }}
+        offered={['csv', 'xlsx', 'print', 'ics']}
+        onRetry={() => undefined}
+      />,
+    );
+    const waiting = screen.getByTestId('report-waiting');
+    expect(within(waiting).getByText(/same order id/)).toBeInTheDocument();
+    expect(waiting).toHaveAttribute('role', 'alert');
+    for (const kind of ['csv', 'xlsx', 'print', 'ics']) expect(screen.getByTestId(`report-${kind}`)).toBeDisabled();
+    expect(screen.getByTestId('report-retry')).toBeEnabled();
+  });
+
+  it('a write that failed is announced by the live region, not twice by a nested one', async () => {
+    const boom: ReportArtifactSource = {
+      report: () => {
+        throw new Error('the balance rows went away');
+      },
+    };
+    const view = render(<ReportControls load={{ phase: 'ready' }} header={assembled.header} source={boom} offered={['csv']} />);
+    await userEvent.click(screen.getByTestId('report-csv'));
+    const failure = await screen.findByTestId('report-error');
+    expect(within(failure).getByText(/balance rows went away/)).toBeInTheDocument();
+    expect(failure).toHaveAttribute('role', 'none');
+    expect(screen.getByTestId('report-status')).toHaveAttribute('aria-live', 'polite');
+    view.unmount();
   });
 
   it('a stopped walk is announced assertively, and the same walk is offered again', async () => {
@@ -603,6 +640,9 @@ describe('the session leaves nothing behind (§7.5.6)', () => {
     const open = client.cache.extract() as Record<string, Record<string, unknown>>;
     expect(Object.keys(open.ROOT_QUERY ?? {}).some((field) => field.startsWith('unitCampaign(')), 'the gate read wrote the campaign').toBe(true);
     view.unmount();
+    // The eviction waits for a real unmount — StrictMode's simulated one must not cost the
+    // gate its answer — so it lands a tick after the route goes away.
+    await new Promise((resolve) => setTimeout(resolve, 50));
 
     // Nothing the report read is left in the store: its root fields are only the canary's.
     const store = client.cache.extract() as Record<string, Record<string, unknown>>;

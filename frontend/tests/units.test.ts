@@ -128,6 +128,32 @@ describe('naming', () => {
   });
 
 
+  it('reads every continuation page with the policy its caller asked for, defaulting to network-only', async () => {
+    // The reporting screens hand `no-cache` so a report leaves no rows in the shared store
+    // (§7.5.6); a walk that applied the policy to its first page only, or ignored it and kept
+    // a hard-coded default, would put those rows back with nothing failing.
+    const policies: unknown[] = [];
+    const client = {
+      query: async (options: { fetchPolicy?: unknown; variables: { page: { cursor: string } } }) => {
+        policies.push(options.fetchPolicy);
+        const cursor = options.variables.page.cursor;
+        return {
+          data: {
+            myUnits: {
+              items: [cursor],
+              pageInfo: cursor === 'cursor-1' ? { endCursor: 'cursor-2', hasNextPage: true } : { endCursor: null, hasNextPage: false },
+            },
+          },
+        };
+      },
+    };
+
+    await drainConnection(client as never, { query: {} as never, field: 'myUnits', limit: 50, fetchPolicy: 'no-cache' }, 'cursor-1');
+    await drainConnection(client as never, { query: {} as never, field: 'myUnits', limit: 50 }, 'cursor-1');
+
+    expect(policies).toEqual(['no-cache', 'no-cache', 'network-only', 'network-only']);
+  });
+
   it('treats a share with no permission list as not joinable', () => {
     const owned = [{ profileId: 'PROFILE#own', displayName: 'Owned' }];
     expect(joinableProfiles(owned, [{ profileId: 'PROFILE#share', permissions: null }])).toEqual(owned);

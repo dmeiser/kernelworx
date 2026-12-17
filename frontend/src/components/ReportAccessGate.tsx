@@ -22,7 +22,7 @@
  * accounts the resolver would have let through.
  */
 
-import React, { useEffect, useState, type ReactNode } from 'react';
+import React, { useEffect, useRef, useState, type ReactNode } from 'react';
 import { useApolloClient, useQuery } from '@apollo/client/react';
 import { Button, Stack } from '@mui/material';
 import { GET_UNIT_CAMPAIGN } from '../lib/graphql';
@@ -194,13 +194,21 @@ const RouteGate: React.FC<{
   // scenario, and it is removed for exactly the arguments this gate read — this campaign,
   // not another screen's key — when the report's route goes away. Leaving a report leaves
   // no scenario metadata in the shared store, and the next reader pays one refetch.
-  useEffect(
-    () => () => {
-      client.cache.evict({ id: 'ROOT_QUERY', fieldName: 'unitCampaign', args: { unitCampaignId } });
-      client.cache.gc();
-    },
-    [client, unitCampaignId],
-  );
+  // Deferred on purpose: React's StrictMode tears an effect down and sets it up again right
+  // after mount, and an eviction that fired in that throwaway cleanup would take away the
+  // cached answer this gate reads through, and send a second request out on every report
+  // route. The next setup cancels a pending eviction, so only a route that really went away
+  // cleans the store.
+  const pendingEviction = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  useEffect(() => {
+    if (pendingEviction.current !== undefined) clearTimeout(pendingEviction.current);
+    return () => {
+      pendingEviction.current = setTimeout(() => {
+        client.cache.evict({ id: 'ROOT_QUERY', fieldName: 'unitCampaign', args: { unitCampaignId } });
+        client.cache.gc();
+      }, 0);
+    };
+  }, [client, unitCampaignId]);
   // `data: undefined` is a read that has not answered (or lost its answer to a failed
   // revalidation); `data.unitCampaign: null` is that read answering "no such campaign".
   const answered = query.data === undefined ? undefined : query.data.unitCampaign;
