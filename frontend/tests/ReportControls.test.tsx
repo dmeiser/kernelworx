@@ -21,7 +21,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { MockedProvider } from '@apollo/client/testing/react';
-import { ReportControls, type ReportLoadState } from '../src/components/reports/ReportControls';
+import { ReportControls, type ReportLoadState } from '../src/components/ReportControls';
 import { assembleReport, type ReportColumn, type ReportEnvelope, type ReportHeader } from '../src/lib/reportModel';
 import { csvFileName } from '../src/lib/reportCsv';
 import { xlsxFileName } from '../src/lib/reportXlsx';
