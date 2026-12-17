@@ -26,10 +26,13 @@
 
 import { csvFileName, REPORT_HEADER_FIELDS, REPORT_SCOPE_FIELDS } from './reportCsv';
 import {
+  datasetTables,
   rowSheetCells,
   sheetCellValue,
   type ReportColumn,
   type ReportEnvelope,
+  type ReportDataset,
+  type ReportTableSection,
   type ReportHeader,
   type ReportRowData,
   type ReportTotal,
@@ -117,8 +120,20 @@ function sheetTotalValue(total: ReportTotal): string | number {
 
 /** Every row of the sheet, in block order. */
 export function buildSheetRows(report: ReportEnvelope): SheetRow[] {
-  const { columns, rows, totals } = report.table;
-  return [...headerRows(report.header), [], ...tableRows(columns, rows), ...(totals.length > 0 ? [[], ...totalRows(totals)] : [])];
+  return sectionSheetRows(report.header, { caption: '', table: report.table });
+}
+
+/** One table's rows on its own sheet, captioned when the workbook carries several. */
+function sectionSheetRows(header: ReportHeader, section: ReportTableSection): SheetRow[] {
+  const { columns, rows, totals } = section.table;
+  const captionRows: SheetRow[] = section.caption === '' ? [] : [[sheetText(section.caption)], []];
+  return [
+    ...headerRows(header),
+    [],
+    ...captionRows,
+    ...tableRows(columns, rows),
+    ...(totals.length > 0 ? [[], ...totalRows(totals)] : []),
+  ];
 }
 
 /** One part of a sheet name, reduced to what Excel accepts and a tab can show. */
@@ -202,20 +217,52 @@ function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
 
+/** A tab name that does not collide with one already in the workbook. */
+function uniqueSheetName(name: string, index: number, taken: Set<string>): string {
+  if (!taken.has(name)) {
+    taken.add(name);
+    return name;
+  }
+  const suffix = ` ${String(index + 1)}`;
+  const candidate = `${name.slice(0, MAX_SHEET_NAME - suffix.length)}${suffix}`;
+  taken.add(candidate);
+  return candidate;
+}
+
 /**
- * The workbook bytes for a report, as an array buffer.
+ * One tab per table, each nameable, none repeated.
  *
- * `type: 'array'` keeps the bytes in memory, which is what lets the caller revoke
- * the object URL after the click and what makes a write failure a clean refusal
- * rather than a partial file.
+ * A workbook with one table keeps the single scoped tab it always had. With several,
+ * every table gets its own tab — the scoped name for the first, the caption for the
+ * rest — because a workbook that silently holds only the screen's leading table is a
+ * smaller dataset than the reader was shown. Two sections can carry the same caption,
+ * and Excel refuses two tabs with one name, so a repeat is numbered.
  */
-export async function buildWorkbookBytes(report: ReportEnvelope): Promise<ArrayBuffer> {
+export function sheetNamesFor(header: ReportHeader, tables: readonly ReportTableSection[]): string[] {
+  if (tables.length <= 1) return [sheetName(header)];
+  const base = cutTo(sheetNamePart(header.report), MAX_SHEET_NAME) || FALLBACK_SHEET_NAME;
+  const taken = new Set<string>();
+  return tables.map((section, index) =>
+    uniqueSheetName(
+      index === 0 ? sheetName(header) : cutTo(sheetNamePart(section.caption), MAX_SHEET_NAME) || `${base} ${String(index + 1)}`,
+      index,
+      taken,
+    ),
+  );
+}
+
+/** The workbook bytes for a report, as an array buffer: one sheet per table. */
+export async function buildWorkbookBytes(subject: ReportEnvelope | ReportDataset): Promise<ArrayBuffer> {
   const XLSX = await loadWorkbookLibrary();
-  const rows = buildSheetRows(report);
-  const sheet = XLSX.utils.aoa_to_sheet(rows.map((row) => [...row]));
-  sheet['!cols'] = sheetColumnWidths(rows);
+  const tables = datasetTables(subject);
+  const names = sheetNamesFor(subject.header, tables);
   const book = XLSX.utils.book_new();
-  XLSX.utils.book_append_sheet(book, sheet, sheetName(report.header));
+  tables.forEach((section, index) => {
+    const rows = sectionSheetRows(subject.header, section);
+    const sheet = XLSX.utils.aoa_to_sheet(rows.map((row) => [...row]));
+    sheet['!cols'] = sheetColumnWidths(rows);
+    XLSX.utils.book_append_sheet(book, sheet, names[index]);
+  });
   try {
     const bytes = XLSX.write(book, { bookType: 'xlsx', type: 'array' });
     return new Uint8Array(bytes).buffer;
@@ -231,7 +278,7 @@ export async function buildWorkbookBytes(report: ReportEnvelope): Promise<ArrayB
  * throws leaves nothing addressable behind; and a failure in the library never
  * reaches the download step at all.
  */
-export async function downloadXlsx(report: ReportEnvelope, fileName = xlsxFileName(report.header)): Promise<void> {
+export async function downloadXlsx(report: ReportEnvelope | ReportDataset, fileName = xlsxFileName(report.header)): Promise<void> {
   const bytes = await buildWorkbookBytes(report);
   downloadBlob(new Blob([bytes], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' }), fileName);
 }

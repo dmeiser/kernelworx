@@ -12,7 +12,7 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import * as XLSX from 'xlsx';
 import { readFileSync } from 'node:fs';
 import { parseCsvText, splitBlocks } from '../../tests/csvReader';
-import { buildSheetRows, buildWorkbookBytes, downloadXlsx, sheetColumnWidths, sheetName, xlsxFileName } from './reportXlsx';
+import { buildSheetRows, buildWorkbookBytes, downloadXlsx, sheetColumnWidths, sheetName, sheetNamesFor, xlsxFileName } from './reportXlsx';
 import { buildCsv, csvFileName } from './reportCsv';
 import {
   assembleReport,
@@ -397,5 +397,60 @@ describe('explicit import and write failure (§7.3.2)', () => {
     await expect(writer.downloadXlsx(report())).rejects.toMatchObject({ name: 'ReportWorkbookError', stage: 'write' });
     expect(created).not.toHaveBeenCalled();
     expect(document.querySelectorAll('a')).toHaveLength(0);
+  });
+});
+
+/**
+ * Several tables, several sheets (§7.4.2).
+ *
+ * The screen shows the whole report, so the workbook holds the whole report: one tab
+ * per table, each carrying the header block that says what scope and generation it
+ * came from. A single-tab workbook for a multi-table screen would leave the reader to
+ * discover the missing tables by arithmetic.
+ */
+describe('a workbook with several tables (§7.4.2)', () => {
+  const custodyTable = assembleReport(header(), {
+    columns: [
+      { key: 'seller', label: 'Seller', kind: 'id' },
+      { key: 'custodyCents', label: 'Custody', kind: 'cents' },
+    ],
+    rows: [{ seller: 'Ada', custodyCents: 500 }],
+    totals: [centsTotal([{ custodyCents: 500 }], 'custodyCents', 'Total custody')],
+  });
+
+  it('gives each table its own tab, named for the table', async () => {
+    const bytes = await buildWorkbookBytes({
+      header: header(),
+      tables: [
+        { caption: 'Sellers', table: report().table },
+        { caption: 'Custody', table: custodyTable.table },
+        { caption: 'Custody again', table: custodyTable.table },
+      ],
+    });
+    const book = XLSX.read(new Uint8Array(bytes), { type: 'array' });
+    expect(book.SheetNames).toEqual([sheetName(header()), 'Custody', 'Custody again']);
+
+    const sellers = XLSX.utils.sheet_to_json(book.Sheets[book.SheetNames[0]], { header: 1, raw: true }) as unknown[][];
+    const custody = XLSX.utils.sheet_to_json(book.Sheets['Custody'], { header: 1, raw: true }) as unknown[][];
+    expect(sellers.some((row) => row[0] === 'Sellers')).toBe(true);
+    expect(custody.some((row) => row[0] === 'Custody')).toBe(true);
+    // Every tab stands on its own: the scope and generation block opens each one.
+    expect(custody[0]).toEqual(['Report', 'unit-seller']);
+    expect(custody.some((row) => row[0] === 'Ada' && row[1] === 500)).toBe(true);
+    expect(custody.some((row) => row[0] === 'Total' && row[1] === 'Total custody')).toBe(true);
+  });
+
+  it('numbers a repeated caption, because Excel refuses two tabs one name', () => {
+    const names = sheetNamesFor(header(), [
+      { caption: 'Sellers', table: report().table },
+      { caption: 'Custody', table: custodyTable.table },
+      { caption: 'Custody', table: custodyTable.table },
+    ]);
+    expect(names).toEqual([sheetName(header()), 'Custody', 'Custody 3']);
+    expect(new Set(names).size).toBe(3);
+  });
+
+  it('keeps one tab, named as it always was, for a one-table report', () => {
+    expect(sheetNamesFor(header(), [{ caption: 'Sellers', table: report().table }])).toEqual([sheetName(header())]);
   });
 });

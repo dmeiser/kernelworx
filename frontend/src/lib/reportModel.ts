@@ -103,6 +103,31 @@ export interface ReportEnvelope {
   table: ReportTable;
 }
 
+/** One named table of a report that carries more than one. */
+export interface ReportTableSection {
+  caption: string;
+  table: ReportTable;
+}
+
+/**
+ * What a file writer is handed when a report has more than one table.
+ *
+ * A screen shows every table the assembler produced. A file that carries only the
+ * first of them is a different dataset from the one the reader was shown, and the
+ * reader reconciling a workbook against the screen finds rows missing without being
+ * told which table never arrived. A one-table report keeps writing exactly the shape
+ * it always wrote: no caption line, one sheet.
+ */
+export interface ReportDataset {
+  header: ReportHeader;
+  tables: readonly ReportTableSection[];
+}
+
+/** Either shape, as the tables a writer has to produce. */
+export function datasetTables(subject: ReportEnvelope | ReportDataset): readonly ReportTableSection[] {
+  return 'table' in subject ? [{ caption: '', table: subject.table }] : subject.tables;
+}
+
 /**
  * Whole cents, or a refusal.
  *

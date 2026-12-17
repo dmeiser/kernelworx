@@ -287,3 +287,42 @@ describe('CSV download and object-URL cleanup (§7.3.1)', () => {
     expect(blobs[0].size).toBeGreaterThan(0);
   });
 });
+
+/**
+ * A report whose screen shows several tables writes every one of them (§7.4.2).
+ *
+ * The download exists so a reader can add the rows up themselves. A file that held
+ * only the screen's leading table is a smaller dataset than the one the reader was
+ * shown, and the difference surfaces only as someone's arithmetic disagreeing with
+ * the screen — so the file names each table it carries.
+ */
+describe('CSV of a report with several tables (§7.4.2)', () => {
+  const custodyTable = assembleReport(header(), {
+    columns: [
+      { key: 'seller', label: 'Seller', kind: 'id' },
+      { key: 'custodyCents', label: 'Custody', kind: 'cents' },
+    ],
+    rows: [{ seller: 'Ada', custodyCents: 500 }],
+    totals: [centsTotal([{ custodyCents: 500 }], 'custodyCents', 'Total custody')],
+  });
+
+  it('writes every table, captioned, with its own rows and totals', () => {
+    const rows = parseCsvText(buildCsv({ header: header(), tables: [{ caption: 'Sellers', table: report(SAMPLE_ROWS).table }, { caption: 'Custody', table: custodyTable.table }] }));
+    const texts = rows.map((row) => row.join('|'));
+
+    expect(texts).toContain('Table|Sellers');
+    expect(texts).toContain('Table|Custody');
+    expect(texts).toContain('Seller|Note|Approved sales|Kernels|Closed');
+    expect(texts).toContain('Seller|Custody');
+    expect(texts.filter((line) => line.startsWith('Ada|')).length).toBe(2);
+    expect(texts).toContain('Total|Total sales|$125.01');
+    expect(texts).toContain('Total|Total kernels|7');
+    expect(texts).toContain('Total|Total custody|$5.00');
+  });
+
+  it('leaves a one-table file exactly as it was, with no caption line', () => {
+    const envelope = report(SAMPLE_ROWS);
+    expect(buildCsv(envelope)).toBe(buildCsv({ header: envelope.header, tables: [{ caption: '', table: envelope.table }] }));
+    expect(buildCsv(envelope)).not.toContain('"Table"');
+  });
+});

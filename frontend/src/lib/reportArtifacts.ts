@@ -23,7 +23,7 @@
  */
 
 import { buildCalendar, calendarFileName, downloadInvite, IcsBuildError } from './reportIcs';
-import type { ReportEnvelope, ReportHeader } from './reportModel';
+import type { ReportDataset, ReportEnvelope, ReportHeader } from './reportModel';
 import { csvFileName, downloadCsv } from './reportCsv';
 import { buildWorkbookBytes, xlsxFileName } from './reportXlsx';
 import { downloadBlob } from './reportExport';
@@ -57,7 +57,8 @@ const XLSX_MIME = 'application/vnd.openxmlformats-officedocument.spreadsheetml.s
  * file is not offered at all rather than left disabled.
  */
 export interface ReportArtifactSource {
-  report: () => ReportEnvelope;
+  /** The tables to write: one envelope, or every table of a report that has several. */
+  report: () => ReportEnvelope | ReportDataset;
   printHtml?: () => string;
   calendarEvents?: () => readonly GqlCalendarInviteData[];
 }

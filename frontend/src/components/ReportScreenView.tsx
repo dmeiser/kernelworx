@@ -21,7 +21,7 @@ import { Button, Stack } from '@mui/material';
 import ArrowBackIcon from '@mui/icons-material/ArrowBack';
 import type { ReportArtifactKind, ReportArtifactSource } from '../lib/reportArtifacts';
 import { reportPrintHtml, type ReportPrintSection } from '../lib/reportPrint';
-import type { ReportEnvelope, ReportHeader, ReportTable } from '../lib/reportModel';
+import type { ReportDataset, ReportEnvelope, ReportHeader, ReportTable } from '../lib/reportModel';
 import { ReportControls, type ReportLoadState } from './ReportControls';
 import { ReportMeta } from './ReportMeta';
 import { ReportTable as ReportTableView } from './ReportTable';
@@ -64,6 +64,19 @@ export interface ReportScreenViewProps<R> {
   sectionsOf: (report: R) => readonly ReportScreenSection[];
 }
 
+/**
+ * The dataset a file is written from: every table the screen shows.
+ *
+ * A one-table report writes the file shape it always wrote. With several tables the
+ * file carries every one of them, captioned, because a CSV holding only the leading
+ * table is a smaller dataset than the one the reader was looking at — and the point of
+ * the download is that the reader can add the rows up themselves.
+ */
+function datasetOf(envelope: ReportEnvelope, sections: readonly ReportScreenSection[]): ReportEnvelope | ReportDataset {
+  if (sections.length <= 1) return envelope;
+  return { header: envelope.header, tables: sections.map((section) => ({ caption: section.caption, table: section.table })) };
+}
+
 /** The same tables as a printed sheet. */
 function printSections(sections: readonly ReportScreenSection[]): ReportPrintSection[] {
   return sections.map((section) => ({ caption: section.caption, table: section.table }));
@@ -79,7 +92,7 @@ function sourcesOf<R>(
   if (report === undefined) return undefined;
   const envelope = envelopeOf(report);
   return {
-    report: () => envelope,
+    report: () => datasetOf(envelope, sectionsOf(report)),
     printHtml: () => reportPrintHtml(title, envelope, printSections(sectionsOf(report))),
   };
 }
