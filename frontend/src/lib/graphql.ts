@@ -1695,6 +1695,114 @@ export const LIST_SCOUT_CAMPAIGN_PENDING_ALLOCATIONS = gql`
   }
 `;
 
+/**
+ * The participant-safe reporting reads (checklist §7.4.5, §7.2.6, RPT-03).
+ *
+ * These projections are what a Scout — or a partner Scout holding READ — can see about
+ * sales and credit: no buyer name, phone, email, or address, no payment detail, no
+ * actor account, and no finalization identity. The admin reads beside them
+ * (`unitCampaignOrderLines`, `unitCampaignCreditAllocations`) carry the buyer and audit
+ * fields an admin needs, and the two must never be conflated: `assembleScoutReport`
+ * refuses a table that carries an administrative field, so a projection mistake shows up
+ * as a refused report rather than a leaked page.
+ */
+export const PARTICIPANT_ORDER_LINE_FACT_FRAGMENT = gql`
+  fragment ParticipantOrderLineFactFields on ParticipantOrderLineFact {
+    orderId
+    lineItemId
+    campaignId
+    profileId
+    unitId
+    unitCampaignId
+    productId
+    productName
+    quantity
+    fulfilledQuantity
+    pricePerUnitCents
+    subtotalCents
+    orderDate
+    fulfillmentVersion
+  }
+`;
+
+export const LIST_SCOUT_CAMPAIGN_ORDER_LINES = gql`
+  ${PARTICIPANT_ORDER_LINE_FACT_FRAGMENT}
+  query ListScoutCampaignOrderLines(
+    $campaignId: ID!
+    $unitCampaignId: ID
+    $productId: ID
+    $fulfilled: Boolean
+    $page: PageInput
+  ) {
+    scoutCampaignOrderLines(
+      campaignId: $campaignId
+      unitCampaignId: $unitCampaignId
+      productId: $productId
+      fulfilled: $fulfilled
+      page: $page
+    ) {
+      items {
+        ...ParticipantOrderLineFactFields
+      }
+      pageInfo {
+        endCursor
+        hasNextPage
+      }
+    }
+  }
+`;
+
+export const PARTICIPANT_SALES_CREDIT_FRAGMENT = gql`
+  fragment ParticipantSalesCreditFields on ParticipantSalesCredit {
+    showAndSellId
+    unitCampaignId
+    campaignId
+    profileId
+    actualMinutes
+    amountCents
+    creditState
+    eventVersion
+    updatedAt
+  }
+`;
+
+export const LIST_SCOUT_CAMPAIGN_CREDIT_ALLOCATIONS = gql`
+  ${PARTICIPANT_SALES_CREDIT_FRAGMENT}
+  query ListScoutCampaignCreditAllocations($campaignId: ID!, $unitCampaignId: ID, $creditState: String, $page: PageInput) {
+    scoutCampaignCreditAllocations(campaignId: $campaignId, unitCampaignId: $unitCampaignId, creditState: $creditState, page: $page) {
+      items {
+        ...ParticipantSalesCreditFields
+      }
+      pageInfo {
+        endCursor
+        hasNextPage
+      }
+    }
+  }
+`;
+
+/**
+ * What one Scout is holding for one Unit Campaign, as that Scout reads it.
+ *
+ * `myScoutCustody` is addressed by profile and Unit Campaign — there is no
+ * campaign-wide custody connection a participant may read — so a Scout report reads it
+ * once per (profile, Unit Campaign) pair its own rows name. A pair nobody sold under has
+ * no custody to report, which is why the pairs come from the walked rows rather than
+ * from a scope list.
+ */
+export const MY_SCOUT_CUSTODY = gql`
+  query MyScoutCustody($profileId: ID!, $unitCampaignId: ID!) {
+    myScoutCustody(profileId: $profileId, unitCampaignId: $unitCampaignId) {
+      unitCampaignId
+      productId
+      profileId
+      campaignId
+      withScoutQty
+      version
+    }
+  }
+`;
+
 export const LIST_UNIT_CAMPAIGN_ORDER_LINES = gql`
   ${ADMIN_ORDER_LINE_FACT_FRAGMENT}
   query ListUnitCampaignOrderLines(

@@ -40,7 +40,7 @@
 
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { useApolloClient, useMutation, useQuery } from '@apollo/client/react';
-import { useParams } from 'react-router-dom';
+import { Link, useParams } from 'react-router-dom';
 import {
   Alert,
   Box,
@@ -79,6 +79,7 @@ import {
 } from '../lib/showSell';
 import { buildInvite, downloadInvite, inviteFileName } from '../lib/reportIcs';
 import { createWriteIntent, joinableProfiles, refreshQuery } from '../lib/units';
+import { SHOW_SELL_BASE } from '../lib/units';
 import { EmptyState } from '../components/EmptyState';
 import { ErrorAlert, ErrorNote } from '../components/ErrorAlert';
 import { LoadingState } from '../components/LoadingState';
@@ -276,8 +277,20 @@ const ScoutWorkspace: React.FC<{
         title="Show & Sell signups"
         subtitle="The events this campaign is offering your Scouts, and the places they hold"
       />
-      <Box sx={{ mb: 3 }}>
+      <Box sx={{ mb: 3, display: 'flex', gap: 1.5, alignItems: 'center', flexWrap: 'wrap' }}>
         <ProfilePicker options={options} value={profileId} onPick={setPicked} />
+        {/* The report is about the Scout this page is already working as, so it names that
+            profile rather than asking again. */}
+        <Button
+          component={Link}
+          to={`${SHOW_SELL_BASE}/campaigns/${unitCampaignId}/scout-report/${encodeURIComponent(profileId)}`}
+          variant="outlined"
+          disabled={profileId === ''}
+          data-testid="scout-report-link"
+          sx={{ minHeight: 44 }}
+        >
+          My Scout report
+        </Button>
       </Box>
       <RosterNotice joined={scoutCampaignId !== null && profileId !== ''} />
       <SignupNotice message={notice} />

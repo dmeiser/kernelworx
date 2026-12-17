@@ -6989,6 +6989,115 @@ export type GqlListScoutCampaignPendingAllocationsQuery = {
   };
 };
 
+export type GqlParticipantOrderLineFactFieldsFragment = {
+  __typename?: 'ParticipantOrderLineFact';
+  orderId: string;
+  lineItemId?: string | null | undefined;
+  campaignId: string;
+  profileId: string;
+  unitId?: string | null | undefined;
+  unitCampaignId?: string | null | undefined;
+  productId: string;
+  productName: string;
+  quantity: number;
+  fulfilledQuantity: number;
+  pricePerUnitCents: number;
+  subtotalCents: number;
+  orderDate: string;
+  fulfillmentVersion: number;
+};
+
+export type GqlListScoutCampaignOrderLinesQueryVariables = Exact<{
+  campaignId: Scalars['ID']['input'];
+  unitCampaignId?: InputMaybe<Scalars['ID']['input']>;
+  productId?: InputMaybe<Scalars['ID']['input']>;
+  fulfilled?: InputMaybe<Scalars['Boolean']['input']>;
+  page?: InputMaybe<GqlPageInput>;
+}>;
+
+export type GqlListScoutCampaignOrderLinesQuery = {
+  __typename?: 'Query';
+  scoutCampaignOrderLines: {
+    __typename?: 'ParticipantOrderLineFactConnection';
+    items: Array<{
+      __typename?: 'ParticipantOrderLineFact';
+      orderId: string;
+      lineItemId?: string | null | undefined;
+      campaignId: string;
+      profileId: string;
+      unitId?: string | null | undefined;
+      unitCampaignId?: string | null | undefined;
+      productId: string;
+      productName: string;
+      quantity: number;
+      fulfilledQuantity: number;
+      pricePerUnitCents: number;
+      subtotalCents: number;
+      orderDate: string;
+      fulfillmentVersion: number;
+    }>;
+    pageInfo: { __typename?: 'PageInfo'; endCursor?: string | null | undefined; hasNextPage: boolean };
+  };
+};
+
+export type GqlParticipantSalesCreditFieldsFragment = {
+  __typename?: 'ParticipantSalesCredit';
+  showAndSellId: string;
+  unitCampaignId: string;
+  campaignId: string;
+  profileId: string;
+  actualMinutes: number;
+  amountCents: number;
+  creditState: string;
+  eventVersion: number;
+  updatedAt: string;
+};
+
+export type GqlListScoutCampaignCreditAllocationsQueryVariables = Exact<{
+  campaignId: Scalars['ID']['input'];
+  unitCampaignId?: InputMaybe<Scalars['ID']['input']>;
+  creditState?: InputMaybe<Scalars['String']['input']>;
+  page?: InputMaybe<GqlPageInput>;
+}>;
+
+export type GqlListScoutCampaignCreditAllocationsQuery = {
+  __typename?: 'Query';
+  scoutCampaignCreditAllocations: {
+    __typename?: 'ParticipantSalesCreditConnection';
+    items: Array<{
+      __typename?: 'ParticipantSalesCredit';
+      showAndSellId: string;
+      unitCampaignId: string;
+      campaignId: string;
+      profileId: string;
+      actualMinutes: number;
+      amountCents: number;
+      creditState: string;
+      eventVersion: number;
+      updatedAt: string;
+    }>;
+    pageInfo: { __typename?: 'PageInfo'; endCursor?: string | null | undefined; hasNextPage: boolean };
+  };
+};
+
+export type GqlMyScoutCustodyQueryVariables = Exact<{
+  profileId: Scalars['ID']['input'];
+  unitCampaignId: Scalars['ID']['input'];
+}>;
+
+export type GqlMyScoutCustodyQuery = {
+  __typename?: 'Query';
+  myScoutCustody: Array<{
+    __typename?: 'ScoutCustodyBalance';
+    unitCampaignId: string;
+    productId: string;
+    profileId: string;
+    campaignId: string;
+    withScoutQty: number;
+    version: number;
+  }>;
+};
+
 export type GqlListUnitCampaignOrderLinesQueryVariables = Exact<{
   unitCampaignId: Scalars['ID']['input'];
   campaignId?: InputMaybe<Scalars['ID']['input']>;

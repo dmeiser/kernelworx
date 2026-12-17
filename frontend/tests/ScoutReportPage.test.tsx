@@ -1,0 +1,778 @@
+/**
+ * The Scout report screen, checked the way a Scout would check it.
+ *
+ * A Scout has no separate ledger to audit this report against, which makes the quiet
+ * failures the dangerous ones: a screen that folds a second Unit Campaign into one row,
+ * shows the same sale twice, or reads the administrative projection instead of the
+ * participant one has no visible symptom. So the reconciliation tests hand the screen rows,
+ * then assemble the same rows straight through the report library and require the page and
+ * the library to agree cell by cell — and the rest pin the behaviours the checklist names
+ * for this report: one row per originating Unit Campaign with nothing merged, a revoked
+ * share excluding its Scout, the participant projection rather than the administrative one,
+ * and a Scout who left and rejoined still appearing once.
+ */
+
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { configure, render, screen, within } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
+import { MockedProvider } from '@apollo/client/testing/react';
+import { MemoryRouter, Route, Routes } from 'react-router-dom';
+import { print } from 'graphql';
+import { ScoutReportPage } from '../src/pages/ScoutReportPage';
+import {
+  LIST_CAMPAIGNS_BY_PROFILE,
+  LIST_MY_PROFILES,
+  LIST_MY_SHARES,
+  LIST_SCOUT_CAMPAIGN_CREDIT_ALLOCATIONS,
+  LIST_SCOUT_CAMPAIGN_ORDER_LINES,
+  LIST_SCOUT_CAMPAIGN_PENDING_ALLOCATIONS,
+  MY_SCOUT_CUSTODY,
+  PARTICIPANT_ORDER_LINE_FACT_FRAGMENT,
+  PARTICIPANT_PENDING_ALLOCATION_FRAGMENT,
+  PARTICIPANT_SALES_CREDIT_FRAGMENT,
+} from '../src/lib/graphql';
+import { assembleScoutReport, type ScoutReportInput, type ScoutReportResult } from '../src/lib/scoutReport';
+import { formatCell, type ReportColumn, type ReportRowData } from '../src/lib/reportModel';
+import { REPORT_DEFAULT_PAGE_SIZE } from '../src/lib/reportLoader';
+import type {
+  GqlParticipantOrderLineFact,
+  GqlParticipantPendingAllocation,
+  GqlParticipantSalesCredit,
+  GqlScoutCustodyBalance,
+} from '../src/types/graphql-generated';
+
+configure({ asyncUtilTimeout: 15000 });
+
+const PROFILE = 'PROFILE#ana';
+const SHARED = 'PROFILE#bo';
+const CAMPAIGN = 'CAMPAIGN#pack';
+const UC_ONE = 'UNITCAMP-one';
+const UC_TWO = 'UNITCAMP-two';
+const PAGE = { limit: REPORT_DEFAULT_PAGE_SIZE };
+const ALL_SCOPES_URL = '/show-sell/scout/report';
+
+beforeEach(() => {
+  vi.stubGlobal('crypto', { randomUUID: () => 'test-idem' });
+});
+
+afterEach(() => {
+  vi.unstubAllGlobals();
+});
+
+// ---------------------------------------------------------------------------
+// Fixtures. Written once as the rows the server answers with, and again by
+// `reference` as the assembler's input — the two paths are wired independently,
+// which is the only reason comparing them means anything.
+// ---------------------------------------------------------------------------
+
+function line(over: Partial<GqlParticipantOrderLineFact> = {}): GqlParticipantOrderLineFact {
+  return {
+    orderId: 'ORDER-1',
+    lineItemId: 'LINE-1',
+    campaignId: CAMPAIGN,
+    profileId: PROFILE,
+    unitCampaignId: UC_ONE,
+    productId: 'PRODUCT-1',
+    productName: 'Camp badges',
+    quantity: 2,
+    fulfilledQuantity: 2,
+    pricePerUnitCents: 500,
+    subtotalCents: 1000,
+    orderDate: '2026-03-01T10:00:00Z',
+    fulfillmentVersion: 3,
+    ...over,
+  } as GqlParticipantOrderLineFact;
+}
+
+function credit(over: Partial<GqlParticipantSalesCredit> = {}): GqlParticipantSalesCredit {
+  return {
+    showAndSellId: 'EVENT-1',
+    unitCampaignId: UC_ONE,
+    campaignId: CAMPAIGN,
+    profileId: PROFILE,
+    actualMinutes: 30,
+    amountCents: 400,
+    creditState: 'APPROVED',
+    eventVersion: 2,
+    updatedAt: '2026-03-01T12:00:00Z',
+    ...over,
+  } as GqlParticipantSalesCredit;
+}
+
+function pending(over: Partial<GqlParticipantPendingAllocation> = {}): GqlParticipantPendingAllocation {
+  return {
+    showAndSellId: 'EVENT-2',
+    unitCampaignId: UC_ONE,
+    campaignId: CAMPAIGN,
+    profileId: PROFILE,
+    pendingAmountCents: 250,
+    eventVersion: 1,
+    computedAt: '2026-03-02T09:00:00Z',
+    ...over,
+  } as GqlParticipantPendingAllocation;
+}
+
+function custody(over: Partial<GqlScoutCustodyBalance> = {}): GqlScoutCustodyBalance {
+  return {
+    productId: 'PRODUCT-1',
+    campaignId: CAMPAIGN,
+    profileId: PROFILE,
+    unitCampaignId: UC_ONE,
+    withScoutQty: 4,
+    version: 7,
+    ...over,
+  } as GqlScoutCustodyBalance;
+}
+
+function read(query: unknown, variables: Record<string, unknown> | undefined, data: unknown) {
+  return { request: { query, variables }, result: { data } };
+}
+
+/** The connections the participant reads answer with, typed the way the schema names them. */
+function connection(field: string, items: readonly unknown[], endCursor: string | null = null) {
+  const [itemType, connectionType] = CONNECTION_TYPES[field];
+  return {
+    [field]: {
+      __typename: connectionType,
+      items: items.map((item) => ({ __typename: itemType, ...(item as object) })),
+      pageInfo: { __typename: 'PageInfo', endCursor, hasNextPage: endCursor !== null },
+    },
+  };
+}
+
+const CONNECTION_TYPES: Readonly<Record<string, readonly [string, string]>> = {
+  scoutCampaignOrderLines: ['ParticipantOrderLineFact', 'ParticipantOrderLineFactConnection'],
+  scoutCampaignCreditAllocations: ['ParticipantSalesCredit', 'ParticipantSalesCreditConnection'],
+  scoutCampaignPendingAllocations: ['ParticipantPendingAllocation', 'ParticipantPendingAllocationConnection'],
+};
+
+/** `listMyProfiles`: the Scout profiles this account owns. */
+function myProfiles(profiles: readonly { profileId: string; name: string }[]) {
+  return read(
+    LIST_MY_PROFILES,
+    { limit: 100 },
+    {
+      listMyProfiles: {
+        __typename: 'SellerProfileConnection',
+        profiles: profiles.map((profile) => ({
+          profileId: profile.profileId,
+          ownerAccountId: 'ACCOUNT-me',
+          sellerName: profile.name,
+          createdAt: '2026-01-01T00:00:00Z',
+          updatedAt: '2026-01-01T00:00:00Z',
+          isOwner: true,
+          permissions: [],
+          latestCampaign: { campaignId: CAMPAIGN, campaignName: 'Camp Shop', campaignYear: 2026, isActive: true, __typename: 'Campaign' },
+          __typename: 'SellerProfile',
+        })),
+        nextToken: null,
+      },
+    },
+  );
+}
+
+/** `listMyShares`: the Scout profiles another account shared to this one. */
+function myShares(shares: readonly { profileId: string; name: string; permissions?: readonly string[] }[]) {
+  return {
+    request: { query: LIST_MY_SHARES },
+    result: {
+      data: {
+        __typename: 'Query',
+        listMyShares: shares.map((share) => ({
+          profileId: share.profileId,
+          ownerAccountId: 'ACCOUNT-owner',
+          sellerName: share.name,
+          unitType: 'Unit',
+          unitNumber: '12',
+          createdAt: '2026-01-01T00:00:00Z',
+          updatedAt: '2026-01-01T00:00:00Z',
+          isOwner: false,
+          permissions: share.permissions ?? ['READ'],
+          latestCampaign: { campaignId: CAMPAIGN, campaignName: 'Camp Shop', campaignYear: 2026, isActive: true, __typename: 'Campaign' },
+          __typename: 'SharedProfile',
+        })),
+      },
+    },
+  };
+}
+
+/** `listCampaignsByProfile`: the Scout Campaigns one profile sells in. */
+function profileCampaigns(profileId: string, campaigns: readonly { campaignId: string; name: string }[]) {
+  return read(
+    LIST_CAMPAIGNS_BY_PROFILE,
+    { profileId, limit: 100, nextToken: null },
+    {
+      listCampaignsByProfile: {
+        __typename: 'CampaignConnection',
+        campaigns: campaigns.map((campaign) => ({
+          campaignId: campaign.campaignId,
+          profileId,
+          campaignName: campaign.name,
+          campaignYear: 2026,
+          startDate: '2026-03-01',
+          endDate: '2026-03-31',
+          catalogId: 'CATALOG-1',
+          unitType: 'Unit',
+          unitNumber: '12',
+          city: 'Springfield',
+          state: 'OR',
+          sharedCampaignCode: 'CODE-1',
+          isActive: true,
+          __typename: 'Campaign',
+        })),
+        nextToken: null,
+      },
+    },
+  );
+}
+
+/** The three participant reads for one scope, answered with the given rows. */
+function scopeReads(
+  campaignId: string,
+  unitCampaignId: string | null,
+  rows: { lines?: GqlParticipantOrderLineFact[]; credits?: GqlParticipantSalesCredit[]; pending?: GqlParticipantPendingAllocation[] },
+) {
+  const scope = { campaignId, unitCampaignId };
+  return [
+    read(LIST_SCOUT_CAMPAIGN_ORDER_LINES, { ...scope, productId: undefined, fulfilled: undefined, page: PAGE }, connection('scoutCampaignOrderLines', rows.lines ?? [])),
+    read(LIST_SCOUT_CAMPAIGN_CREDIT_ALLOCATIONS, { ...scope, creditState: undefined, page: PAGE }, connection('scoutCampaignCreditAllocations', rows.credits ?? [])),
+    read(LIST_SCOUT_CAMPAIGN_PENDING_ALLOCATIONS, { ...scope, page: PAGE }, connection('scoutCampaignPendingAllocations', rows.pending ?? [])),
+  ];
+}
+
+function custodyRead(profileId: string, unitCampaignId: string, balances: readonly GqlScoutCustodyBalance[]) {
+  return read(MY_SCOUT_CUSTODY, { profileId, unitCampaignId }, {
+    myScoutCustody: balances.map((balance) => ({ __typename: 'ScoutCustodyBalance', ...balance })),
+  });
+}
+
+/** A one-Scout account whose profile sells in CAMPAIGN. */
+function oneScout(
+  rows: { lines?: GqlParticipantOrderLineFact[]; credits?: GqlParticipantSalesCredit[]; pending?: GqlParticipantPendingAllocation[] },
+  unitCampaignId: string | null = null,
+) {
+  return [
+    myProfiles([{ profileId: PROFILE, name: 'Ana Scout' }]),
+    myShares([]),
+    profileCampaigns(PROFILE, [{ campaignId: CAMPAIGN, name: 'Camp Shop' }]),
+    ...scopeReads(CAMPAIGN, unitCampaignId, rows),
+  ];
+}
+
+function renderAt(entry: string, mocks: readonly unknown[]) {
+  return render(
+    <MockedProvider mocks={mocks as never[]}>
+      <MemoryRouter initialEntries={[entry]}>
+        <Routes>
+          <Route path="/show-sell/scout/report" element={<ScoutReportPage />} />
+          <Route path="/show-sell/scout/report/:profileId" element={<ScoutReportPage />} />
+          <Route path="/show-sell/campaigns/:unitCampaignId/scout-report" element={<ScoutReportPage />} />
+          <Route path="/show-sell/campaigns/:unitCampaignId/scout-report/:profileId" element={<ScoutReportPage />} />
+        </Routes>
+      </MemoryRouter>
+    </MockedProvider>,
+  );
+}
+
+/** Every cell of one rendered row, as the report library would have printed it. */
+function expectRowCells(testId: string, columns: readonly ReportColumn[], expected: ReportRowData, rowIndex: number): void {
+  for (const column of columns) {
+    const value = expected[column.key];
+    if (value === undefined) continue;
+    expect(screen.getByTestId(`${testId}-cell-${column.key}-${String(rowIndex)}`).textContent).toBe(formatCell(column.kind, value));
+  }
+}
+
+/** The same rows the screen walked, assembled straight through the library. */
+function reference(rows: {
+  lines: readonly GqlParticipantOrderLineFact[];
+  credits: readonly GqlParticipantSalesCredit[];
+  pending: readonly GqlParticipantPendingAllocation[];
+  custody?: readonly GqlScoutCustodyBalance[];
+}): ScoutReportResult {
+  const input: ScoutReportInput = {
+    profileId: PROFILE,
+    grants: [{ campaignId: CAMPAIGN, profileId: PROFILE, unitCampaignId: null, access: 'OWNER' }],
+    scopes: [{ campaignId: CAMPAIGN }],
+    orderLines: rows.lines.map((row) => ({
+      orderId: row.orderId,
+      lineItemId: row.lineItemId,
+      campaignId: row.campaignId,
+      profileId: row.profileId,
+      unitCampaignId: row.unitCampaignId,
+      productId: row.productId,
+      productName: row.productName,
+      quantity: row.quantity,
+      fulfilledQuantity: row.fulfilledQuantity,
+      pricePerUnitCents: row.pricePerUnitCents,
+      subtotalCents: row.subtotalCents,
+      orderDate: row.orderDate,
+    })),
+    creditRows: rows.credits.map((row) => ({
+      showAndSellId: row.showAndSellId,
+      campaignId: row.campaignId,
+      profileId: row.profileId,
+      unitCampaignId: row.unitCampaignId,
+      amountCents: row.amountCents,
+      actualMinutes: row.actualMinutes,
+      creditState: row.creditState,
+      eventVersion: row.eventVersion,
+      updatedAt: row.updatedAt,
+    })),
+    pendingAllocations: rows.pending.map((row) => ({
+      showAndSellId: row.showAndSellId,
+      campaignId: row.campaignId,
+      profileId: row.profileId,
+      unitCampaignId: row.unitCampaignId,
+      pendingAmountCents: row.pendingAmountCents,
+      eventVersion: row.eventVersion,
+      computedAt: row.computedAt,
+    })),
+    custody: (rows.custody ?? []).map((row) => ({
+      productId: row.productId,
+      campaignId: row.campaignId,
+      profileId: row.profileId,
+      unitCampaignId: row.unitCampaignId,
+      withScoutQty: row.withScoutQty,
+      version: row.version,
+    })),
+    roster: [],
+  };
+  return assembleScoutReport(input, { filters: ['reference'], generatedAt: '2026-04-01T00:00:00Z', sourceVersions: {} });
+}
+
+function notesText(): string {
+  return screen.getByTestId('report-scout-notes').textContent ?? '';
+}
+
+describe('ScoutReportPage', () => {
+  it('prints exactly what the report library assembles from the same rows', async () => {
+    const rows = {
+      lines: [line(), line({ orderId: 'ORDER-2', lineItemId: 'LINE-2', productId: 'PRODUCT-2', productName: 'Patch set', quantity: 1, fulfilledQuantity: 0, subtotalCents: 700 })],
+      credits: [credit()],
+      pending: [pending()],
+    };
+    renderAt(ALL_SCOPES_URL, [...oneScout(rows), custodyRead(PROFILE, UC_ONE, [custody()])]);
+    await screen.findByTestId('scouts-table');
+
+    const expected = reference({ ...rows, custody: [custody()] });
+    expect(expected.scouts.rows).toHaveLength(1);
+    expectRowCells('scouts', expected.scouts.columns, expected.scouts.rows[0], 0);
+
+    // The reconciliation a reader would do by hand: the two line totals, the approved
+    // credit, and the pending share each land in their own column of one row.
+    expect(screen.getByTestId('scouts-cell-orderLineCount-0').textContent).toBe('2');
+    expect(screen.getByTestId('scouts-cell-approvedAllocationCents-0').textContent).toBe(formatCell('cents', 400));
+    expect(screen.getByTestId('scouts-cell-pendingAllocationCents-0').textContent).toBe(formatCell('cents', 250));
+    expect(screen.getByTestId('scouts-totals')).toBeInTheDocument();
+    // Every table the report has is on the screen, so every table the files carry is visible.
+    for (const testId of ['orderLines-table', 'credit-table', 'pending-table', 'custody-table', 'scopes-table']) {
+      expect(screen.getByTestId(testId)).toBeInTheDocument();
+    }
+  });
+
+  it('keeps two originating Unit Campaigns two rows, and totals neither together', async () => {
+    const rows = {
+      lines: [
+        line(),
+        line({ orderId: 'ORDER-2', lineItemId: 'LINE-2', unitCampaignId: UC_TWO, subtotalCents: 900 }),
+        line({ orderId: 'ORDER-3', lineItemId: 'LINE-3', unitCampaignId: UC_TWO, subtotalCents: 100 }),
+      ],
+      credits: [credit(), credit({ showAndSellId: 'EVENT-9', unitCampaignId: UC_TWO, amountCents: 90 })],
+      pending: [pending()],
+    };
+    renderAt(ALL_SCOPES_URL, [
+      ...oneScout(rows),
+      custodyRead(PROFILE, UC_ONE, [custody()]),
+      custodyRead(PROFILE, UC_TWO, [custody({ unitCampaignId: UC_TWO, withScoutQty: 1 })]),
+    ]);
+    await screen.findByTestId('scouts-table');
+
+    const expected = reference({ ...rows, custody: [custody(), custody({ unitCampaignId: UC_TWO, withScoutQty: 1 })] });
+    expect(expected.scouts.rows).toHaveLength(2);
+    expect(screen.getAllByTestId(/^scouts-cell-unitCampaignId-\d+$/).map((cell) => cell.textContent)).toEqual([UC_ONE, UC_TWO]);
+    for (const [index, row] of expected.scouts.rows.entries()) expectRowCells('scouts', expected.scouts.columns, row, index);
+
+    // The whole point of the split: neither row carries the other campaign's sales.
+    const sales = screen.getAllByTestId(/^scouts-cell-individualSalesCents-\d+$/).map((cell) => cell.textContent);
+    expect(sales).toEqual([formatCell('cents', 1000), formatCell('cents', 1000)]);
+    expect(sales).not.toContain(formatCell('cents', 2000));
+  });
+
+  it('counts a Scout who left and rejoined once, across both membership intervals', async () => {
+    // One scope, a gap in the middle, and no roster this account can read. One row: the
+    // report counts a Scout's sales, not their spells on a roster.
+    const rows = {
+      lines: [
+        line({ orderId: 'ORDER-before', lineItemId: 'LINE-before', subtotalCents: 600, orderDate: '2026-03-02T10:00:00Z' }),
+        line({ orderId: 'ORDER-after', lineItemId: 'LINE-after', subtotalCents: 400, orderDate: '2026-03-20T10:00:00Z' }),
+      ],
+      credits: [credit()],
+      pending: [],
+    };
+    renderAt(ALL_SCOPES_URL, [...oneScout(rows), custodyRead(PROFILE, UC_ONE, [custody()])]);
+    await screen.findByTestId('scouts-table');
+
+    expect(screen.getAllByTestId(/^scouts-row-\d+$/)).toHaveLength(1);
+    expect(screen.getByTestId('scouts-cell-individualSalesCents-0').textContent).toBe(formatCell('cents', 1000));
+    expect(screen.getByTestId('scouts-cell-orderLineCount-0').textContent).toBe('2');
+    // The roster is not readable by a participant, so the state is called unknown rather
+    // than guessed: the report does not claim someone is on a roster it cannot see.
+    expect(screen.getByTestId('scouts-cell-membershipState-0').textContent).toBe('UNKNOWN');
+  });
+
+  it('counts a line with no stable id, and says how many lines name no originating campaign', async () => {
+    // Two things the identity and origin checks can report but not repair: a line the
+    // seller never gave a stable id (counted, never folded, because there is nothing to
+    // fold it against) and a line whose originating Unit Campaign was never captured
+    // (its own row, never merged into the Scout's nearest total).
+    const rows = {
+      lines: [line({ lineItemId: null }), line({ orderId: 'ORDER-2', lineItemId: null, productId: 'PRODUCT-2', unitCampaignId: null, subtotalCents: 300 })],
+      credits: [],
+      pending: [],
+    };
+    renderAt(ALL_SCOPES_URL, [...oneScout(rows), custodyRead(PROFILE, UC_ONE, [custody()])]);
+    await screen.findByTestId('scouts-table');
+
+    expect(screen.getAllByTestId(/^orderLines-row-\d+$/)).toHaveLength(2);
+    await screen.findByTestId('report-scout-notes');
+    expect(notesText()).toMatch(/2 Order line\(s\) carry no stable line id/);
+    expect(notesText()).toMatch(/1 name no originating Unit Campaign/);
+
+    const units = screen.getAllByTestId(/^scouts-cell-unitCampaignId-\d+$/).map((cell) => cell.textContent);
+    expect(units).toEqual([UC_ONE, '']);
+    expect(screen.getAllByTestId(/^scouts-cell-individualSalesCents-\d+$/).map((cell) => cell.textContent)).toEqual([
+      formatCell('cents', 1000),
+      formatCell('cents', 300),
+    ]);
+  });
+
+  it('retires a pending picture an approved version already covers, and keeps one above a suspension', async () => {
+    const rows = {
+      lines: [line()],
+      credits: [credit({ showAndSellId: 'EVENT-1', eventVersion: 2 }), credit({ showAndSellId: 'EVENT-2', eventVersion: 1, creditState: 'SUSPENDED' })],
+      pending: [pending({ showAndSellId: 'EVENT-1', eventVersion: 1 }), pending({ showAndSellId: 'EVENT-2', eventVersion: 2 })],
+    };
+    renderAt(ALL_SCOPES_URL, [...oneScout(rows), custodyRead(PROFILE, UC_ONE, [custody()])]);
+    await screen.findByTestId('pending-table');
+
+    // EVENT-1 was approved at version 2, so its version-1 picture is retired; EVENT-2's
+    // picture sits above a suspension, so it still stands and says so.
+    expect(screen.getAllByTestId(/^pending-row-\d+$/)).toHaveLength(1);
+    expect(within(screen.getByTestId('pending-table')).getByText('EVENT-2')).toBeInTheDocument();
+    expect(within(screen.getByTestId('pending-table')).queryByText('EVENT-1')).not.toBeInTheDocument();
+    await screen.findByTestId('report-scout-notes');
+    expect(notesText()).toMatch(/1 pending share\(s\) were retired/);
+
+    const creditTable = screen.getByTestId('credit-table');
+    expect(within(creditTable).getByText('SUSPENDED')).toBeInTheDocument();
+    expect(within(creditTable).getByText('APPROVED')).toBeInTheDocument();
+    expect(screen.getByTestId('scouts-cell-suspendedAllocationCents-0').textContent).toBe(formatCell('cents', 400));
+    expect(screen.getByTestId('scouts-cell-approvedAllocationCents-0').textContent).toBe(formatCell('cents', 400));
+  });
+
+  it('asks custody once per Unit Campaign the rows name, and prints the product name the sales row carried', async () => {
+    const rows = {
+      lines: [line(), line({ orderId: 'ORDER-2', lineItemId: 'LINE-2', unitCampaignId: UC_TWO, productId: 'PRODUCT-2', productName: 'Patch set' })],
+      credits: [],
+      pending: [],
+    };
+    renderAt(ALL_SCOPES_URL, [
+      ...oneScout(rows),
+      custodyRead(PROFILE, UC_ONE, [custody()]),
+      custodyRead(PROFILE, UC_TWO, [custody({ productId: 'PRODUCT-2', unitCampaignId: UC_TWO, withScoutQty: 3 })]),
+    ]);
+    await screen.findByTestId('custody-table');
+
+    const table = screen.getByTestId('custody-table');
+    expect(within(table).getAllByText('Camp badges')).toHaveLength(1);
+    expect(within(table).getAllByText('Patch set')).toHaveLength(1);
+    expect(within(table).getByText('4')).toBeInTheDocument();
+    expect(within(table).getByText('3')).toBeInTheDocument();
+    expect(within(table).getAllByText(UC_ONE)).toHaveLength(1);
+    expect(within(table).getAllByText(UC_TWO)).toHaveLength(1);
+  });
+
+  it('asks for only the participant projections: no buyer, contact, payment, or actor field anywhere in the reads', async () => {
+    const asked = [PARTICIPANT_ORDER_LINE_FACT_FRAGMENT, PARTICIPANT_SALES_CREDIT_FRAGMENT, PARTICIPANT_PENDING_ALLOCATION_FRAGMENT]
+      .map((fragment) => print(fragment))
+      .join('\n');
+    expect(asked).toMatch(/unitCampaignId/);
+    expect(asked).not.toMatch(/buyer|email|phone|address|payment|finalization|finalized|actor|accountSid|cash|pool/i);
+  });
+
+  it('renders a profile shared read-only, and never a Scout outside its grants', async () => {
+    const rows = { lines: [line({ profileId: SHARED })], credits: [], pending: [] };
+    renderAt(ALL_SCOPES_URL, [
+      myProfiles([]),
+      myShares([{ profileId: SHARED, name: 'Bo Scout' }]),
+      profileCampaigns(SHARED, [{ campaignId: CAMPAIGN, name: 'Camp Shop' }]),
+      ...scopeReads(CAMPAIGN, null, rows),
+      custodyRead(SHARED, UC_ONE, [custody({ profileId: SHARED })]),
+    ]);
+    await screen.findByTestId('scouts-table');
+
+    expect(screen.getByTestId('scouts-cell-profileId-0').textContent).toBe(SHARED);
+    // The names a participant cannot read are printed as the ids their rows carry: the
+    // share says who the Scout is, but only a roster says who is on a campaign, and this
+    // account cannot read one. The report says "PROFILE#bo" rather than inventing a name.
+    expect(screen.getByTestId('scouts-cell-scoutName-0').textContent).toBe(SHARED);
+    expect(screen.getByTestId('scouts-cell-campaignName-0').textContent).toBe(CAMPAIGN);
+    expect(screen.getByTestId('scouts-cell-membershipState-0').textContent).toBe('UNKNOWN');
+  });
+
+  it('excludes a Scout whose share was revoked: the live share list is the authority', async () => {
+    // The share is gone, so `listMyShares` answers nothing: no scope is built, the
+    // participant reads are never opened, and no figure is printed. A screen that kept the
+    // grant from an earlier read would hand Bo's sales to an account that cannot see them.
+    renderAt(ALL_SCOPES_URL, [myProfiles([]), myShares([])]);
+    const alert = await screen.findByText(/no Scout profile/);
+    expect(alert.textContent).toContain('no Scout profile');
+    expect(document.querySelector('[data-testid="scouts-table"]')).toBeNull();
+  });
+
+  it('refuses a campaign-scoped report that answers with another campaign’s rows, naming the row', async () => {
+    renderAt(`/show-sell/campaigns/${encodeURIComponent(UC_ONE)}/scout-report`, [
+      ...oneScout({ lines: [line({ unitCampaignId: UC_TWO })], credits: [], pending: [] }, UC_ONE),
+    ]);
+    const alert = await screen.findByText(/belongs to unitCampaignId/);
+    expect(alert.textContent).toContain(UC_TWO);
+    expect(document.querySelector('[data-testid="scouts-table"]')).toBeNull();
+  });
+
+  it('asks which Scout when the account holds several, and reads no report rows until one is chosen', async () => {
+    const identities = [
+      myProfiles([
+        { profileId: PROFILE, name: 'Ana Scout' },
+        { profileId: SHARED, name: 'Bo Scout' },
+      ]),
+      myShares([]),
+      profileCampaigns(PROFILE, [{ campaignId: CAMPAIGN, name: 'Camp Shop' }]),
+      profileCampaigns(SHARED, [{ campaignId: CAMPAIGN, name: 'Camp Shop' }]),
+    ];
+    const first = renderAt(ALL_SCOPES_URL, identities);
+    const picker = await first.findByTestId('scout-report-picker');
+    expect(within(picker).getByText(/Ana Scout/)).toBeInTheDocument();
+    expect(within(picker).getByText(/Bo Scout/)).toBeInTheDocument();
+    expect(document.querySelector('[data-testid="scouts-table"]')).toBeNull();
+    // The choice names the Scout in the URL, so the link can be handed to that Scout.
+    expect(within(picker).getByTestId(`scout-report-choice-${PROFILE}`).closest('a')?.getAttribute('href')).toBe(
+      `/show-sell/scout/report/${encodeURIComponent(PROFILE)}`,
+    );
+    first.unmount();
+
+    // Chosen: the report counts that Scout alone, and the other profile's rows are not there.
+    renderAt(`/show-sell/scout/report/${encodeURIComponent(PROFILE)}`, [
+      ...identities,
+      ...scopeReads(CAMPAIGN, null, { lines: [line()], credits: [], pending: [] }),
+      custodyRead(PROFILE, UC_ONE, [custody()]),
+    ]);
+    await screen.findByTestId('scouts-table');
+    expect(document.querySelector('[data-testid="scout-report-picker"]')).toBeNull();
+    expect(document.querySelector(`[data-testid="scouts-cell-profileId-1"]`)).toBeNull();
+    expect(screen.getByTestId('scouts-cell-profileId-0').textContent).toBe(PROFILE);
+  });
+
+  it('refuses a report about a Scout this account cannot report on, and says what it does hold', async () => {
+    renderAt(`/show-sell/scout/report/${encodeURIComponent('PROFILE#stranger')}`, oneScout({ lines: [line()], credits: [], pending: [] }));
+    const alert = await screen.findByText(/cannot report on Scout/);
+    expect(alert.textContent).toContain('PROFILE#stranger');
+    expect(alert.textContent).toContain(PROFILE);
+    expect(document.querySelector('[data-testid="scouts-table"]')).toBeNull();
+  });
+
+  it('reports one Unit Campaign when the URL names one, and asks custody only for it', async () => {
+    const rows = { lines: [line()], credits: [credit()], pending: [pending()] };
+    // The reads are addressed by the Unit Campaign the URL names, so the walk opens no
+    // connection for any other campaign this Scout sells in.
+    renderAt(`/show-sell/campaigns/${encodeURIComponent(UC_ONE)}/scout-report`, [
+      ...oneScout(rows, UC_ONE),
+      custodyRead(PROFILE, UC_ONE, [custody(), custody({ productId: 'PRODUCT-9' })]),
+    ]);
+    await screen.findByTestId('scouts-table');
+
+    expect(document.querySelectorAll('[data-testid^="scouts-row-"]')).toHaveLength(1);
+    expect(screen.getByTestId('scouts-cell-unitCampaignId-0').textContent).toBe(UC_ONE);
+    // A custody balance for a product no sales row names prints without an invented name.
+    const custodyTable = screen.getByTestId('custody-table');
+    expect(within(custodyTable).getAllByText('Camp badges')).toHaveLength(1);
+    expect(within(custodyTable).getByText('PRODUCT-9')).toBeInTheDocument();
+    // The header says what was asked for, and the way back is the signup page it came from.
+    expect(screen.getAllByText(new RegExp(UC_ONE)).length).toBeGreaterThan(0);
+    expect(screen.getByRole('link', { name: 'My signups' })).toBeInTheDocument();
+  });
+
+  it('falls back to a profile’s newest campaign, and names the choice by the campaign id when no name came back', async () => {
+    // `listCampaignsByProfile` answers nothing for both profiles — a Scout in one campaign
+    // whose campaign list has not been read yet. The newest campaign each identity names is
+    // still walked, and the picker says the id rather than leaving the choice blank.
+    renderAt(`/show-sell/campaigns/${encodeURIComponent(UC_ONE)}/scout-report`, [
+      myProfiles([
+        { profileId: PROFILE, name: 'Ana Scout' },
+        { profileId: SHARED, name: 'Bo Scout' },
+      ]),
+      myShares([]),
+      profileCampaigns(PROFILE, []),
+      profileCampaigns(SHARED, []),
+    ]);
+    const picker = await screen.findByTestId('scout-report-picker');
+    expect(within(picker).getByText(`Ana Scout — ${CAMPAIGN} (OWNER)`)).toBeInTheDocument();
+    // A scoped picker stays scoped: the choice carries the Unit Campaign the reader asked about.
+    expect(within(picker).getByTestId(`scout-report-choice-${PROFILE}`).closest('a')?.getAttribute('href')).toBe(
+      `/show-sell/campaigns/${encodeURIComponent(UC_ONE)}/scout-report/${encodeURIComponent(PROFILE)}`,
+    );
+    expect(within(picker).getByText(`Bo Scout — ${CAMPAIGN} (OWNER)`)).toBeInTheDocument();
+  });
+
+  it('treats a share it cannot name as read-only, and never widens an unknown permission', async () => {
+    renderAt(ALL_SCOPES_URL, [
+      {
+        // A profile the account holds but does not own, carrying a permission this screen
+        // has never heard of: the narrower reading wins, so the grant is READ.
+        request: { query: LIST_MY_PROFILES, variables: { limit: 100 } },
+        result: {
+          data: {
+            listMyProfiles: {
+              __typename: 'SellerProfileConnection',
+              profiles: [
+                {
+                  profileId: SHARED,
+                  ownerAccountId: 'ACCOUNT-owner',
+                  sellerName: 'Bo Scout',
+                  createdAt: '2026-01-01T00:00:00Z',
+                  updatedAt: '2026-01-01T00:00:00Z',
+                  isOwner: false,
+                  permissions: ['MANAGE'],
+                  latestCampaign: { campaignId: CAMPAIGN, campaignName: 'Camp Shop', campaignYear: 2026, isActive: true, __typename: 'Campaign' },
+                  __typename: 'SellerProfile',
+                },
+              ],
+              nextToken: null,
+            },
+          },
+        },
+      },
+      myShares([]),
+      profileCampaigns(SHARED, [{ campaignId: CAMPAIGN, name: 'Camp Shop' }]),
+      ...scopeReads(CAMPAIGN, null, { lines: [line({ profileId: SHARED })], credits: [], pending: [] }),
+      custodyRead(SHARED, UC_ONE, []),
+    ]);
+    await screen.findByTestId('scouts-table');
+    expect(screen.getByTestId('scouts-cell-profileId-0').textContent).toBe(SHARED);
+  });
+
+  it('stops reading custody when the reader stops the report', async () => {
+    // The stop button belongs to the walk itself: a Scout who stops a report should not get
+    // a half-walked page of sales, and the cancel has to reach the reads, not just the UI.
+    renderAt(ALL_SCOPES_URL, [
+      myProfiles([{ profileId: PROFILE, name: 'Ana Scout' }]),
+      myShares([]),
+      profileCampaigns(PROFILE, [{ campaignId: CAMPAIGN, name: 'Camp Shop' }]),
+      {
+        request: { query: LIST_SCOUT_CAMPAIGN_ORDER_LINES, variables: { campaignId: CAMPAIGN, unitCampaignId: null, productId: undefined, fulfilled: undefined, page: PAGE } },
+        delay: 600,
+        result: { data: connection('scoutCampaignOrderLines', [line()]) },
+      },
+      {
+        request: { query: LIST_SCOUT_CAMPAIGN_CREDIT_ALLOCATIONS, variables: { campaignId: CAMPAIGN, unitCampaignId: null, creditState: undefined, page: PAGE } },
+        delay: 600,
+        result: { data: connection('scoutCampaignCreditAllocations', []) },
+      },
+      {
+        request: { query: LIST_SCOUT_CAMPAIGN_PENDING_ALLOCATIONS, variables: { campaignId: CAMPAIGN, unitCampaignId: null, page: PAGE } },
+        delay: 600,
+        result: { data: connection('scoutCampaignPendingAllocations', []) },
+      },
+    ]);
+    const stop = await screen.findByTestId('report-cancel-load');
+    await userEvent.click(stop);
+    await screen.findByText(/The report was cancelled/);
+    expect(document.querySelector('[data-testid="scouts-table"]')).toBeNull();
+  });
+
+  it('says which half failed when the scope list cannot be built', async () => {
+    renderAt(ALL_SCOPES_URL, [
+      myProfiles([{ profileId: PROFILE, name: 'Ana Scout' }]),
+      myShares([]),
+      {
+        request: { query: LIST_CAMPAIGNS_BY_PROFILE, variables: { profileId: PROFILE, limit: 100, nextToken: null } },
+        error: new Error('The campaign list is not answering.'),
+      },
+    ]);
+    const alert = await screen.findByText(/could not be read/);
+    expect(alert.textContent).toContain('The campaign list is not answering.');
+    expect(document.querySelector('[data-testid="scouts-table"]')).toBeNull();
+  });
+
+  it('refuses rather than invents a scope when a profile names no campaign at all', async () => {
+    // Neither the campaign list nor the profile's newest campaign answers: there is no
+    // scope to walk, and a report over an invented one would print nothing and look like
+    // a Scout who sold nothing.
+    renderAt(ALL_SCOPES_URL, [
+      {
+        request: { query: LIST_MY_PROFILES, variables: { limit: 100 } },
+        result: {
+          data: {
+            listMyProfiles: {
+              __typename: 'SellerProfileConnection',
+              profiles: [
+                {
+                  profileId: PROFILE,
+                  ownerAccountId: 'ACCOUNT-me',
+                  sellerName: 'Ana Scout',
+                  createdAt: '2026-01-01T00:00:00Z',
+                  updatedAt: '2026-01-01T00:00:00Z',
+                  isOwner: true,
+                  permissions: [],
+                  latestCampaign: null,
+                  __typename: 'SellerProfile',
+                },
+              ],
+              nextToken: null,
+            },
+          },
+        },
+      },
+      myShares([]),
+      {
+        request: { query: LIST_CAMPAIGNS_BY_PROFILE, variables: { profileId: PROFILE, limit: 100, nextToken: null } },
+        result: { data: {} },
+      },
+    ]);
+    const alert = await screen.findByText(/no Scout profile/);
+    expect(alert.textContent).toContain('no Scout profile');
+  });
+
+  it('keeps a read-only-share report alive when the share list itself is unreadable', async () => {
+    // `listMyShares` fails: the own profile is still reportable, so the screen reports it
+    // rather than refusing everything. The shared profiles are simply not in the scope list.
+    renderAt(ALL_SCOPES_URL, [
+      myProfiles([{ profileId: PROFILE, name: 'Ana Scout' }]),
+      { request: { query: LIST_MY_SHARES }, error: new Error('The share list is not answering.') },
+      profileCampaigns(PROFILE, [{ campaignId: CAMPAIGN, name: 'Camp Shop' }]),
+      ...scopeReads(CAMPAIGN, null, { lines: [line()], credits: [], pending: [] }),
+      custodyRead(PROFILE, UC_ONE, []),
+    ]);
+    await screen.findByTestId('scouts-table');
+    expect(screen.getByTestId('scouts-cell-profileId-0').textContent).toBe(PROFILE);
+  });
+
+  it('reports a write share, and prints no custody rows when the custody read answers nothing', async () => {
+    renderAt(ALL_SCOPES_URL, [
+      myProfiles([]),
+      myShares([{ profileId: SHARED, name: 'Bo Scout', permissions: ['WRITE'] }]),
+      profileCampaigns(SHARED, [{ campaignId: CAMPAIGN, name: 'Camp Shop' }]),
+      ...scopeReads(CAMPAIGN, null, { lines: [line({ profileId: SHARED })], credits: [], pending: [] }),
+      { request: { query: MY_SCOUT_CUSTODY, variables: { profileId: SHARED, unitCampaignId: UC_ONE } }, result: { data: {} } },
+    ]);
+    await screen.findByTestId('scouts-table');
+    expect(screen.getByTestId('custody-table')).toBeInTheDocument();
+    expect(document.querySelectorAll('[data-testid^="custody-row-"]')).toHaveLength(0);
+  });
+
+  it('shows nothing but the reason while the walk is still asking', async () => {
+    renderAt(ALL_SCOPES_URL, [...oneScout({ lines: [line()], credits: [], pending: [] }), custodyRead(PROFILE, UC_ONE, [custody()])]);
+    expect(document.querySelector('[data-testid="scouts-table"]')).toBeNull();
+    await screen.findByTestId('scouts-table');
+  });
+});

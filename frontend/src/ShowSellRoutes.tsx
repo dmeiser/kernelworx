@@ -56,6 +56,7 @@ const InventoryReportPage = lazyRoute(() =>
 const WeOweReportPage = lazyRoute(() => import('./pages/WeOweReportPage').then((m) => ({ default: m.WeOweReportPage })));
 const SellerReportPage = lazyRoute(() => import('./pages/SellerReportPage').then((m) => ({ default: m.SellerReportPage })));
 const ShowSellReportPage = lazyRoute(() => import('./pages/ShowSellReportPage').then((m) => ({ default: m.ShowSellReportPage })));
+const ScoutReportPage = lazyRoute(() => import('./pages/ScoutReportPage').then((m) => ({ default: m.ScoutReportPage })));
 
 export const ShowSellRoutes: React.FC = () => {
   return (
@@ -83,6 +84,12 @@ export const ShowSellRoutes: React.FC = () => {
         element={<ShowSellReportPage />}
       />
       <Route path="campaigns/:unitCampaignId/opportunities" element={<ShowSellOpportunitiesPage />} />
+      {/* A Scout's own report is addressed by the Scout it counts, because the assembler
+          counts exactly one Scout: an account holding several is asked which. */}
+      <Route path="scout/report" element={<ScoutReportPage />} />
+      <Route path="scout/report/:profileId" element={<ScoutReportPage />} />
+      <Route path="campaigns/:unitCampaignId/scout-report" element={<ScoutReportPage />} />
+      <Route path="campaigns/:unitCampaignId/scout-report/:profileId" element={<ScoutReportPage />} />
       <Route path="join" element={<UnitCampaignJoinPage />} />
       <Route path="*" element={<Navigate to="units" replace />} />
     </Routes>
