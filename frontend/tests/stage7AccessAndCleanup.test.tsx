@@ -651,7 +651,7 @@ describe('the session leaves nothing behind (§7.5.6)', () => {
       for (const [label, block] of callSites(source)) {
         expect(block, `${file}: ${label} leaves its answer in the shared store`).toContain("fetchPolicy: 'no-cache'");
       }
-      for (const [label, block] of callSites(source, ['useCompleteConnection('])) {
+      for (const [label, block] of callSites(source, ['useCompleteConnection<', 'useCompleteConnection('])) {
         expect(block, `${file}: ${label} continues into the shared store`).toContain("fetchPolicy: 'no-cache'");
       }
     }
@@ -690,7 +690,7 @@ function callSites(source: string, patterns: readonly string[] = ['useQuery<', '
   sites.sort((left, right) => left.index - right.index);
   return sites.map((site, position) => {
     const next = sites[position + 1]?.index ?? site.index + 600;
-    return [site.label, source.slice(site.index, Math.max(next, site.index + 260))];
+    return [site.label, source.slice(site.index, Math.max(next, site.index + 40))];
   });
 }
 
