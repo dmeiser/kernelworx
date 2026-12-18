@@ -43,7 +43,8 @@ export type LegacyPermission = 'READ' | 'WRITE';
 export interface LegacyScoutRecord {
   profileId: string;
   ownerAccountId: string;
-  sellerName: string;
+  /** As the record holds it: a profile written without a name answers none. */
+  sellerName: string | null;
   unitType?: string | null;
   unitNumber?: number | null;
   isOwner: boolean;
@@ -54,7 +55,8 @@ export interface LegacyScoutRecord {
 export interface LegacyScout {
   profileId: string;
   ownerAccountId: string;
-  sellerName: string;
+  /** The name as read; `legacyUnitSummary` is where an absent name defaults, as the endpoint does. */
+  sellerName: string | null;
   /** The unit the share row saw for this profile, when one carried it; the campaign is the grouping key. */
   unitType: string | null;
   unitNumber: number | null;
@@ -116,13 +118,23 @@ function foldScout(records: readonly LegacyScoutRecord[]): LegacyScout {
   return {
     profileId: first.profileId,
     ownerAccountId: first.ownerAccountId,
-    sellerName: first.sellerName,
+    sellerName: namedOf(records),
     unitType: unitValueOf(records, 'unitType'),
     unitNumber: unitValueOf(records, 'unitNumber'),
     isOwner: records.some((record) => record.isOwner),
     permissions,
     canRead: records.some((record) => grantsRead(permissionsOf(record))),
   };
+}
+
+/** The name the fold keeps: whichever discovery read named one, the owner's read first. */
+function namedOf(records: readonly LegacyScoutRecord[]): string | null {
+  for (const record of records) {
+    // A name of `''` is a name — the endpoint keeps it — while an absent attribute
+    // is not, and a GraphQL answer may leave it null or omit it entirely.
+    if (typeof record.sellerName === 'string') return record.sellerName;
+  }
+  return null;
 }
 
 /** The unit metadata the fold keeps: whichever read named it, the owner's read first. */
@@ -185,14 +197,6 @@ export interface LegacyDiscoveryOptions {
 }
 
 /**
- * Run the two discovery reads and fold them.
- *
- * Every page of `listMyProfiles` is walked by the shared loader, so a profile on
- * a later page cannot be missing from the report; `listMyShares` is one answer,
- * and a failed share read fails discovery rather than reporting the owned half of
- * the caller's unit.
- */
-/**
  * The one cancellation a discovery load obeys.
  *
  * Two halves listen: the walk's abort checks, and the HTTP requests the reads were
@@ -213,6 +217,14 @@ function discoverySignal(options: LegacyDiscoveryOptions, reads: LegacyDiscovery
   return options.signal ?? reads.signal;
 }
 
+/**
+ * Run the two discovery reads and fold them.
+ *
+ * Every page of `listMyProfiles` is walked by the shared loader, so a profile on
+ * a later page cannot be missing from the report; `listMyShares` is one answer,
+ * and a failed share read fails discovery rather than reporting the owned half of
+ * the caller's unit.
+ */
 export async function discoverLegacyScouts(
   reads: LegacyDiscoveryReads,
   options: LegacyDiscoveryOptions = {},

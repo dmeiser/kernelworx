@@ -25,7 +25,10 @@ import {
   type LegacyCampaignRow,
   type LegacyOrderRow,
 } from './legacyReportLoader';
+import { legacyConnectionFetcher } from './legacyConnection';
 import { ReportLoadError } from './reportLoader';
+import { assembleLegacyUnitSummary } from './legacyUnitSummary';
+import { legacyOrderRows } from './legacyReportTables';
 import { foldLegacyScouts } from './legacyScoutDiscovery';
 import { failingConnection, pagesOf, scriptedPages } from '../../tests/reportFixtures/legacyPages';
 import { REPORT_FOLLOWUP_CONCURRENCY, type ReportPageFetcher } from './reportLoader';
@@ -41,6 +44,9 @@ import {
   legacyScope,
   legacyShareRows,
   legacyUnauthorizedCampaigns,
+  legacyMultiCampaignOrders,
+  legacyMultiCampaigns,
+  legacyMultiCampaignScout,
 } from '../../tests/reportFixtures/legacyDatasets';
 
 /** The scouts the fixture discovers, without running the discovery reads again. */
@@ -68,6 +74,32 @@ function fixtureCampaignFetcherFor(profileId: string) {
     },
   ];
   return scriptedPages(pagesOf(rows, 2)).fetch;
+}
+
+/**
+ * A client answering queued legacy pages, so a load can be walked into the shapes a
+ * real read answers mid-flight: a refusal after the first page, a page that omitted
+ * the selected token.
+ */
+function queuedRead(rootField: string, rowsField: string, responses: Record<string, unknown>[]) {
+  let index = 0;
+  const client = {
+    query: async () => {
+      // A read that answers this way answers this way again: the walker retries a
+      // page it cannot read, and a fixture that ran out of answers would otherwise
+      // turn one bad page into a different fault on the retry.
+      const response = responses[Math.min(index, responses.length - 1)] ?? {};
+      index += 1;
+      return { data: response };
+    },
+  };
+  return <T,>(): ReportPageFetcher<T> =>
+    legacyConnectionFetcher<T>({ client: client as never, query: {} as never, rootField, rowsField });
+}
+
+/** One scout of the fixture set, for a load that walks only that scout. */
+function scoutOf(profileId: string) {
+  return scouts.filter((scout) => scout.profileId === profileId);
 }
 
 /** Every order page of every fixture campaign: the fixture already stores them as pages. */
@@ -287,6 +319,99 @@ describe('loading every Order page of every scoped Campaign', () => {
     await loadLegacyCampaigns(many, (profileId) => counting(fixtureCampaignFetcherFor(profileId)), legacyScope);
     expect(inflight.max).toBeGreaterThan(1);
     expect(inflight.max).toBeLessThanOrEqual(REPORT_FOLLOWUP_CONCURRENCY);
+  });
+
+  it('reads two campaigns of one seller in the order the read answered them', async () => {
+    // The legacy endpoint follows the `unitCampaignKey-index` response order, which
+    // the browser cannot reproduce from parallel reads. What the browser can promise,
+    // and what the layout depends on, is the order the Campaign read answered: the
+    // base table orders a profile's campaigns by campaignId.
+    const multi = foldLegacyScouts([legacyMultiCampaignScout], []).scouts;
+    const loaded = await loadLegacyCampaigns(multi, () => scriptedPages(pagesOf(legacyMultiCampaigns['PROFILE#multi'], 2)).fetch, legacyScope);
+    expect(loaded.inScope.map((campaign) => campaign.campaignId)).toEqual(['CAMPAIGN#multi-fall', 'CAMPAIGN#multi-spring']);
+    const orders = await loadLegacyOrders(loaded.inScope, (campaignId) => scriptedPages(legacyMultiCampaignOrders[campaignId] ?? [[]]).fetch);
+    expect(orders.orders.map((order) => order.orderId)).toEqual(['ORDER#multi-fall-1', 'ORDER#multi-spring-1']);
+    const summary = assembleLegacyUnitSummary({
+      scope: legacyScope,
+      scouts: multi,
+      campaigns: loaded.inScope,
+      orders: orders.orders,
+    });
+    expect(legacyOrderRows(summary).map((row) => `${row.sellerName}/${row.orderId}`)).toEqual([
+      'Mia Multi/ORDER#multi-fall-1',
+      'Mia Multi/ORDER#multi-spring-1',
+    ]);
+  });
+
+  it('refuses to certify a Campaign prefix when access changed after the first page', async () => {
+    // The resolvers answer `{ campaigns: [], nextToken: null }` when the share check
+    // fails, which is also what a revoked scout's second page looks like mid-walk.
+    const adaCampaigns = legacyCampaignsByProfile['PROFILE#ada'] ?? [];
+    const fetch = queuedRead('listCampaignsByProfile', 'campaigns', [
+      { listCampaignsByProfile: { campaigns: adaCampaigns.slice(0, 2), nextToken: 't2' } },
+      { listCampaignsByProfile: { campaigns: [], nextToken: null } },
+    ]);
+    await expect(loadLegacyCampaigns(scoutOf('PROFILE#ada'), () => fetch(), legacyScope)).rejects.toThrow(
+      'access changed while the report was loading',
+    );
+  });
+
+  it('refuses to certify an Order prefix when access changed after the first page', async () => {
+    const campaign = (legacyCampaignsByProfile['PROFILE#ada'] ?? [])[0];
+    const pages = legacyOrdersByCampaign[campaign.campaignId] ?? [];
+    const fetch = queuedRead('listOrdersByCampaign', 'orders', [
+      { listOrdersByCampaign: { orders: pages[0] ?? [], nextToken: 't2' } },
+      { listOrdersByCampaign: { orders: [], nextToken: null } },
+    ]);
+    await expect(loadLegacyOrders([campaign], () => fetch())).rejects.toThrow('access changed while the report was loading');
+  });
+
+  it('assembles nothing when a load stopped at a revocation, not the rows it had read', async () => {
+    // The report's whole promise: a report is either the unit's complete sales or no
+    // report at all. A revoked scout's customer rows never reach an assembly.
+    const adaCampaigns = legacyCampaignsByProfile['PROFILE#ada'] ?? [];
+    const campaignFetch = queuedRead('listCampaignsByProfile', 'campaigns', [
+      { listCampaignsByProfile: { campaigns: adaCampaigns, nextToken: 't2' } },
+      { listCampaignsByProfile: { campaigns: [], nextToken: null } },
+    ]);
+    let assembled: unknown = null;
+    await expect(
+      (async () => {
+        const campaigns = await loadLegacyCampaigns(scoutOf('PROFILE#ada'), () => campaignFetch(), legacyScope);
+        const orders = await loadLegacyOrders(campaigns.inScope, () => queuedRead('listOrdersByCampaign', 'orders', [])());
+        assembled = assembleLegacyUnitSummary({
+          scope: legacyScope,
+          scouts: scoutOf('PROFILE#ada'),
+          campaigns: campaigns.inScope,
+          orders: orders.orders,
+        });
+        return assembled;
+      })(),
+    ).rejects.toThrow('access changed while the report was loading');
+    expect(assembled).toBeNull();
+    expect(legacyOrderRows(assembleLegacyUnitSummary({ scope: legacyScope, scouts: [], campaigns: [], orders: [] }))).toEqual([]);
+  });
+
+  it('refuses a Campaign page that answered rows but omitted the selected token', async () => {
+    const adaCampaigns = legacyCampaignsByProfile['PROFILE#ada'] ?? [];
+    const fetch = queuedRead('listCampaignsByProfile', 'campaigns', [
+      { listCampaignsByProfile: { campaigns: adaCampaigns.slice(0, 2), nextToken: 't2' } },
+      // A page of rows with no nextToken field at all: an incomplete answer, not the end.
+      { listCampaignsByProfile: { campaigns: adaCampaigns.slice(2) } },
+    ]);
+    await expect(loadLegacyCampaigns(scoutOf('PROFILE#ada'), () => fetch(), legacyScope)).rejects.toThrow(
+      'answered a page with no nextToken field',
+    );
+  });
+
+  it('refuses an Order page that answered rows but omitted the selected token', async () => {
+    const campaign = (legacyCampaignsByProfile['PROFILE#ada'] ?? [])[0];
+    const pages = legacyOrdersByCampaign[campaign.campaignId] ?? [];
+    const fetch = queuedRead('listOrdersByCampaign', 'orders', [
+      { listOrdersByCampaign: { orders: pages[0] ?? [], nextToken: 't2' } },
+      { listOrdersByCampaign: { orders: pages[1] ?? [] } },
+    ]);
+    await expect(loadLegacyOrders([campaign], () => fetch())).rejects.toThrow('answered a page with no nextToken field');
   });
 
   it('an Order page that answers no rows for a campaign ends the load', async () => {

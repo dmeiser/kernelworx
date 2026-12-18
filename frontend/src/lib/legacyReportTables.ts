@@ -8,20 +8,29 @@
  * looks like. Getting those wrong is not a cosmetic miss — it is a different file
  * than the one the unit has been reconciling against.
  *
- * So each report is assembled once into a table — header, rows, totals row — and
+ * So each report is assembled once into a table — labels, rows, totals row — and
  * the screen, the workbook, and the tests all read that one table. That is what
  * makes "the screen and the file agree" a structural fact rather than a hope:
- * there is no second copy of the arithmetic to drift. The one deliberate
- * difference between the two renderings is the empty cell: a workbook writes an
- * empty cell for a quantity the seller did not sell (a number column that reads
- * 0 everywhere is harder to scan), and the screen writes a dash, which is what
- * the table of orders on the page has always shown.
+ * there is no second copy of the arithmetic to drift.
  *
- * Money is in the dollars the legacy workbook carries — converted from the
- * integer cents the load holds exactly once, at the row boundary — and text is
- * neutralized by the same `sanitizeReportValue` the existing exports use, so a
- * scout or customer name that begins with `=` reaches a cell as text instead of
- * as a formula.
+ * The two surfaces are not identical though, and the table carries both so neither
+ * one is quietly rewritten for the other:
+ *
+ * - The Seller Report's first column is `Scout Name` in the workbook and `Scout` on
+ *   the screen — the shipped page and the shipped file disagree today, and the
+ *   migration has to reproduce each of them, not pick a favorite.
+ * - Text is neutralized only for the workbook. React escapes what it renders, so a
+ *   screen cell is the name as it was read (`=Ada` reads `=Ada`); a workbook cell is
+ *   the same name put through `sanitizeReportValue` so it arrives as text instead of
+ *   as a formula.
+ * - A quantity nobody sold is `0` in the Seller Report on both surfaces, `''` in the
+ *   Order Details workbook, and `-` on the Order Details screen — the literals the
+ *   existing builders write, asserted against them rather than invented here. The
+ *   totals row is not part of that: both shipped footers print `productTotals[x] ||
+ *   0`, so an unsold column still sums to a number a reader can add up.
+ *
+ * Money is in the dollars the legacy workbook carries — converted from the integer
+ * cents the load holds exactly once, at the row boundary.
  */
 
 import { sanitizeReportValue } from './reportExport';
@@ -38,8 +47,30 @@ import {
 /** A cell of a legacy report: text, or a number that stays a number in a workbook. */
 export type LegacyCell = string | number;
 
-/** One legacy report as rows: the same rows feed the screen and the workbook. */
+/** The surface a legacy report is being shown on. */
+export type LegacyReportSurface = 'screen' | 'workbook';
+
+/**
+ * One legacy report as assembled — the facts, before either surface renders them.
+ *
+ * The text here is raw: neutralizing it is the workbook's job, and a screen that
+ * saw neutralized text would show a name the volunteer never typed.
+ */
 export interface LegacyReportTable {
+  sheetName: string;
+  fileName: string;
+  /** The column labels the workbook carries. */
+  workbookHeader: LegacyCell[];
+  /** The labels the screen carries for the same columns; the shipped page names them differently. */
+  screenHeader: LegacyCell[];
+  rows: LegacyCell[][];
+  totalsRow: LegacyCell[];
+  /** Which columns hold sold quantities: a zero there is written differently per surface. */
+  quantityColumns: readonly number[];
+}
+
+/** One surface's rendering: the header and cells that surface prints. */
+export interface LegacyRenderedTable {
   sheetName: string;
   fileName: string;
   header: LegacyCell[];
@@ -56,9 +87,39 @@ export function legacyReportFileName(summary: LegacyUnitSummary, suffix: string)
   return `${summary.unitType}_${summary.unitNumber}_${summary.campaignName}_${summary.campaignYear}_${suffix}.xlsx`;
 }
 
-/** Text as a workbook or screen cell: neutralized, never a formula. */
+/** A quantity nobody sold, as each surface writes it. */
+const ZERO_QUANTITY: Record<LegacyReportSurface, LegacyCell> = { workbook: '', screen: '-' };
+
+/**
+ * Render the assembled table for one surface.
+ *
+ * The workbook neutralizes every text cell — a name beginning with `=` has to reach
+ * a spreadsheet as text — and writes an unsold quantity as an empty cell. The screen
+ * prints the text it read, because React escapes it, and writes `-`.
+ */
+export function legacyRenderedTable(table: LegacyReportTable, surface: LegacyReportSurface): LegacyRenderedTable {
+  const header = surface === 'workbook' ? table.workbookHeader : table.screenHeader;
+  const line = (cells: LegacyCell[]): LegacyCell[] =>
+    cells.map((cell, column) => cellForSurface(cell, surface, table.quantityColumns.includes(column)));
+  return {
+    sheetName: table.sheetName,
+    fileName: table.fileName,
+    header: line(header),
+    rows: table.rows.map(line),
+    // The footer keeps its zeros as numbers on both surfaces, as both shipped
+    // builders write them.
+    totalsRow: table.totalsRow.map((cell) => cellForSurface(cell, surface, false)),
+  };
+}
+
+function cellForSurface(cell: LegacyCell, surface: LegacyReportSurface, isQuantity: boolean): LegacyCell {
+  if (isQuantity && cell === 0) return ZERO_QUANTITY[surface];
+  return surface === 'workbook' && typeof cell === 'string' ? String(sanitizeReportValue(cell)) : cell;
+}
+
+/** Text as the table holds it: raw, because the surface decides whether to neutralize. */
 function textCell(value: string): string {
-  return String(sanitizeReportValue(value));
+  return value;
 }
 
 /**
@@ -71,14 +132,18 @@ function textCell(value: string): string {
  */
 export function legacySellerReportTable(summary: LegacyUnitSummary): LegacyReportTable {
   const productNames = legacyProductNames(summary);
-  const header: LegacyCell[] = ['Scout Name', ...productNames, 'Total Items', 'Total Sales'].map(textCell);
+  const labels = (first: string): LegacyCell[] => [first, ...productNames, 'Total Items', 'Total Sales'].map(textCell);
   const rows = summary.sellers.map((seller) => sellerReportRow(seller, productNames));
   return {
     sheetName: LEGACY_SELLER_SHEET,
     fileName: legacyReportFileName(summary, 'Seller_Report'),
-    header,
+    workbookHeader: labels('Scout Name'),
+    screenHeader: labels('Scout'),
     rows,
     totalsRow: sellerTotalsRow(summary, productNames),
+    // Both shipped renderings print an unsold product as 0 here; there is no
+    // per-surface zero to carry.
+    quantityColumns: [],
   };
 }
 
@@ -127,6 +192,14 @@ export interface LegacyOrderRowFilter {
  * The Order Details rows, in the report's own order: sellers first (highest sales
  * first), and that seller's orders in the order the Campaign/Order load read them.
  *
+ * That is the whole order contract, and it is narrower than the legacy file's on
+ * purpose. The endpoint walks its `unitCampaignKey-index` and inherits whatever
+ * order that index answered, which a browser assembling parallel per-profile and
+ * per-campaign reads cannot reproduce. What it can promise — and what the tests pin
+ * — is the order the reads answered: a profile's campaigns by `campaignId`, and a
+ * campaign's orders in the order that read returned them. A seller with campaigns in
+ * more than one season of the same unit is the case that shows it.
+ *
  * The filter is the page's, not the loader's: every row here is already scoped to
  * the unit and limited to what the caller is authorized to read, so narrowing to
  * one seller or one product removes rows, it never reveals them.
@@ -165,41 +238,32 @@ function quantitiesOf(lineItems: readonly { productName: string; quantity: numbe
   return quantities;
 }
 
-/** How an absent quantity reads: empty in the workbook, a dash on the screen. */
-export interface LegacyOrderTableOptions {
-  emptyCell?: string;
-}
-
 /**
  * The Order Details table: Scout, Customer, one column per product, the order's
- * total, and the unit's totals row.
+ * total, and the totals row for the rows the view shows.
  */
-export function legacyOrderDetailsTable(
-  summary: LegacyUnitSummary,
-  options: LegacyOrderTableOptions = {},
-  filter: LegacyOrderRowFilter = {},
-): LegacyReportTable {
+export function legacyOrderDetailsTable(summary: LegacyUnitSummary, filter: LegacyOrderRowFilter = {}): LegacyReportTable {
   const productNames = legacyProductNames(summary);
   const rows = legacyOrderRows(summary, filter);
-  const emptyCell = options.emptyCell ?? '';
   return {
     sheetName: LEGACY_ORDER_SHEET,
     fileName: legacyReportFileName(summary, 'Order_Details'),
-    header: ['Scout', 'Customer', ...productNames, 'Total'].map(textCell),
-    rows: rows.map((row) => orderDetailsRow(row, productNames, emptyCell)),
+    workbookHeader: ['Scout', 'Customer', ...productNames, 'Total'].map(textCell),
+    screenHeader: ['Scout', 'Customer', ...productNames, 'Total'].map(textCell),
+    rows: rows.map((row) => orderDetailsRow(row, productNames)),
     totalsRow: orderDetailsTotals(rows, productNames),
+    // The product columns: the workbook leaves an unsold one empty, the screen
+    // prints a dash, which is what each of the shipped builders writes.
+    quantityColumns: productNames.map((_name, index) => index + 2),
   };
 }
 
-/** One order's row, with the empty quantities written the way this rendering wants them. */
-function orderDetailsRow(row: LegacyOrderRowView, productNames: readonly string[], emptyCell: string): LegacyCell[] {
+/** One order's row: the quantities as numbers, and the surface writes the zeros. */
+function orderDetailsRow(row: LegacyOrderRowView, productNames: readonly string[]): LegacyCell[] {
   return [
     textCell(row.sellerName),
     textCell(row.customerName),
-    ...productNames.map((name) => {
-      const quantity = row.quantities[name] ?? 0;
-      return quantity > 0 ? quantity : emptyCell;
-    }),
+    ...productNames.map((name) => row.quantities[name] ?? 0),
     legacyDollars(row.totalCents),
   ];
 }
@@ -238,13 +302,15 @@ export function legacyOrderTableItemCount(summary: LegacyUnitSummary): number {
 }
 
 /**
- * The workbook bytes for one legacy table, in the layout the file has always had.
+ * The workbook bytes for one legacy table, in the layout the file has always had
+ * — which means the workbook rendering of the table, neutralized text and all.
  *
  * `xlsx` is imported only when a workbook is asked for, the same way the shared
  * Stage 7 writer does it, so the parser stays out of the bundle of every page that
  * never exports.
  */
-export async function writeLegacyWorkbook(table: LegacyReportTable): Promise<Uint8Array> {
+export async function writeLegacyWorkbook(facts: LegacyReportTable): Promise<Uint8Array> {
+  const table = legacyRenderedTable(facts, 'workbook');
   const XLSX = await import('xlsx');
   const workbook = XLSX.utils.book_new();
   const sheet = XLSX.utils.aoa_to_sheet([table.header, ...table.rows, table.totalsRow]);

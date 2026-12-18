@@ -388,3 +388,63 @@ export const legacyEmptyAnswer: LegacyAnswer = {
   totalSales: 0,
   totalOrders: 0,
 };
+
+/**
+ * One scout holding two campaigns in the same unit.
+ *
+ * Every other scout in the fixture holds at most one campaign per unit, so nothing
+ * here could show how the Order Details rows lay out across campaigns. The base
+ * table read answers a profile's campaigns ordered by `campaignId`, which is the
+ * only order the browser report can promise; this is the fixture that pins it.
+ */
+export const legacyMultiCampaignScout: LegacyScoutRecord = {
+  profileId: 'PROFILE#multi',
+  ownerAccountId: 'ACCOUNT#caller',
+  sellerName: 'Mia Multi',
+  isOwner: true,
+  permissions: ['READ', 'WRITE'],
+};
+
+export const legacyMultiCampaigns: Record<string, LegacyCampaignRow[]> = {
+  'PROFILE#multi': [
+    campaign('CAMPAIGN#multi-fall', { campaignId: 'CAMPAIGN#multi-fall', profileId: 'PROFILE#multi' }),
+    campaign('CAMPAIGN#multi-spring', { campaignId: 'CAMPAIGN#multi-spring', profileId: 'PROFILE#multi' }),
+  ],
+};
+
+export const legacyMultiCampaignOrders: Record<string, LegacyOrderRow[][]> = {
+  'CAMPAIGN#multi-fall': [
+    [order('ORDER#multi-fall-1', 'PROFILE#multi', 'CAMPAIGN#multi-fall', 'Nia Fall', [line('Kettle Corn', 2, 12)])],
+  ],
+  'CAMPAIGN#multi-spring': [
+    [order('ORDER#multi-spring-1', 'PROFILE#multi', 'CAMPAIGN#multi-spring', 'Sia Spring', [line('Caramel', 1, 12)])],
+  ],
+};
+
+/**
+ * A profile written without a `sellerName`, and the same profile as a share row that
+ * does carry one.
+ *
+ * The ScoutProfile table allows the attribute to be absent, and the legacy endpoint
+ * defaults only an absent one (`profile.get("sellerName", "Unknown")`). Discovery
+ * keeps what it read; the row that defaults to `Unknown` is the report assembly.
+ */
+export const legacyUnnamedProfileRows: LegacyScoutRecord[] = [
+  {
+    profileId: 'PROFILE#unnamed',
+    ownerAccountId: 'ACCOUNT#caller',
+    sellerName: null,
+    isOwner: true,
+    permissions: ['READ', 'WRITE'],
+  },
+];
+
+export const legacyNamedShareRows: LegacyScoutRecord[] = [
+  {
+    profileId: 'PROFILE#unnamed',
+    ownerAccountId: 'ACCOUNT#sharer',
+    sellerName: 'Nia Named',
+    isOwner: false,
+    permissions: ['READ'],
+  },
+];

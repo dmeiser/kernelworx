@@ -15,6 +15,7 @@ import {
   LEGACY_ORDER_SHEET,
   LEGACY_SELLER_SHEET,
   legacyOrderDetailsTable,
+  legacyRenderedTable,
   legacyOrderRows,
   legacyOrderTableItemCount,
   legacyReportFileName,
@@ -80,6 +81,14 @@ function summaryOf(sellers: { profileId: string; sellerName: string; orders: Leg
   });
 }
 
+/** The two surfaces' renderings of the same assembled table. */
+function workbookView(table: LegacyReportTable) {
+  return legacyRenderedTable(table, 'workbook');
+}
+function screenView(table: LegacyReportTable) {
+  return legacyRenderedTable(table, 'screen');
+}
+
 /** Build a workbook and read every sheet back as rows, the way a spreadsheet app does. */
 async function workbookRows(table: LegacyReportTable): Promise<{ name: string; rows: unknown[][] }[]> {
   const bytes = await writeLegacyWorkbook(table);
@@ -95,22 +104,23 @@ describe('the Seller Report', () => {
     const table = legacySellerReportTable(fixtureSummary());
     expect(table.sheetName).toBe(LEGACY_SELLER_SHEET);
     expect(table.fileName).toBe('Pack_42_Popcorn Sale_2025_Seller_Report.xlsx');
-    expect(table.header).toEqual(['Scout Name', 'Café Caramel', 'Caramel', 'Kettle Corn', 'Sampler Mix', 'Total Items', 'Total Sales']);
-    expect(table.rows).toEqual([
+    expect(workbookView(table).header).toEqual(['Scout Name', 'Café Caramel', 'Caramel', 'Kettle Corn', 'Sampler Mix', 'Total Items', 'Total Sales']);
+    expect(workbookView(table).rows).toEqual([
       ['Ada Owned', 0, 1, 2, 2, 5, 66],
       ['Beth Reader', 0, 0, 3, 0, 3, 36],
       ['Cai Writer', 1, 0, 0, 0, 1, 18],
       ['Dana Owned', 0, 0, 1, 0, 1, 12],
       ['Erin Inactive', 0, 0, 0, 1, 1, 5],
     ]);
-    expect(table.totalsRow).toEqual(['Total', 1, 1, 6, 3, 11, 137]);
+    expect(workbookView(table).totalsRow).toEqual(['Total', 1, 1, 6, 3, 11, 137]);
   });
 
   it('writes the golden workbook: the parsed file equals the table the screen prints', async () => {
     const table = legacySellerReportTable(fixtureSummary());
     const [sheet] = await workbookRows(table);
     expect(sheet?.name).toBe(LEGACY_SELLER_SHEET);
-    expect(sheet?.rows).toEqual([table.header, ...table.rows, table.totalsRow]);
+    const view = workbookView(table);
+    expect(sheet?.rows).toEqual([view.header, ...view.rows, view.totalsRow]);
   });
 
   it('keeps quantities and money as numbers, so the file still sums a column', async () => {
@@ -147,12 +157,20 @@ describe('the Seller Report', () => {
       },
     ]);
     const sellerTable = legacySellerReportTable(summary);
-    expect(sellerTable.header[0]).toBe('Scout Name');
-    expect(sellerTable.rows[0][0]).toBe("'=SUM(1,2)");
-    const orderTable = legacyOrderDetailsTable(summary, { emptyCell: '' });
-    expect(orderTable.header).toEqual(['Scout', 'Customer', "'@cmd|'C\\WINDOWS\\system32\\calc.exe'!A0", 'Total']);
-    expect(orderTable.rows[0][0]).toBe("'=SUM(1,2)");
-    expect(orderTable.rows[0][1]).toBe("'-4+3");
+    expect(workbookView(sellerTable).header[0]).toBe('Scout Name');
+    expect(workbookView(sellerTable).rows[0][0]).toBe("'=SUM(1,2)");
+    // React escapes what it renders, so the screen prints the name as it was read.
+    // Sanitizing for the screen would show a quote nobody typed.
+    expect(screenView(sellerTable).header[0]).toBe('Scout');
+    expect(screenView(sellerTable).rows[0][0]).toBe('=SUM(1,2)');
+    expect(screenView(sellerTable).header[1]).toBe('@cmd|\'C\\WINDOWS\\system32\\calc.exe\'!A0');
+
+    const orderTable = legacyOrderDetailsTable(summary);
+    expect(workbookView(orderTable).header).toEqual(['Scout', 'Customer', "'@cmd|'C\\WINDOWS\\system32\\calc.exe'!A0", 'Total']);
+    expect(workbookView(orderTable).rows[0][0]).toBe("'=SUM(1,2)");
+    expect(workbookView(orderTable).rows[0][1]).toBe("'-4+3");
+    expect(screenView(orderTable).rows[0][0]).toBe('=SUM(1,2)');
+    expect(screenView(orderTable).rows[0][1]).toBe('-4+3');
     const [sheet] = await workbookRows(orderTable);
     expect(sheet.rows[1][0]).toBe("'=SUM(1,2)");
   });
@@ -162,14 +180,23 @@ describe('the Seller Report', () => {
     expect(table.rows.map((row) => row[0])).toEqual(['Ada Owned', 'Beth Reader', 'Cai Writer', 'Dana Owned', 'Erin Inactive']);
   });
 
+  it('prints an unsold product as 0 on both surfaces, as both shipped builders do', () => {
+    const table = legacySellerReportTable(fixtureSummary());
+    // CampaignReportsPage: the workbook writes `totals[product] || 0` and the screen
+    // renders `{totals[productName] || 0}` — the Seller Report has no empty cell.
+    expect(workbookView(table).rows[1]).toEqual(['Beth Reader', 0, 0, 3, 0, 3, 36]);
+    expect(screenView(table).rows[1]).toEqual(['Beth Reader', 0, 0, 3, 0, 3, 36]);
+  });
+
   it('still writes the columns and the totals row for a unit with no sales', async () => {
     const empty = summaryOf([{ profileId: 'PROFILE#solo', sellerName: 'Solo Scout', orders: [] }]);
     const table = legacySellerReportTable(empty);
     expect(table.rows).toEqual([]);
-    expect(table.header).toEqual(['Scout Name', 'Total Items', 'Total Sales']);
-    expect(table.totalsRow).toEqual(['Total', 0, 0]);
+    expect(workbookView(table).header).toEqual(['Scout Name', 'Total Items', 'Total Sales']);
+    expect(workbookView(table).totalsRow).toEqual(['Total', 0, 0]);
     const [sheet] = await workbookRows(table);
-    expect(sheet?.rows).toEqual([table.header, table.totalsRow]);
+    const view = workbookView(table);
+    expect(sheet?.rows).toEqual([view.header, view.totalsRow]);
   });
 });
 
@@ -178,8 +205,8 @@ describe('the Order Details', () => {
     const table = legacyOrderDetailsTable(fixtureSummary());
     expect(table.sheetName).toBe(LEGACY_ORDER_SHEET);
     expect(table.fileName).toBe('Pack_42_Popcorn Sale_2025_Order_Details.xlsx');
-    expect(table.header).toEqual(['Scout', 'Customer', 'Café Caramel', 'Caramel', 'Kettle Corn', 'Sampler Mix', 'Total']);
-    expect(table.rows).toEqual([
+    expect(workbookView(table).header).toEqual(['Scout', 'Customer', 'Café Caramel', 'Caramel', 'Kettle Corn', 'Sampler Mix', 'Total']);
+    expect(workbookView(table).rows).toEqual([
       ['Ada Owned', 'Nina Park', '', 1, 2, '', 42],
       ['Ada Owned', 'Omar Ruiz', '', '', '', 2, 24],
       ['Beth Reader', 'Pia Shaw', '', '', 3, '', 36],
@@ -187,19 +214,22 @@ describe('the Order Details', () => {
       ['Dana Owned', 'Tom Reed', '', '', 1, '', 12],
       ['Erin Inactive', 'Uma Vale', '', '', '', 1, 5],
     ]);
-    expect(table.totalsRow).toEqual(['Total', '', 1, 1, 6, 3, 137]);
+    expect(workbookView(table).totalsRow).toEqual(['Total', '', 1, 1, 6, 3, 137]);
   });
 
   it('writes a dash on screen and an empty cell in the file for the same zero quantity', () => {
-    const screen = legacyOrderDetailsTable(fixtureSummary(), { emptyCell: '-' });
-    expect(screen.rows[1]).toEqual(['Ada Owned', 'Omar Ruiz', '-', '-', '-', 2, 24]);
-    expect(legacyOrderDetailsTable(fixtureSummary()).rows[1]).toEqual(['Ada Owned', 'Omar Ruiz', '', '', '', 2, 24]);
+    const table = legacyOrderDetailsTable(fixtureSummary());
+    // The shipped builders: the workbook maps the quantity through `totalQuantity ||
+    // ''`, the screen renders `totalQuantity > 0 ? totalQuantity : '-'`.
+    expect(workbookView(table).rows[1]).toEqual(['Ada Owned', 'Omar Ruiz', '', '', '', 2, 24]);
+    expect(screenView(table).rows[1]).toEqual(['Ada Owned', 'Omar Ruiz', '-', '-', '-', 2, 24]);
   });
 
   it('parses back to the same rows and totals the table holds', async () => {
     const table = legacyOrderDetailsTable(fixtureSummary());
+    const view = workbookView(table);
     const [sheet] = await workbookRows(table);
-    expect(sheet?.rows).toEqual([table.header, ...table.rows, table.totalsRow]);
+    expect(sheet?.rows).toEqual([view.header, ...view.rows, view.totalsRow]);
     // The writer hands back indexable bytes, which is what a download needs.
     expect(await writeLegacyWorkbook(table)).toBeInstanceOf(Uint8Array);
   });
@@ -236,14 +266,15 @@ describe('the Order Details', () => {
       },
     ]);
     const sellerTable = legacySellerReportTable(summary);
-    expect(sellerTable.header).toEqual(['Scout Name', 'constructor', 'toString', 'Total Items', 'Total Sales']);
-    expect(sellerTable.rows[0]).toEqual(['Proto Scout', 2, 1, 3, 36]);
-    expect(sellerTable.totalsRow).toEqual(['Total', 2, 1, 3, 36]);
+    expect(workbookView(sellerTable).header).toEqual(['Scout Name', 'constructor', 'toString', 'Total Items', 'Total Sales']);
+    expect(workbookView(sellerTable).rows[0]).toEqual(['Proto Scout', 2, 1, 3, 36]);
+    expect(workbookView(sellerTable).totalsRow).toEqual(['Total', 2, 1, 3, 36]);
     const orderTable = legacyOrderDetailsTable(summary);
-    expect(orderTable.rows[0]).toEqual(['Proto Scout', 'Ada Key', 2, '', 24]);
-    expect(orderTable.totalsRow).toEqual(['Total', '', 2, 1, 36]);
+    expect(workbookView(orderTable).rows[0]).toEqual(['Proto Scout', 'Ada Key', 2, '', 24]);
+    expect(workbookView(orderTable).totalsRow).toEqual(['Total', '', 2, 1, 36]);
     const [sheet] = await workbookRows(orderTable);
-    expect(sheet?.rows).toEqual([orderTable.header, ...orderTable.rows, orderTable.totalsRow]);
+    const view = workbookView(orderTable);
+    expect(sheet?.rows).toEqual([view.header, ...view.rows, view.totalsRow]);
   });
 
   it('groups the rows by seller in report order, and reconciles the item count to the summary', () => {
@@ -262,14 +293,14 @@ describe('the Order Details', () => {
 
   it('filters to one seller or one product without changing the report total', () => {
     const summary = fixtureSummary();
-    const oneSeller = legacyOrderDetailsTable(summary, {}, { profileId: 'PROFILE#beth' });
-    expect(oneSeller.rows).toEqual([['Beth Reader', 'Pia Shaw', '', '', 3, '', 36]]);
+    const oneSeller = legacyOrderDetailsTable(summary, { profileId: 'PROFILE#beth' });
+    expect(workbookView(oneSeller).rows).toEqual([['Beth Reader', 'Pia Shaw', '', '', 3, '', 36]]);
     // The footer sums the rows the view shows, so it never sits next to figures
     // from a scope the reader cannot see.
-    expect(oneSeller.totalsRow).toEqual(['Total', '', 0, 0, 3, 0, 36]);
-    const oneProduct = legacyOrderDetailsTable(summary, {}, { productName: 'Café Caramel' });
-    expect(oneProduct.rows).toEqual([['Cai Writer', 'Rae Cole', 1, '', '', '', 18]]);
-    expect(oneProduct.totalsRow).toEqual(['Total', '', 1, 0, 0, 0, 18]);
+    expect(workbookView(oneSeller).totalsRow).toEqual(['Total', '', 0, 0, 3, 0, 36]);
+    const oneProduct = legacyOrderDetailsTable(summary, { productName: 'Café Caramel' });
+    expect(workbookView(oneProduct).rows).toEqual([['Cai Writer', 'Rae Cole', 1, '', '', '', 18]]);
+    expect(workbookView(oneProduct).totalsRow).toEqual(['Total', '', 1, 0, 0, 0, 18]);
     expect(legacyOrderRows(summary, { profileId: 'PROFILE#nobody' })).toEqual([]);
   });
 

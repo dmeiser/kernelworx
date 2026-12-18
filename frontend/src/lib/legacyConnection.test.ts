@@ -8,8 +8,8 @@
  */
 
 import { describe, expect, it } from 'vitest';
-import { legacyAnswerOf, legacyConnectionFetcher } from './legacyConnection';
-import { loadReportDataset } from './reportLoader';
+import { LegacyAccessRevokedError, legacyAnswerOf, legacyConnectionFetcher } from './legacyConnection';
+import { isRetryableReportError, loadReportDataset } from './reportLoader';
 
 /** A client that answers each queued response in order, recording what it was asked for. */
 function fakeClient(responses: Record<string, unknown>[]) {
@@ -88,6 +88,49 @@ describe('a legacy connection in the walker shape', () => {
     );
     expect(dataset.rows).toHaveLength(1);
     expect(asked).toHaveLength(4);
+  });
+
+  it('refuses a continuation page that answered nothing, which is what these resolvers answer when access changed', async () => {
+    // `query_campaigns_fn.js` and `query_orders_by_campaign_fn.js` both return an
+    // empty connection when the authorization check fails. A walk that already has
+    // rows and is handed that shape mid-flight must stop: publishing the prefix
+    // would certify half a unit's sales, and for orders, half a seller's customers.
+    const { client } = fakeClient([
+      { listCampaignsByProfile: { campaigns: [{ campaignId: 'CAMPAIGN#a' }], nextToken: 't2' } },
+      { listCampaignsByProfile: { campaigns: [], nextToken: null } },
+    ]);
+    const fetch = legacyConnectionFetcher<{ campaignId: string }>({ client, query: {} as never, ...read });
+    await expect(fetch(null, 50)).resolves.toHaveProperty('items.length', 1);
+    const failure = await fetch('t2', 50).then(() => null, (error: unknown) => error);
+    expect(failure).toBeInstanceOf(LegacyAccessRevokedError);
+    expect((failure as Error).message).toContain('access changed while the report was loading');
+    // The walker treats it as final rather than spending retries on a refusal.
+    expect(isRetryableReportError(failure)).toBe(false);
+  });
+
+  it('still reports an empty first page as an empty connection, which is an empty unit', async () => {
+    const { client } = fakeClient([{ listCampaignsByProfile: { campaigns: [], nextToken: null } }]);
+    const fetch = legacyConnectionFetcher({ client, query: {} as never, ...read });
+    await expect(fetch(null, 50)).resolves.toHaveProperty('items.length', 0);
+  });
+
+  it('refuses a page that answers rows but omits the selected nextToken', async () => {
+    // Every legacy document selects nextToken, so an answer without it answered
+    // part of a page. Reading an absent field as the end would publish a prefix.
+    const { client, asked } = fakeClient([
+      { listCampaignsByProfile: { campaigns: [{ campaignId: 'CAMPAIGN#a' }], nextToken: 't2' } },
+      { listCampaignsByProfile: { campaigns: [{ campaignId: 'CAMPAIGN#b' }] } },
+    ]);
+    const fetch = legacyConnectionFetcher<{ campaignId: string }>({ client, query: {} as never, ...read });
+    await expect(fetch(null, 50)).resolves.toHaveProperty('items.length', 1);
+    await expect(fetch('t2', 50)).rejects.toThrow('answered a page with no nextToken field');
+    expect(asked).toHaveLength(2);
+  });
+
+  it('refuses a nextToken that is neither a string nor null', async () => {
+    const { client } = fakeClient([{ listCampaignsByProfile: { campaigns: [{ campaignId: 'CAMPAIGN#a' }], nextToken: 7 } }]);
+    const fetch = legacyConnectionFetcher({ client, query: {} as never, ...read });
+    await expect(fetch(null, 50)).rejects.toThrow('answered nextToken as number');
   });
 
   it('refuses a connection that answers no row list, rather than an empty dataset', () => {

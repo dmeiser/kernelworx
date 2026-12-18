@@ -248,7 +248,14 @@ describe('the summary figures the page prints', () => {
     };
     const summary = assembleLegacyUnitSummary(zeroInput);
     expect(summary.sellers).toHaveLength(1);
-    expect(summary.sellers[0].sellerName).toBe('Unknown');
+    // The endpoint defaults only an absent attribute, so a profile that carries an
+    // empty name keeps it; a profile with no name at all becomes `Unknown`.
+    expect(summary.sellers[0].sellerName).toBe('');
+    const unnamed = assembleLegacyUnitSummary({
+      ...zeroInput,
+      scouts: [{ ...zeroInput.scouts[0], sellerName: null }],
+    });
+    expect(unnamed.sellers[0].sellerName).toBe('Unknown');
     expect(summary.totalSalesCents).toBe(0);
   });
 });

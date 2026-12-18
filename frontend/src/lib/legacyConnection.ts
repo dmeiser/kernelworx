@@ -21,6 +21,17 @@
  *   nor the end, so the adapter keeps asking until a page arrives with rows or the
  *   token runs out. It never hands the walker an empty page that promises more,
  *   which is the shape the walker refuses on purpose.
+ * - An empty page that carries *no* token ends the walk only when it is the first
+ *   page asked. Asked from a token, it is the shape these resolvers answer when the
+ *   caller is no longer authorized — `query_campaigns_fn.js` and
+ *   `query_orders_by_campaign_fn.js` both return an empty connection on a failed
+ *   authorization check, and neither read applies a filter that could legitimately
+ *   empty a later page. So a mid-walk answer like that is refused rather than
+ *   published as a complete dataset: certifying the rows already read would report
+ *   a unit's sales from a prefix, with a revoked seller's customer rows in it.
+ * - The selected `nextToken` field has to be *there*. A page that answers rows and
+ *   omits the field is an incomplete answer, and reading an absent field as `null`
+ *   would end the walk on a prefix exactly as a revocation would.
  */
 
 import type { ApolloClient } from '@apollo/client';
@@ -58,7 +69,7 @@ export function legacyAnswerOf(
   read: Pick<LegacyConnectionRead, 'rootField' | 'rowsField'>,
 ): LegacyConnectionAnswer {
   const connection = data?.[read.rootField] as Record<string, unknown> | undefined;
-  return { rows: rowsOf(connection, read), nextToken: tokenOf(connection) };
+  return { rows: rowsOf(connection, read), nextToken: tokenOf(connection as Record<string, unknown>, read.rootField) };
 }
 
 /** The connection's rows, or the failure that says the read answered no list at all. */
@@ -73,9 +84,24 @@ function rowsOf(
   return rows;
 }
 
-/** The token for whatever follows this page, or null when the walk is over. */
-function tokenOf(connection: Record<string, unknown> | undefined): string | null {
-  return (connection?.nextToken as string | null | undefined) ?? null;
+/**
+ * The token for whatever follows this page, or null when the walk is over.
+ *
+ * Every legacy document selects `nextToken`, so a connection that answers rows
+ * without the field has answered part of a page. Treating that as the end would
+ * publish a prefix as a complete report, which is the same failure an unauthorized
+ * empty page causes.
+ */
+function tokenOf(connection: Record<string, unknown>, rootField: string): string | null {
+  if (!('nextToken' in connection)) {
+    throw new Error(`The ${rootField} read answered a page with no nextToken field.`);
+  }
+  const token = connection.nextToken;
+  if (token === null) return null;
+  if (typeof token !== 'string') {
+    throw new Error(`The ${rootField} read answered nextToken as ${typeof token}.`);
+  }
+  return token;
 }
 
 /** The walker's page for one legacy answer: a token means more rows, no token is the end. */
@@ -84,6 +110,24 @@ function toConnection(answer: LegacyConnectionAnswer): ReportConnection<unknown>
     items: answer.rows,
     pageInfo: { endCursor: answer.nextToken, hasNextPage: answer.nextToken !== null },
   };
+}
+
+/**
+ * A continuation page that answered nothing at all.
+ *
+ * It is named, and it carries the `FORBIDDEN` code the report walker already treats
+ * as final, because the alternative is worse: the walker would commit the rows it
+ * already read and certify them as the unit's complete report. A caller who wants
+ * to say "your access to this report changed" can catch this class rather than
+ * match error text.
+ */
+export class LegacyAccessRevokedError extends Error {
+  readonly extensions = { code: 'FORBIDDEN' };
+
+  constructor(rootField: string, cursor: string) {
+    super(`The ${rootField} read answered no rows from ${cursor}: access changed while the report was loading.`);
+    this.name = 'LegacyAccessRevokedError';
+  }
 }
 
 /** Ask for one legacy page, carrying the walker's cursor as the document's `nextToken`. */
@@ -96,6 +140,20 @@ async function ask(read: LegacyConnectionRead, cursor: string | null, limit: num
   });
   if (error) throw error;
   return legacyAnswerOf(data, read);
+}
+
+/**
+ * A continuation that answered no rows at all is the resolvers' refusal, not the end.
+ *
+ * An empty first page is a unit with nothing in it, which is a report. An empty page
+ * asked for with a token is not: these resolvers answer that shape when the caller is
+ * no longer authorized, and no filter on either read can legitimately empty a later
+ * page.
+ */
+function refuseEmptyContinuation(answer: LegacyConnectionAnswer, rootField: string, cursor: string | null): void {
+  if (answer.rows.length === 0 && cursor !== null) {
+    throw new LegacyAccessRevokedError(rootField, cursor);
+  }
 }
 
 /**
@@ -123,6 +181,7 @@ export function legacyConnectionFetcher<T>(read: LegacyConnectionRead): ReportPa
       skipped.add(answer.nextToken);
       answer = await ask(read, answer.nextToken, limit);
     }
+    refuseEmptyContinuation(answer, read.rootField, cursor);
     return toConnection(answer) as ReportConnection<T>;
   };
 }

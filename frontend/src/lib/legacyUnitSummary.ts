@@ -82,7 +82,9 @@ function sellerOf(
   const mine = orders.filter((order) => profileOfCampaign.get(order.campaignId) === scout.profileId);
   return {
     profileId: scout.profileId,
-    sellerName: scout.sellerName || 'Unknown',
+    // The endpoint defaults only an absent attribute (`profile.get("sellerName",
+    // "Unknown")`), so a profile that carries an empty name reports an empty name.
+    sellerName: scout.sellerName ?? 'Unknown',
     totalSalesCents: mine.reduce((sum, order) => sum + order.totalCents, 0),
     orderCount: mine.length,
     orders: mine,
