@@ -95,7 +95,7 @@ async function readFulfillmentHistory(
   const { data, error } = await client.query<GqlGetWeOweObligationQuery>({
     query: GET_WE_OWE_OBLIGATION,
     variables: { weOweId },
-    fetchPolicy: 'network-only',
+    fetchPolicy: 'no-cache',
     context: abortContext(signal),
   });
   if (error) throw error;
@@ -140,6 +140,7 @@ const WeOweReportBody: React.FC<{ unitId: string; unitCampaignId: string; campai
 
   const catalogQuery = useQuery<GqlGetUnitCampaignCatalogQuery>(GET_UNIT_CAMPAIGN_CATALOG, {
     variables: { unitCampaignId },
+    fetchPolicy: 'no-cache',
   });
   const products = catalogQuery.data?.unitCampaignCatalog?.products ?? [];
   const reads = useMemo(() => weOweReads(unitCampaignId), [unitCampaignId]);

@@ -55,8 +55,9 @@ ${finalization}</ul></header>`;
 }
 
 /** One table, with its caption and its totals as a tfoot of the same columns. */
-function tableHtml(section: ReportPrintSection): string {
-  const head = section.table.columns.map((column) => `<th>${escapeHtml(column.label)}</th>`).join('');
+function tableHtml(section: ReportPrintSection, index: number): string {
+  const sectionId = `section-${String(index + 1)}`;
+  const head = section.table.columns.map((column) => `<th scope="col">${escapeHtml(column.label)}</th>`).join('');
   const body = section.table.rows
     .map(
       (row) =>
@@ -68,13 +69,18 @@ function tableHtml(section: ReportPrintSection): string {
     section.table.totals.length === 0
       ? ''
       : `<tfoot><tr>${section.table.columns
-          .map((column) => {
+          .map((column, columnIndex) => {
             const total = totals.get(column.key);
-            return `<td>${total === undefined ? '' : escapeHtml(formatCell(total.kind, total.value))}</td>`;
+            // The word that says this row is the totals and not another Scout's line:
+            // the screen and the CSV both speak it, and a foot of bare numbers under
+            // unlabelled columns is the one thing a reader cannot recover on paper.
+            if (total !== undefined) return `<td>${escapeHtml(formatCell(total.kind, total.value))}</td>`;
+            return `<td>${columnIndex === 0 ? 'Total' : ''}</td>`;
           })
           .join('')}</tr></tfoot>`;
-  const heading = section.caption === '' ? '' : `<h2>${escapeHtml(section.caption)}</h2>`;
-  return `<section>${heading}<table><thead><tr>${head}</tr></thead><tbody>${body}</tbody>${foot}</table></section>`;
+  const heading = section.caption === '' ? '' : `<h2 id="${sectionId}">${escapeHtml(section.caption)}</h2>`;
+  const named = section.caption === '' ? '' : ` aria-labelledby="${sectionId}"`;
+  return `<section>${heading}<table${named}><thead><tr>${head}</tr></thead><tbody>${body}</tbody>${foot}</table></section>`;
 }
 
 /** The whole print document for one assembled report. */
@@ -84,14 +90,14 @@ export function reportPrintHtml(
   sections: readonly ReportPrintSection[],
 ): string {
   return [
-    '<!doctype html><html><head><meta charset="utf-8">',
+    '<!doctype html><html lang="en"><head><meta charset="utf-8">',
     `<title>${escapeHtml(title)}</title>`,
     '<style>body{font:12pt/1.4 system-ui;margin:1cm}h1{font-size:16pt;margin:0 0 .2cm}h2{font-size:13pt;margin:.6cm 0 .2cm}',
     'header ul{margin:0;padding-left:1.2cm;color:#444}table{border-collapse:collapse;width:100%}',
     'th,td{border:1px solid #999;padding:.15cm .2cm;text-align:left}tfoot td{font-weight:700}',
     '@page{size:A4 landscape;margin:1cm}</style></head><body>',
     headerHtml(title, envelope.header),
-    ...sections.map((section) => tableHtml(section)),
+    ...sections.map((section, index) => tableHtml(section, index)),
     '</body></html>',
   ].join('');
 }

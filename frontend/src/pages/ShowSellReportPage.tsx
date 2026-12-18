@@ -271,7 +271,7 @@ async function readRecord<T>(
   const answer = await client.query({
     query,
     variables: variables as OperationVariables,
-    fetchPolicy: 'network-only',
+    fetchPolicy: 'no-cache',
     context: abortContext(signal),
   });
   if (signal.aborted) throw new Error('The report was cancelled.');
@@ -330,6 +330,7 @@ const EventGate: React.FC<{ unitId: string; unitCampaignId: string; showAndSellI
 }) => {
   const { data, loading, error } = useQuery<GqlGetShowAndSellQuery>(GET_SHOW_AND_SELL, {
     variables: { showAndSellId },
+    fetchPolicy: 'no-cache',
   });
   return (
     <EventGateBody
@@ -418,6 +419,7 @@ const ShowSellReportBody: React.FC<{ unitId: string; campaignName: string; event
   // select showing only "Current operational facts" cannot tell the two apart on its own.
   const versionsQuery = useQuery<GqlListShowAndSellFinalizationsQuery>(LIST_SHOW_AND_SELL_FINALIZATIONS, {
     variables: { showAndSellId, page: { limit: FINALIZATION_PAGE_SIZE } },
+    fetchPolicy: 'no-cache',
   });
   // An event can have more finalization versions than one page, and the select is the
   // reader's only way to ask for one: the walk continues past the first page rather than
@@ -429,6 +431,7 @@ const ShowSellReportBody: React.FC<{ unitId: string; campaignName: string; event
       field: 'showAndSellFinalizations',
       limit: FINALIZATION_PAGE_SIZE,
       variables: { showAndSellId },
+      fetchPolicy: 'no-cache',
     },
   );
   const versionState = versionStateOf(versionsQuery, {

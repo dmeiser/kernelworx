@@ -80,8 +80,9 @@ const ScoutScopeGate: React.FC<{ unitCampaignId: string | null; profileId: strin
   const client = useApolloClient();
   const profiles = useQuery<GqlListMyProfilesQuery>(LIST_MY_PROFILES, {
     variables: { limit: SCOUT_IDENTITY_PAGE_SIZE },
+    fetchPolicy: 'no-cache',
   });
-  const shares = useQuery<GqlListMySharesQuery>(LIST_MY_SHARES);
+  const shares = useQuery<GqlListMySharesQuery>(LIST_MY_SHARES, { fetchPolicy: 'no-cache' });
   const [awaitingPair, setAwaitingPair] = useState(false);
   const discovery = useScoutScopes(client, profiles, shares, awaitingPair);
   // Asking for the scope list again is a request, not a walk: the walk follows the answer.
@@ -669,7 +670,7 @@ async function custodyOf(
   signal: AbortSignal,
 ): Promise<ScoutCustodyFact[]> {
   if (signal.aborted) throw new Error('The report was cancelled.');
-  const answer = await client.query({ query: MY_SCOUT_CUSTODY, variables: pair, fetchPolicy: 'network-only' });
+  const answer = await client.query({ query: MY_SCOUT_CUSTODY, variables: pair, fetchPolicy: 'no-cache' });
   if (signal.aborted) throw new Error('The report was cancelled.');
   return ((answer.data as GqlMyScoutCustodyQuery | undefined)?.myScoutCustody ?? []).map(custodyFact);
 }

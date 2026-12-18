@@ -132,7 +132,7 @@ export async function readOwnProfiles(
           await client.query({
             query: LIST_MY_PROFILES,
             variables: { limit: SCOUT_IDENTITY_PAGE_SIZE, nextToken: cursor },
-            fetchPolicy: 'network-only',
+            fetchPolicy: 'no-cache',
             // `fetchOptions` is read off the operation's `context`; spread at the top
             // level of these options it is a property Apollo never looks at, and the
             // request runs to completion after the reader has left the screen.
@@ -177,7 +177,7 @@ async function campaignPage(
   const { data } = await client.query({
     query: LIST_CAMPAIGNS_BY_PROFILE,
     variables,
-    fetchPolicy: 'network-only',
+    fetchPolicy: 'no-cache',
     context: abortContext(signal),
   });
   return data;

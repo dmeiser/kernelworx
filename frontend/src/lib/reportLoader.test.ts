@@ -510,7 +510,7 @@ describe('reportPageFetcher reads one GraphQL connection', () => {
     expect(client.query).toHaveBeenCalledWith({
       query,
       variables: { unitCampaignId: 'uc-1', page: { limit: 50, cursor: 'c1' } },
-      fetchPolicy: 'network-only',
+      fetchPolicy: 'no-cache',
     });
     expect(page?.items).toHaveLength(1);
   });

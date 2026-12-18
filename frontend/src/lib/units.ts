@@ -290,11 +290,28 @@ export interface ConnectionPage<T> {
   pageInfo: { endCursor: string | null; hasNextPage: boolean };
 }
 
-interface ConnectionRead {
+/**
+ * How a continuation page may be fetched: the two policies that answer with the
+ * server's current records. A policy that could answer from the store (`cache-first`,
+ * `cache-only`, `standby`) is not offered, because a connection walk that is quietly
+ * served from the store returns a stale tail and leaves its rows in the shared store.
+ */
+export type ConnectionFetchPolicy = 'network-only' | 'no-cache';
+
+/** What a caller hands `drainConnection`: the read to repeat, and how to fetch it. */
+export interface ConnectionRead {
   query: DocumentNode;
   field: string;
   limit: number;
   variables?: Record<string, unknown>;
+  /**
+   * The fetch policy for the continuation pages, defaulting to `network-only`.
+   *
+   * A screen that treats its rows as a claim about the current records — the reporting
+   * screens, which must leave nothing of their scenario in the shared store (§7.5.6) —
+   * asks for `no-cache`; every other caller keeps the default.
+   */
+  fetchPolicy?: ConnectionFetchPolicy;
 }
 
 /** One page of a connection, read by cursor; a GraphQL error is thrown, not swallowed. */
@@ -306,7 +323,7 @@ async function readConnectionPage<T>(
   const { data, error } = await client.query<Record<string, Partial<ConnectionPage<T>> | undefined>>({
     query: read.query,
     variables: { ...(read.variables ?? {}), page: { limit: read.limit, cursor } },
-    fetchPolicy: 'network-only',
+    fetchPolicy: read.fetchPolicy ?? 'network-only',
   });
   if (error) throw error;
   return data ? data[read.field] : undefined;

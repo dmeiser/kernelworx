@@ -65,15 +65,15 @@ describe('reportPrintHtml', () => {
       { caption: 'With Scout', table: custody },
     ]);
 
-    expect(html).toContain('<h2>Products</h2>');
-    expect(html).toContain('<h2>With Scout</h2>');
+    expect(html).toContain('<h2 id="section-1">Products</h2>');
+    expect(html).toContain('<h2 id="section-2">With Scout</h2>');
     expect(html).toContain('<td>PROD#cheese</td>');
     expect(html).toContain('<td>Devon Scout</td>');
     // Money prints in dollars, quantities as numbers, and a null cell prints empty.
     expect(html).toContain('<td>$45.00</td>');
     expect(html).toContain('<td></td>');
-    expect(html).toContain('<tfoot><tr><td></td><td>30</td><td>$45.00</td></tr></tfoot>');
-    expect(html).toContain('<tfoot><tr><td></td><td>10</td></tr></tfoot>');
+    expect(html).toContain('<tfoot><tr><td>Total</td><td>30</td><td>$45.00</td></tr></tfoot>');
+    expect(html).toContain('<tfoot><tr><td>Total</td><td>10</td></tr></tfoot>');
   });
 
   it('escapes what a customer typed, so a name cannot become markup on the sheet', () => {

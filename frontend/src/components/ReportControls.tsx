@@ -126,9 +126,23 @@ function severityOf(phase: ReportLoadState['phase']): 'info' | 'error' | 'warnin
   return phase === 'cancelled' ? 'warning' : 'error';
 }
 
+/**
+ * The role the waiting sentence carries.
+ *
+ * The box around every one of these sentences is already the screen's live region, so a
+ * progress line that also announces itself as an `alert` interrupts the reader twice and
+ * at the loudest setting — on every page that arrived. Only a report that is not coming is
+ * worth an assertive announcement: a read that failed, and a walk that finished only for the
+ * validator to refuse it, both leave nothing to download and need the reader to do something.
+ * Loading and the reader's own Stop stay decoration inside the polite region.
+ */
+function waitingRole(phase: ReportLoadState['phase']): 'alert' | 'none' {
+  return phase === 'failed' || phase === 'incomplete' ? 'alert' : 'none';
+}
+
 /** The sentence beside a dataset that is not ready. */
 const WaitingStatus: React.FC<{ load: ReportLoadState }> = ({ load }) => (
-  <Alert severity={severityOf(load.phase)} data-testid="report-waiting">
+  <Alert severity={severityOf(load.phase)} role={waitingRole(load.phase)} data-testid="report-waiting">
     <Typography variant="body2">{waitingMessage(load)}</Typography>
   </Alert>
 );
@@ -152,8 +166,12 @@ const GENERATION_STATUS: Readonly<
       {state.message}
     </Typography>
   ),
+  // `role="none"`: this sentence is inside the screen's live region, which already
+  // announces the change — an Alert announcing itself as well is the nested-live-region
+  // double announcement this component exists to avoid. A failed write keeps the dataset
+  // ready and the same control enabled, so one polite announcement carries it.
   failed: (state) => (
-    <Alert severity="error" data-testid="report-error">
+    <Alert severity="error" role="none" data-testid="report-error">
       <Typography variant="body2">{state.message}</Typography>
       <Typography variant="body2">
         {state.retryable ? 'Try the same control again.' : 'Narrow the selection, then try again.'}

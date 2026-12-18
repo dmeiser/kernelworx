@@ -59,13 +59,33 @@ export const ReportTable: React.FC<{ table: ReportTableModel; testId: string; ca
   testId,
   caption,
 }) => (
-  <TableContainer component={Paper} variant="outlined" data-testid={`${testId}-table`}>
+  // `tabIndex` on the scroll container: at phone width a wide report does not fit, and
+  // an overflow container nobody can focus cannot be scrolled by keyboard. The table
+  // itself stays in the reading order; the container is what moves.
+  <TableContainer
+    component={Paper}
+    variant="outlined"
+    tabIndex={0}
+    // A tab stop nobody can name is a mystery: the reader lands on it and cannot tell
+    // which of the screen's stacked tables will move. The caption names the table, so it
+    // names the scroll container too; an unnamed table has no name to borrow.
+    role={caption === '' ? undefined : 'region'}
+    aria-label={caption === '' ? undefined : caption}
+    data-testid={`${testId}-table`}
+  >
     <Table
       size="small"
       // The caption is styled through `sx`, like the rest of the component, so the theme's
       // palette and typography apply to it as they do to the cells.
       sx={{
-        '& > caption': { captionSide: 'top', textAlign: 'left', fontWeight: 600, px: 1.5, py: 1, color: 'text.primary' },
+        '& > caption': {
+          captionSide: 'top',
+          textAlign: 'left',
+          fontWeight: 600,
+          px: 1.5,
+          py: 1,
+          color: 'text.primary',
+        },
       }}
     >
       {/* The caption is visible, not only an accessible name: a report screen stacks

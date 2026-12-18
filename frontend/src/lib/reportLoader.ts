@@ -426,16 +426,19 @@ export interface ReportConnectionRead {
 /**
  * The page fetcher for one GraphQL connection.
  *
- * Every read is `network-only`: a report is a claim about the current records,
- * and a cached page from before someone else's change would make the totals
- * disagree with the audit trail that produced them.
+ * Every read is `no-cache`: a report is a claim about the current records, and a
+ * cached page from before someone else's change would make the totals disagree with
+ * the audit trail that produced them. It is `no-cache` rather than `network-only` for
+ * the other half of the same rule — a `network-only` result is still written into the
+ * shared store, so the rows one Scout's report walked would sit in the browser after
+ * it, readable by whoever opens the next screen (§7.5.6).
  */
 export function reportPageFetcher<T>(read: ReportConnectionRead): ReportPageFetcher<T> {
   return async (cursor, limit) => {
     const { data, error } = await read.client.query<Record<string, ReportConnection<T> | undefined>>({
       query: read.query,
       variables: { ...(read.variables ?? {}), page: { limit, ...(cursor ? { cursor } : {}) } },
-      fetchPolicy: 'network-only',
+      fetchPolicy: 'no-cache',
       context: abortContext(read.signal),
     });
     if (error) throw error;

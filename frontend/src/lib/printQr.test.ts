@@ -488,7 +488,7 @@ describe('the Admin read behind the writer', () => {
     expect(answer).toEqual(LIVE);
     const options = apollo.calls[0] as { variables: Record<string, string>; fetchPolicy: string };
     expect(options.variables).toEqual({ unitId: UNIT_ID, paymentMethodId: 'WISE' });
-    expect(options.fetchPolicy).toBe('network-only');
+    expect(options.fetchPolicy).toBe('no-cache');
   });
 
   it('answers nothing when the server refused, and throws when the transport failed', async () => {
