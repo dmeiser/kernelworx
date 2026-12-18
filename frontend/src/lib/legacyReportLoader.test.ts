@@ -12,6 +12,7 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import {
+  LegacyAccessRevokedError,
   LegacyIncompleteRowError,
   campaignMatchesScope,
   legacyCampaignFetcher,
@@ -81,6 +82,20 @@ function fixtureCampaignFetcherFor(profileId: string) {
  * real read answers mid-flight: a refusal after the first page, a page that omitted
  * the selected token.
  */
+function queuedClient(responses: Record<string, unknown>[]) {
+  let index = 0;
+  return {
+    query: async () => {
+      // A read that answers this way answers this way again: the walker retries a
+      // page it cannot read, and a fixture that ran out of answers would otherwise
+      // turn one bad page into a different fault on the retry.
+      const response = responses[Math.min(index, responses.length - 1)] ?? {};
+      index += 1;
+      return { data: response };
+    },
+  } as never;
+}
+
 function queuedRead(rootField: string, rowsField: string, responses: Record<string, unknown>[]) {
   let index = 0;
   const client = {
@@ -99,7 +114,6 @@ function queuedRead(rootField: string, rowsField: string, responses: Record<stri
       query: {} as never,
       rootField,
       rowsField,
-      emptyContinuationMeansRefusal: true,
     });
 }
 
@@ -349,42 +363,101 @@ describe('loading every Order page of every scoped Campaign', () => {
     ]);
   });
 
-  it('refuses to certify a Campaign prefix when access changed after the first page', async () => {
-    // The resolvers answer `{ campaigns: [], nextToken: null }` when the share check
-    // fails, which is also what a revoked scout's second page looks like mid-walk.
+  it('loads every row when the row count lands exactly on the page size', async () => {
+    // The QA failure at c94ea6cf. Two campaigns fetched two at a time: page one is
+    // full and carries a token, and the follow-up query answers `[]` with no token
+    // because DynamoDB did not know the partition had ended. A load that reads that
+    // as a fault fails the report of any unit whose counts land on a page boundary.
     const adaCampaigns = legacyCampaignsByProfile['PROFILE#ada'] ?? [];
-    const fetch = queuedRead('listCampaignsByProfile', 'campaigns', [
-      { listCampaignsByProfile: { campaigns: adaCampaigns.slice(0, 2), nextToken: 't2' } },
+    const client = queuedClient([
+      { listCampaignsByProfile: { campaigns: adaCampaigns.slice(0, 2), nextToken: 'trailing' } },
       { listCampaignsByProfile: { campaigns: [], nextToken: null } },
     ]);
-    await expect(loadLegacyCampaigns(scoutOf('PROFILE#ada'), () => fetch(), legacyScope)).rejects.toThrow(
-      'access changed while the report was loading',
+    // The shipped read, not a hand-built fetcher: this is the wiring the report page uses.
+    const loaded = await loadLegacyCampaigns(
+      scoutOf('PROFILE#ada'),
+      (profileId) => legacyCampaignFetcher(client, profileId),
+      legacyScope,
+      { limit: 2 },
     );
+    expect(loaded.campaigns.map((campaign) => campaign.campaignId)).toEqual(['CAMPAIGN#ada-fall', 'CAMPAIGN#ada-spring']);
   });
 
-  it('refuses to certify an Order prefix when access changed after the first page', async () => {
+  it('loads every Order when their count lands exactly on the page size', async () => {
     const campaign = (legacyCampaignsByProfile['PROFILE#ada'] ?? [])[0];
     const pages = legacyOrdersByCampaign[campaign.campaignId] ?? [];
-    const fetch = queuedRead('listOrdersByCampaign', 'orders', [
-      { listOrdersByCampaign: { orders: pages[0] ?? [], nextToken: 't2' } },
+    const flat = pages.flat();
+    const client = queuedClient([
+      { listOrdersByCampaign: { orders: flat.slice(0, 2), nextToken: 'trailing' } },
       { listOrdersByCampaign: { orders: [], nextToken: null } },
     ]);
-    await expect(loadLegacyOrders([campaign], () => fetch())).rejects.toThrow('access changed while the report was loading');
+    const loaded = await loadLegacyOrders([campaign], (campaignId) => legacyOrderFetcher(client, campaignId), { limit: 2 });
+    expect(loaded.orders.map((order) => order.orderId)).toEqual(flat.slice(0, 2).map((row) => String(row.orderId)));
   });
 
-  it('assembles nothing when a load stopped at a revocation, not the rows it had read', async () => {
+  it('names the profiles whose access went away before the rows were published', async () => {
+    // The question a page boundary cannot answer is asked here instead: after the
+    // walk and before the assembly, is this still a profile the caller can read?
+    const adaCampaigns = legacyCampaignsByProfile['PROFILE#ada'] ?? [];
+    const fetch = queuedRead('listCampaignsByProfile', 'campaigns', [
+      { listCampaignsByProfile: { campaigns: adaCampaigns.slice(0, 2), nextToken: 'trailing' } },
+      { listCampaignsByProfile: { campaigns: [], nextToken: null } },
+    ]);
+    const failure = await loadLegacyCampaigns(scoutOf('PROFILE#ada'), () => fetch(), legacyScope, {
+      limit: 2,
+      revalidateAccess: async () => new Set<string>(['PROFILE#someone-else']),
+    }).then(() => null, (error: unknown) => error);
+    expect(failure).toBeInstanceOf(LegacyAccessRevokedError);
+    expect((failure as LegacyAccessRevokedError).revokedProfileIds).toEqual(['PROFILE#ada']);
+  });
+
+  it('publishes the Campaign rows when the re-read still grants them', async () => {
+    const adaCampaigns = legacyCampaignsByProfile['PROFILE#ada'] ?? [];
+    const fetch = queuedRead('listCampaignsByProfile', 'campaigns', [
+      { listCampaignsByProfile: { campaigns: adaCampaigns.slice(0, 2), nextToken: 'trailing' } },
+      { listCampaignsByProfile: { campaigns: [], nextToken: null } },
+    ]);
+    const askedBack: string[][] = [];
+    const loaded = await loadLegacyCampaigns(scoutOf('PROFILE#ada'), () => fetch(), legacyScope, {
+      limit: 2,
+      revalidateAccess: async (profileIds) => {
+        askedBack.push([...profileIds]);
+        return new Set(profileIds);
+      },
+    });
+    expect(askedBack).toEqual([['PROFILE#ada']]);
+    expect(loaded.inScope).toHaveLength(1);
+  });
+
+  it('refuses an Order load whose campaign owner is no longer readable', async () => {
+    const campaign = (legacyCampaignsByProfile['PROFILE#ada'] ?? [])[0];
+    const fetch = queuedRead('listOrdersByCampaign', 'orders', [
+      { listOrdersByCampaign: { orders: (legacyOrdersByCampaign[campaign.campaignId] ?? []).flat(), nextToken: null } },
+    ]);
+    await expect(
+      loadLegacyOrders([campaign], () => fetch(), { revalidateAccess: async () => new Set<string>() }),
+    ).rejects.toThrow(LegacyAccessRevokedError);
+  });
+
+  it('assembles nothing when a profile went unreadable during the load, not the rows it had read', async () => {
     // The report's whole promise: a report is either the unit's complete sales or no
-    // report at all. A revoked scout's customer rows never reach an assembly.
+    // report at all, and a revoked seller's customer rows never reach an assembly.
     const adaCampaigns = legacyCampaignsByProfile['PROFILE#ada'] ?? [];
     const campaignFetch = queuedRead('listCampaignsByProfile', 'campaigns', [
-      { listCampaignsByProfile: { campaigns: adaCampaigns, nextToken: 't2' } },
-      { listCampaignsByProfile: { campaigns: [], nextToken: null } },
+      { listCampaignsByProfile: { campaigns: adaCampaigns, nextToken: null } },
+    ]);
+    const orderFetch = queuedRead('listOrdersByCampaign', 'orders', [
+      { listOrdersByCampaign: { orders: (legacyOrdersByCampaign['CAMPAIGN#ada-fall'] ?? []).flat(), nextToken: null } },
     ]);
     let assembled: unknown = null;
     await expect(
       (async () => {
-        const campaigns = await loadLegacyCampaigns(scoutOf('PROFILE#ada'), () => campaignFetch(), legacyScope);
-        const orders = await loadLegacyOrders(campaigns.inScope, () => queuedRead('listOrdersByCampaign', 'orders', [])());
+        const campaigns = await loadLegacyCampaigns(scoutOf('PROFILE#ada'), () => campaignFetch(), legacyScope, {
+          revalidateAccess: async () => new Set<string>(['PROFILE#ada']),
+        });
+        const orders = await loadLegacyOrders(campaigns.inScope, () => orderFetch(), {
+          revalidateAccess: async () => new Set<string>(),
+        });
         assembled = assembleLegacyUnitSummary({
           scope: legacyScope,
           scouts: scoutOf('PROFILE#ada'),
@@ -393,9 +466,8 @@ describe('loading every Order page of every scoped Campaign', () => {
         });
         return assembled;
       })(),
-    ).rejects.toThrow('access changed while the report was loading');
+    ).rejects.toThrow(LegacyAccessRevokedError);
     expect(assembled).toBeNull();
-    expect(legacyOrderRows(assembleLegacyUnitSummary({ scope: legacyScope, scouts: [], campaigns: [], orders: [] }))).toEqual([]);
   });
 
   it('refuses a Campaign page that answered rows but omitted the selected token', async () => {

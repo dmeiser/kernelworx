@@ -21,18 +21,21 @@
  *   nor the end, so the adapter keeps asking until a page arrives with rows or the
  *   token runs out. It never hands the walker an empty page that promises more,
  *   which is the shape the walker refuses on purpose.
- * - For the two report reads, an empty page that carries *no* token ends the walk
- *   only when it is the first page asked. Asked from a token it is the shape these
- *   resolvers answer when the caller is no longer authorized —
- *   `query_campaigns_fn.js:47-50` and `query_orders_by_campaign_fn.js:6-18` both
- *   return an empty connection on a failed authorization check, and neither read
- *   filters rows after the query, so a later page cannot legitimately come back
- *   empty. Such an answer is refused instead of published: certifying the rows
- *   already read would report a unit's sales from a prefix, with a revoked seller's
- *   customer rows inside it. That reading belongs to those two reads only —
- *   `list_my_profiles_fn.js:69-70` drops records with no `createdAt` after the
- *   query, so an empty continuation page there is a page of filtered rows, not a
- *   refusal. The read says which it is with `emptyContinuationMeansRefusal`.
+ * - An empty page that carries *no* token ends the walk, and that is true of a
+ *   continuation page too. A DynamoDB `Query` with a `Limit` hands back a
+ *   `LastEvaluatedKey` whenever it stopped at the limit, without knowing the
+ *   partition is finished, so a dataset whose row count is an exact multiple of the
+ *   page size always ends with one page with no token: two rows fetched two at a
+ *   time are page one (2 rows, token) and page two (`[]`, no token), and that is a
+ *   complete dataset. Treating such a page as a fault would fail the report of any
+ *   unit whose counts land on a page boundary.
+ * - Because of that, a page boundary cannot tell a complete dataset from a revoked
+ *   read. `query_campaigns_fn.js:47-50` and `query_orders_by_campaign_fn.js:6-18`
+ *   answer `{ items: [], nextToken: null }` when the access check fails, which is
+ *   byte for byte the trailing page above. The access question is therefore answered
+ *   where it can be answered — at the load boundary, which re-reads who the caller
+ *   may still see before publishing rows
+ *   (`loadLegacyCampaigns` / `loadLegacyOrders`, `revalidateAccess`).
  * - The selected `nextToken` field has to be *there*. A page that answers rows and
  *   omits the field is an incomplete answer, and reading an absent field as `null`
  *   would end the walk on a prefix exactly as a revocation would.
@@ -59,15 +62,6 @@ export interface LegacyConnectionRead {
   /** Variables besides `limit` and `nextToken`, which the walker owns. */
   variables?: Record<string, unknown>;
   signal?: AbortSignal;
-  /**
-   * Whether an empty continuation page is this read's authorization refusal.
-   *
-   * True for the Campaign and Order reads, whose resolvers answer an empty
-   * connection when the access check fails and filter nothing afterwards. False for
-   * reads like `listMyProfiles`, which drop records after the query and can
-   * legitimately hand back an empty page in the middle of a walk.
-   */
-  emptyContinuationMeansRefusal?: boolean;
 }
 
 /**
@@ -125,27 +119,6 @@ function toConnection(answer: LegacyConnectionAnswer): ReportConnection<unknown>
   };
 }
 
-/**
- * A continuation page that answered nothing at all, on a read that refuses that way.
- *
- * It is named, and it carries the `FORBIDDEN` code the report walker already treats
- * as final, because the alternative is worse: the walker would commit the rows it
- * already read and certify them as the unit's complete report.
- *
- * What a caller sees is the walker's own fault, not this class: `loadReportDataset`
- * catches every fetch failure and reports `ReportLoadError{ failure: 'failed-page' }`
- * carrying this message. The class exists so the refusal is final rather than
- * retried, and so the adapter's own tests can assert the shape it refuses.
- */
-export class LegacyAccessRevokedError extends Error {
-  readonly extensions = { code: 'FORBIDDEN' };
-
-  constructor(rootField: string, cursor: string) {
-    super(`The ${rootField} read answered no rows from ${cursor}: access changed while the report was loading.`);
-    this.name = 'LegacyAccessRevokedError';
-  }
-}
-
 /** Ask for one legacy page, carrying the walker's cursor as the document's `nextToken`. */
 async function ask(read: LegacyConnectionRead, cursor: string | null, limit: number): Promise<LegacyConnectionAnswer> {
   const { data, error } = await read.client.query<Record<string, unknown>>({
@@ -156,20 +129,6 @@ async function ask(read: LegacyConnectionRead, cursor: string | null, limit: num
   });
   if (error) throw error;
   return legacyAnswerOf(data, read);
-}
-
-/**
- * A continuation that answered no rows at all is the resolvers' refusal, not the end.
- *
- * An empty first page is a unit with nothing in it, which is a report. An empty page
- * asked for with a token is not: these resolvers answer that shape when the caller is
- * no longer authorized, and no filter on either read can legitimately empty a later
- * page.
- */
-function refuseEmptyContinuation(answer: LegacyConnectionAnswer, read: LegacyConnectionRead, askedFrom: string | null): void {
-  if (answer.rows.length === 0 && askedFrom !== null && read.emptyContinuationMeansRefusal === true) {
-    throw new LegacyAccessRevokedError(read.rootField, askedFrom);
-  }
 }
 
 /**
@@ -190,19 +149,13 @@ export function legacyConnectionFetcher<T>(read: LegacyConnectionRead): ReportPa
     // first repeat, instead of costing one round trip per retry.
     const skipped = new Set<string>(cursor === null ? [] : [cursor]);
     let answer = await ask(read, cursor, limit);
-    // The token the answer came from, not the one the walker passed in: an empty
-    // first page that carried a token leaves `cursor` null while every page after it
-    // was asked from a token, and it is that chain the refusal is about.
-    let askedFrom = cursor;
     while (answer.rows.length === 0 && answer.nextToken !== null) {
       if (skipped.has(answer.nextToken)) {
         throw new Error(`The ${read.rootField} read answered token ${answer.nextToken} twice.`);
       }
       skipped.add(answer.nextToken);
-      askedFrom = answer.nextToken;
       answer = await ask(read, answer.nextToken, limit);
     }
-    refuseEmptyContinuation(answer, read, askedFrom);
     return toConnection(answer) as ReportConnection<T>;
   };
 }

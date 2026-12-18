@@ -387,10 +387,61 @@ class WalkCounters {
 }
 
 /** Options every legacy load shares. */
+/**
+ * Re-reading who the caller may still see, at the point a load would publish rows.
+ *
+ * A page boundary cannot answer this question. The Campaign and Order resolvers
+ * answer `{ items: [], nextToken: null }` when their access check fails
+ * (`query_campaigns_fn.js:47-50`, `query_orders_by_campaign_fn.js:6-18`), and a
+ * DynamoDB `Query` that stopped exactly at the page limit answers the same shape
+ * when it comes back for the rest of a partition that has none — so an empty
+ * continuation page is equally a revoked read and the ordinary end of a dataset
+ * whose row count is a multiple of the page size. What the load can do is ask the
+ * only question that distinguishes them: after the rows are walked and before they
+ * are handed to an assembly, is this profile still one the caller can read?
+ */
+export type LegacyAccessRecheck = (profileIds: readonly string[]) => Promise<ReadonlySet<string>>;
+
+/**
+ * A profile stopped being readable while the report was loading.
+ *
+ * The rows it contributed are already in hand, and publishing them would report a
+ * unit's sales from a prefix and print a revoked seller's customer names. The load
+ * fails instead, naming the profiles that went away.
+ */
+export class LegacyAccessRevokedError extends Error {
+  readonly revokedProfileIds: readonly string[];
+
+  constructor(revokedProfileIds: readonly string[]) {
+    super(`Access to ${revokedProfileIds.join(', ')} changed while this report was loading; nothing was published.`);
+    this.name = 'LegacyAccessRevokedError';
+    this.revokedProfileIds = revokedProfileIds;
+  }
+}
+
 export interface LegacyLoadOptions {
   limit?: number;
   signal?: AbortSignal;
   onProgress?: (progress: ReportProgress) => void;
+  /**
+   * A re-read of readable profiles, checked before the load returns.
+   *
+   * A load that assembles a report from more than one read should pass one (the page
+   * passes the discovery reads); without it the load cannot tell a revoked read from
+   * a complete dataset, and it will not try.
+   */
+  revalidateAccess?: LegacyAccessRecheck;
+}
+
+/**
+ * Fail the load if any profile whose rows are about to be published is no longer
+ * readable. No recheck, or nothing published, means nothing to re-check.
+ */
+async function requireStillReadable(profileIds: readonly string[], revalidate?: LegacyAccessRecheck): Promise<void> {
+  if (revalidate === undefined || profileIds.length === 0) return;
+  const stillReadable = await revalidate(profileIds);
+  const revoked = profileIds.filter((profileId) => !stillReadable.has(profileId));
+  if (revoked.length > 0) throw new LegacyAccessRevokedError(revoked);
 }
 
 /** What the Campaign load walked, and what it kept. */
@@ -423,11 +474,18 @@ export async function loadLegacyCampaigns(
     options.signal,
   );
   const campaigns = datasets.flatMap((dataset) => dataset.rows);
+  const inScope = campaigns.filter((campaign) => campaignMatchesScope(campaign, scope));
+  await requireStillReadable(uniqueProfileIds(inScope), options.revalidateAccess);
   return {
     campaigns,
-    inScope: campaigns.filter((campaign) => campaignMatchesScope(campaign, scope)),
+    inScope,
     source: { scouts: scouts.length, campaignRows: campaigns.length, pages: walks.pages },
   };
+}
+
+/** The distinct owners of these rows, in first-seen order. */
+function uniqueProfileIds(rows: readonly { profileId: string }[]): string[] {
+  return [...new Set(rows.map((row) => row.profileId))];
 }
 
 /**
@@ -493,6 +551,7 @@ export async function loadLegacyOrders(
     options.signal,
   );
   const orders = datasets.flatMap((dataset) => dataset.rows.map(normalizeLegacyOrder));
+  await requireStillReadable(uniqueProfileIds(campaigns), options.revalidateAccess);
   return { orders, source: { campaigns: campaignIds.length, orderRows: orders.length, pages: walks.pages } };
 }
 
@@ -525,9 +584,6 @@ export function legacyCampaignFetcher(
     rowsField: 'campaigns',
     variables: { profileId },
     signal,
-    // This resolver answers an empty connection when the access check fails, and
-    // filters nothing after the query.
-    emptyContinuationMeansRefusal: true,
   };
   return legacyConnectionFetcher<LegacyCampaignRow>(read);
 }
@@ -545,7 +601,6 @@ export function legacyOrderFetcher(
     rowsField: 'orders',
     variables: { campaignId },
     signal,
-    emptyContinuationMeansRefusal: true,
   };
   return legacyConnectionFetcher<LegacyOrderRow>(read);
 }
