@@ -124,10 +124,18 @@ function unitValueOf(
   field: 'unitType' | 'unitNumber',
 ): string | number | null {
   for (const record of records) {
-    const value = field === 'unitType' ? (record.unitType ?? null) : (record.unitNumber ?? null);
+    const value = unitFieldOf(record, field);
     if (hasValue(value)) return value;
   }
   return null;
+}
+
+/** The unit field one discovery row names, with an absent value read as null. */
+function unitFieldOf(
+  record: LegacyScoutRecord,
+  field: 'unitType' | 'unitNumber',
+): string | number | null {
+  return field === 'unitType' ? (record.unitType ?? null) : (record.unitNumber ?? null);
 }
 
 /**

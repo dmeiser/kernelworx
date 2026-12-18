@@ -80,7 +80,7 @@ describe('a legacy connection in the walker shape', () => {
     const { client } = fakeClient([{ listCampaignsByProfile: { campaigns: [{ campaignId: 'CAMPAIGN#a' }], nextToken: null } }]);
     const fetch = legacyConnectionFetcher({ client, query: {} as never, ...read, signal: controller.signal });
     const page = await fetch(null, 50);
-    expect(page.items).toHaveLength(1);
+    expect(page?.items).toHaveLength(1);
   });
 
   it('passes the caller variables and cursor through to every page', async () => {
