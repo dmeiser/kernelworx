@@ -192,14 +192,32 @@ export interface LegacyDiscoveryOptions {
  * and a failed share read fails discovery rather than reporting the owned half of
  * the caller's unit.
  */
+/**
+ * The one cancellation a discovery load obeys.
+ *
+ * Two halves listen: the walk's abort checks, and the HTTP requests the reads were
+ * built with. Handed two different signals, the walk follows one and the socket the
+ * other, and the half nobody is watching cancels as a plain AbortError — which
+ * carries no GraphQL code, so the walker retries it and reports a failed page for a
+ * load someone cancelled. There is no way to serve two cancellations at once, so
+ * the mismatch is named where it is made.
+ *
+ * One signal handed to both halves, or to either alone, is ordinary discovery.
+ */
+function discoverySignal(options: LegacyDiscoveryOptions, reads: LegacyDiscoveryReads): AbortSignal | undefined {
+  if (options.signal !== undefined && reads.signal !== undefined && options.signal !== reads.signal) {
+    // A caller mistake, not a load outcome: the load never starts, so there is no
+    // page, cursor or row set for a ReportLoadError to carry.
+    throw new Error('Discovery was given two cancellations: pass the same signal to the reads and to the walk.');
+  }
+  return options.signal ?? reads.signal;
+}
+
 export async function discoverLegacyScouts(
   reads: LegacyDiscoveryReads,
   options: LegacyDiscoveryOptions = {},
 ): Promise<LegacyScoutDataset> {
-  // One signal for both halves: the walk's abort checks and the HTTP
-  // cancellation. Handing the signal only to the reads would cancel the request
-  // while the walk retried the resulting AbortError as a transient failure.
-  const signal = options.signal ?? reads.signal;
+  const signal = discoverySignal(options, reads);
   const profiles = await loadReportDataset(reads.profilePage, {
     limit: options.limit,
     signal,

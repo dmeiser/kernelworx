@@ -239,6 +239,32 @@ describe('the shipped reads behind discovery', () => {
     expect(asked).toHaveLength(1);
   });
 
+  it('refuses a load handed two different cancellations, instead of reporting a failed page', async () => {
+    // The reads cancel on their own signal; the walk would follow another one.
+    // The half nobody watches then answers with an AbortError, which the walker
+    // would retry and report as a failed page for a load someone cancelled.
+    const readsSignal = new AbortController();
+    const walkSignal = new AbortController();
+    const client = {
+      query: async () => ({
+        error: Object.assign(new Error('The operation was aborted.'), { name: 'AbortError' }),
+        data: undefined,
+      }),
+    };
+    await expect(
+      discoverLegacyScouts(legacyDiscoveryReads(client as never, { signal: readsSignal.signal }), { signal: walkSignal.signal }),
+    ).rejects.toThrow('two cancellations');
+    // The same signal on both halves is ordinary discovery.
+    const shared = new AbortController();
+    const clientForRows = {
+      query: async () => ({ data: { listMyProfiles: { profiles: legacyProfileRows, nextToken: null }, listMyShares: legacyShareRows } }),
+    };
+    const ok = await discoverLegacyScouts(legacyDiscoveryReads(clientForRows as never, { signal: shared.signal }), {
+      signal: shared.signal,
+    });
+    expect(ok.source.profileRows).toBe(legacyProfileRows.length);
+  });
+
   it('carries a cancellation into the share request and the profile pages', async () => {
     const controller = new AbortController();
     const contexts: Record<string, unknown>[] = [];
