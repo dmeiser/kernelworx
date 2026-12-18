@@ -356,10 +356,18 @@ function identityFieldsOf(order: LegacyOrderRow): Omit<LegacyOrder, 'orderId' | 
  * load reports after a walk finishes, with the totals across the walks: coarse
  * (one report per scout, one per campaign) but always cumulative, which is what a
  * progress line needs to be worth reading.
+ *
+ * It closes when the load settles. A lane that rejects settles the load while its
+ * siblings keep walking, and a sibling finishing afterwards would hand a progress
+ * callback to a caller that already saw the failure — which puts a screen back
+ * into `loading` under its own error, or stamps a cancelled load's totals over a
+ * newer load's. The late walk's rows still land in the result; only the callback
+ * is refused.
  */
 class WalkCounters {
   pages = 0;
   rows = 0;
+  private closed = false;
   private readonly onProgress?: (progress: ReportProgress) => void;
 
   constructor(onProgress?: (progress: ReportProgress) => void) {
@@ -369,7 +377,12 @@ class WalkCounters {
   count(dataset: ReportDataset<unknown>): void {
     this.pages += dataset.pages;
     this.rows += dataset.rows.length;
-    this.onProgress?.({ pages: this.pages, rows: this.rows, nextCursor: null });
+    if (!this.closed) this.onProgress?.({ pages: this.pages, rows: this.rows, nextCursor: null });
+  }
+
+  /** Stop reporting: the load has settled, and a later walk has nothing to say to it. */
+  close(): void {
+    this.closed = true;
   }
 }
 
@@ -403,10 +416,11 @@ export async function loadLegacyCampaigns(
   options: LegacyLoadOptions = {},
 ): Promise<LegacyCampaignDataset> {
   const walks = new WalkCounters(options.onProgress);
-  const datasets = await mapBounded(
+  const datasets = await walkEvery(
     scouts,
-    async (scout) => [await walkCampaignsOf(scout, campaignFetcher, options, walks)],
-    { concurrency: REPORT_FOLLOWUP_CONCURRENCY, signal: options.signal },
+    (scout) => walkCampaignsOf(scout, campaignFetcher, options, walks),
+    walks,
+    options.signal,
   );
   const campaigns = datasets.flatMap((dataset) => dataset.rows);
   return {
@@ -414,6 +428,26 @@ export async function loadLegacyCampaigns(
     inScope: campaigns.filter((campaign) => campaignMatchesScope(campaign, scope)),
     source: { scouts: scouts.length, campaignRows: campaigns.length, pages: walks.pages },
   };
+}
+
+/**
+ * Every item's walk, in bounded lanes, with the counters closed once the load
+ * settles — see `WalkCounters.close`.
+ */
+async function walkEvery<T, K>(
+  items: readonly K[],
+  walk: (item: K) => Promise<ReportDataset<T>>,
+  walks: WalkCounters,
+  signal?: AbortSignal,
+): Promise<ReportDataset<T>[]> {
+  try {
+    return await mapBounded(items, async (item) => [await walk(item)], {
+      concurrency: REPORT_FOLLOWUP_CONCURRENCY,
+      signal,
+    });
+  } finally {
+    walks.close();
+  }
 }
 
 /** One scout's Campaign walk, counted into the load's cumulative progress. */
@@ -452,10 +486,11 @@ export async function loadLegacyOrders(
 ): Promise<LegacyOrderDataset> {
   const campaignIds = [...new Set(campaigns.map((campaign) => campaign.campaignId))];
   const walks = new WalkCounters(options.onProgress);
-  const datasets = await mapBounded(
+  const datasets = await walkEvery(
     campaignIds,
-    async (campaignId) => [await walkOrdersOf(campaignId, orderFetcher, options, walks)],
-    { concurrency: REPORT_FOLLOWUP_CONCURRENCY, signal: options.signal },
+    (campaignId) => walkOrdersOf(campaignId, orderFetcher, options, walks),
+    walks,
+    options.signal,
   );
   const orders = datasets.flatMap((dataset) => dataset.rows.map(normalizeLegacyOrder));
   return { orders, source: { campaigns: campaignIds.length, orderRows: orders.length, pages: walks.pages } };

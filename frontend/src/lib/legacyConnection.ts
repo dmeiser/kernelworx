@@ -111,7 +111,10 @@ export function legacyConnectionFetcher<T>(read: LegacyConnectionRead): ReportPa
     // Per page request, not per fetcher: the loader retries a cursor after a
     // transient failure, and a retry that re-asks an empty page's token is the
     // same read, not a loop. The walker owns the cross-request cursor discipline.
-    const skipped = new Set<string>();
+    // Seeded with the cursor this request was asked with: a connection that
+    // stalls by answering with the token it was just given is caught on the
+    // first repeat, instead of costing one round trip per retry.
+    const skipped = new Set<string>(cursor === null ? [] : [cursor]);
     let answer = await ask(read, cursor, limit);
     while (answer.rows.length === 0 && answer.nextToken !== null) {
       if (skipped.has(answer.nextToken)) {

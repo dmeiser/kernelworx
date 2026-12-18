@@ -60,6 +60,18 @@ describe('a legacy connection in the walker shape', () => {
     await expect(fetch(null, 50)).rejects.toThrow('answered token t2 twice');
   });
 
+  it('catches a connection that answers with the token it was just given, on the first repeat', async () => {
+    // The caller asked with t1, so a connection handing t1 back has stalled. It
+    // is caught without spending another round trip on the token that stalled.
+    const { client, asked } = fakeClient([
+      { listCampaignsByProfile: { campaigns: [], nextToken: 't1' } },
+      { listCampaignsByProfile: { campaigns: [{ campaignId: 'CAMPAIGN#stall' }], nextToken: null } },
+    ]);
+    const fetch = legacyConnectionFetcher({ client, query: {} as never, ...read });
+    await expect(fetch('t1', 50)).rejects.toThrow('answered token t1 twice');
+    expect(asked).toHaveLength(1);
+  });
+
   it('survives the walker retrying a page after a transient failure mid-skip', async () => {
     // The loader replays the cursor it was standing on. The skip loop then re-asks
     // the empty page's token, which is the same read, not a loop it already saw —

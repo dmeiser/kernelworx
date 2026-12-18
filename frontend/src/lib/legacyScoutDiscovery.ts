@@ -82,6 +82,15 @@ export interface LegacyScoutDataset {
 export interface LegacyDiscoveryReads {
   profilePage: ReportPageFetcher<LegacyScoutRecord>;
   shareRows: () => Promise<readonly LegacyScoutRecord[]>;
+  /**
+   * The cancellation the reads were built with, when they were built with one.
+   *
+   * It travels with the reads so a caller wires a cancellation once. A signal
+   * handed only to the reads would cancel the HTTP request while the walk treats
+   * the resulting AbortError as a transient failure — retrying it and reporting a
+   * failed page for what the caller cancelled.
+   */
+  signal?: AbortSignal;
 }
 
 /** WRITE grants READ, which is exactly how `utils/auth._has_required_permission` reads a share. */
@@ -187,15 +196,19 @@ export async function discoverLegacyScouts(
   reads: LegacyDiscoveryReads,
   options: LegacyDiscoveryOptions = {},
 ): Promise<LegacyScoutDataset> {
+  // One signal for both halves: the walk's abort checks and the HTTP
+  // cancellation. Handing the signal only to the reads would cancel the request
+  // while the walk retried the resulting AbortError as a transient failure.
+  const signal = options.signal ?? reads.signal;
   const profiles = await loadReportDataset(reads.profilePage, {
     limit: options.limit,
-    signal: options.signal,
+    signal,
     onProgress: options.onProgress,
     identity: (row) => row.profileId,
   });
-  options.signal?.throwIfAborted();
+  signal?.throwIfAborted();
   const shares = await reads.shareRows();
-  options.signal?.throwIfAborted();
+  signal?.throwIfAborted();
   const folded = foldLegacyScouts(profiles.rows, shares);
   return {
     scouts: folded.scouts,
@@ -222,6 +235,7 @@ export function legacyDiscoveryReads(
       rowsField: 'profiles',
       signal: options.signal,
     }),
+    signal: options.signal,
     shareRows: async () => {
       const { data, error } = await client.query<{ listMyShares: readonly LegacyScoutRecord[] }>({
         query: LIST_MY_SHARES,

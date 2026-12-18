@@ -245,6 +245,32 @@ describe('loading every Order page of every scoped Campaign', () => {
     expect(rows[4]).toBe(8);
   });
 
+  it('refuses progress from a walk that finishes after the load failed', async () => {
+    // One lane rejects while another is still paging. The late walk's rows belong
+    // to a load nobody is waiting for, and its progress callback would put a
+    // screen back into loading under its own error.
+    const reported: number[] = [];
+    const base = fixtureCampaignFetcherFor('PROFILE#slow');
+    const slow: ReportPageFetcher<LegacyCampaignRow> = async (cursor, limit) => {
+      await new Promise((resolve) => setTimeout(resolve, 40));
+      return base(cursor, limit);
+    };
+    const two = [
+      { ...scouts[0], profileId: 'PROFILE#slow' },
+      { ...scouts[0], profileId: 'PROFILE#denied' },
+    ];
+    const failure = await loadLegacyCampaigns(
+      two,
+      (profileId) => (profileId === 'PROFILE#denied' ? failingConnection<LegacyCampaignRow>('FORBIDDEN').fetch : slow),
+      legacyScope,
+      { onProgress: (progress) => reported.push(progress.pages) },
+    ).then(() => null, (error: unknown) => error);
+    expect((failure as ReportLoadError).failure).toBe('failed-page');
+    const afterFailure = reported.length;
+    await new Promise((resolve) => setTimeout(resolve, 120));
+    expect(reported).toHaveLength(afterFailure);
+  });
+
   it('reads independent scouts concurrently, and campaigns too, in bounded lanes', async () => {
     const inflight = { now: 0, max: 0 };
     const counting = <T,>(fetch: ReportPageFetcher<T>): ReportPageFetcher<T> => async (cursor, limit) => {

@@ -214,6 +214,31 @@ describe('the shipped reads behind discovery', () => {
     ]);
   });
 
+  it('a cancellation wired only into the reads is a cancellation, not a failed page', async () => {
+    // The Apollo link refuses an aborted request with an AbortError, which carries
+    // no GraphQL code, so the walker would retry it and report a failed page for a
+    // load the caller cancelled. The signal travels on the reads, so the walk
+    // knows before it asks.
+    const controller = new AbortController();
+    const asked: number[] = [];
+    const client = {
+      query: async () => {
+        asked.push(1);
+        controller.abort();
+        return {
+          error: Object.assign(new Error('The operation was aborted.'), { name: 'AbortError' }),
+          data: undefined,
+        };
+      },
+    };
+    const failure = await discoverLegacyScouts(legacyDiscoveryReads(client as never, { signal: controller.signal })).catch(
+      (error: unknown) => error,
+    );
+    expect(failure).toBeInstanceOf(ReportLoadError);
+    expect((failure as ReportLoadError).failure).toBe('aborted');
+    expect(asked).toHaveLength(1);
+  });
+
   it('carries a cancellation into the share request and the profile pages', async () => {
     const controller = new AbortController();
     const contexts: Record<string, unknown>[] = [];
