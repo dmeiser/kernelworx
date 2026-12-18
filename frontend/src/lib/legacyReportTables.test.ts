@@ -277,6 +277,35 @@ describe('the Order Details', () => {
     expect(sheet?.rows).toEqual([view.header, ...view.rows, view.totalsRow]);
   });
 
+  it('keeps a negative quantity in the file and prints the dash on screen, as the shipped page does', () => {
+    // Nothing in the load rejects a negative line quantity. The shipped workbook
+    // empties the cell only for an exact zero (`totalQuantity || ''`) and the shipped
+    // screen prints its dash for anything not positive
+    // (`totalQuantity > 0 ? totalQuantity : '-'`), so a negative count has to read
+    // differently per surface rather than being normalized to one answer.
+    const summary = summaryOf([
+      {
+        profileId: 'PROFILE#neg',
+        sellerName: 'Ned Negative',
+        orders: [
+          {
+            orderId: 'ORDER#neg',
+            profileId: 'PROFILE#neg',
+            campaignId: 'CAMPAIGN#PROFILE#neg',
+            customerName: 'Ada Back',
+            orderDate: '2025-09-04T10:00:00Z',
+            paymentMethod: 'CASH',
+            totalAmount: -12,
+            lineItems: [{ productId: 'P', productName: 'Kettle Corn', quantity: -1, pricePerUnit: 12, subtotal: -12 }],
+          },
+        ],
+      },
+    ]);
+    const table = legacyOrderDetailsTable(summary);
+    expect(workbookView(table).rows[0]).toEqual(['Ned Negative', 'Ada Back', -1, -12]);
+    expect(screenView(table).rows[0]).toEqual(['Ned Negative', 'Ada Back', '-', -12]);
+  });
+
   it('groups the rows by seller in report order, and reconciles the item count to the summary', () => {
     const summary = fixtureSummary();
     const rows = legacyOrderRows(summary);

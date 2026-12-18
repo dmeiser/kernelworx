@@ -19,7 +19,7 @@ import {
 } from './legacyScoutDiscovery';
 import { ReportLoadError } from './reportLoader';
 import { pagesOf, scriptedPages } from '../../tests/reportFixtures/legacyPages';
-import { legacyNamedShareRows, legacyProfileRows, legacyShareRows, legacyUnnamedProfileRows } from '../../tests/reportFixtures/legacyDatasets';
+import { legacyEmptyNameProfileRows, legacyProfileRows, legacyShareRows } from '../../tests/reportFixtures/legacyDatasets';
 
 /** Discovery reads over fixed rows, with the pages the profile read answered. */
 function readsFor(
@@ -239,10 +239,10 @@ describe('the shipped reads behind discovery', () => {
     expect(asked).toHaveLength(1);
   });
 
-  it('folds a profile with no name as unnamed, and keeps a name from whichever read gave it', () => {
-    // `''` and a present name survive the fold; only an absent attribute is nameless.
-    expect(foldLegacyScouts(legacyUnnamedProfileRows, []).scouts[0].sellerName).toBeNull();
-    expect(foldLegacyScouts(legacyUnnamedProfileRows, legacyNamedShareRows).scouts[0].sellerName).toBe('Nia Named');
+  it('keeps an empty seller name through the fold, because the read cannot answer an absent one', () => {
+    // `SellerProfile.sellerName` is `String!` and the share loader skips a profile
+    // without one: the reachable case is the empty name, and it must survive intact.
+    expect(foldLegacyScouts(legacyEmptyNameProfileRows, []).scouts[0].sellerName).toBe('');
   });
 
   it('refuses a load handed two different cancellations, instead of reporting a failed page', async () => {

@@ -26,7 +26,7 @@ function fakeClient(responses: Record<string, unknown>[]) {
   return { client: client as never, asked };
 }
 
-const read = { rootField: 'listCampaignsByProfile', rowsField: 'campaigns' };
+const read = { rootField: 'listCampaignsByProfile', rowsField: 'campaigns', emptyContinuationMeansRefusal: true };
 
 describe('a legacy connection in the walker shape', () => {
   it('derives the cursor and whether more rows follow from the token alone', async () => {
@@ -106,6 +106,32 @@ describe('a legacy connection in the walker shape', () => {
     expect((failure as Error).message).toContain('access changed while the report was loading');
     // The walker treats it as final rather than spending retries on a refusal.
     expect(isRetryableReportError(failure)).toBe(false);
+  });
+
+  it('refuses an empty page reached past an empty page that carried a token', async () => {
+    // The walker's cursor is still null here — the empty-with-token page was the
+    // first answer — but the empty page that ended the chain was asked from a token,
+    // and that is the chain the refusal is about.
+    const { client, asked } = fakeClient([
+      { listCampaignsByProfile: { campaigns: [], nextToken: 't1' } },
+      { listCampaignsByProfile: { campaigns: [], nextToken: null } },
+    ]);
+    const fetch = legacyConnectionFetcher({ client, query: {} as never, ...read });
+    await expect(fetch(null, 50)).rejects.toThrow('access changed while the report was loading');
+    expect(asked).toHaveLength(2);
+  });
+
+  it('takes an empty continuation page as the end on a read that filters rows after the query', async () => {
+    // `list_my_profiles_fn.js:69-70` drops records with no `createdAt` after the
+    // query, so a page of filtered-out profiles is a page, not a refusal.
+    const profileRead = { rootField: 'listMyProfiles', rowsField: 'profiles' };
+    const { client } = fakeClient([
+      { listMyProfiles: { profiles: [{ profileId: 'PROFILE#a' }], nextToken: 't2' } },
+      { listMyProfiles: { profiles: [], nextToken: null } },
+    ]);
+    const fetch = legacyConnectionFetcher({ client, query: {} as never, ...profileRead });
+    await expect(fetch(null, 50)).resolves.toHaveProperty('items.length', 1);
+    await expect(fetch('t2', 50)).resolves.toHaveProperty('items.length', 0);
   });
 
   it('still reports an empty first page as an empty connection, which is an empty unit', async () => {

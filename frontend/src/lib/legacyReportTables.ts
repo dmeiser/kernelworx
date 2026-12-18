@@ -78,6 +78,9 @@ export interface LegacyRenderedTable {
   totalsRow: LegacyCell[];
 }
 
+/** The Order Details columns that come before the product columns. */
+const ORDER_DETAILS_LEADING = ['Scout', 'Customer'];
+
 /** The sheet name of each legacy report, as the files have always been named. */
 export const LEGACY_SELLER_SHEET = 'Seller Report';
 export const LEGACY_ORDER_SHEET = 'Order Details';
@@ -89,6 +92,21 @@ export function legacyReportFileName(summary: LegacyUnitSummary, suffix: string)
 
 /** A quantity nobody sold, as each surface writes it. */
 const ZERO_QUANTITY: Record<LegacyReportSurface, LegacyCell> = { workbook: '', screen: '-' };
+
+/**
+ * Whether a quantity column's value is an unsold one on this surface.
+ *
+ * The two shipped builders disagree, and both are reproduced here: the workbook
+ * empties the cell only for an exact zero (`totalQuantity || ''`), while the screen
+ * prints its dash for anything that is not a positive count
+ * (`totalQuantity > 0 ? totalQuantity : '-'`). Nothing in the load rejects a
+ * negative quantity, so a negative count is a real, if odd, row: the file shows the
+ * number and the screen shows the dash, exactly as the page does today.
+ */
+function isUnsoldQuantity(cell: LegacyCell, surface: LegacyReportSurface): boolean {
+  if (typeof cell !== 'number') return false;
+  return surface === 'screen' ? cell <= 0 : cell === 0;
+}
 
 /**
  * Render the assembled table for one surface.
@@ -113,13 +131,9 @@ export function legacyRenderedTable(table: LegacyReportTable, surface: LegacyRep
 }
 
 function cellForSurface(cell: LegacyCell, surface: LegacyReportSurface, isQuantity: boolean): LegacyCell {
-  if (isQuantity && cell === 0) return ZERO_QUANTITY[surface];
+  if (isQuantity && isUnsoldQuantity(cell, surface)) return ZERO_QUANTITY[surface];
+  // Only the workbook neutralizes: React escapes what it renders.
   return surface === 'workbook' && typeof cell === 'string' ? String(sanitizeReportValue(cell)) : cell;
-}
-
-/** Text as the table holds it: raw, because the surface decides whether to neutralize. */
-function textCell(value: string): string {
-  return value;
 }
 
 /**
@@ -132,7 +146,7 @@ function textCell(value: string): string {
  */
 export function legacySellerReportTable(summary: LegacyUnitSummary): LegacyReportTable {
   const productNames = legacyProductNames(summary);
-  const labels = (first: string): LegacyCell[] => [first, ...productNames, 'Total Items', 'Total Sales'].map(textCell);
+  const labels = (first: string): LegacyCell[] => [first, ...productNames, 'Total Items', 'Total Sales'];
   const rows = summary.sellers.map((seller) => sellerReportRow(seller, productNames));
   return {
     sheetName: LEGACY_SELLER_SHEET,
@@ -151,7 +165,7 @@ export function legacySellerReportTable(summary: LegacyUnitSummary): LegacyRepor
 function sellerReportRow(seller: LegacyUnitSummary['sellers'][number], productNames: readonly string[]): LegacyCell[] {
   const { totals, totalItems } = sellerProductTotals(seller, productNames);
   return [
-    textCell(seller.sellerName),
+    seller.sellerName,
     ...productNames.map((name) => totals[name]),
     totalItems,
     legacyDollars(seller.totalSalesCents),
@@ -162,7 +176,7 @@ function sellerReportRow(seller: LegacyUnitSummary['sellers'][number], productNa
 function sellerTotalsRow(summary: LegacyUnitSummary, productNames: readonly string[]): LegacyCell[] {
   const { totals, totalItems } = grandProductTotals(summary, productNames);
   return [
-    textCell('Total'),
+    'Total',
     ...productNames.map((name) => totals[name]),
     totalItems,
     legacyDollars(summary.totalSalesCents),
@@ -245,24 +259,28 @@ function quantitiesOf(lineItems: readonly { productName: string; quantity: numbe
 export function legacyOrderDetailsTable(summary: LegacyUnitSummary, filter: LegacyOrderRowFilter = {}): LegacyReportTable {
   const productNames = legacyProductNames(summary);
   const rows = legacyOrderRows(summary, filter);
+  // One label list for both surfaces: the file and the page name these columns the
+  // same way, and the quantity columns are derived from the same counts, so a
+  // column added here cannot quietly move the zeros onto the wrong cells.
+  const labels: LegacyCell[] = [...ORDER_DETAILS_LEADING, ...productNames, 'Total'];
   return {
     sheetName: LEGACY_ORDER_SHEET,
     fileName: legacyReportFileName(summary, 'Order_Details'),
-    workbookHeader: ['Scout', 'Customer', ...productNames, 'Total'].map(textCell),
-    screenHeader: ['Scout', 'Customer', ...productNames, 'Total'].map(textCell),
+    workbookHeader: labels,
+    screenHeader: labels,
     rows: rows.map((row) => orderDetailsRow(row, productNames)),
     totalsRow: orderDetailsTotals(rows, productNames),
     // The product columns: the workbook leaves an unsold one empty, the screen
     // prints a dash, which is what each of the shipped builders writes.
-    quantityColumns: productNames.map((_name, index) => index + 2),
+    quantityColumns: productNames.map((_name, index) => ORDER_DETAILS_LEADING.length + index),
   };
 }
 
 /** One order's row: the quantities as numbers, and the surface writes the zeros. */
 function orderDetailsRow(row: LegacyOrderRowView, productNames: readonly string[]): LegacyCell[] {
   return [
-    textCell(row.sellerName),
-    textCell(row.customerName),
+    row.sellerName,
+    row.customerName,
     ...productNames.map((name) => row.quantities[name] ?? 0),
     legacyDollars(row.totalCents),
   ];
@@ -289,8 +307,8 @@ function orderDetailsTotals(rows: readonly LegacyOrderRowView[], productNames: r
     }
   }
   return [
-    textCell('Total'),
-    textCell(''),
+    'Total',
+    '',
     ...productNames.map((name) => totals[name]),
     legacyDollars(salesCents),
   ];

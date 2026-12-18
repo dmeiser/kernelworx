@@ -94,7 +94,13 @@ function queuedRead(rootField: string, rowsField: string, responses: Record<stri
     },
   };
   return <T,>(): ReportPageFetcher<T> =>
-    legacyConnectionFetcher<T>({ client: client as never, query: {} as never, rootField, rowsField });
+    legacyConnectionFetcher<T>({
+      client: client as never,
+      query: {} as never,
+      rootField,
+      rowsField,
+      emptyContinuationMeansRefusal: true,
+    });
 }
 
 /** One scout of the fixture set, for a load that walks only that scout. */
@@ -328,9 +334,9 @@ describe('loading every Order page of every scoped Campaign', () => {
     // base table orders a profile's campaigns by campaignId.
     const multi = foldLegacyScouts([legacyMultiCampaignScout], []).scouts;
     const loaded = await loadLegacyCampaigns(multi, () => scriptedPages(pagesOf(legacyMultiCampaigns['PROFILE#multi'], 2)).fetch, legacyScope);
-    expect(loaded.inScope.map((campaign) => campaign.campaignId)).toEqual(['CAMPAIGN#multi-fall', 'CAMPAIGN#multi-spring']);
+    expect(loaded.inScope.map((campaign) => campaign.campaignId)).toEqual(['CAMPAIGN#multi-a', 'CAMPAIGN#multi-b']);
     const orders = await loadLegacyOrders(loaded.inScope, (campaignId) => scriptedPages(legacyMultiCampaignOrders[campaignId] ?? [[]]).fetch);
-    expect(orders.orders.map((order) => order.orderId)).toEqual(['ORDER#multi-fall-1', 'ORDER#multi-spring-1']);
+    expect(orders.orders.map((order) => order.orderId)).toEqual(['ORDER#multi-a-1', 'ORDER#multi-b-1']);
     const summary = assembleLegacyUnitSummary({
       scope: legacyScope,
       scouts: multi,
@@ -338,8 +344,8 @@ describe('loading every Order page of every scoped Campaign', () => {
       orders: orders.orders,
     });
     expect(legacyOrderRows(summary).map((row) => `${row.sellerName}/${row.orderId}`)).toEqual([
-      'Mia Multi/ORDER#multi-fall-1',
-      'Mia Multi/ORDER#multi-spring-1',
+      'Mia Multi/ORDER#multi-a-1',
+      'Mia Multi/ORDER#multi-b-1',
     ]);
   });
 

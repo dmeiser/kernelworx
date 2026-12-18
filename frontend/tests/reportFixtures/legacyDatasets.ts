@@ -390,12 +390,14 @@ export const legacyEmptyAnswer: LegacyAnswer = {
 };
 
 /**
- * One scout holding two campaigns in the same unit.
+ * One scout holding two campaigns that are both *in scope* for one unit.
  *
- * Every other scout in the fixture holds at most one campaign per unit, so nothing
- * here could show how the Order Details rows lay out across campaigns. The base
- * table read answers a profile's campaigns ordered by `campaignId`, which is the
- * only order the browser report can promise; this is the fixture that pins it.
+ * Ada already has two campaigns of Pack 42 / Springfield / IL, but hers differ by
+ * season, and the scope filter keeps only one of them — so nothing in the existing
+ * fixture shows how the Order Details rows lay out across campaigns of the unit the
+ * report is about. The base table read answers a profile's campaigns ordered by
+ * `campaignId`, which is the only order the browser report can promise, and these
+ * two rows are the pair that pins it.
  */
 export const legacyMultiCampaignScout: LegacyScoutRecord = {
   profileId: 'PROFILE#multi',
@@ -407,44 +409,36 @@ export const legacyMultiCampaignScout: LegacyScoutRecord = {
 
 export const legacyMultiCampaigns: Record<string, LegacyCampaignRow[]> = {
   'PROFILE#multi': [
-    campaign('CAMPAIGN#multi-fall', { campaignId: 'CAMPAIGN#multi-fall', profileId: 'PROFILE#multi' }),
-    campaign('CAMPAIGN#multi-spring', { campaignId: 'CAMPAIGN#multi-spring', profileId: 'PROFILE#multi' }),
+    campaign('CAMPAIGN#multi-a', { campaignId: 'CAMPAIGN#multi-a', profileId: 'PROFILE#multi' }),
+    campaign('CAMPAIGN#multi-b', { campaignId: 'CAMPAIGN#multi-b', profileId: 'PROFILE#multi' }),
   ],
 };
 
 export const legacyMultiCampaignOrders: Record<string, LegacyOrderRow[][]> = {
-  'CAMPAIGN#multi-fall': [
-    [order('ORDER#multi-fall-1', 'PROFILE#multi', 'CAMPAIGN#multi-fall', 'Nia Fall', [line('Kettle Corn', 2, 12)])],
+  'CAMPAIGN#multi-a': [
+    [order('ORDER#multi-a-1', 'PROFILE#multi', 'CAMPAIGN#multi-a', 'Ada First', [line('Kettle Corn', 2, 12)])],
   ],
-  'CAMPAIGN#multi-spring': [
-    [order('ORDER#multi-spring-1', 'PROFILE#multi', 'CAMPAIGN#multi-spring', 'Sia Spring', [line('Caramel', 1, 12)])],
+  'CAMPAIGN#multi-b': [
+    [order('ORDER#multi-b-1', 'PROFILE#multi', 'CAMPAIGN#multi-b', 'Bea Second', [line('Caramel', 1, 12)])],
   ],
 };
 
 /**
- * A profile written without a `sellerName`, and the same profile as a share row that
- * does carry one.
+ * A profile whose `sellerName` is the empty string.
  *
- * The ScoutProfile table allows the attribute to be absent, and the legacy endpoint
- * defaults only an absent one (`profile.get("sellerName", "Unknown")`). Discovery
- * keeps what it read; the row that defaults to `Unknown` is the report assembly.
+ * The schema types the name non-null (`SellerProfile.sellerName: String!`, and the
+ * share loader skips a profile without one), so a read can answer `''` but never
+ * null. The legacy endpoint keeps an empty name as empty
+ * (`profile.get("sellerName", "Unknown")` defaults only an *absent* attribute), and
+ * that is the parity case this row exists for: an empty name has to reach the report
+ * row as an empty name.
  */
-export const legacyUnnamedProfileRows: LegacyScoutRecord[] = [
+export const legacyEmptyNameProfileRows: LegacyScoutRecord[] = [
   {
-    profileId: 'PROFILE#unnamed',
+    profileId: 'PROFILE#blank-name',
     ownerAccountId: 'ACCOUNT#caller',
-    sellerName: null,
+    sellerName: '',
     isOwner: true,
     permissions: ['READ', 'WRITE'],
-  },
-];
-
-export const legacyNamedShareRows: LegacyScoutRecord[] = [
-  {
-    profileId: 'PROFILE#unnamed',
-    ownerAccountId: 'ACCOUNT#sharer',
-    sellerName: 'Nia Named',
-    isOwner: false,
-    permissions: ['READ'],
   },
 ];

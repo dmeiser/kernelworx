@@ -82,9 +82,12 @@ function sellerOf(
   const mine = orders.filter((order) => profileOfCampaign.get(order.campaignId) === scout.profileId);
   return {
     profileId: scout.profileId,
-    // The endpoint defaults only an absent attribute (`profile.get("sellerName",
-    // "Unknown")`), so a profile that carries an empty name reports an empty name.
-    sellerName: scout.sellerName ?? 'Unknown',
+    // Both discovery reads type the name non-null (`String!`), and the share loader
+    // skips a profile without one, so the browser is never handed an absent name —
+    // only a name, which may be empty. The endpoint keeps an empty name as empty
+    // (`profile.get("sellerName", "Unknown")` defaults an absent attribute), so the
+    // report row carries it unchanged.
+    sellerName: scout.sellerName,
     totalSalesCents: mine.reduce((sum, order) => sum + order.totalCents, 0),
     orderCount: mine.length,
     orders: mine,

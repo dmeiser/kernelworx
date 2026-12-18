@@ -525,6 +525,9 @@ export function legacyCampaignFetcher(
     rowsField: 'campaigns',
     variables: { profileId },
     signal,
+    // This resolver answers an empty connection when the access check fails, and
+    // filters nothing after the query.
+    emptyContinuationMeansRefusal: true,
   };
   return legacyConnectionFetcher<LegacyCampaignRow>(read);
 }
@@ -542,6 +545,7 @@ export function legacyOrderFetcher(
     rowsField: 'orders',
     variables: { campaignId },
     signal,
+    emptyContinuationMeansRefusal: true,
   };
   return legacyConnectionFetcher<LegacyOrderRow>(read);
 }

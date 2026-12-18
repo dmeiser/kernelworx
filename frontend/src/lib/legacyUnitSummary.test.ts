@@ -248,14 +248,10 @@ describe('the summary figures the page prints', () => {
     };
     const summary = assembleLegacyUnitSummary(zeroInput);
     expect(summary.sellers).toHaveLength(1);
-    // The endpoint defaults only an absent attribute, so a profile that carries an
-    // empty name keeps it; a profile with no name at all becomes `Unknown`.
+    // An empty name reaches the report as an empty name: the endpoint's
+    // `profile.get("sellerName", "Unknown")` defaults only an absent attribute, and
+    // the reads type the name non-null, so an empty one is all there is to keep.
     expect(summary.sellers[0].sellerName).toBe('');
-    const unnamed = assembleLegacyUnitSummary({
-      ...zeroInput,
-      scouts: [{ ...zeroInput.scouts[0], sellerName: null }],
-    });
-    expect(unnamed.sellers[0].sellerName).toBe('Unknown');
     expect(summary.totalSalesCents).toBe(0);
   });
 });
