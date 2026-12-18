@@ -9,6 +9,7 @@
  * render.
  */
 
+import { type LegacyAccessRecheck, type LegacyLoadOptions } from './legacyReportLoader';
 import { describe, expect, it } from 'vitest';
 import {
   assembleLegacyUnitSummary,
@@ -47,12 +48,15 @@ const scopedOrders = inScopeCampaigns
   .flatMap((campaign) => (legacyOrdersByCampaign[campaign.campaignId] ?? [[]]).flat())
   .map(normalizeLegacyOrder);
 
+/** A legacy load has to re-read access before it publishes; this grant is the happy path. */
+const grantAll: LegacyAccessRecheck = async (profileIds) => new Set(profileIds);
+const opts = (over: Partial<LegacyLoadOptions> = {}): LegacyLoadOptions => ({ revalidateAccess: grantAll, ...over });
+
 /** Assemble the fixture report the way the page will: discovery, scoped campaigns, orders. */
 async function assembleFixture(): Promise<LegacyUnitSummary> {
   const orders = await loadLegacyOrders(
     inScopeCampaigns,
-    (campaignId) => scriptedPages(legacyOrdersByCampaign[campaignId] ?? [[]]).fetch,
-  );
+    (campaignId) => scriptedPages(legacyOrdersByCampaign[campaignId] ?? [[]]).fetch, opts());
   return assembleLegacyUnitSummary({
     scope: legacyScope,
     scouts,

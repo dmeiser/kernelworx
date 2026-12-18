@@ -8,8 +8,8 @@
  */
 
 import { describe, expect, it } from 'vitest';
-import { LegacyAccessRevokedError, legacyAnswerOf, legacyConnectionFetcher } from './legacyConnection';
-import { isRetryableReportError, loadReportDataset } from './reportLoader';
+import { legacyAnswerOf, legacyConnectionFetcher } from './legacyConnection';
+import { loadReportDataset } from './reportLoader';
 
 /** A client that answers each queued response in order, recording what it was asked for. */
 function fakeClient(responses: Record<string, unknown>[]) {
@@ -26,7 +26,7 @@ function fakeClient(responses: Record<string, unknown>[]) {
   return { client: client as never, asked };
 }
 
-const read = { rootField: 'listCampaignsByProfile', rowsField: 'campaigns', emptyContinuationMeansRefusal: true };
+const read = { rootField: 'listCampaignsByProfile', rowsField: 'campaigns' };
 
 describe('a legacy connection in the walker shape', () => {
   it('derives the cursor and whether more rows follow from the token alone', async () => {
@@ -90,52 +90,30 @@ describe('a legacy connection in the walker shape', () => {
     expect(asked).toHaveLength(4);
   });
 
-  it('refuses a continuation page that answered nothing, which is what these resolvers answer when access changed', async () => {
-    // `query_campaigns_fn.js` and `query_orders_by_campaign_fn.js` both return an
-    // empty connection when the authorization check fails. A walk that already has
-    // rows and is handed that shape mid-flight must stop: publishing the prefix
-    // would certify half a unit's sales, and for orders, half a seller's customers.
-    const { client } = fakeClient([
-      { listCampaignsByProfile: { campaigns: [{ campaignId: 'CAMPAIGN#a' }], nextToken: 't2' } },
-      { listCampaignsByProfile: { campaigns: [], nextToken: null } },
-    ]);
-    const fetch = legacyConnectionFetcher<{ campaignId: string }>({ client, query: {} as never, ...read });
-    await expect(fetch(null, 50)).resolves.toHaveProperty('items.length', 1);
-    const failure = await fetch('t2', 50).then(() => null, (error: unknown) => error);
-    expect(failure).toBeInstanceOf(LegacyAccessRevokedError);
-    expect((failure as Error).message).toContain('access changed while the report was loading');
-    // The walker treats it as final rather than spending retries on a refusal.
-    expect(isRetryableReportError(failure)).toBe(false);
-  });
-
-  it('refuses an empty page reached past an empty page that carried a token', async () => {
-    // The walker's cursor is still null here — the empty-with-token page was the
-    // first answer — but the empty page that ended the chain was asked from a token,
-    // and that is the chain the refusal is about.
+  it('ends the walk at an page with no token, which is how a page-size multiple ends', async () => {
+    // QA found this at c94ea6cf, and it is the common case rather than the edge one:
+    // a DynamoDB Query with a Limit hands back a LastEvaluatedKey whenever it
+    // stopped at the limit, so two rows fetched two at a time are a full page with a
+    // token and then an empty page without one. That is a complete dataset — the same
+    // shape the resolvers answer when the access check fails, which is why a page
+    // boundary cannot be the place that question is settled.
     const { client, asked } = fakeClient([
-      { listCampaignsByProfile: { campaigns: [], nextToken: 't1' } },
+      { listCampaignsByProfile: { campaigns: [{ campaignId: 'CAMPAIGN#a' }, { campaignId: 'CAMPAIGN#b' }], nextToken: 'trailing' } },
       { listCampaignsByProfile: { campaigns: [], nextToken: null } },
     ]);
-    const fetch = legacyConnectionFetcher({ client, query: {} as never, ...read });
-    await expect(fetch(null, 50)).rejects.toThrow('access changed while the report was loading');
+    const dataset = await loadReportDataset(
+      legacyConnectionFetcher<{ campaignId: string }>({ client, query: {} as never, ...read }),
+      { limit: 2 },
+    );
+    expect(dataset.rows.map((row) => row.campaignId)).toEqual(['CAMPAIGN#a', 'CAMPAIGN#b']);
     expect(asked).toHaveLength(2);
   });
 
-  it('takes an empty continuation page as the end on a read that filters rows after the query', async () => {
-    // `list_my_profiles_fn.js:69-70` drops records with no `createdAt` after the
-    // query, so a page of filtered-out profiles is a page, not a refusal.
-    const profileRead = { rootField: 'listMyProfiles', rowsField: 'profiles' };
+  it('ends the walk at an page with no token reached past an empty page that carried a token', async () => {
     const { client } = fakeClient([
-      { listMyProfiles: { profiles: [{ profileId: 'PROFILE#a' }], nextToken: 't2' } },
-      { listMyProfiles: { profiles: [], nextToken: null } },
+      { listCampaignsByProfile: { campaigns: [], nextToken: 't1' } },
+      { listCampaignsByProfile: { campaigns: [], nextToken: null } },
     ]);
-    const fetch = legacyConnectionFetcher({ client, query: {} as never, ...profileRead });
-    await expect(fetch(null, 50)).resolves.toHaveProperty('items.length', 1);
-    await expect(fetch('t2', 50)).resolves.toHaveProperty('items.length', 0);
-  });
-
-  it('still reports an empty first page as an empty connection, which is an empty unit', async () => {
-    const { client } = fakeClient([{ listCampaignsByProfile: { campaigns: [], nextToken: null } }]);
     const fetch = legacyConnectionFetcher({ client, query: {} as never, ...read });
     await expect(fetch(null, 50)).resolves.toHaveProperty('items.length', 0);
   });
