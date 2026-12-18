@@ -386,7 +386,6 @@ class WalkCounters {
   }
 }
 
-/** Options every legacy load shares. */
 /**
  * Re-reading who the caller may still see, at the point a load would publish rows.
  *
@@ -399,8 +398,26 @@ class WalkCounters {
  * whose row count is a multiple of the page size. What the load can do is ask the
  * only question that distinguishes them: after the rows are walked and before they
  * are handed to an assembly, is this profile still one the caller can read?
+ *
+ * The page passes one built from its own discovery reads, so the recheck travels the
+ * same authorized path the load started on:
+ * `revalidateAccess: async (profileIds, signal) => new Set((await discoverLegacyScouts(legacyDiscoveryReads(client), { signal })).scouts.map((scout) => scout.profileId))`.
  */
-export type LegacyAccessRecheck = (profileIds: readonly string[]) => Promise<ReadonlySet<string>>;
+export type LegacyAccessRecheck = (profileIds: readonly string[], signal?: AbortSignal) => Promise<ReadonlySet<string>>;
+
+/**
+ * A load that reached its publish point without saying how to re-read access.
+ *
+ * The type makes omitting `revalidateAccess` a compile error, so this is the shape a
+ * caller outside the type system meets instead of a `TypeError` on an undefined
+ * option: a named failure that says what is missing and refuses the rows.
+ */
+export class LegacyAccessRecheckMissingError extends Error {
+  constructor(where: string) {
+    super(`${where} cannot publish rows without re-reading access: pass 'revalidateAccess'.`);
+    this.name = 'LegacyAccessRecheckMissingError';
+  }
+}
 
 /**
  * A profile stopped being readable while the report was loading.
@@ -411,6 +428,8 @@ export type LegacyAccessRecheck = (profileIds: readonly string[]) => Promise<Rea
  */
 export class LegacyAccessRevokedError extends Error {
   readonly revokedProfileIds: readonly string[];
+  /** The same code the AppSync resolvers answer a failed access check with. */
+  readonly extensions = { code: 'FORBIDDEN' };
 
   constructor(revokedProfileIds: readonly string[]) {
     super(`Access to ${revokedProfileIds.join(', ')} changed while this report was loading; nothing was published.`);
@@ -419,27 +438,47 @@ export class LegacyAccessRevokedError extends Error {
   }
 }
 
+/** Options every legacy load shares. */
 export interface LegacyLoadOptions {
   limit?: number;
   signal?: AbortSignal;
   onProgress?: (progress: ReportProgress) => void;
   /**
-   * A re-read of readable profiles, checked before the load returns.
+   * The re-read of readable profiles that this load is required to perform.
    *
-   * A load that assembles a report from more than one read should pass one (the page
-   * passes the discovery reads); without it the load cannot tell a revoked read from
-   * a complete dataset, and it will not try.
+   * Required rather than optional on purpose: it is the only revocation guard a
+   * legacy load has, since an empty connection is equally a refusal and the end of a
+   * page-size multiple. A load that could forget it would silently report a unit
+   * minus the scouts that went unreadable mid-walk, which is the failure mode the
+   * card's post-revocation criterion exists to prevent.
    */
-  revalidateAccess?: LegacyAccessRecheck;
+  revalidateAccess: LegacyAccessRecheck;
 }
 
 /**
- * Fail the load if any profile whose rows are about to be published is no longer
- * readable. No recheck, or nothing published, means nothing to re-check.
+ * Fail the load if any read this load attempted belongs to a profile that is no
+ * longer readable.
+ *
+ * The set is every read attempted, never the owners of the rows that came back: a
+ * revoked Scout answers an empty connection, so it contributes no rows, and a set
+ * built from rows would be silent about exactly the revocation it is meant to catch.
+ * A cancelled load does not start a read it will not use.
  */
-async function requireStillReadable(profileIds: readonly string[], revalidate?: LegacyAccessRecheck): Promise<void> {
-  if (revalidate === undefined || profileIds.length === 0) return;
-  const stillReadable = await revalidate(profileIds);
+/** A load that was cancelled does not start a read it has no use for. */
+function refuseCancelled(signal?: AbortSignal): void {
+  if (signal?.aborted === true) throw new Error('The report was cancelled.');
+}
+
+async function requireStillReadable(
+  profileIds: readonly string[],
+  recheck: LegacyAccessRecheck | undefined,
+  where: string,
+  signal?: AbortSignal,
+): Promise<void> {
+  refuseCancelled(signal);
+  if (profileIds.length === 0) return;
+  if (recheck === undefined) throw new LegacyAccessRecheckMissingError(where);
+  const stillReadable = await recheck(profileIds, signal);
   const revoked = profileIds.filter((profileId) => !stillReadable.has(profileId));
   if (revoked.length > 0) throw new LegacyAccessRevokedError(revoked);
 }
@@ -464,18 +503,24 @@ export async function loadLegacyCampaigns(
   scouts: readonly LegacyScout[],
   campaignFetcher: (profileId: string) => ReportPageFetcher<LegacyCampaignRow>,
   scope: LegacyUnitScope,
-  options: LegacyLoadOptions = {},
+  options: LegacyLoadOptions,
 ): Promise<LegacyCampaignDataset> {
-  const walks = new WalkCounters(options.onProgress);
+  // The options object is required by the type; unwrapping it here is what lets a
+  // caller outside the type system meet the named failure below rather than a
+  // TypeError on an undefined option.
+  const { limit, signal, onProgress, revalidateAccess } = options ?? ({} as Partial<LegacyLoadOptions>);
+  const walks = new WalkCounters(onProgress);
   const datasets = await walkEvery(
     scouts,
-    (scout) => walkCampaignsOf(scout, campaignFetcher, options, walks),
+    (scout) => walkCampaignsOf(scout, campaignFetcher, { limit, signal }, walks),
     walks,
-    options.signal,
+    signal,
   );
   const campaigns = datasets.flatMap((dataset) => dataset.rows);
   const inScope = campaigns.filter((campaign) => campaignMatchesScope(campaign, scope));
-  await requireStillReadable(uniqueProfileIds(inScope), options.revalidateAccess);
+  // Every Scout whose Campaign read was attempted, including the ones that answered
+  // nothing and the ones whose campaigns are out of scope for this report.
+  await requireStillReadable(uniqueProfileIds(scouts), revalidateAccess, 'The Campaign load', signal);
   return {
     campaigns,
     inScope,
@@ -483,7 +528,7 @@ export async function loadLegacyCampaigns(
   };
 }
 
-/** The distinct owners of these rows, in first-seen order. */
+/** The distinct owners of these reads, in first-seen order. */
 function uniqueProfileIds(rows: readonly { profileId: string }[]): string[] {
   return [...new Set(rows.map((row) => row.profileId))];
 }
@@ -512,7 +557,7 @@ async function walkEvery<T, K>(
 async function walkCampaignsOf(
   scout: LegacyScout,
   campaignFetcher: (profileId: string) => ReportPageFetcher<LegacyCampaignRow>,
-  options: LegacyLoadOptions,
+  options: Pick<LegacyLoadOptions, 'limit' | 'signal'>,
   walks: WalkCounters,
 ): Promise<ReportDataset<LegacyCampaignRow>> {
   const dataset = await loadReportDataset(campaignFetcher(scout.profileId), {
@@ -540,18 +585,21 @@ export interface LegacyOrderDataset {
 export async function loadLegacyOrders(
   campaigns: readonly { campaignId: string; profileId: string }[],
   orderFetcher: (campaignId: string) => ReportPageFetcher<LegacyOrderRow>,
-  options: LegacyLoadOptions = {},
+  options: LegacyLoadOptions,
 ): Promise<LegacyOrderDataset> {
+  const { limit, signal, onProgress, revalidateAccess } = options ?? ({} as Partial<LegacyLoadOptions>);
   const campaignIds = [...new Set(campaigns.map((campaign) => campaign.campaignId))];
-  const walks = new WalkCounters(options.onProgress);
+  const walks = new WalkCounters(onProgress);
   const datasets = await walkEvery(
     campaignIds,
-    (campaignId) => walkOrdersOf(campaignId, orderFetcher, options, walks),
+    (campaignId) => walkOrdersOf(campaignId, orderFetcher, { limit, signal }, walks),
     walks,
-    options.signal,
+    signal,
   );
   const orders = datasets.flatMap((dataset) => dataset.rows.map(normalizeLegacyOrder));
-  await requireStillReadable(uniqueProfileIds(campaigns), options.revalidateAccess);
+  // Every owner whose Orders were asked for, not the owners of the Orders that
+  // arrived: a revoked owner answers an empty connection.
+  await requireStillReadable(uniqueProfileIds(campaigns), revalidateAccess, 'The Order load', signal);
   return { orders, source: { campaigns: campaignIds.length, orderRows: orders.length, pages: walks.pages } };
 }
 
@@ -559,7 +607,7 @@ export async function loadLegacyOrders(
 async function walkOrdersOf(
   campaignId: string,
   orderFetcher: (campaignId: string) => ReportPageFetcher<LegacyOrderRow>,
-  options: LegacyLoadOptions,
+  options: Pick<LegacyLoadOptions, 'limit' | 'signal'>,
   walks: WalkCounters,
 ): Promise<ReportDataset<LegacyOrderRow>> {
   const dataset = await loadReportDataset(orderFetcher(campaignId), {
