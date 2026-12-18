@@ -1,0 +1,233 @@
+/**
+ * Legacy Unit Summary assembly tests (delivery checklist §8.2.1).
+ *
+ * The gate is parity with the endpoint being retired: the same fixture records go
+ * in, and the assembled summary must read, field for field, as the answer
+ * `getUnitReport` gives today — the sellers it lists, their order, their order
+ * lists, the product snapshots inside them, and the totals. The empty states are
+ * part of the parity, because an empty unit is a report the page still has to
+ * render.
+ */
+
+import { describe, expect, it } from 'vitest';
+import {
+  assembleLegacyUnitSummary,
+  averageSalesPerSeller,
+  grandProductTotals,
+  legacyDollars,
+  legacyProductNames,
+  legacyScopeLabel,
+  legacyTopSellers,
+  sellerItemCount,
+  sellerProductTotals,
+  sellerShareOfTotal,
+  type LegacyAssemblyInput,
+  type LegacyUnitSummary,
+} from './legacyUnitSummary';
+import { campaignMatchesScope, loadLegacyOrders, normalizeLegacyOrder, type LegacyOrderRow } from './legacyReportLoader';
+import { foldLegacyScouts, type LegacyScout } from './legacyScoutDiscovery';
+import { pagesOf, scriptedPages } from '../../tests/reportFixtures/legacyPages';
+import {
+  legacyAnswer,
+  legacyCampaignsByProfile,
+  legacyEmptyAnswer,
+  legacyOrdersByCampaign,
+  legacyProfileRows,
+  legacyScope,
+  legacyShareRows,
+  type LegacyAnswer,
+} from '../../tests/reportFixtures/legacyDatasets';
+
+const scouts = foldLegacyScouts(legacyProfileRows, legacyShareRows).scouts;
+const allCampaigns = Object.values(legacyCampaignsByProfile).flat();
+const inScopeCampaigns = allCampaigns.filter((campaign) => campaignMatchesScope(campaign, legacyScope));
+
+/** Every fixture order of the scoped campaigns, normalized exactly as the loader does. */
+const scopedOrders = inScopeCampaigns
+  .flatMap((campaign) => (legacyOrdersByCampaign[campaign.campaignId] ?? [[]]).flat())
+  .map(normalizeLegacyOrder);
+
+/** Assemble the fixture report the way the page will: discovery, scoped campaigns, orders. */
+async function assembleFixture(): Promise<LegacyUnitSummary> {
+  const orders = await loadLegacyOrders(
+    inScopeCampaigns,
+    (campaignId) => scriptedPages(legacyOrdersByCampaign[campaignId] ?? [[]]).fetch,
+  );
+  return assembleLegacyUnitSummary({
+    scope: legacyScope,
+    scouts,
+    campaigns: inScopeCampaigns,
+    orders: orders.orders,
+    source: { scouts: scouts.length, campaigns: inScopeCampaigns.length, orders: orders.source.orderRows },
+  });
+}
+
+/** The assembled summary in the endpoint's shape: dollars, same fields, same order. */
+function asAnswer(summary: LegacyUnitSummary): LegacyAnswer {
+  return {
+    unitType: summary.unitType,
+    unitNumber: summary.unitNumber,
+    campaignName: summary.campaignName,
+    campaignYear: summary.campaignYear,
+    sellers: summary.sellers.map((seller) => ({
+      profileId: seller.profileId,
+      sellerName: seller.sellerName,
+      totalSales: legacyDollars(seller.totalSalesCents),
+      orderCount: seller.orderCount,
+      orders: seller.orders.map((order) => ({
+        orderId: order.orderId,
+        customerName: order.customerName,
+        orderDate: order.orderDate,
+        totalAmount: legacyDollars(order.totalCents),
+        lineItems: order.lineItems.map((line) => ({
+          productId: line.productId,
+          productName: line.productName,
+          quantity: line.quantity,
+          pricePerUnit: legacyDollars(line.pricePerUnitCents),
+          subtotal: legacyDollars(line.subtotalCents),
+        })),
+      })),
+    })),
+    totalSales: legacyDollars(summary.totalSalesCents),
+    totalOrders: summary.totalOrders,
+  };
+}
+
+describe('the fixture report, against the endpoint answer', () => {
+  it('answers the same sellers, in the same order, with the same totals', async () => {
+    const summary = await assembleFixture();
+    expect(asAnswer(summary)).toEqual(legacyAnswer);
+  });
+
+  it('groups the campaign, seller, order, and product rows the summary reads', async () => {
+    const summary = await assembleFixture();
+    expect(summary.totalItems).toBe(11);
+    expect(legacyProductNames(summary)).toEqual(['Café Caramel', 'Caramel', 'Kettle Corn', 'Sampler Mix']);
+    expect(grandProductTotals(summary, legacyProductNames(summary))).toEqual({
+      totals: { 'Café Caramel': 1, Caramel: 1, 'Kettle Corn': 6, 'Sampler Mix': 3 },
+      totalItems: 11,
+    });
+  });
+
+  it('carries the unit and campaign display metadata the page titles itself with', async () => {
+    const summary = await assembleFixture();
+    expect(legacyScopeLabel(summary)).toBe('Pack 42 - Popcorn Sale 2025');
+    expect(summary.source).toEqual({ scouts: 5, campaigns: 5, orders: 6 });
+  });
+});
+
+describe('the empty states', () => {
+  it('a unit with no campaign in scope answers the empty report, scope metadata and all', () => {
+    const empty = assembleLegacyUnitSummary({ scope: legacyScope, scouts, campaigns: [], orders: [] });
+    expect(asAnswer(empty)).toEqual(legacyEmptyAnswer);
+    expect(empty.totalItems).toBe(0);
+  });
+
+  it('a scout with a scoped campaign and no orders is not a seller row', () => {
+    const noOrders: LegacyOrderRow[] = [];
+    const empty = assembleLegacyUnitSummary({
+      scope: legacyScope,
+      scouts,
+      campaigns: inScopeCampaigns,
+      orders: noOrders,
+    });
+    expect(empty.sellers).toEqual([]);
+    expect(empty.totalOrders).toBe(0);
+  });
+
+  it('a scout the caller cannot read contributes nothing, even if a row named them', () => {
+    const unreadable: LegacyScout[] = scouts.map((scout) => ({ ...scout, canRead: false }));
+    const empty = assembleLegacyUnitSummary({
+      scope: legacyScope,
+      scouts: unreadable,
+      campaigns: inScopeCampaigns,
+      orders: scopedOrders,
+    });
+    expect(empty.sellers).toEqual([]);
+    expect(empty.totalSalesCents).toBe(0);
+  });
+
+  it('a campaign of a scout that is not in the report contributes no rows, revoked or cross-tenant', () => {
+    const smuggled = normalizeLegacyOrder({
+      orderId: 'ORDER#faye-1',
+      profileId: 'PROFILE#faye',
+      campaignId: 'CAMPAIGN#faye-fall',
+      customerName: 'Zed Holt',
+      orderDate: '2025-09-04T10:00:00Z',
+      paymentMethod: 'CASH',
+      totalAmount: 72.0,
+      lineItems: [{ productId: 'PRODUCT#caramel', productName: 'Caramel', quantity: 4, pricePerUnit: 18.0, subtotal: 72.0 }],
+    });
+    const summary = assembleLegacyUnitSummary({
+      scope: legacyScope,
+      scouts,
+      campaigns: [...inScopeCampaigns, { campaignId: 'CAMPAIGN#faye-fall', profileId: 'PROFILE#faye' }],
+      orders: [...scopedOrders, smuggled],
+    });
+    expect(summary.sellers.map((seller) => seller.profileId)).not.toContain('PROFILE#faye');
+    expect(summary.sellers.flatMap((seller) => seller.orders.map((order) => order.orderId))).not.toContain('ORDER#faye-1');
+    expect(summary.totalSalesCents).toBe(13700);
+  });
+});
+
+describe('the summary figures the page prints', () => {
+  it('ranks the top sellers and caps the list', async () => {
+    const summary = await assembleFixture();
+    expect(legacyTopSellers(summary, 2).map((seller) => seller.sellerName)).toEqual(['Ada Owned', 'Beth Reader']);
+    expect(legacyTopSellers(summary).map((seller) => seller.profileId)).toHaveLength(5);
+  });
+
+  it('counts items per seller and products per seller, with a zero for what they did not sell', async () => {
+    const summary = await assembleFixture();
+    const ada = summary.sellers[0];
+    expect(sellerItemCount(ada)).toBe(5);
+    expect(sellerProductTotals(ada, legacyProductNames(summary))).toEqual({
+      totals: { 'Café Caramel': 0, Caramel: 1, 'Kettle Corn': 2, 'Sampler Mix': 2 },
+      totalItems: 5,
+    });
+  });
+
+  it('shares, averages, and the empty unit that has neither', async () => {
+    const summary = await assembleFixture();
+    expect(sellerShareOfTotal(summary.sellers[0], summary)).toBeCloseTo(48.2, 1);
+    expect(averageSalesPerSeller(summary)).toBeCloseTo(27.4, 1);
+    const empty = assembleLegacyUnitSummary({ scope: legacyScope, scouts, campaigns: [], orders: [] });
+    // A unit with no sales has no share to report, whatever the row holds.
+    expect(sellerShareOfTotal(summary.sellers[0], empty)).toBe(0);
+    expect(averageSalesPerSeller(empty)).toBe(0);
+  });
+
+  it('settles a sales tie on the profile ID, so the same report twice reads the same', () => {
+    const tieInput: LegacyAssemblyInput = {
+      scope: legacyScope,
+      scouts: [
+        { profileId: 'PROFILE#zoe', ownerAccountId: 'ACCOUNT#caller', sellerName: 'Zoe Zed', unitType: null, unitNumber: null, isOwner: true, permissions: ['READ', 'WRITE'], canRead: true },
+        { profileId: 'PROFILE#amy', ownerAccountId: 'ACCOUNT#caller', sellerName: 'Amy Abel', unitType: null, unitNumber: null, isOwner: true, permissions: ['READ', 'WRITE'], canRead: true },
+      ],
+      campaigns: [
+        { campaignId: 'CAMPAIGN#zoe', profileId: 'PROFILE#zoe' },
+        { campaignId: 'CAMPAIGN#amy', profileId: 'PROFILE#amy' },
+      ],
+      orders: [
+        normalizeLegacyOrder({ orderId: 'ORDER#zoe', profileId: 'PROFILE#zoe', campaignId: 'CAMPAIGN#zoe', customerName: 'Cust One', orderDate: '2025-09-04T10:00:00Z', paymentMethod: 'CASH', totalAmount: 10.0, lineItems: [{ productId: 'P', productName: 'Kettle Corn', quantity: 1, pricePerUnit: 10.0, subtotal: 10.0 }] }),
+        normalizeLegacyOrder({ orderId: 'ORDER#amy', profileId: 'PROFILE#amy', campaignId: 'CAMPAIGN#amy', customerName: 'Cust Two', orderDate: '2025-09-04T10:00:00Z', paymentMethod: 'CASH', totalAmount: 10.0, lineItems: [{ productId: 'P', productName: 'Kettle Corn', quantity: 1, pricePerUnit: 10.0, subtotal: 10.0 }] }),
+      ],
+    };
+    expect(assembleLegacyUnitSummary(tieInput).sellers.map((seller) => seller.profileId)).toEqual(['PROFILE#amy', 'PROFILE#zoe']);
+  });
+
+  it('keeps a seller whose only sale is zero, because the endpoint keeps a row with orders', () => {
+    const zeroInput: LegacyAssemblyInput = {
+      scope: legacyScope,
+      scouts: [{ profileId: 'PROFILE#ada', ownerAccountId: 'ACCOUNT#caller', sellerName: '', unitType: null, unitNumber: null, isOwner: true, permissions: ['READ', 'WRITE'], canRead: true }],
+      campaigns: [{ campaignId: 'CAMPAIGN#ada-fall', profileId: 'PROFILE#ada' }],
+      orders: [
+        normalizeLegacyOrder({ orderId: 'ORDER#zero', profileId: 'PROFILE#ada', campaignId: 'CAMPAIGN#ada-fall', customerName: 'Gift Order', orderDate: '2025-09-04T10:00:00Z', paymentMethod: 'OTHER', totalAmount: 0, lineItems: [{ productId: 'P', productName: 'Kettle Corn', quantity: 0, pricePerUnit: 0, subtotal: 0 }] }),
+      ],
+    };
+    const summary = assembleLegacyUnitSummary(zeroInput);
+    expect(summary.sellers).toHaveLength(1);
+    expect(summary.sellers[0].sellerName).toBe('Unknown');
+    expect(summary.totalSalesCents).toBe(0);
+  });
+});

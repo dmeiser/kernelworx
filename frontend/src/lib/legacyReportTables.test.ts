@@ -1,0 +1,265 @@
+/**
+ * Legacy Seller Report and Order Details assembly tests (delivery checklist
+ * §8.2.2, §8.2.3).
+ *
+ * These two reports are the ones volunteers already hold, so the test reads the
+ * workbook back rather than trusting the writer, and compares it against the same
+ * table the screen renders. A golden row is a row of the file as it has always
+ * been: header labels and order, the sheet name, the download name, the totals row,
+ * and an empty quantity cell where a seller sold none of a product.
+ */
+
+import * as XLSX from 'xlsx';
+import { describe, expect, it } from 'vitest';
+import {
+  LEGACY_ORDER_SHEET,
+  LEGACY_SELLER_SHEET,
+  legacyOrderDetailsTable,
+  legacyOrderRows,
+  legacyOrderTableItemCount,
+  legacyReportFileName,
+  legacySellerReportTable,
+  writeLegacyWorkbook,
+  type LegacyReportTable,
+} from './legacyReportTables';
+import { assembleLegacyUnitSummary, legacyProductNames, legacyDollars } from './legacyUnitSummary';
+import { campaignMatchesScope, normalizeLegacyOrder } from './legacyReportLoader';
+import { foldLegacyScouts } from './legacyScoutDiscovery';
+import {
+  legacyCampaignsByProfile,
+  legacyOrdersByCampaign,
+  legacyProfileRows,
+  legacyScope,
+  legacyShareRows,
+} from '../../tests/reportFixtures/legacyDatasets';
+import type { LegacyUnitSummary } from './legacyUnitSummary';
+import type { LegacyCampaignRow, LegacyOrderRow } from './legacyReportLoader';
+
+/** The fixture report, assembled once for the whole suite. */
+function fixtureSummary(): LegacyUnitSummary {
+  const campaigns = Object.values(legacyCampaignsByProfile).flat().filter((campaign) => campaignMatchesScope(campaign, legacyScope));
+  const orders = campaigns
+    .flatMap((campaign) => (legacyOrdersByCampaign[campaign.campaignId] ?? [[]]).flat())
+    .map(normalizeLegacyOrder);
+  return assembleLegacyUnitSummary({
+    scope: legacyScope,
+    scouts: foldLegacyScouts(legacyProfileRows, legacyShareRows).scouts,
+    campaigns,
+    orders,
+  });
+}
+
+/** A report built from hand-written rows, for the cases the fixture does not carry. */
+function summaryOf(sellers: { profileId: string; sellerName: string; orders: LegacyOrderRow[] }[]): LegacyUnitSummary {
+  const campaigns: LegacyCampaignRow[] = sellers.map((seller) => ({
+    campaignId: `CAMPAIGN#${seller.profileId}`,
+    profileId: seller.profileId,
+    campaignName: 'Popcorn Sale',
+    campaignYear: 2025,
+    catalogId: 'CATALOG#popcorn-2025',
+    unitType: 'Pack',
+    unitNumber: 42,
+    city: 'Springfield',
+    state: 'IL',
+    isActive: true,
+  }));
+  return assembleLegacyUnitSummary({
+    scope: legacyScope,
+    scouts: foldLegacyScouts(
+      sellers.map((seller) => ({
+        profileId: seller.profileId,
+        ownerAccountId: 'ACCOUNT#caller',
+        sellerName: seller.sellerName,
+        isOwner: true,
+        permissions: ['READ', 'WRITE'],
+      })),
+      [],
+    ).scouts,
+    campaigns,
+    orders: sellers.flatMap((seller) => seller.orders.map(normalizeLegacyOrder)),
+  });
+}
+
+/** Build a workbook and read every sheet back as rows, the way a spreadsheet app does. */
+async function workbookRows(table: LegacyReportTable): Promise<{ name: string; rows: unknown[][] }[]> {
+  const bytes = await writeLegacyWorkbook(table);
+  const workbook = XLSX.read(new Uint8Array(bytes), { type: 'array' });
+  return workbook.SheetNames.map((name) => ({
+    name,
+    rows: XLSX.utils.sheet_to_json<unknown[]>(workbook.Sheets[name] as XLSX.WorkSheet, { header: 1, raw: true, defval: '' }),
+  }));
+}
+
+describe('the Seller Report', () => {
+  it('lays out Scout, one column per unit product, item count, sales, then the totals row', () => {
+    const table = legacySellerReportTable(fixtureSummary());
+    expect(table.sheetName).toBe(LEGACY_SELLER_SHEET);
+    expect(table.fileName).toBe('Pack_42_Popcorn Sale_2025_Seller_Report.xlsx');
+    expect(table.header).toEqual(['Scout Name', 'Café Caramel', 'Caramel', 'Kettle Corn', 'Sampler Mix', 'Total Items', 'Total Sales']);
+    expect(table.rows).toEqual([
+      ['Ada Owned', 0, 1, 2, 2, 5, 66],
+      ['Beth Reader', 0, 0, 3, 0, 3, 36],
+      ['Cai Writer', 1, 0, 0, 0, 1, 18],
+      ['Dana Owned', 0, 0, 1, 0, 1, 12],
+      ['Erin Inactive', 0, 0, 0, 1, 1, 5],
+    ]);
+    expect(table.totalsRow).toEqual(['Total', 1, 1, 6, 3, 11, 137]);
+  });
+
+  it('writes the golden workbook: the parsed file equals the table the screen prints', async () => {
+    const table = legacySellerReportTable(fixtureSummary());
+    const [sheet] = await workbookRows(table);
+    expect(sheet?.name).toBe(LEGACY_SELLER_SHEET);
+    expect(sheet?.rows).toEqual([table.header, ...table.rows, table.totalsRow]);
+  });
+
+  it('keeps quantities and money as numbers, so the file still sums a column', async () => {
+    const [sheet] = await workbookRows(legacySellerReportTable(fixtureSummary()));
+    const quantities = (sheet?.rows[1] ?? []).slice(1, 5);
+    expect(quantities.every((cell) => typeof cell === 'number')).toBe(true);
+    expect(typeof sheet?.rows[1]?.[6]).toBe('number');
+  });
+
+  it('carries a Unicode product name through the header and the sheet unchanged', async () => {
+    const table = legacySellerReportTable(fixtureSummary());
+    expect(legacyProductNames(fixtureSummary())).toContain('Café Caramel');
+    const [sheet] = await workbookRows(table);
+    expect(sheet?.rows[0]).toContain('Café Caramel');
+  });
+
+  it('neutralizes a formula-like seller, customer, or product name instead of shipping a formula', async () => {
+    const summary = summaryOf([
+      {
+        profileId: 'PROFILE#evil',
+        sellerName: '=SUM(1,2)',
+        orders: [
+          {
+            orderId: 'ORDER#evil',
+            profileId: 'PROFILE#evil',
+            campaignId: 'CAMPAIGN#PROFILE#evil',
+            customerName: '-4+3',
+            orderDate: '2025-09-04T10:00:00Z',
+            paymentMethod: 'CASH',
+            totalAmount: 12,
+            lineItems: [{ productId: 'P', productName: '@cmd|\'C\\WINDOWS\\system32\\calc.exe\'!A0', quantity: 1, pricePerUnit: 12, subtotal: 12 }],
+          },
+        ],
+      },
+    ]);
+    const sellerTable = legacySellerReportTable(summary);
+    expect(sellerTable.header[0]).toBe('Scout Name');
+    expect(sellerTable.rows[0]?.[0]).toBe("'=SUM(1,2)");
+    const orderTable = legacyOrderDetailsTable(summary, { emptyCell: '' });
+    expect(orderTable.header).toEqual(['Scout', 'Customer', "'@cmd|'C\\WINDOWS\\system32\\calc.exe'!A0", 'Total']);
+    expect(orderTable.rows[0]?.[0]).toBe("'=SUM(1,2)");
+    expect(orderTable.rows[0]?.[1]).toBe("'-4+3");
+    const [sheet] = await workbookRows(orderTable);
+    expect(sheet?.rows[1]?.[0]).toBe("'=SUM(1,2)");
+  });
+
+  it('orders several sellers by sales, the same rows the workbook writes', () => {
+    const table = legacySellerReportTable(fixtureSummary());
+    expect(table.rows.map((row) => row[0])).toEqual(['Ada Owned', 'Beth Reader', 'Cai Writer', 'Dana Owned', 'Erin Inactive']);
+  });
+
+  it('still writes the columns and the totals row for a unit with no sales', async () => {
+    const empty = summaryOf([{ profileId: 'PROFILE#solo', sellerName: 'Solo Scout', orders: [] }]);
+    const table = legacySellerReportTable(empty);
+    expect(table.rows).toEqual([]);
+    expect(table.header).toEqual(['Scout Name', 'Total Items', 'Total Sales']);
+    expect(table.totalsRow).toEqual(['Total', 0, 0]);
+    const [sheet] = await workbookRows(table);
+    expect(sheet?.rows).toEqual([table.header, table.totalsRow]);
+  });
+});
+
+describe('the Order Details', () => {
+  it('lists Scout, Customer, one column per product, and the order total', () => {
+    const table = legacyOrderDetailsTable(fixtureSummary());
+    expect(table.sheetName).toBe(LEGACY_ORDER_SHEET);
+    expect(table.fileName).toBe('Pack_42_Popcorn Sale_2025_Order_Details.xlsx');
+    expect(table.header).toEqual(['Scout', 'Customer', 'Café Caramel', 'Caramel', 'Kettle Corn', 'Sampler Mix', 'Total']);
+    expect(table.rows).toEqual([
+      ['Ada Owned', 'Nina Park', '', 1, 2, '', 42],
+      ['Ada Owned', 'Omar Ruiz', '', '', '', 2, 24],
+      ['Beth Reader', 'Pia Shaw', '', '', 3, '', 36],
+      ['Cai Writer', 'Rae Cole', 1, '', '', '', 18],
+      ['Dana Owned', 'Tom Reed', '', '', 1, '', 12],
+      ['Erin Inactive', 'Uma Vill', '', '', '', 1, 5],
+    ]);
+    expect(table.totalsRow).toEqual(['Total', '', 1, 1, 6, 3, 137]);
+  });
+
+  it('writes a dash on screen and an empty cell in the file for the same zero quantity', () => {
+    const screen = legacyOrderDetailsTable(fixtureSummary(), { emptyCell: '-' });
+    expect(screen.rows[1]).toEqual(['Ada Owned', 'Omar Ruiz', '-', '-', '-', 2, 24]);
+    expect(legacyOrderDetailsTable(fixtureSummary()).rows[1]).toEqual(['Ada Owned', 'Omar Ruiz', '', '', '', 2, 24]);
+  });
+
+  it('parses back to the same rows and totals the table holds', async () => {
+    const table = legacyOrderDetailsTable(fixtureSummary());
+    const [sheet] = await workbookRows(table);
+    expect(sheet?.rows).toEqual([table.header, ...table.rows, table.totalsRow]);
+  });
+
+  it('groups the rows by seller in report order, and reconciles the item count to the summary', () => {
+    const summary = fixtureSummary();
+    const rows = legacyOrderRows(summary);
+    expect(rows.map((row) => `${row.sellerName}/${row.orderId}`)).toEqual([
+      'Ada Owned/ORDER#ada-1',
+      'Ada Owned/ORDER#ada-2',
+      'Beth Reader/ORDER#beth-1',
+      'Cai Writer/ORDER#cai-1',
+      'Dana Owned/ORDER#dana-1',
+      'Erin Inactive/ORDER#erin-1',
+    ]);
+    expect(legacyOrderTableItemCount(summary)).toBe(summary.totalItems);
+  });
+
+  it('filters to one seller or one product without changing the report total', () => {
+    const summary = fixtureSummary();
+    const oneSeller = legacyOrderDetailsTable(summary, {}, { profileId: 'PROFILE#beth' });
+    expect(oneSeller.rows).toEqual([['Beth Reader', 'Pia Shaw', '', '', 3, '', 36]]);
+    expect(oneSeller.totalsRow).toEqual(['Total', '', 0, 0, 3, 0, 137]);
+    const oneProduct = legacyOrderDetailsTable(summary, {}, { productName: 'Café Caramel' });
+    expect(oneProduct.rows).toEqual([['Cai Writer', 'Rae Cole', 1, '', '', '', 18]]);
+    expect(legacyOrderRows(summary, { profileId: 'PROFILE#nobody' })).toEqual([]);
+  });
+
+  it('shows only the rows the caller may read: a scout outside the report has none', () => {
+    const summary = fixtureSummary();
+    const rows = legacyOrderRows(summary);
+    expect(rows.some((row) => row.profileId === 'PROFILE#faye')).toBe(false);
+    expect(rows.some((row) => row.customerName === 'Zed Holt')).toBe(false);
+  });
+
+  it('derives the download name from the report scope, as the current file is named', () => {
+    const summary = fixtureSummary();
+    expect(legacyReportFileName(summary, 'Seller_Report')).toBe('Pack_42_Popcorn Sale_2025_Seller_Report.xlsx');
+    expect(legacyReportFileName(summary, 'Order_Details')).toBe('Pack_42_Popcorn Sale_2025_Order_Details.xlsx');
+  });
+
+  it('keeps the order total exact in dollars after the cents round trip', () => {
+    const summary = summaryOf([
+      {
+        profileId: 'PROFILE#cents',
+        sellerName: 'Cents Scout',
+        orders: [
+          {
+            orderId: 'ORDER#cents',
+            profileId: 'PROFILE#cents',
+            campaignId: 'CAMPAIGN#PROFILE#cents',
+            customerName: 'Ada Dime',
+            orderDate: '2025-09-04T10:00:00Z',
+            paymentMethod: 'CARD',
+            totalAmount: 0.07,
+            lineItems: [{ productId: 'P', productName: 'Sampler Mix', quantity: 1, pricePerUnit: 0.07, subtotal: 0.07 }],
+          },
+        ],
+      },
+    ]);
+    const table = legacyOrderDetailsTable(summary);
+    expect(table.rows[0]?.[3]).toBe(0.07);
+    expect(legacyDollars(7)).toBe(0.07);
+  });
+});

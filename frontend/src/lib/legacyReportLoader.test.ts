@@ -1,0 +1,285 @@
+/**
+ * Legacy Campaign and Order loading tests (delivery checklist §8.1.2).
+ *
+ * The work order names the checks: multi-profile pagination, Campaign pagination,
+ * Order pagination, source counts, no `getUnitReport`, and post-revocation. The
+ * load's own promise — that an incomplete page stops the report instead of
+ * shortening it — is tested row by page, because that is where a wrong total
+ * would otherwise come from.
+ */
+
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { describe, expect, it } from 'vitest';
+import {
+  LegacyIncompleteRowError,
+  campaignMatchesScope,
+  legacyCampaignFetcher,
+  legacyOrderFetcher,
+  loadLegacyCampaigns,
+  loadLegacyOrders,
+  normalizeLegacyOrder,
+  selectableLegacyScopes,
+  toCents,
+  unitCampaignKeyOf,
+  type LegacyCampaignRow,
+  type LegacyOrderRow,
+} from './legacyReportLoader';
+import { ReportLoadError } from './reportLoader';
+import { foldLegacyScouts } from './legacyScoutDiscovery';
+import { failingConnection, pagesOf, scriptedPages } from '../../tests/reportFixtures/legacyPages';
+import {
+  inactiveOnlyScope,
+  legacyAnswer,
+  legacyCampaignsByProfile,
+  legacyCrossTenantCampaign,
+  legacyOrdersByCampaign,
+  legacyProfileRows,
+  legacyScope,
+  legacyShareRows,
+  legacyUnauthorizedCampaigns,
+} from '../../tests/reportFixtures/legacyDatasets';
+
+/** The scouts the fixture discovers, without running the discovery reads again. */
+const scouts = foldLegacyScouts(legacyProfileRows, legacyShareRows).scouts;
+
+/** Every campaign page of every fixture scout, one connection per profile. */
+function fixtureCampaignFetcher(profileId: string) {
+  return scriptedPages(pagesOf(legacyCampaignsByProfile[profileId] ?? [], 2)).fetch;
+}
+
+/** Every order page of every fixture campaign: the fixture already stores them as pages. */
+function fixtureOrderFetcher(campaignId: string) {
+  return scriptedPages(legacyOrdersByCampaign[campaignId] ?? [[]]).fetch;
+}
+
+describe('the unit/campaign key that decides scope', () => {
+  it('builds the key the campaign write path writes and the resolver queries', () => {
+    expect(unitCampaignKeyOf(legacyScope)).toBe('Pack#42#Springfield#IL#Popcorn Sale#2025');
+  });
+
+  it('a campaign with no unit fields has no key, so it is in no unit report', () => {
+    const noUnit = legacyCampaignsByProfile['PROFILE#ada'].find((row) => row.campaignId === 'CAMPAIGN#ada-nounit');
+    expect(unitCampaignKeyOf(noUnit ?? ({} as LegacyCampaignRow))).toBeNull();
+    expect(campaignMatchesScope(noUnit ?? ({} as LegacyCampaignRow), legacyScope)).toBe(false);
+  });
+
+  it('a different season, unit, or catalog is out of scope', () => {
+    const campaigns = Object.values(legacyCampaignsByProfile).flat();
+    const inScope = campaigns.filter((campaign) => campaignMatchesScope(campaign, legacyScope));
+    expect(inScope.map((campaign) => campaign.campaignId).sort()).toEqual([
+      'CAMPAIGN#ada-fall',
+      'CAMPAIGN#beth-fall',
+      'CAMPAIGN#cai-fall',
+      'CAMPAIGN#dana-fall',
+      'CAMPAIGN#erin-fall',
+    ]);
+    expect(campaignMatchesScope(legacyCrossTenantCampaign, legacyScope)).toBe(false);
+  });
+
+  it('an inactive campaign of the unit stays in scope, as the index read keeps it', () => {
+    const inactive = legacyCampaignsByProfile['PROFILE#erin'].find((row) => row.campaignId === 'CAMPAIGN#erin-fall');
+    expect(inactive?.isActive).toBe(false);
+    expect(campaignMatchesScope(inactive as LegacyCampaignRow, legacyScope)).toBe(true);
+  });
+});
+
+describe('the scopes the report offers', () => {
+  it('lists each unit/season/catalog once, from active campaigns only', () => {
+    const campaigns = Object.values(legacyCampaignsByProfile).flat();
+    const options = selectableLegacyScopes(campaigns);
+    expect(options.map((option) => `${option.unitType} ${option.unitNumber} ${option.campaignYear}`)).toEqual([
+      'Pack 42 2025',
+      'Pack 42 2026',
+    ]);
+    expect(options.find((option) => option.unitType === 'Pack' && option.campaignYear === 2025)?.campaignCount).toBe(4);
+  });
+
+  it('a unit whose only campaign is inactive is not offered at all', () => {
+    const campaigns = Object.values(legacyCampaignsByProfile).flat();
+    const options = selectableLegacyScopes(campaigns);
+    expect(
+      options.some((option) => `${option.unitType} ${option.unitNumber}` === `${inactiveOnlyScope.unitType} ${inactiveOnlyScope.unitNumber}`),
+    ).toBe(false);
+  });
+});
+
+describe('loading every Campaign page of every readable scout', () => {
+  it('reads every scout and every page, and counts what it read', async () => {
+    const asked: string[] = [];
+    const dataset = await loadLegacyCampaigns(
+      scouts,
+      (profileId) => {
+        asked.push(profileId);
+        return fixtureCampaignFetcher(profileId);
+      },
+      legacyScope,
+    );
+    expect(asked.sort()).toEqual(['PROFILE#ada', 'PROFILE#beth', 'PROFILE#cai', 'PROFILE#dana', 'PROFILE#erin']);
+    expect(dataset.source).toEqual({ scouts: 5, campaignRows: 8, pages: 6 });
+    expect(dataset.inScope.map((campaign) => campaign.campaignId).sort()).toEqual([
+      'CAMPAIGN#ada-fall',
+      'CAMPAIGN#beth-fall',
+      'CAMPAIGN#cai-fall',
+      'CAMPAIGN#dana-fall',
+      'CAMPAIGN#erin-fall',
+    ]);
+  });
+
+  it('a scout whose Campaign read is refused stops the load, instead of dropping the scout', async () => {
+    const refused = failingConnection<LegacyCampaignRow>('FORBIDDEN');
+    await expect(loadLegacyCampaigns(scouts, (profileId) => (profileId === 'PROFILE#cai' ? refused.fetch : fixtureCampaignFetcher(profileId)), legacyScope)).rejects.toBeInstanceOf(
+      ReportLoadError,
+    );
+    expect(refused.asked).toEqual([null]);
+  });
+
+  it('a scout that stopped appearing in discovery is never asked for again after revocation', async () => {
+    const before = foldLegacyScouts(legacyProfileRows, legacyShareRows).scouts;
+    const afterRevocation = foldLegacyScouts(
+      legacyProfileRows,
+      legacyShareRows.filter((row) => row.profileId !== 'PROFILE#erin'),
+    ).scouts;
+    const askedBefore: string[] = [];
+    const askedAfter: string[] = [];
+    const capture = (sink: string[]) => (profileId: string) => {
+      sink.push(profileId);
+      return fixtureCampaignFetcher(profileId);
+    };
+    const beforeDataset = await loadLegacyCampaigns(before, capture(askedBefore), legacyScope);
+    const afterDataset = await loadLegacyCampaigns(afterRevocation, capture(askedAfter), legacyScope);
+    expect(askedBefore).toContain('PROFILE#erin');
+    expect(askedAfter).not.toContain('PROFILE#erin');
+    expect(afterDataset.inScope.map((campaign) => campaign.campaignId)).not.toContain('CAMPAIGN#erin-fall');
+    // The revoked scout's campaign still exists in the unit; it simply is never read.
+    expect(legacyUnauthorizedCampaigns['PROFILE#faye'][0].campaignId).toBe('CAMPAIGN#faye-fall');
+    expect(afterDataset.inScope.map((campaign) => campaign.campaignId)).not.toContain('CAMPAIGN#faye-fall');
+  });
+});
+
+describe('loading every Order page of every scoped Campaign', () => {
+  it('walks every campaign and page, and keeps the row fields the reports print', async () => {
+    const campaigns = Object.values(legacyCampaignsByProfile).flat().filter((campaign) => campaignMatchesScope(campaign, legacyScope));
+    const dataset = await loadLegacyOrders(campaigns, fixtureOrderFetcher);
+    expect(dataset.source).toEqual({ campaigns: 5, orderRows: 6, pages: 6 });
+    const ada = dataset.orders.find((order) => order.orderId === 'ORDER#ada-1');
+    expect(ada).toMatchObject({
+      profileId: 'PROFILE#ada',
+      campaignId: 'CAMPAIGN#ada-fall',
+      customerName: 'Nina Park',
+      customerPhone: '555-0100',
+      orderDate: '2025-09-04T10:00:00Z',
+      paymentMethod: 'CASH',
+      status: 'NEW',
+      totalCents: 4200,
+    });
+    expect(ada?.customerAddress).toMatchObject({ street: '1 Main St', zipCode: '62701' });
+    expect(ada?.lineItems).toEqual([
+      { productId: 'PRODUCT#kettle-corn', productName: 'Kettle Corn', quantity: 2, pricePerUnitCents: 1200, subtotalCents: 2400 },
+      { productId: 'PRODUCT#caramel', productName: 'Caramel', quantity: 1, pricePerUnitCents: 1800, subtotalCents: 1800 },
+    ]);
+  });
+
+  it('carries money as exact cents, including a cent that a float sum would lose', () => {
+    expect(toCents(0.07)).toBe(7);
+    expect(toCents(24.99)).toBe(2499);
+    expect([0.1, 0.2].reduce((sum, value) => sum + toCents(value), 0)).toBe(30);
+  });
+
+  it('an Order page that answers no rows for a campaign ends the load', async () => {
+    await expect(
+      loadLegacyOrders([{ campaignId: 'CAMPAIGN#ada-fall', profileId: 'PROFILE#ada' }], () => failingConnection<LegacyOrderRow>('FORBIDDEN').fetch),
+    ).rejects.toBeInstanceOf(ReportLoadError);
+  });
+});
+
+describe('failing visibly on an incomplete row', () => {
+  const whole: LegacyOrderRow = {
+    orderId: 'ORDER#x',
+    profileId: 'PROFILE#x',
+    campaignId: 'CAMPAIGN#x',
+    customerName: 'Nina Park',
+    orderDate: '2025-09-04T10:00:00Z',
+    paymentMethod: 'CASH',
+    totalAmount: 12.0,
+    lineItems: [{ productId: 'PRODUCT#k', productName: 'Kettle Corn', quantity: 1, pricePerUnit: 12.0, subtotal: 12.0 }],
+  };
+
+  it('refuses an Order missing a field a report column prints', () => {
+    for (const field of ['orderId', 'customerName', 'orderDate', 'paymentMethod'] as const) {
+      const broken = { ...whole, [field]: null } as LegacyOrderRow;
+      expect(() => normalizeLegacyOrder(broken)).toThrow(new LegacyIncompleteRowError('An Order', field));
+    }
+  });
+
+  it('refuses an Order with no line items, and one whose total is not a number', () => {
+    expect(() => normalizeLegacyOrder({ ...whole, lineItems: null })).toThrow('has no line items');
+    expect(() => normalizeLegacyOrder({ ...whole, totalAmount: null })).toThrow('has no totalAmount');
+  });
+
+  it('refuses a null line item and a line item missing its product name or quantity', () => {
+    expect(() => normalizeLegacyOrder({ ...whole, lineItems: [null] })).toThrow('line 1 has no line item');
+    const noName = { ...whole, lineItems: [{ ...whole.lineItems?.[0], productName: null }] } as LegacyOrderRow;
+    expect(() => normalizeLegacyOrder(noName)).toThrow('has no productName');
+    const noQuantity = { ...whole, lineItems: [{ ...whole.lineItems?.[0], quantity: null }] } as LegacyOrderRow;
+    expect(() => normalizeLegacyOrder(noQuantity)).toThrow('has no quantity');
+    const noPrice = { ...whole, lineItems: [{ ...whole.lineItems?.[0], pricePerUnit: null }] } as LegacyOrderRow;
+    expect(() => normalizeLegacyOrder(noPrice)).toThrow('has no pricePerUnit');
+    const noSubtotal = { ...whole, lineItems: [{ ...whole.lineItems?.[0], subtotal: 'nope' }] } as unknown as LegacyOrderRow;
+    expect(() => normalizeLegacyOrder(noSubtotal)).toThrow('has no subtotal');
+  });
+
+  it('keeps a line item whose product ID is absent, naming it by product name instead', () => {
+    const noId = { ...whole, lineItems: [{ ...whole.lineItems?.[0], productId: null }] } as LegacyOrderRow;
+    expect(normalizeLegacyOrder(noId).lineItems[0].productId).toBe('Kettle Corn');
+  });
+});
+
+describe('the shipped reads behind the loader', () => {
+  /** A client that answers the two legacy connections and records what it was sent. */
+  function capturingClient(answer: Record<string, unknown>) {
+    const asked: { name: string; variables: Record<string, unknown> }[] = [];
+    const client = {
+      query: async ({ query, variables }: { query: { definitions: readonly { operation?: string; name?: { value?: string } }[] }; variables: Record<string, unknown> }) => {
+        const operation = query.definitions.find((definition) => definition.operation !== undefined);
+        asked.push({ name: String(operation?.name?.value ?? ''), variables });
+        return { data: answer };
+      },
+    };
+    return { client: client as never, asked };
+  }
+
+  it('issues only `listCampaignsByProfile` and `listOrdersByCampaign`, never `getUnitReport`', async () => {
+    const campaigns = capturingClient({ listCampaignsByProfile: { campaigns: [], nextToken: null } });
+    const orders = capturingClient({ listOrdersByCampaign: { orders: [], nextToken: null } });
+    await loadLegacyCampaigns(scouts.slice(0, 1), () => legacyCampaignFetcher(campaigns.client, 'PROFILE#ada'), legacyScope);
+    await loadLegacyOrders([{ campaignId: 'CAMPAIGN#ada-fall', profileId: 'PROFILE#ada' }], () =>
+      legacyOrderFetcher(orders.client, 'CAMPAIGN#ada-fall'),
+    );
+    expect(campaigns.asked.map((read) => read.name)).toEqual(['ListCampaignsByProfile']);
+    expect(campaigns.asked[0].variables).toMatchObject({ profileId: 'PROFILE#ada', limit: 50 });
+    expect(orders.asked.map((read) => read.name)).toEqual(['ListOrdersByCampaign']);
+    expect(orders.asked[0].variables).toMatchObject({ campaignId: 'CAMPAIGN#ada-fall' });
+  });
+
+  it('no legacy reporting module names a report endpoint at all', () => {
+    const sources = ['legacyScoutDiscovery.ts', 'legacyReportLoader.ts', 'legacyConnection.ts', 'legacyUnitSummary.ts', 'legacyReportTables.ts'];
+    // Call-shaped references only: the modules explain what they replace in prose,
+    // and the point of the check is that none of them *calls* it.
+    const offenders = sources
+      .map((file) => join('src', 'lib', file))
+      .filter((file) => /GET_UNIT_REPORT|REQUEST_CAMPAIGN_REPORT|getUnitReport\(|requestCampaignReport\(/.test(readFileSync(file, 'utf8')));
+    expect(offenders).toEqual([]);
+  });
+});
+
+describe('the fixture report and its answer', () => {
+  it('is a fixture whose stated totals are the totals its rows carry', () => {
+    const sales = legacyAnswer.sellers.reduce((sum, seller) => sum + seller.totalSales, 0);
+    expect(sales).toBe(legacyAnswer.totalSales);
+    expect(legacyAnswer.sellers.reduce((sum, seller) => sum + seller.orderCount, 0)).toBe(legacyAnswer.totalOrders);
+    expect(legacyAnswer.sellers.map((seller) => seller.totalSales)).toEqual(
+      [...legacyAnswer.sellers.map((seller) => seller.totalSales)].sort((a, b) => b - a),
+    );
+  });
+});

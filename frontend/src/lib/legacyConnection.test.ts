@@ -1,0 +1,78 @@
+/**
+ * The legacy connection adapter (§8.1.2).
+ *
+ * Everything the legacy reports trust about pagination passes through this thin
+ * translation, so its three decisions are tested directly: a token means more
+ * rows, an empty page with a token is skipped rather than published, and an
+ * answer that names no row list is a failure rather than an empty report.
+ */
+
+import { describe, expect, it } from 'vitest';
+import { legacyAnswerOf, legacyConnectionFetcher } from './legacyConnection';
+import { loadReportDataset } from './reportLoader';
+
+/** A client that answers each queued response in order, recording what it was asked for. */
+function fakeClient(responses: Record<string, unknown>[]) {
+  const asked: Record<string, unknown>[] = [];
+  let index = 0;
+  const client = {
+    query: async ({ variables }: { variables: Record<string, unknown> }) => {
+      asked.push(variables);
+      const response = responses[index] ?? {};
+      index += 1;
+      return { data: response };
+    },
+  };
+  return { client: client as never, asked };
+}
+
+const read = { rootField: 'listCampaignsByProfile', rowsField: 'campaigns' };
+
+describe('a legacy connection in the walker shape', () => {
+  it('derives the cursor and whether more rows follow from the token alone', async () => {
+    const { client, asked } = fakeClient([
+      { listCampaignsByProfile: { campaigns: [{ campaignId: 'CAMPAIGN#a' }], nextToken: 't2' } },
+      { listCampaignsByProfile: { campaigns: [{ campaignId: 'CAMPAIGN#b' }], nextToken: null } },
+    ]);
+    const dataset = await loadReportDataset(legacyConnectionFetcher<{ campaignId: string }>({ client, query: {} as never, ...read }));
+    expect(dataset.rows.map((row) => row.campaignId)).toEqual(['CAMPAIGN#a', 'CAMPAIGN#b']);
+    expect(asked[1]).toMatchObject({ nextToken: 't2', limit: 50 });
+    expect(asked[0]).not.toHaveProperty('nextToken');
+  });
+
+  it('steps past an empty page that still carries a token, which is a filtered page, not the end', async () => {
+    const { client, asked } = fakeClient([
+      { listCampaignsByProfile: { campaigns: [], nextToken: 't2' } },
+      { listCampaignsByProfile: { campaigns: [], nextToken: 't3' } },
+      { listCampaignsByProfile: { campaigns: [{ campaignId: 'CAMPAIGN#c' }], nextToken: null } },
+    ]);
+    const dataset = await loadReportDataset(legacyConnectionFetcher<{ campaignId: string }>({ client, query: {} as never, ...read }));
+    expect(dataset.rows).toHaveLength(1);
+    expect(asked).toHaveLength(3);
+  });
+
+  it('refuses a token it already stepped past instead of walking forever', async () => {
+    const { client } = fakeClient([
+      { listCampaignsByProfile: { campaigns: [], nextToken: 't2' } },
+      { listCampaignsByProfile: { campaigns: [], nextToken: 't2' } },
+    ]);
+    const fetch = legacyConnectionFetcher({ client, query: {} as never, ...read });
+    await expect(fetch(null, 50)).rejects.toThrow('answered token t2 twice');
+  });
+
+  it('refuses a connection that answers no row list, rather than an empty dataset', () => {
+    expect(() => legacyAnswerOf({ listCampaignsByProfile: { nextToken: null } }, read)).toThrow(
+      'listCampaignsByProfile read answered no campaigns list',
+    );
+    expect(() => legacyAnswerOf(undefined, read)).toThrow('answered no campaigns list');
+  });
+
+  it('passes the caller variables and cursor through to every page', async () => {
+    const { client, asked } = fakeClient([
+      { listCampaignsByProfile: { campaigns: [{ campaignId: 'CAMPAIGN#a' }], nextToken: 't2' } },
+      { listCampaignsByProfile: { campaigns: [{ campaignId: 'CAMPAIGN#b' }], nextToken: null } },
+    ]);
+    await loadReportDataset(legacyConnectionFetcher({ client, query: {} as never, ...read, variables: { profileId: 'PROFILE#ada' } }));
+    expect(asked.every((variables) => variables.profileId === 'PROFILE#ada')).toBe(true);
+  });
+});
