@@ -225,6 +225,18 @@ describe('the summary figures the page prints', () => {
     expect(assembleLegacyUnitSummary(tieInput).sellers.map((seller) => seller.profileId)).toEqual(['PROFILE#amy', 'PROFILE#zoe']);
   });
 
+  it('totals a catalog product named like an inherited property as a product', async () => {
+    const summary = await assembleFixture();
+    const withKeys = legacyProductNames(summary).concat(['constructor']);
+    const ada = summary.sellers[0];
+    const totals = sellerProductTotals(ada, withKeys);
+    expect(totals.totals.constructor).toBe(0);
+    expect(totals.totalItems).toBe(5);
+    const grand = grandProductTotals(summary, withKeys);
+    expect(grand.totals.constructor).toBe(0);
+    expect(grand.totalItems).toBe(11);
+  });
+
   it('keeps a seller whose only sale is zero, because the endpoint keeps a row with orders', () => {
     const zeroInput: LegacyAssemblyInput = {
       scope: legacyScope,

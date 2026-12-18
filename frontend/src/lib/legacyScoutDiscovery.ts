@@ -34,7 +34,7 @@ import type { ApolloClient } from '@apollo/client';
 import { LIST_MY_PROFILES, LIST_MY_SHARES } from './graphql';
 import { legacyConnectionFetcher } from './legacyConnection';
 import { hasValue } from './legacyReportLoader';
-import { loadReportDataset, type ReportPageFetcher, type ReportProgress } from './reportLoader';
+import { abortContext, loadReportDataset, type ReportPageFetcher, type ReportProgress } from './reportLoader';
 
 /** What a caller may do with a profile; WRITE implies READ, as the server's share check reads it. */
 export type LegacyPermission = 'READ' | 'WRITE';
@@ -210,18 +210,25 @@ export async function discoverLegacyScouts(
  * ones: discovery adds no read of its own, so the caller's view of which scouts
  * exist is exactly the view the resolvers already grant.
  */
-export function legacyDiscoveryReads(client: ApolloClient): LegacyDiscoveryReads {
+export function legacyDiscoveryReads(
+  client: ApolloClient,
+  options: { signal?: AbortSignal } = {},
+): LegacyDiscoveryReads {
   return {
     profilePage: legacyConnectionFetcher<LegacyScoutRecord>({
       client,
       query: LIST_MY_PROFILES,
       rootField: 'listMyProfiles',
       rowsField: 'profiles',
+      signal: options.signal,
     }),
     shareRows: async () => {
       const { data, error } = await client.query<{ listMyShares: readonly LegacyScoutRecord[] }>({
         query: LIST_MY_SHARES,
         fetchPolicy: 'no-cache',
+        // Where Apollo's HttpLink reads a cancellation, so a cancel stops the
+        // request instead of only stopping the walk after the answer arrives.
+        context: abortContext(options.signal),
       });
       if (error) throw error;
       return data?.listMyShares ?? [];

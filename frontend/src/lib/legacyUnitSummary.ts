@@ -28,7 +28,7 @@
  *   scope's display metadata with zero sellers, zero sales, zero orders.
  */
 
-import type { LegacyOrder, LegacyUnitScope } from './legacyReportLoader';
+import { keyedTotals, type LegacyOrder, type LegacyUnitScope } from './legacyReportLoader';
 import type { LegacyScout } from './legacyScoutDiscovery';
 
 /** One seller's summary, in the shape the report has always had. */
@@ -165,8 +165,7 @@ function productTotalsOfOrders(
   orders: readonly LegacyOrder[],
   productNames: readonly string[],
 ): { totals: Record<string, number>; totalItems: number } {
-  const totals: Record<string, number> = {};
-  for (const name of productNames) totals[name] = 0;
+  const totals = keyedTotals(productNames);
   let totalItems = 0;
   for (const order of orders) {
     for (const line of order.lineItems) {

@@ -214,6 +214,20 @@ describe('the shipped reads behind discovery', () => {
     ]);
   });
 
+  it('carries a cancellation into the share request and the profile pages', async () => {
+    const controller = new AbortController();
+    const contexts: Record<string, unknown>[] = [];
+    const client = {
+      query: async ({ context }: { context?: Record<string, unknown> }) => {
+        contexts.push(context ?? {});
+        return { data: { listMyProfiles: { profiles: [], nextToken: null }, listMyShares: [] } };
+      },
+    };
+    await discoverLegacyScouts(legacyDiscoveryReads(client as never, { signal: controller.signal }));
+    expect(contexts).toHaveLength(2);
+    expect(contexts.every((context) => (context as { fetchOptions: { signal: AbortSignal } }).fetchOptions?.signal === controller.signal)).toBe(true);
+  });
+
   it('a `listMyProfiles` page that answers no row list fails visibly instead of ending the walk', async () => {
     const client = { query: async () => ({ data: { listMyProfiles: { nextToken: null } } }) };
     await expect(discoverLegacyScouts(legacyDiscoveryReads(client as never))).rejects.toThrow(

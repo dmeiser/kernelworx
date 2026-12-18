@@ -60,6 +60,24 @@ describe('a legacy connection in the walker shape', () => {
     await expect(fetch(null, 50)).rejects.toThrow('answered token t2 twice');
   });
 
+  it('survives the walker retrying a page after a transient failure mid-skip', async () => {
+    // The loader replays the cursor it was standing on. The skip loop then re-asks
+    // the empty page's token, which is the same read, not a loop it already saw —
+    // so the token memory belongs to one page request, not to the fetcher.
+    const { client, asked } = fakeClient([
+      { listCampaignsByProfile: { campaigns: [], nextToken: 't2' } },
+      { error: new Error('a transient refusal') },
+      { listCampaignsByProfile: { campaigns: [], nextToken: 't2' } },
+      { listCampaignsByProfile: { campaigns: [{ campaignId: 'CAMPAIGN#d' }], nextToken: null } },
+    ]);
+    const dataset = await loadReportDataset(
+      legacyConnectionFetcher<{ campaignId: string }>({ client, query: {} as never, ...read }),
+      { retry: { attempts: 2, baseDelayMs: 0 } },
+    );
+    expect(dataset.rows).toHaveLength(1);
+    expect(asked).toHaveLength(4);
+  });
+
   it('refuses a connection that answers no row list, rather than an empty dataset', () => {
     expect(() => legacyAnswerOf({ listCampaignsByProfile: { nextToken: null } }, read)).toThrow(
       'listCampaignsByProfile read answered no campaigns list',

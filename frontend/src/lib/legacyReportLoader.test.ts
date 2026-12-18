@@ -28,6 +28,7 @@ import {
 import { ReportLoadError } from './reportLoader';
 import { foldLegacyScouts } from './legacyScoutDiscovery';
 import { failingConnection, pagesOf, scriptedPages } from '../../tests/reportFixtures/legacyPages';
+import { REPORT_FOLLOWUP_CONCURRENCY, type ReportPageFetcher } from './reportLoader';
 import {
   inactiveOnlyScope,
   legacyAnswer,
@@ -35,6 +36,7 @@ import {
   legacyCrossTenantCampaign,
   legacyOtherCatalogCampaign,
   legacyOrdersByCampaign,
+  legacyUnauthorizedOrders,
   legacyProfileRows,
   legacyScope,
   legacyShareRows,
@@ -47,6 +49,25 @@ const scouts = foldLegacyScouts(legacyProfileRows, legacyShareRows).scouts;
 /** Every campaign page of every fixture scout, one connection per profile. */
 function fixtureCampaignFetcher(profileId: string) {
   return scriptedPages(pagesOf(legacyCampaignsByProfile[profileId] ?? [], 2)).fetch;
+}
+
+/** The same, for scouts the fixture does not know: they answer no campaigns. */
+function fixtureCampaignFetcherFor(profileId: string) {
+  const rows = legacyCampaignsByProfile[profileId] ?? [
+    {
+      campaignId: `CAMPAIGN#${profileId}`,
+      profileId,
+      campaignName: 'Popcorn Sale',
+      campaignYear: 2025,
+      catalogId: 'CATALOG#popcorn-2025',
+      unitType: 'Pack',
+      unitNumber: 42,
+      city: 'Springfield',
+      state: 'IL',
+      isActive: true,
+    },
+  ];
+  return scriptedPages(pagesOf(rows, 2)).fetch;
 }
 
 /** Every order page of every fixture campaign: the fixture already stores them as pages. */
@@ -164,6 +185,18 @@ describe('loading every Campaign page of every readable scout', () => {
     // The revoked scout's campaign still exists in the unit; it simply is never read.
     expect(legacyUnauthorizedCampaigns['PROFILE#faye'][0].campaignId).toBe('CAMPAIGN#faye-fall');
     expect(afterDataset.inScope.map((campaign) => campaign.campaignId)).not.toContain('CAMPAIGN#faye-fall');
+    // The revoked scout's orders are still in the table, and an Order read would
+    // answer them. They reach no report because the Campaign read that would have
+    // named their campaign was never authorized, so that read is never asked for.
+    const orderReads: string[] = [];
+    const loaded = await loadLegacyOrders(afterDataset.inScope, (campaignId) => {
+      orderReads.push(campaignId);
+      return campaignId === 'CAMPAIGN#faye-fall'
+        ? scriptedPages(legacyUnauthorizedOrders).fetch
+        : fixtureOrderFetcher(campaignId);
+    });
+    expect(orderReads).not.toContain('CAMPAIGN#faye-fall');
+    expect(loaded.orders.map((order) => order.orderId)).not.toContain('ORDER#faye-1');
   });
 });
 
@@ -194,6 +227,40 @@ describe('loading every Order page of every scoped Campaign', () => {
     expect(toCents(0.07)).toBe(7);
     expect(toCents(24.99)).toBe(2499);
     expect([0.1, 0.2].reduce((sum, value) => sum + toCents(value), 0)).toBe(30);
+  });
+
+  it('reports progress as one load, never restarting the count per scout', async () => {
+    const reported: { pages: number; rows: number }[] = [];
+    await loadLegacyCampaigns(scouts, fixtureCampaignFetcher, legacyScope, {
+      onProgress: (progress) => reported.push({ pages: progress.pages, rows: progress.rows }),
+    });
+    expect(reported).toHaveLength(5);
+    // Walks finish in whatever order the lanes free up, so the claim is about the
+    // shape: cumulative, never restarted, and ending at the load's true totals.
+    const pages = reported.map((each) => each.pages);
+    const rows = reported.map((each) => each.rows);
+    expect(pages).toEqual([...pages].sort((a, b) => a - b));
+    expect(rows).toEqual([...rows].sort((a, b) => a - b));
+    expect(pages[4]).toBe(6);
+    expect(rows[4]).toBe(8);
+  });
+
+  it('reads independent scouts concurrently, and campaigns too, in bounded lanes', async () => {
+    const inflight = { now: 0, max: 0 };
+    const counting = <T,>(fetch: ReportPageFetcher<T>): ReportPageFetcher<T> => async (cursor, limit) => {
+      inflight.now += 1;
+      inflight.max = Math.max(inflight.max, inflight.now);
+      const page = await fetch(cursor, limit);
+      inflight.now -= 1;
+      return page;
+    };
+    const many = Array.from({ length: 8 }, (_unused, index) => ({
+      ...scouts[0],
+      profileId: `PROFILE#scout-${index}`,
+    }));
+    await loadLegacyCampaigns(many, (profileId) => counting(fixtureCampaignFetcherFor(profileId)), legacyScope);
+    expect(inflight.max).toBeGreaterThan(1);
+    expect(inflight.max).toBeLessThanOrEqual(REPORT_FOLLOWUP_CONCURRENCY);
   });
 
   it('an Order page that answers no rows for a campaign ends the load', async () => {
@@ -248,11 +315,19 @@ describe('failing visibly on an incomplete row', () => {
 describe('the shipped reads behind the loader', () => {
   /** A client that answers the two legacy connections and records what it was sent. */
   function capturingClient(answer: Record<string, unknown>) {
-    const asked: { name: string; variables: Record<string, unknown> }[] = [];
+    const asked: { name: string; variables: Record<string, unknown>; context: Record<string, unknown> }[] = [];
     const client = {
-      query: async ({ query, variables }: { query: { definitions: readonly { operation?: string; name?: { value?: string } }[] }; variables: Record<string, unknown> }) => {
+      query: async ({
+        query,
+        variables,
+        context,
+      }: {
+        query: { definitions: readonly { operation?: string; name?: { value?: string } }[] };
+        variables: Record<string, unknown>;
+        context?: Record<string, unknown>;
+      }) => {
         const operation = query.definitions.find((definition) => definition.operation !== undefined);
-        asked.push({ name: String(operation?.name?.value ?? ''), variables });
+        asked.push({ name: String(operation?.name?.value ?? ''), variables, context: context ?? {} });
         return { data: answer };
       },
     };
@@ -270,6 +345,20 @@ describe('the shipped reads behind the loader', () => {
     expect(campaigns.asked[0].variables).toMatchObject({ profileId: 'PROFILE#ada', limit: 50 });
     expect(orders.asked.map((read) => read.name)).toEqual(['ListOrdersByCampaign']);
     expect(orders.asked[0].variables).toMatchObject({ campaignId: 'CAMPAIGN#ada-fall' });
+  });
+
+  it('carries a cancellation into the HTTP request, not only into the walk', async () => {
+    const controller = new AbortController();
+    const campaigns = capturingClient({ listCampaignsByProfile: { campaigns: [], nextToken: null } });
+    const orders = capturingClient({ listOrdersByCampaign: { orders: [], nextToken: null } });
+    await legacyCampaignFetcher(campaigns.client, 'PROFILE#ada', controller.signal)(null, 50);
+    await legacyOrderFetcher(orders.client, 'CAMPAIGN#ada-fall', controller.signal)(null, 50);
+    expect((campaigns.asked[0].context as { fetchOptions: { signal: AbortSignal } }).fetchOptions.signal).toBe(controller.signal);
+    expect((orders.asked[0].context as { fetchOptions: { signal: AbortSignal } }).fetchOptions.signal).toBe(controller.signal);
+    // Built without one, the read carries no signal at all.
+    const plain = capturingClient({ listOrdersByCampaign: { orders: [], nextToken: null } });
+    await legacyOrderFetcher(plain.client, 'CAMPAIGN#ada-fall')(null, 50);
+    expect(plain.asked[0].context).toEqual({});
   });
 
   it('no legacy reporting module names a report endpoint at all', () => {

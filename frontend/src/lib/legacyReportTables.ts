@@ -25,6 +25,7 @@
  */
 
 import { sanitizeReportValue } from './reportExport';
+import { keyedTotals } from './legacyReportLoader';
 import {
   grandProductTotals,
   legacyDollars,
@@ -159,7 +160,7 @@ function orderHasProduct(
 
 /** The product names of one order summed, which is what a row's product columns hold. */
 function quantitiesOf(lineItems: readonly { productName: string; quantity: number }[]): Record<string, number> {
-  const quantities: Record<string, number> = {};
+  const quantities = keyedTotals([]);
   for (const line of lineItems) quantities[line.productName] = (quantities[line.productName] ?? 0) + line.quantity;
   return quantities;
 }
@@ -186,7 +187,7 @@ export function legacyOrderDetailsTable(
     fileName: legacyReportFileName(summary, 'Order_Details'),
     header: ['Scout', 'Customer', ...productNames, 'Total'].map(textCell),
     rows: rows.map((row) => orderDetailsRow(row, productNames, emptyCell)),
-    totalsRow: orderDetailsTotals(summary, rows, productNames),
+    totalsRow: orderDetailsTotals(rows, productNames),
   };
 }
 
@@ -204,29 +205,30 @@ function orderDetailsRow(row: LegacyOrderRowView, productNames: readonly string[
 }
 
 /**
- * The Order Details totals row.
+ * The Order Details totals row, summed over the rows the view shows.
  *
- * The unit's total sales — not the filtered subset's — is what the legacy file
- * and screen print, because the row is labelled as the report's total; a filtered
- * view that relabelled itself would disagree with the Seller Report above it.
+ * Unfiltered that is the whole unit, which is the legacy file's footer. Filtered
+ * to one seller or one product, the footer sums the visible rows instead: a row
+ * labelled `Total` that holds the filtered quantities in one column and the whole
+ * unit's sales in the next is a footer nobody can reconcile, and it is the one
+ * place in this report where two scopes could meet unnoticed.
  */
-function orderDetailsTotals(
-  summary: LegacyUnitSummary,
-  rows: readonly LegacyOrderRowView[],
-  productNames: readonly string[],
-): LegacyCell[] {
-  const totals: Record<string, number> = {};
-  for (const name of productNames) totals[name] = 0;
+function orderDetailsTotals(rows: readonly LegacyOrderRowView[], productNames: readonly string[]): LegacyCell[] {
+  const totals = keyedTotals(productNames);
+  let salesCents = 0;
   for (const row of rows) {
-    for (const name of Object.keys(row.quantities)) {
-      totals[name] += row.quantities[name];
+    salesCents += row.totalCents;
+    // Every product a visible row holds is a column of this table, and the
+    // accumulator is null-prototype, so each key already holds a number.
+    for (const [name, quantity] of Object.entries(row.quantities)) {
+      totals[name] += quantity;
     }
   }
   return [
     textCell('Total'),
     textCell(''),
     ...productNames.map((name) => totals[name]),
-    legacyDollars(summary.totalSalesCents),
+    legacyDollars(salesCents),
   ];
 }
 
@@ -247,5 +249,7 @@ export async function writeLegacyWorkbook(table: LegacyReportTable): Promise<Uin
   const workbook = XLSX.utils.book_new();
   const sheet = XLSX.utils.aoa_to_sheet([table.header, ...table.rows, table.totalsRow]);
   XLSX.utils.book_append_sheet(workbook, sheet, table.sheetName);
-  return XLSX.write(workbook, { type: 'array', bookType: 'xlsx' }) as Uint8Array;
+  // SheetJS hands back an ArrayBuffer for `type: 'array'`; the download seam and
+  // the tests both want bytes a `Uint8Array` can index.
+  return new Uint8Array(XLSX.write(workbook, { type: 'array', bookType: 'xlsx' }));
 }

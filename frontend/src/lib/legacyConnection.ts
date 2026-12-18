@@ -107,8 +107,11 @@ async function ask(read: LegacyConnectionRead, cursor: string | null, limit: num
  * have refused a stalled cursor.
  */
 export function legacyConnectionFetcher<T>(read: LegacyConnectionRead): ReportPageFetcher<T> {
-  const skipped = new Set<string>();
   return async (cursor, limit) => {
+    // Per page request, not per fetcher: the loader retries a cursor after a
+    // transient failure, and a retry that re-asks an empty page's token is the
+    // same read, not a loop. The walker owns the cross-request cursor discipline.
+    const skipped = new Set<string>();
     let answer = await ask(read, cursor, limit);
     while (answer.rows.length === 0 && answer.nextToken !== null) {
       if (skipped.has(answer.nextToken)) {

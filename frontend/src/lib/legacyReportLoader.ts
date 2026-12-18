@@ -31,7 +31,14 @@
 import type { ApolloClient } from '@apollo/client';
 import { LIST_CAMPAIGNS_BY_PROFILE, LIST_ORDERS_BY_CAMPAIGN } from './graphql';
 import { legacyConnectionFetcher, type LegacyConnectionRead } from './legacyConnection';
-import { loadReportDataset, type ReportPageFetcher, type ReportProgress } from './reportLoader';
+import {
+  loadReportDataset,
+  mapBounded,
+  REPORT_FOLLOWUP_CONCURRENCY,
+  type ReportDataset,
+  type ReportPageFetcher,
+  type ReportProgress,
+} from './reportLoader';
 import type { LegacyScout } from './legacyScoutDiscovery';
 
 /** The unit and season one legacy report covers — the arguments `getUnitReport` takes. */
@@ -232,6 +239,20 @@ function scopeOptionOf(campaign: LegacyCampaignRow): LegacyScopeOption {
   };
 }
 
+/**
+ * A keyed number accumulator over product names.
+ *
+ * The keys come from order data, and a product named `constructor` or `toString`
+ * is a perfectly ordinary name in a catalog. A plain `{}` would read the inherited
+ * property instead of `undefined` for those, and a quantity would turn into a
+ * function or `NaN`; a null-prototype object keys them like any other name.
+ */
+export function keyedTotals(productNames: readonly string[]): Record<string, number> {
+  const totals = Object.create(null) as Record<string, number>;
+  for (const name of productNames) totals[name] = 0;
+  return totals;
+}
+
 /** Whether a value is there at all: an empty string is as absent as a null. */
 export function hasValue(value: unknown): boolean {
   return value !== null && value !== undefined && value !== '';
@@ -327,6 +348,31 @@ function identityFieldsOf(order: LegacyOrderRow): Omit<LegacyOrder, 'orderId' | 
   };
 }
 
+/**
+ * What the parallel walks have finished so far, reported as one load.
+ *
+ * Each walk counts its own pages from one, so forwarding a walk's progress
+ * directly would restart the counter for every scout and every campaign. The
+ * load reports after a walk finishes, with the totals across the walks: coarse
+ * (one report per scout, one per campaign) but always cumulative, which is what a
+ * progress line needs to be worth reading.
+ */
+class WalkCounters {
+  pages = 0;
+  rows = 0;
+  private readonly onProgress?: (progress: ReportProgress) => void;
+
+  constructor(onProgress?: (progress: ReportProgress) => void) {
+    this.onProgress = onProgress;
+  }
+
+  count(dataset: ReportDataset<unknown>): void {
+    this.pages += dataset.pages;
+    this.rows += dataset.rows.length;
+    this.onProgress?.({ pages: this.pages, rows: this.rows, nextCursor: null });
+  }
+}
+
 /** Options every legacy load shares. */
 export interface LegacyLoadOptions {
   limit?: number;
@@ -356,24 +402,34 @@ export async function loadLegacyCampaigns(
   scope: LegacyUnitScope,
   options: LegacyLoadOptions = {},
 ): Promise<LegacyCampaignDataset> {
-  const campaigns: LegacyCampaignRow[] = [];
-  let pages = 0;
-  for (const scout of scouts) {
-    options.signal?.throwIfAborted();
-    const dataset = await loadReportDataset(campaignFetcher(scout.profileId), {
-      limit: options.limit,
-      signal: options.signal,
-      onProgress: options.onProgress,
-      identity: (row) => row.campaignId,
-    });
-    campaigns.push(...dataset.rows);
-    pages += dataset.pages;
-  }
+  const walks = new WalkCounters(options.onProgress);
+  const datasets = await mapBounded(
+    scouts,
+    async (scout) => [await walkCampaignsOf(scout, campaignFetcher, options, walks)],
+    { concurrency: REPORT_FOLLOWUP_CONCURRENCY, signal: options.signal },
+  );
+  const campaigns = datasets.flatMap((dataset) => dataset.rows);
   return {
     campaigns,
     inScope: campaigns.filter((campaign) => campaignMatchesScope(campaign, scope)),
-    source: { scouts: scouts.length, campaignRows: campaigns.length, pages },
+    source: { scouts: scouts.length, campaignRows: campaigns.length, pages: walks.pages },
   };
+}
+
+/** One scout's Campaign walk, counted into the load's cumulative progress. */
+async function walkCampaignsOf(
+  scout: LegacyScout,
+  campaignFetcher: (profileId: string) => ReportPageFetcher<LegacyCampaignRow>,
+  options: LegacyLoadOptions,
+  walks: WalkCounters,
+): Promise<ReportDataset<LegacyCampaignRow>> {
+  const dataset = await loadReportDataset(campaignFetcher(scout.profileId), {
+    limit: options.limit,
+    signal: options.signal,
+    identity: (row) => row.campaignId,
+  });
+  walks.count(dataset);
+  return dataset;
 }
 
 /** What the Order load walked. */
@@ -395,42 +451,62 @@ export async function loadLegacyOrders(
   options: LegacyLoadOptions = {},
 ): Promise<LegacyOrderDataset> {
   const campaignIds = [...new Set(campaigns.map((campaign) => campaign.campaignId))];
-  const orders: LegacyOrder[] = [];
-  let pages = 0;
-  for (const campaignId of campaignIds) {
-    options.signal?.throwIfAborted();
-    const dataset = await loadReportDataset(orderFetcher(campaignId), {
-      limit: options.limit,
-      signal: options.signal,
-      onProgress: options.onProgress,
-      identity: (row) => String(row.orderId),
-    });
-    orders.push(...dataset.rows.map(normalizeLegacyOrder));
-    pages += dataset.pages;
-  }
-  return { orders, source: { campaigns: campaignIds.length, orderRows: orders.length, pages } };
+  const walks = new WalkCounters(options.onProgress);
+  const datasets = await mapBounded(
+    campaignIds,
+    async (campaignId) => [await walkOrdersOf(campaignId, orderFetcher, options, walks)],
+    { concurrency: REPORT_FOLLOWUP_CONCURRENCY, signal: options.signal },
+  );
+  const orders = datasets.flatMap((dataset) => dataset.rows.map(normalizeLegacyOrder));
+  return { orders, source: { campaigns: campaignIds.length, orderRows: orders.length, pages: walks.pages } };
+}
+
+/** One campaign's Order walk, counted into the load's cumulative progress. */
+async function walkOrdersOf(
+  campaignId: string,
+  orderFetcher: (campaignId: string) => ReportPageFetcher<LegacyOrderRow>,
+  options: LegacyLoadOptions,
+  walks: WalkCounters,
+): Promise<ReportDataset<LegacyOrderRow>> {
+  const dataset = await loadReportDataset(orderFetcher(campaignId), {
+    limit: options.limit,
+    signal: options.signal,
+    identity: (row) => String(row.orderId),
+  });
+  walks.count(dataset);
+  return dataset;
 }
 
 /** The shipped documents behind one scout's Campaign read. */
-export function legacyCampaignFetcher(client: ApolloClient, profileId: string): ReportPageFetcher<LegacyCampaignRow> {
+export function legacyCampaignFetcher(
+  client: ApolloClient,
+  profileId: string,
+  signal?: AbortSignal,
+): ReportPageFetcher<LegacyCampaignRow> {
   const read: LegacyConnectionRead = {
     client,
     query: LIST_CAMPAIGNS_BY_PROFILE,
     rootField: 'listCampaignsByProfile',
     rowsField: 'campaigns',
     variables: { profileId },
+    signal,
   };
   return legacyConnectionFetcher<LegacyCampaignRow>(read);
 }
 
 /** The shipped documents behind one campaign's Order read. */
-export function legacyOrderFetcher(client: ApolloClient, campaignId: string): ReportPageFetcher<LegacyOrderRow> {
+export function legacyOrderFetcher(
+  client: ApolloClient,
+  campaignId: string,
+  signal?: AbortSignal,
+): ReportPageFetcher<LegacyOrderRow> {
   const read: LegacyConnectionRead = {
     client,
     query: LIST_ORDERS_BY_CAMPAIGN,
     rootField: 'listOrdersByCampaign',
     rowsField: 'orders',
     variables: { campaignId },
+    signal,
   };
   return legacyConnectionFetcher<LegacyOrderRow>(read);
 }

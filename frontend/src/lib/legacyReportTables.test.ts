@@ -200,6 +200,50 @@ describe('the Order Details', () => {
     const table = legacyOrderDetailsTable(fixtureSummary());
     const [sheet] = await workbookRows(table);
     expect(sheet?.rows).toEqual([table.header, ...table.rows, table.totalsRow]);
+    // The writer hands back indexable bytes, which is what a download needs.
+    expect(await writeLegacyWorkbook(table)).toBeInstanceOf(Uint8Array);
+  });
+
+  it('totals a product named like an inherited object property as an ordinary name', async () => {
+    const summary = summaryOf([
+      {
+        profileId: 'PROFILE#proto',
+        sellerName: 'Proto Scout',
+        orders: [
+          {
+            orderId: 'ORDER#proto',
+            profileId: 'PROFILE#proto',
+            campaignId: 'CAMPAIGN#PROFILE#proto',
+            customerName: 'Ada Key',
+            orderDate: '2025-09-04T10:00:00Z',
+            paymentMethod: 'CASH',
+            totalAmount: 24,
+            lineItems: [
+              { productId: 'P1', productName: 'constructor', quantity: 2, pricePerUnit: 12, subtotal: 24 },
+            ],
+          },
+          {
+            orderId: 'ORDER#proto-2',
+            profileId: 'PROFILE#proto',
+            campaignId: 'CAMPAIGN#PROFILE#proto',
+            customerName: 'Omar Key',
+            orderDate: '2025-09-05T10:00:00Z',
+            paymentMethod: 'CASH',
+            totalAmount: 12,
+            lineItems: [{ productId: 'P2', productName: 'toString', quantity: 1, pricePerUnit: 12, subtotal: 12 }],
+          },
+        ],
+      },
+    ]);
+    const sellerTable = legacySellerReportTable(summary);
+    expect(sellerTable.header).toEqual(['Scout Name', 'constructor', 'toString', 'Total Items', 'Total Sales']);
+    expect(sellerTable.rows[0]).toEqual(['Proto Scout', 2, 1, 3, 36]);
+    expect(sellerTable.totalsRow).toEqual(['Total', 2, 1, 3, 36]);
+    const orderTable = legacyOrderDetailsTable(summary);
+    expect(orderTable.rows[0]).toEqual(['Proto Scout', 'Ada Key', 2, '', 24]);
+    expect(orderTable.totalsRow).toEqual(['Total', '', 2, 1, 36]);
+    const [sheet] = await workbookRows(orderTable);
+    expect(sheet?.rows).toEqual([orderTable.header, ...orderTable.rows, orderTable.totalsRow]);
   });
 
   it('groups the rows by seller in report order, and reconciles the item count to the summary', () => {
@@ -220,9 +264,12 @@ describe('the Order Details', () => {
     const summary = fixtureSummary();
     const oneSeller = legacyOrderDetailsTable(summary, {}, { profileId: 'PROFILE#beth' });
     expect(oneSeller.rows).toEqual([['Beth Reader', 'Pia Shaw', '', '', 3, '', 36]]);
-    expect(oneSeller.totalsRow).toEqual(['Total', '', 0, 0, 3, 0, 137]);
+    // The footer sums the rows the view shows, so it never sits next to figures
+    // from a scope the reader cannot see.
+    expect(oneSeller.totalsRow).toEqual(['Total', '', 0, 0, 3, 0, 36]);
     const oneProduct = legacyOrderDetailsTable(summary, {}, { productName: 'Café Caramel' });
     expect(oneProduct.rows).toEqual([['Cai Writer', 'Rae Cole', 1, '', '', '', 18]]);
+    expect(oneProduct.totalsRow).toEqual(['Total', '', 1, 0, 0, 0, 18]);
     expect(legacyOrderRows(summary, { profileId: 'PROFILE#nobody' })).toEqual([]);
   });
 
