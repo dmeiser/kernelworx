@@ -86,7 +86,7 @@ function sellerReportRow(seller: LegacyUnitSummary['sellers'][number], productNa
   const { totals, totalItems } = sellerProductTotals(seller, productNames);
   return [
     textCell(seller.sellerName),
-    ...productNames.map((name) => totals[name] ?? 0),
+    ...productNames.map((name) => totals[name]),
     totalItems,
     legacyDollars(seller.totalSalesCents),
   ];
@@ -97,7 +97,7 @@ function sellerTotalsRow(summary: LegacyUnitSummary, productNames: readonly stri
   const { totals, totalItems } = grandProductTotals(summary, productNames);
   return [
     textCell('Total'),
-    ...productNames.map((name) => totals[name] ?? 0),
+    ...productNames.map((name) => totals[name]),
     totalItems,
     legacyDollars(summary.totalSalesCents),
   ];
@@ -218,14 +218,14 @@ function orderDetailsTotals(
   const totals: Record<string, number> = {};
   for (const name of productNames) totals[name] = 0;
   for (const row of rows) {
-    for (const [name, quantity] of Object.entries(row.quantities)) {
-      totals[name] = (totals[name] ?? 0) + quantity;
+    for (const name of Object.keys(row.quantities)) {
+      totals[name] += row.quantities[name];
     }
   }
   return [
     textCell('Total'),
     textCell(''),
-    ...productNames.map((name) => totals[name] ?? 0),
+    ...productNames.map((name) => totals[name]),
     legacyDollars(summary.totalSalesCents),
   ];
 }

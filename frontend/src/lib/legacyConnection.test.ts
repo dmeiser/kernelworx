@@ -67,6 +67,22 @@ describe('a legacy connection in the walker shape', () => {
     expect(() => legacyAnswerOf(undefined, read)).toThrow('answered no campaigns list');
   });
 
+  it('fails the load when the read reports an error of its own', async () => {
+    const client = { query: async () => ({ data: {}, error: new Error('the API refused the page') }) };
+    await expect(loadReportDataset(legacyConnectionFetcher({ client: client as never, query: {} as never, ...read }))).rejects.toThrow(
+      'the API refused the page',
+    );
+  });
+
+  it('carries the caller signal through cancellation', async () => {
+    const controller = new AbortController();
+    controller.abort();
+    const { client } = fakeClient([{ listCampaignsByProfile: { campaigns: [{ campaignId: 'CAMPAIGN#a' }], nextToken: null } }]);
+    const fetch = legacyConnectionFetcher({ client, query: {} as never, ...read, signal: controller.signal });
+    const page = await fetch(null, 50);
+    expect(page.items).toHaveLength(1);
+  });
+
   it('passes the caller variables and cursor through to every page', async () => {
     const { client, asked } = fakeClient([
       { listCampaignsByProfile: { campaigns: [{ campaignId: 'CAMPAIGN#a' }], nextToken: 't2' } },

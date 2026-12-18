@@ -58,11 +58,24 @@ export function legacyAnswerOf(
   read: Pick<LegacyConnectionRead, 'rootField' | 'rowsField'>,
 ): LegacyConnectionAnswer {
   const connection = data?.[read.rootField] as Record<string, unknown> | undefined;
+  return { rows: rowsOf(connection, read), nextToken: tokenOf(connection) };
+}
+
+/** The connection's rows, or the failure that says the read answered no list at all. */
+function rowsOf(
+  connection: Record<string, unknown> | undefined,
+  read: Pick<LegacyConnectionRead, 'rootField' | 'rowsField'>,
+): unknown[] {
   const rows = connection?.[read.rowsField];
   if (!Array.isArray(rows)) {
     throw new Error(`The ${read.rootField} read answered no ${read.rowsField} list.`);
   }
-  return { rows, nextToken: (connection?.nextToken as string | null | undefined) ?? null };
+  return rows;
+}
+
+/** The token for whatever follows this page, or null when the walk is over. */
+function tokenOf(connection: Record<string, unknown> | undefined): string | null {
+  return (connection?.nextToken as string | null | undefined) ?? null;
 }
 
 /** The walker's page for one legacy answer: a token means more rows, no token is the end. */

@@ -81,6 +81,33 @@ describe('the share half of discovery', () => {
     expect(scoutOf(result.scouts, 'PROFILE#cai')).toMatchObject({ isOwner: false, permissions: ['WRITE'], canRead: true });
   });
 
+  it('a share row that answers no permission list grants nothing', async () => {
+    const bare: LegacyScoutRecord[] = [{ profileId: 'PROFILE#bare', ownerAccountId: 'ACCOUNT#other', sellerName: 'Bare Share', isOwner: false }];
+    const result = await discoverLegacyScouts(readsFor([], bare));
+    expect(result.scouts).toEqual([]);
+    expect(result.source.unreadable).toBe(1);
+  });
+
+  it('a share read that answers no list contributes no scout, and is not a silent failure', async () => {
+    const client = {
+      query: async () => ({ data: { listMyProfiles: { profiles: [], nextToken: null } } }),
+    };
+    const dataset = await discoverLegacyScouts(legacyDiscoveryReads(client as never));
+    expect(dataset.scouts).toEqual([]);
+    expect(dataset.source).toEqual({ profileRows: 0, shareRows: 0, duplicateRows: 0, unreadable: 0 });
+  });
+
+  it('a share read that reports its own error stops discovery', async () => {
+    const client = {
+      query: async ({ query }: { query: { definitions: readonly { name?: { value?: string } }[] } }) => {
+        const name = query.definitions.find((definition) => definition.name?.value)?.name?.value;
+        if (name === 'ListMyShares') return { error: new Error('the share read failed') };
+        return { data: { listMyProfiles: { profiles: legacyProfileRows, nextToken: null } } };
+      },
+    };
+    await expect(discoverLegacyScouts(legacyDiscoveryReads(client as never))).rejects.toThrow('the share read failed');
+  });
+
   it('a share that grants nothing contributes no scout, and says so', async () => {
     const none: LegacyScoutRecord[] = [
       { profileId: 'PROFILE#nil', ownerAccountId: 'ACCOUNT#other', sellerName: 'No Grant', isOwner: false, permissions: [] },

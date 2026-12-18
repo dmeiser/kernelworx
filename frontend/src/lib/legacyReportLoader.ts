@@ -151,9 +151,8 @@ export function unitCampaignKeyOf(parts: {
   campaignYear?: number | null;
 }): string | null {
   const { unitType, unitNumber, city, state, campaignName, campaignYear } = parts;
-  if (!unitType || unitNumber === null || unitNumber === undefined || !city || !state || !campaignName) {
-    return null;
-  }
+  const keyParts = [unitType, unitNumber, city, state, campaignName];
+  if (!keyParts.every(hasValue)) return null;
   return `${unitType}#${unitNumber}#${city}#${state}#${campaignName}#${campaignYear ?? ''}`;
 }
 
@@ -206,13 +205,13 @@ export function selectableLegacyScopes(campaigns: readonly LegacyCampaignRow[]):
     const id = `${key}#${campaign.catalogId}`;
     const existing = byScope.get(id);
     if (existing) existing.campaignCount += 1;
-    else byScope.set(id, scopeOptionOf(campaign, key));
+    else byScope.set(id, scopeOptionOf(campaign));
   }
   return [...byScope.values()];
 }
 
 /** The first option for a scope, from the campaign that offered it. */
-function scopeOptionOf(campaign: LegacyCampaignRow, key: string): LegacyScopeOption {
+function scopeOptionOf(campaign: LegacyCampaignRow): LegacyScopeOption {
   return {
     scope: {
       unitType: String(campaign.unitType),
@@ -231,6 +230,11 @@ function scopeOptionOf(campaign: LegacyCampaignRow, key: string): LegacyScopeOpt
     state: String(campaign.state),
     campaignCount: 1,
   };
+}
+
+/** Whether a value is there at all: an empty string is as absent as a null. */
+export function hasValue(value: unknown): boolean {
+  return value !== null && value !== undefined && value !== '';
 }
 
 /** Dollars as the legacy schema answers them, in whole cents. */
@@ -261,17 +265,27 @@ function missingOrderField(order: LegacyOrderRow): string | null {
 function lineItemOf(item: LegacyLineItemRow | null, orderId: string, index: number): LegacyLine {
   const where = `Order ${orderId} line ${index + 1}`;
   if (item === null) throw new LegacyIncompleteRowError(where, 'line item');
-  const productName = typeof item.productName === 'string' && item.productName !== '' ? item.productName : null;
-  const quantity = typeof item.quantity === 'number' && Number.isFinite(item.quantity) ? item.quantity : null;
-  if (productName === null) throw new LegacyIncompleteRowError(where, 'productName');
-  if (quantity === null) throw new LegacyIncompleteRowError(where, 'quantity');
+  const productName = requiredText(item.productName, where, 'productName');
+  const quantity = requiredNumber(item.quantity, where, 'quantity');
   return {
-    productId: typeof item.productId === 'string' && item.productId !== '' ? item.productId : productName,
+    productId: hasValue(item.productId) ? String(item.productId) : productName,
     productName,
     quantity,
     pricePerUnitCents: centsOf(item.pricePerUnit, where, 'pricePerUnit'),
     subtotalCents: centsOf(item.subtotal, where, 'subtotal'),
   };
+}
+
+/** A text field a line item must carry, or the failure that names the hole. */
+function requiredText(value: string | null | undefined, where: string, field: string): string {
+  if (typeof value !== 'string' || value === '') throw new LegacyIncompleteRowError(where, field);
+  return value;
+}
+
+/** A number a line item must carry, or the failure that names the hole. */
+function requiredNumber(value: number | null | undefined, where: string, field: string): number {
+  if (typeof value !== 'number' || !Number.isFinite(value)) throw new LegacyIncompleteRowError(where, field);
+  return value;
 }
 
 /**
@@ -289,8 +303,18 @@ export function normalizeLegacyOrder(order: LegacyOrderRow): LegacyOrder {
     throw new LegacyIncompleteRowError(`Order ${String(order.orderId)}`, 'line items');
   }
   const orderId = String(order.orderId);
+  const where = `Order ${orderId}`;
   return {
+    ...identityFieldsOf(order),
     orderId,
+    totalCents: centsOf(order.totalAmount, where, 'totalAmount'),
+    lineItems: order.lineItems.map((item, index) => lineItemOf(item, orderId, index)),
+  };
+}
+
+/** The who-and-when fields of an Order, kept whole for the reports that print them. */
+function identityFieldsOf(order: LegacyOrderRow): Omit<LegacyOrder, 'orderId' | 'totalCents' | 'lineItems'> {
+  return {
     profileId: String(order.profileId),
     campaignId: String(order.campaignId),
     customerName: String(order.customerName),
@@ -300,8 +324,6 @@ export function normalizeLegacyOrder(order: LegacyOrderRow): LegacyOrder {
     paymentMethod: String(order.paymentMethod),
     notes: order.notes ?? null,
     status: order.status ?? null,
-    totalCents: centsOf(order.totalAmount, `Order ${orderId}`, 'totalAmount'),
-    lineItems: order.lineItems.map((item, index) => lineItemOf(item, orderId, index)),
   };
 }
 
@@ -368,7 +390,7 @@ export interface LegacyOrderDataset {
  * loader's identity check already refuses) would count its orders twice here.
  */
 export async function loadLegacyOrders(
-  campaigns: readonly LegacyCampaignRow[],
+  campaigns: readonly { campaignId: string; profileId: string }[],
   orderFetcher: (campaignId: string) => ReportPageFetcher<LegacyOrderRow>,
   options: LegacyLoadOptions = {},
 ): Promise<LegacyOrderDataset> {

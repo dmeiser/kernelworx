@@ -148,13 +148,13 @@ describe('the Seller Report', () => {
     ]);
     const sellerTable = legacySellerReportTable(summary);
     expect(sellerTable.header[0]).toBe('Scout Name');
-    expect(sellerTable.rows[0]?.[0]).toBe("'=SUM(1,2)");
+    expect(sellerTable.rows[0][0]).toBe("'=SUM(1,2)");
     const orderTable = legacyOrderDetailsTable(summary, { emptyCell: '' });
     expect(orderTable.header).toEqual(['Scout', 'Customer', "'@cmd|'C\\WINDOWS\\system32\\calc.exe'!A0", 'Total']);
-    expect(orderTable.rows[0]?.[0]).toBe("'=SUM(1,2)");
-    expect(orderTable.rows[0]?.[1]).toBe("'-4+3");
+    expect(orderTable.rows[0][0]).toBe("'=SUM(1,2)");
+    expect(orderTable.rows[0][1]).toBe("'-4+3");
     const [sheet] = await workbookRows(orderTable);
-    expect(sheet?.rows[1]?.[0]).toBe("'=SUM(1,2)");
+    expect(sheet.rows[1][0]).toBe("'=SUM(1,2)");
   });
 
   it('orders several sellers by sales, the same rows the workbook writes', () => {
@@ -185,7 +185,7 @@ describe('the Order Details', () => {
       ['Beth Reader', 'Pia Shaw', '', '', 3, '', 36],
       ['Cai Writer', 'Rae Cole', 1, '', '', '', 18],
       ['Dana Owned', 'Tom Reed', '', '', 1, '', 12],
-      ['Erin Inactive', 'Uma Vill', '', '', '', 1, 5],
+      ['Erin Inactive', 'Uma Vale', '', '', '', 1, 5],
     ]);
     expect(table.totalsRow).toEqual(['Total', '', 1, 1, 6, 3, 137]);
   });

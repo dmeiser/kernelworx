@@ -149,16 +149,7 @@ export function sellerProductTotals(
   seller: LegacySellerSummary,
   productNames: readonly string[],
 ): { totals: Record<string, number>; totalItems: number } {
-  const totals: Record<string, number> = {};
-  for (const name of productNames) totals[name] = 0;
-  let totalItems = 0;
-  for (const order of seller.orders) {
-    for (const line of order.lineItems) {
-      totals[line.productName] = (totals[line.productName] ?? 0) + line.quantity;
-      totalItems += line.quantity;
-    }
-  }
-  return { totals, totalItems };
+  return productTotalsOfOrders(seller.orders, productNames);
 }
 
 /** The report-wide per-product quantities, the totals row of the Seller Report. */
@@ -166,15 +157,21 @@ export function grandProductTotals(
   summary: LegacyUnitSummary,
   productNames: readonly string[],
 ): { totals: Record<string, number>; totalItems: number } {
+  return productTotalsOfOrders(summary.sellers.flatMap((seller) => seller.orders), productNames);
+}
+
+/** Per-product quantities over a set of orders, with a zero for every listed product. */
+function productTotalsOfOrders(
+  orders: readonly LegacyOrder[],
+  productNames: readonly string[],
+): { totals: Record<string, number>; totalItems: number } {
   const totals: Record<string, number> = {};
   for (const name of productNames) totals[name] = 0;
   let totalItems = 0;
-  for (const seller of summary.sellers) {
-    for (const order of seller.orders) {
-      for (const line of order.lineItems) {
-        totals[line.productName] = (totals[line.productName] ?? 0) + line.quantity;
-        totalItems += line.quantity;
-      }
+  for (const order of orders) {
+    for (const line of order.lineItems) {
+      totals[line.productName] = (totals[line.productName] ?? 0) + line.quantity;
+      totalItems += line.quantity;
     }
   }
   return { totals, totalItems };

@@ -33,6 +33,7 @@ import {
   legacyAnswer,
   legacyCampaignsByProfile,
   legacyCrossTenantCampaign,
+  legacyOtherCatalogCampaign,
   legacyOrdersByCampaign,
   legacyProfileRows,
   legacyScope,
@@ -58,6 +59,11 @@ describe('the unit/campaign key that decides scope', () => {
     expect(unitCampaignKeyOf(legacyScope)).toBe('Pack#42#Springfield#IL#Popcorn Sale#2025');
   });
 
+  it('leaves the season open when no year is set yet, as the write path does', () => {
+    const noYear = { ...legacyScope, campaignYear: undefined };
+    expect(unitCampaignKeyOf(noYear as never)).toBe('Pack#42#Springfield#IL#Popcorn Sale#');
+  });
+
   it('a campaign with no unit fields has no key, so it is in no unit report', () => {
     const noUnit = legacyCampaignsByProfile['PROFILE#ada'].find((row) => row.campaignId === 'CAMPAIGN#ada-nounit');
     expect(unitCampaignKeyOf(noUnit ?? ({} as LegacyCampaignRow))).toBeNull();
@@ -75,6 +81,10 @@ describe('the unit/campaign key that decides scope', () => {
       'CAMPAIGN#erin-fall',
     ]);
     expect(campaignMatchesScope(legacyCrossTenantCampaign, legacyScope)).toBe(false);
+    // Same unit key, different catalog: the resolver's `catalogId` filter is what
+    // keeps one tenant's sales out of another tenant's report.
+    expect(unitCampaignKeyOf(legacyOtherCatalogCampaign)).toBe(unitCampaignKeyOf(legacyScope));
+    expect(campaignMatchesScope(legacyOtherCatalogCampaign, legacyScope)).toBe(false);
   });
 
   it('an inactive campaign of the unit stays in scope, as the index read keeps it', () => {
@@ -146,7 +156,7 @@ describe('loading every Campaign page of every readable scout', () => {
       sink.push(profileId);
       return fixtureCampaignFetcher(profileId);
     };
-    const beforeDataset = await loadLegacyCampaigns(before, capture(askedBefore), legacyScope);
+    await loadLegacyCampaigns(before, capture(askedBefore), legacyScope);
     const afterDataset = await loadLegacyCampaigns(afterRevocation, capture(askedAfter), legacyScope);
     expect(askedBefore).toContain('PROFILE#erin');
     expect(askedAfter).not.toContain('PROFILE#erin');

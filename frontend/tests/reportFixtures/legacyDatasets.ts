@@ -98,7 +98,7 @@ export const legacyShareRows: LegacyScoutRecord[] = [
 /** Builds a campaign row of the fixture unit. */
 function campaign(
   campaignId: string,
-  overrides: Partial<LegacyCampaignRow> = {},
+  overrides: Partial<LegacyCampaignRow> & { profileId: string },
 ): LegacyCampaignRow {
   return {
     campaignId,
@@ -169,6 +169,18 @@ export const legacyCrossTenantCampaign: LegacyCampaignRow = campaign('CAMPAIGN#o
   catalogId: 'CATALOG#other-tenant',
 });
 
+/**
+ * A campaign of the same unit and season on a different catalog. The unit key
+ * matches; the catalog does not, which is the resolver's `catalogId` filter and
+ * the reason two packs sharing a number, city, and season cannot report each
+ * other's sales.
+ */
+export const legacyOtherCatalogCampaign: LegacyCampaignRow = campaign('CAMPAIGN#other-catalog', {
+  campaignId: 'CAMPAIGN#other-catalog',
+  profileId: 'PROFILE#ada',
+  catalogId: 'CATALOG#other-tenant',
+});
+
 /** Builds an order line of the fixture catalog. */
 function line(productName: string, quantity: number, pricePerUnit: number) {
   return {
@@ -216,7 +228,7 @@ export const legacyOrdersByCampaign: Record<string, LegacyOrderRow[][]> = {
   'CAMPAIGN#beth-fall': [[order('ORDER#beth-1', 'PROFILE#beth', 'CAMPAIGN#beth-fall', 'Pia Shaw', [line('Kettle Corn', 3, 12.0)])]],
   'CAMPAIGN#cai-fall': [[order('ORDER#cai-1', 'PROFILE#cai', 'CAMPAIGN#cai-fall', 'Rae Cole', [line('Café Caramel', 1, 18.0)])]],
   'CAMPAIGN#dana-fall': [[order('ORDER#dana-1', 'PROFILE#dana', 'CAMPAIGN#dana-fall', 'Tom Reed', [line('Kettle Corn', 1, 12.0)])]],
-  'CAMPAIGN#erin-fall': [[order('ORDER#erin-1', 'PROFILE#erin', 'CAMPAIGN#erin-fall', 'Uma Vill', [line('Sampler Mix', 1, 5.0)])]],
+  'CAMPAIGN#erin-fall': [[order('ORDER#erin-1', 'PROFILE#erin', 'CAMPAIGN#erin-fall', 'Uma Vale', [line('Sampler Mix', 1, 5.0)])]],
   'CAMPAIGN#erin-troop-fall': [],
   'CAMPAIGN#ada-nounit': [],
 };
@@ -352,7 +364,7 @@ export const legacyAnswer: LegacyAnswer = {
       orders: [
         {
           orderId: 'ORDER#erin-1',
-          customerName: 'Uma Vill',
+          customerName: 'Uma Vale',
           orderDate: '2025-09-04T10:00:00Z',
           totalAmount: 5.0,
           lineItems: [

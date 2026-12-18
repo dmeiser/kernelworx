@@ -24,9 +24,9 @@ import {
   type LegacyAssemblyInput,
   type LegacyUnitSummary,
 } from './legacyUnitSummary';
-import { campaignMatchesScope, loadLegacyOrders, normalizeLegacyOrder, type LegacyOrderRow } from './legacyReportLoader';
+import { campaignMatchesScope, loadLegacyOrders, normalizeLegacyOrder, type LegacyOrder } from './legacyReportLoader';
 import { foldLegacyScouts, type LegacyScout } from './legacyScoutDiscovery';
-import { pagesOf, scriptedPages } from '../../tests/reportFixtures/legacyPages';
+import { scriptedPages } from '../../tests/reportFixtures/legacyPages';
 import {
   legacyAnswer,
   legacyCampaignsByProfile,
@@ -124,7 +124,7 @@ describe('the empty states', () => {
   });
 
   it('a scout with a scoped campaign and no orders is not a seller row', () => {
-    const noOrders: LegacyOrderRow[] = [];
+    const noOrders: LegacyOrder[] = [];
     const empty = assembleLegacyUnitSummary({
       scope: legacyScope,
       scouts,
@@ -183,6 +183,15 @@ describe('the summary figures the page prints', () => {
     expect(sellerItemCount(ada)).toBe(5);
     expect(sellerProductTotals(ada, legacyProductNames(summary))).toEqual({
       totals: { 'Café Caramel': 0, Caramel: 1, 'Kettle Corn': 2, 'Sampler Mix': 2 },
+      totalItems: 5,
+    });
+  });
+
+  it('totals a narrower column list, counting what it leaves out into the row', async () => {
+    const summary = await assembleFixture();
+    const ada = summary.sellers[0];
+    expect(sellerProductTotals(ada, ['Kettle Corn'])).toEqual({
+      totals: { 'Kettle Corn': 2, Caramel: 1, 'Sampler Mix': 2 },
       totalItems: 5,
     });
   });

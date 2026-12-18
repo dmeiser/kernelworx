@@ -33,6 +33,7 @@
 import type { ApolloClient } from '@apollo/client';
 import { LIST_MY_PROFILES, LIST_MY_SHARES } from './graphql';
 import { legacyConnectionFetcher } from './legacyConnection';
+import { hasValue } from './legacyReportLoader';
 import { loadReportDataset, type ReportPageFetcher, type ReportProgress } from './reportLoader';
 
 /** What a caller may do with a profile; WRITE implies READ, as the server's share check reads it. */
@@ -123,8 +124,8 @@ function unitValueOf(
   field: 'unitType' | 'unitNumber',
 ): string | number | null {
   for (const record of records) {
-    const value = field === 'unitType' ? record.unitType : record.unitNumber;
-    if (value !== null && value !== undefined && value !== '') return value;
+    const value = field === 'unitType' ? (record.unitType ?? null) : (record.unitNumber ?? null);
+    if (hasValue(value)) return value;
   }
   return null;
 }
