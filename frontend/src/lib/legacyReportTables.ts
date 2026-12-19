@@ -36,6 +36,11 @@
 import { sanitizeReportValue } from './reportExport';
 import { keyedTotals } from './legacyReportLoader';
 import {
+  LEGACY_ORDER_DETAILS_MANIFEST,
+  LEGACY_SELLER_REPORT_MANIFEST,
+  legacySummaryFileName,
+} from './legacyParityManifest';
+import {
   grandProductTotals,
   legacyDollars,
   legacyProductNames,
@@ -79,15 +84,15 @@ export interface LegacyRenderedTable {
 }
 
 /** The Order Details columns that come before the product columns. */
-const ORDER_DETAILS_LEADING = ['Scout', 'Customer'];
+const ORDER_DETAILS_LEADING = LEGACY_ORDER_DETAILS_MANIFEST.leadingColumns;
 
 /** The sheet name of each legacy report, as the files have always been named. */
-export const LEGACY_SELLER_SHEET = 'Seller Report';
-export const LEGACY_ORDER_SHEET = 'Order Details';
+export const LEGACY_SELLER_SHEET: string = LEGACY_SELLER_REPORT_MANIFEST.sheetName;
+export const LEGACY_ORDER_SHEET: string = LEGACY_ORDER_DETAILS_MANIFEST.sheetName;
 
 /** The download name, built from the report's own scope exactly as the page built it. */
 export function legacyReportFileName(summary: LegacyUnitSummary, suffix: string): string {
-  return `${summary.unitType}_${summary.unitNumber}_${summary.campaignName}_${summary.campaignYear}_${suffix}.xlsx`;
+  return legacySummaryFileName(summary, suffix);
 }
 
 /** A quantity nobody sold, as each surface writes it. */
@@ -146,13 +151,13 @@ function cellForSurface(cell: LegacyCell, surface: LegacyReportSurface, isQuanti
  */
 export function legacySellerReportTable(summary: LegacyUnitSummary): LegacyReportTable {
   const productNames = legacyProductNames(summary);
-  const labels = (first: string): LegacyCell[] => [first, ...productNames, 'Total Items', 'Total Sales'];
+  const labels = (first: string): LegacyCell[] => [first, ...productNames, ...LEGACY_SELLER_REPORT_MANIFEST.trailingColumns];
   const rows = summary.sellers.map((seller) => sellerReportRow(seller, productNames));
   return {
     sheetName: LEGACY_SELLER_SHEET,
-    fileName: legacyReportFileName(summary, 'Seller_Report'),
-    workbookHeader: labels('Scout Name'),
-    screenHeader: labels('Scout'),
+    fileName: legacyReportFileName(summary, LEGACY_SELLER_REPORT_MANIFEST.fileSuffix),
+    workbookHeader: labels(LEGACY_SELLER_REPORT_MANIFEST.workbookFirstColumn),
+    screenHeader: labels(LEGACY_SELLER_REPORT_MANIFEST.screenFirstColumn),
     rows,
     totalsRow: sellerTotalsRow(summary, productNames),
     // Both shipped renderings print an unsold product as 0 here; there is no
@@ -262,10 +267,10 @@ export function legacyOrderDetailsTable(summary: LegacyUnitSummary, filter: Lega
   // One label list for both surfaces: the file and the page name these columns the
   // same way, and the quantity columns are derived from the same counts, so a
   // column added here cannot quietly move the zeros onto the wrong cells.
-  const labels: LegacyCell[] = [...ORDER_DETAILS_LEADING, ...productNames, 'Total'];
+  const labels: LegacyCell[] = [...ORDER_DETAILS_LEADING, ...productNames, ...LEGACY_ORDER_DETAILS_MANIFEST.trailingColumns];
   return {
     sheetName: LEGACY_ORDER_SHEET,
-    fileName: legacyReportFileName(summary, 'Order_Details'),
+    fileName: legacyReportFileName(summary, LEGACY_ORDER_DETAILS_MANIFEST.fileSuffix),
     workbookHeader: labels,
     screenHeader: labels,
     rows: rows.map((row) => orderDetailsRow(row, productNames)),

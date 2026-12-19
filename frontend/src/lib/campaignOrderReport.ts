@@ -33,24 +33,25 @@
  */
 
 import { formatCurrency, formatPhoneNumber } from './api-utils';
+import { LEGACY_CAMPAIGN_EXPORT_MANIFEST } from './legacyParityManifest';
 import { downloadBlob, sanitizeReportValue } from './reportExport';
 import { keyedTotals, type LegacyAddress, type LegacyOrder } from './legacyReportLoader';
 import { legacyDollars } from './legacyUnitSummary';
 
 /** The sheet name the campaign workbook has always had. */
-export const CAMPAIGN_ORDER_SHEET = 'Orders';
+export const CAMPAIGN_ORDER_SHEET: string = LEGACY_CAMPAIGN_EXPORT_MANIFEST.sheetName;
 
 /** The column labels before the product columns, as both surfaces print them. */
-export const CAMPAIGN_ORDER_LEADING = ['Name', 'Phone', 'Address'];
+export const CAMPAIGN_ORDER_LEADING: readonly string[] = LEGACY_CAMPAIGN_EXPORT_MANIFEST.leadingColumns;
 
 /** The campaign order labels for one surface's column list. */
 function campaignOrderLabels(productNames: readonly string[]): string[] {
-  return [...CAMPAIGN_ORDER_LEADING, ...productNames, 'Total'];
+  return [...CAMPAIGN_ORDER_LEADING, ...productNames, ...LEGACY_CAMPAIGN_EXPORT_MANIFEST.trailingColumns];
 }
 
 /** The download name, from the campaign id as the URL carried it. */
 export function campaignOrderFileName(campaignId: string, extension: 'csv' | 'xlsx'): string {
-  return `campaign-${campaignId}.${extension}`;
+  return `${LEGACY_CAMPAIGN_EXPORT_MANIFEST.filePrefix}${campaignId}.${extension}`;
 }
 
 /**
