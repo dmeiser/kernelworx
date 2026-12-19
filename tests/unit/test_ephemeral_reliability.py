@@ -832,6 +832,161 @@ class TestImportEphemeralResources:
         assert "module.dynamodb.aws_dynamodb_table.catalogs" in calls
         assert "module.iam.aws_iam_role.lambda_post_auth_execution" in calls
 
+    def test_appsync_list_functions_follows_next_token(
+        self,
+        repo_root: Path,
+        tmp_env: Path,
+    ) -> None:
+        """AWS AppSync list-functions pages at 25 items by default; recovery must
+        follow nextToken so functions past page 1 are imported, not recreated."""
+        aws_calls = tmp_env / "aws_calls.txt"
+        tofu_calls = tmp_env / "tofu_calls.txt"
+        write_mock(
+            tmp_env,
+            "aws",
+            f"""
+            #!/bin/bash
+            echo "$@" >> "{aws_calls}"
+            case "$1 $2" in
+              "appsync list-data-sources")
+                echo '{{"dataSources": []}}'
+                ;;
+              "appsync list-functions")
+                case " $* " in
+                  *" --next-token fn-page-2 "*)
+                    echo '{{"functions": [{{"name": "CreateOrderFn_pr_999", "functionId": "fn_page2"}}]}}'
+                    ;;
+                  *" --next-token "*)
+                    echo "unexpected nextToken" >&2
+                    exit 1
+                    ;;
+                  *)
+                    echo '{{"functions": [{{"name": "LookupOrderFn_pr_999", "functionId": "fn_page1"}}], "nextToken": "fn-page-2"}}'
+                    ;;
+                esac
+                ;;
+              "appsync list-resolvers")
+                echo '{{"resolvers": []}}'
+                ;;
+            esac
+            exit 0
+            """,
+        )
+        write_mock(
+            tmp_env,
+            "tofu",
+            f"""
+            #!/bin/bash
+            echo "$@" >> "{tofu_calls}"
+            exit 0
+            """,
+        )
+
+        script = """
+            set -e
+            export STATE_BUCKET="test-bucket"
+            export STATE_REGION="us-east-1"
+            export TF_VAR_encryption_passphrase="not-used"
+            source scripts/ephemeral-recover-common.sh
+            import_ephemeral_appsync_resources pr-999 api-paged
+        """
+        result = run_bash(repo_root, script)
+        assert result.returncode == 0, result.stderr
+
+        aws_lines = aws_calls.read_text().splitlines()
+        fn_lines = [line for line in aws_lines if line.startswith("appsync list-functions")]
+        assert len(fn_lines) == 2, f"expected 2 list-functions calls (page 1 and page 2), got: {fn_lines}"
+        assert "--next-token" not in fn_lines[0]
+        assert "--next-token fn-page-2" in fn_lines[1]
+
+        imports = tofu_calls.read_text().splitlines()
+        assert any("module.appsync.aws_appsync_function.lookup_order api-paged-fn_page1" in line for line in imports)
+        assert any(
+            "module.appsync.aws_appsync_function.create_order api-paged-fn_page2" in line for line in imports
+        ), "function on page 2 must be imported"
+
+    def test_appsync_list_resolvers_follows_next_token(
+        self,
+        repo_root: Path,
+        tmp_env: Path,
+    ) -> None:
+        """AWS AppSync list-resolvers is paginated per type; recovery must follow
+        nextToken so resolvers past page 1 are imported, not recreated."""
+        aws_calls = tmp_env / "aws_calls.txt"
+        tofu_calls = tmp_env / "tofu_calls.txt"
+        write_mock(
+            tmp_env,
+            "aws",
+            f"""
+            #!/bin/bash
+            echo "$@" >> "{aws_calls}"
+            case "$1 $2" in
+              "appsync list-data-sources")
+                echo '{{"dataSources": []}}'
+                ;;
+              "appsync list-functions")
+                echo '{{"functions": []}}'
+                ;;
+              "appsync list-resolvers")
+                case " $* " in
+                  *" --type-name Query "*)
+                    case " $* " in
+                      *" --next-token res-page-2 "*)
+                        echo '{{"resolvers": [{{"typeName": "Query", "fieldName": "getProfile"}}]}}'
+                        ;;
+                      *" --next-token "*)
+                        echo "unexpected nextToken" >&2
+                        exit 1
+                        ;;
+                      *)
+                        echo '{{"resolvers": [{{"typeName": "Query", "fieldName": "getMyAccount"}}], "nextToken": "res-page-2"}}'
+                        ;;
+                    esac
+                    ;;
+                  *)
+                    echo '{{"resolvers": []}}'
+                    ;;
+                esac
+                ;;
+            esac
+            exit 0
+            """,
+        )
+        write_mock(
+            tmp_env,
+            "tofu",
+            f"""
+            #!/bin/bash
+            echo "$@" >> "{tofu_calls}"
+            exit 0
+            """,
+        )
+
+        script = """
+            set -e
+            export STATE_BUCKET="test-bucket"
+            export STATE_REGION="us-east-1"
+            export TF_VAR_encryption_passphrase="not-used"
+            source scripts/ephemeral-recover-common.sh
+            import_ephemeral_appsync_resources pr-999 api-paged
+        """
+        result = run_bash(repo_root, script)
+        assert result.returncode == 0, result.stderr
+
+        aws_lines = aws_calls.read_text().splitlines()
+        query_lines = [
+            line for line in aws_lines if line.startswith("appsync list-resolvers") and "--type-name Query" in line
+        ]
+        assert len(query_lines) == 2, f"expected 2 list-resolvers calls for Query, got: {query_lines}"
+        assert "--next-token" not in query_lines[0]
+        assert "--next-token res-page-2" in query_lines[1]
+
+        imports = tofu_calls.read_text().splitlines()
+        assert any("module.appsync.aws_appsync_resolver.get_my_account api-paged-Query-getMyAccount" in line for line in imports)
+        assert any(
+            "module.appsync.aws_appsync_resolver.get_profile api-paged-Query-getProfile" in line for line in imports
+        ), "resolver on page 2 must be imported"
+
 
 class TestEmptyEphemeralS3Buckets:
     def test_empty_s3_buckets_deletes_versions_and_markers(
