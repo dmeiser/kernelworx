@@ -7771,14 +7771,15 @@ def _limits_probes(
             len(obligations_now),
         )
 
-    def money_refused(body: dict[str, Any]) -> bool:
+    def money_refused(body: dict[str, Any], field: str) -> bool:
         messages = " ".join(str(err.get("message") or "") for err in (body.get("errors") or []))
-        return not _won(body) and "100000000" in messages
+        return not _won(body) and field in messages and "100000000" in messages
 
     money_scenario = (
         "the money ceiling is taken AT the boundary with the widest legal batches: "
-        "an exact 100,000,000-cent line and total (immediate-only and mixed immediate+We Owe) accepted, "
-        "one item past refused fail-before-write"
+        "an exact 100,000,000-cent single line (immediate-only) and a two-line mixed "
+        "immediate+We Owe total accepted; one item past refused on subtotalCents (single line) "
+        "and totalCents (two lines) fail-before-write"
     )
     sold_before_boundary = sold_at()
     at_line = boundary_sale("at-line", [(100000, 0)])
@@ -7802,27 +7803,29 @@ def _limits_probes(
         "one item past the boundary, still inside the board's allocation (stock-eligible), refused on the MONEY rule; sales, stock, obligations and the event version unmoved (no marker of a committed write)",
         "refused with the 100000000-ceiling message; witness unmoved",
         f"codes={','.join(_codes(past_line)) or 'W'}; witness {witness_before}->{witness_after}",
-        money_refused(past_line) and witness_before == witness_after,
+        money_refused(past_line, "subtotalCents") and witness_before == witness_after,
     )
-    at_mixed = boundary_sale("at-mixed", [(60000, 40000)])
+    # Two lines, each well inside the per-line subtotalCents cap: the aggregate totalCents guard
+    # is the only money rule that can refuse the one-item-past twin below (review round 2).
+    at_mixed = boundary_sale("at-mixed", [(60000, 0), (0, 40000)])
     at_mixed_sale = ((_winner_data(at_mixed).get("createShowAndSellSale") or {}).get("sale")) or {}
     verdict(
         money_scenario,
-        "the largest legal mixed batch: 60,000 immediate + 40,000 owed = exactly 100,000,000 cents accepted",
+        "the largest legal mixed batch as TWO lines: 60,000 immediate + 40,000 owed = exactly 100,000,000 cents accepted (each line 60,000,000 / 40,000,000 cents, inside the per-line subtotal cap)",
         "accepted",
         f"codes={','.join(_codes(at_mixed)) or 'W'}; soldQty={sold_at()}",
         _won(at_mixed),
         json.dumps(_winner_data(at_mixed).get("createShowAndSellSale", {}).get("sale", {}).get("lineItems", []))[:180],
     )
     witness_before2 = boundary_witness()
-    past_mixed = boundary_sale("past-mixed", [(60000, 40001)])
+    past_mixed = boundary_sale("past-mixed", [(60000, 0), (0, 40001)])
     witness_after2 = boundary_witness()
     verdict(
         money_scenario,
-        "one owed item past the widest mixed batch refused on the MONEY rule; sales, stock, obligations and the event version unmoved",
-        "refused with the 100000000-ceiling message; witness unmoved",
+        "one owed item past on a TWO-line mixed sale (both lines individually inside the subtotal cap) refused on totalCents; sales, stock, obligations and the event version unmoved",
+        "refused on totalCents with the 100000000-ceiling message; witness unmoved",
         f"codes={','.join(_codes(past_mixed)) or 'W'}; witness {witness_before2}->{witness_after2}",
-        money_refused(past_mixed) and witness_before2 == witness_after2,
+        money_refused(past_mixed, "totalCents") and witness_before2 == witness_after2,
     )
 
     # ---- the same-key follow-ups to a money refusal, WITH their control ------------------------
@@ -8532,6 +8535,30 @@ def _limits_probes(
     ):
         if void_row.get("saleId"):
             void_sale(void_step, void_row)
+    # Review round 2: with the four probe sales VOIDED, the CASH fixture leaves a 999,900-cent
+    # pool. One more CHECK sale (99,000 x 1,000-cent p_money + 1 x 100-cent p_bnd = 99,000,100
+    # cents) brings the ACTIVE pool to EXACTLY 100,000,000 cents, so approval at the ceiling is
+    # proven alongside the refusal above it. Active sales drop to 2, keeping the board at 84 of
+    # the 90 finalization actions.
+    exact_pool_sale = api.gql(
+        alex,
+        RACE_DOCUMENTS["createShowAndSellSale"],
+        {
+            "input": _sale_input(
+                event_f,
+                [(p_money, 99000, 0), (p_bnd, 1, 0)],
+                "CHECK",
+                key_of("createShowAndSellSale", "limits-sale-pool-exact"),
+            )
+        },
+    )["createShowAndSellSale"]["sale"]
+    verdict(
+        "every accepted maximal fixture finalizes (returns/work/credit complete)",
+        "a board whose server-computed ACTIVE pool is exactly 100,000,000 cents approves and credits the worked Scout at that exact ceiling",
+        "ACCEPTED; pool == 100000000",
+        f"saleId={exact_pool_sale['saleId']} saleTotalCents={exact_pool_sale['totalCents']}",
+        int(exact_pool_sale["totalCents"]) == 99000100,
+    )
     view_f = api.gql(alex, stage3.STAGE_THREE_DOCUMENTS["showAndSell"], {"showAndSellId": event_f})["showAndSell"]
     returns_f = [
         {
@@ -8581,11 +8608,12 @@ def _limits_probes(
         "every accepted maximal fixture finalizes (returns/work/credit complete)",
         "finalization answers every product's returns, exact cent credit for the worked Scout",
         "FINALIZED; exactly one credit at the whole live sale pool",
-        f"status=FINALIZED; one credit to the worked Scout at the whole live sale pool {total_cents} (the CASH fixture {computed}; every probe CHECK sale - boundary shapes, the changed-content used-key sale, the fresh-key control - stands VOIDED by captured saleId, the shipped path keeping the server-computed pool inside the money bound the approval reads; cash reconciliation counts only the {cash_cents} CASH-cent pool)",
+        f"status=FINALIZED; one credit to the worked Scout at the whole live sale pool {total_cents} (exactly the 100,000,000-cent MAX_MONEY_CENTS ceiling: the CASH fixture {computed} plus the CHECK pool-exact sale 99,000,100; every probe CHECK sale - boundary shapes, the changed-content used-key sale, the fresh-key control - stands VOIDED by captured saleId; cash reconciliation counts only the {cash_cents} CASH-cent pool)",
         str(finalized["event"]["status"]) == "FINALIZED"
+        and total_cents == 100000000
         and len(credit_rows) == 1
         and str(credit_rows[0]["profileId"]) == blake_profile
-        and int(credit_rows[0]["amountCents"]) == total_cents,
+        and int(credit_rows[0]["amountCents"]) == 100000000,
         f"warnings={json.dumps(finalized.get('warnings'))[:120]}",
         row_id="w190-maximal-credit",
     )

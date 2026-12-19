@@ -279,10 +279,11 @@ LEDGER: list[dict[str, str]] = [
         "classification": "explicit requirements decision",
         "why": "the cent ceilings are pinned input validation (MAX_MONEY_CENTS, the SDL's money contract); "
         "the largest-computed fixture sits under them (617,000 + 382,900 = 999,900 cents). Limits-lane rows "
-        "take both the immediate-only and mixed immediate+We Owe shapes AT the exact 100,000,000-cent bound "
-        "(100,000 x $10.00) and refuse a stock-eligible 100,001,000-cent sale pre-write with stock, sales, "
-        "obligations and the event version read back unmoved; the widest 16-product sale shapes compute to "
-        "500,000 cents each and stand ACTIVE into a $10,000 (1,000,000-cent) pool approval.",
+        "take both the single-line immediate-only shape and the TWO-line mixed immediate+We Owe shape "
+        "(60,000,000 + 40,000,000 cents) AT the exact 100,000,000-cent bound, and refuse one item past "
+        "on subtotalCents (single line) and on totalCents (two lines each inside the per-line cap) pre-write "
+        "with stock, sales, obligations and the event version read back unmoved; the widest 16-product sale "
+        "shapes compute to 500,000 cents each and stand ACTIVE into a $10,000 (1,000,000-cent) pool approval.",
     },
     {
         "observed": "finalizeShowAndSell refuses a board whose ACTIVE sale pool exceeds 100,000,000 cents "
@@ -294,7 +295,8 @@ LEDGER: list[dict[str, str]] = [
         "to inventory_models.normalize_quantity and capped aggregate money at MAX_QUANTITY (1,000,000 cents). "
         "Money normalization now enforces MAX_MONEY_CENTS (100,000,000 cents) directly. The limits lane "
         "asserts the server-computed pool refusal at 400,997,900 cents pre-write with the event status and "
-        "version unmoved, and the product's own voidShowAndSellSale restores a finalizable 999,900-cent pool.",
+        "version unmoved, voids the four probe sales, adds one 99,000,100-cent CHECK sale so approval and "
+        "credit are proven at exactly 100,000,000 cents, and leaves the width board approving at $10,000.",
     },
     {
         "observed": "the over-allocation CONFLICT reads '1 Kernels are committed to overlapping events at "
