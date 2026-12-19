@@ -198,14 +198,17 @@ function useStockWrites(unitCampaignId: string, refresh: () => unknown, refreshT
   const [adjustOnOrder] = useMutation(ADJUST_COUNCIL_ON_ORDER);
   // One key per write intent, derived from the body: the same body pressed twice
   // is one write, and a body the admin changed is a different one.
-  const intent = useRef(createWriteIntent()).current;
+  const intent = useRef(createWriteIntent());
 
   const send = async (mutation: typeof recordReceipt, body: Record<string, unknown>, fallback: string) => {
     try {
-      await mutation({ variables: { input: { ...body, idempotency: { idempotencyKey: intent.keyFor(body) } } } });
+      await mutation({ variables: { input: { ...body, idempotency: { idempotencyKey: intent.current.keyFor(body) } } } });
     } catch (failure) {
       throw new Error(describeInventoryFailure(failure, fallback), { cause: failure });
     }
+    // The intent is spent: a later, deliberately identical write is a new write.
+    // A refusal keeps it armed so confirming again replays the original key.
+    intent.current.reset();
     // The movement row the write just appended belongs to the trail, not the board, so
     // the trail is told to re-read rather than left answering its mount-time answer.
     // A refusal reaches neither: it wrote nothing.

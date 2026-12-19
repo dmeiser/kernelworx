@@ -233,9 +233,16 @@ export async function refreshQuery(refresh: () => unknown): Promise<void> {
  * fingerprint on a write that was never attempted.
  *
  * The key is therefore derived from the payload body: identical body, identical key.
+ *
+ * A write that succeeded spends the intent: the same body sent again afterwards is
+ * a new write and must carry a fresh key, while an intent that is still in front of
+ * a failed write stays armed, because the retry reuses it to replay the original
+ * result. `reset` is that spend — a failed submission keeps it as it is.
  */
 export interface WriteIntent {
   keyFor: (body: unknown) => string;
+  /** After a successful write, the cached fingerprint and key are discarded. */
+  reset: () => void;
 }
 
 export const createWriteIntent = (): WriteIntent => {
@@ -247,6 +254,9 @@ export const createWriteIntent = (): WriteIntent => {
         last = { fingerprint, key: newIdempotencyKey() };
       }
       return last.key;
+    },
+    reset: () => {
+      last = null;
     },
   };
 };

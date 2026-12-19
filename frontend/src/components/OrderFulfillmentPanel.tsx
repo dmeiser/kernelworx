@@ -525,7 +525,7 @@ function useFulfillmentWrites(refreshOrders: () => Promise<void>) {
   const [createSale] = useMutation(RECORD_CUSTODY_SALE);
   const [fulfillLine] = useMutation(FULFILL_INDIVIDUAL_ORDER_LINE);
   const [reverseFulfillment] = useMutation(REVERSE_INDIVIDUAL_ORDER_FULFILLMENT);
-  const intent = useRef(createWriteIntent()).current;
+  const intent = useRef(createWriteIntent());
 
   const send = async (mutation: typeof createSale, body: Record<string, unknown>, fallback: string) => {
     try {
@@ -534,8 +534,8 @@ function useFulfillmentWrites(refreshOrders: () => Promise<void>) {
       // moves stock.
       const isSale = body.fulfillmentMode !== undefined;
       const input = isSale
-        ? { ...body, idempotencyKey: intent.keyFor(body) }
-        : { ...body, idempotency: { idempotencyKey: intent.keyFor(body) } };
+        ? { ...body, idempotencyKey: intent.current.keyFor(body) }
+        : { ...body, idempotency: { idempotencyKey: intent.current.keyFor(body) } };
       await mutation({ variables: { input } });
     } catch (failure) {
       // A stale `expectedFulfillmentVersion` is fixed by reading the Order again, so a
@@ -543,6 +543,9 @@ function useFulfillmentWrites(refreshOrders: () => Promise<void>) {
       await refreshQuietly(refreshOrders);
       throw new Error(describeInventoryFailure(failure, fallback), { cause: failure });
     }
+    // The intent is spent: a later, deliberately identical sale or fulfillment is a new write.
+    // A refusal keeps it armed so confirming again replays the original key.
+    intent.current.reset();
     await refreshQuietly(refreshOrders);
   };
 

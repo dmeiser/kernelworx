@@ -113,6 +113,20 @@ describe('naming', () => {
     expect(intent.keyFor({ city: 'Fairfield', version: { expectedVersion: 4 } })).not.toBe(intent.keyFor(first));
   });
 
+  it('spends a write intent on reset so an identical body sent again mints a new key', () => {
+    const intent = createWriteIntent();
+    const body = { unitCampaignId: 'UNITCAMP#pack-3149-fall', productId: 'PROD#caramel', quantity: 14 };
+    const first = intent.keyFor(body);
+
+    expect(intent.keyFor(body)).toBe(first);
+
+    intent.reset();
+
+    const second = intent.keyFor(body);
+    expect(second).not.toBe(first);
+    expect(intent.keyFor(body)).toBe(second);
+  });
+
 
   it('lists the profiles a Scout may join with: owned, plus WRITE shares once', () => {
     const owned = [{ profileId: 'PROFILE#devon' }];

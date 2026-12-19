@@ -340,6 +340,64 @@ describe('ScoutCustodyPanel', () => {
     await waitFor(() => expect(screen.queryByTestId('form-dialog-confirm')).not.toBeInTheDocument());
   });
 
+  it('mints a new idempotency key for a second identical issue and reuses it across a failed retry', async () => {
+    const user = userEvent.setup();
+    const body = (idempotencyKey: string) => ({
+      unitCampaignId: UC,
+      campaignId: CAMP,
+      profileId: AVERY,
+      productId: CARAMEL,
+      quantity: 4,
+      idempotency: { idempotencyKey },
+    });
+    const issued = (version: number, held: number) => ({
+      data: {
+        issueStockToScout: {
+          __typename: 'IssueStockToScoutPayload',
+          inventoryPosition: positionFixture({ withScoutQty: held, unassignedKernelQty: 14 - held }),
+          custodyBalance: custodyLine({ withScoutQty: held, version }),
+        },
+      },
+    });
+    renderPanel([
+      ...reads({ balances: [], total: 0 }),
+      { request: { query: ISSUE_STOCK_TO_SCOUT, variables: { input: body('test-idem-1') } }, result: issued(1, 4) },
+      balancesQuery([custodyLine({ withScoutQty: 4, version: 1 })], 4),
+      positionsQuery([positionFixture({ withScoutQty: 4, unassignedKernelQty: 10 })]),
+      // A second identical issue after the first landed is a new write (`test-idem-2`).
+      {
+        request: { query: ISSUE_STOCK_TO_SCOUT, variables: { input: body('test-idem-2') } },
+        error: new GraphQLError('Network error on issue.'),
+      },
+      balancesQuery([custodyLine({ withScoutQty: 4, version: 1 })], 4),
+      positionsQuery([positionFixture({ withScoutQty: 4, unassignedKernelQty: 10 })]),
+      // Retrying the failed submission keeps `test-idem-2`, not the spent `test-idem-1`.
+      { request: { query: ISSUE_STOCK_TO_SCOUT, variables: { input: body('test-idem-2') } }, result: issued(2, 8) },
+      balancesQuery([custodyLine({ withScoutQty: 8, version: 2 })], 8),
+      positionsQuery([positionFixture({ withScoutQty: 8, unassignedKernelQty: 6 })]),
+    ]);
+
+    await openIssue(user);
+    await chooseOption('custody-scout', SCOUT_AVERY, user);
+    await chooseOption('custody-product', 'Caramel Corn', user);
+    await typeInto('custody-quantity', '4', user);
+    await user.click(screen.getByTestId('form-dialog-confirm'));
+    await waitFor(() => expect(screen.queryByTestId('form-dialog-confirm')).not.toBeInTheDocument());
+    expect(await screen.findByTestId('custody-total')).toHaveTextContent('4 Kernels are held by 1 Scout in this campaign.');
+
+    await openIssue(user);
+    await chooseOption('custody-scout', SCOUT_AVERY, user);
+    await chooseOption('custody-product', 'Caramel Corn', user);
+    await typeInto('custody-quantity', '4', user);
+    await user.click(screen.getByTestId('form-dialog-confirm'));
+    expect(await screen.findByText(/could not be issued|Network error on issue/)).toBeInTheDocument();
+
+    await user.click(screen.getByTestId('form-dialog-confirm'));
+    await waitFor(() => expect(screen.getByTestId(`custody-line-qty-${AVERY}-${CARAMEL}`)).toHaveTextContent('8'), { timeout: 3000 });
+    await waitFor(() => expect(screen.queryByTestId('form-dialog-confirm')).not.toBeInTheDocument());
+    expect(screen.getByTestId('custody-total')).toHaveTextContent('8 Kernels are held by 1 Scout in this campaign.');
+  });
+
   it("partial-sale: the held figure is the server's own, already fallen by what sold", async () => {
     renderPanel(
       reads({
