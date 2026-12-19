@@ -21,6 +21,7 @@ import {
 } from '../src/lib/graphql';
 import { UNIT_PAGE_SIZE } from '../src/lib/units';
 import { campaignFixture, catalogViewFixture, membershipFixture } from './helpers/unitFixtures';
+import { scrollContainerOf, withViewport } from './helpers/unitUi';
 
 const CAMPAIGN_ID = 'UNITCAMP#pack-3149-fall';
 
@@ -83,6 +84,27 @@ describe('UnitCampaignWorkspacePage', () => {
       'href',
       '/show-sell/units/UNIT#pack-3149/campaigns/UNITCAMP#pack-3149-fall/reports/sellers',
     );
+  });
+
+  it('keeps every section, including Reports, reachable at 390 pixels', async () => {
+    await withViewport(390, async () => {
+      renderWorkspace([campaignMock(), rosterMock([membershipFixture()])]);
+      const user = userEvent.setup();
+
+      const tablist = await screen.findByRole('tablist', { name: 'Campaign sections' });
+      const scroller = scrollContainerOf(tablist);
+      expect(scroller, 'the campaign tab strip does not scroll horizontally, so a phone clips trailing tabs').not.toBeNull();
+      expect(tablist.closest('.MuiTabs-root')).not.toHaveClass('MuiTabs-scrollButtonsHideMobile');
+
+      for (const id of ['tab-roster', 'tab-catalog', 'tab-inventory', 'tab-custody', 'tab-orders', 'tab-reports']) {
+        expect(scroller, `${id} sits outside the scrolling tab strip`).toContainElement(screen.getByTestId(id));
+        expect(screen.getByTestId(id)).toBeVisible();
+      }
+
+      await user.click(screen.getByTestId('tab-reports'));
+      expect(screen.getByTestId('campaign-reports')).toBeInTheDocument();
+      expect(screen.getByTestId('report-link-inventory')).toBeVisible();
+    });
   });
 
   it('shows the campaign, its status, and that its catalog cannot change', async () => {

@@ -97,6 +97,9 @@ const UnitWorkspaceTabs: React.FC<{ tab: WorkspaceTab; onChange: (tab: Workspace
       onChange={(_event, value: WorkspaceTab) => onChange(value)}
       aria-label="Unit sections"
       data-testid="unit-tabs"
+      variant="scrollable"
+      scrollButtons="auto"
+      allowScrollButtonsMobile
     >
       <Tab label="Settings" value="settings" data-testid="tab-settings" />
       <Tab label="Access" value="access" data-testid="tab-access" />
