@@ -96,7 +96,7 @@ describe('UnitCampaignWorkspacePage', () => {
       expect(scroller, 'the campaign tab strip does not scroll horizontally, so a phone clips trailing tabs').not.toBeNull();
       expect(tablist.closest('.MuiTabs-root')).not.toHaveClass('MuiTabs-scrollButtonsHideMobile');
 
-      for (const id of ['tab-roster', 'tab-catalog', 'tab-inventory', 'tab-custody', 'tab-orders', 'tab-reports']) {
+      for (const id of ['tab-roster', 'tab-catalog', 'tab-inventory', 'tab-custody', 'tab-orders', 'tab-show-sell', 'tab-reports']) {
         expect(scroller, `${id} sits outside the scrolling tab strip`).toContainElement(screen.getByTestId(id));
         expect(screen.getByTestId(id)).toBeVisible();
       }
@@ -105,6 +105,20 @@ describe('UnitCampaignWorkspacePage', () => {
       expect(screen.getByTestId('campaign-reports')).toBeInTheDocument();
       expect(screen.getByTestId('report-link-inventory')).toBeVisible();
     });
+  });
+
+  it('offers a Show & Sells tab pointing at the campaign’s event list', async () => {
+    renderWorkspace([campaignMock(), rosterMock([membershipFixture()])]);
+
+    const user = userEvent.setup();
+    await user.click(await screen.findByTestId('tab-show-sell'));
+
+    const entry = screen.getByTestId('show-sell-entry');
+    expect(entry).toHaveTextContent(/events/i);
+    expect(entry).toHaveTextContent(/sales/i);
+    expect(entry).toHaveTextContent(/finalization/i);
+    expect(entry).toHaveTextContent(/report/i);
+    expect(screen.getByTestId('open-show-sell-events')).toBeInTheDocument();
   });
 
   it('shows the campaign, its status, and that its catalog cannot change', async () => {

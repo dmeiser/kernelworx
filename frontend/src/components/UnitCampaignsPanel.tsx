@@ -306,6 +306,15 @@ const CampaignRow: React.FC<{ campaign: GqlUnitCampaignAdmin; onAskToggle: (pend
           </Button>
           <Button
             size="small"
+            onClick={() =>
+              void navigate(`${SHOW_SELL_BASE}/units/${campaign.unitId}/campaigns/${campaign.unitCampaignId}/show-sell`)
+            }
+            data-testid={`show-sell-${campaign.unitCampaignId}`}
+          >
+            Show &amp; Sells
+          </Button>
+          <Button
+            size="small"
             color={campaign.isActive ? 'error' : 'primary'}
             onClick={() => onAskToggle({ campaign, idempotencyKey: newIdempotencyKey() })}
             data-testid={`toggle-${campaign.unitCampaignId}`}
