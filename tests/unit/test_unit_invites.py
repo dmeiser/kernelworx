@@ -440,6 +440,48 @@ def test_the_window_enforcement_reads_the_counter_strongly_consistently(monkeypa
     assert reads[0]["Key"]["key"]["S"].startswith(f"UNIT_INVITE_REDEMPTION#{CASEY}#WINDOW#")
 
 
+def test_a_window_spent_between_the_precheck_and_commit_cancels_the_grant(
+    throttles_table: Any, units_table: Any, monkeypatch: Any
+) -> None:
+    """SEC-1: the transaction's ConditionCheck closes the race after the precheck."""
+    from src.handlers import unit_operations
+
+    _seed_unit(units_table, PACK_ID, admins=[AVERY])
+    _seed_invite(units_table, CODE_A, PACK_ID)
+    for index in range(INVITE_FAILURES_PER_HOUR - 1):
+        assert_is_error(_redeem(CASEY, CODE_NOT_ISSUED, f"nine-{index}"), ErrorCode.NOT_FOUND)
+
+    real_client = unit_operations.get_dynamodb_client()
+    tenth_written = False
+
+    class RacingWriter:
+        def get_item(self, **kwargs: Any) -> Dict[str, Any]:
+            return real_client.get_item(**kwargs)
+
+        def update_item(self, **kwargs: Any) -> Dict[str, Any]:
+            return real_client.update_item(**kwargs)
+
+        def transact_write_items(self, **kwargs: Any) -> Dict[str, Any]:
+            nonlocal tenth_written
+            if not tenth_written:
+                tenth_written = True
+                unit_operations._record_failed_redemption(CASEY)
+            return real_client.transact_write_items(**kwargs)
+
+    from src.utils import mutations
+
+    writer = RacingWriter()
+    monkeypatch.setattr(unit_operations, "get_dynamodb_client", lambda: writer)
+    monkeypatch.setattr(mutations, "_get_client", lambda: writer)
+    refused = assert_is_error(_redeem(CASEY, CODE_A, "raced-valid"), ErrorCode.RATE_LIMIT_EXCEEDED)
+    assert refused["message"] == "Too many failed invite redemptions. Try again later."
+    assert tenth_written is True
+    assert _unit_row(units_table, PACK_ID)["adminCount"] == 1
+    assert _grant_accounts(units_table, PACK_ID) == [AVERY]
+    assert _invite_pks(units_table) == [f"INVITE#{CODE_A}"]
+    assert _marker_rows(units_table) == []
+
+
 def test_a_new_attempt_in_a_later_window_is_unaffected(units_table: Any, monkeypatch: Any) -> None:
     """The counter is a rolling window, not a per-Account ban."""
     from src.handlers import unit_operations

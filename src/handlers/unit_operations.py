@@ -1000,6 +1000,24 @@ def _enforce_redemption_window(account_id: str) -> None:
         raise _window_refusal(window_start)
 
 
+def _window_capacity_check(account_id: str) -> Dict[str, Any]:
+    """The in-transaction guard that keeps a spent window from granting an admin.
+
+    The pre-check answers an already-spent hour without paying for a
+    transaction; this condition settles the race where the tenth failure
+    commits after that read. The counter row may not exist yet, and when it
+    does its count must still be below the cap, so the whole transaction
+    cancels when the tenth failure wins the race.
+    """
+    return {
+        "TableName": tables.public_order_throttles.table_name,
+        "Key": wire_key({"key": _throttle_key(account_id, _current_redemption_window()[0])}),
+        "ConditionExpression": "attribute_not_exists(#attempts) OR #attempts < :cap",
+        "ExpressionAttributeNames": {"#attempts": "attempts"},
+        "ExpressionAttributeValues": {":cap": {"N": str(INVITE_FAILURES_PER_HOUR)}},
+    }
+
+
 _RETRYABLE_COUNTER_ERRORS: frozenset[str] = frozenset(
     {"ProvisionedThroughputExceededException", "ThrottlingException", "TooManyRequestsException"}
 )
@@ -1059,7 +1077,9 @@ def _redeem_invite(event: Dict[str, Any], caller_id: str) -> Dict[str, Any]:
        loser's delete condition fails and the whole transaction is cancelled;
     6. a new attempt — one that is not a replay — is refused with the §6.6
        throttle error once the current UTC hour's failed-attempt window is
-       spent, before the transaction that would write the grant.
+       spent, before the transaction that would write the grant. The same cap
+       rides as a ``ConditionCheck`` inside the transaction, so a tenth failure
+       landing after the precheck cancels the grant whole.
     """
     log = get_logger(__name__)
     payload = _require_input(event)
@@ -1102,6 +1122,7 @@ def _redeem_invite(event: Dict[str, Any], caller_id: str) -> Dict[str, Any]:
 
     plan = WritePlan()
     runner.stage_marker(plan, keys, fingerprint=fingerprint, result_id=unit_id)
+    plan.add("ConditionCheck", _window_capacity_check(caller_id))
     plan.add("Delete", _delete_invite_action(invite))
     existing = unit_auth.read_grant(unit_id, caller_id)
     if existing is None:
@@ -1114,15 +1135,24 @@ def _redeem_invite(event: Dict[str, Any], caller_id: str) -> Dict[str, Any]:
         plan.add("Put", _put_action(grant))
         plan.add("Update", _grant_count_increment(unit_id))
     build_result = _once(lambda: _redeemed_payload(unit_id, caller_id))
-    runner.execute(
-        keys,
-        plan,
-        operation=REDEEM_INVITE_FIELD,
-        fingerprint=fingerprint,
-        result_id=unit_id,
-        load_result=lambda stored: _redeemed_payload(str(stored), caller_id),
-        result_payload=build_result,
-    )
+    try:
+        runner.execute(
+            keys,
+            plan,
+            operation=REDEEM_INVITE_FIELD,
+            fingerprint=fingerprint,
+            result_id=unit_id,
+            load_result=lambda stored: _redeemed_payload(str(stored), caller_id),
+            result_payload=build_result,
+        )
+    except AppError as exc:
+        if exc.error_code == ErrorCode.CONFLICT:
+            # The window ConditionCheck cancels the whole commit when the tenth
+            # failure lands after the precheck. Re-check strongly so that loser
+            # still gets the throttle refusal, while a cancellation on another
+            # condition keeps its CONFLICT verdict.
+            _enforce_redemption_window(caller_id)
+        raise
     log.info("Unit invite redeemed", unit_id=unit_id, caller_id=caller_id, already_admin=existing is not None)
     # The grant the redemption produced rides on the marker: the invite row is
     # deleted by this very transaction, and the grant can be revoked afterwards,
