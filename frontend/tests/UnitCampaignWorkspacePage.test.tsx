@@ -85,6 +85,23 @@ describe('UnitCampaignWorkspacePage', () => {
     );
   });
 
+  it('reaches the campaign’s events, sales, finalization, and event reports by clicking the Show & Sells tab', async () => {
+    renderWorkspace([campaignMock(), rosterMock([membershipFixture()])]);
+
+    const user = userEvent.setup();
+    await user.click(await screen.findByTestId('tab-show-sell'));
+
+    const entry = screen.getByTestId('show-sell-entry');
+    expect(entry).toHaveTextContent(/events/i);
+    expect(entry).toHaveTextContent(/sales/i);
+    expect(entry).toHaveTextContent(/finalization/i);
+    expect(entry).toHaveTextContent(/report/i);
+    expect(screen.getByTestId('open-show-sell-events')).toHaveAttribute(
+      'href',
+      '/show-sell/units/UNIT#pack-3149/campaigns/UNITCAMP#pack-3149-fall/show-sell',
+    );
+  });
+
   it('shows the campaign, its status, and that its catalog cannot change', async () => {
       renderWorkspace([campaignMock(), rosterMock([membershipFixture()])]);
 

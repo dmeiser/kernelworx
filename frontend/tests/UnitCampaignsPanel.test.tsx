@@ -88,7 +88,7 @@ describe('UnitCampaignsPanel', () => {
     renderPanel([campaignsQuery([campaignFixture()])]);
 
     const row = await screen.findByTestId(`campaign-row-${CAMPAIGN_ID}`);
-    // The row's controls are the join-code reveal, the roster link, and open/close.
+    // The row's controls are the join-code reveal, the roster and Show & Sells links, and open/close.
     // Nothing on this row sends the campaign to a different catalog.
     expect(within(row).queryAllByRole('combobox')).toHaveLength(0);
     expect(within(row).queryAllByRole('textbox')).toHaveLength(0);
@@ -344,6 +344,16 @@ describe('UnitCampaignsPanel', () => {
 
     await userEvent.setup().click(await screen.findByTestId(`roster-${CAMPAIGN_ID}`));
     expect(navigate).toHaveBeenCalledWith(`/show-sell/units/${UNIT_ID}/campaigns/${CAMPAIGN_ID}`);
+  });
+
+  it('the Show & Sells action opens the campaign’s events, sales, and finalization entry point', async () => {
+    navigate.mockClear();
+    renderPanel([campaignsQuery([campaignFixture()])]);
+
+    await userEvent.setup().click(await screen.findByTestId(`show-sell-${CAMPAIGN_ID}`));
+    expect(navigate).toHaveBeenCalledWith(
+      `/show-sell/units/${UNIT_ID}/campaigns/${CAMPAIGN_ID}/show-sell`,
+    );
   });
 
 
