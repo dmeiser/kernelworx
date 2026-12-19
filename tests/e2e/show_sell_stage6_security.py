@@ -7073,6 +7073,26 @@ mutation Stage6LimitsDeleteCatalog($catalogId: ID!) {
 """.strip(),
 }
 
+
+def _delete_catalog_after_sweep(token: str, catalog_id: str) -> str:
+    """Soft-delete a lane catalog after the fixture sweep removed its Unit Campaign.
+
+    ``deleteCatalog`` refuses while ``catalogId-index`` still answers a Unit Campaign.
+    The sweep deletes the base-table row first, so the GSI needs a brief window to
+    catch up; only the in-use refusal is retried, and every other error fails at once.
+    """
+    deadline = time.monotonic() + 30.0
+    while True:
+        try:
+            api.gql(token, LIMITS_DOCUMENTS["deleteCatalog"], {"catalogId": catalog_id})
+            return "deleted"
+        except api.GraphQLError as exc:
+            in_use = "CatalogInUse" in str(exc) or "Cannot delete catalog" in str(exc)
+            if not in_use or time.monotonic() >= deadline:
+                raise
+            time.sleep(1.0)
+
+
 LIMITS_SCENARIOS = (
     "20-slot board; the 21st slot refused",
     "capacity 100 accepted; 101 refused",
@@ -9413,20 +9433,6 @@ def limits_teardown(tokens: Mapping[str, str], ctx: Mapping[str, Any]) -> dict[s
                     ),
                 )
             )
-    if ctx.get("catalog16"):
-        cleanup.append(
-            stage3.run_cleanup_step(
-                "6.4.1 delete the 16-product catalog",
-                lambda: (
-                    api.gql(
-                        tokens["alex"],
-                        LIMITS_DOCUMENTS["deleteCatalog"],
-                        {"catalogId": str(ctx["catalog16"]["catalogId"])},
-                    )
-                    and "deleted"
-                ),
-            )
-        )
     cleanup.extend(lane3.teardown(tokens["alex"], tokens["morgan"], ctx["lane"], ctx.get("progress") or {}))
     membership2 = ctx.get("membership2") or {}
     blake_campaign = str(membership2.get("campaignId") or "")
@@ -9506,6 +9512,13 @@ def limits_teardown(tokens: Mapping[str, str], ctx: Mapping[str, Any]) -> dict[s
         + ([f"campaign={blake_campaign.split('#', 1)[-1]}"] if blake_campaign else [])
     )
     code, blocked, lines = stage2.fixture_sweep(tokens_for_sweep)
+    if ctx.get("catalog16"):
+        cleanup.append(
+            stage3.run_cleanup_step(
+                "6.4.1 delete the 16-product catalog",
+                lambda: _delete_catalog_after_sweep(tokens["alex"], str(ctx["catalog16"]["catalogId"])),
+            )
+        )
     classes = lane3.classify_sweep(lines)
     return {
         "exitCode": code,
@@ -9873,20 +9886,6 @@ def preflight_teardown(tokens: Mapping[str, str], ctx: Mapping[str, Any]) -> dic
                     lambda: _close_event_step(tokens["alex"], event_h, data_id, "pf-close-h"),
                 )
             )
-    if ctx.get("preflightCatalog"):
-        cleanup.append(
-            stage3.run_cleanup_step(
-                "6.4.1 delete the 91-product catalog",
-                lambda: (
-                    api.gql(
-                        tokens["alex"],
-                        LIMITS_DOCUMENTS["deleteCatalog"],
-                        {"catalogId": str(ctx["preflightCatalog"]["catalogId"])},
-                    )
-                    and "deleted"
-                ),
-            )
-        )
     cleanup.extend(lane3.teardown(tokens["alex"], tokens["morgan"], ctx["lane"], ctx.get("progress") or {}))
     membership2 = ctx.get("membership2") or {}
     blake_campaign = str(membership2.get("campaignId") or "")
@@ -9947,6 +9946,13 @@ def preflight_teardown(tokens: Mapping[str, str], ctx: Mapping[str, Any]) -> dic
         + ([f"campaign={blake_campaign.split('#', 1)[-1]}"] if blake_campaign else [])
     )
     code, blocked, lines = stage2.fixture_sweep(tokens_for_sweep)
+    if ctx.get("preflightCatalog"):
+        cleanup.append(
+            stage3.run_cleanup_step(
+                "6.4.1 delete the 91-product catalog",
+                lambda: _delete_catalog_after_sweep(tokens["alex"], str(ctx["preflightCatalog"]["catalogId"])),
+            )
+        )
     classes = lane3.classify_sweep(lines)
     return {
         "exitCode": code,
