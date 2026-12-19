@@ -837,8 +837,9 @@ class TestImportEphemeralResources:
         repo_root: Path,
         tmp_env: Path,
     ) -> None:
-        """AWS AppSync list-functions pages at 25 items by default; recovery must
-        follow nextToken so functions past page 1 are imported, not recreated."""
+        """When AWS CLI AppSync list-functions output is truncated, it returns
+        NextToken; recovery must resume with --starting-token so later functions
+        are imported, not recreated."""
         aws_calls = tmp_env / "aws_calls.txt"
         tofu_calls = tmp_env / "tofu_calls.txt"
         write_mock(
@@ -853,15 +854,15 @@ class TestImportEphemeralResources:
                 ;;
               "appsync list-functions")
                 case " $* " in
-                  *" --next-token fn-page-2 "*)
+                  *" --starting-token fn-page-2 "*)
                     echo '{{"functions": [{{"name": "CreateOrderFn_pr_999", "functionId": "fn_page2"}}]}}'
                     ;;
-                  *" --next-token "*)
-                    echo "unexpected nextToken" >&2
+                  *" --next-token "* | *" --starting-token "*)
+                    echo "unexpected pagination argument" >&2
                     exit 1
                     ;;
                   *)
-                    echo '{{"functions": [{{"name": "LookupOrderFn_pr_999", "functionId": "fn_page1"}}], "nextToken": "fn-page-2"}}'
+                    echo '{{"functions": [{{"name": "LookupOrderFn_pr_999", "functionId": "fn_page1"}}], "NextToken": "fn-page-2"}}'
                     ;;
                 esac
                 ;;
@@ -896,8 +897,8 @@ class TestImportEphemeralResources:
         aws_lines = aws_calls.read_text().splitlines()
         fn_lines = [line for line in aws_lines if line.startswith("appsync list-functions")]
         assert len(fn_lines) == 2, f"expected 2 list-functions calls (page 1 and page 2), got: {fn_lines}"
-        assert "--next-token" not in fn_lines[0]
-        assert "--next-token fn-page-2" in fn_lines[1]
+        assert "--starting-token" not in fn_lines[0]
+        assert "--starting-token fn-page-2" in fn_lines[1]
 
         imports = tofu_calls.read_text().splitlines()
         assert any("module.appsync.aws_appsync_function.lookup_order api-paged-fn_page1" in line for line in imports)
@@ -910,8 +911,9 @@ class TestImportEphemeralResources:
         repo_root: Path,
         tmp_env: Path,
     ) -> None:
-        """AWS AppSync list-resolvers is paginated per type; recovery must follow
-        nextToken so resolvers past page 1 are imported, not recreated."""
+        """When AWS CLI AppSync list-resolvers output is truncated, it returns
+        NextToken per type; recovery must resume with --starting-token so later
+        resolvers are imported, not recreated."""
         aws_calls = tmp_env / "aws_calls.txt"
         tofu_calls = tmp_env / "tofu_calls.txt"
         write_mock(
@@ -931,15 +933,15 @@ class TestImportEphemeralResources:
                 case " $* " in
                   *" --type-name Query "*)
                     case " $* " in
-                      *" --next-token res-page-2 "*)
+                      *" --starting-token res-page-2 "*)
                         echo '{{"resolvers": [{{"typeName": "Query", "fieldName": "getProfile"}}]}}'
                         ;;
-                      *" --next-token "*)
-                        echo "unexpected nextToken" >&2
+                      *" --next-token "* | *" --starting-token "*)
+                        echo "unexpected pagination argument" >&2
                         exit 1
                         ;;
                       *)
-                        echo '{{"resolvers": [{{"typeName": "Query", "fieldName": "getMyAccount"}}], "nextToken": "res-page-2"}}'
+                        echo '{{"resolvers": [{{"typeName": "Query", "fieldName": "getMyAccount"}}], "NextToken": "res-page-2"}}'
                         ;;
                     esac
                     ;;
@@ -978,8 +980,8 @@ class TestImportEphemeralResources:
             line for line in aws_lines if line.startswith("appsync list-resolvers") and "--type-name Query" in line
         ]
         assert len(query_lines) == 2, f"expected 2 list-resolvers calls for Query, got: {query_lines}"
-        assert "--next-token" not in query_lines[0]
-        assert "--next-token res-page-2" in query_lines[1]
+        assert "--starting-token" not in query_lines[0]
+        assert "--starting-token res-page-2" in query_lines[1]
 
         imports = tofu_calls.read_text().splitlines()
         assert any("module.appsync.aws_appsync_resolver.get_my_account api-paged-Query-getMyAccount" in line for line in imports)
