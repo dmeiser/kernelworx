@@ -274,29 +274,27 @@ AREAS: dict[str, dict[str, Any]] = {
 #: named as the decision the specification actually makes.
 LEDGER: list[dict[str, str]] = [
     {
-        "observed": "createShowAndSellSale refuses a line subtotal or a sale total above 1,000,000 cents "
-        "('subtotalCents must be at most 1000000', 'totalCents must be at most 1000000') before any write.",
+        "observed": "createShowAndSellSale refuses a line subtotal or a sale total above 100,000,000 cents "
+        "('subtotalCents must be at most 100000000', 'totalCents must be at most 100000000') before any write.",
         "classification": "explicit requirements decision",
-        "why": "the cent ceilings are pinned input validation (the SDL's money contract); the largest-computed "
-        "fixture was sized to sit under all of them (617,000 + 382,900 = 999,900 cents) rather than the oracle "
-        "being dropped. Limits-lane rows record both the accepted boundary and the refusal, and the widest "
-        "16-product sale shapes that compute to exactly 500,000 cents each and stand ACTIVE into an approval "
-        "whose pool is exactly the 1,000,000-cent bound.",
+        "why": "the cent ceilings are pinned input validation (MAX_MONEY_CENTS, the SDL's money contract); "
+        "the largest-computed fixture sits under them (617,000 + 382,900 = 999,900 cents). Limits-lane rows "
+        "take both the immediate-only and mixed immediate+We Owe shapes AT the exact 100,000,000-cent bound "
+        "(100,000 x $10.00) and refuse a stock-eligible 100,001,000-cent sale pre-write with stock, sales, "
+        "obligations and the event version read back unmoved; the widest 16-product sale shapes compute to "
+        "500,000 cents each and stand ACTIVE into a $10,000 (1,000,000-cent) pool approval.",
     },
     {
-        "observed": "finalizeShowAndSell refuses a board whose ACTIVE sale pool exceeds 1,000,000 cents "
-        "('wholePoolCents must be at most 1000000') even when every individual sale is legal; the bound is the "
-        "quantity-normalizer ceiling (inventory_models.MAX_QUANTITY), not a money-specific one - the SDL's own "
-        "MoneyCents contract caps cent fields at 100,000,000.",
-        "classification": "implementation defect",
-        "why": "recorded as a defect against the current contract, per the Maintainer's ruling on the previous "
-        "round: no owner or specification decision supports a 1,000,000-cent pool bound (the specification's "
-        "§limits list does not enumerate it and the SDL's money type allows 100x that), and it is reached "
-        "through the quantity normalizer rather than a deliberate money bound. The lane's oracle was not "
-        "widened: the maximal fixture approves inside it (999,900-cent ACTIVE pool), the width board takes the "
-        "bound exactly (1,000,000, both shape sales ACTIVE) and is accepted, and the refusal past it is asserted "
-        "pre-write with the event status and version read back unmoved; recovery is the product's own "
-        "voidShowAndSellSale. Reported to the card that owns the finalization money contract.",
+        "observed": "finalizeShowAndSell refuses a board whose ACTIVE sale pool exceeds 100,000,000 cents "
+        "('wholePoolCents must be at most 100000000') even when every individual sale is legal, while a "
+        "$25,000 (2,500,000-cent) mixed-payment event and a $10,000 (1,000,000-cent) width-board pool preview "
+        "and finalize normally.",
+        "classification": "explicit requirements decision",
+        "why": "WORK-555 fixed the earlier implementation defect in which normalize_money_cents delegated "
+        "to inventory_models.normalize_quantity and capped aggregate money at MAX_QUANTITY (1,000,000 cents). "
+        "Money normalization now enforces MAX_MONEY_CENTS (100,000,000 cents) directly. The limits lane "
+        "asserts the server-computed pool refusal at 400,997,900 cents pre-write with the event status and "
+        "version unmoved, and the product's own voidShowAndSellSale restores a finalizable 999,900-cent pool.",
     },
     {
         "observed": "the over-allocation CONFLICT reads '1 Kernels are committed to overlapping events at "

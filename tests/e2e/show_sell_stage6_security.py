@@ -7079,7 +7079,7 @@ LIMITS_SCENARIOS = (
     "the finalized fixture carries the 20-slot board and the capacity-100 slot",
     "16th distinct product batch, all-or-nothing, idempotent replay",
     "largest computed immediate and mixed We Owe sale; exact cash and credit",
-    "the money ceiling is taken AT the boundary with the widest legal batches: an exact 1,000,000-cent line and total accepted, one item past refused fail-before-write",
+    "the money ceiling is taken AT the boundary with the widest legal batches: an exact 100,000,000-cent line and total accepted, one item past refused fail-before-write",
     "the widest multi-product sale batches stand ACTIVE through approval at exactly the money ceiling; the board's plan then grows to the 90-action finalization budget, and the first product past it is refused pre-write with replay witness",
     "the whole-event sale pool is capped at approval: a board over the pool bound is refused pre-write, and the product's own void restores a finalizable pool",
     "the largest supported immediate and mixed SALE plans are found under their own write budgets - the first sale plan past the budget is refused with state unmoved, and the largest accepted fixtures finalize",
@@ -7315,11 +7315,12 @@ def _limits_probes(
                 "products": [
                     {
                         "productName": f"Limits kernel {i}",
-                        # i=16 prices the boundary product at exactly 100 cents (10,000 items hit the
-                        # 1,000,000-cent line and total exactly); i=17 (p_pri) and i=18 (p_red, the
-                        # reduction fixture's four-box Kernel) price at 5 cents; i>=19 are overflow
-                        # products the width board's plan grows through until the shipped 90-action
-                        # finalization budget refuses the next one.
+                        # i=16 prices the width-board product at 100 cents; i=26 (p_money) prices the
+                        # money-boundary product at 1,000 cents (100,000 items hit the 100,000,000-cent
+                        # MAX_MONEY_CENTS line and total exactly while staying under MAX_QUANTITY);
+                        # i=17 (p_pri) and i=18 (p_red, the reduction fixture's four-box Kernel) price
+                        # at 5 cents; i=19..25 are overflow products the width board's plan grows
+                        # through until the shipped 90-action finalization budget refuses the next one.
                         "price": 12.34
                         if i == 0
                         else 7.0
@@ -7328,10 +7329,12 @@ def _limits_probes(
                         if i == 16
                         else 0.05
                         if i in (17, 18)
+                        else 10.0
+                        if i == 26
                         else 5.0,
                         "sortOrder": i,
                     }
-                    for i in range(26)
+                    for i in range(27)
                 ],
             }
         },
@@ -7341,13 +7344,14 @@ def _limits_probes(
     priced = {str(p["productId"]): float(p["price"]) for p in catalog["products"]}
     product_ids = list(priced)
     p_a, p_b = product_ids[0], product_ids[1]
-    # index-pinned (several products share the 5-cent price): 16 boundary, 17 the sale-shape
-    # shelf product, 18 the reduction fixture's Kernel, 19+ the overflow products.
+    # index-pinned (several products share the 5-cent price): 16 width-boundary, 17 the sale-shape
+    # shelf product, 18 the reduction fixture's Kernel, 19..25 the overflow products, 26 money boundary.
     p_bnd = product_ids[16]
     p_pri = product_ids[17]
     p_red = product_ids[18]
     probe_ids = product_ids[2:16]
-    overflow_ids = product_ids[19:]
+    overflow_ids = product_ids[19:26]
+    p_money = product_ids[26]
     uc2 = api.gql(
         alex,
         SETUP_DOCUMENTS["createUnitCampaign"],
@@ -7434,7 +7438,7 @@ def _limits_probes(
     # unassigned remainder (260 over 260-1 = 259) exactly as it did when the receipt read 5.
     extra_receipt_qty = 260
     for index, (pid, qty) in enumerate(
-        ((p_a, 1200), (p_b, 999), (p_bnd, 60000), (p_red, 4), (p_pri, 24))
+        ((p_a, 1200), (p_b, 999), (p_bnd, 60000), (p_red, 4), (p_pri, 24), (p_money, 500000))
         + tuple((pid, extra_receipt_qty) for pid in probe_ids)
         + tuple((pid, 60) for pid in overflow_ids)
     ):
@@ -7532,7 +7536,7 @@ def _limits_probes(
         {
             "input": stage3.assign_inventory_input(
                 event_f,
-                [(p_bnd, 40000)],
+                [(p_bnd, 40000), (p_money, 400000)],
                 _event_version(alex, event_f),
                 idempotency_key=key_of("assignShowAndSellInventory", "limits-assign-bnd"),
             )
@@ -7661,13 +7665,12 @@ def _limits_probes(
         "saleAt": (f_start + dt.timedelta(minutes=1)).isoformat(),
         "buyerName": "Maximal buyer",
         "lineItems": [
-            # measured: the stack puts a 1,000,000-cent ceiling on EACH line subtotal (counting
+            # the stack puts MAX_MONEY_CENTS (100,000,000 cents) on EACH line subtotal (counting
             # immediate AND We Owe items), on the sale totalCents, AND on the whole event pool at
-            # approval (wholePoolCents - its own review-ledger entry). The fixture sits under all
-            # three: 12.34 x (100 immediate + 400 owed = 500) = 617,000 for line A, 7.00 x 547 =
-            # 382,900 for line B, total 999,900 - the largest computed mixed sale under the
-            # per-sale ceiling the board can still approve. The refusal one item past these
-            # totals is the same fail-before-write shape this order has to prove.
+            # approval (wholePoolCents). This fixture sits well under that bound: 12.34 x
+            # (100 immediate + 400 owed = 500) = 617,000 for line A, 7.00 x 547 = 382,900 for
+            # line B, total 999,900. The money-boundary probes below take p_money to the exact
+            # 100,000,000-cent bound and one unit past it in the same fail-before-write shape.
             {"productId": p_a, "immediateQty": 100, "weOweQty": 400},
             {"productId": p_b, "immediateQty": 547, "weOweQty": 0},
         ],
@@ -7700,13 +7703,15 @@ def _limits_probes(
     )
 
     # ---- the money ceiling AT the boundary (the transaction boundary, not under it) ------------
-    # The shipped ceiling is 1,000,000 cents on each line subtotal (immediate AND We Owe items
-    # counted together) and on the sale total. The order asks for both sale shapes taken exactly AT
-    # the boundary and one step past it, computed from the product price rather than guessed near
-    # it: at 100 cents a piece, 10,000 items is the boundary on the nose.
+    # The money ceiling is MAX_MONEY_CENTS = 100,000,000 cents on each line subtotal (immediate
+    # AND We Owe items counted together) and on the sale total. Both sale shapes are taken exactly
+    # AT that boundary and one unit past it on p_money ($10.00 = 1,000 cents): 100,000 units hit
+    # 100,000,000 cents on the nose, and 100,001 units is 100,001,000 cents while staying under
+    # the 1,000,000-unit quantity cap and the board's 400,000-unit allocation.
+    past_line_items = [{"productId": p_money, "immediateQty": 100001, "weOweQty": 0}]
+
     def boundary_sale(step: str, lines: list[tuple[int, int]]) -> dict[str, Any]:
-        # One line per (immediate, owed) pair, all on the 100-cent product: several lines of one
-        # product consume one allocation, so a multi-line batch widens the transaction the money
+        # Lines on the 1,000-cent product: a multi-line batch widens the transaction the money
         # rule is applied to without touching any other product.
         return api.gql_raw(
             alex,
@@ -7717,10 +7722,10 @@ def _limits_probes(
                     "saleAt": (f_start + dt.timedelta(minutes=2)).isoformat(),
                     "buyerName": f"Boundary {step}",
                     "lineItems": [
-                        {"productId": p_bnd, "immediateQty": immediate, "weOweQty": owed} for immediate, owed in lines
+                        {"productId": p_money, "immediateQty": immediate, "weOweQty": owed} for immediate, owed in lines
                     ],
                     # CHECK, not CASH: the per-sale line/total ceiling these probes take at the
-                    # boundary is method-agnostic, while the SAME 1,000,000-cent cap measured again
+                    # boundary is method-agnostic, while the SAME 100,000,000-cent cap measured again
                     # at finalization is the CASH reconciliation field (calculatedExpectedCents sums
                     # CASH-snapshot sales only). Paying these by CHECK keeps the probe on the rule
                     # it is about and leaves the event's cash reconciliation for the CASH fixture.
@@ -7740,7 +7745,7 @@ def _limits_probes(
                     stage3.STAGE_THREE_DOCUMENTS["eventInventoryAllocations"],
                     {"unitCampaignId": uc2_id, "showAndSellId": event_f, "page": {"limit": 30}},
                 )["eventInventoryAllocations"]["items"]
-                if str(a["productId"]) == p_bnd
+                if str(a["productId"]) == p_money
             ),
             None,
         )
@@ -7749,7 +7754,7 @@ def _limits_probes(
         return int((alloc_bnd() or {}).get("soldQty") or 0)
 
     def boundary_witness() -> tuple[int, int, int, int]:
-        """(event version, ACTIVE sale count, p_bnd physical, obligation count) - the state a
+        """(event version, ACTIVE sale count, p_money physical, obligation count) - the state a
         refused oversized sale must leave exactly as it found it, including no marker of a
         committed write: the show-and-sells marker rows are unreadable to this identity, and the
         event version is the product surface such a commit would have moved."""
@@ -7762,55 +7767,60 @@ def _limits_probes(
         return (
             _event_version(alex, event_f),
             sum(1 for row in sales_now if str(row.get("status")) == "ACTIVE"),
-            int(_positions(alex, uc2_id)[p_bnd]["kernelPhysicalQty"]),
+            int(_positions(alex, uc2_id)[p_money]["kernelPhysicalQty"]),
             len(obligations_now),
         )
 
     def money_refused(body: dict[str, Any]) -> bool:
         messages = " ".join(str(err.get("message") or "") for err in (body.get("errors") or []))
-        return not _won(body) and "1000000" in messages
+        return not _won(body) and "100000000" in messages
 
+    money_scenario = (
+        "the money ceiling is taken AT the boundary with the widest legal batches: "
+        "an exact 100,000,000-cent line and total (immediate-only and mixed immediate+We Owe) accepted, "
+        "one item past refused fail-before-write"
+    )
     sold_before_boundary = sold_at()
-    at_line = boundary_sale("at-line", [(10000, 0)])
+    at_line = boundary_sale("at-line", [(100000, 0)])
     at_line_sale = ((_winner_data(at_line).get("createShowAndSellSale") or {}).get("sale")) or {}
     at_mixed_sale: dict[str, Any] = {}
     verdict(
-        "the money ceiling is taken AT the boundary with the widest legal batches: an exact 1,000,000-cent line and total (immediate-only and mixed immediate+We Owe) accepted, one item past refused fail-before-write",
-        "immediate-only line at exactly 1,000,000 cents (10,000 x 100) accepted; the sale total is the same 1,000,000",
-        "accepted; soldQty +10000",
+        money_scenario,
+        "immediate-only line at exactly 100,000,000 cents (100,000 x 1,000) accepted; the sale total is the same 100,000,000",
+        "accepted; soldQty +100000",
         f"codes={','.join(_codes(at_line)) or 'W'}; soldQty {sold_before_boundary}->{sold_at()}",
-        _won(at_line) and sold_at() == sold_before_boundary + 10000,
+        _won(at_line) and sold_at() == sold_before_boundary + 100000,
     )
     # Past the boundary the probe stays stock-eligible on purpose - the board holds far more of
     # this product than the probe asks for, so only the MONEY rule can refuse it, and the
     # assertion pins the money message rather than any error.
     witness_before = boundary_witness()
-    past_line = boundary_sale("past-line", [(10001, 0)])
+    past_line = boundary_sale("past-line", [(100001, 0)])
     witness_after = boundary_witness()
     verdict(
-        "the money ceiling is taken AT the boundary with the widest legal batches: an exact 1,000,000-cent line and total (immediate-only and mixed immediate+We Owe) accepted, one item past refused fail-before-write",
+        money_scenario,
         "one item past the boundary, still inside the board's allocation (stock-eligible), refused on the MONEY rule; sales, stock, obligations and the event version unmoved (no marker of a committed write)",
-        "refused with the 1000000-ceiling message; witness unmoved",
+        "refused with the 100000000-ceiling message; witness unmoved",
         f"codes={','.join(_codes(past_line)) or 'W'}; witness {witness_before}->{witness_after}",
         money_refused(past_line) and witness_before == witness_after,
     )
-    at_mixed = boundary_sale("at-mixed", [(3000, 2000), (2000, 3000)])
+    at_mixed = boundary_sale("at-mixed", [(60000, 40000)])
     at_mixed_sale = ((_winner_data(at_mixed).get("createShowAndSellSale") or {}).get("sale")) or {}
     verdict(
-        "the money ceiling is taken AT the boundary with the widest legal batches: an exact 1,000,000-cent line and total (immediate-only and mixed immediate+We Owe) accepted, one item past refused fail-before-write",
-        "the largest legal mixed batch: two lines totalling 5,000 immediate + 5,000 owed = exactly 1,000,000 cents accepted",
+        money_scenario,
+        "the largest legal mixed batch: 60,000 immediate + 40,000 owed = exactly 100,000,000 cents accepted",
         "accepted",
         f"codes={','.join(_codes(at_mixed)) or 'W'}; soldQty={sold_at()}",
         _won(at_mixed),
         json.dumps(_winner_data(at_mixed).get("createShowAndSellSale", {}).get("sale", {}).get("lineItems", []))[:180],
     )
     witness_before2 = boundary_witness()
-    past_mixed = boundary_sale("past-mixed", [(3000, 2000), (2000, 3001)])
+    past_mixed = boundary_sale("past-mixed", [(60000, 40001)])
     witness_after2 = boundary_witness()
     verdict(
-        "the money ceiling is taken AT the boundary with the widest legal batches: an exact 1,000,000-cent line and total (immediate-only and mixed immediate+We Owe) accepted, one item past refused fail-before-write",
+        money_scenario,
         "one owed item past the widest mixed batch refused on the MONEY rule; sales, stock, obligations and the event version unmoved",
-        "refused with the 1000000-ceiling message; witness unmoved",
+        "refused with the 100000000-ceiling message; witness unmoved",
         f"codes={','.join(_codes(past_mixed)) or 'W'}; witness {witness_before2}->{witness_after2}",
         money_refused(past_mixed) and witness_before2 == witness_after2,
     )
@@ -7830,7 +7840,7 @@ def _limits_probes(
         "showAndSellId": event_f,
         "saleAt": (f_start + dt.timedelta(minutes=2)).isoformat(),
         "buyerName": "Boundary probe",
-        "lineItems": [{"productId": p_bnd, "immediateQty": 9999, "weOweQty": 0}],
+        "lineItems": [{"productId": p_money, "immediateQty": 99999, "weOweQty": 0}],
         "paymentMethodCode": "CHECK",
     }
     past_line_key = key_of("createShowAndSellSale", "limits-bnd-past-line")
@@ -7841,8 +7851,8 @@ def _limits_probes(
             "input": {
                 "showAndSellId": event_f,
                 "saleAt": (f_start + dt.timedelta(minutes=2)).isoformat(),
-                "buyerName": "Boundary probe",
-                "lineItems": [{"productId": p_bnd, "immediateQty": 10001, "weOweQty": 0}],
+                "buyerName": "Boundary past-line",
+                "lineItems": past_line_items,
                 "paymentMethodCode": "CHECK",
                 "version": {"expectedVersion": _event_version(alex, event_f)},
                 "idempotency": {"idempotencyKey": past_line_key},
@@ -7852,7 +7862,7 @@ def _limits_probes(
     identical_sale = ((_winner_data(identical_replay).get("createShowAndSellSale") or {}).get("sale")) or {}
     replay_messages = " ".join(str(err.get("message") or "") for err in (identical_replay.get("errors") or []))
     verdict(
-        "the money ceiling is taken AT the boundary with the widest legal batches: an exact 1,000,000-cent line and total (immediate-only and mixed immediate+We Owe) accepted, one item past refused fail-before-write",
+        money_scenario,
         "the money refusal's key asked again with the SAME content answers a refusal again (exact message recorded) - recorded replay or re-validation is not separable from this probe; no sale written",
         "refused; no saleId",
         f"codes={','.join(_codes(identical_replay)) or 'W'}; messages={replay_messages[:200]}; saleId set: {bool(identical_sale.get('saleId'))}",
@@ -7884,14 +7894,14 @@ def _limits_probes(
     )
     control_sale = ((_winner_data(control).get("createShowAndSellSale") or {}).get("sale")) or {}
     verdict(
-        "the money ceiling is taken AT the boundary with the widest legal batches: an exact 1,000,000-cent line and total (immediate-only and mixed immediate+We Owe) accepted, one item past refused fail-before-write",
+        money_scenario,
         "CHANGED valid content under the money refusal's key WRITES (r13/r14 measured): the refusal left the key free for a different request - the key is not burned; nothing beyond the observed refusal and the successful same-key write is claimed",
         "accepted under the used key with changed content",
         f"codes={','.join(_codes(reuse)) or 'W'}; messages={reuse_messages[:120]}; saleId set: {bool(reuse_sale.get('saleId'))}",
         _won(reuse) and bool(reuse_sale.get("saleId")),
     )
     verdict(
-        "the money ceiling is taken AT the boundary with the widest legal batches: an exact 1,000,000-cent line and total (immediate-only and mixed immediate+We Owe) accepted, one item past refused fail-before-write",
+        money_scenario,
         "control, byte-identical to the changed-content probe (buyer, lines, sale time, method, event state) under a FRESH key: accepted identically - the used-key answer above is about the request, not a stale marker blocking every later request",
         "accepted under a fresh key",
         f"codes={','.join(_codes(control)) or 'W'}; saleId set: {bool(control_sale.get('saleId'))}",
@@ -7906,7 +7916,8 @@ def _limits_probes(
     # including leaving no idempotency marker - proven by running the SAME key afterwards with
     # valid content: had the refusal left a marker, that retry would answer as a replay of the
     # refusal instead of writing. The width fixture finalizes on its own board (event_w) with an
-    # ACTIVE pool of exactly 1,000,000 cents - the pool ceiling taken AT the boundary accepts.
+    # ACTIVE pool of exactly 1,000,000 cents ($10,000) - an aggregate well above the old quantity
+    # ceiling, accepted under the 100,000,000-cent money bound.
     w_start = f_start + dt.timedelta(seconds=90)
     w_end = f_start + dt.timedelta(minutes=4)
     event_w = str(
@@ -7966,7 +7977,7 @@ def _limits_probes(
                 event_w,
                 # room for BOTH accepted shapes (each draw consumes its allocation) - the mixed
                 # sale is NOT voided: both shapes stand ACTIVE into this board's approval, whose
-                # pool is then exactly 1,000,000 cents (the pool ceiling at the boundary).
+                # pool is then exactly 1,000,000 cents ($10,000, well inside MAX_MONEY_CENTS).
                 [(pid, 100) for pid in width_ids] + [(p_bnd, 2000)],
                 1,
                 idempotency_key=key_of("assignShowAndSellInventory", "limits-assign-w1"),
@@ -8229,7 +8240,7 @@ def _limits_probes(
     credit_w = finalized_w["scoutAllocations"]
     verdict(
         "the widest multi-product sale batches stand ACTIVE through approval at exactly the money ceiling; the board's plan then grows to the 90-action finalization budget, and the first product past it is refused pre-write with replay witness",
-        "the width board finalizes with BOTH accepted shapes ACTIVE - an event pool of exactly 1,000,000 cents, the pool ceiling taken at the boundary accepts - and exact cent credit to the worked Scout",
+        "the width board finalizes with BOTH accepted shapes ACTIVE - an event pool of exactly 1,000,000 cents ($10,000), accepted under the 100,000,000-cent MAX_MONEY_CENTS bound - and exact cent credit to the worked Scout",
         "FINALIZED; pool 1000000; one credit at 1000000",
         f"status={finalized_w['event']['status']}; pool={total_w}; credits={[(c['profileId'], c['amountCents']) for c in credit_w]}",
         str(finalized_w["event"]["status"]) == "FINALIZED"
@@ -8448,13 +8459,12 @@ def _limits_probes(
     print("[limits] milestone: f-end reached; pool-cap probe next")
     # ---- the whole-event pool cap at approval --------------------------------------------------
     # With the at-boundary sales and the fresh-key control ACTIVE, the event's whole sale pool is
-    # Σ ACTIVE totalCents well past the money bound - every individual sale legal. Approval
-    # refuses over that pool (the shipped
-    # wholePoolCents bound, its own review-ledger entry), before writing anything; the board, its
-    # version and the finalization answer all stay unchanged. Then the probe sales are VOIDED (a
-    # sale leaves the pool only through the product's own void), restoring a pool the approval can
-    # take - the order's "finalization write budgets" half. The width board carries the pool taken
-    # AT the 1,000,000-cent bound and accepted (both shape sales ACTIVE at its approval).
+    # 400,997,900 cents - well past MAX_MONEY_CENTS (100,000,000) even though every individual
+    # sale is legal. Approval refuses over that pool naming wholePoolCents before writing anything;
+    # the board, its version and the finalization answer all stay unchanged. Then the probe sales
+    # are VOIDED (a sale leaves the pool only through the product's own void), restoring a pool the
+    # approval can take - the order's "finalization write budgets" half. The width board carries a
+    # 1,000,000-cent ($10,000) pool and is accepted (both shape sales ACTIVE at its approval).
     view_pre_pool = api.gql(alex, stage3.STAGE_THREE_DOCUMENTS["showAndSell"], {"showAndSellId": event_f})[
         "showAndSell"
     ]
@@ -8480,11 +8490,12 @@ def _limits_probes(
     ]
     verdict(
         "the whole-event sale pool is capped at approval: a board over the pool bound is refused pre-write, and the product's own void restores a finalizable pool",
-        "approval over a board whose Σ ACTIVE totalCents sit past the money bound (max computed 999,900 CASH, the two at-boundary 1,000,000-cent shapes, and the 999,900-cent used-key and fresh-key probe sales, every sale legal) is refused naming wholePoolCents - r13 measured the bound lands on the SERVER-COMPUTED pool, not the input argument; read back: no finalization is answered, the event is not FINALIZED and its version is unmoved",
-        "refused naming wholePoolCents; no finalization row; status not FINALIZED; version unmoved",
-        f"codes={','.join(_codes(pool_probe)) or 'W'}; names wholePoolCents: {'wholePoolCents' in pool_probe_messages}; status {view_pre_pool['status']}->{view_post_pool['status']}; version {view_pre_pool['version']}->{view_post_pool['version']}; finalization answered: {bool(((_winner_data(pool_probe).get('finalizeShowAndSell') or {}).get('finalization')))}",
+        "approval over a board whose Σ ACTIVE totalCents sit past the 100,000,000-cent money bound (999,900 CASH, the two at-boundary 100,000,000-cent shapes, and the 99,999,000-cent used-key and fresh-key probe sales, every sale legal) is refused naming wholePoolCents and the 100000000 bound - the bound lands on the SERVER-COMPUTED pool, not the input argument; read back: no finalization is answered, the event is not FINALIZED and its version is unmoved",
+        "refused naming wholePoolCents and 100000000; no finalization row; status not FINALIZED; version unmoved",
+        f"codes={','.join(_codes(pool_probe)) or 'W'}; names wholePoolCents: {'wholePoolCents' in pool_probe_messages}; names 100000000: {'100000000' in pool_probe_messages}; status {view_pre_pool['status']}->{view_post_pool['status']}; version {view_pre_pool['version']}->{view_post_pool['version']}; finalization answered: {bool(((_winner_data(pool_probe).get('finalizeShowAndSell') or {}).get('finalization')))}",
         (not _won(pool_probe))
         and "wholePoolCents" in pool_probe_messages
+        and "100000000" in pool_probe_messages
         and str(view_post_pool["status"]) != "FINALIZED"
         and int(view_post_pool["version"]) == int(view_pre_pool["version"])
         and not ((_winner_data(pool_probe).get("finalizeShowAndSell") or {}).get("finalization")),
