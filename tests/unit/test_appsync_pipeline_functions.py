@@ -17,7 +17,7 @@ aws_appsync_function at most once.
 
 from __future__ import annotations
 
-from tests.unit.test_edge_security import TF_APP, load_hcl
+from tests.unit.test_edge_security import TF_APP, block, load_hcl
 
 APPSYNC_DIR = TF_APP / "modules" / "appsync"
 
@@ -260,6 +260,48 @@ def test_delete_order_pipeline_sweeps_fulfillment_children_first() -> None:
     )
     assert pipeline.index(write) < pipeline.index(verify)
     assert len(pipeline) <= 10, f"deleteOrder carries {len(pipeline)} functions"
+
+
+def test_delete_catalog_checks_unit_campaign_usage_before_soft_delete() -> None:
+    """ARCH-9: deleteCatalog checks Unit Campaign references before soft deletion.
+
+    The legacy pipeline checked only Campaigns and SharedCampaigns, so a catalog
+    still sold from by a Unit Campaign could be soft-deleted underneath it.
+    The new step must be bound to the Unit Campaigns data source (whose
+    ``catalogId-index`` backs the check) and run before the soft-delete write.
+    """
+    resolvers = _resolver_pipelines("resolvers_mutations.tf")
+    pipeline = resolvers["delete_catalog"]
+    unit_check = "${aws_appsync_function.check_unit_campaign_usage.function_id}"
+    write = "${aws_appsync_function.delete_catalog_fn.function_id}"
+
+    assert pipeline.count(unit_check) == 1
+    assert pipeline.index(unit_check) < pipeline.index(write), (
+        "deleteCatalog must check Unit Campaign usage before soft-deleting the catalog"
+    )
+    assert len(pipeline) <= 10, f"deleteCatalog carries {len(pipeline)} functions"
+
+    functions = {
+        name: block(attrs)
+        for path in APPSYNC_DIR.glob("functions_*.tf")
+        for resource in load_hcl(path).get("resource", [])
+        for rtype, instances in resource.items()
+        if rtype == "aws_appsync_function"
+        for name, attrs in instances.items()
+    }
+    check_fn = functions["check_unit_campaign_usage"]
+    assert check_fn["data_source"] == "${aws_appsync_datasource.unit_campaigns.name}"
+    assert "check_unit_campaign_usage_fn.js" in check_fn["code"]
+
+    tables = {
+        name: block(attrs)
+        for resource in load_hcl(APPSYNC_DIR.parent / "dynamodb" / "main.tf").get("resource", [])
+        for rtype, instances in resource.items()
+        if rtype == "aws_dynamodb_table"
+        for name, attrs in instances.items()
+    }
+    indexes = {block(gsi)["name"] for gsi in tables["unit_campaigns"].get("global_secondary_index", [])}
+    assert "catalogId-index" in indexes
 
 
 def test_two_phase_fetch_profile_check_uses_distinct_functions() -> None:
