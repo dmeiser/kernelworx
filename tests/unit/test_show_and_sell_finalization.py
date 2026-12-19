@@ -31,6 +31,7 @@ from tests.unit.test_show_and_sell_finalization_preview import (
     A_SCOUT,
     B_SCOUT,
     ENDED_EVENT,
+    _preview,
     _sell,
 )
 from tests.unit.test_show_and_sell_sales import (
@@ -40,8 +41,10 @@ from tests.unit.test_show_and_sell_sales import (
     ENDED_START,
     OTHER_PRODUCT,
     PRODUCT,
+    WISE_METHOD_ID,
     _create,
     _line,
+    _method,
     _offer_products,
     _seed_allocation,
     _seed_balance,
@@ -260,6 +263,51 @@ def test_a_sixty_dollar_time_worked_pool_approves_exact_credit_once(world: Dict[
     assert _finalize(world, cash=_cash(6000), version=version, key="approve-1") == answer  # idem: one version
     assert len(_rows(world["show_and_sells"], fm.FINALIZATION_ENTITY_TYPE)) == 1
     assert len(_rows(world["show_and_sells"], fm.CREDIT_ENTITY_TYPE)) == 2
+
+
+def test_a_twenty_five_thousand_dollar_event_previews_and_finalizes_across_payment_methods(
+    world: Dict[str, Any],
+) -> None:
+    """WORK-555: six sales totalling $25,000 (cash + check + custom) preview and finalize.
+
+    Every sale is individually well under 1,000,000 cents, while the summed pool
+    (2,500,000 cents) is 2.5x the old quantity-validator ceiling.
+    """
+    _ended(world, boxes=5000)
+    _method(world["units"])
+    _two_shares(world)
+    for index in range(4):
+        _sell(world, boxes=1000, key=f"annual-cash-{index}")
+    _sell(world, boxes=600, key="annual-check", paymentMethodCode="CHECK")
+    _sell(
+        world,
+        boxes=400,
+        key="annual-wise",
+        paymentMethodCode=f"CUSTOM:{WISE_METHOD_ID}",
+        buyerName="Annual Buyer",
+    )
+
+    preview = _ok(_preview(event_id=ENDED_EVENT))
+    assert preview["wholePoolCents"] == 2_500_000
+    assert preview["cashPreview"]["calculatedExpectedCents"] == 2_000_000
+    assert {row["baseAmountCents"] for row in preview["baseAllocations"]} == {1_250_000}
+    assert preview["unassignedCents"] == 0
+    assert preview["issues"] == []
+
+    answer = _ok(_finalize(world, returns=[_return(actual=0)], cash=_cash(2_000_000)))
+    assert answer["finalization"]["wholePoolCents"] == 2_500_000
+    assert answer["finalization"]["cash"]["calculatedExpectedCents"] == 2_000_000
+    credits = {row["profileId"]: row for row in answer["scoutAllocations"]}
+    assert {row["amountCents"] for row in credits.values()} == {1_250_000}
+    assert (
+        sum(
+            int(row["approvedAmountCents"])
+            for row in world["unit_campaigns"].scan()["Items"]
+            if row.get("entityType") == fm.TOTAL_ENTITY_TYPE
+        )
+        == 2_500_000
+    )
+    assert _stored_event(world["show_and_sells"], ENDED_EVENT)[ssm.STATUS_ATTRIBUTE] == ssm.STATUS_FINALIZED
 
 
 def test_open_we_owe_counts_once_and_its_obligation_stays_open(world: Dict[str, Any]) -> None:
