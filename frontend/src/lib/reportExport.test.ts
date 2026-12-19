@@ -1,89 +1,68 @@
 /**
- * Report export tests
+ * The primitives the browser report writers share.
+ *
+ * `sanitizeReportValue` is the formula guard: a name a volunteer typed that starts
+ * with `=`, `+`, `-`, `@`, a tab or a carriage return must reach a spreadsheet as
+ * text, not as a formula the reader's machine runs. `downloadBlob` is the download
+ * seam: the object URL is revoked even when the click itself fails, because a blob
+ * URL never revoked keeps a customer list addressable for the life of the tab.
  */
 
 import { describe, it, expect, vi } from 'vitest';
-import { downloadAsCSV, downloadAsXLSX } from './reportExport';
+import { downloadBlob, sanitizeReportValue } from './reportExport';
 
-const mockAoaToSheet = vi.fn();
-const mockBookNew = vi.fn();
-const mockBookAppendSheet = vi.fn();
-const mockWriteFile = vi.fn();
+describe('sanitizeReportValue', () => {
+  it('returns non-trigger strings and numbers unchanged', () => {
+    expect(sanitizeReportValue('John Doe')).toBe('John Doe');
+    expect(sanitizeReportValue('')).toBe('');
+    expect(sanitizeReportValue(48.0)).toBe(48.0);
+    expect(sanitizeReportValue('plain text')).toBe('plain text');
+  });
 
-vi.mock('xlsx', async () => {
-  return {
-    default: {
-      utils: {
-        aoa_to_sheet: mockAoaToSheet,
-        book_new: mockBookNew,
-        book_append_sheet: mockBookAppendSheet,
-      },
-      writeFile: mockWriteFile,
-    },
-    utils: {
-      aoa_to_sheet: mockAoaToSheet,
-      book_new: mockBookNew,
-      book_append_sheet: mockBookAppendSheet,
-    },
-    writeFile: mockWriteFile,
-  };
+  it('prefixes formula-triggering characters with an apostrophe', () => {
+    expect(sanitizeReportValue('=cmd|"/C calc"!A0')).toBe("'=cmd|\"/C calc\"!A0");
+    expect(sanitizeReportValue('+123')).toBe("'+123");
+    expect(sanitizeReportValue('-SUM(A:A)')).toBe("'-SUM(A:A)");
+    expect(sanitizeReportValue('@SUM(A:A)')).toBe("'@SUM(A:A)");
+    expect(sanitizeReportValue('\t= injection')).toBe("'\t= injection");
+    expect(sanitizeReportValue('\r= injection')).toBe("'\r= injection");
+  });
 });
 
-describe('downloadAsCSV', () => {
-  it('downloads a CSV file without importing xlsx', () => {
+describe('downloadBlob', () => {
+  it('names the download and revokes the object URL', () => {
+    const revoked: string[] = [];
+    const clicked: string[] = [];
     vi.stubGlobal('URL', {
-      createObjectURL: vi.fn(() => 'blob:mock-url'),
-      revokeObjectURL: vi.fn(),
+      createObjectURL: vi.fn(() => 'blob:issued'),
+      revokeObjectURL: vi.fn((url: string) => revoked.push(url)),
+    });
+    const click = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(function (this: HTMLAnchorElement) {
+      clicked.push(this.download);
     });
 
-    const orders = [
-      {
-        orderId: 'order-1',
-        customerName: 'Alice',
-        customerPhone: '5551234567',
-        paymentMethod: 'cash',
-        lineItems: [{ productId: 'p1', productName: 'Cookies', quantity: 2, pricePerUnit: 5, subtotal: 10 }],
-        totalAmount: 10,
-      },
-    ];
+    downloadBlob(new Blob(['x'], { type: 'text/csv' }), 'campaign-1.csv');
 
-    const clickSpy = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {});
-
-    downloadAsCSV(orders, 'campaign-1');
-
-    expect(URL.createObjectURL).toHaveBeenCalledWith(expect.any(Blob));
-    expect(clickSpy).toHaveBeenCalled();
-    expect(URL.revokeObjectURL).toHaveBeenCalledWith('blob:mock-url');
-
+    expect(clicked).toEqual(['campaign-1.csv']);
+    expect(revoked).toEqual(['blob:issued']);
+    expect(document.querySelector('a[href="blob:issued"]')).toBeNull();
+    click.mockRestore();
     vi.unstubAllGlobals();
-    clickSpy.mockRestore();
-  });
-});
-
-describe('downloadAsXLSX', () => {
-  beforeEach(() => {
-    mockAoaToSheet.mockReturnValue({});
-    mockBookNew.mockReturnValue({});
-    vi.clearAllMocks();
   });
 
-  it('dynamically imports xlsx and writes an Excel file', async () => {
-    const orders = [
-      {
-        orderId: 'order-1',
-        customerName: 'Alice',
-        customerPhone: '5551234567',
-        paymentMethod: 'cash',
-        lineItems: [{ productId: 'p1', productName: 'Cookies', quantity: 2, pricePerUnit: 5, subtotal: 10 }],
-        totalAmount: 10,
-      },
-    ];
+  it('revokes the URL even when the click fails', () => {
+    const revoked: string[] = [];
+    vi.stubGlobal('URL', {
+      createObjectURL: vi.fn(() => 'blob:issued-again'),
+      revokeObjectURL: vi.fn((url: string) => revoked.push(url)),
+    });
+    const click = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {
+      throw new Error('the download was blocked');
+    });
 
-    await downloadAsXLSX(orders, 'campaign-1');
-
-    expect(mockAoaToSheet).toHaveBeenCalled();
-    expect(mockBookNew).toHaveBeenCalled();
-    expect(mockBookAppendSheet).toHaveBeenCalled();
-    expect(mockWriteFile).toHaveBeenCalledWith(expect.anything(), 'campaign-campaign-1.xlsx');
+    expect(() => downloadBlob(new Blob(['x']), 'campaign-2.csv')).toThrow('the download was blocked');
+    expect(revoked).toEqual(['blob:issued-again']);
+    click.mockRestore();
+    vi.unstubAllGlobals();
   });
 });
