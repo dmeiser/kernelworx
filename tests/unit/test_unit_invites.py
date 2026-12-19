@@ -381,6 +381,41 @@ def test_throttle_window_is_per_account_and_stamped_hourly(throttles_table: Any,
     assert int(counters[0]["expiresAt"]) > int(window_start.timestamp()) + 3600
 
 
+def test_an_exhausted_window_refuses_a_valid_invite_without_writing_a_grant(
+    throttles_table: Any, units_table: Any
+) -> None:
+    """SEC-1: a valid code in a spent hour is refused before any grant is written."""
+    _seed_unit(units_table, PACK_ID, admins=[AVERY])
+    _seed_invite(units_table, CODE_A, PACK_ID)
+
+    for index in range(INVITE_FAILURES_PER_HOUR):
+        assert_is_error(_redeem(CASEY, CODE_NOT_ISSUED, f"spent-{index}"), ErrorCode.NOT_FOUND)
+
+    refused = assert_is_error(_redeem(CASEY, CODE_A, "spent-valid"), ErrorCode.RATE_LIMIT_EXCEEDED)
+    assert refused["message"] == "Too many failed invite redemptions. Try again later."
+    assert _unit_row(units_table, PACK_ID)["adminCount"] == 1
+    assert _grant_accounts(units_table, PACK_ID) == [AVERY]
+    assert _invite_pks(units_table) == [f"INVITE#{CODE_A}"]
+    # No marker or grant was written behind the refusal, and the read-only check
+    # leaves the failed-attempt count where the ten failures put it.
+    assert _marker_rows(units_table) == []
+    counters = throttles_table.scan()["Items"]
+    assert len(counters) == 1
+    assert int(counters[0]["attempts"]) == INVITE_FAILURES_PER_HOUR
+
+
+def test_a_replay_of_a_completed_redemption_still_answers_in_an_exhausted_window(units_table: Any) -> None:
+    """SEC-1: the window binds new attempts only, never a completed request's retry."""
+    _seed_unit(units_table, PACK_ID, admins=[AVERY])
+    _seed_invite(units_table, CODE_A, PACK_ID)
+    redeemed = _redeem(CASEY, CODE_A, "keep-1")
+
+    for index in range(INVITE_FAILURES_PER_HOUR):
+        assert_is_error(_redeem(CASEY, CODE_NOT_ISSUED, f"r-{index}"), ErrorCode.NOT_FOUND)
+    assert _redeem(CASEY, CODE_A, "keep-1") == redeemed
+    assert sorted(_grant_accounts(units_table, PACK_ID)) == sorted([AVERY, CASEY])
+
+
 def test_a_new_attempt_in_a_later_window_is_unaffected(units_table: Any, monkeypatch: Any) -> None:
     """The counter is a rolling window, not a per-Account ban."""
     from src.handlers import unit_operations

@@ -952,11 +952,44 @@ def _record_failed_redemption(account_id: str) -> None:
     except ClientError as exc:
         raise _attempt_counter_failure(exc) from exc
     if _counter_attempts(updated) > INVITE_FAILURES_PER_HOUR:
-        raise AppError(
+        raise _window_refusal(window_start)
+
+
+def _window_refusal(window_start: str) -> "AppErrorType":
+    """The refusal an exhausted §6.6 window answers every new attempt with.
+
+    Both paths raise the same refusal: same error code, same message, same
+    subcode, and the hour the failures earned it.
+    """
+    return cast(
+        "AppErrorType",
+        AppError(
             ErrorCode.RATE_LIMIT_EXCEEDED,
             "Too many failed invite redemptions. Try again later.",
             details={"subcode": "INVITE_REDEMPTION_THROTTLE", "window": window_start},
-        )
+        ),
+    )
+
+
+def _enforce_redemption_window(account_id: str) -> None:
+    """Refuse a new redemption once this Account's current UTC hour is spent.
+
+    §6.6 bounds guessing at ``INVITE_FAILURES_PER_HOUR`` failed attempts in one
+    UTC hour, and only failures write the counter — so this reads the counter
+    without incrementing it. It runs after the replay is resolved and before
+    any grant is written, so a valid code cannot grant an admin through a spent
+    window. The refusal leaves the window where the failures put it, rather
+    than extending the ban by one guess.
+    """
+    window_start = _current_redemption_window()[0]
+    throttle_key = f"{_THROTTLE_KEY_PREFIX}#{account_id}#WINDOW#{window_start}"
+    response = get_dynamodb_client().get_item(
+        TableName=tables.public_order_throttles.table_name,
+        Key={"key": {"S": throttle_key}},
+    )
+    attempts = _counter_attempts(response)
+    if attempts >= INVITE_FAILURES_PER_HOUR:
+        raise _window_refusal(window_start)
 
 
 _RETRYABLE_COUNTER_ERRORS: frozenset[str] = frozenset(
@@ -965,8 +998,8 @@ _RETRYABLE_COUNTER_ERRORS: frozenset[str] = frozenset(
 
 
 def _counter_attempts(updated: Mapping[str, Any]) -> int:
-    """Read this attempt's count out of the wire-form UPDATED_NEW attributes."""
-    value = updated.get("Attributes", {}).get("attempts", {})
+    """Read this attempt's count from ``UPDATED_NEW`` (``Attributes``) or a read (``Item``)."""
+    value = (updated.get("Attributes") or updated.get("Item") or {}).get("attempts", {})
     raw = value.get("N") if isinstance(value, Mapping) else None
     try:
         return int(raw) if raw is not None else 0
@@ -1015,7 +1048,10 @@ def _redeem_invite(event: Dict[str, Any], caller_id: str) -> Dict[str, Any]:
        (§5.2) and still consumes the code, so a code cannot be banked;
     5. otherwise the grant, the ``adminCount`` increment, the invite deletion and
        the marker commit as one transaction. Two redeemers of one code: the
-       loser's delete condition fails and the whole transaction is cancelled.
+       loser's delete condition fails and the whole transaction is cancelled;
+    6. a new attempt — one that is not a replay — is refused with the §6.6
+       throttle error once the current UTC hour's failed-attempt window is
+       spent, before the transaction that would write the grant.
     """
     log = get_logger(__name__)
     payload = _require_input(event)
@@ -1050,6 +1086,11 @@ def _redeem_invite(event: Dict[str, Any], caller_id: str) -> Dict[str, Any]:
     if unit_models.read_unit(unit_id) is None:
         _record_failed_redemption(caller_id)
         raise AppError(ErrorCode.NOT_FOUND, "Invite not found")
+
+    # The window is enforced on every new attempt before the transaction: the
+    # invite is valid and the Unit exists, but a spent hour refuses the code
+    # instead of granting it. This is a read, so the refusal never counts.
+    _enforce_redemption_window(caller_id)
 
     plan = WritePlan()
     runner.stage_marker(plan, keys, fingerprint=fingerprint, result_id=unit_id)
