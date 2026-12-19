@@ -85,6 +85,7 @@ batch_get_chunked = import_from_utils("dynamodb", "batch_get_chunked")
 get_dynamodb_client = import_from_utils("dynamodb", "get_dynamodb_client")
 get_required_env = import_from_utils("dynamodb", "get_required_env")
 ensure_account_id = import_from_utils("ids", "ensure_account_id")
+ensure_catalog_id = import_from_utils("ids", "ensure_catalog_id")
 batch_check_profile_access = import_from_utils("auth", "batch_check_profile_access")
 check_profile_access = import_from_utils("auth", "check_profile_access")
 require_profile_access = import_from_utils("auth", "require_profile_access")
@@ -1780,8 +1781,8 @@ def _joined_membership_payload(unit_campaign_id: str, campaign_id: str) -> Dict[
     )
 
 
-def _join_scout_profile(caller_id: str, campaign_id: str) -> str:
-    """The Profile the joining Campaign belongs to, after the Owner/WRITE check.
+def _join_scout_profile(caller_id: str, campaign_id: str) -> Dict[str, Any]:
+    """The joining Campaign row, after the Profile Owner/WRITE check.
 
     Authorization is the existing Profile Owner/WRITE rule: the join is an act of
     the Scout, not an appointment by a Unit Admin, which is why a READ-only share
@@ -1791,9 +1792,23 @@ def _join_scout_profile(caller_id: str, campaign_id: str) -> str:
     scout = unit_campaign_models.read_scout_campaign(campaign_id)
     if scout is None:
         raise AppError(ErrorCode.NOT_FOUND, "Campaign not found")
-    profile_id = str(scout["profileId"])
-    require_profile_access(caller_id, profile_id, "WRITE")
-    return profile_id
+    require_profile_access(caller_id, str(scout["profileId"]), "WRITE")
+    return cast(Dict[str, Any], scout)
+
+
+def _require_join_catalog_match(scout: Mapping[str, Any], unit_campaign: Mapping[str, Any]) -> None:
+    """Refuse a join whose Scout and Unit Campaigns price from different catalogs.
+
+    Unit inventory and custody balances belong to the Unit Campaign's catalog,
+    while the Scout's Orders price from the Scout Campaign's catalog (UNIT-06,
+    CYCLE-01). Normalizing both sides keeps a legacy unprefixed id from slipping
+    a mismatch past the check.
+    """
+    if ensure_catalog_id(scout.get("catalogId")) != ensure_catalog_id(unit_campaign.get("catalogId")):
+        raise AppError(
+            ErrorCode.INVALID_INPUT,
+            "The Scout Campaign's catalog must match the Unit Campaign's catalog before joining.",
+        )
 
 
 def _join_target_campaign(join_code: str) -> Dict[str, Any]:
@@ -1897,9 +1912,10 @@ def _join_campaign(event: Dict[str, Any], caller_id: str) -> Dict[str, Any]:
 
     Four rows commit together — membership, guard, the Campaign's joined-scope
     link, and the marker — so a Scout is never a member in one row and unjoined
-    in another. Every refusal (unknown code, guard held elsewhere, a roster row
-    that is not this Campaign's, an already-active membership) is decided before
-    any row is written, so a join that is refused leaves nothing behind.
+    in another. Every refusal (unknown code, catalog mismatch, guard held
+    elsewhere, a roster row that is not this Campaign's, an already-active
+    membership) is decided before any row is written, so a join that is refused
+    leaves nothing behind.
 
     The replay check runs first here, unlike the admin-gated mutations: the join
     is an act of the Scout, not an admin, so there is no revoked-admin exposure
@@ -1932,10 +1948,12 @@ def _join_campaign(event: Dict[str, Any], caller_id: str) -> Dict[str, Any]:
     if replayed is not None:
         return replayed
 
-    profile_id = _join_scout_profile(caller_id, campaign_id)
+    scout = _join_scout_profile(caller_id, campaign_id)
+    profile_id = str(scout["profileId"])
     unit_campaign = _join_target_campaign(join_code)
     unit_campaign_id = str(unit_campaign["unitCampaignId"])
     guard = _join_guard(campaign_id, unit_campaign_id)
+    _require_join_catalog_match(scout, unit_campaign)
     membership = _joinable_membership(unit_campaign_id, profile_id, campaign_id)
 
     now_iso = utc_now_iso()
