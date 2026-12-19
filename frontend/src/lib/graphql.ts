@@ -81,6 +81,8 @@ export const ORDER_FRAGMENT = gql`
       quantity
       pricePerUnit
       subtotal
+      lineItemId
+      fulfilledQuantity
     }
     totalAmount
     notes
