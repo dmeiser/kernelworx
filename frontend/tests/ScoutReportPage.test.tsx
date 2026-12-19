@@ -513,6 +513,24 @@ describe('ScoutReportPage', () => {
     ]);
   });
 
+  it('loads two legacy lines for the same product on one Order and counts both', async () => {
+    const rows = {
+      lines: [
+        line({ lineItemId: null, quantity: 2, subtotalCents: 1000 }),
+        line({ lineItemId: null, quantity: 3, subtotalCents: 1500 }),
+      ],
+      credits: [],
+      pending: [],
+    };
+    renderAt(ALL_SCOPES_URL, [...oneScout(rows), custodyRead(PROFILE, UC_ONE, [custody()])]);
+
+    const table = await screen.findByTestId('scouts-table');
+    expect(within(table).getByTestId('scouts-cell-orderLineCount-0')).toHaveTextContent('2');
+    expect(within(table).getByTestId('scouts-cell-individualSalesCents-0')).toHaveTextContent(formatCell('cents', 2500));
+    expect(screen.getAllByTestId(/^orderLines-row-\d+$/)).toHaveLength(2);
+    expect(notesText()).toMatch(/2 Order line\(s\) carry no stable line id/);
+  });
+
   it('retires a pending picture an approved version already covers, and keeps one above a suspension', async () => {
     const rows = {
       lines: [line()],

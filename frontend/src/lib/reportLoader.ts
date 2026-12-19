@@ -87,8 +87,12 @@ export interface ReportLoaderOptions<T> {
   limit?: number;
   signal?: AbortSignal;
   scope?: ReportScopeRule<T>;
-  /** Row identity for the duplicate check — the natural key of the fact row. */
-  identity?: (row: T) => string;
+  /**
+   * Row identity for the duplicate check — the natural key of the fact row, and its
+   * 0-based position in the walk. The position lets an identity distinguish two
+   * pre-feature lines that share a product on one Order and carry no stable line id.
+   */
+  identity?: (row: T, position: number) => string;
   onProgress?: (progress: ReportProgress) => void;
   retry?: ReportRetryPolicy;
   /** Injectable so a test does not wait on wall-clock backoff. */
@@ -187,7 +191,7 @@ class Walk<T> {
   private adoptIdentities(rows: readonly T[]): void {
     const identity = this.options.identity;
     if (!identity) return;
-    for (const row of rows) this.seen.add(identity(row));
+    rows.forEach((row, position) => this.seen.add(identity(row, position)));
   }
 
   fail(failure: ReportLoadFailure, message: string): never {
@@ -222,7 +226,7 @@ class Walk<T> {
   private keepRows(staged: T[]): void {
     const identity = this.options.identity;
     if (identity) {
-      for (const row of staged) this.seen.add(identity(row));
+      staged.forEach((row, index) => this.seen.add(identity(row, this.rows.length + index)));
     }
     this.rows.push(...staged);
   }
@@ -230,11 +234,12 @@ class Walk<T> {
   /** The rows of one page, every one checked, none of them kept yet. */
   private stageRows(items: readonly T[]): T[] {
     const staged: T[] = [];
-    for (const row of items) {
+    const offset = this.rows.length;
+    items.forEach((row, index) => {
       this.checkScope(row);
-      this.checkDuplicate(row, staged);
+      this.checkDuplicate(row, staged, offset + index);
       staged.push(row);
-    }
+    });
     return staged;
   }
 
@@ -246,12 +251,12 @@ class Walk<T> {
       this.fail('out-of-scope', `A row answered for ${actual ?? 'no scope'}, not ${scope.expected}.`);
   }
 
-  private checkDuplicate(row: T, staged: readonly T[]): void {
+  private checkDuplicate(row: T, staged: readonly T[], position: number): void {
     const identity = this.options.identity;
     if (!identity) return;
-    const key = identity(row);
+    const key = identity(row, position);
     const alreadyKept = this.seen.has(key);
-    const alreadyStaged = staged.some((candidate) => identity(candidate) === key);
+    const alreadyStaged = staged.some((candidate, index) => identity(candidate, this.rows.length + index) === key);
     if (alreadyKept || alreadyStaged) this.fail('duplicate-row', 'A row appeared twice in this report.');
   }
 

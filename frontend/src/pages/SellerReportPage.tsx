@@ -78,7 +78,8 @@ function sellerReads(unitCampaignId: string): ReportRead[] {
       query: LIST_UNIT_CAMPAIGN_ORDER_LINES,
       field: 'unitCampaignOrderLines',
       variables: { unitCampaignId },
-      identity: (row) => `line:${row.orderId}:${row.lineItemId ?? row.productId}`,
+      // A pre-Wave-3 line carries no lineItemId; its walk position keeps two lines for the same product distinct.
+      identity: (row, position) => (row.lineItemId ? `line:${row.orderId}:${row.lineItemId}` : `legacy:${row.orderId}:${row.productId}:${position}`),
     }),
     reportRead<GqlScoutSalesAllocation>({
       label: 'Show & Sell credit',

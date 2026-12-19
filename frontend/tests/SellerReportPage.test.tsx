@@ -371,6 +371,22 @@ describe('SellerReportPage', () => {
     expect(screen.getByTestId('sellers-cell-orderLineCount-0')).toHaveTextContent('1');
   }, 60000);
 
+  it('loads two legacy lines for the same product on one Order and reports both', async () => {
+    // A pre-Wave-3 Order may hold two lines for one product with no lineItemId on
+    // either; the loader's walk position keeps them distinct instead of refusing
+    // the report as a duplicate row.
+    const first = { ...orderLine('ORD-legacy', DEVON, CAMPAIGN_DEVON, 3000), lineItemId: null };
+    const second = { ...orderLine('ORD-legacy', DEVON, CAMPAIGN_DEVON, 2000), lineItemId: null };
+    renderSellers([gateMock(), ...sellerReadMocks({ orderLines: [first, second], secondPage: [], cursor: null })]);
+
+    const table = await screen.findByTestId('sellers-table');
+    expect(within(table).getByTestId('sellers-cell-orderLineCount-0')).toHaveTextContent('2');
+    expect(within(table).getByTestId('sellers-cell-individualSalesCents-0')).toHaveTextContent('$50.00');
+    expect(within(table).getByTestId('sellers-cell-totalApprovedSalesCents-0')).toHaveTextContent('$62.00');
+    expect(screen.getAllByTestId(/^lines-row-\d+$/)).toHaveLength(2);
+    expect(screen.getByTestId('report-deduplication')).toHaveTextContent('2 Order line(s) carry no stable line id');
+  }, 60000);
+
   it('refuses to report on a campaign that is not the caller’s, without redirecting', async () => {
     renderSellers([read(GET_UNIT_CAMPAIGN, { unitCampaignId: CAMPAIGN_ID }, { unitCampaign: null }), ...sellerReadMocks()]);
 

@@ -448,7 +448,8 @@ function readsFor(scopes: readonly ScoutScope[], unitCampaignId: string | null):
         query: LIST_SCOUT_CAMPAIGN_ORDER_LINES,
         field: 'scoutCampaignOrderLines',
         variables: { ...variables, productId: undefined, fulfilled: undefined },
-        identity: (row) => `line:${row.orderId}:${row.lineItemId ?? row.productId}`,
+        // A pre-Wave-3 line carries no lineItemId; its walk position keeps two lines for the same product distinct.
+        identity: (row, position) => (row.lineItemId ? `line:${row.orderId}:${row.lineItemId}` : `legacy:${row.orderId}:${row.productId}:${position}`),
       }),
       reportRead<GqlParticipantSalesCredit>({
         label: `Credit — ${scope.campaignId}`,

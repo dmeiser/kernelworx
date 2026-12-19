@@ -34,8 +34,8 @@ export interface ReportReadSpec<T> {
   /** The root field that answers the connection. */
   field: string;
   variables?: Record<string, unknown>;
-  /** Row identity for the loader's duplicate check — the fact row's natural key. */
-  identity?: (row: T) => string;
+  /** Row identity for the loader's duplicate check — the fact row's natural key and its walk position. */
+  identity?: (row: T, position: number) => string;
   /** How a row names its source record and version; omit for a read with no current-state record. */
   versions?: VersionSource<T>;
   /** The scope every row must answer for; a row outside it ends the walk. */
@@ -67,7 +67,7 @@ export interface ReportRead {
   query: DocumentNode;
   field: string;
   variables?: Record<string, unknown>;
-  identity?: (row: never) => string;
+  identity?: (row: never, position: number) => string;
   versions?: VersionSource<never>;
   scope?: ReportScopeRule<never>;
 }

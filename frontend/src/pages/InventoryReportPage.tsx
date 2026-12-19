@@ -126,7 +126,8 @@ function inventoryReads(unitCampaignId: string, productId: string): ReportRead[]
       query: LIST_UNIT_CAMPAIGN_ORDER_LINES,
       field: 'unitCampaignOrderLines',
       variables: byProduct,
-      identity: (row) => `${row.orderId}:${row.lineItemId ?? row.productId}`,
+      // A pre-Wave-3 line carries no lineItemId; its walk position keeps two lines for the same product distinct.
+      identity: (row, position) => (row.lineItemId ? `${row.orderId}:${row.lineItemId}` : `${row.orderId}:${row.productId}:${position}`),
     }),
   ];
 }
