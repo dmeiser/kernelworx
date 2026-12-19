@@ -183,6 +183,27 @@ describe('useOrderForm', () => {
       ]);
     });
 
+    test('preserves lineItemId and fulfilledQuantity from a fulfilled order', () => {
+      const { result } = renderHook(() => useOrderForm());
+      const order = {
+        orderId: 'ORDER~fulfilled',
+        customerName: 'Jane Smith',
+        lineItems: [
+          { productId: 'PROD~1', quantity: 5, lineItemId: 'LINE#1', fulfilledQuantity: 2 },
+          { productId: 'PROD~2', quantity: 3, lineItemId: 'LINE#2', fulfilledQuantity: 0 },
+          { productId: 'PROD~3', quantity: 1, lineItemId: null, fulfilledQuantity: null },
+        ],
+      };
+
+      act(() => result.current.loadFromOrder(order));
+
+      expect(result.current.lineItems).toEqual([
+        { productId: 'PROD~1', quantity: 5, lineItemId: 'LINE#1', fulfilledQuantity: 2 },
+        { productId: 'PROD~2', quantity: 3, lineItemId: 'LINE#2', fulfilledQuantity: 0 },
+        { productId: 'PROD~3', quantity: 1 },
+      ]);
+    });
+
     test('loads order with missing optional fields', () => {
       const { result } = renderHook(() => useOrderForm());
       const order = {
