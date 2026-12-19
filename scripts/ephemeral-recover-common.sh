@@ -520,6 +520,31 @@ def _run(cmd):
     return subprocess.run(cmd, capture_output=True, text=True, check=False)
 
 
+def _list_items(cmd, list_key):
+    """Yield every item across all pages of an AWS CLI AppSync list-* call.
+
+    AppSync caps the service maxResults (CLI --page-size) at 25 for both
+    list-functions and list-resolvers. The AWS CLI retrieves all pages by
+    default; when its output is bounded (e.g. --max-items), it emits NextToken
+    and resumes with --starting-token. Never pass the service nextToken to
+    --next-token (not a valid CLI flag). A failed later page stops pagination
+    while keeping the items already retrieved.
+    """
+    next_token = None
+    while True:
+        page_cmd = list(cmd)
+        if next_token:
+            page_cmd += ["--starting-token", next_token]
+        result = _run(page_cmd)
+        if result.returncode != 0 or not result.stdout:
+            break
+        data = json.loads(result.stdout)
+        yield from data.get(list_key, [])
+        next_token = data.get("NextToken")
+        if not next_token or next_token == "None":
+            break
+
+
 def _import(address, resource_id):
     print(f"   📥 Importing {address} ({resource_id})", file=sys.stderr)
     subprocess.run(
@@ -576,17 +601,16 @@ for name, block in fn_blocks.items():
     raw = _attr(block, "name")
     if raw:
         fn_map[name] = raw.replace("${local.env_suffix}", env_suffix)
-result = _run(
-    ["aws", "appsync", "list-functions", "--api-id", appsync_id, "--region", region, "--output", "json"]
-)
-if result.returncode == 0 and result.stdout:
-    for fn in json.loads(result.stdout).get("functions", []):
-        aws_name = fn.get("name")
-        fn_id = fn.get("functionId")
-        for rname, cfg_name in fn_map.items():
-            if cfg_name == aws_name:
-                _import(f"module.appsync.aws_appsync_function.{rname}", f"{appsync_id}-{fn_id}")
-                break
+for fn in _list_items(
+    ["aws", "appsync", "list-functions", "--api-id", appsync_id, "--region", region, "--output", "json"],
+    "functions",
+):
+    aws_name = fn.get("name")
+    fn_id = fn.get("functionId")
+    for rname, cfg_name in fn_map.items():
+        if cfg_name == aws_name:
+            _import(f"module.appsync.aws_appsync_function.{rname}", f"{appsync_id}-{fn_id}")
+            break
 
 # Resolvers: keyed by type + field.
 res_blocks = _parse_blocks(content, "aws_appsync_resolver")
@@ -597,13 +621,11 @@ for name, block in res_blocks.items():
     if rtype and field:
         res_map[name] = (rtype, field)
 for rtype in {t for t, _ in res_map.values()}:
-    result = _run(
+    for r in _list_items(
         ["aws", "appsync", "list-resolvers", "--api-id", appsync_id, "--type-name", rtype,
-         "--region", region, "--output", "json"]
-    )
-    if result.returncode != 0 or not result.stdout:
-        continue
-    for r in json.loads(result.stdout).get("resolvers", []):
+         "--region", region, "--output", "json"],
+        "resolvers",
+    ):
         rt = r.get("typeName")
         field = r.get("fieldName")
         for rname, (ctype, cfield) in res_map.items():
