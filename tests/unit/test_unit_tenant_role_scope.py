@@ -27,6 +27,7 @@ import re
 from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, List, Set, Tuple
 
+import boto3
 import botocore.client
 import pytest
 
@@ -83,6 +84,7 @@ from tests.unit.show_sell_fixtures import (
     sold_order_item,
     unit_operation_event,
 )
+from tests.unit.table_schemas import create_public_order_throttles_table_schema
 from tests.unit.test_edge_security import TF_APP, block, load_hcl
 
 # The joinable Pack 3149 campaign, and the catalog its admins may build on.
@@ -257,6 +259,16 @@ def _ok(payload: Any) -> Any:
     failed = isinstance(payload, dict) and payload.get("__isError")
     assert not failed, f"expected a success payload, got {payload!r}"
     return payload
+
+
+@pytest.fixture(autouse=True)
+def throttles_table(dynamodb_table: Any) -> None:
+    """The existing throttle table (§6.6): new redemptions read the window counter."""
+    client = boto3.client("dynamodb", region_name="us-east-1")
+    schema = create_public_order_throttles_table_schema()
+    ttl = schema.pop("TimeToLiveSpecification")
+    client.create_table(**schema)
+    client.update_time_to_live(TableName=schema["TableName"], TimeToLiveSpecification=ttl)
 
 
 @pytest.fixture
