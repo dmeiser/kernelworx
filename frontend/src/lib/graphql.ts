@@ -211,6 +211,7 @@ export const LIST_CAMPAIGNS_BY_PROFILE = gql`
     listCampaignsByProfile(profileId: $profileId, limit: $limit, nextToken: $nextToken) {
       campaigns {
         ...CampaignFields
+        unitCampaignId
       }
       nextToken
     }
@@ -1796,9 +1797,8 @@ export const LIST_SCOUT_CAMPAIGN_CREDIT_ALLOCATIONS = gql`
  *
  * `myScoutCustody` is addressed by profile and Unit Campaign — there is no
  * campaign-wide custody connection a participant may read — so a Scout report reads it
- * once per (profile, Unit Campaign) pair its own rows name. A pair nobody sold under has
- * no custody to report, which is why the pairs come from the walked rows rather than
- * from a scope list.
+ * once per (profile, Unit Campaign) pair its joined campaigns and walked rows name.
+ * Joined campaigns supply the scope even before the first sale or credit row exists.
  */
 export const MY_SCOUT_CUSTODY = gql`
   query MyScoutCustody($profileId: ID!, $unitCampaignId: ID!) {
