@@ -53,7 +53,7 @@ import type {
   GqlUnitCampaignAdmin,
 } from '../types/graphql-generated';
 
-type CampaignTab = 'roster' | 'catalog' | 'inventory' | 'custody' | 'orders' | 'reports';
+type CampaignTab = 'roster' | 'catalog' | 'inventory' | 'custody' | 'orders' | 'show-sell' | 'reports';
 type Campaign = GqlUnitCampaignAdmin;
 
 interface PendingToggle {
@@ -113,6 +113,7 @@ const CampaignWorkspaceBody: React.FC<{
           <Tab label="Stock" value="inventory" data-testid="tab-inventory" />
           <Tab label="Scout custody" value="custody" data-testid="tab-custody" />
           <Tab label="Order fulfillment" value="orders" data-testid="tab-orders" />
+          <Tab label="Show &amp; Sells" value="show-sell" data-testid="tab-show-sell" />
           <Tab label="Reports" value="reports" data-testid="tab-reports" />
         </Tabs>
       </Box>
@@ -157,6 +158,7 @@ const CAMPAIGN_TAB_PANELS: Readonly<Record<CampaignTab, React.FC<{ unitId: strin
   inventory: ({ unitCampaignId }) => <InventoryPanel unitCampaignId={unitCampaignId} />,
   custody: ({ unitCampaignId }) => <ScoutCustodyPanel unitCampaignId={unitCampaignId} />,
   orders: ({ unitCampaignId }) => <OrderFulfillmentPanel unitCampaignId={unitCampaignId} />,
+  'show-sell': ({ unitId, unitCampaignId }) => <ShowSellPanel unitId={unitId} unitCampaignId={unitCampaignId} />,
   reports: ({ unitId, unitCampaignId }) => <CampaignReportsPanel unitId={unitId} unitCampaignId={unitCampaignId} />,
 };
 
@@ -167,6 +169,32 @@ const CampaignTabPanel: React.FC<{ tab: CampaignTab; unitId: string; unitCampaig
 }) => {
   const Panel = CAMPAIGN_TAB_PANELS[tab];
   return <Panel unitId={unitId} unitCampaignId={unitCampaignId} />;
+};
+
+/**
+ * The entry point to a campaign's Show &amp; Sell events.
+ *
+ * Events, their sales and finalization boards, and their event reports live on
+ * the event screens rather than in a workspace tab, so this panel hands the
+ * admin to the campaign's event list in one click.
+ */
+const ShowSellPanel: React.FC<{ unitId: string; unitCampaignId: string }> = ({ unitId, unitCampaignId }) => {
+  const eventsPath = `${SHOW_SELL_BASE}/units/${unitId}/campaigns/${unitCampaignId}/show-sell`;
+  return (
+    <Card variant="outlined" sx={{ mb: 3 }}>
+      <CardContent data-testid="show-sell-entry">
+        <Stack spacing={2} alignItems={{ xs: 'stretch', sm: 'flex-start' }}>
+          <Typography color="text.secondary">
+            Schedule and manage this campaign’s events. Open an event for its sales entry, finalization, and event
+            report.
+          </Typography>
+          <Button component={Link} to={eventsPath} variant="contained" data-testid="open-show-sell-events" sx={{ minHeight: 44 }}>
+            Open Show &amp; Sells
+          </Button>
+        </Stack>
+      </CardContent>
+    </Card>
+  );
 };
 
 /**
