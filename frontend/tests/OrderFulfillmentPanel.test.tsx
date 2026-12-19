@@ -364,6 +364,81 @@ describe('OrderFulfillmentPanel', () => {
     expect(screen.queryByTestId('catalog-mismatch-note')).not.toBeInTheDocument();
   });
 
+  it('mints a new idempotency key for a second identical sale and reuses it across a failed retry', async () => {
+    const user = userEvent.setup();
+    const body = (idempotencyKey: string) => ({
+      profileId: AVERY,
+      campaignId: CAMP,
+      customerName: 'Nina Ngo',
+      orderDate: '2026-02-06T00:00:00.000Z',
+      paymentMethod: 'Cash',
+      lineItems: [{ productId: CARAMEL, quantity: 3 }],
+      fulfillmentMode: 'CONSUME_SCOUT_CUSTODY',
+      idempotencyKey,
+    });
+    const secondOrder = 'ORDER#door-2';
+    const secondLine = 'LINE#caramel-2';
+    const fillSale = async () => {
+      await user.click(screen.getByTestId('record-custody-sale'));
+      await typeInto('sale-customer', 'Nina Ngo', user);
+      await clearAndType('sale-date', SALE_DATE, user);
+      await typeInto('sale-payment', 'Cash', user);
+      await chooseOption('sale-product', 'Caramel Corn', user);
+      await clearAndType('sale-quantity', '3', user);
+      await user.click(screen.getByTestId('sale-add-line'));
+      await user.click(screen.getByTestId('form-dialog-confirm'));
+    };
+    renderPanel([
+      CATALOG_QUERY,
+      ROSTER_QUERY,
+      ordersQuery([]),
+      { request: { query: RECORD_CUSTODY_SALE, variables: { input: body('test-idem-1') } }, result: { data: { createOrder: orderFixture() } } },
+      ordersQuery([orderFixture()]),
+      // A second identical door-to-door sale after the first landed must mint a new key.
+      {
+        request: { query: RECORD_CUSTODY_SALE, variables: { input: body('test-idem-2') } },
+        error: new GraphQLError('Network error on sale.'),
+      },
+      ordersQuery([orderFixture()]),
+      // Retrying the failed submission reuses `test-idem-2`, not the spent `test-idem-1`.
+      {
+        request: { query: RECORD_CUSTODY_SALE, variables: { input: body('test-idem-2') } },
+        result: {
+          data: {
+            createOrder: orderFixture({
+              orderId: secondOrder,
+              fulfillmentVersion: 1,
+              lineItems: [lineFixture({ lineItemId: secondLine, fulfilledQuantity: 3 })],
+            }),
+          },
+        },
+      },
+      ordersQuery([
+        orderFixture(),
+        orderFixture({
+          orderId: secondOrder,
+          fulfillmentVersion: 1,
+          lineItems: [lineFixture({ lineItemId: secondLine, fulfilledQuantity: 3 })],
+        }),
+      ]),
+    ]);
+
+    await chooseCampaign(user);
+    expect(await screen.findByTestId('no-orders-note')).toBeInTheDocument();
+
+    await fillSale();
+    await waitFor(() => expect(screen.getByTestId(`order-block-${ORDER}`)).toBeInTheDocument(), { timeout: 3000 });
+    await waitFor(() => expect(screen.queryByTestId('form-dialog-confirm')).not.toBeInTheDocument());
+
+    await fillSale();
+    expect(await screen.findByText(/could not be recorded|Network error on sale/)).toBeInTheDocument();
+
+    await user.click(screen.getByTestId('form-dialog-confirm'));
+    await waitFor(() => expect(screen.getByTestId(`order-block-${secondOrder}`)).toBeInTheDocument(), { timeout: 3000 });
+    await waitFor(() => expect(screen.queryByTestId('form-dialog-confirm')).not.toBeInTheDocument());
+    expect(screen.getByTestId(`order-block-${ORDER}`)).toBeInTheDocument();
+  });
+
   it('SS-SM-04: a door-to-door sale consumes the held stock it can and leaves the rest owed on the line', async () => {
     const user = userEvent.setup();
     renderPanel([

@@ -365,9 +365,12 @@ describe('write shape', () => {
     let sequence = 0;
     vi.stubGlobal('crypto', { randomUUID: () => `key-${++sequence}` });
     const body = { showAndSellId: 'SSE#1', capacity: 1 };
-    const intent = withIdempotency(body, { keyFor: (input) => JSON.stringify(input) === JSON.stringify(body) ? 'key-a' : 'key-b' });
+    const intent = withIdempotency(body, {
+      keyFor: (input) => JSON.stringify(input) === JSON.stringify(body) ? 'key-a' : 'key-b',
+      reset: () => {},
+    });
     expect(intent.idempotency.idempotencyKey).toBe('key-a');
-    expect(withIdempotency(body, { keyFor: () => 'key-c' }).idempotency.idempotencyKey).toBe('key-c');
+    expect(withIdempotency(body, { keyFor: () => 'key-c', reset: () => {} }).idempotency.idempotencyKey).toBe('key-c');
     vi.unstubAllGlobals();
   });
 

@@ -274,6 +274,51 @@ describe('InventoryPanel', () => {
     await expectNoRefusal();
   });
 
+  it('mints a new idempotency key for a second identical receipt and reuses it across a failed retry', async () => {
+    const user = userEvent.setup();
+    const body = (idempotencyKey: string) => ({ unitCampaignId: UC, productId: CARAMEL, quantity: 14, idempotency: { idempotencyKey } });
+    renderPanel([
+      catalogQuery,
+      positionsQuery([positionFixture({ kernelPhysicalQty: 0, sellableKernelQty: 0, unassignedKernelQty: 0, withScoutQty: 0, totalUnitOwnedUndeliveredQty: 0, version: 0 })]),
+      movementsQuery([]),
+      {
+        request: { query: RECORD_INVENTORY_RECEIPT, variables: { input: body('test-idem-1') } },
+        result: { data: { recordInventoryReceipt: positionFixture({ kernelPhysicalQty: 14, version: 1 }) } },
+      },
+      positionsQuery([caramel()]),
+      movementsQuery([movementFixture()]),
+      // Second identical receipt: the first write succeeded, so the intent is spent
+      // and this submission must carry a fresh key rather than replaying the first.
+      {
+        request: { query: RECORD_INVENTORY_RECEIPT, variables: { input: body('test-idem-2') } },
+        error: new GraphQLError('Network error on receipt.', { extensions: { code: 'NETWORK' } }),
+      },
+      // Retrying the failed submission keeps its key (`test-idem-2`), not `test-idem-1`.
+      {
+        request: { query: RECORD_INVENTORY_RECEIPT, variables: { input: body('test-idem-2') } },
+        result: { data: { recordInventoryReceipt: positionFixture({ kernelPhysicalQty: 28, version: 2 }) } },
+      },
+      positionsQuery([positionFixture({ kernelPhysicalQty: 28, version: 2 })]),
+      movementsQuery([movementFixture(), movementFixture({ movementId: 'MOVE#receipt-2', idempotencyKey: 'test-idem-2' })]),
+    ]);
+
+    await openAction('record-receipt', user);
+    await fillStock(CARAMEL, '14', user);
+    await user.click(screen.getByTestId('form-dialog-confirm'));
+    await waitFor(() => expect(screen.getByTestId(`position-kernel-${CARAMEL}`)).toHaveTextContent('14'));
+    await expectNoRefusal();
+
+    await openAction('record-receipt', user);
+    await fillStock(CARAMEL, '14', user);
+    await user.click(screen.getByTestId('form-dialog-confirm'));
+    expect(await screen.findByText(/could not be recorded|Network error on receipt/)).toBeInTheDocument();
+
+    await user.click(screen.getByTestId('form-dialog-confirm'));
+    await waitFor(() => expect(screen.getByTestId(`position-kernel-${CARAMEL}`)).toHaveTextContent('28'), { timeout: 3000 });
+    await expectNoRefusal();
+    expect(screen.getByTestId('movement-count')).toHaveTextContent('2 movements');
+  });
+
   it('moves the movement trail with the stock it just changed', async () => {
     const user = userEvent.setup();
     renderPanel([

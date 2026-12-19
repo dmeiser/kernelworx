@@ -455,15 +455,18 @@ function totalHeld(data?: GqlGetScoutCustodyBalancesQuery): number {
 function useCustodyWrites(unitCampaignId: string, refreshBalances: () => unknown, refreshPositions: () => unknown) {
   const [issueStock] = useMutation(ISSUE_STOCK_TO_SCOUT);
   const [returnStock] = useMutation(RETURN_STOCK_FROM_SCOUT);
-  const intent = useRef(createWriteIntent()).current;
+  const intent = useRef(createWriteIntent());
 
   const send = async (mutation: typeof issueStock, body: Record<string, unknown>, fallback: string) => {
     try {
-      await mutation({ variables: { input: { ...body, idempotency: { idempotencyKey: intent.keyFor(body) } } } });
+      await mutation({ variables: { input: { ...body, idempotency: { idempotencyKey: intent.current.keyFor(body) } } } });
     } catch (failure) {
       await refreshAfter(refreshBalances, refreshPositions);
       throw new Error(describeInventoryFailure(failure, fallback), { cause: failure });
     }
+    // The intent is spent: a later, deliberately identical issue or return is a new write.
+    // A refusal keeps it armed so confirming again replays the original key.
+    intent.current.reset();
     await refreshAfter(refreshBalances, refreshPositions);
   };
 
