@@ -14,7 +14,7 @@
  * new participation, and touches no balance, obligation, or history.
  */
 
-import React, {useCallback, useState} from 'react';
+import React, {useCallback, useEffect, useState} from 'react';
 import { useMutation, useQuery } from '@apollo/client/react';
 import { useNavigate } from 'react-router-dom';
 import {
@@ -376,6 +376,13 @@ const CreateCampaignDialog: React.FC<{
   const [year, setYear] = useState(new Date().getFullYear());
   const [catalogId, setCatalogId] = useState('');
   const [formError, setFormError] = useState<string | null>(null);
+  // One key per dialog attempt: opening the dialog starts the attempt, and every
+  // retry of a failed submit sends the same key so a lost response replays the
+  // campaign that was already created. A fresh open is a new intent.
+  const [attemptKey, setAttemptKey] = useState<string | null>(null);
+  useEffect(() => {
+    setAttemptKey(open ? newIdempotencyKey() : null);
+  }, [open]);
   const { filteredMyCatalogs, filteredPublicCatalogs, catalogsLoading } = useCatalogsData(false);
   const [createCampaign] = useMutation(CREATE_UNIT_CAMPAIGN);
 
@@ -393,7 +400,7 @@ const CreateCampaignDialog: React.FC<{
             campaignName: name.trim(),
             campaignYear: year,
             catalogId,
-            idempotency: { idempotencyKey: newIdempotencyKey() },
+            idempotency: { idempotencyKey: attemptKey },
           },
         },
       });

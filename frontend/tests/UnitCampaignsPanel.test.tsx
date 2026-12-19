@@ -167,6 +167,82 @@ describe('UnitCampaignsPanel', () => {
     expect(await screen.findByTestId(`campaign-row-${CAMPAIGN_ID}`)).toBeInTheDocument();
   });
 
+  it('a create retried after a lost response reuses the attempt’s idempotency key', async () => {
+    const created = campaignFixture();
+    const variables = {
+      input: {
+        unitId: UNIT_ID,
+        campaignName: 'Fall Popcorn',
+        campaignYear: YEAR,
+        catalogId: catalogMock.catalogId,
+        idempotency: { idempotencyKey: 'test-idem-1' },
+      },
+    };
+    const mocks = [
+      campaignsQuery([]),
+      { request: { query: LIST_MY_CATALOGS }, result: { data: { listMyCatalogs: [catalogMock] } } },
+      { request: { query: LIST_MANAGED_CATALOGS }, result: { data: { listManagedCatalogs: [] } } },
+      // The server may have committed, but the response never arrived.
+      { request: { query: CREATE_UNIT_CAMPAIGN, variables }, error: new Error('Network error') },
+      // Retrying the same attempt replays with the same key and returns that campaign.
+      { request: { query: CREATE_UNIT_CAMPAIGN, variables }, result: { data: { createUnitCampaign: created } } },
+      campaignsQuery([created]),
+    ];
+    renderPanel(mocks);
+
+    const user = userEvent.setup();
+    await user.click(await screen.findByTestId('create-campaign'));
+    await typeInto('campaign-name', 'Fall Popcorn', user);
+    await chooseOptionByName('Catalog *', 'Popcorn 2026', user);
+    await user.click(await screen.findByTestId('form-dialog-confirm'));
+
+    expect(await screen.findByText('Network error')).toBeInTheDocument();
+
+    await user.click(await screen.findByTestId('form-dialog-confirm'));
+
+    expect(await screen.findByTestId('created-join-code')).toHaveTextContent('JOIN1234CODE5678');
+    expect(await screen.findByTestId(`campaign-row-${CAMPAIGN_ID}`)).toBeInTheDocument();
+  });
+
+  it('opening the create dialog after cancelling starts a new attempt with a new key', async () => {
+    const created = campaignFixture();
+    const mocks = [
+      campaignsQuery([]),
+      { request: { query: LIST_MY_CATALOGS }, result: { data: { listMyCatalogs: [catalogMock] } } },
+      { request: { query: LIST_MANAGED_CATALOGS }, result: { data: { listManagedCatalogs: [] } } },
+      {
+        request: {
+          query: CREATE_UNIT_CAMPAIGN,
+          variables: {
+            input: {
+              unitId: UNIT_ID,
+              campaignName: 'Fall Popcorn',
+              campaignYear: YEAR,
+              catalogId: catalogMock.catalogId,
+              idempotency: { idempotencyKey: 'test-idem-2' },
+            },
+          },
+        },
+        result: { data: { createUnitCampaign: created } },
+      },
+      campaignsQuery([created]),
+    ];
+    renderPanel(mocks);
+
+    const user = userEvent.setup();
+    await user.click(await screen.findByTestId('create-campaign'));
+    expect(await screen.findByText(/The catalog is fixed once the campaign exists/)).toBeInTheDocument();
+    await user.click(await screen.findByRole('button', { name: 'Cancel' }));
+    expect(await screen.findByTestId('create-campaign')).toBeInTheDocument();
+
+    await user.click(await screen.findByTestId('create-campaign'));
+    await typeInto('campaign-name', 'Fall Popcorn', user);
+    await chooseOptionByName('Catalog *', 'Popcorn 2026', user);
+    await user.click(await screen.findByTestId('form-dialog-confirm'));
+
+    expect(await screen.findByTestId('created-join-code')).toHaveTextContent('JOIN1234CODE5678');
+  });
+
 
   it('re-reads the list with the status the filter names', async () => {
     const campaign = campaignFixture();
