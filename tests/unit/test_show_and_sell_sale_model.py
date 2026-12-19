@@ -899,6 +899,18 @@ def test_status_close_reason_money_and_price_normalizers_refuse_the_wrong_thing(
     assert sm.normalize_we_owe_close_reason(sm.WE_OWE_CLOSE_CANCELLED) == sm.WE_OWE_CLOSE_CANCELLED
 
 
+def test_normalize_money_cents_uses_the_money_bound_above_the_quantity_ceiling() -> None:
+    """Ordinary event totals pass $10,000 (1,000,000 cents) and sit below MAX_MONEY_CENTS."""
+    assert sm.normalize_money_cents(2_500_000, "wholePoolCents") == 2_500_000
+    assert sm.normalize_money_cents(Decimal(2_500_000), "totalCents") == 2_500_000
+    assert sm.normalize_money_cents(sm.MAX_MONEY_CENTS, "totalCents") == sm.MAX_MONEY_CENTS
+    with pytest.raises(AppError, match="totalCents must be at most 100000000"):
+        sm.normalize_money_cents(sm.MAX_MONEY_CENTS + 1, "totalCents")
+    for bad in (-1, True, 1.5, "2500000"):
+        with pytest.raises(AppError):
+            sm.normalize_money_cents(bad, "totalCents")
+
+
 def test_sale_line_violations_name_the_missing_term_and_the_subtotal_drift() -> None:
     line = _line(immediate=2, we_owe=1)
     assert sm.sale_line_violations(line) == []

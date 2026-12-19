@@ -66,6 +66,7 @@ from .show_and_sell_sale_models import (
     BUYER_PHONE_ATTRIBUTE,
     ENTERED_BY_ATTRIBUTE,
     LINE_ITEMS_ATTRIBUTE,
+    MAX_MONEY_CENTS,
     MAX_SALE_REASON_LENGTH,
     PAYMENT_SNAPSHOT_ATTRIBUTE,
     REVISION_ATTRIBUTE,
@@ -436,10 +437,8 @@ def normalize_signed_cents(value: Any, field: str) -> int:
     """
     if isinstance(value, bool) or not isinstance(value, int):
         raise _invalid(field, "must be an integer number of cents")
-    if value > inventory_models.MAX_QUANTITY or value < -inventory_models.MAX_QUANTITY:
-        raise _invalid(
-            field, f"must be between {-inventory_models.MAX_QUANTITY} and {inventory_models.MAX_QUANTITY} cents"
-        )
+    if value > MAX_MONEY_CENTS or value < -MAX_MONEY_CENTS:
+        raise _invalid(field, f"must be between {-MAX_MONEY_CENTS} and {MAX_MONEY_CENTS} cents")
     return value
 
 

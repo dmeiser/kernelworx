@@ -335,13 +335,13 @@ def _integer(value: Any, field: str) -> int:
         raise _invalid(field, "must be an integer") from None
 
 
-def normalize_quantity(value: Any, field: str, *, minimum: int = 0) -> int:
-    """Validate a quantity as an integer in ``minimum``..:data:`MAX_QUANTITY`."""
+def normalize_quantity(value: Any, field: str, *, minimum: int = 0, maximum: int = MAX_QUANTITY) -> int:
+    """Validate a quantity as an integer in ``minimum``..``maximum`` (default :data:`MAX_QUANTITY`)."""
     number = _integer(value, field)
     if number < minimum:
         raise _invalid(field, f"must be at least {minimum}")
-    if number > MAX_QUANTITY:
-        raise _invalid(field, f"must be at most {MAX_QUANTITY}")
+    if number > maximum:
+        raise _invalid(field, f"must be at most {maximum}")
     return number
 
 
