@@ -911,6 +911,11 @@ def _current_redemption_window() -> tuple[str, int]:
     return now.strftime("%Y-%m-%dT%H"), int(now.timestamp())
 
 
+def _throttle_key(account_id: str, window_start: str) -> str:
+    """The §6.6 counter key shared by the failure writer and the enforcing read."""
+    return f"{_THROTTLE_KEY_PREFIX}#{account_id}#WINDOW#{window_start}"
+
+
 def _record_failed_redemption(account_id: str) -> None:
     """Count one failed redemption and reject attempt 11 in the current UTC hour.
 
@@ -920,7 +925,7 @@ def _record_failed_redemption(account_id: str) -> None:
     needing a cleanup path.
     """
     window_start, window_epoch = _current_redemption_window()
-    throttle_key = f"{_THROTTLE_KEY_PREFIX}#{account_id}#WINDOW#{window_start}"
+    throttle_key = _throttle_key(account_id, window_start)
     now_iso = utc_now_iso()
     try:
         updated = get_dynamodb_client().update_item(
@@ -982,10 +987,13 @@ def _enforce_redemption_window(account_id: str) -> None:
     than extending the ban by one guess.
     """
     window_start = _current_redemption_window()[0]
-    throttle_key = f"{_THROTTLE_KEY_PREFIX}#{account_id}#WINDOW#{window_start}"
+    throttle_key = _throttle_key(account_id, window_start)
     response = get_dynamodb_client().get_item(
         TableName=tables.public_order_throttles.table_name,
         Key={"key": {"S": throttle_key}},
+        # Strongly consistent: an eventually consistent read could miss the
+        # failures just written above and admit a valid code into a spent hour.
+        ConsistentRead=True,
     )
     attempts = _counter_attempts(response)
     if attempts >= INVITE_FAILURES_PER_HOUR:

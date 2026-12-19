@@ -416,6 +416,30 @@ def test_a_replay_of_a_completed_redemption_still_answers_in_an_exhausted_window
     assert sorted(_grant_accounts(units_table, PACK_ID)) == sorted([AVERY, CASEY])
 
 
+def test_the_window_enforcement_reads_the_counter_strongly_consistently(monkeypatch: Any, units_table: Any) -> None:
+    """SEC-1: the enforcing read must see failures that just committed."""
+    from src.handlers import unit_operations
+
+    _seed_unit(units_table, PACK_ID, admins=[AVERY])
+    _seed_invite(units_table, CODE_A, PACK_ID)
+    real_client = unit_operations.get_dynamodb_client()
+    reads: List[Dict[str, Any]] = []
+
+    class RecordingReader:
+        def get_item(self, **kwargs: Any) -> Dict[str, Any]:
+            reads.append(kwargs)
+            return real_client.get_item(**kwargs)
+
+        def update_item(self, **kwargs: Any) -> Dict[str, Any]:
+            return real_client.update_item(**kwargs)
+
+    monkeypatch.setattr(unit_operations, "get_dynamodb_client", lambda: RecordingReader())
+    assert _redeem(CASEY, CODE_A, "consistent-1")["accountId"] == CASEY
+    assert len(reads) == 1
+    assert reads[0]["ConsistentRead"] is True
+    assert reads[0]["Key"]["key"]["S"].startswith(f"UNIT_INVITE_REDEMPTION#{CASEY}#WINDOW#")
+
+
 def test_a_new_attempt_in_a_later_window_is_unaffected(units_table: Any, monkeypatch: Any) -> None:
     """The counter is a rolling window, not a per-Account ban."""
     from src.handlers import unit_operations
