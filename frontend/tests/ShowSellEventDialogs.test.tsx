@@ -383,6 +383,16 @@ describe('EVT-M-02: editing an event', () => {
 });
 
 describe('EVT-M-03: cancelling an event', () => {
+  it('states that signups are cancelled but downloaded calendar invites are not updated', () => {
+    renderDialogs({ kind: 'cancel', event: eventFixture() });
+
+    const consequence = screen.getByTestId('cancel-consequence');
+    expect(consequence).toHaveTextContent('cancels every Scout signup');
+    expect(consequence).toHaveTextContent('Downloaded calendar invites are snapshots');
+    expect(consequence).toHaveTextContent('not updated');
+    expect(consequence).not.toHaveTextContent('calendar commitment');
+  });
+
   it('states the consequence, names the interval, and refuses to cancel without a reason', async () => {
     const user = userEvent.setup();
     const harness = renderDialogs({ kind: 'cancel', event: eventFixture() }, []);
