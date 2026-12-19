@@ -1865,6 +1865,7 @@ def _stage_join_plan(
     member: Dict[str, Any],
     campaign_id: str,
     profile_id: str,
+    expected_catalog_id: str,
     unit_campaign: Dict[str, Any],
     unit_campaign_id: str,
     guard: Dict[str, Any] | None,
@@ -1902,6 +1903,7 @@ def _stage_join_plan(
             campaign_id=campaign_id,
             unit_id=str(unit_campaign["unitId"]),
             unit_campaign_id=unit_campaign_id,
+            expected_catalog_id=expected_catalog_id,
         )
     )
     return plan
@@ -1973,6 +1975,7 @@ def _join_campaign(event: Dict[str, Any], caller_id: str) -> Dict[str, Any]:
         member,
         campaign_id,
         profile_id,
+        str(scout["catalogId"]),
         unit_campaign,
         unit_campaign_id,
         guard,

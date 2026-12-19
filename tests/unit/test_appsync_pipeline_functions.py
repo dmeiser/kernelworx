@@ -228,6 +228,21 @@ def test_update_campaign_guards_joined_catalog_change() -> None:
     assert guard_attrs.get("data_source") == "${aws_appsync_datasource.unit_campaigns.name}"
     assert "check_joined_campaign_catalog_fn.js" in guard_attrs.get("code", "")
 
+    # The write step spans the campaigns row and the unit_campaigns guard in one
+    # transaction, so it must be loaded via templatefile() with both real table names.
+    write_attrs = next(
+        attrs
+        for resource in doc.get("resource", [])
+        for res_type, instances in resource.items()
+        if res_type == "aws_appsync_function"
+        for name, attrs in instances.items()
+        if name == "update_campaign"
+    )
+    write_code = write_attrs.get("code", "")
+    assert "templatefile(" in write_code and "update_campaign_fn.js" in write_code
+    assert "campaigns_table_name = var.dynamodb_table_names.campaigns" in write_code
+    assert "unit_campaigns_table_name = var.dynamodb_table_names.unit_campaigns" in write_code
+
 
 def test_custody_sale_authorization_precedes_payment_validation() -> None:
     """SEC-1: a custody sale's authorization is settled before any payment-method verdict.

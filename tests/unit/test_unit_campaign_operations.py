@@ -685,6 +685,32 @@ def test_join_refuses_a_scout_campaign_on_a_different_catalog(
     assert ucm.guard_active_unit_campaign_id(ucm.read_membership_guard(_CAMPAIGN_OF["Blake"])) == CREW_529_SPRING
 
 
+def test_a_catalog_edit_racing_join_cancels_the_join_at_commit(
+    seeded: Dict[str, Any], campaigns_table: Any, unit_campaigns_table: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """ARCH-3: updateCampaign winning the race before the join commit cancels the join."""
+    from src.handlers import unit_operations
+
+    _set_campaign_catalog(unit_campaigns_table, CREW_529_SPRING, DEFAULT_CATALOG)
+    real_execute = unit_operations.IdempotentMutationRunner.execute
+
+    def _edit_catalog_then_execute(self: Any, *args: Any, **kwargs: Any) -> Any:
+        campaigns_table.update_item(
+            Key={"profileId": _PROFILE_OF["Blake"], "campaignId": _CAMPAIGN_OF["Blake"]},
+            UpdateExpression="SET #catalog = :catalog",
+            ExpressionAttributeNames={"#catalog": "catalogId"},
+            ExpressionAttributeValues={":catalog": "CATALOG#fixture-public"},
+        )
+        return real_execute(self, *args, **kwargs)
+
+    monkeypatch.setattr(unit_operations.IdempotentMutationRunner, "execute", _edit_catalog_then_execute)
+
+    assert_is_error(_join("Blake", SPRING_CODE, _CAMPAIGN_OF["Blake"]), ErrorCode.CONFLICT)
+    assert ucm.read_membership(CREW_529_SPRING, _PROFILE_OF["Blake"]) is None
+    assert ucm.read_membership_guard(_CAMPAIGN_OF["Blake"]) is None
+    assert "unitCampaignId" not in _scout_campaign("Blake")
+
+
 def test_one_scout_campaign_holds_one_active_join(seeded: Dict[str, Any]) -> None:
     """CAMP-M-03-03: the guard's slot is the authority, not the roster row count."""
     assert_is_error(_join("Devon", SPRING_CODE, _CAMPAIGN_OF["Devon"]), ErrorCode.CONFLICT)

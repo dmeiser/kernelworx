@@ -23,7 +23,13 @@ resource "aws_appsync_function" "update_campaign" {
     runtime_version = "1.0.0"
   }
 
-  code = file("${local.js_resolvers_dir}/update_campaign_fn.js")
+  # templatefile() (not file()): ARCH-3 makes a catalogId update a
+  # TransactWriteItems spanning the campaigns row and the unit_campaigns
+  # membership guard, and AppSync takes each transact item's `table` literally.
+  code = templatefile("${local.js_resolvers_dir}/update_campaign_fn.js", {
+    campaigns_table_name      = var.dynamodb_table_names.campaigns
+    unit_campaigns_table_name = var.dynamodb_table_names.unit_campaigns
+  })
 }
 
 # Joined-catalog gate of updateCampaign (ARCH-3): when the update changes the

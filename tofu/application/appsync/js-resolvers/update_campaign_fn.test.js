@@ -714,6 +714,80 @@ describe('update_campaign_fn request', () => {
   });
 });
 
+describe('update_campaign_fn catalog write atomicity (ARCH-3)', () => {
+  const joinedSnapshot = {
+    profileId: 'PROFILE#scout',
+    campaignId: 'CAMPAIGN#c1',
+    campaignName: 'Fall',
+    campaignYear: 2024,
+    catalogId: 'CATALOG#cat-1'
+  };
+
+  it('writes a catalog change in a transaction pinning the snapshot catalog and no active join', () => {
+    const ctx = {
+      stash: { campaign: joinedSnapshot },
+      args: { input: { catalogId: 'cat-2' } }
+    };
+
+    const result = request(ctx);
+
+    assert.strictEqual(result.operation, 'TransactWriteItems');
+    assert.strictEqual(result.transactItems.length, 2);
+
+    const write = result.transactItems[0];
+    assert.strictEqual(write.operation, 'UpdateItem');
+    assert.strictEqual(write.table, '${campaigns_table_name}');
+    assert.deepStrictEqual(write.key, { profileId: 'PROFILE#scout', campaignId: 'CAMPAIGN#c1' });
+    assert.strictEqual(write.update.expressionValues[':catalogId'], 'CATALOG#cat-2');
+    assert.strictEqual(write.condition.expression, 'attribute_exists(#campaignId) AND #catalogId = :expectedCatalogId');
+    assert.deepStrictEqual(write.condition.expressionValues, { ':expectedCatalogId': 'CATALOG#cat-1' });
+
+    const guardPin = result.transactItems[1];
+    assert.strictEqual(guardPin.operation, 'ConditionCheck');
+    assert.strictEqual(guardPin.table, '${unit_campaigns_table_name}');
+    assert.deepStrictEqual(guardPin.key, { pk: 'SCOUT_CAMPAIGN#CAMPAIGN#c1', sk: 'MEMBERSHIP_GUARD' });
+    assert.deepStrictEqual(guardPin.condition, { expression: 'attribute_not_exists(activeUnitCampaignId)' });
+  });
+
+  it('keeps a non-catalog edit on a single-table UpdateItem that never touches catalogId', () => {
+    const ctx = {
+      stash: { campaign: joinedSnapshot },
+      args: { input: { campaignName: 'Spring' } }
+    };
+
+    const result = request(ctx);
+
+    assert.strictEqual(result.operation, 'UpdateItem');
+    assert.doesNotMatch(result.update.expression, /catalogId/);
+  });
+
+  it('pins attribute_not_exists when the stored campaign has no catalogId yet', () => {
+    const ctx = {
+      stash: { campaign: { profileId: 'PROFILE#scout', campaignId: 'c1' } },
+      args: { input: { catalogId: 'cat-2' } }
+    };
+
+    const result = request(ctx);
+    assert.strictEqual(
+      result.transactItems[0].condition.expression,
+      'attribute_exists(#campaignId) AND attribute_not_exists(#catalogId)'
+    );
+  });
+
+  it('maps a cancelled catalog transaction to CONFLICT without applying partial updates', () => {
+    const ctx = {
+      stash: { campaign: joinedSnapshot },
+      args: { input: { catalogId: 'cat-2' } },
+      error: { type: 'DynamoDB:TransactionCanceledException', message: 'Transaction cancelled' }
+    };
+
+    assert.throws(() => response(ctx), (err) => {
+      assert.strictEqual(err.message, 'CONFLICT: The campaign changed while this update was in flight; re-read and try again');
+      return true;
+    });
+  });
+});
+
 describe('update_campaign_fn response', () => {
   it('returns updated unitCampaignKey in the response when name changes', () => {
     const ctx = {

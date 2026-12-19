@@ -173,7 +173,8 @@ describe('update_campaign_fn catalogId null handling', () => {
             stash: { campaign: { profileId: 'PROFILE#prof-1', campaignId: 'CAMPAIGN#camp-1' } },
         });
 
-        assert.strictEqual(request.update.expressionValues[':catalogId'], 'CATALOG#cat-1');
+        assert.strictEqual(request.operation, 'TransactWriteItems');
+        assert.strictEqual(request.transactItems[0].update.expressionValues[':catalogId'], 'CATALOG#cat-1');
     });
 });
 

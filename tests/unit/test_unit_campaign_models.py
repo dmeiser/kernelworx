@@ -585,6 +585,7 @@ def _join_actions(membership: Dict[str, Any], *, expected_guard_version: Any) ->
             campaign_id=str(membership["campaignId"]),
             unit_id=str(membership["unitId"]),
             unit_campaign_id=str(membership["unitCampaignId"]),
+            expected_catalog_id="CATALOG#fixture-default",
         ),
     ]
 
@@ -605,6 +606,30 @@ def test_join_writes_membership_guard_and_campaign_link_together(
     assert int(guard["membershipVersion"]) == 1
     link = campaigns_table.get_item(Key={"profileId": PACK_PROFILE, "campaignId": PACK_CAMPAIGN})["Item"]
     assert link["unitId"] == "unit-pack-3149-aurora" and link["unitCampaignId"] == PACK_ID
+
+
+def test_join_link_cancels_when_scout_catalog_changed_before_commit(
+    unit_campaigns_table: Any, campaigns_table: Any
+) -> None:
+    """ARCH-3: a concurrent catalog edit between the join read and commit cancels the join."""
+    _seed_campaign(unit_campaigns_table)
+    scout = _seed_scout_campaign(campaigns_table)
+    campaigns_table.update_item(
+        Key={"profileId": PACK_PROFILE, "campaignId": PACK_CAMPAIGN},
+        UpdateExpression="SET #catalog = :catalog",
+        ExpressionAttributeNames={"#catalog": "catalogId"},
+        ExpressionAttributeValues={":catalog": "CATALOG#other-catalog"},
+    )
+
+    with pytest.raises(ClientError) as caught:
+        _transact(_join_actions(_membership(), expected_guard_version=None))
+
+    assert caught.value.response["Error"]["Code"] == "TransactionCanceledException"
+    assert _cancellation_codes(caught.value)[-1] == "ConditionalCheckFailed"
+    assert ucm.read_membership(PACK_ID, PACK_PROFILE) is None
+    assert ucm.read_membership_guard(PACK_CAMPAIGN) is None
+    stored = campaigns_table.get_item(Key={"profileId": scout["profileId"], "campaignId": scout["campaignId"]})["Item"]
+    assert "unitCampaignId" not in stored
 
 
 def test_second_active_join_for_one_scout_campaign_is_refused(unit_campaigns_table: Any, campaigns_table: Any) -> None:
