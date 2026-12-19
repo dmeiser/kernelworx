@@ -285,6 +285,7 @@ def test_unit_tenant_role_writes_the_unit_tables_and_the_join_link_only() -> Non
             "order_fulfillments",
             "orders",
             "show_and_sells",
+            "catalogs",
         }, (
             f"write actions outside the Unit tables, the inventory, fulfillment and event tables, the counter and the links: {keys}"
         )
@@ -303,12 +304,13 @@ def test_unit_tenant_role_writes_the_unit_tables_and_the_join_link_only() -> Non
             assert "/index/" not in str(statement["resources"]), (
                 "the Order row a fulfillment conditions on is read and written by its base-table key"
             )
-        if "campaigns" in keys and "unit_campaigns" not in keys:
+        if ("campaigns" in keys or "catalogs" in keys) and "unit_campaigns" not in keys:
             assert set(statement["actions"]) == {"dynamodb:UpdateItem", "dynamodb:TransactWriteItems"}, (
-                "the join link is one conditional update: no PutItem, DeleteItem or ConditionCheckItem on a legacy table"
+                "the join link and the catalog-usage guard are conditional updates: "
+                "no PutItem, DeleteItem or ConditionCheckItem on a legacy table"
             )
             assert "/index/" not in str(statement["resources"]), (
-                "the joined-scope link is written on the base table; the campaignId-index GSI is a locator only"
+                "the joined-scope link and the catalog-usage guard are written on the base table by key"
             )
     assert writable == {
         "units",
@@ -319,6 +321,7 @@ def test_unit_tenant_role_writes_the_unit_tables_and_the_join_link_only() -> Non
         "order_fulfillments",
         "orders",
         "show_and_sells",
+        "catalogs",
     }, f"unexpected write surface: {writable}"
 
     joined = " ".join(str(s["actions"]) for s in statements)

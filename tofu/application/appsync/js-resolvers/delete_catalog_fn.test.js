@@ -14,6 +14,9 @@ describe('delete_catalog_fn request', () => {
         assert.deepStrictEqual(result.key, { catalogId: 'CATALOG#cat-123' });
         assert.strictEqual(result.update.expression, 'SET isDeleted = :true');
         assert.deepStrictEqual(result.update.expressionValues, { ':true': true });
+        assert.ok(result.condition.expression.includes('attribute_not_exists(unitCampaignCount)'));
+        assert.ok(result.condition.expression.includes('unitCampaignCount = :zero'));
+        assert.deepStrictEqual(result.condition.expressionValues, { ':zero': 0 });
     });
 
     it('preserves catalogId that already carries CATALOG# prefix', () => {
@@ -27,6 +30,7 @@ describe('delete_catalog_fn request', () => {
         assert.deepStrictEqual(result.key, { catalogId: 'CATALOG#cat-456' });
         assert.strictEqual(result.update.expression, 'SET isDeleted = :true');
         assert.deepStrictEqual(result.update.expressionValues, { ':true': true });
+        assert.deepStrictEqual(result.condition.expressionValues, { ':zero': 0 });
     });
 });
 
@@ -39,6 +43,17 @@ describe('delete_catalog_fn response', () => {
         const result = response(ctx);
 
         assert.strictEqual(result, true);
+    });
+
+    it('maps a failed usage-count condition to CatalogInUse when a concurrent create committed', () => {
+        const ctx = {
+            error: { message: 'The conditional request failed', type: 'DynamoDB:ConditionalCheckFailedException' },
+        };
+
+        assert.throws(
+            () => response(ctx),
+            /CatalogInUse: Cannot delete catalog: 1 or more Unit Campaign\(s\) are referencing it\./
+        );
     });
 
     it('throws propagated DynamoDB error when ctx.error is set', () => {
