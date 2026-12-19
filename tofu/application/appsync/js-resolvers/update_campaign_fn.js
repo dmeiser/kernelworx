@@ -104,6 +104,15 @@ export function request(ctx) {
     rejectExplicitNulls(input);
     validateUnitUpdate(input, campaign);
 
+    // Campaign Settings sends catalogId on every save. When it normalizes to
+    // the catalog already on the campaign snapshot, the catalog is unchanged:
+    // the SET expression must leave catalogId untouched and no join check is
+    // needed. Only a real catalog move goes through the joined-catalog gate.
+    const nextCatalogId = input.catalogId !== undefined && input.catalogId !== null
+        ? normalizeCatalogId(input.catalogId)
+        : null;
+    const changesCatalog = nextCatalogId !== null && nextCatalogId !== normalizeCatalogId(campaign.catalogId);
+
     // Build update expression dynamically
     const updates = [];
     const removes = [];
@@ -136,10 +145,10 @@ export function request(ctx) {
         updates.push('endDate = :endDate');
         exprValues[':endDate'] = input.endDate;
     }
-    if (input.catalogId !== undefined && input.catalogId !== null) {
+    if (changesCatalog) {
         updates.push('catalogId = :catalogId');
         // Normalize catalogId to DB format (CATALOG#...)
-        exprValues[':catalogId'] = normalizeCatalogId(input.catalogId);
+        exprValues[':catalogId'] = nextCatalogId;
     }
     if (input.isActive !== undefined && input.isActive !== null) {
         updates.push('isActive = :isActive');
@@ -223,24 +232,36 @@ export function request(ctx) {
 
     // V2: Use composite key (profileId, campaignId) - campaignId is the SK
     const campaignKey = util.dynamodb.toMapValues({ profileId: campaign.profileId, campaignId: campaign.campaignId });
+    const snapshotCatalogCondition = campaign.catalogId == null
+        ? {
+              expression: 'attribute_exists(#campaignId) AND attribute_not_exists(#catalogId)',
+              expressionNames: { '#campaignId': 'campaignId', '#catalogId': 'catalogId' }
+          }
+        : {
+              expression: 'attribute_exists(#campaignId) AND #catalogId = :expectedCatalogId',
+              expressionNames: { '#campaignId': 'campaignId', '#catalogId': 'catalogId' },
+              expressionValues: util.dynamodb.toMapValues({ ':expectedCatalogId': campaign.catalogId })
+          };
 
-    // ARCH-3: a catalog write must verify at commit time that (a) the live row
-    // still carries the catalog this request read (so an apparent no-op against
-    // a stale GSI snapshot cannot overwrite a newer live catalog) and (b) no
-    // active Unit Campaign join exists on the membership guard row. A join or
-    // catalog edit committing in either order cancels this transaction whole.
-    if (input.catalogId !== undefined && input.catalogId !== null) {
+    // Same-catalog settings save: catalogId is absent from the SET expression,
+    // so a stale GSI snapshot cannot overwrite a newer live catalog, and the
+    // snapshot condition turns that race into a retryable CONFLICT. Because no
+    // catalog move is requested, an actively joined campaign may still save.
+    if (nextCatalogId !== null && !changesCatalog) {
+        return {
+            operation: 'UpdateItem',
+            key: campaignKey,
+            update: updateObj,
+            condition: snapshotCatalogCondition
+        };
+    }
+
+    // ARCH-3: a catalog-changing write must verify at commit time that (a) the
+    // live row still carries the catalog this request read and (b) no active
+    // Unit Campaign join exists on the membership guard row. A join or catalog
+    // edit committing in either order cancels this transaction whole.
+    if (changesCatalog) {
         const campaignId = normalizeIdOrPrefix(campaign.campaignId, 'CAMPAIGN#');
-        const condition = campaign.catalogId == null
-            ? {
-                  expression: 'attribute_exists(#campaignId) AND attribute_not_exists(#catalogId)',
-                  expressionNames: { '#campaignId': 'campaignId', '#catalogId': 'catalogId' }
-              }
-            : {
-                  expression: 'attribute_exists(#campaignId) AND #catalogId = :expectedCatalogId',
-                  expressionNames: { '#campaignId': 'campaignId', '#catalogId': 'catalogId' },
-                  expressionValues: util.dynamodb.toMapValues({ ':expectedCatalogId': campaign.catalogId })
-              };
         return {
             operation: 'TransactWriteItems',
             transactItems: [
@@ -249,7 +270,7 @@ export function request(ctx) {
                     table: campaignsTableName,
                     key: campaignKey,
                     update: updateObj,
-                    condition: condition
+                    condition: snapshotCatalogCondition
                 },
                 {
                     operation: 'ConditionCheck',
@@ -273,7 +294,11 @@ export function request(ctx) {
 
 export function response(ctx) {
     if (ctx.error) {
-        if (ctx.error.type === 'DynamoDB:TransactionCanceledException') {
+        if (
+            ctx.error.type === 'DynamoDB:TransactionCanceledException' ||
+            ctx.error.type === 'DynamoDB:ConditionalCheckFailedException' ||
+            ctx.error.type === 'ConditionalCheckFailedException'
+        ) {
             util.error('The campaign changed while this update was in flight; re-read and try again', 'CONFLICT');
             return null;
         }
