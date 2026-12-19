@@ -123,6 +123,7 @@ export const CatalogEditorDialog: React.FC<CatalogEditorDialogProps> = ({ open, 
     catalogName: form.values.catalogName.trim(),
     isPublic: form.values.isPublic,
     products: products.map((p, index) => ({
+      ...(p.productId ? { productId: p.productId } : {}),
       productName: p.productName.trim(),
       description: p.description?.trim() || undefined,
       price: p.price,

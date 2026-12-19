@@ -325,6 +325,91 @@ describe('CatalogEditorDialog', () => {
         expect(savedData.products).toHaveLength(2);
       });
     });
+
+    test('preserves productId when editing product name and price', async () => {
+      const user = userEvent.setup();
+      render(
+        <CatalogEditorDialog
+          open={true}
+          onClose={mockOnClose}
+          onSave={mockOnSave}
+          initialCatalog={existingCatalog}
+        />,
+      );
+
+      const nameInputs = screen.getAllByLabelText(/Product Name/i);
+      fireEvent.change(nameInputs[0], { target: { value: 'Dark Chocolate' } });
+      const priceInputs = screen.getAllByLabelText(/Price/i);
+      fireEvent.change(priceInputs[0], { target: { value: '25' } });
+
+      await user.click(screen.getByRole('button', { name: /save catalog/i }));
+
+      await waitFor(() => {
+        expect(mockOnSave).toHaveBeenCalledWith({
+          catalogName: '2025 Popcorn',
+          isPublic: true,
+          products: [
+            {
+              productId: 'PROD~1',
+              productName: 'Dark Chocolate',
+              description: 'Delicious caramel',
+              price: 25,
+              sortOrder: 0,
+            },
+            {
+              productId: 'PROD~2',
+              productName: 'Butter Popcorn',
+              description: undefined,
+              price: 15,
+              sortOrder: 1,
+            },
+          ],
+        });
+      });
+    });
+
+    test('keeps productId on the surviving product after removal and reordering, and omits it for new products', async () => {
+      const user = userEvent.setup();
+      render(
+        <CatalogEditorDialog
+          open={true}
+          onClose={mockOnClose}
+          onSave={mockOnSave}
+          initialCatalog={existingCatalog}
+        />,
+      );
+
+      // Remove the first product: Butter Popcorn moves from index 1 to index 0.
+      await user.click(screen.getByRole('button', { name: 'Remove product 1' }));
+      await user.click(screen.getByRole('button', { name: /add product/i }));
+      const nameInputs = screen.getAllByLabelText(/Product Name/i);
+      fireEvent.change(nameInputs[1], { target: { value: 'Trail Mix' } });
+      fireEvent.change(screen.getAllByLabelText(/Price/i)[1], { target: { value: '12' } });
+
+      await user.click(screen.getByRole('button', { name: /save catalog/i }));
+
+      await waitFor(() => {
+        expect(mockOnSave).toHaveBeenCalledWith({
+          catalogName: '2025 Popcorn',
+          isPublic: true,
+          products: [
+            {
+              productId: 'PROD~2',
+              productName: 'Butter Popcorn',
+              description: undefined,
+              price: 15,
+              sortOrder: 0,
+            },
+            {
+              productName: 'Trail Mix',
+              description: undefined,
+              price: 12,
+              sortOrder: 1,
+            },
+          ],
+        });
+      });
+    });
   });
 
   test('adds and removes a second product in create mode', async () => {
