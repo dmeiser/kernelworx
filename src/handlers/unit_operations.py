@@ -3270,7 +3270,7 @@ def _my_scout_custody_scopes(event: Dict[str, Any], caller_id: str) -> List[Dict
     """Every Unit Campaign where this Scout has a custody record, including prior joins.
 
     A Scout's custody can outlive the membership it was issued under: removal keeps
-    the custody row, and a later join repoints ``Campaign.unitCampaignId`` at the new
+    the custody row, and a later join updates ``Campaign.unitCampaignId`` to the new
     campaign. Profile READ/Owner/WRITE is checked before the index read because the
     cross-campaign scope list spans every Unit the Scout sold for, and no Unit
     tenant is named in the request.

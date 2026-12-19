@@ -543,8 +543,8 @@ function pendingFact(row: unknown): ScoutPendingFact {
  * connection is open to a participant — so the pairs start from `myScoutCustodyScopes`,
  * which reads the custody table's own index and still names a campaign after the Scout
  * has left it (stock issued before the first sale, or held without credit activity).
- * Joined-campaign links and any Unit Campaigns the walked rows name are unioned in, and
- * a Unit Campaign none of those sources names is never queried.
+ * Joined-campaign links and any Unit Campaigns the walked rows name are added to that set,
+ * and a Unit Campaign none of those sources names is never queried.
  */
 async function readCustody(
   client: ReturnType<typeof useApolloClient>,
