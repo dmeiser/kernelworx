@@ -106,7 +106,7 @@ async function headerLabels(): Promise<string[]> {
   return cells.map((cell) => cell.textContent ?? '');
 }
 
-describe('ReportsPage reads every order page', () => {
+describe('WEB-MIG-02: ReportsPage reads every order page and writes the same files with no requestCampaignReport', () => {
   it('shows both pages, with the campaign products as columns', async () => {
     const asked: Asked[] = [];
     renderPage(pagingClient(asked));

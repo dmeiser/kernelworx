@@ -8,7 +8,7 @@
  */
 
 import React, { useMemo, useState, useEffect, useCallback } from 'react';
-import { useQuery } from '@apollo/client/react';
+import { useApolloClient, useQuery } from '@apollo/client/react';
 import {
   Box,
   Typography,
@@ -31,9 +31,16 @@ import {
 import { Download as DownloadIcon, Assessment as ReportIcon } from '@mui/icons-material';
 import { PageHeader } from '../components/PageHeader';
 import { useSnackbar } from '../hooks/useSnackbar';
-import { GET_UNIT_REPORT, LIST_MY_SHARED_CAMPAIGNS } from '../lib/graphql';
+import { LIST_MY_SHARED_CAMPAIGNS } from '../lib/graphql';
 import { formatCurrency } from '../lib/api-utils';
-import { sanitizeReportValue } from '../lib/reportExport';
+import { downloadBlob } from '../lib/reportExport';
+import { legacyDollars } from '../lib/legacyUnitSummary';
+import { writeLegacyWorkbook } from '../lib/legacyReportTables';
+import {
+  loadLegacyUnitReport,
+  legacyScopeOfCampaign,
+  type LegacyUnitReport,
+} from '../lib/legacyUnitReport';
 import type { GqlSharedCampaign, GqlLineItem } from '../types';
 
 // Type alias for clarity in this module
@@ -152,77 +159,35 @@ const getTopSellers = (report?: UnitReport) => {
   return [...report.sellers].sort((a, b) => b.totalSales - a.totalSales).slice(0, 5);
 };
 
-const buildSellerReportWorkbook = async (report: UnitReport, productList: string[]) => {
-  const XLSX = await import('xlsx');
-
-  const wb = XLSX.utils.book_new();
-
-  const headerRow = ['Scout Name', ...productList, 'Total Items', 'Total Sales'].map(sanitizeReportValue);
-
-  const dataRows = report.sellers.map((seller) => {
-    const { totals, totalItems } = calculateSellerProductTotals(seller, productList);
-    return [
-      sanitizeReportValue(seller.sellerName),
-      ...productList.map((product) => totals[product] || 0),
-      totalItems,
-      seller.totalSales,
-    ];
-  });
-
-  const { grandTotals, grandTotalItems } = calculateGrandTotals(report, productList);
-  const totalsRow = [
-    sanitizeReportValue('Total'),
-    ...productList.map((product) => grandTotals[product] || 0),
-    grandTotalItems,
-    report.totalSales,
-  ];
-
-  const sheetData = [headerRow, ...dataRows, totalsRow];
-  const sheet = XLSX.utils.aoa_to_sheet(sheetData);
-  XLSX.utils.book_append_sheet(wb, sheet, 'Seller Report');
-
-  const fileName = `${report.unitType}_${report.unitNumber}_${report.campaignName}_${report.campaignYear}_Seller_Report.xlsx`;
-  XLSX.writeFile(wb, fileName);
-};
-
-const buildOrderDetailsWorkbook = async (report: UnitReport, allOrders: SellerOrder[], allProducts: string[]) => {
-  const XLSX = await import('xlsx');
-
-  const wb = XLSX.utils.book_new();
-
-  const headerRow = ['Scout', 'Customer', ...allProducts, 'Total'].map(sanitizeReportValue);
-
-  const dataRows = allOrders.map((order) => {
-    const productQuantities = allProducts.map((product) => {
-      const totalQuantity = order.lineItems
-        .filter((li) => li.productName === product)
-        .reduce((sum, item) => sum + item.quantity, 0);
-      return totalQuantity || '';
-    });
-
-    return [
-      sanitizeReportValue(order.sellerName),
-      sanitizeReportValue(order.customerName),
-      ...productQuantities,
-      order.totalAmount,
-    ];
-  });
-
-  const productTotals = calculateProductTotalsForOrders(allOrders);
-  const totalsRow = [
-    sanitizeReportValue('Total'),
-    sanitizeReportValue(''),
-    ...allProducts.map((product) => productTotals[product] || 0),
-    report.totalSales,
-  ];
-
-  const sheetData = [headerRow, ...dataRows, totalsRow];
-  const sheet = XLSX.utils.aoa_to_sheet(sheetData);
-  XLSX.utils.book_append_sheet(wb, sheet, 'Order Details');
-
-  const fileName = `${report.unitType}_${report.unitNumber}_${report.campaignName}_${report.campaignYear}_Order_Details.xlsx`;
-  XLSX.writeFile(wb, fileName);
-};
+/** Convert the browser-assembled summary into the view shape the tables below read. */
+const toUnitReport = (loaded: LegacyUnitReport): UnitReport => ({
+  unitType: loaded.summary.unitType,
+  unitNumber: loaded.summary.unitNumber,
+  campaignName: loaded.summary.campaignName,
+  campaignYear: loaded.summary.campaignYear,
+  totalSales: legacyDollars(loaded.summary.totalSalesCents),
+  totalOrders: loaded.summary.totalOrders,
+  sellers: loaded.summary.sellers.map((seller) => ({
+    profileId: seller.profileId,
+    sellerName: seller.sellerName,
+    totalSales: legacyDollars(seller.totalSalesCents),
+    orderCount: seller.orderCount,
+    orders: seller.orders.map((order) => ({
+      orderId: order.orderId,
+      customerName: order.customerName,
+      orderDate: order.orderDate,
+      totalAmount: legacyDollars(order.totalCents),
+      lineItems: order.lineItems.map((line) => ({
+        __typename: 'LineItem' as const,
+        productId: line.productId,
+        productName: line.productName,
+        quantity: line.quantity,
+        pricePerUnit: legacyDollars(line.pricePerUnitCents),
+        subtotal: legacyDollars(line.subtotalCents),
+      })),
+    })),
+  })),
+});
 
 interface CampaignSelectorProps {
   campaigns: GqlSharedCampaign[];
@@ -720,7 +685,7 @@ const useCampaignReportState = () => {
     canGenerateReport,
   } = useSharedCampaignSelection();
 
-  const { report, loading, error, refetch } = useUnitReport(selectedCampaign, canGenerateReport);
+  const { report, loaded, loading, error, refetch } = useUnitReport(selectedCampaign, canGenerateReport);
   const { productList, allOrders, allProducts, totalItems, topSellers } = useReportDerivatives(report);
 
   const { message, open, key, show, close } = useSnackbar();
@@ -728,10 +693,8 @@ const useCampaignReportState = () => {
   const { handleGenerateReport, handleExportSellerReport, handleExportOrderDetails } = useReportActions({
     canGenerateReport,
     refetch,
-    report,
+    loaded,
     productList,
-    allOrders,
-    allProducts,
     showSnackbar: show,
   });
 
@@ -793,39 +756,44 @@ const useSharedCampaignSelection = () => {
 };
 
 // Helper: Extract unit report variables from campaign
-const getUnitReportVariables = (campaign: GqlSharedCampaign | undefined) => {
-  if (!campaign) {
-    return {
-      unitType: undefined,
-      unitNumber: undefined,
-      city: undefined,
-      state: undefined,
-      campaignName: undefined,
-      campaignYear: undefined,
-      catalogId: undefined,
-    };
-  }
-  return {
-    unitType: campaign.unitType,
-    unitNumber: campaign.unitNumber,
-    city: campaign.city,
-    state: campaign.state,
-    campaignName: campaign.campaignName,
-    campaignYear: campaign.campaignYear,
-    catalogId: campaign.catalogId,
-  };
-};
-
 const useUnitReport = (selectedCampaign: GqlSharedCampaign | undefined, canGenerateReport: boolean) => {
-  const variables = getUnitReportVariables(selectedCampaign);
-  const { data, loading, error, refetch } = useQuery<{
-    getUnitReport: UnitReport;
-  }>(GET_UNIT_REPORT, {
-    variables,
-    skip: !canGenerateReport,
-  });
+  const client = useApolloClient();
+  const [loaded, setLoaded] = useState<LegacyUnitReport | undefined>(undefined);
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState<Error | null>(null);
+  const [reloadCount, setReloadCount] = useState(0);
 
-  return { report: data?.getUnitReport, loading, error, refetch };
+  useEffect(() => {
+    if (!canGenerateReport || !selectedCampaign) {
+      setLoaded(undefined);
+      return;
+    }
+    const controller = new AbortController();
+    setLoading(true);
+    setError(null);
+    void loadLegacyUnitReport(client, legacyScopeOfCampaign(selectedCampaign), { signal: controller.signal })
+      .then((next) => {
+        if (!controller.signal.aborted) setLoaded(next);
+      })
+      .catch((cause: unknown) => {
+        if (!controller.signal.aborted) {
+          setLoaded(undefined);
+          setError(cause instanceof Error ? cause : new Error('Failed to load the report.'));
+        }
+      })
+      .finally(() => {
+        if (!controller.signal.aborted) setLoading(false);
+      });
+    return () => controller.abort();
+  }, [client, selectedCampaign, canGenerateReport, reloadCount]);
+
+  return {
+    report: loaded === undefined ? undefined : toUnitReport(loaded),
+    loaded,
+    loading,
+    error,
+    refetch: async () => setReloadCount((count) => count + 1),
+  };
 };
 
 const useReportDerivatives = (report: UnitReport | undefined) =>
@@ -848,15 +816,21 @@ const createGenerateHandler = (canGenerate: boolean, refetch: () => Promise<unkn
   void refetch();
 };
 
+/** Write one assembled legacy workbook to the browser as a download. */
+const downloadLegacyTable = async (table: Parameters<typeof writeLegacyWorkbook>[0]) => {
+  const bytes = await writeLegacyWorkbook(table);
+  downloadBlob(new Blob([bytes.buffer as ArrayBuffer], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' }), table.fileName);
+};
+
 // Helper: Create export seller report handler
 const createExportSellerHandler = async (
-  report: UnitReport | undefined,
+  loaded: LegacyUnitReport | undefined,
   productList: string[],
   showSnackbar: (message: string) => void,
 ) => {
-  if (!report || !productList.length) return;
+  if (!loaded || !productList.length) return;
   try {
-    await buildSellerReportWorkbook(report, productList);
+    await downloadLegacyTable(loaded.sellerTable);
   } catch (err) {
     if (import.meta.env.DEV) {
       console.error('Failed to download seller report:', err);
@@ -865,22 +839,13 @@ const createExportSellerHandler = async (
   }
 };
 
-const hasRequiredOrderData = (
-  report: UnitReport | undefined,
-  allOrders: SellerOrder[],
-  allProducts: string[],
-): boolean => Boolean(report && allOrders.length && allProducts.length);
-
 // Helper: Create export order details handler
 const createExportOrderHandler = async (
-  report: UnitReport | undefined,
-  allOrders: SellerOrder[],
-  allProducts: string[],
+  loaded: LegacyUnitReport,
   showSnackbar: (message: string) => void,
 ) => {
-  if (!hasRequiredOrderData(report, allOrders, allProducts) || !report) return;
   try {
-    await buildOrderDetailsWorkbook(report, allOrders, allProducts);
+    await downloadLegacyTable(loaded.orderTable);
   } catch (err) {
     if (import.meta.env.DEV) {
       console.error('Failed to download order details:', err);
@@ -892,18 +857,14 @@ const createExportOrderHandler = async (
 const useReportActions = ({
   canGenerateReport,
   refetch,
-  report,
+  loaded,
   productList,
-  allOrders,
-  allProducts,
   showSnackbar,
 }: {
   canGenerateReport: boolean;
   refetch: () => Promise<unknown>;
-  report: UnitReport | undefined;
+  loaded: LegacyUnitReport | undefined;
   productList: string[];
-  allOrders: SellerOrder[];
-  allProducts: string[];
   showSnackbar: (message: string) => void;
 }) => {
   const handleGenerateReport = useCallback(
@@ -912,12 +873,13 @@ const useReportActions = ({
   );
 
   const handleExportSellerReport = useCallback(() => {
-    void createExportSellerHandler(report, productList, showSnackbar);
-  }, [productList, report, showSnackbar]);
+    void createExportSellerHandler(loaded, productList, showSnackbar);
+  }, [loaded, productList, showSnackbar]);
 
   const handleExportOrderDetails = useCallback(() => {
-    void createExportOrderHandler(report, allOrders, allProducts, showSnackbar);
-  }, [allOrders, allProducts, report, showSnackbar]);
+    if (!loaded || !productList.length || !loaded.orderTable.rows.length) return;
+    void createExportOrderHandler(loaded, showSnackbar);
+  }, [loaded, productList, showSnackbar]);
 
   return {
     handleGenerateReport,

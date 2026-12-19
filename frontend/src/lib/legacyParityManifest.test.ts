@@ -16,7 +16,6 @@ import {
   LEGACY_ORDER_DETAILS_MANIFEST,
   LEGACY_PARITY_MANIFEST,
   LEGACY_SELLER_REPORT_MANIFEST,
-  LEGACY_UNIT_SUMMARY_MANIFEST,
   legacySummaryFileName,
 } from './legacyParityManifest';
 import {

@@ -3590,7 +3590,7 @@ type Query {
     campaignYear: Int!,
     """The catalog ID to build the report from."""
     catalogId: ID!
-  ): UnitReport
+  ): UnitReport @deprecated(reason: "Deprecated: browser reporting assembles the Unit Summary from authorized listMyProfiles/listMyShares, listCampaignsByProfile, and listOrdersByCampaign reads in the browser. The resolver remains available until parity is verified and the legacy path is retired.")
 
   # Payment method queries
   """The payment methods available to the caller: the caller's stored custom methods plus the built-in "Cash" and "Check" methods, sorted by name."""

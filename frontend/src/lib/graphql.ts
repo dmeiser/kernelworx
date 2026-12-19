@@ -469,54 +469,6 @@ export const DELETE_PROFILE_INVITE = gql`
   }
 `;
 
-export const GET_UNIT_REPORT = gql`
-  query GetUnitReport(
-    $unitType: String!
-    $unitNumber: Int!
-    $city: String
-    $state: String
-    $campaignName: String!
-    $campaignYear: Int!
-    $catalogId: ID!
-  ) {
-    getUnitReport(
-      unitType: $unitType
-      unitNumber: $unitNumber
-      city: $city
-      state: $state
-      campaignName: $campaignName
-      campaignYear: $campaignYear
-      catalogId: $catalogId
-    ) {
-      unitType
-      unitNumber
-      campaignName
-      campaignYear
-      totalSales
-      totalOrders
-      sellers {
-        profileId
-        sellerName
-        totalSales
-        orderCount
-        orders {
-          orderId
-          customerName
-          orderDate
-          totalAmount
-          lineItems {
-            productId
-            productName
-            quantity
-            pricePerUnit
-            subtotal
-          }
-        }
-      }
-    }
-  }
-`;
-
 // ============================================================================
 // Campaign shared campaign Fragment
 // ============================================================================
