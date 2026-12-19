@@ -493,7 +493,7 @@ describe('the We Owe line arithmetic (§7.5.1, OWE-04/05/07/09)', () => {
     const report = assembleWeOweReport(
       {
         unitCampaignId: 'uc-1',
-        obligations: [owe('owe-1', 'ev-1', 'p-caramel', 'Nora', { originalQty: 6, fulfilledQty: 2, cancelledQty: 1, reservedQty: 5 }, 1425)],
+        obligations: [owe('owe-1', 'ev-1', 'p-caramel', 'Nora', { originalQty: 6, fulfilledQty: 2, cancelledQty: 1, reservedQty: 5 }, 1500)],
         fulfillments: [fulfilled('owe-1', 'KERNEL_STOCK', 2), fulfilled('owe-1', 'EXTERNAL_COUNCIL', 1)],
       },
       HEADER,
@@ -518,7 +518,9 @@ describe('the We Owe line arithmetic (§7.5.1, OWE-04/05/07/09)', () => {
       externalFulfilledQty: 1,
       status: 'OPEN',
       closeReason: '',
-      valueCents: 1425,
+      // The stored snapshot prices the whole original line (6 at $2.50); the row
+      // reports that unit price at the 3 it still owes.
+      valueCents: 750,
     });
   });
 
@@ -570,7 +572,8 @@ describe('the We Owe line arithmetic (§7.5.1, OWE-04/05/07/09)', () => {
       remainingQty: 11,
       coveredQty: 7,
       uncoveredQty: 4,
-      valueCents: 2400,
+      // owe-a owes 5 at $1.50, owe-b owes 6 at $1.50; the closed line owes nothing.
+      valueCents: 1650,
     });
     expect({ openLineCount: cream[0].openLineCount, remainingQty: cream[0].remainingQty, valueCents: cream[0].valueCents }).toEqual({
       openLineCount: 1,
@@ -578,9 +581,9 @@ describe('the We Owe line arithmetic (§7.5.1, OWE-04/05/07/09)', () => {
       valueCents: 450,
     });
     expect(totalValue(report.productTotals.totals, 'remainingQty')).toBe(14);
-    expect(totalValue(report.productTotals.totals, 'valueCents')).toBe(2850);
+    expect(totalValue(report.productTotals.totals, 'valueCents')).toBe(2100);
     expect(totalValue(report.table.totals, 'remainingQty')).toBe(14);
-    expect(totalValue(report.table.totals, 'valueCents')).toBe(3650);
+    expect(totalValue(report.table.totals, 'valueCents')).toBe(2100);
   });
 
   it('filters each field exactly, and moves the totals with the filtered rows', () => {
@@ -590,11 +593,11 @@ describe('the We Owe line arithmetic (§7.5.1, OWE-04/05/07/09)', () => {
       owe('owe-c', 'ev-2', 'p-cream', 'Ivo', { originalQty: 4, fulfilledQty: 4, cancelledQty: 0, reservedQty: 0 }, 800, 'FULFILLED'),
     ];
     const asks: { label: string; filter: { showAndSellId?: string; productId?: string; buyerName?: string; status?: 'OPEN' | 'CLOSED' }; rows: number; cents: number }[] = [
-      { label: 'one event', filter: { showAndSellId: 'ev-2' }, rows: 2, cents: 1700 },
-      { label: 'one product', filter: { productId: 'p-cream' }, rows: 2, cents: 1700 },
-      { label: 'one buyer', filter: { buyerName: 'Nora' }, rows: 1, cents: 1500 },
-      { label: 'open lines only', filter: { status: 'OPEN' }, rows: 2, cents: 2400 },
-      { label: 'closed lines only', filter: { status: 'CLOSED' }, rows: 1, cents: 800 },
+      { label: 'one event', filter: { showAndSellId: 'ev-2' }, rows: 2, cents: 900 },
+      { label: 'one product', filter: { productId: 'p-cream' }, rows: 2, cents: 900 },
+      { label: 'one buyer', filter: { buyerName: 'Nora' }, rows: 1, cents: 750 },
+      { label: 'open lines only', filter: { status: 'OPEN' }, rows: 2, cents: 1650 },
+      { label: 'closed lines only', filter: { status: 'CLOSED' }, rows: 1, cents: 0 },
       { label: 'no match', filter: { buyerName: 'Nobody' }, rows: 0, cents: 0 },
     ];
     for (const ask of asks) {
