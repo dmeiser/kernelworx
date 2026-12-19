@@ -456,7 +456,7 @@ const ScoutReportBody: React.FC<{
   // The scope list and its completeness are both in the figure: a list that grew from
   // partial to complete has to re-walk, or the screen would reprint the old short list
   // with the old caveat beside it while `own` already names another campaign.
-  const scopeKey = own.map((scope) => `${scope.campaignId}:${scope.access}`).join(',');
+  const scopeKey = own.map((scope) => `${scope.campaignId}:${scope.access}:${scope.unitCampaignId ?? ''}`).join(',');
   const walkKey = walkKeyOf(unitCampaignId, profileId, scopeKey, partialFailure);
 
   const assemble = useCallback(
@@ -465,7 +465,7 @@ const ScoutReportBody: React.FC<{
       const orderLines = grouped.lines.map(orderLineFact);
       const creditRows = grouped.credits.map(creditFact);
       const pendingAllocations = grouped.pending.map(pendingFact);
-      const custody = await readCustody(client, profileId, orderLines, creditRows, unitCampaignId, signal);
+      const custody = await readCustody(client, profileId, own, orderLines, creditRows, unitCampaignId, signal);
       return assembleScoutReport(
         scoutInput(
           profileId,
@@ -642,23 +642,25 @@ function pendingFact(row: unknown): ScoutPendingFact {
 }
 
 /**
- * The custody balances, one read per (Scout, Unit Campaign) the rows name.
+ * The custody balances, one read per (Scout, Unit Campaign) the scopes and rows name.
  *
  * `myScoutCustody` is addressed by profile and Unit Campaign — no campaign-wide custody
- * connection is open to a participant — so the pairs come from the walked rows. A pair the
- * rows never name has no custody to report under, and reading one anyway would ask about a
- * Unit Campaign this Scout has nothing to do with.
+ * connection is open to a participant — so the pairs start from the Unit Campaigns the
+ * Scout's joined campaigns name (which cover stock issued before the first sale or held
+ * without credit activity) and add any Unit Campaigns the walked rows name. A Unit
+ * Campaign neither source names is never queried.
  */
 async function readCustody(
   client: ReturnType<typeof useApolloClient>,
   profileId: string,
+  scopes: readonly ScoutScope[],
   orderLines: readonly ScoutOrderLineFact[],
   creditRows: readonly ScoutCreditFact[],
   unitCampaignId: string | null,
   signal: AbortSignal,
 ): Promise<ScoutCustodyFact[]> {
   const balances: ScoutCustodyFact[] = [];
-  for (const pair of custodyPairs(profileId, orderLines, creditRows, unitCampaignId)) {
+  for (const pair of custodyPairs(profileId, scopes, orderLines, creditRows, unitCampaignId)) {
     balances.push(...(await custodyOf(client, pair, signal)));
   }
   return balances;
@@ -677,14 +679,27 @@ async function custodyOf(
 
 function custodyPairs(
   profileId: string,
+  scopes: readonly ScoutScope[],
   orderLines: readonly ScoutOrderLineFact[],
   creditRows: readonly ScoutCreditFact[],
   unitCampaignId: string | null,
 ): { profileId: string; unitCampaignId: string }[] {
   const pairs = new Map<string, { profileId: string; unitCampaignId: string }>();
+  for (const unit of scopeUnits(scopes, unitCampaignId)) pairs.set(unit, { profileId, unitCampaignId: unit });
   for (const unit of lineUnits(orderLines, unitCampaignId)) pairs.set(unit, { profileId, unitCampaignId: unit });
   for (const unit of creditUnits(creditRows, unitCampaignId)) pairs.set(unit, { profileId, unitCampaignId: unit });
   return [...pairs.values()];
+}
+
+/** The Unit Campaigns the Scout's joined campaigns name, honouring a scoped report's filter. */
+function scopeUnits(scopes: readonly ScoutScope[], unitCampaignId: string | null): string[] {
+  return [
+    ...new Set(
+      scopes
+        .map((scope) => scope.unitCampaignId ?? '')
+        .filter((unit) => unit !== '' && (unitCampaignId === null || unit === unitCampaignId)),
+    ),
+  ];
 }
 
 /** The Unit Campaigns the lines name; a line whose origin was never captured names none. */

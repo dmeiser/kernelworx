@@ -4730,6 +4730,7 @@ export type GqlListCampaignsByProfileQuery = {
     nextToken?: string | null | undefined;
     campaigns: Array<{
       __typename?: 'Campaign';
+      unitCampaignId?: string | null | undefined;
       campaignId: string;
       profileId: string;
       campaignName: string;
