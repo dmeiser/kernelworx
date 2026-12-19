@@ -1000,22 +1000,51 @@ def _enforce_redemption_window(account_id: str) -> None:
         raise _window_refusal(window_start)
 
 
-def _window_capacity_check(account_id: str) -> Dict[str, Any]:
+def _window_capacity_check(account_id: str, window_start: str) -> Dict[str, Any]:
     """The in-transaction guard that keeps a spent window from granting an admin.
 
     The pre-check answers an already-spent hour without paying for a
     transaction; this condition settles the race where the tenth failure
     commits after that read. The counter row may not exist yet, and when it
     does its count must still be below the cap, so the whole transaction
-    cancels when the tenth failure wins the race.
+    cancels when the tenth failure wins the race. The bucket is pinned when
+    the transaction is built so a clock rollover cannot change which window
+    the commit guarded.
     """
     return {
         "TableName": tables.public_order_throttles.table_name,
-        "Key": wire_key({"key": _throttle_key(account_id, _current_redemption_window()[0])}),
+        "Key": wire_key({"key": _throttle_key(account_id, window_start)}),
         "ConditionExpression": "attribute_not_exists(#attempts) OR #attempts < :cap",
         "ExpressionAttributeNames": {"#attempts": "attempts"},
         "ExpressionAttributeValues": {":cap": {"N": str(INVITE_FAILURES_PER_HOUR)}},
     }
+
+
+# Staging order in ``_redeem_invite``: [0] the idempotency marker Put, [1] the
+# window ConditionCheck. DynamoDB reports CancellationReasons in plan order.
+_WINDOW_CHECK_ACTION_INDEX = 1
+
+
+def _window_condition_rejected(exc: "AppErrorType") -> bool:
+    """True when the grant transaction cancelled on the window ConditionCheck.
+
+    The runner classifies a failed transaction as ``CONFLICT`` and chains the
+    original ``ClientError`` as ``__cause__``. Reading the failed action's own
+    reason — rather than re-reading the counter — means a cancellation that
+    happened just before the UTC hour rolled over is still answered with the
+    throttle refusal and the window it actually guarded, while a cancellation
+    on the invite's single-use Delete keeps its ``CONFLICT`` verdict.
+    """
+    cause = exc.__cause__
+    if not isinstance(cause, ClientError):
+        return False
+    if cause.response.get("Error", {}).get("Code") != "TransactionCanceledException":
+        return False
+    reasons = cause.response.get("CancellationReasons") or []
+    if not isinstance(reasons, list) or len(reasons) <= _WINDOW_CHECK_ACTION_INDEX:
+        return False
+    reason = reasons[_WINDOW_CHECK_ACTION_INDEX]
+    return isinstance(reason, Mapping) and reason.get("Code") == "ConditionalCheckFailed"
 
 
 _RETRYABLE_COUNTER_ERRORS: frozenset[str] = frozenset(
@@ -1120,9 +1149,10 @@ def _redeem_invite(event: Dict[str, Any], caller_id: str) -> Dict[str, Any]:
     # instead of granting it. This is a read, so the refusal never counts.
     _enforce_redemption_window(caller_id)
 
+    window_start = _current_redemption_window()[0]
     plan = WritePlan()
     runner.stage_marker(plan, keys, fingerprint=fingerprint, result_id=unit_id)
-    plan.add("ConditionCheck", _window_capacity_check(caller_id))
+    plan.add("ConditionCheck", _window_capacity_check(caller_id, window_start))
     plan.add("Delete", _delete_invite_action(invite))
     existing = unit_auth.read_grant(unit_id, caller_id)
     if existing is None:
@@ -1146,12 +1176,11 @@ def _redeem_invite(event: Dict[str, Any], caller_id: str) -> Dict[str, Any]:
             result_payload=build_result,
         )
     except AppError as exc:
-        if exc.error_code == ErrorCode.CONFLICT:
+        if exc.error_code == ErrorCode.CONFLICT and _window_condition_rejected(exc):
             # The window ConditionCheck cancels the whole commit when the tenth
-            # failure lands after the pre-check. Re-check strongly so that loser
-            # still gets the throttle refusal, while a cancellation on another
-            # condition keeps its CONFLICT verdict.
-            _enforce_redemption_window(caller_id)
+            # failure lands after the pre-check. Answer with the window the
+            # failed action guarded, even if the UTC hour has since rolled over.
+            raise _window_refusal(window_start) from exc
         raise
     log.info("Unit invite redeemed", unit_id=unit_id, caller_id=caller_id, already_admin=existing is not None)
     # The grant the redemption produced rides on the marker: the invite row is

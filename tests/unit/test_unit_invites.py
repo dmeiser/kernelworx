@@ -545,6 +545,93 @@ def test_a_busy_redemption_transaction_stays_retryable(units_table: Any, monkeyp
     assert _marker_rows(units_table) == []
 
 
+def test_a_race_cancelled_across_the_hour_boundary_refuses_with_its_original_window(
+    throttles_table: Any, units_table: Any, monkeypatch: Any
+) -> None:
+    """SEC-1: the refusal names the bucket the failed ConditionCheck guarded."""
+    from src.handlers import unit_operations
+    from src.utils import mutations
+
+    _seed_unit(units_table, PACK_ID, admins=[AVERY])
+    _seed_invite(units_table, CODE_A, PACK_ID)
+    hour_a = datetime(2026, 12, 19, 21, tzinfo=timezone.utc)
+    hour_b = datetime(2026, 12, 19, 22, tzinfo=timezone.utc)
+    clock = [hour_a]
+    monkeypatch.setattr(
+        unit_operations,
+        "_current_redemption_window",
+        lambda: (clock[0].strftime("%Y-%m-%dT%H"), int(clock[0].timestamp())),
+    )
+    for index in range(INVITE_FAILURES_PER_HOUR - 1):
+        assert_is_error(_redeem(CASEY, CODE_NOT_ISSUED, f"edge-{index}"), ErrorCode.NOT_FOUND)
+
+    real_client = unit_operations.get_dynamodb_client()
+    tenth_written = False
+
+    class BoundaryWriter:
+        def get_item(self, **kwargs: Any) -> Dict[str, Any]:
+            return real_client.get_item(**kwargs)
+
+        def update_item(self, **kwargs: Any) -> Dict[str, Any]:
+            return real_client.update_item(**kwargs)
+
+        def transact_write_items(self, **kwargs: Any) -> Dict[str, Any]:
+            nonlocal tenth_written
+            if not tenth_written:
+                tenth_written = True
+                unit_operations._record_failed_redemption(CASEY)
+                clock[0] = hour_b
+            return real_client.transact_write_items(**kwargs)
+
+    real_refusal = unit_operations._window_refusal
+    refused_windows: List[str] = []
+
+    def recording_refusal(window_start: str) -> Any:
+        refused_windows.append(window_start)
+        return real_refusal(window_start)
+
+    writer = BoundaryWriter()
+    monkeypatch.setattr(unit_operations, "get_dynamodb_client", lambda: writer)
+    monkeypatch.setattr(mutations, "_get_client", lambda: writer)
+    monkeypatch.setattr(unit_operations, "_window_refusal", recording_refusal)
+    assert_is_error(_redeem(CASEY, CODE_A, "edge-valid"), ErrorCode.RATE_LIMIT_EXCEEDED)
+    assert refused_windows == ["2026-12-19T21"]
+    assert tenth_written is True
+    assert _unit_row(units_table, PACK_ID)["adminCount"] == 1
+    assert _grant_accounts(units_table, PACK_ID) == [AVERY]
+    assert _invite_pks(units_table) == [f"INVITE#{CODE_A}"]
+    assert _marker_rows(units_table) == []
+
+
+def test_a_reasonless_cancellation_with_an_unspent_window_keeps_its_conflict(
+    units_table: Any, monkeypatch: Any
+) -> None:
+    """A cancellation that names no failed ConditionCheck is not a throttle verdict."""
+    from botocore.exceptions import ClientError
+
+    from src.handlers import unit_operations
+    from src.utils import mutations
+
+    _seed_unit(units_table, PACK_ID, admins=[AVERY])
+    _seed_invite(units_table, CODE_A, PACK_ID)
+    real_client = unit_operations.get_dynamodb_client()
+
+    class ReasonlessWriter:
+        def get_item(self, **kwargs: Any) -> Dict[str, Any]:
+            return real_client.get_item(**kwargs)
+
+        def transact_write_items(self, **kwargs: Any) -> Dict[str, Any]:
+            raise ClientError({"Error": {"Code": "TransactionCanceledException"}}, "TransactWriteItems")
+
+    writer = ReasonlessWriter()
+    monkeypatch.setattr(unit_operations, "get_dynamodb_client", lambda: writer)
+    monkeypatch.setattr(mutations, "_get_client", lambda: writer)
+    assert_is_error(_redeem(CASEY, CODE_A, "reasonless-1"), ErrorCode.CONFLICT)
+    assert _unit_row(units_table, PACK_ID)["adminCount"] == 1
+    assert _grant_accounts(units_table, PACK_ID) == [AVERY]
+    assert _marker_rows(units_table) == []
+
+
 def test_a_new_attempt_in_a_later_window_is_unaffected(units_table: Any, monkeypatch: Any) -> None:
     """The counter is a rolling window, not a per-Account ban."""
     from src.handlers import unit_operations
