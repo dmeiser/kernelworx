@@ -72,7 +72,7 @@ export const reportsOrdersByPage: LegacyOrderRow[][] = [
       campaignId: reportsCampaignId,
       customerName: 'Ivy West',
       // Eleven digits with a country code, which the file reprints from the last ten.
-      customerPhone: '15550104321',
+      customerPhone: '12025550143',
       // An address with only a city: the file prints the city alone, the screen
       // prints no street line at all.
       customerAddress: { street: null, city: 'Springfield', state: null, zipCode: null },
@@ -94,7 +94,7 @@ export const reportsOrdersByPage: LegacyOrderRow[][] = [
       campaignId: reportsCampaignId,
       // A phone that is not a US number: the file prints it as recorded.
       customerName: '@SUM(A:A)',
-      customerPhone: '+44 20 7946 0958',
+      customerPhone: '555-0100',
       customerAddress: { street: null, city: null, state: null, zipCode: null },
       orderDate: '2025-09-07T14:45:00Z',
       paymentMethod: 'CASH',

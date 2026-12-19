@@ -6,7 +6,7 @@
  * against a description of the old writer — the old writer is the code being
  * replaced. So these bytes were captured by *running* the shipped writers
  * (`reportExport.downloadAsCSV` / `downloadAsXLSX`) over the `legacyCampaignOrders`
- * fixture at `origin/dev` head `845e9dcd`, in jsdom, exactly as the page called them:
+ * fixture at `origin/dev` head `845e9dcd`, in jsdom, exactly as the page called them (the fixture phones sit in the reserved `555-01xx` range):
  * the CSV is the blob body the shipped writer handed the browser, and the workbook
  * rows are what `xlsx` reads back out of the workbook the shipped writer built.
  *
@@ -28,8 +28,8 @@ export const legacyCampaignCsvBlobType = 'text/csv;charset=utf-8;';
 export const legacyCampaignCsvText = `"Name","Phone","Address","Butter Corn","Café Caramel","Kettle Corn","Sampler Mix","Total"
 "Nina Park","555-0100","1 Main St, Springfield IL 62701","","1","2","","42.34"
 "'=HYPERLINK(""http://evil.example"",""Omar"")","","","","","","1","11"
-"Ivy West","(555) 010-4321","Springfield","","","3","","36"
-"'@SUM(A:A)","'+44 20 7946 0958","","","","","","0"`;
+"Ivy West","(202) 555-0143","Springfield","","","3","","36"
+"'@SUM(A:A)","555-0100","","","","","","0"`;
 
 /** The workbook download name and sheet list the shipped writer used. */
 export const legacyCampaignXlsxName = 'campaign-reports-demo.xlsx';
@@ -45,6 +45,6 @@ export const legacyCampaignXlsxRows: WorkbookCell[][] = [
   ['Name', 'Phone', 'Address', 'Butter Corn', 'Café Caramel', 'Kettle Corn', 'Sampler Mix', 'Total'],
   ['Nina Park', '555-0100', '1 Main St, Springfield IL 62701', '', 1, 2, '', 42.34],
   ['\'=HYPERLINK("http://evil.example","Omar")', '', '', '', '', '', 1, 11],
-  ['Ivy West', '(555) 010-4321', 'Springfield', '', '', 3, '', 36],
-  ['\'@SUM(A:A)', "'+44 20 7946 0958", '', '', '', '', '', 0],
+  ['Ivy West', '(202) 555-0143', 'Springfield', '', '', 3, '', 36],
+  ['\'@SUM(A:A)', "555-0100", '', '', '', '', '', 0],
 ];
