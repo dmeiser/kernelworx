@@ -632,6 +632,22 @@ def test_a_reasonless_cancellation_with_an_unspent_window_keeps_its_conflict(
     assert _marker_rows(units_table) == []
 
 
+def test_window_condition_rejection_ignores_non_dynamodb_and_non_cancellation_causes() -> None:
+    """The throttle predicate only matches a DynamoDB TransactionCanceledException."""
+    from botocore.exceptions import ClientError
+
+    from src.handlers import unit_operations
+    from src.utils.errors import AppError
+
+    plain = AppError(ErrorCode.CONFLICT, "conflict")
+    plain.__cause__ = RuntimeError("not a dynamodb failure")
+    assert unit_operations._window_condition_rejected(plain) is False
+
+    validation = AppError(ErrorCode.CONFLICT, "conflict")
+    validation.__cause__ = ClientError({"Error": {"Code": "ValidationException"}}, "TransactWriteItems")
+    assert unit_operations._window_condition_rejected(validation) is False
+
+
 def test_a_new_attempt_in_a_later_window_is_unaffected(units_table: Any, monkeypatch: Any) -> None:
     """The counter is a rolling window, not a per-Account ban."""
     from src.handlers import unit_operations
