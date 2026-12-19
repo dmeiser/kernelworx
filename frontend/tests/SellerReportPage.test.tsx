@@ -387,6 +387,24 @@ describe('SellerReportPage', () => {
     expect(screen.getByTestId('report-deduplication')).toHaveTextContent('2 Order line(s) carry no stable line id');
   }, 60000);
 
+  it('refuses the walk when a date-only edit moves an already-read legacy Order behind the cursor', async () => {
+    // Page 1 reads legacy ORD-A (Mar 5) and ORD-B (Mar 1). Between pages an authorized
+    // date-only edit moves ORD-A to Feb 1, so the keyset cursor behind ORD-B answers
+    // ORD-A again. The walk must refuse rather than count ORD-A twice.
+    const pageOneA = { ...orderLine('ORD-A', DEVON, CAMPAIGN_DEVON, 3000), lineItemId: null, orderDate: '2026-03-05T18:30:00Z' };
+    const pageOneB = { ...orderLine('ORD-B', IVO, CAMPAIGN_IVO, 2000), orderDate: '2026-03-01T18:30:00Z' };
+    const movedA = { ...pageOneA, orderDate: '2026-02-01T18:30:00Z' };
+    renderSellers([
+      gateMock(),
+      ...sellerReadMocks({ orderLines: [pageOneA, pageOneB], secondPage: [movedA], cursor: 'lines-2' }),
+    ]);
+
+    const waiting = await screen.findByTestId('report-waiting');
+    await waitFor(() => expect(within(waiting).getByText(/ORD-A changed its date while the report was loading/)).toBeInTheDocument());
+    expect(screen.queryByTestId('sellers-table')).toBeNull();
+    expect(screen.getByTestId('report-csv')).toBeDisabled();
+  }, 60000);
+
   it('refuses to report on a campaign that is not the caller’s, without redirecting', async () => {
     renderSellers([read(GET_UNIT_CAMPAIGN, { unitCampaignId: CAMPAIGN_ID }, { unitCampaign: null }), ...sellerReadMocks()]);
 

@@ -51,7 +51,7 @@ import {
   type OrderLineDemandFact,
   type WeOweQuantityFact,
 } from '../lib/inventoryReport';
-import { reportRead, type ReportRead, type ReportWalkResult } from '../lib/reportScreen';
+import { orderLineIdentity, reportRead, type ReportRead, type ReportWalkResult } from '../lib/reportScreen';
 import { useReportScreen } from '../hooks/useReportScreen';
 import { useCompleteConnection } from '../hooks/useCompleteConnection';
 import { ReportScreenView, type ReportScreenSection } from '../components/ReportScreenView';
@@ -126,8 +126,7 @@ function inventoryReads(unitCampaignId: string, productId: string): ReportRead[]
       query: LIST_UNIT_CAMPAIGN_ORDER_LINES,
       field: 'unitCampaignOrderLines',
       variables: byProduct,
-      // A pre-Wave-3 line carries no lineItemId; its walk position keeps two lines for the same product distinct.
-      identity: (row, position) => (row.lineItemId ? `${row.orderId}:${row.lineItemId}` : `${row.orderId}:${row.productId}:${position}`),
+      identity: orderLineIdentity(''),
     }),
   ];
 }

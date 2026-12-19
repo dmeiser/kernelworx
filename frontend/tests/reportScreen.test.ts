@@ -11,7 +11,7 @@ import { describe, expect, it } from 'vitest';
 import { gql } from '@apollo/client';
 import type { ApolloClient, DocumentNode } from '@apollo/client';
 import { ReportLoadError } from '../src/lib/reportLoader';
-import { reportRead, walkReportReads } from '../src/lib/reportScreen';
+import { orderLineIdentity, reportRead, walkReportReads } from '../src/lib/reportScreen';
 import { ReportValidationError, custodyBalanceSource, inventoryBalanceSource } from '../src/lib/reportValidation';
 
 const CAMPAIGN = 'UNITCAMP#pack-3149-fall';
@@ -171,6 +171,18 @@ describe('walkReportReads', () => {
         startedWith: { 'balance:UNITCAMP#pack-3149-fall:PROD#cheese': 3 },
       }),
     ).rejects.toBeInstanceOf(ReportValidationError);
+  });
+
+  it('keeps two legacy lines of one Order distinct, and refuses a legacy Order whose sort date changed across pages', () => {
+    const identity = orderLineIdentity('line:');
+    const first = identity({ orderId: 'ORD-A', lineItemId: null, productId: 'PROD#cheese', orderDate: '2026-03-05T18:30:00Z' }, 0);
+    const second = identity({ orderId: 'ORD-A', lineItemId: null, productId: 'PROD#cheese', orderDate: '2026-03-05T18:30:00Z' }, 1);
+    expect(first).not.toBe(second);
+
+    // A date edit moved ORD-A behind the page-1 cursor, so page 2 answers it again.
+    expect(() => identity({ orderId: 'ORD-A', lineItemId: null, productId: 'PROD#cheese', orderDate: '2026-02-01T18:30:00Z' }, 2)).toThrow(
+      /changed its date while the report was loading/,
+    );
   });
 
   it('stops, and says so, when a page fails instead of reporting a short dataset', async () => {

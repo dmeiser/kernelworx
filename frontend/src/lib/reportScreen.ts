@@ -61,6 +61,32 @@ export function reportRead<T>(spec: ReportReadSpec<T>): ReportRead {
   return spec as unknown as ReportRead;
 }
 
+/**
+ * The identity of one Order-line row: its stable `lineItemId` where it has one, and
+ * its walk position for a pre-Wave-3 line that carries none.
+ *
+ * A date-only edit between pages can move an already-read legacy Order behind the
+ * keyset cursor, so the walk answers that Order again. With only a walk position to
+ * tell its lines apart, the duplicate check would count it twice; remembering each
+ * legacy Order's sort date refuses the moved walk instead.
+ */
+export function orderLineIdentity<T extends { orderId: string; lineItemId?: string | null; productId: string; orderDate: string }>(
+  prefix: string,
+): (row: T, position: number) => string {
+  const legacyOrderDates = new Map<string, string>();
+  return (row, position) => {
+    if (!row.lineItemId) {
+      const readDate = legacyOrderDates.get(row.orderId);
+      if (readDate !== undefined && readDate !== row.orderDate) {
+        throw new Error(`Order ${row.orderId} changed its date while the report was loading. Load the report again.`);
+      }
+      legacyOrderDates.set(row.orderId, row.orderDate);
+      return `${prefix}${row.orderId}:${row.productId}:${String(position)}`;
+    }
+    return `${prefix}${row.orderId}:${row.lineItemId}`;
+  };
+}
+
 /** A read, with its row type erased for the walk's list. */
 export interface ReportRead {
   label: string;
