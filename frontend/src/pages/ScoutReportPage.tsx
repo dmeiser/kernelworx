@@ -40,6 +40,7 @@ import {
   MY_SCOUT_CUSTODY,
   MY_SCOUT_CUSTODY_SCOPES,
 } from '../lib/graphql';
+import { abortContext, mapBounded } from '../lib/reportLoader';
 import { orderLineIdentity, reportRead, type ReportRead, type ReportWalkResult } from '../lib/reportScreen';
 import { discoverScopes, SCOUT_IDENTITY_PAGE_SIZE, type ScoutScope } from '../lib/scoutScopes';
 import {
@@ -555,11 +556,8 @@ async function readCustody(
   signal: AbortSignal,
 ): Promise<ScoutCustodyFact[]> {
   const custodyScopes = await custodyScopeRows(client, profileId, signal);
-  const balances: ScoutCustodyFact[] = [];
-  for (const pair of custodyPairs(profileId, custodyScopes, scopes, orderLines, creditRows, unitCampaignId)) {
-    balances.push(...(await custodyOf(client, pair, signal)));
-  }
-  return balances;
+  const pairs = custodyPairs(profileId, custodyScopes, scopes, orderLines, creditRows, unitCampaignId);
+  return mapBounded(pairs, (pair) => custodyOf(client, pair, signal), { signal });
 }
 
 async function custodyScopeRows(
@@ -568,7 +566,12 @@ async function custodyScopeRows(
   signal: AbortSignal,
 ): Promise<GqlScoutCustodyScope[]> {
   if (signal.aborted) throw new Error('The report was cancelled.');
-  const answer = await client.query({ query: MY_SCOUT_CUSTODY_SCOPES, variables: { profileId }, fetchPolicy: 'no-cache' });
+  const answer = await client.query({
+    query: MY_SCOUT_CUSTODY_SCOPES,
+    variables: { profileId },
+    fetchPolicy: 'no-cache',
+    context: abortContext(signal),
+  });
   if (signal.aborted) throw new Error('The report was cancelled.');
   return (answer.data as GqlMyScoutCustodyScopesQuery | undefined)?.myScoutCustodyScopes ?? [];
 }
@@ -579,7 +582,12 @@ async function custodyOf(
   signal: AbortSignal,
 ): Promise<ScoutCustodyFact[]> {
   if (signal.aborted) throw new Error('The report was cancelled.');
-  const answer = await client.query({ query: MY_SCOUT_CUSTODY, variables: pair, fetchPolicy: 'no-cache' });
+  const answer = await client.query({
+    query: MY_SCOUT_CUSTODY,
+    variables: pair,
+    fetchPolicy: 'no-cache',
+    context: abortContext(signal),
+  });
   if (signal.aborted) throw new Error('The report was cancelled.');
   return ((answer.data as GqlMyScoutCustodyQuery | undefined)?.myScoutCustody ?? []).map(custodyFact);
 }
@@ -593,53 +601,32 @@ function custodyPairs(
   unitCampaignId: string | null,
 ): { profileId: string; unitCampaignId: string }[] {
   const pairs = new Map<string, { profileId: string; unitCampaignId: string }>();
-  for (const unit of custodyScopeUnits(custodyScopes, unitCampaignId)) pairs.set(unit, { profileId, unitCampaignId: unit });
-  for (const unit of scopeUnits(scopes, unitCampaignId)) pairs.set(unit, { profileId, unitCampaignId: unit });
-  for (const unit of lineUnits(orderLines, unitCampaignId)) pairs.set(unit, { profileId, unitCampaignId: unit });
-  for (const unit of creditUnits(creditRows, unitCampaignId)) pairs.set(unit, { profileId, unitCampaignId: unit });
+  const sources: ReadonlyArray<ReadonlyArray<{ unitCampaignId?: string | null }>> = [
+    custodyScopes,
+    scopes,
+    orderLines,
+    creditRows,
+  ];
+  for (const rows of sources) {
+    for (const unit of unitCampaignsOf(rows, unitCampaignId)) {
+      pairs.set(unit, { profileId, unitCampaignId: unit });
+    }
+  }
   return [...pairs.values()];
 }
 
-/** The Unit Campaigns the custody index names for this Scout, honouring a scoped report's filter. */
-function custodyScopeUnits(
-  custodyScopes: readonly { unitCampaignId: string }[],
-  unitCampaignId: string | null,
-): string[] {
+/**
+ * The Unit Campaigns one row source names, honouring a scoped report's filter.
+ *
+ * A row whose origin was never captured names none (`null`/`undefined`), and every
+ * custody source goes through this one filter so a scoped report can never drift.
+ */
+function unitCampaignsOf(rows: ReadonlyArray<{ unitCampaignId?: string | null }>, unitCampaignId: string | null): string[] {
   return [
     ...new Set(
-      custodyScopes.map((scope) => scope.unitCampaignId).filter((unit) => unitCampaignId === null || unit === unitCampaignId),
-    ),
-  ];
-}
-
-/** The Unit Campaigns the Scout's joined campaigns name, honouring a scoped report's filter. */
-function scopeUnits(scopes: readonly ScoutScope[], unitCampaignId: string | null): string[] {
-  return [
-    ...new Set(
-      scopes
-        .map((scope) => scope.unitCampaignId ?? '')
-        .filter((unit) => unit !== '' && (unitCampaignId === null || unit === unitCampaignId)),
-    ),
-  ];
-}
-
-/** The Unit Campaigns the lines name; a line whose origin was never captured names none. */
-function lineUnits(orderLines: readonly ScoutOrderLineFact[], unitCampaignId: string | null): string[] {
-  return [
-    ...new Set(
-      orderLines
+      rows
         .map((row) => row.unitCampaignId ?? '')
         .filter((unit) => unit !== '' && (unitCampaignId === null || unit === unitCampaignId)),
-    ),
-  ];
-}
-
-function creditUnits(creditRows: readonly ScoutCreditFact[], unitCampaignId: string | null): string[] {
-  return [
-    ...new Set(
-      creditRows
-        .filter((row) => unitCampaignId === null || row.unitCampaignId === unitCampaignId)
-        .map((row) => row.unitCampaignId),
     ),
   ];
 }
