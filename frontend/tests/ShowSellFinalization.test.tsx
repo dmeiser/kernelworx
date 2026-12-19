@@ -404,7 +404,7 @@ describe('the pending picture', () => {
     );
   });
 
-  it('explains the residue to a keyboard user without a hover', async () => {
+  it('explains the residue for equal and time-based splits to a keyboard user without a hover', async () => {
     const user = userEvent.setup();
     renderPanel(mocksFor(frozen(previewOf()), []));
     await screen.findByTestId('finalization-preview');
@@ -414,9 +414,10 @@ describe('the pending picture', () => {
     await user.keyboard('{Enter}');
 
     expect(toggle).toHaveAttribute('aria-expanded', 'true');
-    expect(screen.getByTestId('rounding-help-text').textContent).toContain(
-      '$100.00 across three Scouts is $33.33 each with one cent unplaced',
-    );
+    const help = screen.getByTestId('rounding-help-text').textContent ?? '';
+    expect(help).toContain('split equally or by confirmed minutes');
+    expect(help).toContain('$100.00 across three equal Scouts is $33.33 each with one cent unplaced');
+    expect(help).not.toContain('divided by the confirmed minutes');
   });
 });
 
@@ -1142,6 +1143,15 @@ function draftSaved(conditionedOn: number, key: string, cents = 1, respondedAt?:
 describe('reopening a finalized event', () => {
   const finalized = eventOf({ status: 'FINALIZED' });
   const versions = [summaryOf(2, 'APPROVED', { previousFinalizationId: 'FIN#v1' }), summaryOf(1, 'SUPERSEDED')];
+
+  it('says reopening suspends approved credit rather than clearing it', async () => {
+    renderPanel(mocksFor(frozen(previewOf()), versions), finalized);
+    await screen.findByTestId('history-row-2');
+
+    const card = screen.getByTestId('reopen-card').textContent ?? '';
+    expect(card).toContain('Approved credit is suspended');
+    expect(card).not.toContain('Approved credit is cleared');
+  });
 
   it('refuses to set aside a version with no reason on it', async () => {
     // The confirmation repeats a reason the Kernel typed; the box can still be emptied
