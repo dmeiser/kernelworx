@@ -104,9 +104,10 @@ const ScoutScopeGate: React.FC<{ unitCampaignId: string | null; profileId: strin
     });
   };
 
-  // The first load waits for both identity reads. A retry does not blank the screen: the
-  // scopes are being re-read, and the report the reader was working in is still the report
-  // of the picture discovery already answered with.
+  // The first load waits for both identity reads. A retry from a rendered report clears
+  // the scope list until the refreshed pair answers, so the old report and its downloads
+  // are withdrawn rather than left downloadable over stale scopes; a retry from the
+  // failure screen keeps the alert and its disabled retry action in place.
   if (discovery === null) return <ScopeLoading />;
   if ('failure' in discovery)
     return (
@@ -148,19 +149,23 @@ function useScoutScopes(
 ): Discovery | null {
   const [discovery, setDiscovery] = useState<Discovery | null>(null);
   useEffect(() => {
-    if (profiles.loading || shares.loading) return undefined;
-    // A retry asks for both identity reads. Apollo reports each half's answer on its own,
-    // so one half landing before the other would answer discovery with a half-updated pair:
-    // the report would walk over the old picture and then walk again over the new one.
-    // Waiting for the pair means discovery answers once, with both halves from the retry.
-    if (awaitingPair) return undefined;
-    // Both identity reads must answer before any scope list is built. One read
-    // answering is not enough: its scopes may be only part of what the account can
-    // report on, and an incomplete input fails the whole report rather than walking
-    // the surviving half under a caveat.
+    // A failed identity read fails discovery immediately, even while the other read is
+    // still in flight: waiting for the slow half would leave the previous report and its
+    // downloads on screen with no error showing.
     const reads = identityReadsOf(profiles.error, shares.error);
     if (reads.kind !== 'complete') {
       setDiscovery({ failure: reads.why });
+      return undefined;
+    }
+    // A retry asks for both identity reads. Apollo reports each half's answer on its own,
+    // so one half landing before the other would answer discovery with a half-updated pair:
+    // the report would walk over the old picture and then walk again over the new one.
+    // Until the pair settles with no error, a previously answered scope list is stale, so
+    // the report body unmounts (withholding its downloads and aborting its walk) and a
+    // fresh body walks only once the refreshed pair answers. A failure screen is kept so
+    // its retry action stays put while disabled.
+    if (profiles.loading || shares.loading || awaitingPair) {
+      setDiscovery((current) => (current !== null && 'failure' in current ? current : null));
       return undefined;
     }
     let cancelled = false;
@@ -199,16 +204,15 @@ type IdentityReads = { kind: 'complete' } | { kind: 'failed'; why: string };
 
 function identityReadsOf(profilesError: Error | undefined, sharesError: Error | undefined): IdentityReads {
   if (profilesError === undefined && sharesError === undefined) return { kind: 'complete' };
-  const why = oneReadFailed(profilesError, sharesError);
-  const bothFailed = profilesError !== undefined && sharesError !== undefined;
-  return { kind: 'failed', why: bothFailed ? `${why} Neither own nor shared Scout profiles could be read.` : why };
-}
-
-/** Why the account's identity could not be read at all, or nothing when one read answered. */
-function oneReadFailed(profilesError: Error | undefined, sharesError: Error | undefined): string {
-  return profilesError !== undefined
-    ? `Own Scout profiles could not be read: ${getErrorMessage(profilesError, 'the profile service is not answering.')}.`
-    : `Shared Scout profiles could not be read: ${getErrorMessage(sharesError, 'the sharing service is not answering.')}.`;
+  const reasons = [
+    profilesError === undefined
+      ? null
+      : `Own Scout profiles could not be read: ${getErrorMessage(profilesError, 'the profile service is not answering.')}.`,
+    sharesError === undefined
+      ? null
+      : `Shared Scout profiles could not be read: ${getErrorMessage(sharesError, 'the sharing service is not answering.')}.`,
+  ];
+  return { kind: 'failed', why: reasons.filter((reason) => reason !== null).join(' ') };
 }
 
 /** What this report was counted over: the Scout, the campaign, and the scopes. */
@@ -403,18 +407,6 @@ const ScoutReportBody: React.FC<{
     assemble,
   });
 
-  // The identity reads belong to every retry: the report is only ever as wide as the
-  // scope list, so a Scout shared or a campaign opened since this screen mounted stays
-  // invisible until they are asked again. The walk starts over on the spot — a report
-  // whose figures have to be read again, a failure or a cancel with nothing to preserve,
-  // and the validation refusal whose own sentence says to reload and read the current
-  // records. A changed scope list re-keys the walk, and a failed identity read replaces
-  // the screen with the discovery failure.
-  const retryReport = () => {
-    retryScopes();
-    screen.reload();
-  };
-
   const report = screen.state.report;
   return (
     <ReportScreenView<ScoutReportResult>
@@ -424,7 +416,10 @@ const ScoutReportBody: React.FC<{
       offered={['csv', 'xlsx', 'print']}
       note={report === undefined ? undefined : <ScoutNotes report={report} />}
       load={screen.state}
-      onRetry={retryReport}
+      // Refresh re-reads both identity reads first: this body unmounts while the pair is
+      // open (withholding its downloads) and a fresh body walks the refreshed scopes once
+      // both answer, rather than walking the previous scopes in parallel.
+      onRetry={retryScopes}
       onCancel={screen.cancel}
       report={report}
       versions={screen.state.versions}

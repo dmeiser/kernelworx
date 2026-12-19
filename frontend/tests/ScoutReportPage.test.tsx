@@ -951,7 +951,8 @@ describe('ScoutReportPage', () => {
     ]);
 
     const alert = await screen.findByRole('alert');
-    expect(alert.textContent).toContain('Neither own nor shared Scout profiles could be read.');
+    await waitFor(() => expect(alert.textContent).toContain('Shared Scout profiles could not be read'));
+    expect(alert.textContent).toContain('Own Scout profiles could not be read');
     expect(alert.textContent).not.toContain('holds no Scout profile');
   });
 
@@ -984,6 +985,54 @@ describe('ScoutReportPage', () => {
 
     const alert = await screen.findByRole('alert');
     expect(alert.textContent).toContain('Shared Scout profiles could not be read');
+    expectNoReportOrDownloads();
+  }, 60000);
+
+  it.each([
+    {
+      fastSide: 'shared',
+      retryMocks: [
+        { ...myProfiles([{ profileId: PROFILE, name: 'Ana Scout' }]), delay: 900 },
+        { request: { query: LIST_MY_SHARES }, error: new Error('The share list is not answering.') },
+      ],
+      expected: 'Shared Scout profiles could not be read',
+    },
+    {
+      fastSide: 'owned',
+      retryMocks: [
+        { request: { query: LIST_MY_PROFILES, variables: { limit: 100 } }, error: new Error('The profile list is not answering.') },
+        { ...myShares([]), delay: 900 },
+      ],
+      expected: 'Own Scout profiles could not be read',
+    },
+  ])('withholds exports from the start of refresh and reports a fast $fastSide failure before the slow read settles', async ({ retryMocks, expected }) => {
+    // While one identity read hangs and the other fails fast, the previous scopes must
+    // never keep backing enabled CSV/XLSX/print controls.
+    const operations: RecordedOperation[] = [];
+    renderAt(
+      ALL_SCOPES_URL,
+      [
+        ...oneScout({ lines: [line()], credits: [], pending: [] }),
+        custodyRead(PROFILE, UC_ONE, [custody()]),
+        ...retryMocks,
+        profileCampaigns(PROFILE, [{ campaignId: CAMPAIGN, name: 'Camp Shop' }]),
+        ...scopeReads(CAMPAIGN, null, { lines: [line()], credits: [], pending: [] }),
+        custodyRead(PROFILE, UC_ONE, []),
+      ],
+      operations,
+    );
+
+    await screen.findByTestId('scouts-table');
+    expect(screen.getByTestId('report-csv')).toBeEnabled();
+    await userEvent.click(screen.getByTestId('report-refresh'));
+
+    // Exports are withdrawn immediately at the start of the refresh, and the fast
+    // failure surfaces while the 900ms read is still open — mid-window, before the
+    // slow half settles, not only after it unmounts the report.
+    expectNoReportOrDownloads();
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    const alert = screen.getByRole('alert');
+    expect(alert.textContent).toContain(expected);
     expectNoReportOrDownloads();
   }, 60000);
 
