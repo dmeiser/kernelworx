@@ -164,6 +164,16 @@ def _activate_campaign(unit_campaigns_table: Any, unit_campaign_id: str) -> None
     )
 
 
+def _set_campaign_catalog(unit_campaigns_table: Any, unit_campaign_id: str, catalog_id: str) -> None:
+    """Point a fixture Unit Campaign at a catalog directly in the table."""
+    unit_campaigns_table.update_item(
+        Key=ucm.unit_campaign_metadata_key(unit_campaign_id),
+        UpdateExpression="SET #catalog = :catalog",
+        ExpressionAttributeNames={"#catalog": "catalogId"},
+        ExpressionAttributeValues={":catalog": catalog_id},
+    )
+
+
 # --- createUnitCampaign (§1.5.1) -------------------------------------------------
 
 
@@ -625,9 +635,10 @@ def test_join_moves_membership_guard_and_link_together(seeded: Dict[str, Any]) -
     assert scout["unitId"] == PACK_3149 and scout["unitCampaignId"] == PACK_3149_FALL
 
 
-def test_a_write_share_may_join_on_the_owner_s_behalf(seeded: Dict[str, Any]) -> None:
+def test_a_write_share_may_join_on_the_owner_s_behalf(seeded: Dict[str, Any], unit_campaigns_table: Any) -> None:
     """Owner/WRITE is the existing Scout-side rule, and the member is the Profile's."""
     _remove("Avery", PACK_3149_FALL, _CAMPAIGN_OF["Devon"], 1, 1)
+    _set_campaign_catalog(unit_campaigns_table, CREW_529_SPRING, DEFAULT_CATALOG)
     result = _join("Taylor", SPRING_CODE, _CAMPAIGN_OF["Devon"], key="op-taylor")
     assert result["profileId"] == _PROFILE_OF["Devon"]
     assert result["campaignId"] == _CAMPAIGN_OF["Devon"]
@@ -651,6 +662,29 @@ def test_join_needs_a_known_campaign_and_a_usable_code(seeded: Dict[str, Any]) -
     assert_is_error(_join("Blake", "short", _CAMPAIGN_OF["Blake"]), ErrorCode.INVALID_INPUT)
 
 
+def test_join_refuses_a_scout_campaign_on_a_different_catalog(
+    seeded: Dict[str, Any], campaigns_table: Any
+) -> None:
+    """ARCH-3: joining never mixes a Scout's pricing catalog with Unit stock."""
+    assert _read_campaign(CREW_529_SPRING)["catalogId"] != _scout_campaign("Blake")["catalogId"]
+    payload = assert_is_error(_join("Blake", SPRING_CODE, _CAMPAIGN_OF["Blake"]), ErrorCode.INVALID_INPUT)
+    assert payload["message"] == "The Scout Campaign's catalog must match the Unit Campaign's catalog before joining."
+    assert ucm.read_membership(CREW_529_SPRING, _PROFILE_OF["Blake"]) is None
+    assert ucm.read_membership_guard(_CAMPAIGN_OF["Blake"]) is None
+    assert _scout_campaign("Blake").get("unitCampaignId") is None
+
+    # A legacy unprefixed Scout catalogId still normalizes to the Unit Campaign's.
+    campaigns_table.update_item(
+        Key={"profileId": _PROFILE_OF["Blake"], "campaignId": _CAMPAIGN_OF["Blake"]},
+        UpdateExpression="SET #catalog = :catalog",
+        ExpressionAttributeNames={"#catalog": "catalogId"},
+        ExpressionAttributeValues={":catalog": "fixture-public"},
+    )
+    joined = _join("Blake", SPRING_CODE, _CAMPAIGN_OF["Blake"])
+    assert joined["status"] == "ACTIVE"
+    assert ucm.guard_active_unit_campaign_id(ucm.read_membership_guard(_CAMPAIGN_OF["Blake"])) == CREW_529_SPRING
+
+
 def test_one_scout_campaign_holds_one_active_join(seeded: Dict[str, Any]) -> None:
     """CAMP-M-03-03: the guard's slot is the authority, not the roster row count."""
     assert_is_error(_join("Devon", SPRING_CODE, _CAMPAIGN_OF["Devon"]), ErrorCode.CONFLICT)
@@ -664,8 +698,11 @@ def test_rejoining_the_same_roster_is_a_conflict(seeded: Dict[str, Any]) -> None
     assert _read_membership(PACK_3149_FALL, "Devon")["version"] == 1
 
 
-def test_a_removed_scout_may_join_a_different_unit_campaign(seeded: Dict[str, Any]) -> None:
+def test_a_removed_scout_may_join_a_different_unit_campaign(
+    seeded: Dict[str, Any], unit_campaigns_table: Any
+) -> None:
     """Removal frees the slot; the old roster keeps its removed history."""
+    _set_campaign_catalog(unit_campaigns_table, CREW_529_SPRING, DEFAULT_CATALOG)
     result = _join("Emery", SPRING_CODE, _CAMPAIGN_OF["Emery"])
     assert result["unitCampaignId"] == CREW_529_SPRING
     assert result["status"] == "ACTIVE"
@@ -704,13 +741,16 @@ def test_join_replays_without_a_second_membership(seeded: Dict[str, Any]) -> Non
     assert guard is not None and int(guard["membershipVersion"]) == 1
 
 
-def test_two_first_joins_cannot_both_claim_the_slot(seeded: Dict[str, Any], monkeypatch: pytest.MonkeyPatch) -> None:
+def test_two_first_joins_cannot_both_claim_the_slot(
+    seeded: Dict[str, Any], unit_campaigns_table: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """The guard's conditional insert, not the pre-read, settles the race.
 
     Both readers see no guard row; only one transaction may create it, and the
     loser's membership and Campaign link roll back with it.
     """
     _join("Taylor", FALL_CODE, _CAMPAIGN_OF["Taylor"])
+    _set_campaign_catalog(unit_campaigns_table, CREW_529_SPRING, DEFAULT_CATALOG)
     monkeypatch.setattr(ucm, "read_membership_guard", lambda campaign_id: None)
     assert_is_error(_join("Taylor", SPRING_CODE, _CAMPAIGN_OF["Taylor"], key="op-race"), ErrorCode.CONFLICT)
     assert ucm.read_membership(CREW_529_SPRING, _PROFILE_OF["Taylor"]) is None
