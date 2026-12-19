@@ -23,6 +23,7 @@
 import React, { useState } from 'react';
 import { useQuery } from '@apollo/client/react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
+import PrintIcon from '@mui/icons-material/Print';
 import { Box, Button, Card, CardContent, Chip, Stack, Tab, Tabs, Typography } from '@mui/material';
 import { GET_SHOW_AND_SELL, GET_UNIT } from '../lib/graphql';
 import {
@@ -44,6 +45,7 @@ import { SignupWorkBoard } from '../components/showSell/SignupWorkBoard';
 import { SalesDesk } from '../components/showSell/SalesDesk';
 import { WeOwePanel } from '../components/showSell/WeOwePanel';
 import { FinalizationPanel } from '../components/showSell/FinalizationPanel';
+import { EventPrintSheetsDialog } from '../components/showSell/EventPrintSheets';
 import {
   EventActionDialogs,
   type CancelSummary,
@@ -132,6 +134,7 @@ const EventDetailBody: React.FC<{
   const [tab, setTab] = useState<EventTab>('allocations');
   const [pending, setPending] = useState<PendingEventAction>(null);
   const [notice, setNotice] = useState<string | null>(null);
+  const [printOpen, setPrintOpen] = useState(false);
   const timezone = timezoneOf(unit);
   const context = contextOf(unit, unitCampaignId, timezone);
 
@@ -143,6 +146,7 @@ const EventDetailBody: React.FC<{
         onEdit={() => setPending({ kind: 'edit', event })}
         onCancel={() => setPending({ kind: 'cancel', event })}
         onRecreate={() => setPending({ kind: 'recreate', from: event })}
+        onPrint={() => setPrintOpen(true)}
       />
       <EventActionNotice message={notice} onDismiss={() => setNotice(null)} />
       <Box sx={{ borderBottom: 1, borderColor: 'divider' }}>
@@ -156,6 +160,13 @@ const EventDetailBody: React.FC<{
         </Tabs>
       </Box>
       <EventPanels tab={tab} event={event} timezone={timezone} onChanged={onChanged} />
+      <EventPrintSheetsDialog
+        open={printOpen}
+        event={event}
+        unit={unit}
+        timezone={timezone}
+        onClose={() => setPrintOpen(false)}
+      />
       <EventActionDialogs
         pending={pending}
         context={context}
@@ -211,7 +222,8 @@ const EventHeader: React.FC<{
   onEdit: () => void;
   onCancel: () => void;
   onRecreate: () => void;
-}> = ({ event, timezone, onEdit, onCancel, onRecreate }) => {
+  onPrint: () => void;
+}> = ({ event, timezone, onEdit, onCancel, onRecreate, onPrint }) => {
   const navigate = useNavigate();
   const back = `${SHOW_SELL_BASE}/units/${event.unitId}/campaigns/${event.unitCampaignId}/show-sell`;
   return (
@@ -249,7 +261,7 @@ const EventHeader: React.FC<{
             </Typography>
             <CancellationReason event={event} />
             <Stack direction="row" spacing={1} flexWrap="wrap" useFlexGap>
-              <EventHeaderActions event={event} onEdit={onEdit} onCancel={onCancel} onRecreate={onRecreate} />
+              <EventHeaderActions event={event} onEdit={onEdit} onCancel={onCancel} onRecreate={onRecreate} onPrint={onPrint} />
             </Stack>
             <CancelRefusalNote event={event} />
           </Stack>
@@ -289,8 +301,12 @@ const EventHeaderActions: React.FC<{
   onEdit: () => void;
   onCancel: () => void;
   onRecreate: () => void;
-}> = ({ event, onEdit, onCancel, onRecreate }) => (
+  onPrint: () => void;
+}> = ({ event, onEdit, onCancel, onRecreate, onPrint }) => (
   <>
+    <Button variant="outlined" startIcon={<PrintIcon />} onClick={onPrint} data-testid="print-sheets-open">
+      Print sheets
+    </Button>
     <Button variant="outlined" onClick={onEdit} disabled={!acceptsEventEdits(event.status)} data-testid="edit-event">
       Edit location or settings
     </Button>
