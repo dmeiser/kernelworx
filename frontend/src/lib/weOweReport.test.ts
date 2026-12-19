@@ -116,7 +116,8 @@ describe('both fulfillment sources stay separate (§7.2.3)', () => {
     expect(totalFor('kernelFulfilledQty')).toBe(2);
     expect(totalFor('externalFulfilledQty')).toBe(2);
     expect(totalFor('fulfilledQty')).toBe(4);
-    expect(totalFor('valueCents')).toBe(30000);
+    // Each line still owes at its snapshot unit price ($30): owe-1 owes 2, owe-2 owes 4.
+    expect(totalFor('valueCents')).toBe(18000);
   });
 });
 
@@ -163,7 +164,7 @@ describe('OPEN/CLOSED derived from the quantities (§7.2.3)', () => {
 });
 
 describe('historical invariance and grouping (§7.2.3)', () => {
-  it('keeps a closed obligation on an older sale at its snapshot name and value', () => {
+  it('keeps a closed obligation on an older sale at its snapshot name, and owes nothing', () => {
     const historical = obligation({
       weOweId: 'owe-old',
       showAndSellId: 'ev-old',
@@ -185,7 +186,7 @@ describe('historical invariance and grouping (§7.2.3)', () => {
     ).table.rows.find((row) => row.weOweId === 'owe-old');
     expect(first).toEqual(second);
     expect(first?.productName).toBe('Chocolate (2025 price)');
-    expect(first?.valueCents).toBe(18400);
+    expect(first?.valueCents).toBe(0);
   });
 
   it('groups one line per event, product, and buyer and rolls up per product', () => {
@@ -285,5 +286,37 @@ describe('the money rule over the roll-up (third verdict)', () => {
     // valueCents is a cents column: the roll-up adds it under the same contract the
     // lines and the money totals use, so a float from upstream fails here.
     expect(() => assembleWeOweReport(input({ obligations: [obligation({ valueCentsSnapshot: 1000.5 })] }), HEADER)).toThrow(/must be whole cents/);
+  });
+});
+
+describe('outstanding value scales the snapshot to what is still owed (FUNC-8)', () => {
+  it('reports three $5 items with two still owed at $10.00, not $15.00', () => {
+    // The obligation stores the whole line at the sale's snapshot price; a line
+    // that fulfilled one of the three still owes two, so every figure the report
+    // prints — the row, both totals, and the per-product roll-up — says $10.00.
+    const report = assembleWeOweReport(
+      input({ obligations: [obligation({ originalQty: 3, fulfilledQty: 1, valueCentsSnapshot: 1500 })] }),
+      HEADER,
+    );
+    const row = report.table.rows[0];
+    expect(row.remainingQty).toBe(2);
+    expect(row.valueCents).toBe(1000);
+    expect(report.table.totals.find((total) => total.key === 'valueCents')?.value).toBe(1000);
+    expect(report.productTotals.rows[0].valueCents).toBe(1000);
+    expect(report.productTotals.totals.find((total) => total.key === 'valueCents')?.value).toBe(1000);
+  });
+
+  it('prices a correction that cancelled quantity out of what is owed, not just fulfilled', () => {
+    const row = assembleWeOweReport(
+      input({ obligations: [obligation({ originalQty: 4, cancelledQty: 2, valueCentsSnapshot: 2000 })] }),
+      HEADER,
+    ).table.rows[0];
+    expect(row.remainingQty).toBe(2);
+    expect(row.valueCents).toBe(1000);
+  });
+
+  it('refuses a stored snapshot that cannot price its original quantity at whole cents', () => {
+    // 1000 cents over 3 units is not a sale the server could have written.
+    expect(() => assembleWeOweReport(input({ obligations: [obligation({ originalQty: 3, valueCentsSnapshot: 1000 })] }), HEADER)).toThrow(/must be whole cents/);
   });
 });

@@ -15,13 +15,15 @@
  * - `OPEN`/`CLOSED` is derived from the quantities, not copied: the line closes
  *   only when nothing remains and no reservation is still unresolved (OWE-09).
  *
- * The money figure is the sale's snapshot price for the owed quantity, and this
- * assembler takes no live catalog price at all, which is what makes a historical
- * We Owe line survive a later price change or a re-finalization unchanged.
+ * The money figure is the sale's snapshot unit price times the quantity that is
+ * still owed, and this assembler takes no live catalog price at all, which is
+ * what makes a historical We Owe line survive a later price change or a
+ * re-finalization unchanged.
  */
 
 import {
   assertSameOrigin,
+  assertWholeCents,
   centsTotal,
   columnLabel,
   compareText,
@@ -189,6 +191,27 @@ export function weOweRemaining(
 }
 
 /**
+ * The money one line still owes: the snapshot unit price at the remaining quantity.
+ *
+ * The obligation row stores one money figure, and the server writes it as the
+ * original owed quantity priced at the sale's snapshot unit price (§5.15), so
+ * that unit price is recovered exactly by dividing the stored value back across
+ * the original quantity — no live catalog price is read, and the snapshot still
+ * survives a later price change. Scaling it to the remaining quantity is what
+ * makes a partially fulfilled line report what it still owes instead of the
+ * whole sale line; a stored value that does not divide evenly into whole cents
+ * per unit is malformed upstream, and the money rule refuses it there instead
+ * of printing a rounded figure.
+ */
+export function weOweOutstandingValueCents(fact: WeOweObligationFact, remainingQty: number): number {
+  const unitPriceCentsSnapshot = assertWholeCents(
+    fact.valueCentsSnapshot / fact.originalQty,
+    `We Owe line ${fact.weOweId} snapshot value per unit`,
+  );
+  return unitPriceCentsSnapshot * remainingQty;
+}
+
+/**
  * The fulfillments grouped by the line and the source that fulfilled it.
  *
  * Grouping once keeps the assembly linear in the rows it read. Scanning the whole
@@ -232,7 +255,7 @@ function weOweRow(fact: WeOweObligationFact, bySource: ReadonlyMap<string, numbe
     externalFulfilledQty: fulfilledBy(bySource, fact.weOweId, 'EXTERNAL_COUNCIL'),
     status,
     closeReason: status === 'CLOSED' ? (fact.closeReason ?? '') : '',
-    valueCents: fact.valueCentsSnapshot,
+    valueCents: weOweOutstandingValueCents(fact, remainingQty),
   };
 }
 
@@ -256,10 +279,10 @@ function compareRows(a: WeOweRow, b: WeOweRow): number {
 /**
  * Per product: what the open lines still need.
  *
- * The roll-up says "still owed", so it counts open lines only. A closed line's
- * quantities are zero but its `valueCentsSnapshot` is the whole sale line priced
- * at the snapshot, so including closed rows would inflate what a Unit still owes
- * a buyer to the full price of a line it already delivered.
+ * The roll-up says "still owed", so it counts open lines only: their counts are
+ * what the inventory screen cites. A line's money figure is already its snapshot
+ * unit price at the quantity still owed, so a closed line settles to nothing on
+ * its own, but open lines remain the only rows counted.
  */
 function productTotalsTable(rows: readonly WeOweRow[]): ReportTableOf<WeOweProductRow> {
   const byProduct = new Map<string, WeOweRow[]>();
