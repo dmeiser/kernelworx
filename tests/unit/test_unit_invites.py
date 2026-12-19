@@ -518,6 +518,33 @@ def test_a_raced_invite_delete_with_an_unspent_window_keeps_its_conflict(
     assert _marker_rows(units_table) == []
 
 
+def test_a_busy_redemption_transaction_stays_retryable(units_table: Any, monkeypatch: Any) -> None:
+    """A throttled transaction API is never reclassified as a window refusal."""
+    from botocore.exceptions import ClientError
+
+    from src.handlers import unit_operations
+    from src.utils import mutations
+
+    _seed_unit(units_table, PACK_ID, admins=[AVERY])
+    _seed_invite(units_table, CODE_A, PACK_ID)
+    real_client = unit_operations.get_dynamodb_client()
+
+    class BusyTransaction:
+        def get_item(self, **kwargs: Any) -> Dict[str, Any]:
+            return real_client.get_item(**kwargs)
+
+        def transact_write_items(self, **kwargs: Any) -> Dict[str, Any]:
+            raise ClientError({"Error": {"Code": "TransactionInProgressException"}}, "TransactWriteItems")
+
+    writer = BusyTransaction()
+    monkeypatch.setattr(unit_operations, "get_dynamodb_client", lambda: writer)
+    monkeypatch.setattr(mutations, "_get_client", lambda: writer)
+    assert_is_error(_redeem(CASEY, CODE_A, "busy-1"), ErrorCode.RESOURCE_BUSY)
+    assert _unit_row(units_table, PACK_ID)["adminCount"] == 1
+    assert _grant_accounts(units_table, PACK_ID) == [AVERY]
+    assert _marker_rows(units_table) == []
+
+
 def test_a_new_attempt_in_a_later_window_is_unaffected(units_table: Any, monkeypatch: Any) -> None:
     """The counter is a rolling window, not a per-Account ban."""
     from src.handlers import unit_operations
