@@ -797,10 +797,10 @@ const RoundingTable: React.FC<{
 
 const RoundingHelp: React.FC = () => (
   <Typography id="rounding-help-text" variant="body2" color="text.secondary" data-testid="rounding-help-text">
-    A pool divided by the confirmed minutes lands on whole cents and leaves a residue: $100.00 across three Scouts is
-    $33.33 each with one cent unplaced. Nobody may keep it silently, and no share may be rounded up on its own, so the
-    Kernel assigns the residue here — one whole cent at a time, never more than the residue — and approval waits until
-    every cent has a Scout.
+    A pool split equally or by confirmed minutes rounds each Scout's share down to whole cents and can leave a residue:
+    $100.00 across three equal Scouts is $33.33 each with one cent unplaced. Nobody may keep it silently, and no share
+    may be rounded up on its own, so the Kernel assigns the residue here — one whole cent at a time, never more than the
+    residue — and approval waits until every cent has a Scout.
   </Typography>
 );
 
@@ -1069,7 +1069,7 @@ const ReopenFinalization: React.FC<{
       <CardContent>
         <ReopenHeader current={current} />
         <Typography color="text.secondary" gutterBottom>
-          Approved credit is cleared and every version is kept; sales, work, obligations and returned stock are
+          Approved credit is suspended and every version is kept; sales, work, obligations and returned stock are
           untouched. A reopened event is corrected and approved again as a new version.
         </Typography>
         <WriteNotice notice={notice} eventVersion={event.version} />
