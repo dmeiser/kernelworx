@@ -4568,6 +4568,8 @@ export type GqlOrderFieldsFragment = {
     quantity: number;
     pricePerUnit: number;
     subtotal: number;
+    lineItemId?: string | null | undefined;
+    fulfilledQuantity?: number | null | undefined;
   }>;
 };
 
@@ -4840,6 +4842,8 @@ export type GqlListOrdersByCampaignQuery = {
         quantity: number;
         pricePerUnit: number;
         subtotal: number;
+        lineItemId?: string | null | undefined;
+        fulfilledQuantity?: number | null | undefined;
       }>;
     }>;
   };
@@ -4883,6 +4887,8 @@ export type GqlGetOrderQuery = {
           quantity: number;
           pricePerUnit: number;
           subtotal: number;
+          lineItemId?: string | null | undefined;
+          fulfilledQuantity?: number | null | undefined;
         }>;
       }
     | null
@@ -5152,6 +5158,8 @@ export type GqlCreateOrderMutation = {
       quantity: number;
       pricePerUnit: number;
       subtotal: number;
+      lineItemId?: string | null | undefined;
+      fulfilledQuantity?: number | null | undefined;
     }>;
   };
 };
@@ -5193,6 +5201,8 @@ export type GqlUpdateOrderMutation = {
       quantity: number;
       pricePerUnit: number;
       subtotal: number;
+      lineItemId?: string | null | undefined;
+      fulfilledQuantity?: number | null | undefined;
     }>;
   };
 };
