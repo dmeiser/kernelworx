@@ -34,6 +34,8 @@ export interface ScoutScope {
   profileId: string;
   scoutName: string;
   access: ScoutAccess;
+  /** The Unit Campaign this Scout Campaign is joined to, independent of any sale or credit. */
+  unitCampaignId: string | null;
 }
 
 /** One Scout profile as the identity reads answered it. */
@@ -156,7 +158,7 @@ export async function readProfileCampaigns(
   client: ApolloClient,
   profileId: string,
   signal?: AbortSignal,
-): Promise<Pick<GqlCampaign, 'campaignId' | 'campaignName'>[]> {
+): Promise<Pick<GqlCampaign, 'campaignId' | 'campaignName' | 'unitCampaignId'>[]> {
   // `nextToken: null` is the first page: the schema takes a nullable cursor, and asking
   // for page one the same way every continuation is asked keeps one call shape here.
   const variables = { profileId, limit: SCOUT_IDENTITY_PAGE_SIZE, nextToken: null };
@@ -201,11 +203,17 @@ function firstFetchedPage<T>(label: string, page: TokenPage<T> | null): TokenPag
 }
 
 /** One page of a profile's campaigns; `null` when the answer carried no connection. */
-function campaignsPageOf(data: unknown): TokenPage<Pick<GqlCampaign, 'campaignId' | 'campaignName'>> | null {
+function campaignsPageOf(
+  data: unknown,
+): TokenPage<Pick<GqlCampaign, 'campaignId' | 'campaignName' | 'unitCampaignId'>> | null {
   const connection = (data as GqlListCampaignsByProfileQuery | undefined)?.listCampaignsByProfile;
   if (connection === undefined) return null;
   return {
-    rows: connection.campaigns.map((campaign) => ({ campaignId: campaign.campaignId, campaignName: campaign.campaignName })),
+    rows: connection.campaigns.map((campaign) => ({
+      campaignId: campaign.campaignId,
+      campaignName: campaign.campaignName,
+      unitCampaignId: campaign.unitCampaignId ?? null,
+    })),
     nextToken: connection.nextToken ?? null,
   };
 }
@@ -282,12 +290,13 @@ export async function scopesForIdentity(client: ApolloClient, identity: ScoutIde
     return campaigns.map((campaign) => ({
       campaignId: campaign.campaignId,
       campaignName: campaign.campaignName,
+      unitCampaignId: campaign.unitCampaignId ?? null,
       ...identity,
     }));
   }
   return identity.latestCampaignId === null
     ? []
-    : [{ campaignId: identity.latestCampaignId, campaignName: null, ...identity }];
+    : [{ campaignId: identity.latestCampaignId, campaignName: null, unitCampaignId: null, ...identity }];
 }
 
 /**
