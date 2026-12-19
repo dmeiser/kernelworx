@@ -1092,6 +1092,109 @@ class TestInitReconfigure:
             assert "-migrate-state" not in call, f"tofu init must not migrate state: {call}"
 
 
+class TestEphemeralEnvTableExports:
+    """`up` and `env` hand-write their export lines; direct-SDK test and
+    cleanup helpers fall back to dev table names when a table env var is
+    unset, so both blocks must export all five Show & Sell table names."""
+
+    EXPECTED_TABLES = {
+        "ACCOUNTS_TABLE_NAME": "accounts",
+        "PROFILES_TABLE_NAME": "profiles",
+        "CAMPAIGNS_TABLE_NAME": "campaigns",
+        "ORDERS_TABLE_NAME": "orders",
+        "SHARES_TABLE_NAME": "shares",
+        "CATALOGS_TABLE_NAME": "catalogs",
+        "INVITES_TABLE_NAME": "invites",
+        "SHARED_CAMPAIGNS_TABLE_NAME": "shared-campaigns",
+        "UNITS_TABLE_NAME": "units",
+        "UNIT_CAMPAIGNS_TABLE_NAME": "unit-campaigns",
+        "INVENTORY_TABLE_NAME": "inventory",
+        "ORDER_FULFILLMENTS_TABLE_NAME": "order-fulfillments",
+        "SHOW_AND_SELLS_TABLE_NAME": "show-and-sells",
+    }
+
+    def test_env_exports_ephemeral_tables_and_direct_sdk_helpers_resolve_them(
+        self, repo_root: Path, tmp_env: Path, tmp_path: Path
+    ) -> None:
+        write_mock(
+            tmp_env,
+            "tofu",
+            """
+            #!/bin/bash
+            if [ "$1" = "output" ]; then
+              case "$3" in
+                appsync_api_url) echo "https://example.appsync-api.us-east-1.amazonaws.com/graphql" ;;
+                cognito_domain) echo "example.auth.us-east-1.amazoncognito.com" ;;
+              esac
+            fi
+            exit 0
+            """,
+        )
+        run_id = "pr-576"
+        build_dir = tmp_path / "lambda-layer"
+        keys_json = json.dumps(list(self.EXPECTED_TABLES))
+        probe = (
+            "import json, os; "
+            "from tests.e2e.utils.show_sell_stage3_support import show_and_sells_table, unit_campaigns_table; "
+            f"print(json.dumps({{'env': {{k: os.environ.get(k) for k in {keys_json}}}, "
+            "'show_and_sells': show_and_sells_table(), 'unit_campaigns': unit_campaigns_table()}))"
+        )
+        script = f"""
+            set -e
+            export STATE_BUCKET="test-bucket"
+            export STATE_REGION="us-east-1"
+            export TF_VAR_encryption_passphrase="not-used"
+            export KERNELWORX_TEST_LAYER_DIR="{build_dir}"
+            unset UNITS_TABLE_NAME UNIT_CAMPAIGNS_TABLE_NAME INVENTORY_TABLE_NAME ORDER_FULFILLMENTS_TABLE_NAME SHOW_AND_SELLS_TABLE_NAME
+            eval "$(scripts/ephemeral-env.sh env {run_id})"
+            python -c {shlex.quote(probe)}
+        """
+        result = run_bash(repo_root, script)
+        assert result.returncode == 0, result.stderr
+        observed = json.loads(result.stdout.strip().splitlines()[-1])
+        expected = {key: f"kernelworx-{suffix}-ue1-{run_id}" for key, suffix in self.EXPECTED_TABLES.items()}
+        assert observed["env"] == expected
+        assert observed["show_and_sells"] == expected["SHOW_AND_SELLS_TABLE_NAME"]
+        assert observed["unit_campaigns"] == expected["UNIT_CAMPAIGNS_TABLE_NAME"]
+
+    def test_up_and_env_blocks_export_matching_show_and_sell_tables(self, repo_root: Path) -> None:
+        source = (repo_root / "scripts" / "ephemeral-env.sh").read_text()
+        lines = source.splitlines()
+        label_indexes = [i for i, line in enumerate(lines) if re.match(r"^  (up|env|down)\)$", line)]
+        esac_index = next(i for i, line in enumerate(lines) if line == "esac")
+        blocks: dict[str, list[str]] = {}
+        for i, start in enumerate(label_indexes):
+            label = lines[start].strip().rstrip(")")
+            end = label_indexes[i + 1] if i + 1 < len(label_indexes) else esac_index
+            blocks[label] = lines[start:end]
+
+        export_re = re.compile(r'^\s*echo "export ([A-Z_]+)_TABLE_NAME=kernelworx-([a-z-]+)-ue1-\$\{RUN_ID\}"$')
+        per_block: dict[str, dict[str, str]] = {}
+        for label, block in blocks.items():
+            per_block[label] = {
+                f"{var}_TABLE_NAME": suffix
+                for match in (export_re.match(line) for line in block)
+                if match
+                for var, suffix in [match.groups()]
+            }
+        for key, suffix in self.EXPECTED_TABLES.items():
+            assert per_block["up"].get(key) == suffix, f"up block must export {key}=kernelworx-{suffix}-ue1-${{RUN_ID}}"
+            assert per_block["env"].get(key) == suffix, (
+                f"env block must export {key}=kernelworx-{suffix}-ue1-${{RUN_ID}}"
+            )
+        assert "down" not in per_block or not per_block["down"]
+
+        dynamodb_tf = (repo_root / "tofu" / "application" / "modules" / "dynamodb" / "main.tf").read_text()
+        for resource in ("units", "unit_campaigns", "inventory", "order_fulfillments", "show_and_sells"):
+            match = re.search(
+                rf'resource "aws_dynamodb_table" "{resource}" \{{\s*name\s*=\s*"\$\{{var\.name_prefix\}}-([a-z-]+)\$\{{local\.table_suffix\}}"',
+                dynamodb_tf,
+            )
+            assert match, f"dynamodb module must declare table {resource} with the standard name pattern"
+            assert per_block["up"][f"{resource.upper()}_TABLE_NAME"] == match.group(1)
+            assert per_block["env"][f"{resource.upper()}_TABLE_NAME"] == match.group(1)
+
+
 class TestWorkflowDispatchSurface:
     def _load_workflow(self, repo_root: Path, filename: str = "ephemeral-test.yml") -> dict:
         """Load workflow YAML preserving the ``on`` key as a string."""
