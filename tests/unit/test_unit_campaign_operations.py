@@ -244,6 +244,39 @@ def test_create_requires_a_catalog_that_exists_and_is_selectable(seeded: Dict[st
         )
 
 
+def test_create_commits_the_catalog_usage_guard_and_refuses_a_catalog_deleted_mid_create(
+    seeded: Dict[str, Any], catalogs_table: Any, unit_campaigns_table: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A create that passed its pre-read still loses to a catalog soft delete committed first."""
+    created = _call(CREATE_UNIT_CAMPAIGN_FIELD, "Avery", input=_create_input(key="guard-1"))
+    catalog = catalogs_table.get_item(Key={"catalogId": DEFAULT_CATALOG})["Item"]
+    assert catalog["unitCampaignCount"] == 1
+    campaigns_before = unit_campaigns_table.scan()["Items"]
+
+    # Simulate the GSI-miss window: the pre-transaction read sees an active catalog,
+    # but a soft delete lands before the transaction writes.
+    real_read_catalog = ucm.read_catalog
+
+    def read_then_soft_delete(catalog_id: str) -> Any:
+        seen = real_read_catalog(catalog_id)
+        catalogs_table.update_item(
+            Key={"catalogId": catalog_id},
+            UpdateExpression="SET isDeleted = :yes",
+            ExpressionAttributeValues={":yes": True},
+        )
+        return seen
+
+    monkeypatch.setattr(ucm, "read_catalog", read_then_soft_delete)
+    error = assert_is_error(
+        _call(CREATE_UNIT_CAMPAIGN_FIELD, "Avery", input=_create_input(key="guard-race")),
+        ErrorCode.CONFLICT,
+    )
+    assert error
+    monkeypatch.undo()
+    assert unit_campaigns_table.scan()["Items"] == campaigns_before
+    assert len(_scan(unit_campaigns_table, f"JOIN_CODE#{created['joinCode']}")) == 1
+
+
 def test_create_refuses_a_catalog_another_account_keeps_private(
     seeded: Dict[str, Any], unit_campaigns_table: Any, catalogs_table: Any
 ) -> None:

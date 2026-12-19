@@ -28,6 +28,7 @@ from src.utils.errors import AppError, ErrorCode
 from tests.unit.show_sell_fixtures import (
     account_id,
     campaign_item,
+    catalog_item,
     join_code_pointer_item,
     membership_guard_item,
     unit_campaign_item,
@@ -473,8 +474,9 @@ def test_catalog_and_identity_fields_cannot_be_changed() -> None:
 # --- Campaign/pointer lifecycle in one transaction (§1.4.1) ----------------------
 
 
-def test_campaign_and_join_code_pointer_commit_together(unit_campaigns_table: Any) -> None:
+def test_campaign_and_join_code_pointer_commit_together(unit_campaigns_table: Any, catalogs_table: Any) -> None:
     """A campaign is never reachable by a code that does not resolve to it."""
+    catalogs_table.put_item(Item=catalog_item("CATALOG#fixture-default", "Fixture Default Catalog"))
     campaign = ucm.build_unit_campaign_item(
         unit_campaign_id=PACK_ID,
         unit_id="unit-pack-3149-aurora",
@@ -490,6 +492,68 @@ def test_campaign_and_join_code_pointer_commit_together(unit_campaigns_table: An
 
     assert ucm.read_unit_campaign(PACK_ID) is not None
     assert ucm.resolve_join_code(str(campaign["joinCode"])) is not None
+
+
+def test_create_campaign_increments_the_catalog_usage_guard_counter(
+    unit_campaigns_table: Any, catalogs_table: Any
+) -> None:
+    """A committed Unit Campaign leaves a count on its catalog row that blocks soft deletion.
+
+    The catalog delete guard reads the eventually consistent ``catalogId-index`` first,
+    then conditions its soft delete on this counter being zero or absent. Whichever of
+    the two writes commits first wins on the catalog item itself, so a campaign whose
+    index entry has not propagated yet still blocks the delete.
+    """
+    catalogs_table.put_item(Item=catalog_item("CATALOG#fixture-default", "Fixture Default Catalog"))
+    campaign = ucm.build_unit_campaign_item(
+        unit_campaign_id=PACK_ID,
+        unit_id="unit-pack-3149-aurora",
+        campaign_name="Pack 3149 Fall Show & Sell",
+        campaign_year=2026,
+        catalog_id="CATALOG#fixture-default",
+        join_code=ucm.new_join_code(),
+        created_by_account_id=AVERY,
+        now_iso=NOW,
+    )
+    pointer = ucm.build_join_code_pointer_item(join_code=campaign["joinCode"], unit_campaign_id=PACK_ID, now_iso=NOW)
+    _transact(ucm.create_campaign_actions(campaign, pointer))
+
+    catalog = catalogs_table.get_item(Key={"catalogId": "CATALOG#fixture-default"})["Item"]
+    assert catalog["unitCampaignCount"] == 1
+
+    with pytest.raises(ClientError) as blocked:
+        catalogs_table.update_item(
+            Key={"catalogId": "CATALOG#fixture-default"},
+            UpdateExpression="SET isDeleted = :yes",
+            ConditionExpression="attribute_not_exists(unitCampaignCount) OR unitCampaignCount = :zero",
+            ExpressionAttributeValues={":yes": True, ":zero": 0},
+        )
+    assert blocked.value.response["Error"]["Code"] == "ConditionalCheckFailedException"
+    assert "isDeleted" not in catalogs_table.get_item(Key={"catalogId": "CATALOG#fixture-default"})["Item"]
+
+
+def test_create_campaign_refuses_a_catalog_soft_deleted_before_the_transaction(
+    unit_campaigns_table: Any, catalogs_table: Any
+) -> None:
+    """The reverse race: a catalog deleted after the pre-transaction read cannot gain a campaign."""
+    catalogs_table.put_item(Item=catalog_item("CATALOG#fixture-default", "Fixture Default Catalog", is_deleted=True))
+    campaign = ucm.build_unit_campaign_item(
+        unit_campaign_id=PACK_ID,
+        unit_id="unit-pack-3149-aurora",
+        campaign_name="Pack 3149 Fall Show & Sell",
+        campaign_year=2026,
+        catalog_id="CATALOG#fixture-default",
+        join_code=ucm.new_join_code(),
+        created_by_account_id=AVERY,
+        now_iso=NOW,
+    )
+    pointer = ucm.build_join_code_pointer_item(join_code=campaign["joinCode"], unit_campaign_id=PACK_ID, now_iso=NOW)
+
+    with pytest.raises(ClientError) as cancelled:
+        _transact(ucm.create_campaign_actions(campaign, pointer))
+    assert "ConditionalCheckFailed" in _cancellation_codes(cancelled.value)
+    assert ucm.read_unit_campaign(PACK_ID) is None
+    assert ucm.resolve_join_code(str(campaign["joinCode"])) is None
 
 
 def test_join_code_collision_is_visible_before_the_write(unit_campaigns_table: Any) -> None:
@@ -515,13 +579,14 @@ def test_join_code_collision_is_visible_before_the_write(unit_campaigns_table: A
     assert [p["unitCampaignId"] for p in ucm.find_join_code_pointers(str(first["joinCode"]))] == [PACK_ID]
 
 
-def test_replaying_a_campaign_create_cannot_rewrite_it(unit_campaigns_table: Any) -> None:
+def test_replaying_a_campaign_create_cannot_rewrite_it(unit_campaigns_table: Any, catalogs_table: Any) -> None:
     """The campaign/pointer pair is a conditional insert, so a retry cancels.
 
     This is the half of §5.5 the conditional write can enforce on its own: one
     create may not become two campaigns, and a replay leaves the first rows
     exactly as they were.
     """
+    catalogs_table.put_item(Item=catalog_item("CATALOG#fixture-default", "Fixture Default Catalog"))
     _seed_campaign(unit_campaigns_table)
     second = ucm.build_unit_campaign_item(
         unit_campaign_id=CREW_ID,

@@ -1021,7 +1021,7 @@ data "aws_iam_policy_document" "lambda_unit_tenant_dynamodb" {
   # Authorization and join inputs that live outside the Unit tables: Profile
   # ownership/shares, the catalog usability guard, the account directory for
   # invite/grant display, and the legacy Campaign read behind the join guard.
-  # Reads only; the single legacy write Stage 1 makes is scoped below.
+  # Reads only; the two legacy writes Stage 1 makes are scoped below.
   statement {
     effect  = "Allow"
     actions = ["dynamodb:GetItem", "dynamodb:BatchGetItem", "dynamodb:Query"]
@@ -1046,6 +1046,17 @@ data "aws_iam_policy_document" "lambda_unit_tenant_dynamodb" {
     effect    = "Allow"
     actions   = ["dynamodb:UpdateItem", "dynamodb:TransactWriteItems"]
     resources = [var.dynamodb_table_arns["campaigns"]]
+  }
+
+  # The catalog-usage delete guard (ARCH-9): createUnitCampaign increments
+  # unitCampaignCount on the catalog row inside its create transaction, and
+  # deleteCatalog's conditional soft delete requires that count to be zero or
+  # absent, serializing both writes on the catalog item even before the
+  # catalogId-index GSI has propagated. Base table only, UpdateItem only.
+  statement {
+    effect    = "Allow"
+    actions   = ["dynamodb:UpdateItem", "dynamodb:TransactWriteItems"]
+    resources = [var.dynamodb_table_arns["catalogs"]]
   }
 }
 
