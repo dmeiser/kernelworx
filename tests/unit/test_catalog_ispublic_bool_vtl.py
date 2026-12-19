@@ -1,7 +1,7 @@
 """Contract: user-facing catalog mutations persist ``isPublic`` as a DynamoDB BOOL.
 
-Issue #428: ``create_catalog_request.vtl`` and ``update_catalog_request.vtl``
-previously coerced ``isPublic`` to the strings ``"true"`` / ``"false"`` and
+Issue #428: ``create_catalog_request.vtl`` and the updateCatalog write
+(``update_catalog_fn.js``) previously coerced ``isPublic`` to the strings ``"true"`` / ``"false"`` and
 persisted it as a DynamoDB String. The GraphQL schema declares
 ``isPublic: Boolean!`` and the admin Python handlers
 (``src/handlers/admin_operations.py``) write a native BOOL, so user-created
@@ -23,13 +23,15 @@ from __future__ import annotations
 
 import json
 import re
+import subprocess
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 TEMPLATES = REPO_ROOT / "tofu" / "application" / "appsync" / "mapping-templates"
 CREATE_VTL = TEMPLATES / "create_catalog_request.vtl"
-UPDATE_VTL = TEMPLATES / "update_catalog_request.vtl"
+UPDATE_CATALOG_JS = TEMPLATES.parent / "js-resolvers" / "update_catalog_fn.js"
+JS_LOADER = TEMPLATES.parent / "js-resolvers" / "register-loader.mjs"
 GET_CATALOG_RESPONSE_VTL = TEMPLATES / "get_catalog_response.vtl"
 
 _IDENT = re.compile(r"[A-Za-z_]\w*")
@@ -540,24 +542,41 @@ class TestCreateCatalogRequestVtl:
             raise AssertionError("expected $util.error for empty products")
 
 
+def _render_update_catalog(context: Dict[str, Any]) -> Dict[str, Any]:
+    """Render ``update_catalog_fn.request`` with the AppSync JS loader."""
+    script = (
+        f"import * as fn from {json.dumps(UPDATE_CATALOG_JS.as_uri())};\n"
+        f"const ctx = {json.dumps(context['ctx'])};\n"
+        "process.stdout.write(JSON.stringify(fn.request(ctx)));\n"
+    )
+    proc = subprocess.run(
+        ["node", "--import", str(JS_LOADER), "--input-type=module", "-e", script],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert proc.returncode == 0, proc.stderr
+    return json.loads(proc.stdout)
+
+
 class TestUpdateCatalogRequestVtl:
     """The emitted UpdateItem document must set isPublic from the native boolean."""
 
     def test_emitted_update_item_for_public_catalog(self):
-        document = _render_json(UPDATE_VTL, _update_context(is_public=True))
+        document = _render_update_catalog(_update_context(is_public=True))
         assert document["operation"] == "UpdateItem"
         values = document["update"]["expressionValues"]
-        assert values[":isPublic"] == {"BOOL": True}
-        assert values[":isPublicStr"] == {"S": "true"}
+        assert values[":isPublic"] is True
+        assert values[":isPublicStr"] == "true"
 
     def test_emitted_update_item_for_private_catalog(self):
-        document = _render_json(UPDATE_VTL, _update_context(is_public=False))
+        document = _render_update_catalog(_update_context(is_public=False))
         values = document["update"]["expressionValues"]
-        assert values[":isPublic"] == {"BOOL": False}
-        assert values[":isPublicStr"] == {"S": "false"}
+        assert values[":isPublic"] is False
+        assert values[":isPublicStr"] == "false"
 
     def test_update_sets_both_attributes(self):
-        document = _render_json(UPDATE_VTL, _update_context(is_public=True))
+        document = _render_update_catalog(_update_context(is_public=True))
         expression = document["update"]["expression"]
         assert "isPublic = :isPublic" in expression
         assert "isPublicStr = :isPublicStr" in expression

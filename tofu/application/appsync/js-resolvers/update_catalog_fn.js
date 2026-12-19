@@ -1,0 +1,103 @@
+import { util } from '@aws-appsync/utils';
+import { normalizeIdOrPrefix } from './lib/ids.js';
+
+function isNonBlankString(value) {
+    return typeof value === 'string' && value.trim().length > 0;
+}
+
+function isValidPrice(value) {
+    return typeof value === 'number' && Number.isFinite(value) && value >= 0;
+}
+
+/**
+ * Write step of the updateCatalog pipeline. Preserves productId for existing
+ * products, mints a new PRODUCT# id only for rows that omit it, and rejects
+ * unknown or duplicate productIds before writing so inventory, custody,
+ * allocation, and fulfillment references cannot be orphaned or collided.
+ */
+export function request(ctx) {
+    const input = ctx.args.input || {};
+    if (!isNonBlankString(input.catalogName)) {
+        util.error('Catalog name is required', 'INVALID_INPUT');
+    }
+    if (!Array.isArray(input.products) || input.products.length === 0) {
+        util.error('Products array cannot be empty', 'INVALID_INPUT');
+    }
+
+    const existingProducts = (ctx.stash && ctx.stash.existingCatalogProducts) || [];
+    const existingIds = {};
+    for (const existing of existingProducts) {
+        if (existing && typeof existing.productId === 'string') {
+            existingIds[existing.productId] = true;
+        }
+    }
+
+    const seenIds = {};
+    const products = input.products.map((product, index) => {
+        if (!product || !isNonBlankString(product.productName)) {
+            util.error('Product name is required', 'INVALID_INPUT');
+        }
+        if (!isValidPrice(product.price)) {
+            util.error('Valid product price is required', 'INVALID_INPUT');
+        }
+
+        let productId;
+        if (typeof product.productId === 'string' && product.productId.trim().length > 0) {
+            if (!Object.hasOwn(existingIds, product.productId)) {
+                util.error('Unknown productId for this catalog', 'INVALID_INPUT');
+            }
+            if (Object.hasOwn(seenIds, product.productId)) {
+                util.error('Duplicate productId in catalog update', 'INVALID_INPUT');
+            }
+            seenIds[product.productId] = true;
+            productId = product.productId;
+        } else {
+            productId = 'PRODUCT#' + util.autoId();
+        }
+
+        const stored = {
+            productId,
+            productName: product.productName,
+            price: product.price,
+            sortOrder: typeof product.sortOrder === 'number' ? product.sortOrder : index,
+        };
+        if (product.description) {
+            stored.description = product.description;
+        }
+        return stored;
+    });
+
+    const isPublic = input.isPublic === true;
+    return {
+        operation: 'UpdateItem',
+        key: util.dynamodb.toMapValues({
+            catalogId: normalizeIdOrPrefix(ctx.args.catalogId, 'CATALOG#'),
+        }),
+        update: {
+            expression: 'SET catalogName = :catalogName, isPublic = :isPublic, isPublicStr = :isPublicStr, products = :products, updatedAt = :updatedAt',
+            expressionValues: util.dynamodb.toMapValues({
+                ':catalogName': input.catalogName,
+                ':isPublic': isPublic,
+                ':isPublicStr': isPublic ? 'true' : 'false',
+                ':products': products,
+                ':updatedAt': util.time.nowISO8601(),
+            }),
+        },
+        condition: {
+            expression: 'attribute_exists(catalogId) AND ownerAccountId = :ownerId',
+            expressionValues: util.dynamodb.toMapValues({
+                ':ownerId': normalizeIdOrPrefix(ctx.identity.sub, 'ACCOUNT#'),
+            }),
+        },
+    };
+}
+
+export function response(ctx) {
+    if (ctx.error) {
+        if (ctx.error.type && ctx.error.type.startsWith('DynamoDB:')) {
+            util.error('Catalog not found or access denied', 'FORBIDDEN');
+        }
+        util.error(ctx.error.message, ctx.error.type);
+    }
+    return ctx.result;
+}
