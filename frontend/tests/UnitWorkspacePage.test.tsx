@@ -16,6 +16,7 @@ import { UnitWorkspacePage } from '../src/pages/UnitWorkspacePage';
 import { GET_UNIT, LIST_UNIT_ADMINS, LIST_UNIT_CAMPAIGNS, LIST_UNIT_INVITES, LIST_UNIT_PAYMENT_METHODS } from '../src/lib/graphql';
 import { UNIT_PAGE_SIZE } from '../src/lib/units';
 import { campaignFixture, grantFixture, unitFixture } from './helpers/unitFixtures';
+import { scrollContainerOf, withViewport } from './helpers/unitUi';
 
 const UNIT_ID = 'UNIT#pack-3149';
 
@@ -58,6 +59,22 @@ describe('UnitWorkspacePage', () => {
     expect(await screen.findByText('Pack 3149 (Springfield, IL)')).toBeInTheDocument();
     expect(screen.getByTestId('save-unit')).toBeInTheDocument();
     expect(screen.getByTestId('unit-version')).toHaveTextContent('Version 3 · 2 admins');
+  });
+
+  it('keeps every Unit section reachable inside a scrolling tab strip at 390 pixels', async () => {
+    await withViewport(390, async () => {
+      renderWorkspace(pageMocks());
+
+      const tablist = await screen.findByRole('tablist', { name: 'Unit sections' });
+      const scroller = scrollContainerOf(tablist);
+      expect(scroller, 'the Unit tab strip does not scroll horizontally, so a phone clips trailing tabs').not.toBeNull();
+      expect(tablist.closest('.MuiTabs-root')).not.toHaveClass('MuiTabs-scrollButtonsHideMobile');
+
+      for (const id of ['tab-settings', 'tab-access', 'tab-payments', 'tab-campaigns']) {
+        expect(scroller, `${id} sits outside the scrolling tab strip`).toContainElement(screen.getByTestId(id));
+        expect(screen.getByTestId(id)).toBeVisible();
+      }
+    });
   });
 
   it('the Access tab shows the admins, and Campaigns shows the Unit’s campaigns', async () => {

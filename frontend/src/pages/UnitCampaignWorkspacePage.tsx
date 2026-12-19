@@ -100,7 +100,14 @@ const CampaignWorkspaceBody: React.FC<{
       <JoinCodeCard campaign={campaign} />
       <CampaignSettingsCard campaign={campaign} onSaved={onCampaignChanged} />
       <Box sx={{ borderBottom: 1, borderColor: 'divider' }}>
-        <Tabs value={tab} onChange={(_event, value: CampaignTab) => onTabChange(value)} aria-label="Campaign sections">
+        <Tabs
+          value={tab}
+          onChange={(_event, value: CampaignTab) => onTabChange(value)}
+          aria-label="Campaign sections"
+          variant="scrollable"
+          scrollButtons="auto"
+          allowScrollButtonsMobile
+        >
           <Tab label="Roster" value="roster" data-testid="tab-roster" />
           <Tab label="Catalog" value="catalog" data-testid="tab-catalog" />
           <Tab label="Stock" value="inventory" data-testid="tab-inventory" />
