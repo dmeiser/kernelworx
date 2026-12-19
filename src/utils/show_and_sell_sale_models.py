@@ -169,21 +169,20 @@ REASON_ATTRIBUTE = "reason"
 
 # --- Limits ------------------------------------------------------------------------
 
+#: A cent ceiling high enough that no real sale reaches it and low enough that a
+#: garbage value is a refusal rather than an arithmetic overflow downstream. Money is
+#: stored as an integer number of cents everywhere in Show & Sell, because the whole
+#: pool is split to the cent and a float total cannot be re-split exactly.
+MAX_MONEY_CENTS = 100_000_000
 # A buyer name is what a Scout hands across the table with cash for something the Unit
 # does not have on the shelf tonight: it is the only identity a We Owe obligation carries
 # (§5.15 has no Account), so it has to be long enough for a real name and short enough to
 # sit beside the line items it belongs to.
-MAX_MONEY_CENTS = 100_000_000
 #: API contract §3.4: "Buyer name: 1-200 trimmed characters when We Owe is present".
 MAX_BUYER_NAME_LENGTH = 200
 MAX_BUYER_PHONE_LENGTH = 40
 MAX_BUYER_EMAIL_LENGTH = 254
 MAX_SALE_REASON_LENGTH = 500
-
-#: A cent ceiling high enough that no real sale reaches it and low enough that a
-#: garbage value is a refusal rather than an arithmetic overflow downstream. Money is
-#: stored as an integer number of cents everywhere in Show & Sell, because the whole
-#: pool is split to the cent and a float total cannot be re-split exactly.
 
 # --- Errors ------------------------------------------------------------------------
 
@@ -402,14 +401,11 @@ def normalize_quantity(value: Any, field: str) -> int:
 def normalize_money_cents(value: Any, field: str) -> int:
     """A non-negative integer cent amount (§5.14: money is MoneyCents, never a float).
 
-    The ceiling is checked before the quantity delegate reads the value, because that
-    delegate caps at ``MAX_QUANTITY`` and would answer first — the money bound is the
-    number a reader of this module should see, and a guard that can never fire is not a
-    guard.
+    Money uses its own ``MAX_MONEY_CENTS`` bound rather than the quantity validator's
+    ``MAX_QUANTITY``: individual sales and an event's summed ``wholePoolCents`` can
+    legitimately pass 1,000,000 cents ($10,000) while staying well inside the money bound.
     """
-    if isinstance(value, int) and not isinstance(value, bool) and value > MAX_MONEY_CENTS:
-        raise _invalid(field, f"must be at most {MAX_MONEY_CENTS} cents")
-    return inventory_models.normalize_quantity(value, field)
+    return inventory_models.normalize_quantity(value, field, maximum=MAX_MONEY_CENTS)
 
 
 def unit_price_cents(price: Any) -> int:

@@ -381,6 +381,17 @@ def test_quantity_and_delta_rules_reject_what_a_form_should_not_send() -> None:
         inv.normalize_signed_delta(-(inv.MAX_QUANTITY + 1), "quantityDelta", nonzero=True)
 
 
+def test_normalize_quantity_accepts_an_explicit_money_ceiling() -> None:
+    """Stock counts keep their 1,000,000 cap; a money caller can pass its own bound."""
+    money_ceiling = 100_000_000
+    assert inv.normalize_quantity(2_500_000, "wholePoolCents", maximum=money_ceiling) == 2_500_000
+    assert inv.normalize_quantity(Decimal(money_ceiling), "totalCents", maximum=money_ceiling) == money_ceiling
+    with pytest.raises(AppError, match="at most 1000000"):
+        inv.normalize_quantity(2_500_000, "quantity")
+    with pytest.raises(AppError, match="at most 100000000"):
+        inv.normalize_quantity(money_ceiling + 1, "totalCents", maximum=money_ceiling)
+
+
 def test_a_reason_is_required_for_the_paths_that_have_no_document_behind_them() -> None:
     assert inv.normalize_reason("  counted miscount  ", "reason", required=True) == "counted miscount"
     assert inv.normalize_reason(None, "reason", required=False) is None
