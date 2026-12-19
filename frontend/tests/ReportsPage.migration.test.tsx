@@ -123,7 +123,7 @@ describe('ReportsPage reads every order page', () => {
     renderPage(pagingClient([]));
     const nameCell = await screen.findByText('Ivy West');
     const cells = Array.from(nameCell.parentElement?.children ?? []).map((cell) => cell.textContent ?? '');
-    expect(cells).toEqual(['Ivy West', '(555) 010-4321', 'Springfield', '-', '-', '3', '-', '$36.00']);
+    expect(cells).toEqual(['Ivy West', '(202) 555-0143', 'Springfield', '-', '-', '3', '-', '$36.00']);
   });
 
   it('says so when a page fails, and offers nothing to download over the failure', async () => {
