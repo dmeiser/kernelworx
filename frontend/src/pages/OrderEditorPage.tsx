@@ -215,7 +215,11 @@ function buildUpdateOrderInput(formState: OrderFormState, dbOrderId: string | nu
     customerPhone: formState.customerPhone.trim() || null,
     customerAddress: buildAddressInput(formState),
     paymentMethod: formState.paymentMethod,
-    lineItems: validLineItems,
+    lineItems: validLineItems.map(({ productId, quantity, lineItemId }) => ({
+      productId,
+      quantity,
+      ...(lineItemId ? { lineItemId } : {}),
+    })),
     notes: formState.notes.trim() || null,
   };
 }
