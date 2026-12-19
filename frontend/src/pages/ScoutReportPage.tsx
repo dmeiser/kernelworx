@@ -38,6 +38,7 @@ import {
   LIST_SCOUT_CAMPAIGN_ORDER_LINES,
   LIST_SCOUT_CAMPAIGN_PENDING_ALLOCATIONS,
   MY_SCOUT_CUSTODY,
+  MY_SCOUT_CUSTODY_SCOPES,
 } from '../lib/graphql';
 import { orderLineIdentity, reportRead, type ReportRead, type ReportWalkResult } from '../lib/reportScreen';
 import { discoverScopes, SCOUT_IDENTITY_PAGE_SIZE, type ScoutScope } from '../lib/scoutScopes';
@@ -60,10 +61,12 @@ import type {
   GqlListMyProfilesQuery,
   GqlListMySharesQuery,
   GqlMyScoutCustodyQuery,
+  GqlMyScoutCustodyScopesQuery,
   GqlParticipantOrderLineFact,
   GqlParticipantPendingAllocation,
   GqlParticipantSalesCredit,
   GqlScoutCustodyBalance,
+  GqlScoutCustodyScope,
 } from '../types/graphql-generated';
 
 export const ScoutReportPage: React.FC = () => {
@@ -533,13 +536,14 @@ function pendingFact(row: unknown): ScoutPendingFact {
 }
 
 /**
- * The custody balances, one read per (Scout, Unit Campaign) the scopes and rows name.
+ * The custody balances, one read per (Scout, Unit Campaign) the custody index and rows name.
  *
  * `myScoutCustody` is addressed by profile and Unit Campaign — no campaign-wide custody
- * connection is open to a participant — so the pairs start from the Unit Campaigns the
- * Scout's joined campaigns name (which cover stock issued before the first sale or held
- * without credit activity) and add any Unit Campaigns the walked rows name. A Unit
- * Campaign neither source names is never queried.
+ * connection is open to a participant — so the pairs start from `myScoutCustodyScopes`,
+ * which reads the custody table's own index and still names a campaign after the Scout
+ * has left it (stock issued before the first sale, or held without credit activity).
+ * Joined-campaign links and any Unit Campaigns the walked rows name are unioned in, and
+ * a Unit Campaign none of those sources names is never queried.
  */
 async function readCustody(
   client: ReturnType<typeof useApolloClient>,
@@ -550,11 +554,23 @@ async function readCustody(
   unitCampaignId: string | null,
   signal: AbortSignal,
 ): Promise<ScoutCustodyFact[]> {
+  const custodyScopes = await custodyScopeRows(client, profileId, signal);
   const balances: ScoutCustodyFact[] = [];
-  for (const pair of custodyPairs(profileId, scopes, orderLines, creditRows, unitCampaignId)) {
+  for (const pair of custodyPairs(profileId, custodyScopes, scopes, orderLines, creditRows, unitCampaignId)) {
     balances.push(...(await custodyOf(client, pair, signal)));
   }
   return balances;
+}
+
+async function custodyScopeRows(
+  client: ReturnType<typeof useApolloClient>,
+  profileId: string,
+  signal: AbortSignal,
+): Promise<GqlScoutCustodyScope[]> {
+  if (signal.aborted) throw new Error('The report was cancelled.');
+  const answer = await client.query({ query: MY_SCOUT_CUSTODY_SCOPES, variables: { profileId }, fetchPolicy: 'no-cache' });
+  if (signal.aborted) throw new Error('The report was cancelled.');
+  return (answer.data as GqlMyScoutCustodyScopesQuery | undefined)?.myScoutCustodyScopes ?? [];
 }
 
 async function custodyOf(
@@ -570,16 +586,30 @@ async function custodyOf(
 
 function custodyPairs(
   profileId: string,
+  custodyScopes: readonly { unitCampaignId: string }[],
   scopes: readonly ScoutScope[],
   orderLines: readonly ScoutOrderLineFact[],
   creditRows: readonly ScoutCreditFact[],
   unitCampaignId: string | null,
 ): { profileId: string; unitCampaignId: string }[] {
   const pairs = new Map<string, { profileId: string; unitCampaignId: string }>();
+  for (const unit of custodyScopeUnits(custodyScopes, unitCampaignId)) pairs.set(unit, { profileId, unitCampaignId: unit });
   for (const unit of scopeUnits(scopes, unitCampaignId)) pairs.set(unit, { profileId, unitCampaignId: unit });
   for (const unit of lineUnits(orderLines, unitCampaignId)) pairs.set(unit, { profileId, unitCampaignId: unit });
   for (const unit of creditUnits(creditRows, unitCampaignId)) pairs.set(unit, { profileId, unitCampaignId: unit });
   return [...pairs.values()];
+}
+
+/** The Unit Campaigns the custody index names for this Scout, honouring a scoped report's filter. */
+function custodyScopeUnits(
+  custodyScopes: readonly { unitCampaignId: string }[],
+  unitCampaignId: string | null,
+): string[] {
+  return [
+    ...new Set(
+      custodyScopes.map((scope) => scope.unitCampaignId).filter((unit) => unitCampaignId === null || unit === unitCampaignId),
+    ),
+  ];
 }
 
 /** The Unit Campaigns the Scout's joined campaigns name, honouring a scoped report's filter. */

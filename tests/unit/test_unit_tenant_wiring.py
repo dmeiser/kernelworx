@@ -59,6 +59,7 @@ QUERY_FIELDS = {
     "inventoryMovements",
     "scoutCustodyBalances",
     "myScoutCustody",
+    "myScoutCustodyScopes",
     "orderFulfillments",
     "unitScoutCampaignOrders",
     "showAndSell",
@@ -366,4 +367,4 @@ def test_all_sixty_unit_fields_are_resolved_on_that_datasource() -> None:
         assert f"Query:{field}" in bound, f"Query.{field} has no resolver on UnitOperationsDS"
     for field in sorted(MUTATION_FIELDS):
         assert f"Mutation:{field}" in bound, f"Mutation.{field} has no resolver on UnitOperationsDS"
-    assert len(bound) == 80, f"expected exactly the 80 Unit-tenant resolvers, got {sorted(bound)}"
+    assert len(bound) == 81, f"expected exactly the 81 Unit-tenant resolvers, got {sorted(bound)}"

@@ -1813,6 +1813,23 @@ export const MY_SCOUT_CUSTODY = gql`
   }
 `;
 
+/**
+ * Every Unit Campaign where this Scout has a custody record, including campaigns
+ * the Scout has since left (FUNC-7). Discovery reads the custody table's
+ * `profileId-unitCampaignId` index rather than the latest membership link or
+ * financial rows, so stock issued in an earlier campaign still surfaces in the
+ * Scout report. Quantities are then read per discovered scope via MY_SCOUT_CUSTODY.
+ */
+export const MY_SCOUT_CUSTODY_SCOPES = gql`
+  query MyScoutCustodyScopes($profileId: ID!) {
+    myScoutCustodyScopes(profileId: $profileId) {
+      unitCampaignId
+      profileId
+      campaignId
+    }
+  }
+`;
+
 export const LIST_UNIT_CAMPAIGN_ORDER_LINES = gql`
   ${ADMIN_ORDER_LINE_FACT_FRAGMENT}
   query ListUnitCampaignOrderLines(

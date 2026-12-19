@@ -218,6 +218,7 @@ Any mutation attempted outside this matrix returns `CONFLICT`, except a cross-te
 | `orderFulfillments` | `orderId`, `page` | `OrderFulfillmentConnection` with actor/source/movement/reversal audit | Unit Admin for the Order's originating Unit; full administrative history |
 | `scoutCustodyBalances` | `unitCampaignId`, optional `profileId`, optional `productId`, `page` | `ScoutCustodyBalanceConnection` | Unit Admin; includes per-Scout and aggregate views |
 | `myScoutCustody` | `profileId`, `unitCampaignId` | `[ScoutCustodyBalance!]!` | Profile READ/Owner/WRITE for that Scout or Unit Admin; no other Scouts' balances |
+| `myScoutCustodyScopes` | `profileId` | `[ScoutCustodyScope!]!` | Profile READ/Owner/WRITE for that Scout; Unit Campaigns with custody records, including prior joins |
 | `myScoutCommitments` | `profileId`, optional `unitId`, optional `includeCancelled = false`, `page` | `ParticipantCommitmentConnection` without actor/account IDs | Profile READ/Owner/WRITE may see the Scout's cross-Unit commitments. Unit Admin must supply an authorized `unitId` and receives only that Unit's commitments; conflict enforcement remains global without exposing other-Unit details |
 
 ### 5.2 Inventory mutations
