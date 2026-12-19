@@ -521,24 +521,26 @@ def _run(cmd):
 
 
 def _list_items(cmd, list_key):
-    """Yield every item across all pages of an AppSync list-* call.
+    """Yield every item across all pages of an AWS CLI AppSync list-* call.
 
-    AppSync returns nextToken when results span multiple pages (list-functions
-    defaults to 25 per page, list-resolvers to 100 per type). Without following
-    it, recovery misses later functions/resolvers and tofu tries to recreate
-    them. A failed later page stops pagination while keeping earlier items.
+    AppSync caps the service maxResults (CLI --page-size) at 25 for both
+    list-functions and list-resolvers. The AWS CLI retrieves all pages by
+    default; when its output is bounded (e.g. --max-items), it emits NextToken
+    and resumes with --starting-token. Never pass the service nextToken to
+    --next-token (not a valid CLI flag). A failed later page stops pagination
+    while keeping the items already retrieved.
     """
     next_token = None
     while True:
         page_cmd = list(cmd)
         if next_token:
-            page_cmd += ["--next-token", next_token]
+            page_cmd += ["--starting-token", next_token]
         result = _run(page_cmd)
         if result.returncode != 0 or not result.stdout:
             break
         data = json.loads(result.stdout)
         yield from data.get(list_key, [])
-        next_token = data.get("nextToken")
+        next_token = data.get("NextToken")
         if not next_token or next_token == "None":
             break
 
