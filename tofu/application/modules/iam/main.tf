@@ -979,7 +979,7 @@ data "aws_iam_policy_document" "lambda_unit_tenant_dynamodb" {
   # The redemption throttle counter reuses the shared throttle table: one
   # atomic UpdateItem increment per failed invite redemption, TTL-expired.
   # A valid redemption's transaction carries a ConditionCheck on this row so
-  # the tenth failure cannot land between the precheck and the commit: DynamoDB
+  # the tenth failure cannot land between the pre-check and the commit: DynamoDB
   # authorizes that ConditionCheckItem and requires TransactWriteItems on every
   # table the transaction references.
   statement {

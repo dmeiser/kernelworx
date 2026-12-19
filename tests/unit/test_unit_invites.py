@@ -440,10 +440,10 @@ def test_the_window_enforcement_reads_the_counter_strongly_consistently(monkeypa
     assert reads[0]["Key"]["key"]["S"].startswith(f"UNIT_INVITE_REDEMPTION#{CASEY}#WINDOW#")
 
 
-def test_a_window_spent_between_the_precheck_and_commit_cancels_the_grant(
+def test_a_window_spent_between_the_pre_check_and_commit_cancels_the_grant(
     throttles_table: Any, units_table: Any, monkeypatch: Any
 ) -> None:
-    """SEC-1: the transaction's ConditionCheck closes the race after the precheck."""
+    """SEC-1: the transaction's ConditionCheck closes the race after the pre-check."""
     from src.handlers import unit_operations
 
     _seed_unit(units_table, PACK_ID, admins=[AVERY])
@@ -479,6 +479,42 @@ def test_a_window_spent_between_the_precheck_and_commit_cancels_the_grant(
     assert _unit_row(units_table, PACK_ID)["adminCount"] == 1
     assert _grant_accounts(units_table, PACK_ID) == [AVERY]
     assert _invite_pks(units_table) == [f"INVITE#{CODE_A}"]
+    assert _marker_rows(units_table) == []
+
+
+def test_a_raced_invite_delete_with_an_unspent_window_keeps_its_conflict(
+    units_table: Any, monkeypatch: Any
+) -> None:
+    """A transaction cancelled by another condition is not reported as throttled."""
+    from src.handlers import unit_operations
+    from src.utils import mutations
+
+    _seed_unit(units_table, PACK_ID, admins=[AVERY])
+    _seed_invite(units_table, CODE_A, PACK_ID)
+    real_client = unit_operations.get_dynamodb_client()
+    invite_deleted = False
+
+    class RacingDelete:
+        def get_item(self, **kwargs: Any) -> Dict[str, Any]:
+            return real_client.get_item(**kwargs)
+
+        def transact_write_items(self, **kwargs: Any) -> Dict[str, Any]:
+            nonlocal invite_deleted
+            if not invite_deleted:
+                invite_deleted = True
+                real_client.delete_item(
+                    TableName=units_table.name,
+                    Key={"pk": {"S": f"INVITE#{CODE_A}"}, "sk": {"S": f"UNIT#{PACK_ID}"}},
+                )
+            return real_client.transact_write_items(**kwargs)
+
+    writer = RacingDelete()
+    monkeypatch.setattr(unit_operations, "get_dynamodb_client", lambda: writer)
+    monkeypatch.setattr(mutations, "_get_client", lambda: writer)
+    assert_is_error(_redeem(CASEY, CODE_A, "raced-delete"), ErrorCode.CONFLICT)
+    assert invite_deleted is True
+    assert _unit_row(units_table, PACK_ID)["adminCount"] == 1
+    assert _grant_accounts(units_table, PACK_ID) == [AVERY]
     assert _marker_rows(units_table) == []
 
 

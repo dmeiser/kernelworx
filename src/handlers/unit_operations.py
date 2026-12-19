@@ -1079,7 +1079,7 @@ def _redeem_invite(event: Dict[str, Any], caller_id: str) -> Dict[str, Any]:
        throttle error once the current UTC hour's failed-attempt window is
        spent, before the transaction that would write the grant. The same cap
        rides as a ``ConditionCheck`` inside the transaction, so a tenth failure
-       landing after the precheck cancels the grant whole.
+       landing after the pre-check cancels the grant whole.
     """
     log = get_logger(__name__)
     payload = _require_input(event)
@@ -1148,7 +1148,7 @@ def _redeem_invite(event: Dict[str, Any], caller_id: str) -> Dict[str, Any]:
     except AppError as exc:
         if exc.error_code == ErrorCode.CONFLICT:
             # The window ConditionCheck cancels the whole commit when the tenth
-            # failure lands after the precheck. Re-check strongly so that loser
+            # failure lands after the pre-check. Re-check strongly so that loser
             # still gets the throttle refusal, while a cancellation on another
             # condition keeps its CONFLICT verdict.
             _enforce_redemption_window(caller_id)
