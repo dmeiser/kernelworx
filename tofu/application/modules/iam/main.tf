@@ -856,7 +856,8 @@ resource "aws_iam_role_policy" "lambda_public_orders_dynamodb" {
 # policy does not grant):
 #   - units / unit_campaigns: the aggregate tables every Stage 1 row and
 #     idempotency marker lives on — full item actions plus the transaction.
-#   - public_order_throttles: GetItem/UpdateItem, the invite redemption counter.
+#   - public_order_throttles: GetItem/UpdateItem, the invite redemption counter,
+#     plus ConditionCheckItem/TransactWriteItems for the redemption window guard.
 #   - accounts / catalogs / profiles / shares / campaigns: reads (authorization,
 #     display, and the join's campaign locator through campaignId-index).
 #   - campaigns: one UpdateItem on the base table, the joined-scope link §8.2
@@ -977,9 +978,18 @@ data "aws_iam_policy_document" "lambda_unit_tenant_dynamodb" {
 
   # The redemption throttle counter reuses the shared throttle table: one
   # atomic UpdateItem increment per failed invite redemption, TTL-expired.
+  # A valid redemption's transaction carries a ConditionCheck on this row so
+  # the tenth failure cannot land between the pre-check and the commit: DynamoDB
+  # authorizes that ConditionCheckItem and requires TransactWriteItems on every
+  # table the transaction references.
   statement {
-    effect    = "Allow"
-    actions   = ["dynamodb:GetItem", "dynamodb:UpdateItem"]
+    effect = "Allow"
+    actions = [
+      "dynamodb:GetItem",
+      "dynamodb:UpdateItem",
+      "dynamodb:ConditionCheckItem",
+      "dynamodb:TransactWriteItems",
+    ]
     resources = [var.dynamodb_table_arns["public_order_throttles"]]
   }
 

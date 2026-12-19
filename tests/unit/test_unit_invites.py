@@ -381,6 +381,273 @@ def test_throttle_window_is_per_account_and_stamped_hourly(throttles_table: Any,
     assert int(counters[0]["expiresAt"]) > int(window_start.timestamp()) + 3600
 
 
+def test_an_exhausted_window_refuses_a_valid_invite_without_writing_a_grant(
+    throttles_table: Any, units_table: Any
+) -> None:
+    """SEC-1: a valid code in a spent hour is refused before any grant is written."""
+    _seed_unit(units_table, PACK_ID, admins=[AVERY])
+    _seed_invite(units_table, CODE_A, PACK_ID)
+
+    for index in range(INVITE_FAILURES_PER_HOUR):
+        assert_is_error(_redeem(CASEY, CODE_NOT_ISSUED, f"spent-{index}"), ErrorCode.NOT_FOUND)
+
+    refused = assert_is_error(_redeem(CASEY, CODE_A, "spent-valid"), ErrorCode.RATE_LIMIT_EXCEEDED)
+    assert refused["message"] == "Too many failed invite redemptions. Try again later."
+    assert _unit_row(units_table, PACK_ID)["adminCount"] == 1
+    assert _grant_accounts(units_table, PACK_ID) == [AVERY]
+    assert _invite_pks(units_table) == [f"INVITE#{CODE_A}"]
+    # No marker or grant was written behind the refusal, and the read-only check
+    # leaves the failed-attempt count where the ten failures put it.
+    assert _marker_rows(units_table) == []
+    counters = throttles_table.scan()["Items"]
+    assert len(counters) == 1
+    assert int(counters[0]["attempts"]) == INVITE_FAILURES_PER_HOUR
+
+
+def test_a_replay_of_a_completed_redemption_still_answers_in_an_exhausted_window(units_table: Any) -> None:
+    """SEC-1: the window binds new attempts only, never a completed request's retry."""
+    _seed_unit(units_table, PACK_ID, admins=[AVERY])
+    _seed_invite(units_table, CODE_A, PACK_ID)
+    redeemed = _redeem(CASEY, CODE_A, "keep-1")
+
+    for index in range(INVITE_FAILURES_PER_HOUR):
+        assert_is_error(_redeem(CASEY, CODE_NOT_ISSUED, f"r-{index}"), ErrorCode.NOT_FOUND)
+    assert _redeem(CASEY, CODE_A, "keep-1") == redeemed
+    assert sorted(_grant_accounts(units_table, PACK_ID)) == sorted([AVERY, CASEY])
+
+
+def test_the_window_enforcement_reads_the_counter_strongly_consistently(monkeypatch: Any, units_table: Any) -> None:
+    """SEC-1: the enforcing read must see failures that just committed."""
+    from src.handlers import unit_operations
+
+    _seed_unit(units_table, PACK_ID, admins=[AVERY])
+    _seed_invite(units_table, CODE_A, PACK_ID)
+    real_client = unit_operations.get_dynamodb_client()
+    reads: List[Dict[str, Any]] = []
+
+    class RecordingReader:
+        def get_item(self, **kwargs: Any) -> Dict[str, Any]:
+            reads.append(kwargs)
+            return real_client.get_item(**kwargs)
+
+        def update_item(self, **kwargs: Any) -> Dict[str, Any]:
+            return real_client.update_item(**kwargs)
+
+    monkeypatch.setattr(unit_operations, "get_dynamodb_client", lambda: RecordingReader())
+    assert _redeem(CASEY, CODE_A, "consistent-1")["accountId"] == CASEY
+    assert len(reads) == 1
+    assert reads[0]["ConsistentRead"] is True
+    assert reads[0]["Key"]["key"]["S"].startswith(f"UNIT_INVITE_REDEMPTION#{CASEY}#WINDOW#")
+
+
+def test_a_window_spent_between_the_pre_check_and_commit_cancels_the_grant(
+    throttles_table: Any, units_table: Any, monkeypatch: Any
+) -> None:
+    """SEC-1: the transaction's ConditionCheck closes the race after the pre-check."""
+    from src.handlers import unit_operations
+
+    _seed_unit(units_table, PACK_ID, admins=[AVERY])
+    _seed_invite(units_table, CODE_A, PACK_ID)
+    for index in range(INVITE_FAILURES_PER_HOUR - 1):
+        assert_is_error(_redeem(CASEY, CODE_NOT_ISSUED, f"nine-{index}"), ErrorCode.NOT_FOUND)
+
+    real_client = unit_operations.get_dynamodb_client()
+    tenth_written = False
+
+    class RacingWriter:
+        def get_item(self, **kwargs: Any) -> Dict[str, Any]:
+            return real_client.get_item(**kwargs)
+
+        def update_item(self, **kwargs: Any) -> Dict[str, Any]:
+            return real_client.update_item(**kwargs)
+
+        def transact_write_items(self, **kwargs: Any) -> Dict[str, Any]:
+            nonlocal tenth_written
+            if not tenth_written:
+                tenth_written = True
+                unit_operations._record_failed_redemption(CASEY)
+            return real_client.transact_write_items(**kwargs)
+
+    from src.utils import mutations
+
+    writer = RacingWriter()
+    monkeypatch.setattr(unit_operations, "get_dynamodb_client", lambda: writer)
+    monkeypatch.setattr(mutations, "_get_client", lambda: writer)
+    refused = assert_is_error(_redeem(CASEY, CODE_A, "raced-valid"), ErrorCode.RATE_LIMIT_EXCEEDED)
+    assert refused["message"] == "Too many failed invite redemptions. Try again later."
+    assert tenth_written is True
+    assert _unit_row(units_table, PACK_ID)["adminCount"] == 1
+    assert _grant_accounts(units_table, PACK_ID) == [AVERY]
+    assert _invite_pks(units_table) == [f"INVITE#{CODE_A}"]
+    assert _marker_rows(units_table) == []
+
+
+def test_a_raced_invite_delete_with_an_unspent_window_keeps_its_conflict(
+    units_table: Any, monkeypatch: Any
+) -> None:
+    """A transaction cancelled by another condition is not reported as throttled."""
+    from src.handlers import unit_operations
+    from src.utils import mutations
+
+    _seed_unit(units_table, PACK_ID, admins=[AVERY])
+    _seed_invite(units_table, CODE_A, PACK_ID)
+    real_client = unit_operations.get_dynamodb_client()
+    invite_deleted = False
+
+    class RacingDelete:
+        def get_item(self, **kwargs: Any) -> Dict[str, Any]:
+            return real_client.get_item(**kwargs)
+
+        def transact_write_items(self, **kwargs: Any) -> Dict[str, Any]:
+            nonlocal invite_deleted
+            if not invite_deleted:
+                invite_deleted = True
+                real_client.delete_item(
+                    TableName=units_table.name,
+                    Key={"pk": {"S": f"INVITE#{CODE_A}"}, "sk": {"S": f"UNIT#{PACK_ID}"}},
+                )
+            return real_client.transact_write_items(**kwargs)
+
+    writer = RacingDelete()
+    monkeypatch.setattr(unit_operations, "get_dynamodb_client", lambda: writer)
+    monkeypatch.setattr(mutations, "_get_client", lambda: writer)
+    assert_is_error(_redeem(CASEY, CODE_A, "raced-delete"), ErrorCode.CONFLICT)
+    assert invite_deleted is True
+    assert _unit_row(units_table, PACK_ID)["adminCount"] == 1
+    assert _grant_accounts(units_table, PACK_ID) == [AVERY]
+    assert _marker_rows(units_table) == []
+
+
+def test_a_busy_redemption_transaction_stays_retryable(units_table: Any, monkeypatch: Any) -> None:
+    """A throttled transaction API is never reclassified as a window refusal."""
+    from botocore.exceptions import ClientError
+
+    from src.handlers import unit_operations
+    from src.utils import mutations
+
+    _seed_unit(units_table, PACK_ID, admins=[AVERY])
+    _seed_invite(units_table, CODE_A, PACK_ID)
+    real_client = unit_operations.get_dynamodb_client()
+
+    class BusyTransaction:
+        def get_item(self, **kwargs: Any) -> Dict[str, Any]:
+            return real_client.get_item(**kwargs)
+
+        def transact_write_items(self, **kwargs: Any) -> Dict[str, Any]:
+            raise ClientError({"Error": {"Code": "TransactionInProgressException"}}, "TransactWriteItems")
+
+    writer = BusyTransaction()
+    monkeypatch.setattr(unit_operations, "get_dynamodb_client", lambda: writer)
+    monkeypatch.setattr(mutations, "_get_client", lambda: writer)
+    assert_is_error(_redeem(CASEY, CODE_A, "busy-1"), ErrorCode.RESOURCE_BUSY)
+    assert _unit_row(units_table, PACK_ID)["adminCount"] == 1
+    assert _grant_accounts(units_table, PACK_ID) == [AVERY]
+    assert _marker_rows(units_table) == []
+
+
+def test_a_race_cancelled_across_the_hour_boundary_refuses_with_its_original_window(
+    throttles_table: Any, units_table: Any, monkeypatch: Any
+) -> None:
+    """SEC-1: the refusal names the bucket the failed ConditionCheck guarded."""
+    from src.handlers import unit_operations
+    from src.utils import mutations
+
+    _seed_unit(units_table, PACK_ID, admins=[AVERY])
+    _seed_invite(units_table, CODE_A, PACK_ID)
+    hour_a = datetime(2026, 12, 19, 21, tzinfo=timezone.utc)
+    hour_b = datetime(2026, 12, 19, 22, tzinfo=timezone.utc)
+    clock = [hour_a]
+    monkeypatch.setattr(
+        unit_operations,
+        "_current_redemption_window",
+        lambda: (clock[0].strftime("%Y-%m-%dT%H"), int(clock[0].timestamp())),
+    )
+    for index in range(INVITE_FAILURES_PER_HOUR - 1):
+        assert_is_error(_redeem(CASEY, CODE_NOT_ISSUED, f"edge-{index}"), ErrorCode.NOT_FOUND)
+
+    real_client = unit_operations.get_dynamodb_client()
+    tenth_written = False
+
+    class BoundaryWriter:
+        def get_item(self, **kwargs: Any) -> Dict[str, Any]:
+            return real_client.get_item(**kwargs)
+
+        def update_item(self, **kwargs: Any) -> Dict[str, Any]:
+            return real_client.update_item(**kwargs)
+
+        def transact_write_items(self, **kwargs: Any) -> Dict[str, Any]:
+            nonlocal tenth_written
+            if not tenth_written:
+                tenth_written = True
+                unit_operations._record_failed_redemption(CASEY)
+                clock[0] = hour_b
+            return real_client.transact_write_items(**kwargs)
+
+    real_refusal = unit_operations._window_refusal
+    refused_windows: List[str] = []
+
+    def recording_refusal(window_start: str) -> Any:
+        refused_windows.append(window_start)
+        return real_refusal(window_start)
+
+    writer = BoundaryWriter()
+    monkeypatch.setattr(unit_operations, "get_dynamodb_client", lambda: writer)
+    monkeypatch.setattr(mutations, "_get_client", lambda: writer)
+    monkeypatch.setattr(unit_operations, "_window_refusal", recording_refusal)
+    assert_is_error(_redeem(CASEY, CODE_A, "edge-valid"), ErrorCode.RATE_LIMIT_EXCEEDED)
+    assert refused_windows == ["2026-12-19T21"]
+    assert tenth_written is True
+    assert _unit_row(units_table, PACK_ID)["adminCount"] == 1
+    assert _grant_accounts(units_table, PACK_ID) == [AVERY]
+    assert _invite_pks(units_table) == [f"INVITE#{CODE_A}"]
+    assert _marker_rows(units_table) == []
+
+
+def test_a_reasonless_cancellation_with_an_unspent_window_keeps_its_conflict(
+    units_table: Any, monkeypatch: Any
+) -> None:
+    """A cancellation that names no failed ConditionCheck is not a throttle verdict."""
+    from botocore.exceptions import ClientError
+
+    from src.handlers import unit_operations
+    from src.utils import mutations
+
+    _seed_unit(units_table, PACK_ID, admins=[AVERY])
+    _seed_invite(units_table, CODE_A, PACK_ID)
+    real_client = unit_operations.get_dynamodb_client()
+
+    class ReasonlessWriter:
+        def get_item(self, **kwargs: Any) -> Dict[str, Any]:
+            return real_client.get_item(**kwargs)
+
+        def transact_write_items(self, **kwargs: Any) -> Dict[str, Any]:
+            raise ClientError({"Error": {"Code": "TransactionCanceledException"}}, "TransactWriteItems")
+
+    writer = ReasonlessWriter()
+    monkeypatch.setattr(unit_operations, "get_dynamodb_client", lambda: writer)
+    monkeypatch.setattr(mutations, "_get_client", lambda: writer)
+    assert_is_error(_redeem(CASEY, CODE_A, "reasonless-1"), ErrorCode.CONFLICT)
+    assert _unit_row(units_table, PACK_ID)["adminCount"] == 1
+    assert _grant_accounts(units_table, PACK_ID) == [AVERY]
+    assert _marker_rows(units_table) == []
+
+
+def test_window_condition_rejection_ignores_non_dynamodb_and_non_cancellation_causes() -> None:
+    """The throttle predicate only matches a DynamoDB TransactionCanceledException."""
+    from botocore.exceptions import ClientError
+
+    from src.handlers import unit_operations
+    from src.utils.errors import AppError
+
+    plain = AppError(ErrorCode.CONFLICT, "conflict")
+    plain.__cause__ = RuntimeError("not a dynamodb failure")
+    assert unit_operations._window_condition_rejected(plain) is False
+
+    validation = AppError(ErrorCode.CONFLICT, "conflict")
+    validation.__cause__ = ClientError({"Error": {"Code": "ValidationException"}}, "TransactWriteItems")
+    assert unit_operations._window_condition_rejected(validation) is False
+
+
 def test_a_new_attempt_in_a_later_window_is_unaffected(units_table: Any, monkeypatch: Any) -> None:
     """The counter is a rolling window, not a per-Account ban."""
     from src.handlers import unit_operations

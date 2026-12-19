@@ -911,6 +911,11 @@ def _current_redemption_window() -> tuple[str, int]:
     return now.strftime("%Y-%m-%dT%H"), int(now.timestamp())
 
 
+def _throttle_key(account_id: str, window_start: str) -> str:
+    """The §6.6 counter key shared by the failure writer and the enforcing read."""
+    return f"{_THROTTLE_KEY_PREFIX}#{account_id}#WINDOW#{window_start}"
+
+
 def _record_failed_redemption(account_id: str) -> None:
     """Count one failed redemption and reject attempt 11 in the current UTC hour.
 
@@ -920,7 +925,7 @@ def _record_failed_redemption(account_id: str) -> None:
     needing a cleanup path.
     """
     window_start, window_epoch = _current_redemption_window()
-    throttle_key = f"{_THROTTLE_KEY_PREFIX}#{account_id}#WINDOW#{window_start}"
+    throttle_key = _throttle_key(account_id, window_start)
     now_iso = utc_now_iso()
     try:
         updated = get_dynamodb_client().update_item(
@@ -952,11 +957,94 @@ def _record_failed_redemption(account_id: str) -> None:
     except ClientError as exc:
         raise _attempt_counter_failure(exc) from exc
     if _counter_attempts(updated) > INVITE_FAILURES_PER_HOUR:
-        raise AppError(
+        raise _window_refusal(window_start)
+
+
+def _window_refusal(window_start: str) -> "AppErrorType":
+    """The refusal an exhausted §6.6 window answers every new attempt with.
+
+    Both paths raise the same refusal: same error code, same message, same
+    subcode, and the hour the failures earned it.
+    """
+    return cast(
+        "AppErrorType",
+        AppError(
             ErrorCode.RATE_LIMIT_EXCEEDED,
             "Too many failed invite redemptions. Try again later.",
             details={"subcode": "INVITE_REDEMPTION_THROTTLE", "window": window_start},
-        )
+        ),
+    )
+
+
+def _enforce_redemption_window(account_id: str) -> None:
+    """Refuse a new redemption once this Account's current UTC hour is spent.
+
+    §6.6 bounds guessing at ``INVITE_FAILURES_PER_HOUR`` failed attempts in one
+    UTC hour, and only failures write the counter — so this reads the counter
+    without incrementing it. It runs after the replay is resolved and before
+    any grant is written, so a valid code cannot grant an admin through a spent
+    window. The refusal leaves the window where the failures put it, rather
+    than extending the ban by one guess.
+    """
+    window_start = _current_redemption_window()[0]
+    throttle_key = _throttle_key(account_id, window_start)
+    response = get_dynamodb_client().get_item(
+        TableName=tables.public_order_throttles.table_name,
+        Key={"key": {"S": throttle_key}},
+        # Strongly consistent: an eventually consistent read could miss the
+        # failures just written above and admit a valid code into a spent hour.
+        ConsistentRead=True,
+    )
+    attempts = _counter_attempts(response)
+    if attempts >= INVITE_FAILURES_PER_HOUR:
+        raise _window_refusal(window_start)
+
+
+def _window_capacity_check(account_id: str, window_start: str) -> Dict[str, Any]:
+    """The in-transaction guard that keeps a spent window from granting an admin.
+
+    The pre-check answers an already-spent hour without paying for a
+    transaction; this condition settles the race where the tenth failure
+    commits after that read. The counter row may not exist yet, and when it
+    does its count must still be below the cap, so the whole transaction
+    cancels when the tenth failure wins the race. The bucket is pinned when
+    the transaction is built so a clock rollover cannot change which window
+    the commit guarded.
+    """
+    return {
+        "TableName": tables.public_order_throttles.table_name,
+        "Key": wire_key({"key": _throttle_key(account_id, window_start)}),
+        "ConditionExpression": "attribute_not_exists(#attempts) OR #attempts < :cap",
+        "ExpressionAttributeNames": {"#attempts": "attempts"},
+        "ExpressionAttributeValues": {":cap": {"N": str(INVITE_FAILURES_PER_HOUR)}},
+    }
+
+
+# Staging order in ``_redeem_invite``: [0] the idempotency marker Put, [1] the
+# window ConditionCheck. DynamoDB reports CancellationReasons in plan order.
+_WINDOW_CHECK_ACTION_INDEX = 1
+
+
+def _window_condition_rejected(exc: "AppErrorType") -> bool:
+    """True when the grant transaction cancelled on the window ConditionCheck.
+
+    The runner classifies a failed transaction as ``CONFLICT`` and chains the
+    original ``ClientError`` as ``__cause__``. Reading the failed action's own
+    reason — rather than re-reading the counter — means a cancellation that
+    happened just before the UTC hour rolled over is still answered with the
+    throttle refusal and the window it actually guarded, while a cancellation
+    on the invite's single-use Delete keeps its ``CONFLICT`` verdict.
+    """
+    cause = exc.__cause__
+    if not isinstance(cause, ClientError):
+        return False
+    if cause.response.get("Error", {}).get("Code") != "TransactionCanceledException":
+        return False
+    reasons = cause.response.get("CancellationReasons") or []
+    if not isinstance(reasons, list) or len(reasons) <= _WINDOW_CHECK_ACTION_INDEX:
+        return False
+    reason = reasons[_WINDOW_CHECK_ACTION_INDEX]
+    return isinstance(reason, Mapping) and reason.get("Code") == "ConditionalCheckFailed"
 
 
 _RETRYABLE_COUNTER_ERRORS: frozenset[str] = frozenset(
@@ -965,8 +1053,8 @@ _RETRYABLE_COUNTER_ERRORS: frozenset[str] = frozenset(
 
 
 def _counter_attempts(updated: Mapping[str, Any]) -> int:
-    """Read this attempt's count out of the wire-form UPDATED_NEW attributes."""
-    value = updated.get("Attributes", {}).get("attempts", {})
+    """Read this attempt's count from ``UPDATED_NEW`` (``Attributes``) or a read (``Item``)."""
+    value = (updated.get("Attributes") or updated.get("Item") or {}).get("attempts", {})
     raw = value.get("N") if isinstance(value, Mapping) else None
     try:
         return int(raw) if raw is not None else 0
@@ -1015,7 +1103,12 @@ def _redeem_invite(event: Dict[str, Any], caller_id: str) -> Dict[str, Any]:
        (§5.2) and still consumes the code, so a code cannot be banked;
     5. otherwise the grant, the ``adminCount`` increment, the invite deletion and
        the marker commit as one transaction. Two redeemers of one code: the
-       loser's delete condition fails and the whole transaction is cancelled.
+       loser's delete condition fails and the whole transaction is cancelled;
+    6. a new attempt — one that is not a replay — is refused with the §6.6
+       throttle error once the current UTC hour's failed-attempt window is
+       spent, before the transaction that would write the grant. The same cap
+       rides as a ``ConditionCheck`` inside the transaction, so a tenth failure
+       landing after the pre-check cancels the grant whole.
     """
     log = get_logger(__name__)
     payload = _require_input(event)
@@ -1051,8 +1144,15 @@ def _redeem_invite(event: Dict[str, Any], caller_id: str) -> Dict[str, Any]:
         _record_failed_redemption(caller_id)
         raise AppError(ErrorCode.NOT_FOUND, "Invite not found")
 
+    # The window is enforced on every new attempt before the transaction: the
+    # invite is valid and the Unit exists, but a spent hour refuses the code
+    # instead of granting it. This is a read, so the refusal never counts.
+    _enforce_redemption_window(caller_id)
+
+    window_start = _current_redemption_window()[0]
     plan = WritePlan()
     runner.stage_marker(plan, keys, fingerprint=fingerprint, result_id=unit_id)
+    plan.add("ConditionCheck", _window_capacity_check(caller_id, window_start))
     plan.add("Delete", _delete_invite_action(invite))
     existing = unit_auth.read_grant(unit_id, caller_id)
     if existing is None:
@@ -1065,15 +1165,23 @@ def _redeem_invite(event: Dict[str, Any], caller_id: str) -> Dict[str, Any]:
         plan.add("Put", _put_action(grant))
         plan.add("Update", _grant_count_increment(unit_id))
     build_result = _once(lambda: _redeemed_payload(unit_id, caller_id))
-    runner.execute(
-        keys,
-        plan,
-        operation=REDEEM_INVITE_FIELD,
-        fingerprint=fingerprint,
-        result_id=unit_id,
-        load_result=lambda stored: _redeemed_payload(str(stored), caller_id),
-        result_payload=build_result,
-    )
+    try:
+        runner.execute(
+            keys,
+            plan,
+            operation=REDEEM_INVITE_FIELD,
+            fingerprint=fingerprint,
+            result_id=unit_id,
+            load_result=lambda stored: _redeemed_payload(str(stored), caller_id),
+            result_payload=build_result,
+        )
+    except AppError as exc:
+        if exc.error_code == ErrorCode.CONFLICT and _window_condition_rejected(exc):
+            # The window ConditionCheck cancels the whole commit when the tenth
+            # failure lands after the pre-check. Answer with the window the
+            # failed action guarded, even if the UTC hour has since rolled over.
+            raise _window_refusal(window_start) from exc
+        raise
     log.info("Unit invite redeemed", unit_id=unit_id, caller_id=caller_id, already_admin=existing is not None)
     # The grant the redemption produced rides on the marker: the invite row is
     # deleted by this very transaction, and the grant can be revoked afterwards,
