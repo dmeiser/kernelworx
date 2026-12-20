@@ -4,6 +4,7 @@ import { render, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { MockedProvider } from '@apollo/client/testing/react';
 import { GraphQLError } from 'graphql';
+import { MemoryRouter } from 'react-router-dom';
 import { UnitCampaignJoinPage } from '../src/pages/UnitCampaignJoinPage';
 import { GET_UNIT_CAMPAIGN_JOIN_INFO, JOIN_UNIT_CAMPAIGN, LIST_MY_PROFILES, LIST_MY_SHARES } from '../src/lib/graphql';
 import { joinPreviewFixture, membershipFixture, scoutProfileFixture } from './helpers/unitFixtures';
@@ -81,9 +82,11 @@ function sharedProfileFixture(overrides: Record<string, unknown> = {}) {
 function renderPage(mocks: unknown[]) {
   const withShares = [...mocks, sharesQuery([])] as never[];
   render(
-    <MockedProvider mocks={withShares}>
-      <UnitCampaignJoinPage />
-    </MockedProvider>,
+    <MemoryRouter>
+      <MockedProvider mocks={withShares}>
+        <UnitCampaignJoinPage />
+      </MockedProvider>
+    </MemoryRouter>,
   );
 }
 
@@ -126,6 +129,44 @@ describe('UnitCampaignJoinPage', () => {
     expect(await screen.findByTestId('join-success')).toHaveTextContent(
       'Joined Fall Popcorn. Your Unit admin can now add you to events.',
     );
+    expect(screen.getByTestId('join-success-signups')).toHaveAttribute(
+      'href',
+      '/show-sell/campaigns/UNITCAMP%23pack-3149-fall/opportunities',
+    );
+    expect(screen.getByTestId('join-success-report')).toHaveAttribute(
+      'href',
+      '/show-sell/campaigns/UNITCAMP%23pack-3149-fall/scout-report/PROFILE%23devon',
+    );
+  });
+
+  it('omits post-join navigation links when the server returns no unitCampaignId', async () => {
+    const joined = membershipFixture({ status: 'ACTIVE', unitCampaignId: undefined });
+    const mocks = [
+      profilesQuery([devon]),
+      joinInfoQuery,
+      {
+        request: {
+          query: JOIN_UNIT_CAMPAIGN,
+          variables: {
+            input: { joinCode: JOIN_CODE, campaignId: 'CAMPAIGN#devon', idempotency: { idempotencyKey: 'test-idem-1' } },
+          },
+        },
+        result: { data: { joinUnitCampaign: joined } },
+      },
+      profilesQuery([devon]),
+    ];
+    renderPage(mocks);
+    const user = userEvent.setup();
+
+    await enterCode(user);
+    await chooseOption('join-profile', 'Devon Scout · Devon 2026', user);
+    await user.click(await screen.findByTestId('submit-join'));
+
+    expect(await screen.findByTestId('join-success')).toHaveTextContent(
+      'Joined Fall Popcorn. Your Unit admin can now add you to events.',
+    );
+    expect(screen.queryByTestId('join-success-signups')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('join-success-report')).not.toBeInTheDocument();
   });
 
   it('enrols one Scout campaign and makes no claim about any other Scout', async () => {

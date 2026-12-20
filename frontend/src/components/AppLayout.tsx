@@ -30,12 +30,14 @@ import AssessmentIcon from '@mui/icons-material/Assessment';
 import CampaignIcon from '@mui/icons-material/Campaign';
 import PaymentIcon from '@mui/icons-material/Payment';
 import GroupWorkIcon from '@mui/icons-material/GroupWork';
+import EventAvailableIcon from '@mui/icons-material/EventAvailable';
 import { useAuth } from '../contexts/AuthContext';
 import { SHOW_SELL_BASE } from '../lib/units';
 import { Toast } from './Toast';
 import { Outlet } from 'react-router-dom';
-import { LIST_MY_SHARED_CAMPAIGNS } from '../lib/graphql';
+import { LIST_MY_PROFILES, LIST_MY_SHARED_CAMPAIGNS, LIST_SCOUT_CAMPAIGN_JOINS } from '../lib/graphql';
 import { brand, displayFont } from '../lib/theme';
+import type { GqlListMyProfilesQuery, GqlListScoutCampaignJoinsQuery } from '../types/graphql-generated';
 
 const DRAWER_WIDTH = 240;
 
@@ -105,10 +107,12 @@ const DrawerContent: React.FC<{
   onNavigate: (path: string) => void;
   isActive: (path: string) => boolean;
   hasSharedCampaigns: boolean;
+  scoutSignupsPath: string | null;
+  scoutReportPath: string;
   isAdmin: boolean;
   displayName: string;
   onLogout: () => void;
-}> = ({ onNavigate, isActive, hasSharedCampaigns, isAdmin, displayName, onLogout }) => (
+}> = ({ onNavigate, isActive, hasSharedCampaigns, scoutSignupsPath, scoutReportPath, isAdmin, displayName, onLogout }) => (
   <Box sx={{ display: 'flex', flexDirection: 'column', height: '100%' }}>
     <Toolbar />
     <Divider sx={{ borderColor: brand.border.secondary }} />
@@ -196,6 +200,30 @@ const DrawerContent: React.FC<{
         </ListItemIcon>
         <ListItemText primary="Join a Campaign" />
       </ListItemButton>
+      {scoutSignupsPath && (
+        <ListItemButton
+          onClick={() => onNavigate(scoutSignupsPath)}
+          selected={isActive(scoutSignupsPath)}
+          sx={navItemSx}
+          data-testid="nav-scout-signups"
+        >
+          <ListItemIcon>
+            <EventAvailableIcon />
+          </ListItemIcon>
+          <ListItemText primary="Show & Sell signups" />
+        </ListItemButton>
+      )}
+      <ListItemButton
+        onClick={() => onNavigate(scoutReportPath)}
+        selected={isActive(scoutReportPath)}
+        sx={navItemSx}
+        data-testid="nav-scout-report"
+      >
+        <ListItemIcon>
+          <AssessmentIcon />
+        </ListItemIcon>
+        <ListItemText primary="Scout report" />
+      </ListItemButton>
 
       <Divider sx={sectionDividerSx} />
 
@@ -265,6 +293,7 @@ export const AppLayout: React.FC<{ children?: React.ReactNode }> = ({ children }
     () => (campaignsData?.listMySharedCampaigns?.filter((c: { isActive: boolean }) => c.isActive)?.length ?? 0) > 0,
     [campaignsData],
   );
+  const { scoutSignupsPath, scoutReportPath } = useScoutNavigation();
 
   const toggleMobileDrawer = React.useCallback(() => setMobileDrawerOpen((open) => !open), []);
 
@@ -302,11 +331,62 @@ export const AppLayout: React.FC<{ children?: React.ReactNode }> = ({ children }
       toggleMobileDrawer={toggleMobileDrawer}
       mobileDrawerOpen={mobileDrawerOpen}
       hasSharedCampaigns={hasSharedCampaigns}
+      scoutSignupsPath={scoutSignupsPath}
+      scoutReportPath={scoutReportPath}
       isAdmin={Boolean(isAdmin)}
       children={children}
     />
   );
 };
+
+interface ScoutNavigation {
+  scoutSignupsPath: string | null;
+  scoutReportPath: string;
+}
+
+function firstProfileId(data: GqlListMyProfilesQuery | undefined): string {
+  const profiles = data?.listMyProfiles?.profiles;
+  if (!profiles || profiles.length === 0) return '';
+  return profiles[0].profileId;
+}
+
+function pickJoinedUnitCampaignId(data: GqlListScoutCampaignJoinsQuery | undefined): string | null {
+  const campaigns = data?.listCampaignsByProfile?.campaigns;
+  if (!campaigns) return null;
+  return selectUnitCampaignId(campaigns);
+}
+
+function selectUnitCampaignId(campaigns: readonly { unitCampaignId?: string | null; isActive: boolean }[]): string | null {
+  const joined = campaigns.filter((campaign) => Boolean(campaign.unitCampaignId));
+  const selected = joined.find((campaign) => campaign.isActive) ?? joined[0];
+  return selected ? selected.unitCampaignId! : null;
+}
+
+function buildScoutNavigation(profileId: string, unitCampaignId: string | null): ScoutNavigation {
+  const encodedProfile = profileId ? `/${encodeURIComponent(profileId)}` : '';
+  if (!unitCampaignId) {
+    return { scoutSignupsPath: null, scoutReportPath: `${SHOW_SELL_BASE}/scout/report${encodedProfile}` };
+  }
+  const base = `${SHOW_SELL_BASE}/campaigns/${encodeURIComponent(unitCampaignId)}`;
+  return {
+    scoutSignupsPath: `${base}/opportunities`,
+    scoutReportPath: `${base}/scout-report${encodedProfile}`,
+  };
+}
+
+function useScoutNavigation(): ScoutNavigation {
+  const { data: profilesData } = useQuery<GqlListMyProfilesQuery>(LIST_MY_PROFILES, {
+    variables: { limit: 100 },
+    fetchPolicy: 'cache-first',
+  });
+  const profileId = firstProfileId(profilesData);
+  const { data: joinsData } = useQuery<GqlListScoutCampaignJoinsQuery>(LIST_SCOUT_CAMPAIGN_JOINS, {
+    variables: { profileId },
+    skip: profileId === '',
+    fetchPolicy: 'cache-first',
+  });
+  return buildScoutNavigation(profileId, pickJoinedUnitCampaignId(joinsData));
+}
 
 const AppLayoutView: React.FC<{
   isDesktop: boolean;
@@ -317,6 +397,8 @@ const AppLayoutView: React.FC<{
   toggleMobileDrawer: () => void;
   mobileDrawerOpen: boolean;
   hasSharedCampaigns: boolean;
+  scoutSignupsPath: string | null;
+  scoutReportPath: string;
   isAdmin: boolean;
   children?: React.ReactNode;
 }> = ({
@@ -328,6 +410,8 @@ const AppLayoutView: React.FC<{
   toggleMobileDrawer,
   mobileDrawerOpen,
   hasSharedCampaigns,
+  scoutSignupsPath,
+  scoutReportPath,
   isAdmin,
   children,
 }) => (
@@ -441,6 +525,8 @@ const AppLayoutView: React.FC<{
           onNavigate={onNavigate}
           isActive={isActive}
           hasSharedCampaigns={hasSharedCampaigns}
+          scoutSignupsPath={scoutSignupsPath}
+          scoutReportPath={scoutReportPath}
           isAdmin={isAdmin}
           displayName={displayName}
           onLogout={onLogout}
@@ -461,6 +547,8 @@ const AppLayoutView: React.FC<{
           onNavigate={onNavigate}
           isActive={isActive}
           hasSharedCampaigns={hasSharedCampaigns}
+          scoutSignupsPath={scoutSignupsPath}
+          scoutReportPath={scoutReportPath}
           isAdmin={isAdmin}
           displayName={displayName}
           onLogout={onLogout}
