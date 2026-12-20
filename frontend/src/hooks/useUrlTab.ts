@@ -15,6 +15,7 @@ export function useUrlTab<T extends string>(
   const tab = requested !== null && (validTabs as readonly string[]).includes(requested) ? (requested as T) : defaultTab;
 
   const setTab = (next: T): void => {
+    if (next === tab) return;
     setSearchParams(
       (previous) => {
         const params = new URLSearchParams(previous);
@@ -25,7 +26,7 @@ export function useUrlTab<T extends string>(
         }
         return params;
       },
-      { replace: false },
+      { replace: true },
     );
   };
 

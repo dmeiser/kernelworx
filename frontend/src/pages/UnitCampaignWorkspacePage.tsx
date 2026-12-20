@@ -54,8 +54,7 @@ import type {
   GqlUnitCampaignAdmin,
 } from '../types/graphql-generated';
 
-type CampaignTab = 'roster' | 'catalog' | 'inventory' | 'custody' | 'orders' | 'show-sell' | 'reports';
-const CAMPAIGN_TABS: readonly CampaignTab[] = [
+const CAMPAIGN_TABS = [
   'roster',
   'catalog',
   'inventory',
@@ -63,7 +62,8 @@ const CAMPAIGN_TABS: readonly CampaignTab[] = [
   'orders',
   'show-sell',
   'reports',
-];
+] as const;
+type CampaignTab = (typeof CAMPAIGN_TABS)[number];
 type Campaign = GqlUnitCampaignAdmin;
 
 interface PendingToggle {

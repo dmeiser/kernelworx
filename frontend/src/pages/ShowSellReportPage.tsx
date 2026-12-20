@@ -486,7 +486,7 @@ const ShowSellReportBody: React.FC<{ unitId: string; campaignName: string; event
     <ReportScreenView<ShowAndSellReportResult>
       title={`Show & Sell — ${event.locationName}`}
       subtitle={`${campaignName} — ${selection === CURRENT ? 'the operational picture, from live records' : 'one approved finalization version, from its frozen rows'}`}
-      backTo={{ to: `${SHOW_SELL_BASE}/units/${unitId}/campaigns/${event.unitCampaignId}?tab=reports`, label: 'Campaign' }}
+      backTo={{ to: `${SHOW_SELL_BASE}/units/${unitId}/campaigns/${event.unitCampaignId}?tab=show-sell`, label: 'Campaign' }}
       offered={['csv', 'xlsx', 'print']}
       filters={
         <VersionPicker

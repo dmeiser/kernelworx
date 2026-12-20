@@ -24,8 +24,8 @@ import { useUrlTab } from '../hooks/useUrlTab';
 import { SHOW_SELL_BASE, unitDisplayName } from '../lib/units';
 import type { GqlGetUnitQuery, GqlUnit } from '../types/graphql-generated';
 
-type WorkspaceTab = 'settings' | 'access' | 'payments' | 'campaigns';
-const WORKSPACE_TABS: readonly WorkspaceTab[] = ['settings', 'access', 'payments', 'campaigns'];
+const WORKSPACE_TABS = ['settings', 'access', 'payments', 'campaigns'] as const;
+type WorkspaceTab = (typeof WORKSPACE_TABS)[number];
 
 function readUnit(data: GqlGetUnitQuery | undefined): GqlUnit | null {
   return data?.unit ?? null;
