@@ -13,7 +13,7 @@ function ctxFor(stash) {
 
 describe('delete_order_fn request', () => {
     it('deletes an existing order with composite key, pinned to the version it read', () => {
-        const ctx = ctxFor({ order: ORDER, fulfillmentKeys: [] });
+        const ctx = ctxFor({ order: ORDER, fulfillmentKeys: [], fulfillmentSweepIncomplete: false });
 
         const result = request(ctx);
 
@@ -28,7 +28,7 @@ describe('delete_order_fn request', () => {
     });
 
     it('stashes a count-only delta when the order has no totalAmount', () => {
-        const ctx = ctxFor({ order: { campaignId: 'CAMP#1', orderId: 'ORDER#1', profileId: 'PROFILE#p1' }, fulfillmentKeys: [] });
+        const ctx = ctxFor({ order: { campaignId: 'CAMP#1', orderId: 'ORDER#1', profileId: 'PROFILE#p1' }, fulfillmentKeys: [], fulfillmentSweepIncomplete: false });
 
         request(ctx);
 
@@ -50,7 +50,7 @@ describe('delete_order_fn request', () => {
 
 describe('delete_order_fn version pin: no fulfillment slips into the gap', () => {
     function pinned(order) {
-        return request(ctxFor({ order: order, fulfillmentKeys: [] })).condition;
+        return request(ctxFor({ order: order, fulfillmentKeys: [], fulfillmentSweepIncomplete: false })).condition;
     }
 
     it('pins the fulfillmentVersion the pipeline read, and requires the row', () => {
@@ -85,6 +85,20 @@ describe('delete_order_fn version pin: no fulfillment slips into the gap', () =>
         );
     });
 
+    it('maps retryable transaction contention and throttling to RESOURCE_BUSY', () => {
+        for (const err of [
+            { message: 'Transaction cancelled, please refer cancellation reasons [TransactionConflict].', type: 'DynamoDB:TransactionCanceledException' },
+            { message: 'Transaction cancelled, please refer cancellation reasons [ThrottlingError].', type: 'DynamoDB:TransactionCanceledException' },
+            { message: 'Transaction conflict.', type: 'DynamoDB:TransactionConflictException' },
+            { message: 'Transaction in progress.', type: 'DynamoDB:TransactionInProgressException' }
+        ]) {
+            assert.throws(
+                () => response({ stash: {}, error: err }),
+                /RESOURCE_BUSY: Temporarily unable to delete order\. Please retry/
+            );
+        }
+    });
+
     it('passes any other datasource error through unchanged', () => {
         assert.throws(
             () => response({ stash: {}, error: { message: 'Throttling', type: 'DynamoDB:ProvisionedThroughputExceededException' } }),
@@ -108,7 +122,8 @@ describe('delete_order_fn request: the fulfillment children ride the delete', ()
             fulfillmentKeys: [
                 { pk: 'ORDER#c1#o1', sk: 'FULFILLMENT#2026-11-01T10:00:00+00:00#f1' },
                 { pk: 'ORDER#c1#o1', sk: 'REVERSAL#f1' }
-            ]
+            ],
+            fulfillmentSweepIncomplete: false
         });
 
         const result = request(ctx);
@@ -131,7 +146,7 @@ describe('delete_order_fn request: the fulfillment children ride the delete', ()
     });
 
     it('keeps the single DeleteItem for an Order with no history', () => {
-        const result = request(ctxFor({ order: ORDER, fulfillmentKeys: [] }));
+        const result = request(ctxFor({ order: ORDER, fulfillmentKeys: [], fulfillmentSweepIncomplete: false }));
 
         assert.strictEqual(result.operation, 'DeleteItem');
         assert.deepStrictEqual(result.key, { campaignId: 'CAMPAIGN#c1', orderId: 'ORDER#c1#o1' });
@@ -146,6 +161,20 @@ describe('delete_order_fn request: the fulfillment children ride the delete', ()
         assert.strictEqual(result.transactItems[99].operation, 'DeleteItem');
     });
 
+    it('fails closed without writing when fulfillment read stash state is missing', () => {
+        for (const stash of [
+            { order: ORDER, fulfillmentKeys: null, fulfillmentSweepIncomplete: false },
+            { order: ORDER, fulfillmentKeys: [] }
+        ]) {
+            const ctx = ctxFor(stash);
+            assert.throws(
+                () => request(ctx),
+                /INTERNAL_ERROR: The fulfillment history for this order could not be verified; nothing was deleted/
+            );
+            assert.strictEqual(ctx.stash.totalsDelta, undefined);
+        }
+    });
+
     it('refuses before any write with CONFLICT / OPERATION_TOO_LARGE when history continues past the window', () => {
         const ctx = ctxFor({ order: ORDER, fulfillmentKeys: childKeys(99), fulfillmentSweepIncomplete: true });
 
@@ -154,9 +183,12 @@ describe('delete_order_fn request: the fulfillment children ride the delete', ()
             (err) => {
                 assert.match(err.message, /CONFLICT: This order has more than 99 fulfillment records/);
                 assert.deepStrictEqual(err.errorInfo, {
-                    subcode: 'OPERATION_TOO_LARGE',
-                    maxChildren: 99,
-                    maxActions: 100
+                    details: {
+                        subcode: 'OPERATION_TOO_LARGE',
+                        maxChildren: 99,
+                        maxActions: 100,
+                        reduction: 'Orders with more than 99 fulfillment records cannot be hard-deleted atomically.'
+                    }
                 });
                 return true;
             }
@@ -172,9 +204,12 @@ describe('delete_order_fn request: the fulfillment children ride the delete', ()
             (err) => {
                 assert.match(err.message, /CONFLICT: This order has more than 99 fulfillment records/);
                 assert.deepStrictEqual(err.errorInfo, {
-                    subcode: 'OPERATION_TOO_LARGE',
-                    maxChildren: 99,
-                    maxActions: 100
+                    details: {
+                        subcode: 'OPERATION_TOO_LARGE',
+                        maxChildren: 99,
+                        maxActions: 100,
+                        reduction: 'Orders with more than 99 fulfillment records cannot be hard-deleted atomically.'
+                    }
                 });
                 return true;
             }

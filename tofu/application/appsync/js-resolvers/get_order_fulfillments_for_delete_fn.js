@@ -1,7 +1,7 @@
 import { util, runtime } from '@aws-appsync/utils';
 import { normalizeIdOrPrefix } from './lib/ids.js';
 
-const CHILD_WINDOW = 99;
+const MAX_CHILDREN_PER_DELETE = 99;
 
 export function request(ctx) {
     const order = ctx.stash.order;
@@ -16,8 +16,10 @@ export function request(ctx) {
         operation: 'Query',
         index: null,
         consistentRead: true,
-        // Read one past the 99-child cap so an exact 99-row partition finishes with nextToken=null.
-        limit: CHILD_WINDOW + 1,
+        // Probe one past the 99-child cap so an exact 99-row partition that fits in one
+        // Query page finishes with a null continuation. A 1 MB page cut short also yields a
+        // continuation token and refuses fail-safe, even at 99 rows or fewer.
+        limit: MAX_CHILDREN_PER_DELETE + 1,
         query: {
             expression: 'pk = :pk',
             expressionValues: util.dynamodb.toMapValues({ ':pk': pk })

@@ -996,7 +996,7 @@ class TestDeleteOrderAndFulfillments:
 
     @pytest.mark.parametrize(
         "reason_code",
-        ["ThrottlingError", "ProvisionedThroughputExceeded", "TransactionConflict"],
+        ["ThrottlingError", "ProvisionedThroughputExceeded", "TransactionConflict", "RequestLimitExceeded"],
     )
     def test_a_transaction_cancellation_with_retryable_reason_raises_resource_busy(self, reason_code: str) -> None:
         from botocore.exceptions import ClientError
@@ -1047,6 +1047,34 @@ class TestDeleteOrderAndFulfillments:
             delete_order_and_fulfillments("CAMPAIGN#c1", "ORDER#1")
 
         assert excinfo.value.error_code == ErrorCode.RESOURCE_BUSY
+
+    def test_a_transaction_cancellation_without_condition_failure_delegates_to_delete_error(self) -> None:
+        from botocore.exceptions import ClientError
+
+        order_item = {"campaignId": "CAMPAIGN#c1", "orderId": "ORDER#1", "fulfillmentVersion": Decimal("2")}
+        mock_tables = self._tables(order_item)
+        mock_client = MagicMock()
+        mock_client.transact_write_items.side_effect = ClientError(
+            {
+                "Error": {"Code": "TransactionCanceledException", "Message": "Cancelled"},
+                "CancellationReasons": [{"Code": "ValidationError"}],
+            },
+            "TransactWriteItems",
+        )
+        mock_logger = MagicMock()
+        with (
+            patch("src.handlers.campaign_operations.tables", mock_tables),
+            patch(
+                "src.handlers.campaign_operations._query_order_fulfillment_keys_bounded",
+                return_value=[{"pk": "ORDER#1", "sk": "FULFILLMENT#a"}],
+            ),
+            patch("src.handlers.campaign_operations.get_dynamodb_client", return_value=mock_client),
+            pytest.raises(AppError) as excinfo,
+        ):
+            delete_order_and_fulfillments("CAMPAIGN#c1", "ORDER#1", logger=mock_logger)
+
+        assert excinfo.value.error_code == ErrorCode.INTERNAL_ERROR
+        mock_logger.warning.assert_called_once()
 
     def test_a_transaction_internal_error_delegates_to_shared_classifier(self) -> None:
         from botocore.exceptions import ClientError

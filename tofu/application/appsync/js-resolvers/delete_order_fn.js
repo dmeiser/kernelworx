@@ -12,16 +12,26 @@ export function request(ctx) {
         return runtime.earlyReturn(true);
     }
 
-    const children = Array.isArray(ctx.stash.fulfillmentKeys) ? ctx.stash.fulfillmentKeys : [];
+    const children = ctx.stash.fulfillmentKeys;
+    if (
+        !Array.isArray(children)
+        || (ctx.stash.fulfillmentSweepIncomplete !== false && ctx.stash.fulfillmentSweepIncomplete !== true)
+    ) {
+        util.error('The fulfillment history for this order could not be verified; nothing was deleted', 'INTERNAL_ERROR');
+        return null;
+    }
     if (ctx.stash.fulfillmentSweepIncomplete === true || children.length > MAX_CHILDREN_PER_DELETE) {
         util.error(
-            'This order has more than 99 fulfillment records and cannot be deleted in one atomic write; nothing was deleted',
+            'This order has more than ' + MAX_CHILDREN_PER_DELETE + ' fulfillment records and cannot be deleted in one atomic write; nothing was deleted',
             'CONFLICT',
             null,
             {
-                subcode: 'OPERATION_TOO_LARGE',
-                maxChildren: MAX_CHILDREN_PER_DELETE,
-                maxActions: MAX_CHILDREN_PER_DELETE + 1
+                details: {
+                    subcode: 'OPERATION_TOO_LARGE',
+                    maxChildren: MAX_CHILDREN_PER_DELETE,
+                    maxActions: MAX_CHILDREN_PER_DELETE + 1,
+                    reduction: 'Orders with more than ' + MAX_CHILDREN_PER_DELETE + ' fulfillment records cannot be hard-deleted atomically.'
+                }
             }
         );
         return null;
@@ -69,6 +79,10 @@ export function request(ctx) {
 
 export function response(ctx) {
     if (ctx.error) {
+        if (isRetryableTransactionError(ctx.error)) {
+            util.error('Temporarily unable to delete order. Please retry', 'RESOURCE_BUSY');
+            return null;
+        }
         if (isConditionFailure(ctx.error)) {
             util.error(
                 'This order changed while the delete was in flight; no order was deleted, re-read it and try again',
@@ -89,6 +103,19 @@ function versionCondition(observedVersion) {
         expressionNames: guard.expressionNames,
         expressionValues: util.dynamodb.toMapValues(guard.expressionValues)
     };
+}
+
+function isRetryableTransactionError(error) {
+    const type = error && error.type !== undefined ? error.type : '';
+    const message = error && typeof error.message === 'string' ? error.message : '';
+    return type === 'DynamoDB:TransactionConflictException'
+        || type === 'TransactionConflictException'
+        || type === 'DynamoDB:TransactionInProgressException'
+        || type === 'TransactionInProgressException'
+        || message.indexOf('TransactionConflict') !== -1
+        || message.indexOf('ThrottlingError') !== -1
+        || message.indexOf('ProvisionedThroughputExceeded') !== -1
+        || message.indexOf('RequestLimitExceeded') !== -1;
 }
 
 function isConditionFailure(error) {

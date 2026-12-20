@@ -143,7 +143,9 @@ ORDER_FULFILLMENT_VERSION_ATTRIBUTE = "fulfillmentVersion"
 # DynamoDB TransactWriteItems caps at 100 actions; 1 slot is reserved for the Order Delete.
 MAX_ORDER_DELETE_TRANSACTION_ACTIONS = 100
 MAX_ORDER_DELETE_FULFILLMENTS = MAX_ORDER_DELETE_TRANSACTION_ACTIONS - 1
-_RETRYABLE_TX_CANCEL_CODES = frozenset({"ThrottlingError", "ProvisionedThroughputExceeded", "TransactionConflict"})
+_RETRYABLE_TX_CANCEL_CODES = frozenset(
+    {"ThrottlingError", "ProvisionedThroughputExceeded", "TransactionConflict", "RequestLimitExceeded"}
+)
 _TOP_LEVEL_TX_CONTENTION_CODES = frozenset({"TransactionInProgressException", "TransactionConflictException"})
 _type_serializer = TypeSerializer()
 
@@ -169,24 +171,22 @@ def _order_delete_too_large_error(order_id: str) -> AppError:
 
 
 def _query_order_fulfillment_keys_bounded(order_id: str) -> List[Dict[str, str]]:
-    keys: List[Dict[str, str]] = []
-    params: Dict[str, Any] = {
-        "KeyConditionExpression": "pk = :pk",
-        "ExpressionAttributeValues": {":pk": str(order_id)},
-        "ConsistentRead": True,
-        "Limit": MAX_ORDER_DELETE_FULFILLMENTS + 1,
-    }
-    while True:
-        response = tables.order_fulfillments.query(**params)
-        for item in response.get("Items", []):
-            if isinstance(item, dict) and item.get("pk") is not None and item.get("sk") is not None:
-                keys.append({"pk": str(item["pk"]), "sk": str(item["sk"])})
-                if len(keys) > MAX_ORDER_DELETE_FULFILLMENTS:
-                    raise _order_delete_too_large_error(order_id)
-        last_key = response.get("LastEvaluatedKey")
-        if not last_key:
-            return keys
-        params["ExclusiveStartKey"] = last_key
+    items = query_all_items(
+        tables.order_fulfillments,
+        {
+            "KeyConditionExpression": "pk = :pk",
+            "ExpressionAttributeValues": {":pk": str(order_id)},
+            "ConsistentRead": True,
+        },
+        max_items=MAX_ORDER_DELETE_FULFILLMENTS + 1,
+    )
+    if len(items) > MAX_ORDER_DELETE_FULFILLMENTS:
+        raise _order_delete_too_large_error(order_id)
+    return [
+        {"pk": str(item["pk"]), "sk": str(item["sk"])}
+        for item in items
+        if isinstance(item, dict) and item.get("pk") is not None and item.get("sk") is not None
+    ]
 
 
 def _cancellation_codes(error: botocore.exceptions.ClientError) -> List[str]:
@@ -206,13 +206,24 @@ def _handle_order_delete_tx_error(
     if code in _TOP_LEVEL_TX_CONTENTION_CODES:
         raise AppError(ErrorCode.RESOURCE_BUSY, "Temporarily unable to delete data. Please retry.") from error
     if code in ("TransactionCanceledException", "ConditionalCheckFailedException"):
-        if any(reason in _RETRYABLE_TX_CANCEL_CODES for reason in _cancellation_codes(error)):
+        codes = _cancellation_codes(error)
+        if any(reason in _RETRYABLE_TX_CANCEL_CODES for reason in codes):
             raise AppError(ErrorCode.RESOURCE_BUSY, "Temporarily unable to delete data. Please retry.") from error
+        if code == "TransactionCanceledException" and "ConditionalCheckFailed" not in codes:
+            log.warning(
+                "Order delete transaction cancelled without version-pin failure",
+                campaign_id=campaign_id,
+                order_id=order_id,
+                observed_version=observed_version,
+                cancellation_reasons=codes,
+            )
+            _raise_delete_error(orders_table_name, error, log)
         log.warning(
             "Order changed while its delete was in flight; the order and its history stay for the retry",
             campaign_id=campaign_id,
             order_id=order_id,
             observed_version=observed_version,
+            cancellation_reasons=codes,
         )
         raise AppError(
             ErrorCode.CONFLICT,
