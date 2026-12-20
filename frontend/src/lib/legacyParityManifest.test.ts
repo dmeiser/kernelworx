@@ -119,8 +119,8 @@ describe('Seller Report parity', () => {
     const table = legacySellerReportTable(summary);
     const products = legacyProductNames(summary);
 
-    // Independent goldens pin the manifest itself, so both writer and test cannot
-    // drift together from the shipped sheet names or headers.
+    // Independent golden values pin the manifest itself, so both writer and test
+    // cannot drift together from the shipped sheet names or headers.
     expect(manifest.sheetName).toBe('Seller Report');
     expect(manifest.workbookFirstColumn).toBe('Scout Name');
     expect(manifest.screenFirstColumn).toBe('Scout');
