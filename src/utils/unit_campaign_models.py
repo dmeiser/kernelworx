@@ -547,6 +547,23 @@ def remove_membership_action(
     )
 
 
+def active_unit_campaign_check_action(*, unit_campaign_id: str, expected_version: int) -> Action:
+    return (
+        "ConditionCheck",
+        {
+            "TableName": tables.unit_campaigns.table_name,
+            "Key": wire_key(unit_campaign_metadata_key(unit_campaign_id)),
+            "ConditionExpression": "#version = :version AND #isActive = :active",
+            "ExpressionAttributeNames": {"#version": "version", "#isActive": "isActive"},
+            "ExpressionAttributeValues": {
+                ":version": wire_value(expected_version),
+                ":active": wire_value(True),
+            },
+            "ReturnValuesOnConditionCheckFailure": "ALL_OLD",
+        },
+    )
+
+
 def active_membership_check_action(*, unit_campaign_id: str, profile_id: str, expected_version: int) -> Action:
     return (
         "ConditionCheck",

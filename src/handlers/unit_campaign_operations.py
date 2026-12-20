@@ -505,6 +505,12 @@ def _stage_join_plan(
 ) -> Any:
     plan = WritePlan()
     runner.stage_marker(plan, keys, fingerprint=fingerprint, result_id=unit_campaign_id)
+    plan.add(
+        *unit_campaign_models.active_unit_campaign_check_action(
+            unit_campaign_id=unit_campaign_id,
+            expected_version=_number(unit_campaign["version"]),
+        )
+    )
     if membership is None:
         plan.add(*unit_campaign_models.put_membership_action(member))
     else:

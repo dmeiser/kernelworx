@@ -613,10 +613,16 @@ def test_the_custody_writes_touch_only_the_inventory_table(
     )
 
     inventory = _physical_table("inventory")
+    unit_campaigns = _physical_table("unit_campaigns")
     writes = {pair for pair in dynamodb_calls.calls if pair[0] in WRITE_ACTIONS}
     assert writes, "a custody mutation issued no write at all"
-    assert {table for _, table in writes} == {inventory}, (
-        f"a custody mutation wrote outside inventory: {sorted(writes)}"
+    mutations = {pair for pair in writes if pair[0] != "ConditionCheckItem"}
+    assert {table for _, table in mutations} == {inventory}, (
+        f"a custody mutation wrote outside inventory: {sorted(mutations)}"
+    )
+    condition_checks = {pair for pair in writes if pair[0] == "ConditionCheckItem"}
+    assert condition_checks == {("ConditionCheckItem", unit_campaigns)}, (
+        f"expected only active-membership ConditionCheckItem on unit_campaigns: {sorted(condition_checks)}"
     )
     assert ("TransactWriteItems", inventory) in dynamodb_calls.calls, (
         "the custody write no longer rides one conditional transaction"
