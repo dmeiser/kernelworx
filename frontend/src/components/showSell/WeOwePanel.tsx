@@ -506,8 +506,8 @@ const ClosedObligation: React.FC<{ obligation: Obligation; eventStatus: GqlShowA
     sx={{ mt: 1, display: 'block' }}
   >
     Closed — the obligation is history. {eventStatus === 'FINALIZED'
-      ? 'To correct it, first reopen the finalized event, then correct the original sale.'
-      : 'Correct it by fixing the original sale.'}
+      ? 'To correct it, first reopen the finalized event, then correct the original sale — or enter a replacement sale if that sale was voided.'
+      : 'Correct an active original sale, or enter a replacement sale if the original was voided.'}
   </Typography>
 );
 
