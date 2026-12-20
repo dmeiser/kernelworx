@@ -677,7 +677,7 @@ def _issue_stock(event: Dict[str, Any], caller_id: str) -> Dict[str, Any]:
     if replayed is not None:
         return replayed
 
-    _issued_roster_identity(unit_campaign_id, campaign_id, profile_id)
+    membership = _issued_roster_identity(unit_campaign_id, campaign_id, profile_id)
     sections = _position_sections(unit_campaign_id, product_id)
     balance = sections["balance"][0] if sections["balance"] else None
     custody = _custody_row_for_profile(sections["custody"], profile_id)
@@ -687,6 +687,13 @@ def _issue_stock(event: Dict[str, Any], caller_id: str) -> Dict[str, Any]:
 
     plan = WritePlan()
     runner.stage_marker(plan, keys, fingerprint=fingerprint, result_id=product_id)
+    plan.add(
+        *unit_campaign_models.active_membership_check_action(
+            unit_campaign_id=unit_campaign_id,
+            profile_id=profile_id,
+            expected_version=_number(membership["version"]),
+        )
+    )
     version = _stage_balance_change(
         plan,
         unit_campaign_id,

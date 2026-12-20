@@ -1675,3 +1675,54 @@ def test_two_scouts_holding_one_product_have_one_custody_row_each(world: Dict[st
         (_profile("Blake"), 3),
         (DEVON_PROFILE, 2),
     ]
+
+
+def test_concurrent_membership_removal_blocks_stock_issuance(
+    world: Dict[str, Any], inventory_table: Any, unit_campaigns_table: Any, monkeypatch: Any
+) -> None:
+    from src.utils import mutations
+    from src.utils import unit_campaign_models as ucm
+
+    _seed_balance(inventory_table, physical=10)
+    real_client = get_dynamodb_client()
+    captured_items: List[Dict[str, Any]] = []
+    removed = False
+
+    class RacingWriter:
+        def get_item(self, **kwargs: Any) -> Dict[str, Any]:
+            return real_client.get_item(**kwargs)
+
+        def update_item(self, **kwargs: Any) -> Dict[str, Any]:
+            return real_client.update_item(**kwargs)
+
+        def transact_write_items(self, **kwargs: Any) -> Dict[str, Any]:
+            nonlocal removed
+            captured_items.extend(kwargs["TransactItems"])
+            if not removed:
+                removed = True
+                unit_campaigns_table.update_item(
+                    Key=ucm.membership_key(CAMPAIGN, DEVON_PROFILE),
+                    UpdateExpression="SET #status = :removed, #version = #version + :one",
+                    ExpressionAttributeNames={"#status": "status", "#version": "version"},
+                    ExpressionAttributeValues={":removed": "REMOVED", ":one": 1},
+                )
+            return real_client.transact_write_items(**kwargs)
+
+    monkeypatch.setattr(mutations, "_get_client", lambda: RacingWriter())
+    assert_is_error(_issue(quantity=2, key="issue-race"), "CONFLICT")
+    assert removed is True
+    checks = [item["ConditionCheck"] for item in captured_items if "ConditionCheck" in item]
+    membership_key = ucm.membership_key(CAMPAIGN, DEVON_PROFILE)
+    assert any(
+        check["TableName"] == unit_campaigns_table.name
+        and check["Key"]["pk"]["S"] == membership_key["pk"]
+        and check["Key"]["sk"]["S"] == membership_key["sk"]
+        and check["ConditionExpression"] == "#version = :version AND #status = :active"
+        and check["ExpressionAttributeValues"][":active"]["S"] == "ACTIVE"
+        and check["ExpressionAttributeValues"][":version"]["N"] == "1"
+        for check in checks
+    ), f"expected active membership ConditionCheck, got {checks!r}"
+    assert _custody_rows(inventory_table) == []
+    assert _movement_rows(inventory_table) == []
+    assert _balances(inventory_table)[0]["kernelPhysicalQty"] == 10
+

@@ -739,6 +739,15 @@ data "aws_iam_policy_document" "lambda_inventory_dynamodb" {
   }
 
   statement {
+    effect = "Allow"
+    actions = [
+      "dynamodb:ConditionCheckItem",
+      "dynamodb:TransactWriteItems",
+    ]
+    resources = [var.dynamodb_table_arns["unit_campaigns"]]
+  }
+
+  statement {
     effect  = "Allow"
     actions = ["dynamodb:GetItem", "dynamodb:BatchGetItem", "dynamodb:Query"]
     resources = concat(
