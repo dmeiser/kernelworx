@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import heapq
 import re
 import uuid
 from datetime import datetime, timedelta, timezone
@@ -9,7 +10,7 @@ from typing import Any, Dict, Iterable, List, Mapping, Optional, Sequence, cast
 from .dynamodb import tables
 from .errors import AppError, ErrorCode
 from .mutations import wire_key, wire_value
-from .pagination import query_all_items
+from .pagination import _call_with_retry, query_all_items, query_all_items_iter
 from .unit_models import MAX_ID_LENGTH, normalize_required_text
 
 INVENTORY_PK_PREFIX = "UNIT_CAMPAIGN"
@@ -391,6 +392,10 @@ def balance_key(unit_campaign_id: str, product_id: str) -> Dict[str, str]:
     return {"pk": inventory_pk(unit_campaign_id), "sk": balance_sk(product_id)}
 
 
+def allocation_key(unit_campaign_id: str, product_id: str, show_and_sell_id: str) -> Dict[str, str]:
+    return {"pk": inventory_pk(unit_campaign_id), "sk": allocation_sk(product_id, show_and_sell_id)}
+
+
 def custody_key(unit_campaign_id: str, product_id: str, profile_id: str) -> Dict[str, str]:
     return {"pk": inventory_pk(unit_campaign_id), "sk": custody_sk(product_id, profile_id)}
 
@@ -736,20 +741,33 @@ def exact_product_rows(rows: Iterable[Mapping[str, Any]], product_id: str) -> Li
 
 
 def read_inventory_product_rows(unit_campaign_id: str, product_id: str) -> List[Dict[str, Any]]:
+    wanted = normalize_inventory_id(product_id, "productId")
+    prefix = product_scope_prefix(wanted)
     return exact_product_rows(
         query_all_items(
             tables.inventory,
             {
-                "KeyConditionExpression": "#pk = :pk and begins_with(#sk, :prefix)",
-                "ExpressionAttributeNames": {"#pk": "pk", "#sk": "sk"},
+                "KeyConditionExpression": "#pk = :pk and #sk BETWEEN :start and :end",
+                "FilterExpression": "#entityType IN (:balance, :allocation, :custody) and #productId = :productId",
+                "ExpressionAttributeNames": {
+                    "#pk": "pk",
+                    "#sk": "sk",
+                    "#entityType": ENTITY_TYPE_ATTRIBUTE,
+                    "#productId": PRODUCT_ID_ATTRIBUTE,
+                },
                 "ExpressionAttributeValues": {
                     ":pk": inventory_pk(unit_campaign_id),
-                    ":prefix": product_scope_prefix(product_id),
+                    ":start": f"{prefix}{BALANCE_SK_SUFFIX}",
+                    ":end": f"{prefix}{ALLOCATION_SK_MARKER}#\uffff",
+                    ":balance": BALANCE_ENTITY_TYPE,
+                    ":allocation": ALLOCATION_ENTITY_TYPE,
+                    ":custody": CUSTODY_ENTITY_TYPE,
+                    ":productId": wanted,
                 },
                 "ConsistentRead": True,
             },
         ),
-        product_id,
+        wanted,
     )
 
 
@@ -759,8 +777,17 @@ def read_campaign_inventory_rows(unit_campaign_id: str) -> List[Dict[str, Any]]:
             tables.inventory,
             {
                 "KeyConditionExpression": "#pk = :pk",
-                "ExpressionAttributeNames": {"#pk": "pk"},
-                "ExpressionAttributeValues": {":pk": inventory_pk(unit_campaign_id)},
+                "FilterExpression": "#entityType IN (:balance, :allocation, :custody)",
+                "ExpressionAttributeNames": {
+                    "#pk": "pk",
+                    "#entityType": ENTITY_TYPE_ATTRIBUTE,
+                },
+                "ExpressionAttributeValues": {
+                    ":pk": inventory_pk(unit_campaign_id),
+                    ":balance": BALANCE_ENTITY_TYPE,
+                    ":allocation": ALLOCATION_ENTITY_TYPE,
+                    ":custody": CUSTODY_ENTITY_TYPE,
+                },
                 "ConsistentRead": True,
             },
         )
@@ -773,25 +800,51 @@ def read_scout_custody(unit_campaign_id: str, product_id: str, profile_id: str) 
     return cast(Optional[Dict[str, Any]], dict(item) if isinstance(item, dict) else None)
 
 
-def _filter_rows(
-    rows: Sequence[Mapping[str, Any]], filters: Sequence[tuple[str, Optional[str]]]
-) -> List[Dict[str, Any]]:
-    kept: List[Dict[str, Any]] = [dict(row) for row in rows]
-    for attribute, value in filters:
-        if value is not None:
-            kept = [row for row in kept if row.get(attribute) == value]
-    return kept
+def _read_event_allocation(unit_campaign_id: str, product_id: str, show_and_sell_id: str) -> Optional[Dict[str, Any]]:
+    response = tables.inventory.get_item(
+        Key=allocation_key(unit_campaign_id, product_id, show_and_sell_id), ConsistentRead=True
+    )
+    item = response.get("Item")
+    return cast(Optional[Dict[str, Any]], dict(item) if isinstance(item, dict) else None)
 
 
 def campaign_custody_rows(
     unit_campaign_id: str, *, profile_id: Optional[str] = None, product_id: Optional[str] = None
 ) -> List[Dict[str, Any]]:
-    rows = [
-        row
-        for row in read_campaign_inventory_rows(unit_campaign_id)
-        if row.get(ENTITY_TYPE_ATTRIBUTE) == CUSTODY_ENTITY_TYPE
-    ]
-    return _filter_rows(rows, ((PROFILE_ID_ATTRIBUTE, profile_id), (PRODUCT_ID_ATTRIBUTE, product_id)))
+    if product_id is not None and profile_id is not None:
+        item = read_scout_custody(unit_campaign_id, product_id, profile_id)
+        if item is None or item.get(ENTITY_TYPE_ATTRIBUTE) != CUSTODY_ENTITY_TYPE:
+            return []
+        return [item]
+    names: Dict[str, str] = {"#pk": "pk", "#entityType": ENTITY_TYPE_ATTRIBUTE}
+    values: Dict[str, Any] = {":pk": inventory_pk(unit_campaign_id), ":custodyType": CUSTODY_ENTITY_TYPE}
+    filters: List[str] = ["#entityType = :custodyType"]
+    if product_id is not None:
+        wanted = normalize_inventory_id(product_id, "productId")
+        names["#sk"] = "sk"
+        names["#productId"] = PRODUCT_ID_ATTRIBUTE
+        values[":prefix"] = f"{product_scope_prefix(wanted)}{CUSTODY_SK_MARKER}#"
+        values[":productId"] = wanted
+        key_condition = "#pk = :pk and begins_with(#sk, :prefix)"
+        filters.append("#productId = :productId")
+    else:
+        key_condition = "#pk = :pk"
+    if profile_id is not None:
+        names["#profileId"] = PROFILE_ID_ATTRIBUTE
+        values[":profileId"] = profile_id
+        filters.append("#profileId = :profileId")
+    return list(
+        query_all_items(
+            tables.inventory,
+            {
+                "KeyConditionExpression": key_condition,
+                "FilterExpression": " and ".join(filters),
+                "ExpressionAttributeNames": names,
+                "ExpressionAttributeValues": values,
+                "ConsistentRead": True,
+            },
+        )
+    )
 
 
 def scout_custody_scopes(profile_id: str) -> List[Dict[str, Any]]:
@@ -835,18 +888,47 @@ def campaign_allocation_rows(
     status: Optional[str] = None,
 ) -> List[Dict[str, Any]]:
     wanted = None if status is None else normalize_allocation_status(status)
-    rows = [
-        row
-        for row in read_campaign_inventory_rows(unit_campaign_id)
-        if row.get(ENTITY_TYPE_ATTRIBUTE) == ALLOCATION_ENTITY_TYPE
-    ]
-    return _filter_rows(
-        rows,
-        (
-            (PRODUCT_ID_ATTRIBUTE, product_id),
-            (SHOW_AND_SELL_ID_ATTRIBUTE, show_and_sell_id),
-            (STATUS_ATTRIBUTE, wanted),
-        ),
+    if product_id is not None and show_and_sell_id is not None:
+        item = _read_event_allocation(unit_campaign_id, product_id, show_and_sell_id)
+        if (
+            item is None
+            or item.get(ENTITY_TYPE_ATTRIBUTE) != ALLOCATION_ENTITY_TYPE
+            or (wanted is not None and item.get(STATUS_ATTRIBUTE) != wanted)
+        ):
+            return []
+        return [item]
+    names: Dict[str, str] = {"#pk": "pk", "#entityType": ENTITY_TYPE_ATTRIBUTE}
+    values: Dict[str, Any] = {":pk": inventory_pk(unit_campaign_id), ":allocationType": ALLOCATION_ENTITY_TYPE}
+    filters: List[str] = ["#entityType = :allocationType"]
+    if product_id is not None:
+        wanted_product = normalize_inventory_id(product_id, "productId")
+        names["#sk"] = "sk"
+        names["#productId"] = PRODUCT_ID_ATTRIBUTE
+        values[":prefix"] = f"{product_scope_prefix(wanted_product)}{ALLOCATION_SK_MARKER}#"
+        values[":productId"] = wanted_product
+        key_condition = "#pk = :pk and begins_with(#sk, :prefix)"
+        filters.append("#productId = :productId")
+    else:
+        key_condition = "#pk = :pk"
+    if show_and_sell_id is not None:
+        names["#showAndSellId"] = SHOW_AND_SELL_ID_ATTRIBUTE
+        values[":showAndSellId"] = show_and_sell_id
+        filters.append("#showAndSellId = :showAndSellId")
+    if wanted is not None:
+        names["#status"] = STATUS_ATTRIBUTE
+        values[":status"] = wanted
+        filters.append("#status = :status")
+    return list(
+        query_all_items(
+            tables.inventory,
+            {
+                "KeyConditionExpression": key_condition,
+                "FilterExpression": " and ".join(filters),
+                "ExpressionAttributeNames": names,
+                "ExpressionAttributeValues": values,
+                "ConsistentRead": True,
+            },
+        )
     )
 
 
@@ -857,6 +939,43 @@ def product_inventory_sections(rows: Sequence[Mapping[str, Any]]) -> Dict[str, L
         if kind is not None:
             sections[kind].append(cast(Dict[str, Any], dict(row)))
     return sections
+
+
+def _movement_sort_key(row: Mapping[str, Any]) -> tuple[str, str]:
+    return (str(row.get(OCCURRED_AT_ATTRIBUTE, "")), str(row.get(MOVEMENT_ID_ATTRIBUTE, "")))
+
+
+def _append_movement_filter(
+    names: Dict[str, str],
+    values: Dict[str, Any],
+    filters: List[str],
+    *,
+    movement_type: Optional[str] = None,
+    show_and_sell_id: Optional[str] = None,
+    profile_id: Optional[str] = None,
+    start_at: Optional[str] = None,
+    end_at: Optional[str] = None,
+) -> None:
+    if movement_type is not None:
+        names["#movementType"] = MOVEMENT_TYPE_ATTRIBUTE
+        values[":movementType"] = movement_type
+        filters.append("#movementType = :movementType")
+    if show_and_sell_id is not None:
+        names["#showAndSellId"] = SHOW_AND_SELL_ID_ATTRIBUTE
+        values[":showAndSellId"] = show_and_sell_id
+        filters.append("#showAndSellId = :showAndSellId")
+    if profile_id is not None:
+        names["#profileId"] = PROFILE_ID_ATTRIBUTE
+        values[":profileId"] = profile_id
+        filters.append("#profileId = :profileId")
+    if start_at is not None:
+        names["#occurredAt"] = OCCURRED_AT_ATTRIBUTE
+        values[":startAt"] = start_at
+        filters.append("#occurredAt >= :startAt")
+    if end_at is not None:
+        names["#occurredAt"] = OCCURRED_AT_ATTRIBUTE
+        values[":endAt"] = end_at
+        filters.append("#occurredAt <= :endAt")
 
 
 def list_inventory_movements(
@@ -885,26 +1004,16 @@ def list_inventory_movements(
         filters.append(f"#{PRODUCT_ID_ATTRIBUTE} = :movementProductId")
     else:
         key_condition = "#pk = :pk"
-    if movement_type is not None:
-        names["#movementType"] = MOVEMENT_TYPE_ATTRIBUTE
-        values[":movementType"] = movement_type
-        filters.append("#movementType = :movementType")
-    if show_and_sell_id is not None:
-        names["#showAndSellId"] = SHOW_AND_SELL_ID_ATTRIBUTE
-        values[":showAndSellId"] = show_and_sell_id
-        filters.append("#showAndSellId = :showAndSellId")
-    if profile_id is not None:
-        names["#profileId"] = PROFILE_ID_ATTRIBUTE
-        values[":profileId"] = profile_id
-        filters.append("#profileId = :profileId")
-    if start_at is not None:
-        names["#occurredAt"] = OCCURRED_AT_ATTRIBUTE
-        values[":startAt"] = start_at
-        filters.append("#occurredAt >= :startAt")
-    if end_at is not None:
-        names["#occurredAt"] = OCCURRED_AT_ATTRIBUTE
-        values[":endAt"] = end_at
-        filters.append("#occurredAt <= :endAt")
+    _append_movement_filter(
+        names,
+        values,
+        filters,
+        movement_type=movement_type,
+        show_and_sell_id=show_and_sell_id,
+        profile_id=profile_id,
+        start_at=start_at,
+        end_at=end_at,
+    )
     query: Dict[str, Any] = {
         "KeyConditionExpression": key_condition,
         "ExpressionAttributeNames": names,
@@ -916,8 +1025,238 @@ def list_inventory_movements(
     rows = query_all_items(tables.inventory, query)
     return sorted(
         (cast(Dict[str, Any], dict(row)) for row in rows),
-        key=lambda row: (str(row.get(OCCURRED_AT_ATTRIBUTE, "")), str(row.get(MOVEMENT_ID_ATTRIBUTE, ""))),
+        key=_movement_sort_key,
     )
+
+
+def _query_product_movements_page(
+    unit_campaign_id: str,
+    product_id: str,
+    *,
+    movement_type: Optional[str],
+    show_and_sell_id: Optional[str],
+    profile_id: Optional[str],
+    start_at: Optional[str],
+    end_at: Optional[str],
+    limit: int,
+    cursor_boundary: Optional[tuple[str, str]],
+    consistent: bool,
+) -> tuple[List[Dict[str, Any]], bool]:
+    wanted = normalize_inventory_id(product_id, "productId")
+    names: Dict[str, str] = {
+        "#pk": "pk",
+        "#sk": "sk",
+        f"#{ENTITY_TYPE_ATTRIBUTE}": ENTITY_TYPE_ATTRIBUTE,
+        f"#{PRODUCT_ID_ATTRIBUTE}": PRODUCT_ID_ATTRIBUTE,
+    }
+    values: Dict[str, Any] = {
+        ":pk": inventory_pk(unit_campaign_id),
+        ":prefix": product_movement_prefix(wanted),
+        ":movementEntityType": MOVEMENT_ENTITY_TYPE,
+        ":movementProductId": wanted,
+    }
+    filters: List[str] = [
+        f"#{ENTITY_TYPE_ATTRIBUTE} = :movementEntityType",
+        f"#{PRODUCT_ID_ATTRIBUTE} = :movementProductId",
+    ]
+    _append_movement_filter(
+        names,
+        values,
+        filters,
+        movement_type=movement_type,
+        show_and_sell_id=show_and_sell_id,
+        profile_id=profile_id,
+        start_at=start_at,
+        end_at=end_at,
+    )
+    has_extra_filters = any(v is not None for v in (movement_type, show_and_sell_id, profile_id, start_at, end_at))
+    query_kwargs: Dict[str, Any] = {
+        "KeyConditionExpression": "#pk = :pk and begins_with(#sk, :prefix)",
+        "ExpressionAttributeNames": names,
+        "ExpressionAttributeValues": values,
+        "FilterExpression": " and ".join(filters),
+        "ScanIndexForward": False,
+        "Limit": max(limit + 1, 50) if has_extra_filters else limit + 1,
+    }
+    if consistent:
+        query_kwargs["ConsistentRead"] = True
+    if cursor_boundary is not None:
+        query_kwargs["ExclusiveStartKey"] = {
+            "pk": inventory_pk(unit_campaign_id),
+            "sk": movement_sk(wanted, cursor_boundary[0], cursor_boundary[1]),
+        }
+    matched: List[Dict[str, Any]] = []
+    while True:
+        response = _call_with_retry(cast(Any, tables.inventory.query), query_kwargs, "query")
+        for item in response.get("Items", []):
+            matched.append(cast(Dict[str, Any], dict(item)))
+            if len(matched) > limit:
+                return matched[:limit], True
+        last_evaluated_key = response.get("LastEvaluatedKey")
+        if last_evaluated_key is None:
+            return matched, False
+        query_kwargs["ExclusiveStartKey"] = last_evaluated_key
+
+
+def _campaign_movements_query(
+    unit_campaign_id: str,
+    *,
+    movement_type: Optional[str],
+    show_and_sell_id: Optional[str],
+    profile_id: Optional[str],
+    start_at: Optional[str],
+    end_at: Optional[str],
+    cursor_boundary: Optional[tuple[str, str]],
+    consistent: bool,
+) -> tuple[Dict[str, Any], bool]:
+    names: Dict[str, str] = {f"#{ENTITY_TYPE_ATTRIBUTE}": ENTITY_TYPE_ATTRIBUTE}
+    values: Dict[str, Any] = {":movementEntityType": MOVEMENT_ENTITY_TYPE}
+    filters: List[str] = [f"#{ENTITY_TYPE_ATTRIBUTE} = :movementEntityType"]
+    query: Dict[str, Any]
+    ordered_by_occurred_at = False
+    if not consistent and profile_id is not None:
+        names["#profileId"] = PROFILE_ID_ATTRIBUTE
+        names["#unitCampaignId"] = UNIT_CAMPAIGN_ID_ATTRIBUTE
+        values[":profileId"] = profile_id
+        values[":unitCampaignId"] = unit_campaign_id
+        _append_movement_filter(
+            names,
+            values,
+            filters,
+            movement_type=movement_type,
+            show_and_sell_id=show_and_sell_id,
+            start_at=start_at,
+            end_at=end_at,
+        )
+        query = {
+            "IndexName": "profileId-unitCampaignId-index",
+            "KeyConditionExpression": "#profileId = :profileId and #unitCampaignId = :unitCampaignId",
+        }
+    elif not consistent and show_and_sell_id is not None:
+        names["#showAndSellId"] = SHOW_AND_SELL_ID_ATTRIBUTE
+        names["#unitCampaignId"] = UNIT_CAMPAIGN_ID_ATTRIBUTE
+        values[":showAndSellId"] = show_and_sell_id
+        values[":unitCampaignId"] = unit_campaign_id
+        filters.append("#unitCampaignId = :unitCampaignId")
+        _append_movement_filter(
+            names,
+            values,
+            filters,
+            movement_type=movement_type,
+            profile_id=profile_id,
+            start_at=start_at,
+            end_at=end_at,
+        )
+        query = {
+            "IndexName": "showAndSellId-index",
+            "KeyConditionExpression": "#showAndSellId = :showAndSellId",
+        }
+    elif not consistent and movement_type is not None:
+        names["#movementType"] = MOVEMENT_TYPE_ATTRIBUTE
+        names["#unitCampaignId"] = UNIT_CAMPAIGN_ID_ATTRIBUTE
+        values[":movementType"] = movement_type
+        values[":unitCampaignId"] = unit_campaign_id
+        filters.append("#unitCampaignId = :unitCampaignId")
+        effective_end = end_at
+        if cursor_boundary is not None and (effective_end is None or cursor_boundary[0] < effective_end):
+            effective_end = cursor_boundary[0]
+        key_condition = "#movementType = :movementType"
+        if start_at is not None and effective_end is not None:
+            names["#occurredAt"] = OCCURRED_AT_ATTRIBUTE
+            values[":startAt"] = start_at
+            values[":endAt"] = effective_end
+            key_condition += " and #occurredAt BETWEEN :startAt and :endAt"
+        elif start_at is not None:
+            names["#occurredAt"] = OCCURRED_AT_ATTRIBUTE
+            values[":startAt"] = start_at
+            key_condition += " and #occurredAt >= :startAt"
+        elif effective_end is not None:
+            names["#occurredAt"] = OCCURRED_AT_ATTRIBUTE
+            values[":endAt"] = effective_end
+            key_condition += " and #occurredAt <= :endAt"
+        _append_movement_filter(names, values, filters, show_and_sell_id=show_and_sell_id, profile_id=profile_id)
+        query = {
+            "IndexName": "movementType-occurredAt-index",
+            "KeyConditionExpression": key_condition,
+            "ScanIndexForward": False,
+        }
+        ordered_by_occurred_at = True
+    else:
+        names["#pk"] = "pk"
+        values[":pk"] = inventory_pk(unit_campaign_id)
+        _append_movement_filter(
+            names,
+            values,
+            filters,
+            movement_type=movement_type,
+            show_and_sell_id=show_and_sell_id,
+            profile_id=profile_id,
+            start_at=start_at,
+            end_at=end_at,
+        )
+        query = {"KeyConditionExpression": "#pk = :pk"}
+        if consistent:
+            query["ConsistentRead"] = True
+    query["ExpressionAttributeNames"] = names
+    query["ExpressionAttributeValues"] = values
+    query["FilterExpression"] = " and ".join(filters)
+    return query, ordered_by_occurred_at
+
+
+def list_inventory_movements_page(
+    unit_campaign_id: str,
+    *,
+    product_id: Optional[str] = None,
+    movement_type: Optional[str] = None,
+    show_and_sell_id: Optional[str] = None,
+    profile_id: Optional[str] = None,
+    start_at: Optional[str] = None,
+    end_at: Optional[str] = None,
+    limit: int,
+    cursor_boundary: Optional[tuple[str, str]] = None,
+    consistent: bool = False,
+) -> tuple[List[Dict[str, Any]], bool]:
+    if product_id is not None:
+        return _query_product_movements_page(
+            unit_campaign_id,
+            product_id,
+            movement_type=movement_type,
+            show_and_sell_id=show_and_sell_id,
+            profile_id=profile_id,
+            start_at=start_at,
+            end_at=end_at,
+            limit=limit,
+            cursor_boundary=cursor_boundary,
+            consistent=consistent,
+        )
+    query, ordered_by_occurred_at = _campaign_movements_query(
+        unit_campaign_id,
+        movement_type=movement_type,
+        show_and_sell_id=show_and_sell_id,
+        profile_id=profile_id,
+        start_at=start_at,
+        end_at=end_at,
+        cursor_boundary=cursor_boundary,
+        consistent=consistent,
+    )
+    keep = limit + 1
+    heap: List[tuple[tuple[str, str], int, Dict[str, Any]]] = []
+    counter = 0
+    for row in query_all_items_iter(tables.inventory, query):
+        key = _movement_sort_key(row)
+        if cursor_boundary is not None and key >= cursor_boundary:
+            continue
+        if ordered_by_occurred_at and len(heap) >= keep and key[0] < heap[0][0][0]:
+            break
+        entry = (key, counter, cast(Dict[str, Any], dict(row)))
+        counter += 1
+        if len(heap) < keep:
+            heapq.heappush(heap, entry)
+        elif key > heap[0][0]:
+            heapq.heapreplace(heap, entry)
+    has_more = len(heap) > limit
+    ordered = [entry[2] for entry in sorted(heap, key=lambda item: item[0], reverse=True)]
+    return ordered[:limit], has_more
 
 
 def inventory_position_rows(unit_campaign_id: str, product_id: str) -> Dict[str, List[Dict[str, Any]]]:
