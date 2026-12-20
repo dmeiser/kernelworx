@@ -200,7 +200,7 @@ def _unit_campaign_opportunities(event: Dict[str, Any], caller_id: str) -> Dict[
 
     eligible = _eligible_scout_ids(caller_id, unit_campaign_id)
     if not eligible:
-        raise AppError(ErrorCode.NOT_FOUND, "Show & Sell not found")
+        raise AppError(ErrorCode.NOT_FOUND, "Unit Campaign not found")
 
     active_ids, former_ids = _roster_membership_split(eligible)
     unit = unit_models.load_unit_or_not_found(str(campaign["unitId"]))

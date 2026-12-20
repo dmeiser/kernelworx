@@ -30,6 +30,7 @@ if TYPE_CHECKING:  # pragma: no cover
         _replay,
         _require_catalog_products,
         _require_input,
+        _require_unit_admin_or_not_found,
         _resource_id,
         _update_fingerprint,
         allocation_models,
@@ -80,6 +81,7 @@ else:  # pragma: no cover
             _replay,
             _require_catalog_products,
             _require_input,
+            _require_unit_admin_or_not_found,
             _resource_id,
             _update_fingerprint,
             allocation_models,
@@ -129,6 +131,7 @@ else:  # pragma: no cover
             _replay,
             _require_catalog_products,
             _require_input,
+            _require_unit_admin_or_not_found,
             _resource_id,
             _update_fingerprint,
             allocation_models,
@@ -251,7 +254,9 @@ _ALLOCATION_FILTER_ORDER: tuple[str, ...] = ("productId", "showAndSellId", "stat
 
 def _event_admin_guard(event: Dict[str, Any], caller_id: str, name: str = SHOW_AND_SELL_ID_ARGUMENT) -> Dict[str, Any]:
     stored: Dict[str, Any] = dict(show_and_sell_models.load_show_and_sell_or_not_found(_query_argument(event, name)))
-    unit_auth.require_unit_admin(caller_id, str(stored[show_and_sell_models.UNIT_ID_ATTRIBUTE]))
+    _require_unit_admin_or_not_found(
+        caller_id, str(stored[show_and_sell_models.UNIT_ID_ATTRIBUTE]), "Show & Sell not found"
+    )
     return stored
 
 
