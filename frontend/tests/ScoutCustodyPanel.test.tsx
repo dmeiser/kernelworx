@@ -294,6 +294,15 @@ describe('ScoutCustodyPanel', () => {
     expect(await screen.findByText(/Return Avery Scout's stock/)).toBeInTheDocument();
   });
 
+  it('describes the issue quantity field in product units rather than the Kernel role', async () => {
+    const user = userEvent.setup();
+    renderPanel(reads({ balances: [], total: 0 }));
+
+    await openIssue(user);
+    expect(screen.getByTestId('custody-quantity')).toHaveTextContent('Whole units only.');
+    expect(screen.getByTestId('custody-quantity')).not.toHaveTextContent(/whole kernels/i);
+  });
+
   it('issue-4: issues four Caramel to an eligible Scout and shows the custody the write created', async () => {
     const user = userEvent.setup();
     renderPanel([

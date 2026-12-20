@@ -248,6 +248,15 @@ describe('InventoryPanel', () => {
     expect(screen.getByTestId('stock-only-note')).toBeInTheDocument();
   });
 
+  it('describes the stock quantity field in product units rather than the Kernel role', async () => {
+    const user = userEvent.setup();
+    renderPanel([catalogQuery, positionsQuery([caramel()]), movementsQuery([])]);
+
+    await openAction('record-receipt', user);
+    expect(screen.getByTestId('stock-quantity')).toHaveTextContent('Whole units only.');
+    expect(screen.getByTestId('stock-quantity')).not.toHaveTextContent(/whole kernels/i);
+  });
+
   it('records a receipt and shows the balance that write moved', async () => {
     const user = userEvent.setup();
     renderPanel([

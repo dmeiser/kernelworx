@@ -621,7 +621,7 @@ const IssueDialog: React.FC<{
           value={state.quantity}
           onChange={(event) => setState({ ...state, quantity: event.target.value, fieldError: null })}
           inputMode="numeric"
-          helperText="Whole Kernels only."
+          helperText="Whole units only."
           data-testid="custody-quantity"
         />
       </Stack>
