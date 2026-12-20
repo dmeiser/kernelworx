@@ -2136,3 +2136,41 @@ describe('§4.5.1: the desk and the board on a 390-pixel viewport', () => {
     });
   });
 });
+
+describe('the save help tooltips', () => {
+  // The help is guidance for the person at the table, not a description of the
+  // write protocol: it says a retry is safe and that someone else's edit is
+  // never overwritten, without naming keys, versions, or revisions.
+  const jargon = /idempotency|idempotent|version|revision|\bkey\b|\bwrite\b|\bbody\b|CONFLICT/i;
+
+  it('explains safe retry and concurrent-edit handling on sale entry in plain language', async () => {
+    const user = userEvent.setup();
+    renderDesk();
+    await screen.findByTestId('sale-entry-form');
+
+    await user.hover(screen.getByTestId('sale-entry-help'));
+    const tooltip = await screen.findByRole('tooltip');
+    expect(tooltip).toHaveTextContent(/retry safely/i);
+    expect(tooltip).toHaveTextContent(/without recording the sale twice/i);
+    expect(tooltip).toHaveTextContent(/someone else changed this event/i);
+    expect(tooltip).toHaveTextContent(/review them before trying again/i);
+    expect(tooltip.textContent ?? '').not.toMatch(jargon);
+  });
+
+  it('explains safe retry and concurrent-edit handling on correction in plain language', async () => {
+    const user = userEvent.setup();
+    renderDesk({ sales: [saleFixture()] });
+    await screen.findByTestId('sale-row-SALE#1');
+
+    await user.click(screen.getByTestId('correct-sale-SALE#1'));
+    await screen.findByTestId('sale-correction-form');
+    await user.hover(screen.getByTestId('sale-correction-help'));
+
+    const tooltip = await screen.findByRole('tooltip');
+    expect(tooltip).toHaveTextContent(/retry safely/i);
+    expect(tooltip).toHaveTextContent(/without recording the correction twice/i);
+    expect(tooltip).toHaveTextContent(/someone else changed this event or sale/i);
+    expect(tooltip).toHaveTextContent(/review them before trying again/i);
+    expect(tooltip.textContent ?? '').not.toMatch(jargon);
+  });
+});
