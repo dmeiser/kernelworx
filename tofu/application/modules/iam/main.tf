@@ -95,6 +95,7 @@ data "aws_iam_policy_document" "lambda_dynamodb" {
   }
 }
 
+# KICS flags scoped s3:GetObject as data exfiltration; required for report downloads (ADR-0003).
 # kics-scan disable-line
 data "aws_iam_policy_document" "lambda_s3" {
   statement {
@@ -869,6 +870,7 @@ resource "aws_iam_role_policy" "lambda_participant_data_dynamodb" {
 }
 
 data "aws_iam_policy_document" "lambda_public_orders_s3" {
+  # KICS flags scoped s3:GetObject as data exfiltration; required for buyer pre-signed QR GETs (ADR-0003).
   # kics-scan disable-line
   statement {
     effect = "Allow"

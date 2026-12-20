@@ -253,6 +253,7 @@ def test_ops_topic_allows_cloudwatch_alarms_to_publish() -> None:
         actions = statement.get("actions") or []
         if isinstance(actions, str):
             actions = [actions]
+        # Exact equality avoids CodeQL py/incomplete-url-substring-sanitization.
         return any(identifier == "cloudwatch.amazonaws.com" for identifier in identifiers) and any(
             action == "SNS:Publish" for action in actions
         )

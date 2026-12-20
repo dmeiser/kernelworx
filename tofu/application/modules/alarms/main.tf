@@ -1,4 +1,4 @@
-
+# Workaround for KICS v2.1.20: without a comment on line 1, it emits 14 false-positive CIS CloudWatch alarm findings here.
 locals {
   name = "${var.name_prefix}-alarms-${var.environment}"
 

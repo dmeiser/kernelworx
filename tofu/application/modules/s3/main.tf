@@ -41,6 +41,7 @@ locals {
   bucket_suffix = "-${var.region_abbrev}-${var.environment}"
 }
 
+# S3 access logging disabled to minimize storage costs.
 # kics-scan ignore-line
 resource "aws_s3_bucket" "static" {
   bucket        = "${var.name_prefix}-static${local.bucket_suffix}"
@@ -78,6 +79,7 @@ resource "aws_s3_bucket_public_access_block" "static" {
   restrict_public_buckets = true
 }
 
+# S3 access logging disabled to minimize storage costs.
 # kics-scan ignore-line
 resource "aws_s3_bucket" "exports" {
   bucket        = "${var.name_prefix}-exports${local.bucket_suffix}"

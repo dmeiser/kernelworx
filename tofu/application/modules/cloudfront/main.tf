@@ -138,6 +138,7 @@ resource "aws_s3_bucket_policy" "static" {
   })
 }
 
+# CloudFront access logging disabled to minimize AWS costs (ADR-0004).
 # kics-scan ignore-line
 resource "aws_cloudfront_distribution" "site" {
   enabled             = true

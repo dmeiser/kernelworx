@@ -282,6 +282,8 @@ def write_managed(
             die(f"template not found: {template}")
         log(f"📝 Creating {path} from template {template}")
         existing = template.read_text().splitlines()
+    # Intentional .env write for integration runner/Vite consumers.
+    # codeql[py/clear-text-storage-sensitive-data]  # noqa: ERA001
     path.write_text("\n".join(render_managed(existing, values, absent_comment_keys)) + "\n")
 
 

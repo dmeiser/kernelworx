@@ -34,7 +34,7 @@ Before adding a comment, check whether renaming or restructuring eliminates the 
 Preserve machine-read directives and tool markers:
 
 - Shebangs (`#!`) and file encoding headers
-- Python: `pragma: no cover`, `pragma: no branch`, `noqa`, `type: ignore`, `fmt: off/on`, `ruff:`, `mypy:`, `pylint:`, `isort:`
+- Python: `pragma: no cover`, `pragma: no branch`, `noqa`, `type: ignore`, `fmt: off/on`, `ruff:`, `mypy:`, `pylint:`, `isort:`, `codeql[...]`
 - JS/TS/JSX/TSX: `eslint-disable*`, `eslint-enable*`, `@ts-expect-error`, `@ts-ignore`, `@ts-nocheck`, `/// <reference`, `v8 ignore`, `c8 ignore`, `istanbul ignore`, `@vite-ignore`, `prettier-ignore`, `cspell:`
 - OpenTofu/HCL: `kics-scan`, `tflint-ignore`
 - Shell: `shellcheck`
