@@ -250,13 +250,15 @@ def _pairs_for(operation: str, params: Dict[str, Any]) -> List[Tuple[str, str]]:
     return pairs
 
 
-def assert_within_role_scope(recorder: DynamoDbCallRecorder) -> None:
+def assert_within_role_scope(recorder: DynamoDbCallRecorder | List[Tuple[str, str]]) -> None:
     """Assert every domain's recorded calls stay inside that domain's shipped policy."""
-    assert recorder.calls, "expected the handler to issue DynamoDB calls"
-    assert len(FIELD_TO_POLICY) == 80
-    for policy_name, calls in recorder.calls_by_policy.items():
+    calls = getattr(recorder, "calls", recorder)
+    assert calls, "expected the handler to issue DynamoDB calls"
+    assert len(FIELD_TO_POLICY) == 81
+    by_policy = recorder.calls_by_policy if isinstance(recorder, DynamoDbCallRecorder) else {_ACTIVE_POLICY: calls}
+    for policy_name, policy_calls in by_policy.items():
         grants = role_grants(policy_name)
-        outside = sorted({(action, table) for action, table in calls if action not in grants.get(table, set())})
+        outside = sorted({(action, table) for action, table in policy_calls if action not in grants.get(table, set())})
         refused = ", ".join(f"dynamodb:{action} on {table}" for action, table in outside)
         assert not outside, (
             f"the {policy_name} role grants none of these: {refused}. A DynamoDB write the role does not "
@@ -1214,5 +1216,66 @@ def test_moving_a_staffed_slot_deletes_the_old_commitment_within_the_role(
         "DeleteItem",
         _physical_table("unit_campaigns"),
     ) in {(action, table) for action, table in dynamodb_calls.calls if action == "DeleteItem"}
+    assert_within_role_scope(dynamodb_calls)
+    assert_only_the_join_link_writes_a_legacy_table(dynamodb_calls.calls)
+
+
+def test_deleting_an_unused_slot_stays_inside_the_shipped_role(
+    seeded: Dict[str, Any],
+    show_and_sells_table: Any,
+    dynamodb_calls: DynamoDbCallRecorder,
+) -> None:
+    """§3.3.3: deleting an unused slot stages a conditional ``Delete`` on ``show_and_sells``.
+
+    The unused-slot delete carries no inventory or commitment write, so only the
+    Show & Sell role's ``DeleteItem`` grant on ``show_and_sells`` authorizes it.
+    """
+    now = datetime.now(timezone.utc)
+    start = (now + timedelta(hours=24)).isoformat()
+    end = (now + timedelta(hours=26)).isoformat()
+    event_id = "SSE#role-scope-unused-slot"
+    event_row = ssm.build_show_and_sell_item(
+        show_and_sell_id=event_id,
+        unit_id=PACK_3149,
+        unit_campaign_id=PACK_3149_FALL,
+        location_name="Aurora armory lot",
+        start_at=start,
+        end_at=end,
+        created_by_account_id=account_id("Avery"),
+        now_iso=now.isoformat(),
+    )
+    show_and_sells_table.put_item(Item=event_row)
+    show_and_sells_table.put_item(
+        Item=ssm.build_show_and_sell_slot_item(
+            event=event_row,
+            slot_id="slot-unused",
+            start_at=start,
+            end_at=end,
+            capacity=4,
+            active_signup_count=0,
+            version=1,
+            label="Unused slot",
+            now_iso=now.isoformat(),
+        )
+    )
+
+    dynamodb_calls.attach()
+    deleted = _ok(
+        _call(
+            "deleteShowAndSellSlot",
+            "Avery",
+            mutation={
+                "showAndSellId": event_id,
+                "slotId": "slot-unused",
+                "version": {"expectedVersion": 1},
+                **_idem("delete-unused-slot-role-scope"),
+            },
+        )
+    )
+    assert deleted is not None
+    assert show_and_sells_table.get_item(Key=ssm.slot_key(event_id, "slot-unused")).get("Item") is None
+    assert ("DeleteItem", _physical_table("show_and_sells")) in {
+        (action, table) for action, table in dynamodb_calls.calls if action == "DeleteItem"
+    }
     assert_within_role_scope(dynamodb_calls)
     assert_only_the_join_link_writes_a_legacy_table(dynamodb_calls.calls)

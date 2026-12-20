@@ -1153,6 +1153,26 @@ resource "aws_iam_role_policy_attachment" "lambda_show_and_sell_basic" {
 }
 
 data "aws_iam_policy_document" "lambda_show_and_sell_dynamodb" {
+  # DeleteItem on show_and_sells is for one row only: §3.3.3 lets an unused
+  # slot row be deleted, conditioned on zero active signups.
+  statement {
+    effect = "Allow"
+    actions = [
+      "dynamodb:GetItem",
+      "dynamodb:BatchGetItem",
+      "dynamodb:Query",
+      "dynamodb:PutItem",
+      "dynamodb:UpdateItem",
+      "dynamodb:DeleteItem",
+      "dynamodb:ConditionCheckItem",
+      "dynamodb:TransactWriteItems",
+    ]
+    resources = [
+      var.dynamodb_table_arns["show_and_sells"],
+      "${var.dynamodb_table_arns["show_and_sells"]}/index/*",
+    ]
+  }
+
   statement {
     effect = "Allow"
     actions = [
@@ -1165,8 +1185,6 @@ data "aws_iam_policy_document" "lambda_show_and_sell_dynamodb" {
       "dynamodb:TransactWriteItems",
     ]
     resources = [
-      var.dynamodb_table_arns["show_and_sells"],
-      "${var.dynamodb_table_arns["show_and_sells"]}/index/*",
       var.dynamodb_table_arns["inventory"],
       "${var.dynamodb_table_arns["inventory"]}/index/*",
     ]
