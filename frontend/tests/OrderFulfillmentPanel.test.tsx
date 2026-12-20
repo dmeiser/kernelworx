@@ -532,6 +532,17 @@ describe('OrderFulfillmentPanel', () => {
     expect(screen.queryAllByTestId(/^sale-line-/)).toHaveLength(0);
   });
 
+  it('describes the fulfillment limit in product units rather than the Kernel role', async () => {
+    const user = userEvent.setup();
+    renderPanel([CATALOG_QUERY, ROSTER_QUERY, ordersQuery([orderFixture()])]);
+
+    await openOrders(user);
+    await openFulfill(user);
+    // 3 ordered, 1 already fulfilled: 2 units remain, and the copy says units, not Kernels.
+    expect(screen.getByTestId('fulfill-quantity')).toHaveTextContent('At most 2 units.');
+    expect(screen.getByTestId('fulfill-quantity')).not.toHaveTextContent(/whole kernels/i);
+  });
+
   it('fulfilling a line names that line and carries the fulfillment version this screen read', async () => {
     const user = userEvent.setup();
     renderPanel([

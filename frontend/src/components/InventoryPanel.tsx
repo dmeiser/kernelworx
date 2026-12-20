@@ -499,7 +499,7 @@ const StockActionFields: React.FC<{
       onChange={(event) => onChange({ ...state, quantity: event.target.value, fieldError: null })}
       disabled={submitting}
       inputMode={wordings.signed ? 'text' : 'numeric'}
-      helperText="Whole Kernels only."
+      helperText="Whole units only."
       data-testid="stock-quantity"
     />
     {wordings.reasonRequired || state.action === 'on-order' ? (

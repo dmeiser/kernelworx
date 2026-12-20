@@ -814,7 +814,7 @@ const FulfillDialog: React.FC<{
           value={state.quantity}
           onChange={(event) => setState({ ...state, quantity: event.target.value, fieldError: null })}
           inputMode="numeric"
-          helperText={`At most ${owed} whole Kernels.`}
+          helperText={`At most ${owed} units.`}
           data-testid="fulfill-quantity"
         />
         <TextField
