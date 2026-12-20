@@ -7,7 +7,9 @@ from typing import Any, Dict, List, Optional
 
 import boto3
 import pytest
+from botocore.exceptions import ClientError
 
+from src.handlers import unit_operations
 from src.handlers.unit_operations import (
     CREATE_INVITE_FIELD,
     INVITE_FAILURES_PER_HOUR,
@@ -950,3 +952,172 @@ def test_default_page_limit_is_fifty(units_table: Any) -> None:
     seen = [item["unitId"] for item in page["items"]] + [item["unitId"] for item in rest["items"]]
     assert sorted(seen) == sorted(seeded)
     assert rest["pageInfo"]["endCursor"] is None
+
+
+def _slot_rows(units_table: Any, unit_id: str) -> List[Dict[str, Any]]:
+    return [
+        row
+        for row in _rows(units_table)
+        if row["pk"] == f"UNIT#{unit_id}" and str(row["sk"]).startswith("INVITE-SLOT#")
+    ]
+
+
+def test_redeem_and_revoke_release_invite_slots_for_new_invites(units_table: Any) -> None:
+    _seed_unit(units_table, PACK_ID, admins=[AVERY])
+    created = [_invite_call(CREATE_INVITE_FIELD, AVERY, key=f"fill-{index}") for index in range(MAX_ACTIVE_UNIT_INVITES)]
+    assert len(_slot_rows(units_table, PACK_ID)) == MAX_ACTIVE_UNIT_INVITES
+    assert_is_error(_invite_call(CREATE_INVITE_FIELD, AVERY, key="full-1"), ErrorCode.CONFLICT)
+
+    redeemed_code = str(created[0]["inviteCode"])
+    _redeem(CASEY, redeemed_code, "redeem-slot-0")
+    assert len(_slot_rows(units_table, PACK_ID)) == MAX_ACTIVE_UNIT_INVITES - 1
+    assert _invite_call(CREATE_INVITE_FIELD, AVERY, key="after-redeem")["inviteCode"]
+    assert len(_slot_rows(units_table, PACK_ID)) == MAX_ACTIVE_UNIT_INVITES
+
+    revoked_code = str(created[1]["inviteCode"])
+    assert _invite_call(REVOKE_INVITE_FIELD, AVERY, inviteCode=revoked_code, key="revoke-slot-1") is True
+    assert len(_slot_rows(units_table, PACK_ID)) == MAX_ACTIVE_UNIT_INVITES - 1
+    assert _invite_call(CREATE_INVITE_FIELD, AVERY, key="after-revoke")["inviteCode"]
+    assert len(_slot_rows(units_table, PACK_ID)) == MAX_ACTIVE_UNIT_INVITES
+
+
+def test_expired_slot_is_reclaimed_without_manual_cleanup(units_table: Any) -> None:
+    _seed_unit(units_table, PACK_ID, admins=[AVERY])
+    created = [_invite_call(CREATE_INVITE_FIELD, AVERY, key=f"exp-{index}") for index in range(MAX_ACTIVE_UNIT_INVITES)]
+    expired_at = datetime.now(timezone.utc) - timedelta(days=1)
+    units_table.update_item(
+        Key=unit_models.invite_slot_key(PACK_ID, 0),
+        UpdateExpression="SET #expiresAt = :expiresAt, #expiresAtEpoch = :expiresAtEpoch",
+        ExpressionAttributeNames={"#expiresAt": "expiresAt", "#expiresAtEpoch": "expiresAtEpoch"},
+        ExpressionAttributeValues={
+            ":expiresAt": expired_at.isoformat(),
+            ":expiresAtEpoch": int(expired_at.timestamp()),
+        },
+    )
+
+    reclaimed = _invite_call(CREATE_INVITE_FIELD, AVERY, key="reclaim-slot-0")
+    assert reclaimed["inviteCode"] != created[0]["inviteCode"]
+    slot_0 = units_table.get_item(Key=unit_models.invite_slot_key(PACK_ID, 0))["Item"]
+    assert slot_0["inviteCode"] == reclaimed["inviteCode"]
+
+
+def test_concurrent_invite_creation_stops_at_twenty_and_refuses_overflow(
+    units_table: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _seed_unit(units_table, PACK_ID, admins=[AVERY])
+    for index in range(MAX_ACTIVE_UNIT_INVITES - 1):
+        _invite_call(CREATE_INVITE_FIELD, AVERY, key=f"seed-{index}")
+
+    real_list_slots = unit_models.list_invite_slots
+    stale_snapshot = real_list_slots(PACK_ID)
+    reads = 0
+
+    def racing_list_slots(unit_id: str) -> List[Dict[str, Any]]:
+        nonlocal reads
+        reads += 1
+        if reads == 1:
+            return stale_snapshot
+        return real_list_slots(unit_id)
+
+    real_execute = unit_operations.IdempotentMutationRunner.execute
+    injected = False
+
+    def racing_execute(self: Any, *args: Any, **kwargs: Any) -> Any:
+        nonlocal injected
+        if not injected:
+            injected = True
+            # Simulate a concurrent writer committing slot 19 before our transaction runs.
+            _invite_call(CREATE_INVITE_FIELD, AVERY, key="winner-20")
+        return real_execute(self, *args, **kwargs)
+
+    monkeypatch.setattr(unit_models, "list_invite_slots", racing_list_slots)
+    monkeypatch.setattr(unit_operations.IdempotentMutationRunner, "execute", racing_execute)
+
+    error = assert_is_error(_invite_call(CREATE_INVITE_FIELD, AVERY, key="loser-21"), ErrorCode.CONFLICT)
+    assert str(MAX_ACTIVE_UNIT_INVITES) in error["message"]
+    assert len(_invite_pks(units_table)) == MAX_ACTIVE_UNIT_INVITES
+    assert len(_slot_rows(units_table, PACK_ID)) == MAX_ACTIVE_UNIT_INVITES
+
+
+def test_slot_contention_retries_and_acquires_next_free_slot(
+    units_table: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _seed_unit(units_table, PACK_ID, admins=[AVERY])
+    real_execute = unit_operations.IdempotentMutationRunner.execute
+    contended = False
+
+    def contend_once(self: Any, *args: Any, **kwargs: Any) -> Any:
+        nonlocal contended
+        if not contended:
+            contended = True
+            cause = ClientError(
+                {
+                    "Error": {"Code": "TransactionCanceledException", "Message": "slot raced"},
+                    "CancellationReasons": [
+                        {"Code": "None"},
+                        {"Code": "None"},
+                        {"Code": "ConditionalCheckFailed"},
+                        {"Code": "None"},
+                    ],
+                },
+                "TransactWriteItems",
+            )
+            raise unit_operations.AppError(ErrorCode.CONFLICT, "conflict") from cause
+        return real_execute(self, *args, **kwargs)
+
+    monkeypatch.setattr(unit_operations.IdempotentMutationRunner, "execute", contend_once)
+    created = _invite_call(CREATE_INVITE_FIELD, AVERY, key="retry-slot")
+    assert created["inviteCode"]
+    assert contended is True
+    assert len(_invite_pks(units_table)) == 1
+
+
+def test_slot_contention_exhausted_returns_invite_limit_error(
+    units_table: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _seed_unit(units_table, PACK_ID, admins=[AVERY])
+
+    def always_contend(self: Any, *args: Any, **kwargs: Any) -> Any:
+        cause = ClientError(
+            {
+                "Error": {"Code": "TransactionCanceledException", "Message": "slot raced"},
+                "CancellationReasons": [
+                    {"Code": "None"},
+                    {"Code": "None"},
+                    {"Code": "ConditionalCheckFailed"},
+                    {"Code": "None"},
+                ],
+            },
+            "TransactWriteItems",
+        )
+        raise unit_operations.AppError(ErrorCode.CONFLICT, "conflict") from cause
+
+    monkeypatch.setattr(unit_operations.IdempotentMutationRunner, "execute", always_contend)
+    error = assert_is_error(_invite_call(CREATE_INVITE_FIELD, AVERY, key="exhaust-slot"), ErrorCode.CONFLICT)
+    assert str(MAX_ACTIVE_UNIT_INVITES) in error["message"]
+    assert _invite_pks(units_table) == []
+
+
+def test_non_slot_conflict_during_invite_creation_is_not_swallowed(
+    units_table: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _seed_unit(units_table, PACK_ID, admins=[AVERY])
+
+    def non_slot_conflict(self: Any, *args: Any, **kwargs: Any) -> Any:
+        cause = ClientError(
+            {
+                "Error": {"Code": "TransactionCanceledException", "Message": "marker raced"},
+                "CancellationReasons": [
+                    {"Code": "ConditionalCheckFailed"},
+                    {"Code": "None"},
+                    {"Code": "None"},
+                    {"Code": "None"},
+                ],
+            },
+            "TransactWriteItems",
+        )
+        raise unit_operations.AppError(ErrorCode.CONFLICT, "marker conflict") from cause
+
+    monkeypatch.setattr(unit_operations.IdempotentMutationRunner, "execute", non_slot_conflict)
+    error = assert_is_error(_invite_call(CREATE_INVITE_FIELD, AVERY, key="non-slot-conflict"), ErrorCode.CONFLICT)
+    assert error["message"] == "marker conflict"

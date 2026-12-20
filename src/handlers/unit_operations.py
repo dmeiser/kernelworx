@@ -459,6 +459,7 @@ def invite_payload(invite: Mapping[str, Any]) -> Dict[str, Any]:
 
 
 _ADMIN_GRANT_CHECK_ACTION_INDEX = 1
+_INVITE_SLOT_ACTION_INDEX = 2
 
 
 def _admin_grant_check(unit_id: str, account_id: str) -> Dict[str, Any]:
@@ -469,6 +470,38 @@ def _admin_grant_check(unit_id: str, account_id: str) -> Dict[str, Any]:
         "ExpressionAttributeNames": {"#pk": "pk", "#sk": "sk"},
         "ReturnValuesOnConditionCheckFailure": "ALL_OLD",
     }
+
+
+def _invite_limit_error() -> "AppErrorType":
+    return cast(
+        "AppErrorType",
+        AppError(
+            ErrorCode.CONFLICT,
+            f"This Unit already has {MAX_ACTIVE_UNIT_INVITES} active invites. Revoke one before creating another.",
+            details={"subcode": "INVITE_LIMIT_REACHED", "activeInvites": MAX_ACTIVE_UNIT_INVITES},
+        ),
+    )
+
+
+def _find_free_invite_slot(unit_id: str, now_epoch: int) -> Optional[int]:
+    occupied = {str(slot["sk"]): slot for slot in unit_models.list_invite_slots(unit_id)}
+    for slot_index in range(MAX_ACTIVE_UNIT_INVITES):
+        existing = occupied.get(unit_models.invite_slot_sk(slot_index))
+        if existing is None or int(existing["expiresAtEpoch"]) <= now_epoch:
+            return slot_index
+    return None
+
+
+def _put_invite_slot_action(slot_item: Mapping[str, Any], *, now_epoch: int) -> Dict[str, Any]:
+    action = _put_action(slot_item)
+    action["ConditionExpression"] = "attribute_not_exists(#pk) OR #expiresAtEpoch <= :nowEpoch"
+    action["ExpressionAttributeNames"] = {"#pk": "pk", "#expiresAtEpoch": "expiresAtEpoch"}
+    action["ExpressionAttributeValues"] = {":nowEpoch": {"N": str(now_epoch)}}
+    return action
+
+
+def _slot_condition_rejected(exc: "AppErrorType") -> bool:
+    return _condition_check_rejected(exc, _INVITE_SLOT_ACTION_INDEX)
 
 
 def _create_invite(event: Dict[str, Any], caller_id: str) -> Dict[str, Any]:
@@ -485,42 +518,53 @@ def _create_invite(event: Dict[str, Any], caller_id: str) -> Dict[str, Any]:
     if replayed is not None:
         return replayed
 
-    active = unit_models.list_active_invites(unit_id)
-    if len(active) >= MAX_ACTIVE_UNIT_INVITES:
-        raise AppError(
-            ErrorCode.CONFLICT,
-            f"This Unit already has {MAX_ACTIVE_UNIT_INVITES} active invites. Revoke one before creating another.",
-            details={"subcode": "INVITE_LIMIT_REACHED", "activeInvites": len(active)},
-        )
-
     invite_code = unit_models.new_invite_code()
-    item = unit_models.build_invite_item(
-        invite_code=invite_code,
-        unit_id=unit_id,
-        created_by_account_id=caller_id,
-        created_at=datetime.now(timezone.utc),
-    )
-    plan = WritePlan()
-    runner.stage_marker(plan, keys, fingerprint=fingerprint, result_id=invite_code)
-    plan.add("ConditionCheck", _admin_grant_check(unit_id, caller_id))
-    plan.add("Put", _put_action(item))
     build_result = _once(lambda: _loaded_invite(invite_code))
-    try:
-        runner.execute(
-            keys,
-            plan,
-            operation=CREATE_INVITE_FIELD,
-            fingerprint=fingerprint,
-            result_id=invite_code,
-            load_result=lambda stored: _loaded_invite(str(stored)),
-            result_payload=build_result,
+    for _ in range(MAX_ACTIVE_UNIT_INVITES):
+        now = datetime.now(timezone.utc)
+        now_epoch = int(now.timestamp())
+        slot_index = _find_free_invite_slot(unit_id, now_epoch)
+        if slot_index is None:
+            raise _invite_limit_error()
+
+        item = unit_models.build_invite_item(
+            invite_code=invite_code,
+            unit_id=unit_id,
+            created_by_account_id=caller_id,
+            created_at=now,
+            slot_index=slot_index,
         )
-    except AppError as exc:
-        if exc.error_code == ErrorCode.CONFLICT and _condition_check_rejected(exc, _ADMIN_GRANT_CHECK_ACTION_INDEX):
-            raise AppError(ErrorCode.NOT_FOUND, "Unit not found") from exc
-        raise
-    log.info("Unit invite created", unit_id=unit_id, caller_id=caller_id, invite_expires_at=item["expiresAt"])
-    return build_result()
+        slot_item = unit_models.build_invite_slot_item(
+            unit_id=unit_id,
+            slot_index=slot_index,
+            invite_code=invite_code,
+            expires_at=str(item["expiresAt"]),
+            expires_at_epoch=int(item["expiresAtEpoch"]),
+        )
+        plan = WritePlan()
+        runner.stage_marker(plan, keys, fingerprint=fingerprint, result_id=invite_code)
+        plan.add("ConditionCheck", _admin_grant_check(unit_id, caller_id))
+        plan.add("Put", _put_invite_slot_action(slot_item, now_epoch=now_epoch))
+        plan.add("Put", _put_action(item))
+        try:
+            runner.execute(
+                keys,
+                plan,
+                operation=CREATE_INVITE_FIELD,
+                fingerprint=fingerprint,
+                result_id=invite_code,
+                load_result=lambda stored: _loaded_invite(str(stored)),
+                result_payload=build_result,
+            )
+        except AppError as exc:
+            if exc.error_code == ErrorCode.CONFLICT and _condition_check_rejected(exc, _ADMIN_GRANT_CHECK_ACTION_INDEX):
+                raise AppError(ErrorCode.NOT_FOUND, "Unit not found") from exc
+            if exc.error_code == ErrorCode.CONFLICT and _slot_condition_rejected(exc):
+                continue
+            raise
+        log.info("Unit invite created", unit_id=unit_id, caller_id=caller_id, invite_expires_at=item["expiresAt"])
+        return build_result()
+    raise _invite_limit_error()
 
 
 def _loaded_invite(invite_code: str) -> Dict[str, Any]:
@@ -695,7 +739,7 @@ def _redeem_invite(event: Dict[str, Any], caller_id: str) -> Dict[str, Any]:
     plan = WritePlan()
     runner.stage_marker(plan, keys, fingerprint=fingerprint, result_id=unit_id)
     plan.add("ConditionCheck", _window_capacity_check(caller_id, window_start))
-    plan.add("Delete", _delete_invite_action(invite))
+    _stage_invite_delete(plan, invite)
     existing = unit_auth.read_grant(unit_id, caller_id)
     if existing is None:
         grant = unit_models.build_grant_item(
@@ -725,12 +769,33 @@ def _redeem_invite(event: Dict[str, Any], caller_id: str) -> Dict[str, Any]:
     return build_result()
 
 
+def _stage_invite_delete(plan: WritePlan, invite: Mapping[str, Any]) -> None:
+    plan.add("Delete", _delete_invite_action(invite))
+    slot_delete = _delete_invite_slot_action(invite)
+    if slot_delete is not None:
+        plan.add("Delete", slot_delete)
+
+
 def _delete_invite_action(invite: Mapping[str, Any]) -> Dict[str, Any]:
     return {
         "TableName": tables.units.table_name,
         "Key": wire_key({"pk": str(invite["pk"]), "sk": str(invite["sk"])}),
         "ConditionExpression": "attribute_exists(#pk) AND attribute_exists(#sk)",
         "ExpressionAttributeNames": {"#pk": "pk", "#sk": "sk"},
+        "ReturnValuesOnConditionCheckFailure": "ALL_OLD",
+    }
+
+
+def _delete_invite_slot_action(invite: Mapping[str, Any]) -> Optional[Dict[str, Any]]:
+    raw_slot = invite.get("slotIndex")
+    if raw_slot is None:
+        return None
+    return {
+        "TableName": tables.units.table_name,
+        "Key": wire_key(unit_models.invite_slot_key(str(invite["unitId"]), int(raw_slot))),
+        "ConditionExpression": "attribute_exists(#pk) AND #inviteCode = :inviteCode",
+        "ExpressionAttributeNames": {"#pk": "pk", "#inviteCode": "inviteCode"},
+        "ExpressionAttributeValues": {":inviteCode": {"S": str(invite["inviteCode"])}},
         "ReturnValuesOnConditionCheckFailure": "ALL_OLD",
     }
 
@@ -777,7 +842,7 @@ def _revoke_invite(event: Dict[str, Any], caller_id: str) -> bool:
 
     plan = WritePlan()
     runner.stage_marker(plan, keys, fingerprint=fingerprint, result_id=invite_code)
-    plan.add("Delete", _delete_invite_action(invite))
+    _stage_invite_delete(plan, invite)
     runner.execute(
         keys,
         plan,
