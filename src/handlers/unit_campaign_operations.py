@@ -545,6 +545,8 @@ def _join_campaign(event: Dict[str, Any], caller_id: str) -> Dict[str, Any]:
     keys = _campaign_marker(
         caller_id=caller_id, operation=JOIN_UNIT_CAMPAIGN_FIELD, scope=join_code, idempotency_key=key
     )
+    scout = _join_scout_profile(caller_id, campaign_id)
+    profile_id = str(scout["profileId"])
     replayed = _replay(
         runner,
         keys,
@@ -555,8 +557,6 @@ def _join_campaign(event: Dict[str, Any], caller_id: str) -> Dict[str, Any]:
     if replayed is not None:
         return replayed
 
-    scout = _join_scout_profile(caller_id, campaign_id)
-    profile_id = str(scout["profileId"])
     unit_campaign = _join_target_campaign(join_code)
     unit_campaign_id = str(unit_campaign["unitCampaignId"])
     guard = _join_guard(campaign_id, unit_campaign_id)
