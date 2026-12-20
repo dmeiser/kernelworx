@@ -3,7 +3,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { render, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { MockedProvider } from '@apollo/client/testing/react';
-import { BrowserRouter } from 'react-router-dom';
+import { MemoryRouter } from 'react-router-dom';
 import { AppLayout } from '../src/components/AppLayout';
 import { LIST_MY_PROFILES, LIST_MY_SHARED_CAMPAIGNS, LIST_MY_SHARES, LIST_SCOUT_CAMPAIGN_JOINS } from '../src/lib/graphql';
 import type { Account } from '../src/types/auth';
@@ -31,7 +31,7 @@ beforeEach(() => {
   navigate.mockReset();
 });
 
-function renderLayout(extraMocks: unknown[] = []) {
+function renderLayout(extraMocks: unknown[] = [], initialEntry = '/home') {
   render(
     <MockedProvider
       mocks={[
@@ -39,11 +39,11 @@ function renderLayout(extraMocks: unknown[] = []) {
         ...extraMocks,
       ] as never}
     >
-      <BrowserRouter>
+      <MemoryRouter initialEntries={[initialEntry]}>
         <AppLayout>
           <p>Page</p>
         </AppLayout>
-      </BrowserRouter>
+      </MemoryRouter>
     </MockedProvider>,
   );
 }
@@ -129,10 +129,12 @@ describe('AppLayout Show & Sell navigation', () => {
     ]);
 
     const user = userEvent.setup();
-    await user.click(await screen.findByTestId('nav-scout-signups'));
+    await user.click(await screen.findByTestId('nav-scout-signups-UNITCAMP#pack-3149-fall'));
     expect(navigate).toHaveBeenCalledWith(
       '/show-sell/campaigns/UNITCAMP%23pack-3149-fall/opportunities?profile=PROFILE%23devon',
     );
+    expect(screen.getByTestId('nav-scout-signups-UNITCAMP#pack-3149-2025')).toBeInTheDocument();
+    expect(screen.queryByTestId('nav-scout-signups-UNITCAMP#pack-3149-inactive')).not.toBeInTheDocument();
 
     await user.click(await screen.findByTestId('nav-scout-report'));
     expect(navigate).toHaveBeenCalledWith(
@@ -162,15 +164,101 @@ describe('AppLayout Show & Sell navigation', () => {
     expect(screen.queryByTestId('nav-scout-signups')).not.toBeInTheDocument();
   });
 
-  it('falls back to the generic Scout report picker route when multiple joinable profiles exist', async () => {
+  it('marks signups nav selected when on the opportunities route even with a ?profile= query param', async () => {
+    renderLayout(
+      [
+        profilesMock([profile('PROFILE#devon', 'Devon Scout')]),
+        sharesMock(),
+        joinsMock('PROFILE#devon', [
+          {
+            __typename: 'Campaign',
+            campaignId: 'CAMPAIGN#devon',
+            campaignName: 'Devon 2026',
+            campaignYear: 2026,
+            isActive: true,
+            unitCampaignId: 'UNITCAMP#pack-3149-fall',
+          },
+        ]),
+      ],
+      '/show-sell/campaigns/UNITCAMP%23pack-3149-fall/opportunities',
+    );
+
+    const signups = await screen.findByTestId('nav-scout-signups');
+    expect(signups).toHaveClass('Mui-selected');
+  });
+
+  it('links multi-Scout accounts on one shared Unit Campaign to signups without guessing a profile', async () => {
     renderLayout([
       profilesMock([profile('PROFILE#devon', 'Devon Scout'), profile('PROFILE#emery', 'Emery Scout')]),
       sharesMock(),
+      joinsMock('PROFILE#devon', [
+        {
+          __typename: 'Campaign',
+          campaignId: 'CAMPAIGN#devon',
+          campaignName: 'Fall 2026',
+          campaignYear: 2026,
+          isActive: true,
+          unitCampaignId: 'UNITCAMP#shared',
+        },
+      ]),
+      joinsMock('PROFILE#emery', [
+        {
+          __typename: 'Campaign',
+          campaignId: 'CAMPAIGN#emery',
+          campaignName: 'Fall 2026',
+          campaignYear: 2026,
+          isActive: true,
+          unitCampaignId: 'UNITCAMP#shared',
+        },
+      ]),
     ]);
 
     const user = userEvent.setup();
+    await user.click(await screen.findByTestId('nav-scout-signups'));
+    expect(navigate).toHaveBeenCalledWith('/show-sell/campaigns/UNITCAMP%23shared/opportunities');
+
     await user.click(await screen.findByTestId('nav-scout-report'));
     expect(navigate).toHaveBeenCalledWith('/show-sell/scout/report');
-    expect(screen.queryByTestId('nav-scout-signups')).not.toBeInTheDocument();
+  });
+
+  it('renders a signups link per distinct active Unit Campaign for multi-Scout accounts', async () => {
+    renderLayout([
+      profilesMock([profile('PROFILE#devon', 'Devon Scout'), profile('PROFILE#emery', 'Emery Scout')]),
+      sharesMock(),
+      joinsMock('PROFILE#devon', [
+        {
+          __typename: 'Campaign',
+          campaignId: 'CAMPAIGN#devon',
+          campaignName: 'Pack 3149 Fall',
+          campaignYear: 2026,
+          isActive: true,
+          unitCampaignId: 'UNITCAMP#pack-3149',
+        },
+      ]),
+      joinsMock('PROFILE#emery', [
+        {
+          __typename: 'Campaign',
+          campaignId: 'CAMPAIGN#emery',
+          campaignName: 'Troop 101 Fall',
+          campaignYear: 2026,
+          isActive: true,
+          unitCampaignId: 'UNITCAMP#troop-101',
+        },
+      ]),
+    ]);
+
+    const user = userEvent.setup();
+    await user.click(await screen.findByTestId('nav-scout-signups-UNITCAMP#pack-3149'));
+    expect(navigate).toHaveBeenCalledWith(
+      '/show-sell/campaigns/UNITCAMP%23pack-3149/opportunities?profile=PROFILE%23devon',
+    );
+
+    await user.click(await screen.findByTestId('nav-scout-signups-UNITCAMP#troop-101'));
+    expect(navigate).toHaveBeenCalledWith(
+      '/show-sell/campaigns/UNITCAMP%23troop-101/opportunities?profile=PROFILE%23emery',
+    );
+
+    await user.click(await screen.findByTestId('nav-scout-report'));
+    expect(navigate).toHaveBeenCalledWith('/show-sell/scout/report');
   });
 });

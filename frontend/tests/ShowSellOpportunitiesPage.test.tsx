@@ -309,10 +309,10 @@ function scoutViewQuery(showAndSellId: string, profileId: string, event: unknown
   };
 }
 
-function renderPage(mocks: unknown[]) {
+function renderPage(mocks: unknown[], search = '') {
   render(
     <MockedProvider mocks={withScoutViews(mocks as Mock[]) as never}>
-      <MemoryRouter initialEntries={[`/show-sell/${UC_URL()}`]}>
+      <MemoryRouter initialEntries={[`/show-sell/${UC_URL()}${search}`]}>
         <Routes>
           <Route path="/show-sell/:unitCampaignId" element={<ShowSellOpportunitiesPage />} />
         </Routes>
@@ -1125,5 +1125,51 @@ describe('ShowSellOpportunitiesPage', () => {
       await screen.findByText('Could not load all campaigns for this Scout, so signup eligibility could not be checked.'),
     ).toBeInTheDocument();
     expect(screen.queryByTestId('not-on-roster')).not.toBeInTheDocument();
+  });
+
+  it('seeds the Scout picker from a valid ?profile= query param and lets the user override it', async () => {
+    const user = userEvent.setup();
+    renderPage(
+      [
+        profilesQuery([profileFixture()]),
+        sharesQuery([shareFixture({ profileId: SHARED, sellerName: 'Shared Scout', permissions: ['WRITE'] })]),
+        joinsQuery(SHARED, [campaignJoin()]),
+        joinsQuery(AVERY, [campaignJoin()]),
+        commitmentsQuery(SHARED, []),
+        commitmentsQuery(AVERY, []),
+        opportunitiesQuery([]),
+      ],
+      `?profile=${encodeURIComponent(SHARED)}`,
+    );
+
+    const picker = await screen.findByTestId('profile-picker');
+    expect(picker).toHaveTextContent('Shared Scout');
+    expect(screen.getByTestId('scout-report-link')).toHaveAttribute(
+      'href',
+      `/show-sell/campaigns/${UC()}/scout-report/${encodeURIComponent(SHARED)}`,
+    );
+
+    await user.click(await findOption('profile-picker', 'Avery Scout', user));
+    expect(picker).toHaveTextContent('Avery Scout');
+    expect(screen.getByTestId('scout-report-link')).toHaveAttribute(
+      'href',
+      `/show-sell/campaigns/${UC()}/scout-report/${encodeURIComponent(AVERY)}`,
+    );
+  });
+
+  it('falls back to the first joinable profile when ?profile= does not match any option', async () => {
+    renderPage(
+      [
+        profilesQuery([profileFixture()]),
+        sharesQuery([shareFixture({ profileId: SHARED, sellerName: 'Shared Scout', permissions: ['WRITE'] })]),
+        joinsQuery(AVERY, [campaignJoin()]),
+        commitmentsQuery(AVERY, []),
+        opportunitiesQuery([]),
+      ],
+      `?profile=${encodeURIComponent('PROFILE#unknown')}`,
+    );
+
+    const picker = await screen.findByTestId('profile-picker');
+    expect(picker).toHaveTextContent('Avery Scout');
   });
 });
