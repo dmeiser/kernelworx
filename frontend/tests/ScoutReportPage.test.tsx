@@ -614,6 +614,7 @@ describe('ScoutReportPage', () => {
   it('refuses a campaign-scoped report that answers with another campaign’s rows, naming the row', async () => {
     renderAt(`/show-sell/campaigns/${encodeURIComponent(UC_ONE)}/scout-report`, [
       ...oneScout({ lines: [line({ unitCampaignId: UC_TWO })], credits: [], pending: [] }, UC_ONE),
+      custodyRead(PROFILE, UC_ONE, []),
     ]);
     const alert = await screen.findByText(/belongs to unitCampaignId/);
     expect(alert.textContent).toContain(UC_TWO);
@@ -725,13 +726,17 @@ describe('ScoutReportPage', () => {
   });
 
   it('reports one Unit Campaign when the URL names one, and asks custody only for it', async () => {
+    const operations: RecordedOperation[] = [];
     const rows = { lines: [line()], credits: [credit()], pending: [pending()] };
-    renderAt(`/show-sell/campaigns/${encodeURIComponent(UC_ONE)}/scout-report`, [
-      ...oneScout(rows, UC_ONE),
-      custodyRead(PROFILE, UC_ONE, [custody(), custody({ productId: 'PRODUCT-9' })]),
-    ]);
+    renderAt(
+      `/show-sell/campaigns/${encodeURIComponent(UC_ONE)}/scout-report`,
+      [...oneScout(rows, UC_ONE), custodyRead(PROFILE, UC_ONE, [custody(), custody({ productId: 'PRODUCT-9' })])],
+      operations,
+    );
     await screen.findByTestId('scouts-table');
 
+    expect(asked(operations, 'query MyScoutCustodyScopes')).toBe(0);
+    expect(asked(operations, 'query MyScoutCustody(')).toBe(1);
     expect(document.querySelectorAll('[data-testid^="scouts-row-"]')).toHaveLength(1);
     expect(screen.getByTestId('scouts-cell-unitCampaignId-0').textContent).toBe(UC_ONE);
     const custodyTable = screen.getByTestId('custody-table');
@@ -739,6 +744,38 @@ describe('ScoutReportPage', () => {
     expect(within(custodyTable).getByText('PRODUCT-9')).toBeInTheDocument();
     expect(screen.getAllByText(new RegExp(UC_ONE)).length).toBeGreaterThan(0);
     expect(screen.getByRole('link', { name: 'My signups' })).toBeInTheDocument();
+  });
+
+  it('queries custody directly for a campaign-scoped report even when there are no sales, credits, or joined unitCampaignId (PERF-5)', async () => {
+    const operations: RecordedOperation[] = [];
+    renderAt(
+      `/show-sell/campaigns/${encodeURIComponent(UC_ONE)}/scout-report`,
+      [
+        ...oneScout({ lines: [], credits: [], pending: [] }, UC_ONE),
+        custodyRead(PROFILE, UC_ONE, [custody({ withScoutQty: 5 })]),
+      ],
+      operations,
+    );
+    await screen.findByTestId('custody-table');
+
+    expect(asked(operations, 'query MyScoutCustodyScopes')).toBe(0);
+    expect(asked(operations, 'query MyScoutCustody(')).toBe(1);
+    expect(screen.getByTestId('custody-cell-unitCampaignId-0').textContent).toBe(UC_ONE);
+    expect(screen.getByTestId('custody-cell-withScoutQty-0').textContent).toBe('5');
+  });
+
+  it('surfaces a custody read error for a campaign-scoped report instead of falling back to empty custody', async () => {
+    renderAt(`/show-sell/campaigns/${encodeURIComponent(UC_ONE)}/scout-report`, [
+      ...oneScout({ lines: [], credits: [], pending: [] }, UC_ONE),
+      {
+        request: { query: MY_SCOUT_CUSTODY, variables: { profileId: PROFILE, unitCampaignId: UC_ONE } },
+        error: new Error('Unit campaign not found'),
+      },
+    ]);
+
+    const alert = await screen.findByRole('alert');
+    expect(alert.textContent).toContain('Unit campaign not found');
+    expect(document.querySelector('[data-testid="scouts-table"]')).toBeNull();
   });
 
   it('falls back to a profile’s newest campaign, and names the choice by the campaign id when no name came back', async () => {
@@ -1144,6 +1181,7 @@ describe('ScoutReportPage', () => {
     const operations: RecordedOperation[] = [];
     renderAt(`/show-sell/campaigns/${encodeURIComponent(UC_ONE)}/scout-report`, [
       ...oneScout({ lines: [line({ unitCampaignId: UC_TWO })], credits: [], pending: [] }, UC_ONE),
+      custodyRead(PROFILE, UC_ONE, []),
       myProfiles([{ profileId: PROFILE, name: 'Ana Scout' }]),
       myShares([]),
       profileCampaigns(PROFILE, [{ campaignId: CAMPAIGN, name: 'Camp Shop' }]),
