@@ -123,7 +123,7 @@ class Sessions:
             context.on("download", lambda download: self.downloads.append(download.suggested_filename))
             page = context.new_page()
             login(page, identity["email"], identity["password"])
-            context.tracing.start(title=f"stage6-{persona}", screenshots=True, snapshots=True, sources=False)
+            context.tracing.start(title=f"stage6-{persona}", screenshots=False, snapshots=True, sources=False)
             page.on("response", self._observe)
             self._contexts[persona] = context
             self._pages[persona] = page
