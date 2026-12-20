@@ -233,6 +233,10 @@ resource "aws_appsync_resolver" "update_order" {
       aws_appsync_function.check_share_permissions.function_id,
       aws_appsync_function.validate_payment_method_appsync.function_id,
       aws_appsync_function.get_catalog_for_update_order.function_id,
+      # FUNC-6: override the Scout Campaign's current catalog with the Order's
+      # immutable originating Unit Campaign catalog when the Order was sold
+      # while joined (independent Orders keep the step above's catalogId).
+      aws_appsync_function.get_unit_campaign_catalog_for_update_order.function_id,
       aws_appsync_function.fetch_catalog_for_update.function_id,
       aws_appsync_function.update_order.function_id,
       aws_appsync_function.sync_campaign_totals.function_id,

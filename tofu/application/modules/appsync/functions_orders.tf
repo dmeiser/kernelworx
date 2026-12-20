@@ -25,6 +25,22 @@ resource "aws_appsync_function" "get_catalog_for_update_order" {
   code = file("${local.js_resolvers_dir}/get_catalog_for_update_order_fn.js")
 }
 
+# FUNC-6: a joined Order prices and validates its line items against its
+# immutable originating Unit Campaign's catalog (data model §5.5), not the Scout
+# Campaign's current catalog after a removal, catalog change, or rejoin.
+resource "aws_appsync_function" "get_unit_campaign_catalog_for_update_order" {
+  api_id      = aws_appsync_graphql_api.main.id
+  data_source = aws_appsync_datasource.unit_campaigns.name
+  name        = "GetUnitCampaignCatalogForUpdateOrderFn${local.env_suffix}"
+
+  runtime {
+    name            = "APPSYNC_JS"
+    runtime_version = "1.0.0"
+  }
+
+  code = file("${local.js_resolvers_dir}/get_unit_campaign_catalog_for_update_order_fn.js")
+}
+
 resource "aws_appsync_function" "fetch_catalog_for_update" {
   api_id      = aws_appsync_graphql_api.main.id
   data_source = aws_appsync_datasource.catalogs.name
