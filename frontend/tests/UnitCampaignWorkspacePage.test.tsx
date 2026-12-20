@@ -11,7 +11,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { MockedProvider } from '@apollo/client/testing/react';
-import { MemoryRouter, Route, Routes } from 'react-router-dom';
+import { MemoryRouter, Route, Routes, useLocation } from 'react-router-dom';
 import { UnitCampaignWorkspacePage } from '../src/pages/UnitCampaignWorkspacePage';
 import {
   GET_UNIT_CAMPAIGN,
@@ -49,15 +49,21 @@ const rosterMock = (items: unknown[]) => ({
   },
 });
 
-function renderWorkspace(mocks: unknown[]) {
-  render(
+const LocationProbe: React.FC = () => {
+  const location = useLocation();
+  return <output data-testid="location">{location.pathname + location.search}</output>;
+};
+
+function renderWorkspace(mocks: unknown[], search = '') {
+  return render(
     <MockedProvider mocks={mocks as never}>
       {/* The campaign id carries a '#'; a URL reads that as a fragment, so the
           route parameter is encoded the way a real link to it is. */}
-      <MemoryRouter initialEntries={[`/campaigns/${encodeURIComponent(CAMPAIGN_ID)}`]}>
+      <MemoryRouter initialEntries={[`/campaigns/${encodeURIComponent(CAMPAIGN_ID)}${search}`]}>
         <Routes>
           <Route path="/campaigns/:unitCampaignId" element={<UnitCampaignWorkspacePage />} />
         </Routes>
+        <LocationProbe />
       </MemoryRouter>
     </MockedProvider>,
   );
@@ -119,6 +125,31 @@ describe('UnitCampaignWorkspacePage', () => {
     expect(entry).toHaveTextContent(/finalization/i);
     expect(entry).toHaveTextContent(/report/i);
     expect(screen.getByTestId('open-show-sell-events')).toBeInTheDocument();
+  });
+
+  it('restores the Reports tab from the URL on refresh after following a report link', async () => {
+    const first = renderWorkspace([campaignMock(), rosterMock([membershipFixture()])], '?tab=reports');
+
+    expect(await screen.findByTestId('report-link-inventory')).toBeInTheDocument();
+    expect(screen.getByTestId('tab-reports')).toHaveAttribute('aria-selected', 'true');
+    expect(screen.getByTestId('location')).toHaveTextContent(`/campaigns/${encodeURIComponent(CAMPAIGN_ID)}?tab=reports`);
+
+    // A browser refresh is a fresh mount at the current URL.
+    first.unmount();
+    renderWorkspace([campaignMock(), rosterMock([membershipFixture()])], '?tab=reports');
+    expect(await screen.findByTestId('report-link-inventory')).toBeInTheDocument();
+  });
+
+  it('writes tab changes to the URL and opens the Show & Sell tab without colliding with the event routes', async () => {
+    renderWorkspace([campaignMock(), rosterMock([membershipFixture()])]);
+    const user = userEvent.setup();
+
+    await user.click(await screen.findByTestId('tab-show-sell'));
+    expect(screen.getByTestId('location')).toHaveTextContent(`/campaigns/${encodeURIComponent(CAMPAIGN_ID)}?tab=show-sell`);
+    expect(screen.getByTestId('show-sell-entry')).toBeInTheDocument();
+
+    await user.click(screen.getByTestId('tab-roster'));
+    expect(screen.getByTestId('location')).toHaveTextContent(`/campaigns/${encodeURIComponent(CAMPAIGN_ID)}`);
   });
 
   it('shows the campaign, its status, and that its catalog cannot change', async () => {

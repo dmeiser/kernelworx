@@ -254,6 +254,10 @@ describe('InventoryReportPage', () => {
     expect(screen.getByTestId('report-source-versions')).toHaveTextContent('balance:UNITCAMP-fall:PROD#cheese v3');
     expect(screen.getByTestId('report-council-need-basis')).toHaveTextContent('after-assignments need');
     expect(screen.getByTestId('report-csv')).toBeEnabled();
+    expect(screen.getByRole('link', { name: 'Campaign' })).toHaveAttribute(
+      'href',
+      `/show-sell/units/${UNIT_ID}/campaigns/${CAMPAIGN_ID}?tab=reports`,
+    );
   }, 60000);
 
   it('refuses an Order line that names no Unit Campaign, rather than inventing one', async () => {

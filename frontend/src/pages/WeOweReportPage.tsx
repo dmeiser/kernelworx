@@ -169,7 +169,7 @@ const WeOweReportBody: React.FC<{ unitId: string; unitCampaignId: string; campai
     <ReportScreenView<WeOweReportResult>
       title="We Owe"
       subtitle={`${campaignName} — what is still owed, what covers it, and what came from outside`}
-      backTo={{ to: `${SHOW_SELL_BASE}/units/${unitId}/campaigns/${unitCampaignId}`, label: 'Campaign' }}
+      backTo={{ to: `${SHOW_SELL_BASE}/units/${unitId}/campaigns/${unitCampaignId}?tab=reports`, label: 'Campaign' }}
       filters={<WeOweFilters value={filter} products={products} onChange={setFilter} />}
       offered={['csv', 'xlsx', 'print']}
       load={screen.state}

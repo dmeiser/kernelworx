@@ -6,7 +6,7 @@
  * that plainly rather than implying a retry would help.
  */
 
-import React, { useState } from 'react';
+import React from 'react';
 import { useQuery } from '@apollo/client/react';
 import { useNavigate, useParams } from 'react-router-dom';
 import { Box, Tab, Tabs } from '@mui/material';
@@ -20,10 +20,12 @@ import { UnitCampaignsPanel } from '../components/UnitCampaignsPanel';
 import { UnitPaymentMethodsPanel } from '../components/UnitPaymentMethodsPanel';
 import { UnitSettingsPanel } from '../components/UnitSettingsPanel';
 import { useAuth } from '../contexts/AuthContext';
+import { useUrlTab } from '../hooks/useUrlTab';
 import { SHOW_SELL_BASE, unitDisplayName } from '../lib/units';
 import type { GqlGetUnitQuery, GqlUnit } from '../types/graphql-generated';
 
 type WorkspaceTab = 'settings' | 'access' | 'payments' | 'campaigns';
+const WORKSPACE_TABS: readonly WorkspaceTab[] = ['settings', 'access', 'payments', 'campaigns'];
 
 function readUnit(data: GqlGetUnitQuery | undefined): GqlUnit | null {
   return data?.unit ?? null;
@@ -31,7 +33,7 @@ function readUnit(data: GqlGetUnitQuery | undefined): GqlUnit | null {
 
 export const UnitWorkspacePage: React.FC = () => {
   const { unitId = '' } = useParams();
-  const [tab, setTab] = useState<WorkspaceTab>('settings');
+  const [tab, setTab] = useUrlTab(WORKSPACE_TABS, 'settings');
   const unitQuery = useQuery<GqlGetUnitQuery>(GET_UNIT, { variables: { unitId } });
 
   if (unitQuery.loading && !unitQuery.data) return <LoadingState />;

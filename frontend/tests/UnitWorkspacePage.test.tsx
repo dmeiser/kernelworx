@@ -11,7 +11,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { render, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { MockedProvider } from '@apollo/client/testing/react';
-import { MemoryRouter, Route, Routes } from 'react-router-dom';
+import { MemoryRouter, Route, Routes, useLocation } from 'react-router-dom';
 import { UnitWorkspacePage } from '../src/pages/UnitWorkspacePage';
 import { GET_UNIT, LIST_UNIT_ADMINS, LIST_UNIT_CAMPAIGNS, LIST_UNIT_INVITES, LIST_UNIT_PAYMENT_METHODS } from '../src/lib/graphql';
 import { UNIT_PAGE_SIZE } from '../src/lib/units';
@@ -38,15 +38,21 @@ const pageMocks = (extra: unknown[] = []) => [
   ...extra,
 ];
 
-function renderWorkspace(mocks: unknown[]) {
-  render(
+const LocationProbe: React.FC = () => {
+  const location = useLocation();
+  return <output data-testid="location">{location.pathname + location.search}</output>;
+};
+
+function renderWorkspace(mocks: unknown[], search = '') {
+  return render(
     <MockedProvider mocks={mocks as never}>
       {/* The Unit id carries a '#', which a URL reads as a fragment — the route
           parameter has to be encoded the way a real link to it is. */}
-      <MemoryRouter initialEntries={[`/units/${encodeURIComponent(UNIT_ID)}`]}>
+      <MemoryRouter initialEntries={[`/units/${encodeURIComponent(UNIT_ID)}${search}`]}>
         <Routes>
           <Route path="/units/:unitId" element={<UnitWorkspacePage />} />
         </Routes>
+        <LocationProbe />
       </MemoryRouter>
     </MockedProvider>,
   );
@@ -144,6 +150,42 @@ describe('UnitWorkspacePage', () => {
     expect(screen.queryByTestId('unit-tabs')).not.toBeInTheDocument();
   });
 
+
+  it('restores the active tab from the URL on refresh and writes tab changes to the URL', async () => {
+    const mocks = pageMocks([
+      {
+        request: { query: LIST_UNIT_ADMINS, variables: { unitId: UNIT_ID, page: { limit: UNIT_PAGE_SIZE } } },
+        result: { data: connection('unitAdmins', [grantFixture({ accountId: 'ACCOUNT#avery', name: 'Avery Admin' })]) },
+      },
+      {
+        request: { query: LIST_UNIT_INVITES, variables: { unitId: UNIT_ID, page: { limit: UNIT_PAGE_SIZE } } },
+        result: { data: connection('unitInvites', []) },
+      },
+    ]);
+    const first = renderWorkspace(mocks, '?tab=access');
+    const user = userEvent.setup();
+
+    expect(await screen.findByTestId('admin-row-ACCOUNT#avery')).toBeInTheDocument();
+    expect(screen.getByTestId('tab-access')).toHaveAttribute('aria-selected', 'true');
+    expect(screen.getByTestId('location')).toHaveTextContent(`/units/${encodeURIComponent(UNIT_ID)}?tab=access`);
+
+    await user.click(screen.getByTestId('tab-settings'));
+    expect(screen.getByTestId('location')).toHaveTextContent(`/units/${encodeURIComponent(UNIT_ID)}`);
+    await user.click(screen.getByTestId('tab-access'));
+    expect(screen.getByTestId('location')).toHaveTextContent(`/units/${encodeURIComponent(UNIT_ID)}?tab=access`);
+
+    // A browser refresh is a fresh mount at the current URL.
+    first.unmount();
+    renderWorkspace(mocks, '?tab=access');
+    expect(await screen.findByTestId('admin-row-ACCOUNT#avery')).toBeInTheDocument();
+  });
+
+  it('falls back to Settings when the URL names an unknown tab', async () => {
+    renderWorkspace(pageMocks(), '?tab=unknown');
+
+    expect(await screen.findByTestId('save-unit')).toBeInTheDocument();
+    expect(screen.getByTestId('tab-settings')).toHaveAttribute('aria-selected', 'true');
+  });
 
   it('still lists the admins when the session carries no account id to compare with', async () => {
     mockUseAuth.mockReturnValueOnce({ account: null } as never);

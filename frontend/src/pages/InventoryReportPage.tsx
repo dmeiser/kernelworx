@@ -372,7 +372,7 @@ const InventoryReportBody: React.FC<{
     <ReportScreenView<InventoryReportResult>
       title="Inventory and Council Needs"
       subtitle={`${campaign.campaignName} — stock, allocations, custody, We Owe coverage, and what is still needed`}
-      backTo={{ to: `${SHOW_SELL_BASE}/units/${unitId}/campaigns/${unitCampaignId}`, label: 'Campaign' }}
+      backTo={{ to: `${SHOW_SELL_BASE}/units/${unitId}/campaigns/${unitCampaignId}?tab=reports`, label: 'Campaign' }}
       filters={<ProductFilter products={products} value={productId} onChange={setProductId} />}
       offered={['csv', 'xlsx', 'print']}
       note={<CouncilNeedBasisLine basis={leadingBasis(report, basis)} />}
