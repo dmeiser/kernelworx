@@ -13,7 +13,13 @@ import pytest
 
 from src.handlers import public_orders_receipt as receipt
 from src.utils.errors import AppError, ErrorCode
-from src.utils.order_keys import ORDER_ID_PREFIX, build_order_id, parse_order_id
+from src.utils.order_keys import (
+    MIN_ORDER_INSTANT_ISO,
+    ORDER_ID_PREFIX,
+    build_order_id,
+    build_order_sort_key,
+    parse_order_id,
+)
 
 
 class TestBuildOrderId:
@@ -66,6 +72,12 @@ class TestParseOrderId:
     def test_round_trips_through_the_builder(self, order_id: str) -> None:
         campaign, suffix = parse_order_id(order_id) or ("", "")
         assert build_order_id(campaign, suffix) == order_id
+
+
+class TestBuildOrderSortKey:
+    @pytest.mark.parametrize("value", ["0001-01-01T00:00:00+01:00", "9999-12-31T23:59:59-01:00"])
+    def test_offsets_beyond_the_year_bounds_clamp_to_datetime_min_like_the_js_writer(self, value: str) -> None:
+        assert build_order_sort_key(value, "ORDER#c1#edge") == f"{MIN_ORDER_INSTANT_ISO}#ORDER#c1#edge"
 
 
 class TestGrammarIsShared:

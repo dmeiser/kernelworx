@@ -97,5 +97,11 @@ def build_order_sort_key(order_date: Any, order_id: Any) -> str:
         moment = datetime.min.replace(tzinfo=timezone.utc)
     else:
         moment = parsed if parsed.tzinfo is not None else parsed.replace(tzinfo=timezone.utc)
-    iso = moment.astimezone(timezone.utc).isoformat(timespec="microseconds").replace("+00:00", "Z")
+    try:
+        utc_moment = moment.astimezone(timezone.utc)
+    except OverflowError:
+        # An offset that pushes the instant past year 1 or year 9999 (e.g.
+        # 0001-01-01T00:00:00+01:00) clamps to datetime.min in the JS writer too.
+        utc_moment = datetime.min.replace(tzinfo=timezone.utc)
+    iso = utc_moment.isoformat(timespec="microseconds").replace("+00:00", "Z")
     return f"{iso}#{order_id}"

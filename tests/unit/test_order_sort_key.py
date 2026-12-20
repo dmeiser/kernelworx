@@ -17,9 +17,10 @@ import boto3
 import hcl2
 import pytest
 from boto3.dynamodb.conditions import Key
+from botocore.exceptions import ClientError
 from moto import mock_aws
 
-from src.handlers.unit_operations import _order_line_position
+from src.handlers.inventory_operations import _order_line_position
 from src.utils import order_fulfillment_models as ful
 from src.utils.order_keys import MIN_ORDER_INSTANT_ISO, ORDER_SORT_KEY_ATTRIBUTE, build_order_sort_key
 from tests.unit.table_schemas import create_orders_table_schema
@@ -140,12 +141,12 @@ class TestOrdersTableGsiContract:
             (k["AttributeName"], k["KeyType"]) for k in expected["KeySchema"]
         }
 
-    def test_unit_operations_lambda_role_can_query_orders_indexes(self) -> None:
+    def test_inventory_operations_lambda_role_can_query_the_orders_reporting_index(self) -> None:
         doc = _load(IAM_TF)
         (policy,) = [
-            d["aws_iam_policy_document"]["lambda_unit_tenant_dynamodb"]
+            d["aws_iam_policy_document"]["lambda_inventory_dynamodb"]
             for d in doc["data"]
-            if "lambda_unit_tenant_dynamodb" in d.get("aws_iam_policy_document", {})
+            if "lambda_inventory_dynamodb" in d.get("aws_iam_policy_document", {})
         ]
         statements = policy["statement"] if isinstance(policy["statement"], list) else [policy["statement"]]
         (orders_stmt,) = [
@@ -258,3 +259,51 @@ def test_fulfillment_update_indexes_a_pre_index_joined_row_and_clears_legacy_nul
     )
     assert "REMOVE" not in omitted_update["UpdateExpression"]
     assert ":orderSortKey" not in omitted_update["ExpressionAttributeValues"]
+
+
+def test_update_order_expression_for_a_legacy_null_row_parses_on_a_cutover_table() -> None:
+    """The exact SET ... REMOVE expression from update_order_fn passes DynamoDB's parser.
+
+    A pre-cutover table (no reporting GSI yet) holds an independent Order with
+    unitCampaignId: NULL. The old inline 'SET ..., REMOVE ..., updatedAt = ...'
+    fails with Invalid UpdateExpression, while the writer's trailing REMOVE
+    clause parses and executes, clearing the legacy NULL attribute.
+    """
+    with mock_aws():
+        client = boto3.client("dynamodb", region_name="us-east-1")
+        schema = create_orders_table_schema()
+        schema.pop("GlobalSecondaryIndexes")
+        schema["AttributeDefinitions"] = [
+            a
+            for a in schema["AttributeDefinitions"]
+            if a["AttributeName"] not in ("unitCampaignId", ORDER_SORT_KEY_ATTRIBUTE)
+        ]
+        client.create_table(**schema)
+        key = {"campaignId": {"S": "CAMPAIGN#c1"}, "orderId": {"S": "ORDER#c1#legacy-null"}}
+        client.put_item(
+            TableName=schema["TableName"],
+            Item={**key, "unitCampaignId": {"NULL": True}, "fulfillmentVersion": {"N": "0"}},
+        )
+
+        values = {
+            ":customerName": {"S": "Updated"},
+            ":updatedAt": {"S": "2026-12-20T00:00:00Z"},
+            ":nextFulfillmentVersion": {"N": "1"},
+        }
+        with pytest.raises(ClientError, match="Invalid UpdateExpression"):
+            client.update_item(
+                TableName=schema["TableName"],
+                Key=key,
+                UpdateExpression="SET customerName = :customerName, REMOVE unitCampaignId, updatedAt = :updatedAt, fulfillmentVersion = :nextFulfillmentVersion",
+                ExpressionAttributeValues=values,
+            )
+
+        client.update_item(
+            TableName=schema["TableName"],
+            Key=key,
+            UpdateExpression="SET customerName = :customerName, updatedAt = :updatedAt, fulfillmentVersion = :nextFulfillmentVersion REMOVE unitCampaignId",
+            ExpressionAttributeValues=values,
+        )
+        stored = client.get_item(TableName=schema["TableName"], Key=key)["Item"]
+        assert "unitCampaignId" not in stored
+        assert stored["customerName"] == {"S": "Updated"}

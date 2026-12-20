@@ -68,6 +68,16 @@ describe('buildOrderSortKey', () => {
             '0001-01-01T00:00:00.000000Z#ORDER#c1#a'
         );
     });
+
+    it('clamps offsets beyond the year bounds to the oldest instant like Python', () => {
+        for (const value of ['0001-01-01T00:00:00+01:00', '9999-12-31T23:59:59-01:00']) {
+            assert.strictEqual(
+                buildOrderSortKey(value, '2026-01-01T00:00:00Z', 'ORDER#c1#edge'),
+                '0001-01-01T00:00:00.000000Z#ORDER#c1#edge',
+                value
+            );
+        }
+    });
 });
 
 describe('shared Python/JS sort-key vectors', () => {

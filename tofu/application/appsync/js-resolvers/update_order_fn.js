@@ -85,6 +85,7 @@ export function request(ctx) {
     const catalog = ctx.stash.catalog;
 
     const updates = [];
+    const removes = [];
     const exprValues = {};
     const exprNames = {};
 
@@ -211,13 +212,13 @@ export function request(ctx) {
         updates.push('orderSortKey = :orderSortKey');
         exprValues[':orderSortKey'] = buildOrderSortKey(effectiveOrderDate, order.createdAt, order.orderId);
     } else if (order && Object.hasOwn(order, 'unitCampaignId') && order.unitCampaignId === null) {
-        updates.push('REMOVE unitCampaignId');
+        removes.push('unitCampaignId');
     }
 
     updates.push('updatedAt = :updatedAt');
     exprValues[':updatedAt'] = util.time.nowISO8601();
 
-    if (updates.length === 0) {
+    if (updates.length === 0 && removes.length === 0) {
         return order;
     }
 
@@ -242,7 +243,8 @@ export function request(ctx) {
     exprValues[':nextFulfillmentVersion'] = nextFulfillmentVersion(observedVersion);
     const versionGuard = fulfillmentVersionGuard(observedVersion);
 
-    const updateExpression = 'SET ' + updates.join(', ');
+    const updateExpression =
+        'SET ' + updates.join(', ') + (removes.length > 0 ? ' REMOVE ' + removes.join(', ') : '');
 
     const update = {
         expression: updateExpression,
