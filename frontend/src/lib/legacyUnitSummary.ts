@@ -29,21 +29,35 @@ export interface LegacyAssemblyInput {
   source?: LegacyUnitSummary['source'];
 }
 
+function groupOrdersByProfile(
+  orders: readonly LegacyOrder[],
+  profileOfCampaign: ReadonlyMap<string, string>,
+): Map<string, LegacyOrder[]> {
+  const ordersByProfile = new Map<string, LegacyOrder[]>();
+  for (const order of orders) {
+    const profileId = profileOfCampaign.get(order.campaignId);
+    if (profileId === undefined) continue;
+    const bucket = ordersByProfile.get(profileId);
+    if (bucket) {
+      bucket.push(order);
+    } else {
+      ordersByProfile.set(profileId, [order]);
+    }
+  }
+  return ordersByProfile;
+}
+
 function sellersOf(input: LegacyAssemblyInput): LegacySellerSummary[] {
   const profileOfCampaign = new Map(input.campaigns.map((campaign) => [campaign.campaignId, campaign.profileId]));
   const inScopeProfiles = new Set(profileOfCampaign.values());
+  const ordersByProfile = groupOrdersByProfile(input.orders, profileOfCampaign);
   const sellers = input.scouts
     .filter((scout) => scout.canRead && inScopeProfiles.has(scout.profileId))
-    .map((scout) => sellerOf(scout, input.orders, profileOfCampaign));
+    .map((scout) => sellerOf(scout, ordersByProfile.get(scout.profileId) ?? []));
   return sellers.filter(hasSales).sort(bySalesThenProfile);
 }
 
-function sellerOf(
-  scout: LegacyScout,
-  orders: readonly LegacyOrder[],
-  profileOfCampaign: ReadonlyMap<string, string>,
-): LegacySellerSummary {
-  const mine = orders.filter((order) => profileOfCampaign.get(order.campaignId) === scout.profileId);
+function sellerOf(scout: LegacyScout, mine: LegacyOrder[]): LegacySellerSummary {
   return {
     profileId: scout.profileId,
     sellerName: scout.sellerName,
