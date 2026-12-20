@@ -35,6 +35,19 @@ function graphqlError(code: string, message: string): unknown {
   return error;
 }
 
+function appSyncError(errorType: string, message: string): unknown {
+  const error = new Error(message) as Error & {
+    errors: Array<{ message: string; errorType: string }>;
+  };
+  error.errors = [{ message, errorType }];
+  return error;
+}
+
+const appSyncUnauthorized = {
+  request: { query: GET_UNIT_CAMPAIGN, variables: { unitCampaignId: CAMPAIGN_ID } },
+  error: appSyncError('Unauthorized', 'Not Authorized to access unitCampaign on type Query'),
+};
+
 const resolverBlip = {
   request: { query: GET_UNIT_CAMPAIGN, variables: { unitCampaignId: CAMPAIGN_ID } },
   error: new GraphQLError('The campaign read timed out'),
@@ -110,6 +123,70 @@ describe('ReportAccessGate', () => {
 
     expect(await screen.findByText(REFUSAL)).toBeInTheDocument();
     expect(screen.queryByTestId('gate-child')).toBeNull();
+  });
+
+  it('replaces a rendered report and its download controls on AppSync Unauthorized', async () => {
+    const client = new ApolloClient({
+      link: new MockLink([read(campaignData()), appSyncUnauthorized, transportFailure] as never),
+      cache: new InMemoryCache(),
+      defaultOptions: apolloClient.defaultOptions,
+    });
+    render(
+      <ApolloProvider client={client}>
+        <ReportAccessGate unitCampaignId={CAMPAIGN_ID} unitId={UNIT_ID}>
+          {(campaign) => (
+            <div data-testid="gate-child">
+              Report on {campaign.campaignName}
+              <button type="button" data-testid="report-download">
+                Download CSV
+              </button>
+            </div>
+          )}
+        </ReportAccessGate>
+      </ApolloProvider>,
+    );
+
+    expect(await screen.findByTestId('gate-child')).toHaveTextContent('Report on');
+    expect(screen.getByTestId('report-download')).toBeInTheDocument();
+
+    await act(async () => {
+      await client.reFetchObservableQueries(true);
+    });
+
+    expect(await screen.findByText(REFUSAL)).toBeInTheDocument();
+    expect(screen.queryByTestId('gate-child')).toBeNull();
+    expect(screen.queryByTestId('report-download')).toBeNull();
+    expect(screen.queryByText(/Not Authorized/)).toBeNull();
+
+    await act(async () => {
+      await client.reFetchObservableQueries(true);
+    });
+
+    await waitFor(() => expect(screen.getByText(REFUSAL)).toBeInTheDocument());
+    expect(screen.queryByTestId('gate-child')).toBeNull();
+    expect(screen.queryByTestId('report-download')).toBeNull();
+  }, 60000);
+
+  it('refuses a cold read on AppSync Unauthorized without showing server wording', async () => {
+    renderGate([appSyncUnauthorized]);
+
+    expect(await screen.findByText(REFUSAL)).toBeInTheDocument();
+    expect(screen.queryByTestId('report-gate-failure')).toBeNull();
+    expect(screen.queryByText(/Not Authorized/)).toBeNull();
+    expect(screen.queryByTestId('gate-child')).toBeNull();
+  });
+
+  it('matches mixed-case structured refusal codes', async () => {
+    renderGate([
+      {
+        request: { query: GET_UNIT_CAMPAIGN, variables: { unitCampaignId: CAMPAIGN_ID } },
+        error: graphqlError('Forbidden', 'Access denied'),
+      },
+    ]);
+
+    expect(await screen.findByText(REFUSAL)).toBeInTheDocument();
+    expect(screen.queryByTestId('report-gate-failure')).toBeNull();
+    expect(screen.queryByText('Access denied')).toBeNull();
   });
 
   it('keeps refusing a campaign the guard refused as an error, when a later read fails on the wire', async () => {

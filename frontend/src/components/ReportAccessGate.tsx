@@ -36,7 +36,7 @@ type Gate =
 
 function isGuardRefusal(error: Error): boolean {
   const code = getErrorCode(error);
-  return code !== undefined && REFUSAL_CODES.includes(code);
+  return code !== undefined && REFUSAL_CODES.includes(code.trim().toUpperCase());
 }
 
 function gateOf(
