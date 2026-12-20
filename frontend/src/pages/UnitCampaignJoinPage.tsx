@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useRef, useState } from 'react';
 import { useLazyQuery, useMutation, useQuery } from '@apollo/client/react';
 import { Alert, Box, Button, Card, CardContent, Chip, Stack, TextField, Typography } from '@mui/material';
 import HowToRegIcon from '@mui/icons-material/HowToReg';
@@ -6,7 +6,7 @@ import { GET_UNIT_CAMPAIGN_JOIN_INFO, JOIN_UNIT_CAMPAIGN, LIST_MY_PROFILES, LIST
 import { JoinProfilePicker } from '../components/JoinProfilePicker';
 import { ErrorAlert, ErrorNote } from '../components/ErrorAlert';
 import { PageHeader } from '../components/PageHeader';
-import { joinableProfiles, newIdempotencyKey, refreshQuery } from '../lib/units';
+import { createWriteIntent, joinableProfiles, refreshQuery } from '../lib/units';
 import type {
   GqlGetUnitCampaignJoinInfoQuery,
   GqlListMyProfilesQuery,
@@ -151,7 +151,7 @@ const JoinProfileCard: React.FC<{
 }> = ({ preview, joined, profiles, joinCode, onJoined, onProfileUsed }) => {
   const [profileId, setProfileId] = useState('');
   const [error, setError] = useState<string | null>(null);
-  const [idempotencyKey] = useState(newIdempotencyKey);
+  const intent = useRef(createWriteIntent());
   const [joinCampaign, { loading }] = useMutation(JOIN_UNIT_CAMPAIGN);
 
   if (!preview || joined) return null;
@@ -164,9 +164,11 @@ const JoinProfileCard: React.FC<{
     }
     setError(null);
     try {
+      const idempotencyKey = intent.current.keyFor({ joinCode, campaignId });
       const result = await joinCampaign({
         variables: { input: { joinCode, campaignId, idempotency: { idempotencyKey } } },
       });
+      intent.current.reset();
       onJoined({ campaignName: preview.campaignName, status: readMembershipStatus(result) });
       await refreshQuery(onProfileUsed);
     } catch (mutationError) {

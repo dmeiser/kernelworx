@@ -343,4 +343,122 @@ describe('UnitCampaignJoinPage', () => {
 
     expect(await screen.findByTestId('join-success')).toBeInTheDocument();
   });
+
+  it('mints a fresh idempotency key when enrolling a sibling with the same code after a successful join', async () => {
+    const mocks = [
+      profilesQuery([devon, emery]),
+      sharesQuery([]),
+      joinInfoQuery,
+      {
+        request: {
+          query: JOIN_UNIT_CAMPAIGN,
+          variables: {
+            input: { joinCode: JOIN_CODE, campaignId: 'CAMPAIGN#devon', idempotency: { idempotencyKey: 'test-idem-1' } },
+          },
+        },
+        result: { data: { joinUnitCampaign: membershipFixture({ status: 'ACTIVE' }) } },
+      },
+      profilesQuery([devon, emery]),
+      sharesQuery([]),
+      {
+        request: {
+          query: JOIN_UNIT_CAMPAIGN,
+          variables: {
+            input: { joinCode: JOIN_CODE, campaignId: 'CAMPAIGN#emery', idempotency: { idempotencyKey: 'test-idem-2' } },
+          },
+        },
+        result: { data: { joinUnitCampaign: membershipFixture({ status: 'ACTIVE' }) } },
+      },
+      profilesQuery([devon, emery]),
+      sharesQuery([]),
+    ];
+    renderPage(mocks);
+    const user = userEvent.setup();
+
+    await enterCode(user);
+    await chooseOption('join-profile', 'Devon Scout · Devon 2026', user);
+    await user.click(await screen.findByTestId('submit-join'));
+    expect(await screen.findByTestId('join-success')).toBeInTheDocument();
+
+    await user.click(await screen.findByTestId('lookup-join-code'));
+    await chooseOption('join-profile', 'Emery Scout · Emery 2026', user);
+    await user.click(await screen.findByTestId('submit-join'));
+
+    expect(await screen.findByTestId('join-success')).toHaveTextContent(
+      'Joined Fall Popcorn. Your Unit admin can now add you to events.',
+    );
+  });
+
+  it('reuses the idempotency key when retrying a failed join with the same code and campaign', async () => {
+    const mocks = [
+      profilesQuery([devon]),
+      joinInfoQuery,
+      {
+        request: {
+          query: JOIN_UNIT_CAMPAIGN,
+          variables: {
+            input: { joinCode: JOIN_CODE, campaignId: 'CAMPAIGN#devon', idempotency: { idempotencyKey: 'test-idem-1' } },
+          },
+        },
+        error: new Error('Network error'),
+      },
+      {
+        request: {
+          query: JOIN_UNIT_CAMPAIGN,
+          variables: {
+            input: { joinCode: JOIN_CODE, campaignId: 'CAMPAIGN#devon', idempotency: { idempotencyKey: 'test-idem-1' } },
+          },
+        },
+        result: { data: { joinUnitCampaign: membershipFixture({ status: 'ACTIVE' }) } },
+      },
+      profilesQuery([devon]),
+    ];
+    renderPage(mocks);
+    const user = userEvent.setup();
+
+    await enterCode(user);
+    await chooseOption('join-profile', 'Devon Scout · Devon 2026', user);
+    await user.click(await screen.findByTestId('submit-join'));
+    expect(await screen.findByText('Network error')).toBeInTheDocument();
+
+    await user.click(await screen.findByTestId('submit-join'));
+    expect(await screen.findByTestId('join-success')).toBeInTheDocument();
+  });
+
+  it('mints a fresh idempotency key when switching campaigns after a failed join', async () => {
+    const mocks = [
+      profilesQuery([devon, emery]),
+      joinInfoQuery,
+      {
+        request: {
+          query: JOIN_UNIT_CAMPAIGN,
+          variables: {
+            input: { joinCode: JOIN_CODE, campaignId: 'CAMPAIGN#devon', idempotency: { idempotencyKey: 'test-idem-1' } },
+          },
+        },
+        error: new Error('Network error'),
+      },
+      {
+        request: {
+          query: JOIN_UNIT_CAMPAIGN,
+          variables: {
+            input: { joinCode: JOIN_CODE, campaignId: 'CAMPAIGN#emery', idempotency: { idempotencyKey: 'test-idem-2' } },
+          },
+        },
+        result: { data: { joinUnitCampaign: membershipFixture({ status: 'ACTIVE' }) } },
+      },
+      profilesQuery([devon, emery]),
+    ];
+    renderPage(mocks);
+    const user = userEvent.setup();
+
+    await enterCode(user);
+    await chooseOption('join-profile', 'Devon Scout · Devon 2026', user);
+    await user.click(await screen.findByTestId('submit-join'));
+    expect(await screen.findByText('Network error')).toBeInTheDocument();
+
+    await chooseOption('join-profile', 'Emery Scout · Emery 2026', user);
+    await user.click(await screen.findByTestId('submit-join'));
+    expect(await screen.findByTestId('join-success')).toBeInTheDocument();
+  });
 });
