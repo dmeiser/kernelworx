@@ -1,28 +1,3 @@
-/**
- * Individual Order custody consumption and fulfillment (Show & Sell §2.6.3, spec §10).
- *
- * A door-to-door sale is an ordinary individual Order that says it drew on the Scout's
- * held stock first (`fulfillmentMode: CONSUME_SCOUT_CUSTODY`). Two things follow, and
- * both are visible here:
- *
- * **The sale is never refused for wanting stock.** A Scout who sold more than they
- * were issued has still sold it. The write lands, the shortfall stays unfulfilled on
- * the line, and the admin fills that gap afterwards from Kernel stock or straight from
- * the Council. So each line shows what it owes next to what it already has.
- *
- * **A fulfillment names the line, not its position.** Lines carry a stable
- * `lineItemId` (§5.19), so fulfilling or reversing one survives a later edit that
- * re-orders the list. Each write carries the Order's `fulfillmentVersion`; a stale one
- * conflicts instead of double-fulfilling a line. A reversal is offered once per
- * fulfillment — the server allows at most one, and reading that state off the history
- * means the second button never appears.
- *
- * **Two projections, deliberately.** The admin audit names the actor account and the
- * inventory movement behind each record. The participant projection carries neither,
- * and this screen asks for the participant one when it shows what the Scout sees, so a
- * privacy rule lives in the document as well as the server.
- */
-
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useApolloClient, useMutation, useQuery } from '@apollo/client/react';
 import {
@@ -87,7 +62,6 @@ type CatalogProduct = NonNullable<GqlGetUnitCampaignCatalogQuery['unitCampaignCa
 type OrderLine = UnitOrderRow['lineItems'][number];
 type ProductNames = ReadonlyMap<string, string>;
 
-/** A joined Scout Campaign: the roster row names both ids an Order write needs. */
 interface ScoutCampaign {
   campaignId: string;
   profileId: string;
@@ -99,7 +73,6 @@ interface ScoutCampaign {
 const ORDER_NOTE =
   'A door-to-door sale consumes the stock this Scout is holding first. What it cannot consume is not an error: it stays unfulfilled on the line until Kernel stock or a direct Council supply covers it.';
 
-/** Why a sale cannot be offered across two catalogs, in the words an admin can act on. */
 const CATALOG_MISMATCH_NOTE =
   "This Scout Campaign sells from a different catalog than the stock this campaign holds. An individual sale is priced in the Scout Campaign's own catalog, and product identity belongs to one catalog - nothing maps it into another - so a sale recorded here could not draw on this campaign's stock. The Scout's campaign has to sell from this campaign's catalog.";
 
@@ -169,25 +142,6 @@ export const OrderFulfillmentPanel: React.FC<{ unitCampaignId: string }> = ({ un
   );
 };
 
-/**
- * Whether a door-to-door sale can be offered for the chosen Scout Campaign, and what to
- * say when it cannot.
- *
- * The write prices its lines in the catalog of the Scout Campaign named in the input, and
- * it consumes the With Scout rows of the Unit Campaign whose stock is keyed to *its* own
- * catalog. Product identity is catalog-scoped (`UNIT-06`, `CYCLE-01`) and nothing maps a
- * product into another catalog, so two catalogs share no product id: a sale across them
- * could consume nothing, and the server refuses the product before any Order is written.
- * Offering that sale is what produced a refusal the admin could not act on, so the
- * affordance waits for the two catalog ids to agree and says why when they do not.
- */
-/**
- * Whether the Scout Campaign sells from a catalog of its own.
- *
- * A null means its row could not be read, which is not evidence of a mismatch: refusing
- * on a failed read would repeat the mistake this replaced, and the server still decides
- * the write.
- */
 function catalogsDiffer(scoutCatalogId: string | null | undefined, unitCatalogId: string): boolean {
   return scoutCatalogId !== null && scoutCatalogId !== undefined && scoutCatalogId !== unitCatalogId;
 }
@@ -247,7 +201,6 @@ const CampaignPicker: React.FC<{
   );
 };
 
-/** The read state of the Order list, stated as the fact it is: loading, failed, or empty. */
 const OrdersArea: React.FC<{
   campaignId: string;
   state: { orders: readonly UnitOrderRow[]; loading: boolean; failed: boolean };
@@ -302,16 +255,6 @@ const PendingDialog: React.FC<{
   );
 };
 
-/**
- * The Order an open dialog is describing, from the freshest read of it.
- *
- * The dialog outlives the write it starts: a reversal increments the Order's fulfillment
- * version, and the next reversal has to carry the number the write produced rather than
- * the one the admin opened the dialog with. The list is re-read after every write, so it
- * is the source; the Order the admin clicked is only the fallback for the moment a read is
- * in flight. A fallback is the retired version, which is why the dialog disables reversal
- * while that read is in flight rather than letting it be written with it.
- */
 function currentOrder(orders: readonly UnitOrderRow[], orderId: string, fallback: UnitOrderRow): UnitOrderRow {
   return orders.find((order) => order.orderId === orderId) ?? fallback;
 }
@@ -320,27 +263,11 @@ function campaignOf(campaigns: readonly ScoutCampaign[], campaignId: string): Sc
   return campaigns.find((campaign) => campaign.campaignId === campaignId) as ScoutCampaign;
 }
 
-/** What the admin asked to do. */
 type PendingAction =
   | { kind: 'sale' }
   | { kind: 'fulfill'; order: UnitOrderRow; line: OrderLine; version: number }
   | { kind: 'history'; orderId: string; order: UnitOrderRow };
 
-/**
- * The individual Orders of one Scout Campaign that belong to this Unit, every page of them.
- *
- * The read is the Unit-Admin one: the legacy Order lists authorize Profile ownership and
- * READ shares only, so this screen's own caller — the admin who has to fulfill these
- * lines — reads nothing through them. A panel that stopped at the first page would hide
- * Orders whose lines still owe stock.
- *
- * `refresh` is the read itself, not a request for one. A fulfillment write answers with the
- * version it produced, and the next write against that Order has to carry that number, so
- * whoever just wrote awaits this Promise and knows the version on screen is the version the
- * server holds. Each call starts a fresh read — a read that began before the write answered
- * would answer the wrong question — and the last one started is the only one whose result
- * is applied, so two reads racing cannot leave the older list on screen.
- */
 function useScoutOrders(unitCampaignId: string, campaignId: string) {
   const client = useApolloClient();
   const [state, setState] = useState<{ orders: UnitOrderRow[]; loading: boolean; failed: boolean }>({
@@ -439,12 +366,6 @@ const OrderBlock: React.FC<{
   </Box>
 );
 
-/**
- * A line's React key, and why a pre-Wave-3 line cannot be acted on.
- *
- * Rows written before Wave 3 carry no `lineItemId`, so nothing can name them stably
- * across an edit — the server refuses to fulfill one, and the screen does not offer to.
- */
 function lineIdentity(order: UnitOrderRow, line: OrderLine): string {
   return line.lineItemId ?? `${order.orderId}#${line.productId}`;
 }
@@ -488,39 +409,22 @@ const LineRow: React.FC<{
   );
 };
 
-/** Why a line has no Fulfill button, in the words an admin can act on. */
 function noFulfillLabel(line: OrderLine, version: number | null): string {
   if (!line.lineItemId) return 'Written before stable line ids, so nothing can name it';
   if (version === null) return 'This Order carries no fulfillment version';
   return 'Nothing owed';
 }
 
-/**
- * The version a fulfillment write against this Order has to carry.
- *
- * A pre-Wave-3 row has none, and the admin needs to know that before wondering why
- * the lines have no Fulfill button — printing `v` with no number after it would say
- * nothing either way.
- */
 function orderVersionLabel(order: UnitOrderRow): string {
   const version = fulfillmentVersionOf(order);
   return version === null ? 'no fulfillment version yet' : `fulfillment record v${version}`;
 }
 
-/** The Order's own date, as the Order recorded it. */
 function formatOrderDate(orderDate: string): string {
   const parsed = new Date(orderDate);
   return Number.isNaN(parsed.getTime()) ? orderDate : parsed.toLocaleDateString();
 }
 
-/**
- * The three Order writes, each followed by the Order read it changed.
- *
- * That follow-up is awaited rather than fired, because the read is where the next write's
- * `expectedFulfillmentVersion` comes from: a write that resolved while its own read was
- * still in flight would hand the screen back a version it had just retired, and the next
- * click would be refused for it.
- */
 function useFulfillmentWrites(refreshOrders: () => Promise<void>) {
   const [createSale] = useMutation(RECORD_CUSTODY_SALE);
   const [fulfillLine] = useMutation(FULFILL_INDIVIDUAL_ORDER_LINE);
@@ -529,22 +433,15 @@ function useFulfillmentWrites(refreshOrders: () => Promise<void>) {
 
   const send = async (mutation: typeof createSale, body: Record<string, unknown>, fallback: string) => {
     try {
-      // `createOrder` carries its key flat on the input, not in an IdempotencyInput:
-      // it is the existing Order API, and Wave 3 only requires the key when the write
-      // moves stock.
       const isSale = body.fulfillmentMode !== undefined;
       const input = isSale
         ? { ...body, idempotencyKey: intent.current.keyFor(body) }
         : { ...body, idempotency: { idempotencyKey: intent.current.keyFor(body) } };
       await mutation({ variables: { input } });
     } catch (failure) {
-      // A stale `expectedFulfillmentVersion` is fixed by reading the Order again, so a
-      // refusal reloads rather than leaving the button armed with the same stale body.
       await refreshQuietly(refreshOrders);
       throw new Error(describeInventoryFailure(failure, fallback), { cause: failure });
     }
-    // The intent is spent: a later, deliberately identical sale or fulfillment is a new write.
-    // A refusal keeps it armed so confirming again replays the original key.
     intent.current.reset();
     await refreshQuietly(refreshOrders);
   };
@@ -595,7 +492,7 @@ async function refreshQuietly(refresh: () => Promise<void>): Promise<void> {
   try {
     await refresh();
   } catch {
-    // The read's own error state carries this; the write already happened.
+    // intentionally ignored
   }
 }
 
@@ -616,15 +513,6 @@ interface SaleFormState {
   fieldError: string | null;
 }
 
-/**
- * The door-to-door sale: an individual Order marked `CONSUME_SCOUT_CUSTODY`.
- *
- * The screen adds no custody sufficiency rule of its own — the sale is valid whatever
- * the Scout is holding, and the shortfall is what the fulfillment rows below then
- * cover. What it does insist on is a customer, a date, a payment method, and at least
- * one line with a whole positive quantity, because those are the parts of the Order
- * the server cannot invent.
- */
 const SaleDialog: React.FC<{
   campaign: ScoutCampaign;
   products: readonly CatalogProduct[];
@@ -740,14 +628,12 @@ const SaleDialog: React.FC<{
   );
 };
 
-/** Who the sale was to, and how it was paid for: the Order cannot be written without it. */
 function saleHeaderError(state: SaleFormState): string | null {
   if (!state.customerName.trim()) return 'Enter the customer name.';
   if (!state.paymentMethod.trim()) return 'Enter how the customer paid.';
   return null;
 }
 
-/** The Order's own moment, and the lines it is made of. */
 function saleDraftError(state: SaleFormState): string | null {
   if (!state.orderDate.trim()) return 'Enter the order date.';
   if (Number.isNaN(new Date(`${state.orderDate}T00:00:00Z`).getTime())) return 'Enter the order date as YYYY-MM-DD.';
@@ -759,14 +645,6 @@ function saleError(state: SaleFormState): string | null {
   return saleHeaderError(state) ?? saleDraftError(state);
 }
 
-/**
- * Filling one line: Kernel stock or a direct Council supply.
- *
- * `SCOUT_CUSTODY` is not offered — that source is consumed by the sale itself, and the
- * server refuses it here. The quantity cannot exceed what the line owes, and the write
- * carries the `fulfillmentVersion` this screen read, so two admins looking at the same
- * Order cannot both fill the same last Kernel.
- */
 const FulfillDialog: React.FC<{
   order: UnitOrderRow;
   line: OrderLine;
@@ -839,13 +717,6 @@ const FulfillDialog: React.FC<{
   );
 };
 
-/**
- * Who did it, which movement did it, and what the Scout is allowed to see.
- *
- * The admin rows name the actor account and the inventory movement id behind each
- * record. The participant rows come from a different document that asks for neither,
- * and the toggle is this screen's own proof of that split.
- */
 const HistoryDialog: React.FC<{
   order: UnitOrderRow;
   refreshing: boolean;
@@ -899,9 +770,6 @@ const HistoryDialog: React.FC<{
             onClose={() => setPendingReversal(null)}
             onConfirm={async () => {
               await writes.reverse(order, reversing.fulfillmentId, version as number);
-              // The reversal is a new record in the same history the admin is
-              // looking at, and the Orders reload below it does not touch this
-              // query — without this the button would appear to have done nothing.
               await admin.refetch();
             }}
           >
@@ -915,16 +783,6 @@ const HistoryDialog: React.FC<{
   );
 };
 
-/**
- * The Scout's own view of the same history.
- *
- * A Unit Admin is not authorized to read another person's participant projection — that
- * read belongs to the Order's own reader — so the preview is built from the audit rows
- * this screen already holds, by subtracting the two audit fields. That is the same rule
- * the server applies when it answers `Order.fulfillments`, and it is what makes this
- * block the screen's own proof of the split: the actor account and the inventory movement
- * id are not hidden by CSS, they are not in the rows it renders.
- */
 const ParticipantBlock: React.FC<{
   records: readonly GqlOrderFulfillmentFieldsFragment[];
   names: ProductNames;
@@ -959,28 +817,11 @@ const ParticipantBlock: React.FC<{
   );
 };
 
-/** One participant row: what moved, how much, and from which source. Nothing else. */
 function participantRowLabel(names: ProductNames, record: ParticipantFulfillmentRow): string {
   const kind = record.recordType === 'REVERSAL' ? 'Reversal' : 'Fulfilled';
   return `${kind} · ${productLabel(names, record.productId)} · ${record.quantity} · ${fulfillmentSourceLabel(record.source)}`;
 }
 
-/**
- * Why a record has no Reverse button.
- *
- * At most one reversal may exist per fulfillment, so a FULFILL record whose reversal is
- * already in the history is spent; a REVERSAL record is never reversible; and an Order
- * with no `fulfillmentVersion` cannot be written against at all.
- */
-/**
- * Why a reversal control is missing while the Orders are being re-read.
- *
- * The write that just landed retired the Order's fulfillment version, and until this read
- * answers, the Order the dialog is describing is still the one the admin opened it with.
- * A reversal sent in that window would carry the retired version and be refused, so the
- * control waits for the number the write produced instead of offering a write that cannot
- * land.
- */
 const READING_ORDER_LABEL = 'Reading the Order again before the next reversal';
 
 function reversalLabel(record: Pick<GqlOrderFulfillmentFieldsFragment, 'recordType'>, version: number | null): string {
@@ -989,13 +830,6 @@ function reversalLabel(record: Pick<GqlOrderFulfillmentFieldsFragment, 'recordTy
   return 'Already reversed';
 }
 
-/**
- * Whether this record's reversal can be armed right now, and what to say when it cannot.
- *
- * Two different reasons hold the same button back — the record is spent, or the Order's
- * fulfillment version is being re-read after a write — and the admin needs the one that is
- * actually true, because waiting fixes one of them and never fixes the other.
- */
 function reversalControl(
   record: GqlOrderFulfillmentFieldsFragment,
   reversed: ReadonlySet<string>,
@@ -1009,7 +843,6 @@ function reversalControl(
   return { reversible: true, stateLabel: '' };
 }
 
-/** The audit rows, or the words that say nothing has been fulfilled yet. */
 const AdminRecords: React.FC<{
   records: readonly GqlOrderFulfillmentFieldsFragment[];
   names: ProductNames;

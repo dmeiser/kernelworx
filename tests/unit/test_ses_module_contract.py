@@ -1,28 +1,3 @@
-"""Static contract for the SES mail slice (KW-PUBLIC-ORDERS-SES-1, prod wiring
-in KW-PROD-MAIL-ENABLE).
-
-The settled design makes the SES sending identity the environment's own zone
-(``dev.kernelworx.app`` on dev, the apex ``kernelworx.app`` on prod) with the
-from-address ``orders@{zone}``. On prod the apex zone is LOOKED UP, never
-owned: the module only creates its three Easy DKIM CNAMEs there (additive new
-names) and never reads, modifies or deletes an existing record (the apex SPF
-update was made by hand outside this stack). These guards pin:
-
-- dev and prod instantiate the SES module; ephemeral does not (zero-cost
-  opt-out);
-- the SES identity IS ``var.zone_domain`` and the from-address is
-  ``orders@${var.zone_domain}`` — no ``mail_subdomain`` variable survives;
-- the module's DNS records land in ``var.zone_domain`` (the environment's own
-  zone) and only ever create the three new Easy DKIM CNAME
-  names — no TXT/MX/SPF record exists in the module;
-- templates interpolate buyer data through SES Handlebars auto-escaping only
-  (no ``{{{ }}}`` unescaped interpolation anywhere) and are namespaced per
-  environment with the ``[DEV] `` subject prefix coming from a variable;
-- the lambda/iam wiring keeps the ephemeral shape: SES env vars and the SES
-  role grant exist only when the SES module outputs are passed, and the
-  public-orders handler entry point is unchanged.
-"""
-
 import re
 from pathlib import Path
 from typing import Any, Dict
@@ -57,24 +32,18 @@ def test_dev_and_prod_instantiate_the_ses_module_and_ephemeral_does_not() -> Non
 
 def test_dev_ses_module_is_scoped_to_the_dev_owned_zone() -> None:
     ses = _module_blocks(DEV_MAIN)["ses"]
-    # The dev zone — the DKIM records land in the environment's own zone.
     assert ses["zone_domain"] == "${local.zone_domain}"
     assert ses["subject_prefix"] == "[DEV] "
 
 
 def test_prod_ses_module_is_the_apex_identity_without_a_subject_prefix() -> None:
     ses = _module_blocks(PROD_MAIN)["ses"]
-    # prod's local.zone_domain IS the apex kernelworx.app zone (var.domain);
-    # the zone is looked up by the module, never created by it.
     assert ses["zone_domain"] == "${local.zone_domain}"
-    # No environment marker on prod subjects — the module default "" applies.
     assert "subject_prefix" not in ses
 
 
 def test_identity_is_the_environment_zone_and_from_address_is_orders_at_zone() -> None:
     source = SES_MODULE.read_text()
-    # No subdomain carve-out survives: the identity is the zone itself and
-    # the sender is orders@{zone} (dev: orders@dev.kernelworx.app).
     assert 'variable "mail_subdomain"' not in source
     assert "local.mail_domain" not in source
     doc = load_hcl(SES_MODULE)
@@ -92,9 +61,6 @@ def test_identity_is_the_environment_zone_and_from_address_is_orders_at_zone() -
 
 
 def test_ses_module_never_references_the_apex_zone() -> None:
-    # The apex zone may be MENTIONED (comments, variable descriptions) but no
-    # executable argument may name it: every DNS reference goes through
-    # var.zone_domain, which dev sets to its own zone.
     offenders = [
         line
         for line in SES_MODULE.read_text().splitlines()
@@ -102,7 +68,6 @@ def test_ses_module_never_references_the_apex_zone() -> None:
     ]
     assert offenders == [], f"executable lines must not name the apex zone: {offenders}"
     assert '"aws_route53_record"' in SES_MODULE.read_text()
-    # The only records the module creates are the Easy DKIM CNAMEs.
     doc = load_hcl(SES_MODULE)
     records = doc.get("resource", [])
     seen_types = set()
@@ -135,9 +100,6 @@ def test_templates_use_auto_escaping_only_and_each_blocks() -> None:
     for template in templates:
         body = template.read_text()
         assert "{{{" not in body, f"{template.name}: triple-brace unescaped interpolation is forbidden"
-    # The module reads bodies with file() and the bodies are pure handlebars —
-    # pinning file() keeps a future edit from switching to templatefile(),
-    # whose ${...} interpolation would break on a stray sequence.
     module_source = SES_MODULE.read_text()
     assert "templatefile(" not in module_source, "SES templates must use file(); bodies contain handlebars openers"
     buyer_text = (SES_MODULE_DIR / "templates" / "order_confirm.txt.tpl").read_text()
@@ -164,7 +126,6 @@ def test_template_names_are_namespaced_and_subject_prefixed() -> None:
             or attributes["name"] == "${local.order_seller_template_name}"
         )
         assert attributes["subject"].startswith("${var.subject_prefix}")
-    # And the locals carry the per-environment namespacing (spec §6).
     locals_by_key = {key: value for block in doc.get("locals", []) for key, value in block.items()}
     assert locals_by_key["order_template_name"] == "order-confirm-${var.environment}"
     assert locals_by_key["order_seller_template_name"] == "order-confirm-seller-${var.environment}"
@@ -186,7 +147,6 @@ def test_identity_is_sesv2_with_easy_dkim() -> None:
 
 def test_lambda_ses_env_is_all_or_nothing() -> None:
     source = LAMBDA_MAIN.read_text()
-    # The four wiring variables exist with empty defaults (the unconfigured shape).
     for var in (
         "ses_order_from_address",
         "ses_order_template_name",
@@ -204,10 +164,6 @@ def test_iam_ses_grant_is_conditional_on_the_identity_arn() -> None:
     assert 'variable "ses_order_template_arns"' in source
     assert 'variable "ses_order_emails_enabled"' in source
     assert '"ses:SendTemplatedEmail"' in source
-    # The grant only exists where the SES module is instantiated, and the
-    # count keys off the STATIC flag: the identity arn is apply-time-unknown
-    # on the creating apply (dev deploy 39006803271 failed plan with
-    # "Invalid count argument" when counts keyed off the arn).
     assert source.count("var.ses_order_emails_enabled ? 1 : 0") == 2
     assert "var.ses_order_identity_arn != null ? 1 : 0" not in source
 

@@ -1,10 +1,3 @@
-/**
- * Shared Unit form unit-type vocabulary (§1.6.1).
- *
- * Unit creation and Unit settings both render `UnitFormFields`, so the unit-type
- * options must come from `constants/unitTypes.ts` rather than a hardcoded list
- * that drifts away from the rest of the app.
- */
 
 import { describe, expect, it, vi } from 'vitest';
 import { render, screen } from '@testing-library/react';

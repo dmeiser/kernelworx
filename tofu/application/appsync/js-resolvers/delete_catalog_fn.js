@@ -4,7 +4,6 @@ import { normalizeIdOrPrefix } from './lib/ids.js';
 export function request(ctx) {
     const catalogId = ctx.args.catalogId;
     const dbCatalogId = normalizeIdOrPrefix(catalogId, 'CATALOG#');
-    // Soft delete: mark isDeleted = true, keep record in table for orphan detection
     return {
         operation: 'UpdateItem',
         key: util.dynamodb.toMapValues({
@@ -16,8 +15,6 @@ export function request(ctx) {
                 ':true': true
             })
         },
-        // Shared guard with createUnitCampaign's transactional counter increment:
-        // catches a Unit Campaign that committed after the catalogId-index read.
         condition: {
             expression: 'attribute_exists(catalogId) AND (attribute_not_exists(unitCampaignCount) OR unitCampaignCount = :zero)',
             expressionValues: util.dynamodb.toMapValues({

@@ -1,7 +1,6 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { renderHook, act } from '@testing-library/react';
 
-// Mock the lazy query
 const mockFindSharedCampaigns = vi.fn().mockResolvedValue({ data: undefined });
 
 vi.mock('@apollo/client/react', () => ({
@@ -12,7 +11,6 @@ vi.mock('../../src/lib/graphql', () => ({
   FIND_SHARED_CAMPAIGNS: { kind: 'Document', definitions: [] },
 }));
 
-// Set debounce to 0 for tests
 vi.mock('../../src/lib/sharedCampaignDiscovery', () => ({
   SHARED_DISCOVERY_DEBOUNCE_MS: 0,
 }));
@@ -89,7 +87,6 @@ describe('useSharedCampaignDiscovery', () => {
     const { result } = renderHook(() => useSharedCampaignDiscovery());
 
     act(() => {
-      // First call
       result.current.debouncedFindSharedCampaigns({
         unitType: 'Pack',
         unitNumber: '123',
@@ -99,7 +96,6 @@ describe('useSharedCampaignDiscovery', () => {
         campaignYear: 2025,
       });
 
-      // Second call before timeout
       result.current.debouncedFindSharedCampaigns({
         unitType: 'Troop',
         unitNumber: '456',
@@ -112,7 +108,6 @@ describe('useSharedCampaignDiscovery', () => {
       vi.runAllTimers();
     });
 
-    // Only the last call should have been made
     expect(mockFindSharedCampaigns).toHaveBeenCalledTimes(1);
     expect(mockFindSharedCampaigns).toHaveBeenCalledWith({
       variables: {

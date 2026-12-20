@@ -1,4 +1,3 @@
-# ACM Certificates Module
 
 variable "environment" {
   description = "Deployment environment (e.g., dev, prod)"
@@ -19,9 +18,6 @@ variable "login_domain" {
   description = "Fully qualified login domain (e.g., login.dev.kernelworx.app or login.kernelworx.app)"
   type        = string
 }
-
-# Note: These certificates were created manually/by CDK and validated
-# They are imported here for management, not created fresh
 
 resource "aws_acm_certificate" "site" {
   domain_name       = var.site_domain
@@ -62,7 +58,6 @@ resource "aws_acm_certificate" "login" {
   }
 }
 
-# Outputs
 output "site_certificate_arn" {
   description = "ARN of the ACM certificate for the site domain"
   value       = aws_acm_certificate.site.arn

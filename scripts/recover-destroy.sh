@@ -1,8 +1,4 @@
 #!/bin/bash
-# recover-destroy: restore missing S3 state from the latest version if needed,
-# then destroy orphaned AWS resources for a run-id. Imports whatever still
-# exists, then runs `tofu destroy`.
-# Usage: scripts/recover-destroy.sh <run-id>
 
 set -e
 

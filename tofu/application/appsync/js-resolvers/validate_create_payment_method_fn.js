@@ -1,11 +1,3 @@
-/**
- * Validate payment method creation request.
- * 
- * Checks:
- * - Name is not empty and max 50 chars
- * - Name is not a reserved name (Cash, Check)
- * - Name is unique for this user (case-insensitive)
- */
 import { util } from '@aws-appsync/utils';
 import { normalizeIdOrPrefix } from './lib/ids.js';
 
@@ -17,7 +9,6 @@ export function request(ctx) {
         util.error('Authentication required', 'UNAUTHORIZED');
     }
     
-    // Validate name
     if (!name) {
         util.error('Payment method name is required', 'INVALID_INPUT');
     }
@@ -26,18 +17,15 @@ export function request(ctx) {
         util.error('Payment method name must be 50 characters or less', 'INVALID_INPUT');
     }
     
-    // Check reserved names (case-insensitive)
     const nameLower = name.toLowerCase();
     if (nameLower === 'cash' || nameLower === 'check') {
         util.error(`Cannot create payment method: "${name}" is a reserved name`, 'INVALID_INPUT');
     }
     
-    // Store normalized name for uniqueness check
     ctx.stash.paymentMethodName = name;
     ctx.stash.paymentMethodNameLower = nameLower;
     ctx.stash.accountId = accountId;
     
-    // Fetch existing payment methods to check uniqueness
     const key = { accountId: normalizeIdOrPrefix(accountId, 'ACCOUNT#') };
     
     return {
@@ -52,7 +40,6 @@ export function response(ctx) {
         util.error(ctx.error.message, ctx.error.type);
     }
     
-    // Check for duplicate names (case-insensitive)
     const account = ctx.result || {};
     const existingMethods = (account.preferences && account.preferences.paymentMethods) || [];
     const nameLower = ctx.stash.paymentMethodNameLower;
@@ -65,11 +52,8 @@ export function response(ctx) {
         util.error(`Payment method "${ctx.stash.paymentMethodName}" already exists`, 'INVALID_INPUT');
     }
     
-    // Store existing methods for update
     ctx.stash.existingPaymentMethods = existingMethods;
 
-    // Carry the raw read preferences snapshot so the mutation step can apply an
-    // optimistic lock (preferences = :readPrefs) against concurrent writes.
     const readPreferences = account.preferences;
     ctx.stash.readPreferencesExisted = readPreferences !== undefined;
     if (ctx.stash.readPreferencesExisted) {

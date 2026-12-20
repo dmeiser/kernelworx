@@ -1,7 +1,3 @@
-/**
- * Utilities for detecting Cognito native AMR claim and handling session dismissal.
- */
-
 export const isAdminUser = (payload: Record<string, unknown> | undefined): boolean => {
   const groups = payload?.['cognito:groups'];
   const list = Array.isArray(groups) ? groups : typeof groups === 'string' ? [groups] : [];
@@ -38,7 +34,7 @@ export const markSessionDismissed = (key: string): void => {
       sessionStorage.setItem(key, 'true');
     }
   } catch {
-    // Ignore storage failures
+    // intentionally ignored
   }
 };
 

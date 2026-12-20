@@ -1,35 +1,3 @@
-"""Leaf 3.7.5 — the Stage 3 authorization matrix: who may reach each of the seventeen fields.
-
-§3.7.5 asks for one verification sweep over the whole Stage 3 surface: participant outputs
-that carry no actor/admin fields, READ-only users who cannot mutate, and ``AUTH-U``, ``AUTH-P``
-and ``AUTH-C`` asserted at the API itself. The §3.1-§3.4 leaf tests prove each rule where its
-own field lives; this is the sweep that proves no field forgets it — the analogue of
-``test_stage2_authorization_matrix.py`` for the event, slot, signup, and calendar surface.
-
-Three things make the sweep worth running rather than reading:
-
-* **Every argument block is one its authorized caller actually succeeds with** (the control
-  test). A denial that came from a malformed request would look identical in the response and
-  prove nothing, so the matrix is only meaningful against requests that are otherwise valid.
-  The one exception is ``confirmShowAndSellWork`` on a SCHEDULED board: the Admin's control
-  call reaches the business guard (``CONFLICT``), while every unauthorized caller is refused
-  BEFORE any business state is consulted — the difference in where the refusal comes from is
-  itself the proof that authorization precedes logic.
-* **Denial is a write-set claim too.** Every refused call is followed by a multiset
-  fingerprint of every table a Stage 3 write can reach (``show_and_sells``, ``inventory``,
-  ``unit_campaigns``, ``profiles``, ``shares``): a resolver that authorized after staging
-  would leave a marker, a bumped counter, or a commitment behind.
-* **The participant half is asserted as a key set**, recursively over the whole answer —
-  actor, audit, stock, and money spellings must be absent from every nested object, not just
-  the top row.
-
-The isolation rules under test are the ones ``src/utils/unit_auth.py`` and the profile-share
-checks state: the ``UnitAccessGrant`` row is the only thing that grants Unit administration
-(a removed admin is met with ``NOT_FOUND`` on the Unit surfaces, the same answer as a tenant
-that never existed), profile surfaces decide on the caller's share (READ is never a write),
-and anonymous/API-key callers reach nothing (AUTH-C).
-"""
-
 from __future__ import annotations
 
 import json
@@ -88,11 +56,6 @@ def _shift(hours: float) -> str:
 
 BOARD_START, BOARD_END = _shift(72), _shift(84)
 SLOT_START, SLOT_END = _shift(73), _shift(75)
-#: ``slot-1`` holds the setup signup, so it is never the place a delete or a fresh
-#: signup aims at: a delete there answers the "slot still holds signups" guard and a
-#: signup there answers the duplicate guard, either of which would hide the
-#: authorization result the sweep is about. These two slots give each of those
-#: requests a place where the request is otherwise valid.
 EMPTY_SLOT = "slot-empty"
 EMPTY_SLOT_START, EMPTY_SLOT_END = _shift(76), _shift(77)
 OPEN_SLOT = "slot-open"
@@ -105,9 +68,6 @@ def _profile(persona: str) -> str:
 
 def _scout_campaign(persona: str) -> str:
     return str(PROFILES[persona]["campaignId"])
-
-
-# --- Handler turns ---------------------------------------------------------------
 
 
 def _call(
@@ -135,9 +95,6 @@ def _idem(key: str) -> Dict[str, Any]:
 
 def _version(expected: int) -> Dict[str, Any]:
     return {"version": {"expectedVersion": expected}}
-
-
-# --- The board -------------------------------------------------------------------
 
 
 def _seed_event(
@@ -213,14 +170,6 @@ def board(
     inventory_table: Any,
     show_and_sells_table: Any,
 ) -> Dict[str, Any]:
-    """A board in the state §3.7.5's sweep needs, plus one extra WRITE share to aim with.
-
-    The setup signup (Avery signing Devon into ``slot-1``) is a real handler call, so the
-    calendar read, the signup cancellation, and the participant allowlist all walk over a
-    committed aggregate rather than a hand-stamped row. Two more places are seeded empty
-    — ``slot-empty`` for the delete request and ``slot-open`` for the signup request — so
-    the positive control below can succeed on the exact block each denial sends.
-    """
     seed_show_sell_fixtures(
         units_table,
         unit_campaigns_table=unit_campaigns_table,
@@ -290,20 +239,7 @@ def _snapshot(world: Dict[str, Any]) -> Counter:
     return rows
 
 
-# --- The matrix: one argument block per field, valid for its authorized caller ----
-
-
 def _field_calls(caller: Optional[str], world: Dict[str, Any]) -> Dict[str, Callable[[], Any]]:
-    """Every Stage 3 field, one callable each, built from one shared board state.
-
-    These blocks are the whole matrix: the control test runs each one as the caller it
-    belongs to and it succeeds, then the sweeps run the identical block as a caller with
-    no standing and it is refused. A block is therefore only evidence of an authorization
-    refusal if the same bytes succeed on the same board a line earlier, so each one aims
-    at a place or a row that is valid on this board: a real ``expectedVersion`` read from
-    the row, the roster identity pair for the Scout fields, the delete at an empty slot,
-    and the signup at a place that neither duplicates Devon's place nor conflicts with it.
-    """
     signup_identity = {"campaignId": _scout_campaign("Devon"), "profileId": _profile("Devon")}
     return {
         CREATE_SHOW_AND_SELL_FIELD: lambda: _call(
@@ -421,17 +357,12 @@ def _field_calls(caller: Optional[str], world: Dict[str, Any]) -> Dict[str, Call
     }
 
 
-# Riley administers TROOP 7150, not this Unit, and holds only READ on a profile here;
-# Blake was removed as this Unit's admin. Both are otherwise valid Cognito sessions.
 SWEEP_DENIALS = [
     (None, "UNAUTHORIZED"),
     ("Riley", "DENIAL"),
     ("Blake", "DENIAL"),
 ]
 
-# Where the profile surface, not Unit tenancy, answers: a caller with no standing on the
-# Unit and no share on the profile is refused FORBIDDEN, and the Unit-admin-only surfaces
-# answer the Scout identity with NOT_FOUND. Everything else hides the tenant behind NOT_FOUND.
 _FORBIDDEN_FIELDS = {SIGNUP_SCOUT_FIELD, CANCEL_SIGNUP_FIELD, SIGNUP_CALENDAR_FIELD, MY_COMMITMENTS_FIELD}
 
 SWEEP_FIELDS = sorted(
@@ -463,9 +394,6 @@ def _expected_code(field: str, caller: str) -> str:
     return "NOT_FOUND"
 
 
-#: Who is authorized for each block: the Unit's own Admin for the Unit surfaces, the
-#: caller holding WRITE on the Scout's Profile for the profile-scoped writes (Taylor
-#: holds WRITE on Devon), and the Scout for the participant reads.
 AUTHORIZED_CALLER: Dict[str, str] = {
     CREATE_SHOW_AND_SELL_FIELD: "Avery",
     UPDATE_SHOW_AND_SELL_FIELD: "Avery",
@@ -486,11 +414,6 @@ AUTHORIZED_CALLER: Dict[str, str] = {
     SIGNUP_CALENDAR_FIELD: "Avery",
 }
 
-#: The one field whose valid block does not commit on this board, documented rather than
-#: papered over: ``confirmShowAndSellWork`` is legal only on an ACTIVE/ENDED/REOPENED
-#: event, and this board is SCHEDULED, so the Admin's otherwise valid block reaches that
-#: business guard (``CONFLICT``) — which still proves it cleared authorization, because a
-#: caller with no standing is refused before any business rule is consulted.
 BUSINESS_GUARD_FIELD = CONFIRM_WORK_FIELD
 
 
@@ -499,15 +422,6 @@ def test_the_control_board_answers_the_same_block_to_its_authorized_caller(
     field: str,
     board: Dict[str, Any],
 ) -> None:
-    """The control half of the matrix: each block below SUCCEEDS as the caller it belongs to.
-
-    One field per case, each block built by the same ``_field_calls`` the denials use,
-    against a freshly seeded board. That is what makes the sweep mean something: a block
-    that only looks valid — a delete aimed at a slot that still holds signups, a signup
-    that duplicates a place the Scout already has, an ``expectedVersion`` the row does not
-    carry — fails here instead of letting a denial pass for a business rule that has
-    nothing to do with standing.
-    """
     world = board
     payload = _field_calls(AUTHORIZED_CALLER[field], world)[field]()
     if field == BUSINESS_GUARD_FIELD:
@@ -518,7 +432,6 @@ def test_the_control_board_answers_the_same_block_to_its_authorized_caller(
 
 @pytest.mark.parametrize("field", SWEEP_FIELDS)
 def test_an_anonymous_caller_reaches_no_stage_three_field(field: str, board: Dict[str, Any]) -> None:
-    """AUTH-C: the API admits no unauthenticated caller to any Stage 3 field, and nothing is written."""
     world = board
     before = _snapshot(world)
     _refusal(_field_calls(None, world)[field](), "UNAUTHORIZED")
@@ -527,7 +440,6 @@ def test_an_anonymous_caller_reaches_no_stage_three_field(field: str, board: Dic
 
 @pytest.mark.parametrize("field", SWEEP_FIELDS)
 def test_a_foreign_unit_admin_reaches_no_field_of_another_unit(field: str, board: Dict[str, Any]) -> None:
-    """AUTH-U / AUTH-P: Riley administers TROOP 7150; that grant buys nothing on this board."""
     world = board
     before = _snapshot(world)
     _refusal(_field_calls("Riley", world)[field](), _expected_code(field, "Riley"))
@@ -536,7 +448,6 @@ def test_a_foreign_unit_admin_reaches_no_field_of_another_unit(field: str, board
 
 @pytest.mark.parametrize("field", SWEEP_FIELDS)
 def test_a_removed_admin_holds_nothing_it_had_before(field: str, board: Dict[str, Any]) -> None:
-    """AUTH-U: Blake's ``UnitAccessGrant`` row is gone, so the Unit surface answers as absent."""
     world = board
     before = _snapshot(world)
     _refusal(_field_calls("Blake", world)[field](), _expected_code(field, "Blake"))
@@ -546,12 +457,6 @@ def test_a_removed_admin_holds_nothing_it_had_before(field: str, board: Dict[str
 def test_a_read_only_share_cannot_mutate_anything_on_the_profile_it_holds(
     board: Dict[str, Any],
 ) -> None:
-    """§3.7.5: READ on a profile is a read of it, never a write through it.
-
-    Riley holds READ on Devon, who is signed up on this board. The three profile-scoped
-    surfaces — signup, signup cancellation, calendar — each refuse with the code the Unit
-    surfaces use for a caller with no standing, and the board is byte-identical after.
-    """
     world = board
     world["shares"].put_item(Item=share_item("Devon", "Riley", "READ"))
     before = _snapshot(world)
@@ -562,12 +467,6 @@ def test_a_read_only_share_cannot_mutate_anything_on_the_profile_it_holds(
 
 
 def test_an_unjoined_or_removed_scout_takes_no_place_on_this_board(board: Dict[str, Any]) -> None:
-    """AUTH-C / AUTH-P roster half: the place is refused as absent, never offered.
-
-    Taylor has never joined a Unit Campaign and Emery's membership is REMOVED — neither is
-    on this campaign's roster, so signing them in is not a permission question but a
-    not-there one, and the refusal writes no roster row, commitment, guard, or marker.
-    """
     world = board
     before = _snapshot(world)
     for persona in ("Taylor", "Emery"):
@@ -598,13 +497,6 @@ def _nested_keys(node: Any) -> set:
 
 
 def test_participant_surfaces_answer_no_actor_admin_stock_or_money_field(board: Dict[str, Any]) -> None:
-    """§3.7.5: every key reachable from a participant read is participant-safe.
-
-    The forbidden spellings are the audit and money vocabulary of the admin surfaces: who
-    signed a Scout up, who confirmed work and when, cancellation actor/reason, event audit,
-    and the whole stock/cash vocabulary. The answer is walked recursively, so a leak in a
-    nested slot or signup object fails the same as one at the top row.
-    """
     forbidden = {
         "createdByAccountId",
         "updatedByAccountId",

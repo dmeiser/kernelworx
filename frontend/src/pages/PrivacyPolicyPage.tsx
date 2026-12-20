@@ -1,10 +1,3 @@
-/**
- * Privacy Policy Page - Public page
- *
- * Required for social login providers (Google, Facebook)
- * Includes privacy policy and data deletion instructions
- */
-
 import React from 'react';
 import { Box, Container, Typography, Card, CardContent, Divider, List, ListItem, ListItemText } from '@mui/material';
 import { Delete as DeleteIcon } from '@mui/icons-material';
@@ -16,7 +9,6 @@ export const PrivacyPolicyPage: React.FC = () => {
     <Box sx={{ minHeight: '100vh', bgcolor: 'background.default' }}>
       <LandingHeader />
 
-      {/* Main Content */}
       <Container maxWidth="md" sx={{ py: { xs: 4, md: 6 } }}>
         <Card>
           <CardContent sx={{ p: { xs: 2, sm: 4 } }}>
@@ -39,7 +31,6 @@ export const PrivacyPolicyPage: React.FC = () => {
 
             <Divider sx={{ mb: 3 }} />
 
-            {/* Introduction */}
             <Typography variant="h6" gutterBottom fontWeight={600} sx={{ mt: 3 }}>
               About This Service
             </Typography>
@@ -48,7 +39,6 @@ export const PrivacyPolicyPage: React.FC = () => {
               fundraising campaigns. This service is provided free of charge to support youth development programs.
             </Typography>
 
-            {/* Information We Collect */}
             <Typography variant="h6" gutterBottom fontWeight={600} sx={{ mt: 3 }}>
               Information We Collect
             </Typography>
@@ -82,7 +72,6 @@ export const PrivacyPolicyPage: React.FC = () => {
               </ListItem>
             </List>
 
-            {/* How We Use Information */}
             <Typography variant="h6" gutterBottom fontWeight={600} sx={{ mt: 3 }}>
               How We Use Your Information
             </Typography>
@@ -104,7 +93,6 @@ export const PrivacyPolicyPage: React.FC = () => {
               </ListItem>
             </List>
 
-            {/* Data Storage */}
             <Typography variant="h6" gutterBottom fontWeight={600} sx={{ mt: 3 }}>
               Data Storage and Security
             </Typography>
@@ -114,7 +102,6 @@ export const PrivacyPolicyPage: React.FC = () => {
               service (e.g., AWS hosting).
             </Typography>
 
-            {/* Data Retention */}
             <Typography variant="h6" gutterBottom fontWeight={600} sx={{ mt: 3 }}>
               Data Retention
             </Typography>
@@ -123,7 +110,6 @@ export const PrivacyPolicyPage: React.FC = () => {
               associated data at any time (see "Your Data Deletion Rights" below).
             </Typography>
 
-            {/* Third-Party Services */}
             <Typography variant="h6" gutterBottom fontWeight={600} sx={{ mt: 3 }}>
               Third-Party Services
             </Typography>
@@ -147,7 +133,6 @@ export const PrivacyPolicyPage: React.FC = () => {
 
             <Divider sx={{ my: 4 }} />
 
-            {/* Data Deletion Section */}
             <Box sx={{ bgcolor: 'error.50', p: 3, borderRadius: 1, border: '1px solid', borderColor: 'error.200' }}>
               <Box sx={{ display: 'flex', alignItems: 'center', mb: 2 }}>
                 <DeleteIcon color="error" sx={{ mr: 1 }} />
@@ -235,7 +220,6 @@ export const PrivacyPolicyPage: React.FC = () => {
 
             <Divider sx={{ my: 4 }} />
 
-            {/* Contact */}
             <Typography variant="h6" gutterBottom fontWeight={600} sx={{ mt: 3 }}>
               Contact Us
             </Typography>
@@ -255,7 +239,6 @@ export const PrivacyPolicyPage: React.FC = () => {
               privacy@kernelworx.app
             </Typography>
 
-            {/* Changes to Policy */}
             <Typography variant="h6" gutterBottom fontWeight={600} sx={{ mt: 3 }}>
               Changes to This Policy
             </Typography>
@@ -264,7 +247,6 @@ export const PrivacyPolicyPage: React.FC = () => {
               changes. Continued use of the service after changes constitutes acceptance of the updated policy.
             </Typography>
 
-            {/* Volunteer Service Notice */}
             <Box
               sx={{ bgcolor: 'info.50', p: 2, borderRadius: 1, border: '1px solid', borderColor: 'info.200', mt: 4 }}
             >

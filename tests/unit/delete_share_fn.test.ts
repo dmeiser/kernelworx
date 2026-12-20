@@ -1,12 +1,5 @@
 import { vi, describe, test, expect } from 'vitest';
 
-// Regression test for kernelworx issue #511: shares created before ownerAccountId
-// was added carry no owner attribute, and DynamoDB evaluates `ownerAccountId = :caller`
-// against a missing attribute as false — so a legacy share could never be revoked.
-// The delete condition must tolerate the legacy shape while still requiring the
-// recorded owner to match the caller when the attribute is present. Profile-level
-// ownership authorization lives in verify_profile_owner_for_revoke_fn.js.
-
 vi.mock('@aws-appsync/utils', () => {
   return {
     util: {
@@ -36,7 +29,6 @@ describe('delete_share_fn condition (issue #511)', () => {
 
   test('ordinary share is not weakened: recorded owner must still match the caller', () => {
     const req: any = deleteShareFn.request(makeCtx());
-    // The OR branch keeps the strict check for shares that carry ownerAccountId.
     expect(req.condition.expression).toBe(
       'attribute_not_exists(ownerAccountId) OR ownerAccountId = :caller'
     );

@@ -7,12 +7,6 @@ import { fileURLToPath } from 'node:url';
 const __dirname = fileURLToPath(new URL('.', import.meta.url));
 const ROOT_DIR = join(__dirname, '..', '..');
 
-/**
- * The CI `shellcheck` job lists every gated script explicitly. This test keeps
- * that list in sync with the tracked scripts and keeps the gate honest: no
- * script may escape it by omission, the shellcheck image must stay pinned, and
- * no script may blanket-disable rules for its whole file.
- */
 function trackedShellScripts(): string[] {
   const out = execFileSync('git', ['ls-files', '*.sh'], {
     cwd: ROOT_DIR,
@@ -47,7 +41,6 @@ describe('shellcheck gate coverage (#759)', () => {
     const image = jobBlock.match(/([A-Za-z0-9._/-]*shellcheck:[^\s\\]+)/);
     expect(image, 'the shellcheck job must run a shellcheck container image').not.toBeNull();
     expect(image![1]).toMatch(/:v\d+\.\d+\.\d+$/);
-    // A severity downgrade would silently drop findings from the gate.
     expect(jobBlock).not.toMatch(/--severity|--enable=|--exclude=/);
   });
 

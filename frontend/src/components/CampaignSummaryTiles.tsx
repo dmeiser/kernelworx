@@ -1,12 +1,3 @@
-/**
- * CampaignSummaryTiles - Summary statistics tiles for a campaign
- *
- * Displays key metrics:
- * - Total Orders
- * - Total Sales
- * - Unique Customers
- */
-
 import React from 'react';
 import { useQuery } from '@apollo/client/react';
 import { Box, Grid, Paper, Typography, Stack } from '@mui/material';
@@ -36,7 +27,6 @@ export const CampaignSummaryTiles: React.FC<CampaignSummaryTilesProps> = ({ camp
 
   const orders = ordersData?.listOrdersByCampaign.orders || [];
 
-  // Calculate statistics
   const totalOrders = orders.length;
   const totalRevenue = orders.reduce((sum, order) => sum + order.totalAmount, 0);
   const uniqueCustomers = new Set(orders.map((order) => order.customerName)).size;

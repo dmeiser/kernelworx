@@ -55,9 +55,6 @@ describe('lookup_profile_for_update_fn request', () => {
     });
 
     it('keeps the historical placeholder key when profileId is an empty string', () => {
-        // Degenerate input (GraphQL requires profileId, but never trust the
-        // edge): the old inline ternary produced the key 'PROFILE#', and the
-        // shared helper must preserve exactly that fail-closed miss.
         const ctx = {
             identity: { sub: 'user-uuid-123' },
             args: { input: { profileId: '' } },

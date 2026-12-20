@@ -1,9 +1,3 @@
-"""
-Authorization utilities for checking profile and resource access.
-
-Implements owner-based and share-based authorization model.
-"""
-
 from typing import TYPE_CHECKING, Any, Dict, Optional, cast
 
 if TYPE_CHECKING:
@@ -14,17 +8,10 @@ from .errors import AppError, ErrorCode
 from .ids import ensure_account_id, ensure_profile_id
 from .logging import get_logger
 
-# Initialize logger
 logger = get_logger(__name__)
 
 
 def _is_profile_owner(profiles_table: "Table", caller_account_id: str, db_profile_id: str) -> bool:
-    """Check if caller is the profile owner via strongly consistent base-table lookup.
-
-    ``caller_account_id`` is normalized with ``ensure_account_id`` here, so the raw
-    Cognito sub and the ``ACCOUNT#``-prefixed spelling both resolve to the stored
-    ``ownerAccountId`` key (#660).
-    """
     db_caller_id = ensure_account_id(caller_account_id)
     assert db_caller_id is not None
     direct_response = profiles_table.get_item(
@@ -35,7 +22,6 @@ def _is_profile_owner(profiles_table: "Table", caller_account_id: str, db_profil
 
 
 def _profile_exists(profiles_table: "Table", db_profile_id: str) -> bool:
-    """Check if profile exists via GSI query."""
     response = profiles_table.query(
         IndexName="profileId-index",
         KeyConditionExpression="profileId = :profileId",
@@ -46,7 +32,6 @@ def _profile_exists(profiles_table: "Table", db_profile_id: str) -> bool:
 
 
 def _convert_permission_to_string(perm: Any) -> str | None:
-    """Convert a permission item to string, handling dict or string formats."""
     if isinstance(perm, str):
         return str(perm.upper())
     if isinstance(perm, dict) and "S" in perm:
@@ -55,7 +40,6 @@ def _convert_permission_to_string(perm: Any) -> str | None:
 
 
 def _normalize_permissions(permissions: Any) -> list[str]:
-    """Normalize permissions to uppercase list, handling various formats."""
     if not isinstance(permissions, (list, set)):
         return []
     result = []
@@ -67,7 +51,6 @@ def _normalize_permissions(permissions: Any) -> list[str]:
 
 
 def _has_required_permission(permissions: list[str], required_permission: str) -> bool:
-    """Check if permissions list contains the required permission."""
     if required_permission == "READ":
         return "READ" in permissions or "WRITE" in permissions
     if required_permission == "WRITE":
@@ -76,15 +59,6 @@ def _has_required_permission(permissions: list[str], required_permission: str) -
 
 
 def _is_share_valid(share: Dict[str, Any], profiles_table: "Table", db_profile_id: str) -> bool:
-    """Verify a share record still reflects the profile's current owner.
-
-    Shares store the ``ownerAccountId`` that existed when the share was created.
-    A profile ownership transfer deletes the old owner's base-table record, so a
-    strongly consistent read using the share's stored owner will only succeed
-    while the share is still valid. Shares that are missing ``ownerAccountId``
-    cannot be validated against the current owner; they are accepted only when
-    the profile still exists (verified via the eventually consistent GSI).
-    """
     share_owner = share.get("ownerAccountId")
     if not share_owner:
         return _profile_exists(profiles_table, db_profile_id)
@@ -102,7 +76,6 @@ def _check_share_permissions(
     db_caller_id: str,
     required_permission: str,
 ) -> bool:
-    """Check if caller has required permission via a valid share."""
     share_response = shares_table.get_item(
         Key={"profileId": db_profile_id, "targetAccountId": db_caller_id},
         ConsistentRead=True,
@@ -117,40 +90,18 @@ def _check_share_permissions(
 
 
 def check_profile_access(caller_account_id: str, profile_id: str, required_permission: str = "READ") -> bool:
-    """
-    Check if caller has access to profile.
-
-    Args:
-        caller_account_id: Cognito sub (Account ID) of the caller, in either the raw
-            sub or the ``ACCOUNT#``-prefixed spelling; normalized at this edge (#660)
-        profile_id: Profile ID to check access for
-        required_permission: "READ" or "WRITE" (case-insensitive)
-
-    Returns:
-        True if caller has access, False otherwise
-
-    Raises:
-        AppError: If profile not found
-    """
     required_permission = required_permission.upper()
     db_profile_id = ensure_profile_id(profile_id)
-    # ensure_profile_id returns Optional[str], but we know profile_id is not None here
     assert db_profile_id is not None
     db_caller_id = ensure_account_id(caller_account_id)
-    # ensure_account_id returns Optional[str], but we know caller_account_id is not None here
     assert db_caller_id is not None
 
-    # Check if caller is owner (faster, strongly consistent)
     if _is_profile_owner(tables.profiles, db_caller_id, db_profile_id):
         return True
 
-    # Check share permissions, validating the share against the profile's
-    # current owner with a strongly consistent base-table read.
     if _check_share_permissions(tables.profiles, tables.shares, db_profile_id, db_caller_id, required_permission):
         return True
 
-    # Verify profile exists so we raise NOT_FOUND for missing profiles
-    # rather than returning a misleading FORBIDDEN result.
     if not _profile_exists(tables.profiles, db_profile_id):
         raise AppError(ErrorCode.NOT_FOUND, f"Profile {profile_id} not found")
 
@@ -158,7 +109,6 @@ def check_profile_access(caller_account_id: str, profile_id: str, required_permi
 
 
 def _build_profile_id_map(profile_ids: list[str]) -> dict[str, str]:
-    """Map normalized profile IDs back to the caller's original values."""
     profile_id_map: dict[str, str] = {}
     for pid in profile_ids:
         db_pid = ensure_profile_id(pid)
@@ -168,7 +118,6 @@ def _build_profile_id_map(profile_ids: list[str]) -> dict[str, str]:
 
 
 def _batch_check_owned_profiles(db_profile_ids: list[str], db_caller_id: str) -> set[str]:
-    """Return the set of db_profile_ids owned by the caller."""
     owned_db_ids: set[str] = set()
     profile_keys = [{"ownerAccountId": db_caller_id, "profileId": pid} for pid in db_profile_ids]
 
@@ -182,13 +131,6 @@ def _batch_check_owned_profiles(db_profile_ids: list[str], db_caller_id: str) ->
 
 
 def _validate_share_candidates(candidates: list[tuple[str, Optional[str]]]) -> set[str]:
-    """Return the db_profile_ids whose share still matches the profile's current owner.
-
-    Shares that record their owner are validated against the profile base table
-    with a strongly consistent read. Shares without ``ownerAccountId`` are
-    accepted only after verifying the profile still exists via the eventually
-    consistent GSI; production shares always include this attribute.
-    """
     profile_keys: list[Dict[str, str]] = []
     backward_compat_ids: list[str] = []
     for db_pid, share_owner in candidates:
@@ -215,22 +157,6 @@ def _validate_share_candidates(candidates: list[tuple[str, Optional[str]]]) -> s
 
 
 def _batch_check_shared_profiles(remaining_ids: list[str], db_caller_id: str, required_permission: str) -> set[str]:
-    """Return the set of db_profile_ids shared with the caller with required permission.
-
-    Each candidate share is validated with a strongly consistent base-table read
-    of the profile using the share's stored ``ownerAccountId`` when available.
-    Stale shares that outlive an ownership transfer are rejected because the old
-    owner's record no longer exists. Shares without ``ownerAccountId`` are
-    accepted only when the profile still exists (verified via the eventually
-    consistent GSI); production shares always include this attribute.
-
-    A share that grants less than ``required_permission`` (READ when WRITE was
-    requested) is a permission shortfall rather than an absent profile, so once
-    that share is confirmed to still match its profile the caller gets
-    AppError(FORBIDDEN) naming the profile and the missing permission. A profile
-    the caller is not shared with at all, and a share that no longer validates,
-    stay dropped exactly as before.
-    """
     granted_shares: list[tuple[str, Optional[str]]] = []
     insufficient_shares: list[tuple[str, Optional[str]]] = []
     share_keys = [{"profileId": pid, "targetAccountId": db_caller_id} for pid in remaining_ids]
@@ -253,8 +179,6 @@ def _batch_check_shared_profiles(remaining_ids: list[str], db_caller_id: str, re
 
     valid_db_ids = _validate_share_candidates(granted_shares + insufficient_shares)
 
-    # A share that grants less than the required permission is a permission
-    # shortfall, not an absent profile: report it instead of dropping it.
     denied_db_ids = valid_db_ids.intersection(db_pid for db_pid, _ in insufficient_shares)
     if denied_db_ids:
         raise AppError(
@@ -268,25 +192,6 @@ def _batch_check_shared_profiles(remaining_ids: list[str], db_caller_id: str, re
 def batch_check_profile_access(
     caller_account_id: str, profile_ids: list[str], required_permission: str = "READ"
 ) -> set[str]:
-    """
-    Check access for multiple profiles using up to three BatchGetItem calls.
-
-    Returns the set of original profile IDs the caller is allowed to access.
-    Owner checks and share checks are batched so a unit with N scouts no longer
-    triggers up to 3*N individual DynamoDB reads.
-
-    Requested profiles that do not exist are silently dropped from the result:
-    a profile deleted after the caller built its id list contributes nothing
-    instead of failing the whole request. This is the deliberate difference from
-    ``check_profile_access``, which raises NOT_FOUND for a profile that is gone.
-
-    A profile the caller is not shared with at all is likewise absent from the
-    result, so a resolver can report on the subset of a unit the caller can read
-    instead of failing on the rest of the unit. A share that exists but grants
-    less than ``required_permission`` is the one case that is not silent: it
-    raises FORBIDDEN naming the profile and the missing permission, so a
-    permission shortfall is never indistinguishable from a deleted profile.
-    """
     required_permission = required_permission.upper()
     db_caller_id = ensure_account_id(caller_account_id)
     assert db_caller_id is not None
@@ -306,17 +211,6 @@ def batch_check_profile_access(
 
 
 def require_profile_access(caller_account_id: str, profile_id: str, required_permission: str = "READ") -> None:
-    """
-    Require caller to have profile access or raise FORBIDDEN error.
-
-    Args:
-        caller_account_id: Cognito sub (Account ID) of the caller
-        profile_id: Profile ID to check access for
-        required_permission: "READ" or "WRITE"
-
-    Raises:
-        AppError: If caller doesn't have required access
-    """
     if not check_profile_access(caller_account_id, profile_id, required_permission):
         raise AppError(
             ErrorCode.FORBIDDEN,
@@ -325,22 +219,6 @@ def require_profile_access(caller_account_id: str, profile_id: str, required_per
 
 
 def _get_claims(event: Any) -> Optional[Dict[str, Any]]:
-    """
-    Extract the JWT claims dict from a Lambda/AppSync event.
-
-    Validates the event structure explicitly rather than relying on broad
-    exception handling. Malformed events (None, non-dict, missing keys,
-    wrong types) are legitimate "no claims" signals and return None;
-    genuinely unexpected errors propagate so they are visible in logs and
-    monitoring instead of being silently swallowed. Shared by ``is_admin``
-    and ``has_mfa`` so both read the same claims path.
-
-    Args:
-        event: Lambda event with identity.claims from AppSync
-
-    Returns:
-        The claims dict, or None if the event is malformed.
-    """
     if not isinstance(event, dict):
         return None
     identity = event.get("identity")
@@ -353,24 +231,10 @@ def _get_claims(event: Any) -> Optional[Dict[str, Any]]:
 
 
 def is_admin(event: Dict[str, Any]) -> bool:
-    """
-    Check if caller has admin privileges from JWT cognito:groups claim.
-
-    IMPORTANT: This checks the JWT token claim, NOT DynamoDB cache.
-    The DynamoDB isAdmin field is updated by post-auth Lambda but is NOT
-    the source of truth - always use JWT claims for authorization.
-
-    Args:
-        event: Lambda event with identity.claims from AppSync
-
-    Returns:
-        True if caller is in ADMIN Cognito group, False otherwise
-    """
     claims = _get_claims(event)
     if claims is None:
         return False
     groups = claims.get("cognito:groups", [])
-    # cognito:groups can be a string or list in JWT
     if isinstance(groups, str):
         groups = [groups]
     elif not isinstance(groups, list):
@@ -379,23 +243,6 @@ def is_admin(event: Dict[str, Any]) -> bool:
 
 
 def has_mfa(event: Dict[str, Any]) -> bool:
-    """
-    Check if caller authenticated with MFA, from the JWT claims.
-
-    AppSync passes through the raw Cognito JWT claims. The custom boolean
-    ``mfa`` claim (injected by the pre-token-generation trigger) is the ONLY
-    positive evidence that grants admin (#336). First-factor authenticator
-    evidence in the native ``amr`` claim (such as "pwd", federated markers,
-    or webauthn) is NOT MFA evidence and is not honored. Like ``is_admin``
-    this checks the JWT claim, NOT DynamoDB.
-
-    Args:
-        event: Lambda event with identity.claims from AppSync
-
-    Returns:
-        True if the mfa claim is True, False otherwise (including missing
-        or false mfa claim, regardless of any amr claim present).
-    """
     claims = _get_claims(event)
     if claims is None:
         return False
@@ -403,23 +250,6 @@ def has_mfa(event: Dict[str, Any]) -> bool:
 
 
 def require_admin_mfa(event: Dict[str, Any]) -> None:
-    """
-    Require the caller to be an admin who authenticated with MFA (#336).
-
-    Central gate for admin-only operations. Preserves the historical
-    "Admin access required" denial for non-admins, and adds an "MFA
-    required" denial for admins whose token lacks the injected mfa claim.
-    The denial carries ErrorCode.MFA_REQUIRED so the frontend can key the
-    MFA setup UI off the stable code instead of the message string (#451);
-    the message remains matched only as a fallback.
-
-    Args:
-        event: Lambda event with identity.claims from AppSync
-
-    Raises:
-        AppError: FORBIDDEN "Admin access required" if not an admin.
-        AppError: MFA_REQUIRED "MFA required" if admin without MFA.
-    """
     if not is_admin(event):
         raise AppError(ErrorCode.FORBIDDEN, "Admin access required")
     if not has_mfa(event):

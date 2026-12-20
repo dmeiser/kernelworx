@@ -1,8 +1,3 @@
-/**
- * CreateSharedCampaignPage - Dedicated page for creating campaign shared campaigns
- * Mobile-friendly full-page form
- */
-
 import React, { useState } from 'react';
 import { useMutation, useQuery } from '@apollo/client/react';
 import { useNavigate, useLocation } from 'react-router-dom';
@@ -40,14 +35,9 @@ import type { GqlCatalog, GqlSharedCampaign } from '../types';
 
 /* eslint-disable complexity */
 
-
 const BASE_URL = window.location.origin;
 const MAX_CREATOR_MESSAGE_LENGTH = 300;
 const MAX_ACTIVE_SHARED_CAMPAIGNS = 50;
-
-// ============================================================================
-// Form Validation Helpers
-// ============================================================================
 
 interface FormData {
   catalogId: string;
@@ -79,19 +69,10 @@ function isFormValid(data: FormData): boolean {
   return hasCampaignFields && hasUnitFields && validateCreatorMessageLength(creatorMessage);
 }
 
-/**
- * Message shown when the year is outside the shared campaign-year range. The
- * year is range-checked here rather than in `isFormValid` so the user is told
- * why the campaign cannot be created, matching how the unit fields are handled.
- */
 function campaignYearError(campaignYear: number): string | null {
   if (isCampaignYearInRange(campaignYear)) return null;
   return `Campaign year must be between ${CAMPAIGN_YEAR_MIN} and ${CAMPAIGN_YEAR_MAX}`;
 }
-
-// ============================================================================
-// Sub-Components
-// ============================================================================
 
 interface CampaignInfoSectionProps {
   campaignName: string;
@@ -333,10 +314,6 @@ const AlertsSection: React.FC<AlertsSectionProps> = ({ canCreate, error }) => (
   </>
 );
 
-// ============================================================================
-// Hooks
-// ============================================================================
-
 function getArrayOrEmpty<T>(arr: T[] | undefined | null): T[] {
   return arr ?? [];
 }
@@ -349,7 +326,6 @@ function filterDuplicateCatalogs(publicCatalogs: GqlCatalog[], myCatalogs: GqlCa
 function usePublicCatalogs() {
   const { data, loading } = useQuery<{ listManagedCatalogs: GqlCatalog[] }>(LIST_MANAGED_CATALOGS);
   const allCatalogs = getArrayOrEmpty(data?.listManagedCatalogs);
-  // Only include admin-managed catalogs for shared campaigns
   const catalogs = allCatalogs.filter((c) => c.catalogType === 'ADMIN_MANAGED');
   return { catalogs, loading };
 }
@@ -376,16 +352,11 @@ function useCanCreateSharedCampaign() {
   return activeCount < MAX_ACTIVE_SHARED_CAMPAIGNS;
 }
 
-// ============================================================================
-// Main Component
-// ============================================================================
-
 export const CreateSharedCampaignPage: React.FC = () => {
   const navigate = useNavigate();
   const location = useLocation();
   const preselectedCatalogId = (location.state as { catalogId?: string })?.catalogId;
 
-  // Form state
   const [catalogId, setCatalogId] = useState(preselectedCatalogId || '');
   const [campaignName, setCampaignName] = useState('');
   const [campaignYear, setCampaignYear] = useState(new Date().getFullYear());
@@ -400,12 +371,9 @@ export const CreateSharedCampaignPage: React.FC = () => {
   const [error, setError] = useState<string | null>(null);
   const [isSubmitting, setIsSubmitting] = useState(false);
 
-  // Use custom hooks for data fetching
   const canCreate = useCanCreateSharedCampaign();
   const { filteredPublicCatalogs, myCatalogs, catalogsLoading } = useCatalogs();
 
-  // Create mutation. Update the cached list immediately so the newly created
-  // campaign is visible when the user is redirected back to /shared-campaigns.
   const [createSharedCampaign] = useMutation<{ createSharedCampaign: GqlSharedCampaign }>(CREATE_SHARED_CAMPAIGN, {
     update: (cache, { data }) => {
       const created = data?.createSharedCampaign;
@@ -429,7 +397,6 @@ export const CreateSharedCampaignPage: React.FC = () => {
     },
   });
 
-  // Form data for validation
   const formData: FormData = {
     catalogId,
     campaignName,
@@ -443,7 +410,6 @@ export const CreateSharedCampaignPage: React.FC = () => {
 
   const formIsValid = isFormValid(formData);
 
-  // Build input object for mutation
   const buildMutationInput = () => ({
     catalogId,
     campaignName: campaignName.trim(),

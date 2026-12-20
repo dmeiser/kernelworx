@@ -1,14 +1,3 @@
-"""Guard: every relative href inside a shipped frontend/public SVG must resolve.
-
-Issue #755: ``kernelworx-logo-rotating.svg`` embedded ``<image href="logo.svg">``,
-a path #689 renamed away, so the served document was a valid ``image/svg+xml``
-200 that rendered blank. The deploy probe only checks status + content-type +
-``<svg``, so nothing caught it. This test parses every SVG shipped from
-``frontend/public/`` and asserts each ``href``/``xlink:href`` that names a
-local (non-scheme, non-fragment) target exists on disk, relative to the
-referencing file.
-"""
-
 from __future__ import annotations
 
 import re

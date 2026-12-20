@@ -1,12 +1,3 @@
-/**
- * Write step of the updateMyPreferences pipeline (#510).
- *
- * Replaces the caller's `preferences` blob, conditioned on the snapshot the
- * read step stashed (`readPreferences` / `readPreferencesExisted`) so a
- * concurrent write — e.g. a payment-method mutation (#433) — turns into a
- * retryable ConflictException instead of silently deleting keys the caller
- * never saw.
- */
 import { util } from '@aws-appsync/utils';
 import { normalizeIdOrPrefix } from './lib/ids.js';
 

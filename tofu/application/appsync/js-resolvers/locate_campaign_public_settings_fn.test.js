@@ -2,12 +2,6 @@ import { describe, it } from 'node:test';
 import assert from 'node:assert';
 import { request, response } from './locate_campaign_public_settings_fn.js';
 
-// KW-PUBLIC-ORDERS-CAMPAIGN-CORE-1: the locator step that both campaign-level
-// settings pipelines run first. The Campaigns base table is keyed
-// {profileId, campaignId}, so a campaignId alone cannot address the row; this
-// step reads the campaignId-index GSI purely to learn the partition key, and
-// hands the located item to the write-access pair through ctx.stash.campaign.
-
 function ctxFor(args) {
     return { stash: {}, args, identity: { sub: 'ACCOUNT#owner-1' } };
 }

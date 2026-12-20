@@ -1,7 +1,3 @@
-/**
- * OrdersPage - List and manage orders for a campaign
- */
-
 import React from 'react';
 import { useParams, useNavigate } from 'react-router-dom';
 import { useQuery, useMutation } from '@apollo/client/react';
@@ -43,10 +39,7 @@ import { formatDisplayDate } from '../lib/date-utils';
 import { getOrderStatusPresentation } from '../lib/orderStatus';
 import type { GqlSellerProfile, GqlOrder, GqlLineItem } from '../types';
 
-// Use SellerProfile with only the fields we need for permission checking
 type ProfilePermissions = Pick<GqlSellerProfile, 'profileId' | 'isOwner' | 'permissions'>;
-
-// --- Helper Functions (extracted outside component) ---
 
 const getPaymentMethodColor = (method: string): 'default' | 'primary' | 'secondary' | 'success' | 'warning' => {
   const colors: Record<string, 'default' | 'primary' | 'secondary' | 'success' | 'warning'> = {
@@ -64,18 +57,12 @@ const getTotalItems = (lineItems: GqlLineItem[]): number => {
   return lineItems.reduce((sum, item) => sum + item.quantity, 0);
 };
 
-// Only the public order path writes a lifecycle status, so a row carrying NEW
-// is exactly the order awaiting the seller's confirmation. Authenticated and
-// pre-feature rows carry no status at all, and a CONFIRMED row has no path
-// back, so neither gets the action.
 const canConfirmPayment = (order: GqlOrder): boolean => order.status === 'NEW';
 
 const checkWritePermission = (profile: ProfilePermissions | undefined): boolean => {
   if (!profile) return false;
   return profile.isOwner || (profile.permissions?.includes('WRITE') ?? false);
 };
-
-// --- Sub-Components ---
 
 interface SummarySectionProps {
   summaryExpanded: boolean;
@@ -131,8 +118,6 @@ interface OrderRowProps {
   onConfirmPayment: (order: GqlOrder) => void;
 }
 
-// Its own component so the row does not grow a second conditional layer (and a
-// second eslint complexity branch) for the lifecycle action.
 const ConfirmPaymentAction: React.FC<{ order: GqlOrder; onConfirmPayment: (order: GqlOrder) => void }> = ({
   order,
   onConfirmPayment,
@@ -276,13 +261,9 @@ const OrdersTable: React.FC<OrdersTableProps> = ({
   </TableContainer>
 );
 
-// --- URL Parameter Helpers ---
-
 const decodeParam = (param: string | undefined): string => {
   return param ? decodeURIComponent(param) : '';
 };
-
-// --- Custom Hook for Orders Data ---
 
 interface UseOrdersDataParams {
   profileId: string;
@@ -314,9 +295,6 @@ const useOrdersData = ({ profileId, campaignId }: UseOrdersDataParams) => {
     },
   });
 
-  // The lifecycle write: status CONFIRMED on a public order. The list is
-  // refetched rather than patched locally, so the chip flips from the server's
-  // authoritative row.
   const [updateOrder] = useMutation(UPDATE_ORDER, {
     onCompleted: () => {
       void refetchOrders();
@@ -332,8 +310,6 @@ const useOrdersData = ({ profileId, campaignId }: UseOrdersDataParams) => {
     updateOrder,
   };
 };
-
-// --- Main Component ---
 
 interface OrdersContentProps {
   orders: GqlOrder[];
@@ -397,8 +373,6 @@ export const OrdersPage: React.FC = () => {
     campaignId,
   });
 
-  // The order awaiting the seller's confirmation, or null when the dialog is
-  // closed. The action is permanent, so it always goes through the dialog.
   const [confirmTarget, setConfirmTarget] = React.useState<GqlOrder | null>(null);
   const [deleteTarget, setDeleteTarget] = React.useState<string | null>(null);
 
@@ -409,9 +383,6 @@ export const OrdersPage: React.FC = () => {
   };
 
   const handleEditOrder = (orderId: string) => {
-    // Order IDs now embed the campaign ID (ORDER#<campaign-uuid>#<order-uuid>),
-    // so stripPrefix/toUrlId would leave a literal # in the path. Encode the
-    // full prefixed ID so React Router decodes it back to the original value.
     void navigate(
       `/scouts/${toUrlId(profileId)}/campaigns/${toUrlId(campaignId)}/orders/${encodeURIComponent(orderId)}/edit`,
     );
@@ -429,8 +400,6 @@ export const OrdersPage: React.FC = () => {
     setConfirmTarget(order);
   };
 
-  // ConfirmDialog awaits this, shows the rejection inside the dialog, and only
-  // closes it on success.
   const submitPaymentConfirmation = async () => {
     if (!confirmTarget) return;
     await updateOrder({

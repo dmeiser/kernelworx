@@ -175,7 +175,6 @@ describe('update_campaign_fn request', () => {
       try {
         request(ctx);
       } catch (_err) {
-        // expected
       } finally {
         util.error = originalError;
       }
@@ -212,10 +211,7 @@ describe('update_campaign_fn request', () => {
     assert.strictEqual(result.update.expressionNames['#state'], 'state');
   });
 
-  // The APPSYNC_JS runtime can surface an omitted nullable input field with a
-  // null value, so omission (key absent) must not be treated as an explicit
-  // null — this is the partial-update shape the ephemeral integration suite
-  // exercises (issue #505).
+  // APPSYNC_JS may deliver omitted nullable input fields as null.
   for (const field of ['campaignName', 'campaignYear', 'isActive', 'catalogId', 'city', 'state']) {
     it(`leaves ${field} untouched when it is omitted from the input`, () => {
       const ctx = {
@@ -312,7 +308,6 @@ describe('update_campaign_fn request', () => {
     try {
       request(ctx);
     } catch (_err) {
-      // expected
     } finally {
       util.error = originalError;
     }
@@ -351,7 +346,6 @@ describe('update_campaign_fn request', () => {
     try {
       request(ctx);
     } catch (_err) {
-      // expected
     } finally {
       util.error = originalError;
     }
@@ -593,7 +587,6 @@ describe('update_campaign_fn request', () => {
     try {
       request(ctx);
     } catch (_err) {
-      // expected
     } finally {
       util.error = originalError;
     }
@@ -628,7 +621,6 @@ describe('update_campaign_fn request', () => {
     try {
       request(ctx);
     } catch (_err) {
-      // expected
     } finally {
       util.error = originalError;
     }
@@ -666,7 +658,6 @@ describe('update_campaign_fn request', () => {
     try {
       request(ctx);
     } catch (_err) {
-      // expected
     } finally {
       util.error = originalError;
     }
@@ -704,7 +695,6 @@ describe('update_campaign_fn request', () => {
     try {
       request(ctx);
     } catch (_err) {
-      // expected
     } finally {
       util.error = originalError;
     }
@@ -762,8 +752,6 @@ describe('update_campaign_fn catalog write atomicity (ARCH-3)', () => {
   });
 
   it('allows a joined campaign settings save that resends the current catalogId', () => {
-    // CampaignSettingsPage always includes catalogId in its save payload; a
-    // joined Scout Campaign must still be able to edit name, dates and status.
     const ctx = {
       stash: { campaign: { ...joinedSnapshot, isActive: true } },
       args: {

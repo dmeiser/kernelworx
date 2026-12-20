@@ -1,13 +1,3 @@
-/**
- * Shared XLSX writer tests (checklist §7.3.2).
- *
- * The named checks are the parsed workbook, CSV parity, a formula kept as text,
- * the dynamic import that keeps the library out of the bundle, and that writing
- * a workbook asks nothing of a third party. The workbook is read back with the
- * same library that wrote it, so every assertion is about the bytes a user opens,
- * not about the calls that produced them.
- */
-
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import * as XLSX from 'xlsx';
 import { readFileSync } from 'node:fs';
@@ -65,7 +55,6 @@ function report(rows: readonly ReportRowData[] = SAMPLE_ROWS, head = header()): 
   });
 }
 
-/** Read the workbook back the way a spreadsheet would. */
 async function workbookRows(envelope: ReportEnvelope): Promise<{ name: string; rows: unknown[][] }> {
   const bytes = await buildWorkbookBytes(envelope);
   const book = XLSX.read(new Uint8Array(bytes), { type: 'array' });
@@ -162,7 +151,6 @@ describe('CSV parity (§7.3.2)', () => {
   });
 });
 
-/** Put one workbook cell and one CSV cell in the same terms. */
 function reconcile(kind: string, cell: unknown, isLabel = false): string {
   if (isLabel) return String(cell);
   if (kind === 'cents') return centsLabel(Number(cell));
@@ -170,7 +158,6 @@ function reconcile(kind: string, cell: unknown, isLabel = false): string {
   return String(cell);
 }
 
-/** One cell of the written sheet, by address. */
 function readCell(sheet: XLSX.WorkSheet, address: string): XLSX.CellObject {
   const cell = sheet[address];
   if (!cell) throw new Error(`The workbook has no ${address}`);
@@ -203,8 +190,6 @@ describe('totals the model can carry (§7.3.2)', () => {
   });
 
   it('says Yes/No for a boolean total, exactly as the CSV line does', async () => {
-    // A total re-serialized by the workbook instead of by the model is where parity
-    // quietly dies: `String(true)` is 'true', the screen and the CSV say 'Yes'.
     const envelope = assembleReport(header(), {
       columns: [{ key: 'note', label: 'Note', kind: 'text' }],
       rows: [{ note: 'x' }],
@@ -302,8 +287,6 @@ describe('dynamic import and bundle (§7.3.2)', () => {
   });
 
   it('gives the sheet a name Excel accepts, and names its scope', () => {
-    // The scope is kept whole and the report is cut to the room that is left: the scope
-    // is the part that tells two files apart.
     expect(sheetName(header({ report: 'Show & Sell: [November] *final*? /we-owe/' }))).toBe('Show & Sell unit-7 uc-7');
     expect(sheetName(header({ report: '/////\\\\\\' }))).toBe('unit-7 uc-7');
     expect(sheetName(header({ report: 'x'.repeat(80) }))).toBe('xxxxxxxxxxxxxxxxxxx unit-7 uc-7');
@@ -317,16 +300,12 @@ describe('dynamic import and bundle (§7.3.2)', () => {
   });
 
   it('names two scopes of the same report apart in the workbook itself', async () => {
-    // §7.3.2 requires scoped sheet names, not only scoped file names: two Units
-    // exporting `unit-seller` must not land on the same tab in the workbook a buyer
-    // or an Admin opens.
     const unitSeven = await workbookRows(report(SAMPLE_ROWS, header()));
     const unitNine = await workbookRows(
       report(SAMPLE_ROWS, header({ scope: { unitId: 'unit-9', unitCampaignId: 'uc-9' } })),
     );
     expect(unitSeven.name).toBe('unit-seller unit-7 uc-7');
     expect(unitNine.name).toBe('unit-seller unit-9 uc-9');
-    // A long report name does not push the scope off the tab.
     const long = sheetName(
       header({
         report: 'show and sell kernel reconciliation for november',
@@ -443,14 +422,6 @@ describe('explicit import and write failure (§7.3.2)', () => {
   });
 });
 
-/**
- * Several tables, several sheets (§7.4.2).
- *
- * The screen shows the whole report, so the workbook holds the whole report: one tab
- * per table, each carrying the header block that says what scope and generation it
- * came from. A single-tab workbook for a multi-table screen would leave the reader to
- * discover the missing tables by arithmetic.
- */
 describe('a workbook with several tables (§7.4.2)', () => {
   const custodyTable = assembleReport(header(), {
     columns: [
@@ -477,7 +448,6 @@ describe('a workbook with several tables (§7.4.2)', () => {
     const custody = XLSX.utils.sheet_to_json(book.Sheets['Custody'], { header: 1, raw: true }) as unknown[][];
     expect(sellers.some((row) => row[0] === 'Sellers')).toBe(true);
     expect(custody.some((row) => row[0] === 'Custody')).toBe(true);
-    // Every tab stands on its own: the scope and generation block opens each one.
     expect(custody[0]).toEqual(['Report', 'unit-seller']);
     expect(custody.some((row) => row[0] === 'Ada' && row[1] === 500)).toBe(true);
     expect(custody.some((row) => row[0] === 'Total' && row[1] === 'Total custody')).toBe(true);
@@ -494,10 +464,6 @@ describe('a workbook with several tables (§7.4.2)', () => {
   });
 
   it('numbers a caption at the tab-name limit without cutting the number off', () => {
-    // Tab names take 31 characters. A caption that fills the limit has to lose characters
-    // to make room for the number, and the room has to be cut from the caption: cutting
-    // the pair instead trims the caption back to the very name that is already taken, so
-    // the walk asks for the same tab forever and the workbook is never written.
     const caption = 'Unit campaign inventory report';
     const names = sheetNamesFor(header(), [
       { caption, table: report().table },
@@ -522,9 +488,6 @@ describe('a workbook with several tables (§7.4.2)', () => {
   });
 
   it('looks past a numbered name that is already taken', () => {
-    // The tab name is the reader's map of the workbook. Numbering stops at the next
-    // index, and a report whose own caption happens to be that name would otherwise
-    // lose a table — Excel refuses two tabs one name, and the library drops the second.
     const tables = [
       { caption: 'Sellers', table: report().table },
       { caption: 'Sales', table: custodyTable.table },

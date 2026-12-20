@@ -1,28 +1,6 @@
 import { util } from '@aws-appsync/utils';
 import { normalizeIdOrPrefix } from './lib/ids.js';
 
-/**
- * listMyShares pipeline - function 1 of 2.
- * Queries the Shares table GSI (targetAccountId-index) for every share
- * targeting the caller, then deduplicates by profileId and applies the same
- * defensive filters the former profile_sharing Lambda applied:
- *   - skip shares missing a string profileId/ownerAccountId
- *   - skip legacy shares with no accessible (READ/WRITE) permission (#242)
- *   - first share per profileId wins
- * The deduplicated map is stashed for the BatchGetItem function.
- *
- * AppSync JS runtime restrictions (APPSYNC_JS 1.0.0): no `continue`
- * statement and no Function.prototype.call, so the loop below uses a
- * single inclusive if-block and Object.hasOwn (the documented `in`
- * replacement).
- *
- * The Query is capped at MAX_PAGE_LIMIT items per page, mirroring the
- * listMyProfiles page cap (#369): a larger share list surfaces a nextToken,
- * which the response fails closed on, so a single invocation never exceeds
- * the resolver budget and the batch step's 100-key cap is the containment
- * boundary for both steps.
- */
-
 const MAX_PAGE_LIMIT = 100;
 
 function hasAccessiblePermissions(permissions) {

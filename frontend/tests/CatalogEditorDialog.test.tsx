@@ -1,6 +1,3 @@
-/**
- * Tests for CatalogEditorDialog component
- */
 
 import { describe, test, expect, vi, beforeEach } from 'vitest';
 import { render, screen, fireEvent, waitFor } from '@testing-library/react';
@@ -33,7 +30,6 @@ describe('CatalogEditorDialog', () => {
 
       expect(screen.getByText('Create Catalog')).toBeInTheDocument();
       expect(screen.getByLabelText(/Catalog Name/i)).toHaveValue('');
-      // Should have one default empty product row
       expect(screen.getByText('Product 1')).toBeInTheDocument();
     });
 
@@ -67,7 +63,6 @@ describe('CatalogEditorDialog', () => {
       const user = userEvent.setup();
       render(<CatalogEditorDialog open={true} onClose={mockOnClose} onSave={mockOnSave} />);
 
-      // Fill catalog name but leave product name empty
       await user.type(screen.getByLabelText(/Catalog Name/i), 'Test Catalog');
       await user.click(screen.getByRole('button', { name: /save catalog/i }));
 
@@ -81,7 +76,6 @@ describe('CatalogEditorDialog', () => {
 
       fireEvent.change(screen.getByLabelText(/Catalog Name/i), { target: { value: 'Test Catalog' } });
       fireEvent.change(screen.getByLabelText(/Product Name/i), { target: { value: 'Good Product' } });
-      // Price defaults to 0
       await user.click(screen.getByRole('button', { name: /save catalog/i }));
 
       expect(screen.getByText('Product 1 price must be greater than 0')).toBeInTheDocument();
@@ -94,7 +88,6 @@ describe('CatalogEditorDialog', () => {
       fireEvent.change(screen.getByLabelText(/Catalog Name/i), { target: { value: 'New Catalog' } });
       fireEvent.change(screen.getByLabelText(/Product Name/i), { target: { value: 'Caramel Corn' } });
 
-      // Set the price
       const priceInput = screen.getByLabelText(/Price/i);
       fireEvent.change(priceInput, { target: { value: '20' } });
 
@@ -131,27 +124,21 @@ describe('CatalogEditorDialog', () => {
       const user = userEvent.setup();
       render(<CatalogEditorDialog open={true} onClose={mockOnClose} onSave={mockOnSave} />);
 
-      // Add a second product
       await user.click(screen.getByRole('button', { name: /add product/i }));
       expect(screen.getByText('Product 2')).toBeInTheDocument();
 
-      // Delete buttons should now be visible (since 2 products exist)
-      // MUI IconButton with DeleteIcon doesn't have aria-label, find by test approach
       const deleteButtons = document.querySelectorAll('button[aria-label="delete"], svg[data-testid="DeleteIcon"]');
-      // Use closest button for the SVG icon approach
       const deleteBtn = deleteButtons.length > 0
         ? (deleteButtons[0].closest('button') ?? deleteButtons[0] as HTMLElement)
         : null;
       expect(deleteBtn).not.toBeNull();
       await user.click(deleteBtn!);
 
-      // Should be back to one product
       expect(screen.queryByText('Product 2')).not.toBeInTheDocument();
     });
 
     test('does not show delete button with only one product', () => {
       render(<CatalogEditorDialog open={true} onClose={mockOnClose} onSave={mockOnSave} />);
-      // With only one product, delete icons should not appear
       const deleteIcons = document.querySelectorAll('svg[data-testid="DeleteIcon"]');
       expect(deleteIcons.length).toBe(0);
     });
@@ -159,7 +146,6 @@ describe('CatalogEditorDialog', () => {
     test('handles product field changes', async () => {
       render(<CatalogEditorDialog open={true} onClose={mockOnClose} onSave={mockOnSave} />);
 
-      // Use fireEvent for speed - userEvent.type is too slow for MUI TextFields
       fireEvent.change(screen.getByLabelText(/Product Name/i), { target: { value: 'Butter Popcorn' } });
       expect(screen.getByLabelText(/Product Name/i)).toHaveValue('Butter Popcorn');
 
@@ -312,7 +298,6 @@ describe('CatalogEditorDialog', () => {
         />,
       );
 
-      // Change catalog name
       const nameInput = screen.getByLabelText(/Catalog Name/i);
       fireEvent.change(nameInput, { target: { value: 'Updated Catalog' } });
 
@@ -379,7 +364,6 @@ describe('CatalogEditorDialog', () => {
         />,
       );
 
-      // Remove the first product: Butter Popcorn moves from index 1 to index 0.
       await user.click(screen.getByRole('button', { name: 'Remove product 1' }));
       await user.click(screen.getByRole('button', { name: /add product/i }));
       const nameInputs = screen.getAllByLabelText(/Product Name/i);

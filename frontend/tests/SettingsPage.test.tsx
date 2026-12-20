@@ -1,18 +1,9 @@
-/**
- * SettingsPage component tests
- *
- * Admin Console visibility is driven by useAuth().isAdmin (derived from the
- * Cognito JWT cognito:groups claim), NOT by GET_MY_ACCOUNT — the Account type
- * has no isAdmin field. These tests gate on the auth context to guard against
- * the #703 regression where the button never rendered.
- */
 
 import { describe, test, expect, vi, beforeEach } from 'vitest';
 import { render, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { BrowserRouter } from 'react-router-dom';
 
-// Mock navigate
 const mockNavigate = vi.fn();
 vi.mock('react-router-dom', async () => {
   const actual = await vi.importActual('react-router-dom');
@@ -22,7 +13,6 @@ vi.mock('react-router-dom', async () => {
   };
 });
 
-// Mock auth — isAdmin is the sole driver of the Admin Console button.
 const mockLogout = vi.fn().mockResolvedValue(undefined);
 let mockIsAdmin = false;
 vi.mock('../src/contexts/AuthContext', () => ({

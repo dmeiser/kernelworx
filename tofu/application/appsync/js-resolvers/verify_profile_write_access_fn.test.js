@@ -5,8 +5,6 @@ import * as checkWritePermission from './check_write_permission_fn.js';
 import * as queryShares from './query_shares_fn.js';
 import * as queryInvites from './query_invites_fn.js';
 
-// Shared ctx helpers. Step 1 has stash.isOwner === undefined; step 2 has it
-// set to true/false by the step-1 response.
 function baseCtx(extra = {}) {
     return {
         identity: { sub: 'user-123' },
@@ -94,7 +92,6 @@ describe('verify_profile_write_access_fn request (step 1: owner GetItem)', () =>
                 () => request(ctx),
                 (err) => {
                     assert.strictEqual(err.message, 'INVALID_INPUT: Profile ID is required');
-                    // Must not leak internal stash keys or pipeline structure to the client-facing error
                     assert.ok(!err.message.includes('orderKeys'), 'must not contain orderKeys');
                     assert.ok(!err.message.includes('hasInput'), 'must not contain hasInput');
                     assert.ok(!err.message.includes('hasOrder'), 'must not contain hasOrder');
@@ -106,7 +103,6 @@ describe('verify_profile_write_access_fn request (step 1: owner GetItem)', () =>
                 }
             );
 
-            // Verify diagnostic details were logged server-side only
             assert.strictEqual(errorLogs.length, 1);
             assert.ok(errorLogs[0].includes('Profile ID not found in request or stash'));
             assert.ok(errorLogs[0].includes('hasInput'));
@@ -215,8 +211,6 @@ describe('verify_profile_write_access_fn response (step 1)', () => {
     });
 
     it('does NOT require ownerAccountId to match sub: existence under the caller key is authoritative', () => {
-        // Simulate the stale-GSI race: an item present under the caller key is
-        // authoritative regardless of any attribute value.
         const profile = { ownerAccountId: 'UNRELATED-OWNER', profileId: 'PROFILE#prof-456' };
         const ctx = baseCtx({ result: profile });
 
@@ -276,10 +270,6 @@ describe('verify_profile_write_access_fn response (cross-cutting)', () => {
     });
 });
 
-// #547: listSharesByProfile / listInvitesByProfile run this two-phase pair but
-// pass profileId as a top-level argument (ctx.args.profileId), not under
-// ctx.args.input, and their downstream check_write_permission step reads the
-// normalized id off ctx.stash.profileId.
 describe('verify_profile_write_access_fn for the share/invite query resolvers (#547)', () => {
     function queryCtx(extra = {}) {
         return {
@@ -329,14 +319,12 @@ describe('verify_profile_write_access_fn for the share/invite query resolvers (#
 
     it('step 1 turns a consistent GetItem miss into a non-owner verdict', () => {
         const ctx = queryCtx();
-        request(ctx); // step 1
-        const out = response({ ...ctx, result: null }); // consistent GetItem found nothing
+        request(ctx);
+        const out = response({ ...ctx, result: null });
         assert.strictEqual(ctx.stash.isOwner, false);
         assert.strictEqual(out, null);
     });
 
-    // Drives the whole read pipeline: verifier step 1 (consistent ownership GetItem) ->
-    // verifier step 2 (GSI locator) -> check_write_permission -> the list step.
     function runQueryPipeline(verifierCtx, finalField, step2Result, finalResult) {
         const final = finalField === 'listInvitesByProfile' ? queryInvites : queryShares;
         const stash = verifierCtx.stash;
@@ -351,9 +339,6 @@ describe('verify_profile_write_access_fn for the share/invite query resolvers (#
         return final.response({ ...verifierCtx, stash, result: finalResult });
     }
 
-    // A profile that does not exist (or is not yet projected on the GSI) must keep
-    // answering with an empty list, as these queries did before #547, instead of a
-    // NOT_FOUND GraphQL error on two non-nullable list fields.
     for (const fieldName of ['listSharesByProfile', 'listInvitesByProfile']) {
         it(`${fieldName} answers with an empty list when the profile does not exist`, () => {
             const ctx = queryCtx({ info: { fieldName, parentTypeName: 'Query' } });
@@ -362,11 +347,6 @@ describe('verify_profile_write_access_fn for the share/invite query resolvers (#
         });
     }
 
-    // S1: a blank or otherwise unresolvable profileId must take the same silent-deny
-    // branch as the not-found case, not surface INVALID_INPUT, so neither query turns
-    // a malformed id into a GraphQL error or a profile-existence oracle. The retired
-    // verifier returned `{ authorized: false }` for this input and both queries must
-    // keep that contract.
     for (const fieldName of ['listSharesByProfile', 'listInvitesByProfile']) {
         it(`${fieldName} answers with an empty list when the profileId is blank`, () => {
             const ctx = queryCtx({
@@ -374,7 +354,6 @@ describe('verify_profile_write_access_fn for the share/invite query resolvers (#
                 args: { profileId: '' }
             });
 
-            // Step 1 must not issue a live read for an id it cannot resolve.
             const step1 = request(ctx);
             assert.strictEqual(step1.operation, 'GetItem');
             assert.deepStrictEqual(step1.key, { ownerAccountId: 'NOOP', profileId: 'NOOP' });
@@ -386,8 +365,6 @@ describe('verify_profile_write_access_fn for the share/invite query resolvers (#
         });
     }
 
-    // S1: the INVALID_INPUT raise stays on the mutation path, where a missing id is a
-    // genuine client error rather than a silent empty list.
     it('still raises INVALID_INPUT for a missing profileId on a mutation', () => {
         const ctx = {
             identity: { sub: 'user-123' },
@@ -399,12 +376,6 @@ describe('verify_profile_write_access_fn for the share/invite query resolvers (#
         assert.throws(() => request(ctx), /INVALID_INPUT: Profile ID is required/);
     });
 
-    // The reported #547 sequence: transferProfileOwnership moves the profile item into
-    // the new owner's partition, so the caller's strongly consistent base-table GetItem
-    // misses, while the eventually-consistent profileId-index GSI can still project the
-    // caller as owner. The pre-#547 verifier decided ownership from that GSI item's
-    // ownerAccountId, which let a former owner read the new owner's owner-only invite
-    // codes. Ownership comes from the step 1 read alone, so the GSI row must not flip it.
     it('a stale GSI row still naming the caller as owner does not restore ownership', () => {
         const ctx = queryCtx({ info: { fieldName: 'listInvitesByProfile', parentTypeName: 'Query' } });
         const unexpiredInvite = {
@@ -427,23 +398,16 @@ describe('verify_profile_write_access_fn for the share/invite query resolvers (#
         assert.deepStrictEqual(invites, [], 'a former owner must not read the new owner invites');
     });
 
-    // The write-permission half of the contract, driven end to end on an
-    // UNPREFIXED profileId (the #534/#636 case): normalization is owned by
-    // lib/ids.js inside verify_profile_write_access, so the share lookup must
-    // see the same PROFILE# form the owner check used. Each case states who is
-    // denied and who is allowed.
     function runWritePipeline(step2Items, shareResult) {
         const ctx = queryCtx({ info: { fieldName: 'listSharesByProfile', parentTypeName: 'Query' } });
         const stash = ctx.stash;
 
-        request(ctx); // step 1: consistent owner GetItem (miss for a non-owner)
+        request(ctx);
         response({ ...ctx, result: null });
-        request(ctx); // step 2: GSI locator
+        request(ctx);
         response({ ...ctx, result: { items: step2Items } });
         checkWritePermission.request({ ...ctx, stash });
         checkWritePermission.response({ ...ctx, stash, result: shareResult });
-        // The final list step keys off the verdict: a denial issues the
-        // NONEXISTENT query, so the datastore answers with an empty page.
         queryShares.request({ ...ctx, stash });
         const finalItems = stash.hasWritePermission && shareResult ? [shareResult] : [];
         const shares = queryShares.response({ ...ctx, stash, result: { items: finalItems } });
@@ -493,8 +457,6 @@ describe('verify_profile_write_access_fn for the share/invite query resolvers (#
     });
 
     it('denies a WRITE share stamped by a previous owner after an ownership transfer (#432)', () => {
-        // The share still says the former owner granted it; the GSI-located
-        // profile names the new owner, so the share is stale and must not grant.
         const { ctx, shares } = runWritePipeline(
             [{ profileId: 'PROFILE#prof-456', ownerAccountId: 'ACCOUNT#new-owner' }],
             {

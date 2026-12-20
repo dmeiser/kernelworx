@@ -1,12 +1,3 @@
-"""Contract tests for the Unit Campaign order-line reporting GSI (WORK-580).
-
-Pins ``unitCampaignId-orderSortKey-index`` in OpenTofu and ``table_schemas.py``,
-proves the normalized sort key orders identically to the report comparator
-(``unit_operations._order_line_position``), and exercises the sparse index in
-moto so a page query by ``unitCampaignId`` seeks past returned rows without
-reading the base-table Scout Campaign partitions.
-"""
-
 from __future__ import annotations
 
 import json
@@ -90,11 +81,6 @@ class TestNormalizedSortKey:
         assert build_order_sort_key(bad, "o") == f"{MIN_ORDER_INSTANT_ISO}#o"
 
     def test_shared_vectors_match_the_writer_and_the_report_comparator(self) -> None:
-        """The same vectors lib/order_sort_key.test.js runs through the JS writers.
-
-        Includes mixed offsets, comma fractions, seconds-bearing offsets, tied
-        instants, microsecond differences, and malformed legacy values.
-        """
         vectors = json.loads(VECTORS_JSON.read_text())
         rows = [_row(v["orderId"], v["orderDate"], v["createdAt"]) for v in vectors]
         for vector, row in zip(vectors, rows, strict=True):
@@ -107,8 +93,6 @@ class TestNormalizedSortKey:
         )
         by_index_key = sorted(rows, key=_key_for, reverse=True)
         assert [r["orderId"] for r in by_index_key] == [r["orderId"] for r in by_report]
-        # Descending text order on the raw orderDate would put Z ahead of +00:00
-        # ahead of -05:00; the normalized key must not.
         assert [r["orderId"] for r in by_index_key[:5]] == [
             "ORDER#c1#newest",
             "ORDER#c1#offset-seconds-neg",
@@ -168,7 +152,6 @@ class TestOrdersTableGsiContract:
                 _row("ORDER#c1#plus", "2026-12-09T13:30:00+00:00"),
                 _row("ORDER#c1#older", "2026-12-08T08:30:00-05:00"),
                 _row("ORDER#c1#bad", "not-a-date"),
-                # Independent and foreign Unit Campaign rows are outside the partition.
                 {"campaignId": "CAMPAIGN#c1", "orderId": "ORDER#c1#independent", "orderDate": "2026-12-11T00:00:00Z"},
                 {
                     "campaignId": "CAMPAIGN#c1",
@@ -185,7 +168,6 @@ class TestOrdersTableGsiContract:
                     Item={k: {"S": str(v)} for k, v in item.items()},
                 )
 
-            # Page 1: newest two Orders in report order.
             page1 = client.query(
                 TableName="kernelworx-orders-v2-ue1-dev",
                 IndexName=INDEX_NAME,
@@ -198,7 +180,6 @@ class TestOrdersTableGsiContract:
             assert [i["orderId"]["S"] for i in page1["Items"]] == ["ORDER#c1#z", "ORDER#c1#plus"]
             assert page1["LastEvaluatedKey"]
 
-            # Page 2: strictly after page 1's boundary, never re-reading page 1.
             page2 = client.query(
                 TableName="kernelworx-orders-v2-ue1-dev",
                 IndexName=INDEX_NAME,
@@ -214,7 +195,6 @@ class TestOrdersTableGsiContract:
             assert [i["orderId"]["S"] for i in page2["Items"]] == ["ORDER#c1#older", "ORDER#c1#bad"]
             assert "LastEvaluatedKey" not in page2
 
-            # No item lacking unitCampaignId entered the index.
             table = boto3.resource("dynamodb", region_name="us-east-1").Table("kernelworx-orders-v2-ue1-dev")
             count = table.query(
                 IndexName=INDEX_NAME,
@@ -225,14 +205,6 @@ class TestOrdersTableGsiContract:
 
 
 def test_fulfillment_update_indexes_a_pre_index_joined_row_and_clears_legacy_null() -> None:
-    """The fulfillment/reversal write maintains the reporting key on older rows.
-
-    A pre-index joined Order has no orderSortKey until its first fulfillment or
-    reversal; a legacy independent Order carries a stored NULL unitCampaignId,
-    which DynamoDB rejects on update unless the write removes it. The joined
-    path is also exercised end to end through moto in
-    test_order_fulfillment_operations.py.
-    """
     joined = _row("ORDER#c1#pre-index", "2026-12-09T08:30:00-05:00")
     _, joined_update = ful.order_fulfillment_update_action(
         order=joined, line_items=[], expected_version=0, occurred_at="2026-12-20T00:00:00Z"
@@ -262,13 +234,6 @@ def test_fulfillment_update_indexes_a_pre_index_joined_row_and_clears_legacy_nul
 
 
 def test_update_order_expression_for_a_legacy_null_row_parses_on_a_cutover_table() -> None:
-    """The exact SET ... REMOVE expression from update_order_fn passes DynamoDB's parser.
-
-    A pre-cutover table (no reporting GSI yet) holds an independent Order with
-    unitCampaignId: NULL. The old inline 'SET ..., REMOVE ..., updatedAt = ...'
-    fails with Invalid UpdateExpression, while the writer's trailing REMOVE
-    clause parses and executes, clearing the legacy NULL attribute.
-    """
     with mock_aws():
         client = boto3.client("dynamodb", region_name="us-east-1")
         schema = create_orders_table_schema()

@@ -6,7 +6,7 @@ on:
       - main
       - dev
     # labeled/edited re-run the job so a PR can earn the `comment-only` label
-    # plus a `Claim:` line without pushing a commit; see AGENT.md, "Comments".
+    # plus a `Claim:` line without pushing a commit; see ADR-0001 (docs/adr/0001-minimal-comments-why-only.md).
     types:
       - opened
       - reopened
@@ -55,4 +55,4 @@ jobs:
         run: |
           echo "## ✅ Comment-only Diff Check Passed" >> $GITHUB_STEP_SUMMARY
           echo "" >> $GITHUB_STEP_SUMMARY
-          echo "- Diff carries code, or the PR is a justified comment-only change (AGENT.md → Comments)" >> $GITHUB_STEP_SUMMARY
+          echo "- Diff carries code, or the PR is a justified comment-only change (ADR-0001)" >> $GITHUB_STEP_SUMMARY

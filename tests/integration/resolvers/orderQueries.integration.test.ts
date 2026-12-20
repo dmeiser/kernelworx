@@ -7,12 +7,6 @@ import { DynamoDBClient, QueryCommand } from '@aws-sdk/client-dynamodb';
 
 const dynamoClient = new DynamoDBClient({ region: 'us-east-1' });
 
-/**
- * Wait until a profile is visible through the profileId-index GSI.
- * createCampaign/createOrder/shareProfileDirect pipelines look up the profile
- * via this GSI (verify_profile_write_access_fn) and fail with "Profile not
- * found" if the write has not propagated yet (GSI eventual consistency).
- */
 const waitForProfileGSI = async (profileId: string): Promise<void> => {
   await waitForGSIConsistency(
     async () => {
@@ -32,7 +26,6 @@ const waitForProfileGSI = async (profileId: string): Promise<void> => {
   );
 };
 
-// Helper to create unauthenticated client
 const createUnauthenticatedClient = () => {
   return new ApolloClient({
     link: new HttpLink({
@@ -42,21 +35,6 @@ const createUnauthenticatedClient = () => {
   });
 };
 
-/**
- * Integration tests for Order Query Operations (getOrder, listOrdersByCampaign)
- * 
- * Test Data Setup:
- * - TEST_OWNER_EMAIL: Owner of profile/campaign (can query orders)
- * - TEST_CONTRIBUTOR_EMAIL: Has WRITE access (can query orders)
- * - TEST_READONLY_EMAIL: Has READ access (can query orders)
- * - Another user (no access): Cannot query orders
- * 
- * VTL Resolvers Under Test:
- * - getOrder: Queries GSI6 (orderId index)
- * - listOrdersByCampaign: Queries main table (PK=campaignId, SK begins_with "ORDER#")
- */
-
-// GraphQL Queries for setup
 const CREATE_SELLER_PROFILE = gql`
   mutation CreateSellerProfile($input: CreateSellerProfileInput!) {
     createSellerProfile(input: $input) {
@@ -138,7 +116,6 @@ const CREATE_ORDER = gql`
   }
 `;
 
-// GraphQL Queries Under Test
 const GET_ORDER = gql`
   query GetOrder($orderId: ID!) {
     getOrder(orderId: $orderId) {
@@ -175,7 +152,6 @@ const getOrderWithRetry = async (client: any, orderId: string, maxAttempts = 10)
         return res.data.getOrder;
       }
     } catch {
-      // ignore transient error
     }
     if (attempt < maxAttempts) {
       await new Promise((resolve) => setTimeout(resolve, 1000));
@@ -247,33 +223,27 @@ describe('Order Query Operations Integration Tests', () => {
   let contributorClient: ApolloClient<NormalizedCacheObject>;
   let readonlyClient: ApolloClient<NormalizedCacheObject>;
 
-  // Test data IDs (created during setup)
   let testProfileId: string;
   let testCampaignId: string;
   let testCatalogId: string;
   let testProductId: string;
 
-  // Test orders
   let testOrderId1: string;
   let testOrderId2: string;
 
-  // Second profile and campaign for testing authorization (not shared with contributor)
   let unsharedProfileId: string;
   let unsharedCampaignId: string;
   let unsharedOrderId: string;
 
-  // Empty campaign for testing empty results
   let emptyCampaignId: string;
   let emptyProfileId: string;
 
-  // Account IDs for cleanup
   let ownerAccountId: string;
   let contributorAccountId: string;
   let readonlyAccountId: string;
 
   beforeAll(async () => {
     try {
-      // Authenticate all test users
       console.log('Step 1: Authenticating users...');
       const ownerAuth = await createAuthenticatedClient('owner');
       const contributorAuth = await createAuthenticatedClient('contributor');
@@ -284,10 +254,8 @@ describe('Order Query Operations Integration Tests', () => {
       readonlyClient = readonlyAuth.client;
       ownerAccountId = ownerAuth.accountId;
 
-      // Create test data
       console.log('Step 2: Creating test profile...');
       
-      // 1. Create profile
       const { data: profileData }: any = await ownerClient.mutate({
         mutation: CREATE_SELLER_PROFILE,
         variables: {
@@ -299,10 +267,8 @@ describe('Order Query Operations Integration Tests', () => {
       testProfileId = profileData.createSellerProfile.profileId;
       console.log(`Created profile: ${testProfileId}`);
 
-      // Wait for profileId-index GSI propagation before pipeline resolvers query it
       await waitForProfileGSI(testProfileId);
 
-      // 2. Create catalog with products
       console.log('Step 3: Creating catalog...');
       const { data: catalogData }: any = await ownerClient.mutate({
         mutation: CREATE_CATALOG,
@@ -325,7 +291,6 @@ describe('Order Query Operations Integration Tests', () => {
       testProductId = catalogData.createCatalog.products[0].productId;
       console.log(`Created catalog: ${testCatalogId}, product: ${testProductId}`);
 
-      // 3. Create campaign
       console.log('Step 4: Creating campaign...');
       const { data: campaignData }: any = await ownerClient.mutate({
         mutation: CREATE_CAMPAIGN,
@@ -343,7 +308,6 @@ describe('Order Query Operations Integration Tests', () => {
       testCampaignId = campaignData.createCampaign.campaignId;
       console.log(`Created campaign: ${testCampaignId}`);
 
-      // Verify campaign has catalogId before proceeding (GSI5 propagation)
       console.log('Step 5: Waiting for GSI propagation...');
       let retries = 0;
       while (retries < 5) {
@@ -357,13 +321,11 @@ describe('Order Query Operations Integration Tests', () => {
             break;
           }
         } catch (e) {
-          // Campaign not found yet in GSI, retry
         }
         await new Promise(resolve => setTimeout(resolve, 500));
         retries++;
       }
 
-      // 4. Share profile with contributor (WRITE)
       console.log('Step 6: Sharing profile with contributor...');
       const { data: share1Data }: any = await ownerClient.mutate({
         mutation: SHARE_PROFILE_DIRECT,
@@ -377,7 +339,6 @@ describe('Order Query Operations Integration Tests', () => {
       });
       contributorAccountId = share1Data.shareProfileDirect.targetAccountId;
 
-      // 5. Share profile with readonly (READ)
       console.log('Step 7: Sharing profile with readonly...');
       const { data: share2Data }: any = await ownerClient.mutate({
         mutation: SHARE_PROFILE_DIRECT,
@@ -391,7 +352,6 @@ describe('Order Query Operations Integration Tests', () => {
       });
       readonlyAccountId = share2Data.shareProfileDirect.targetAccountId;
 
-      // 6. Create test orders
       console.log('Step 8: Creating test orders...');
       const { data: order1Data }: any = await ownerClient.mutate({
         mutation: CREATE_ORDER,
@@ -437,11 +397,9 @@ describe('Order Query Operations Integration Tests', () => {
       testOrderId2 = order2Data.createOrder.orderId;
       console.log(`Created order 2: ${testOrderId2}`);
 
-      // Wait for GSI6 (orderId index) to propagate
       console.log('Step 9: Waiting for GSI6 propagation...');
       await new Promise(resolve => setTimeout(resolve, 2000));
 
-      // 7. Create a separate unshared profile for authorization testing
       console.log('Step 10: Creating unshared profile...');
       const { data: unsharedProfileData }: any = await ownerClient.mutate({
         mutation: CREATE_SELLER_PROFILE,
@@ -454,7 +412,6 @@ describe('Order Query Operations Integration Tests', () => {
       unsharedProfileId = unsharedProfileData.createSellerProfile.profileId;
       console.log(`Created unshared profile: ${unsharedProfileId}`);
 
-      // Wait for profileId-index GSI propagation before pipeline resolvers query it
       await waitForProfileGSI(unsharedProfileId);
 
       console.log('Step 11: Creating unshared campaign...');
@@ -502,7 +459,7 @@ describe('Order Query Operations Integration Tests', () => {
         mutation: CREATE_CAMPAIGN,
         variables: {
           input: {
-            profileId: testProfileId,  // Use shared profile so owner can query it
+            profileId: testProfileId,
             campaignName: 'Empty Campaign',
             campaignYear: 2025,
             startDate: new Date('2026-01-01T00:00:00Z').toISOString(),
@@ -534,11 +491,9 @@ describe('Order Query Operations Integration Tests', () => {
   }, 90000);
 
   afterAll(async () => {
-    // Clean up all test data in reverse order
     console.log('Cleaning up order query test data...');
     
     try {
-      // 1. Delete all orders
       for (const orderId of [testOrderId1, testOrderId2, unsharedOrderId]) {
         if (orderId) {
           await ownerClient.mutate({
@@ -548,7 +503,6 @@ describe('Order Query Operations Integration Tests', () => {
         }
       }
       
-      // 2. Revoke shares (before deleting profile)
       for (const accountId of [contributorAccountId, readonlyAccountId]) {
         if (accountId) {
           await ownerClient.mutate({
@@ -558,7 +512,6 @@ describe('Order Query Operations Integration Tests', () => {
         }
       }
       
-      // 3. Delete campaigns
       for (const campaignId of [testCampaignId, emptyCampaignId, unsharedCampaignId]) {
         if (campaignId) {
           await ownerClient.mutate({
@@ -568,7 +521,6 @@ describe('Order Query Operations Integration Tests', () => {
         }
       }
       
-      // 4. Delete catalog
       if (testCatalogId) {
         await ownerClient.mutate({
           mutation: DELETE_CATALOG,
@@ -576,7 +528,6 @@ describe('Order Query Operations Integration Tests', () => {
         });
       }
       
-      // 5. Delete profiles
       for (const profileId of [testProfileId, unsharedProfileId, emptyProfileId]) {
         if (profileId) {
           await ownerClient.mutate({
@@ -586,20 +537,13 @@ describe('Order Query Operations Integration Tests', () => {
         }
       }
       
-      // 6. Delete account records
       console.log('Cleaning up account records...');
-      // await deleteTestAccounts([ownerAccountId, contributorAccountId, readonlyAccountId]);
       
       console.log('Order query test data cleanup complete.');
     } catch (error) {
       console.log('Error in cleanup (may be expected if some data already cleaned):', error);
     }
   }, 30000);
-
-
-  // ========================================
-  // 5.12.1: getOrder
-  // ========================================
 
   describe('5.12.1: getOrder', () => {
     test('Happy Path: Returns order by orderId', async () => {
@@ -679,10 +623,6 @@ describe('Order Query Operations Integration Tests', () => {
     });
 
     test('Authorization: Non-shared user cannot get order', async () => {
-      // ✅ FIXED Bug #22: getOrder now includes authorization via pipeline resolver
-      // Pipeline: QueryOrderFn → VerifyProfileReadAccessFn → VerifyProfileReadAccessStep2Fn → CheckShareReadPermissionsFn → ReturnOrderFn
-      // Test: contributor tries to access order from unshared profile
-      // Expected: Returns null (query permissions model - don't error)
       
       const { data }: any = await contributorClient.query({
         query: GET_ORDER,
@@ -694,8 +634,6 @@ describe('Order Query Operations Integration Tests', () => {
     });
 
     test('Authorization: Unauthenticated user cannot get order', async () => {
-      // Test: unauthenticated user tries to access order
-      // Expected: Returns error (no auth token)
       
       const unauthClient = createUnauthenticatedClient();
       
@@ -719,13 +657,8 @@ describe('Order Query Operations Integration Tests', () => {
     });
   });
 
-  // ========================================
-  // 5.12.2: listOrdersByCampaign
-  // ========================================
-
   describe('5.12.2: listOrdersByCampaign', () => {
     test('Happy Path: Returns all orders for a campaign', async () => {
-      // ✅ FIXED BUG #25: Now queries GSI5 (campaignId index) with filter
       const { data }: any = await ownerClient.query({
         query: LIST_ORDERS_BY_CAMPAIGN,
         variables: { campaignId: testCampaignId },
@@ -752,7 +685,6 @@ describe('Order Query Operations Integration Tests', () => {
     });
 
     test('Happy Path: Includes all order fields', async () => {
-      // ✅ FIXED: Bug #25 resolved
       const { data }: any = await ownerClient.query({
         query: LIST_ORDERS_BY_CAMPAIGN,
         variables: { campaignId: testCampaignId },
@@ -770,7 +702,6 @@ describe('Order Query Operations Integration Tests', () => {
     });
 
     test('Authorization: Profile owner can list orders', async () => {
-      // ✅ FIXED Bug #23: listOrdersByCampaign now includes authorization via pipeline resolver
       const { data }: any = await ownerClient.query({
         query: LIST_ORDERS_BY_CAMPAIGN,
         variables: { campaignId: testCampaignId },
@@ -782,7 +713,6 @@ describe('Order Query Operations Integration Tests', () => {
     });
 
     test('Authorization: Shared user can list orders', async () => {
-      // ✅ FIXED Bug #23: listOrdersByCampaign now includes authorization via pipeline resolver
       const { data }: any = await contributorClient.query({
         query: LIST_ORDERS_BY_CAMPAIGN,
         variables: { campaignId: testCampaignId },
@@ -794,9 +724,6 @@ describe('Order Query Operations Integration Tests', () => {
     });
 
     test('Authorization: Non-shared user cannot list orders', async () => {
-      // ✅ FIXED Bug #23: listOrdersByCampaign now includes authorization via pipeline resolver
-      // Test: contributor tries to list orders from unshared profile's campaign
-      // Expected: Returns empty array (query permissions model - don't error)
       
       const { data }: any = await contributorClient.query({
         query: LIST_ORDERS_BY_CAMPAIGN,
@@ -808,8 +735,6 @@ describe('Order Query Operations Integration Tests', () => {
     });
 
     test('Authorization: Unauthenticated user cannot list orders by campaign', async () => {
-      // Test: unauthenticated user tries to list orders
-      // Expected: Returns error (no auth token)
       
       const unauthClient = createUnauthenticatedClient();
       
@@ -833,13 +758,8 @@ describe('Order Query Operations Integration Tests', () => {
     });
   });
 
-  // ========================================
-  // 5.12.4: Order Edge Cases
-  // ========================================
-
   describe('5.12.4: Order Edge Cases', () => {
     test('Order with CASH payment method', async () => {
-      // Create order with CASH
       const { data: orderData }: any = await ownerClient.mutate({
         mutation: CREATE_ORDER,
         variables: {
@@ -855,7 +775,6 @@ describe('Order Query Operations Integration Tests', () => {
       });
       const orderId = orderData.createOrder.orderId;
 
-      // Query the order
       const { data }: any = await ownerClient.query({
         query: GET_ORDER,
         variables: { orderId },
@@ -864,7 +783,6 @@ describe('Order Query Operations Integration Tests', () => {
 
       expect(data.getOrder.paymentMethod).toBe('CASH');
 
-      // Cleanup
       await ownerClient.mutate({
         mutation: DELETE_ORDER,
         variables: { orderId },
@@ -902,7 +820,6 @@ describe('Order Query Operations Integration Tests', () => {
     });
 
     test('Order totalAmount calculation is correct with multiple items', async () => {
-      // Create order with multiple line items of same product
       const { data: orderData }: any = await ownerClient.mutate({
         mutation: CREATE_ORDER,
         variables: {
@@ -913,7 +830,7 @@ describe('Order Query Operations Integration Tests', () => {
             orderDate: new Date().toISOString(),
             paymentMethod: 'CASH',
             lineItems: [
-              { productId: testProductId, quantity: 5 }, // 5 x price
+              { productId: testProductId, quantity: 5 },
             ],
           },
         },
@@ -922,14 +839,12 @@ describe('Order Query Operations Integration Tests', () => {
 
       const order = await getOrderWithRetry(ownerClient, orderId);
 
-      // Verify line items have correct subtotals
       expect(order.lineItems.length).toBe(1);
       
       const lineItem = order.lineItems[0];
       expect(lineItem.quantity).toBe(5);
       expect(lineItem.subtotal).toBe(lineItem.quantity * lineItem.pricePerUnit);
       
-      // totalAmount should match the subtotal
       expect(order.totalAmount).toBe(lineItem.subtotal);
 
       await ownerClient.mutate({
@@ -939,7 +854,6 @@ describe('Order Query Operations Integration Tests', () => {
     });
 
     test('Order without optional customerPhone field', async () => {
-      // Create order without customerPhone
       const { data: orderData }: any = await ownerClient.mutate({
         mutation: CREATE_ORDER,
         variables: {
@@ -950,7 +864,6 @@ describe('Order Query Operations Integration Tests', () => {
             orderDate: new Date().toISOString(),
             paymentMethod: 'CASH',
             lineItems: [{ productId: testProductId, quantity: 1 }],
-            // No customerPhone
           },
         },
       });
@@ -1003,8 +916,6 @@ describe('Order Query Operations Integration Tests', () => {
     });
 
     test('Order with many line items', async () => {
-      // Create an order with multiple line items
-      // Note: We need to create products in the catalog first
       const { data: catalogData }: any = await ownerClient.mutate({
         mutation: CREATE_CATALOG,
         variables: {
@@ -1024,7 +935,6 @@ describe('Order Query Operations Integration Tests', () => {
       const catalogId = catalogData.createCatalog.catalogId;
       const productIds = catalogData.createCatalog.products.map((p: any) => p.productId);
 
-      // Create campaign with this catalog
       const { data: campaignData }: any = await ownerClient.mutate({
         mutation: CREATE_CAMPAIGN,
         variables: {
@@ -1040,7 +950,6 @@ describe('Order Query Operations Integration Tests', () => {
       });
       const campaignId = campaignData.createCampaign.campaignId;
 
-      // Create order with 5 line items
       const { data: orderData }: any = await ownerClient.mutate({
         mutation: CREATE_ORDER,
         variables: {
@@ -1059,17 +968,14 @@ describe('Order Query Operations Integration Tests', () => {
       });
       const orderId = orderData.createOrder.orderId;
 
-      // Query the order
       const { data }: any = await ownerClient.query({
         query: GET_ORDER,
         variables: { orderId },
         fetchPolicy: 'network-only',
       });
 
-      // Assert: All 5 line items should be present
       expect(data.getOrder.lineItems).toHaveLength(5);
       
-      // Verify each line item has required fields
       for (const lineItem of data.getOrder.lineItems) {
         expect(lineItem.productId).toBeDefined();
         expect(lineItem.productName).toBeDefined();
@@ -1078,14 +984,12 @@ describe('Order Query Operations Integration Tests', () => {
         expect(lineItem.subtotal).toBe(lineItem.quantity * lineItem.pricePerUnit);
       }
 
-      // Cleanup
       await ownerClient.mutate({ mutation: DELETE_ORDER, variables: { orderId } });
       await ownerClient.mutate({ mutation: DELETE_CAMPAIGN, variables: { campaignId } });
       await ownerClient.mutate({ mutation: DELETE_CATALOG, variables: { catalogId } });
     }, 15000);
 
     test('Listing orders for campaign with many orders', async () => {
-      // Create 5 orders for the test campaign
       const createdOrderIds: string[] = [];
 
       for (let i = 0; i < 5; i++) {
@@ -1105,27 +1009,23 @@ describe('Order Query Operations Integration Tests', () => {
         createdOrderIds.push(orderData.createOrder.orderId);
       }
 
-      // Query all orders for campaign
       const { data }: any = await ownerClient.query({
         query: LIST_ORDERS_BY_CAMPAIGN,
         variables: { campaignId: testCampaignId },
         fetchPolicy: 'network-only',
       });
 
-      // Assert: All created orders should be in the result
       const returnedOrderIds = data.listOrdersByCampaign.orders.map((o: any) => o.orderId);
       for (const orderId of createdOrderIds) {
         expect(returnedOrderIds).toContain(orderId);
       }
 
-      // Cleanup
       for (const orderId of createdOrderIds) {
         await ownerClient.mutate({ mutation: DELETE_ORDER, variables: { orderId } });
       }
     }, 20000);
 
     test('Performance: Listing orders ordered by orderDate', async () => {
-      // Create orders with different dates to test ordering
       const createdOrderIds: string[] = [];
       const orderDates = [
         new Date('2024-03-15').toISOString(),
@@ -1151,26 +1051,22 @@ describe('Order Query Operations Integration Tests', () => {
         createdOrderIds.push(orderData.createOrder.orderId);
       }
 
-      // Query orders
       const { data }: any = await ownerClient.query({
         query: LIST_ORDERS_BY_CAMPAIGN,
         variables: { campaignId: testCampaignId },
         fetchPolicy: 'network-only',
       });
 
-      // Verify all our orders are in the results
       const returnedOrderIds = data.listOrdersByCampaign.orders.map((o: any) => o.orderId);
       for (const orderId of createdOrderIds) {
         expect(returnedOrderIds).toContain(orderId);
       }
 
-      // Verify order dates are present
       const ourOrders = data.listOrdersByCampaign.orders.filter((o: any) => 
         createdOrderIds.includes(o.orderId)
       );
       expect(ourOrders.length).toBe(orderDates.length);
 
-      // Cleanup
       for (const orderId of createdOrderIds) {
         await ownerClient.mutate({ mutation: DELETE_ORDER, variables: { orderId } });
       }

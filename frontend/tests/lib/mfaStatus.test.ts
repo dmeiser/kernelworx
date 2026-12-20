@@ -1,9 +1,3 @@
-/**
- * Tests for the direct Cognito GetUser MFA status read — the authoritative
- * settings-page MFA gate. The pinned aws-amplify fetchMFAPreference cannot
- * surface a WEB_AUTHN_MFA preference, so a passkey-MFA-preferred user must
- * still read back as MFA-enabled from the raw GetUser response.
- */
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import * as amplifyAuth from 'aws-amplify/auth';
 import { getMfaEnabledFromCognito } from '../../src/lib/mfaStatus';

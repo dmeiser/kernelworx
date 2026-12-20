@@ -1,25 +1,3 @@
-"""Leaf 2.8.7 (90/91) — the transaction budget, measured on actions Stage 2 really stages.
-
-§2.8.7 asks for the 90/91-action test. The number is a product contract: DynamoDB caps a
-``TransactWriteItems`` at 100 items, ``MAX_TRANSACTION_ACTIONS`` holds the fleet at 90, and the spec's
-capacity arithmetic (about 29 products for an immediate sale) is derived from that. Counting is of
-**real planned actions**, not of input list lengths, so the test has to be built out of the same
-action builders the resolvers stage — a balance ``Update``, a custody ``Update``, an appended
-movement, the Order ``Update``, the appended fulfillment, and the marker ``Put`` that has to lead the
-plan.
-
-Two facts fall out of measuring it rather than asserting a round number, and both are recorded here
-so the next reader does not go looking for a batch that lands exactly on 90:
-
-* The only Stage 2 surface that grows is ``returnStockFromScout``, and one item costs exactly three
-  actions (balance, custody, movement) plus the one marker. So its batches are ``3n + 1``: 29 items
-  commit at 88 actions, 30 are refused at 91. No batch of that shape can ever plan exactly 90, and
-  the budget refuses the first plan that **crosses** it.
-* The ceiling itself therefore has to be tested at the plan level, and it is: ninety staged actions
-  commit as one 90-item transaction, and the ninety-first is refused with ``OPERATION_TOO_LARGE``
-  before a single DynamoDB call — no marker, no balance, no movement, nothing.
-"""
-
 from __future__ import annotations
 
 from typing import Any, Dict, List
@@ -64,7 +42,6 @@ SCOUT_CAMPAIGN = str(PROFILES[SCOUT]["campaignId"])
 ACTOR = "Avery"
 MORNING = "2026-11-07T08:00:00+00:00"
 
-#: One return item's cost in planned actions, asserted rather than assumed below.
 RETURN_ITEM_ACTIONS = 3
 
 
@@ -80,7 +57,6 @@ def world(
     orders_table: Any,
     order_fulfillments_table: Any,
 ) -> Dict[str, Any]:
-    """The Stage 1 personas and the two Stage 2 tables the plan writes through."""
     return seed_show_sell_fixtures(
         units_table,
         unit_campaigns_table=unit_campaigns_table,
@@ -92,8 +68,6 @@ def world(
 
 
 class TransactionCalls:
-    """The ``TransactWriteItems`` calls a run actually made, with how many actions each carried."""
-
     def __init__(self, monkeypatch: pytest.MonkeyPatch) -> None:
         self.transacts: List[int] = []
         self.writes: List[str] = []
@@ -120,17 +94,11 @@ def calls(monkeypatch: pytest.MonkeyPatch) -> TransactionCalls:
     return recorder
 
 
-# ---------------------------------------------------------------------------
-# Staging real Stage 2 actions into one plan.
-# ---------------------------------------------------------------------------
-
-
 def _products(count: int) -> List[str]:
     return [f"{CATALOG_ID}#budget-{index:02d}" for index in range(count)]
 
 
 def _seed_products(inventory_table: Any, product_ids: List[str]) -> None:
-    """A shelf and a custody for each product, both at version 1, so the plan's pins hold."""
     for product_id in product_ids:
         inventory_table.put_item(
             Item=inv.build_inventory_balance_item(
@@ -155,24 +123,18 @@ def _seed_products(inventory_table: Any, product_ids: List[str]) -> None:
 
 
 def _balance(product_id: str) -> Dict[str, Any]:
-    """This campaign's balance row for one product, asserted present.
-
-    The plan's version pins read it, so an absent row is a fixture bug and not a case.
-    """
     row = inv.read_inventory_balance(unit_campaign_id=CAMPAIGN, product_id=product_id)
     assert row is not None, f"no balance row for {product_id}"
     return row
 
 
 def _custody(product_id: str) -> Dict[str, Any]:
-    """This Scout's custody row for one product, asserted present."""
     row = inv.read_scout_custody(unit_campaign_id=CAMPAIGN, product_id=product_id, profile_id=SCOUT_PROFILE)
     assert row is not None, f"no custody row for {product_id}"
     return row
 
 
 def _return_actions(product_id: str, movement_index: int) -> List[Any]:
-    """The three actions one returned product costs, from the builders the resolver uses."""
     balance = _balance(product_id)
     custody = _custody(product_id)
     movement = inv.build_inventory_movement_item(
@@ -210,12 +172,6 @@ def _return_actions(product_id: str, movement_index: int) -> List[Any]:
 
 
 def _fulfillment_actions(orders_table: Any) -> List[Any]:
-    """The two actions one individual fulfillment costs: the Order update and the appended row.
-
-    The source is ``EXTERNAL_COUNCIL`` on purpose: it is the one fulfillment that draws no Unit
-    stock, so the two actions here really are the whole write set, and the plan stays self-consistent
-    with no balance row behind it.
-    """
     order = sold_order_item(
         SCOUT,
         suffix="budget-1",
@@ -253,7 +209,6 @@ def _fulfillment_actions(orders_table: Any) -> List[Any]:
 
 
 def _budget_plan(product_count: int, label: str) -> WritePlan:
-    """A plan of ``1 + 3*product_count`` real Stage 2 actions, marker staged first."""
     runner = IdempotentMutationRunner()
     keys = marker_keys(
         table_key="inventory",
@@ -274,7 +229,6 @@ def _budget_plan(product_count: int, label: str) -> WritePlan:
 
 
 def _probe_keys(label: str) -> Any:
-    """The marker address :func:`_budget_plan` staged, so the runner can execute that plan."""
     return marker_keys(
         table_key="inventory",
         table_name=tables.inventory.table_name,
@@ -285,11 +239,6 @@ def _probe_keys(label: str) -> Any:
     )
 
 
-# ---------------------------------------------------------------------------
-# The ceiling: ninety actions commit, ninety-one are refused before anything is called.
-# ---------------------------------------------------------------------------
-
-
 def test_ninety_staged_stage_two_actions_commit_as_one_transaction(
     world: Dict[str, Any],
     inventory_table: Any,
@@ -297,13 +246,6 @@ def test_ninety_staged_stage_two_actions_commit_as_one_transaction(
     order_fulfillments_table: Any,
     calls: TransactionCalls,
 ) -> None:
-    """29 returns plus one fulfillment is exactly ninety actions, and they commit together.
-
-    The commit is the half that makes the ceiling mean something: a plan of ninety real actions is
-    accepted by the service in one transaction, so 90 is headroom that is genuinely usable rather
-    than a number the code merely refuses to exceed. The marker rides inside that same transaction,
-    so a caller who retries a write this large is answered from it rather than re-applying it.
-    """
     products = _products(29)
     _seed_products(inventory_table, products)
     plan = _budget_plan(29, "commit")
@@ -336,12 +278,6 @@ def test_the_ninety_first_action_is_refused_before_a_single_call(
     order_fulfillments_table: Any,
     calls: TransactionCalls,
 ) -> None:
-    """Staging the 91st action raises there and then: no transaction, no marker, no movement.
-
-    This is the "fails before any write" half of §8.10. A budget enforced only by the service would
-    leave the caller with a cancelled transaction whose marker may or may not exist; here the plan
-    never reaches DynamoDB at all.
-    """
     products = _products(30)
     _seed_products(inventory_table, products)
     plan = _budget_plan(29, "oversize")
@@ -377,13 +313,6 @@ def test_a_return_batch_refuses_at_the_crossing_it_can_actually_make(
     inventory_table: Any,
     calls: TransactionCalls,
 ) -> None:
-    """The growing Stage 2 surface steps from 88 actions to 91, so 90 is never its plan.
-
-    Twenty-nine items commit, and their transaction carries exactly ``3 * 29 + 1`` actions; thirty
-    are refused, and the thirtieth product's rows are untouched. Reading the arithmetic off the
-    recorded call is what keeps this test honest if the per-item cost ever changes: the assertion
-    that would then fail is the count, not the round number.
-    """
     products = _products(30)
     for product_id in products:
         inventory_table.put_item(
@@ -426,23 +355,12 @@ def test_a_return_batch_refuses_at_the_crossing_it_can_actually_make(
 
 
 def test_a_return_action_is_three_actions_and_no_more(world: Dict[str, Any], inventory_table: Any) -> None:
-    """The cost per item is what the crossing arithmetic says it is.
-
-    A Stage 2 change to any of the three builders — a guard action, a second movement, a linked
-    history row — moves the batch limit, and the spec's capacity numbers move with it. This is the
-    assertion that notices.
-    """
     product_id = f"{CATALOG_ID}#budget-probe"
     _seed_products(inventory_table, [product_id])
     actions = _return_actions(product_id, 1)
     assert len(actions) == RETURN_ITEM_ACTIONS
     assert [action for action, _item in actions] == ["Update", "Update", "Put"]
     assert {item["TableName"] for _action, item in actions} == {tables.inventory.table_name}
-
-
-# ---------------------------------------------------------------------------
-# Helpers
-# ---------------------------------------------------------------------------
 
 
 def _return(items: List[Dict[str, Any]], key: str) -> Any:

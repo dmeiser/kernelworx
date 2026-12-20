@@ -1,13 +1,3 @@
-/**
- * Units list, creation, and invite redemption (§1.6.1).
- *
- * The behaviours asserted here are the ones the checklist names: the generated name
- * shown instead of a blank label, the exact-duplicate refused as a question (both
- * cancelled and confirmed), and the loading/error states kept distinct from an empty
- * list. Mutation mocks spell out their variables because Apollo's mock link only
- * matches a request whose variables it can compare — which is a feature here: the
- * idempotency key and `duplicateConfirmed` are asserted, not assumed.
- */
 
 import { describe, expect, it, vi, beforeEach } from 'vitest';
 import { render, screen, waitFor, within } from '@testing-library/react';
@@ -48,18 +38,11 @@ const emptyUnitsResult = {
   },
 };
 
-/**
- * Idempotency keys are generated per intent, so the tests hand out a sequence:
- * the first create attempt and the confirmed-duplicate attempt are then provably
- * different requests, which is the rule the backend enforces by refusing a reused
- * key with a changed fingerprint.
- */
 let keySequence = 0;
 function nextKey(): string {
   return `test-idem-${++keySequence}`;
 }
 
-/** The form the tests fill by hand; the payload is then built by the page's own builder. */
 const FILLED_FORM: UnitFormValues = {
   unitType: 'Pack',
   unitNumber: '3149',
@@ -93,20 +76,17 @@ function renderPage(mocks: unknown[]) {
   );
 }
 
-/** The create dialog's own confirm button — the page header offers one with the same name. */
 async function submitCreateButton() {
   const dialog = await screen.findByRole('dialog');
   return within(dialog).getByRole('button', { name: /^Create Unit/ });
 }
 
-/** MUI's Select only opens from its display node, not the TextField wrapper. */
 async function chooseUnitType(user: ReturnType<typeof userEvent.setup>, label: string) {
   const display = (await screen.findByTestId('unit-type')).querySelector('.MuiSelect-select') as HTMLElement;
   await user.click(display);
   await user.click(await screen.findByRole('option', { name: label }));
 }
 
-/** MUI puts the test id on the field wrapper; typing has to target the input inside it. */
 async function typeInto(testId: string, value: string, user: ReturnType<typeof userEvent.setup>) {
   const field = await screen.findByTestId(testId);
   const input = (field.tagName === 'INPUT' ? field : field.querySelector('input')) as HTMLElement;
@@ -298,7 +278,6 @@ describe('UnitsPage', () => {
     expect(await screen.findByText('Invite not found')).toBeInTheDocument();
   });
 
-
   it('lets a refusal on the create form be dismissed without losing the form', async () => {
     const user = userEvent.setup();
     renderPage([
@@ -316,7 +295,6 @@ describe('UnitsPage', () => {
     await waitFor(() => expect(screen.queryByText('Timezone is not a known IANA zone')).not.toBeInTheDocument());
     expect(screen.getByTestId('unit-city')).toBeInTheDocument();
   });
-
 
   it('counts a sole admin in the singular', async () => {
     renderPage([listMock({ ...unitsResult, myUnits: { ...unitsResult.myUnits, items: [unitFixture({ adminCount: 1 })] } })]);
@@ -348,7 +326,6 @@ describe('UnitsPage', () => {
 
     expect(await screen.findByText('Could not create the Unit.')).toBeInTheDocument();
   });
-
 
   it('reads every page of the Units list, because page one is not the answer to which Units are yours', async () => {
     const firstPage = {

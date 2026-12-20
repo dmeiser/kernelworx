@@ -30,8 +30,6 @@ describe('get_membership_guard_for_order_fn response', () => {
     });
 
     it('stashes no join when the guard row is absent, which is not an error', () => {
-        // An independent campaign has no guard row. The Order it produces records
-        // a null scope, so a later join cannot look like this sale's origin.
         const stash = {};
         assert.strictEqual(response({ stash, result: null }), null);
         assert.strictEqual(stash.membershipGuard, null);
@@ -52,12 +50,6 @@ describe('get_membership_guard_for_order_fn response', () => {
     });
 });
 
-// §2.4.2 — the same step now also reads the custody rows and the idempotency marker for a
-// door-to-door sale. The shape of this read is the constraint that decides the whole
-// design: AppSync allows one datastore call per pipeline function and createOrder's
-// resolver already carries the 10 functions AppSync allows, so the sale's three reads ride
-// ONE cross-table BatchGetItem rather than adding a step. An order that is not a sale must
-// keep issuing exactly the GetItem above.
 describe('get_membership_guard_for_order_fn request: CONSUME_SCOUT_CUSTODY read', () => {
     const ACCOUNT = '11111111-1111-4111-8111-111111111111';
     const UNIT_CAMPAIGNS_TABLE = '${unit_campaigns_table_name}';
@@ -69,11 +61,7 @@ describe('get_membership_guard_for_order_fn request: CONSUME_SCOUT_CUSTODY read'
         const stash = {
             campaignId: 'CAMPAIGN#c1',
             profileId: 'PROFILE#p1',
-            // `unitId` is stored bare on both the Campaign row and the guard row; the
-            // `UNIT#` spelling is the units table's partition key, not this attribute.
             campaign: { profileId: 'PROFILE#p1', unitId: 'pack-3149', unitCampaignId: 'uc-pack-3149-fall-2026' },
-            // What the share step ahead of this one concluded. The Profile path is the
-            // usual answer; the Unit Admin path is the case that needs the grant read.
             profileWriteAuthorized: opts.noProfileWrite !== true
         };
         if (opts.unlinked === true) {
@@ -115,16 +103,11 @@ describe('get_membership_guard_for_order_fn request: CONSUME_SCOUT_CUSTODY read'
             unitCampaignId: 'uc-pack-3149-fall-2026',
             profileId: 'PROFILE#p1',
             idempotencyKey: 'sale-1',
-            // The caller this batch read the Unit grant for. The authorization decision
-            // this step makes has to be about that account, not about whatever the write
-            // step later re-derives.
             actorAccountId: ACCOUNT
         });
     });
 
     it('reads no custody for a campaign that has never been joined, and still reads the marker', () => {
-        // A campaign with no link has no Unit Campaign to hold custody, so the inventory
-        // table simply is not part of the call.
         const result = request(saleCtx({ unlinked: true }));
         assert.deepStrictEqual(Object.keys(result.tables), [UNIT_CAMPAIGNS_TABLE, FULFILLMENTS_TABLE]);
     });
@@ -154,8 +137,6 @@ describe('get_membership_guard_for_order_fn response: batched answer', () => {
         return {
             stash: {
                 custodySaleRead: { unitCampaignId: 'uc-1', profileId: 'PROFILE#p1', idempotencyKey: 'sale-1', actorAccountId: 'ACCOUNT#a-1' },
-                // These fixtures are an authorized sale: the Profile half is the usual
-                // answer. The Unit-Admin half has its own block below.
                 profileWriteAuthorized: true
             },
             result: { data }
@@ -177,8 +158,6 @@ describe('get_membership_guard_for_order_fn response: batched answer', () => {
     });
 
     it('reads a missing guard, custody and marker as none of each, never an error', () => {
-        // BatchGetItem omits what it did not find, which is exactly an unjoined campaign,
-        // a Scout holding nothing, and a first attempt at this key.
         const ctx = batchCtx({});
         assert.strictEqual(response(ctx), null);
         const stash = ctx.stash;
@@ -206,11 +185,6 @@ describe('get_membership_guard_for_order_fn response: batched answer', () => {
     }
 });
 
-// A BatchGetItem that did not look at some keys is not an answer about them, and this read
-// decides three things at once: whether the campaign is joined, what the Scout is holding,
-// and whether this key already exists. Reading a non-answer as absence would let a sale
-// stamp a null scope or under-consume custody, then preserve that answer in the COMPLETED
-// marker for every retry. So a partial batch fails in the read step, before any write.
 describe('get_membership_guard_for_order_fn response: an partly served batch is not an answer', () => {
     const UNIT_CAMPAIGNS_TABLE = '${unit_campaigns_table_name}';
     const INVENTORY_TABLE = '${inventory_table_name}';
@@ -249,9 +223,6 @@ describe('get_membership_guard_for_order_fn response: an partly served batch is 
     });
 
     it('refuses on an entry that is not the documented key list, rather than reading it as zero', () => {
-        // The raw DynamoDB wire shape wraps the list in `{ keys: [...] }`. Nothing in this
-        // pipeline produces that shape, but an entry this code cannot count must never
-        // read as "nothing was left unprocessed".
         assert.throws(partial({ [INVENTORY_TABLE]: { keys: [{ pk: 'UNIT_CAMPAIGN#uc-1', sk: 'PRODUCT#P1#CUSTODY#PROFILE#p1' }] } }), /RESOURCE_BUSY/);
     });
 
@@ -267,10 +238,6 @@ describe('get_membership_guard_for_order_fn response: an partly served batch is 
     });
 });
 
-// SEC-1 (§2.4.2): a Unit Admin with no share on the Profile is still allowed to record
-// the sale of her own Unit's custody. The share step hands its verdict down instead of
-// ending the pipeline, and this step -- the only one with a datastore call left on a sale
-// -- pays for the grant read that answers the other half.
 describe('get_membership_guard_for_order_fn: the Unit Admin grant rides the sale batch', () => {
     const ACCOUNT = '11111111-1111-4111-8111-111111111111';
     const UNIT_CAMPAIGNS_TABLE = '${unit_campaigns_table_name}';
@@ -341,9 +308,6 @@ describe('get_membership_guard_for_order_fn: the Unit Admin grant rides the sale
     });
 
     it('stashes a missing grant as null, and refuses the sale it found nothing for', () => {
-        // The stash is set before the decision, so the read still records what it saw
-        // even though the answer is a denial: a revoked admin reads as absent rather
-        // than unknown, and the caller is refused.
         const stashed = ctx(true);
         request(stashed);
         assert.throws(
@@ -355,13 +319,6 @@ describe('get_membership_guard_for_order_fn: the Unit Admin grant rides the sale
     });
 });
 
-// SEC-1 (re-review): the composite answer is not only correct, it arrives EARLY. The share
-// step defers its FORBIDDEN for a custody sale, so if the composite waited for the write
-// step, `validate_payment_method` would run first and answer whether a named payment
-// method exists on the Profile owner's account -- a yes/no oracle over another account for
-// a caller who was never authorized. The read step is where the answer lands, so the
-// pipeline puts payment validation behind it (pinned in Python by
-// `test_custody_sale_authorization_precedes_payment_validation`).
 describe('get_membership_guard_for_order_fn response: the sale is authorized at the read step', () => {
     const ACCOUNT = '11111111-1111-4111-8111-111111111111';
     const UNIT_CAMPAIGNS_TABLE = '${unit_campaigns_table_name}';

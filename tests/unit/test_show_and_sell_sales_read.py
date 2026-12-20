@@ -1,21 +1,3 @@
-"""Wave 5.5 — the raw sale read the Unit Admin's sale screens are built on (§4.5.2).
-
-Resolver-level cases for the read behind the screen, with ``PAGE-01``, ``AUTH-U``, ``SEC-04``
-and ``VER-01``. Everything runs through ``dispatch_unit_event`` against moto, and the sales
-being read are written by ``createShowAndSellSale`` rather than seeded: a list test that handed
-the resolver a hand-built sale row would prove nothing about the rows the product actually
-writes — the payment snapshot, the ``expectedCashCents`` term, the buyer fields an obligation
-needs, and the revision a correction conditions on are all things the write puts there, and
-the read is only correct if it answers them.
-
-The scenario is the smoke-test table: one running event, four boxes of caramel at five
-dollars, and a handful of sales whose ``saleAt`` instants differ so that ordering and cursor
-completion are observable rather than assumed. The arithmetic claims these tests make are about
-the rows, never about a total the server computed — ``showAndSellSales`` answers no pool, no
-Cash expectation and no per-product rollup, because §9 and AC-36 put that addition in the
-browser over exactly these rows.
-"""
-
 from __future__ import annotations
 
 from typing import Any, Dict, List, Optional
@@ -44,7 +26,7 @@ from tests.unit.show_sell_fixtures import (
     seed_show_sell_fixtures,
     unit_operation_event,
 )
-from tests.unit.test_show_and_sell_sales import (  # the Wave 5.2 scenario: one table, one catalog
+from tests.unit.test_show_and_sell_sales import (
     ACTIVE_EVENT,
     CAMPAIGN,
     PRODUCT,
@@ -68,8 +50,6 @@ from tests.unit.test_show_and_sell_sales import (  # the Wave 5.2 scenario: one 
 
 AVERY = account_id("Avery")
 
-#: The sale's SDL fields, as the read answers them. ``check_show_and_sell_schema.test.ts``
-#: pins the same list against the SDL, so a payload field that appears here and not there fails.
 SALE_FIELDS = [
     "saleId",
     "showAndSellId",
@@ -91,9 +71,6 @@ SALE_FIELDS = [
     "updatedAt",
     "expectedCashCents",
 ]
-
-
-# --- Handler turns ---------------------------------------------------------------
 
 
 def _call(
@@ -119,9 +96,6 @@ def _sale_ids(page: Dict[str, Any]) -> List[str]:
     return [str(item["saleId"]) for item in page["items"]]
 
 
-# --- Seeded state ----------------------------------------------------------------
-
-
 @pytest.fixture
 def world(
     units_table: Any,
@@ -133,7 +107,6 @@ def world(
     inventory_table: Any,
     show_and_sells_table: Any,
 ) -> Dict[str, Any]:
-    """The Stage 1 persona world plus the two tables a sale touches."""
     seed_show_sell_fixtures(
         units_table,
         unit_campaigns_table=unit_campaigns_table,
@@ -152,7 +125,6 @@ def world(
 
 
 def _seed_table(world: Dict[str, Any], *, rival: bool = False) -> None:
-    """The running event with stock assigned to it, and a second event when a test wants one."""
     _seed_event(world["show_and_sells"], ACTIVE_EVENT)
     if rival:
         _seed_event(world["show_and_sells"], RIVAL_EVENT)
@@ -160,21 +132,12 @@ def _seed_table(world: Dict[str, Any], *, rival: bool = False) -> None:
 
 
 def _sold(world: Dict[str, Any], **kwargs: Any) -> Dict[str, Any]:
-    """Sell at the running event and return the answer, asserting it landed.
-
-    Every create bumps the event version, so each sale is pinned to the event as the
-    read sees it rather than to the create-time default.
-    """
     event_id = kwargs.pop("event_id", ACTIVE_EVENT)
     version = kwargs.pop("version", int(_stored_event(world["show_and_sells"], event_id)[ssm.VERSION_ATTRIBUTE]))
     return _ok(_create(event_id=event_id, version=version, **kwargs))
 
 
-# --- The shape of the answer (§4.5.2) --------------------------------------------
-
-
 def test_the_sale_page_is_the_administrative_row_with_no_computed_total(world: Dict[str, Any]) -> None:
-    """§4.5.2, PAGE-01, AC-19: every field a sale screen shows is on the row; nothing else is."""
     _seed_table(world)
     cash = _sold(world, lines=[_line(PRODUCT, immediate=2)], buyerName="Nora N")
     mixed = _sold(
@@ -229,7 +192,6 @@ def test_the_sale_page_is_the_administrative_row_with_no_computed_total(world: D
 
 
 def test_the_list_shows_one_row_per_sale_at_its_current_revision(world: Dict[str, Any]) -> None:
-    """§4.5.2, VER-01: the archived revision child is history the correction returns, not a second row."""
     _seed_table(world)
     answer = _sold(world, lines=[_line(PRODUCT, immediate=2)])
     sale_id = str(answer["sale"]["saleId"])
@@ -251,11 +213,7 @@ def test_the_list_shows_one_row_per_sale_at_its_current_revision(world: Dict[str
     )
 
 
-# --- Filters and cursor scope (PAGE-01) -----------------------------------------
-
-
 def test_the_status_filter_selects_one_state_and_refuses_any_other_word(world: Dict[str, Any]) -> None:
-    """PAGE-01, AC-20: both states by default, one on request, and no third state exists."""
     _seed_table(world)
     kept = _sold(world, key="sale-1")
     gone = _sold(world, key="sale-2", sale_at=_shift(0))
@@ -278,7 +236,6 @@ def test_the_status_filter_selects_one_state_and_refuses_any_other_word(world: D
 
 
 def test_sale_pages_are_complete_ordered_and_scoped_to_the_filter_that_made_them(world: Dict[str, Any]) -> None:
-    """PAGE-01: a cursor continues one specific result set — the event and its status filter."""
     _seed_table(world, rival=True)
     oldest = str(_sold(world, key="sale-1", sale_at=_shift(-2))["sale"]["saleId"])
     middle = str(_sold(world, key="sale-2", sale_at=SALE_AT)["sale"]["saleId"])
@@ -312,7 +269,6 @@ def test_sale_pages_are_complete_ordered_and_scoped_to_the_filter_that_made_them
 
 
 def test_an_event_with_no_sales_answers_an_empty_page_rather_than_an_error(world: Dict[str, Any]) -> None:
-    """PAGE-01, AC-19: an event that sold nothing is a real answer, not a failure to read."""
     _seed_table(world)
 
     for arguments in ({}, {"status": sm.SALE_STATUS_ACTIVE}, {"status": sm.SALE_STATUS_VOIDED}):
@@ -328,7 +284,6 @@ def test_an_event_with_no_sales_answers_an_empty_page_rather_than_an_error(world
 
 
 def test_two_events_in_one_campaign_never_share_a_sale_list(world: Dict[str, Any]) -> None:
-    """§4.5.2: the read is addressed by event, so an event's list is its own rows only."""
     _seed_table(world, rival=True)
     _seed_allocation(world["inventory"], RIVAL_EVENT, PRODUCT, allocated=4)
     here = str(_sold(world, key="sale-1")["sale"]["saleId"])
@@ -338,11 +293,7 @@ def test_two_events_in_one_campaign_never_share_a_sale_list(world: Dict[str, Any
     assert _sale_ids(_ok(_sales(event_id=RIVAL_EVENT))) == [there]
 
 
-# --- Tenancy and privacy (AUTH-U, SEC-04) ---------------------------------------
-
-
 def test_the_sale_read_is_the_events_own_history_and_no_other_caller_reaches_it(world: Dict[str, Any]) -> None:
-    """AUTH-U, SEC-04: an unknown event and a foreign caller give the same answer."""
     _seed_table(world)
     _sold(world, buyerName="Nora N", buyerPhone="303-555-0100", buyerEmail="nora@example.test")
 
@@ -359,7 +310,6 @@ def test_the_sale_read_is_the_events_own_history_and_no_other_caller_reaches_it(
 
 
 def test_the_buyers_contact_detail_travels_on_the_sale_and_nowhere_else(world: Dict[str, Any]) -> None:
-    """SEC-04: the sale carries the snapshot; the obligation a We Owe list shows carries the name."""
     _seed_table(world)
     _sold(
         world,
@@ -380,19 +330,9 @@ def test_the_buyers_contact_detail_travels_on_the_sale_and_nowhere_else(world: D
         assert "buyerPhone" not in item and "buyerEmail" not in item
 
 
-# --- The version tokens the next screen writes against (VER-01) -----------------
-
-
 def test_every_raw_read_finalization_walks_carries_the_version_its_write_conditions_on(
     world: Dict[str, Any],
 ) -> None:
-    """§4.5.2: sale, event, balance, allocation, obligation and signup versions all survive the read.
-
-    Finalization, the sale screen and the We Owe screen are all optimistic-concurrency
-    writers, and each one conditions on a number it read on this same surface. A read that
-    dropped a version would leave the screen unable to write at all, and a read that
-    invented one would let it pin a number the row never had.
-    """
     _seed_table(world)
     _method(world["units"])
     _seed_signup(world["show_and_sells"], ACTIVE_EVENT, minutes=45)

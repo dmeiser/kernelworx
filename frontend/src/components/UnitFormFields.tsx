@@ -1,16 +1,3 @@
-/**
- * The Unit form fields, shared by create and edit (Show & Sell §1.6.1).
- *
- * One component for both screens because the field set is the same and the rules
- * must not drift between them: geography (type, number, city, state) is what makes
- * a Unit addressable and is required; the display name is optional and previews the
- * name the server would generate; timezone plus the split and needs-report defaults
- * are the Unit's settings.
- *
- * The validation itself is not here — `lib/unitForm` owns it, so the create dialog
- * and the settings screen cannot end up accepting different input.
- */
-
 import React from 'react';
 import { Box, MenuItem, TextField } from '@mui/material';
 import { StateAutocomplete } from './StateAutocomplete';
@@ -24,13 +11,18 @@ interface UnitFormFieldsProps {
   onChange: (values: UnitFormValues) => void;
   errors?: Partial<Record<keyof UnitFormValues, string>>;
   disabled?: boolean;
-  /** The create screen explains the generated name; the edit screen does not need to. */
   isCreate?: boolean;
 }
 
 type FieldSetter = <K extends keyof UnitFormValues>(field: K, value: UnitFormValues[K]) => void;
 
-export const UnitFormFields: React.FC<UnitFormFieldsProps> = ({ values, onChange, errors = {}, disabled, isCreate }) => {
+export const UnitFormFields: React.FC<UnitFormFieldsProps> = ({
+  values,
+  onChange,
+  errors = {},
+  disabled,
+  isCreate,
+}) => {
   const set: FieldSetter = (field, value) => onChange({ ...values, [field]: value });
   const canonicalTypes = UNIT_TYPES.filter((option) => option.value !== '');
   const typeOptions =
@@ -79,7 +71,12 @@ export const UnitFormFields: React.FC<UnitFormFieldsProps> = ({ values, onChange
         data-testid="unit-city"
       />
       <Box data-testid="unit-state">
-        <StateAutocomplete value={values.state} onChange={(state) => set('state', state)} disabled={disabled} required />
+        <StateAutocomplete
+          value={values.state}
+          onChange={(state) => set('state', state)}
+          disabled={disabled}
+          required
+        />
       </Box>
       <TextField
         select
@@ -133,7 +130,6 @@ export const UnitFormFields: React.FC<UnitFormFieldsProps> = ({ values, onChange
   );
 };
 
-/** The create screen shows the generated name before it is committed to. */
 function displayNameHint(values: UnitFormValues, isCreate: boolean | undefined): string {
   if (!isCreate) return 'Shown to Scouts joining this Unit';
   return `Leave empty to use "${previewUnitDisplayName(values)}"`;

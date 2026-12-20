@@ -1,17 +1,3 @@
-/**
- * Stage 7 §7.5.1 — every assembler formula and numerical oracle.
- *
- * The other Stage 7 suites ask what the reports *do*: whether an invalid dataset
- * reaches a writer, whether a written artifact reconciles to its rows, whether any
- * server path exists. This one asks the narrower question the checklist names —
- * whether each figure a report prints is the figure the arithmetic says, with the
- * expected number written out here rather than recomputed by the code under test.
- * Every case below states its own sum, its own residue, its own row count.
- *
- * The sub-section names seven things, and each has its own section here: both
- * Council Needs values, exact credit totals, filtering, sorting, empty sets,
- * historical versions, pending/approved separation, and scope deduplication.
- */
 
 import { describe, expect, it } from 'vitest';
 import {
@@ -93,15 +79,10 @@ import {
 
 const HEADER = { generatedAt: '2026-12-15T20:00:00Z', filters: [] as string[], sourceVersions: {} };
 
-/** The value of one total in a totals list, by the key the column names. */
 function totalValue(totals: readonly ReportTotal[], key: string): number {
   const total = totals.find((entry) => entry.key === key);
   return total === undefined ? 0 : Number(total.value);
 }
-
-// ---------------------------------------------------------------------------
-// The shared arithmetic every assembler calls, each with its own oracle.
-// ---------------------------------------------------------------------------
 
 describe('the shared money and quantity arithmetic (§7.5.1)', () => {
   it('subtracts what was fulfilled and what a correction took back, floored at zero', () => {
@@ -176,10 +157,6 @@ describe('the shared money and quantity arithmetic (§7.5.1)', () => {
   });
 });
 
-// ---------------------------------------------------------------------------
-// Inventory and Council Needs.
-// ---------------------------------------------------------------------------
-
 function balance(productId: string, kernelPhysicalQty: number, councilOnOrderQty: number): InventoryBalanceFact {
   return { unitCampaignId: 'uc-1', productId, kernelPhysicalQty, councilOnOrderQty };
 }
@@ -215,9 +192,6 @@ describe('both Council Needs values (§7.5.1, RPT-06/RPT-07)', () => {
   });
 
   it('answers zero only for the figure the stock really covers, never a negative need', () => {
-    // 25 sellable covers 20 demanded, so the physical-stock need is zero; 4 units
-    // of that stock is unassigned, so the after-assignments need is 16. Printing
-    // one number for both is how a Unit buys nothing it still has to order.
     expect(councilNeeds({ demandQty: 20, sellableKernelQty: 25, unassignedKernelQty: 4 })).toEqual({
       physicalStockNeed: 0,
       afterAssignmentsNeed: 16,
@@ -225,9 +199,6 @@ describe('both Council Needs values (§7.5.1, RPT-06/RPT-07)', () => {
   });
 
   it('ignores custody and Council on-order supply in both figures', () => {
-    // 12 held by Scouts and 40 on order change neither figure: RPT-06 counts only
-    // sellable stock and unassigned stock, so a Unit that has bought nothing yet
-    // still sees the same need.
     const input = {
       unitCampaignId: 'uc-1',
       balances: [balance('p-cream', 5, 40)],
@@ -448,10 +419,6 @@ describe('the inventory row formulas (§7.5.1, §5.2)', () => {
   });
 });
 
-// ---------------------------------------------------------------------------
-// We Owe lines and their per-product roll-up.
-// ---------------------------------------------------------------------------
-
 const PRODUCT_NAMES: Readonly<Record<string, string>> = { 'p-caramel': 'Caramel', 'p-cream': 'Cream Kettle' };
 
 function owe(
@@ -518,8 +485,6 @@ describe('the We Owe line arithmetic (§7.5.1, OWE-04/05/07/09)', () => {
       externalFulfilledQty: 1,
       status: 'OPEN',
       closeReason: '',
-      // The stored snapshot prices the whole original line (6 at $2.50); the row
-      // reports that unit price at the 3 it still owes.
       valueCents: 750,
     });
   });
@@ -572,7 +537,6 @@ describe('the We Owe line arithmetic (§7.5.1, OWE-04/05/07/09)', () => {
       remainingQty: 11,
       coveredQty: 7,
       uncoveredQty: 4,
-      // owe-a owes 5 at $1.50, owe-b owes 6 at $1.50; the closed line owes nothing.
       valueCents: 1650,
     });
     expect({ openLineCount: cream[0].openLineCount, remainingQty: cream[0].remainingQty, valueCents: cream[0].valueCents }).toEqual({
@@ -637,10 +601,6 @@ describe('the We Owe line arithmetic (§7.5.1, OWE-04/05/07/09)', () => {
     expect(() => assembleWeOweReport({ unitCampaignId: 'uc-1', obligations: [crossed], fulfillments: [] }, HEADER)).toThrow(/uc-2/);
   });
 });
-
-// ---------------------------------------------------------------------------
-// Show & Sell: the pool, the minutes it is divided by, the split, and the cents.
-// ---------------------------------------------------------------------------
 
 function event(overrides: Partial<ShowAndSellEventFact> = {}): ShowAndSellEventFact {
   return {
@@ -731,8 +691,6 @@ describe('the pool, the work, and the split (§7.5.1, SPLIT-02/04/10)', () => {
     expect(split.shares.map((share) => share.baseAmountCents)).toEqual([13333, 13333, 13333]);
     expect(split.unassignedCents).toBe(1);
 
-    // 666.67 is the case that says floor from round: a rounded share would hand the
-    // Scout a cent the pool never had, and the residue would come out negative.
     const uneven = splitShares(1000, new Map([['sc-a', 60], ['sc-b', 120]]), 'TIME_WORKED');
     expect(uneven.shares.map((share) => share.baseAmountCents)).toEqual([333, 666]);
     expect(uneven.unassignedCents).toBe(1);
@@ -817,10 +775,6 @@ describe('the pool, the work, and the split (§7.5.1, SPLIT-02/04/10)', () => {
   });
 });
 
-// ---------------------------------------------------------------------------
-// A finalization version: the numbers it froze, not the ones the event has now.
-// ---------------------------------------------------------------------------
-
 const VERSION = 'fin-2';
 
 function finalization(overrides: Partial<FinalizationFact> = {}): FinalizationFact {
@@ -891,8 +845,6 @@ function returnLine(productId: string, allocatedQty: number, expectedQty: number
 
 describe('a historical finalization version prints its own numbers (§7.5.1)', () => {
   const input = {
-    // The live event has been edited since this version was approved: a different
-    // split method is drafted, and the pool below was not recomputed from it.
     event: event({ splitMethod: 'EQUAL', status: 'REOPENED', version: 12 }),
     finalization: finalization(),
     saleSnapshots: [saleSnapshot('s-1', 1000, 'CASH'), saleSnapshot('s-2', 500, 'CASH'), saleSnapshot('s-3', 4500, 'CHECK')],
@@ -980,11 +932,6 @@ describe('a historical finalization version prints its own numbers (§7.5.1)', (
   });
 });
 
-// ---------------------------------------------------------------------------
-// Scout and Unit-seller money: folding by scope identity, and the state a credit
-// stands in.
-// ---------------------------------------------------------------------------
-
 const SCOUT = 'sc-avery';
 
 function scoutGrant(unitCampaignId: string | null = null): ScoutScopeGrant {
@@ -1061,8 +1008,6 @@ describe('Scout money, folding, and pending pictures (§7.5.1)', () => {
     const suspended = scoutCredit('ev-1', 1000, 'SUSPENDED', 6);
     expect(scoutCreditKey(approved)).not.toBe(scoutCreditKey(suspended));
     expect(scoutPendingKey(scoutPending('ev-1', 300, 5))).toBe(scoutPendingKey(scoutPending('ev-1', 300, 7)));
-    // Two Orders may carry the same line-item id; they are two sales, so the Order
-    // identity has to stand in the key.
     expect(scoutLineKey(scoutLine('o-1', 'li-9', 500), 1)).not.toBe(scoutLineKey(scoutLine('o-2', 'li-9', 500), 1));
   });
 

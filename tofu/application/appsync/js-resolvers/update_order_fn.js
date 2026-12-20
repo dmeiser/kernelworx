@@ -5,32 +5,8 @@ import { fulfillmentVersionGuard, currentFulfillmentVersion, nextFulfillmentVers
 import { normalizeIdOrPrefix } from './lib/ids.js';
 import { buildOrderSortKey } from './lib/order_sort_key.js';
 
-// The order lifecycle slice: the seller's "payment confirmed" transition.
-// Deliberately narrow, and the only lifecycle write this resolver honors:
-// CONFIRMED only in v1, PUBLIC orders only, one-way (an order already
-// CONFIRMED is refused, so there is no path back). Authorization is NOT
-// re-derived here: the updateOrder pipeline already runs the two-phase
-// ownership read (verify_profile_write_access + _step2, #438) and
-// check_share_permissions, which is what restricts this to the profile owner
-// or a WRITE-share collaborator. Adding a second identity check here would be
-// a second authorization architecture, not a guard.
-//
-// status, receiptToken and orderSource are never written by any other branch
-// of this resolver, so an ordinary field edit can never clear them.
-//
-// `status` is a DynamoDB RESERVED WORD, so the SET clause must address it
-// through an expression-attribute-name placeholder (#status): a bare
-// `SET status = :status` fails at runtime with "Attribute name is a reserved
-// keyword" - invisible to unit tests that only read the expression string.
-//
-// SEC-13: when confirming an order, also record confirmedBy (the confirming
-// account's ID, normalized with ACCOUNT# prefix) and confirmedAt (ISO timestamp).
-// Both prefixed (ACCOUNT#...) and unprefixed spellings are accepted at the
-// boundary; we normalize to the prefixed form for storage.
 function applyStatusUpdate(input, order, updates, exprValues, exprNames, ctx) {
-    // Key presence, not the value: this runtime can surface an omitted nullable
-    // input field as a null value (the #506 lesson from paymentMethod), and an
-    // explicit null must never clear a CONFIRMED order's status.
+    // Check key presence: APPSYNC_JS may deliver omitted nullable fields as null.
     if (!Object.hasOwn(input, 'status')) {
         return true;
     }
@@ -54,10 +30,6 @@ function applyStatusUpdate(input, order, updates, exprValues, exprNames, ctx) {
     exprValues[':status'] = input.status;
     exprNames['#status'] = 'status';
     
-    // SEC-13: record confirmation attribution. ctx.identity.sub is the
-    // Cognito user sub; normalizeIdOrPrefix accepts both prefixed and
-    // unprefixed spellings at the boundary and keeps a well-formed placeholder
-    // if the sub is absent (#534: lib/ids.js owns the prefix rule).
     const callerSub = ctx.identity && ctx.identity.sub ? ctx.identity.sub : '';
     const confirmedBy = normalizeIdOrPrefix(callerSub, 'ACCOUNT#');
     updates.push('#confirmedBy = :confirmedBy');
@@ -100,8 +72,6 @@ export function request(ctx) {
     if (input.customerPhone !== undefined) {
         const phoneValue = input.customerPhone != null ? `${input.customerPhone}`.trim() : '';
         if (phoneValue === '') {
-            // Explicitly clear a previously stored phone number when the client sends
-            // null, empty string, or whitespace-only input.
             updates.push('customerPhone = :customerPhone');
             exprValues[':customerPhone'] = null;
         } else {
@@ -124,11 +94,6 @@ export function request(ctx) {
         exprValues[':customerAddress'] = input.customerAddress;
     }
     if (input && Object.hasOwn(input, 'paymentMethod')) {
-        // #506: defense in depth — the write must not persist an explicit null
-        // into the non-nullable Order.paymentMethod even if the pipeline's
-        // validation step is reordered or removed. Key presence (not the
-        // value) distinguishes an explicit null from an omitted field, whose
-        // value may read as null in this runtime.
         if (input.paymentMethod === null) {
             util.error('paymentMethod cannot be null; omit the field to keep the current value', 'INVALID_INPUT');
             return;
@@ -157,13 +122,6 @@ export function request(ctx) {
             util.error('Catalog not loaded for lineItems update', 'INTERNAL_ERROR');
         }
 
-        // §5.19 stable line identity: identity and the fulfilled count are
-        // inherited from the stored lines, never re-minted. Re-minting them on
-        // every edit would orphan any fulfillment already recorded against a
-        // line and let a later edit quietly reset `fulfilledQuantity`, which is
-        // exactly the accounting break the wave exists to prevent. An edit may
-        // reduce a line's quantity only down to what that line has already
-        // fulfilled (enforced inside enrichLineItems against this snapshot).
         const { enrichedLineItems, totalAmountCents } = enrichLineItems(
             input.lineItems,
             catalog,
@@ -177,11 +135,6 @@ export function request(ctx) {
         updates.push('totalAmount = :totalAmount');
         exprValues[':totalAmount'] = newTotal;
 
-        // #746: denormalized-totals delta for sync_campaign_totals_fn. Only
-        // lineItems change totalAmount; the subtraction runs in floats, so it
-        // is rounded to cents here (all totals are cent-quantized) and the
-        // sync step rounds again as defense in depth. A zero delta is not
-        // stashed, so an amount-preserving edit costs no counter write.
         const oldTotal = order && typeof order.totalAmount === 'number' ? order.totalAmount : 0;
         const revenueDelta = Math.round((newTotal - oldTotal) * 100) / 100;
         if (revenueDelta !== 0) {
@@ -203,10 +156,6 @@ export function request(ctx) {
         return;
     }
 
-    // The GSI sort key depends only on orderDate and orderId, so a joined Order
-    // keeps it in step when orderDate changes (or fills it on a pre-GSI row).
-    // An independent row written before the GSI existed may carry a stored NULL
-    // unitCampaignId, which DynamoDB now rejects on update; remove it instead.
     if (order && typeof order.unitCampaignId === 'string' && order.unitCampaignId !== '') {
         const effectiveOrderDate = input.orderDate !== undefined ? input.orderDate : (order.orderDate || order.createdAt);
         updates.push('orderSortKey = :orderSortKey');
@@ -222,24 +171,8 @@ export function request(ctx) {
         return order;
     }
 
-    // FUNC-2: a line edit moves the Order's fulfillment facts too -- `fulfilledQuantity`
-    // rides inside the line list, and a fulfillment may have been recorded between the read
-    // that produced this edit and the write that saves it. Data model §5.19 already makes
-    // `fulfillmentVersion` the serialization point for fulfill, reverse and edit, so the
-    // edit takes the same guard the Python fulfillment path takes: the write lands only on
-    // the version this pipeline read, and it advances that version by one.
-    //
-    // Without it, an edit that began before a fulfillment commits afterwards and writes the
-    // OLD line list over the new one -- `fulfilledQuantity` says 0 while stock has already
-    // moved, and the Order now under-states a quantity a fulfillment record contradicts.
-    // The same guard answers the other order of the race: a fulfill that read version N
-    // fails its own guard when the edit advanced N to N+1 first.
     const observedVersion = currentFulfillmentVersion(order);
     updates.push('fulfillmentVersion = :nextFulfillmentVersion');
-    // The NEXT version, computed from the number the guard pins -- not from the row. The
-    // helper takes a number; handing it the Order object reads as "no version yet" and
-    // writes 1, so an edit at version 3 would move the Order BACKWARDS, and a fulfillment
-    // holding version 3 would still pass its own guard against a row that now says 1.
     exprValues[':nextFulfillmentVersion'] = nextFulfillmentVersion(observedVersion);
     const versionGuard = fulfillmentVersionGuard(observedVersion);
 
@@ -269,11 +202,6 @@ export function request(ctx) {
 export function response(ctx) {
     if (ctx.error) {
         if (ctx.error.type === 'DynamoDB:ConditionalCheckFailedException') {
-            // This resolver writes exactly one condition, so a failed condition has exactly
-            // one cause: something else moved this Order's fulfillment state (or deleted the
-            // Order) between the read and the write. Nothing was written, and re-reading the
-            // Order is the whole remedy, which is what makes this retryable rather than a
-            // caller error.
             util.error(
                 'This order changed while the edit was being saved; re-read it and try again',
                 'CONFLICT'

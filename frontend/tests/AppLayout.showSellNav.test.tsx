@@ -1,12 +1,3 @@
-/**
- * Show & Sell navigation is open to every signed-in account (the wave-7 reveal).
- *
- * There is no preview flag to honour any more: the links render for whoever the
- * app lets in, and the Unit grant behind each screen decides what they see once
- * they arrive. This test asserts the open direction — an account with no
- * `show-sell-preview` group is offered both links — because hiding them again is
- * the regression that would undo the reveal.
- */
 
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { render, screen } from '@testing-library/react';

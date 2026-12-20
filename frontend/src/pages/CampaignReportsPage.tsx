@@ -1,12 +1,3 @@
-/**
- * UnitReportsPage - Generate and view shared campaign sales reports
- *
- * Provides three report views:
- * 1. Campaign Summary - Overall campaign totals
- * 2. Seller Report - Totals by seller with product breakdown
- * 3. Order Details - Each seller with all their orders
- */
-
 import React, { useMemo, useState, useEffect, useCallback } from 'react';
 import { useQuery } from '@apollo/client/react';
 import {
@@ -36,7 +27,6 @@ import { formatCurrency } from '../lib/api-utils';
 import { sanitizeReportValue } from '../lib/reportExport';
 import type { GqlSharedCampaign, GqlLineItem } from '../types';
 
-// Type alias for clarity in this module
 type LineItem = GqlLineItem;
 
 interface UnitOrderDetail {
@@ -592,7 +582,9 @@ const UnitSummarySection: React.FC<{
           <Typography variant="body2" color="text.secondary">
             Avg per Seller
           </Typography>
-          <Typography variant="h4">{formatCurrency(report.sellers.length > 0 ? report.totalSales / report.sellers.length : 0)}</Typography>
+          <Typography variant="h4">
+            {formatCurrency(report.sellers.length > 0 ? report.totalSales / report.sellers.length : 0)}
+          </Typography>
         </Box>
       </Stack>
 
@@ -622,7 +614,9 @@ const UnitSummarySection: React.FC<{
                   <TableCell>{seller.sellerName}</TableCell>
                   <TableCell align="right">{sellerItems}</TableCell>
                   <TableCell align="right">{formatCurrency(seller.totalSales)}</TableCell>
-                  <TableCell align="right">{report.totalSales > 0 ? ((seller.totalSales / report.totalSales) * 100).toFixed(1) : '0.0'}%</TableCell>
+                  <TableCell align="right">
+                    {report.totalSales > 0 ? ((seller.totalSales / report.totalSales) * 100).toFixed(1) : '0.0'}%
+                  </TableCell>
                 </TableRow>
               );
             })}
@@ -792,7 +786,6 @@ const useSharedCampaignSelection = () => {
   };
 };
 
-// Helper: Extract unit report variables from campaign
 const getUnitReportVariables = (campaign: GqlSharedCampaign | undefined) => {
   if (!campaign) {
     return {
@@ -842,13 +835,11 @@ const useReportDerivatives = (report: UnitReport | undefined) =>
     };
   }, [report]);
 
-// Helper: Create generate report handler
 const createGenerateHandler = (canGenerate: boolean, refetch: () => Promise<unknown>) => {
   if (!canGenerate) return;
   void refetch();
 };
 
-// Helper: Create export seller report handler
 const createExportSellerHandler = async (
   report: UnitReport | undefined,
   productList: string[],
@@ -871,7 +862,6 @@ const hasRequiredOrderData = (
   allProducts: string[],
 ): boolean => Boolean(report && allOrders.length && allProducts.length);
 
-// Helper: Create export order details handler
 const createExportOrderHandler = async (
   report: UnitReport | undefined,
   allOrders: SellerOrder[],

@@ -1,12 +1,3 @@
-/**
- * Behavioral tests for CreateSharedCampaignPage.
- *
- * This page was previously untested, so importing it for the campaign-year
- * regression test brought it into the coverage report at 60%. These tests
- * cover the paths a user actually takes through the form: the rejection paths
- * that must not create anything, the optional fields the mutation carries, the
- * active-campaign ceiling, and the two ways back out of the page.
- */
 
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
@@ -118,7 +109,6 @@ const renderPage = (
     </MockedProvider>,
   );
 
-/** Fills every required field, leaving `skip` empty. */
 const fillRequiredFields = async (user: ReturnType<typeof userEvent.setup>, skip?: 'city') => {
   fireEvent.change(screen.getByLabelText(/Campaign Name/), { target: { value: 'Fall' } });
   fireEvent.change(screen.getByLabelText(/Unit Number/), { target: { value: '42' } });
@@ -183,8 +173,6 @@ describe('CreateSharedCampaignPage', () => {
 
   it('creates the campaign even when the campaign list never loaded', async () => {
     const user = userEvent.setup({ delay: null });
-    // No list mock at all: the page still creates and redirects, it just has
-    // nothing to add the new campaign to.
     renderPage([
       {
         request: { query: LIST_MANAGED_CATALOGS, variables: {} },
@@ -211,8 +199,6 @@ describe('CreateSharedCampaignPage', () => {
   it('does not list the same campaign twice', async () => {
     const user = userEvent.setup({ delay: null });
     const cache = new InMemoryCache();
-    // The created campaign's code is already in the list, so the cache update
-    // must not append a second copy of it.
     renderPage([...baseMocks([sharedCampaign('NEWCODE')]), createdMock], CATALOG.catalogId, cache);
 
     await fillRequiredFields(user);
@@ -252,7 +238,6 @@ describe('CreateSharedCampaignPage', () => {
 
   it('refuses to create once the active shared-campaign limit is reached', async () => {
     const user = userEvent.setup({ delay: null });
-    // 50 active campaigns plus a deactivated one: only the active ones count.
     const atLimit = [...Array.from({ length: 50 }, (_, i) => sharedCampaign(`CODE${i}`)), sharedCampaign('OLD', false)];
     renderPage(baseMocks(atLimit));
 
@@ -323,7 +308,6 @@ describe('CreateSharedCampaignPage', () => {
 
     await openCatalogSelect(user);
 
-    // The duplicate is listed once, under "My Catalogs" rather than "Public Catalogs".
     expect(await screen.findByRole('option', { name: 'My Popcorn' })).toBeInTheDocument();
     expect(screen.queryByText('Public Catalogs')).not.toBeInTheDocument();
   });
@@ -338,7 +322,6 @@ describe('CreateSharedCampaignPage', () => {
     await user.click(screen.getByRole('button', { name: 'Cancel' }));
     expect(mockNavigate).toHaveBeenCalledWith(-1);
   });
-
 
   it('exercises the empty-result cache guard with all fields filled', async () => {
     const user = userEvent.setup({ delay: null });
@@ -356,7 +339,6 @@ describe('CreateSharedCampaignPage', () => {
     await user.click(submit());
     await new Promise((r) => setTimeout(r, 100));
   });
-
 
   it('covers the no-preselected-catalog branch', async () => {
     const user = userEvent.setup({ delay: null });
@@ -392,4 +374,4 @@ describe('CreateSharedCampaignPage', () => {
     await user.click(submit());
     await new Promise((r) => setTimeout(r, 100));
   });
-}, 30000); // MUI Select interactions are slow under a loaded parallel run
+}, 30000);

@@ -3,7 +3,6 @@ import { BrowserRouter } from 'react-router-dom';
 import { vi, describe, it, expect, beforeEach } from 'vitest';
 import { MockedProvider } from '@apollo/client/testing/react';
 
-// Mock AuthContext (authenticated admin)
 vi.mock('../src/contexts/AuthContext', () => ({
   useAuth: () => ({ isAuthenticated: true, loading: false, isAdmin: true, account: { accountId: 'admin-account' } }),
 }));

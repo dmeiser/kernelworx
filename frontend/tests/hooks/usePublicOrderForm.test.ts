@@ -1,22 +1,3 @@
-/**
- * Tests for usePublicOrderForm.
- *
- * Four behaviours are pinned here, all of them about what the buyer's taps
- * actually do:
- *  - a typed quantity is clamped to the picker's range, and the on-screen
- *    estimate is built from exactly the items the submit path will send, so the
- *    two can never disagree (a negative used to subtract from the total while
- *    the submit path silently dropped the line);
- *  - `submitNow` refuses to re-enter, because v1 has no idempotency key and a
- *    double-tap is two orders burning two slots of the campaign's cap;
- *  - a stale `submitError` from a failed attempt is cleared before a new one,
- *    so a corrected form is not shown the old failure;
- *  - `submit()` validates the form once and reads the result, rather than
- *    validating twice and letting the two answers diverge.
- *
- * The error text is asserted through the real public-checkout mapper, so these
- * also pin that an anonymous buyer never sees a raw DynamoDB fault.
- */
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { renderHook, act, waitFor } from '@testing-library/react';
 import { usePublicOrderForm } from '../../src/hooks/usePublicOrderForm';
@@ -46,7 +27,6 @@ const offer: PublicOfferView = {
   paymentMethods: [{ name: 'Venmo', qrCodeUrl: null }],
 };
 
-/** A deferred promise, so a mutation can be held in flight while a second tap lands. */
 const deferred = <T,>() => {
   let resolve!: (value: T) => void;
   let reject!: (reason?: unknown) => void;
@@ -70,19 +50,16 @@ const successPayload = (overrides: Partial<GqlPublicCreateOrderMutation['publicC
   },
 });
 
-/** An Apollo mutation error shaped the way the public client reports one. */
 const gqlFailure = (message: string, code?: string) => ({
   graphQLErrors: [code === undefined ? { message } : { message, extensions: { code } }],
   networkError: undefined,
 });
 
-/** A failure where the request never reached the server at all. */
 const networkFailure = () => ({
   graphQLErrors: [],
   networkError: new Error('Network request failed'),
 });
 
-/** Fills in a form the validator accepts, so submit() reaches the mutation. */
 const fillValidForm = (hook: { current: ReturnType<typeof usePublicOrderForm> }, { email = 'ada@example.com' } = {}) => {
   act(() => hook.current.setField('firstName', 'Ada'));
   act(() => hook.current.setField('lastName', 'Lovelace'));
@@ -223,7 +200,6 @@ describe('usePublicOrderForm stale submit errors', () => {
     act(() => {
       pending = hook.current.submitNow();
     });
-    // Read before the second attempt settles: the old message must already be gone.
     expect(hook.current.submitError).toBeNull();
     await act(async () => {
       await pending!;

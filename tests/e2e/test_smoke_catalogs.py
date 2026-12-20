@@ -1,9 +1,3 @@
-"""Smoke tests for the catalogs page.
-
-Covers the happy paths for listing, creating, editing, and deleting private
-catalogs on the ``/catalogs`` page.
-"""
-
 import time
 
 import pytest
@@ -14,7 +8,6 @@ from tests.e2e.pages.catalogs_page import CatalogsPage
 
 @pytest.mark.smoke
 def test_catalogs_page_loads(owner_page: Page) -> None:
-    """The catalogs page loads and shows the expected tabs."""
     catalogs = CatalogsPage(owner_page)
     catalogs.goto()
     assert catalogs.is_visible(), "Catalogs page header must be visible"
@@ -22,7 +15,6 @@ def test_catalogs_page_loads(owner_page: Page) -> None:
 
 @pytest.mark.smoke
 def test_create_catalog(owner_page: Page) -> None:
-    """Create a private catalog and verify it appears in the My Catalogs list."""
     catalogs = CatalogsPage(owner_page)
     catalogs.goto()
     catalogs.switch_to_my_catalogs()
@@ -34,7 +26,6 @@ def test_create_catalog(owner_page: Page) -> None:
 
 @pytest.mark.smoke
 def test_edit_catalog(owner_page: Page) -> None:
-    """Edit a catalog name and verify the new name appears in the list."""
     catalogs = CatalogsPage(owner_page)
     catalogs.goto()
     catalogs.switch_to_my_catalogs()
@@ -50,7 +41,6 @@ def test_edit_catalog(owner_page: Page) -> None:
 
 @pytest.mark.smoke
 def test_delete_catalog(owner_page: Page) -> None:
-    """Delete a catalog and verify it disappears from the list."""
     catalogs = CatalogsPage(owner_page)
     catalogs.goto()
     catalogs.switch_to_my_catalogs()
@@ -65,7 +55,6 @@ def test_delete_catalog(owner_page: Page) -> None:
 
 @pytest.mark.smoke
 def test_managed_catalogs_tab_loads(owner_page: Page, ensure_managed_catalog) -> None:
-    """The Managed Catalogs tab loads without errors."""
     catalogs = CatalogsPage(owner_page)
     catalogs.goto()
     catalogs.switch_to_managed_catalogs()
@@ -75,7 +64,6 @@ def test_managed_catalogs_tab_loads(owner_page: Page, ensure_managed_catalog) ->
 
 @pytest.mark.smoke
 def test_create_catalog_with_multiple_products(owner_page: Page) -> None:
-    """Create a catalog with multiple products including descriptions."""
     catalogs = CatalogsPage(owner_page)
     catalogs.goto()
     catalogs.switch_to_my_catalogs()
@@ -98,7 +86,6 @@ def test_create_catalog_with_multiple_products(owner_page: Page) -> None:
 
 @pytest.mark.smoke
 def test_edit_catalog_product(owner_page: Page) -> None:
-    """Edit a product's name, price, and description in a catalog."""
     catalogs = CatalogsPage(owner_page)
     catalogs.goto()
     catalogs.switch_to_my_catalogs()
@@ -125,7 +112,6 @@ def test_edit_catalog_product(owner_page: Page) -> None:
 
 @pytest.mark.smoke
 def test_remove_catalog_product(owner_page: Page) -> None:
-    """Remove a product from a catalog via the edit dialog."""
     catalogs = CatalogsPage(owner_page)
     catalogs.goto()
     catalogs.switch_to_my_catalogs()
@@ -151,7 +137,6 @@ def test_remove_catalog_product(owner_page: Page) -> None:
 
 @pytest.mark.smoke
 def test_catalog_preview_page(owner_page: Page) -> None:
-    """Verify the catalog preview page URL, name, count, table, and action buttons."""
     catalogs = CatalogsPage(owner_page)
     catalogs.goto()
     catalogs.switch_to_my_catalogs()

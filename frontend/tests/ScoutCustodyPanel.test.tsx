@@ -1,22 +1,3 @@
-/**
- * Scout custody: who holds what, issuing stock, and the one-click return
- * (Show & Sell §2.6.2, the `SS-SM-03` issue/sale/return sequence).
- *
- * The three numbers on this screen have three different owners, and the tests keep
- * them apart:
- *
- * - `withScoutQty` per line is the server's custody row, shown verbatim. After a
- *   partial sale the held figure has already fallen by what sold; a screen that
- *   subtracted sales itself would count the same Kernels gone twice.
- * - the per-Scout total is the only sum this screen makes, and only to present the
- *   lines it is already showing;
- * - the campaign-wide total is `totalWithScoutQty`, the server's aggregate over the
- *   whole filtered set. It is deliberately not the sum of the visible rows, so the
- *   fixture sets the two apart and the test proves which one is rendered.
- *
- * A return is one write for the whole batch, so the rollback rule is part of the
- * contract being tested: a refused line moves nothing, and the screen says so.
- */
 
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { waitFor } from '@testing-library/react';
@@ -44,13 +25,10 @@ const AVERY = 'PROFILE#avery';
 const BETH = 'PROFILE#beth';
 const CAMP = 'CAMP#fall-2026';
 
-// A return batch is one Scout under one Scout Campaign, so the row's identity is the pair.
 function held(profileId: string, campaignId: string = CAMP): string {
   return `${profileId}:${campaignId}`;
 }
 
-// The roster option names the Scout and their Campaign, which are the two things the
-// write needs and the two a person can read.
 const SCOUT_AVERY = /Avery Scout/;
 
 let keySequence = 0;
@@ -60,10 +38,6 @@ beforeEach(() => {
   vi.stubGlobal('crypto', { randomUUID: () => `test-idem-${++keySequence}` });
 });
 
-/**
- * Caramel as SS-SM-03 leaves it: 14 received, 4 issued to Avery, 3 of those sold,
- * so 1 Kernel is still With Scout and 10 are unassigned.
- */
 function positionFixture(overrides: Record<string, unknown> = {}) {
   return {
     __typename: 'InventoryPosition',
@@ -186,7 +160,6 @@ function balancesQuery(items: unknown[], totalWithScoutQty: number) {
   };
 }
 
-/** What one Scout holds, and what the campaign holds in total, in the fixture's default shape. */
 interface ReadFixture {
   balances: unknown[];
   total: number;
@@ -201,7 +174,6 @@ const DEFAULT_READS: ReadFixture = {
   roster: [rosterRow()],
 };
 
-/** The four reads every render of this screen makes, in the order the mocks are consumed. */
 function reads(overrides: Partial<ReadFixture> = {}) {
   const fixture = { ...DEFAULT_READS, ...overrides };
   return [
@@ -220,21 +192,18 @@ function renderPanel(mocks: unknown[]) {
   );
 }
 
-/** Opens the issue dialog once the roster and catalog have made the write possible. */
 async function openIssue(user: ReturnType<typeof userEvent.setup>) {
   const button = await screen.findByTestId('issue-stock');
   await waitFor(() => expect(button).toBeEnabled());
   await user.click(button);
 }
 
-/** Fills the issue form: Scout, product, quantity. */
 async function fillIssue(scoutName: RegExp, product: string, quantity: string, user: ReturnType<typeof userEvent.setup>) {
   await chooseOption('custody-scout', scoutName, user);
   await chooseOption('custody-product', product, user);
   await clearAndType('custody-quantity', quantity, user);
 }
 
-/** Opens the Scout select so its options can be read as well as chosen. */
 async function openScoutSelect(user: ReturnType<typeof userEvent.setup>) {
   const field = await screen.findByTestId('custody-scout');
   await user.click(field.querySelector('.MuiSelect-select') as HTMLElement);
@@ -248,8 +217,6 @@ describe('ScoutCustodyPanel', () => {
           custodyLine({ productId: CARAMEL, profileId: AVERY, withScoutQty: 4, version: 2 }),
           custodyLine({ productId: BUTTER, profileId: BETH, withScoutQty: 1, version: 1 }),
         ],
-        // The server's aggregate is over every custody row in the campaign, not the
-        // two lines this page happens to show, so the fixture keeps them apart.
         total: 9,
       }),
     );
@@ -262,12 +229,9 @@ describe('ScoutCustodyPanel', () => {
     const beth = screen.getByTestId(`custody-scout-row-${held(BETH)}`);
     expect(within(beth).getByTestId(`custody-scout-held-${held(BETH)}`)).toHaveTextContent('1');
 
-    // A Scout is chosen by name, so both tables say who holds the stock.
     expect(within(avery).getByTestId(`custody-scout-name-${held(AVERY)}`)).toHaveTextContent('Avery Scout');
     expect(within(avery).getByTestId(`custody-scout-campaign-${held(AVERY)}`)).toHaveTextContent('Fall 2026 Campaign');
     expect(screen.getByTestId(`custody-line-scout-${AVERY}-${CARAMEL}`)).toHaveTextContent('Avery Scout');
-    // Beth has no roster row in this fixture, so the id is what is left to name her by -
-    // and her line still shows, because that stock has to come back either way.
     expect(within(beth).getByTestId(`custody-scout-name-${held(BETH)}`)).toHaveTextContent(BETH);
 
     expect(screen.getByTestId(`custody-line-${AVERY}-${CARAMEL}`)).toBeInTheDocument();
@@ -336,8 +300,6 @@ describe('ScoutCustodyPanel', () => {
     ]);
 
     await openIssue(user);
-    // The guidance beside the product is the server's unassigned figure, not a
-    // number this screen worked out from the positions it can see.
     await chooseOption('custody-scout', SCOUT_AVERY, user);
     await chooseOption('custody-product', 'Caramel Corn', user);
     expect(await screen.findByText('14 unassigned Kernels of this product.')).toBeInTheDocument();
@@ -373,14 +335,12 @@ describe('ScoutCustodyPanel', () => {
       { request: { query: ISSUE_STOCK_TO_SCOUT, variables: { input: body('test-idem-1') } }, result: issued(1, 4) },
       balancesQuery([custodyLine({ withScoutQty: 4, version: 1 })], 4),
       positionsQuery([positionFixture({ withScoutQty: 4, unassignedKernelQty: 10 })]),
-      // A second identical issue after the first landed is a new write (`test-idem-2`).
       {
         request: { query: ISSUE_STOCK_TO_SCOUT, variables: { input: body('test-idem-2') } },
         error: new GraphQLError('Network error on issue.'),
       },
       balancesQuery([custodyLine({ withScoutQty: 4, version: 1 })], 4),
       positionsQuery([positionFixture({ withScoutQty: 4, unassignedKernelQty: 10 })]),
-      // Retrying the failed submission keeps `test-idem-2`, not the spent `test-idem-1`.
       { request: { query: ISSUE_STOCK_TO_SCOUT, variables: { input: body('test-idem-2') } }, result: issued(2, 8) },
       balancesQuery([custodyLine({ withScoutQty: 8, version: 2 })], 8),
       positionsQuery([positionFixture({ withScoutQty: 8, unassignedKernelQty: 6 })]),
@@ -410,8 +370,6 @@ describe('ScoutCustodyPanel', () => {
   it("partial-sale: the held figure is the server's own, already fallen by what sold", async () => {
     renderPanel(
       reads({
-        // Four were issued and three sold. The custody row says 1; the screen has no
-        // sales arithmetic of its own that could take it to 1 minus 3.
         balances: [custodyLine({ withScoutQty: 1, version: 4 })],
         total: 1,
         positions: [positionFixture({ kernelPhysicalQty: 14, soldInPossessionQty: 3, withScoutQty: 1, totalUnitOwnedUndeliveredQty: 11 })],
@@ -481,8 +439,6 @@ describe('ScoutCustodyPanel', () => {
               unitCampaignId: UC,
               campaignId: CAMP,
               profileId: AVERY,
-              // The batch is the custody lines on screen, quantities and all: the
-              // admin confirmed exactly this.
               items: [{ productId: CARAMEL, quantity: 1 }],
               idempotency: { idempotencyKey: 'test-idem-1' },
             },
@@ -525,8 +481,6 @@ describe('ScoutCustodyPanel', () => {
     expect(screen.getByTestId('return-batch-note')).toHaveTextContent('the whole batch is refused and no stock moves');
     expect(within(dialog).getByTestId(`return-batch-line-${CARAMEL}`)).toHaveTextContent('Caramel Corn: 4');
     expect(within(dialog).getByTestId(`return-batch-line-${BUTTER}`)).toHaveTextContent('Butter Popcorn: 10');
-    // The dialog offers one confirmation, not one per line: the batch is the unit
-    // of the write, which is what makes the all-or-nothing refusal meaningful.
     expect(within(dialog).getAllByRole('button').map((button) => button.textContent)).toEqual(['Cancel', 'Return all stock']);
   });
 
@@ -536,8 +490,6 @@ describe('ScoutCustodyPanel', () => {
       ...reads({
         balances: [
           custodyLine({ withScoutQty: 4 }),
-          // The row a sale or an earlier return leaves behind: a return drives it to
-          // zero and keeps it, which is what lets a replayed return answer the same list.
           custodyLine({ productId: BUTTER, withScoutQty: 0, version: 7 }),
         ],
         total: 4,
@@ -550,8 +502,6 @@ describe('ScoutCustodyPanel', () => {
               unitCampaignId: UC,
               campaignId: CAMP,
               profileId: AVERY,
-              // The empty line is not in the batch. The server requires every return item
-              // to be at least one Kernel, so one zero row would refuse the whole write.
               items: [{ productId: CARAMEL, quantity: 4 }],
               idempotency: { idempotencyKey: 'test-idem-1' },
             },
@@ -572,7 +522,6 @@ describe('ScoutCustodyPanel', () => {
     ]);
 
     await user.click(await screen.findByTestId(`return-stock-${held(AVERY)}`));
-    // The batch names only what is still held, and the Scout's total counts only it too.
     expect(await screen.findByTestId(`return-batch-line-${CARAMEL}`)).toHaveTextContent('Caramel Corn: 4');
     expect(screen.queryByTestId(`return-batch-line-${BUTTER}`)).not.toBeInTheDocument();
     expect(screen.getByTestId(`custody-scout-held-${held(AVERY)}`)).toHaveTextContent('4');
@@ -599,8 +548,6 @@ describe('ScoutCustodyPanel', () => {
           variables: {
             input: {
               unitCampaignId: UC,
-              // Each custody row answers for the Scout Campaign it was written under, and
-              // the server refuses a return whose campaignId is not the row's own.
               campaignId: SPRING,
               profileId: AVERY,
               items: [{ productId: BUTTER, quantity: 3 }],
@@ -622,10 +569,6 @@ describe('ScoutCustodyPanel', () => {
       positionsQuery([positionFixture({ withScoutQty: 2 })]),
     ]);
 
-    // Two batches, not one row that cannot say which campaign it returns: the Campaign is
-    // named on the row so the admin can tell them apart, and the name is what they read.
-    // The name rides the roster read, which settles after the custody rows, so the
-    // wait is for the named row rather than the first paint of it.
     const fallRow = await screen.findByTestId(`custody-scout-row-${held(AVERY, CAMP)}`);
     await waitFor(() =>
       expect(within(fallRow).getByTestId(`custody-scout-campaign-${held(AVERY, CAMP)}`)).toHaveTextContent('Fall 2026 Campaign'),
@@ -669,8 +612,6 @@ describe('ScoutCustodyPanel', () => {
           extensions: { code: 'CONFLICT' },
         }),
       },
-      // The refusal re-reads custody: the batch body comes from these lines, so a
-      // stale line has to be replaced before the button is worth pressing again.
       balancesQuery(balances, 14),
       positionsQuery([positionFixture(), positionFixture({ productId: BUTTER })]),
     ]);
@@ -741,13 +682,9 @@ describe('ScoutCustodyPanel', () => {
     await openScoutSelect(user);
     const options = await screen.findAllByRole('option');
     expect(options.map((option) => option.textContent)).toEqual(['Avery Scout · Fall 2026 Campaign']);
-    // The open menu is a modal of its own: it hides the rest of the page from the
-    // accessibility tree, so it closes before anything else is reached.
     await user.keyboard('{Escape}');
     await user.click(screen.getByRole('button', { name: 'Cancel' }));
 
-    // Removed from the roster, still holding stock: the return side is driven by the
-    // custody rows, because that stock has to come back either way.
     expect(await screen.findByTestId(`return-stock-${held(BETH)}`)).toBeEnabled();
     expect(screen.getByTestId('custody-total')).toHaveTextContent('2 Kernels are held by 1 Scout in this campaign.');
   });
@@ -762,7 +699,6 @@ describe('ScoutCustodyPanel', () => {
 
   it('refuses an issue the server could only turn down, before sending it', async () => {
     const user = userEvent.setup();
-    // No write mock in this test at all: nothing here may reach the server.
     renderPanel(reads({ balances: [], total: 0 }));
 
     await openIssue(user);
@@ -818,13 +754,9 @@ describe('ScoutCustodyPanel', () => {
     returnButton.focus();
     await user.keyboard('{Enter}');
 
-    // The dialog takes the focus, so the admin is never left tabbing through the
-    // screen behind it, and its two controls are all that stands in the way.
     const confirm = await screen.findByTestId('form-dialog-confirm');
     expect(screen.getByRole('dialog')).toContainElement(document.activeElement as HTMLElement);
 
-    // Tab is enough to reach the write — wherever the dialog chose to start, it is
-    // inside the dialog, and the confirm is a short tab away.
     for (let tabs = 0; tabs < 3 && document.activeElement !== confirm; tabs += 1) {
       await user.tab();
     }
@@ -844,8 +776,6 @@ describe('ScoutCustodyPanel', () => {
       const container = table.parentElement as HTMLElement;
       expect(getComputedStyle(container).overflowX).toBe('auto');
     }
-    // Every row keeps its own return control: nothing on this screen is revealed by
-    // hovering, which a touch screen never does.
     expect(await screen.findByTestId(`return-stock-${held(AVERY)}`)).toBeVisible();
   });
 

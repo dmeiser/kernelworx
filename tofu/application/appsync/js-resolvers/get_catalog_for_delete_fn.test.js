@@ -17,8 +17,6 @@ describe('get_catalog_for_delete_fn request', () => {
 describe('get_catalog_for_delete_fn response', () => {
     const baseCatalog = { catalogId: 'CATALOG#catalog-abc', ownerAccountId: 'ACCOUNT#owner-123' };
 
-    // request() sets ctx.stash.callerId = ctx.identity.sub, so a response test
-    // reproduces that before invoking response.
     function makeCtx(claims, catalog, callerSub = 'caller-123') {
         return {
             result: catalog || baseCatalog,
@@ -28,7 +26,6 @@ describe('get_catalog_for_delete_fn response', () => {
     }
 
     it('authorizes the owner without MFA', () => {
-        // owner-123 owns baseCatalog (ownerAccountId = 'ACCOUNT#owner-123'); no groups, no amr
         const ctx = makeCtx({}, undefined, 'owner-123');
 
         response(ctx);
@@ -83,7 +80,7 @@ describe('get_catalog_for_delete_fn response', () => {
 
     it('denies an admin without MFA with exactly "MFA required"', () => {
         const ctx = makeCtx(
-            { 'cognito:groups': ['ADMIN'] }, // no mfa claim
+            { 'cognito:groups': ['ADMIN'] },
             { ...baseCatalog, ownerAccountId: 'ACCOUNT#somebody-else' },
             'admin-123'
         );
@@ -93,9 +90,6 @@ describe('get_catalog_for_delete_fn response', () => {
     });
 
     it('does not treat the lowercase group "admin" as admin (#504)', () => {
-        // The Cognito admin group is created out-of-band and is uppercase
-        // everywhere else in the codebase. A lowercase 'admin' group must not
-        // grant deleteCatalog over someone else's catalog, MFA or not.
         for (const mfa of [true, false, undefined]) {
             const ctx = makeCtx(
                 { 'cognito:groups': ['admin'], mfa },

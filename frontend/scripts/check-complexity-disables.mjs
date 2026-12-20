@@ -1,28 +1,4 @@
 #!/usr/bin/env node
-/**
- * Ratchet guard for `complexity` eslint-disable directives (issue #532).
- *
- * The frontend configures `complexity: [error, { max: 5 }]` in eslint.config.js,
- * mirroring the backend's xenon Grade-A policy. Every `eslint-disable` (or
- * `eslint-disable-next-line` / `eslint-disable-line`) for the `complexity` rule
- * switches that gate off for one function, so the total count of such
- * directives is a progress metric: it may only shrink, never grow.
- *
- * This script counts the directives under the directories eslint applies the
- * rule to (default: `src/` plus `tests/`, matching the trailing `ts,tsx`
- * file pattern in eslint.config.js; the ratchet's own test file is
- * excluded because its fixture strings are directive-shaped payloads, not
- * disables), compares the count to the committed baseline in
- * `complexity-disables.baseline` (a single integer), and exits non-zero when
- * the count exceeds the baseline. It never fails when the count is below the
- * baseline; run it with `--update` to ratchet the baseline down to the current
- * count after removing directives. `--update` refuses to raise the baseline —
- * raising it means adding new disables and must be a deliberate, reviewed edit.
- *
- * Usage:
- *   node scripts/check-complexity-disables.mjs            # gate (used by `npm run lint`)
- *   node scripts/check-complexity-disables.mjs --update   # ratchet baseline down
- */
 
 import { readdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { dirname, isAbsolute, join, resolve } from 'node:path'
@@ -50,10 +26,6 @@ function argValue(flag) {
 const srcDirArg = argValue('--src-dir')
 const defaultRoot = dirname(fileURLToPath(import.meta.url))
 const frontendRoot = resolve(join(defaultRoot, '..'))
-// The eslint config lints the whole frontend tree, so the gate-off count must
-// cover every file the rule actually applies to, not only `src/`. collectFiles
-// skips node_modules/dist, and the ratchet's own test file is excluded because
-// its fixture strings are directive-shaped payloads, not disables.
 const selfTestRelPath = join('tests', 'complexity-disables-ratchet.test.ts')
 const scanDirs = srcDirArg
   ? [isAbsolute(srcDirArg) ? srcDirArg : resolve(join(frontendRoot, srcDirArg))]
@@ -62,8 +34,6 @@ const baselinePath = argValue('--baseline')
   ? resolve(argValue('--baseline'))
   : join(here, 'complexity-disables.baseline')
 
-// Matches any eslint disable directive (block, next-line, or line) that names
-// the `complexity` rule, regardless of trailing comments.
 const COMPLEXITY_DISABLE = /eslint-disable(?:-next-line|-line)?\s+.*\bcomplexity\b/
 
 function collectFiles(dir) {

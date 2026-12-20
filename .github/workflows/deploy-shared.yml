@@ -636,7 +636,7 @@ jobs:
           # Must be the tofu-managed KernelWorx-Web app client
           # (module.cognito.client_id). Never fall back to
           # `list-user-pool-clients --max-results 1`: it returns the first
-          # client in pool order and breaks provisioning (#567; see AGENTS.md).
+          # client in pool order and breaks provisioning (#567; see ADR-0005).
           # Stop here rather than guessing.
           CLIENT_ID="${CLIENT_ID}"
           if [ -z "$CLIENT_ID" ] || [ "$CLIENT_ID" = "None" ]; then

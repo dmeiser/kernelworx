@@ -1,27 +1,5 @@
-/**
- * Integration tests for Admin Operations mutations
- * 
- * Tests 3 resolvers:
- * - adminResetUserPassword (Lambda resolver - admin only)
- * - adminPurgeUserAccount (Lambda resolver - admin only)
- * - createManagedCatalog (Lambda resolver - admin only)
- * 
- * Coverage:
- * - Happy paths (admin operations)
- * - Authorization (admin-only access)
- * - Input validation
- * - Error handling
- * 
- * Prerequisites:
- * - Deploy the CDK stack first: `cd cdk && ./deploy.sh`
- * - Owner test user must be in ADMIN Cognito group
- * - Contributor/readonly users must NOT be in ADMIN group
- * 
- * Note: These tests require the admin operations Lambda to be deployed.
- * If you see "Field 'xxx' is undefined" errors, you need to deploy first.
- */
 
-import '../setup.ts'; // Load environment variables and setup
+import '../setup.ts';
 import { describe, it, expect, beforeAll, afterAll } from 'vitest';
 import { ApolloClient, gql } from '@apollo/client';
 import { createAuthenticatedClient, AuthenticatedClientResult } from '../setup/apolloClient';
@@ -30,7 +8,6 @@ import { TABLE_NAMES } from '../setup/testData';
 
 const dynamoClient = new DynamoDBClient({ region: 'us-east-1' });
 
-// GraphQL Mutations
 const ADMIN_RESET_USER_PASSWORD = gql`
   mutation AdminResetUserPassword($email: AWSEmail!) {
     adminResetUserPassword(email: $email)
@@ -43,7 +20,6 @@ const ADMIN_PURGE_USER_ACCOUNT = gql`
   }
 `;
 
-// Cascading delete mutations
 const ADMIN_DELETE_USER_ORDERS = gql`
   mutation AdminDeleteUserOrders($accountId: ID!) {
     adminDeleteUserOrders(accountId: $accountId)
@@ -68,7 +44,6 @@ const ADMIN_DELETE_USER_PROFILES = gql`
   }
 `;
 
-// Admin query
 const ADMIN_LIST_USERS = gql`
   query AdminListUsers($limit: Int, $nextToken: String) {
     adminListUsers(limit: $limit, nextToken: $nextToken) {
@@ -107,7 +82,6 @@ const CREATE_MANAGED_CATALOG = gql`
   }
 `;
 
-// Query for verification
 const GET_CATALOG = gql`
   query GetCatalog($catalogId: ID!) {
     getCatalog(catalogId: $catalogId) {
@@ -129,18 +103,15 @@ describe('Admin Operations Integration Tests', () => {
   let contributorClient: ApolloClient;
   let readonlyClient: ApolloClient;
   
-  // Track account IDs for context
   let adminAccountId: string;
   let contributorAccountId: string;
   let contributorEmail: string;
   let readonlyAccountId: string;
   let readonlyEmail: string;
   
-  // Track created catalogs for cleanup
   const createdCatalogIds: string[] = [];
 
   beforeAll(async () => {
-    // Owner user is configured as admin (in ADMIN Cognito group)
     const adminResult: AuthenticatedClientResult = await createAuthenticatedClient('owner');
     const contributorResult: AuthenticatedClientResult = await createAuthenticatedClient('contributor');
     const readonlyResult: AuthenticatedClientResult = await createAuthenticatedClient('readonly');
@@ -160,7 +131,6 @@ describe('Admin Operations Integration Tests', () => {
   }, 30000);
 
   afterAll(async () => {
-    // Clean up any managed catalogs created during tests
     console.log('Cleaning up managed catalogs...');
     for (const catalogId of createdCatalogIds) {
       try {
@@ -205,7 +175,6 @@ describe('Admin Operations Integration Tests', () => {
         expect(data.createManagedCatalog.products[0].productName).toBe('Premium Popcorn');
         expect(data.createManagedCatalog.products[1].description).toBe('Delicious chocolate');
 
-        // Track for cleanup
         createdCatalogIds.push(data.createManagedCatalog.catalogId);
       });
 
@@ -229,7 +198,6 @@ describe('Admin Operations Integration Tests', () => {
         expect(data.createManagedCatalog.catalogType).toBe('ADMIN_MANAGED');
         expect(data.createManagedCatalog.isPublic).toBe(false);
 
-        // Track for cleanup
         createdCatalogIds.push(data.createManagedCatalog.catalogId);
       });
 
@@ -252,7 +220,6 @@ describe('Admin Operations Integration Tests', () => {
         const catalogId = data?.createManagedCatalog.catalogId;
         createdCatalogIds.push(catalogId);
 
-        // Verify in DynamoDB
         const getResult = await dynamoClient.send(new GetItemCommand({
           TableName: TABLE_NAMES.catalogs,
           Key: { catalogId: { S: catalogId } },
@@ -282,7 +249,6 @@ describe('Admin Operations Integration Tests', () => {
         const catalogId = createData?.createManagedCatalog.catalogId;
         createdCatalogIds.push(catalogId);
 
-        // Query the catalog
         const { data: queryData } = await adminClient.query({
           query: GET_CATALOG,
           variables: { catalogId },
@@ -402,9 +368,6 @@ describe('Admin Operations Integration Tests', () => {
   describe('adminResetUserPassword', () => {
     describe('Happy Path', () => {
       it.skip('should initiate password reset for existing user', async () => {
-        // SKIPPED: This test resets a user's password which breaks subsequent tests
-        // The functionality is tested through the error case (NOT_FOUND for non-existent user)
-        // and authorization tests below. To test the happy path manually, use the admin UI.
         const { data } = await adminClient.mutate({
           mutation: ADMIN_RESET_USER_PASSWORD,
           variables: {
@@ -455,8 +418,6 @@ describe('Admin Operations Integration Tests', () => {
   });
 
   describe('adminPurgeUserAccount', () => {
-    // NOTE: We don't actually delete the test users as that would break subsequent tests
-    // Instead we test authorization and error cases
     
     describe('Authorization', () => {
       it('SECURITY: Non-admin contributor cannot delete users', async () => {
@@ -522,51 +483,8 @@ describe('Admin Operations Integration Tests', () => {
       });
     });
 
-    // Optional: Test actual deletion with a temporary test user
-    // This is commented out to avoid creating/deleting users in every test run
-    /*
-    describe('Happy Path (with temporary user)', () => {
-      let tempAccountId: string;
-      
-      beforeEach(async () => {
-        // Create a temporary account directly in DynamoDB
-        tempAccountId = `ACCOUNT#temp-test-${Date.now()}`;
-        await dynamoClient.send(new PutItemCommand({
-          TableName: TABLE_NAMES.accounts,
-          Item: {
-            accountId: { S: tempAccountId },
-            email: { S: `temp-${Date.now()}@test.example.com` },
-            createdAt: { S: new Date().toISOString() },
-          },
-        }));
-      });
-
-      it('should delete user from DynamoDB', async () => {
-        const { data } = await adminClient.mutate({
-          mutation: ADMIN_PURGE_USER_ACCOUNT,
-          variables: {
-            accountId: tempAccountId.replace('ACCOUNT#', ''),
-            profileIds: [],
-          },
-        });
-
-        expect(data?.adminPurgeUserAccount).toBe(true);
-
-        // Verify account was deleted
-        const getResult = await dynamoClient.send(new GetItemCommand({
-          TableName: TABLE_NAMES.accounts,
-          Key: { accountId: { S: tempAccountId } },
-        }));
-        
-        expect(getResult.Item).toBeUndefined();
-      });
-    });
-    */
   });
 
-  // ============================================================
-  // ADMIN LIST USERS - Query to list all users (admin only)
-  // ============================================================
   describe('adminListUsers', () => {
     describe('Happy Path', () => {
       it('should list users when called by admin', async () => {
@@ -579,7 +497,6 @@ describe('Admin Operations Integration Tests', () => {
         expect(data.adminListUsers.users).toBeInstanceOf(Array);
         expect(data.adminListUsers.users.length).toBeGreaterThan(0);
         
-        // Each user should have required fields
         const firstUser = data.adminListUsers.users[0];
         expect(firstUser.accountId).toBeDefined();
         expect(firstUser.email).toBeDefined();
@@ -589,7 +506,6 @@ describe('Admin Operations Integration Tests', () => {
       });
 
       it('should support pagination', async () => {
-        // First page
         const { data: page1 } = await adminClient.query({
           query: ADMIN_LIST_USERS,
           variables: { limit: 2 },
@@ -598,7 +514,6 @@ describe('Admin Operations Integration Tests', () => {
         expect(page1?.adminListUsers).toBeDefined();
         expect(page1.adminListUsers.users.length).toBeLessThanOrEqual(2);
         
-        // If there's a next page token, we can paginate
         if (page1.adminListUsers.nextToken) {
           const { data: page2 } = await adminClient.query({
             query: ADMIN_LIST_USERS,
@@ -614,7 +529,6 @@ describe('Admin Operations Integration Tests', () => {
           variables: { limit: 60 },
         });
 
-        // Find the admin user (owner)
         const adminUser = data.adminListUsers.users.find(
           (u: any) => u.accountId === adminAccountId
         );
@@ -628,7 +542,6 @@ describe('Admin Operations Integration Tests', () => {
           variables: { limit: 60 },
         });
 
-        // Find the contributor user (not admin)
         const contributorUser = data.adminListUsers.users.find(
           (u: any) => u.accountId === contributorAccountId
         );
@@ -658,17 +571,10 @@ describe('Admin Operations Integration Tests', () => {
     });
   });
 
-  // ============================================================
-  // CASCADING DELETE MUTATIONS - Authorization tests
-  // These mutations are used when deleting a user to clean up their data
-  // ============================================================
   describe('Cascading Delete Mutations - Authorization', () => {
-    // These tests verify that non-admins cannot call the cascading delete mutations
-    // Even with a valid accountId, only admins should be able to call these
 
     describe('adminDeleteUserOrders', () => {
       it('SECURITY: Admin CAN call adminDeleteUserOrders', async () => {
-        // Admin calling with a non-existent ID should work (just return 0)
         const { data } = await adminClient.mutate({
           mutation: ADMIN_DELETE_USER_ORDERS,
           variables: { accountId: 'nonexistent-account-id' },
@@ -676,7 +582,7 @@ describe('Admin Operations Integration Tests', () => {
         
         expect(data?.adminDeleteUserOrders).toBeDefined();
         expect(typeof data.adminDeleteUserOrders).toBe('number');
-        expect(data.adminDeleteUserOrders).toBe(0); // No profiles to delete orders from
+        expect(data.adminDeleteUserOrders).toBe(0);
       });
 
       it('SECURITY: Non-admin contributor CANNOT delete user orders', async () => {
@@ -792,9 +698,6 @@ describe('Admin Operations Integration Tests', () => {
     });
   });
 
-  // ============================================================
-  // NEW: Admin User Data Queries
-  // ============================================================
   
   describe('adminGetUserProfiles', () => {
     const ADMIN_GET_USER_PROFILES = gql`
@@ -820,12 +723,10 @@ describe('Admin Operations Integration Tests', () => {
         expect(data?.adminGetUserProfiles).toBeDefined();
         expect(Array.isArray(data.adminGetUserProfiles)).toBe(true);
         
-        // Verify each profile has required fields
         if (data.adminGetUserProfiles.length > 0) {
           const profile = data.adminGetUserProfiles[0];
           expect(profile.profileId).toBeDefined();
           expect(profile.sellerName).toBeDefined();
-          // ownerAccountId is returned with ACCOUNT# prefix
           expect(profile.ownerAccountId).toBe(`ACCOUNT#${contributorAccountId}`);
           expect(profile.createdAt).toBeDefined();
         }
@@ -895,8 +796,6 @@ describe('Admin Operations Integration Tests', () => {
         expect(data?.adminGetUserCatalogs).toBeDefined();
         expect(Array.isArray(data.adminGetUserCatalogs)).toBe(true);
         
-        // Verify each catalog has required fields
-        // Note: Catalog type does not expose ownerAccountId in schema (we query by accountId parameter)
         if (data.adminGetUserCatalogs.length > 0) {
           const catalog = data.adminGetUserCatalogs[0];
           expect(catalog.catalogId).toBeDefined();
@@ -927,10 +826,7 @@ describe('Admin Operations Integration Tests', () => {
 
         expect(data?.adminGetUserCatalogs).toBeDefined();
         
-        // Verify none of the returned catalogs have isDeleted=true
         data.adminGetUserCatalogs.forEach((catalog: any) => {
-          // The query should filter out deleted catalogs, so this field shouldn't exist
-          // or should be false/undefined
           expect(catalog.isDeleted).not.toBe(true);
         });
       });
@@ -959,22 +855,4 @@ describe('Admin Operations Integration Tests', () => {
     });
   });
 
-  // ============================================================
-  // SUMMARY: Security Test Coverage
-  // ============================================================
-  // All admin endpoints are tested for:
-  // 1. ✅ Admin CAN access the endpoint (positive test)
-  // 2. ✅ Non-admin contributor CANNOT access (negative test)
-  // 3. ✅ Non-admin readonly CANNOT access (negative test)
-  //
-  // Endpoints tested:
-  // - adminListUsers (query)
-  // - adminGetUserProfiles (query) ⬅️ NEW
-  // - adminGetUserCatalogs (query) ⬅️ NEW
-  // - adminResetUserPassword (mutation)
-  // - adminPurgeUserAccount (mutation)
-  // - adminDeleteUserOrders (mutation)
-  // - adminDeleteUserCampaigns (mutation)
-  // - adminDeleteUserShares (mutation)
-  // - createManagedCatalog (mutation)
 });

@@ -373,6 +373,6 @@ The deployed resources use serverless/on-demand pricing:
 
 ## Support
 
-- **Documentation**: See [AGENT.md](../AGENT.md) and [docs/](../) for development guidelines and specifications
+- **Documentation**: See [AGENTS.md](../AGENTS.md), [docs/adr/](adr/README.md), and [docs/](../) for development guidelines and specifications
 - **Issues**: File issues on GitHub repository
 - **Contact**: dave@repeatersolutions.com

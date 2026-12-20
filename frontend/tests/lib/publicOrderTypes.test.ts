@@ -1,16 +1,3 @@
-/**
- * Tests for the public offer view types and the cap predicate.
- *
- * The view shapes are derived from the generated `PublicGetOrderOffer`
- * operation type rather than hand-copied, so the assignability check below is
- * the part that matters: the page passes query results straight into these
- * components, and a hand-written copy would have let the two drift the moment
- * the schema or query document gained a field.
- *
- * `remainingOrders` and `isSoldOut` are the one hand-written part, because they
- * are additive and nullable: a read taken before they exist carries neither, and
- * that must not read as "sold out".
- */
 import { describe, it, expect, expectTypeOf } from 'vitest';
 import {
   offerHasReachedCap,
@@ -43,8 +30,6 @@ describe('public offer view types', () => {
       ],
       paymentMethods: [{ __typename: 'PublicPaymentMethod', name: 'Venmo', qrCodeUrl: null }],
     };
-    // The page hands this straight to the components; the view type must carry
-    // every generated field, including ones added later.
     const asView: PublicOfferView = fromQuery;
     expect(asView.products[0].productName).toBe('Cookie Box');
   });
@@ -77,7 +62,6 @@ describe('offerHasReachedCap', () => {
   });
 
   it('does not treat an absent remainingOrders as zero', () => {
-    // The whole point of the optional field: undefined must not satisfy === 0.
     expect(offerHasReachedCap(offer({ remainingOrders: undefined }))).toBe(false);
   });
 

@@ -1,18 +1,3 @@
-/**
- * Units list, Unit creation, and invite redemption (Show & Sell §1.6.1).
- *
- * `myUnits` returns only the Units this account holds a grant on, so the list is
- * also the answer to "am I an admin anywhere" — there is no browse-every-Units path
- * to hide. Creating a Unit makes the caller its first admin, and the exact
- * type/number/city/state duplicate warning is surfaced as a choice rather than a
- * dead end: two unrelated Units legitimately share a number in one city, and
- * confirming is how the second one gets created.
- *
- * Redeeming an invite lives here for the same reason the list does — before the
- * redemption there is no Unit to open, so the invited account needs an entry point
- * that does not depend on already being an admin.
- */
-
 import React, { useState } from 'react';
 import { useMutation, useQuery } from '@apollo/client/react';
 import { useNavigate } from 'react-router-dom';
@@ -45,7 +30,6 @@ import type { GqlMyUnitsQuery, GqlUnit } from '../types/graphql-generated';
 export const UnitsPage: React.FC = () => {
   const [createOpen, setCreateOpen] = useState(false);
   const unitList = useQuery<GqlMyUnitsQuery>(MY_UNITS, { variables: { page: { limit: UNIT_PAGE_SIZE } } });
-  // The list of the caller's own Units is only correct when every page of it is here.
   const completeUnits = useCompleteConnection<GqlUnit>(unitList.data?.myUnits, {
     query: MY_UNITS,
     field: 'myUnits',
@@ -75,10 +59,6 @@ export const UnitsPage: React.FC = () => {
   );
 };
 
-/**
- * The list owns only the read's presentation: an empty account still has to be
- * told how to get a first Unit, and a failed read must not look like an empty one.
- */
 const UnitListSection: React.FC<{
   result: GateQuery;
   units: GqlUnit[];
@@ -91,7 +71,6 @@ const UnitListSection: React.FC<{
   </QueryGate>
 );
 
-/** No Units at all is an invitation, not an empty table. */
 const UnitListBody: React.FC<{ units: GqlUnit[]; onCreate: () => void }> = ({ units, onCreate }) =>
   units.length === 0 ? (
     <EmptyState
@@ -197,14 +176,6 @@ const RedeemInviteCard: React.FC<{ onRedeemed: () => Promise<unknown> }> = ({ on
   );
 };
 
-/**
- * The create form, including the duplicate confirmation.
- *
- * The confirmation is a second intent, not a retry: the body changes
- * (`duplicateConfirmed`), so it carries a fresh idempotency key. Reusing the first
- * key would be refused as a changed fingerprint instead of answered by the attempt
- * that key already made.
- */
 const CreateUnitDialog: React.FC<{ onClose: () => void; onCreated: () => Promise<unknown> }> = ({
   onClose,
   onCreated,
@@ -213,8 +184,6 @@ const CreateUnitDialog: React.FC<{ onClose: () => void; onCreated: () => Promise
   const [formErrors, setFormErrors] = useState<Partial<Record<keyof UnitFormValues, string>>>({});
   const [pendingConfirm, setPendingConfirm] = useState<PendingDuplicate | null>(null);
   const [error, setError] = useState<string | null>(null);
-  // One key for this dialog's intent, so a retry after a dropped connection replays
-  // the write that already happened instead of asking for a second Unit.
   const [intentKey] = useState(newIdempotencyKey);
   const [createUnit, { loading }] = useMutation(CREATE_UNIT);
 
@@ -234,14 +203,10 @@ const CreateUnitDialog: React.FC<{ onClose: () => void; onCreated: () => Promise
     }
   };
 
-  // Awaited, not fired: ConfirmDialog closes the form the moment `onConfirm`
-  // resolves, and closing this dialog mid-mutation would cancel the request.
   const handleCreate = async () => {
     const errors = unitFormErrors(values);
     setFormErrors(errors);
     if (Object.keys(errors).length > 0) {
-      // Refused, not dismissed: the form keeps what was typed and says which
-      // fields are missing, because a Unit without geography has no tenant key.
       throw new Error('Fill in the Unit type, number, city, and state.');
     }
     await submit(values, intentKey, false);
@@ -282,6 +247,5 @@ const CreateUnitDialog: React.FC<{ onClose: () => void; onCreated: () => Promise
 
 interface PendingDuplicate {
   values: UnitFormValues;
-  /** A confirmed duplicate is a different body, so it carries a different key. */
   idempotencyKey: string;
 }

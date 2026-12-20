@@ -1,6 +1,3 @@
-/**
- * EditProfileDialog component tests
- */
 
 import { describe, test, expect, vi } from 'vitest';
 import { render, screen, waitFor } from '@testing-library/react';
@@ -166,7 +163,7 @@ describe('EditProfileDialog', () => {
   test('shows loading state during submission', async () => {
     const user = userEvent.setup();
      
-    const onSubmit = vi.fn((_profileId: string, _name: string) => new Promise<void>(() => {})); // Never resolves
+    const onSubmit = vi.fn((_profileId: string, _name: string) => new Promise<void>(() => {}));
 
     render(
       <EditProfileDialog
@@ -193,7 +190,7 @@ describe('EditProfileDialog', () => {
   test('disables input and buttons during submission', async () => {
     const user = userEvent.setup();
      
-    const onSubmit = vi.fn((_profileId: string, _name: string) => new Promise<void>(() => {})); // Never resolves
+    const onSubmit = vi.fn((_profileId: string, _name: string) => new Promise<void>(() => {}));
 
     render(
       <EditProfileDialog
@@ -259,7 +256,6 @@ describe('EditProfileDialog', () => {
     await user.type(nameInput, 'Scout Beta');
     expect(nameInput.value).toBe('Scout Beta');
 
-    // Close and reopen
     rerender(
       <EditProfileDialog
         open={false}

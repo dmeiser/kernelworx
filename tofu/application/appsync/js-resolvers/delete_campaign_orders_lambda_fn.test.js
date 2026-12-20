@@ -43,8 +43,6 @@ describe('delete_campaign_orders_lambda_fn response', () => {
       error: null,
     };
 
-    // util.error throws, halting the deleteCampaign pipeline before the
-    // delete_campaign step runs.
     assert.throws(
       () => response(ctx),
       (err) => {

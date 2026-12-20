@@ -1,12 +1,3 @@
-/**
- * Account Deletion Component and Hook Tests
- *
- * Verifies:
- * - Stepped deletion of profiles followed by account
- * - Preservation of catalogs (never deleted)
- * - Error reporting and resumption support
- * - Idempotent handling of already-deleted profiles
- */
 
 import { describe, test, expect, vi, beforeEach } from 'vitest';
 import { render, screen, waitFor } from '@testing-library/react';
@@ -130,13 +121,11 @@ describe('DeleteAccountSection & AccountDeletionDialog', () => {
       </MockedProvider>
     );
 
-    // Open dialog
     await user.click(screen.getByRole('button', { name: /Delete My Account/i }));
 
     expect(screen.getByText('Confirm Account Deletion')).toBeInTheDocument();
     expect(screen.getByText(/Custom catalogs you created are preserved/i)).toBeInTheDocument();
 
-    // Profiles are previewed in confirmation view before deletion begins
     await waitFor(() => {
       expect(screen.getByText('Seller profiles to be deleted (2):')).toBeInTheDocument();
       expect(screen.getByText('Scout Alex')).toBeInTheDocument();
@@ -146,15 +135,12 @@ describe('DeleteAccountSection & AccountDeletionDialog', () => {
     const deleteButton = screen.getByRole('button', { name: 'Delete Account' });
     expect(deleteButton).toBeDisabled();
 
-    // Type confirmation
     const confirmInput = screen.getByPlaceholderText('Type DELETE to confirm');
     await user.type(confirmInput, 'DELETE');
     expect(deleteButton).toBeEnabled();
 
-    // Start deletion
     await user.click(deleteButton);
 
-    // Should transition to progress view and show profile statuses
     await waitFor(() => {
       expect(screen.getByText('Discover account profiles')).toBeInTheDocument();
       expect(screen.getByText('Found 2 seller profile(s)')).toBeInTheDocument();
@@ -163,12 +149,11 @@ describe('DeleteAccountSection & AccountDeletionDialog', () => {
       expect(screen.getByText('Account, payment methods & credentials')).toBeInTheDocument();
     });
 
-    // Verify all steps complete with "Deleted" status and final success banner
     await waitFor(
       () => {
         expect(screen.getByText('Account Deleted')).toBeInTheDocument();
         expect(screen.getByText(/Account successfully deleted. You will be signed out momentarily./i)).toBeInTheDocument();
-        expect(screen.getAllByText('Deleted')).toHaveLength(3); // Profile 1, Profile 2, Account
+        expect(screen.getAllByText('Deleted')).toHaveLength(3);
         expect(onAccountDeleted).toHaveBeenCalledTimes(1);
       },
       { timeout: 3000 }
@@ -196,25 +181,20 @@ describe('DeleteAccountSection & AccountDeletionDialog', () => {
       </MockedProvider>
     );
 
-    // Open and confirm
     await user.click(screen.getByRole('button', { name: /Delete My Account/i }));
     await user.type(screen.getByPlaceholderText('Type DELETE to confirm'), 'DELETE');
     await user.click(screen.getByRole('button', { name: 'Delete Account' }));
 
-    // Wait for failure
     await waitFor(() => {
       expect(screen.getByText('Deletion Interrupted')).toBeInTheDocument();
       expect(screen.getAllByText(/Temporary DynamoDB error/i).length).toBeGreaterThan(0);
     });
 
-    // Verify Resume Deletion button is visible
     const resumeButton = screen.getByRole('button', { name: /Resume Deletion/i });
     expect(resumeButton).toBeInTheDocument();
 
-    // Click resume
     await user.click(resumeButton);
 
-    // Deletion should resume and succeed
     await waitFor(
       () => {
         expect(onAccountDeleted).toHaveBeenCalledTimes(1);
@@ -226,7 +206,6 @@ describe('DeleteAccountSection & AccountDeletionDialog', () => {
   test('keeps the dialog open when the user tries to close it while processing', async () => {
     const user = userEvent.setup();
 
-    // Never-complete deleteProfile mocks keep the hook in its processing state
     const hangingDelete = (profileId: string) =>
       ({
         request: { query: DELETE_SELLER_PROFILE, variables: { profileId } },
@@ -249,7 +228,6 @@ describe('DeleteAccountSection & AccountDeletionDialog', () => {
       expect(screen.getByText('Discover account profiles')).toBeInTheDocument();
     });
 
-    // Escape must not dismiss the dialog while deletion is in flight
     await user.keyboard('{Escape}');
     await waitFor(() => {
       expect(screen.getByText('Discover account profiles')).toBeInTheDocument();
@@ -279,7 +257,6 @@ describe('DeleteAccountSection & AccountDeletionDialog', () => {
     await user.type(screen.getByPlaceholderText('Type DELETE to confirm'), 'DELETE');
     await user.click(screen.getByRole('button', { name: 'Delete Account' }));
 
-    // Should not stop on "not found" error, instead proceeding through scout 2 and account delete
     await waitFor(
       () => {
         expect(onAccountDeleted).toHaveBeenCalledTimes(1);
@@ -431,7 +408,6 @@ describe('DeleteAccountSection & AccountDeletionDialog', () => {
       expect(screen.getByText('Deletion Interrupted')).toBeInTheDocument();
     });
 
-    // Click resume to re-attempt discovery and complete
     await user.click(screen.getByRole('button', { name: /Resume Deletion/i }));
 
     await waitFor(
@@ -487,7 +463,6 @@ describe('DeleteAccountSection & AccountDeletionDialog', () => {
       expect(screen.getAllByText(/Account deletion timeout/i).length).toBeGreaterThan(0);
     });
 
-    // Resume when all profiles are completed (firstUnfinished === -1)
     await user.click(screen.getByRole('button', { name: /Resume Deletion/i }));
 
     await waitFor(
@@ -574,7 +549,6 @@ describe('DeleteAccountSection & AccountDeletionDialog', () => {
 
     await user.click(screen.getByRole('button', { name: /Delete My Account/i }));
 
-    // Verify both profiles loaded across pages
     await waitFor(() => {
       expect(screen.getByText('Seller profiles to be deleted (2):')).toBeInTheDocument();
       expect(screen.getByText('Page 1 Scout')).toBeInTheDocument();
@@ -674,7 +648,6 @@ describe('DeleteAccountSection & AccountDeletionDialog', () => {
       expect(screen.getByText('Deletion Interrupted')).toBeInTheDocument();
     });
 
-    // Click resume to re-attempt discovery which also fails
     await user.click(screen.getByRole('button', { name: /Resume Deletion/i }));
 
     await waitFor(() => {
@@ -759,8 +732,6 @@ describe('DeleteAccountSection & AccountDeletionDialog', () => {
   test('skips already-completed profiles when resuming deletion', async () => {
     const user = userEvent.setup();
 
-    // The SECOND profile fails first, so profile 1 has already completed by
-    // the time the user resumes; the loop must skip it without re-deleting.
     const failingSecond = createDeleteProfileMock('PROFILE#scout-2', 'Second profile error');
     const retrySecond = createDeleteProfileMock('PROFILE#scout-2');
 

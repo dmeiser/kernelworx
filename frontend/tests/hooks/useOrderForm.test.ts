@@ -1,6 +1,3 @@
-/**
- * Tests for useOrderForm hook
- */
 
 import { describe, test, expect } from 'vitest';
 import { renderHook, act } from '@testing-library/react';
@@ -97,7 +94,6 @@ describe('useOrderForm', () => {
 
     test('removeLineItem removes item at index', () => {
       const { result } = renderHook(() => useOrderForm());
-      // Add two items, then remove first
       act(() => result.current.addLineItem());
       act(() => result.current.updateLineItem(0, 'productId', 'PROD~1'));
       act(() => result.current.updateLineItem(1, 'productId', 'PROD~2'));

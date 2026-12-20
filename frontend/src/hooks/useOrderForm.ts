@@ -1,7 +1,3 @@
-/**
- * Custom hook for managing order form state
- */
-
 import { useState, useCallback, type Dispatch, type SetStateAction } from 'react';
 import type { GqlAddress } from '../types';
 
@@ -28,10 +24,6 @@ interface OrderData {
   notes?: string;
   lineItems: OrderLineItem[];
 }
-
-// ============================================================================
-// Helper Functions
-// ============================================================================
 
 function updateLineItemInArray(
   items: LineItemInput[],
@@ -87,18 +79,12 @@ function mapLineItems(items: OrderLineItem[]): LineItemInput[] {
   }));
 }
 
-// ============================================================================
-// OrderFormState Interface
-// ============================================================================
-
 export interface OrderFormState {
-  // Customer info
   customerName: string;
   setCustomerName: (value: string) => void;
   customerPhone: string;
   setCustomerPhone: (value: string) => void;
 
-  // Address
   street: string;
   setStreet: (value: string) => void;
   city: string;
@@ -108,47 +94,38 @@ export interface OrderFormState {
   zipCode: string;
   setZipCode: (value: string) => void;
 
-  // Payment
   paymentMethod: string;
   setPaymentMethod: Dispatch<SetStateAction<string>>;
   notes: string;
   setNotes: (value: string) => void;
 
-  // Line items
   lineItems: LineItemInput[];
   addLineItem: () => void;
   removeLineItem: (index: number) => void;
   updateLineItem: (index: number, field: 'productId' | 'quantity', value: string) => void;
 
-  // Status
   loading: boolean;
   setLoading: (value: boolean) => void;
   error: string | null;
   setError: (value: string | null) => void;
 
-  // Actions
   loadFromOrder: (order: OrderData) => void;
 }
 
 export function useOrderForm(): OrderFormState {
-  // Customer info
   const [customerName, setCustomerName] = useState('');
   const [customerPhone, setCustomerPhone] = useState('');
 
-  // Address
   const [street, setStreet] = useState('');
   const [city, setCity] = useState('');
   const [state, setState] = useState('');
   const [zipCode, setZipCode] = useState('');
 
-  // Payment - default empty, set to the default payment method by OrderEditorPage when payment methods load
   const [paymentMethod, setPaymentMethod] = useState('');
   const [notes, setNotes] = useState('');
 
-  // Line items
   const [lineItems, setLineItems] = useState<LineItemInput[]>([{ productId: '', quantity: 1 }]);
 
-  // Status
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
 

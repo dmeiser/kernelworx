@@ -63,7 +63,6 @@ export function request(ctx) {
         sharedCampaignCode = null;
     }
 
-    // Required fields validation
     if (!campaignName || (typeof campaignName === 'string' && campaignName.trim() === '')) {
         util.error('campaign_name is required', 'INVALID_INPUT');
     }
@@ -81,7 +80,6 @@ export function request(ctx) {
     }
     const catalogId = normalizeIdOrPrefix(rawCatalogId, 'CATALOG#');
 
-    // Date range validation
     if (startDate && endDate) {
         if (typeof startDate !== 'string' || typeof endDate !== 'string') {
             util.error('Invalid date format for startDate or endDate', 'INVALID_INPUT');
@@ -103,7 +101,6 @@ export function request(ctx) {
         }
     }
 
-    // Unit fields validation
     let unitCampaignKey = null;
     let validatedUnitNumber = null;
     if (unitType) {

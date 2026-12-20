@@ -1,9 +1,5 @@
 import { vi, describe, test, expect, beforeEach } from 'vitest';
 
-// Guard test for create_order_fn.js: util.error() throws in the AppSync JS
-// runtime, but under any mock or changed behavior the validation helpers must
-// return immediately after util.error() instead of continuing with stale or
-// undefined variables.
 const errors: Array<{ msg: string; type?: string }> = vi.hoisted(() => []);
 
 vi.mock('@aws-appsync/utils', () => {
@@ -20,7 +16,6 @@ vi.mock('@aws-appsync/utils', () => {
         epochMilliSecondsToISO8601: (ms: number) => new Date(ms).toISOString()
       },
       dynamodb: { toMapValues: (v: any) => v },
-      // Deliberately does NOT throw: exercises the early-return guards.
       error: (msg: string, type?: string) => {
         errors.push({ msg, type });
       }
@@ -62,8 +57,6 @@ describe('create_order_fn early-return guards after util.error', () => {
   test('missing customer name records the error and validation stops immediately', () => {
     const input = validInput();
     input.customerName = '';
-    // Invalid phone too: if validateCustomer continued past the name check,
-    // the phone error would be recorded as well.
     input.customerPhone = '123';
     const req: any = createOrderFn.request(validCtx(input) as any);
     expect(errors).toEqual([{ msg: 'Customer name is required', type: 'INVALID_INPUT' }]);
@@ -76,7 +69,6 @@ describe('create_order_fn early-return guards after util.error', () => {
     input.customerPhone = '123';
     const req: any = createOrderFn.request(validCtx(input) as any);
     expect(errors).toContainEqual({ msg: 'Phone number must be a valid 10-digit US number', type: 'INVALID_INPUT' });
-    // The guard keeps customerPhone unset instead of copying phoneResult.value.
     expect(req.transactItems[0].attributeValues.customerPhone).toBeUndefined();
   });
 

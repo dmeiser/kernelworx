@@ -1,15 +1,3 @@
-/**
- * Regression tests for the complexity-disable ratchet (issue #532).
- *
- * Runs in the default jsdom environment (tests/setup.ts is jsdom-only), which is
- * fine: the Node `child_process`/`fs` APIs used below work in either environment.
- *
- * `frontend/eslint.config.js` sets `complexity: ['error', { max: 5 }]`, but the
- * rule is switched off by `eslint-disable` directives for specific functions.
- * `scripts/check-complexity-disables.mjs` enforces that the total count can
- * only shrink against the committed `scripts/complexity-disables.baseline` —
- * these tests pin that gate's contract so it cannot silently rot.
- */
 import { execFileSync } from 'node:child_process'
 import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
@@ -21,9 +9,7 @@ const frontendRoot = resolve(join(here, '..'))
 const scriptPath = join(frontendRoot, 'scripts', 'check-complexity-disables.mjs')
 const baselinePath = join(frontendRoot, 'scripts', 'complexity-disables.baseline')
 
-// Temp fixtures live under the frontend root, not the OS temp dir: the global
-// test environment is jsdom, which intercepts `node:os` tmpdir() and would
-// redirect it into the project tree with a non-POSIX path.
+// jsdom intercepts os.tmpdir(), so fixtures live under frontend/node_modules.
 const tempRoot = join(frontendRoot, 'node_modules', '.tmp-complexity-disables')
 mkdirSync(tempRoot, { recursive: true })
 const tempDirs: string[] = []

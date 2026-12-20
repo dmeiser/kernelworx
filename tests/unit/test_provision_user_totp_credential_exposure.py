@@ -1,15 +1,3 @@
-"""Regression tests for #569 and #597: no credential may appear on argv.
-
-`scripts/provision-user-totp.sh` used to pass the password inline in
-`--auth-parameters`, which puts it in the argv of the `aws` CLI process, and it
-still passed the Cognito access token inline in `--access-token` (#597). argv of
-a running process is world-readable on Linux (`/proc/<pid>/cmdline`) and visible
-in `ps` for the duration of the call, so any co-tenant process on the runner
-could read the credential. The script now writes every credential parameter -
-the auth parameters and the access token - to a private `mktemp` file and passes
-them with `--cli-input-json file://...`.
-"""
-
 from __future__ import annotations
 
 import json
@@ -26,18 +14,12 @@ USERNAME = "owner@example.com"
 POOL_ID = "us-east-1_ExamplePool"
 CLIENT_ID = "1example23client45id6789"
 TOTP_SECRET = "JBSWY3DPEHPK3PXP"
-# The tokens the mock `aws` CLI hands back for the two initiate-auth flows; both
-# are live user-pool bearer credentials and neither may reach argv.
 ACCESS_TOKEN = "user.password.access.token"
 ADMIN_ACCESS_TOKEN = "admin.no.srp.access.token"
-# The mock's credential scan reads /proc/<pid>/cmdline and /proc/<pid>/stat;
-# where /proc is absent the scan records nothing and would pass vacuously.
 requires_proc = pytest.mark.skipif(
     not Path("/proc/self/cmdline").exists(),
     reason="the argv/environ credential scan requires /proc (Linux only)",
 )
-# The credentials are baked into the fake aws CLI below so the mock can scan
-# /proc for them without inheriting them through the environment.
 for credential in (PASSWORD, ACCESS_TOKEN, ADMIN_ACCESS_TOKEN):
     assert "'" not in credential, f"the mock embeds {credential!r} in a single-quoted shell string"
     assert credential not in (POOL_ID, CLIENT_ID, USERNAME), f"{credential!r} must be distinguishable from argv args"
@@ -125,7 +107,6 @@ def repo_root() -> Path:
 
 @pytest.fixture
 def harness(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> dict[str, object]:
-    """Run provision-user-totp.sh against a recording fake `aws` CLI."""
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
     logs = {
@@ -150,7 +131,6 @@ def harness(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> dict[str, object
         path.chmod(0o755)
 
     write_mock_bin("aws", MOCK_AWS)
-    # The script waits for the TOTP window to roll over; skip that wait.
     write_mock_bin("sleep", "#!/bin/bash\nexit 0\n")
     write_mock_bin("date", "#!/bin/bash\necho 0\n")
 
@@ -171,7 +151,6 @@ def harness(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> dict[str, object
 def run_script(
     harness: dict[str, object], repo_root: Path, env: dict[str, str] | None = None
 ) -> subprocess.CompletedProcess[str]:
-    """Run the script the way its callers do: three arguments, secret by env."""
     return subprocess.run(
         [
             "bash",
@@ -204,7 +183,6 @@ def aws_invocations(harness: dict[str, object]) -> list[list[str]]:
 
 
 def param_files(harness: dict[str, object]) -> list[Path]:
-    """Every `file://` path the fake `aws` was pointed at."""
     text = logs(harness)["aws_param_files"].read_text()
     return [Path(line[len("file://") :]) for line in text.splitlines() if line.startswith("file://")]
 
@@ -215,13 +193,10 @@ def param_file_contents(harness: dict[str, object]) -> list[dict]:
 
 
 def token_param_files(harness: dict[str, object]) -> list[dict]:
-    """Contents of the parameter files that carry the pool access token."""
     return [chunk for chunk in param_file_contents(harness) if "AccessToken" in chunk]
 
 
 class TestCredentialNeverOnArgv:
-    """#569: the password must not reach any process's command line."""
-
     def test_password_absent_from_every_aws_argv(self, harness: dict[str, object], repo_root: Path) -> None:
         result = run_script(harness, repo_root)
 
@@ -233,7 +208,6 @@ class TestCredentialNeverOnArgv:
                 assert PASSWORD not in arg, f"credential leaked on argv: {invocation}"
 
     def test_no_inline_auth_parameters_argument(self, harness: dict[str, object], repo_root: Path) -> None:
-        """The old inline `--auth-parameters USERNAME=..,PASSWORD=..` shape is gone."""
         result = run_script(harness, repo_root)
         assert result.returncode == 0, result.stderr
 
@@ -244,7 +218,6 @@ class TestCredentialNeverOnArgv:
     def test_password_absent_from_admin_fallback_argv(
         self, harness: dict[str, object], repo_root: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        """The ADMIN_NO_SRP_AUTH fallback is the second exposure window (#569)."""
         monkeypatch.setenv("FAIL_USER_PASSWORD_AUTH", "1")
         result = run_script(harness, repo_root)
 
@@ -257,8 +230,6 @@ class TestCredentialNeverOnArgv:
 
 
 class TestAccessTokenNeverOnArgv:
-    """#597: the pool access token must not reach any process's command line."""
-
     def test_access_token_absent_from_every_aws_argv(self, harness: dict[str, object], repo_root: Path) -> None:
         result = run_script(harness, repo_root)
 
@@ -270,7 +241,6 @@ class TestAccessTokenNeverOnArgv:
                 assert ACCESS_TOKEN not in arg, f"access token leaked on argv: {invocation}"
 
     def test_no_inline_access_token_flag(self, harness: dict[str, object], repo_root: Path) -> None:
-        """The `--access-token <token>` shape must be gone from both calls."""
         result = run_script(harness, repo_root)
         assert result.returncode == 0, result.stderr
 
@@ -293,7 +263,6 @@ class TestAccessTokenNeverOnArgv:
     def test_verify_call_still_sends_the_user_code_in_the_file(
         self, harness: dict[str, object], repo_root: Path
     ) -> None:
-        """verify-software-token needs the code; it must ride in the file, not on argv."""
         result = run_script(harness, repo_root)
         assert result.returncode == 0, result.stderr
 
@@ -319,7 +288,6 @@ class TestAccessTokenNeverOnArgv:
         assert not logs(harness)["aws_token_env_leaks"].read_text().split()
 
     def test_token_file_removed_when_a_later_step_fails(self, harness: dict[str, object], repo_root: Path) -> None:
-        """A failure after the token file exists must not leave the token on disk."""
         broken = harness["bin_dir"] / "aws"  # type: ignore[index]
         broken.write_text(
             textwrap.dedent(
@@ -361,7 +329,6 @@ class TestAuthParametersFile:
             assert contents["AuthParameters"] == {"USERNAME": USERNAME, "PASSWORD": PASSWORD}
 
     def test_parameter_file_is_owner_only_readable(self, harness: dict[str, object], repo_root: Path) -> None:
-        """mktemp already creates 0600; the script must not widen it."""
         result = run_script(harness, repo_root)
         assert result.returncode == 0, result.stderr
 
@@ -379,7 +346,6 @@ class TestAuthParametersFile:
             assert not path.exists(), f"parameter file outlived the script: {path}"
 
     def test_parameter_file_removed_on_failure(self, harness: dict[str, object], repo_root: Path) -> None:
-        """A failed run must not leave the credential on disk (trap on EXIT)."""
         broken = harness["bin_dir"] / "aws"  # type: ignore[index]
         broken.write_text(
             "#!/bin/bash\n"
@@ -401,13 +367,10 @@ class TestAuthParametersFile:
 
 
 class TestScriptOwnArgv:
-    """#569: the credential must not be a positional argument either."""
-
     @requires_proc
     def test_no_process_command_line_carries_the_credential_while_running(
         self, harness: dict[str, object], repo_root: Path
     ) -> None:
-        """Scans the process ancestry from inside the run, covering the script's own argv."""
         result = run_script(harness, repo_root)
         assert result.returncode == 0, result.stderr
 
@@ -424,7 +387,6 @@ class TestScriptOwnArgv:
         assert not logs(harness)["aws_env_leaks"].read_text().split()
 
     def test_missing_environment_variable_fails_fast(self, harness: dict[str, object], repo_root: Path) -> None:
-        """No silent positional fallback: without the variable, nothing runs."""
         result = run_script(harness, repo_root, env={"PROVISION_USER_TOTP_PASSWORD": ""})
 
         assert result.returncode != 0
@@ -434,7 +396,6 @@ class TestScriptOwnArgv:
 
 
 def test_still_prints_the_totp_secret(harness: dict[str, object], repo_root: Path) -> None:
-    """The behavior the callers depend on is unchanged by #569."""
     result = run_script(harness, repo_root)
 
     assert result.returncode == 0, result.stderr

@@ -1,18 +1,3 @@
-/**
- * Data and actions for one campaign's public order settings.
- *
- * Provides queries to fetch the campaign's stored public order configuration
- * and the seller's available payment methods. Exposes mutations for saving
- * configuration, rotating the share token, enabling public orders, and
- * disabling public orders.
- *
- * Maintains the server-confirmed settings, an editable draft for seller changes,
- * dirty and saved indicators, and acknowledgement checkbox states.
- * Mutation errors are captured in hook state to surface actionable feedback to the user.
- * In-flight mutation state (updating) is managed exclusively within the mutation lifecycle.
- * Draft changes are preserved across query refetches.
- */
-
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { useApolloClient, useQuery } from '@apollo/client/react';
 import type { ErrorLike } from '@apollo/client';
@@ -40,58 +25,32 @@ export interface PublicOrderMutationError {
   error?: unknown;
 }
 
-/**
- * Hook return type.
- */
 export interface CampaignPublicOrderSettingsState {
-  /** The current settings from the server. */
   settings: PublicOrderSettingsView | null;
-  /** Whether a settings read request is in flight. */
   loading: boolean;
-  /** Whether a settings mutation (save/rotate/enable/disable) is in flight. */
   updating: boolean;
-  /** Whether the server has acknowledged the current draft. */
   saved: boolean;
-  /** Whether the user has unsaved changes. */
   dirty: boolean;
-  /** The current draft, as edited by the user. */
   draft: PublicOrderSettingsView;
-  /** Set a field in the draft. */
   setField: (field: PublicOrderSettingsField, value: string | boolean | string[] | null) => void;
 
-  /** Available payment methods, including Cash and Check. */
   availablePaymentMethods: string[];
-  /** Save the draft to the server. */
   save: () => Promise<void>;
-  /** Rotate the share token. */
   rotateToken: () => Promise<void>;
-  /** Disable public orders. */
   disable: () => Promise<void>;
-  /** Enable public orders. */
   enable: () => Promise<void>;
-  /** Payment-responsibility acknowledgement (D4) accepted. */
   paymentAckAccepted: boolean;
-  /** Set the payment-responsibility acknowledgement. */
   setPaymentAckAccepted: (value: boolean) => void;
-  /** QR/PII-disclosure acknowledgement (D5) accepted. */
   disclosureAckAccepted: boolean;
-  /** Set the QR/PII-disclosure acknowledgement. */
   setDisclosureAckAccepted: (value: boolean) => void;
-  /** Both acknowledgements accepted — the mutation's `acknowledgementsAccepted` flag. */
   acknowledgementsAccepted: boolean;
-  /** Settings query error, if any. */
   queryError?: ErrorLike;
-  /** Refetch the settings query. */
   refetch?: () => Promise<unknown>;
-  /** Whether the settings query failed with NOT_FOUND. */
   isNotFound?: boolean;
-  /** Mutation error from save/rotate/enable/disable, if any. */
   mutationError: PublicOrderMutationError | null;
-  /** Clear the active mutation error. */
   clearMutationError: () => void;
 }
 
-/** The shape of the settings object. */
 export interface PublicOrderSettingsView {
   enabled: boolean;
   token: string | null;
@@ -104,7 +63,6 @@ export interface PublicOrderSettingsView {
   campaignState: string;
 }
 
-/** Fields that can be edited in the draft. */
 export type PublicOrderSettingsField =
   | 'enabled'
   | 'token'
@@ -139,7 +97,6 @@ interface UseCampaignPublicOrderSettingsArgs {
 type RawSettings = NonNullable<GqlGetCampaignPublicOrderSettingsQuery['getCampaignPublicOrderSettings']>;
 type RawUpdated = NonNullable<GqlUpdateCampaignPublicOrderSettingsMutation['updateCampaignPublicOrderSettings']>;
 
-/** Whether the server-stored acknowledgement timestamp and version count as validly accepted. */
 function hasValidAcknowledgement(
   acknowledgedAt: string | null | undefined,
   ackVersion: number | null | undefined,
@@ -147,7 +104,6 @@ function hasValidAcknowledgement(
   return !!acknowledgedAt && acknowledgedAt !== '' && ackVersion === PUBLIC_ORDER_ACK_VERSION;
 }
 
-/** Map the fields shared by the settings query and the mutation response. */
 function mapIdentityFields(raw: {
   enabled: boolean;
   publicOrderCount?: number | null;
@@ -164,7 +120,6 @@ function mapIdentityFields(raw: {
   };
 }
 
-/** Map a settings-query row into the view shape. */
 function mapFetchedToView(fetched: RawSettings): PublicOrderSettingsView {
   return {
     ...mapIdentityFields(fetched),
@@ -175,7 +130,6 @@ function mapFetchedToView(fetched: RawSettings): PublicOrderSettingsView {
   };
 }
 
-/** Map a mutation response blob into the view shape. */
 function mapUpdatedToView(updated: RawUpdated): PublicOrderSettingsView {
   return {
     ...mapIdentityFields(updated),
@@ -186,7 +140,6 @@ function mapUpdatedToView(updated: RawUpdated): PublicOrderSettingsView {
   };
 }
 
-/** Payment method names offered to the seller, with Cash and Check always present. */
 function buildAvailablePaymentMethods(paymentMethods: { name: string }[]): string[] {
   return Array.from(new Set([...paymentMethods.map((method) => method.name), 'Cash', 'Check']));
 }
@@ -216,7 +169,6 @@ export function useCampaignPublicOrderSettings({
     setMutationError(null);
   }, []);
 
-  /** Apply a stored acknowledgement timestamp and version to both checkbox states. */
   const applyAcknowledged = useCallback(
     (acknowledgedAt: string | null | undefined, ackVersion: number | null | undefined) => {
       const accepted = hasValidAcknowledgement(acknowledgedAt, ackVersion);
@@ -226,7 +178,6 @@ export function useCampaignPublicOrderSettings({
     [],
   );
 
-  // Fetch settings
   const {
     data: settingsData,
     loading,
@@ -239,7 +190,6 @@ export function useCampaignPublicOrderSettings({
     errorPolicy: 'all',
   });
 
-  // Fetch payment methods
   const { data: paymentMethodsData } = useQuery<GqlGetMyPaymentMethodsQuery>(GET_MY_PAYMENT_METHODS, {
     skip: !dbCampaignId,
   });
@@ -249,8 +199,6 @@ export function useCampaignPublicOrderSettings({
     dirtyRef.current = dirty;
   }, [dirty]);
 
-  // Initialize or update the stored view from the settings query.
-  // Preserves unsaved draft state across background refetches.
   useEffect(() => {
     const fetched = settingsData?.getCampaignPublicOrderSettings;
     if (!fetched) {
@@ -266,7 +214,6 @@ export function useCampaignPublicOrderSettings({
     }
   }, [settingsData, applyAcknowledged]);
 
-  // The available method list follows the payment-methods query.
   useEffect(() => {
     const paymentMethods = paymentMethodsData?.myPaymentMethods ?? [];
     setAvailablePaymentMethods(buildAvailablePaymentMethods(paymentMethods));

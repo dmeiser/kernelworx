@@ -1,60 +1,4 @@
 #!/usr/bin/env python3
-"""Generate the integration test environment config from OpenTofu outputs.
-
-Reads `tofu output -json` for the dev or ephemeral stack and writes the
-environment variables the integration tests expect (and, optionally, the
-frontend dev environment), instead of hand-maintaining values in .env or
-looking resources up by naming convention via the AWS CLI.
-
-Usage (run from the repo root):
-  python3 scripts/generate_integration_env.py
-      # dev stack -> ./.env
-
-  python3 scripts/generate_integration_env.py --frontend-out frontend/.env
-      # dev stack -> ./.env and frontend/.env
-
-  python3 scripts/generate_integration_env.py --env ephemeral/pr-123
-      # ephemeral stack for run id pr-123 -> ./.env
-
-  python3 scripts/generate_integration_env.py --outputs-json captured.json --out .env
-      # generate from a captured `tofu output -json` file (no stack access)
-
-  python3 scripts/generate_integration_env.py --check --out .env
-      # structural check only: every managed key present and non-empty
-
-  python3 scripts/generate_integration_env.py --check --outputs-json captured.json --out .env
-      # structural + value check against the OpenTofu outputs
-
-Managed keys in the integration test file (from OpenTofu outputs):
-  TEST_APPSYNC_ENDPOINT       <- appsync_api_url
-  TEST_APPSYNC_API_KEY        <- appsync_api_key (API_KEY auth mode; public order surface;
-                                optional: omitted when the stack has not yet deployed it)
-  TEST_USER_POOL_ID           <- cognito_user_pool_id
-  TEST_USER_POOL_CLIENT_ID    <- cognito_client_id
-  TEST_REGION                 <- AWS_REGION env var (default us-east-1)
-  E2E_BASE_URL                <- site_url (only when the stack exposes it)
-
-Managed keys in the frontend file (with --frontend-out):
-  VITE_APPSYNC_ENDPOINT            <- appsync_api_url
-  VITE_APPSYNC_API_KEY             <- appsync_api_key (optional; omitted when the stack
-                                       has not yet deployed it)
-  VITE_APPSYNC_REGION              <- AWS_REGION env var (default us-east-1)
-  VITE_COGNITO_USER_POOL_ID        <- cognito_user_pool_id
-  VITE_COGNITO_USER_POOL_CLIENT_ID <- cognito_client_id
-  VITE_COGNITO_DOMAIN              <- cognito_domain
-  VITE_OAUTH_REDIRECT_SIGNIN       <- http://localhost:5173/
-  VITE_OAUTH_REDIRECT_SIGNOUT      <- http://localhost:5173/
-
-Existing target files are updated in place: managed keys are replaced and
-every other line (secrets, test user credentials, comments) is preserved.
-A missing target file is created from the matching committed template
-(.env.example / frontend/.env.example) with the managed keys filled in.
-
-The live stack path needs the root .env (TF_VAR_encryption_passphrase and
-AWS credentials) and behaves read-only with respect to AWS resources: it
-runs `tofu output -json` and, for backend initialization, `tofu init`
-(never apply/destroy).
-"""
 
 from __future__ import annotations
 
@@ -77,14 +21,8 @@ INTEGRATION_TEMPLATE = ROOT_DIR / ".env.example"
 FRONTEND_TEMPLATE = ROOT_DIR / "frontend" / ".env.example"
 
 REQUIRED_OUTPUTS = ("appsync_api_url", "cognito_user_pool_id", "cognito_client_id")
-# The API-key output is optional: stacks whose state predates the
-# public-orders feature do not expose it, and both generated envs simply
-# omit the API-key vars then.
 OPTIONAL_OUTPUTS = ("appsync_api_key",)
 
-# Keys that must be present and non-empty in any generated integration env file,
-# regardless of which OpenTofu outputs were used (E2E_BASE_URL is conditional on
-# the site_url output, so it is only checked when values are available).
 INTEGRATION_STRUCTURAL_KEYS = (
     "TEST_APPSYNC_ENDPOINT",
     "TEST_USER_POOL_ID",
@@ -101,10 +39,6 @@ FRONTEND_STRUCTURAL_KEYS = (
     "VITE_OAUTH_REDIRECT_SIGNOUT",
 )
 
-# The public-order API-key vars are conditional on the stack exposing the
-# appsync_api_key output: --check treats absence from the outputs as ok
-# (not a failure) because an older stack that has not yet deployed the
-# public-orders feature is valid, and write mode omits them entirely.
 INTEGRATION_CONDITIONAL_KEYS = ("TEST_APPSYNC_API_KEY",)
 FRONTEND_CONDITIONAL_KEYS = ("VITE_APPSYNC_API_KEY",)
 
@@ -159,7 +93,6 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
 
 
 def load_dot_env() -> None:
-    """Load the repository root .env into os.environ (like deploy.sh sources it)."""
     env_file = ROOT_DIR / ".env"
     if not env_file.exists():
         return
@@ -195,7 +128,6 @@ def run_tofu(env_dir: Path, args: list[str]) -> subprocess.CompletedProcess:
 
 
 def fetch_live_outputs(stack: str) -> dict:
-    """Run `tofu output -json` for the requested stack (read-only)."""
     require_passphrase()
     if stack == "dev":
         env_dir = DEV_ENV_DIR
@@ -216,7 +148,6 @@ def fetch_live_outputs(stack: str) -> dict:
             die(f"invalid run id in --env {stack!r}; expected ephemeral/<run-id>")
         env_dir = EPHEMERAL_ENV_DIR
         state_key = f"application/ephemeral/{run_id}/terraform.tfstate"
-        # The Lambda layer archive data source needs a non-empty directory during init.
         layer_dir = ROOT_DIR / ".build" / "lambda-layer" / "python"
         layer_dir.mkdir(parents=True, exist_ok=True)
         placeholder = layer_dir / ".placeholder"
@@ -251,7 +182,6 @@ def fetch_live_outputs(stack: str) -> dict:
 
 
 def extract_outputs(raw: dict) -> dict[str, str]:
-    """Flatten `tofu output -json` into {name: value} for string outputs."""
     outputs: dict[str, str] = {}
     for name, entry in raw.items():
         value = entry.get("value") if isinstance(entry, dict) else entry
@@ -319,13 +249,6 @@ def expected_frontend_values(outputs: dict[str, str], region: str) -> dict[str, 
 
 
 def render_managed(existing: list[str], values: dict[str, str], absent_comment_keys: tuple[str, ...] = ()) -> list[str]:
-    """Replace managed keys in-place; append any that are absent (with a marker comment).
-
-    A key in `absent_comment_keys` is conditionally managed but not available
-    from this stack's outputs (e.g. appsync_api_key predating the
-    public-orders feature): its committed-template placeholder line is
-    commented out so the generated env simply lacks the variable.
-    """
     remaining = dict(values)
     rendered: list[str] = []
     for line in existing:
@@ -359,10 +282,8 @@ def write_managed(
             die(f"template not found: {template}")
         log(f"📝 Creating {path} from template {template}")
         existing = template.read_text().splitlines()
-    # Storing the managed values in clear text is the point of this file: the
-    # .env consumers (integration runner, Vite build) read them verbatim, so
-    # this write is an intentional delivery step, not an accidental leak.
-    # codeql[py/clear-text-storage-sensitive-data]
+    # Intentional .env write for integration runner/Vite consumers.
+    # codeql[py/clear-text-storage-sensitive-data]  # noqa: ERA001
     path.write_text("\n".join(render_managed(existing, values, absent_comment_keys)) + "\n")
 
 
@@ -372,7 +293,6 @@ def check_file(
     structural_keys: tuple[str, ...],
     conditional_keys: tuple[str, ...] = (),
 ) -> list[tuple[str, str]]:
-    """Check a file: every managed key present and non-empty; values match when given."""
     if not path.exists():
         return [(key, "missing (file does not exist)") for key in structural_keys]
     found: dict[str, str] = {}
@@ -396,9 +316,6 @@ def check_file(
             elif not found[key]:
                 results.append((key, "missing (empty value)"))
             elif found[key] != expected:
-                # Report the mismatch without echoing either value: main() prints
-                # this status to stderr and the managed values include the AppSync
-                # API key, which must never reach a log line.
                 results.append((key, "stale (file value does not match the stack output)"))
             else:
                 results.append((key, "ok"))
@@ -427,7 +344,7 @@ def main(argv: list[str] | None = None) -> int:
     )
 
     if not args.check:
-        if values is None:  # unreachable: write mode always resolves outputs
+        if values is None:
             die("no OpenTofu outputs available")
         out_path = args.out or ".env"
         write_managed(
@@ -446,8 +363,6 @@ def main(argv: list[str] | None = None) -> int:
         log("✅ Integration test environment config generated")
         return 0
 
-    # In check mode the default .env is only checked when no other target is
-    # given, so `--check --frontend-out FILE` verifies the frontend file alone.
     out_path = args.out if args.out is not None else (".env" if not args.frontend_out else None)
     all_ok = True
     for path, expected, structural, conditional in (
@@ -457,10 +372,6 @@ def main(argv: list[str] | None = None) -> int:
         if path is None:
             continue
         results = check_file(Path(path), expected, (*structural, *conditional), conditional_keys=conditional)
-        # A key whose output is absent (e.g. a stack that has not deployed the
-        # public-orders feature yet) is informational, not a check failure:
-        # its absence from the generated values is the correct state, so drop
-        # it from the failing set and note it.
         if expected is not None:
             skipped = [f"{key} {status}" for key, status in results if status.startswith("skipped")]
             results = [r for r in results if not r[1].startswith("skipped")]

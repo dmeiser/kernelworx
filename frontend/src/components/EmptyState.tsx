@@ -1,9 +1,3 @@
-/**
- * EmptyState - Consistent empty-state card for lists and sections
- *
- * Provides a centered message with optional title, description, and action button.
- */
-
 import React from 'react';
 import { Card, CardContent, Typography, Button, Box } from '@mui/material';
 import type { SvgIconComponent } from '@mui/icons-material';
@@ -23,11 +17,6 @@ const EmptyStateAction: React.FC<EmptyStateActionProps> = ({ label, icon: Action
 );
 
 interface EmptyStateProps {
-  /**
-   * Stable hook for a test that asserts this empty state is on screen.
-   * The copy below is product wording and changes without warning; a test that
-   * matches it fails for reasons the page has nothing to do with.
-   */
   testId?: string;
   title?: string;
   message: string;

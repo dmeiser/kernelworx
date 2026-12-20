@@ -1,9 +1,3 @@
-"""
-Unit tests for generate_qr_code_presigned_url Lambda handler.
-
-Tests the QR code presigned URL generation for payment methods.
-"""
-
 import os
 from typing import Any, Dict, Generator
 from unittest.mock import patch
@@ -18,7 +12,6 @@ from src.utils.errors import AppError, ErrorCode
 
 @pytest.fixture
 def aws_credentials() -> None:
-    """Set fake AWS credentials for moto."""
     os.environ["AWS_ACCESS_KEY_ID"] = "testing"
     os.environ["AWS_SECRET_ACCESS_KEY"] = "testing"
     os.environ["AWS_SECURITY_TOKEN"] = "testing"
@@ -28,7 +21,6 @@ def aws_credentials() -> None:
 
 @pytest.fixture
 def s3_bucket(aws_credentials: None) -> Generator[Any, None, None]:
-    """Create mock S3 bucket for QR code storage."""
     with mock_aws():
         s3 = boto3.client("s3", region_name="us-east-1")
         bucket_name = "test-exports-bucket"
@@ -38,10 +30,7 @@ def s3_bucket(aws_credentials: None) -> Generator[Any, None, None]:
 
 
 class TestGenerateQrCodePresignedUrl:
-    """Test generate_qr_code_presigned_url Lambda handler."""
-
     def test_returns_none_when_no_qr_code_url(self) -> None:
-        """Test that None is returned when qrCodeUrl is not provided."""
         event: Dict[str, Any] = {
             "qrCodeUrl": None,
             "ownerAccountId": "account-123",
@@ -54,7 +43,6 @@ class TestGenerateQrCodePresignedUrl:
         assert result is None
 
     def test_returns_none_when_qr_code_url_empty(self) -> None:
-        """Test that None is returned when qrCodeUrl is empty string."""
         event: Dict[str, Any] = {
             "qrCodeUrl": "",
             "ownerAccountId": "account-123",
@@ -67,7 +55,6 @@ class TestGenerateQrCodePresignedUrl:
         assert result is None
 
     def test_resigns_already_presigned_url_after_ownership_check(self, s3_bucket: Any) -> None:
-        """Test that an already-presigned stored URL is re-signed only after ownership validation."""
         owner_account_id = "account-123"
         s3_key = f"payment-qr-codes/{owner_account_id}/venmo.png"
         bucket_name = os.environ.get("EXPORTS_BUCKET", "test-exports-bucket")
@@ -89,7 +76,6 @@ class TestGenerateQrCodePresignedUrl:
         assert "X-Amz-Signature=" in result or "Signature=" in result
 
     def test_accepts_prefixed_owner_account_id(self, s3_bucket: Any) -> None:
-        """A direct invocation carrying ACCOUNT#-prefixed ownerAccountId still authorizes (#729)."""
         owner_account_id = "account-123"
         s3_key = f"payment-qr-codes/{owner_account_id}/venmo.png"
         bucket_name = os.environ.get("EXPORTS_BUCKET", "test-exports-bucket")
@@ -108,7 +94,6 @@ class TestGenerateQrCodePresignedUrl:
         assert result is not None
 
     def test_rejects_already_presigned_url_for_non_owner(self) -> None:
-        """Test that a non-owner cannot receive an already-presigned URL (regression: #122)."""
         existing_url = "https://bucket.s3.amazonaws.com/key?X-Amz-Signature=abc123&other=params"
         event: Dict[str, Any] = {
             "qrCodeUrl": existing_url,
@@ -124,7 +109,6 @@ class TestGenerateQrCodePresignedUrl:
         assert result["errorCode"] == ErrorCode.FORBIDDEN
 
     def test_rejects_already_presigned_url_without_identity(self) -> None:
-        """Test that an already-presigned URL still requires authentication (regression: #122)."""
         existing_url = "https://bucket.s3.amazonaws.com/key?X-Amz-Signature=abc123&other=params"
         event: Dict[str, Any] = {
             "qrCodeUrl": existing_url,
@@ -139,7 +123,6 @@ class TestGenerateQrCodePresignedUrl:
         assert result["errorCode"] == ErrorCode.UNAUTHORIZED
 
     def test_raises_unauthorized_when_no_owner_id(self) -> None:
-        """Test that UNAUTHORIZED error is raised when ownerAccountId is missing."""
         event: Dict[str, Any] = {
             "qrCodeUrl": "s3://bucket/key",
             "ownerAccountId": None,
@@ -155,7 +138,6 @@ class TestGenerateQrCodePresignedUrl:
         assert "Owner account ID required" in result["message"]
 
     def test_raises_unauthorized_when_owner_id_empty(self) -> None:
-        """Test that UNAUTHORIZED error is raised when ownerAccountId is empty string."""
         event: Dict[str, Any] = {
             "qrCodeUrl": "s3://bucket/key",
             "ownerAccountId": "",
@@ -171,12 +153,10 @@ class TestGenerateQrCodePresignedUrl:
         assert "Owner account ID required" in result["message"]
 
     def test_generates_presigned_url_success(self, s3_bucket: Any) -> None:
-        """Test successful presigned URL generation."""
         owner_account_id = "account-123"
         method_name = "Venmo"
         s3_key = f"payment-qr-codes/{owner_account_id}/venmo.png"
 
-        # Upload a test object
         bucket_name = os.environ.get("EXPORTS_BUCKET", "test-exports-bucket")
         s3_bucket.put_object(Bucket=bucket_name, Key=s3_key, Body=b"fake-qr-data")
 
@@ -192,11 +172,9 @@ class TestGenerateQrCodePresignedUrl:
 
         assert result is not None
         assert result.startswith("https://")
-        # URL should have signing parameters
         assert "Signature=" in result or "X-Amz-Signature" in result
 
     def test_handles_generic_exception(self) -> None:
-        """Test that generic exceptions are wrapped in INTERNAL_ERROR."""
         event: Dict[str, Any] = {
             "qrCodeUrl": "s3://bucket/key",
             "ownerAccountId": "account-123",
@@ -215,7 +193,6 @@ class TestGenerateQrCodePresignedUrl:
             assert "Failed to generate QR code URL" in result["message"]
 
     def test_default_method_name_is_empty_string(self, s3_bucket: Any) -> None:
-        """Test that method_name defaults to empty string when not provided."""
         owner_account_id = "account-123"
         s3_key = f"payment-qr-codes/{owner_account_id}/default.png"
 
@@ -226,7 +203,6 @@ class TestGenerateQrCodePresignedUrl:
             "qrCodeUrl": s3_key,
             "ownerAccountId": owner_account_id,
             "identity": {"sub": owner_account_id},
-            # methodName intentionally omitted
             "s3Key": s3_key,
         }
 
@@ -236,7 +212,6 @@ class TestGenerateQrCodePresignedUrl:
         assert result.startswith("https://")
 
     def test_raises_forbidden_when_caller_mismatches_owner(self) -> None:
-        """Test that FORBIDDEN is raised when caller is not the owner."""
         event: Dict[str, Any] = {
             "qrCodeUrl": "payment-qr-codes/account-123/venmo.png",
             "ownerAccountId": "account-123",
@@ -251,7 +226,6 @@ class TestGenerateQrCodePresignedUrl:
         assert result["errorCode"] == ErrorCode.FORBIDDEN
 
     def test_raises_unauthorized_when_identity_missing(self) -> None:
-        """Test that UNAUTHORIZED is raised when identity is missing."""
         event: Dict[str, Any] = {
             "qrCodeUrl": "payment-qr-codes/account-123/venmo.png",
             "ownerAccountId": "account-123",
@@ -265,7 +239,6 @@ class TestGenerateQrCodePresignedUrl:
         assert result["errorCode"] == ErrorCode.UNAUTHORIZED
 
     def test_allows_write_collaborator_with_profile_id(self, s3_bucket: Any) -> None:
-        """Test that a WRITE collaborator can retrieve the owner's QR code."""
         owner_account_id = "account-123"
         collaborator_id = "account-456"
         profile_id = "profile-abc"
@@ -293,7 +266,6 @@ class TestGenerateQrCodePresignedUrl:
         mock_check_access.assert_called_once_with(collaborator_id, profile_id, "WRITE")
 
     def test_rejects_non_owner_without_profile_id(self) -> None:
-        """Test that a non-owner is denied when no profileId is provided."""
         event: Dict[str, Any] = {
             "qrCodeUrl": "payment-qr-codes/account-123/venmo.png",
             "ownerAccountId": "account-123",
@@ -308,7 +280,6 @@ class TestGenerateQrCodePresignedUrl:
         assert result["errorCode"] == ErrorCode.FORBIDDEN
 
     def test_rejects_collaborator_without_write_permission(self) -> None:
-        """Test that a collaborator without WRITE access is denied."""
         event: Dict[str, Any] = {
             "qrCodeUrl": "payment-qr-codes/account-123/venmo.png",
             "ownerAccountId": "account-123",
@@ -328,7 +299,6 @@ class TestGenerateQrCodePresignedUrl:
         mock_check_access.assert_called_once_with("other-account", "profile-abc", "WRITE")
 
     def test_rejects_collaborator_when_profile_not_found(self) -> None:
-        """Test that a missing profile is treated as denied for collaborators."""
         event: Dict[str, Any] = {
             "qrCodeUrl": "payment-qr-codes/account-123/venmo.png",
             "ownerAccountId": "account-123",
@@ -348,7 +318,6 @@ class TestGenerateQrCodePresignedUrl:
         mock_check_access.assert_called_once_with("other-account", "profile-abc", "WRITE")
 
     def test_propagates_unexpected_profile_access_error(self) -> None:
-        """Test that non-NotFound errors from check_profile_access propagate."""
         event: Dict[str, Any] = {
             "qrCodeUrl": "payment-qr-codes/account-123/venmo.png",
             "ownerAccountId": "account-123",
@@ -368,7 +337,6 @@ class TestGenerateQrCodePresignedUrl:
         mock_check_access.assert_called_once_with("other-account", "profile-abc", "WRITE")
 
     def test_rejects_former_owner_when_profile_id_provided(self) -> None:
-        """Test that matching ownerAccountId does not bypass profile access check (#545)."""
         former_owner = "account-former-owner"
         event: Dict[str, Any] = {
             "qrCodeUrl": f"payment-qr-codes/{former_owner}/venmo.png",
@@ -391,10 +359,7 @@ class TestGenerateQrCodePresignedUrl:
 
 
 class TestBatchGenerateQrCodePresignedUrls:
-    """Test the batch payload (s3Keys list) used by the batch_qr_urls pipeline function (#330)."""
-
     def test_returns_map_of_presigned_urls(self, s3_bucket: Any) -> None:
-        """Test that a batch payload returns one URL per owned S3 key."""
         owner_account_id = "account-123"
         bucket_name = os.environ.get("EXPORTS_BUCKET", "test-exports-bucket")
         keys = [
@@ -419,7 +384,6 @@ class TestBatchGenerateQrCodePresignedUrls:
             assert "Signature=" in url or "X-Amz-Signature" in url
 
     def test_single_lambda_invocation_signs_all_keys(self, s3_bucket: Any) -> None:
-        """Regression for #330: one invocation handles every key (no N+1)."""
         owner_account_id = "account-123"
         bucket_name = os.environ.get("EXPORTS_BUCKET", "test-exports-bucket")
         keys = [f"payment-qr-codes/{owner_account_id}/method-{i}.png" for i in range(20)]
@@ -443,7 +407,6 @@ class TestBatchGenerateQrCodePresignedUrls:
         assert set(result.keys()) == set(keys)
 
     def test_skips_keys_that_fail_ownership_validation(self, s3_bucket: Any) -> None:
-        """Test that keys not owned by the owner are omitted, not fatal."""
         owner_account_id = "account-123"
         bucket_name = os.environ.get("EXPORTS_BUCKET", "test-exports-bucket")
         owned_key = f"payment-qr-codes/{owner_account_id}/venmo.png"
@@ -461,7 +424,6 @@ class TestBatchGenerateQrCodePresignedUrls:
         assert set(result.keys()) == {owned_key}
 
     def test_ignores_empty_and_non_string_keys(self, s3_bucket: Any) -> None:
-        """Test that empty/non-string entries are ignored."""
         owner_account_id = "account-123"
         bucket_name = os.environ.get("EXPORTS_BUCKET", "test-exports-bucket")
         key = f"payment-qr-codes/{owner_account_id}/venmo.png"
@@ -478,7 +440,6 @@ class TestBatchGenerateQrCodePresignedUrls:
         assert set(result.keys()) == {key}
 
     def test_empty_keys_list_returns_empty_map(self, s3_bucket: Any) -> None:
-        """Test that an empty batch returns an empty map without signing."""
         event: Dict[str, Any] = {
             "s3Keys": [],
             "ownerAccountId": "account-123",
@@ -492,7 +453,6 @@ class TestBatchGenerateQrCodePresignedUrls:
         mock_generate.assert_not_called()
 
     def test_batch_requires_authentication(self, s3_bucket: Any) -> None:
-        """Test that a batch payload without identity is rejected."""
         event: Dict[str, Any] = {
             "s3Keys": ["payment-qr-codes/account-123/venmo.png"],
             "ownerAccountId": "account-123",
@@ -504,7 +464,6 @@ class TestBatchGenerateQrCodePresignedUrls:
         assert result["errorCode"] == ErrorCode.UNAUTHORIZED
 
     def test_batch_rejects_non_owner_without_profile(self, s3_bucket: Any) -> None:
-        """Test that a batch for another owner's methods is denied."""
         event: Dict[str, Any] = {
             "s3Keys": ["payment-qr-codes/account-123/venmo.png"],
             "ownerAccountId": "account-123",
@@ -517,7 +476,6 @@ class TestBatchGenerateQrCodePresignedUrls:
         assert result["errorCode"] == ErrorCode.FORBIDDEN
 
     def test_batch_propagates_non_forbidden_signing_errors(self, s3_bucket: Any) -> None:
-        """Test that non-FORBIDDEN signing errors fail the batch (not skipped)."""
         owner_account_id = "account-123"
         s3_key = f"payment-qr-codes/{owner_account_id}/venmo.png"
         bucket_name = os.environ.get("EXPORTS_BUCKET", "test-exports-bucket")
@@ -538,7 +496,6 @@ class TestBatchGenerateQrCodePresignedUrls:
         assert result["errorCode"] == ErrorCode.INTERNAL_ERROR
 
     def test_batch_rejects_former_owner_when_profile_id_provided(self, s3_bucket: Any) -> None:
-        """Test that matching ownerAccountId does not bypass profile access check in batch mode (#545)."""
         former_owner = "account-former-owner"
         key = f"payment-qr-codes/{former_owner}/venmo.png"
         bucket_name = os.environ.get("EXPORTS_BUCKET", "test-exports-bucket")

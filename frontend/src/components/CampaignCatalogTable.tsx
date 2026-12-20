@@ -1,16 +1,3 @@
-/**
- * The catalog a Unit Campaign sells from, read-only (Show & Sell §1.6.3).
- *
- * Products appear in the catalog's own display order — the order the admin arranged
- * is the order a Scout sees at the table, so re-sorting it here would make the
- * printed sheet and the screen disagree.
- *
- * There is no editing affordance in this table on purpose. The campaign's catalog is
- * chosen once, and inventory, Order origin, and event product identity all key on it;
- * a control that looked editable would promise a re-pointing of history that the
- * backend refuses.
- */
-
 import React from 'react';
 import { Card, Table, TableBody, TableCell, TableHead, TableRow, Box, Typography } from '@mui/material';
 import type { GqlProduct, GqlUnitCampaignCatalog } from '../types/graphql-generated';

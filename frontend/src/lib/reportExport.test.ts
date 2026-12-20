@@ -1,7 +1,3 @@
-/**
- * Report export tests
- */
-
 import { describe, it, expect, vi } from 'vitest';
 import { downloadAsCSV, downloadAsXLSX } from './reportExport';
 

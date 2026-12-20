@@ -1,12 +1,3 @@
-/**
- * The Unit form rules (§1.6.1).
- *
- * The generated name and the exact-duplicate key are the two places where the
- * browser and the server must agree without talking to each other: the form shows
- * the name that will be stored, and the diff decides what a save even asks to
- * change. A field missing from the diff cannot be saved, so the table is asserted
- * field by field.
- */
 
 import { describe, expect, it } from 'vitest';
 import {

@@ -322,7 +322,7 @@ journey itself.
 `TEST_USER_POOL_CLIENT_ID` sits outside the card's nine-key list and has to be
 written into the QA environment alongside them. The dev pool has many clients
 named `KernelWorx-Web` and only one enables `USER_PASSWORD_AUTH`, so guessing it
-by name is not an option — see the deploy-smoke entry in `AGENTS.md`.
+by name is not an option — see [ADR-0005](../../docs/adr/0005-cognito-auth-mfa-passkeys-and-listusers-filtering.md).
 
 ### Sharp edges
 
@@ -343,8 +343,8 @@ by name is not an option — see the deploy-smoke entry in `AGENTS.md`.
   pixels survive a text scan. The code-bearing steps also record
   `maskedCodeElements`, the count of elements the mask matched, so the record says
   what was hidden rather than only claiming nothing was visible.
-- **The app client is supplied, never looked up.** See the deploy-smoke entry in
-  `AGENTS.md`; the dev pool has many clients named `KernelWorx-Web`.
+- **The app client is supplied, never looked up.** See [ADR-0005](../../docs/adr/0005-cognito-auth-mfa-passkeys-and-listusers-filtering.md);
+  the dev pool has many clients named `KernelWorx-Web`.
 - **One origin drives the browser and the probes.** `tests/e2e/pages/base_page.py`
   and `tests/e2e/utils/auth.py` read `E2E_BASE_URL` only, and default to
   `https://localhost:5173`; the GraphQL helper prefers
@@ -423,8 +423,7 @@ SS_DATA_ID=stage2-1118013 uv run pytest tests/e2e/test_smoke_show_sell_stage2.py
 **One catalog has to serve both Campaigns, and only an app admin can create it.** Unit Campaign
 balances key on the Unit Campaign's own `catalogId` while `createOrder` prices the sale in the Scout
 Campaign's catalog, so a lane whose two Campaigns sit on different catalogs gets its custody sale
-refused with no Order written (AGENTS.md, "A joined Scout Campaign and its Unit Campaign can sell
-from different catalogs"). The create-campaign picker offers a caller their own catalogs plus
+refused with no Order written ([ADR-0012](../../docs/adr/0012-show-and-sell-catalog-boundary-and-qa-harness.md)). The create-campaign picker offers a caller their own catalogs plus
 `listManagedCatalogs`, and that query filters `catalogType = ADMIN_MANAGED`: a `createCatalog`
 catalog is `USER_CREATED` and the other identity never sees it, measured on dev on 2026-11-18, and
 `createManagedCatalog` answers the fixture Unit admin `FORBIDDEN` ("Admin access required"). So the
@@ -471,8 +470,7 @@ no `deleteUnit` and no `deleteUnitCampaign`. Its deactivation step is limited to
 — lane construction reuses a Unit that already carries the run's tenant key, so the Unit's campaign list is not
 the lane's own set — and the record says how many Campaigns on that Unit it left alone. Those go through the one sanctioned fixture sweeper,
 `scripts/qa_fixture.py sweep --lane data-id=<DATA_ID> --lane unit=<unitId> --lane unit-campaign=<id> … --yes`,
-which the lane calls as a subprocess — project memory (AGENTS.md, "Show & Sell QA login fixture on the dev
-pool") says the harness holds no AWS credentials, so the lane never opens a DynamoDB client of its own. Every
+which the lane calls as a subprocess — [ADR-0012](../../docs/adr/0012-show-and-sell-catalog-boundary-and-qa-harness.md) says the harness holds no AWS credentials, so the lane never opens a DynamoDB client of its own. Every
 token names its kind (`data-id`, `unit`, `unit-campaign`, `campaign`, `profile`, `join-code`, `order`) and has
 to match the shape the application stores for it: the sweeper refuses free text, a prefix of an id, or a kind
 it does not know, because `--yes` is already given and a token with no kind is a sweep that guesses. The sweeper

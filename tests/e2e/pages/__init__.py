@@ -1,5 +1,3 @@
-"""Page Object Model classes for Playwright e2e smoke tests."""
-
 from .admin_page import AdminPage
 from .base_page import BasePage
 from .campaign_page import CampaignPage

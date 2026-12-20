@@ -1,6 +1,3 @@
-/**
- * Custom hook for profile edit dialog functionality
- */
 import { useState } from 'react';
 
 interface Account {
@@ -12,15 +9,12 @@ interface Account {
   unitNumber?: number | null;
 }
 
-// Get string field with default
 const getField = (value: string | undefined): string => value ?? '';
 
-// Get unit number as string with default
 const getUnitNumber = (value: number | null | undefined): string => {
   return value?.toString() ?? '';
 };
 
-// Extract field values from account with defaults
 const extractAccountFields = (account: Account | undefined) => {
   if (!account) {
     return {

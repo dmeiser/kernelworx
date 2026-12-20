@@ -1,6 +1,3 @@
-/**
- * Get payment methods preferences for deletion validation.
- */
 import { util } from '@aws-appsync/utils';
 import { normalizeIdOrPrefix } from './lib/ids.js';
 
@@ -48,8 +45,6 @@ export function response(ctx) {
     ctx.stash.paymentMethodName = method.name;
     ctx.stash.hasQR = !!(method.qrCodeUrl);
 
-    // Carry the raw read preferences snapshot so the mutation step can apply an
-    // optimistic lock (preferences = :readPrefs) against concurrent writes.
     const readPreferences = account.preferences;
     ctx.stash.readPreferencesExisted = readPreferences !== undefined;
     if (ctx.stash.readPreferencesExisted) {

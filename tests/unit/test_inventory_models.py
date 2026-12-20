@@ -1,17 +1,3 @@
-"""Leaf 2.1 — inventory persistence and the derived quantities.
-
-Persistence-level tests for §2.1.1 and §2.1.2: the §6.3 product-prefix key layout,
-the item builders and the §4.1/§5.9/§5.11 invariants they refuse, the allocation
-equation and its OPEN/RELEASED/CANCELLED machine, Scout-custody identity, the
-append-only rule on movement rows, and the pure §7 derived helpers.
-
-The derived helpers are the part a page renders, so they are tested as a table:
-zero stock, an open reservation, sequential over-assignment, a released
-allocation, and several Scouts holding the same product are all cases an admin
-screen has to show correctly, and each one answers from the raw rows rather than
-from any stored counter (§7's "never store what you can compute").
-"""
-
 from __future__ import annotations
 
 from datetime import datetime, timedelta
@@ -26,8 +12,6 @@ from src.utils.dynamodb import get_dynamodb_client
 from src.utils.errors import AppError, ErrorCode
 
 CAMPAIGN = "uc-pack-3149-fall-2026"
-# The product ids this application actually spells: the catalog id is part of the
-# product id, so a `#` sits inside it.
 PRODUCT = "CATALOG#fixture-default#prod-1"
 SIBLING = "CATALOG#fixture-default#prod-10"
 SCOUT = "PROFILE#devon-uuid"
@@ -95,11 +79,7 @@ def _movement(kind: str = inv.RECEIPT, **kwargs: Any) -> Dict[str, Any]:
     return inv.build_inventory_movement_item(**arguments)
 
 
-# --- key layout (§6.3) -----------------------------------------------------------
-
-
 def test_one_partition_holds_a_campaign_and_every_row_kind_has_its_own_sort_key() -> None:
-    """Balance, allocation, custody and movement rows share the campaign partition."""
     assert inv.inventory_pk(CAMPAIGN) == f"UNIT_CAMPAIGN#{CAMPAIGN}"
     assert inv.balance_sk(PRODUCT) == f"PRODUCT#{PRODUCT}#BALANCE"
     assert inv.allocation_sk(PRODUCT, EVENT) == f"PRODUCT#{PRODUCT}#EVENT#{EVENT}"
@@ -109,11 +89,6 @@ def test_one_partition_holds_a_campaign_and_every_row_kind_has_its_own_sort_key(
 
 
 def test_product_ids_keep_their_hash_because_that_is_how_they_are_spelled() -> None:
-    """An interior ``#`` is normal; an empty segment is what collides with a marker.
-
-    Refusing every ``#`` would make this surface unable to name the products it
-    exists to count, since a catalog product id is ``<catalogId>#prod-N``.
-    """
     assert inv.normalize_inventory_id(PRODUCT, "productId") == PRODUCT
     for hostile in ("#lead", "trail#", "mid##dle", "", "   "):
         with pytest.raises(AppError) as caught:
@@ -126,7 +101,6 @@ def test_product_ids_keep_their_hash_because_that_is_how_they_are_spelled() -> N
 
 
 def test_movement_sort_key_orders_by_instant_then_identity() -> None:
-    """Business time is the sort dimension; the id only breaks a same-instant tie."""
     first = inv.movement_sk(PRODUCT, "2026-11-07T08:00:00+00:00", "mov-a")
     same_instant = inv.movement_sk(PRODUCT, "2026-11-07T08:00:00+00:00", "mov-b")
     later = inv.movement_sk(PRODUCT, "2026-11-07T08:00:01+00:00", "mov-z")
@@ -135,7 +109,6 @@ def test_movement_sort_key_orders_by_instant_then_identity() -> None:
 
 
 def test_sort_key_spelling_is_fixed_so_lexicographic_order_is_chronological() -> None:
-    """``Z`` and ``+00:00`` for one instant must produce one sort key, not two."""
     assert inv.movement_sk(PRODUCT, "2026-11-07T08:00:00Z", "mov-a") == inv.movement_sk(
         PRODUCT, "2026-11-07T08:00:00+00:00", "mov-a"
     )
@@ -144,11 +117,6 @@ def test_sort_key_spelling_is_fixed_so_lexicographic_order_is_chronological() ->
 
 
 def test_a_product_prefix_cannot_reach_a_sibling_product() -> None:
-    """``prod-1`` and ``prod-10`` share a textual prefix and must stay separate.
-
-    The closing ``#`` in the prefix is what makes the range exact; without it a
-    position read for one product would return the other's balance and movements.
-    """
     prefix = inv.product_scope_prefix(PRODUCT)
     assert prefix == f"PRODUCT#{PRODUCT}#"
     assert not SIBLING.startswith(f"{PRODUCT}#")
@@ -156,15 +124,7 @@ def test_a_product_prefix_cannot_reach_a_sibling_product() -> None:
     assert inv.product_movement_prefix(PRODUCT) == f"{prefix}MOVEMENT#"
 
 
-# --- builders and invariants (§2.1.1) --------------------------------------------
-
-
 def test_a_balance_row_stores_every_quantity_including_zero() -> None:
-    """A row that "means" zero by omitting an attribute breaks the next write.
-
-    Update and condition expressions on a missing attribute fail against real
-    DynamoDB, so the builder writes the zeros it is given.
-    """
     item = _balance(0, 0, 0)
     for attribute in inv.BALANCE_QUANTITY_ATTRIBUTES:
         assert attribute in item and item[attribute] == 0
@@ -175,7 +135,6 @@ def test_a_balance_row_stores_every_quantity_including_zero() -> None:
 
 
 def test_a_balance_row_may_not_hold_stock_below_what_we_owe_reserved() -> None:
-    """§4.1: ``kernelPhysicalQty >= soldInPossessionQty >= 0``."""
     assert inv.balance_invariant_violations(_balance(4, 4, 0)) == []
     with pytest.raises(AppError) as caught:
         _balance(3, 4)
@@ -202,13 +161,6 @@ def test_a_balance_row_may_not_hold_stock_below_what_we_owe_reserved() -> None:
 
 
 def test_the_invariant_checkers_classify_a_stored_row_without_raising() -> None:
-    """These run against rows already in the table, so a junk type is a finding.
-
-    A DynamoDB number arrives as a ``Decimal``; anything else is a row some other
-    writer got wrong. Neither may turn an audit read into an exception, and a
-    ``bool`` is never a count — a missing quantity reads as zero, which is what the
-    §4.1 comparison then judges.
-    """
     assert (
         inv.balance_invariant_violations(
             {"kernelPhysicalQty": Decimal("9"), "soldInPossessionQty": Decimal("4"), "councilOnOrderQty": "3"}
@@ -220,13 +172,10 @@ def test_the_invariant_checkers_classify_a_stored_row_without_raising() -> None:
 
 
 def test_the_allocation_remainder_is_derived_never_supplied() -> None:
-    """``remainingQty`` is computed from the parts so it cannot contradict them."""
     item = _allocation(10, sold=3, released=2)
     assert item["remainingQty"] == 5
     hostile = dict(item, remainingQty=99)
     assert any("remainingQty does not equal" in v for v in inv.allocation_invariant_violations(hostile))
-    # A row whose parts are internally consistent but impossible: a released count
-    # below zero is a finding even though the arithmetic still closes.
     impossible = {
         "allocatedQty": 6,
         "soldQty": 0,
@@ -238,7 +187,6 @@ def test_the_allocation_remainder_is_derived_never_supplied() -> None:
 
 
 def test_allocation_equations_are_refused_at_the_builder() -> None:
-    """Sold cannot exceed allocated and the remainder cannot go negative."""
     for arguments, expected in (
         ((6, 7, 0), "allocatedQty is below soldQty"),
         ((6, 1, 8), "remainingQty is negative"),
@@ -250,7 +198,6 @@ def test_allocation_equations_are_refused_at_the_builder() -> None:
 
 
 def test_allocation_status_moves_once_and_never_back() -> None:
-    """OPEN may be released or cancelled; both endings are terminal (§5.11)."""
     inv.require_allocation_transition(inv.ALLOCATION_OPEN, inv.ALLOCATION_RELEASED)
     inv.require_allocation_transition(inv.ALLOCATION_OPEN, inv.ALLOCATION_CANCELLED)
     for current, target in (
@@ -281,7 +228,6 @@ def test_allocation_status_moves_once_and_never_back() -> None:
 
 
 def test_custody_is_one_row_per_product_and_scout_and_names_its_campaign() -> None:
-    """§5.9: the same Scout in two Unit Campaigns holds two separate custodies."""
     one = _custody(4)
     two = _custody(4, profile_id=OTHER_SCOUT)
     assert one["sk"] != two["sk"]
@@ -293,7 +239,6 @@ def test_custody_is_one_row_per_product_and_scout_and_names_its_campaign() -> No
 
 
 def test_a_movement_row_carries_no_version_and_no_undeclared_attribute() -> None:
-    """History is append-only: a ``version`` attribute would advertise a mutation path."""
     row = _movement(inv.RECEIPT, kernel_physical_delta=12, inventory_version=1, reason="delivered")
     assert inv.movement_row_violations(row) == []
     assert "version" not in row
@@ -305,19 +250,16 @@ def test_a_movement_row_carries_no_version_and_no_undeclared_attribute() -> None
 
 
 def test_a_movement_may_only_move_the_quantities_its_type_owns() -> None:
-    """§5.8 assigns each delta to specific types; a receipt cannot also assign stock."""
     _movement(inv.SCOUT_ISSUE, kernel_physical_delta=-2, with_scout_delta=2, profile_id=SCOUT, show_and_sell_id=EVENT)
     with pytest.raises(AppError) as caught:
         _movement(inv.RECEIPT, kernel_physical_delta=5, assigned_delta=5)
     assert "assignedDelta" in str(caught.value.message)
     with pytest.raises(AppError):
         _movement(inv.COUNCIL_ON_ORDER_ADJUST, kernel_physical_delta=1, council_on_order_delta=1)
-    # A reversal mirrors the movement it reverses, so any delta is legal for it.
     _movement(inv.REVERSAL, kernel_physical_delta=-3, with_scout_delta=3, fulfillment_id="ful-1")
 
 
 def test_a_movement_delta_beyond_the_countable_range_is_refused() -> None:
-    """One movement cannot record a quantity no Kernel count could hold."""
     for delta in (inv.MAX_QUANTITY + 1, -(inv.MAX_QUANTITY + 1)):
         with pytest.raises(AppError) as caught:
             _movement(inv.RECEIPT, kernel_physical_delta=delta, inventory_version=1)
@@ -326,7 +268,6 @@ def test_a_movement_delta_beyond_the_countable_range_is_refused() -> None:
 
 
 def test_a_movement_names_the_event_sale_order_or_scout_it_came_from() -> None:
-    """An audit row with no source is untraceable, which is the trail's whole point."""
     _movement(inv.EVENT_ASSIGN, assigned_delta=3, show_and_sell_id=EVENT)
     with pytest.raises(AppError) as caught:
         _movement(inv.EVENT_ASSIGN, assigned_delta=3)
@@ -340,14 +281,6 @@ def test_a_movement_names_the_event_sale_order_or_scout_it_came_from() -> None:
 
 
 def test_a_custody_movement_needs_the_scout_and_never_an_event_it_did_not_happen_at() -> None:
-    """§2.3 issue and return are custody acts, not event acts (CUST-01, CUST-06).
-
-    Stock goes from the Kernel's shelf to the Scout's trunk outside any Show & Sell,
-    so the Scout is the only source the row can honestly name. Demanding a
-    ``showAndSellId`` here would make the two movements that create and undo a custody
-    impossible to record, and inventing one would put a stock change behind an event
-    that never promised it.
-    """
     issued = _movement(inv.SCOUT_ISSUE, kernel_physical_delta=-3, with_scout_delta=3, profile_id=SCOUT)
     returned = _movement(inv.SCOUT_RETURN, kernel_physical_delta=3, with_scout_delta=-3, profile_id=SCOUT)
     assert issued["profileId"] == SCOUT and "showAndSellId" not in issued
@@ -358,16 +291,9 @@ def test_a_custody_movement_needs_the_scout_and_never_an_event_it_did_not_happen
         assert "profileId" in str(caught.value.message)
 
 
-# --- validators -------------------------------------------------------------------
-
-
 def test_quantity_and_delta_rules_reject_what_a_form_should_not_send() -> None:
-    """A receipt must be positive; an adjustment must be signed and nonzero."""
     assert inv.normalize_quantity(Decimal("12"), "quantity", minimum=1) == 12
     assert inv.normalize_signed_delta(-3, "quantityDelta", nonzero=True) == -3
-    # A Decimal that is not a count is refused too: ``int(Decimal("NaN"))`` raises,
-    # and a handler that let the exception escape would answer 500 instead of a
-    # validation error.
     for value in (0, -1, None, True, 1.5, "4", Decimal("NaN"), Decimal("Infinity")):
         with pytest.raises(AppError) as caught:
             inv.normalize_quantity(value, "quantity", minimum=1)
@@ -382,7 +308,6 @@ def test_quantity_and_delta_rules_reject_what_a_form_should_not_send() -> None:
 
 
 def test_normalize_quantity_accepts_an_explicit_money_ceiling() -> None:
-    """Stock counts keep their 1,000,000 cap; a money caller can pass its own bound."""
     money_ceiling = 100_000_000
     assert inv.normalize_quantity(2_500_000, "wholePoolCents", maximum=money_ceiling) == 2_500_000
     assert inv.normalize_quantity(Decimal(money_ceiling), "totalCents", maximum=money_ceiling) == money_ceiling
@@ -409,14 +334,11 @@ def test_moments_need_a_zone_because_an_assumed_one_cannot_be_detected_later() -
     for hostile in ("2026-11-07T08:00:00", "2026-11-07", "yesterday", None, 1730000000):
         with pytest.raises(AppError):
             inv.normalize_moment(hostile, "occurredAt")
-    # A shape the pattern accepts and no calendar has: 30 February is a form bug,
-    # and it must not become an instant that sorts somewhere the admin cannot find.
     with pytest.raises(AppError, match="time zone"):
         inv.normalize_moment("2026-02-30T08:00:00Z", "occurredAt")
 
 
 def test_the_history_window_is_bounded_so_a_read_cannot_scan_forever() -> None:
-    """§3.1: end after start, at most 366 days wide."""
     assert inv.normalize_date_range(None) == (None, None)
     start = "2026-01-01T00:00:00+00:00"
     assert inv.normalize_date_range({"startAt": start, "endAt": NOW})[1] == NOW
@@ -432,7 +354,6 @@ def test_the_history_window_is_bounded_so_a_read_cannot_scan_forever() -> None:
 
 
 def test_the_position_product_list_is_capped_and_deduplicated() -> None:
-    """15 products is 15 range reads; a repeated id would answer the same row twice."""
     assert inv.normalize_product_ids(None) == []
     assert inv.normalize_product_ids([PRODUCT, SIBLING]) == [PRODUCT, SIBLING]
     with pytest.raises(AppError, match="at most 15"):
@@ -444,12 +365,6 @@ def test_the_position_product_list_is_capped_and_deduplicated() -> None:
 
 
 def test_a_custody_return_batch_needs_a_product_and_a_positive_quantity_each() -> None:
-    """§2.3.2: a return is a batch of (product, quantity) pairs, and the batch is the atom.
-
-    An empty batch is a click that would write a marker and no stock movement; a
-    repeated product is two writes to one custody row, which one transaction cannot
-    do at all; a zero or negative quantity is an issue wearing a return's shape.
-    """
     assert inv.normalize_return_items(
         [{"productId": PRODUCT, "quantity": 2}, {"productId": SIBLING, "quantity": 3}]
     ) == [
@@ -465,9 +380,6 @@ def test_a_custody_return_batch_needs_a_product_and_a_positive_quantity_each() -
             inv.normalize_return_items([{"productId": PRODUCT, "quantity": quantity}])
     with pytest.raises(AppError, match="must not repeat"):
         inv.normalize_return_items([{"productId": PRODUCT, "quantity": 1}, {"productId": PRODUCT, "quantity": 2}])
-
-
-# --- the derived quantities (§2.1.2) ----------------------------------------------
 
 
 @pytest.mark.parametrize(
@@ -626,7 +538,6 @@ def test_every_position_quantity_is_computed_from_the_raw_rows(
     custody: List[Dict[str, Any]],
     expected: Dict[str, int],
 ) -> None:
-    """§7 equations, one row per state an inventory screen has to render."""
     assert label
     derived = inv.derived_inventory_quantities(balance, allocations, custody)
     assert derived == expected
@@ -638,7 +549,6 @@ def test_every_position_quantity_is_computed_from_the_raw_rows(
 
 
 def test_no_derived_quantity_is_stored_on_any_row() -> None:
-    """A stored copy is a counter a later write can forget, and a page would read it."""
     balance = _balance(10, on_order=4)
     stored = set(balance) - {
         "pk",
@@ -656,13 +566,9 @@ def test_no_derived_quantity_is_stored_on_any_row() -> None:
 
 
 def test_the_council_on_order_balance_never_touches_the_sellable_count() -> None:
-    """§4.1: on-order is expected supply counted beside the Kernels, not inside them."""
     quiet = inv.derived_inventory_quantities(_balance(10, on_order=0), [], [])
     loud = inv.derived_inventory_quantities(_balance(10, on_order=99), [], [])
     assert quiet == loud
-
-
-# --- reads against the table (§6.3) -----------------------------------------------
 
 
 def _put(table: Any, item: Dict[str, Any]) -> None:
@@ -670,7 +576,6 @@ def _put(table: Any, item: Dict[str, Any]) -> None:
 
 
 def test_a_product_range_returns_only_that_product(inventory_table: Any) -> None:
-    """The prefix ends in ``#`` so ``prod-1`` never answers with ``prod-10``."""
     for product in (PRODUCT, SIBLING):
         _put(
             inventory_table,
@@ -685,16 +590,6 @@ def test_a_product_range_returns_only_that_product(inventory_table: Any) -> None
 
 
 def test_a_product_range_excludes_a_product_whose_id_continues_this_one(inventory_table: Any) -> None:
-    """``PRODUCT#P#`` is a range, and a product spelled ``P#<extra>`` lives inside it.
-
-    The trailing ``#`` is what keeps ``prod-1`` from answering with ``prod-10``, but a
-    nested id starts with the whole prefix of its parent, so its balance, allocation and
-    custody rows fall into the parent's section. A mutation that plans from that section
-    then writes the neighbour's row while bumping the parent's balance and auditing the
-    parent — three rows disagreeing about which product moved. The row's own ``productId``
-    attribute is the identity that separates them, which is also what the campaign-wide
-    bucketing and the movement reader filter on.
-    """
     nested = f"{PRODUCT}#case-lot"
     for product in (PRODUCT, nested):
         _put(
@@ -725,11 +620,6 @@ def test_a_product_range_excludes_a_product_whose_id_continues_this_one(inventor
 
 
 def test_sections_bucket_by_the_product_attribute_not_a_split_of_the_sort_key(inventory_table: Any) -> None:
-    """A product id contains ``#``, so splitting the key would name the catalog.
-
-    Bucketing that way merges two products of one catalog into a single position:
-    the numbers would add up to a total no Scout could sell.
-    """
     for product in (PRODUCT, SIBLING):
         _put(
             inventory_table,
@@ -783,18 +673,11 @@ def test_sections_bucket_by_the_product_attribute_not_a_split_of_the_sort_key(in
     one = inv.campaign_product_sections(CAMPAIGN, [PRODUCT])
     assert list(one) == [PRODUCT]
     assert len(one[PRODUCT]["balance"]) == 1
-    # A product the campaign has no rows for still answers as an empty section,
-    # which is what lets a position render zeros before the first receipt.
     empty = inv.campaign_product_sections(CAMPAIGN, ["CATALOG#fixture-default#prod-99"])
     assert empty == {"CATALOG#fixture-default#prod-99": {"balance": [], "allocations": [], "custody": []}}
 
 
 def test_a_position_row_that_names_no_product_is_not_a_position(inventory_table: Any) -> None:
-    """A row that lost its ``productId`` cannot join a position.
-
-    Bucketing it under an empty key would merge every malformed row of the campaign
-    into one imaginary product and report its stock somewhere it cannot be traced.
-    """
     _put(
         inventory_table,
         inv.build_inventory_balance_item(
@@ -811,7 +694,6 @@ def test_a_position_row_that_names_no_product_is_not_a_position(inventory_table:
 
 
 def test_a_history_read_applies_every_filter_it_was_given(inventory_table: Any) -> None:
-    """Movements come back in key order for one product, one type, one Scout, one window."""
     moments = ["2026-11-07T08:00:00+00:00", "2026-11-07T09:00:00+00:00", "2026-11-08T08:00:00+00:00"]
     for index, moment in enumerate(moments):
         _put(
@@ -883,29 +765,12 @@ def test_a_history_read_applies_every_filter_it_was_given(inventory_table: Any) 
     assert [row["movementId"] for row in combined] == ["mov-1"]
 
 
-# --- custody reads and conditional custody writes (§2.3) --------------------------
-
-
 def _transact(*actions: tuple[str, Dict[str, Any]]) -> None:
-    """Run model-built actions through the real transaction API.
-
-    The actions are the shapes the resolvers stage, and moto evaluates conditions and
-    versions: this is where a floor that should cancel is proven to cancel, which no
-    pure-python assertion can show. The plain client is required, not
-    ``table.meta.client`` — the staged items are already wire-form, and the service
-    resource's client re-encodes them as maps.
-    """
     items = [{action: dict(params)} for action, params in actions]
     get_dynamodb_client().transact_write_items(TransactItems=items)
 
 
 def test_a_balance_floor_cancels_the_request_that_read_the_last_kernel(inventory_table: Any) -> None:
-    """§4.1 as DynamoDB enforces it: the loser of the race for the last unit writes nothing.
-
-    The pre-read check buys the actionable message; the version pin plus the quantity
-    floor is what makes "the last Kernel" a fact the transaction re-checks. The
-    survivor is the request that still held the floor, and the shelf never goes below it.
-    """
     _put(
         inventory_table,
         inv.build_inventory_balance_item(
@@ -937,7 +802,6 @@ def test_a_balance_floor_cancels_the_request_that_read_the_last_kernel(inventory
 
 
 def test_a_custody_row_reads_back_and_bounces_on_its_version(inventory_table: Any) -> None:
-    """The custody read a write conditions on, and the version pin that serializes it."""
     _put(
         inventory_table,
         inv.build_scout_custody_balance_item(
@@ -971,7 +835,6 @@ def test_a_custody_row_reads_back_and_bounces_on_its_version(inventory_table: An
     after = inv.read_scout_custody(CAMPAIGN, PRODUCT, SCOUT)
     assert (after["withScoutQty"], after["version"]) == (1, 2)
 
-    # The stale read from before that write is a request that no longer holds those Kernels.
     with pytest.raises(ClientError) as caught:
         change(row, 1, -1)
     assert caught.value.response["Error"]["Code"] == "TransactionCanceledException"
@@ -979,7 +842,6 @@ def test_a_custody_row_reads_back_and_bounces_on_its_version(inventory_table: An
 
 
 def test_a_custody_floor_cancels_the_second_return_of_the_same_kernels(inventory_table: Any) -> None:
-    """CUST-04: With Scout cannot go negative, so two returns of three cannot both land."""
     _put(
         inventory_table,
         inv.build_scout_custody_balance_item(
@@ -1014,7 +876,6 @@ def test_a_custody_floor_cancels_the_second_return_of_the_same_kernels(inventory
 
 
 def test_the_first_custody_row_for_a_product_is_a_conditional_put(inventory_table: Any) -> None:
-    """Two concurrent first issues to one Scout cannot both start from zero."""
     item = inv.build_scout_custody_balance_item(
         unit_campaign_id=CAMPAIGN,
         product_id=PRODUCT,
@@ -1034,7 +895,6 @@ def test_the_first_custody_row_for_a_product_is_a_conditional_put(inventory_tabl
 
 
 def test_a_campaign_custody_read_sees_only_custody_rows_and_the_filter_it_asked_for(inventory_table: Any) -> None:
-    """The admin board's read: Scout rows only, filtered by Scout and by product."""
     for row in (
         inv.build_scout_custody_balance_item(
             unit_campaign_id=CAMPAIGN,

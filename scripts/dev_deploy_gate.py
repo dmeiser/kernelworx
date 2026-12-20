@@ -1,30 +1,4 @@
 #!/usr/bin/env python3
-"""Two guards over the dev deploy path. Both read GitHub; neither touches AWS.
-
-`resolve-ref` answers one question for a manually dispatched `Deploy Dev` run:
-which commit may this run deploy? A dispatch has no push event behind it, so the
-ref it names is checked against `dev`'s history before anything is deployed -
-the branch head, or a commit already merged into it. That makes a lost push
-event recoverable with one command, and keeps an unreleased tree off
-`https://dev.kernelworx.app`.
-
-`check-drift` answers the question no other job asked: does the deployed dev
-environment serve `dev`'s head? A merge that produces no `Deploy Dev` run (a
-push event GitHub never emitted) leaves `dev` claiming a fix the environment
-does not run, and nothing goes red. The check compares `dev`'s head with the
-head of the last successful `Deploy Dev` run and fails loudly when they differ.
-It deploys nothing: it holds no cloud credentials, no OIDC token, and no
-deployable workflow.
-
-Both commands speak only to the GitHub REST API with the run's own `GITHUB_TOKEN`
-(`contents: read` plus, for the drift check, `actions: read`).
-
-Recovery, once drift is confirmed:
-
-    gh workflow run deploy-dev.yml --ref dev -f ref=dev
-
-Docs: docs/scripts/README.md, "Dev deploy: recovering a lost push event".
-"""
 
 from __future__ import annotations
 
@@ -44,25 +18,18 @@ from typing import Any
 API_VERSION = "2022-11-28"
 USER_AGENT = "kernelworx-dev-deploy-gate"
 
-# A ref is a branch/tag name or a full commit SHA. The character class keeps a
-# hand-typed value from turning into a URL path trick on the way to the API.
 REF_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._/-]{0,254}$")
 SHA_RE = re.compile(r"^[0-9a-f]{40}$")
 
-# A workflow run that has not reached a conclusion yet. A deploy for `dev`'s
-# head in this state is not drift: the environment is on its way.
 OPEN_STATUSES = frozenset({"queued", "pending", "requested", "in_progress", "waiting"})
 
-# `compare/{base}...{head}` statuses that prove base is reachable from head.
 ANCESTOR_STATUSES = frozenset({"identical", "ahead"})
 
 
-class GateError(RuntimeError):
-    """A guard could not be answered: bad input, or the API said no."""
+class GateError(RuntimeError): ...
 
 
 def _http_get(url: str, headers: dict[str, str]) -> tuple[int, str]:
-    """Fetch `url` and return its status code and body. Replaced in tests."""
     request = urllib.request.Request(url, headers=headers)
     try:
         with urllib.request.urlopen(request, timeout=30) as response:  # noqa: S310
@@ -74,8 +41,6 @@ def _http_get(url: str, headers: dict[str, str]) -> tuple[int, str]:
 
 
 class GitHubApi:
-    """A read-only GitHub REST client built from the workflow's own token."""
-
     def __init__(
         self,
         repository: str,
@@ -86,18 +51,20 @@ class GitHubApi:
         self.repository = repository
         self._token = token
         self._api_root = api_root.rstrip("/")
-        # Resolved at call time, not bound as a default, so a test can replace
-        # the module's transport without rebuilding the client.
         self._http_get = http_get or _http_get
 
     @classmethod
     def from_environment(cls) -> GitHubApi:
         repository = os.environ.get("GITHUB_REPOSITORY", "")
         if not repository or "/" not in repository:
-            raise GateError("GITHUB_REPOSITORY is not set to owner/name; run this inside a workflow or pass --repository")
+            raise GateError(
+                "GITHUB_REPOSITORY is not set to owner/name; run this inside a workflow or pass --repository"
+            )
         token = os.environ.get("GITHUB_TOKEN") or os.environ.get("GH_TOKEN") or ""
         if not token:
-            raise GateError("GITHUB_TOKEN (or GH_TOKEN) is not set; the guard reads the API as the workflow's own identity")
+            raise GateError(
+                "GITHUB_TOKEN (or GH_TOKEN) is not set; the guard reads the API as the workflow's own identity"
+            )
         api_root = os.environ.get("GITHUB_API_URL") or "https://api.github.com"
         return cls(repository, token, api_root)
 
@@ -125,7 +92,6 @@ class GitHubApi:
 
 
 def _api_error_body(body: str) -> str:
-    """The message GitHub puts in an error body, or a trimmed raw snippet."""
     try:
         decoded = json.loads(body)
     except json.JSONDecodeError:
@@ -144,12 +110,6 @@ def _require_sha(value: object, label: str) -> str:
 
 
 def resolve_ref(api: GitHubApi, ref: str, branch: str) -> str:
-    """Resolve `ref` to a full SHA that `dev` may deploy.
-
-    `ref` must be the branch itself or a commit reachable from it. A dispatch
-    against a feature branch, or a commit that was never merged into `dev`, is
-    refused: the dev environment must only ever serve `dev`'s history.
-    """
     if not REF_RE.match(ref) or ".." in ref:
         raise GateError(f"ref {ref!r} is not a usable branch, tag, or full commit SHA")
     commit = api.get(f"repos/{api.repository}/commits/{urllib.parse.quote(ref, safe='')}")
@@ -168,8 +128,6 @@ def resolve_ref(api: GitHubApi, ref: str, branch: str) -> str:
 
 @dataclass(frozen=True)
 class WorkflowRun:
-    """The fields of a `Deploy Dev` run the drift decision reads."""
-
     run_id: int
     head_sha: str
     status: str
@@ -192,7 +150,6 @@ def _as_run(raw: dict[str, Any]) -> WorkflowRun:
 
 
 def _age_minutes(created_at: str, now: datetime) -> int | None:
-    """Minutes between a run's `created_at` and `now`, or None if unparseable."""
     if not created_at:
         return None
     try:
@@ -204,8 +161,6 @@ def _age_minutes(created_at: str, now: datetime) -> int | None:
 
 @dataclass(frozen=True)
 class DriftReport:
-    """One verdict about whether `dev`'s head is deployed, with the evidence."""
-
     state: str
     ok: bool
     dev_sha: str
@@ -220,7 +175,6 @@ class DriftReport:
 
     @property
     def headline(self) -> str:
-        """The one line that has to stand on its own in the Actions annotations list."""
         deployed = self.deploy_sha or "no successful deploy run in the inspected window"
         if self.state == "aligned":
             return f"dev head {self.dev_sha} is deployed"
@@ -239,14 +193,29 @@ class DriftReport:
         return f"DEPLOY DRIFT: dev head {self.dev_sha} has no successful Deploy Dev run to compare against"
 
 
-def classify_drift(dev_sha: str, dev_date: str, runs: list[WorkflowRun], now: datetime, window: int, total_count: int) -> DriftReport:
-    """Decide whether `dev`'s head is what the last successful deploy served."""
+def classify_drift(
+    dev_sha: str, dev_date: str, runs: list[WorkflowRun], now: datetime, window: int, total_count: int
+) -> DriftReport:
     for run in runs:
         if run.head_sha == dev_sha and run.status == "completed" and run.conclusion == "success":
-            return DriftReport("aligned", True, dev_sha, dev_date, dev_sha, run, _age_minutes(run.created_at, now), window, total_count, (), ())
+            return DriftReport(
+                "aligned",
+                True,
+                dev_sha,
+                dev_date,
+                dev_sha,
+                run,
+                _age_minutes(run.created_at, now),
+                window,
+                total_count,
+                (),
+                (),
+            )
     open_runs = tuple(run for run in runs if run.head_sha == dev_sha and run.status in OPEN_STATUSES)
     if open_runs:
-        return DriftReport("deploy_in_progress", True, dev_sha, dev_date, None, None, None, window, total_count, open_runs, ())
+        return DriftReport(
+            "deploy_in_progress", True, dev_sha, dev_date, None, None, None, window, total_count, open_runs, ()
+        )
     failed_runs = tuple(
         run for run in runs if run.head_sha == dev_sha and run.status == "completed" and run.conclusion != "success"
     )
@@ -259,11 +228,12 @@ def classify_drift(dev_sha: str, dev_date: str, runs: list[WorkflowRun], now: da
         state = "no_run_for_head"
     else:
         state = "no_successful_run"
-    return DriftReport(state, False, dev_sha, dev_date, deploy_sha, last_success, age, window, total_count, open_runs, failed_runs)
+    return DriftReport(
+        state, False, dev_sha, dev_date, deploy_sha, last_success, age, window, total_count, open_runs, failed_runs
+    )
 
 
 def check_drift(api: GitHubApi, branch: str, workflow_file: str, per_page: int, now: datetime) -> DriftReport:
-    """Read `dev`'s head and the `Deploy Dev` runs for it, then classify."""
     head = api.get(f"repos/{api.repository}/commits/{urllib.parse.quote(branch, safe='')}")
     dev_sha = _require_sha(head.get("sha"), f"{branch} head")
     commit = head.get("commit") if isinstance(head.get("commit"), dict) else {}
@@ -283,7 +253,6 @@ def check_drift(api: GitHubApi, branch: str, workflow_file: str, per_page: int, 
 
 
 def _write_output(name: str, value: str) -> None:
-    """Publish a step output when running as a workflow step."""
     target = os.environ.get("GITHUB_OUTPUT")
     if target:
         with open(target, "a", encoding="utf-8") as handle:
@@ -300,7 +269,6 @@ def _run_description(run: WorkflowRun, now: datetime) -> str:
 
 
 def render_report(report: DriftReport, branch: str, workflow_file: str, now: datetime) -> None:
-    """Print the verdict, and write it to the step summary when there is one."""
     lines = [
         f"dev head: {report.dev_sha} ({report.dev_date or 'date unknown'})",
         (
@@ -338,8 +306,7 @@ def render_report(report: DriftReport, branch: str, workflow_file: str, now: dat
     if not report.ok:
         print(f"::error::{report.headline}", flush=True)
         print(
-            f"Recover without writing to {branch}: gh workflow run "
-            f"{workflow_file} --ref {branch} -f ref={branch}",
+            f"Recover without writing to {branch}: gh workflow run {workflow_file} --ref {branch} -f ref={branch}",
             flush=True,
         )
     elif report.state == "deploy_in_progress":
@@ -356,7 +323,9 @@ def main(argv: list[str] | None = None) -> int:
 
     drift = subparsers.add_parser("check-drift", help="report whether dev's head has a successful deploy run")
     drift.add_argument("--branch", default="dev", help="branch to compare (default: dev)")
-    drift.add_argument("--workflow-file", default="deploy-dev.yml", help="deploy workflow file (default: deploy-dev.yml)")
+    drift.add_argument(
+        "--workflow-file", default="deploy-dev.yml", help="deploy workflow file (default: deploy-dev.yml)"
+    )
     drift.add_argument("--per-page", type=int, default=50, help="deploy runs to inspect (default: 50)")
 
     resolve.add_argument("--repository", default="", help="owner/name (default: GITHUB_REPOSITORY)")

@@ -14,7 +14,6 @@ export default defineConfig({
     exclude: [
       '**/node_modules/**',
       '**/dist/**',
-      // Python test support files are not TypeScript tests
       '**/tests/unit/conftest.py',
       '**/tests/unit/fixtures.py',
       '**/tests/unit/table_schemas.py',

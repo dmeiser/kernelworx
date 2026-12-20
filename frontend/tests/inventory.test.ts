@@ -1,15 +1,3 @@
-/**
- * The shared rules behind the inventory, custody, and fulfillment screens (§2.6).
- *
- * These are the decisions that must agree with the server: the integer a quantity
- * field will accept, the reason an adjustment cannot be submitted without, the
- * window a movement read may ask for, and what a backend refusal turns into. They
- * live outside the screens so one screen cannot quietly disagree with another.
- *
- * What is deliberately absent: any derived balance. Sellable, assigned, With Scout,
- * and the campaign-wide custody total are the server's, and a browser that added
- * them up itself could state a number the audit trail does not support.
- */
 
 import { describe, expect, it } from 'vitest';
 import type { ApolloClient } from '@apollo/client';
@@ -219,7 +207,6 @@ describe('Order fulfillment rules', () => {
     expect([...reversed]).toEqual(['F1']);
     expect(canReverse(records[0], reversed)).toBe(false);
     expect(canReverse(records[2], reversed)).toBe(true);
-    // A reversal record is never itself reversible.
     expect(canReverse(records[1], reversed)).toBe(false);
   });
 
@@ -232,7 +219,6 @@ describe('Order fulfillment rules', () => {
   });
 });
 
-/** A client that answers with the pages a test names, in order. */
 function fakeClient(pages: { data?: unknown; error?: unknown }[], seen: unknown[] = []): ApolloClient {
   let index = 0;
   return {
@@ -275,9 +261,6 @@ describe('fetchUnitScoutCampaignOrders', () => {
 
     expect(orders.map((row) => row.orderId)).toEqual(['ORDER#1', 'ORDER#2']);
     const first = seen[0] as { query: unknown; variables: Record<string, unknown>; fetchPolicy: string };
-    // The read names the Unit Campaign whose admin is asking. That scope, not a Profile
-    // ownership check or a READ share, is what authorizes it: the admin who owes the stock
-    // these Orders sold holds neither (§2.6.3).
     expect(first.query).toBe(LIST_UNIT_SCOUT_CAMPAIGN_ORDERS);
     expect(first.variables).toEqual({
       unitCampaignId: UNIT_CAMPAIGN,
@@ -292,8 +275,6 @@ describe('fetchUnitScoutCampaignOrders', () => {
   });
 
   it('refuses a list that never ends, rather than returning a prefix', async () => {
-    // Every page names a new cursor, so nothing but the page limit can stop this walk —
-    // and a prefix of the Order list would read as the whole of it.
     let pages = 0;
     const client = {
       query: async () => {
@@ -360,9 +341,6 @@ describe('participantProjection', () => {
   it('cannot name who acted or which movement moved stock, on any record', () => {
     const rows = participantProjection([record, { ...record, fulfillmentId: 'REV#1', recordType: 'REVERSAL' }]);
 
-    // The keys are gone from the objects, so no rendering choice on the screen can put
-    // them back: the preview of the Scout's view is built by subtraction, the same rule
-    // the server applies to Order.fulfillments (§10.2).
     expect(rows.map((row) => Object.keys(row))).toEqual([
       [
         '__typename',
@@ -420,8 +398,6 @@ describe('the position board reads every catalog product', () => {
   it('names every product, and keeps the zero the server answers for a product never received', async () => {
     const seen: unknown[] = [];
     const ids = Array.from({ length: MAX_POSITION_PRODUCT_IDS + 2 }, (_, index) => `PROD#${index}`);
-    // The untouched product is answered with zeros only because the read named it, which
-    // is what lets an admin receive for it from the board.
     const zeros = { ...position('PROD#3'), kernelPhysicalQty: 0, unassignedKernelQty: 0, assignedOpenQty: 0, withScoutQty: 0 };
     const client = fakeClient(
       [

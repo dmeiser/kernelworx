@@ -1,23 +1,3 @@
-"""The §6.1.1 run manifest, tested without a stack.
-
-``tests/e2e/show_sell_stage6_run_manifest.py`` is what the Stage 6 acceptance run
-records, so the things its evidence depends on are pinned here:
-
-1. **Secret-free is structural.** The manifest copies an allow-list of outputs and
-   lists the withheld names, so an ``appsync_api_key`` in the capture cannot reach
-   the record; ``assert_manifest_secret_free`` then proves it on the serialized
-   text, and the module reads no fixture password and no AWS credential at all.
-2. **The ids are the smoke plan's.** ``RUN_ID`` is epoch seconds plus a short hex
-   tail, the commit SHA is hex, and the worker count defaults to the plan's four
-   lanes rather than whatever the caller forgot to pass.
-3. **The smoke request proves the API path, not only the bucket.** A ``200`` on
-   ``/graphql`` means the request fell through to the SPA index, which is the exact
-   drift the deploy workflow's static-asset assertion watches for, so a 200 there
-   fails the run and a 401 passes it.
-4. **The env files are written by the sanctioned script only**, with the captured
-   outputs handed to it and a check pass run against the same source.
-"""
-
 from __future__ import annotations
 
 import json
@@ -36,7 +16,6 @@ MODULE_SOURCE = REPO_ROOT / "tests" / "e2e" / "show_sell_stage6_run_manifest.py"
 RUN_ID = "1764720000-a1b2c3"
 SHA = "1aaba6d3159f42f34f5a479f9375c3ee2d918881"
 
-#: A capture that carries everything a dev stack exposes, secret included.
 TOFU_OUTPUTS = {
     "appsync_api_url": {"value": "https://appsync.example.amazonaws.com/graphql"},
     "appsync_api_key": {"value": "super-secret-api-key"},
@@ -51,14 +30,11 @@ TOFU_OUTPUTS = {
 
 
 def fake_tofu_outputs(path: Path) -> Path:
-    """Write :data:`TOFU_OUTPUTS` to *path* and return it."""
     path.write_text(json.dumps(TOFU_OUTPUTS), encoding="utf-8")
     return path
 
 
 class FakeResponse:
-    """A stand-in for a ``urlopen`` context manager."""
-
     def __init__(self, status: int, body: str, content_type: str) -> None:
         self.status = status
         self._body = body
@@ -79,7 +55,6 @@ def install_fake_fetch(
     pages: dict[str, tuple[int, str, str]],
     seen: list[str] | None = None,
 ) -> None:
-    """Replace :func:`urllib.request.urlopen` with canned answers keyed by URL."""
 
     def urlopen(request: Any, timeout: float = 0.0) -> FakeResponse:
         url = request.full_url
@@ -213,7 +188,6 @@ class TestOutputAllowList:
 
 
 def make_manifest(**overrides: Any) -> dict[str, Any]:
-    """Build a valid manifest, with *overrides* applied to the keyword arguments."""
     captured = {name: entry["value"] for name, entry in TOFU_OUTPUTS.items() if isinstance(entry["value"], str)}
     kwargs: dict[str, Any] = {
         "run_id": RUN_ID,
@@ -331,8 +305,6 @@ class TestSmokeProbes:
 
 
 class TestEnvGeneration:
-    """The env files are written by the sanctioned script and never by this module."""
-
     def install_fake_run(self, monkeypatch: pytest.MonkeyPatch, codes: list[int], stderr: str = "") -> list[list[str]]:
         calls: list[list[str]] = []
 
@@ -388,10 +360,7 @@ class TestEnvGeneration:
 
 
 class TestRun:
-    """The whole pass: capture, manifest, env files, smoke, record."""
-
     def args(self, tmp_path: Path, **overrides: Any) -> list[str]:
-        """Arguments for a captured-outputs run writing under *tmp_path*."""
         argv = [
             "--sha",
             SHA,
@@ -410,7 +379,6 @@ class TestRun:
         return argv
 
     def install_live_halves(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        """Canned HTTP and a successful env generation."""
         install_fake_fetch(
             monkeypatch,
             {
@@ -509,10 +477,6 @@ class TestRun:
             "--out",
             str(tmp_path / "lane-records"),
         ]
-        # The served bundle names no hosted-UI domain and the pool could not be read, so the frontend env
-        # file cannot be produced from this source, and a run that pins only one of the two env files
-        # cannot pin the browser at all.  The manifest is therefore not written: the refusal is the
-        # answer, and it names the source that can do the job.
         assert manifest_mod.main(argv) == 1
         assert not (tmp_path / "lane-records" / f"{RUN_ID}.json").exists()
         assert not calls
@@ -520,7 +484,6 @@ class TestRun:
     def test_an_operator_named_cognito_domain_makes_the_deployed_app_path_a_two_file_run(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        """With the hosted-UI host named and its source stated, both env files are generated."""
         install_fake_fetch(
             monkeypatch,
             {
@@ -528,7 +491,6 @@ class TestRun:
                 "https://dev.kernelworx.app/graphql": (401, "Unauthorized", "application/json"),
             },
         )
-        # The operator names the host and where it came from; this module reads no AWS itself.
         calls: list[list[str]] = []
 
         def fake_run(argv: list[str], **kwargs: Any) -> subprocess.CompletedProcess[str]:
@@ -559,7 +521,6 @@ class TestRun:
     def test_the_deployed_app_source_is_still_a_read_only_rehearsal(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        """With env generation explicitly skipped, the deployed-app capture still records a manifest."""
         install_fake_fetch(
             monkeypatch,
             {
@@ -583,13 +544,11 @@ class TestRun:
         assert record["envFiles"] == {"skipped": True}
         assert record["outputsProvenance"] == manifest_mod.DEPLOYED_APP_PROVENANCE
         assert record["endpoints"]["graphql"] == "https://dev.kernelworx.app/graphql"
-        # The capture the rehearsal took is kept beside it, and it is the document a later, env-generating
-        # run can be pointed at — minus the one value the bundle never serves.
         capture = tmp_path / "lane-records" / f"{RUN_ID}-outputs.json"
         assert json.loads(capture.read_text(encoding="utf-8"))["cognito_user_pool_id"] == {
             "value": "us-east-1_sDiuCOarb"
         }
-        assert "cognito_domain" not in json.loads(capture.read_text(encoding="utf-8"))  # lookup never patched
+        assert "cognito_domain" not in json.loads(capture.read_text(encoding="utf-8"))
 
     def test_a_missing_capture_file_exits_two_with_one_line(
         self, tmp_path: Path, capsys: pytest.CaptureFixture[str]
@@ -606,14 +565,6 @@ class TestRun:
 
 
 class TestCredentialDiscipline:
-    """The manifest module must stay a reader of public configuration.
-
-    ``tests/unit/test_show_sell_acceptance_harness.py`` pins the same rule for the
-    browser harness: the fixture identities belong to one script, and a harness
-    that can create or read them drifts silently.  The manifest has no need for
-    them at all, so the absence is asserted rather than trusted.
-    """
-
     def source(self) -> str:
         return MODULE_SOURCE.read_text(encoding="utf-8")
 

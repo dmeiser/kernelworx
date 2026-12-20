@@ -209,7 +209,7 @@ smoke's TOTP step — normally you do not call it directly.
 
 - `<user-pool-id>` — Cognito user pool that owns the user.
 - `<client-id>` — Pool client; must allow `USER_PASSWORD_AUTH` (see the `KernelWorx-Web`
-  client note in `AGENTS.md`).
+  client note in [ADR-0005](../adr/0005-cognito-auth-mfa-passkeys-and-listusers-filtering.md)).
 - `<username>` — User to provision the device for.
 - `PROVISION_USER_TOTP_PASSWORD` — **Required** in the environment. Since #569 the
   password is no longer accepted as a fourth positional argument: process argv is

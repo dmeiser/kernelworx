@@ -1,6 +1,3 @@
-/**
- * SharedCampaignsPage Tests
- */
 
 import { describe, it, expect, vi } from 'vitest';
 import { render, screen, fireEvent, waitFor } from '@testing-library/react';
@@ -15,14 +12,12 @@ import {
   DELETE_SHARED_CAMPAIGN,
 } from '../src/lib/graphql';
 
-// Mock QRCode
 vi.mock('qrcode', () => ({
   default: {
     toDataURL: vi.fn().mockResolvedValue('data:image/png;base64,mockqrcode'),
   },
 }));
 
-// Mock clipboard API
 Object.assign(navigator, {
   clipboard: {
     writeText: vi.fn().mockResolvedValue(undefined),
@@ -80,7 +75,6 @@ const mockSharedCampaigns = [
   },
 ];
 
-// Base mocks that should be included in all tests
 const baseMocks = () => [
   {
     request: {
@@ -118,7 +112,6 @@ const createListMock = (sharedCampaigns: any[] = mockSharedCampaigns) => ({
 });
 
 const renderWithProviders = (mocks: any[]) => {
-  // Always include base mocks for catalog queries triggered by CreateSharedCampaignDialog
   const allMocks = [...baseMocks(), ...mocks];
   return render(
     <MockedProvider mocks={allMocks}>
@@ -270,7 +263,6 @@ describe('SharedCampaignsPage', () => {
 
     it('shows error when QR generation fails', async () => {
       const consoleSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
-      // Override mocked QRCode to reject
       const orig = (QRCode as any).toDataURL;
       (QRCode as any).toDataURL = vi.fn().mockRejectedValue(new Error('QR failed'));
 
@@ -286,7 +278,6 @@ describe('SharedCampaignsPage', () => {
         expect(screen.getByText('Failed to generate QR code')).toBeInTheDocument();
       });
 
-      // restore
       (QRCode as any).toDataURL = orig;
       consoleSpy.mockRestore();
     });
@@ -342,7 +333,6 @@ describe('SharedCampaignsPage', () => {
 
       renderWithProviders([createListMock(many)]);
 
-      // The full-suite runs can be slower; instead of waiting for a specific code row, assert the create button disables reliably
       await waitFor(
         () => {
           const createButton = screen.getByRole('button', { name: /create shared campaign/i });
@@ -351,7 +341,6 @@ describe('SharedCampaignsPage', () => {
         { timeout: 10000 },
       );
 
-      // Also assert header shows 50/50 active to be explicit
       await waitFor(() => expect(screen.getByText(/50\/50 active/)).toBeInTheDocument(), { timeout: 10000 });
     });
   });
@@ -403,7 +392,6 @@ describe('SharedCampaignsPage', () => {
         expect(screen.getByText('TROOP456S25')).toBeInTheDocument();
       });
 
-      // There should only be one deactivate button (for the active sharedCampaign)
       const deactivateButtons = screen.getAllByLabelText('Deactivate');
       expect(deactivateButtons).toHaveLength(1);
     });
@@ -419,7 +407,6 @@ describe('SharedCampaignsPage', () => {
         },
       };
 
-      // Provide list mock for initial render AND refetch after mutation
       renderWithProviders([createListMock(), deleteMock, createListMock([])]);
 
       await waitFor(() => {
@@ -436,7 +423,6 @@ describe('SharedCampaignsPage', () => {
       const deactivateButton = screen.getByRole('button', { name: 'Deactivate' });
       fireEvent.click(deactivateButton);
 
-      // Wait for the successful snackbar after mutation and refetch
       await waitFor(() => {
         expect(screen.getByText('Shared Campaign deactivated')).toBeInTheDocument();
       }, { timeout: 5000 });
@@ -491,7 +477,6 @@ describe('SharedCampaignsPage', () => {
         expect(screen.getByText('Edit Campaign SharedCampaign')).toBeInTheDocument();
       });
 
-      // Should show read-only info
       expect(screen.getByText('Campaign Details (Read-Only)')).toBeInTheDocument();
     });
 

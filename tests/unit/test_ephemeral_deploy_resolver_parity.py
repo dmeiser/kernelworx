@@ -1,17 +1,3 @@
-"""Guard: the resolver-ordering deploy steps must not carry a hand-maintained target list.
-
-`scripts/appsync-ensure-resolver-order.sh` used to take its `-t` addresses from
-copy-pasted lists in `scripts/ephemeral-env.sh` and
-`.github/workflows/deploy-shared.yml`. Every previous ordering outage (#298-#301,
-then #750 / the 13 consecutive failed prod deploys fixed by #845) was "the plan
-deletes an AppSync function or data source and the list was not updated", so the
-parity test that kept the two lists in sync only kept them wrong in the same way.
-
-The guard now derives its exclusions from the plan JSON, so these tests pin the
-new contract: both deploy paths call the same guard, neither passes any target,
-and the guard actually derives the `-exclude` set from the plan.
-"""
-
 from __future__ import annotations
 
 import re
@@ -25,8 +11,6 @@ GUARD = REPO_ROOT / "scripts" / "appsync-ensure-resolver-order.sh"
 GUARD_SCRIPT = "appsync-ensure-resolver-order.sh"
 TARGET_FLAG_RE = re.compile(r"^\s*-t\s+module\.appsync\.", re.MULTILINE)
 
-# The addresses #845 added by hand. They are unnecessary once the guard derives
-# its exclusions, and re-adding them would re-open the class of failure.
 RETIRED_HAND_MAINTAINED_TARGETS = (
     "module.appsync.aws_appsync_function.inject_global_payment_methods",
     "module.appsync.aws_appsync_function.set_owner_account_id_in_stash",
@@ -38,12 +22,9 @@ RETIRED_HAND_MAINTAINED_TARGETS = (
 
 
 def _call_site(path: Path) -> str:
-    """Return the invocation of the guard script in a deploy path."""
     text = path.read_text()
     assert GUARD_SCRIPT in text, f"{path} no longer invokes {GUARD_SCRIPT}"
     start = text.index(GUARD_SCRIPT)
-    # The invocation runs to the next blank line (both call sites are single
-    # backslash-continued commands inside a larger step/script).
     end = text.index("\n\n", start)
     return text[start:end]
 
@@ -60,7 +41,6 @@ def test_neither_call_site_passes_targets() -> None:
 
 
 def test_both_call_sites_pass_the_environment_through() -> None:
-    """Ephemeral still needs its run-scoped -var; prod needs no extra arguments."""
     assert '-var="environment=$RUN_ID"' in _call_site(EPHEMERAL)
 
 

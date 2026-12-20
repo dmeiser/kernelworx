@@ -1,4 +1,3 @@
-# CloudFront Distribution Module
 
 variable "site_domain" {
   description = "Fully qualified site domain (e.g., dev.kernelworx.app or kernelworx.app)"
@@ -55,37 +54,14 @@ locals {
   api_origin_id  = "AppSync-${var.api_origin_domain}"
   auth_origin_id = "Cognito-${var.auth_origin_domain}"
 
-  # Auth paths proxied to the Cognito custom domain (Amplify builds OAuth URLs
-  # at root paths, so these must live at the root and not under a prefix).
-  # #665: /login and /logout collapsed into the /l* wildcard and the
-  # /favicon.ico behavior removed (favicons ship in frontend/public and are
-  # served by the default S3 behavior), bringing the distribution to the
-  # CloudFront Free plan's 5-behavior cap. Sharp edge: never add an SPA
-  # route starting with /l - it would be silently proxied to Cognito and 404.
-  # The same shadowing hit ROOT STATIC ASSETS: /logo.svg and
-  # logo-rotating.svg in frontend/public matched /l*, were proxied to
-  # Cognito (404), and the 403/404 custom error response served index.html
-  # as a 200 - the broken-logo incident of 2026-10-06 (issue #689, proven
-  # 2026-10-10). They were renamed kernelworx-logo*.svg (KW-LOGO-PATHFIX-1);
-  # tests/unit/test_frontend_public_path_shadowing.py guards every root file
-  # in frontend/public against auth_path_patterns, so any new shadowed asset
-  # fails CI before it ships.
   auth_path_patterns = ["/l*", "/oauth2/*", "/.well-known/*"]
 
-  # AWS-managed cache/origin-request/response-headers policies (#665,
-  # CloudFront pricing plans Free tier): legacy forwarded_values and
-  # behavior-level TTLs are unsupported on every tier, and custom response
-  # headers policies are a Business-tier feature, so the managed policies
-  # replace all of them. These IDs are the stable AWS-published IDs.
-  managed_cache_disabled_policy_id         = "4135ea2d-6df8-44a3-9df3-4b5a84be39ad" # Managed-CachingDisabled
-  managed_cache_optimized_policy_id        = "658327ea-f89d-4fab-a63d-7e88639e58f6" # Managed-CachingOptimized
-  managed_all_viewer_except_host_policy_id = "b689b0a8-53d0-40ab-baf2-68738e2966ac" # Managed-AllViewerExceptHostHeader
-  managed_security_headers_policy_id       = "67f7725c-6f97-4210-82d7-5512b31e9d03" # SecurityHeadersPolicy
+  managed_cache_disabled_policy_id         = "4135ea2d-6df8-44a3-9df3-4b5a84be39ad"
+  managed_cache_optimized_policy_id        = "658327ea-f89d-4fab-a63d-7e88639e58f6"
+  managed_all_viewer_except_host_policy_id = "b689b0a8-53d0-40ab-baf2-68738e2966ac"
+  managed_security_headers_policy_id       = "67f7725c-6f97-4210-82d7-5512b31e9d03"
 }
 
-# CloudFront Function: Cognito answers with absolute redirects on its own
-# domain; rewrite them to the site origin so browsers stay on the
-# distribution. Associated with the auth ordered cache behaviors only.
 resource "aws_cloudfront_function" "auth_location_rewrite" {
   count   = var.auth_origin_domain != null ? 1 : 0
   name    = "${replace(local.site_domain, ".", "-")}-auth-location-rewrite"
@@ -110,8 +86,6 @@ resource "aws_cloudfront_function" "auth_location_rewrite" {
   EOF
 }
 
-# Origin Access Control (#335: OAI is deprecated; OAC supports SSE-KMS,
-# dynamic requests, and modern sigv4 request signing).
 resource "aws_cloudfront_origin_access_control" "main" {
   name                              = "OAC for ${local.site_domain}"
   description                       = "OAC for ${local.site_domain}"
@@ -124,15 +98,7 @@ resource "aws_cloudfront_origin_access_control" "main" {
   }
 }
 
-# S3 Bucket Policy for CloudFront. Grants access to the CloudFront service
-# principal, scoped to this distribution via the SourceArn condition (the
-# OAC signing model replaces the OAI canonical-user grant). Also carries the
-# standard CIS/KICS DenyInsecureTransport statement (#525): OAC origin
-# requests are HTTPS, so the deny only blocks plaintext misconfiguration.
 # kics-scan ignore-line on the policy below: KICS cannot parse ${...}
-# interpolations inside jsonencode(), so it cannot see the deny statement
-# (the exports bucket policy is a data source, which KICS does parse). The
-# statement is contract-tested in tests/unit/test_s3_deny_insecure_transport.py.
 resource "aws_s3_bucket_policy" "static" {
   bucket = var.static_bucket_id
 
@@ -172,19 +138,14 @@ resource "aws_s3_bucket_policy" "static" {
   })
 }
 
-# CloudFront Distribution
-# NOTE: CloudFront logging is disabled to minimize AWS costs.
+# CloudFront access logging disabled to minimize AWS costs (ADR-0004).
 # kics-scan ignore-line
 resource "aws_cloudfront_distribution" "site" {
   enabled             = true
   is_ipv6_enabled     = true
   default_root_object = "index.html"
   aliases             = [local.site_domain]
-  # price_class is deliberately unset: the CloudFront flat-rate Free plan
-  # (#665) rejects any distribution that carries one - UpdateDistribution
-  # fails with "Distributions with the Free pricing plan can't have the
-  # following features: Price class". Omitted is the only accepted value;
-  # edge coverage is whatever the plan provides, not a configured tier.
+  # Leave price_class unset; CloudFront Free plan rejects it (ADR-0004).
   web_acl_id = var.web_acl_id
 
   origin {
@@ -198,8 +159,6 @@ resource "aws_cloudfront_distribution" "site" {
     }
   }
 
-  # AppSync default endpoint hostname (the served TLS cert matches it; the
-  # custom-domain name does not work as an origin name).
   dynamic "origin" {
     for_each = var.api_origin_domain != null ? [1] : []
 
@@ -216,7 +175,6 @@ resource "aws_cloudfront_distribution" "site" {
     }
   }
 
-  # Cognito custom domain, reached with SNI/Host of the custom domain.
   dynamic "origin" {
     for_each = var.auth_origin_domain != null ? [1] : []
 
@@ -233,7 +191,6 @@ resource "aws_cloudfront_distribution" "site" {
     }
   }
 
-  # GraphQL API path: same-origin through the distribution, no caching.
   dynamic "ordered_cache_behavior" {
     for_each = var.api_origin_domain != null ? [1] : []
 
@@ -244,16 +201,11 @@ resource "aws_cloudfront_distribution" "site" {
       target_origin_id       = local.api_origin_id
       viewer_protocol_policy = "redirect-to-https"
 
-      # Managed-CachingDisabled (TTLs 0) + Managed-AllViewerExceptHostHeader
-      # (forwards Authorization/Content-Type/Accept and all cookies): same
-      # same-origin GraphQL semantics as the old forwarded_values block.
       cache_policy_id          = local.managed_cache_disabled_policy_id
       origin_request_policy_id = local.managed_all_viewer_except_host_policy_id
     }
   }
 
-  # Cognito auth paths (managed login + OAuth endpoints), ahead of the
-  # default behavior. Caching disabled; cookies must flow to Cognito.
   dynamic "ordered_cache_behavior" {
     for_each = var.auth_origin_domain != null ? local.auth_path_patterns : []
 
@@ -264,11 +216,6 @@ resource "aws_cloudfront_distribution" "site" {
       target_origin_id       = local.auth_origin_id
       viewer_protocol_policy = "redirect-to-https"
 
-      # Caching disabled; cookies must flow to Cognito (same managed pair as
-      # /graphql). #550 headers now come from the AWS-managed
-      # SecurityHeadersPolicy (#665): nosniff, Referrer-Policy, HSTS
-      # max-age=31536000, and XFO SAMEORIGIN. Cognito's own values win when
-      # it already sends one of these (managed policy, Override origin? = No).
       cache_policy_id            = local.managed_cache_disabled_policy_id
       origin_request_policy_id   = local.managed_all_viewer_except_host_policy_id
       response_headers_policy_id = local.managed_security_headers_policy_id
@@ -287,20 +234,11 @@ resource "aws_cloudfront_distribution" "site" {
     viewer_protocol_policy = "redirect-to-https"
     compress               = true
 
-    # #665: Managed-CachingOptimized only (no origin request policy). Its
-    # effective default TTL is the policy's 86400s when objects carry no
-    # Cache-Control (vs the old 3600s); deploy invalidations already
-    # force-fresh index.html, so behavior is unchanged in practice.
     cache_policy_id = local.managed_cache_optimized_policy_id
 
-    # #166/#665: the AWS-managed SecurityHeadersPolicy replaces the custom
-    # policy (a Business-tier feature): nosniff, Referrer-Policy, HSTS
-    # max-age=31536000, XFO SAMEORIGIN. The application CSP survives only
-    # as the <meta> tag in frontend/index.html - a documented #665 trade-off.
     response_headers_policy_id = local.managed_security_headers_policy_id
   }
 
-  # SPA routing - return index.html for 404s
   custom_error_response {
     error_code         = 404
     response_code      = 200
@@ -328,15 +266,12 @@ resource "aws_cloudfront_distribution" "site" {
   lifecycle {
     prevent_destroy = true
     precondition {
-      # When a validation resource is supplied, ensure it has completed before
-      # creating the distribution. Dev builds omit validation entirely.
       condition     = var.certificate_validation == null ? true : try(length(var.certificate_validation.validation_record_fqdns) > 0, false)
       error_message = "Certificate validation must complete before creating CloudFront distribution"
     }
   }
 }
 
-# Outputs
 output "distribution_id" {
   description = "ID of the CloudFront distribution"
   value       = aws_cloudfront_distribution.site.id

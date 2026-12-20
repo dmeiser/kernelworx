@@ -1,6 +1,3 @@
-/**
- * Tests for reportExport utility functions
- */
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import * as XLSX from 'xlsx';
 
@@ -80,7 +77,6 @@ const mockOrder2 = {
 
 describe('reportExport utilities', () => {
   beforeEach(() => {
-    // Setup: Mock URL.createObjectURL and file download
     vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:mock-url');
   });
 
@@ -182,24 +178,21 @@ describe('reportExport utilities', () => {
 
   describe('data transformation', () => {
     it('should properly handle mixed product availability across orders', () => {
-      // mockOrder has 2 products, mockOrder2 has 1 product
-      // Should not throw and should handle missing products gracefully
       expect(() => downloadAsXLSX([mockOrder, mockOrder2], 'campaign-789')).not.toThrow();
     });
 
     it('should format phone numbers correctly', () => {
-      // Phone number with 10 digits should be formatted as (XXX) XXX-XXXX
       const orderWithPhone = { ...mockOrder, customerPhone: '5550100123' };
       expect(() => downloadAsCSV([orderWithPhone], 'campaign-123')).not.toThrow();
     });
 
     it('should handle phone numbers with different formats', () => {
       const formats = [
-        '555010', // 6 digits
-        '5550100123', // 10 digits no formatting
-        '(555) 010-0123', // Already formatted
-        '555.010.0123', // Dot-formatted
-        '+1 555 010 0123', // International format
+        '555010',
+        '5550100123',
+        '(555) 010-0123',
+        '555.010.0123',
+        '+1 555 010 0123',
       ];
 
       for (const phone of formats) {
@@ -223,7 +216,6 @@ describe('reportExport utilities', () => {
           },
         ],
       };
-      // Products: Almond, Caramel, Zesty (alphabetical order)
       expect(() => downloadAsXLSX([orderWithUnsortedProducts], 'campaign-sort')).not.toThrow();
     });
 
@@ -277,7 +269,6 @@ describe('reportExport utilities', () => {
     });
 
     it('should handle special characters in campaign ID', () => {
-      // URL-encoded campaign IDs should be handled gracefully
       expect(() => downloadAsCSV([mockOrder], 'campaign-abc-123-xyz')).not.toThrow();
     });
   });
@@ -303,7 +294,7 @@ describe('reportExport utilities', () => {
       const formulaOrder = {
         ...mockOrder,
         customerName: "=cmd|'/C calc'!A0",
-        customerPhone: '+123', // short enough that formatPhone leaves the leading +
+        customerPhone: '+123',
         customerAddress: { street: '@SUM(A:A)' },
       };
       const blobSpy = vi.spyOn(global, 'Blob').mockImplementation(MockBlob as unknown as typeof Blob);
@@ -344,21 +335,18 @@ describe('reportExport utilities', () => {
       const csvContent = (blobSpy.mock.results[0].value as { content: string }).content;
       const lines = csvContent.split('\n');
 
-      // Header: Name, Phone, Address, Almond? no — products from both orders sorted
       const header = lines[0];
       expect(header).toContain('"Name","Phone","Address","Butter Corn","Caramel Corn","Total"');
 
-      // First order row should include both products
       const firstRow = lines[1];
       expect(firstRow).toContain('"John Doe"');
-      expect(firstRow).toMatch(/"5"/); // Caramel Corn quantity
-      expect(firstRow).toMatch(/"3"/); // Butter Corn quantity
+      expect(firstRow).toMatch(/"5"/);
+      expect(firstRow).toMatch(/"3"/);
 
-      // Second order row should have empty cell for the product it did not include
       const secondRow = lines[2];
       expect(secondRow).toContain('"Jane Smith"');
-      expect(secondRow).toMatch(/"2"/); // Caramel Corn quantity
-      expect(secondRow).toMatch(/""/); // Butter Corn absent
+      expect(secondRow).toMatch(/"2"/);
+      expect(secondRow).toMatch(/""/);
 
       blobSpy.mockRestore();
     });

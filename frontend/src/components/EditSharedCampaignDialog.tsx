@@ -1,10 +1,3 @@
-/**
- * EditSharedCampaignDialog - Dialog for editing an existing shared campaign
- *
- * Only allows editing: description, creatorMessage, isActive
- * Cannot modify: catalogId, campaignName, campaignYear, unit info (locked after creation)
- */
-
 import React, { useState, useEffect } from 'react';
 import {
   Dialog,

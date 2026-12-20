@@ -21,8 +21,6 @@ describe('query_campaign_fn request', () => {
         });
     });
 
-    // #717: the GSI key is the DB form, so an unprefixed campaignId made getCampaign
-    // report a campaign that exists as not found.
     it('normalizes an unprefixed campaignId to the DB form', () => {
         const result = request({ args: { campaignId: 'c1' } });
 

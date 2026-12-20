@@ -14,8 +14,6 @@ describe('get_owner_payment_methods_fn request', () => {
     });
 
     it('does not re-prefix the stash key, so a raw sub stays raw', () => {
-        // The ownerAccountId comes off the profile item and already carries the
-        // ACCOUNT# key prefix; normalizing again would double it.
         const ctx = { stash: { ownerAccountId: 'ACCOUNT#ACCOUNT#owner-9' } };
 
         assert.deepStrictEqual(request(ctx).key, { accountId: 'ACCOUNT#ACCOUNT#owner-9' });

@@ -1,24 +1,3 @@
-"""Contract: user-facing catalog mutations persist ``isPublic`` as a DynamoDB BOOL.
-
-Issue #428: ``create_catalog_request.vtl`` and the updateCatalog write
-(``update_catalog_fn.js``) previously coerced ``isPublic`` to the strings ``"true"`` / ``"false"`` and
-persisted it as a DynamoDB String. The GraphQL schema declares
-``isPublic: Boolean!`` and the admin Python handlers
-(``src/handlers/admin_operations.py``) write a native BOOL, so user-created
-catalogs diverged from admin-created ones (String vs. BOOL in one table) and
-boolean filters broke.
-
-These tests render the actual VTL templates with a minimal Velocity engine
-and assert on the emitted DynamoDB operation documents: the PutItem /
-UpdateItem ``attributeValues`` must carry ``isPublic`` as a DynamoDB BOOL and
-``isPublicStr`` as the separate String keying the ``isPublic-createdAt-index``
-GSI. The read-side tests render ``get_catalog_response.vtl`` and assert the
-#509 authorization rule: the catalog item serializes for GraphQL only when
-it is public, admin-managed, or owned by the caller (identity is supplied
-in every read context; a private catalog read by any other authenticated
-user serializes as null).
-"""
-
 from __future__ import annotations
 
 import json
@@ -35,12 +14,10 @@ JS_LOADER = TEMPLATES.parent / "js-resolvers" / "register-loader.mjs"
 GET_CATALOG_RESPONSE_VTL = TEMPLATES / "get_catalog_response.vtl"
 
 _IDENT = re.compile(r"[A-Za-z_]\w*")
-_FIRST = object()  # sentinel: the branch condition of the opening #if
+_FIRST = object()
 
 
 class VtlAppError(Exception):
-    """Mirrors ``$util.error(message, type)`` aborting template evaluation."""
-
     def __init__(self, message: str, error_type: str) -> None:
         super().__init__(f"{error_type}: {message}")
         self.message = message
@@ -48,7 +25,6 @@ class VtlAppError(Exception):
 
 
 def _to_dynamodb_json(value: Any) -> Any:
-    """Mirror ``$util.dynamodb.toDynamoDBJson`` for the value types used here."""
     if value is None:
         return {"NULL": True}
     if isinstance(value, bool):
@@ -83,7 +59,7 @@ class _Util:
         return "00000000-0000-4000-8000-000000000000"
 
     def toJson(self, value: Any) -> Any:
-        return value  # identity; emission json.dumps non-strings
+        return value
 
     def qr(self, _value: Any) -> str:
         return ""
@@ -112,7 +88,6 @@ class _Util:
 
 
 def _split_top_level(text: str, sep: str) -> List[str]:
-    """Split on ``sep`` occurrences outside quotes and nested brackets/parens."""
     parts: List[str] = []
     depth = 0
     start = 0
@@ -181,7 +156,6 @@ def _call_method(node: Any, member: str, args: List[Any]) -> Any:
 
 
 def _parse_call_args(text: str, pos: int, ctx: Dict[str, Any]) -> Tuple[List[Any], int]:
-    """Parse a balanced ``(...)`` argument list starting at text[pos] == '('."""
     depth = 0
     in_string = False
     start: Optional[int] = None
@@ -213,7 +187,6 @@ def _parse_call_args(text: str, pos: int, ctx: Dict[str, Any]) -> Tuple[List[Any
 
 
 def _eval_ref(text: str, pos: int, ctx: Dict[str, Any]) -> Tuple[Any, int]:
-    """Evaluate a ``$ref[.member[(args)]]`` chain starting at text[pos] == '$'."""
     match = _IDENT.match(text, pos + 1)
     assert match, f"malformed reference in {text[pos:]!r}"
     node = ctx.get(match.group(0))
@@ -238,7 +211,6 @@ def _eval_ref(text: str, pos: int, ctx: Dict[str, Any]) -> Tuple[Any, int]:
 
 
 def _interpolate(text: str, ctx: Dict[str, Any]) -> str:
-    """Velocity string-literal interpolation of ``$ref`` sequences."""
     out: List[str] = []
     i = 0
     while i < len(text):
@@ -317,11 +289,9 @@ def _eval_atom(atom: str, ctx: Dict[str, Any]) -> bool:
 
 
 def _eval_condition(condition: str, ctx: Dict[str, Any]) -> bool:
-    # First handle top-level ||
     or_parts = _split_top_level(condition, "|")
     if len(or_parts) > 1:
         return any(_eval_condition(part, ctx) for part in or_parts)
-    # Then handle top-level &&
     and_parts = _split_top_level(condition, "&")
     if len(and_parts) > 1:
         return all(_eval_condition(part, ctx) for part in and_parts)
@@ -336,7 +306,6 @@ def _strip_parens(text: str) -> str:
 
 
 def _collect_block(lines: List[str], i: int) -> Tuple[List[str], int]:
-    """Collect a #foreach body until its matching #end."""
     depth = 0
     body: List[str] = []
     while i < len(lines):
@@ -357,7 +326,6 @@ def _collect_block(lines: List[str], i: int) -> Tuple[List[str], int]:
 
 
 def _collect_if(lines: List[str], i: int) -> Tuple[List[Tuple[Any, List[str]]], int]:
-    """Collect #if branches: [(condition_or_FIRST, body), ...]; None marks #else."""
     depth = 0
     branches: List[Tuple[Any, List[str]]] = []
     condition: Any = _FIRST
@@ -468,7 +436,6 @@ def _render_text(line: str, ctx: Dict[str, Any]) -> str:
 
 
 def render_vtl(source: str, context: Dict[str, Any]) -> str:
-    """Render a VTL template, returning the emitted text (a JSON document)."""
     ctx = dict(context)
     ctx["util"] = _Util()
     return "\n".join(_render_lines(source.splitlines(), ctx))
@@ -508,8 +475,6 @@ def _update_context(is_public: bool) -> Dict[str, Any]:
 
 
 class TestCreateCatalogRequestVtl:
-    """The emitted PutItem document must persist isPublic as a DynamoDB BOOL."""
-
     def test_emitted_put_item_for_public_catalog(self):
         document = _render_json(CREATE_VTL, _create_context(is_public=True))
         assert document["operation"] == "PutItem"
@@ -524,8 +489,6 @@ class TestCreateCatalogRequestVtl:
         assert values["isPublicStr"] == {"S": "false"}
 
     def test_ispublic_follows_native_boolean_not_string(self):
-        # Regression: rendering with a native False must not produce the
-        # truthy String "false" in the BOOL attribute.
         document = _render_json(CREATE_VTL, _create_context(is_public=False))
         values = document["attributeValues"]
         assert values["isPublic"] != {"S": "false"}
@@ -543,7 +506,6 @@ class TestCreateCatalogRequestVtl:
 
 
 def _render_update_catalog(context: Dict[str, Any]) -> Dict[str, Any]:
-    """Render ``update_catalog_fn.request`` with the AppSync JS loader."""
     script = (
         f"import * as fn from {json.dumps(UPDATE_CATALOG_JS.as_uri())};\n"
         f"const ctx = {json.dumps(context['ctx'])};\n"
@@ -560,8 +522,6 @@ def _render_update_catalog(context: Dict[str, Any]) -> Dict[str, Any]:
 
 
 class TestUpdateCatalogRequestVtl:
-    """The emitted UpdateItem document must set isPublic from the native boolean."""
-
     def test_emitted_update_item_for_public_catalog(self):
         document = _render_update_catalog(_update_context(is_public=True))
         assert document["operation"] == "UpdateItem"
@@ -583,12 +543,6 @@ class TestUpdateCatalogRequestVtl:
 
 
 class TestGetCatalogResponseVtl:
-    """The #509 response template enforces read authorization by ID.
-
-    A catalog serializes to the caller only when it is public,
-    ADMIN_MANAGED, or owned by the caller; otherwise the response is null.
-    """
-
     OWNER_SUB = "11111111-2222-3333-4444-555555555555"
     OTHER_SUB = "99999999-8888-7777-6666-555555555555"
 

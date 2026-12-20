@@ -1,30 +1,3 @@
-"""Leaf 2.8.2 — a stock-only adjustment moves stock, and nothing else, anywhere.
-
-§2.8.2 asks for an integration test of the stock-only mutations that proves they create **no
-Order, Show & Sell sale, payment, trade, fulfillment, obligation, or Scout-credit effect**. The
-per-leaf tests (§2.2) assert this locally — that the campaign's inventory partition holds only
-balance and movement rows, that ``orders`` is empty — which is true but narrow: it can only see
-what a fixture happened to create, and "empty" is also what an untouched table looks like.
-
-This module proves the claim twice over, in a way that fails for different reasons:
-
-1. **The write set.** Every DynamoDB call the handler makes is recorded at the botocore layer —
-   ``TransactWriteItems`` unpacked, so a write that hides inside a transaction is recorded as the
-   writes it really is — and the only table any *write* may name is the inventory table. Reads may
-   go wider: authorization reads the campaign, the catalog and the grant. The unit environment
-   provisions no Show & Sell, sale, credit or We Owe table at all, so a mutation that booked money
-   would fail loudly here as well as being caught by the recorder.
-2. **The neighbours.** A world that already holds an Order, a fulfillment history row, the Scout
-   Campaign's ``totalOrders``/``totalRevenue`` counters, the admin's saved payment methods, and the
-   roster/grant rows is snapshotted whole and must come back byte-identical. A mutation that
-   quietly added a row, or nudged a counter, changes the snapshot — which is the difference between
-   asserting a table is empty and asserting it was not touched.
-
-The audit trail is checked too: the movement rows a stock-only write appends carry only the three
-stock-only movement types, move only stock deltas, and name no sale, Order, fulfillment, We Owe,
-finalization, event or Scout, because such a link is exactly what ties stock to money (§5.8).
-"""
-
 from __future__ import annotations
 
 import json
@@ -67,12 +40,8 @@ ACTOR = "Avery"
 MORNING = "2026-11-07T08:00:00+00:00"
 AFTERNOON = "2026-11-07T13:00:00+00:00"
 
-#: The only movement types §2.2 may append. Anything else on a stock-only trail is an effect
-#: booked somewhere the card says this surface must not reach.
 STOCK_ONLY_MOVEMENTS = {inv.RECEIPT, inv.STOCK_ADJUSTMENT, inv.COUNCIL_ON_ORDER_ADJUST}
 
-#: Attributes that tie an inventory movement to money, an Order, or another agent (§5.8). A
-#: receipt, adjustment and on-order change have no source to name: they are the Kernel's own shelf.
 SOURCE_LINKS = (
     inv.SALE_ID_ATTRIBUTE,
     inv.ORDER_ID_ATTRIBUTE,
@@ -83,18 +52,10 @@ SOURCE_LINKS = (
     inv.PROFILE_ID_ATTRIBUTE,
 )
 
-#: The DynamoDB actions that change a row. A read may reach any table authorization needs; a write may not.
 WRITE_ACTIONS = {"PutItem", "UpdateItem", "DeleteItem", "BatchWriteItem", "TransactWriteItems"}
 
 
 class DynamoWriteRecorder:
-    """Every DynamoDB call the handler makes, with the table each one names.
-
-    Hooks ``BaseClient._make_api_call`` so resource-style and client-style calls are both captured,
-    and unpacks ``TransactWriteItems`` so a write that hides inside a transaction is recorded as the
-    writes it actually is. Seeding done before ``attach()`` is not recorded.
-    """
-
     def __init__(self, monkeypatch: pytest.MonkeyPatch) -> None:
         self.writes: List[Tuple[str, str]] = []
         self.reads: List[Tuple[str, str]] = []
@@ -112,7 +73,6 @@ class DynamoWriteRecorder:
         self._monkeypatch.setattr(botocore.client.BaseClient, "_make_api_call", recording_call)
 
     def reset(self) -> None:
-        """Forget everything recorded so far, so the next call's write set stands alone."""
         self.writes.clear()
         self.reads.clear()
 
@@ -141,7 +101,6 @@ class DynamoWriteRecorder:
 
 @pytest.fixture
 def dynamodb_calls(stock: Dict[str, Any], monkeypatch: pytest.MonkeyPatch) -> DynamoWriteRecorder:
-    """Attach the recorder after ``stock`` seeds the shelf, so only the mutation's calls are captured."""
     recorder = DynamoWriteRecorder(monkeypatch)
     recorder.attach()
     return recorder
@@ -149,18 +108,7 @@ def dynamodb_calls(stock: Dict[str, Any], monkeypatch: pytest.MonkeyPatch) -> Dy
 
 @pytest.fixture
 def stock(inventory_table: Any, world: Dict[str, Any]) -> Dict[str, Any]:
-    """A shelf of ten Kernels, put there before the recorder attaches.
-
-    Seeding through a fixture rather than the test body is what makes the write-set assertions mean
-    something: the row they are measured against exists before the first recorded call, so every
-    entry in ``dynamodb_calls.writes`` is the mutation's own work.
-    """
     return _seed_balance(inventory_table, physical=10)
-
-
-# ---------------------------------------------------------------------------
-# The world, its neighbours, and the snapshots that prove they did not move.
-# ---------------------------------------------------------------------------
 
 
 def _call(field: str, mutation: Dict[str, Any], *, caller: Optional[str] = ACTOR) -> Any:
@@ -254,7 +202,6 @@ def world(
     orders_table: Any,
     order_fulfillments_table: Any,
 ) -> Dict[str, Any]:
-    """The Stage 1 personas, plus the stock and the sale history the mutations must not disturb."""
     seeded = seed_show_sell_fixtures(
         units_table,
         unit_campaigns_table=unit_campaigns_table,
@@ -268,12 +215,6 @@ def world(
 
 
 def _arrange_neighbours(orders_table: Any, order_fulfillments_table: Any) -> None:
-    """A sale, its fulfillment history, and the admin's saved payment methods.
-
-    These are the surfaces §2.8.2 names — Order, sale, payment, trade, fulfillment, obligation,
-    Scout credit — populated rather than absent, so a stock write that reached one of them is
-    caught by a row that changed rather than by a table that was empty either way.
-    """
     order = sold_order_item(
         SCOUT,
         suffix="neighbour-1",
@@ -321,7 +262,6 @@ def _arrange_neighbours(orders_table: Any, order_fulfillments_table: Any) -> Non
 
 
 def _rows(table: Any) -> List[Dict[str, Any]]:
-    """Every row of one table, following ``LastEvaluatedKey`` to the end."""
     items: List[Dict[str, Any]] = []
     token: Optional[Dict[str, Any]] = None
     while True:
@@ -336,12 +276,10 @@ def _rows(table: Any) -> List[Dict[str, Any]]:
 
 
 def _fingerprint(table: Any) -> List[str]:
-    """One table, whole, as stable sorted text."""
     return sorted(json.dumps(row, sort_keys=True, default=str) for row in _rows(table))
 
 
 def _neighbour_snapshot() -> Dict[str, List[str]]:
-    """Every table a stock-only mutation has no business touching, whole."""
     return {
         "accounts": _fingerprint(tables.accounts),
         "campaigns": _fingerprint(tables.campaigns),
@@ -356,7 +294,6 @@ def _neighbour_snapshot() -> Dict[str, List[str]]:
 
 
 def _stage_state(inventory_table: Any, orders_table: Any, order_fulfillments_table: Any) -> List[str]:
-    """Every Stage 2 row, including the idempotency markers, as one sorted list."""
     rows: List[str] = []
     for table in (inventory_table, orders_table, order_fulfillments_table):
         rows.extend(_fingerprint(table))
@@ -377,11 +314,6 @@ def _order_row(orders_table: Any) -> Dict[str, Any]:
     return rows[0]
 
 
-# ---------------------------------------------------------------------------
-# The write set: stock-only means the inventory table, and only the inventory table.
-# ---------------------------------------------------------------------------
-
-
 @pytest.mark.parametrize(
     "run",
     [
@@ -398,12 +330,6 @@ def test_a_stock_only_mutation_writes_only_the_inventory_table(
     dynamodb_calls: DynamoWriteRecorder,
     run: Callable[[], Any],
 ) -> None:
-    """§2.8.2: the write set of each stock-only mutation is the inventory table, nothing else.
-
-    The trade and the gift are the smoke plan's own reasons (SS-SM-03 steps 5 and 6) because a
-    reason that says money settled outside the application is exactly the case a stray payment or
-    credit write would corrupt.
-    """
     before = _neighbour_snapshot()
 
     _ok(run())
@@ -421,12 +347,6 @@ def test_an_idempotent_retry_adds_no_second_row(
     order_fulfillments_table: Any,
     dynamodb_calls: DynamoWriteRecorder,
 ) -> None:
-    """The replay of a stock-only request writes nothing at all, in any table.
-
-    A retry that booked its effect twice would show up as a second movement, a second marker, or a
-    second row on a money table. It does not: the replay answers from the committed marker, so the
-    state is byte-identical and the write set is empty.
-    """
     _ok(_receipt(3, key="retry-receipt", occurred_at=MORNING))
     _ok(_adjust(-2, "Recount at the scout shed", key="retry-adjust", occurred_at=MORNING))
     _ok(_council(2, key="retry-council", occurred_at=MORNING))
@@ -443,11 +363,6 @@ def test_an_idempotent_retry_adds_no_second_row(
     assert dynamodb_calls.writes == [], f"a replay wrote: {dynamodb_calls.writes!r}"
     assert _stage_state(inventory_table, orders_table, order_fulfillments_table) == after_first
     assert len(_markers(inventory_table)) == 3, "the replay left a second idempotency marker behind"
-
-
-# ---------------------------------------------------------------------------
-# The attempts §2.8.2 calls "other tests": actions that would change those records, rejected.
-# ---------------------------------------------------------------------------
 
 
 @pytest.mark.parametrize(
@@ -480,11 +395,6 @@ def test_a_rejected_attempt_to_touch_money_or_stock_changes_nothing(
     run: Callable[[], Any],
     code: str,
 ) -> None:
-    """A request that would move money, or stock it does not own, is refused and writes nothing.
-
-    The last case is the one that reaches nearest to money: an issue of more Kernels than the shelf
-    holds would create custody a sale could later bill, so it is refused before any row is staged.
-    """
     before = _stage_state(inventory_table, orders_table, order_fulfillments_table)
     neighbours = _neighbour_snapshot()
 
@@ -499,7 +409,6 @@ def test_a_rejected_attempt_to_touch_money_or_stock_changes_nothing(
 def test_an_existing_sale_stays_unfulfilled_after_stock_only_writes(
     world: Dict[str, Any], inventory_table: Any, orders_table: Any, order_fulfillments_table: Any
 ) -> None:
-    """Receipts, adjustments and on-order changes never book against an Order that exists."""
     _seed_balance(inventory_table, physical=10)
     order_before = _order_row(orders_table)
     assert int(order_before["fulfillmentVersion"]) == 0
@@ -513,15 +422,9 @@ def test_an_existing_sale_stays_unfulfilled_after_stock_only_writes(
     assert len(_rows(order_fulfillments_table)) == 1, "a stock-only write appended a fulfillment record"
 
 
-# ---------------------------------------------------------------------------
-# The audit trail: stock movement types, stock deltas, and no link to money or another agent.
-# ---------------------------------------------------------------------------
-
-
 def test_a_stock_only_trail_carries_no_sale_order_or_obligation_link(
     world: Dict[str, Any], inventory_table: Any
 ) -> None:
-    """The trail stays about stock: only stock movement types, and no source link at all."""
     _seed_balance(inventory_table, physical=10)
     _ok(_receipt(2, key="trail-receipt", occurred_at=MORNING))
     _ok(_adjust(2, "Trade with Troop 7150; money settled outside app", key="trail-trade", occurred_at=AFTERNOON))
@@ -557,12 +460,6 @@ def test_stock_only_movements_move_only_stock_quantities(
     run: Callable[[], Any],
     expected: Dict[str, int],
 ) -> None:
-    """No stock-only mutation moves a custody or event-allocation quantity.
-
-    ``withScoutDelta`` and ``assignedDelta`` are the two that would name custody or a Show & Sell
-    allocation the caller never asked for, so an exercised delta set that names either is a write
-    into a balance this surface does not own.
-    """
     _seed_balance(inventory_table, physical=10)
     _ok(run())
 
@@ -578,12 +475,6 @@ def test_stock_only_movements_move_only_stock_quantities(
 
 
 def test_a_stock_only_mutation_leaves_a_scouts_custody_untouched(world: Dict[str, Any], inventory_table: Any) -> None:
-    """A Scout who holds stock keeps holding exactly that stock through a stock-only write.
-
-    "No Scout credit effect" is easy to assert when no Scout exists, so the custody row is created
-    first and fingerprinted: the receipt, the adjustment, and the on-order change all run against a
-    Scout who is holding two of the same product.
-    """
     _seed_balance(inventory_table, physical=10)
     _ok(_issue(2, key="custody-issue"))
     custody_before = _typed(inventory_table, inv.CUSTODY_ENTITY_TYPE)
@@ -611,7 +502,6 @@ def test_a_stock_only_mutation_leaves_a_scouts_custody_untouched(world: Dict[str
 
 
 def test_the_stock_only_trail_is_the_plan_s_two_four_three(world: Dict[str, Any], inventory_table: Any) -> None:
-    """SS-SM-03 steps 4-6 in numbers: 2 received, a +2 trade, a -1 gift, and no money anywhere."""
     _seed_balance(inventory_table, physical=0)
     after_receipt = _ok(_receipt(2, key="plan-receipt", occurred_at=MORNING))
     after_trade = _ok(
@@ -627,11 +517,6 @@ def test_the_stock_only_trail_is_the_plan_s_two_four_three(world: Dict[str, Any]
     balance = _typed(inventory_table, inv.BALANCE_ENTITY_TYPE)[0]
     assert int(balance[inv.SOLD_IN_POSSESSION_QTY]) == 0
     assert inv.derived_inventory_quantities(balance, [], [])["totalUnitOwnedUndeliveredQty"] == 3
-
-
-# ---------------------------------------------------------------------------
-# Helpers
-# ---------------------------------------------------------------------------
 
 
 def _seed_balance(

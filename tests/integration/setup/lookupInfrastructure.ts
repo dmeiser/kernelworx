@@ -1,10 +1,3 @@
-/**
- * Runtime lookup of infrastructure outputs using AWS SDK.
- * 
- * This module provides dynamic resolution of AppSync endpoint and Cognito client ID
- * by querying AWS resources directly, eliminating the need to manually configure these
- * values in .env files.
- */
 
 import {
   AppSyncClient,
@@ -16,14 +9,6 @@ import {
   ListUserPoolClientsCommand,
 } from '@aws-sdk/client-cognito-identity-provider';
 
-/**
- * Extract environment name from E2E_BASE_URL.
- * 
- * Examples:
- *   "https://dev.kernelworx.app"  -> "dev"
- *   "https://prod.kernelworx.app" -> "prod"
- *   "http://localhost:5173"       -> "dev" (fallback)
- */
 function parseEnvironmentFromUrl(baseUrl: string): string {
   try {
     const url = new URL(baseUrl);
@@ -38,23 +23,14 @@ function parseEnvironmentFromUrl(baseUrl: string): string {
     }
 
     const parts = url.hostname.split('.');
-    // Multi-part hostname like "dev.kernelworx.app" -> first part is the env
     if (parts.length >= 3) {
       return parts[0];
     }
   } catch {
-    // Invalid URL, fallback
   }
   return 'dev';
 }
 
-/**
- * Convert AWS region to abbreviation.
- * 
- * Examples:
- *   "us-east-1" -> "ue1"
- *   "eu-west-2" -> "ew2"
- */
 function regionToAbbrev(region: string): string {
   return region
     .split('-')
@@ -63,21 +39,11 @@ function regionToAbbrev(region: string): string {
     .join('');
 }
 
-/**
- * Resolve AppSync API endpoint dynamically by querying AWS.
- * 
- * Resolution order:
- * 1. Explicit TEST_APPSYNC_ENDPOINT env var (if set)
- * 2. AWS AppSync API lookup by name convention: kernelworx-api-{region_abbrev}-{environment}
- * 3. null (caller should fail with helpful error)
- */
 export async function resolveAppSyncEndpoint(): Promise<string | null> {
-  // 1. Explicit override
   if (process.env.TEST_APPSYNC_ENDPOINT) {
     return process.env.TEST_APPSYNC_ENDPOINT;
   }
 
-  // 2. Dynamic AWS lookup
   const baseUrl = process.env.E2E_BASE_URL || 'https://dev.kernelworx.app';
   const environment = parseEnvironmentFromUrl(baseUrl);
   const region = process.env.TEST_REGION || 'us-east-1';
@@ -94,28 +60,17 @@ export async function resolveAppSyncEndpoint(): Promise<string | null> {
       return matchingApi.uris.GRAPHQL;
     }
   } catch (error) {
-    // AWS credentials not available or API not found
     console.error(`Could not query AWS AppSync APIs: ${error}`);
   }
 
   return null;
 }
 
-/**
- * Resolve Cognito User Pool Client ID dynamically by querying AWS.
- * 
- * Resolution order:
- * 1. Explicit TEST_USER_POOL_CLIENT_ID env var (if set)
- * 2. AWS Cognito User Pool lookup by name convention: kernelworx-users-{region_abbrev}-{environment}
- * 3. null (caller should fail with helpful error)
- */
 export async function resolveUserPoolClientId(): Promise<string | null> {
-  // 1. Explicit override
   if (process.env.TEST_USER_POOL_CLIENT_ID) {
     return process.env.TEST_USER_POOL_CLIENT_ID;
   }
 
-  // 2. Dynamic AWS lookup (requires user pool ID first)
   const userPoolId = await resolveUserPoolId();
   if (!userPoolId) {
     return null;
@@ -130,7 +85,6 @@ export async function resolveUserPoolClientId(): Promise<string | null> {
     });
     const response = await client.send(command);
 
-    // Get the first (and typically only) app client
     const appClient = response.UserPoolClients?.[0];
     if (appClient?.ClientId) {
       return appClient.ClientId;
@@ -142,21 +96,11 @@ export async function resolveUserPoolClientId(): Promise<string | null> {
   return null;
 }
 
-/**
- * Resolve Cognito User Pool ID dynamically by querying AWS.
- * 
- * Resolution order:
- * 1. Explicit TEST_USER_POOL_ID env var (if set)
- * 2. AWS Cognito User Pool lookup by name convention: kernelworx-users-{region_abbrev}-{environment}
- * 3. null (caller should fail with helpful error)
- */
 export async function resolveUserPoolId(): Promise<string | null> {
-  // 1. Explicit override
   if (process.env.TEST_USER_POOL_ID) {
     return process.env.TEST_USER_POOL_ID;
   }
 
-  // 2. Dynamic AWS lookup
   const baseUrl = process.env.E2E_BASE_URL || 'https://dev.kernelworx.app';
   const environment = parseEnvironmentFromUrl(baseUrl);
   const region = process.env.TEST_REGION || 'us-east-1';

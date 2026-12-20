@@ -1,12 +1,4 @@
 import '../setup.ts';
-/**
- * Integration tests for getMyAccount resolver
- * Tests retrieval of current authenticated user's account information
- * 
- * NOTE: Account records are created by the Cognito post-authentication Lambda trigger,
- * not by these tests. We clean them up in afterAll to ensure the table is empty,
- * but they will be recreated on the next test run when users authenticate.
- */
 
 import { describe, it, expect, beforeAll, afterAll } from 'vitest';
 import { ApolloClient, gql } from '@apollo/client';
@@ -29,7 +21,6 @@ describe('getMyAccount Resolver Integration Tests', () => {
   let contributorClient: ApolloClient;
   let readonlyClient: ApolloClient;
   
-  // Track account IDs for cleanup
   let ownerAccountId: string;
   let contributorAccountId: string;
   let readonlyAccountId: string;
@@ -49,10 +40,7 @@ describe('getMyAccount Resolver Integration Tests', () => {
   });
 
   afterAll(async () => {
-    // Clean up account records created by Cognito post-auth trigger
-    // These are recreated on next auth, but we delete them to leave table empty
     console.log('Cleaning up account records...');
-    // await deleteTestAccounts([ownerAccountId, contributorAccountId, readonlyAccountId]);
     console.log('Account cleanup complete.');
   }, 30000);
 

@@ -21,8 +21,6 @@ describe('lookup_campaign_for_orders_fn request', () => {
         });
     });
 
-    // #717: the GSI key is the DB form, so an unprefixed campaignId made
-    // listOrdersByCampaign return an empty page for a campaign that has orders.
     it('normalizes an unprefixed campaignId to the DB form', () => {
         const result = request({ args: { campaignId: 'c1' } });
 

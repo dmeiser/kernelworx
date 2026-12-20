@@ -1,22 +1,3 @@
-"""WORK-575 regression tests: the 80-operation monolith is split by domain.
-
-Before WORK-575, all 80 Unit-tenant GraphQL operations lived in one 12,957-line
-``src/handlers/unit_operations.py`` behind one ``UnitOperationsDS`` and one
-execution role. These tests fail against that tree (the four new handler modules
-do not exist, and ``unit_operations`` still defines the moved resolvers) and
-pass once every operation runs through its owning domain handler under its own
-scoped IAM role:
-
-1. the 80 fields partition across the five domain routers without overlap, and
-   the Unit module no longer owns the moved domain resolvers;
-2. each Lambda handler refuses a field owned by another domain with
-   ``INTERNAL_ERROR`` before touching DynamoDB — a real boundary, not a facade;
-3. every AppSync resolver is bound to the data source of the handler that owns
-   its field;
-4. Show & Sell writes and participant-safe reads stay inside their own scoped
-   DynamoDB policies, with participant-data strictly read-only.
-"""
-
 from __future__ import annotations
 
 from typing import Any, Dict
@@ -64,11 +45,9 @@ from tests.unit.test_unit_tenant_role_scope import (
 
 @pytest.fixture
 def dynamodb_calls(monkeypatch: pytest.MonkeyPatch) -> DynamoDbCallRecorder:
-    """A DynamoDB call recorder bound to the domain under test."""
     return DynamoDbCallRecorder(monkeypatch)
 
 
-# Moved resolvers must no longer live on the Unit handler module.
 MOVED_RESOLVERS = (
     "_create_campaign",
     "_join_unit_campaign",
@@ -83,7 +62,6 @@ MOVED_RESOLVERS = (
     "_my_scout_commitments",
 )
 
-# One foreign field each domain Lambda must refuse without touching DynamoDB.
 FOREIGN_FIELD_BY_HANDLER = {
     handle_unit_operation: CREATE_SHOW_AND_SELL_FIELD,
     handle_unit_campaign_operation: RECORD_RECEIPT_FIELD,
@@ -131,7 +109,6 @@ def test_moved_resolvers_no_longer_live_in_unit_operations() -> None:
 def test_domain_handler_refuses_foreign_field_without_storage_access(
     handler: Any, foreign_field: str, dynamodb_calls: DynamoDbCallRecorder
 ) -> None:
-    """A Lambda that receives another domain's field refuses before any DynamoDB call."""
     dynamodb_calls.attach()
     answer = handler(unit_operation_event(foreign_field, "Avery", arguments={}), None)
     assert_is_error(answer, ErrorCode.INTERNAL_ERROR)
@@ -139,7 +116,6 @@ def test_domain_handler_refuses_foreign_field_without_storage_access(
 
 
 def test_every_appsync_field_binds_to_its_owning_domain_datasource() -> None:
-    """The deployed data source for each field is the handler whose router owns it."""
     owner_by_field = {
         **{field: "unit_operations" for field in _RESOLVERS},
         **{field: "unit_campaign_operations" for field in _UNIT_CAMPAIGN_RESOLVERS},
@@ -167,7 +143,6 @@ def test_every_appsync_field_binds_to_its_owning_domain_datasource() -> None:
 
 @pytest.mark.parametrize("key", ["units", "unit_campaigns", "inventory", "show_and_sells"])
 def test_participant_data_role_is_strictly_read_only(key: str) -> None:
-    """No statement in the participant-data policy grants a write or transaction API."""
     grants = role_grants("lambda_participant_data_dynamodb")
     for table, actions in grants.items():
         assert not actions & {
@@ -191,7 +166,6 @@ def test_show_and_sell_mutations_and_reads_stay_inside_their_domain_role(
     show_and_sells_table: Any,
     dynamodb_calls: DynamoDbCallRecorder,
 ) -> None:
-    """Drive an event create, stock assignment, and reads through ``show-and-sell-operations``."""
     from datetime import datetime, timedelta, timezone
 
     seed_show_sell_fixtures(
@@ -272,7 +246,6 @@ def test_participant_data_reads_stay_inside_the_read_only_role(
     catalogs_table: Any,
     dynamodb_calls: DynamoDbCallRecorder,
 ) -> None:
-    """Participant-safe reads issue no writes and stay inside the read-only policy."""
     seed_show_sell_fixtures(
         units_table,
         profiles_table=profiles_table,
@@ -309,7 +282,6 @@ def test_participant_data_reads_stay_inside_the_read_only_role(
 def test_domain_entry_points_keep_the_monolith_fallback_error_message(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Unexpected failures keep the monolith's client-facing message across the split."""
     cases = [
         (unit_operations_module, "_RESOLVERS", MY_UNITS_FIELD, handle_unit_operation),
         (

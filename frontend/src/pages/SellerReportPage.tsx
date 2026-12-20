@@ -1,27 +1,3 @@
-/**
- * The Unit seller report (checklist §7.4.2, RPT-02, SPLIT-07, SPLIT-08).
- *
- * One row per roster identity — Unit Campaign, Scout Campaign, Scout — with that
- * identity's money kept apart by what it is: individual Order sales, approved Show &
- * Sell credit, suspended credit (its event was reopened), superseded credit (a
- * re-finalization replaced it), and the pending share a finalization preview computes
- * and nothing has approved. SPLIT-08's total is individual sales plus **approved**
- * credit only; the other columns exist so a Scout's total can be audited without
- * opening four screens.
- *
- * Every row is grouped by the scope it originated in. A sale is attributed to the Unit
- * Campaign captured on the Order at sale time, so a Scout selling for another Unit
- * under a shared Scout Campaign does not appear here at all — and a line that names
- * no origin, or another campaign's, ends the report instead of being guessed at. That
- * is the one error a seller report cannot survive: inflating a Scout with someone
- * else's sale.
- *
- * The roster state is printed as the roster holds it now. A rejoin reactivates the same
- * membership record, so a Scout who left and came back is one seller with both
- * intervals' sales, not two; the report does not claim to know which roster state a
- * past sale was taken under, because nothing retains that.
- */
-
 import React, { useCallback, useMemo } from 'react';
 import { useApolloClient } from '@apollo/client/react';
 import { Typography } from '@mui/material';
@@ -55,16 +31,13 @@ import type {
   GqlUnitCampaignMembership,
 } from '../types/graphql-generated';
 
-/** One membership's own record identity, so a roster read across a write is refused. */
 const rosterSource: VersionSource<GqlUnitCampaignMembership> = {
   sourceId: (row) => `roster:${row.unitCampaignId}:${row.campaignId}:${row.profileId}`,
   version: (row) => row.version,
 };
 
-/** The three connections this report walks, in the order its follow-up reads need. */
 function sellerReads(unitCampaignId: string): ReportRead[] {
   return [
-    // The roster first: its Scout Campaigns are the addresses the pending read takes.
     reportRead<GqlUnitCampaignMembership>({
       label: 'Roster',
       query: LIST_UNIT_CAMPAIGN_ROSTER,
@@ -146,19 +119,10 @@ function pendingFact(row: GqlParticipantPendingAllocation): SellerPendingFact {
   };
 }
 
-/** The Scout Campaigns this campaign's roster names, in a stable order. */
 function campaignIdsOf(roster: readonly RosterFact[]): string[] {
   return [...new Set(roster.map((row) => row.campaignId))].sort();
 }
 
-/**
- * The pending shares, one read per Scout Campaign the roster names.
- *
- * `scoutCampaignPendingAllocations` is addressed by Scout Campaign — the pending
- * picture is computed per event and per Scout Campaign, not stored per Unit Campaign
- * — so a report over a whole campaign reads one per campaign. Each is walked to its
- * end like any other connection, and the walk's signal stops the fan-out mid-list.
- */
 async function pendingFacts(
   client: ReturnType<typeof useApolloClient>,
   unitCampaignId: string,
@@ -195,7 +159,6 @@ export const SellerReportPage: React.FC = () => {
   );
 };
 
-/** The report itself, once the campaign behind it is known to be the caller's. */
 const SellerReportBody: React.FC<{ unitId: string; unitCampaignId: string; campaignName: string }> = ({
   unitId,
   unitCampaignId,
@@ -251,7 +214,6 @@ const SellerReportBody: React.FC<{ unitId: string; unitCampaignId: string; campa
   );
 };
 
-/** The report's tables: the seller rows, then the Order lines they are made of. */
 function screenSections(report: SellerReportResult): readonly ReportScreenSection[] {
   return [
     { testId: 'sellers', caption: 'Sellers by Scout Campaign and Scout', table: report.sellers },
@@ -259,14 +221,6 @@ function screenSections(report: SellerReportResult): readonly ReportScreenSectio
   ];
 }
 
-/**
- * How many rows the identity check folded, and how many it could not judge.
- *
- * A page answered twice is not the same as a Scout selling twice: the report dedupes
- * by each row's own stable identity, and a line written before stable line ids carries
- * no identity to fold by — so it is counted, never merged. Saying which happened is
- * what lets a reader reconcile this report against a raw export.
- */
 const DeduplicationNote: React.FC<{ deduplication: DeduplicationReport }> = ({ deduplication }) => (
   <Typography variant="body2" color="text.secondary" data-testid="report-deduplication">
     {`Folded ${String(deduplication.duplicateOrderLines)} repeated Order line(s), ${String(deduplication.duplicateCreditRows)} repeated credit row(s), and ${String(

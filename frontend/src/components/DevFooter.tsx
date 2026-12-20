@@ -1,8 +1,3 @@
-/**
- * DevFooter - Shows version info in development environments
- * Displayed at the bottom of every page for easy debugging
- */
-
 import React from 'react';
 import { Box, Typography, Tooltip } from '@mui/material';
 import { getVersionString, getDetailedBuildInfo, isDevelopment, getShortBuildTime } from '../lib/buildInfo';

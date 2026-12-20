@@ -1,16 +1,3 @@
-"""Unit tests for the best-effort order-confirmation mailer (KW-PUBLIC-ORDERS-SES-1).
-
-Covers the spec §10.2 ``test_public_order_emails`` contract: buyer email first,
-with the seller half (owner-account ``GetItem`` included) isolated behind its own
-error boundary; seller email always attempted to the owner account's ``email``;
-buyer email only when provided and carrying the tokenized receipt link
-absolutized from ``SITE_URL``; the three honest ``confirmationEmailSent`` states;
-SES rejection swallowed; the ephemeral shape (no SES env vars) branches BEFORE
-any SES client construction; the SES client carries explicit short timeouts; the
-handler pre-escapes nothing (SES Handlebars auto-escapes raw); and no log record
-ever contains the receipt token, the buyer email, or the phone.
-"""
-
 import json
 import logging
 from typing import Any, Dict, List, Optional
@@ -65,7 +52,6 @@ def make_event(**overrides: Any) -> Dict[str, Any]:
 
 @pytest.fixture
 def ses_env(monkeypatch: pytest.MonkeyPatch) -> None:
-    """The configured-SES shape: all four env vars set."""
     monkeypatch.setenv("SES_ORDER_FROM_ADDRESS", "orders@dev.kernelworx.app")
     monkeypatch.setenv("SES_ORDER_TEMPLATE", "order-confirm-dev")
     monkeypatch.setenv("SES_ORDER_SELLER_TEMPLATE", "order-confirm-seller-dev")
@@ -73,8 +59,6 @@ def ses_env(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 class FakeSes:
-    """Records send_templated_email calls; optionally fails every send."""
-
     def __init__(self, fail: bool = False) -> None:
         self.calls: List[Dict[str, Any]] = []
         self._fail = fail
@@ -88,11 +72,6 @@ class FakeSes:
 
 @pytest.fixture
 def fake_ses(monkeypatch: pytest.MonkeyPatch) -> FakeSes:
-    """Route boto3.client('ses') to the fake so the real ``_ses_client`` body runs.
-
-    Any other service falls through to the real boto3 client (nothing else is
-    constructed after the env contract passes).
-    """
     fake = FakeSes()
     real_client = boto3.client
 
@@ -106,12 +85,10 @@ def fake_ses(monkeypatch: pytest.MonkeyPatch) -> FakeSes:
 
 
 def _seller_call(fake: FakeSes) -> Dict[str, Any]:
-    """The seller send, located by template rather than by call order."""
     return next(call for call in fake.calls if call["Template"] == "order-confirm-seller-dev")
 
 
 def _buyer_call(fake: FakeSes) -> Dict[str, Any]:
-    """The buyer send, located by template rather than by call order."""
     return next(call for call in fake.calls if call["Template"] == "order-confirm-dev")
 
 
@@ -126,8 +103,6 @@ def _seed_account(dynamodb_table: Any, email: Optional[str]) -> Any:
 
 
 class TestUnconfigured:
-    """The ephemeral shape: no SES env vars -> no client, honest not-configured."""
-
     def test_no_env_vars_constructs_no_client_and_reports_unconfigured(
         self, monkeypatch: pytest.MonkeyPatch, dynamodb_table: Any, caplog: pytest.LogCaptureFixture
     ) -> None:
@@ -164,8 +139,6 @@ class TestUnconfigured:
 
 
 class TestBuyerFirstOrdering:
-    """FUNC-12/ARCH-5: the buyer confirmation is the mailer's critical path."""
-
     def test_the_buyer_send_is_issued_before_the_seller_send(
         self, ses_env: None, fake_ses: FakeSes, dynamodb_table: Any
     ) -> None:
@@ -183,12 +156,6 @@ class TestBuyerFirstOrdering:
         monkeypatch: pytest.MonkeyPatch,
         caplog: pytest.LogCaptureFixture,
     ) -> None:
-        """The seller half's ``GetItem`` ran OUTSIDE any error boundary.
-
-        A throttling fault there aborted the Lambda before the buyer's
-        confirmation was even attempted. It is now logged and swallowed, and it
-        runs after the buyer send.
-        """
 
         def throttled(**_kwargs: Any) -> Dict[str, Any]:
             raise ClientError({"Error": {"Code": "ThrottlingException", "Message": "Slow down"}}, "GetItem")
@@ -206,11 +173,6 @@ class TestBuyerFirstOrdering:
         assert any("seller email failed" in record.message for record in caplog.records)
 
     def test_the_ses_client_carries_explicit_short_timeouts(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        """ARCH-5: the mailer runs inside the checkout, so its client is bounded.
-
-        Default botocore timeouts allow ~15s per attempt, which holds the buyer's
-        mutation open and provokes duplicate submissions.
-        """
         captured: Dict[str, Any] = {}
 
         def fake_client(service: str, **kwargs: Any) -> object:
@@ -292,7 +254,6 @@ class TestSellerEmail:
 
         assert result["sellerEmailSent"] is True
         assert result["confirmationEmailSent"] is False
-        # Exactly one send (seller only).
         assert len(fake_ses.calls) == 1
 
 
@@ -320,7 +281,7 @@ class TestBuyerEmail:
         result = handle_send_order_emails(make_event(order=order), None)
 
         assert result["confirmationEmailSent"] is False
-        assert len(fake_ses.calls) == 1  # seller only
+        assert len(fake_ses.calls) == 1
 
     def test_buyer_receipt_link_prefers_the_event_seller_and_campaign_names(
         self, ses_env: None, fake_ses: FakeSes, dynamodb_table: Any
@@ -332,13 +293,12 @@ class TestBuyerEmail:
         handle_send_order_emails(event, None)
 
         data = json.loads(_buyer_call(fake_ses)["TemplateData"])
-        assert data["sellerName"] == "Troops R Us"  # falls back to the stored row's denormalized name
+        assert data["sellerName"] == "Troops R Us"
         assert data["campaignName"] == "Fall Sale"
 
 
 class TestEscapingAndLogging:
     def test_handler_pre_escapes_nothing(self, ses_env: None, fake_ses: FakeSes, dynamodb_table: Any) -> None:
-        """The escaping rule: SES Handlebars auto-escapes raw values exactly once."""
         _seed_account(dynamodb_table, SELLER_EMAIL)
         order = {**ORDER, "customerFirstName": "O<Brien>"}
 
@@ -381,7 +341,6 @@ class TestDispatchAndScope:
     def test_email_step_reads_only_the_accounts_table(
         self, ses_env: None, fake_ses: FakeSes, dynamodb_table: Any, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        """Behavioral scope: the mailer's DynamoDB footprint is accounts GetItem only."""
         _seed_account(dynamodb_table, SELLER_EMAIL)
         recorder = ApiCallRecorder(monkeypatch)
         recorder.attach()
@@ -444,11 +403,6 @@ class TestEdgeCases:
     def test_a_non_numeric_amount_is_sent_as_stored_rather_than_failing_the_mail(
         self, ses_env: None, fake_ses: FakeSes, dynamodb_table: Any
     ) -> None:
-        """A stored amount ``Decimal`` cannot read is sent as stored, not as a failure.
-
-        The email is best-effort: a row with a corrupt money value must still
-        produce a send rather than raise out of the template data.
-        """
         order = {**ORDER, "lineItems": [], "totalAmount": "n/a"}
 
         handle_send_order_emails(make_event(order=order), None)
@@ -459,11 +413,6 @@ class TestEdgeCases:
     def test_a_missing_amount_renders_as_zero_not_the_word_none(
         self, ses_env: None, fake_ses: FakeSes, dynamodb_table: Any
     ) -> None:
-        """FUNC-15: ``None`` money formats as ``0.00``, never as ``$None``.
-
-        ``Decimal(str(None))`` raises, and the as-stored fallback then printed
-        the literal text ``None`` into the buyer's email next to the ``$``.
-        """
         order = {
             **ORDER,
             "lineItems": [{"productId": "p1", "productName": "Cookies", "quantity": 2, "subtotal": None}],

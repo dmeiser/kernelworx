@@ -1,6 +1,5 @@
 import { vi, describe, test, expect } from 'vitest';
 
-// Mock the AppSync util used by resolver functions
 vi.mock('@aws-appsync/utils', () => {
   return {
     util: {
@@ -22,7 +21,6 @@ vi.mock('@aws-appsync/utils', () => {
   };
 });
 
-// Import the resolver under test AFTER mocking the util
 import * as createOrderFn from '../../../tofu/application/appsync/js-resolvers/create_order_fn.js';
 
 function validInput() {
@@ -61,7 +59,6 @@ describe('create_order_fn sanitization', () => {
     input.lineItems[0].productName = {};
     const ctx: any = validCtx(input);
     const req = createOrderFn.request(ctx as any);
-    // Non-string productName values are normalized to null by the resolver
     expect(req.transactItems[0].attributeValues.lineItems[0].productName).toBeNull();
   });
 });

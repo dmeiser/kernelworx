@@ -1,20 +1,10 @@
 import '../setup.ts';
-/**
- * Integration tests for createCampaign VTL resolver
- * 
- * Tests cover:
- * - Happy paths (campaign creation with required/optional fields)
- * - Authorization (owner, WRITE contributor, READ contributor, non-shared, unauthenticated)
- * - Input validation (missing fields, invalid references)
- * - Data integrity (field presence, GSI attributes)
- */
 
 import { describe, it, expect, beforeAll, afterAll } from 'vitest';
 import { ApolloClient, gql, HttpLink, InMemoryCache } from '@apollo/client';
 import { createAuthenticatedClient, AuthenticatedClientResult } from '../setup/apolloClient';
 import { deleteCampaign, deleteCatalogWithRetry, deleteTestAccounts } from '../setup/testData';
 
-// Helper to create unauthenticated client
 const createUnauthenticatedClient = () => {
   return new ApolloClient({
     link: new HttpLink({
@@ -24,10 +14,8 @@ const createUnauthenticatedClient = () => {
   });
 };
 
-// Helper to generate unique test prefix
 const getTestPrefix = () => `TEST-${Date.now()}`;
 
-// GraphQL Mutations
 const CREATE_PROFILE = gql`
   mutation CreateSellerProfile($input: CreateSellerProfileInput!) {
     createSellerProfile(input: $input) {
@@ -98,7 +86,6 @@ describe('createCampaign Integration Tests', () => {
   let contributorEmail: string;
 
   beforeAll(async () => {
-    // Create authenticated clients
     const ownerAuth: AuthenticatedClientResult = await createAuthenticatedClient('owner');
     const contributorAuth: AuthenticatedClientResult = await createAuthenticatedClient('contributor');
     const readonlyAuth: AuthenticatedClientResult = await createAuthenticatedClient('readonly');
@@ -113,16 +100,12 @@ describe('createCampaign Integration Tests', () => {
   });
 
   afterAll(async () => {
-    // Clean up account records created by Cognito post-auth trigger
     console.log('Cleaning up account records...');
-    // await deleteTestAccounts([ownerAccountId, contributorAccountId, readonlyAccountId]);
     console.log('Account cleanup complete.');
   }, 30000);
 
-
   describe('Happy Paths', () => {
     it('creates campaign with required fields', async () => {
-      // Arrange: Create profile and catalog
       const { data: profileData } = await ownerClient.mutate({
         mutation: CREATE_PROFILE,
         variables: { input: { sellerName: `${getTestPrefix()}-Profile` } },
@@ -141,7 +124,6 @@ describe('createCampaign Integration Tests', () => {
       });
       const testCatalogId = catalogData.createCatalog.catalogId;
 
-      // Act: Create campaign
       const { data } = await ownerClient.mutate({
         mutation: CREATE_CAMPAIGN,
         variables: {
@@ -155,7 +137,6 @@ describe('createCampaign Integration Tests', () => {
         },
       });
 
-      // Assert
       expect(data.createCampaign).toBeDefined();
       expect(data.createCampaign.campaignId).toBeDefined();
       expect(data.createCampaign.profileId).toBe(testProfileId);
@@ -165,14 +146,12 @@ describe('createCampaign Integration Tests', () => {
       
       const testCampaignId = data.createCampaign.campaignId;
 
-      // Cleanup
       await deleteCampaign(ownerClient, testCampaignId);
       await deleteCatalogWithRetry(ownerClient, testCatalogId);
       await ownerClient.mutate({ mutation: DELETE_PROFILE, variables: { profileId: testProfileId } });
     });
 
     it('auto-generates unique campaignId', async () => {
-      // Arrange
       const { data: profileData } = await ownerClient.mutate({
         mutation: CREATE_PROFILE,
         variables: { input: { sellerName: `${getTestPrefix()}-Profile` } },
@@ -191,7 +170,6 @@ describe('createCampaign Integration Tests', () => {
       });
       const testCatalogId = catalogData.createCatalog.catalogId;
 
-      // Act: Create two campaigns
       const { data: campaign1 } = await ownerClient.mutate({
         mutation: CREATE_CAMPAIGN,
         variables: {
@@ -218,12 +196,10 @@ describe('createCampaign Integration Tests', () => {
         },
       });
 
-      // Assert: Different campaignIds
       expect(campaign1.createCampaign.campaignId).toBeDefined();
       expect(campaign2.createCampaign.campaignId).toBeDefined();
       expect(campaign1.createCampaign.campaignId).not.toBe(campaign2.createCampaign.campaignId);
 
-      // Cleanup
       await deleteCampaign(ownerClient, campaign1.createCampaign.campaignId);
       await deleteCampaign(ownerClient, campaign2.createCampaign.campaignId);
       await deleteCatalogWithRetry(ownerClient, testCatalogId);
@@ -231,7 +207,6 @@ describe('createCampaign Integration Tests', () => {
     });
 
     it('sets timestamps (createdAt, updatedAt)', async () => {
-      // Arrange
       const { data: profileData } = await ownerClient.mutate({
         mutation: CREATE_PROFILE,
         variables: { input: { sellerName: `${getTestPrefix()}-Profile` } },
@@ -250,7 +225,6 @@ describe('createCampaign Integration Tests', () => {
       });
       const testCatalogId = catalogData.createCatalog.catalogId;
 
-      // Act
       const { data } = await ownerClient.mutate({
         mutation: CREATE_CAMPAIGN,
         variables: {
@@ -264,23 +238,19 @@ describe('createCampaign Integration Tests', () => {
         },
       });
 
-      // Assert: Timestamps exist and are valid ISO8601
       expect(data.createCampaign.createdAt).toBeDefined();
       expect(data.createCampaign.updatedAt).toBeDefined();
-      // Verify timestamps are valid ISO8601 strings
       expect(() => new Date(data.createCampaign.createdAt)).not.toThrow();
       expect(() => new Date(data.createCampaign.updatedAt)).not.toThrow();
       
       const testCampaignId = data.createCampaign.campaignId;
 
-      // Cleanup
       await deleteCampaign(ownerClient, testCampaignId);
       await deleteCatalogWithRetry(ownerClient, testCatalogId);
       await ownerClient.mutate({ mutation: DELETE_PROFILE, variables: { profileId: testProfileId } });
     });
 
     it('accepts optional endDate', async () => {
-      // Arrange
       const { data: profileData } = await ownerClient.mutate({
         mutation: CREATE_PROFILE,
         variables: { input: { sellerName: `${getTestPrefix()}-Profile` } },
@@ -299,7 +269,6 @@ describe('createCampaign Integration Tests', () => {
       });
       const testCatalogId = catalogData.createCatalog.catalogId;
 
-      // Act: Create with endDate
       const { data } = await ownerClient.mutate({
         mutation: CREATE_CAMPAIGN,
         variables: {
@@ -314,12 +283,10 @@ describe('createCampaign Integration Tests', () => {
         },
       });
 
-      // Assert
       expect(data.createCampaign.endDate).toBe('2025-12-31T23:59:59Z');
       
       const testCampaignId = data.createCampaign.campaignId;
 
-      // Cleanup
       await deleteCampaign(ownerClient, testCampaignId);
       await deleteCatalogWithRetry(ownerClient, testCatalogId);
       await ownerClient.mutate({ mutation: DELETE_PROFILE, variables: { profileId: testProfileId } });
@@ -328,7 +295,6 @@ describe('createCampaign Integration Tests', () => {
 
   describe('Authorization', () => {
     it('profile owner can create campaigns', async () => {
-      // Arrange
       const { data: profileData } = await ownerClient.mutate({
         mutation: CREATE_PROFILE,
         variables: { input: { sellerName: `${getTestPrefix()}-Profile` } },
@@ -347,7 +313,6 @@ describe('createCampaign Integration Tests', () => {
       });
       const testCatalogId = catalogData.createCatalog.catalogId;
 
-      // Act: Owner creates campaign
       const { data } = await ownerClient.mutate({
         mutation: CREATE_CAMPAIGN,
         variables: {
@@ -361,20 +326,17 @@ describe('createCampaign Integration Tests', () => {
         },
       });
 
-      // Assert
       expect(data.createCampaign).toBeDefined();
       expect(data.createCampaign.profileId).toBe(testProfileId);
       
       const testCampaignId = data.createCampaign.campaignId;
 
-      // Cleanup
       await deleteCampaign(ownerClient, testCampaignId);
       await deleteCatalogWithRetry(ownerClient, testCatalogId);
       await ownerClient.mutate({ mutation: DELETE_PROFILE, variables: { profileId: testProfileId } });
     });
 
     it('shared user with WRITE can create campaigns', async () => {
-      // Arrange: Owner creates profile and shares with contributor (WRITE)
       const { data: profileData } = await ownerClient.mutate({
         mutation: CREATE_PROFILE,
         variables: { input: { sellerName: `${getTestPrefix()}-Profile` } },
@@ -404,7 +366,6 @@ describe('createCampaign Integration Tests', () => {
       });
       const testCatalogId = catalogData.createCatalog.catalogId;
 
-      // Act: Contributor creates campaign (with retry for share propagation)
       let createCampaignRes: any;
       for (let attempt = 1; attempt <= 10; attempt++) {
         try {
@@ -431,13 +392,11 @@ describe('createCampaign Integration Tests', () => {
       }
       const data = createCampaignRes.data;
 
-      // Assert
       expect(data.createCampaign).toBeDefined();
       expect(data.createCampaign.profileId).toBe(testProfileId);
       
       const testCampaignId = data.createCampaign.campaignId;
 
-      // Cleanup
       await deleteCampaign(ownerClient, testCampaignId);
       await ownerClient.mutate({ mutation: REVOKE_SHARE, variables: { input: { profileId: testProfileId, targetAccountId: shareData.shareProfileDirect.targetAccountId } } });
       await deleteCatalogWithRetry(ownerClient, testCatalogId);
@@ -445,7 +404,6 @@ describe('createCampaign Integration Tests', () => {
     });
 
     it('shared user with READ cannot create campaigns', async () => {
-      // Arrange: Owner creates profile and shares with readonly (READ only)
       const { data: profileData } = await ownerClient.mutate({
         mutation: CREATE_PROFILE,
         variables: { input: { sellerName: `${getTestPrefix()}-Profile` } },
@@ -475,7 +433,6 @@ describe('createCampaign Integration Tests', () => {
       });
       const testCatalogId = catalogData.createCatalog.catalogId;
 
-      // Act & Assert: Readonly user tries to create campaign (should fail, no campaign to track)
       await expect(
         readonlyClient.mutate({
           mutation: CREATE_CAMPAIGN,
@@ -491,14 +448,12 @@ describe('createCampaign Integration Tests', () => {
         })
       ).rejects.toThrow();
 
-      // Cleanup (no campaign was created)
       await ownerClient.mutate({ mutation: REVOKE_SHARE, variables: { input: { profileId: testProfileId, targetAccountId: shareData.shareProfileDirect.targetAccountId } } });
       await deleteCatalogWithRetry(ownerClient, testCatalogId);
       await ownerClient.mutate({ mutation: DELETE_PROFILE, variables: { profileId: testProfileId } });
     });
 
     it('non-shared user cannot create campaigns', async () => {
-      // Arrange: Owner creates profile (no share with contributor)
       const { data: profileData } = await ownerClient.mutate({
         mutation: CREATE_PROFILE,
         variables: { input: { sellerName: `${getTestPrefix()}-Profile` } },
@@ -517,7 +472,6 @@ describe('createCampaign Integration Tests', () => {
       });
       const testCatalogId = catalogData.createCatalog.catalogId;
 
-      // Act & Assert: Non-shared user tries to create campaign (should fail, no campaign to track)
       await expect(
         contributorClient.mutate({
           mutation: CREATE_CAMPAIGN,
@@ -533,13 +487,11 @@ describe('createCampaign Integration Tests', () => {
         })
       ).rejects.toThrow();
 
-      // Cleanup (no campaign was created)
       await deleteCatalogWithRetry(ownerClient, testCatalogId);
       await ownerClient.mutate({ mutation: DELETE_PROFILE, variables: { profileId: testProfileId } });
     });
 
     it('unauthenticated user cannot create campaigns', async () => {
-      // Arrange: Owner creates profile and catalog
       const { data: profileData } = await ownerClient.mutate({
         mutation: CREATE_PROFILE,
         variables: { input: { sellerName: `${getTestPrefix()}-Profile` } },
@@ -558,7 +510,6 @@ describe('createCampaign Integration Tests', () => {
       });
       const testCatalogId = catalogData.createCatalog.catalogId;
 
-      // Act & Assert: Unauthenticated user tries to create campaign
       const unauthClient = createUnauthenticatedClient();
       await expect(
         unauthClient.mutate({
@@ -575,7 +526,6 @@ describe('createCampaign Integration Tests', () => {
         })
       ).rejects.toThrow();
 
-      // Cleanup (no campaign was created)
       await deleteCatalogWithRetry(ownerClient, testCatalogId);
       await ownerClient.mutate({ mutation: DELETE_PROFILE, variables: { profileId: testProfileId } });
     });
@@ -583,7 +533,6 @@ describe('createCampaign Integration Tests', () => {
 
   describe('Input Validation', () => {
     it('rejects missing profileId', async () => {
-      // Arrange
       const { data: catalogData } = await ownerClient.mutate({
         mutation: CREATE_CATALOG,
         variables: {
@@ -596,13 +545,11 @@ describe('createCampaign Integration Tests', () => {
       });
       const testCatalogId = catalogData.createCatalog.catalogId;
 
-      // Act & Assert (should fail, no campaign to track)
       await expect(
         ownerClient.mutate({
           mutation: CREATE_CAMPAIGN,
           variables: {
             input: {
-              // profileId missing
               campaignName: `${getTestPrefix()}-Campaign`,
             campaignYear: 2025,
               startDate: '2025-01-01T00:00:00Z',
@@ -612,12 +559,10 @@ describe('createCampaign Integration Tests', () => {
         })
       ).rejects.toThrow();
 
-      // Cleanup (no profile or campaign was created)
       await deleteCatalogWithRetry(ownerClient, testCatalogId);
     });
 
     it('rejects missing campaignName', async () => {
-      // Arrange
       const { data: profileData } = await ownerClient.mutate({
         mutation: CREATE_PROFILE,
         variables: { input: { sellerName: `${getTestPrefix()}-Profile` } },
@@ -636,14 +581,12 @@ describe('createCampaign Integration Tests', () => {
       });
       const testCatalogId = catalogData.createCatalog.catalogId;
 
-      // Act & Assert (should fail, no campaign to track)
       await expect(
         ownerClient.mutate({
           mutation: CREATE_CAMPAIGN,
           variables: {
             input: {
               profileId: testProfileId,
-              // campaignName missing
               startDate: '2025-01-01T00:00:00Z',
               catalogId: testCatalogId,
             },
@@ -651,13 +594,11 @@ describe('createCampaign Integration Tests', () => {
         })
       ).rejects.toThrow();
 
-      // Cleanup (no campaign was created)
       await deleteCatalogWithRetry(ownerClient, testCatalogId);
       await ownerClient.mutate({ mutation: DELETE_PROFILE, variables: { profileId: testProfileId } });
     });
 
     it('rejects missing startDate', async () => {
-      // Arrange
       const { data: profileData } = await ownerClient.mutate({
         mutation: CREATE_PROFILE,
         variables: { input: { sellerName: `${getTestPrefix()}-Profile` } },
@@ -676,9 +617,6 @@ describe('createCampaign Integration Tests', () => {
       });
       const testCatalogId = catalogData.createCatalog.catalogId;
 
-      // Act & Assert
-      // Note: startDate is optional in CreateCampaignInput but required in Campaign type
-      // This causes the mutation to potentially succeed in DynamoDB but fail on GraphQL response
       let creationFailed = false;
       try {
         await ownerClient.mutate({
@@ -688,20 +626,15 @@ describe('createCampaign Integration Tests', () => {
               profileId: testProfileId,
               campaignName: `${getTestPrefix()}-Campaign`,
               campaignYear: 2025,
-              // startDate missing - may succeed if schema allows optional
               catalogId: testCatalogId,
             },
           },
         });
-        // If we get here without error, schema may have changed
       } catch (error) {
-        // Expected: Should reject missing startDate or fail on null response
         creationFailed = true;
         expect((error as Error).message).toBeDefined();
       }
 
-      // Cleanup: Delete campaigns first (if any were created), then profile (cascades to campaigns), then catalog
-      // Get all campaigns for this profile to clean up
       try {
         const { data: campaignsData } = await ownerClient.query({
           query: gql`
@@ -715,28 +648,22 @@ describe('createCampaign Integration Tests', () => {
           fetchPolicy: 'network-only',
         });
         
-        // Delete each campaign
         for (const campaign of campaignsData?.listCampaigns || []) {
           await deleteCampaign(ownerClient, campaign.campaignId);
         }
       } catch {
-        // If query fails, campaigns may not exist
       }
       
       await ownerClient.mutate({ mutation: DELETE_PROFILE, variables: { profileId: testProfileId } });
-      // Catalog is not deleted here because it's not the focus of this test
-      // and the profile deletion cascades to campaigns
     });
 
     it('rejects missing catalogId', async () => {
-      // Arrange
       const { data: profileData } = await ownerClient.mutate({
         mutation: CREATE_PROFILE,
         variables: { input: { sellerName: `${getTestPrefix()}-Profile` } },
       });
       const testProfileId = profileData.createSellerProfile.profileId;
 
-      // Act & Assert (should fail, no campaign to track)
       await expect(
         ownerClient.mutate({
           mutation: CREATE_CAMPAIGN,
@@ -746,20 +673,17 @@ describe('createCampaign Integration Tests', () => {
               campaignName: `${getTestPrefix()}-Campaign`,
             campaignYear: 2025,
               startDate: '2025-01-01T00:00:00Z',
-              // catalogId missing
             },
           },
         })
       ).rejects.toThrow();
 
-      // Cleanup (no catalog or campaign was created)
       await ownerClient.mutate({ mutation: DELETE_PROFILE, variables: { profileId: testProfileId } });
     });
   });
 
   describe('Edge Cases and Boundary Tests', () => {
     it('allows creating campaign with same name as existing campaign', async () => {
-      // Arrange: Create profile and catalog
       const { data: profileData } = await ownerClient.mutate({
         mutation: CREATE_PROFILE,
         variables: { input: { sellerName: `${getTestPrefix()}-Profile` } },
@@ -780,7 +704,6 @@ describe('createCampaign Integration Tests', () => {
 
       const duplicateName = `${getTestPrefix()}-DuplicateCampaign`;
 
-      // Act: Create first campaign
       const { data: campaign1 } = await ownerClient.mutate({
         mutation: CREATE_CAMPAIGN,
         variables: {
@@ -794,7 +717,6 @@ describe('createCampaign Integration Tests', () => {
         },
       });
 
-      // Act: Create second campaign with same name
       const { data: campaign2 } = await ownerClient.mutate({
         mutation: CREATE_CAMPAIGN,
         variables: {
@@ -808,12 +730,10 @@ describe('createCampaign Integration Tests', () => {
         },
       });
 
-      // Assert: Both campaigns exist with same name but different IDs
       expect(campaign1.createCampaign.campaignName).toBe(duplicateName);
       expect(campaign2.createCampaign.campaignName).toBe(duplicateName);
       expect(campaign1.createCampaign.campaignId).not.toBe(campaign2.createCampaign.campaignId);
 
-      // Cleanup
       await deleteCampaign(ownerClient, campaign1.createCampaign.campaignId);
       await deleteCampaign(ownerClient, campaign2.createCampaign.campaignId);
       await deleteCatalogWithRetry(ownerClient, testCatalogId);
@@ -821,7 +741,6 @@ describe('createCampaign Integration Tests', () => {
     });
 
     it('creates campaign without endDate (open-ended campaign)', async () => {
-      // Arrange: Create profile and catalog
       const { data: profileData } = await ownerClient.mutate({
         mutation: CREATE_PROFILE,
         variables: { input: { sellerName: `${getTestPrefix()}-Profile` } },
@@ -840,7 +759,6 @@ describe('createCampaign Integration Tests', () => {
       });
       const testCatalogId = catalogData.createCatalog.catalogId;
 
-      // Act: Create campaign without endDate
       const { data } = await ownerClient.mutate({
         mutation: CREATE_CAMPAIGN,
         variables: {
@@ -850,23 +768,19 @@ describe('createCampaign Integration Tests', () => {
             campaignYear: 2025,
             startDate: '2025-01-01T00:00:00Z',
             catalogId: testCatalogId,
-            // No endDate provided
           },
         },
       });
 
-      // Assert: Campaign created with null endDate
       expect(data.createCampaign.campaignId).toBeDefined();
       expect(data.createCampaign.endDate).toBeNull();
 
-      // Cleanup
       await deleteCampaign(ownerClient, data.createCampaign.campaignId);
       await deleteCatalogWithRetry(ownerClient, testCatalogId);
       await ownerClient.mutate({ mutation: DELETE_PROFILE, variables: { profileId: testProfileId } });
     });
 
     it('creates campaign with startDate in the past', async () => {
-      // Arrange
       const { data: profileData } = await ownerClient.mutate({
         mutation: CREATE_PROFILE,
         variables: { input: { sellerName: `${getTestPrefix()}-Profile` } },
@@ -885,7 +799,6 @@ describe('createCampaign Integration Tests', () => {
       });
       const testCatalogId = catalogData.createCatalog.catalogId;
 
-      // Act: Create campaign with startDate in the past (should be allowed)
       const pastDate = new Date('2020-01-01T00:00:00Z').toISOString();
       const { data } = await ownerClient.mutate({
         mutation: CREATE_CAMPAIGN,
@@ -900,18 +813,15 @@ describe('createCampaign Integration Tests', () => {
         },
       });
 
-      // Assert: Campaign created with past startDate
       expect(data.createCampaign.campaignId).toBeDefined();
       expect(data.createCampaign.startDate).toBe(pastDate);
 
-      // Cleanup
       await deleteCampaign(ownerClient, data.createCampaign.campaignId);
       await deleteCatalogWithRetry(ownerClient, testCatalogId);
       await ownerClient.mutate({ mutation: DELETE_PROFILE, variables: { profileId: testProfileId } });
     });
 
     it('creates campaign with startDate in far future', async () => {
-      // Arrange
       const { data: profileData } = await ownerClient.mutate({
         mutation: CREATE_PROFILE,
         variables: { input: { sellerName: `${getTestPrefix()}-Profile` } },
@@ -930,7 +840,6 @@ describe('createCampaign Integration Tests', () => {
       });
       const testCatalogId = catalogData.createCatalog.catalogId;
 
-      // Act: Create campaign with startDate far in the future
       const futureDate = new Date('2099-01-01T00:00:00Z').toISOString();
       const { data } = await ownerClient.mutate({
         mutation: CREATE_CAMPAIGN,
@@ -945,18 +854,15 @@ describe('createCampaign Integration Tests', () => {
         },
       });
 
-      // Assert: Campaign created with future startDate
       expect(data.createCampaign.campaignId).toBeDefined();
       expect(data.createCampaign.startDate).toBe(futureDate);
 
-      // Cleanup
       await deleteCampaign(ownerClient, data.createCampaign.campaignId);
       await deleteCatalogWithRetry(ownerClient, testCatalogId);
       await ownerClient.mutate({ mutation: DELETE_PROFILE, variables: { profileId: testProfileId } });
     });
 
     it('rejects campaign with endDate before startDate', async () => {
-      // Arrange
       const { data: profileData } = await ownerClient.mutate({
         mutation: CREATE_PROFILE,
         variables: { input: { sellerName: `${getTestPrefix()}-Profile` } },
@@ -975,7 +881,6 @@ describe('createCampaign Integration Tests', () => {
       });
       const testCatalogId = catalogData.createCatalog.catalogId;
 
-      // Act & Assert: Try to create campaign with endDate before startDate
       let campaignId: string | undefined;
       try {
         const { data } = await ownerClient.mutate({
@@ -986,19 +891,16 @@ describe('createCampaign Integration Tests', () => {
               campaignName: `${getTestPrefix()}-InvalidDates`,
               campaignYear: 2025,
               startDate: '2025-12-31T00:00:00Z',
-              endDate: '2025-01-01T00:00:00Z', // Before startDate
+              endDate: '2025-01-01T00:00:00Z',
               catalogId: testCatalogId,
             },
           },
         });
-        // If it succeeds, the validation might not be implemented
         campaignId = data.createCampaign.campaignId;
       } catch (error) {
-        // Expected: Should reject invalid date range
         expect((error as Error).message).toMatch(/date|invalid|before/i);
       }
 
-      // Cleanup
       if (campaignId) {
         await deleteCampaign(ownerClient, campaignId);
       }

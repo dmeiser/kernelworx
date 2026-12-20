@@ -1,8 +1,3 @@
-/**
- * Tests for AuthContext
- *
- * Tests authentication flows, token refresh, Hub event listeners
- */
 
 import React, { useState } from 'react';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
@@ -13,7 +8,6 @@ import * as amplifyAuth from 'aws-amplify/auth';
 import * as amplifyUtils from 'aws-amplify/utils';
 import { apolloClient } from '../src/lib/apollo';
 
-// Mock Apollo client
 vi.mock('../src/lib/apollo', () => ({
   apolloClient: {
     query: vi.fn().mockResolvedValue({
@@ -33,7 +27,6 @@ vi.mock('../src/lib/apollo', () => ({
   },
 }));
 
-// Mock AWS Amplify
 vi.mock('aws-amplify/auth', () => ({
   fetchAuthSession: vi.fn(),
   signInWithRedirect: vi.fn(),
@@ -44,11 +37,10 @@ vi.mock('aws-amplify/auth', () => ({
 
 vi.mock('aws-amplify/utils', () => ({
   Hub: {
-    listen: vi.fn(() => vi.fn()), // Returns unsubscribe function
+    listen: vi.fn(() => vi.fn()),
   },
 }));
 
-// Helper to create mock session with proper idToken structure
 const createMockSession = (hasTokens: boolean = true, groups: string[] = []) => ({
   tokens: hasTokens
     ? {
@@ -86,7 +78,6 @@ const mockWindowLocationHref = () => {
   };
 };
 
-// Test component that uses the auth context
 const TestComponent = () => {
   const { account, loading, isAuthenticated, isAdmin, login, logout, refreshSession } = useAuth();
 
@@ -118,7 +109,6 @@ describe('AuthContext', () => {
   });
 
   it('throws error when useAuth is used outside AuthProvider', () => {
-    // Suppress console.error for this test
     const consoleErrorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
 
     expect(() => {
@@ -226,7 +216,6 @@ describe('AuthContext', () => {
       expect(result.current).toBeDefined();
     });
 
-    // Login should reject
     let caughtError: Error | undefined;
     try {
       await act(async () => {
@@ -283,10 +272,8 @@ describe('AuthContext', () => {
 
     const logoutButton = screen.getByText('Logout');
 
-    // Click will trigger the promise rejection, but we catch it in the handler
     logoutButton.click();
 
-    // Verify the fallback redirect was attempted
     await waitFor(() => {
       expect(locationHrefSpy).toHaveBeenCalled();
       expect(apolloClient.clearStore).toHaveBeenCalled();
@@ -326,7 +313,6 @@ describe('AuthContext', () => {
       </AuthProvider>,
     );
 
-    // Simulate signInWithRedirect event
     hubCallback({ payload: { event: 'signInWithRedirect' } });
 
     await waitFor(() => {
@@ -354,7 +340,6 @@ describe('AuthContext', () => {
       expect(screen.getByTestId('isAuthenticated')).toHaveTextContent('true');
     });
 
-    // Simulate signedOut event
     hubCallback({ payload: { event: 'signedOut' } });
 
     await waitFor(() => {
@@ -384,10 +369,8 @@ describe('AuthContext', () => {
       expect(screen.getByTestId('isAuthenticated')).toHaveTextContent('true');
     });
 
-    // Clear previous calls
     vi.mocked(amplifyAuth.fetchAuthSession).mockClear();
 
-    // Simulate tokenRefresh event
     hubCallback({ payload: { event: 'tokenRefresh' } });
 
     await waitFor(() => {
@@ -410,7 +393,6 @@ describe('AuthContext', () => {
       </AuthProvider>,
     );
 
-    // Simulate signInWithRedirect_failure event
     act(() => {
       hubCallback({ payload: { event: 'signInWithRedirect_failure', data: { error: 'Auth failed' } } });
     });
@@ -440,7 +422,6 @@ describe('AuthContext', () => {
       expect(screen.getByTestId('isAuthenticated')).toHaveTextContent('true');
     });
 
-    // Simulate tokenRefresh_failure event
     act(() => {
       hubCallback({ payload: { event: 'tokenRefresh_failure', data: { error: 'Token refresh failed' } } });
     });
@@ -481,7 +462,6 @@ describe('AuthContext', () => {
       expect(screen.getByTestId('loading')).toHaveTextContent('false');
     });
 
-    // Default implementation returns isAdmin: false
     expect(screen.getByTestId('isAdmin')).toHaveTextContent('false');
   });
 
@@ -529,10 +509,8 @@ describe('AuthContext', () => {
       expect(screen.getByTestId('isAuthenticated')).toHaveTextContent('true');
     });
 
-    // Simulate an unknown event - should not throw or change state
     hubCallback({ payload: { event: 'unknownEvent' } });
 
-    // State should remain unchanged
     await waitFor(() => {
       expect(screen.getByTestId('isAuthenticated')).toHaveTextContent('true');
     });
@@ -636,16 +614,13 @@ describe('AuthContext', () => {
 
   describe('OAuth redirect handling', () => {
     it('redirects to saved URL on OAuth completion', async () => {
-      // Save a redirect URL before auth completes
       sessionStorage.setItem('oauth_redirect', '/campaigns/123');
 
       const { locationHrefSpy, restore } = mockWindowLocationHref();
 
-      // Simulate successful auth session that triggers OAuth redirect handling
       vi.mocked(amplifyAuth.fetchAuthSession).mockResolvedValue(createMockSession(true) as any);
       vi.mocked(amplifyAuth.getCurrentUser).mockResolvedValue(mockUser as any);
 
-      // Manually call the redirect function by triggering Hub signInWithRedirect event
       const hubListen = vi.mocked(amplifyUtils.Hub.listen);
       let capturedListener: any;
       hubListen.mockImplementation((_channel, listener) => {
@@ -659,31 +634,26 @@ describe('AuthContext', () => {
         </AuthProvider>,
       );
 
-      // Wait for initial load
       await waitFor(() => {
         expect(screen.getByTestId('loading')).toHaveTextContent('false');
       });
 
-      // Simulate signInWithRedirect completing
       if (capturedListener) {
         await act(async () => {
           capturedListener({ payload: { event: 'signInWithRedirect' } });
         });
       }
 
-      // The redirect should have been triggered
       await waitFor(() => {
         expect(locationHrefSpy).toHaveBeenCalledWith('/campaigns/123');
       });
 
-      // sessionStorage should be cleared
       expect(sessionStorage.getItem('oauth_redirect')).toBeNull();
 
       restore();
     });
 
     it('redirects to /home when no OAuth redirect is saved', async () => {
-      // Ensure no redirect is saved
       sessionStorage.removeItem('oauth_redirect');
 
       const { locationHrefSpy, restore } = mockWindowLocationHref();
@@ -714,12 +684,10 @@ describe('AuthContext', () => {
         });
       }
 
-      // Default post-login destination is /home
       await waitFor(() => {
         expect(locationHrefSpy).toHaveBeenCalledWith('/home');
       });
 
-      // sessionStorage should be cleared
       expect(sessionStorage.getItem('oauth_redirect')).toBeNull();
 
       restore();
@@ -741,14 +709,11 @@ describe('AuthContext', () => {
         expect(screen.getByTestId('loading')).toHaveTextContent('false');
       });
 
-      // Clear mock calls
       vi.mocked(amplifyAuth.fetchAuthSession).mockClear();
 
-      // Click refresh button
       const refreshButton = screen.getByText('Refresh');
       refreshButton.click();
 
-      // fetchAuthSession should be called again
       await waitFor(() => {
         expect(amplifyAuth.fetchAuthSession).toHaveBeenCalled();
       });
@@ -762,15 +727,12 @@ describe('AuthContext', () => {
 
       const capturedValues: unknown[] = [];
 
-      // Memoized consumer: only a context value change (not a parent re-render)
-      // can trigger a re-render, which is exactly the behavior #341 restores.
       const Probe = React.memo(() => {
         const value = useAuth();
         capturedValues.push(value);
         return <div data-testid="probe">{value.loading.toString()}</div>;
       });
 
-      // Parent re-renders on button click; AuthProvider itself has no state change
       const Wrapper = () => {
         const [tick, setTick] = useState(0);
         return (
@@ -791,21 +753,18 @@ describe('AuthContext', () => {
         expect(capturedValues.length).toBeGreaterThan(0);
       });
 
-      // Wait for auth initialization to settle, then snapshot the value
       await waitFor(() => {
         expect(screen.getByTestId('probe')).toHaveTextContent('false');
       });
       const settledCount = capturedValues.length;
       const settledValue = capturedValues[capturedValues.length - 1];
 
-      // Force several unrelated re-renders of the AuthProvider via its parent
       for (let i = 0; i < 3; i++) {
         act(() => {
           screen.getByTestId('bump').click();
         });
       }
 
-      // Consumer must not re-render: the memoized context value is reference-equal
       expect(capturedValues.length).toBe(settledCount);
       expect(capturedValues[capturedValues.length - 1]).toBe(settledValue);
     });
@@ -816,7 +775,6 @@ describe('AuthContext', () => {
       vi.mocked(amplifyAuth.fetchAuthSession).mockResolvedValue(createMockSession(true) as any);
       vi.mocked(amplifyAuth.getCurrentUser).mockResolvedValue(mockUser as any);
 
-      // Mock Apollo client to throw an error
       const { apolloClient } = await import('../src/lib/apollo');
       vi.mocked(apolloClient.query).mockRejectedValueOnce(new Error('Network error'));
 
@@ -830,7 +788,6 @@ describe('AuthContext', () => {
         expect(screen.getByTestId('loading')).toHaveTextContent('false');
       });
 
-      // Account should be null (accountId element should not exist since account is conditionally rendered)
       expect(screen.queryByTestId('accountId')).not.toBeInTheDocument();
     });
 
@@ -838,7 +795,6 @@ describe('AuthContext', () => {
       vi.mocked(amplifyAuth.fetchAuthSession).mockResolvedValue(createMockSession(true) as any);
       vi.mocked(amplifyAuth.getCurrentUser).mockResolvedValue(mockUser as any);
 
-      // Mock Apollo client to return null getMyAccount
       const { apolloClient } = await import('../src/lib/apollo');
       vi.mocked(apolloClient.query).mockResolvedValueOnce({ data: { getMyAccount: null } } as any);
 
@@ -852,7 +808,6 @@ describe('AuthContext', () => {
         expect(screen.getByTestId('loading')).toHaveTextContent('false');
       });
 
-      // Account should be null
       expect(screen.queryByTestId('accountId')).not.toBeInTheDocument();
     });
   });
@@ -912,7 +867,6 @@ describe('AuthContext', () => {
         expect(result.current.isAuthenticated).toBe(true);
       });
 
-      // Should not throw even though clearStore rejected
       await expect(
         act(async () => {
           await result.current.logout();

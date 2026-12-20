@@ -1,7 +1,3 @@
-/**
- * Build information - injected at build time by Vite
- */
-
 export const buildInfo = {
   version: __APP_VERSION__,
   commit: __GIT_COMMIT__,
@@ -9,12 +5,7 @@ export const buildInfo = {
   buildTime: __BUILD_TIME__,
 };
 
-/**
- * Check if we're in a development environment
- * This checks the runtime hostname, not build mode
- */
 export const isDevelopment = (): boolean => {
-  // Always check hostname at runtime - this works regardless of build mode
   if (typeof window === 'undefined') {
     return false;
   }
@@ -26,9 +17,6 @@ export const isDevelopment = (): boolean => {
   return isLocalHost || isDevSubdomain;
 };
 
-/**
- * Get build time formatted in UTC
- */
 export const getBuildTimeUTC = (): string => {
   const buildDate = new Date(buildInfo.buildTime);
   return buildDate
@@ -37,25 +25,15 @@ export const getBuildTimeUTC = (): string => {
     .replace(/\.\d{3}Z$/, ' UTC');
 };
 
-/**
- * Get short build time (just date and time, no seconds)
- */
 export const getShortBuildTime = (): string => {
   const buildDate = new Date(buildInfo.buildTime);
   return buildDate.toISOString().slice(0, 16).replace('T', ' ') + ' UTC';
 };
 
-/**
- * Get a short version string for display
- * Format: "v0.0.0 (abc1234)"
- */
 export const getVersionString = (): string => {
   return `v${buildInfo.version} (${buildInfo.commit})`;
 };
 
-/**
- * Get detailed build info for debugging
- */
 export const getDetailedBuildInfo = (): string => {
   return `Version: ${buildInfo.version}\nCommit: ${buildInfo.commit}\nBranch: ${buildInfo.branch}\nBuilt: ${getBuildTimeUTC()}`;
 };

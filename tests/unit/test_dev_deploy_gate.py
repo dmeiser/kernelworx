@@ -1,20 +1,3 @@
-"""Guards for the dev deploy path: a deploy you can start by hand, and a drift signal.
-
-A merge into `dev` whose push event GitHub never emits produces no `Deploy Dev`
-run: the branch claims a fix `https://dev.kernelworx.app` does not serve, the
-project's "merged to dev with a green Deploy Dev run" step cannot be satisfied,
-and no job says so. The recovery must not require writing to `dev`, and the next
-wave cannot branch on a tree that was never deployed.
-
-These tests drive the real script through a fake GitHub transport, so the decisions
-under test are the ones the workflows act on. The workflow-shape tests pin the
-contract the scripts depend on - and the rule that the drift check may never deploy.
-
-Incident shape, reproduced by `test_dev_head_with_no_deploy_run_is_drift`:
-`dev` at 526690b0 with its newest workflow run being the pull request's CI, and
-the last successful `Deploy Dev` on the parent b85f2e7d.
-"""
-
 from __future__ import annotations
 
 import importlib.util
@@ -41,7 +24,6 @@ OLDER_SHA = "2f457c5e433f5fc27ede300dbf2c3521c290839b"
 
 
 def _gate() -> ModuleType:
-    """Load the script under test - it is a script, not an importable package module."""
     spec = importlib.util.spec_from_file_location("dev_deploy_gate", SCRIPT)
     assert spec and spec.loader
     module = importlib.util.module_from_spec(spec)
@@ -69,8 +51,6 @@ def _run(
 
 
 class FakeTransport:
-    """Answers the GitHub endpoints the guard calls, from a routed table."""
-
     def __init__(self, routes: dict[str, tuple[int, Any]]) -> None:
         self.routes = routes
         self.calls: list[str] = []
@@ -104,11 +84,7 @@ def _drift_routes(runs: list[dict[str, Any]], total: int | None = None) -> dict[
     }
 
 
-# --- drift detection -------------------------------------------------------
-
-
 def test_dev_head_with_no_deploy_run_is_drift() -> None:
-    """The incident: the ref moved, no workflow run exists for the new head."""
     api, gate, _ = _api(_drift_routes([_run(PARENT_SHA), _run(OLDER_SHA, run_id=2)]))
     report = gate.check_drift(api, "dev", "deploy-dev.yml", 50, NOW)
 
@@ -121,7 +97,6 @@ def test_dev_head_with_no_deploy_run_is_drift() -> None:
 
 
 def test_deployed_head_is_clean() -> None:
-    """After the recovery deploy lands, the same check must pass."""
     api, gate, _ = _api(_drift_routes([_run(DEV_SHA), _run(PARENT_SHA, run_id=2)]))
     report = gate.check_drift(api, "dev", "deploy-dev.yml", 50, NOW)
 
@@ -131,12 +106,9 @@ def test_deployed_head_is_clean() -> None:
 
 
 def test_deploy_in_flight_is_not_drift() -> None:
-    """A queued or running deploy is a pause, not an alarm.
-
-    `Post-deploy smoke tests (dev)` runs 45-48 minutes, so a schedule finer than
-    that would otherwise go red on every merge.
-    """
-    api, gate, _ = _api(_drift_routes([_run(DEV_SHA, status="in_progress", conclusion=None), _run(PARENT_SHA, run_id=2)]))
+    api, gate, _ = _api(
+        _drift_routes([_run(DEV_SHA, status="in_progress", conclusion=None), _run(PARENT_SHA, run_id=2)])
+    )
     report = gate.check_drift(api, "dev", "deploy-dev.yml", 50, NOW)
 
     assert report.ok is True
@@ -153,7 +125,6 @@ def test_queued_deploy_is_not_drift() -> None:
 
 
 def test_failed_deploy_for_the_head_is_drift() -> None:
-    """A failed deploy leaves the head not deployed, just as a missing run does."""
     api, gate, _ = _api(
         _drift_routes([_run(DEV_SHA, status="completed", conclusion="failure"), _run(PARENT_SHA, run_id=2)])
     )
@@ -166,7 +137,6 @@ def test_failed_deploy_for_the_head_is_drift() -> None:
 
 
 def test_no_successful_run_in_the_window_is_drift() -> None:
-    """Nothing successful in the inspected window: still drift, and it says so."""
     api, gate, _ = _api(_drift_routes([_run(OLDER_SHA, status="completed", conclusion="failure")]))
     report = gate.check_drift(api, "dev", "deploy-dev.yml", 50, NOW)
 
@@ -177,7 +147,6 @@ def test_no_successful_run_in_the_window_is_drift() -> None:
 
 
 def test_only_the_fetched_window_is_claimed() -> None:
-    """The report says how many runs it saw, so an old deploy is not read as recent."""
     runs = [_run(OLDER_SHA, run_id=index) for index in range(1, 6)]
     api, gate, _ = _api(_drift_routes(runs, total=242))
     report = gate.check_drift(api, "dev", "deploy-dev.yml", 50, NOW)
@@ -187,7 +156,6 @@ def test_only_the_fetched_window_is_claimed() -> None:
 
 
 def test_api_failure_is_inconclusive_not_drift() -> None:
-    """A transport or API fault must not be reported as a drift verdict."""
     api, gate, _ = _api({"/commits/dev": (500, {"message": "server error"})})
     try:
         gate.check_drift(api, "dev", "deploy-dev.yml", 50, NOW)
@@ -207,9 +175,6 @@ def test_malformed_head_sha_is_rejected() -> None:
     raise AssertionError("a head SHA that is not a full SHA must fail loudly")
 
 
-# --- dispatch ref resolution -----------------------------------------------
-
-
 def _compare_routes(status: str, sha: str = OLDER_SHA) -> dict[str, tuple[int, Any]]:
     return {
         "/commits/": (200, {"sha": sha}),
@@ -223,13 +188,11 @@ def test_dev_head_is_deployable() -> None:
 
 
 def test_commit_already_merged_into_dev_is_deployable() -> None:
-    """Re-deploying an older dev commit is a legitimate recovery."""
     api, gate, _ = _api(_compare_routes("ahead"))
     assert gate.resolve_ref(api, OLDER_SHA, "dev") == OLDER_SHA
 
 
 def test_branch_ahead_of_dev_is_refused() -> None:
-    """An unmerged branch must not be pushed onto the dev environment."""
     api, gate, _ = _api(_compare_routes("behind"))
     try:
         gate.resolve_ref(api, "agent/dev-local-1/822533361188", "dev")
@@ -270,11 +233,7 @@ def test_missing_ref_is_reported() -> None:
     raise AssertionError("a ref that does not exist must fail loudly")
 
 
-# --- command behaviour -----------------------------------------------------
-
-
 def test_check_drift_command_exits_nonzero_on_drift(monkeypatch: Any, capsys: Any, tmp_path: Path) -> None:
-    """The drift job goes red, names both SHAs, and offers the recovery."""
     summary = tmp_path / "summary.md"
     monkeypatch.setenv("GITHUB_REPOSITORY", "dmeiser/kernelworx")
     monkeypatch.setenv("GITHUB_TOKEN", "token")
@@ -320,7 +279,6 @@ def test_resolve_ref_command_publishes_the_sha_as_a_step_output(monkeypatch: Any
 
 
 def test_a_guard_error_is_a_distinct_exit_code(monkeypatch: Any, capsys: Any) -> None:
-    """Exit 2 means the check could not be answered, not that dev drifted."""
     monkeypatch.setenv("GITHUB_REPOSITORY", "dmeiser/kernelworx")
     monkeypatch.setenv("GITHUB_TOKEN", "token")
     gate = _gate()
@@ -330,13 +288,9 @@ def test_a_guard_error_is_a_distinct_exit_code(monkeypatch: Any, capsys: Any) ->
     assert "Resource not accessible" in capsys.readouterr().out
 
 
-# --- workflow contracts ----------------------------------------------------
-
-
 def _workflow(path: Path) -> dict[str, Any]:
     document = yaml.safe_load(path.read_text())
     assert isinstance(document, dict)
-    # YAML 1.1 reads the `on` key as the boolean True.
     triggers = document.get("on", document.get(True))
     assert isinstance(triggers, dict), f"{path.name} has no readable trigger block"
     return {"document": document, "triggers": triggers}
@@ -366,7 +320,6 @@ def test_deploy_dev_passes_the_resolved_commit_to_the_deploy_job() -> None:
 
 
 def test_deploy_shared_ignores_an_empty_checkout_ref() -> None:
-    """The shared deploy gains a ref input, and every existing caller keeps its default."""
     document = _workflow(DEPLOY_SHARED)["document"]
     inputs = document["on"]["workflow_call"] if "on" in document else document[True]["workflow_call"]
     assert inputs["inputs"]["checkout-ref"]["default"] == "", "prod must deploy the run head, unchanged"
@@ -380,7 +333,6 @@ def test_deploy_shared_ignores_an_empty_checkout_ref() -> None:
 
 
 def test_drift_check_can_never_deploy_anything() -> None:
-    """The drift signal reports; it must not be able to deploy."""
     workflow = _workflow(DRIFT_WORKFLOW)
     triggers, document = workflow["triggers"], workflow["document"]
 

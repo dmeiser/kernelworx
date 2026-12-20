@@ -1,15 +1,3 @@
-/**
- * CreatePaymentMethodDialog - Dialog for creating a new custom payment method
- *
- * Thin wrapper over the shared PaymentMethodDialog (mode="create").
- *
- * Features:
- * - Name input with validation
- * - Reserved name checking (cash, check)
- * - Duplicate name prevention
- * - Loading state during creation
- */
-
 import React from 'react';
 import { PaymentMethodDialog } from './PaymentMethodDialog';
 

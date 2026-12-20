@@ -1,12 +1,3 @@
-/**
- * Branch-coverage tests for the useAccountDeletion hook.
- *
- * Complements the component-level suites in tests/AccountDeletion.test.tsx
- * by driving the hook directly with a mocked Apollo client and mocked
- * profile discovery, exercising the error-shaping branches the component
- * tests cannot reach (non-Error rejections, object errors without a
- * message, mutate results carrying error, discovery item normalization).
- */
 
 import { describe, test, expect, vi, beforeEach } from 'vitest';
 import { renderHook, act, waitFor } from '@testing-library/react';

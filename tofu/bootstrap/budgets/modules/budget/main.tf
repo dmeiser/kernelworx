@@ -1,4 +1,3 @@
-# AWS Budgets Module
 
 resource "aws_budgets_budget" "monthly" {
   name         = var.budget_name
@@ -23,7 +22,6 @@ resource "aws_budgets_budget" "monthly" {
     subscriber_email_addresses = var.alert_emails
   }
 
-  # Optional: Alert at 50% for early warning
   notification {
     comparison_operator        = "GREATER_THAN"
     threshold                  = 50
@@ -38,7 +36,6 @@ resource "aws_budgets_budget" "monthly" {
   }
 }
 
-# Cost Anomaly Detection - Use existing monitor or create new one
 resource "aws_ce_anomaly_monitor" "main" {
   count = var.create_anomaly_monitor ? 1 : 0
 

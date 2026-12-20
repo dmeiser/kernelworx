@@ -1,4 +1,3 @@
-# Development Budget Outputs
 
 output "budget_name" {
   description = "Name of the development budget"

@@ -1,5 +1,3 @@
-## Only authenticated users may view/redeem a shared campaign.
-## The shared campaign code acts as the bearer capability (same model as profile invites).
 #if(!$ctx.identity)
     $util.unauthorized()
 #end

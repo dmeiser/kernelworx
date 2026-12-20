@@ -1,10 +1,3 @@
-/**
- * Fixtures for the Show & Sell Unit screens (§1.6).
- *
- * They mirror the shape the fragments ask the server for, including `__typename`,
- * so a component that reads a field the fragment does not request still fails in
- * review rather than passing against a fixture that quietly supplied it.
- */
 
 import type { GqlUnit } from '../../src/types/graphql-generated';
 

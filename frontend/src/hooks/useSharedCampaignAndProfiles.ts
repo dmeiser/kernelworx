@@ -1,6 +1,3 @@
-/**
- * Custom hook for managing shared campaign state and queries
- */
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { useApolloClient, useQuery } from '@apollo/client/react';
 import { GET_SHARED_CAMPAIGN } from '../lib/graphql';
@@ -18,8 +15,6 @@ export const useSharedCampaignAndProfiles = (effectiveSharedCampaignCode: string
     skip: !effectiveSharedCampaignCode,
   });
 
-  // listMyProfiles is server-side paginated (capped pages, #328), so walk all
-  // nextToken pages instead of relying on a single useQuery response.
   const [profiles, setProfiles] = useState<MyProfile[]>([]);
   const [profilesLoading, setProfilesLoading] = useState(true);
   const [profilesError, setProfilesError] = useState<Error | null>(null);

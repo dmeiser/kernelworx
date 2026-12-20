@@ -1,12 +1,11 @@
 #!/bin/bash
-# OpenTofu deployment script
 if [[ "${BASH_SOURCE[0]}" == "${0}" ]]; then
     set -e
 fi
 
 ENV="${1:-dev}"
 ACTION="${2:-plan}"
-shift 2 2>/dev/null || shift $#  # Remove first two args, keep rest as extra flags
+shift 2 2>/dev/null || shift $#
 EXTRA_FLAGS=("$@")
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
@@ -14,8 +13,6 @@ ROOT_DIR="$(cd "$SCRIPT_DIR/../../.." && pwd)"
 PROJECT_ROOT="$ROOT_DIR"
 ENV_DIR="$SCRIPT_DIR/../environments/$ENV"
 
-
-# Load environment variables from root .env
 if [ -f "$ROOT_DIR/.env" ]; then
     echo "📂 Loading environment from $ROOT_DIR/.env"
     set -a
@@ -24,7 +21,6 @@ if [ -f "$ROOT_DIR/.env" ]; then
     set +a
 fi
 
-# Validation (TF_VAR_* already sourced from .env)
 if [ -z "$TF_VAR_encryption_passphrase" ]; then
     echo "❌ TF_VAR_encryption_passphrase not set in .env"
     exit 1
@@ -38,17 +34,10 @@ build_lambda_layer() {
     "$ROOT_DIR/scripts/build-lambda-layer.sh"
 }
 
-# Tofu reads resolver code from the esbuild bundle; regenerate it so init/plan/apply
-# never evaluate file() against a missing or stale directory.
 build_resolvers() {
     (cd "$ROOT_DIR" && npm run build:resolvers)
 }
 
-# Check whether a saved plan is still fresh relative to source/config changes.
-# Returns 0 (true) if the plan exists and no relevant source files are newer.
-# Build output under appsync/dist is regenerated (rm -rf + rewrite) on every
-# apply, so its mtimes always postdate the plan even when sources are unchanged;
-# prune it so a resolver rebuild alone never invalidates a saved plan.
 plan_is_fresh() {
     local plan_file="$1"
     if [ ! -f "$plan_file" ]; then
@@ -64,7 +53,6 @@ plan_is_fresh() {
     if [ -n "$newer_source" ]; then
         return 1
     fi
-    # Root .env can carry TF_VAR_* inputs that affect the plan.
     if [ -f "$ROOT_DIR/.env" ] && [ "$ROOT_DIR/.env" -nt "$plan_file" ]; then
         return 1
     fi
@@ -169,8 +157,6 @@ main() {
     echo "✅ Done!"
 }
 
-# Run the CLI only when executed directly; when sourced (tests), only the
-# helpers above (e.g. plan_is_fresh) are loaded.
 if [[ "${BASH_SOURCE[0]}" == "${0}" ]]; then
     main
 fi

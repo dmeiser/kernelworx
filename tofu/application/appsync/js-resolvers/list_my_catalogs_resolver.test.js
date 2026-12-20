@@ -27,8 +27,6 @@ describe('list_my_catalogs_resolver request', () => {
     });
 
     it('falls back to the bare ACCOUNT# placeholder when the sub is missing', () => {
-        // The placeholder matches no real partition key, so a missing claim
-        // yields an empty page rather than another account's catalogs.
         const ctx = { identity: {} };
 
         assert.strictEqual(request(ctx).query.expressionValues[':ownerAccountId'], 'ACCOUNT#');

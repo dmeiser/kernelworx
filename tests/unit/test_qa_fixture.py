@@ -1,22 +1,3 @@
-"""Tests for ``scripts/qa_fixture.py`` — the Show & Sell QA login fixture.
-
-The script is the only supported way to put a signed-in identity on the dev
-stack, so the properties that matter are pinned here against a stubbed boto3
-client (no AWS access, no real pool):
-
-* ``up`` is idempotent — an existing user is refreshed, not re-created, and a
-  pool that already holds the fixture ends with exactly the fixture identities.
-* No fixture identity sits in ``show-sell-preview``. The group used to be what
-  put a persona in front of the Unit UI; the wave-7 reveal (WORK-183) removed
-  that browser gate, so ``up`` asserts membership *out* for every identity and a
-  leftover membership from before the reveal is cleared rather than inherited.
-* ``down`` deletes only rows a fixture ``sub`` owns, and reports every row it
-  cannot attribute instead of deleting it.
-* ``status`` renders a pool with no users, no group members and no strays.
-* No generated password ever reaches stdout — the pool is public-facing and the
-  repository is public, so a printed credential is a published credential.
-"""
-
 from __future__ import annotations
 
 import importlib.util
@@ -32,21 +13,13 @@ import pytest
 SCRIPT_REL = Path("scripts") / "qa_fixture.py"
 
 
-# --------------------------------------------------------------------------- #
-# Stub clients
-# --------------------------------------------------------------------------- #
+class CognitoError(Exception): ...
 
 
-class CognitoError(Exception):
-    """Base for the stub's modeled Cognito service exceptions."""
+class DynamoError(Exception): ...
 
 
-class DynamoError(Exception):
-    """Base for the stub's modeled DynamoDB service exceptions."""
-
-
-class DeleteRejected(DynamoError):
-    """A delete call that fails mid-sweep: throttling, denied, transport."""
+class DeleteRejected(DynamoError): ...
 
 
 class UsernameExists(CognitoError):
@@ -58,8 +31,6 @@ class NotFound(CognitoError):
 
 
 class StubCognito:
-    """Enough of ``cognito-idp`` for the script: users, one group, one client."""
-
     class exceptions:  # noqa: N801 - mirrors the boto3 client's attribute
         UsernameExistsException = UsernameExists
         ResourceNotFoundException = NotFound
@@ -81,10 +52,7 @@ class StubCognito:
         self.passwords: Dict[str, str] = {}
         self.fail_delete = set(fail_delete or [])
 
-    # -- reads ------------------------------------------------------------- #
-
     def list_users(self, **kw: Any) -> Dict[str, Any]:
-        """Serve ``pages`` pages before the users appear, then stop paginating."""
         if self.pages > 1:
             self.pages -= 1
             return {"Users": [], "PaginationToken": f"page-{self.pages}"}
@@ -95,8 +63,6 @@ class StubCognito:
 
     def list_user_pool_clients(self, **_: Any) -> Dict[str, Any]:
         return {"UserPoolClients": list(self.clients)}
-
-    # -- writes ------------------------------------------------------------ #
 
     def admin_create_user(self, *, Username: str, **_: Any) -> None:
         if Username in self.users:
@@ -142,12 +108,10 @@ class StubCognito:
         groups = [m for m in self.group if m == mail]
         return {"AuthenticationResult": {"IdToken": self._id_token(mail, groups)}}
 
-    # -- helpers ----------------------------------------------------------- #
-
     def _record(self, mail: str) -> Dict[str, Any]:
         u = self.users[mail]
         return {
-            "Username": f"uuid-{mail}",  # stored Username is the UUID sub, not the address
+            "Username": f"uuid-{mail}",
             "UserStatus": u.get("status", "CONFIRMED"),
             "Attributes": [
                 {"Name": "email", "Value": mail},
@@ -166,8 +130,6 @@ class StubCognito:
 
 
 class StubDynamo:
-    """Enough of ``dynamodb`` to exercise the sweep's attribution and failure rules."""
-
     def __init__(
         self,
         tables: Dict[str, List[Dict[str, Any]]],
@@ -191,11 +153,9 @@ class StubDynamo:
         key = {k: v["S"] for k, v in Key.items()}
         for bad in self.fail_keys.get(TableName, []):
             if bad == key:
-                # One-shot: a throttle or denied call is transient, so the retry works.
                 self.fail_keys[TableName].remove(bad)
                 raise DeleteRejected("ThrottlingException")
         self.deleted.append((TableName, key))
-        # A real table forgets the row, so a second ``down`` sees only what is left.
         self.tables[TableName] = [
             item for item in self.tables.get(TableName, []) if {k: item[k]["S"] for k in key} != key
         ]
@@ -221,11 +181,6 @@ def mod() -> ModuleType:
 
 def _fixture_users(mod: ModuleType) -> List[Dict[str, Any]]:
     return [{"email": f"{local}@{mod.DOMAIN}", "sub": f"sub-{local}", "status": "CONFIRMED"} for local in mod.IDENTS]
-
-
-# --------------------------------------------------------------------------- #
-# up — idempotent
-# --------------------------------------------------------------------------- #
 
 
 def test_up_creates_missing_identities_and_leaves_the_group_empty(mod: ModuleType, tmp_path: Path) -> None:
@@ -254,9 +209,6 @@ def test_up_is_idempotent_when_the_users_already_exist(mod: ModuleType, tmp_path
         assert c.calls.count(f"set-password:{mail}") == 1
     assert "refreshed" in out.getvalue()
     assert len(c.users) == len(mod.IDENTS), "re-running up must not add an extra identity"
-    # Membership is asserted out for every identity, so an account that was put in
-    # the group before the wave-7 reveal is taken back out; nothing in the journey
-    # needs the group any more.
     assert f"remove-group:qa-show-sell-admin@{mod.DOMAIN}" in c.calls
     assert not any(call.startswith("add-group:") for call in c.calls)
     assert c.group == set(), "up must leave the retired preview group empty"
@@ -279,7 +231,6 @@ def test_up_writes_a_readable_secrets_file_outside_the_repo(mod: ModuleType, tmp
 
 
 def test_no_password_ever_reaches_stdout(mod: ModuleType, tmp_path: Path) -> None:
-    """Behavioral gate: every verb's output is checked against every password."""
     c = StubCognito(users=_fixture_users(mod))
     secrets_file = str(tmp_path / "secrets.json")
     captured = io.StringIO()
@@ -296,11 +247,6 @@ def test_no_password_ever_reaches_stdout(mod: ModuleType, tmp_path: Path) -> Non
         assert mail in printed, f"the address {mail} may be printed; the password may not"
         assert pw not in printed, "a generated password reached stdout"
     assert "PASSWORD" not in printed
-
-
-# --------------------------------------------------------------------------- #
-# status
-# --------------------------------------------------------------------------- #
 
 
 def test_status_renders_an_empty_pool(mod: ModuleType) -> None:
@@ -340,14 +286,8 @@ def test_status_reports_membership_and_strays(mod: ModuleType) -> None:
 
 
 def test_pool_users_follows_the_pagination_token(mod: ModuleType) -> None:
-    """A truncated read would report a fixture that exists as ABSENT."""
     c = StubCognito(users=_fixture_users(mod), pages=3)
     assert len(mod.pool_users(c)) == len(mod.IDENTS)
-
-
-# --------------------------------------------------------------------------- #
-# down — attribution rules
-# --------------------------------------------------------------------------- #
 
 
 def _rows() -> Dict[str, List[Dict[str, Any]]]:
@@ -397,11 +337,6 @@ def test_down_deletes_only_fixture_owned_rows(mod: ModuleType) -> None:
 
 
 def test_a_key_naming_a_fixture_identity_is_attributable(mod: ModuleType) -> None:
-    """``GRANT#ACCOUNT#<sub>`` and ``ROLE#<fixture address>`` are fixture rows.
-
-    A global ``ACCOUNT#`` strip turns ``GRANT#ACCOUNT#<sub>`` into
-    ``GRANT#<sub>``, which matches nothing and silently leaves the row behind.
-    """
     users = _fixture_users(mod)
     users[0]["sub"] = "sub-admin"
     c = StubCognito(users=users)
@@ -415,12 +350,6 @@ def test_a_key_naming_a_fixture_identity_is_attributable(mod: ModuleType) -> Non
 
 
 def test_a_third_party_row_on_a_fixture_partition_is_never_deleted(mod: ModuleType) -> None:
-    """Sharing a partition key with a fixture row is not attribution.
-
-    ``UNIT#u1/ROLE#someone-else@example.com`` is another tenant's grant on a
-    fixture Unit; deleting it would reach into their data, so it is reported
-    and left alone.
-    """
     users = _fixture_users(mod)
     users[0]["sub"] = "sub-admin"
     c = StubCognito(users=users)
@@ -434,13 +363,6 @@ def test_a_third_party_row_on_a_fixture_partition_is_never_deleted(mod: ModuleTy
 
 
 def test_the_plan_says_which_evidence_owns_each_row(mod: ModuleType) -> None:
-    """Attribution has to be checkable by the person reading the plan.
-
-    The three shapes the rule accepts are different claims, so the plan names the
-    one that selected each row — and the idempotency rows, whose only identity is
-    segment 2 of the partition key, are shown for both the fixture caller and a
-    stranger's.
-    """
     users = _fixture_users(mod)
     users[0]["sub"] = "sub-admin"
     c = StubCognito(users=users)
@@ -459,13 +381,6 @@ def test_the_plan_says_which_evidence_owns_each_row(mod: ModuleType) -> None:
 
 
 def test_a_failed_row_delete_keeps_the_users_and_a_second_down_finishes(mod: ModuleType) -> None:
-    """The state this script exists to prevent must not be created by the script.
-
-    Rows are attributable only while the users exist. So a row that fails must
-    not be paid for by deleting the user: the sweep reports it, keeps every
-    identity, exits non-zero, and a second ``down`` re-derives the same subs and
-    deletes what is left.
-    """
     users = _fixture_users(mod)
     users[0]["sub"] = "sub-admin"
     c = StubCognito(users=users)
@@ -521,7 +436,6 @@ def test_sweep_refuses_rows_it_cannot_attribute(mod: ModuleType) -> None:
 
 
 def test_sweep_without_a_sub_touches_nothing(mod: ModuleType) -> None:
-    """No fixture user in the pool means no sub to attribute rows to."""
     c = StubCognito()
     d = StubDynamo(_rows())
     out = io.StringIO()
@@ -533,18 +447,7 @@ def test_sweep_without_a_sub_touches_nothing(mod: ModuleType) -> None:
     assert "no fixture-owned rows found" in out.getvalue()
 
 
-# --------------------------------------------------------------------------- #
-# sweep — one acceptance lane's rows, by lane token, identities kept
-# --------------------------------------------------------------------------- #
-
-
 class DeniedScanDynamo(StubDynamo):
-    """A table the IAM identity cannot read at all, which is how dev answers today.
-
-    The message is the shape DynamoDB returns for a missing grant, because the sweep report is held to
-    naming the permission that is missing rather than only the fact that a read failed.
-    """
-
     DENIED = (
         "An error occurred (AccessDeniedException) when calling the Scan operation: User: "
         "arn:aws:iam::750620721302:user/kernelworx-qa-ue1-dev is not authorized to perform: "
@@ -563,12 +466,9 @@ class DeniedScanDynamo(StubDynamo):
         return super().scan(TableName=TableName, **_)
 
 
-class ScanRejected(RuntimeError):
-    """Stand-in for the ``AccessDeniedException`` dev answers on a denied table."""
+class ScanRejected(RuntimeError): ...
 
 
-# Real key shapes, taken from the builders that mint them, so a rule is tested against the row
-# the application actually writes rather than a sketch of one.
 _LANE = "stage2-1118140"
 _LANE_UNIT = "11111111-1111-4111-8111-111111111111"
 _OTHER_UNIT = "88888888-8888-4888-8888-888888888888"
@@ -588,7 +488,6 @@ _OTHER_SS = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb"
 
 
 def _lane_tokens(mod: ModuleType) -> Dict[str, set[str]]:
-    """The tokens one lane run can honestly name: its own ids, code and DATA_ID."""
     tokens, problems = mod.parse_lane_tokens(
         [
             f"data-id={_LANE}",
@@ -605,12 +504,6 @@ def _lane_tokens(mod: ModuleType) -> Dict[str, set[str]]:
 
 
 def _lane_rows(*, residue: bool = True) -> Dict[str, List[Dict[str, Any]]]:
-    """Two lanes' rows and a third party's, in the shapes the Stage 2 lane writes.
-
-    ``residue=False`` drops the two survivors that keep a sweep from reporting clean — a shape no rule
-    describes and the lane's own movement history — so a test about what gets *deleted* can assert the
-    exit code without re-litigating the gate.
-    """
     rows = {
         "kernelworx-units-ue1-dev": [
             _item(
@@ -661,21 +554,15 @@ def _lane_rows(*, residue: bool = True) -> Dict[str, List[Dict[str, Any]]]:
                 pk=f"IDEM#{_ADMIN_SUB}#joinUnitCampaign#{_LANE_CODE}",
                 sk="IDEM#f4090f4f-1111-4111-8111-111111111111",
             ),
-            # Another tenant's join attempt on this lane's code: a lane resource names it, so it is
-            # reported — and it stays, because no fixture identity wrote it.
             _item(
                 pk=f"IDEM#someone-else#joinUnitCampaign#{_LANE_CODE}",
                 sk="IDEM#deadbeef-2222-4222-8222-222222222222",
             ),
-            # A fixture marker on another run's resource: not this lane's, and not worth a line in the
-            # report — the table holds every earlier run's markers.
             _item(
                 pk=f"IDEM#{_ADMIN_SUB}#joinUnitCampaign#{_OTHER_CODE}",
                 sk="IDEM#9b1c2d3e-3333-4333-8333-333333333333",
             ),
             {
-                # A bool attribute is not something to match an id against: an earlier shape of the
-                # matcher raised TypeError here, which read as a denied table.
                 "pk": _s(f"UNIT_CAMPAIGN#{_OTHER_UC}"),
                 "sk": _s("METADATA"),
                 "isActive": {"BOOL": False},
@@ -683,7 +570,6 @@ def _lane_rows(*, residue: bool = True) -> Dict[str, List[Dict[str, Any]]]:
             },
         ],
         "kernelworx-inventory-ue1-dev": [
-            # The two shapes attribution cannot see: no owner attribute anywhere on the row.
             _item(
                 pk=f"UNIT_CAMPAIGN#{_LANE_UC}",
                 sk="PRODUCT#p1#BALANCE",
@@ -748,7 +634,6 @@ def _lane_rows(*, residue: bool = True) -> Dict[str, List[Dict[str, Any]]]:
 
 
 def _survivors(d: StubDynamo) -> set[str]:
-    """Every row still in the stub, addressed by whatever key pair that table uses."""
     survivors: set[str] = set()
     for table, items in d.tables.items():
         for item in items:
@@ -760,14 +645,6 @@ def _survivors(d: StubDynamo) -> set[str]:
 
 
 def test_sweep_removes_lane_rows_that_carry_no_fixture_identity(mod: ModuleType) -> None:
-    """The shapes attribution cannot see are the ones a lane leaves behind, so they are swept by rule.
-
-    An inventory balance or custody row names no account at all (only a movement row carries
-    ``actorAccountId``), and a join-code pointer carries only ``unitCampaignId`` and a timestamp.
-    A membership guard carries neither, and is taken back by its exact Scout Campaign id.  Each is
-    removed by the rule for its key shape; the movement row in the same partition is the one lane row
-    the rule deliberately does not remove, which the test below holds it to.
-    """
     d = StubDynamo(_lane_rows())
     out = io.StringIO()
 
@@ -809,14 +686,6 @@ def test_sweep_removes_lane_rows_that_carry_no_fixture_identity(mod: ModuleType)
 
 
 def test_sweep_reports_every_lane_token_match_and_deletes_only_its_own(mod: ModuleType) -> None:
-    """A lane token that names a row is never silent: it is deleted, or reported in its class.
-
-    Third-party rows on a lane partition — another account's Unit Admin grant, another profile's
-    roster membership, another profile's custody, a movement written by an account outside the
-    fixture pool, another run's idempotency marker — survive as ``kept``, and the report says why each
-    survived.  The lane's own movement history survives as ``HISTORY``, and a shape no rule describes
-    survives as ``UNKNOWN``, and both keep the sweep from reporting clean.
-    """
     d = StubDynamo(_lane_rows())
     out = io.StringIO()
 
@@ -869,15 +738,6 @@ def test_sweep_reports_every_lane_token_match_and_deletes_only_its_own(mod: Modu
 
 
 def test_a_guard_needs_its_exact_campaign_identity(mod: ModuleType) -> None:
-    """A profile token selects a person, not a Campaign, and one person holds a guard per Campaign.
-
-    All fixture identities are shared by every lane, so a profile token says which Scout this is
-    and nothing about which of that Scout's Campaigns is joined: a profile-only prior-lane sweep would
-    have deleted the guard of a Campaign another lane is still using.  ``build_membership_guard_item``
-    writes one ``SCOUT_CAMPAIGN#<campaignId>/MEMBERSHIP_GUARD`` row per Scout Campaign, so the exact
-    Campaign identity is what selects it, and a guard whose Campaign no token names is reported as
-    unresolved and left standing.
-    """
     rows = {
         "kernelworx-unit-campaigns-ue1-dev": [
             _item(
@@ -886,8 +746,6 @@ def test_a_guard_needs_its_exact_campaign_identity(mod: ModuleType) -> None:
                 campaignId=f"CAMPAIGN#{_LANE_CAMPAIGN}",
                 profileId=f"PROFILE#{_LANE_PROFILE}",
             ),
-            # The same Scout's other Campaign, joined by a run whose Campaign id nobody named: the
-            # profile attribute matches, and that is precisely the match that must not delete it.
             _item(
                 pk=f"SCOUT_CAMPAIGN#CAMPAIGN#{_OTHER_CAMPAIGN}",
                 sk="MEMBERSHIP_GUARD",
@@ -914,16 +772,8 @@ def test_a_guard_needs_its_exact_campaign_identity(mod: ModuleType) -> None:
 
 
 def test_a_named_campaign_takes_the_guard_its_roster_row_points_at(mod: ModuleType) -> None:
-    """A prior lane's guard is still reachable: the roster row names its Campaign exactly.
-
-    ``_sweep_prior_lanes`` reads the prior run's Unit, its Unit Campaigns and that Campaigns' roster
-    through the product, so it can name the Scout Campaign ids before it deletes the profile that made
-    them.  With the Campaign named, the guard ``guard_release_action`` leaves behind and the roster row
-    the removal audit keeps both go; another run's Campaign on the same shared profile does not.
-    """
     rows = {
         "kernelworx-unit-campaigns-ue1-dev": [
-            # ``guard_key`` addresses the Scout Campaign by its stored spelling, prefix included.
             _item(
                 pk=f"SCOUT_CAMPAIGN#CAMPAIGN#{_OTHER_CAMPAIGN}",
                 sk="MEMBERSHIP_GUARD",
@@ -963,7 +813,6 @@ def test_a_named_campaign_takes_the_guard_its_roster_row_points_at(mod: ModuleTy
 
 
 def test_the_lane_grant_and_its_own_membership_are_removed(mod: ModuleType) -> None:
-    """The lane's own fixture grant and membership go; only a foreign principal survives."""
     d = StubDynamo(_lane_rows(residue=False))
 
     assert mod.sweep_lane_rows(d, {_ADMIN_SUB}, _lane_tokens(mod), io.StringIO()) == 0
@@ -974,8 +823,6 @@ def test_the_lane_grant_and_its_own_membership_are_removed(mod: ModuleType) -> N
 
 
 class CatalogClaimDynamo(StubDynamo):
-    """A StubDynamo that also serves the catalog row a Unit Campaign METADATA row claims."""
-
     def __init__(self, tables: Dict[str, List[Dict[str, Any]]], catalog: Dict[str, Any]) -> None:
         super().__init__(tables)
         self.catalog = catalog
@@ -1012,7 +859,6 @@ def _campaign_metadata_row(*, claimed: bool = True) -> Dict[str, Any]:
 
 
 def test_sweep_releases_the_catalog_claim_with_the_campaign_delete(mod: ModuleType) -> None:
-    """A counted campaign releases its catalog counter in the same transaction as its delete."""
     d = CatalogClaimDynamo(
         {"kernelworx-unit-campaigns-ue1-dev": [_campaign_metadata_row()]},
         {"catalogId": {"S": "CATALOG#lane"}, "unitCampaignCount": {"N": "1"}},
@@ -1027,11 +873,10 @@ def test_sweep_releases_the_catalog_claim_with_the_campaign_delete(mod: ModuleTy
     assert delete["TableName"] == "kernelworx-unit-campaigns-ue1-dev"
     assert update["UpdateExpression"] == "SET unitCampaignCount = unitCampaignCount - :one"
     assert update["ConditionExpression"] == "unitCampaignCount > :zero"
-    assert d.catalog is not None  # catalog rows are never deleted by a sweep
+    assert d.catalog is not None
 
 
 def test_sweep_deletes_a_pre_counter_campaign_without_touching_a_counter(mod: ModuleType) -> None:
-    """A campaign created before the counter existed deletes directly, with no transaction."""
     d = CatalogClaimDynamo(
         {"kernelworx-unit-campaigns-ue1-dev": [_campaign_metadata_row()]},
         {"catalogId": {"S": "CATALOG#lane"}},
@@ -1045,7 +890,6 @@ def test_sweep_deletes_a_pre_counter_campaign_without_touching_a_counter(mod: Mo
 
 
 def test_sweep_fails_closed_when_the_catalog_claim_cannot_be_released(mod: ModuleType) -> None:
-    """A denied catalog read or transaction fails the sweep instead of orphaning the counter."""
     d = CatalogClaimDynamo(
         {"kernelworx-unit-campaigns-ue1-dev": [_campaign_metadata_row()]},
         {"catalogId": {"S": "CATALOG#lane"}, "unitCampaignCount": {"N": "1"}},
@@ -1061,7 +905,6 @@ def test_sweep_fails_closed_when_the_catalog_claim_cannot_be_released(mod: Modul
 
 
 def test_catalog_metadata_pks_paginates_consistently(mod: ModuleType) -> None:
-    """The reconciliation read follows LastEvaluatedKey with ConsistentRead=True."""
     calls: List[Dict[str, Any]] = []
 
     class PagedDynamo:
@@ -1082,15 +925,6 @@ def test_catalog_metadata_pks_paginates_consistently(mod: ModuleType) -> None:
 
 
 def _scoped_total(unit_campaign: str, campaign: str, *, cents: str, sk: str = "SHOW_AND_SELL_TOTAL") -> Dict[str, Any]:
-    """One §5.18 Show & Sell credit total, in the key ``total_key`` actually builds.
-
-    ``total_key`` (``src/utils/show_and_sell_finalization_models.py``) writes one Scout Campaign's
-    approved cents into a partition of its own:
-    ``UNIT_CAMPAIGN#<unitCampaignId>#SCOUT_CAMPAIGN#CAMPAIGN#<campaignId>`` with sort key
-    ``SHOW_AND_SELL_TOTAL``.  The stored Campaign ids keep their own prefixes, which is why the marker
-    reads twice, and the row is the *pair* of Campaigns — that there is no single key under which a
-    cross-Unit-Campaign total could be written is the point of the shape.
-    """
     return _item(
         pk=f"UNIT_CAMPAIGN#{unit_campaign}#SCOUT_CAMPAIGN#CAMPAIGN#{campaign}",
         sk=sk,
@@ -1105,23 +939,18 @@ def _scoped_total(unit_campaign: str, campaign: str, *, cents: str, sk: str = "S
 
 
 def _scoped_total_rows() -> Dict[str, List[Dict[str, Any]]]:
-    """Two lanes' totals, both half-matched pairs, and a shape the builders never mint."""
     return {
         "kernelworx-unit-campaigns-ue1-dev": [
             _scoped_total(_LANE_UC, _LANE_CAMPAIGN, cents="16334"),
-            # Another run's pair: that run's money, and nothing this sweep says a word about.
             _scoped_total(_OTHER_UC, _OTHER_CAMPAIGN, cents="5000"),
-            # One lane half each: the row belongs to the pair, so neither half alone may claim it.
             _scoped_total(_LANE_UC, _OTHER_CAMPAIGN, cents="100"),
             _scoped_total(_OTHER_UC, _LANE_CAMPAIGN, cents="200"),
-            # A sort key no builder mints, sitting in the lane's own scoped-total partition.
             _scoped_total(_LANE_UC, _LANE_CAMPAIGN, cents="1", sk="SOMETHING#ELSE"),
         ]
     }
 
 
 def _half_matched_total_rows() -> Dict[str, List[Dict[str, Any]]]:
-    """Only totals that no single lane token can attribute."""
     return {
         "kernelworx-unit-campaigns-ue1-dev": [
             _scoped_total(_LANE_UC, _OTHER_CAMPAIGN, cents="100"),
@@ -1132,15 +961,6 @@ def _half_matched_total_rows() -> Dict[str, List[Dict[str, Any]]]:
 
 
 def test_a_scoped_credit_total_is_swept_by_its_pair_of_campaigns(mod: ModuleType) -> None:
-    """The §5.18 total outlived every earlier sweep because no rule could read its key.
-
-    A ``UNIT_CAMPAIGN#`` partition is normally one Unit Campaign's roster, and the roster rule decides
-    attribution from the text after ``UNIT_CAMPAIGN#`` being that Campaign's id.  The scoped total's
-    partition names two Campaigns, so that comparison matched nothing and the row was skipped before
-    any rule ran: an approval's money projection survived the sweep that took the approval, its Unit
-    Campaign and its roster rows, silently and unreported.  A sweep naming both halves takes it;
-    another run's pair stays, and the report never mentions it.
-    """
     d = StubDynamo(_scoped_total_rows())
     out = io.StringIO()
     tokens, problems = mod.parse_lane_tokens(
@@ -1170,14 +990,6 @@ def test_a_scoped_credit_total_is_swept_by_its_pair_of_campaigns(mod: ModuleType
 
 
 def test_a_scoped_total_is_attributed_by_both_campaigns_never_one(mod: ModuleType) -> None:
-    """A total whose other half is not the lane's is another run's money, and it stays.
-
-    Half-matched rows are the reason the rule reports instead of deleting: one Scout Campaign holds a
-    total per Unit Campaign and one Unit Campaign holds one per Scout Campaign, so a single named id
-    cannot say which pair the row is.  A sweep naming only its Unit Campaign and one naming only its
-    Scout Campaign each leave the row standing, name why, and fail closed on residue they cannot
-    attribute.
-    """
     for named in (f"unit-campaign={_LANE_UC}", f"campaign={_LANE_CAMPAIGN}"):
         d = StubDynamo(_half_matched_total_rows())
         out = io.StringIO()
@@ -1194,12 +1006,6 @@ def test_a_scoped_total_is_attributed_by_both_campaigns_never_one(mod: ModuleTyp
 
 
 def test_a_shape_inside_the_scoped_total_partition_is_reported_and_left(mod: ModuleType) -> None:
-    """A sort key in that partition no builder mints is reviewed, named and left alone.
-
-    Deleting a row the rule cannot name is the false-clean the four verdicts exist to prevent, so the
-    lane's own partition buys an ``unknown`` line rather than a delete, even though the total beside it
-    goes.
-    """
     d = StubDynamo(_scoped_total_rows())
     out = io.StringIO()
     tokens, problems = mod.parse_lane_tokens(
@@ -1222,7 +1028,6 @@ def test_a_shape_inside_the_scoped_total_partition_is_reported_and_left(mod: Mod
 
 
 def test_a_token_naming_another_run_matches_nothing_here(mod: ModuleType) -> None:
-    """One run's tokens cannot sweep another's rows, even though both use the same fixture identities."""
     d = StubDynamo(_lane_rows())
     other, problems = mod.parse_lane_tokens(
         [
@@ -1248,8 +1053,8 @@ def test_a_token_naming_another_run_matches_nothing_here(mod: ModuleType) -> Non
 @pytest.mark.parametrize(
     "value",
     [
-        "stage2-1118140",  # no kind: free text is what the old sweep accepted and what deleted a canary
-        "unit=11111111-1111-4111-8111-11111111",  # a prefix of a real id
+        "stage2-1118140",
+        "unit=11111111-1111-4111-8111-11111111",
         "unit=111111111111111111111111111111111111",
         "data-id=ab",
         "data-id=stage2",
@@ -1262,7 +1067,6 @@ def test_a_token_naming_another_run_matches_nothing_here(mod: ModuleType) -> Non
     ],
 )
 def test_an_ambiguous_token_is_refused_before_any_table_is_read(mod: ModuleType, value: str) -> None:
-    """A destructive sweep run with ``--yes`` must not guess what a token meant."""
     tokens, problems = mod.parse_lane_tokens([value])
 
     assert problems, f"{value!r} should be refused"
@@ -1290,7 +1094,6 @@ def test_a_valid_token_set_is_accepted_exactly(mod: ModuleType) -> None:
 
 
 def test_a_named_idempotency_key_selects_its_marker_and_no_other(mod: ModuleType) -> None:
-    """``idem`` is the narrowest marker rule: the exact key the caller used."""
     rows = {
         "kernelworx-unit-campaigns-ue1-dev": [
             _item(pk=f"IDEM#{_ADMIN_SUB}#joinUnitCampaign#{_OTHER_CODE}", sk=f"IDEM#{_LANE}-odd-key"),
@@ -1308,17 +1111,9 @@ def test_a_named_idempotency_key_selects_its_marker_and_no_other(mod: ModuleType
 
 
 def test_a_named_idempotency_key_never_reaches_another_actors_marker(mod: ModuleType) -> None:
-    """The idempotency key is caller-supplied, so naming one is not ownership of it.
-
-    ``src/utils/mutations.py`` identifies a marker by actor + operation + scope + key, and nothing in
-    the application makes that last part unique per tenant: two callers can send the same key.  The
-    same key therefore selects only a marker a fixture identity wrote.  A tenant outside the fixture
-    pool that happens to hold it stays, and says why.
-    """
     shared_key = "deadbeef-2222-4222-8222-222222222222"
     rows = {
         "kernelworx-unit-campaigns-ue1-dev": [
-            # The same caller-supplied key, two authors.
             _item(pk=f"IDEM#{_ADMIN_SUB}#joinUnitCampaign#{_LANE_CODE}", sk=f"IDEM#{shared_key}"),
             _item(pk=f"IDEM#someone-else#joinUnitCampaign#{_LANE_CODE}", sk=f"IDEM#{shared_key}"),
         ]
@@ -1341,12 +1136,6 @@ def test_a_named_idempotency_key_never_reaches_another_actors_marker(mod: Module
 
 
 def test_a_shape_no_rule_describes_fails_the_sweep_closed(mod: ModuleType) -> None:
-    """A lane token names the row and no reviewed rule describes it: nothing may call that clean.
-
-    Deleting it would be a guess about whose row it is, and passing over it is exactly how the earlier
-    sweep exited 0 with rows still on the table.  So it is ``UNKNOWN`` — never deleted, and the run that
-    could not attribute everything it named does not get a zero exit code.
-    """
     rows = {"kernelworx-unit-campaigns-ue1-dev": [_item(pk=f"UNIT_CAMPAIGN#{_LANE_UC}", sk="REPORT#pending")]}
     d = StubDynamo(rows)
     out = io.StringIO()
@@ -1363,14 +1152,6 @@ def test_a_shape_no_rule_describes_fails_the_sweep_closed(mod: ModuleType) -> No
 
 
 def test_the_lanes_own_history_is_residue_the_gate_stays_open_on(mod: ModuleType) -> None:
-    """Retained audit trail is not a third party's row, and it is not a cleanup that happened.
-
-    The movement rows are the lane's own and the lane must not delete them, so reporting them as
-    ``kept`` would put them in the same class as another tenant's grant and let a sweep exit 0 with the
-    lane's writes still on the table.  They are ``HISTORY``, and the exit code stays non-zero even
-    though every position row in the same partition went — which is the owner's decision to accept, not
-    a flag on this command.
-    """
     rows = {
         "kernelworx-inventory-ue1-dev": [
             _item(pk=f"UNIT_CAMPAIGN#{_LANE_UC}", sk="PRODUCT#p1#BALANCE", entityType="InventoryBalance"),
@@ -1397,12 +1178,6 @@ def test_the_lanes_own_history_is_residue_the_gate_stays_open_on(mod: ModuleType
 
 
 def test_only_reviewed_foreign_survivors_leave_the_sweep_clean(mod: ModuleType) -> None:
-    """The other half, so the rule above is not just "any survivor is a failure".
-
-    A lane that shares a partition with a real tenant has to be able to report a clean teardown: the
-    rows a rule reviewed and attributed elsewhere survive, and that is the proof the tenant's data is
-    untouched.
-    """
     d = StubDynamo(_lane_rows(residue=False))
     out = io.StringIO()
 
@@ -1417,7 +1192,6 @@ def test_only_reviewed_foreign_survivors_leave_the_sweep_clean(mod: ModuleType) 
 def test_a_verdict_this_command_does_not_know_about_fails_closed(
     mod: ModuleType, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """A rule that answers with a fifth class must not land in the passing branch by default."""
     monkeypatch.setattr(
         mod, "_lane_rule", lambda label, item, tokens, subs: ("quarantine", "a class this command has never heard of")
     )
@@ -1432,7 +1206,6 @@ def test_a_verdict_this_command_does_not_know_about_fails_closed(
 
 
 def test_every_rule_verdict_is_a_class_the_sweep_reports(mod: ModuleType) -> None:
-    """The rules and the report are one vocabulary, and a new verdict has to be registered in both."""
     import ast
 
     tree = ast.parse(SCRIPT_REL.read_text(encoding="utf-8"))
@@ -1454,13 +1227,6 @@ def test_every_rule_verdict_is_a_class_the_sweep_reports(mod: ModuleType) -> Non
 
 
 def test_attribution_alone_never_deletes_an_inventory_row(mod: ModuleType) -> None:
-    """A fixture identity in the token set is not a lane boundary in the inventory table.
-
-    A movement row carries ``actorAccountId``, so an attribution rule could select it from a fixture
-    sub alone — and an account is shared by every lane, so that rule would reach into another run's
-    positions.  The inventory rule is the partition key: no ``unit-campaign`` token, no row is even
-    reported, whatever else the sweep names.
-    """
     d = StubDynamo(_lane_rows(residue=False))
     out = io.StringIO()
     tokens, problems = mod.parse_lane_tokens([f"data-id={_LANE}", f"unit={_LANE_UNIT}", f"profile={_LANE_PROFILE}"])
@@ -1472,7 +1238,6 @@ def test_attribution_alone_never_deletes_an_inventory_row(mod: ModuleType) -> No
 
 
 def test_a_join_code_never_reaches_the_report(mod: ModuleType) -> None:
-    """A pointer row is planned and deleted, and its code is masked in the same breath."""
     d = StubDynamo(_lane_rows(residue=False))
     out = io.StringIO()
 
@@ -1482,7 +1247,6 @@ def test_a_join_code_never_reaches_the_report(mod: ModuleType) -> None:
 
 
 def test_the_sweep_says_which_tables_it_could_actually_read(mod: ModuleType) -> None:
-    """Coverage is reported, so a sweep that could only see three tables never reads as six."""
     out = io.StringIO()
     mod.sweep_lane_rows(StubDynamo(_lane_rows()), {_ADMIN_SUB}, _lane_tokens(mod), out)
     text = out.getvalue()
@@ -1492,7 +1256,6 @@ def test_the_sweep_says_which_tables_it_could_actually_read(mod: ModuleType) -> 
 
 
 def test_a_lane_row_the_delete_left_behind_fails_the_sweep(mod: ModuleType) -> None:
-    """``delete_item`` returning without an error is not evidence; the re-scan is."""
     d = StubDynamo(
         _lane_rows(),
         fail_keys={"kernelworx-inventory-ue1-dev": [{"pk": f"UNIT_CAMPAIGN#{_LANE_UC}", "sk": "PRODUCT#p1#BALANCE"}]},
@@ -1508,14 +1271,6 @@ def test_a_lane_row_the_delete_left_behind_fails_the_sweep(mod: ModuleType) -> N
 
 
 def test_a_table_the_identity_cannot_read_is_reported_blocked_and_the_sweep_fails(mod: ModuleType) -> None:
-    """A denied ``Scan`` is a finding, not an empty table, and the report names the missing grant.
-
-    This is the measured dev state on 2026-11-19: ``kernelworx-qa-ue1-dev`` is denied
-    ``dynamodb:Scan`` on the Stage 2 inventory table, so a lane's inventory rows are neither removed
-    nor proven absent.  ``sweep`` says so, names the action that is missing so the next reader knows
-    what to ask for, and exits non-zero rather than reporting a clean sweep — and the grant that would
-    fix it does not by itself make the sweep correct, which is what the per-shape rules above are for.
-    """
     d = DeniedScanDynamo(_lane_rows(), denied=["kernelworx-inventory-ue1-dev"])
     out = io.StringIO()
 
@@ -1529,7 +1284,6 @@ def test_a_table_the_identity_cannot_read_is_reported_blocked_and_the_sweep_fail
 
 
 def test_a_read_that_fails_for_another_reason_is_not_blamed_on_a_missing_grant(mod: ModuleType) -> None:
-    """The action is named when DynamoDB names it, and never invented when it does not."""
     d = DeniedScanDynamo(
         _lane_rows(),
         denied=["kernelworx-orders-ue1-dev"],
@@ -1546,7 +1300,6 @@ def test_a_read_that_fails_for_another_reason_is_not_blamed_on_a_missing_grant(m
 
 
 def test_the_residue_scan_follows_the_page_token(mod: ModuleType) -> None:
-    """A lane's rows spread over pages must all be seen, not just the first page."""
 
     class PagedDynamo(StubDynamo):
         def __init__(self, tables: Dict[str, List[Dict[str, Any]]]) -> None:
@@ -1575,7 +1328,6 @@ def test_the_residue_scan_follows_the_page_token(mod: ModuleType) -> None:
 
 
 def test_sweep_refuses_an_unbounded_run_and_a_run_that_deletes_nothing(mod: ModuleType) -> None:
-    """No token means no lane, and no lane means an unbounded sweep across another run's rows."""
     d = StubDynamo(_lane_rows())
     out = io.StringIO()
     empty_tokens = {kind: set() for kind in mod.TOKEN_SHAPES}
@@ -1590,11 +1342,6 @@ def test_sweep_refuses_an_unbounded_run_and_a_run_that_deletes_nothing(mod: Modu
 
 
 def test_sweep_never_touches_an_identity(mod: ModuleType) -> None:
-    """A lane sweep runs with its fixture users still in place — the next run needs them.
-
-    ``sweep_lane_rows`` is not even given the Cognito client, so it cannot delete a user by
-    accident the way a shared teardown function could.
-    """
     import inspect
 
     signature = inspect.signature(mod.sweep_lane_rows)
@@ -1604,12 +1351,6 @@ def test_sweep_never_touches_an_identity(mod: ModuleType) -> None:
 
 
 def test_the_lane_token_kinds_are_the_sweepers_token_kinds(mod: ModuleType) -> None:
-    """The lane's token vocabulary and the sweeper's token shapes are one list, not two that drifted.
-
-    A kind the lane emits and the sweeper does not know is a refused run; a shape the sweeper accepts
-    and the lane never emits is a class of row nobody names, which is how a sweep quietly stops being
-    one.
-    """
     from tests.e2e.utils import show_sell_stage2_support as stage2
 
     assert set(stage2.LANE_TOKEN_KINDS) <= set(mod.TOKEN_SHAPES), "the lane names a kind the sweeper refuses"
@@ -1622,11 +1363,6 @@ def test_the_lane_token_kinds_are_the_sweepers_token_kinds(mod: ModuleType) -> N
 
 
 def test_another_tenants_lane_shaped_marker_key_is_refused(mod: ModuleType) -> None:
-    """A key that looks like this lane's is not this lane's unless a fixture identity wrote it.
-
-    The ``DATA_ID`` branch of the marker rule is a prefix test, so it is the actor that keeps it
-    honest: ``IDEM#someone-else#…/IDEM#stage2-1118140-try-again`` is another account's mutation.
-    """
     rows = {
         "kernelworx-unit-campaigns-ue1-dev": [
             _item(pk=f"IDEM#someone-else#joinUnitCampaign#{_LANE_CODE}", sk=f"IDEM#{_LANE}-try-again"),
@@ -1642,7 +1378,6 @@ def test_another_tenants_lane_shaped_marker_key_is_refused(mod: ModuleType) -> N
 
 
 def test_a_marker_key_segment_escaped_by_the_application_still_matches(mod: ModuleType) -> None:
-    """``_escape_key_segment`` writes ``%23`` for a ``#`` inside a scope, so a prefixed id survives matching."""
     rows = {
         "kernelworx-unit-campaigns-ue1-dev": [
             _item(
@@ -1658,7 +1393,6 @@ def test_a_marker_key_segment_escaped_by_the_application_still_matches(mod: Modu
 
 
 def test_the_sweep_cli_requires_a_typed_lane_token_and_yes(mod: ModuleType) -> None:
-    """``sweep`` deletes rows, so it is never interactive, never unbounded, and never free-text."""
     without_token = io.StringIO()
     assert mod.main(["qa_fixture.py", "sweep", "--yes"], out=without_token) == 2
     assert "at least one --lane" in without_token.getvalue()
@@ -1694,7 +1428,6 @@ def test_down_removes_the_secrets_file_it_wrote(mod: ModuleType, tmp_path: Path)
 
 
 def test_down_removes_a_stale_secrets_file_even_with_nothing_to_delete(mod: ModuleType, tmp_path: Path) -> None:
-    """An empty pool is not a reason to leave a password file on disk."""
     path = tmp_path / "secrets.json"
     path.write_text('{"TEST_QA_SHOW_SELL_ADMIN_PASSWORD": "x"}', encoding="utf-8")
     out = io.StringIO()
@@ -1707,7 +1440,6 @@ def test_down_removes_a_stale_secrets_file_even_with_nothing_to_delete(mod: Modu
 
 
 def test_status_never_builds_a_dynamodb_client(mod: ModuleType, monkeypatch: pytest.MonkeyPatch) -> None:
-    """``status`` is read-only on Cognito and must not need table permissions."""
 
     def no_dynamo() -> Any:
         raise AssertionError("status must not open a DynamoDB client")
@@ -1717,13 +1449,7 @@ def test_status_never_builds_a_dynamodb_client(mod: ModuleType, monkeypatch: pyt
     assert mod.main(["qa_fixture.py", "status"], io.StringIO()) == 0
 
 
-# --------------------------------------------------------------------------- #
-# entry point hygiene
-# --------------------------------------------------------------------------- #
-
-
 def test_passwords_never_travel_through_argv_or_the_environment(mod: ModuleType) -> None:
-    """The script takes no credential argument and reads no workspace ``.env``."""
     source = SCRIPT_REL.read_text()
     for banned in ("argparse", "--password", "load_dotenv", "TEST_OWNER_PASSWORD"):
         assert banned not in source, f"{banned} must not appear: credentials are generated here"
@@ -1731,7 +1457,6 @@ def test_passwords_never_travel_through_argv_or_the_environment(mod: ModuleType)
 
 
 def test_signs_in_through_a_client_that_accepts_the_flow(mod: ModuleType, tmp_path: Path) -> None:
-    """A pool may hold several clients sharing one name with different flows."""
     c = StubCognito(
         clients=[
             {"ClientId": "client-no-flow", "ClientName": "KernelWorx-Web"},
@@ -1759,11 +1484,6 @@ def test_secrets_file_location_is_documented_and_outside_the_tree(mod: ModuleTyp
     assert not mod.SECRETS_FILE.startswith(str(Path.cwd())), "secrets must not land in the repository"
 
 
-# --------------------------------------------------------------------------- #
-# Stage 4 sweep: the show-and-sells partition and the Unit's payment rows
-# --------------------------------------------------------------------------- #
-
-
 def _stage4_tokens(mod: ModuleType) -> Dict[str, set[str]]:
     tokens, problems = mod.parse_lane_tokens(
         [
@@ -1781,16 +1501,6 @@ def _stage4_tokens(mod: ModuleType) -> Dict[str, set[str]]:
 
 
 def test_a_named_show_and_sell_partition_is_swept_whole_and_its_foreigners_survive(mod: ModuleType) -> None:
-    """A ``show-and-sell`` token takes the lane's whole event aggregate; another Scout's signup does not move.
-
-    The Stage 4 lane's cleanup (:func:`tests.unit.show_sell_stage4_fixtures.clean_sales_lane`) already
-    removes this partition as the lane's own step; the sweep is the residue check behind it, so every
-    lane row here — event, slot, signup, sale, sale revision, obligation, fulfillment record — is a
-    ``delete``, the same decision the cleanup makes. The guards are the standing shape: a signup for a
-    profile no token named, a sale written by an account outside the fixture pool, a fulfillment an
-    outsider acted, and a sale an outsider voided all survive as kept — every authorship field present
-    on the row is tested, not just the first — and an event no token names is not mentioned at all.
-    """
     rows = {
         "kernelworx-show-and-sells-ue1-dev": [
             _item(
@@ -1839,16 +1549,12 @@ def test_a_named_show_and_sell_partition_is_swept_whole_and_its_foreigners_survi
                 entityType="WeOweFulfillment",
                 actorAccountId=f"ACCOUNT#{_ADMIN_SUB}",
             ),
-            # A fulfillment acted by an account outside the fixture pool: its author rides on
-            # ``actorAccountId``, a field the earlier guard never read, and it must still survive.
             _item(
                 pk=f"SHOW_AND_SELL#{_LANE_SS}",
                 sk="WE_OWE#owe-1#FULFILLMENT#f2",
                 entityType="WeOweFulfillment",
                 actorAccountId="ACCOUNT#someone-else",
             ),
-            # Entered by the lane but voided by an outsider: the first authorship field matching is
-            # not enough — every present author names a fixture identity or the row is kept.
             _item(
                 pk=f"SHOW_AND_SELL#{_LANE_SS}",
                 sk="SALE#sale-3",
@@ -1860,9 +1566,7 @@ def test_a_named_show_and_sell_partition_is_swept_whole_and_its_foreigners_survi
                 pk=f"IDEM#{_ADMIN_SUB}#createShowAndSellSale#{_LANE_SS}",
                 sk=f"IDEM#{_LANE}-sale-quinn",
             ),
-            # Another event entirely: the token set says nothing about it, so the sweep is silent.
             _item(pk=f"SHOW_AND_SELL#{_OTHER_SS}", sk="METADATA", entityType="ShowAndSell"),
-            # A pk shape that is neither an event partition nor a marker: not this rule's business.
             _item(pk="SOMETHING_ELSE", sk="x"),
         ]
     }
@@ -1921,14 +1625,6 @@ def test_a_named_show_and_sell_partition_is_swept_whole_and_its_foreigners_survi
 
 
 def test_finalization_and_credit_rows_are_swept_by_author_not_by_partition(mod: ModuleType) -> None:
-    """The finalization aggregate rides the sweep too, and its authors are checked like any other's.
-
-    Approving a finalization writes ``approvedByAccountId`` (and a reopen writes
-    ``suspendedByAccountId``) on rows the earlier actor guard never inspected, and the data model
-    mints ``ScoutSalesAllocation`` credit rows inside the same ``SHOW_AND_SELL#`` partition. A
-    finalization approved or suspended by an account outside the fixture pool is kept and reported;
-    one the lane's own admin approved is deleted, and so is the credit row that approval minted.
-    """
     rows = {
         "kernelworx-show-and-sells-ue1-dev": [
             _item(
@@ -1986,7 +1682,6 @@ def test_finalization_and_credit_rows_are_swept_by_author_not_by_partition(mod: 
 
 
 def test_an_unruled_shape_inside_a_named_event_fails_the_sweep_closed(mod: ModuleType) -> None:
-    """The event token selects the partition, and a sort key no rule describes must not pass as clean."""
     rows = {
         "kernelworx-show-and-sells-ue1-dev": [
             _item(pk=f"SHOW_AND_SELL#{_LANE_SS}", sk="MYSTERY#row"),
@@ -2001,14 +1696,6 @@ def test_an_unruled_shape_inside_a_named_event_fails_the_sweep_closed(mod: Modul
 
 
 def test_the_lanes_payment_methods_capacity_counter_and_unit_markers_are_swept(mod: ModuleType) -> None:
-    """The Stage 4 payment half: method rows by author, the counter by Unit token, markers by authorship.
-
-    ``PAYMENT-CAPACITY`` names no author and the collection query can never return it, so the Unit
-    token is the whole ownership fact; a method row is the lane's when ``createdByAccountId`` names a
-    fixture identity, and another tenant's method on the lane's Unit survives. The create/QR markers
-    are scoped to the Unit id, so they live in this table — and the marker rule's authorship guard
-    keeps another account's attempt on the lane's Unit.
-    """
     rows = {
         "kernelworx-units-ue1-dev": [
             _item(

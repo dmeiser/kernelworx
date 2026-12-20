@@ -1,26 +1,3 @@
-/**
- * The line rows a sale is built from — the create form and the correction form
- * both use them (Show & Sell §4.5.1, on the §7.1 line contract).
- *
- * A line is one product with two quantities: what the buyer takes at the table and
- * what the Unit owes them later. Those are the only two numbers the API accepts per
- * line — price, name and subtotal are read by the server from the campaign's catalog,
- * so a screen that let an admin type a price would offer a number the write ignores
- * (§7.1). Mixed lines are the normal case: one sale can carry several products and
- * split each of them between the two quantities.
- *
- * In a correction these rows carry one more thing: the stable `lineItemId` of the
- * line they came from. That id is what makes "change this line" and "drop this line"
- * different acts — a removed row is a line the correction leaves out, which the
- * server reads as a voided line.
- *
- * The rows are a table because that is how the two quantities line up against the
- * product they belong to, and a table keeps its minimum width on a phone screen. So
- * the table scrolls inside its own container: the page stays as wide as the
- * viewport, nothing sits cut off past its edge, and a row is reached by scrolling
- * the rows rather than the whole document.
- */
-
 import React from 'react';
 import {
   Box,

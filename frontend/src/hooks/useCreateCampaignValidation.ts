@@ -1,6 +1,3 @@
-/**
- * Custom hook for form validation logic
- */
 import { useCallback } from 'react';
 import { CAMPAIGN_YEAR_MAX, CAMPAIGN_YEAR_MIN, isCampaignYearInRange } from '../constants/campaign';
 
@@ -46,10 +43,6 @@ export const useCreateCampaignValidation = (
     return { isValid: true, error: null };
   }, [isSharedCampaignMode, unitType, unitNumber, city, state]);
 
-  // The year is range-checked at submit (like the unit fields) rather than in
-  // `isFormValid`, so the user gets the reason the campaign cannot be created.
-  // In shared-campaign mode the year is copied from the campaign being joined
-  // rather than chosen here, so it is not range-checked at all.
   const validateCampaignYear = useCallback((): ValidationResult => {
     if (isSharedCampaignMode || isCampaignYearInRange(campaignYear)) {
       return { isValid: true, error: null };

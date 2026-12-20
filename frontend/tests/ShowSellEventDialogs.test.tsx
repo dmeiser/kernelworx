@@ -1,14 +1,3 @@
-/**
- * The event dialogs: create, edit, cancel, recreate (Show & Sell §3.5.1, EVT-M-01
- * through EVT-M-03).
- *
- * One fact decides every test in this file: an event's interval is chosen once and
- * never again. `UpdateShowAndSellInput` carries no `startAt`/`endAt` (SSE-07), so
- * the edit dialog shows the times, locked, and the only way to move an event is to
- * cancel it and create another — a different row with a different id, holding none
- * of the cancelled event's stock, slots or Scouts (§6.1). A test that proves a
- * reschedule button exists is a test that fails.
- */
 
 import { useState } from 'react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
@@ -38,8 +27,6 @@ const UNIT: EventUnitContext = {
   campaignName: 'Fall Popcorn 2026',
 };
 
-// The SS-SM-06 event: T0 + 14 days, 09:00–12:30 in the Unit zone. Its version is
-// the one every write below is expected to carry.
 function eventFixture(overrides: Partial<GqlShowAndSellAdminFieldsFragment> = {}): GqlShowAndSellAdminFieldsFragment {
   return {
     __typename: 'ShowAndSellAdmin',
@@ -68,7 +55,6 @@ function eventFixture(overrides: Partial<GqlShowAndSellAdminFieldsFragment> = {}
   };
 }
 
-/** The one idempotency key the first write from a freshly mounted dialog carries. */
 const FIRST_KEY = 'test-idem-1';
 
 let keySequence = 0;
@@ -174,9 +160,6 @@ describe('EVT-M-01: creating an event', () => {
     await typeInto('event-end-input', '2026-03-28T12:30', user);
     await user.click(screen.getByTestId('submit-create-event'));
 
-    // The refusal is the location sentence, which is only reachable before a write:
-    // had one been sent, MockedProvider would answer "No more mocked responses" and
-    // this assertion would name that instead.
     await screen.findByText('Name where the event is, such as “Kroger on Monroe”.');
     expect(harness.onClose).not.toHaveBeenCalled();
   });
@@ -221,17 +204,12 @@ describe('EVT-M-01: creating an event', () => {
     await typeInto('event-end-input', '2026-03-28T12:30', user);
     await user.click(screen.getByTestId('submit-create-event'));
 
-    // The refusal is the Show & Sell sentence for a refused input, not the
-    // transport's: a raw AppSync string tells an admin nothing about what to fix.
     await screen.findByText('The server refused what was entered. Check the values and try again.');
     expect(harness.onClose).not.toHaveBeenCalled();
-    // What was typed is still there to fix, rather than a cleared form.
     expect(screen.getByLabelText('Where is it')).toHaveValue('Library on Main');
   });
 
   it('mounts no dialog at all when no action is pending', () => {
-    // The list and detail pages keep one `pending` value; a stale action must not
-    // leave two dialogs stacked over the same event.
     renderDialogs(null);
     expect(screen.queryByRole('dialog')).toBeNull();
   });
@@ -328,18 +306,12 @@ describe('EVT-M-02: editing an event', () => {
     await user.click(screen.getByTestId('submit-edit-event'));
 
     await screen.findByText(/already moved/);
-    // A stale version is reported only after the read behind the screen is reloaded.
     await waitFor(() => expect(harness.onRefresh).toHaveBeenCalledTimes(1));
     expect(harness.onClose).not.toHaveBeenCalled();
   });
 
   it('sends the Unit’s current default when the admin chooses “inherit”', async () => {
     const user = userEvent.setup();
-    // The event was created when this Unit split by worked time; it now splits equally.
-    // *Inherit the Unit default* has to be answered by sending EQUAL, because the
-    // update resolver reads a null splitMethod as "the caller asked for nothing"
-    // (`_event_update_changes`): the old write reported a saved change while the
-    // event kept the split it already had.
     const harness = renderDialogs({ kind: 'edit', event: eventFixture({ splitMethod: 'TIME_WORKED' }) }, [
       {
         request: {
@@ -369,12 +341,8 @@ describe('EVT-M-02: editing an event', () => {
   it('offers nothing on an event that is finalized or cancelled', () => {
     renderDialogs({ kind: 'edit', event: eventFixture({ status: 'FINALIZED' }) });
 
-    // The state gate locks every field the edit write could carry; the screen never
-    // offers a save into a closed event.
     expect(screen.getByLabelText('Where is it')).toBeDisabled();
     expect(screen.getByLabelText('Address')).toBeDisabled();
-    // A MUI Select keeps an off-screen native `select` for form semantics, so the
-    // disabled state is read from the control the admin actually sees.
     const split = screen.getByTestId('event-split-select').querySelector('.MuiSelect-select') as HTMLElement;
     expect(split).toHaveClass('Mui-disabled');
     expect(split).toHaveAttribute('aria-disabled', 'true');
@@ -479,9 +447,6 @@ describe('EVT-M-03: cancelling an event', () => {
     await user.click(screen.getByTestId('submit-cancel-event'));
     await screen.findByText(/nothing was changed/);
 
-    // The admin presses the same button again. The unchanged reason is the same
-    // write, so the retry carries the same key rather than minting a new one — the
-    // second mock below is that retry, and it only matches if the key held.
     await user.click(screen.getByTestId('submit-cancel-event'));
     await waitFor(() => expect(harness.onCancelled).toHaveBeenCalledTimes(1));
   });
@@ -516,19 +481,11 @@ describe('EVT-M-03: cancelling an event', () => {
   it('§6.1: recreating an event that had no address leaves the address box empty', async () => {
     renderDialogs({ kind: 'recreate', from: eventFixture({ status: 'CANCELLED', address: null }) });
 
-    // The words carry over, the empty stays empty: a null address must not come back
-    // as the string "null" for the admin to notice later.
     expect(screen.getByLabelText('Where is it')).toHaveValue('Library on Main');
     expect(screen.getByLabelText('Address')).toHaveValue('');
   });
 });
 
-/**
- * The list page's contract with its dialogs, in miniature: the page holds the rows,
- * its refetch replaces them, and the dialog is pointed at whatever the page holds
- * now. The pending action still carries the row as it was when the button was
- * pressed — which is exactly the object a retry must not resend after a CONFLICT.
- */
 function renderLiveRows(
   pending: PendingEventAction,
   refreshed: GqlShowAndSellAdminFieldsFragment,
@@ -562,7 +519,6 @@ function rowOf(pending: PendingEventAction): GqlShowAndSellAdminFieldsFragment {
   return (pending && 'event' in pending ? pending.event : eventFixture()) as GqlShowAndSellAdminFieldsFragment;
 }
 
-/** The option a split control has chosen, read from the menu the admin would see. */
 function selectedOptionName(): string | null {
   const chosen = screen.getAllByRole('option').find((option) => option.getAttribute('aria-selected') === 'true');
   return chosen?.textContent ?? null;
@@ -594,9 +550,6 @@ describe('EVT-M-02/03: a stale write is retried against the row the page re-read
         error: new GraphQLError('The row already moved.', { extensions: { errorCode: 'CONFLICT' } }),
       },
       {
-        // The retry: the version the reload answered, and a new key, because the
-        // payload is a different write. Only this mock can satisfy the second save,
-        // so a dialog that resent version 3 would fail here rather than pass quietly.
         request: {
           query: UPDATE_SHOW_AND_SELL,
           variables: {
@@ -619,8 +572,6 @@ describe('EVT-M-02/03: a stale write is retried against the row the page re-read
     await user.click(screen.getByTestId('submit-edit-event'));
     await screen.findByText(/already moved/);
 
-    // The refusal does not empty the form: the words that were typed are still there
-    // to retry with.
     expect(screen.getByLabelText('Address')).toHaveValue('210 Main St');
     await user.click(screen.getByTestId('submit-edit-event'));
 
@@ -740,10 +691,6 @@ describe('EVT-M-01: two events that look alike are still two events', () => {
                 result: { data: { createShowAndSell: eventFixture() } },
               },
               {
-                // The same words and the same times, typed again on purpose: the Unit
-                // is holding two sessions at the same place. A key reused from the
-                // first create makes the server replay that one, and the admin gets
-                // the first event back instead of a new id.
                 request: { query: CREATE_SHOW_AND_SELL, variables: { input: body('test-idem-2') } },
                 result: { data: { createShowAndSell: eventFixture({ showAndSellId: 'SSE#second' }) } },
               },
@@ -799,8 +746,6 @@ describe('SS-SM-11: the cancel path, and the seat it is refused from', () => {
     await typeInto('cancellation-reason-input', 'Try it from the wrong seat', user);
     await user.click(screen.getByTestId('submit-cancel-event'));
 
-    // The refusal is the role sentence, and nothing about the event changed: the
-    // dialog stays open with what was typed, and no release is reported.
     await screen.findByText('Only a Unit Admin of this Unit can make this change.');
     expect(harness.onCancelled).not.toHaveBeenCalled();
     expect(harness.onClose).not.toHaveBeenCalled();
@@ -809,8 +754,6 @@ describe('SS-SM-11: the cancel path, and the seat it is refused from', () => {
   it('SS-SM-11 step 3: the cancel dialog offers no way to move the event', async () => {
     renderDialogs({ kind: 'cancel', event: eventFixture() });
 
-    // There is no reschedule operation to find (SSE-07). The only path to a new time
-    // runs through Create another, which is a different dialog on a cancelled row.
     expect(screen.queryByRole('button', { name: /reschedule|move this event/i })).toBeNull();
     expect(screen.queryByTestId('event-start-input')).toBeNull();
   });
@@ -847,13 +790,8 @@ describe('§6.1: the replacement event is a new event', () => {
     expect(screen.getByTestId('create-event-title')).toHaveTextContent('Create the replacement event');
     expect(screen.getByTestId('recreate-note')).toHaveTextContent('nothing — stock, slots, or Scouts — moves');
 
-    // The words carry over so the admin is not retyping them; the times are blank.
     expect(screen.getByLabelText('Where is it')).toHaveValue('Library on Main');
     expect(screen.getByLabelText('Starts')).toHaveValue('');
-    // So is every money rule: the replacement starts back at *Inherit the Unit
-    // default* with We Owe off. Copying the cancelled event's split and We Owe would
-    // start a new event on one that was cancelled, and the admin's first save would
-    // look like it changed nothing because the form already held those values (§6.1).
     await user.click(screen.getByRole('combobox', { name: 'Earnings split' }));
     expect(selectedOptionName()).toBe('Inherit the Unit default');
     await user.keyboard('{Escape}');
@@ -864,29 +802,11 @@ describe('§6.1: the replacement event is a new event', () => {
     await typeInto('event-end-input', '2026-04-04T12:30', user);
     await user.click(screen.getByTestId('submit-create-event'));
 
-    // Only CREATE is mocked: a dialog that tried to restore the cancelled row, or
-    // to copy its allocations, would die here on the missing mock.
     await waitFor(() => expect(harness.onClose).toHaveBeenCalledTimes(1));
   });
 });
 
-// --- the same four workflows without a pointer, at a phone's width -----------
-//
-// A Kernel runs a Show & Sell from the sales floor with a phone in one hand, and an
-// admin who cannot use a pointer has to reach every one of these writes with the
-// keyboard alone. Both are claims about the same markup: every control sits inside the
-// dialog, in a walkable order, visible at a narrow width, and none of them appears
-// only on hover. The writes are driven with real keystrokes and `{Enter}`, so a
-// control that only answers a mouse click fails here.
-
 describe('§3.5.1: keyboard-only and phone-width runs of the four workflows', () => {
-  /**
-   * Renders and drives the block with the browser reporting a `width`-pixel viewport.
-   *
-   * MUI asks `matchMedia` how wide the window is; the stub answers the min/max-width
-   * queries the dialogs actually use, so the paper is laid out for a phone rather than
-   * for the desktop default.
-   */
   async function withViewport<T>(width: number, run: () => Promise<T>): Promise<T> {
     const kept = ['innerWidth', 'outerWidth', 'matchMedia'].map((key) => [key, Object.getOwnPropertyDescriptor(window, key)] as const);
     Object.defineProperty(window, 'innerWidth', { configurable: true, value: width });
@@ -901,7 +821,6 @@ describe('§3.5.1: keyboard-only and phone-width runs of the four workflows', ()
     }
   }
 
-  /** Answers the min/max-width queries MUI asks, measured against `width`. */
   function responsiveMedia(width: number) {
     return (query: string) => {
       const max = /max-width:\s*(\d+)px/.exec(query);
@@ -920,18 +839,11 @@ describe('§3.5.1: keyboard-only and phone-width runs of the four workflows', ()
     };
   }
 
-  /** The paper as MUI lays it out: a phone gets the full width, not a fixed column. */
   function expectPhonePaper(): void {
     const paper = document.querySelector('.MuiDialog-paper') as HTMLElement;
     expect(paper).toHaveClass('MuiDialog-paperFullWidth');
   }
 
-  /**
-   * Tabs until the named control has focus.
-   *
-   * The walk is the assertion: a control that is `display: none` at this width, or
-   * outside the dialog's focus trap, is never reached and the loop throws.
-   */
   async function focusByTab(element: HTMLElement, user: User): Promise<void> {
     for (let step = 0; step < 15; step += 1) {
       if (document.activeElement === element) return;
@@ -976,8 +888,6 @@ describe('§3.5.1: keyboard-only and phone-width runs of the four workflows', ()
       await user.keyboard('2026-03-28T09:00');
       await focusByTab(screen.getByTestId('event-end-input'), user);
       await user.keyboard('2026-03-28T12:30');
-      // The split control is on the way to the write, so a keyboard admin can see what
-      // the event will inherit before pressing Create.
       await focusByTab(screen.getByRole('combobox', { name: 'Earnings split' }), user);
       await focusByTab(screen.getByTestId('submit-create-event'), user);
       await user.keyboard('{Enter}');
@@ -1009,8 +919,6 @@ describe('§3.5.1: keyboard-only and phone-width runs of the four workflows', ()
         },
       ]);
       expectPhonePaper();
-      // The locked fields are still in the walk: an admin reads the interval the event
-      // cannot change, and Tab does not skip past it into the actions.
       const starts = screen.getByLabelText('Starts');
       expect(starts).toBeDisabled();
       expect(screen.getByTestId('times-immutable-note')).toBeVisible();
@@ -1089,7 +997,6 @@ describe('§3.5.1: keyboard-only and phone-width runs of the four workflows', ()
         },
       ]);
       expectPhonePaper();
-      // The words are already there; only the new interval has to be typed.
       expect(screen.getByTestId('event-location-input')).toHaveValue('Library on Main');
 
       await focusByTab(screen.getByTestId('event-start-input'), user);

@@ -1,19 +1,3 @@
-"""Behavioral scope check for the #355 scoped post-auth execution role.
-
-The Cognito post-authentication / post-confirmation account-bootstrap trigger
-(``handlers/post_authentication.py``) runs under the scoped role added in #355
-(chunk 5 of the #326 IAM role split), when the monolithic shared role was
-retired. That role grants DynamoDB GetItem/PutItem/UpdateItem on the accounts
-table only. See ``tofu/application/modules/iam/main.tf``.
-
-These tests invoke the real handler against moto DynamoDB while recording
-every DynamoDB API call at the botocore layer, then assert the recorded
-(operation, table) pairs stay within what the scoped role permits. If a future
-change makes the bootstrap trigger touch another table or issue another
-action (for example a Scan to find orphaned accounts), this test fails — the
-exact signal needed to re-scope the role.
-"""
-
 from typing import Any, Dict, List, Tuple
 
 import boto3
@@ -24,10 +8,8 @@ from src.handlers.post_authentication import lambda_handler
 
 ACCOUNTS_TABLE = "kernelworx-accounts-ue1-dev"
 
-# Tables the #355 post-auth role grants access to: the accounts table only.
 DOMAIN_TABLES = {ACCOUNTS_TABLE}
 
-# Actions the #355 post-auth role grants.
 ALLOWED_ACTIONS = {"GetItem", "PutItem", "UpdateItem"}
 
 ACCOUNT_SUB = "a1b2c3d4-e5f6-7890-abcd-ef1234567890"
@@ -35,14 +17,6 @@ ACCOUNT_KEY = f"ACCOUNT#{ACCOUNT_SUB}"
 
 
 class DynamoDbCallRecorder:
-    """Records DynamoDB API calls once ``attach()`` is invoked.
-
-    Hooks botocore's ``BaseClient._make_api_call`` so both resource-style
-    (Table.get_item/put_item/update_item) and client-style calls are captured
-    with their real operation names. Seeding performed before ``attach()`` is
-    not recorded.
-    """
-
     def __init__(self, monkeypatch: pytest.MonkeyPatch) -> None:
         self.calls: List[Tuple[str, str]] = []
         self._monkeypatch = monkeypatch
@@ -68,12 +42,10 @@ class DynamoDbCallRecorder:
 
 @pytest.fixture
 def dynamodb_calls(monkeypatch: pytest.MonkeyPatch) -> DynamoDbCallRecorder:
-    """Provide a DynamoDB call recorder; call ``attach()`` after seeding data."""
     return DynamoDbCallRecorder(monkeypatch)
 
 
 def assert_within_post_auth_role_scope(calls: List[Tuple[str, str]]) -> None:
-    """Assert recorded calls stay within the #355 scoped post-auth role policy."""
     assert calls, "expected the handler to issue DynamoDB calls"
     operations = {op for op, _ in calls}
     tables = {table for _, table in calls}
@@ -82,7 +54,6 @@ def assert_within_post_auth_role_scope(calls: List[Tuple[str, str]]) -> None:
 
 
 def _cognito_event(sub: str = ACCOUNT_SUB, email: str = "user@example.com") -> Dict[str, Any]:
-    """Minimal Cognito Post Authentication event carrying the given sub/email."""
     return {
         "version": "1",
         "triggerSource": "PostAuthentication_Authentication",
@@ -95,8 +66,6 @@ def _cognito_event(sub: str = ACCOUNT_SUB, email: str = "user@example.com") -> D
 
 
 class TestPostAuthBootstrapScope:
-    """The account-bootstrap trigger (create and update paths) stays within the role scope."""
-
     def test_create_new_account(
         self,
         dynamodb_table: Any,
@@ -107,7 +76,6 @@ class TestPostAuthBootstrapScope:
 
         result = lambda_handler(_cognito_event(), lambda_context)
 
-        # The trigger must return the event unmodified so Cognito continues.
         assert result["userName"] == ACCOUNT_SUB
         assert ("GetItem", ACCOUNTS_TABLE) in dynamodb_calls.calls
         assert ("PutItem", ACCOUNTS_TABLE) in dynamodb_calls.calls
@@ -150,6 +118,5 @@ class TestPostAuthBootstrapScope:
 
         result = lambda_handler(event, lambda_context)
 
-        # Returns the event without touching DynamoDB at all.
         assert "userName" in result
         assert dynamodb_calls.calls == []

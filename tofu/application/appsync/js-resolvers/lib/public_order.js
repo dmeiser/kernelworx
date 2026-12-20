@@ -3,61 +3,24 @@ import { stripIdPrefix } from './ids.js';
 import { parseOrderKey } from './order_keys.js';
 import { validateAddress, validatePhone } from './validation.js';
 
-// Shared contract for the publicCreateOrder pipeline (#679 write slice,
-// spec §5.3). The pipeline spreads across seven APPSYNC_JS functions, each
-// allowed exactly one datastore call, so the rules that more than one step
-// needs - the cap, the input bounds, the anonymous-write error vocabulary, and
-// the receipt shape - live here and are pinned by lib/public_order.test.js.
-//
-// APPSYNC_JS 1.0.0 rejects constructs Node accepts (the `in` operator,
-// Boolean(...), String(...), Number.isInteger, .call/.apply/.bind, a regex,
-// `while`/`try`/`throw`/`continue`). Nothing in this file may use them;
-// `check_appsync_js_compatibility.test.ts` covers the whole list, including this
-// module, which esbuild inlines into the bundles that load it.
+// Restricted to APPSYNC_JS 1.0.0 subset (ADR-0007).
 
-// Lifetime cap per anchor campaign (spec D6/Q2). The AUTHORITATIVE bound is the
-// ConditionExpression this constant feeds into increment_public_order_count_fn:
-// the counter is the enforcement point, not a UI number. The create pipeline's
-// read-side pre-check is only a cheap early reject, and the counter is never
-// decremented, so it counts deleted orders too.
 export const PUBLIC_ORDER_CAP = 500;
 
-// One message for every NOT_FOUND branch of the create path. Distinct messages
-// per reason would turn publicCreateOrder into an oracle over which profiles
-// exist and which enabled the feature - the same rule the offer read follows.
 export const PUBLIC_ORDER_UNAVAILABLE = 'Order could not be placed';
 
-// One message for both "not on the seller's allowlist" and "no longer exists on
-// the account". The authenticated validate_payment_method_fn.js embeds the
-// submitted name in its rejection; a public caller could iterate the mutation
-// to enumerate the owner's stored method names (including stale ones the offer
-// filters out). The clone therefore never echoes the name.
 export const PUBLIC_METHOD_UNAVAILABLE = 'Payment method is not available for this seller';
 
-// Global pseudo-methods: never stored in preferences.paymentMethods, so the
-// AccountsDS existence read is skipped for them (same NOOP shape as
-// validate_payment_method_fn.js). Mirrors RESERVED_NAMES in
-// src/utils/payment_methods.py.
 export const GLOBAL_PAYMENT_METHODS = ['cash', 'check'];
 
-// Anonymous write bounds (spec §9): every string input is maxLength-capped, so
-// one request cannot exceed the 400KB item limit (which would surface as an
-// untyped INTERNAL_ERROR to an anonymous caller) or bloat the seller's records.
 export const MAX_NAME_LENGTH = 100;
 export const MAX_NOTES_LENGTH = 500;
 export const MAX_EMAIL_LENGTH = 254;
 export const MAX_ADDRESS_FIELD_LENGTH = 400;
 export const MAX_LINE_ITEMS = 20;
 export const MAX_QUANTITY = 999;
-// LineItemInput.productId is unbounded in the schema, and the unknown-product
-// rejection echoes the raw value into the GraphQL error and the AppSync ERROR
-// field log. Bounding it here bounds that echo surface.
 export const MAX_PRODUCT_ID_LENGTH = 200;
 
-// True when a DynamoDB ConditionalCheckFailedException reached the response.
-// AppSync prefixes the type with the datasource kind, and older runtimes put
-// the name only in the message, so both spellings are matched (the same
-// tolerance write_public_order_settings_fn.js carries).
 export function isConditionFailure(error) {
     if (!error) {
         return false;
@@ -75,9 +38,6 @@ function isFilledString(value) {
     return typeof value === 'string' && value.trim() !== '';
 }
 
-// A trimmed non-empty name within the cap, or INVALID_INPUT. The authenticated
-// path validates only non-emptiness inline in create_order_fn.js; the public
-// path adds the length cap because the caller is anonymous.
 function validateName(value, label) {
     if (!isFilledString(value)) {
         invalidInput(label + ' is required');
@@ -91,10 +51,6 @@ function validateName(value, label) {
     return trimmed;
 }
 
-// The email is optional; when present it must be a plausible address within the
-// cap. The schema's AWSEmail scalar already checks the shape, but the public
-// path is the authorization boundary for anonymous input, so it re-checks here
-// rather than trusting the transport layer.
 function validateEmail(value) {
     if (value === undefined || value === null) {
         return null;
@@ -118,7 +74,6 @@ function validateEmail(value) {
     return value.trim();
 }
 
-// Free-text notes, capped so one anonymous request cannot bloat the item.
 function validateNotes(value) {
     if (value === undefined || value === null) {
         return null;
@@ -130,9 +85,6 @@ function validateNotes(value) {
     return value;
 }
 
-// Address fields are capped individually (D7 requires all four fields when an
-// address is given at all; the shared validateAddress enforces completeness and
-// the US ZIP rule).
 function validateAddressFields(value) {
     const addressResult = validateAddress(value);
     if (!addressResult.valid) {
@@ -152,8 +104,6 @@ function validateAddressFields(value) {
     return cleaned;
 }
 
-// Line-item shape only. Product existence and price math stay with the shared
-// enrichLineItems core in the write step, exactly as on the authenticated path.
 function validateLineItems(value) {
     if (!Array.isArray(value) || value.length === 0) {
         invalidInput('Order must have at least one line item');
@@ -184,12 +134,6 @@ function validateLineItems(value) {
     return items;
 }
 
-// Validate the whole anonymous input and map it onto the stored order's
-// attribute names. Returns null when any rule rejected the request (util.error
-// has already been called, which aborts the step in the runtime and throws in
-// unit tests). The mapping lives here so the create step reads one authoritative
-// shape from the stash instead of re-deriving field names from caller input -
-// create_order_fn.js reads ctx.args.input, and the public clone must not.
 export function validateAndMapPublicOrderInput(input) {
     if (!input || typeof input !== 'object') {
         invalidInput('Order input is required');
@@ -205,8 +149,6 @@ export function validateAndMapPublicOrderInput(input) {
         return null;
     }
 
-    // D7: at least one reachable contact channel. A phone must be a 10-digit US
-    // number; an address, if given at all, must be complete.
     const phoneGiven = input.phone !== undefined && input.phone !== null && ('' + input.phone).trim() !== '';
     const addressGiven = input.address !== undefined && input.address !== null;
     if (!phoneGiven && !addressGiven) {
@@ -247,8 +189,6 @@ export function validateAndMapPublicOrderInput(input) {
     return {
         customerFirstName: firstName,
         customerLastName: lastName,
-        // customerName stays the display concatenation, exactly as the
-        // authenticated path stores it.
         customerName: firstName + ' ' + lastName,
         customerEmail: customerEmail,
         customerPhone: customerPhone,
@@ -256,30 +196,10 @@ export function validateAndMapPublicOrderInput(input) {
         notes: notes,
         paymentMethod: input.paymentMethod.trim(),
         lineItems: lineItems,
-        // The buyer's form does not carry an order date; the public path
-        // synthesizes one so the shared write shape stays uniform.
         orderDate: util.time.nowISO8601()
     };
 }
 
-// The buyer-facing receipt (PublicOrderReceipt). The order id is
-// ORDER#<campaignId>#<suffix>; the '#' cannot enter a URL path, so the receipt
-// link splits it into the two path segments the receipt route expects
-// (/r/<campaignId>/<orderSuffix>/<receiptToken>) - the same split the frontend
-// route and lib/ids.js toUrlId convention require.
-//
-// receiptUrl is SITE-RELATIVE on purpose: a JS resolver has no environment and
-// the API-key request carries no usable site origin (the /graphql behavior
-// forwards every viewer header except Host), so the client resolves the path
-// against its own origin (frontend/src/lib/publicOrders.ts resolveReceiptUrl).
-// The emailed copy of the link is composed absolutely from the SITE_URL env in
-// the email slice, where there is no browser origin to inherit.
-//
-// confirmationEmailSent is finalized by the best-effort email step that runs
-// synchronously inside checkout after the write: the read step passes the receipt
-// through with this flag updated, so the committed-order receipt never claims a
-// send that did not happen. buyerEmailProvided is the honest "the buyer gave us
-// an address".
 export function composePublicOrderReceipt(order) {
     if (!order || typeof order.orderId !== 'string') {
         util.error('Order could not be written', 'INTERNAL_ERROR');

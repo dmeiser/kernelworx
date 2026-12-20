@@ -1,32 +1,3 @@
-"""Wave 5.3 (§4.4.1-§4.4.3) — the We Owe obligation and fulfillment model.
-
-The pure half of the We Owe surface: what one append-only fulfillment record is, what
-makes it a record of something that actually happened, and the arithmetic a reservation
-or a fulfillment moves an obligation to. The resolver half — the transaction a
-``setWeOweReservation``/``fulfillWeOwe`` request commits against DynamoDB, and the two
-reads — is ``tests/unit/test_show_and_sell_we_owe.py``.
-
-What is proved here is the part no transaction can vouch for:
-
-- a fulfillment record is a child of exactly one obligation, keyed under it, with no
-  ``version`` attribute and no obligation state of its own, because §5.15 makes history
-  append-only and the obligation row the only aggregate (§5.15);
-- the source and the movement it names are one fact: ``KERNEL_STOCK`` names the movement
-  that moved the stock, ``EXTERNAL_COUNCIL`` names none, because a Council that supplied a
-  quantity changed no Unit quantity and a movement row would describe a stock change that
-  never happened (OWE-07);
-- ``KERNEL_STOCK`` is bounded by the reserved quantity and ``EXTERNAL_COUNCIL`` by the
-  uncovered quantity, which is what forces a covered portion to be released before a
-  Council supplies it, and an obligation closes only when nothing is owed and nothing is
-  held (OWE-07, OWE-09);
-- nothing in either row carries a due date, an assignee, or an aging field, and ``CLOSED``
-  has two reasons and no third state (OWE-06, OWE-10).
-
-The obligations are built by the sale builder and then moved to the mid-life state Wave
-5.3's writes produce: a sale only ever creates an OPEN obligation with nothing fulfilled,
-cancelled, or reserved.
-"""
-
 from __future__ import annotations
 
 from typing import Any, Dict
@@ -52,9 +23,6 @@ PRICES = {
     }
 }
 
-#: The fulfillment record's own attribute set, in the order the payload answers it. Kept
-#: here rather than read from the SDL because the two are checked against each other by
-#: ``tests/unit/check_show_and_sell_schema.test.ts``.
 FULFILLMENT_FIELDS = (
     "fulfillmentId",
     "weOweId",
@@ -65,9 +33,6 @@ FULFILLMENT_FIELDS = (
     "createdAt",
 )
 
-#: OWE-10: We Owe is a list a Unit prioritizes by looking at it. Any of these would be a
-#: work-queue state machine the specification rejects, and a row that grew one would grow
-#: a UI, a sort, and a report nobody asked for.
 FORBIDDEN_WE_OWE_FIELDS = (
     "dueDate",
     "dueAt",
@@ -95,7 +60,6 @@ def _line(*, quantity: int = 3) -> Dict[str, Any]:
 def _owe(
     *, quantity: int = 3, fulfilled: int = 0, cancelled: int = 0, reserved: int = 0, line: Any = None
 ) -> Dict[str, Any]:
-    """One obligation, moved to the mid-life state a Wave 5.3 write would leave it in."""
     line = line or _line(quantity=quantity)
     item = sm.build_we_owe_item(
         show_and_sell_id=EVENT,
@@ -140,11 +104,7 @@ def _record(
     )
 
 
-# --- §4.4.1: the append-only fulfillment record ----------------------------------
-
-
 def test_a_fulfillment_record_is_an_append_only_child_of_exactly_one_obligation() -> None:
-    """§4.4.1, §6.4: the record hangs under its obligation and carries no state of its own."""
     obligation = _owe(quantity=3)
     obligation_id = str(obligation[sm.WE_OWE_ID_ATTRIBUTE])
     record = _record(we_owe_id=obligation_id, movement_id=inv.new_inventory_movement_id())
@@ -160,10 +120,6 @@ def test_a_fulfillment_record_is_an_append_only_child_of_exactly_one_obligation(
     assert record[sm.WE_OWE_ID_ATTRIBUTE] == obligation_id
     assert record[sm.CREATED_AT_ATTRIBUTE] == NOW
 
-    # The two attributes that would make history a second aggregate: no version, because a
-    # record with a version is a record someone can edit, and no unitCampaignId or status,
-    # because unitCampaignId-status-index is the obligation list and a history row in it
-    # would answer "what is still owed" with rows that owe nothing.
     assert sm.VERSION_ATTRIBUTE not in record
     assert sm.UNIT_CAMPAIGN_ID_ATTRIBUTE not in record
     assert sm.STATUS_ATTRIBUTE not in record
@@ -177,7 +133,6 @@ def test_a_fulfillment_record_is_an_append_only_child_of_exactly_one_obligation(
 
 
 def test_no_we_owe_row_carries_a_due_date_an_assignee_or_an_aging_field() -> None:
-    """OWE-10, §5.15: the buyer is a name and the list has no queue state."""
     for row in (_owe(quantity=3), _record(movement_id=inv.new_inventory_movement_id())):
         for name in FORBIDDEN_WE_OWE_FIELDS:
             assert name not in row, f"{row['entityType']}.{name} would be a work-queue field"
@@ -190,7 +145,6 @@ def test_no_we_owe_row_carries_a_due_date_an_assignee_or_an_aging_field() -> Non
 
 
 def test_the_source_and_the_movement_it_names_are_one_fact() -> None:
-    """§5.15, OWE-07: a Kernel fulfillment names its movement; a Council's names none."""
     kernel = _record(source=sm.WE_OWE_SOURCE_KERNEL, movement_id=inv.new_inventory_movement_id())
     external = _record(source=sm.WE_OWE_SOURCE_EXTERNAL)
 
@@ -210,9 +164,6 @@ def test_the_source_and_the_movement_it_names_are_one_fact() -> None:
 
 
 def test_a_record_of_something_that_did_not_happen_is_refused() -> None:
-    """§4.4.1: the builder refuses an unusable record and the invariant refuses an unusable row."""
-    # Two sources and no third, a quantity that delivered something, and an id that can
-    # sit at the end of a composite sort key: none of these are worth a record.
     for build, fragment in (
         (lambda: _record(source="SCOUT_CUSTODY"), "must be one of"),
         (lambda: _record(quantity=0), "quantity"),
@@ -226,9 +177,9 @@ def test_a_record_of_something_that_did_not_happen_is_refused() -> None:
 
     unknown_source = dict(_record(source=sm.WE_OWE_SOURCE_EXTERNAL))
     unknown_source[sm.FULFILLMENT_SOURCE_ATTRIBUTE] = "SCOUT_CUSTODY"
-    assert any(
-        "must be one of" in line for line in sm.we_owe_fulfillment_invariant_violations(unknown_source)
-    ), "a row naming a source the vocabulary does not carry is a violation, not a record"
+    assert any("must be one of" in line for line in sm.we_owe_fulfillment_invariant_violations(unknown_source)), (
+        "a row naming a source the vocabulary does not carry is a violation, not a record"
+    )
 
     mutable = dict(_record(source=sm.WE_OWE_SOURCE_EXTERNAL))
     mutable[sm.VERSION_ATTRIBUTE] = 1
@@ -244,7 +195,6 @@ def test_a_record_of_something_that_did_not_happen_is_refused() -> None:
 
 
 def test_the_fulfillment_id_is_minted_server_side_and_shared_by_both_rows() -> None:
-    """§5.15: the record and the movement it consumed name one identity."""
     first, second = sm.new_fulfillment_id(), sm.new_fulfillment_id()
     assert first != second
     assert sm.normalize_fulfillment_id(first) == first
@@ -265,11 +215,7 @@ def test_the_fulfillment_id_is_minted_server_side_and_shared_by_both_rows() -> N
     assert record[sm.FULFILLMENT_MOVEMENT_ATTRIBUTE] == movement_id
 
 
-# --- §4.4.2: the reservation target ----------------------------------------------
-
-
 def test_a_reservation_target_moves_the_obligation_and_says_what_it_released() -> None:
-    """§4.4.2: a target, not a delta — and the released quantity is what the write hands back."""
     row = _owe(quantity=3)
 
     reserve = sm.we_owe_reservation_targets(row, 2, unassigned_qty=4)
@@ -295,7 +241,6 @@ def test_a_reservation_target_moves_the_obligation_and_says_what_it_released() -
 
 
 def test_a_reservation_target_cannot_promise_more_than_is_owed_or_unassigned() -> None:
-    """§4.4.2, OWE-04: the two bounds, and a closed obligation has nothing to reserve against."""
     row = _owe(quantity=3)
 
     above_remaining = pytest.raises(AppError, lambda: sm.we_owe_reservation_targets(row, 4, unassigned_qty=9)).value
@@ -315,26 +260,21 @@ def test_a_reservation_target_cannot_promise_more_than_is_owed_or_unassigned() -
 
     cancelled_closed = _owe(quantity=2, cancelled=2)
     assert (
-        pytest.raises(AppError, lambda: sm.we_owe_reservation_targets(cancelled_closed, 0, unassigned_qty=9)).value.details[
-            "subcode"
-        ]
+        pytest.raises(
+            AppError, lambda: sm.we_owe_reservation_targets(cancelled_closed, 0, unassigned_qty=9)
+        ).value.details["subcode"]
         == sm.WE_OWE_OBLIGATION_CLOSED
     )
 
 
 def test_new_stock_never_reserves_itself_for_an_older_obligation() -> None:
-    """OWE-05: the target is what the caller asked for, whatever the campaign now holds."""
     held = _owe(quantity=1, reserved=1)
     same = sm.we_owe_reservation_targets(held, 1, unassigned_qty=50)
     assert (same.reserved_qty, same.changed, same.release_qty) == (1, False, 0)
     assert sm.we_owe_reservation_targets(_owe(quantity=1), 0, unassigned_qty=50).reserved_qty == 0
 
 
-# --- §4.4.3: the fulfillment target ----------------------------------------------
-
-
 def test_a_kernel_fulfillment_moves_both_stock_terms_and_consumes_the_reservation() -> None:
-    """OWE-07: physical and sold-in-possession leave together, on one movement."""
     held = _owe(quantity=3, reserved=2)
 
     plan = sm.we_owe_fulfillment_targets(held, 2, sm.WE_OWE_SOURCE_KERNEL)
@@ -356,7 +296,6 @@ def test_a_kernel_fulfillment_moves_both_stock_terms_and_consumes_the_reservatio
 
 
 def test_an_external_fulfillment_moves_no_stock_and_may_only_reach_the_uncovered_quantity() -> None:
-    """OWE-07: a Council supplies what Kernel stock is not already promised to."""
     held = _owe(quantity=4, reserved=3)
 
     plan = sm.we_owe_fulfillment_targets(held, 1, sm.WE_OWE_SOURCE_EXTERNAL)
@@ -372,7 +311,6 @@ def test_an_external_fulfillment_moves_no_stock_and_may_only_reach_the_uncovered
 
 
 def test_a_fulfillment_refuses_excess_a_bad_source_and_a_closed_obligation() -> None:
-    """§4.4.3: the excess refusals say which bound they hit; zero and a bad source never get that far."""
     held = _owe(quantity=3, reserved=1)
 
     assert (
@@ -401,7 +339,6 @@ def test_a_fulfillment_refuses_excess_a_bad_source_and_a_closed_obligation() -> 
 
 
 def test_an_obligation_closes_fulfilled_or_cancelled_and_never_a_third_way() -> None:
-    """§4.4.1: two endings, both audit detail on a CLOSED row, never a third status."""
     fulfilled = sm.we_owe_fulfillment_targets(_owe(quantity=1, reserved=1), 1, sm.WE_OWE_SOURCE_KERNEL).target
     assert (fulfilled.status, fulfilled.close_reason) == (sm.WE_OWE_STATUS_CLOSED, sm.WE_OWE_CLOSE_FULFILLED)
 
@@ -419,7 +356,6 @@ def test_an_obligation_closes_fulfilled_or_cancelled_and_never_a_third_way() -> 
 
 
 def test_an_invalid_obligation_state_is_a_violation_not_a_report_category() -> None:
-    """§5.15's invariant block, stated over the row a read would return."""
     bogus = dict(_owe(quantity=2))
     bogus[sm.STATUS_ATTRIBUTE] = "PARTIALLY_FULFILLED"
     assert any("status must be one of" in line for line in sm.we_owe_invariant_violations(bogus))
@@ -438,11 +374,7 @@ def test_an_invalid_obligation_state_is_a_violation_not_a_report_category() -> N
     assert sm.we_owe_invariant_violations(_owe(quantity=3, fulfilled=1, reserved=1)) == []
 
 
-# --- §4.4.2, §4.4.3: the version guard -------------------------------------------
-
-
 def test_a_stale_expected_version_names_the_obligation_that_moved() -> None:
-    """VER-01 for both writes: the refusal says which obligation raced, before any plan is built."""
     row = _owe(quantity=3)
     sm.require_we_owe_version(row, 1)
 
@@ -454,7 +386,6 @@ def test_a_stale_expected_version_names_the_obligation_that_moved() -> None:
 
 
 def test_a_fulfillment_write_moves_the_fulfilled_quantity_and_nothing_else() -> None:
-    """§4.4.3: the fulfilled term is the fulfillment path's one extra term."""
     row = _owe(quantity=3)
     plan = sm.we_owe_fulfillment_targets(row, 1, sm.WE_OWE_SOURCE_EXTERNAL)
     action, body = sm.we_owe_update_action(row=row, target=plan.target, updated_at=LATER, fulfilled_qty=1)
@@ -478,11 +409,7 @@ def test_a_fulfillment_write_moves_the_fulfilled_quantity_and_nothing_else() -> 
     )
 
 
-# --- §4.4.2, §4.4.3: the version guard -------------------------------------------
-
-
 def test_the_obligation_reads_answer_the_rows_they_are_stored_as() -> None:
-    """§4.4.1: the origin links, the snapshots, and the versions a follow-up write conditions on."""
     line = _line(quantity=3)
     row = _owe(quantity=3, fulfilled=1, reserved=1, line=line)
     payload = sm.we_owe_payload(row)
@@ -503,7 +430,6 @@ def test_the_obligation_reads_answer_the_rows_they_are_stored_as() -> None:
 
 
 def test_the_fulfillment_marker_keeps_an_obligation_read_out_of_its_history() -> None:
-    """§6.4: one sort-key range holds both kinds, so the marker is what separates them."""
     obligation_id = str(sm.new_we_owe_id())
     parent = sm.we_owe_sk(obligation_id)
     child = sm.we_owe_fulfillment_sk(obligation_id, str(sm.new_fulfillment_id()))
@@ -514,7 +440,6 @@ def test_the_fulfillment_marker_keeps_an_obligation_read_out_of_its_history() ->
 
 
 def test_a_reservation_releases_only_what_the_target_lets_go() -> None:
-    """§4.4.2: the released quantity is ``before - target``, never the whole reservation."""
     held = _owe(quantity=5, fulfilled=1, reserved=3)
     target = sm.we_owe_reservation_targets(held, 2, unassigned_qty=1)
 
@@ -524,7 +449,6 @@ def test_a_reservation_releases_only_what_the_target_lets_go() -> None:
 
 
 def test_the_reservation_and_fulfillment_movements_are_the_two_the_trail_needs() -> None:
-    """§4.4.2, §4.4.3: one movement per write, each naming what it was for."""
     campaign_product = {"unit_campaign_id": CAMPAIGN, "product_id": PRODUCT}
     common = {"actor_account_id": AVERY, "occurred_at": NOW, "idempotency_key": "owe-1"}
 
@@ -561,7 +485,6 @@ def test_the_reservation_and_fulfillment_movements_are_the_two_the_trail_needs()
 
 
 def test_the_obligation_and_its_history_are_two_rows_that_name_each_other() -> None:
-    """§6.4: the record's parent link is the obligation's id, so either row answers the other."""
     obligation = _owe(quantity=3)
     obligation_id = str(obligation[sm.WE_OWE_ID_ATTRIBUTE])
     record = _record(we_owe_id=obligation_id, source=sm.WE_OWE_SOURCE_EXTERNAL)
@@ -576,17 +499,13 @@ def test_the_obligation_and_its_history_are_two_rows_that_name_each_other() -> N
 
 
 def test_a_missing_obligation_on_the_replay_loader_is_an_internal_fault(show_and_sells_table: Any) -> None:
-    """The replay loader cannot answer with a fresh write, so a gone obligation is not a NOT_FOUND."""
     with pytest.raises(AppError) as raised:
         sm.load_we_owe_or_internal(EVENT, "00000000-0000-4000-8000-000000000000")
     assert raised.value.error_code == ErrorCode.INTERNAL_ERROR
     assert "could not be loaded" in raised.value.message
-def test_a_kernel_fulfillment_that_names_no_movement_is_refused_before_it_is_built() -> None:
-    """§5.15: the builder refuses a record that cannot be read as an audit trail.
 
-    ``KERNEL_STOCK`` with no movement is the one record shape normalization accepts and
-    the invariant refuses: the default builder call is exactly that shape.
-    """
+
+def test_a_kernel_fulfillment_that_names_no_movement_is_refused_before_it_is_built() -> None:
     error = pytest.raises(AppError, _record).value
     assert error.error_code == ErrorCode.INTERNAL_ERROR
     assert "failed its own invariant" in error.message
@@ -596,23 +515,31 @@ def test_a_kernel_fulfillment_that_names_no_movement_is_refused_before_it_is_bui
 def test_a_discovery_row_with_no_partition_or_one_the_base_table_cannot_read_is_never_answered(
     show_and_sells_table: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """SEC-06: discovery rows are skipped; the base table answers or the read is empty.
-
-    The index is discovery only: a candidate that carries no partition id, or one whose
-    base-table read finds no row, is never the answer. Only a candidate whose own key
-    reads back through a consistent read can be returned.
-    """
     obligation = _owe(quantity=3)
     obligation_id = str(obligation[sm.WE_OWE_ID_ATTRIBUTE])
     show_and_sells_table.put_item(Item=obligation)
 
     candidates = [
-        # No partition id at all: nothing to address, so it is skipped.
-        {"pk": "SHOW_AND_SELL#event-1", "sk": f"WE_OWE#{obligation_id}", "entityType": sm.WE_OWE_ENTITY_TYPE, "weOweId": obligation_id},
-        # Carries a partition id, but the base table has no such row: it falls through.
-        {"pk": "SHOW_AND_SELL#event-2", "sk": f"WE_OWE#{obligation_id}", "entityType": sm.WE_OWE_ENTITY_TYPE, "showAndSellId": "event-2", "weOweId": obligation_id},
-        # The real candidate: the base table reads it back.
-        {"pk": "SHOW_AND_SELL#event-1", "sk": f"WE_OWE#{obligation_id}", "entityType": sm.WE_OWE_ENTITY_TYPE, "showAndSellId": EVENT, "weOweId": obligation_id},
+        {
+            "pk": "SHOW_AND_SELL#event-1",
+            "sk": f"WE_OWE#{obligation_id}",
+            "entityType": sm.WE_OWE_ENTITY_TYPE,
+            "weOweId": obligation_id,
+        },
+        {
+            "pk": "SHOW_AND_SELL#event-2",
+            "sk": f"WE_OWE#{obligation_id}",
+            "entityType": sm.WE_OWE_ENTITY_TYPE,
+            "showAndSellId": "event-2",
+            "weOweId": obligation_id,
+        },
+        {
+            "pk": "SHOW_AND_SELL#event-1",
+            "sk": f"WE_OWE#{obligation_id}",
+            "entityType": sm.WE_OWE_ENTITY_TYPE,
+            "showAndSellId": EVENT,
+            "weOweId": obligation_id,
+        },
     ]
 
     def fake_query(table: Any, kwargs: Any) -> Any:
@@ -630,13 +557,18 @@ def test_a_discovery_row_with_no_partition_or_one_the_base_table_cannot_read_is_
 def test_a_discovery_read_that_finds_no_readable_row_answers_none(
     show_and_sells_table: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """SEC-06: an index answer with nothing behind it is not an obligation."""
     obligation = _owe(quantity=3)
     obligation_id = str(obligation[sm.WE_OWE_ID_ATTRIBUTE])
     show_and_sells_table.put_item(Item=obligation)
 
     candidates = [
-        {"pk": "SHOW_AND_SELL#event-2", "sk": f"WE_OWE#{obligation_id}", "entityType": sm.WE_OWE_ENTITY_TYPE, "showAndSellId": "event-2", "weOweId": obligation_id},
+        {
+            "pk": "SHOW_AND_SELL#event-2",
+            "sk": f"WE_OWE#{obligation_id}",
+            "entityType": sm.WE_OWE_ENTITY_TYPE,
+            "showAndSellId": "event-2",
+            "weOweId": obligation_id,
+        },
     ]
 
     monkeypatch.setattr(sm, "query_all_items", lambda table, kwargs: list(candidates))

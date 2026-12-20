@@ -12,16 +12,13 @@ export function response(ctx) {
     }
     let order = null;
     if (ctx.result && Array.isArray(ctx.result.items)) {
-        // Query result (legacy fallback)
         order = ctx.result.items[0] || null;
     } else {
-        // GetItem result
         order = ctx.result || null;
     }
     if (!order) {
         util.error('Order not found', 'NOT_FOUND');
     }
-    // Store order in stash for next function
     ctx.stash.order = order;
     return order;
 }

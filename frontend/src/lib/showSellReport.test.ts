@@ -1,11 +1,3 @@
-/**
- * Show & Sell assembly tests (checklist §7.2.4).
- *
- * Named cases: the $60 time-worked split, the $400 whole-event equal pool, the
- * $120 cash/We Owe pool, the exact-cent $100-over-three residue, a reopened
- * event's suspended credit, and a re-finalization that changed nothing.
- */
-
 import { describe, it, expect } from 'vitest';
 import {
   assembleCurrentShowAndSellReport,
@@ -83,7 +75,6 @@ function payment(methodCode: string, otherDetails: string | null = null) {
   return { methodCode, displayName: methodCode === 'OTHER' ? 'Split at the table' : methodCode, otherDetails };
 }
 
-/** A sale at its current revision, in the shape `ShowAndSellSale` answers. */
 function sale(
   saleId: string,
   totalCents: number,
@@ -104,12 +95,6 @@ function sale(
   };
 }
 
-/**
- * A sale as one finalization version froze it.
- *
- * The snapshot names no event and no state — the version is both — so building it
- * here from the live shape would test a record the read never returns.
- */
 function snapshot(
   saleId: string,
   totalCents: number,
@@ -362,8 +347,6 @@ describe("exact-cent splitting and the Kernel's residue (§7.2.4, SPLIT-10)", ()
   });
 
   it('refuses an impossible draft instead of printing zero shares as a result', () => {
-    // An empty share table beside a whole unassigned pool reads like a split that
-    // paid nobody. It is really a refusal, and it has to arrive as one.
     expect(() =>
       assembleCurrentShowAndSellReport(
         {
@@ -379,8 +362,6 @@ describe("exact-cent splitting and the Kernel's residue (§7.2.4, SPLIT-10)", ()
   });
 
   it('lets a preview list a participant it assigned nothing', () => {
-    // The preview names every participant, and an assigned Scout holds zero cents
-    // until a draft says otherwise. Zero is not a cent given to a Scout who did not work.
     const report = assembleCurrentShowAndSellReport(
       {
         event: event({ splitMethod: 'EQUAL' }),
@@ -598,11 +579,18 @@ describe('reopen and re-finalization (§7.2.4, SPLIT-07, REOPEN-03)', () => {
     expect(csvSummary[2][summaryIndex]).toBe('$60.00');
 
     const book = XLSX.read(new Uint8Array(await buildWorkbookBytes(dataset)), { type: 'array' });
-    const sheetRows = XLSX.utils.sheet_to_json(book.Sheets[book.SheetNames[0]], { header: 1, raw: true }) as unknown[][];
+    const sheetRows = XLSX.utils.sheet_to_json(book.Sheets[book.SheetNames[0]], {
+      header: 1,
+      raw: true,
+    }) as unknown[][];
     const xlsxSummary = blockWith(splitBlocks(sheetRows), summaryIndex, 'Expected cash');
     expect(xlsxSummary[1][summaryIndex]).toBe(6000);
 
-    const printHtml = reportPrintHtml('Show & Sell', { header: report.header, table: dataset.tables[0].table }, dataset.tables);
+    const printHtml = reportPrintHtml(
+      'Show & Sell',
+      { header: report.header, table: dataset.tables[0].table },
+      dataset.tables,
+    );
     expect(printHtml).toContain('$60.00');
   });
 
@@ -616,11 +604,18 @@ describe('reopen and re-finalization (§7.2.4, SPLIT-07, REOPEN-03)', () => {
     expect(csvAllocations[2]).toEqual(['p-caramel', '4', '3', '1', '0']);
 
     const book = XLSX.read(new Uint8Array(await buildWorkbookBytes(dataset)), { type: 'array' });
-    const sheetRows = XLSX.utils.sheet_to_json(book.Sheets[book.SheetNames[1]], { header: 1, raw: true }) as unknown[][];
+    const sheetRows = XLSX.utils.sheet_to_json(book.Sheets[book.SheetNames[1]], {
+      header: 1,
+      raw: true,
+    }) as unknown[][];
     const xlsxAllocations = blockWith(splitBlocks(sheetRows), 0, 'Product');
     expect(xlsxAllocations[1]).toEqual(['p-caramel', 4, 3, 1, 0]);
 
-    const printHtml = reportPrintHtml('Show & Sell', { header: report.header, table: report.allocations }, dataset.tables);
+    const printHtml = reportPrintHtml(
+      'Show & Sell',
+      { header: report.header, table: report.allocations },
+      dataset.tables,
+    );
     expect(printHtml).toContain('p-caramel');
   });
 
@@ -696,7 +691,6 @@ describe('reopen and re-finalization (§7.2.4, SPLIT-07, REOPEN-03)', () => {
       ['p-caramel', 'Caramel', 2000, 5000, '$20 cash, $10 check'],
       ['p-choc', 'Chocolate', 3000, 5000, '$20 cash, $10 check'],
     ]);
-    // the table adds the lines up, not the sale total repeated on each of them
     expect(report.sales.totals.map((total) => [total.key, total.value])).toEqual([
       ['immediateQty', 3],
       ['weOweQty', 0],
@@ -837,8 +831,6 @@ describe('row scope, voids, and what the participation table totals (review roun
       { event: event(), sales: [voided, kept], signups: [], allocations: [] },
       HEADER,
     );
-    // The pool, expected cash, and the payment table all ignore a void; the sale
-    // rows have to add up to that same pool or the page contradicts its own summary.
     expect(report.sales.rows.map((row) => row.saleId)).toEqual(['sale-keep']);
     expect(report.sales.totals.map((total) => [total.key, total.value])).toEqual([
       ['immediateQty', 1],
@@ -871,7 +863,6 @@ describe('row scope, voids, and what the participation table totals (review roun
       ['sc-maybe', false],
       ['sc-zero', false],
     ]);
-    // the split divided by exactly those minutes
     expect(report.shares.rows.map((row) => [row.profileId, row.amountCents])).toEqual([['sc-a', 10000]]);
   });
 
@@ -896,7 +887,6 @@ describe('row scope, voids, and what the participation table totals (review roun
       ],
       creditRows: [credit('sc-avery', 180, 6000, 0, 'APPROVED')],
     };
-    // one credit row left behind from the previous version, while the rest is v2
     const mixed = {
       ...base,
       finalization: finalization({ finalizationId: 'fin-2' }),

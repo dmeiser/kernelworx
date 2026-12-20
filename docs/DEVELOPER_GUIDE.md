@@ -182,7 +182,7 @@ raise AppError(ErrorCode.UNAUTHORIZED, "Not authorized to view this profile")
 Do not translate a failed DynamoDB/Cognito lookup yourself, and never return the survivors of an
 `asyncio.gather(..., return_exceptions=True)` as the answer to a list query: a truncated list reads
 as "none in use" and gets acted on. `admin_operations._raise_batch_lookup_error` (one failure) and
-`_raise_gather_failures` (a collected list) own that classification — see AGENTS.md.
+`_raise_gather_failures` (a collected list) own that classification — see [ADR-0009](adr/0009-lambda-error-contract-and-transient-failure-classification.md).
 
 #### Cognito Retries (`src/utils/cognito.py`)
 

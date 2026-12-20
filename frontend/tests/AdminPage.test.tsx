@@ -1,6 +1,3 @@
-/**
- * AdminPage component tests
- */
 
 import { describe, test, expect, vi, beforeEach } from 'vitest';
 import { render, screen, waitFor } from '@testing-library/react';
@@ -159,7 +156,6 @@ describe('AdminPage', () => {
     );
 
     await waitFor(() => {
-      // Users tab shows search interface
       expect(screen.getByText('User Management')).toBeInTheDocument();
       expect(screen.getByPlaceholderText(/search by email, name/i)).toBeInTheDocument();
     });
@@ -260,7 +256,7 @@ describe('AdminPage', () => {
             listMyProfiles: { profiles: [], nextToken: null },
           },
         },
-        delay: Infinity, // Never resolves
+        delay: Infinity,
       },
       {
         request: {
@@ -282,15 +278,11 @@ describe('AdminPage', () => {
       </MockedProvider>,
     );
 
-    // The Users tab shows a search interface, not a loading state
-    // Loading would only appear during a search operation
     await waitFor(() => {
       expect(screen.getByText('User Management')).toBeInTheDocument();
     });
   });
 
-  // Note: The AdminPage no longer loads profiles on the Users tab.
-  // It shows a search interface instead. Profile errors would only occur during search.
   test.skip('shows error message when profiles query fails', async () => {
     const mocks = [
       {
@@ -324,8 +316,6 @@ describe('AdminPage', () => {
     });
   });
 
-  // Note: The AdminPage no longer displays profiles with owner/shared badges.
-  // The Users tab now shows a search interface instead of a profile list.
   test.skip('displays owner and shared badges for profiles', async () => {
     const mocks = [
       {
@@ -359,9 +349,8 @@ describe('AdminPage', () => {
     );
 
     await waitFor(() => {
-      // Check for Owner and Shared chips (not the table header "Owner")
       const ownerChips = screen.getAllByText('Owner');
-      expect(ownerChips.length).toBeGreaterThanOrEqual(1); // At least the chip
+      expect(ownerChips.length).toBeGreaterThanOrEqual(1);
       expect(screen.getByText('Shared')).toBeInTheDocument();
     });
   });
@@ -420,7 +409,7 @@ describe('AdminPage', () => {
       {
         request: { query: LIST_MANAGED_CATALOGS },
         result: { data: { listManagedCatalogs: [] } },
-        delay: Infinity, // Never resolves
+        delay: Infinity,
       },
     ];
 

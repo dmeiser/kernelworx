@@ -3,7 +3,6 @@ import { util } from '@aws-appsync/utils';
 export function request(ctx) {
     const invite = ctx.stash.invite;
     
-    // Delete invite after successful redemption
     return {
         operation: 'DeleteItem',
         key: util.dynamodb.toMapValues({ inviteCode: invite.inviteCode }),

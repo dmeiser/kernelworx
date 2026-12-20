@@ -1,4 +1,3 @@
-# Budget Module Outputs
 
 output "budget_name" {
   description = "Name of the created budget"

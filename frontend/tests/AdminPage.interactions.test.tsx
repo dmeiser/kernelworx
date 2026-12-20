@@ -1,6 +1,3 @@
-/**
- * AdminPage interaction tests - user search, reset password, delete user, catalog CRUD
- */
 
 import { describe, test, expect, vi, beforeEach } from 'vitest';
 import { render, screen, waitFor, fireEvent } from '@testing-library/react';
@@ -123,10 +120,6 @@ function renderAdminWithProductionClient(mocks: any[]) {
   );
 }
 
-/**
- * Renders the page with a link that records every operation it forwards, so a
- * test can assert exactly which GraphQL operations the component issued.
- */
 function renderAdminWithRecordingClient(mocks: any[]) {
   const operations: string[] = [];
   const recordingLink = new ApolloLink((operation, forward) => {
@@ -258,7 +251,6 @@ describe('AdminPage - User Search', () => {
     await user.click(searchInput);
     await user.keyboard('{Enter}');
 
-    // Should still show initial prompt
     expect(screen.getByText(/Search for a user by email/i)).toBeInTheDocument();
   });
 
@@ -589,7 +581,6 @@ describe('AdminPage - Reset Password', () => {
       expect(screen.getByText(/Password reset email sent/i)).toBeInTheDocument();
     });
 
-    // Wait for the reset dialog to finish closing so the snackbar action is reachable
     await waitFor(() => {
       expect(screen.queryByRole('dialog', { name: /reset password/i })).not.toBeInTheDocument();
     });
@@ -675,9 +666,6 @@ describe('AdminPage - Delete User', () => {
     });
   });
 
-  // #521: deletion is client-side by decision. The client issues the
-  // per-entity deletes it can reach plus the minimal purge, and must never
-  // issue the removed whole-user adminDeleteUser mutation.
   test('delete dialog does not claim custom catalogs are deleted', async () => {
     const user = userEvent.setup();
     const mocks = baseMocks([
@@ -719,8 +707,6 @@ describe('AdminPage - Delete User', () => {
         result: { data: { adminDeleteUserShares: 1 } },
       },
       {
-        // The purge sweeps the profile-keyed residue server-side by the IDs
-        // read here, so the read must happen before the profiles are deleted.
         request: { query: ADMIN_GET_USER_PROFILES, variables: { accountId } },
         result: {
           data: {
@@ -761,9 +747,6 @@ describe('AdminPage - Delete User', () => {
       expect(screen.getByText(/deleted successfully/i)).toBeInTheDocument();
     });
 
-    // The purge runs last, after every per-entity delete (#521), and the
-    // profile read sits between the shares and the profile deletion so the
-    // IDs are captured while the rows still exist.
     expect(operations).toEqual([
       'ListManagedCatalogs',
       'AdminSearchUser',
@@ -774,7 +757,6 @@ describe('AdminPage - Delete User', () => {
       'AdminDeleteUserProfiles',
       'AdminPurgeUserAccount',
     ]);
-    // The removed whole-user cascade and the catalog soft-delete are never issued.
     expect(operations).not.toContain('AdminDeleteUser');
     expect(operations.some((name) => /Catalog/i.test(name) && name !== 'ListManagedCatalogs')).toBe(false);
   });
@@ -809,7 +791,6 @@ describe('AdminPage - Delete User', () => {
       expect(screen.getByText(/Network error during delete/i)).toBeInTheDocument();
     });
     expect(screen.queryByText(/deleted successfully/i)).not.toBeInTheDocument();
-    // A partial failure must not reach the account/Cognito purge.
     expect(operations).not.toContain('AdminPurgeUserAccount');
   });
 
@@ -834,7 +815,6 @@ describe('AdminPage - Delete User', () => {
         result: { data: { adminDeleteUserShares: null } },
       },
       {
-        // No profile rows left to read: the purge is called with an empty list.
         request: { query: ADMIN_GET_USER_PROFILES, variables: { accountId } },
         result: { data: {} },
       },
@@ -856,8 +836,6 @@ describe('AdminPage - Delete User', () => {
     await user.click(screen.getByRole('button', { name: /Delete user test@example.com/i }));
     await user.click(screen.getByRole('button', { name: /delete user/i }));
 
-    // Every step tolerated an absent count and the cascade still reached the purge,
-    // which the matching profileIds: [] mock request proves.
     await waitFor(() => {
       expect(screen.getByText(/deleted successfully/i)).toBeInTheDocument();
     });
@@ -877,11 +855,9 @@ describe('AdminPage - Delete User', () => {
     await user.click(screen.getByRole('button', { name: /search/i }));
     await waitFor(() => expect(screen.getByText('test@example.com')).toBeInTheDocument());
 
-    // Click the row (but not the action buttons - click the email cell)
     const emailCell = screen.getByText('test@example.com');
     await user.click(emailCell);
 
-    // Navigation should have been triggered to the user-data detail page
     expect(window.location.pathname).toBe('/admin/user-data/ACCOUNT%23test-user-1');
   });
 });
@@ -1029,7 +1005,6 @@ describe('AdminPage - Catalog Management', () => {
     await user.click(screen.getByRole('button', { name: /delete catalog/i }));
     await waitFor(() => expect(screen.getByText('Delete Catalog')).toBeInTheDocument());
 
-    // Find the delete button in the dialog
     const deleteButtons = screen.getAllByRole('button', { name: /delete/i });
     const confirmDeleteBtn = deleteButtons[deleteButtons.length - 1];
     await user.click(confirmDeleteBtn);
@@ -1165,7 +1140,6 @@ describe('AdminPage - Catalog Management', () => {
     await user.click(screen.getByRole('button', { name: /edit catalog/i }));
     await waitFor(() => expect(screen.getByText('Edit Catalog')).toBeInTheDocument());
 
-    // Change catalog name
     const nameInput = screen.getByLabelText(/Catalog Name/i);
     fireEvent.change(nameInput, { target: { value: 'Updated Test Catalog' } });
 
@@ -1358,7 +1332,6 @@ describe('AdminPage - Catalog Management', () => {
     await waitFor(() => {
       expect(screen.getByText(/Delete catalog failed/i)).toBeInTheDocument();
     });
-    // Dialog should remain open so the admin can retry or cancel
     expect(screen.getByRole('button', { name: /delete/i })).toBeInTheDocument();
   });
 });
@@ -1403,7 +1376,6 @@ describe('AdminPage - UserStatusChip edge cases', () => {
     await user.click(screen.getByRole('button', { name: /search/i }));
 
     await waitFor(() => {
-      // The locale date cell should show '—'
       expect(screen.getByText('test@example.com')).toBeInTheDocument();
     });
   });

@@ -1,49 +1,3 @@
-"""The executable half of the Stage 3 §3.6.2 fixture layer.
-
-:mod:`tests.e2e.utils.show_sell_stage3_support` states what the Stage 3 lane asserts: the refusal
-table, the documents, the clock, the fixture tree, the ICS validator, the cleanup vocabulary.  This
-module is what a lane *does* with them, so that a named acceptance id is an executed write and a
-compared answer rather than a string looked up in a table:
-
-* :func:`run_conflict_lane` performs every §3.6.2 collision through the same GraphQL transport the
-  live lane uses (:func:`tests.e2e.utils.show_sell_graphql.gql_raw`) and compares the answer to the
-  row of the refusal table it belongs to.  A collision that is not refused is a finding, not a pass.
-* :func:`run_stale_version_lane` is ``API-FIX-03``'s "read and advance versions … create stale-version
-  fixtures without waiting": read the row's version, advance it with a legal write, then submit the
-  version that read preceded it and expect the recorded refusal.
-* :func:`run_removed_member_lane` removes a Scout with the product's own ``removeUnitCampaignMembership``
-  and asserts the signup that follows it is refused, with the roster read between each step.
-* :func:`run_race_barrier` rendezvouses two threads on a :class:`threading.Barrier` before either
-  write is sent, so "the loser is refused" is a measured result rather than a claim about ordering, and
-  it reports which arrival index each thread got as the proof the rendezvous happened.
-* :func:`finalize_event_fixture_writes` and :func:`reopen_event_fixture_writes` are the
-  ``API-FIX-01`` answer for the two states this SDL has no mutation for.  They render the transition as
-  a conditioned ``UpdateItem`` on the row the public ``createShowAndSell`` already wrote, validate the
-  resulting row with :func:`src.utils.show_and_sell_models.event_invariant_violations` before sending
-  it, and :func:`apply_state_fixture` read-backs it.  When the QA identity
-  ``kernelworx-qa-ue1-dev`` cannot read or write that row, the verdict is ``blocked`` and names the
-  ``dynamodb:`` action it is denied — the same shape ``scripts/qa_fixture.py`` reports for an unreadable
-  table, and the reason §3.6.2 is reported blocked rather than quietly passed.
-* :func:`run_stage_three_cleanup` plans, deletes, and reads back.  A ``delete_item`` that returned
-  without an error is not evidence: the row must be gone on a fresh ``get_item``, a row another lane
-  token owns must never be deleted, and the other lane's canary row must still be present afterwards.
-* :func:`validate_invite_captures` runs the ICS validator over the captured bytes of
-  ``buildInvite`` — two builds of one signup — so CAL-01's "same UID on every download" and CAL-02's
-  UTC/``Z`` shape are checked against what the browser emits.
-
-The captures are the browser's own output, not a hand-written stand-in.  To re-cut them after changing
-the emitter, bundle the frontend module and build one invite per download:
-
-.. code-block:: text
-
-    node_modules/.bin/esbuild frontend/src/lib/reportIcs.ts --bundle --format=esm \
-        --outfile=/tmp/showSell.mjs
-    node -e "import('/tmp/showSell.mjs').then(async (m) => { ... buildInvite(dto, date) ... })"
-
-and write the returned strings to ``tests/e2e/fixtures/show_sell_stage3_invite_build.ics`` and
-``…_build_repeat.ics`` unchanged, with the same signup DTO and two different ``generatedAt`` clocks.
-"""
-
 from __future__ import annotations
 
 import threading
@@ -79,28 +33,11 @@ __all__ = [
     "wire_key",
 ]
 
-# ---------------------------------------------------------------------------
-# The transport
-# ---------------------------------------------------------------------------
-#
-# One call signature, so the same lane code runs against the deployed stack and
-# against the scripted transport ``tests/unit`` uses.  ``field`` is the document
-# name (the key of :data:`stage_three.STAGE_THREE_DOCUMENTS` or
-# :data:`stage_two.STAGE_TWO_SUPPORT_DOCUMENTS`), ``variables`` are its GraphQL
-# variables, and the answer is the whole response body — errors included —
-# because on this surface the error *is* the finding.
 
-#: ``(field, variables) -> the whole GraphQL response body``.
 Transport = Callable[[str, Mapping[str, Any]], dict[str, Any]]
 
 
 def graphql_transport(token: str) -> Transport:
-    """The live transport for one signed-in identity: send the module's document, return the body.
-
-    A persona-specific transport rather than a persona argument, because the Stage 3 assertions are
-    about *who* is asking: Riley's denial and Morgan's denial are separate lanes, and a race barrier
-    needs two identities that both reached the same barrier.
-    """
 
     def call(field: str, variables: Mapping[str, Any]) -> dict[str, Any]:
         document = stage_three.STAGE_THREE_DOCUMENTS.get(field) or stage_two.STAGE_TWO_SUPPORT_DOCUMENTS[field]
@@ -110,14 +47,6 @@ def graphql_transport(token: str) -> Transport:
 
 
 def recording_transport(transport: Transport, ledger: stage_three.WriteLedger, *, actor: str) -> Transport:
-    """Wrap one identity's transport so every accepted mutation lands in the lane's write ledger.
-
-    The record is made **after** the answer, and only for an answer that carried data: a refused write
-    writes no idempotency marker, so a lane that cleaned for it would read back a true absence from a row
-    that never existed.  The actor is named where the transport is built, because that is where the lane
-    knows which identity's token is inside it — a Scout's signup marker belongs to the Scout's account, and
-    inferring it from a fixture tree is not evidence.
-    """
 
     def call(field: str, variables: Mapping[str, Any]) -> dict[str, Any]:
         body = transport(field, variables)
@@ -129,40 +58,21 @@ def recording_transport(transport: Transport, ledger: stage_three.WriteLedger, *
 
 
 def data_of(body: Mapping[str, Any], field: str) -> Any:
-    """The ``data`` answer for ``field``, or ``None`` when the body answered none."""
     return (body.get("data") or {}).get(field)
 
 
 def succeeded(body: Mapping[str, Any], field: str) -> bool:
-    """Whether the answer is a data answer: no ``errors``, and a non-null payload for the field.
-
-    ``deleteShowAndSellSlot`` answers a Boolean, so a ``False`` answer is a data answer; only a missing
-    key or ``None`` counts as no answer.
-    """
     if body.get("errors"):
         return False
     data = body.get("data")
     return isinstance(data, Mapping) and field in data and data[field] is not None
 
 
-# ---------------------------------------------------------------------------
-# Binding the fixture's refs to the ids the server minted
-# ---------------------------------------------------------------------------
-
-
 def lane_id(ids: Mapping[str, str], ref: str) -> str:
-    """The bound id for one fixture ref, or its placeholder when the lane has no answer for it."""
     return ids.get(ref, f"<{ref}>")
 
 
 def collect_lane_ids(fixture: Mapping[str, Any], answers: Mapping[str, str]) -> dict[str, str]:
-    """Merge the ids the lane was answered into one ref → id map.
-
-    ``createUnit``/``createUnitCampaign``/``createShowAndSell``/``upsertShowAndSellSlot``/``listMyProfiles``
-    mint ids the caller never names, so the live lane collects them here and every write below reads
-    them from one place.  A ref with no answer stays unbound and visible: :func:`unbound_refs` reports
-    it, and a fixture the lane cannot name blocks the scenario instead of silently sending a placeholder.
-    """
     ids = dict(answers)
     for ref in fixture_refs(fixture):
         ids.setdefault(ref, ids.get(ref, ""))
@@ -170,13 +80,6 @@ def collect_lane_ids(fixture: Mapping[str, Any], answers: Mapping[str, str]) -> 
 
 
 def fixture_refs(fixture: Mapping[str, Any]) -> tuple[str, ...]:
-    """Every ``ref`` the fixture tree names, in a stable order.
-
-    The refs come back exactly as the payloads and the cleanup plan look them up — ``event.future``,
-    ``slot.midday``, ``profile.avery``, ``campaign.avery``, ``product.p01`` — because that is the key
-    :func:`collect_lane_ids` binds and :func:`lane_id` reads.  A stripped ref would be a ref the lane
-    could bind and still send a ``<placeholder>`` for.
-    """
     refs: list[str] = ["unit", "unit-campaign"]
     refs += [f"event.{name}" for name in sorted(fixture["events"])]
     refs += [f"slot.{name}" for name in sorted(fixture["slots"])]
@@ -188,23 +91,12 @@ def fixture_refs(fixture: Mapping[str, Any]) -> tuple[str, ...]:
 
 
 def unbound_refs(fixture: Mapping[str, Any], ids: Mapping[str, str]) -> tuple[str, ...]:
-    """The refs the tree needs that the lane has no id for — the blocked half of ``API-FIX-01``."""
     return tuple(ref for ref in fixture_refs(fixture) if not ids.get(ref))
 
 
 def unbound_key_cells(key: Mapping[str, str]) -> tuple[str, ...]:
-    """The key cells that still hold a ``<placeholder>``, so no delete is ever sent against one."""
     return tuple(name for name, value in key.items() if stage_three.UNBOUND_KEY_MARKER in str(value))
 
-
-# ---------------------------------------------------------------------------
-# SS-SM-05/06/11: the collisions, and the lane that runs them
-# ---------------------------------------------------------------------------
-#
-# Each row of ``STAGE_THREE_CONFLICT_PAIRS`` is the *second* call of a collision.
-# ``CONFLICT_CALLS`` is the executable half: it builds that call's payload from
-# the fixture tree and the bound ids, with a fresh idempotency key per step, so
-# the answer the lane compares against the table is an answer the server gave.
 
 _LaneCall = tuple[str, dict[str, Any]]
 
@@ -237,12 +129,6 @@ def _slot_upsert(
     slot_id: str | None = None,
     version: int | None = None,
 ) -> _LaneCall:
-    """A colliding slot write.
-
-    ``version`` is the event version to condition on.  A fixture that is about to move the row past a
-    version it just read has to name *that* version, or the advancing write is refused for the wrong
-    reason and the lane never builds the stale fixture it set out to build.
-    """
     start_at, end_at = clock.unit_window(day_offset, "09:00", "10:00")
     return (
         "upsertShowAndSellSlot",
@@ -281,8 +167,6 @@ def _confirm(
     )
 
 
-#: refusal → the colliding call.  Every row of the conflict table has one, so a
-#: lane cannot report a collision it never sent.
 CONFLICT_CALLS: Mapping[str, Callable[[stage_three.ScenarioClock, Mapping[str, str]], _LaneCall]] = {
     "duplicate-signup": lambda clock, ids: _signup(clock, ids, "future", "first-sales", "avery", "duplicate"),
     "capacity-full": lambda clock, ids: _signup(clock, ids, "future", "first-sales", "blake", "capacity"),
@@ -414,9 +298,6 @@ CONFLICT_CALLS: Mapping[str, Callable[[stage_three.ScenarioClock, Mapping[str, s
     ),
 }
 
-#: The two writes of each named race barrier, as the same ``(transport, field, variables)`` triples
-#: :func:`run_race_barrier` sends.  They are built from the fixture tree so the barrier races real
-#: payloads, not stand-ins.
 RACE_BARRIER_CALLS: Mapping[str, Callable[[stage_three.ScenarioClock, Mapping[str, str]], list[_LaneCall]]] = {
     "allocation": lambda clock, ids: [
         (
@@ -478,8 +359,6 @@ RACE_BARRIER_CALLS: Mapping[str, Callable[[stage_three.ScenarioClock, Mapping[st
 
 
 class ConflictVerdict(NamedTuple):
-    """One collision: what was sent, what the server answered, and whether it is the recorded refusal."""
-
     refusal: str
     acceptance: tuple[str, ...]
     field: str
@@ -499,20 +378,6 @@ def run_conflict_lane(
     ids: Mapping[str, str],
     pairs: Iterable[Mapping[str, object]] | None = None,
 ) -> list[ConflictVerdict]:
-    """Run every §3.6.2 collision and compare each answer to the refusal table.
-
-    Args:
-        transport: the transport of the identity the walkthrough says is asking.
-        clock: the scenario clock, for the ids and idempotency keys.
-        ids: bound fixture ids.
-        pairs: the conflict rows to run; defaults to :data:`stage_three.STAGE_THREE_CONFLICT_PAIRS`.
-
-    Returns:
-        One :class:`ConflictVerdict` per pair, in table order.  ``result`` is
-        :data:`RESULT_REFUSED` only when the answer carries the table's code *and* its sentence;
-        anything else — a success, a different code, an empty error list — is :data:`RESULT_NOT_REFUSED`
-        with the difference named.
-    """
     rows = list(pairs if pairs is not None else stage_three.STAGE_THREE_CONFLICT_PAIRS)
     verdicts: list[ConflictVerdict] = []
     for row in rows:
@@ -551,11 +416,6 @@ def run_conflict_lane(
 
 
 def conflict_lane_problems(verdicts: Sequence[ConflictVerdict]) -> list[str]:
-    """Every §3.6.2 collision whose answer is not the refusal the table records.
-
-    This is the assertion the named ids need: SS-SM-05, SS-SM-06 and SS-SM-11 are only evidenced when
-    each of their collisions was actually sent and actually refused with the recorded code and sentence.
-    """
     problems: list[str] = []
     for verdict in verdicts:
         if verdict.result != RESULT_REFUSED:
@@ -564,14 +424,7 @@ def conflict_lane_problems(verdicts: Sequence[ConflictVerdict]) -> list[str]:
     return problems
 
 
-# ---------------------------------------------------------------------------
-# API-FIX-03: stale versions, and the removed member
-# ---------------------------------------------------------------------------
-
-
 class StepVerdict(NamedTuple):
-    """One step of a fixture: the call it made, the answer it got, and whether it counts."""
-
     step: str
     field: str
     result: str
@@ -598,18 +451,6 @@ def _passed(step: str, field: str, detail: str) -> StepVerdict:
 def run_stale_version_lane(
     transport: Transport, clock: stage_three.ScenarioClock, ids: Mapping[str, str]
 ) -> list[StepVerdict]:
-    """``API-FIX-03``: read the event's version, advance it, then submit the version that was read.
-
-    Three calls, no waiting and no edited expectations:
-
-    1. ``showAndSell`` reads the row and the version it answers is the version the lane believes;
-    2. a legal ``upsertShowAndSellSlot`` carrying that version advances the row;
-    3. ``deleteShowAndSellSlot`` carrying the *original* version must earn the recorded
-       ``stale-event-version`` refusal.
-
-    A read that answers no version is ``blocked`` — without it the fixture cannot be built, and
-    ``API-FIX-01`` says that blocks the scenario rather than excusing it.
-    """
     event_ref = "future"
     read_field = "showAndSell"
     read = transport(read_field, {"showAndSellId": lane_id(ids, f"event.{event_ref}")})
@@ -661,7 +502,6 @@ def run_stale_version_lane(
 
 
 def stale_version_problems(steps: Sequence[StepVerdict]) -> list[str]:
-    """The steps of the stale-version fixture that did not do what ``API-FIX-03`` requires."""
     return [
         f"{step.step} ({step.field}): {step.result} — {step.detail}" for step in steps if step.result != STEP_PASSED
     ]
@@ -670,14 +510,6 @@ def stale_version_problems(steps: Sequence[StepVerdict]) -> list[str]:
 def run_removed_member_lane(
     transport: Transport, clock: stage_three.ScenarioClock, ids: Mapping[str, str], entry: Mapping[str, Any]
 ) -> list[StepVerdict]:
-    """The removed-member fixture, executed: roster read, removal, roster read, refused signup.
-
-    The removal is the product's own ``removeUnitCampaignMembership`` (§3.4.2 keeps the row as removal
-    audit), and both versions it conditions on come from the roster read that precedes it — no
-    expected input is edited, which is what ``API-FIX-03`` forbids.  The step after it is the
-    assertion: a signup for a REMOVED Scout is refused with the recorded sentence, and a signup for a
-    Scout who was never on the roster is ``NOT_FOUND``.
-    """
     steps: list[StepVerdict] = []
     profile_ref = str(entry["profile"]).removeprefix("profile.")
     campaign_ref = str(entry["campaign"]).removeprefix("campaign.")
@@ -750,14 +582,12 @@ def run_removed_member_lane(
 
 
 def removed_member_problems(steps: Sequence[StepVerdict]) -> list[str]:
-    """The steps of a removed-member fixture that did not run as planned."""
     return [
         f"{step.step} ({step.field}): {step.result} — {step.detail}" for step in steps if step.result != STEP_PASSED
     ]
 
 
 def _roster_row(body: Mapping[str, Any], profile_id: str) -> Mapping[str, Any] | None:
-    """The roster row for one profile, from the ``unitCampaignRoster`` answer."""
     items = ((data_of(body, "roster") or {}).get("items")) or []
     for item in items:
         if isinstance(item, Mapping) and str(item.get("profileId")) == profile_id:
@@ -804,10 +634,6 @@ def _removal_call(
     )
 
 
-# ---------------------------------------------------------------------------
-# Race barriers — a two-thread rendezvous, not a claim about ordering
-# ---------------------------------------------------------------------------
-
 _BARRIER_TIMEOUT_SECONDS = 30.0
 
 
@@ -817,17 +643,6 @@ def run_race_barrier(
     *,
     refusal: str,
 ) -> dict[str, Any]:
-    """Send the colliding writes from separate threads that meet on a barrier before any of them starts.
-
-    Without the rendezvous, "exactly one wins" is a story about ordering: sequential writes always
-    produce that outcome, so the assertion proves nothing.  :class:`threading.Barrier` makes every
-    thread arrive before any write is sent, and the arrival index each thread is handed back is the
-    evidence the barrier actually engaged.
-
-    Returns:
-        ``{"arrivals": [...], "answers": [...], "succeeded": [...], "refused": [...], "violations": [...]}``.
-        A clean barrier has exactly one success and every other thread answering the recorded refusal.
-    """
     if len(transports) != len(calls):
         raise ValueError("a race barrier needs one transport per write")
     barrier = threading.Barrier(len(calls))
@@ -882,51 +697,25 @@ def run_race_barrier(
     }
 
 
-# ---------------------------------------------------------------------------
-# API-FIX-01's fixture builder: FINALIZED and REOPENED
-# ---------------------------------------------------------------------------
-#
-# The transition is the only thing the builder writes.  The row itself comes
-# from the public ``createShowAndSell``, the interval and identity attributes are
-# never touched, and the resulting item is validated by the model's own
-# :func:`src.utils.show_and_sell_models.event_invariant_violations` before a
-# byte of it is sent — so the builder cannot produce a state the server would
-# refuse to read.
-
-#: The actions the builder needs on the aggregate table.  ``docs/QA_FIXTURE_RUNBOOK.md``
-#: records that ``kernelworx-qa-ue1-dev`` is denied ``dynamodb:Scan`` on ``show-and-sells``, so
-#: these are *measured* at run time by the read-back, never assumed.
 STATE_FIXTURE_REQUIRED_ACTIONS: tuple[str, ...] = ("dynamodb:GetItem", "dynamodb:UpdateItem")
 
-#: The table the builder writes, resolved the same way the application resolves it.
 STATE_FIXTURE_TABLE = stage_three.show_and_sells_table()
 
-#: Raised when the identity behind a DynamoDB client cannot perform the action; the caller turns it
-#: into the ``blocked`` verdict that names the grant.
 _DENIED_MARKERS = ("AccessDeniedException", "AccessDenied", "UnauthorizedAccessException")
 
 
 class StateFixtureDenied(RuntimeError):
-    """The fixture identity is denied an action the builder needs.
-
-    Carries the action name so the evidence record says which grant is missing, the way
-    ``scripts/qa_fixture.py`` prints ``BLOCKED <table>: <action> is not granted to this identity``.
-    """
-
     def __init__(self, action: str, detail: str) -> None:
-        """Remember the denied action and the service's own words."""
         super().__init__(f"{action} is not granted to {stage_three.QA_FIXTURE_IDENTITY}: {detail}")
         self.action = action
         self.detail = detail
 
 
 def wire_key(key: Mapping[str, Any]) -> dict[str, dict[str, str]]:
-    """A key pair in DynamoDB wire form — every Stage 3 key attribute is a string."""
     return {name: {"S": str(value)} for name, value in key.items()}
 
 
 def is_access_denied(error: BaseException) -> bool:
-    """Whether a DynamoDB failure is the identity being denied, rather than a fault or a condition."""
     text = f"{type(error).__name__} {error}"
     return any(marker in text for marker in _DENIED_MARKERS)
 
@@ -940,19 +729,6 @@ def _state_item(
     finalization_id: str | None,
     version: int,
 ) -> dict[str, Any]:
-    """The attribute changes one state transition writes, validated by model §5.10 before it is sent.
-
-    ``build_show_and_sell_item`` refuses a row that breaks a §5.10 invariant, so the builder builds the
-    row the create path would have written, applies the transition on top of it, and re-checks the
-    result.  A ``FINALIZED`` row without ``approvedFinalizationId``, or a ``REOPENED`` row that still
-    points at one, never reaches the client.
-
-    The two pointers are **not** written as a pair.  §5.3.1 reopens by clearing ``approvedFinalizationId``
-    *while retaining* ``latestFinalizationId`` — the history pointer is what §5.1.4's finalization history
-    and a re-finalization's supersede chain read — so the REOPENED update says nothing about the latest
-    pointer and the row keeps whatever it already holds.  A fixture that cleared it would leave a REOPENED
-    event with no history to reopen against, which is a different row than the product can produce.
-    """
     base = show_and_sell_models.build_show_and_sell_item(
         show_and_sell_id=lane_id(ids, f"event.{event_ref}"),
         unit_id=lane_id(ids, "unit"),
@@ -993,13 +769,6 @@ def _state_fixture_plan(
     state: str,
     finalization_id: str | None,
 ) -> dict[str, Any]:
-    """The write plan one fixture state needs, with its attestation.
-
-    ``conditionVersion`` and the version in ``changes`` are what the lane expects the row to be at, taken
-    from the ids it holds.  They are provisional: :func:`apply_state_fixture` re-reads the row and derives
-    both the condition **and** the version it writes from that read, because a row the lane has not read
-    may have moved.
-    """
     version = int(ids.get(f"version.{event_ref}", "1")) + 1
     key = show_and_sell_models.event_metadata_key(lane_id(ids, f"event.{event_ref}"))
     return {
@@ -1023,13 +792,6 @@ def _state_fixture_plan(
 def finalize_event_fixture_writes(
     clock: stage_three.ScenarioClock, ids: Mapping[str, str], *, event_ref: str = "finalized"
 ) -> dict[str, Any]:
-    """The FINALIZED fixture: a conditioned update of the event row the lane created.
-
-    ``API-FIX-01`` requires an ACTIVE/ENDED/REOPENED/FINALIZED/CANCELLED fixture; §5's
-    ``finalizeShowAndSell`` is not in this SDL, so this is the documented test fixture
-    FIX-AC-04 allows, and :func:`apply_state_fixture` reports blocked naming the grant when the QA
-    identity cannot perform it.
-    """
     finalization_id = f"FINAL#{clock.token}-finalized"
     return _state_fixture_plan(
         clock, ids, event_ref, state=show_and_sell_models.STATUS_FINALIZED, finalization_id=finalization_id
@@ -1039,46 +801,12 @@ def finalize_event_fixture_writes(
 def reopen_event_fixture_writes(
     clock: stage_three.ScenarioClock, ids: Mapping[str, str], *, event_ref: str = "reopened"
 ) -> dict[str, Any]:
-    """The REOPENED fixture: the same update with ``approvedFinalizationId`` cleared and the history kept.
-
-    The model refuses a ``REOPENED`` row that still points at an approved finalization (§5.10), so
-    clearing that pointer is part of the fixture rather than a detail a later read has to forgive.  What
-    the fixture must not do is clear ``latestFinalizationId`` too: §5.3.1 reopens "while retaining
-    latestFinalizationId", and that pointer is what the finalization history and a re-finalization's
-    supersede chain hang off.  The update therefore names only the approved pointer, and the row's own
-    latest pointer survives it untouched.
-    """
     return _state_fixture_plan(clock, ids, event_ref, state=show_and_sell_models.STATUS_REOPENED, finalization_id=None)
 
 
 def apply_state_fixture(
     client: Any, plan: Mapping[str, Any], *, on_read: Callable[[Mapping[str, Any]], None] | None = None
 ) -> dict[str, str]:
-    """Apply one state fixture and prove it by reading the row back.
-
-    Three calls, each of which can be the one that says the fixture cannot be built:
-
-    1. ``get_item`` with ``ConsistentRead`` — the row the public create wrote, and the action the
-       identity may or may not have;
-    2. ``update_item`` — the transition, conditioned on **the version that read answered**, so a
-       concurrent write makes this fixture stale rather than silently overwritten;
-    3. ``get_item`` again, also consistent — the read-back.  A row that still answers the old status is
-       a fixture that did not happen, which is a ``failed`` verdict, not an observation.
-
-    The low-level client speaks in DynamoDB wire form: a read answers ``{"S": "FINALIZED"}``, not
-    ``"FINALIZED"``.  Every comparison here goes through :func:`_python_row` first, so the fixture is
-    judged on the value the table holds rather than on the container it arrives in.
-
-    Args:
-        client: a DynamoDB client (or a stand-in with the same three calls).
-        plan: the plan from :func:`finalize_event_fixture_writes` or :func:`reopen_event_fixture_writes`.
-        on_read: called with the decoded before-image, so a lane can record what the row was.
-
-    Returns:
-        A cleanup-vocabulary row: ``observed`` when the read-back confirms the state, ``blocked`` when
-        an action is denied, ``failed`` when the row is missing, carries no version to condition on, or
-        answers a state the fixture did not write.
-    """
     table, key = str(plan["table"]), wire_key(plan["key"])
 
     def action() -> str:
@@ -1102,10 +830,6 @@ def apply_state_fixture(
                 f"the row at {plan['key']} carries no {show_and_sell_models.VERSION_ATTRIBUTE}, so the fixture "
                 "has no version to condition on and would be writing blind"
             )
-        # The version the fixture writes is derived from the row it read, exactly like the version it
-        # conditions on.  A plan built before the read cannot know where the row is: if the SET carried the
-        # plan's own guess, a fixture would condition on version 12 and write version 2, moving the event's
-        # optimistic-locking history backwards and leaving every later version check in the lane bogus.
         next_version = int(read_version) + 1
         changes = dict(plan["changes"], **{show_and_sell_models.VERSION_ATTRIBUTE: next_version})
         try:
@@ -1154,12 +878,10 @@ def apply_state_fixture(
 
 
 def _python_row(row: Mapping[str, Any]) -> dict[str, Any]:
-    """A DynamoDB item in wire form, or a plain mapping, as the plain mapping the model validates."""
     return {name: _python_value(value) for name, value in row.items()}
 
 
 def _python_value(value: Any) -> Any:
-    """One AttributeValue decoded to the Python value the model works in."""
     if (
         not isinstance(value, Mapping)
         or not value
@@ -1186,7 +908,6 @@ def _number(value: Any) -> Any:
 
 
 def _update_expression(changes: Mapping[str, Any]) -> str:
-    """The SET clause for the fixture's own attributes — the transition and nothing else."""
     return "SET " + ", ".join(f"#{name} = :{name}" for name in changes)
 
 
@@ -1195,12 +916,6 @@ def _expression_names(changes: Mapping[str, Any]) -> dict[str, str]:
 
 
 def _condition_values(changes: Mapping[str, Any], read_version: int) -> dict[str, dict[str, Any]]:
-    """The values for the write **and** its version condition, both taken from the row that was read.
-
-    The condition is the version the consistent read answered, so a concurrent write makes this fixture
-    stale rather than quietly overwritten; the written version is that same answer plus one, so the
-    fixture can never move an event's version backwards.
-    """
     values = _expression_values(changes)
     values[":expected"] = {"N": str(read_version)}
     return values
@@ -1220,11 +935,6 @@ def _expression_values(changes: Mapping[str, Any]) -> dict[str, dict[str, Any]]:
     return values
 
 
-# ---------------------------------------------------------------------------
-# Lane cleanup: plan, delete, read back, canary
-# ---------------------------------------------------------------------------
-
-
 def run_stage_three_cleanup(
     client: Any,
     *,
@@ -1239,37 +949,6 @@ def run_stage_three_cleanup(
     ledger: stage_three.WriteLedger | None = None,
     ids: Mapping[str, str] | None = None,
 ) -> list[dict[str, str]]:
-    """Delete every row this lane planned, read each one back, and prove another lane's canary survived.
-
-    Each planned row runs through :func:`stage_two.run_cleanup_step`, so nothing a step reports can be
-    softer than a verdict:
-
-    * a row whose key still holds a ``<placeholder>`` is ``blocked`` — the lane never identified it, so
-      deleting a guess is not cleanup;
-    * a row owned by a *different* lane token is refused outright and is a ``failed`` row: a lane's
-      teardown may not reach into another lane's rows, and this is the rule the canary proves held;
-    * a ``delete_item`` that returns without an error is not enough — the ``get_item`` read-back must
-      answer nothing, or the row is ``failed`` (the same rule ``scripts/qa_fixture.py`` applies when it
-      prints ``LEFT``);
-    * an ``AccessDeniedException`` is ``blocked`` naming the action, never an empty table;
-    * the canary must still be present afterwards, or the whole teardown is ``failed``;
-    * a planned marker row is deleted only when the ledger recorded an accepted write whose
-      production-derived address — table, partition key and sort key — is that row (see
-      :func:`_require_recorded`);
-    * the residue sweep is always accounted for, and a ``BLOCKED`` table counts as accepted residue only
-        against ``residue_census``: the answers of :func:`tests.e2e.utils.show_sell_stage3_support.stage_three_residue_census`,
-        which a lane takes **before** this teardown, while the reads that name its rows still answer them.
-
-    Args:
-        residue_census: the measured census from :func:`tests.e2e.utils.show_sell_stage3_support.stage_three_residue_census`,
-            keyed by the physical swept-table name the report names.  There is no default that proves
-            anything: omitted or empty, every blocked table is unproven and the step stays non-clean.
-        ledger: what this lane actually sent and the server accepted.  A marker row cannot be cleaned, or
-            authorized, without it.
-
-    Returns:
-        Cleanup-vocabulary rows, one per planned row plus the canary step and the sweep row.
-    """
     rows: list[dict[str, str]] = []
     sweep = next((row for row in plan if str(row.get("kind") or "") == "sweep"), None)
     seen: set[tuple[str, str, str]] = set()
@@ -1287,9 +966,6 @@ def run_stage_three_cleanup(
             step = _require_recorded(planned, recorded, step)
         rows.append(stage_two.run_cleanup_step(str(planned.get("acceptance") or ""), step))
 
-    # Whatever this lane actually wrote, whether or not the plan foresaw it.  The version-advancing slot
-    # write and the winner of each race barrier are the cases: they are real accepted mutations whose
-    # markers are real rows, and a plan read off the fixture tree does not name them.
     if ledger is not None:
         for recorded in ledger.marker_rows(dict(ids or {})):
             if address(recorded) in seen:
@@ -1330,24 +1006,6 @@ def _sweep_row(
     runner: Callable[[Sequence[str]], tuple[int, list[str], list[str]]] | None = None,
     residue_census: Mapping[str, str] | None = None,
 ) -> dict[str, str]:
-    """The residue sweep, taken by running the sanctioned sweeper and judged by its own report.
-
-    Three rules make this step impossible to satisfy by writing about it:
-
-    * the sweep is **always** accounted for.  A lane whose plan omits the row still owes the evidence, so
-      dropping the row from the plan is not a way to skip the gate;
-    * when the caller supplies no report, the sanctioned sweeper is run here
-      (:func:`tests.e2e.utils.show_sell_stage2_support.fixture_sweep` is the only supported way to delete
-      fixture residue), and a lane with no typed tokens cannot run it, so it blocks;
-    * the verdict is :func:`tests.e2e.utils.show_sell_stage2_support.sweep_verdict` over the report's own
-      classes, including its ``unproven`` input: a table this identity cannot read is accepted residue only
-      when ``residue_census`` carries a **measured** entry for it — the answer of a product read taken while
-      the lane's rows could still be read, in the shape
-      :func:`tests.e2e.utils.show_sell_stage3_support.stage_three_residue_census` emits.  There is no
-      static table of allowed residue: a blocked line with no census entry, an entry that is empty because
-      the read was refused or answered ``NOT_FOUND``, and an entry that is not a read answer at all are each
-      carried into ``unproven``, and the step stays non-clean whatever the exit code says.
-    """
     acceptance = str(planned.get("acceptance") or "§2.8.7")
     if report is None or exit_code is None:
         if not tokens:
@@ -1408,13 +1066,11 @@ def _sweep_row(
 
 
 def _blocked_table(line: str) -> str:
-    """The table one ``BLOCKED <table>: <action> …`` report line names."""
     parts = line.removeprefix("BLOCKED").strip().split(":", 1)
     return parts[0].strip()
 
 
 def _blocked_action(line: str) -> str:
-    """The action the sweeper was denied in one ``BLOCKED <table>: <action> …`` line, for the record."""
     _table, sep, rest = line.removeprefix("BLOCKED").strip().partition(":")
     return rest.strip().split(" is not granted")[0] if sep else "read failed"
 
@@ -1422,13 +1078,6 @@ def _blocked_action(line: str) -> str:
 def _recorded_addresses(
     ledger: stage_three.WriteLedger | None, ids: Mapping[str, str] | None
 ) -> dict[str, list[tuple[str, str, str]]]:
-    """Every marker address this lane's own accepted writes produced, keyed by the key that wrote it.
-
-    The address is recomputed through :func:`tests.e2e.utils.show_sell_stage3_support.derived_marker_address`
-    from the recorded actor, operation and scope, which is the same thing ``marker_rows`` uses — so the
-    comparison below is between two production-derived addresses, not between a plan and a guess.  A key
-    the lane never sent has no entry at all.
-    """
     if ledger is None:
         return {}
     known: dict[str, list[tuple[str, str, str]]] = {}
@@ -1453,17 +1102,6 @@ def _require_recorded(
     recorded: Mapping[str, list[tuple[str, str, str]]],
     step: Callable[[], str],
 ) -> Callable[[], str]:
-    """A planned marker is only this lane's to clean when a recorded write addressed **that** address.
-
-    Two refusals, both before any delete is sent:
-
-    * no recorded write carries the key at all — the marker was never written, so a read-back confirming an
-      absence would be the false clean this gate exists to prevent;
-    * a recorded write carries the key but addressed a different table, partition key or sort key — a
-      different actor, a different scope, or a different operation.  The planned address is then a row this
-      lane has no evidence of writing, and deleting it would take something the lane never made while its
-      empty read-back read as a successful cleanup.
-    """
     key = str(planned.get("idempotencyKey") or "")
     planned_address = stage_three.plan_row_address(planned)
 
@@ -1485,7 +1123,6 @@ def _require_recorded(
 
 
 def _delete_step(client: Any, lane: str, planned: Mapping[str, Any]) -> Callable[[], str]:
-    """One plan row turned into a delete-and-read-back action, with its refusals."""
     key = dict(planned.get("key") or {})
     table = str(planned.get("table") or "")
     kind = str(planned.get("kind") or "")
@@ -1520,7 +1157,6 @@ def _delete_step(client: Any, lane: str, planned: Mapping[str, Any]) -> Callable
 
 
 def _canary_step(client: Any, lane: str, canary: Mapping[str, Any]) -> Callable[[], str]:
-    """The canary check: a row a *different* lane token owns must still be readable."""
     key = dict(canary.get("key") or {})
     table = str(canary.get("table") or "")
     owner = str(canary.get("lane") or "")
@@ -1546,50 +1182,24 @@ def _canary_step(client: Any, lane: str, canary: Mapping[str, Any]) -> Callable[
     return action
 
 
-# ---------------------------------------------------------------------------
-# The ICS captures
-# ---------------------------------------------------------------------------
-
 FIXTURES_DIR = Path(__file__).resolve().parents[1] / "fixtures"
 
 
 def _ics_stamp(instant: str) -> str:
-    """An ISO instant in the ``DTSTAMP`` spelling RFC 5545 and ``icsUtc`` both use."""
     return instant.replace("-", "").replace(":", "").split(".")[0]
 
 
 def invite_capture_names() -> tuple[str, ...]:
-    """The captured ``buildInvite`` bytes the validator is fed."""
     return stage_three.ICS_CAPTURE_NAMES
 
 
 def read_invite_capture(name: str) -> str:
-    """One capture, byte for byte as the browser wrote it.
-
-    ``newline=''`` matters: reading in text mode with universal newlines rewrites the CRLF pairs the
-    invite is built with, and a validator that accepts LF is validating a file nobody downloaded.
-    """
     path = FIXTURES_DIR / name
     with path.open(encoding="utf-8", newline="") as handle:
         return handle.read()
 
 
 def validate_invite_captures() -> dict[str, Any]:
-    """Validate both captures of one signup's invite and compare their UIDs to the DTO that made them.
-
-    The UID is rebuilt from :data:`stage_three.ICS_CAPTURE_DTO` rather than read out of the file, so a
-    capture that is a hand-written stand-in — a plausible ``.ics`` nobody downloaded — fails here instead
-    of passing the shape check.  The two ``DTSTAMP`` values are compared to
-    :data:`stage_three.ICS_CAPTURE_CLOCKS` for the same reason: the pair is one signup built twice, and
-    only the clock differs.
-
-    Returns:
-        ``{"uid", "expectedUid", "first", "repeat", "uidStable", "uidMatchesDto", "dtstamps",
-        "dtstampsMatchClocks", "maxPhysicalOctets", "foldOctets"}`` — the two validator problem tuples,
-        whether the UID survived the second download (CAL-01) and matches the DTO it was built from, the
-        two stamps against the two documented clocks, and the widest physical line against the emitter's
-        own fold budget.
-    """
     first_name, repeat_name = stage_three.ICS_CAPTURE_NAMES
     first = read_invite_capture(first_name)
     repeat = read_invite_capture(repeat_name)

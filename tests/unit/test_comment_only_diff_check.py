@@ -1,12 +1,3 @@
-"""Tests for scripts/check_comment_only_diff.py, the comment-only diff gate.
-
-The gate enforces AGENT.md, section "Comments": a pull request whose entire
-diff is comments, blank lines, and docs prose is rejected unless it carries
-the `comment-only` label and a `Claim:` line stating the wrong reader-facing
-claim it corrects. The subprocess tests drive the real script against real
-scratch git repositories, so they reproduce the ticket oracle end to end.
-"""
-
 from __future__ import annotations
 
 import importlib.util
@@ -26,7 +17,7 @@ gate = importlib.util.module_from_spec(_spec)
 sys.modules[_spec.name] = gate  # the gate's @dataclass classes resolve annotations via sys.modules
 _spec.loader.exec_module(gate)
 
-RULE_FRAGMENT = "why does this particular confusing"
+RULE_FRAGMENT = "never explain what code does"
 
 WHY_COMMENT = (
     "# Cognito rejects mixing legacy flow names with ALLOW_* names in one "
@@ -45,9 +36,6 @@ def added(path: str, lines: list[str]) -> str:
         f"@@ -0,0 +1,{len(lines)} @@\n"
     )
     return header + "".join(f"+{line}\n" for line in lines)
-
-
-# --- line classification ---------------------------------------------------------
 
 
 def test_python_comment_line_is_not_content() -> None:
@@ -72,16 +60,13 @@ def test_markdown_lines_are_docs_prose() -> None:
     assert gate.line_is_comment_or_prose("docs/readme.md", "the flag is named --dry-run")
 
 
-# --- verdicts over synthetic diffs --------------------------------------------------
-
-
 def test_restatement_only_diff_is_rejected_and_quotes_the_rule() -> None:
     diff = added("src/items.py", ["    # return the list"])
     verdict = gate.assess(diff, labels=[], body="adds a helpful comment")
     assert not verdict.ok
     assert RULE_FRAGMENT in verdict.message
     assert "delete the comment" in verdict.message
-    assert "src/items.py" in verdict.message  # paths render without the a//b/ side prefix
+    assert "src/items.py" in verdict.message
 
 
 def test_why_comment_only_diff_needs_label_and_claim_and_says_so() -> None:
@@ -127,12 +112,7 @@ def test_yaml_comment_only_diff_is_comment_only() -> None:
 
 
 def test_rename_mode_and_binary_sections_are_not_comment_only() -> None:
-    rename = (
-        "diff --git a/old.py b/new.py\n"
-        "similarity index 100%\n"
-        "rename from old.py\n"
-        "rename to new.py\n"
-    )
+    rename = "diff --git a/old.py b/new.py\nsimilarity index 100%\nrename from old.py\nrename to new.py\n"
     assert gate.assess(rename, labels=[], body="rename").ok
 
     binary = "diff --git a/x.png b/x.png\nBinary files a/x.png and b/x.png differ\n"
@@ -141,9 +121,6 @@ def test_rename_mode_and_binary_sections_are_not_comment_only() -> None:
 
 def test_empty_diff_has_nothing_to_judge() -> None:
     assert gate.assess("", labels=[], body="").ok
-
-
-# --- the script end to end against real git ----------------------------------------
 
 
 def _git(repo: Path, *args: str) -> str:

@@ -1,13 +1,3 @@
-/**
- * User Settings Page
- *
- * Allows users to:
- * - View and edit account information
- * - Change password
- * - Set up multi-factor authentication (TOTP)
- * - Register and manage passkeys (WebAuthn)
- */
-
 import { useEffect } from 'react';
 import { useQuery, useMutation } from '@apollo/client/react';
 import { Box, Alert } from '@mui/material';
@@ -42,7 +32,6 @@ interface Account {
   updatedAt: string;
 }
 
-// Helper to create the mutation onCompleted callback
 const createUpdateCompletedHandler = (
   profileHook: ReturnType<typeof useProfileEdit>,
   refetch: () => Promise<unknown>,
@@ -55,7 +44,6 @@ const createUpdateCompletedHandler = (
   };
 };
 
-// Helper to create the mutation onError callback
 const createUpdateErrorHandler = (profileHook: ReturnType<typeof useProfileEdit>) => {
   return (err: Error) => {
     profileHook.setUpdateError(err.message);
@@ -63,7 +51,6 @@ const createUpdateErrorHandler = (profileHook: ReturnType<typeof useProfileEdit>
   };
 };
 
-// Helper to merge account data with auth context
 const mergeAccountData = (
   graphqlAccount: Account | undefined,
   authAccount: { isAdmin: boolean } | null,
@@ -72,13 +59,10 @@ const mergeAccountData = (
   return graphqlAccount ? { ...graphqlAccount, isAdmin: authAccount.isAdmin } : undefined;
 };
 
-// Helper to convert empty string to null
 const emptyToNull = (value: string | undefined): string | null => value || null;
 
-// Helper to parse unit number or return null
 const parseUnitNumber = (value: string | undefined): number | null => (value ? parseInt(value, 10) : null);
 
-// Helper to build profile update input
 const buildProfileInput = (profileHook: ReturnType<typeof useProfileEdit>) => ({
   givenName: emptyToNull(profileHook.givenName),
   familyName: emptyToNull(profileHook.familyName),
@@ -88,16 +72,12 @@ const buildProfileInput = (profileHook: ReturnType<typeof useProfileEdit>) => ({
   unitNumber: parseUnitNumber(profileHook.unitNumber),
 });
 
-// Helper to get account from query data
 const getAccountFromData = (data: { getMyAccount: Account } | undefined): Account | undefined => data?.getMyAccount;
 
-// Helper to get email from account
 const getAccountEmail = (account: Account | undefined): string | undefined => account?.email;
 
-// Helper to get isAdmin from account
 const getAccountIsAdmin = (account: Account | undefined): boolean => Boolean(account?.isAdmin);
 
-// Conditional success alert component
 const SuccessAlert: React.FC<{ show: boolean }> = ({ show }) =>
   show ? (
     <Alert severity="success" sx={{ mb: 2 }}>
@@ -105,7 +85,6 @@ const SuccessAlert: React.FC<{ show: boolean }> = ({ show }) =>
     </Alert>
   ) : null;
 
-// Conditional error alert component
 const UpdateErrorAlert: React.FC<{ error: string | null }> = ({ error }) =>
   error ? (
     <Alert severity="error" sx={{ mb: 2 }}>
@@ -117,7 +96,6 @@ export const UserSettingsPage: React.FC = () => {
   const navigate = useNavigate();
   const { logout, account: authAccount } = useAuth();
 
-  // Custom hooks for feature-specific state and handlers
   const passwordHook = usePasswordChange();
   const mfaHook = useMfa();
   const passkeyHook = usePasskeys();
@@ -128,7 +106,6 @@ export const UserSettingsPage: React.FC = () => {
   const { loadPasskeys } = passkeyHook;
   const { updateSuccess, setUpdateSuccess } = profileHook;
 
-  // Account query and mutation
   const {
     data: accountData,
     loading: accountLoading,
@@ -141,24 +118,20 @@ export const UserSettingsPage: React.FC = () => {
     onError: createUpdateErrorHandler(profileHook),
   });
 
-  // Merge GraphQL account data with AuthContext account (which has isAdmin from JWT token)
   const account = mergeAccountData(getAccountFromData(accountData), authAccount);
   const isAdmin = getAccountIsAdmin(account);
 
-  // Load MFA and passkey status on mount
   useEffect(() => {
     void checkMfaStatus();
     void loadPasskeys();
   }, [checkMfaStatus, loadPasskeys]);
 
-  // Auto-hide profile update success message after 3 seconds
   useEffect(() => {
     if (!updateSuccess) return;
     const timer = setTimeout(() => setUpdateSuccess(false), 3000);
     return () => clearTimeout(timer);
   }, [updateSuccess, setUpdateSuccess]);
 
-  // Wrapper handlers for cross-feature interactions
   const handleSetupMFA = () => {
     void mfaHook.handleSetupMFA();
   };
@@ -167,7 +140,6 @@ export const UserSettingsPage: React.FC = () => {
     void passkeyHook.handleRegisterPasskey();
   };
 
-  // Wrapper handlers for email hook (needs access to account email, logout, navigate)
   const handleRequestEmailUpdate = () => emailHook.handleRequestEmailUpdate(getAccountEmail(account));
 
   const handleConfirmEmailUpdate = () => {
@@ -213,34 +185,20 @@ export const UserSettingsPage: React.FC = () => {
       <SuccessAlert show={profileHook.updateSuccess} />
       <UpdateErrorAlert error={profileHook.updateError} />
 
-      {/* Account Information */}
       <AccountInfoSection
         account={account}
         onEditProfile={handleOpenEditDialog}
         onChangeEmail={emailHook.handleOpenEmailDialog}
       />
 
-      {/* Change Password Section */}
       <PasswordSection hook={passwordHook} />
 
-      {/* Multi-Factor Authentication Section */}
-      <MfaSection
-        mfaHook={mfaHook}
-        onSetupMFA={handleSetupMFA}
-        isAdmin={isAdmin}
-      />
+      <MfaSection mfaHook={mfaHook} onSetupMFA={handleSetupMFA} isAdmin={isAdmin} />
 
-      {/* Passkeys Section */}
-      <PasskeySection
-        passkeyHook={passkeyHook}
-        onRegisterPasskey={handleRegisterPasskey}
-        isAdmin={isAdmin}
-      />
+      <PasskeySection passkeyHook={passkeyHook} onRegisterPasskey={handleRegisterPasskey} isAdmin={isAdmin} />
 
-      {/* Delete Account Section */}
       <DeleteAccountSection onAccountDeleted={handleAccountDeleted} userEmail={account?.email} />
 
-      {/* Edit Profile Dialog */}
       <EditProfileDialog
         profileHook={profileHook}
         updating={updating}
@@ -249,7 +207,6 @@ export const UserSettingsPage: React.FC = () => {
         }}
       />
 
-      {/* Change Email Dialog */}
       <ChangeEmailDialog
         emailHook={emailHook}
         currentEmail={account?.email}

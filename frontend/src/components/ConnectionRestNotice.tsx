@@ -1,12 +1,3 @@
-/**
- * The line a paginated list shows while it finishes, or when it cannot.
- *
- * A Show & Sell list that stops at page one is not merely unfinished: it states, by
- * omission, that the caller owns fewer rows than they do. So the continuation is
- * announced, and a failed continuation says the list is short rather than presenting a
- * short list as the whole truth.
- */
-
 import React from 'react';
 import { Box, Typography } from '@mui/material';
 import { ErrorNote } from './ErrorAlert';

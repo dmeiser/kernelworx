@@ -1,7 +1,3 @@
-/**
- * ReportsPage - Generate and download campaign reports
- */
-
 import React from 'react';
 import { useParams } from 'react-router-dom';
 import { useQuery } from '@apollo/client/react';
@@ -34,14 +30,11 @@ import { formatCurrency, formatPhoneNumber } from '../lib/api-utils';
 import { useSnackbar } from '../hooks/useSnackbar';
 import type { GqlOrder } from '../types';
 
-// Helper to format city/state/zip into a single string
 const formatCityStateZip = (address: GqlOrder['customerAddress']): string =>
   [address?.city, address?.state, address?.zipCode].filter(Boolean).join(' ');
 
-// Helper to check if address has displayable content
 const hasAddressContent = (street: boolean, cityStateZip: string): boolean => street || Boolean(cityStateZip);
 
-// Helper component to render customer address
 const CustomerAddressCell: React.FC<{
   address: GqlOrder['customerAddress'];
 }> = ({ address }) => {
@@ -60,21 +53,16 @@ const CustomerAddressCell: React.FC<{
   );
 };
 
-// Helper to safely decode URL component
 const decodeUrlParam = (encoded: string | undefined): string => (encoded ? decodeURIComponent(encoded) : '');
 
-// Helper to get orders from query data
 const getOrdersFromData = (data: { listOrdersByCampaign: { orders: GqlOrder[] } } | undefined): GqlOrder[] =>
   data?.listOrdersByCampaign.orders || [];
 
-// Helper to determine if query should be skipped
 const shouldSkipQuery = (id: string): boolean => !id;
 
-// Helper to get all unique products from orders
 const getAllProducts = (orders: GqlOrder[]): string[] =>
   Array.from(new Set(orders.flatMap((order) => order.lineItems.map((item) => item.productName)))).sort();
 
-// Helper component for order table content
 const OrderTableContent: React.FC<{
   orders: GqlOrder[];
   ordersLoading: boolean;
@@ -131,7 +119,6 @@ const OrderTableContent: React.FC<{
   );
 };
 
-// Helper component for single order row
 const OrderRow: React.FC<{ order: GqlOrder; allProducts: string[] }> = ({ order, allProducts }) => (
   <TableRow>
     <TableCell>{order.customerName}</TableCell>
@@ -155,7 +142,6 @@ const OrderRow: React.FC<{ order: GqlOrder; allProducts: string[] }> = ({ order,
   </TableRow>
 );
 
-// Helper component for download buttons
 const DownloadButtons: React.FC<{ orders: GqlOrder[]; campaignId: string }> = ({ orders, campaignId }) => {
   const {
     message: snackbarMessage,
@@ -210,7 +196,6 @@ const DownloadButtons: React.FC<{ orders: GqlOrder[]; campaignId: string }> = ({
   );
 };
 
-// Helper component for mobile warning
 const MobileWarning: React.FC<{ show: boolean }> = ({ show }) => {
   if (!show) return null;
   return (
@@ -237,10 +222,8 @@ export const ReportsPage: React.FC = () => {
   const theme = useTheme();
   const isMobile = useMediaQuery(theme.breakpoints.down('md'));
 
-  // About Reports collapse state - collapsed on mobile by default, expanded on desktop
   const [aboutExpanded, setAboutExpanded] = React.useState(!isMobile);
 
-  // Update when screen size changes
   React.useEffect(() => {
     setAboutExpanded(!isMobile);
   }, [isMobile]);
@@ -260,7 +243,6 @@ export const ReportsPage: React.FC = () => {
         Reports & Exports
       </Typography>
 
-      {/* Report Info - Always Visible */}
       <Paper
         sx={{
           p: { xs: 1, sm: 3 },
@@ -291,10 +273,8 @@ export const ReportsPage: React.FC = () => {
         </Box>
       </Paper>
 
-      {/* Mobile Warning */}
       <MobileWarning show={isMobile} />
 
-      {/* Complete Order Table - Collapsible */}
       <Box mb={3}>
         <Button
           onClick={() => setAboutExpanded(!aboutExpanded)}
@@ -306,7 +286,6 @@ export const ReportsPage: React.FC = () => {
         </Button>
         {aboutExpanded && (
           <Box sx={{ width: '100%', overflowX: 'auto' }}>
-            {/* Complete Order Table */}
             <Paper sx={{ p: { xs: 1.5, sm: 3 }, mt: 3 }}>
               <Stack direction="row" justifyContent="space-between" alignItems="center" flexWrap="wrap" gap={1} mb={2}>
                 <Typography variant="h6">All Orders</Typography>

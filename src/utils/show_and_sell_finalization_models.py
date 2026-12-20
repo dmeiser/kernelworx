@@ -1,47 +1,3 @@
-"""Wave 6.1 (§5.1.1) — finalization records, immutable snapshots, credit, and the scoped total.
-
-Delivery checklist §5.1.1; data model §5.16, §5.17, §5.18, §6.2, §6.4; spec §7 (SPLIT-02,
-SPLIT-09, SPLIT-10), §11.1-11.2 (FIN-02..04, CASH-01..04).
-
-This is the model layer every later finalization surface writes and reads through. It
-owns five row kinds and the arithmetic that binds them, and it refuses — at build time,
-before any storage sees a byte — every shape that would let a finalized event answer
-two different money questions:
-
-- **The finalization version** (:func:`build_finalization_row`): one row per approved
-  version at ``FINALIZATION#<finalizationId>``. Business values are immutable after
-  approval; only the lifecycle status moves (APPROVED → SUSPENDED or SUPERSEDED), and
-  :func:`mark_finalization_suspended` / :func:`mark_finalization_superseded` are row
-  transforms, not transitions — committing one is the reopen resolver's transaction
-  (§5.3, a later card), which is why nothing here touches storage.
-- **Immutable inputs.** A finalized report must reproduce the version exactly, so a
-  version's sale, work, and return inputs are their own child rows (§6.4), copied in
-  full rather than pointed at: :func:`build_sale_snapshot_row` refuses a sale row that
-  is missing any line, buyer, payment, or revision fact (§5.16: "it is not a pointer to
-  a mutable current sale"), and a later catalog rename or sale correction can never
-  reach it because the copy is deep.
-- **Cash reconciliation** (:func:`cash_reconciliation`): the CASH-03 chain —
-  calculated, manual adjustment plus reason, adjusted, actual, discrepancy plus
-  explanation — computed exactly, with the two explanations required by CASH-02 and
-  CASH-04 refused when a nonzero amount would stand unexplained.
-- **Credit arithmetic** (:func:`base_shares`, :func:`build_credit_row`). Shares round
-  *down* to whole cents and the remainder stays visible as unassigned cents
-  (SPLIT-10); the Kernel assigns those cents by hand, and
-  :func:`validate_credit_set` is the invariant SPLIT-09 states — across all Scouts the
-  approved allocations equal the whole-event pool exactly once.
-- **The Unit-Campaign-scoped total** (:func:`apply_approved_credit`,
-  :func:`reverse_approved_credit`, :func:`reconcile_total_with_credits`): one small
-  projection per Scout Campaign per *Unit* Campaign (§5.18), never shared across Unit
-  Campaigns, never negative, and provably equal to the approved allocation detail it
-  summarizes.
-
-Two things this module deliberately does not do: it never approves, suspends, or
-supersedes a version *in storage* — the lifecycle transactions are §5.2 and §5.3 — and
-it never persists credit for a preview (§5.17: "persisted only for a finalization
-version; pending previews are computed from current sales/work"), so the credit
-builders here are used by writers that carry them into a transaction, not by any read.
-"""
-
 from __future__ import annotations
 
 import copy
@@ -80,8 +36,6 @@ from .show_and_sell_sale_models import (
 from .unit_campaign_models import SCOUT_CAMPAIGN_PK_PREFIX, UNIT_CAMPAIGN_PK_PREFIX
 from .unit_models import MAX_ID_LENGTH, normalize_optional_text, normalize_required_text
 
-# --- Entity types and lifecycle vocabulary (data model §5.16, §5.17, §9) -----------
-
 FINALIZATION_ENTITY_TYPE = "ShowAndSellFinalization"
 RETURN_LINE_ENTITY_TYPE = "ShowAndSellFinalizationReturnLine"
 SALE_SNAPSHOT_ENTITY_TYPE = "FinalizationSaleSnapshot"
@@ -89,9 +43,6 @@ WORK_SNAPSHOT_ENTITY_TYPE = "FinalizationWorkSnapshot"
 CREDIT_ENTITY_TYPE = "ScoutSalesAllocation"
 TOTAL_ENTITY_TYPE = "ScoutCampaignShowAndSellTotal"
 
-#: The three states of one finalization *version* (§5.16, §9). ``APPROVED`` is the
-#: point a version is born at (§5.2); ``SUSPENDED`` is what a reopen leaves behind
-#: (§5.3), and ``SUPERSEDED`` is what re-finalization retires the prior version to.
 FINALIZATION_STATUS_APPROVED = "APPROVED"
 FINALIZATION_STATUS_SUSPENDED = "SUSPENDED"
 FINALIZATION_STATUS_SUPERSEDED = "SUPERSEDED"
@@ -99,29 +50,18 @@ FINALIZATION_STATUSES: frozenset[str] = frozenset(
     {FINALIZATION_STATUS_APPROVED, FINALIZATION_STATUS_SUSPENDED, FINALIZATION_STATUS_SUPERSEDED}
 )
 
-#: The credit record's own lifecycle (§5.17), deliberately the same three words: a
-#: Scout's credit moves exactly as the version that approved it moves, and a report
-#: that sees ``APPROVED`` credit under a ``SUSPENDED`` version is a torn read, not a
-#: third state.
 ALLOCATION_STATUS_APPROVED = FINALIZATION_STATUS_APPROVED
 ALLOCATION_STATUS_SUSPENDED = FINALIZATION_STATUS_SUSPENDED
 ALLOCATION_STATUS_SUPERSEDED = FINALIZATION_STATUS_SUPERSEDED
 ALLOCATION_STATUSES: frozenset[str] = FINALIZATION_STATUSES
 
-# --- Key layout (data model §6.2, §6.4) --------------------------------------------
 
-#: Sort-key markers between a finalization id and its child rows inside the event
-#: partition. The finalization id itself carries no ``#`` (see
-#: :func:`normalize_finalization_id`), which is what lets these markers scope the
-#: children without a fixed-width id: ``FINALIZATION#f#SALE#s`` can only parse one way.
 RETURN_SK_MARKER = "#RETURN#"
 SALE_SNAPSHOT_SK_MARKER = "#SALE#"
 WORK_SNAPSHOT_SK_MARKER = "#WORK#"
 
-#: The scoped total's fixed sort key inside its composite partition key (§6.2).
 SHOW_AND_SELL_TOTAL_SK = "SHOW_AND_SELL_TOTAL"
 
-# --- Attribute names (§5.16, §5.17, §5.18) ------------------------------------------
 
 FINALIZATION_ID_ATTRIBUTE = "finalizationId"
 ALLOCATION_ID_ATTRIBUTE = "allocationId"
@@ -137,9 +77,6 @@ SUSPENDED_BY_ATTRIBUTE = "suspendedByAccountId"
 SUSPENDED_AT_ATTRIBUTE = "suspendedAt"
 SUSPENSION_REASON_ATTRIBUTE = "suspensionReason"
 SOURCE_EVENT_VERSION_ATTRIBUTE = "sourceEventVersion"
-#: The approval-time automatic-reduction facts, frozen with the version they
-#: produced. Recovery of a committed answer must never recompute them from a
-#: later allocation or sale that has since moved.
 WARNINGS_ATTRIBUTE = "warnings"
 
 PRODUCT_ID_ATTRIBUTE = "productId"
@@ -177,10 +114,7 @@ UPDATED_AT_ATTRIBUTE = "updatedAt"
 VERSION_ATTRIBUTE = "version"
 APPROVED_AMOUNT_CENTS_ATTRIBUTE = "approvedAmountCents"
 
-# --- Row-shape allowlists (same discipline as §5.10's EVENT_ROW_ATTRIBUTES) ---------
 
-#: Every attribute a ``FINALIZATION#`` row may carry. An extra attribute would be a
-#: fact the design never declares, so no read projects it and no test covers it.
 FINALIZATION_ROW_ATTRIBUTES: frozenset[str] = frozenset(
     {
         "pk",
@@ -290,7 +224,6 @@ TOTAL_ROW_ATTRIBUTES: frozenset[str] = frozenset(
     }
 )
 
-#: The six keys of the embedded cash map (§5.16), and nothing else.
 CASH_MAP_KEYS: frozenset[str] = frozenset(
     {
         CALCULATED_EXPECTED_CENTS_ATTRIBUTE,
@@ -303,93 +236,46 @@ CASH_MAP_KEYS: frozenset[str] = frozenset(
     }
 )
 
-# --- Errors ------------------------------------------------------------------------
 
-#: A nonzero manual cash adjustment with no reason (CASH-02), or a nonzero
-#: discrepancy with no explanation (CASH-04).
 CASH_ADJUSTMENT_REASON_REQUIRED = "CASH_ADJUSTMENT_REASON_REQUIRED"
 CASH_DISCREPANCY_EXPLANATION_REQUIRED = "CASH_DISCREPANCY_EXPLANATION_REQUIRED"
-#: A reason or explanation that explains nothing: a blank attached to a zero amount is
-#: the same smuggled ambiguity in the other direction — the record claims someone
-#: accounted for something the arithmetic says did not happen.
 CASH_REASON_WITHOUT_ADJUSTMENT = "CASH_REASON_WITHOUT_ADJUSTMENT"
 CASH_EXPLANATION_WITHOUT_DISCREPANCY = "CASH_EXPLANATION_WITHOUT_DISCREPANCY"
-#: Adjusted expected cash below zero: the adjustment is a correction of the count,
-#: not a way to make the drawer owe money.
 ADJUSTED_EXPECTED_NEGATIVE = "ADJUSTED_EXPECTED_NEGATIVE"
-#: A stored cash map whose computed fields do not follow from its inputs.
 CASH_ARITHMETIC_BROKEN = "CASH_ARITHMETIC_BROKEN"
-#: A return variance on a first-finalization line was never given its linked
-#: stock-only adjustment (FIN-03, INV-02/INV-03).
 RETURN_VARIANCE_UNADJUSTED = "RETURN_VARIANCE_UNADJUSTED"
-#: A stock-only adjustment linked where the arithmetic says nothing moved.
 STOCK_ADJUSTMENT_WITHOUT_VARIANCE = "STOCK_ADJUSTMENT_WITHOUT_VARIANCE"
-#: A snapshot source missing any input the version used (§5.16 completeness).
 SNAPSHOT_INPUT_INCOMPLETE = "SNAPSHOT_INPUT_INCOMPLETE"
-#: A version number below 1.
 VERSION_NUMBER_INVALID = "VERSION_NUMBER_INVALID"
-#: A rounding draft touching the same participant twice (§5.1.3: unique participants).
 DUPLICATE_ROUNDING_PARTICIPANT = "DUPLICATE_ROUNDING_PARTICIPANT"
-#: A rounding assignment for a profile that is not an eligible confirmed participant.
 ROUNDING_PARTICIPANT_INELIGIBLE = "ROUNDING_PARTICIPANT_INELIGIBLE"
-#: A rounding draft whose cents exceed the unassigned remainder (§7.2: sum ≤ unassigned).
 ROUNDING_OVERSUM = "ROUNDING_OVERSUM"
-#: Approved allocations that do not sum to the whole pool exactly (SPLIT-09).
 CREDIT_POOL_MISMATCH = "CREDIT_POOL_MISMATCH"
-#: A zero-minute participant under TIME_WORKED: §5.17 bars it, and a zero weight
-#: would take a share of a pool the Scout did not work for.
 TIME_WORKED_MINUTES_REQUIRED = "TIME_WORKED_MINUTES_REQUIRED"
-#: The scoped total is missing where one was required to move.
 TOTAL_NOT_FOUND = "TOTAL_NOT_FOUND"
-#: A scope mismatch: a credit from one Unit Campaign applied to another's total
-#: (§5.18: the projection is "never shared across Unit Campaigns").
 TOTAL_SCOPE_MISMATCH = "TOTAL_SCOPE_MISMATCH"
-#: Decrementing a total below zero — the projection carries the same non-negative
-#: balance invariant as the inventory surface.
 TOTAL_CREDIT_UNDERFLOW = "TOTAL_CREDIT_UNDERFLOW"
-#: The current approved allocation detail and the projection disagree (DM-AC-08).
 DETAIL_TOTAL_MISMATCH = "DETAIL_TOTAL_MISMATCH"
-#: A finalization row asked for in a state the caller's operation does not accept.
 FINALIZATION_STATE_INVALID = "FINALIZATION_STATE_INVALID"
 
 
 def _invalid(field: str, rule: str) -> AppError:
-    """One INVALID_INPUT rejection, spelled the same way everywhere in this module."""
     return AppError(ErrorCode.INVALID_INPUT, f"{field} {rule}")
 
 
 def _refuse(code: str, message: str, **details: Any) -> NoReturn:
-    """A refusal carrying its subcode; see the note in the sale model's ``_refuse``."""
     raise AppError(ErrorCode.CONFLICT, message, details={"subcode": code, **details})
 
 
-# --- Identity ----------------------------------------------------------------------
-
-
 def new_finalization_id() -> str:
-    """A stable finalization-version identity, generated before the write (§5.16).
-
-    A UUID rather than a counter, and with no ``#`` allowed in it at all: this id is
-    the first segment of four different composite sort keys
-    (``FINALIZATION#<id>``, ``...#RETURN#<product>``, ``...#SALE#<sale>``,
-    ``...#WORK#<slot>#<profile>``, and ``CREDIT#<id>#<profile>``), so an empty or
-    ``#``-bearing id would make one child key parse two ways.
-    """
     return str(uuid.uuid4())
 
 
 def new_allocation_id() -> str:
-    """A stable credit identity (§5.17)."""
     return str(uuid.uuid4())
 
 
 def normalize_finalization_id(value: Any, field: str = FINALIZATION_ID_ATTRIBUTE) -> str:
-    """Validate a ``finalizationId``: a bare id with no ``#`` segment at all.
-
-    Stricter than the sale ids on purpose (see :func:`new_finalization_id`): a sale id
-    is always the *last`` segment of its key, so its internal ``#`` are harmless, while
-    a finalization id always has child markers after it.
-    """
     text = normalize_required_text(value, field, MAX_ID_LENGTH)
     if "#" in text:
         raise _invalid(field, "must not contain #")
@@ -397,28 +283,24 @@ def normalize_finalization_id(value: Any, field: str = FINALIZATION_ID_ATTRIBUTE
 
 
 def normalize_finalization_status(value: Any, field: str = STATUS_ATTRIBUTE) -> str:
-    """Validate a ``FinalizationStatus`` (§5.16)."""
     if not isinstance(value, str) or value not in FINALIZATION_STATUSES:
         raise _invalid(field, f"must be one of {', '.join(sorted(FINALIZATION_STATUSES))}")
     return value
 
 
 def normalize_allocation_status(value: Any, field: str = STATUS_ATTRIBUTE) -> str:
-    """Validate an ``AllocationCreditStatus`` (§5.17)."""
     if not isinstance(value, str) or value not in ALLOCATION_STATUSES:
         raise _invalid(field, f"must be one of {', '.join(sorted(ALLOCATION_STATUSES))}")
     return value
 
 
 def normalize_split_method(value: Any, field: str = SPLIT_METHOD_ATTRIBUTE) -> str:
-    """Validate a ``SplitMethod`` — the same two methods the event row stores."""
     if not isinstance(value, str) or value not in {SPLIT_METHOD_EQUAL, SPLIT_METHOD_TIME_WORKED}:
         raise _invalid(field, f"must be one of {SPLIT_METHOD_EQUAL}, {SPLIT_METHOD_TIME_WORKED}")
     return value
 
 
 def normalize_version_number(value: Any, field: str = VERSION_NUMBER_ATTRIBUTE) -> int:
-    """A finalization version number: 1, 2, 3 ... (§5.16 "positive integer")."""
     if isinstance(value, bool) or not isinstance(value, int) or value < 1:
         _refuse(
             VERSION_NUMBER_INVALID,
@@ -429,12 +311,6 @@ def normalize_version_number(value: Any, field: str = VERSION_NUMBER_ATTRIBUTE) 
 
 
 def normalize_signed_cents(value: Any, field: str) -> int:
-    """A signed integer cent amount, bounded by the same ceiling as money rows.
-
-    Cash adjustments and discrepancies are signed (§5.16); pool, base, and amount
-    fields go through :func:`~src.utils.show_and_sell_sale_models.normalize_money_cents`
-    instead, which refuses a negative.
-    """
     if isinstance(value, bool) or not isinstance(value, int):
         raise _invalid(field, "must be an integer number of cents")
     if value > MAX_MONEY_CENTS or value < -MAX_MONEY_CENTS:
@@ -442,11 +318,7 @@ def normalize_signed_cents(value: Any, field: str) -> int:
     return value
 
 
-# --- Key builders (§6.2, §6.4) ------------------------------------------------------
-
-
 def finalization_sk(finalization_id: str) -> str:
-    """A version's sort key inside its event's partition."""
     return f"{FINALIZATION_SK_PREFIX}#{normalize_finalization_id(finalization_id)}"
 
 
@@ -455,7 +327,6 @@ def finalization_key(show_and_sell_id: str, finalization_id: str) -> Dict[str, s
 
 
 def return_line_sk(finalization_id: str, product_id: str) -> str:
-    """One return line of one version (§6.4)."""
     return (
         f"{finalization_sk(finalization_id)}{RETURN_SK_MARKER}{normalize_sale_key_id(product_id, PRODUCT_ID_ATTRIBUTE)}"
     )
@@ -466,7 +337,6 @@ def return_line_key(show_and_sell_id: str, finalization_id: str, product_id: str
 
 
 def sale_snapshot_sk(finalization_id: str, sale_id: str) -> str:
-    """One immutable sale-input child of one version (§6.4)."""
     return f"{finalization_sk(finalization_id)}{SALE_SNAPSHOT_SK_MARKER}{normalize_sale_key_id(sale_id, SALE_ID_ATTRIBUTE)}"
 
 
@@ -475,7 +345,6 @@ def sale_snapshot_key(show_and_sell_id: str, finalization_id: str, sale_id: str)
 
 
 def work_snapshot_sk(finalization_id: str, slot_id: str, profile_id: str) -> str:
-    """One immutable per-slot work child of one version (§6.4)."""
     slot = normalize_sale_key_id(slot_id, SLOT_ID_ATTRIBUTE)
     profile = normalize_required_text(profile_id, PROFILE_ID_ATTRIBUTE, MAX_ID_LENGTH)
     return f"{finalization_sk(finalization_id)}{WORK_SNAPSHOT_SK_MARKER}{slot}#{profile}"
@@ -486,7 +355,6 @@ def work_snapshot_key(show_and_sell_id: str, finalization_id: str, slot_id: str,
 
 
 def credit_sk(finalization_id: str, profile_id: str) -> str:
-    """One Scout's credit for one version (§6.4): ``CREDIT#<finalizationId>#<profileId>``."""
     profile = normalize_required_text(profile_id, PROFILE_ID_ATTRIBUTE, MAX_ID_LENGTH)
     return f"{CREDIT_SK_PREFIX}#{normalize_finalization_id(finalization_id)}#{profile}"
 
@@ -496,21 +364,12 @@ def credit_key(show_and_sell_id: str, finalization_id: str, profile_id: str) -> 
 
 
 def total_key(unit_campaign_id: str, campaign_id: str) -> Dict[str, str]:
-    """The scoped total's key on ``unit_campaigns`` (§6.2).
-
-    The composite partition key — Unit Campaign *then* Scout Campaign — is what makes
-    the §5.18 scope physical rather than a convention: there is no single key under
-    which a cross-Unit-Campaign total could even be written.
-    """
     unit = normalize_sale_key_id(unit_campaign_id, UNIT_CAMPAIGN_ID_ATTRIBUTE)
     campaign = normalize_sale_key_id(campaign_id, CAMPAIGN_ID_ATTRIBUTE)
     return {
         "pk": f"{UNIT_CAMPAIGN_PK_PREFIX}#{unit}#{SCOUT_CAMPAIGN_PK_PREFIX}#{campaign}",
         "sk": SHOW_AND_SELL_TOTAL_SK,
     }
-
-
-# --- Cash reconciliation (§11.2, CASH-01..04, §5.16) --------------------------------
 
 
 def cash_reconciliation(
@@ -521,16 +380,6 @@ def cash_reconciliation(
     actual_cash_cents: Any,
     discrepancy_explanation: Any = None,
 ) -> Dict[str, Any]:
-    """The embedded CASH-03 record, computed exactly and self-explained.
-
-    Every number is derived here rather than accepted: ``adjusted = calculated +
-    adjustment`` and ``discrepancy = actual - adjusted`` are recomputed from the two
-    inputs the Kernel typed, so a client cannot send a discrepancy that its own
-    numbers do not produce. The two explanations are required precisely when the
-    amount they explain is nonzero (CASH-02, CASH-04), and refused when the amount is
-    zero — a record that says someone accounted for a difference the arithmetic says
-    did not happen is the same ambiguity, backwards.
-    """
     calculated = normalize_money_cents(calculated_expected_cents, CALCULATED_EXPECTED_CENTS_ATTRIBUTE)
     adjustment = normalize_signed_cents(manual_adjustment_cents, MANUAL_ADJUSTMENT_CENTS_ATTRIBUTE)
     actual = normalize_money_cents(actual_cash_cents, ACTUAL_CASH_CENTS_ATTRIBUTE)
@@ -573,12 +422,6 @@ def cash_reconciliation(
 
 
 def validate_cash_reconciliation(cash: Mapping[str, Any]) -> Dict[str, Any]:
-    """Re-check a stored cash map: the computed fields must follow from the inputs.
-
-    A stored record carries all seven fields, so this reads the two *inputs* back
-    through the same builder and refuses if a hand-written row disagrees with its own
-    arithmetic — the "exact cash equations" the row invariants demand (§5.16).
-    """
     if set(cash) != set(CASH_MAP_KEYS):
         raise _invalid(CASH_ATTRIBUTE, f"must carry exactly {', '.join(sorted(CASH_MAP_KEYS))}")
     recomputed = cash_reconciliation(
@@ -596,11 +439,7 @@ def validate_cash_reconciliation(cash: Mapping[str, Any]) -> Dict[str, Any]:
     return dict(cash)
 
 
-# --- Return reconciliation line (§5.16, FIN-02..FIN-04) ------------------------------
-
-
 def expected_return_qty(allocated_qty: Any, sold_qty: Any) -> int:
-    """FIN-02's expected return: assigned quantity minus recorded immediate-handoff sales."""
     allocated = inventory_models.normalize_quantity(allocated_qty, ALLOCATED_QTY_ATTRIBUTE)
     sold = inventory_models.normalize_quantity(sold_qty, EXPECTED_QTY_ATTRIBUTE)
     if sold > allocated:
@@ -622,14 +461,6 @@ def _validate_stock_adjustment_link(
     movement_id: Optional[str],
     line_reason: Optional[str],
 ) -> None:
-    """FIN-03's three rules over one return line (INV-02, INV-03).
-
-    A line whose arithmetic says a count varied — this version's own variance, or the
-    variance of the version it is correcting — may only change stock through a linked
-    stock-only adjustment, and that adjustment has to be explained. A line with no
-    variance on either side may not link one: the link would claim a stock move with
-    nothing behind it. And a link with no reason is a movement the audit cannot read.
-    """
     varied = variance != 0 or prior_variance != 0
     if not informational_variance and movement_id is None and varied:
         _refuse(
@@ -661,21 +492,6 @@ def build_return_line_row(
     informational_variance: bool = False,
     prior_variance_qty: Any = 0,
 ) -> Dict[str, Any]:
-    """One immutable ``FINALIZATION#<id>#RETURN#<product>`` line (§5.16, §6.4).
-
-    ``varianceQty`` and ``netStockEffectQty`` are derived, never supplied: variance is
-    ``actual - expected``, and the net physical effect the version had on the Unit is
-    ``actual - allocated``. A version's variance may only change stock through the linked
-    stock-only adjustment (FIN-03, INV-02/INV-03): variance without one is refused, and an
-    adjustment linked where the arithmetic says nothing moved is refused too.
-
-    ``prior_variance_qty`` is that rule's one re-finalization concession: the version being
-    superseded recorded a variance for this product, and correcting the count that
-    recorded it reverses a stock move that version made. A reversal moves stock with this
-    version's own variance at zero, so the baseline variance counts as the variance the
-    adjustment answers to. It is zero for a first version, which is why the first
-    version's rule reads unchanged.
-    """
     allocated = inventory_models.normalize_quantity(allocated_qty, ALLOCATED_QTY_ATTRIBUTE)
     expected = inventory_models.normalize_quantity(expected_qty, EXPECTED_QTY_ATTRIBUTE)
     actual = inventory_models.normalize_quantity(actual_qty, ACTUAL_QTY_ATTRIBUTE)
@@ -709,9 +525,6 @@ def build_return_line_row(
     }
 
 
-# --- Immutable sale-input snapshot (§5.16, §6.4) -------------------------------------
-
-
 _LINE_SNAPSHOT_FIELDS: Tuple[str, ...] = (
     "lineItemId",
     "productId",
@@ -724,7 +537,6 @@ _LINE_SNAPSHOT_FIELDS: Tuple[str, ...] = (
 
 
 def _require_snapshot_sale_shape(sale: Mapping[str, Any]) -> None:
-    """The sale itself must be the complete stored ACTIVE row, not a projection."""
     missing = [
         name
         for name in (
@@ -768,11 +580,6 @@ def _require_snapshot_sale_shape(sale: Mapping[str, Any]) -> None:
 
 
 def _validated_snapshot_line_items(sale: Mapping[str, Any]) -> List[Any]:
-    """Every line complete, and the line subtotals adding to the stored total.
-
-    A snapshot whose parts do not sum to its whole is a second, disagreeing answer
-    about the pool, so the equation is a refusal, not a correction.
-    """
     line_items = sale[LINE_ITEMS_ATTRIBUTE]
     if not isinstance(line_items, list):
         _refuse(
@@ -803,17 +610,6 @@ def _validated_snapshot_line_items(sale: Mapping[str, Any]) -> List[Any]:
 
 
 def build_sale_snapshot_row(finalization_id: str, sale: Mapping[str, Any], *, show_and_sell_id: str) -> Dict[str, Any]:
-    """Copy one active sale in full as ``FINALIZATION#<id>#SALE#<saleId>``.
-
-    "Complete immutable inputs" (§5.16) is a refusal, not a comment: every line must
-    carry its stable id, product, name snapshot, price snapshot, quantities, and
-    subtotal; the sale must carry its buyer fields (null included), one payment
-    snapshot, its revision, and an ACTIVE status; and the line subtotals must add to
-    the stored total, because a snapshot whose parts do not sum to its whole is a
-    second, disagreeing answer about the pool. The copy is deep, so a later catalog
-    rename or sale correction rewrites nothing that this version used (PAY-06's rule
-    one level up).
-    """
     fid = normalize_finalization_id(finalization_id)
     _require_snapshot_sale_shape(sale)
     line_items = _validated_snapshot_line_items(sale)
@@ -836,9 +632,6 @@ def build_sale_snapshot_row(finalization_id: str, sale: Mapping[str, Any], *, sh
     return row
 
 
-# --- Immutable work-input snapshot (§5.16, §6.4) -------------------------------------
-
-
 def build_work_snapshot_row(
     *,
     finalization_id: str,
@@ -849,14 +642,6 @@ def build_work_snapshot_row(
     actual_minutes: Any,
     source_signup_version: Any,
 ) -> Dict[str, Any]:
-    """Copy one confirmed participant/slot as ``FINALIZATION#<id>#WORK#<slot>#<profile>``.
-
-    The exact five fields §5.16 names, plus nothing: a suspended or superseded report
-    must reproduce per-slot minutes after later corrections moved the signup rows, so
-    the snapshot is the version's answer, frozen. A snapshot exists only for *confirmed*
-    work, and confirmation means at least one minute — a zero here would be an
-    un-confirmed signup taking a share of the pool.
-    """
     fid = normalize_finalization_id(finalization_id)
     minutes = inventory_models.normalize_quantity(actual_minutes, ACTUAL_MINUTES_ATTRIBUTE, minimum=1)
     version = inventory_models.normalize_quantity(source_signup_version, SOURCE_SIGNUP_VERSION_ATTRIBUTE, minimum=1)
@@ -871,9 +656,6 @@ def build_work_snapshot_row(
         ACTUAL_MINUTES_ATTRIBUTE: minutes,
         SOURCE_SIGNUP_VERSION_ATTRIBUTE: version,
     }
-
-
-# --- The finalization version row (§5.16) -------------------------------------------
 
 
 def build_finalization_row(
@@ -891,14 +673,6 @@ def build_finalization_row(
     source_event_version: Any,
     warnings: Sequence[Mapping[str, Any]] = (),
 ) -> Dict[str, Any]:
-    """One approved finalization version as a row (§5.16).
-
-    The row is born ``APPROVED`` — there is no ``PENDING`` finalization row, because a
-    preview that is not approved is deliberately *not* persisted anywhere (§5.17), and
-    a first version has no predecessor while a re-finalization names the one it
-    replaces. This only builds the row; committing it alongside credits, snapshots,
-    totals, and event pointers is the single §5.2 transaction.
-    """
     fid = normalize_finalization_id(finalization_id)
     previous = normalize_optional_text(previous_finalization_id, PREVIOUS_FINALIZATION_ID_ATTRIBUTE, MAX_ID_LENGTH)
     if previous is not None:
@@ -937,13 +711,6 @@ def mark_finalization_suspended(
     suspended_at: Any,
     suspension_reason: Any,
 ) -> Dict[str, Any]:
-    """The row transform a reopen writes (§5.16, §5.3.1) — not the transaction.
-
-    Only an approved version suspends, and the reopen reason is mandatory and kept on
-    the version forever: "reason-history" is the audit that a reopen was never quiet.
-    Committing the result — with credits suspended, totals decremented, and the
-    approved pointer cleared — is §5.3's write.
-    """
     current = normalize_finalization_status(row[STATUS_ATTRIBUTE])
     if current != FINALIZATION_STATUS_APPROVED:
         _refuse(
@@ -963,16 +730,6 @@ def mark_finalization_suspended(
 
 
 def mark_finalization_superseded(row: Mapping[str, Any]) -> Dict[str, Any]:
-    """The row transform re-finalization retires the prior version with (§5.16).
-
-    The only road to SUPERSEDED runs through SUSPENDED: a FINALIZED event cannot be
-    finalized again without ``reopenShowAndSell`` first, and the reopen suspends the
-    standing version with its actor, time, and reason (§8.7, §9.1) — so the version a
-    re-finalization retires is always the suspended one, and its reopen audit stays on
-    the row forever. No actor or timestamp fields exist for supersession itself: the
-    new version's own approval audit says who replaced it and when, so a second copy
-    of that fact on the retired row would be a second answer to one question.
-    """
     current = normalize_finalization_status(row[STATUS_ATTRIBUTE])
     if current != FINALIZATION_STATUS_SUSPENDED:
         _refuse(
@@ -994,16 +751,6 @@ def _status_transition_action(
     to_status: str,
     sets: Mapping[str, Any],
 ) -> Tuple[str, Dict[str, Any]]:
-    """One lifecycle write on a finalization-family row, guarded by the state it left.
-
-    These rows carry no ``version`` attribute (§5.16, §5.17): a version's business
-    values never move, so the only concurrency question is *which state was this row
-    in*, and the answer is the status itself. Pinning ``status`` rather than a counter
-    is what makes two reopening admins resolve on the row — the loser's condition
-    finds ``SUSPENDED`` where it expected ``APPROVED`` and its whole transaction
-    cancels — and it is also what stops a supersede from retiring a version a reopen
-    never suspended.
-    """
     names: Dict[str, str] = {"#status": STATUS_ATTRIBUTE}
     values: Dict[str, Any] = {":fromStatus": from_status, ":toStatus": to_status}
     set_parts = ["#status = :toStatus"]
@@ -1032,15 +779,6 @@ def suspend_finalization_action(
     suspended_at: Any,
     suspension_reason: Any,
 ) -> Tuple[str, Dict[str, Any]]:
-    """The commit half of :func:`mark_finalization_suspended` (§5.3.1).
-
-    The row transform decides *what* the suspended version says; this writes exactly
-    those fields and nothing else, so the immutability rule §5.16 states — business
-    values frozen, only the lifecycle status moves — holds at the write and not only
-    in the builder. The condition is the transform's own guard re-stated in the
-    database: a second reopen, or a reopen racing a re-finalization's supersede,
-    cancels instead of double-suspending a version and reversing its credit twice.
-    """
     updated = mark_finalization_suspended(
         row,
         suspended_by_account_id=suspended_by_account_id,
@@ -1060,12 +798,6 @@ def suspend_finalization_action(
 
 
 def supersede_finalization_action(row: Mapping[str, Any]) -> Tuple[str, Dict[str, Any]]:
-    """The commit half of :func:`mark_finalization_superseded` (§5.3.3).
-
-    Retiring the prior version is part of the re-finalization transaction, so the
-    condition that it is still the suspended one is what proves this approval follows
-    a reopen rather than racing a second approval of the same version.
-    """
     mark_finalization_superseded(row)
     return _status_transition_action(
         finalization_key(str(row[SHOW_AND_SELL_ID_ATTRIBUTE]), str(row[FINALIZATION_ID_ATTRIBUTE])),
@@ -1078,13 +810,6 @@ def supersede_finalization_action(row: Mapping[str, Any]) -> Tuple[str, Dict[str
 def _credit_status_action(
     row: Mapping[str, Any], *, from_status: str, to_status: str, updated_at: Any
 ) -> Tuple[str, Dict[str, Any]]:
-    """Move one credit row with its version (§5.17's paired lifecycle).
-
-    The credit's ``status`` is deliberately not derived from its finalization at read
-    time — a report that showed APPROVED credit under a SUSPENDED version would be a
-    torn read wearing two different answers — so the version's own transaction writes
-    both rows, and the ``from_status`` pin is what keeps them paired.
-    """
     return _status_transition_action(
         credit_key(
             str(row[SHOW_AND_SELL_ID_ATTRIBUTE]),
@@ -1098,7 +823,6 @@ def _credit_status_action(
 
 
 def suspend_credit_action(row: Mapping[str, Any], *, updated_at: Any) -> Tuple[str, Dict[str, Any]]:
-    """Suspend one Scout's credit for a reopened event (§5.3.1, SPLIT-07)."""
     return _credit_status_action(
         row,
         from_status=ALLOCATION_STATUS_APPROVED,
@@ -1108,7 +832,6 @@ def suspend_credit_action(row: Mapping[str, Any], *, updated_at: Any) -> Tuple[s
 
 
 def supersede_credit_action(row: Mapping[str, Any], *, updated_at: Any) -> Tuple[str, Dict[str, Any]]:
-    """Retire one suspended credit when a revised version replaces it (§5.3.3, REOPEN-03)."""
     return _credit_status_action(
         row,
         from_status=ALLOCATION_STATUS_SUSPENDED,
@@ -1118,7 +841,6 @@ def supersede_credit_action(row: Mapping[str, Any], *, updated_at: Any) -> Tuple
 
 
 def _require_row_shape(row: Mapping[str, Any], allowed: frozenset[str]) -> None:
-    """Refuse a row carrying an attribute the model never declared (§5.10 discipline)."""
     extra = sorted(set(row) - allowed)
     missing = sorted(allowed - set(row))
     if extra or missing:
@@ -1131,16 +853,7 @@ def _require_row_shape(row: Mapping[str, Any], allowed: frozenset[str]) -> None:
         )
 
 
-# --- Credit arithmetic (§7, SPLIT-02..SPLIT-10, §5.17) -------------------------------
-
-
 def whole_pool_cents(active_sales: Sequence[Mapping[str, Any]]) -> int:
-    """SPLIT-02: one whole-event pool, not per-slot pools.
-
-    Every ACTIVE sale's total enters, and a We Owe sale's total already contains its
-    owed lines — SPLIT-05 counts those sales exactly once, so adding obligations here
-    would double the pool.
-    """
     return sum(
         int(sale[TOTAL_CENTS_ATTRIBUTE]) for sale in active_sales if sale.get(STATUS_ATTRIBUTE) == SALE_STATUS_ACTIVE
     )
@@ -1152,16 +865,6 @@ def base_shares(
     split_method: str,
     eligible_work: Sequence[Tuple[Any, int]],
 ) -> Dict[str, int]:
-    """Round-down base shares of one pool across eligible confirmed participants.
-
-    ``eligible_work`` is ``(profileId, confirmedMinutes)`` per eligible Scout: EQUAL
-    weights every participant once (SPLIT-03 — which slots they worked does not
-    matter), TIME_WORKED weights by confirmed minutes and refuses a zero-minute
-    participant (§5.17 bars one, and a zero weight would quietly take a share of a
-    pool the Scout did not work for). Shares are integer floor division of exact
-    integer arithmetic — no repeating decimal is ever stored (SPLIT-10) — and the
-    residue is what :func:`unassigned_cents` reports for the Kernel to assign.
-    """
     method = normalize_split_method(split_method)
     pool = normalize_money_cents(whole_pool_cents, WHOLE_POOL_CENTS_ATTRIBUTE)
     weights: Dict[str, int] = {}
@@ -1184,24 +887,15 @@ def base_shares(
     if method == SPLIT_METHOD_TIME_WORKED:
         total_weight = sum(weights.values())
         return {profile: pool * weight // total_weight for profile, weight in weights.items()}
-    # EQUAL: every participant carries weight one, whatever slots they worked (SPLIT-03).
     headcount = len(weights)
     return {profile: pool // headcount for profile in weights}
 
 
 def unassigned_cents(whole_pool_cents: int, shares: Mapping[str, int]) -> int:
-    """The cents the round-down left unassigned — displayed, never auto-winnowed (SPLIT-10)."""
     return int(whole_pool_cents) - sum(int(value) for value in shares.values())
 
 
 def normalize_rounding_assignments(assignments: Sequence[Mapping[str, Any]]) -> Dict[str, int]:
-    """Validate the shape of the Kernel's rounding assignments (§7.2, §5.1.3).
-
-    Entries are ``{profileId, cents}``; cents are non-negative integers, and a
-    participant named twice is refused rather than last-write-wins — the draft is a
-    complete answer, and silently resolving a duplicate would guess at a Kernel's
-    intent with money on the line.
-    """
     result: Dict[str, int] = {}
     for entry in assignments:
         profile = normalize_required_text(entry.get(PROFILE_ID_ATTRIBUTE), PROFILE_ID_ATTRIBUTE, MAX_ID_LENGTH)
@@ -1222,13 +916,6 @@ def validate_rounding_draft(
     eligible_profile_ids: Sequence[str],
     unassigned: int,
 ) -> None:
-    """The draft's two bounds (§5.1.3): eligible unique participants, and sum ≤ unassigned.
-
-    Assigning *all* the leftover cents is what finalization requires (SPLIT-10); the
-    draft surface only forbids assigning too many, because a draft is work in progress
-    by design. Eligibility is checked against the caller's eligible set — the same
-    confirmed participants the base shares were computed from.
-    """
     eligible = set(eligible_profile_ids)
     total = 0
     for profile, cents in assignments.items():
@@ -1260,13 +947,6 @@ def build_credit_row(
     updated_at: Any,
     status: str = ALLOCATION_STATUS_APPROVED,
 ) -> Dict[str, Any]:
-    """One ``CREDIT#<finalizationId>#<profileId>`` allocation (§5.17).
-
-    ``amountCents`` is derived, never supplied — base plus the Kernel-assigned rounding
-    cents — so a caller cannot offer a total that its own parts do not add up to. The
-    finalization's scope travels on the row so a later scoped read or total never has
-    to join back to the version to know which Unit Campaign owns the credit.
-    """
     fid = normalize_finalization_id(finalization[FINALIZATION_ID_ATTRIBUTE])
     profile = normalize_required_text(profile_id, PROFILE_ID_ATTRIBUTE, MAX_ID_LENGTH)
     base = normalize_money_cents(base_amount_cents, BASE_AMOUNT_CENTS_ATTRIBUTE)
@@ -1295,13 +975,6 @@ def build_credit_row(
 
 
 def validate_credit_set(finalization: Mapping[str, Any], credit_rows: Sequence[Mapping[str, Any]]) -> None:
-    """SPLIT-09, exactly: the approved allocations equal the whole pool once.
-
-    This is what finalization approval asserts before it publishes: the round-down
-    residue has been fully assigned (no unassigned cent remains, SPLIT-09) — a short
-    sum is just as much a refusal as an over-long one, because the pool would silently
-    lose cents that were collected at the table.
-    """
     pool = int(finalization[WHOLE_POOL_CENTS_ATTRIBUTE])
     approved = [row for row in credit_rows if row.get(STATUS_ATTRIBUTE) == ALLOCATION_STATUS_APPROVED]
     for row in approved:
@@ -1323,9 +996,6 @@ def validate_credit_set(finalization: Mapping[str, Any], credit_rows: Sequence[M
         )
 
 
-# --- The Unit-Campaign-scoped total (§5.18, DM-AC-08) --------------------------------
-
-
 def build_total_row(
     *,
     campaign_id: Any,
@@ -1335,7 +1005,6 @@ def build_total_row(
     version: Any,
     updated_at: Any,
 ) -> Dict[str, Any]:
-    """A ``SHOW_AND_SELL_TOTAL`` projection row for one Scout Campaign in one Unit Campaign."""
     row: Dict[str, Any] = {
         **total_key(str(unit_campaign_id), str(campaign_id)),
         "entityType": TOTAL_ENTITY_TYPE,
@@ -1351,7 +1020,6 @@ def build_total_row(
 
 
 def load_campaign_total(unit_campaign_id: str, campaign_id: str) -> Optional[Dict[str, Any]]:
-    """Read the scoped total by its exact key (never an eventually consistent GSI sum)."""
     item = tables.unit_campaigns.get_item(Key=total_key(unit_campaign_id, campaign_id))
     row = item.get("Item")
     return dict(row) if row else None
@@ -1363,13 +1031,6 @@ def apply_approved_credit(
     credit: Mapping[str, Any],
     updated_at: Any,
 ) -> Dict[str, Any]:
-    """Move the projection for one approved credit (§5.18).
-
-    The credit row carries its own scope, and a total answering for a *different* Unit
-    Campaign is refused outright — "never shared across Unit Campaigns or their
-    operation locks" is enforced at the arithmetic, not by convention. A missing total
-    is created at exactly the credit's amount and version 1.
-    """
     if total is None:
         return build_total_row(
             campaign_id=credit[CAMPAIGN_ID_ATTRIBUTE],
@@ -1390,12 +1051,6 @@ def apply_approved_credit(
 
 
 def reverse_approved_credit(total: Mapping[str, Any], *, amount_cents: Any, updated_at: Any) -> Dict[str, Any]:
-    """Subtract a suspended version's exact approved amounts (§5.3.1's projection half).
-
-    The result cannot go below zero: a total underflowing means the amounts reversed
-    were never in this scope, which is exactly the torn-projection DM-AC-08 exists to
-    catch before it becomes a report.
-    """
     amount = normalize_money_cents(amount_cents, APPROVED_AMOUNT_CENTS_ATTRIBUTE)
     remaining = int(total[APPROVED_AMOUNT_CENTS_ATTRIBUTE]) - amount
     if remaining < 0:
@@ -1425,13 +1080,6 @@ def _require_total_scope(total: Mapping[str, Any], credit: Mapping[str, Any]) ->
 
 
 def reconcile_total_with_credits(total: Mapping[str, Any], credit_rows: Sequence[Mapping[str, Any]]) -> None:
-    """DM-AC-08: the projection equals its currently approved detail, or the pair is broken.
-
-    Every credit that claims this scope is summed at APPROVED status only — a
-    suspended or superseded allocation belongs to credit the projection no longer
-    carries — and a row from a different scope is refused rather than silently
-    excluded, because a reconciliation that quietly ignores rows proves nothing.
-    """
     total_cents = 0
     for row in credit_rows:
         if str(row.get(CAMPAIGN_ID_ATTRIBUTE)) != str(total[CAMPAIGN_ID_ATTRIBUTE]) or str(
@@ -1455,9 +1103,6 @@ def reconcile_total_with_credits(total: Mapping[str, Any], credit_rows: Sequence
         )
 
 
-# --- Reads (§6.4 partition scoping) --------------------------------------------------
-
-
 def _partition_rows(show_and_sell_id: str, sk_prefix: str) -> List[Dict[str, Any]]:
     return list(
         query_all_items(
@@ -1473,12 +1118,6 @@ def _partition_rows(show_and_sell_id: str, sk_prefix: str) -> List[Dict[str, Any
 
 
 def finalization_rows(show_and_sell_id: str) -> List[Dict[str, Any]]:
-    """This event's finalization versions, child rows excluded.
-
-    The ``FINALIZATION#`` prefix names the versions and their three kinds of child
-    alike; the entity-type filter is what answers "the versions" rather than "every
-    row finalization ever wrote".
-    """
     return [
         dict(row)
         for row in _partition_rows(show_and_sell_id, FINALIZATION_SK_PREFIX)
@@ -1487,14 +1126,12 @@ def finalization_rows(show_and_sell_id: str) -> List[Dict[str, Any]]:
 
 
 def read_finalization(show_and_sell_id: str, finalization_id: str) -> Optional[Dict[str, Any]]:
-    """One version by its exact key, consistently."""
     item = tables.show_and_sells.get_item(Key=finalization_key(show_and_sell_id, finalization_id), ConsistentRead=True)
     row = item.get("Item")
     return dict(row) if row else None
 
 
 def finalization_return_line_rows(show_and_sell_id: str, finalization_id: str) -> List[Dict[str, Any]]:
-    """One version's immutable return lines (§6.4)."""
     prefix = f"{finalization_sk(finalization_id)}{RETURN_SK_MARKER}"
     rows = query_all_items(
         tables.show_and_sells,
@@ -1509,7 +1146,6 @@ def finalization_return_line_rows(show_and_sell_id: str, finalization_id: str) -
 
 
 def finalization_sale_snapshot_rows(show_and_sell_id: str, finalization_id: str) -> List[Dict[str, Any]]:
-    """One version's immutable sale inputs (§6.4)."""
     prefix = f"{finalization_sk(finalization_id)}{SALE_SNAPSHOT_SK_MARKER}"
     rows = query_all_items(
         tables.show_and_sells,
@@ -1524,7 +1160,6 @@ def finalization_sale_snapshot_rows(show_and_sell_id: str, finalization_id: str)
 
 
 def finalization_work_snapshot_rows(show_and_sell_id: str, finalization_id: str) -> List[Dict[str, Any]]:
-    """One version's immutable per-slot work (§6.4)."""
     prefix = f"{finalization_sk(finalization_id)}{WORK_SNAPSHOT_SK_MARKER}"
     rows = query_all_items(
         tables.show_and_sells,
@@ -1539,7 +1174,6 @@ def finalization_work_snapshot_rows(show_and_sell_id: str, finalization_id: str)
 
 
 def finalization_credit_rows(show_and_sell_id: str, finalization_id: str) -> List[Dict[str, Any]]:
-    """One version's credit rows (§6.4), in sort order by profile."""
     prefix = f"{CREDIT_SK_PREFIX}#{normalize_finalization_id(finalization_id)}#"
     rows = query_all_items(
         tables.show_and_sells,
@@ -1553,16 +1187,7 @@ def finalization_credit_rows(show_and_sell_id: str, finalization_id: str) -> Lis
     return [dict(row) for row in rows if row.get("entityType") == CREDIT_ENTITY_TYPE]
 
 
-# --- The §5.1.4 read payloads -------------------------------------------------------
-
-
 def _whole(value: Any) -> int:
-    """A stored number out of DynamoDB as the plain ``int`` the SDL's ``Int`` is.
-
-    Same reason :func:`src.utils.show_and_sell_sale_models.sale_line_payload` converts
-    on the way out: a ``Decimal`` in a payload cannot be replayed through the
-    idempotency marker, and every number these rows carry is whole by construction.
-    """
     return int(value)
 
 
@@ -1571,7 +1196,6 @@ def _text(value: Any) -> Optional[str]:
 
 
 def cash_reconciliation_payload(cash: Mapping[str, Any]) -> Dict[str, Any]:
-    """The embedded CASH-03 record as the SDL's ``ShowAndSellCashReconciliation``."""
     return {
         CALCULATED_EXPECTED_CENTS_ATTRIBUTE: _whole(cash[CALCULATED_EXPECTED_CENTS_ATTRIBUTE]),
         MANUAL_ADJUSTMENT_CENTS_ATTRIBUTE: _whole(cash[MANUAL_ADJUSTMENT_CENTS_ATTRIBUTE]),
@@ -1584,14 +1208,6 @@ def cash_reconciliation_payload(cash: Mapping[str, Any]) -> Dict[str, Any]:
 
 
 def finalization_summary_payload(row: Mapping[str, Any]) -> Dict[str, Any]:
-    """One version as the discovery list's row (§5.1.4).
-
-    The five fields the chain needs — which version, which state, when it was
-    approved, and which version it replaced — and nothing heavier: the discovery
-    list exists so a browser can pick a version to pull detail for, and a summary
-    that already carried the whole record would make the detail reads a second,
-    drift-prone copy of the same answer.
-    """
     return {
         FINALIZATION_ID_ATTRIBUTE: str(row[FINALIZATION_ID_ATTRIBUTE]),
         VERSION_NUMBER_ATTRIBUTE: _whole(row[VERSION_NUMBER_ATTRIBUTE]),
@@ -1602,13 +1218,6 @@ def finalization_summary_payload(row: Mapping[str, Any]) -> Dict[str, Any]:
 
 
 def finalization_detail_payload(row: Mapping[str, Any]) -> Dict[str, Any]:
-    """One version as the SDL's ``ShowAndSellFinalization`` (§5.16's full record).
-
-    The audit fields answer their questions only when the version reached that
-    state, so they stay ``null`` until then rather than being invented; the cash
-    record travels whole because an approval's cash answer is one equation, not a
-    set of numbers to re-add in the browser.
-    """
     return {
         FINALIZATION_ID_ATTRIBUTE: str(row[FINALIZATION_ID_ATTRIBUTE]),
         SHOW_AND_SELL_ID_ATTRIBUTE: str(row[SHOW_AND_SELL_ID_ATTRIBUTE]),
@@ -1629,7 +1238,6 @@ def finalization_detail_payload(row: Mapping[str, Any]) -> Dict[str, Any]:
 
 
 def finalization_return_line_payload(row: Mapping[str, Any]) -> Dict[str, Any]:
-    """One immutable return line as the SDL's ``ReturnReconciliationLine`` (§5.16)."""
     return {
         FINALIZATION_ID_ATTRIBUTE: str(row[FINALIZATION_ID_ATTRIBUTE]),
         PRODUCT_ID_ATTRIBUTE: str(row[PRODUCT_ID_ATTRIBUTE]),
@@ -1644,12 +1252,6 @@ def finalization_return_line_payload(row: Mapping[str, Any]) -> Dict[str, Any]:
 
 
 def finalization_sale_snapshot_payload(row: Mapping[str, Any]) -> Dict[str, Any]:
-    """One frozen sale as the SDL's ``FinalizationSaleSnapshot`` (§5.16).
-
-    The snapshot's own fields, not a join back to the live sale: the whole point of
-    §5.17's immutability is that a report over version two reproduces the sale as
-    version two approved it, after corrections and voids moved the live row.
-    """
     return {
         FINALIZATION_ID_ATTRIBUTE: str(row[FINALIZATION_ID_ATTRIBUTE]),
         SALE_ID_ATTRIBUTE: str(row[SALE_ID_ATTRIBUTE]),
@@ -1670,7 +1272,6 @@ def finalization_sale_snapshot_payload(row: Mapping[str, Any]) -> Dict[str, Any]
 
 
 def finalization_work_snapshot_payload(row: Mapping[str, Any]) -> Dict[str, Any]:
-    """One frozen participant/slot as the SDL's ``FinalizationWorkSnapshot`` (§5.16)."""
     return {
         FINALIZATION_ID_ATTRIBUTE: str(row[FINALIZATION_ID_ATTRIBUTE]),
         SLOT_ID_ATTRIBUTE: str(row[SLOT_ID_ATTRIBUTE]),
@@ -1682,15 +1283,6 @@ def finalization_work_snapshot_payload(row: Mapping[str, Any]) -> Dict[str, Any]
 
 
 def finalization_credit_payload(row: Mapping[str, Any], version_number: int) -> Dict[str, Any]:
-    """One credit as the SDL's ``ScoutSalesAllocation`` (§5.17, §5.4.2).
-
-    ``amountCents`` is read, never recomputed here — the row's own invariant is that
-    base plus rounding equals total, and a read that re-added it would quietly agree
-    with a torn row instead of exposing one. ``versionNumber`` is supplied rather than
-    looked up: the credit row stores its ``finalizationId``, and the number an admin
-    report has to name lives on the version, so the caller that already holds the
-    version hands it over instead of this function reaching for a table.
-    """
     return {
         ALLOCATION_ID_ATTRIBUTE: str(row[ALLOCATION_ID_ATTRIBUTE]),
         FINALIZATION_ID_ATTRIBUTE: str(row[FINALIZATION_ID_ATTRIBUTE]),
@@ -1709,30 +1301,11 @@ def finalization_credit_payload(row: Mapping[str, Any], version_number: int) -> 
     }
 
 
-# --- Scoped credit reads (checklist §5.4.2, §5.4.3) --------------------------------
-#
-# The event-partition reads above answer "what did this version approve". These two
-# answer the two questions no event partition can: "what credit does this Unit Campaign
-# hold across every event it finalized" (the admin's raw credit dataset) and "what
-# credit does this Scout Campaign hold" (the participant's own rows). Discovery is the
-# GSI the wave-1 table already declares for exactly this use (§6.4:
-# ``unitCampaignId-status-index`` and ``campaignId-status-index``, the latter named for
-# approved credit history); authority is the base table, read back per key (SEC-06), so
-# a row the index still projects under a status it has left is never answered — and the
-# status a caller filtered on is applied to that consistent answer, never to the index's.
-
 CREDIT_UNIT_CAMPAIGN_INDEX = "unitCampaignId-status-index"
 CREDIT_CAMPAIGN_INDEX = "campaignId-status-index"
 
 
 def _credit_candidates(index: str, scope_attribute: str, scope_id: str) -> List[Tuple[str, str, str]]:
-    """The ``(showAndSellId, finalizationId, profileId)`` triples this scope's index projects.
-
-    Every status is queried, not only the one asked for: an index that lags a reopen
-    would otherwise hide a row whose status just moved, and the filter belongs on the
-    consistent answer. The entity-type check drops the other families sharing these
-    indexes — We Owe obligations carry a ``status`` too.
-    """
     triples: set[Tuple[str, str, str]] = set()
     for state in sorted(ALLOCATION_STATUSES):
         rows = query_all_items(
@@ -1756,13 +1329,6 @@ def _credit_candidates(index: str, scope_attribute: str, scope_id: str) -> List[
 
 
 def _scoped_credit_rows(index: str, scope_attribute: str, scope_id: str, status: Optional[str]) -> List[Dict[str, Any]]:
-    """This scope's credit rows, each read back consistently, optionally one status.
-
-    Ordered by ``(showAndSellId, finalizationId, profileId)`` — the row's own identity —
-    so two pages of one list never disagree about where the cut falls, and a caller
-    paging to the end can reconcile the rows against the scoped total and land on the
-    same number either way (DM-AC-08).
-    """
     candidates = _credit_candidates(index, scope_attribute, scope_id)
     rows: List[Dict[str, Any]] = []
     batch_get_chunked(
@@ -1775,14 +1341,12 @@ def _scoped_credit_rows(index: str, scope_attribute: str, scope_id: str, status:
 
 
 def _credit_rows_at_status(rows: List[Dict[str, Any]], status: Optional[str]) -> List[Dict[str, Any]]:
-    """The credit rows among these, at one status when a status was asked for."""
     wanted = None if status is None else normalize_allocation_status(status)
     credited = [row for row in rows if row.get("entityType") == CREDIT_ENTITY_TYPE and _at_status(row, wanted)]
     return sorted(credited, key=_credit_identity)
 
 
 def _at_status(row: Mapping[str, Any], wanted: Optional[str]) -> bool:
-    """Whether this row carries the status asked for, when one was asked for."""
     return wanted is None or str(row.get(STATUS_ATTRIBUTE) or "") == wanted
 
 
@@ -1795,27 +1359,14 @@ def _credit_identity(row: Mapping[str, Any]) -> Tuple[str, str, str]:
 
 
 def unit_campaign_credit_rows(unit_campaign_id: str, status: Optional[str] = None) -> List[Dict[str, Any]]:
-    """Every credit row this Unit Campaign's finalizations approved (§5.4.2)."""
     return _scoped_credit_rows(CREDIT_UNIT_CAMPAIGN_INDEX, UNIT_CAMPAIGN_ID_ATTRIBUTE, unit_campaign_id, status)
 
 
 def campaign_credit_rows(campaign_id: str, status: Optional[str] = None) -> List[Dict[str, Any]]:
-    """Every credit row this Scout Campaign holds, across Unit Campaigns (§5.4.3)."""
     return _scoped_credit_rows(CREDIT_CAMPAIGN_INDEX, CAMPAIGN_ID_ATTRIBUTE, campaign_id, status)
 
 
 def participant_credit_payload(row: Mapping[str, Any], event_version: int) -> Dict[str, Any]:
-    """One credit as the SDL's participant projection ``ParticipantSalesCredit`` (§5.4.3).
-
-    The projection is a field allowlist, not a filter over the admin payload: there is
-    no ``finalizationId`` here, no actor, no cash, no return line, no buyer, and no way
-    to name the version the row came from, because a Scout answering "what did I earn"
-    must not be handed the administrative record that also answers what everyone else
-    earned and who approved it. ``creditState`` is the row's status under the
-    participant's own name — APPROVED, or SUSPENDED by a reopen that is still open —
-    and ``eventVersion`` is the event version that credit was approved against, so the
-    browser can tell a stale row from a current one without reading the event.
-    """
     return {
         SHOW_AND_SELL_ID_ATTRIBUTE: str(row[SHOW_AND_SELL_ID_ATTRIBUTE]),
         UNIT_CAMPAIGN_ID_ATTRIBUTE: str(row[UNIT_CAMPAIGN_ID_ATTRIBUTE]),
@@ -1839,14 +1390,6 @@ def pending_allocation_payload(
     event_version: int,
     computed_at: str,
 ) -> Dict[str, Any]:
-    """One Scout's pending credit as the SDL's ``ParticipantPendingAllocation`` (§5.4.4).
-
-    Three numbers and the identity they belong to. The event's pool, its expected cash,
-    its return lines, its issues, and every other Scout's share stay in the admin
-    preview: a participant seeing a pending figure must not be able to derive the whole
-    pool from it, and §5.17 keeps pending out of storage entirely, which is why this is
-    built from the preview answer on the way out rather than read from a row.
-    """
     return {
         SHOW_AND_SELL_ID_ATTRIBUTE: show_and_sell_id,
         UNIT_CAMPAIGN_ID_ATTRIBUTE: unit_campaign_id,

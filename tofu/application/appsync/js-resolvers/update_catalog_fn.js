@@ -9,12 +9,6 @@ function isValidPrice(value) {
     return typeof value === 'number' && Number.isFinite(value) && value >= 0;
 }
 
-/**
- * Write step of the updateCatalog pipeline. Preserves productId for existing
- * products, mints a new PRODUCT# id only for rows that omit it, and rejects
- * unknown or duplicate productIds before writing so inventory, custody,
- * allocation, and fulfillment references cannot be orphaned or collided.
- */
 export function request(ctx) {
     const input = ctx.args.input || {};
     if (!isNonBlankString(input.catalogName)) {

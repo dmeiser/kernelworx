@@ -1,27 +1,3 @@
-/**
- * Scout custody: issue stock to a Scout and take a batch back (Show & Sell §2.6.2).
- *
- * Three rules decide what this screen may offer.
- *
- * **Eligibility is the roster, not the button.** Only an ACTIVE member of this Unit
- * Campaign can be issued to, and that is what the roster row answers. It is not an
- * authorization check — the server decides that — but it is the difference between
- * offering a write that can land and offering one that can only be refused. A Scout
- * who was removed still holds whatever they were issued, so the return side is driven
- * by the custody rows, not by the roster: their stock has to come back.
- *
- * **The campaign-wide total is the server's.** `totalWithScoutQty` is computed over
- * the whole filtered set. The per-Scout lines below are added up for presentation
- * only — a locally summed campaign total would change with the page size, which is
- * exactly how a custody number stops matching the audit trail.
- *
- * **A return is one write for the whole batch.** The admin clicks once and every
- * product that Scout holds for this campaign comes back together. The server refuses
- * the whole request when any one line would return more than is held, so nothing
- * moves on a refusal; the dialog says so in those words, because an admin who believes
- * a partial return landed starts counting the same stock twice.
- */
-
 import React, { useMemo, useRef, useState } from 'react';
 import { useMutation, useQuery } from '@apollo/client/react';
 import {
@@ -77,7 +53,6 @@ type CatalogProduct = NonNullable<GqlGetUnitCampaignCatalogQuery['unitCampaignCa
 type Balance = GqlScoutCustodyBalanceFieldsFragment;
 type ProductNames = ReadonlyMap<string, string>;
 
-/** A Scout who can be issued to: an ACTIVE roster row names both ids the write needs. */
 interface EligibleScout {
   profileId: string;
   campaignId: string;
@@ -85,23 +60,12 @@ interface EligibleScout {
   campaignName: string;
 }
 
-/** Anything a custody row names a Scout by, so one labelling rule serves both tables. */
 type ScoutKey = { profileId: string; campaignId: string };
 
-/** A custody row's place in the roster: the pair the stock was issued under, not the Scout alone. */
 function rosterKey(key: ScoutKey): string {
   return `${key.profileId}#${key.campaignId}`;
 }
 
-/**
- * One return batch: one Scout's held stock under one Scout Campaign.
- *
- * The pair is the write's identity, not the Scout alone. Each custody row answers only
- * for the campaign it was written under (`unit_operations.py` refuses a return whose
- * `campaignId` is not the row's own), and every return item has to be at least one
- * Kernel, so a batch is exactly the rows that still hold something, under the campaign
- * they hold it under.
- */
 interface CustodyGroup {
   profileId: string;
   campaignId: string;
@@ -109,12 +73,10 @@ interface CustodyGroup {
   held: number;
 }
 
-/** The test id of one group, unique even when one Scout holds under two campaigns. */
 function groupKey(group: CustodyGroup): string {
   return `${group.profileId}:${group.campaignId}`;
 }
 
-/** What the admin asked for: an issue, or one Scout's whole batch back. */
 type PendingAction = { kind: 'issue' } | { kind: 'return'; group: CustodyGroup } | null;
 
 const BALANCE_VARIABLES = (unitCampaignId: string) => ({ unitCampaignId, page: page() });
@@ -133,8 +95,6 @@ export const ScoutCustodyPanel: React.FC<{ unitCampaignId: string }> = ({ unitCa
     variables: BALANCE_VARIABLES(unitCampaignId),
   });
 
-  // Custody lists are drained to the end: an admin who is shown one page of held
-  // stock can conclude the rest was already returned.
   const completeBalances = useCompleteConnection<Balance>(balances.data?.scoutCustodyBalances, {
     query: GET_SCOUT_CUSTODY_BALANCES,
     field: 'scoutCustodyBalances',
@@ -181,9 +141,6 @@ export const ScoutCustodyPanel: React.FC<{ unitCampaignId: string }> = ({ unitCa
         })),
     [completeRoster.items],
   );
-  // The custody rows carry ids; the roster is what knows who they belong to. Keyed by
-  // the pair the stock was issued under, so a Scout holding under two Scout Campaigns is
-  // named by the right one, and one map serves both tables and the return dialog.
   const scouts = useMemo<Map<string, GqlUnitCampaignMembershipFieldsFragment>>(
     () => new Map(completeRoster.items.map((member) => [rosterKey(member), member])),
     [completeRoster.items],
@@ -231,14 +188,6 @@ export const ScoutCustodyPanel: React.FC<{ unitCampaignId: string }> = ({ unitCa
   );
 };
 
-/**
- * The write can only be offered to someone eligible.
- *
- * Eligibility is the roster row, and the note says which half is missing: no catalog
- * product, or no active member who could hold stock. A removed Scout is not eligible
- * for more stock but is still owed theirs, so the return side does not ask this
- * question at all.
- */
 const IssueButton: React.FC<{ eligible: number; products: number; onAsk: () => void }> = ({
   eligible,
   products,
@@ -285,21 +234,12 @@ const CustodyDialogs: React.FC<{
   return null;
 };
 
-/** The server's campaign-wide custody total, next to the rows this screen is showing. */
 const CustodyTotal: React.FC<{ total: number; groups: number }> = ({ total, groups }) => (
   <Typography variant="body2" color="text.secondary" sx={{ mb: 2 }} data-testid="custody-total">
     {`${total} ${total === 1 ? 'Kernel is' : 'Kernels are'} held by ${groups} ${groups === 1 ? 'Scout' : 'Scouts'} in this campaign.`}
   </Typography>
 );
 
-/**
- * What a custody row's Scout is called: the roster's own words, ids when it has none.
- *
- * The custody read answers ids and the roster read answers people, and the two arrive
- * independently. A Scout whose roster entry cannot be read keeps their ids here, which
- * is what still matches the audit trail, rather than disappearing from a table whose
- * whole job is showing stock that has to come back.
- */
 function scoutNames(
   scouts: ReadonlyMap<string, GqlUnitCampaignMembershipFieldsFragment>,
   key: ScoutKey,
@@ -405,7 +345,6 @@ const CustodyLines: React.FC<{
   </Card>
 );
 
-/** One custody line: the held quantity, and the Scout and Campaign it belongs to. */
 const CustodyLineRow: React.FC<{
   scouts: ReadonlyMap<string, GqlUnitCampaignMembershipFieldsFragment>;
   line: Balance;
@@ -435,23 +374,14 @@ const NoCustodyRow: React.FC = () => (
   </TableRow>
 );
 
-/** The catalog decides which products can be issued at all, not the balance table. */
 function productsOf(data?: GqlGetUnitCampaignCatalogQuery): CatalogProduct[] {
   return data?.unitCampaignCatalog?.products ?? [];
 }
 
-/** The server's campaign-wide custody aggregate, or zero before it answers. */
 function totalHeld(data?: GqlGetScoutCustodyBalancesQuery): number {
   return data?.scoutCustodyBalances?.totalWithScoutQty ?? 0;
 }
 
-/**
- * The two custody writes, each followed by the reads it changed.
- *
- * A failure refreshes too. The return body is built from the custody lines on screen,
- * so a refusal that came from a stale line has to be re-read before the admin can
- * press the button again with a body the server will accept.
- */
 function useCustodyWrites(unitCampaignId: string, refreshBalances: () => unknown, refreshPositions: () => unknown) {
   const [issueStock] = useMutation(ISSUE_STOCK_TO_SCOUT);
   const [returnStock] = useMutation(RETURN_STOCK_FROM_SCOUT);
@@ -459,13 +389,13 @@ function useCustodyWrites(unitCampaignId: string, refreshBalances: () => unknown
 
   const send = async (mutation: typeof issueStock, body: Record<string, unknown>, fallback: string) => {
     try {
-      await mutation({ variables: { input: { ...body, idempotency: { idempotencyKey: intent.current.keyFor(body) } } } });
+      await mutation({
+        variables: { input: { ...body, idempotency: { idempotencyKey: intent.current.keyFor(body) } } },
+      });
     } catch (failure) {
       await refreshAfter(refreshBalances, refreshPositions);
       throw new Error(describeInventoryFailure(failure, fallback), { cause: failure });
     }
-    // The intent is spent: a later, deliberately identical issue or return is a new write.
-    // A refusal keeps it armed so confirming again replays the original key.
     intent.current.reset();
     await refreshAfter(refreshBalances, refreshPositions);
   };
@@ -495,20 +425,10 @@ async function refreshAfter(refreshBalances: () => unknown, refreshPositions: ()
   try {
     await Promise.all([refreshBalances(), refreshPositions()]);
   } catch {
-    // A refresh that failed after the write landed is the query's own error state.
+    // intentionally ignored
   }
 }
 
-/**
- * The return batches: one per Scout and Scout Campaign, holding only what is still held.
- *
- * A product a Scout has already sold out of or returned keeps its custody row — a return
- * drives it to zero and leaves it, which is what makes a replayable return answer the same
- * list — so the balance read hands back zero rows on purpose. They stay out of the batch,
- * because the server requires every return item to be at least one Kernel and would refuse
- * the whole batch for one of them. A Scout who holds nothing anywhere is not offered a
- * return: the write could only fail, and a button that cannot work is not an offer.
- */
 function groupByScout(lines: readonly Balance[]): CustodyGroup[] {
   const groups = new Map<string, CustodyGroup>();
   for (const line of lines) {
@@ -534,15 +454,6 @@ interface IssueFormState {
   fieldError: string | null;
 }
 
-/**
- * The issue dialog: Scout, product, quantity.
- *
- * The Scout list is the ACTIVE roster, so the option the admin picks already names
- * both ids the write needs (`profileId` and the roster's `campaignId`). The unassigned
- * figure beside the product is the server's own derived number, shown as guidance:
- * issuing more than that is the server's to refuse, and its refusal is what the
- * screen reports rather than a second local rule that could disagree.
- */
 const IssueDialog: React.FC<{
   eligible: readonly EligibleScout[];
   products: readonly CatalogProduct[];
@@ -629,11 +540,6 @@ const IssueDialog: React.FC<{
   );
 };
 
-/**
- * One click returns the whole batch. The line list is read from the custody rows the
- * admin is looking at, so what they confirm is what the screen showed them, and the
- * rollback rule is stated where the confirmation is.
- */
 const ReturnDialog: React.FC<{
   group: CustodyGroup;
   scouts: ReadonlyMap<string, GqlUnitCampaignMembershipFieldsFragment>;

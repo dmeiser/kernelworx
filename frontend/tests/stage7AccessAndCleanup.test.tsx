@@ -1,28 +1,3 @@
-/**
- * Stage 7 §7.5.6 — the access checks over the reporting surfaces, and what a report
- * session leaves behind when it ends.
- *
- * The order asks for two things, and they are measured differently:
- *
- * - **Accessibility and mobile** are read off the artifact the reader actually gets:
- *   the screen's own DOM (roles, names, live region, tab ring, table semantics) and
- *   the printed document (language, table names, column headers, picture text). A
- *   stylesheet claim is checked against the CSS the app emits, not against a comment
- *   in the component.
- * - **Cleanup** is a census, not a promise: every object URL the session created is
- *   accounted for, no anchor or print frame survives it, a walk or a file still in
- *   flight is aborted when the screen goes away or the report changes, and the rows
- *   the report walked never enter the shared cache — while an unrelated lane's record
- *   in that same cache comes back byte for byte.
- *
- * The access checks found three defects in the printed report sheet, and they are
- * fixed in this branch rather than filed: the print document had no `lang`, its
- * column headers had no `scope`, its tables carried no accessible name, and its
- * totals row was bare numbers under unlabelled columns. The wide-table container was
- * also not keyboard-scrollable, which is the only way a phone-width report can be
- * read in full. Each fix is named by a test below and killed by a plant in §7.5.6's
- * mutation run.
- */
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ApolloClient, ApolloLink, InMemoryCache, Observable, gql, type FetchResult } from '@apollo/client';
@@ -49,10 +24,6 @@ const UNIT_ID = 'UNIT-7560';
 const CAMPAIGN_ID = 'UNITCAMP-756';
 
 const NOW = new Date('2026-12-16T04:00:00.000Z');
-
-// ---------------------------------------------------------------------------
-// Fixtures: the rows the app answers with.
-// ---------------------------------------------------------------------------
 
 const balance = (productId: string, kernel: number, onOrder: number) => ({
   __typename: 'InventoryPosition',
@@ -156,7 +127,6 @@ function page(field: string, items: readonly unknown[], nextCursor: string | nul
   };
 }
 
-/** What each operation this screen issues answers with, by operation name. */
 const ANSWERS: Record<string, () => Record<string, unknown>> = {
   GetUnitCampaign: () => ({ unitCampaign: campaignFixture({ unitCampaignId: CAMPAIGN_ID, unitId: UNIT_ID }) }),
   GetUnit: () => ({ unit: unitFixture({ unitId: UNIT_ID, councilNeedBasis: 'AFTER_ASSIGNMENTS' }) }),
@@ -181,13 +151,10 @@ function answerFor(operationName: string): Record<string, unknown> | undefined {
 }
 
 interface ClientOptions {
-  /** How long each read waits before answering, which is what makes a cancel observable. */
   delayMs?: number;
-  /** Every signal the report walks handed to the transport, in the order they arrived. */
   signals: AbortSignal[];
 }
 
-/** A transport that answers this screen's reads and records the walk's cancellation. */
 function scriptedClient(options: ClientOptions): ApolloClient {
   const link = new ApolloLink((operation) => {
     const context = operation.getContext() as { fetchOptions?: { signal?: AbortSignal } };
@@ -204,7 +171,6 @@ function scriptedClient(options: ClientOptions): ApolloClient {
   return new ApolloClient({ link, cache: new InMemoryCache() });
 }
 
-/** The same transport with one operation refusing, which is how a failed page is reached. */
 function failingClient(failOn: string, message: string): ApolloClient {
   const link = new ApolloLink((operation) => {
     if (operation.operationName === failOn) {
@@ -237,10 +203,6 @@ async function renderReady(client: ApolloClient) {
   await screen.findByTestId('inventory-table');
   return view;
 }
-
-// ---------------------------------------------------------------------------
-// The browser's download seam, and the CSS the app emits.
-// ---------------------------------------------------------------------------
 
 let createdUrls: string[] = [];
 let revokedUrls: string[] = [];
@@ -276,12 +238,10 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-/** Every rule the app injected into the document, as text — what the browser really got. */
 function emittedCss(): string {
   return [...document.querySelectorAll('style')].map((node) => node.textContent ?? '').join('\n');
 }
 
-/** The CSS rules that apply to one element, by the class names it carries. */
 function cssFor(element: Element): string {
   const css = emittedCss();
   return [...element.classList]
@@ -289,17 +249,12 @@ function cssFor(element: Element): string {
     .join('}');
 }
 
-// ---------------------------------------------------------------------------
-// A report assembled for the print-document checks.
-// ---------------------------------------------------------------------------
-
 const header: Omit<ReportHeader, 'report' | 'scope'> = {
   generatedAt: NOW.toISOString(),
   filters: [],
   sourceVersions: { 'balance:uc-fixture:PROD#cheese': 3 },
 };
 
-/** The same rows, addressed to the fixture scope the assembler is asked about. */
 function scoped<T extends { unitCampaignId: string }>(row: T): T {
   return { ...row, unitCampaignId: FIXTURE_SCOPE.unitCampaignId } as T;
 }
@@ -324,8 +279,6 @@ const printSections = [
 const printHtml = reportPrintHtml('Inventory', assembled, printSections);
 
 const CATALOG: PrintCatalogProduct[] = [{ productId: 'PROD#cheese', productName: 'Cheese Block', priceCents: 1000 }];
-
-// ---------------------------------------------------------------------------
 
 describe('the printed report sheet is readable by assistive technology (§7.5.6)', () => {
   it('names the document language, and never carries a script or a remote asset', () => {
@@ -433,8 +386,6 @@ describe('the screen announces what it is doing and can be worked without a mous
     const csvSentence = String(within(status).getByTestId('report-written').textContent);
     expect(csvSentence, 'the announced sentence names the file the browser was handed').toMatch(/^inventory-.+\.csv ready\.$/);
 
-    // The workbook is the writer with an await inside it, which is the only moment a
-    // screen has a "writing" state to announce.
     fireEvent.click(screen.getByTestId('report-xlsx'));
     expect(within(status).getByTestId('report-writing')).toHaveTextContent('Writing Spreadsheet…');
     await waitFor(() => expect(within(status).getByTestId('report-written')).toHaveTextContent(/ready\.$/));
@@ -485,8 +436,6 @@ describe('the screen announces what it is doing and can be worked without a mous
       expect([...heads].every((th) => th.getAttribute('scope') === 'col')).toBe(true);
       expect(container.querySelector('tfoot')).not.toBeNull();
       expect(container.getAttribute('tabindex'), 'a wide report at phone width is read by scrolling it').toBe('0');
-      // The tab stop names the table it moves: a screen reader landing on an unnamed
-      // container in a stack of tables cannot tell which one a scroll key presses.
       expect(container.getAttribute('role'), 'the scroll container is a landmark the reader can stop on').toBe('region');
       const caption = within(container).getByTestId(`${testId}-caption`).textContent;
       expect(container, 'the scroll container carries the name of the table it scrolls').toHaveAccessibleName(caption ?? '');
@@ -494,8 +443,6 @@ describe('the screen announces what it is doing and can be worked without a mous
   });
 
   it('a dataset the validator refused speaks as loudly as a read that failed', () => {
-    // Both leave nothing to download and need the reader to act, so both interrupt; only
-    // progress and the reader's own Stop stay inside the polite region.
     render(
       <ReportControls
         load={{ phase: 'incomplete', message: 'Two rows carried the same order id.' }}
@@ -620,8 +567,6 @@ describe('the session leaves nothing behind (§7.5.6)', () => {
     const canary = { canaryLane: { __typename: 'LaneCanary', id: 'LANE#other-lane', label: 'another lane owns this row' } };
     client.cache.writeQuery({ query: CANARY_QUERY, data: canary });
 
-    // The whole session: gate and context reads, the walked connections, all three
-    // writers, and the QR read a print of a payment sheet would make — on one store.
     const view = renderReport(client);
     await screen.findByTestId('inventory-table');
     await waitFor(() => expect(screen.getByTestId('report-csv')).toBeEnabled());
@@ -634,23 +579,15 @@ describe('the session leaves nothing behind (§7.5.6)', () => {
     const qr = await apolloQrDownloadReader(client as never)(FIXTURE_SCOPE.unitId, 'PM#qr');
     expect(qr?.downloadUrl).toBe('https://example.invalid/qr.png');
 
-    // The gate's own read is the one report read that runs through the cache — it has to,
-    // so it can speak a campaign or a refusal another component already loaded. It is
-    // removed when the report closes rather than never written.
     const open = client.cache.extract() as Record<string, Record<string, unknown>>;
     expect(Object.keys(open.ROOT_QUERY ?? {}).some((field) => field.startsWith('unitCampaign(')), 'the gate read wrote the campaign').toBe(true);
     view.unmount();
-    // The eviction waits for a real unmount — StrictMode's simulated one must not cost the
-    // gate its answer — so it lands a tick after the route goes away.
     await new Promise((resolve) => setTimeout(resolve, 50));
 
-    // Nothing the report read is left in the store: its root fields are only the canary's.
     const store = client.cache.extract() as Record<string, Record<string, unknown>>;
     const rootFields = Object.keys(store.ROOT_QUERY ?? {}).filter((field) => !field.startsWith('__'));
     expect(rootFields, 'the store holds no report read at all').toEqual(['canaryLane']);
 
-    // And no piece of the scenario — campaign, Unit, roster/Scout, catalog/product, the
-    // walked rows, the join code, or the QR link — appears anywhere in it.
     const snapshot = JSON.stringify(store);
     for (const marker of [
       CAMPAIGN_ID,
@@ -669,7 +606,6 @@ describe('the session leaves nothing behind (§7.5.6)', () => {
       expect(snapshot, `${marker} stayed out of the shared store`).not.toContain(marker);
     }
 
-    // The unrelated lane's row survives, byte for byte.
     expect(client.readQuery({ query: CANARY_QUERY })).toEqual(canary);
     expect(snapshot).toContain('another lane owns this row');
   });
@@ -719,7 +655,6 @@ describe('the session leaves nothing behind (§7.5.6)', () => {
   });
 });
 
-/** Every call site of `patterns`, paired with the source up to the next one of its kind. */
 function callSites(source: string, patterns: readonly string[] = ['useQuery<', 'client.query<', 'client.query(']): [string, string][] {
   const sites: { index: number; label: string }[] = [];
   for (const pattern of patterns) {
@@ -733,10 +668,6 @@ function callSites(source: string, patterns: readonly string[] = ['useQuery<', '
     return [site.label, source.slice(site.index, Math.max(next, site.index + 40))];
   });
 }
-
-// ---------------------------------------------------------------------------
-// The cache canary of another lane, used by the two cleanup checks above.
-// ---------------------------------------------------------------------------
 
 const CANARY_QUERY = gql`
   query UnrelatedLaneCanary {

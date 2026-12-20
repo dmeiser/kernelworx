@@ -26,9 +26,6 @@ describe('validate_payment_method_public request', () => {
         assert.deepStrictEqual(req, { operation: 'GetItem', key: { accountId: 'ACCOUNT#o1' }, consistentRead: true });
     });
 
-    // Cap-burn guard: a caller-input rejection must abort this step (before
-    // step 6's atomic ADD) so a rejected order never consumes the campaign's
-    // order cap.
     it('rejects a soft-deleted catalog before any datastore call', () => {
         const stash = {
             catalog: { isDeleted: true, products: [{ productId: 'P1', price: 1.25 }] },

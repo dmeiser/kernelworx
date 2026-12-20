@@ -1,6 +1,5 @@
 # Keep one word per line, sorted alphabetically.
 # Project-specific words for KernelWorx
-AKIAIOSFODNN
 About
 absolutized
 absolutizes
@@ -23,8 +22,9 @@ Aero
 affordances
 aioboto
 aiobotocore
-Alina
 akia
+AKIAIOSFODNN
+Alina
 allowlistable
 amazonses
 America
@@ -48,8 +48,8 @@ Autocomplete
 autonumber
 autouse
 averys
-AWS
 aws
+AWS
 awscli
 awsjson
 awsurl
@@ -82,6 +82,7 @@ chipProps
 cityState
 clickjackable
 clickjacking
+cloudconvert
 clsx
 cmdline
 COarb
@@ -92,13 +93,12 @@ componentkit
 conditionalcheck
 confirmable
 confirmer
-cloudconvert
 conftest
 contrib
 convertapi
-COOLDOWN
-Cooldown
 cooldown
+Cooldown
+COOLDOWN
 coppa
 costEstimator
 coverable
@@ -128,14 +128,15 @@ dialogProps
 Diu
 dkim
 dmeiser
+docstrings
 domainkey
 DOTALL
 dotenv
 DPEHPK
-DTEND
 dtend
-DTSTAMP
+DTEND
 dtstamp
+DTSTAMP
 dtstamps
 DTSTART
 dtstart
@@ -168,8 +169,8 @@ finalbody
 finalizable
 finditer
 findme
-Firstmate
 firstmate
+Firstmate
 fldubai
 fontSize
 fontsource
@@ -214,11 +215,11 @@ iconify
 idemp
 idempotently
 IDOR
-IHDR
 idpresponse
 idps
 ie
 ifdef
+IHDR
 IIFE
 impls
 importPath
@@ -246,6 +247,7 @@ jsonencode
 jsonify
 jsqr
 kaushan
+keepends
 KernelWorx
 kernelworx
 keyId
@@ -331,11 +333,13 @@ noload
 noname
 noopener
 noout
+noqa
 noreferrer
 nosniff
 nosuchkey
 noto
 octokit
+oddlib
 officedocument
 okafor
 oklch
@@ -346,8 +350,8 @@ openpyxl
 OpenTofu
 openxmlformats
 opsz
-Otpauth
 otpauth
+Otpauth
 overcorrected
 oversum
 ownerAccountId
@@ -387,6 +391,7 @@ programmatically
 pseudonymization
 pseudonymized
 pycache
+pylint
 pyproject
 pytest
 pytestconfig
@@ -534,8 +539,8 @@ tooltip
 totp
 TQOJQ
 TQOJQGEZDGNBVGY
-Transactionally
 transactionally
+Transactionally
 transferOwnership
 transpiled
 treeshake
@@ -625,8 +630,8 @@ wcag
 webauthn
 webp
 weowe
-wordmark
 wkhtml
+wordmark
 worktree
 worx
 wrongpassword
@@ -648,8 +653,8 @@ zelle
 zod
 zoneinfo
 zxing
-émoji
 Émile
+émoji
 Émojis
 Ñuñez
 Škoda

@@ -28,7 +28,6 @@ describe('create_payment_method_fn request', () => {
         assert.deepStrictEqual(req.condition.expressionValues, {
             ':readPrefs': stash.readPreferences,
         });
-        // The update must not be affected by the condition values.
         assert.deepStrictEqual(req.update.expressionValues[':methods'], [
             { name: 'Venmo' },
             { name: 'Zelle', qrCodeUrl: null },

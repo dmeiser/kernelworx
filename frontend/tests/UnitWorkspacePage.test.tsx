@@ -1,11 +1,3 @@
-/**
- * One Unit's workspace (§1.6.1–§1.6.3 assembly) and the reachability answer.
- *
- * The screen is where the three panels meet, so the test asserts the assembly: the
- * Unit is named by its generated display name, the tabs move between panels, and a
- * Unit the caller cannot see answers the same way whether it is missing or someone
- * else's.
- */
 
 import { describe, expect, it, vi } from 'vitest';
 import { render, screen } from '@testing-library/react';
@@ -20,8 +12,6 @@ import { scrollContainerOf, withViewport } from './helpers/unitUi';
 
 const UNIT_ID = 'UNIT#pack-3149';
 
-// The account is optional on purpose: the access panel still lists admins when the
-// session carries no account id to mark a row as the caller's own.
 const mockUseAuth = vi.fn(() => ({ account: { accountId: 'ACCOUNT#avery' } }));
 vi.mock('../src/contexts/AuthContext', () => ({ useAuth: () => mockUseAuth() }));
 
@@ -46,8 +36,6 @@ const LocationProbe: React.FC = () => {
 function renderWorkspace(mocks: unknown[], search = '') {
   return render(
     <MockedProvider mocks={mocks as never}>
-      {/* The Unit id carries a '#', which a URL reads as a fragment — the route
-          parameter has to be encoded the way a real link to it is. */}
       <MemoryRouter initialEntries={[`/units/${encodeURIComponent(UNIT_ID)}${search}`]}>
         <Routes>
           <Route path="/units/:unitId" element={<UnitWorkspacePage />} />
@@ -150,7 +138,6 @@ describe('UnitWorkspacePage', () => {
     expect(screen.queryByTestId('unit-tabs')).not.toBeInTheDocument();
   });
 
-
   it('restores the active tab from the URL on refresh and writes tab changes to the URL', async () => {
     const mocks = pageMocks([
       {
@@ -174,7 +161,6 @@ describe('UnitWorkspacePage', () => {
     await user.click(screen.getByTestId('tab-access'));
     expect(screen.getByTestId('location')).toHaveTextContent(`/units/${encodeURIComponent(UNIT_ID)}?tab=access`);
 
-    // A browser refresh is a fresh mount at the current URL.
     first.unmount();
     renderWorkspace(mocks, '?tab=access');
     expect(await screen.findByTestId('admin-row-ACCOUNT#avery')).toBeInTheDocument();

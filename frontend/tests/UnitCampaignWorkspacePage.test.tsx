@@ -1,11 +1,3 @@
-/**
- * One Unit Campaign's workspace (§1.6.3): settings, roster, catalog, and the join
- * code the roster shares.
- *
- * Two things this screen must make impossible to miss: the catalog is fixed (the
- * note says so where the choice would otherwise be offered), and a rename answers
- * to the version the screen was rendered with.
- */
 
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { render, screen, waitFor, within } from '@testing-library/react';
@@ -57,8 +49,6 @@ const LocationProbe: React.FC = () => {
 function renderWorkspace(mocks: unknown[], search = '') {
   return render(
     <MockedProvider mocks={mocks as never}>
-      {/* The campaign id carries a '#'; a URL reads that as a fragment, so the
-          route parameter is encoded the way a real link to it is. */}
       <MemoryRouter initialEntries={[`/campaigns/${encodeURIComponent(CAMPAIGN_ID)}${search}`]}>
         <Routes>
           <Route path="/campaigns/:unitCampaignId" element={<UnitCampaignWorkspacePage />} />
@@ -76,8 +66,6 @@ describe('UnitCampaignWorkspacePage', () => {
     const user = userEvent.setup();
     await user.click(await screen.findByTestId('tab-reports'));
 
-    // The reports are their own screens, addressed by the campaign they report on,
-    // so a report link can be handed to another admin of the same campaign.
     expect(screen.getByTestId('report-link-inventory')).toHaveAttribute(
       'href',
       '/show-sell/units/UNIT#pack-3149/campaigns/UNITCAMP#pack-3149-fall/reports/inventory',
@@ -134,7 +122,6 @@ describe('UnitCampaignWorkspacePage', () => {
     expect(screen.getByTestId('tab-reports')).toHaveAttribute('aria-selected', 'true');
     expect(screen.getByTestId('location')).toHaveTextContent(`/campaigns/${encodeURIComponent(CAMPAIGN_ID)}?tab=reports`);
 
-    // A browser refresh is a fresh mount at the current URL.
     first.unmount();
     renderWorkspace([campaignMock(), rosterMock([membershipFixture()])], '?tab=reports');
     expect(await screen.findByTestId('report-link-inventory')).toBeInTheDocument();
@@ -165,14 +152,11 @@ describe('UnitCampaignWorkspacePage', () => {
     renderWorkspace([campaignMock(), rosterMock([])]);
     const user = userEvent.setup();
 
-    // The admin's own campaign screen shows the code; hiding it is what the control
-    // is for, since this screen is not a secret from its own admin.
     expect(await screen.findByTestId('join-code')).toHaveTextContent('JOIN1234CODE5678');
     await user.click(screen.getByTestId('reveal-join-code'));
     expect(screen.getByTestId('join-code')).toHaveTextContent('••••••••••••••••');
 
-    // The copy control sits beside the code it copies. jsdom hands out a fresh
-    // clipboard per read, so the click is exercised without asserting on it.
+    // jsdom clipboard API requires explicit stubbing.
     await user.click(screen.getByTestId('copy-join-code'));
     expect(screen.getByTestId('join-code')).toHaveTextContent('••••••••••••••••');
   });
@@ -267,7 +251,6 @@ describe('UnitCampaignWorkspacePage', () => {
       expect(await screen.findByText('This campaign is not yours, or it no longer exists.')).toBeInTheDocument();
     });
 
-
   it('the catalog tab says what is missing when the catalog is not there to read', async () => {
     const mocks = [
       campaignMock(),
@@ -335,7 +318,6 @@ describe('UnitCampaignWorkspacePage', () => {
     await waitFor(() => expect(screen.getByTestId('campaign-status')).toHaveTextContent('Active'));
   });
 
-
   it('a settings save that fails without a reason still says what it could not do', async () => {
     const mocks = [
       campaignMock(),
@@ -355,8 +337,6 @@ describe('UnitCampaignWorkspacePage', () => {
         },
         error: new Error(''),
       },
-      // Delayed on purpose: a refused save still refreshes the campaign, and that
-      // refresh is in flight when the screen tears down.
       { ...campaignMock(), delay: 250 },
     ];
     renderWorkspace(mocks);
@@ -369,7 +349,6 @@ describe('UnitCampaignWorkspacePage', () => {
 
     expect(await screen.findByText('Could not save the campaign settings.')).toBeInTheDocument();
   });
-
 
   it('saves two edits made in one mounted screen as two separate writes', async () => {
     const renamed = campaignFixture({ campaignName: 'Winter Popcorn', version: 2 });
@@ -418,12 +397,7 @@ describe('UnitCampaignWorkspacePage', () => {
     await user.type(year, '2027');
     await user.click(screen.getByTestId('save-campaign'));
 
-    // The refreshed campaign alone does not prove the second write happened: the
-    // card refreshes after a failed save too. An unanswered request surfaces as an
-    // alert, so a clean screen is what says both writes were the ones described.
     await waitFor(() => expect(screen.getByText('2027 · Active')).toBeInTheDocument());
-        // The settings card always carries its fixed-catalog note as an alert; any other
-    // alert on this screen is a write that did not land.
     const failedWrites = screen.getAllByRole('alert').filter((node) => !node.textContent?.includes('cannot change'));
     expect(failedWrites).toEqual([]);
   });

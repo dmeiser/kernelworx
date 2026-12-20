@@ -4,7 +4,6 @@ import { normalizeIdOrPrefix } from './lib/ids.js';
 export function request(ctx) {
     const catalogId = ctx.args.catalogId;
     const dbCatalogId = normalizeIdOrPrefix(catalogId, 'CATALOG#');
-    // Use GSI query instead of Scan for efficiency and consistency
     return {
         operation: 'Query',
         index: 'catalogId-index',
@@ -14,7 +13,7 @@ export function request(ctx) {
             ':catalogId': dbCatalogId
         })
         },
-        limit: 5  // Only need a few to confirm usage
+        limit: 5
     };
 }
 
@@ -26,10 +25,9 @@ export function response(ctx) {
     const campaigns = ctx.result.items || [];
     
     if (campaigns.length > 0) {
-        // Catalog is in use - return error
         const message = 'Cannot delete catalog: ' + campaigns.length + ' campaign(s) are using it. Please update or delete those campaigns first.';
         util.error(message, 'CatalogInUse');
     }
     
-    return ctx.prev.result;  // Pass through catalog from previous step
+    return ctx.prev.result;
 }

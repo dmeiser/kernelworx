@@ -3,7 +3,6 @@ import { describe, test, expect, beforeAll, afterAll } from 'vitest';
 import { ApolloClient, NormalizedCacheObject, gql } from '@apollo/client';
 import { createAuthenticatedClient } from '../setup/apolloClient';
 
-// GraphQL Mutations for setup
 const CREATE_SELLER_PROFILE = gql`
   mutation CreateSellerProfile($input: CreateSellerProfileInput!) {
     createSellerProfile(input: $input) {
@@ -96,7 +95,6 @@ describe('Multi-User Order Creation Tests', () => {
   let createdOrderIds: string[] = [];
 
   beforeAll(async () => {
-    // Authenticate all test users
     const ownerAuth = await createAuthenticatedClient('owner');
     const contributorAuth = await createAuthenticatedClient('contributor');
     const readonlyAuth = await createAuthenticatedClient('readonly');
@@ -107,14 +105,12 @@ describe('Multi-User Order Creation Tests', () => {
 
     console.log('Creating test data for multi-user order test...');
 
-    // 1. Create profile (as owner)
     const { data: profileData } = await ownerClient.mutate({
       mutation: CREATE_SELLER_PROFILE,
       variables: { input: { sellerName: 'Multi-User Test Seller' } },
     });
     testProfileId = profileData.createSellerProfile.profileId;
 
-    // 2. Create catalog with a product
     const { data: catalogData } = await ownerClient.mutate({
       mutation: CREATE_CATALOG,
       variables: {
@@ -128,7 +124,6 @@ describe('Multi-User Order Creation Tests', () => {
     testCatalogId = catalogData.createCatalog.catalogId;
     testProductId = catalogData.createCatalog.products[0].productId;
 
-    // 3. Create campaign
     const { data: campaignData } = await ownerClient.mutate({
       mutation: CREATE_CAMPAIGN,
       variables: {
@@ -144,7 +139,6 @@ describe('Multi-User Order Creation Tests', () => {
     });
     testCampaignId = campaignData.createCampaign.campaignId;
 
-    // 4. Share profile with contributor (WRITE permission)
     const { data: share1 } = await ownerClient.mutate({
       mutation: SHARE_PROFILE_DIRECT,
       variables: {
@@ -157,7 +151,6 @@ describe('Multi-User Order Creation Tests', () => {
     });
     contributorAccountId = share1.shareProfileDirect.targetAccountId;
 
-    // 5. Share profile with readonly (READ permission only)
     const { data: share2 } = await ownerClient.mutate({
       mutation: SHARE_PROFILE_DIRECT,
       variables: {
@@ -176,7 +169,6 @@ describe('Multi-User Order Creation Tests', () => {
   afterAll(async () => {
     console.log('Cleaning up multi-user test data...');
 
-    // Delete created orders
     for (const orderId of createdOrderIds) {
       try {
         await ownerClient.mutate({ mutation: DELETE_ORDER, variables: { orderId } });
@@ -185,7 +177,6 @@ describe('Multi-User Order Creation Tests', () => {
       }
     }
 
-    // Revoke shares
     try {
       await ownerClient.mutate({
         mutation: REVOKE_SHARE,
@@ -199,7 +190,6 @@ describe('Multi-User Order Creation Tests', () => {
       console.log('Error revoking shares:', e);
     }
 
-    // Delete campaign, catalog, profile
     try {
       await ownerClient.mutate({ mutation: DELETE_CAMPAIGN, variables: { campaignId: testCampaignId } });
       await ownerClient.mutate({ mutation: DELETE_CATALOG, variables: { catalogId: testCatalogId } });

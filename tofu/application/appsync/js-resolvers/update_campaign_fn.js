@@ -1,11 +1,6 @@
 import { util } from '@aws-appsync/utils';
 import { normalizeIdOrPrefix } from './lib/ids.js';
 
-// Loaded via Terraform templatefile() (functions_campaigns.tf): a catalog change
-// runs as a TransactWriteItems spanning the campaigns and unit_campaigns tables,
-// and each transact item's `table` field must be the literal AWS table name.
-// Plain concatenation only below -- no template literals or dollar-brace
-// sequences outside these two placeholders (#570).
 const campaignsTableName = '${campaigns_table_name}';
 const unitCampaignsTableName = '${unit_campaigns_table_name}';
 
@@ -16,9 +11,6 @@ function buildUnitCampaignKey(unitType, unitNumber, city, state, campaignName, c
 }
 
 function normalizeCatalogId(catalogId) {
-    // Only non-null values reach this helper: request()/response() skip null,
-    // and rejectExplicitNulls rejects an explicit null up front because
-    // Campaign.catalogId is ID! (#659). The guard matches the pre-#534 shape.
     if (catalogId === null || catalogId === undefined) {
         return null;
     }
@@ -80,16 +72,11 @@ function getUpdatedUnitField(input, campaign, field) {
     return input[field] !== undefined ? input[field] : campaign[field];
 }
 
-// Fields the Campaign output type declares non-null; an explicit null would
-// persist NULL into DynamoDB and make every read of the campaign fail.
 const NON_NULLABLE_OUTPUT_FIELDS = ['campaignName', 'campaignYear', 'isActive', 'catalogId'];
 
 function rejectExplicitNulls(input) {
     for (const field of NON_NULLABLE_OUTPUT_FIELDS) {
-        // The APPSYNC_JS runtime can surface an omitted nullable input field
-        // with a null value, so a value check alone cannot tell an explicit
-        // null from an omitted field; key presence can (same contract as
-        // #506's update_order_fn / validate_payment_method_fn).
+        // APPSYNC_JS may deliver omitted nullable input fields as null.
         if (Object.hasOwn(input, field) && input[field] === null) {
             util.error(field + ' cannot be null', 'INVALID_INPUT');
             return;
@@ -104,16 +91,11 @@ export function request(ctx) {
     rejectExplicitNulls(input);
     validateUnitUpdate(input, campaign);
 
-    // Campaign Settings sends catalogId on every save. When it normalizes to
-    // the catalog already on the campaign snapshot, the catalog is unchanged:
-    // the SET expression must leave catalogId untouched and no join check is
-    // needed. Only a real catalog move goes through the joined-catalog gate.
     const nextCatalogId = input.catalogId !== undefined && input.catalogId !== null
         ? normalizeCatalogId(input.catalogId)
         : null;
     const changesCatalog = nextCatalogId !== null && nextCatalogId !== normalizeCatalogId(campaign.catalogId);
 
-    // Build update expression dynamically
     const updates = [];
     const removes = [];
     const exprNames = {};
@@ -126,9 +108,6 @@ export function request(ctx) {
     const campaignName = getUpdatedUnitField(input, campaign, 'campaignName');
     const campaignYear = getUpdatedUnitField(input, campaign, 'campaignYear');
 
-    // SET branches for non-nullable-output fields also skip a null value: an
-    // omitted field can surface as null in this runtime and must leave the
-    // stored value untouched (an explicit null was rejected above).
     if (input.campaignName !== undefined && input.campaignName !== null) {
         updates.push('campaignName = :campaignName');
         exprValues[':campaignName'] = input.campaignName;
@@ -147,7 +126,6 @@ export function request(ctx) {
     }
     if (changesCatalog) {
         updates.push('catalogId = :catalogId');
-        // Normalize catalogId to DB format (CATALOG#...)
         exprValues[':catalogId'] = nextCatalogId;
     }
     if (input.isActive !== undefined && input.isActive !== null) {
@@ -162,9 +140,6 @@ export function request(ctx) {
         updates.push('unitNumber = :unitNumber');
         exprValues[':unitNumber'] = input.unitNumber;
     }
-    // Key presence distinguishes an explicit null (clear the field) from an
-    // omitted field, whose value may read as null in this runtime and must
-    // not trigger a REMOVE.
     if (Object.hasOwn(input, 'city') && input.city !== null) {
         updates.push('city = :city');
         exprValues[':city'] = input.city;
@@ -180,7 +155,6 @@ export function request(ctx) {
         exprNames['#state'] = 'state';
     }
 
-    // Recompute unitCampaignKey whenever unit fields, name, or year change and unit info is present
     if (
         (input.campaignName !== undefined ||
             input.campaignYear !== undefined ||
@@ -203,18 +177,15 @@ export function request(ctx) {
         exprValues[':unitCampaignKey'] = newKey;
     }
 
-    // Remove unitCampaignKey when unit info is cleared so the item no longer
-    // appears in unit-scoped queries/reports.
     if (input.unitType !== undefined && input.unitType === null) {
         removes.push('unitCampaignKey');
     }
 
-    // Always update updatedAt
     updates.push('updatedAt = :updatedAt');
     exprValues[':updatedAt'] = util.time.nowISO8601();
 
     if (updates.length === 0 && removes.length === 0) {
-        return campaign; // No updates, return original
+        return campaign;
     }
 
     let updateExpression = 'SET ' + updates.join(', ');
@@ -230,7 +201,6 @@ export function request(ctx) {
         updateObj.expressionNames = exprNames;
     }
 
-    // V2: Use composite key (profileId, campaignId) - campaignId is the SK
     const campaignKey = util.dynamodb.toMapValues({ profileId: campaign.profileId, campaignId: campaign.campaignId });
     const snapshotCatalogCondition = campaign.catalogId == null
         ? {
@@ -243,10 +213,6 @@ export function request(ctx) {
               expressionValues: util.dynamodb.toMapValues({ ':expectedCatalogId': campaign.catalogId })
           };
 
-    // Same-catalog settings save: catalogId is absent from the SET expression,
-    // so a stale GSI snapshot cannot overwrite a newer live catalog, and the
-    // snapshot condition turns that race into a retryable CONFLICT. Because no
-    // catalog move is requested, an actively joined campaign may still save.
     if (nextCatalogId !== null && !changesCatalog) {
         return {
             operation: 'UpdateItem',
@@ -256,10 +222,6 @@ export function request(ctx) {
         };
     }
 
-    // ARCH-3: a catalog-changing write must verify at commit time that (a) the
-    // live row still carries the catalog this request read and (b) no active
-    // Unit Campaign join exists on the membership guard row. A join or catalog
-    // edit committing in either order cancels this transaction whole.
     if (changesCatalog) {
         const campaignId = normalizeIdOrPrefix(campaign.campaignId, 'CAMPAIGN#');
         return {
@@ -308,11 +270,8 @@ export function response(ctx) {
     const campaign = ctx.stash.campaign;
     const input = ctx.args.input || ctx.args;
 
-    // Start with existing campaign data to preserve all fields
     const result = { ...campaign };
 
-    // Apply updates. Same presence/null gating as request(): an omitted field
-    // can surface as null here and must not overwrite the stored value.
     if (input.campaignName !== undefined && input.campaignName !== null) {
         result.campaignName = input.campaignName;
     }
@@ -344,7 +303,6 @@ export function response(ctx) {
         result.state = input.state;
     }
 
-    // Mirror the unitCampaignKey recomputation from request()
     const unitType = result.unitType;
     const unitNumber = result.unitNumber;
     const city = result.city;
@@ -368,12 +326,10 @@ export function response(ctx) {
         );
     }
 
-    // Remove unitCampaignKey from the response when unit info is cleared.
     if (input.unitType !== undefined && input.unitType === null) {
         result.unitCampaignKey = null;
     }
 
-    // Always update updatedAt
     result.updatedAt = util.time.nowISO8601();
 
     return result;

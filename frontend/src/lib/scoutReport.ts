@@ -1,39 +1,3 @@
-/**
- * Scout report assembly (checklist §7.2.6; spec RPT-02, DATA-Q-04, DATA-Q-04A, AUTH-P).
- *
- * This is the Scout's own side of the seller report, built only from the
- * participant projections — `scoutCampaignOrderLines`,
- * `scoutCampaignCreditAllocations`, `scoutCampaignPendingAllocations`,
- * `myScoutCustody` — whose field sets carry no customer contact, payment detail,
- * actor, cash, return, or finalization identity. That privacy is not a rendering
- * choice here: the input types cannot carry those fields, and
- * `assertParticipantPrivacy` refuses a printed table that names one, so a Scout
- * report cannot grow a column the read was never willing to answer.
- *
- * **Scopes are grants, not arguments.** A Profile Owner/WRITE or READ grant for a
- * Scout answers every Unit Campaign of the Scout Campaign it names, which is why
- * an all-scope Scout report is legitimate; a Unit Admin grant is valid only for
- * the one Unit Campaign it names, because the read itself demands it. A grant
- * revoked before the report instant authorizes nothing at all — the report refuses
- * rather than printing the copy it happens to be holding, since that is exactly
- * the moment a revoked collaborator keeps reading somebody's sales.
- *
- * **Unit Campaigns are never merged.** Every identity key carries the row's own
- * origin, so the same Order line answered by an all-scope read and by a scoped
- * read folds to one row, while two rows of the same identity under two Unit
- * Campaigns stay two rows in two groups. A line whose origin was never captured —
- * a row written before the capture — keeps its own group and is counted in the
- * notes: folding it into a Unit Campaign's total would attribute a sale to a Unit
- * that may never have had it.
- *
- * **Pending is a picture, and versions retire it.** `scoutCampaignPendingAllocations`
- * recomputes on every call, so a page read beside a finalization that was approved
- * in between is a stale picture, not money owed. A pending row for an event this
- * Scout already has approved credit for is retired and counted; a reopened event's
- * SUSPENDED credit retires nothing, because reopening is precisely what brings the
- * pending share back (DATA-Q-04A).
- */
-
 import {
   centsTotal,
   columnLabel,
@@ -51,34 +15,26 @@ import {
 } from './reportModel';
 import { currentMembership, rosterStateOf, type RosterFact } from './sellerReport';
 
-/** Who asked, in the terms the reads themselves authorize under. */
 export type ScoutAccess = 'OWNER' | 'READ' | 'WRITE' | 'UNIT_ADMIN';
 
-/** One authorization the caller holds for this Scout, as the read would state it. */
 export interface ScoutScopeGrant {
   campaignId: string;
   profileId: string;
-  /** Left unnamed by a profile grant, which answers every Unit Campaign of the Scout Campaign. A Unit Admin grant must name one. */
   unitCampaignId?: string | null;
   access: ScoutAccess;
-  /** The moment the grant was revoked; while it stands there is none. */
   revokedAt?: string | null;
 }
 
-/** One scope the caller asked the report to cover. */
 export interface ScoutScopeRequest {
   campaignId: string;
   unitCampaignId?: string | null;
 }
 
-/** One raw line from `scoutCampaignOrderLines`. */
 export interface ScoutOrderLineFact {
   orderId: string;
-  /** A line written before stable line ids carries none, so it names no identity of its own. */
   lineItemId?: string | null;
   campaignId: string;
   profileId: string;
-  /** The Unit Campaign the sale was taken under, captured immutably; null on a row written before that capture. */
   unitCampaignId?: string | null;
   productId: string;
   productName: string;
@@ -89,7 +45,6 @@ export interface ScoutOrderLineFact {
   orderDate: string;
 }
 
-/** One row from `scoutCampaignCreditAllocations`: approved, or suspended by a reopen. */
 export interface ScoutCreditFact {
   showAndSellId: string;
   campaignId: string;
@@ -98,12 +53,10 @@ export interface ScoutCreditFact {
   amountCents: number;
   actualMinutes: number;
   creditState: string;
-  /** The event version the credit was approved against — the projection names no finalization identity. */
   eventVersion: number;
   updatedAt: string;
 }
 
-/** One row from `scoutCampaignPendingAllocations`: computed on the call, approved by nothing. */
 export interface ScoutPendingFact {
   showAndSellId: string;
   campaignId: string;
@@ -114,10 +67,8 @@ export interface ScoutPendingFact {
   computedAt: string;
 }
 
-/** One balance from `myScoutCustody`. */
 export interface ScoutCustodyFact {
   productId: string;
-  /** The participant read carries no product name; the caller joins it from the catalog. */
   productName?: string | null;
   campaignId: string;
   profileId: string;
@@ -126,12 +77,9 @@ export interface ScoutCustodyFact {
   version: number;
 }
 
-/** What the Scout assembler reads. */
 export interface ScoutReportInput {
-  /** The Scout the report is about; a row for anyone else is refused. */
   profileId: string;
   grants: readonly ScoutScopeGrant[];
-  /** The scopes asked for. Ignored when `allScopes` is set; one of the two is required. */
   scopes?: readonly ScoutScopeRequest[];
   allScopes?: boolean;
   orderLines: readonly ScoutOrderLineFact[];
@@ -141,7 +89,6 @@ export interface ScoutReportInput {
   roster: readonly RosterFact[];
 }
 
-/** One Scout, in one scope: individual sales, approved credit, and pending kept apart (RPT-02). */
 export interface ScoutRow extends ReportRowData {
   profileId: string;
   scoutName: string;
@@ -159,20 +106,15 @@ export interface ScoutRow extends ReportRowData {
   totalApprovedSalesCents: number;
 }
 
-/** What the identity and version checks removed, so the report can say it did. */
 export interface ScoutAssemblyNotes {
   duplicateOrderLines: number;
   duplicateCreditRows: number;
   duplicatePendingRows: number;
-  /** Lines carrying no stable identity: counted, never folded. */
   unidentifiedOrderLines: number;
-  /** Pending pictures an approved version already retired. */
   retiredPendingRows: number;
-  /** Lines whose originating Unit Campaign was never captured: their own group, never a merge. */
   unattributedOrderLines: number;
 }
 
-/** The assembled Scout report. */
 export interface ScoutReportResult {
   header: ReportHeader;
   scouts: ReportTable;
@@ -184,7 +126,6 @@ export interface ScoutReportResult {
   notes: ScoutAssemblyNotes;
 }
 
-/** A row the caller is not authorized to report, or a report asked for beyond its grants. */
 export class ScoutAccessError extends Error {
   readonly subject: string;
   constructor(subject: string, message: string) {
@@ -194,7 +135,6 @@ export class ScoutAccessError extends Error {
   }
 }
 
-/** A dataset that names two different pictures of one pending share. */
 export class ScoutDatasetError extends Error {
   readonly subject: string;
   constructor(subject: string, message: string) {
@@ -204,16 +144,6 @@ export class ScoutDatasetError extends Error {
   }
 }
 
-/**
- * Fields no Scout report may print.
- *
- * The participant projections do not return these, so a report that names one is
- * holding data it did not get from its own reads — a finalization identity, a
- * buyer, a payment method, cash, or an actor. The list is checked against the
- * columns and the rows of every table the assembler hands back, and against the
- * header it hands back too: an administrative finalization identity in a Scout
- * header would leave the report through a door the tables were guarded at.
- */
 const PRIVATE_KEYS: readonly string[] = [
   'finalizationId',
   'allocationId',
@@ -299,53 +229,22 @@ export const SCOUT_SCOPE_COLUMNS: readonly ReportColumn[] = [
   { key: 'totalApprovedSalesCents', label: 'Total approved sales', kind: 'cents' },
 ];
 
-/** Above every id this codebase issues, so an unattributed group sorts after the named ones. */
 const UNATTRIBUTED_LAST = '~unattributed';
 
-/** A scope as one key: the Scout Campaign plus the origin the row was taken under. */
 export function scopeKey(campaignId: string, unitCampaignId?: string | null): string {
   return `${campaignId}:${unitCampaignId ?? 'unattributed'}`;
 }
 
-/**
- * The identity of one Scout-side Order line.
- *
- * The scope comes first on purpose. Two rows with the same Order identity under
- * two Unit Campaigns are two facts, and folding them would move money between
- * Units; the same line answered twice under one scope — once by an all-scope read,
- * once by a scoped read — is one fact and folds. A line written before stable line
- * ids names no identity of its own, so it is counted and reported instead of
- * guessed at.
- */
 export function scoutLineKey(line: ScoutOrderLineFact, occurrence: number): string {
   const scope = scopeKey(line.campaignId, line.unitCampaignId);
   if (line.lineItemId) return `line:${scope}:${line.orderId}:${line.lineItemId}`;
   return `legacy:${scope}:${line.orderId}:${line.productId}:${String(occurrence)}`;
 }
 
-/**
- * The identity of one credit row: the event, the Scout, the scope, and the event
- * version the credit moved with.
- *
- * The participant projection carries no finalization identity, so the version is
- * what tells a reopened event's suspended row from the version that replaced it —
- * they are two answers about one event, and a report that folds them loses the
- * reopen. A re-read of the same version is the same answer and folds.
- */
 export function scoutCreditKey(credit: ScoutCreditFact): string {
   return `credit:${scopeKey(credit.campaignId, credit.unitCampaignId)}:${credit.showAndSellId}:${credit.profileId}:${String(credit.eventVersion)}`;
 }
 
-/**
- * The identity of one pending picture.
- *
- * One event in one scope owes this Scout one pending share, so the event and the
- * scope are the whole identity: `computedAt` names the call that computed it, and
- * the version names which picture of the event it was, neither of which is a second
- * obligation. Two calls that read the event at the same version are one picture;
- * two different versions are one dataset that crossed a write, which
- * `assertOnePendingVersion` refuses rather than adding together.
- */
 export function scoutPendingKey(pending: ScoutPendingFact): string {
   return `pending:${scopeKey(pending.campaignId, pending.unitCampaignId)}:${pending.showAndSellId}:${pending.profileId}`;
 }
@@ -354,27 +253,16 @@ function hasStableIdentity(line: ScoutOrderLineFact): boolean {
   return line.lineItemId !== null && line.lineItemId !== undefined && line.lineItemId !== '';
 }
 
-/** True for a scope key the caller left unnamed. */
 function unnamed(value?: string | null): boolean {
   return value === null || value === undefined;
 }
 
-/**
- * True while a grant stands: a revocation at or before the report instant ended it.
- *
- * The two instants are compared as instants, never as strings. An AWSDateTime may
- * arrive with a non-`Z` offset or a different fractional-second precision, and a
- * string compare then puts a revocation after an instant that came later — which
- * would let a revoked grant keep authorizing reads. An instant neither side can
- * read is refused, because "still in force" is not the safe default for access.
- */
 function inForce(grant: ScoutScopeGrant, asOf: number): boolean {
   if (grant.revokedAt === null || grant.revokedAt === undefined) return true;
   const revokedAt = instantOf(grant.revokedAt, `A revocation at ${String(grant.revokedAt)}`);
   return revokedAt > asOf;
 }
 
-/** One report instant as milliseconds, or a refusal naming it. */
 function instantOf(value: string, label: string): number {
   const parsed = Date.parse(value);
   if (Number.isNaN(parsed))
@@ -399,7 +287,6 @@ function liveGrants(grants: readonly ScoutScopeGrant[], asOf: number): ScoutScop
   return grants.filter((grant) => inForce(grant, asOf));
 }
 
-/** True when a grant answers the origin a row names: a profile grant answers every Unit Campaign. */
 function grantAnswers(grant: ScoutScopeGrant, unitCampaignId?: string | null): boolean {
   if (unnamed(grant.unitCampaignId)) return true;
   return grant.unitCampaignId === unitCampaignId;
@@ -502,7 +389,6 @@ function keyLines(lines: readonly ScoutOrderLineFact[]): { row: ScoutOrderLineFa
   });
 }
 
-/** The scope one row's money belongs to: the event, the Scout, and the origin. */
 function eventKeyOf(row: {
   campaignId: string;
   unitCampaignId?: string | null;
@@ -512,13 +398,6 @@ function eventKeyOf(row: {
   return `${scopeKey(row.campaignId, row.unitCampaignId)}:${row.showAndSellId}:${row.profileId}`;
 }
 
-/**
- * Refuse a dataset that holds two versions of one pending share.
- *
- * The pending read computes one current share per event and scope from the current
- * preview. Two versions of it in one input are alternative pictures taken across a
- * write, and adding them would owe the Scout the same share twice.
- */
 function assertOnePendingVersion(pending: readonly ScoutPendingFact[]): void {
   const versions = new Map<string, number>();
   for (const row of pending) {
@@ -533,13 +412,6 @@ function assertOnePendingVersion(pending: readonly ScoutPendingFact[]): void {
   }
 }
 
-/**
- * The highest version an approval stands at, per event and Scout in its own scope.
- *
- * One number per event, not a yes/no: a pending row is a picture of one event
- * version, so the question is which side of the approval that picture sits on, and
- * an event key alone cannot say.
- */
 function approvedVersions(credits: readonly ScoutCreditFact[]): Map<string, number> {
   const approvedAt = new Map<string, number>();
   for (const credit of credits) {
@@ -550,16 +422,6 @@ function approvedVersions(credits: readonly ScoutCreditFact[]): Map<string, numb
   return approvedAt;
 }
 
-/**
- * Drop the pending pictures an approval already retired.
- *
- * An approval at version V retired the picture of the event as it stood at V. A
- * pending row at a version **above** V is a picture of a later state — the share a
- * reopened event owes again — and stands, however stale the credit read beside it
- * is. A pending row at V or below is the half of a read that crossed the approval,
- * and counting it would owe the Scout a share the event already paid as credit.
- * Filtering on the event key alone mis-decides both cases in opposite directions.
- */
 function retireStalePending(
   credits: readonly ScoutCreditFact[],
   pending: readonly { row: ScoutPendingFact; key: string }[],
@@ -569,7 +431,6 @@ function retireStalePending(
   return { live, retired: pending.length - live.length };
 }
 
-/** Does this pending picture sit above the approval that could have retired it? */
 function stillPending(approvedVersion: number | undefined, pendingVersion: number): boolean {
   return approvedVersion === undefined || pendingVersion > approvedVersion;
 }
@@ -588,14 +449,6 @@ function groupLabel(group: GroupKey): string {
   return `${group.profileId}@${scopeKey(group.campaignId, group.unitCampaignId)}`;
 }
 
-/**
- * The roster rows that speak for this group.
- *
- * An unattributed group names no Unit Campaign, and rows are kept in that group
- * precisely so no Unit is guessed for them. Matching on Scout and Campaign alone
- * would borrow a name, a state, and a membership from whichever Unit happened to
- * join last, so an unattributed group gets no roster row and prints `UNKNOWN`.
- */
 function rosterFor(roster: readonly RosterFact[], group: GroupKey): RosterFact[] {
   if (group.unitCampaignId === null) return [];
   return roster.filter(
@@ -759,14 +612,6 @@ function centsColumns(
   return keys.map((key) => centsTotal(rows, key, columnLabel(columns, key)));
 }
 
-/**
- * Unit Campaign order, with the group that has no captured origin reading last.
- *
- * A sentinel sorts it there without a comparison arm that no group pair can reach:
- * two groups in one Scout Campaign always differ in their origin, so a
- * null-and-null comparison never happens, and a comparator with an arm for it is a
- * branch no input can prove.
- */
 function compareUnits(a: ReportCellValue, b: ReportCellValue): number {
   return compareText(a ?? UNATTRIBUTED_LAST, b ?? UNATTRIBUTED_LAST);
 }
@@ -786,13 +631,6 @@ function assertPrivate(key: string, table: string): void {
   );
 }
 
-/**
- * Refuse a table that carries a field the participant projections never return.
- *
- * Exported because the rule belongs to any table a Scout screen prints, not only
- * to the ones this assembler builds: a later writer or a page that adds a column
- * is expected to pass the result through here before it renders.
- */
 export function assertParticipantPrivacy(tables: readonly [string, ReportTable][]): void {
   for (const [name, table] of tables) {
     for (const column of table.columns) assertPrivate(column.key, name);
@@ -802,7 +640,6 @@ export function assertParticipantPrivacy(tables: readonly [string, ReportTable][
   }
 }
 
-/** Refuse a header that names a field the participant projections never answer. */
 function assertHeaderPrivacy(header: ReportHeader): void {
   for (const key of Object.keys(header)) assertPrivate(key, 'header');
 }
@@ -811,7 +648,6 @@ function oneCampaignScope(scopes: readonly ScoutScopeRequest[]): string | undefi
   return scopes.every((asked) => asked.campaignId === scopes[0]?.campaignId) ? scopes[0]?.campaignId : undefined;
 }
 
-/** A Unit Campaign is named only when every asked scope names that same one. */
 function oneUnitScope(scopes: readonly ScoutScopeRequest[]): string | undefined {
   if (scopes.some((asked) => unnamed(asked.unitCampaignId))) return undefined;
   return scopes.every((asked) => asked.unitCampaignId === scopes[0]?.unitCampaignId)
@@ -819,15 +655,6 @@ function oneUnitScope(scopes: readonly ScoutScopeRequest[]): string | undefined 
     : undefined;
 }
 
-/**
- * The scope a Scout report answers for, taken from what was **asked**.
- *
- * The results never decide this. A report asked for one scope says that scope even
- * when the scope holds no rows, and one asked under all scopes says the Scout and
- * nothing narrower, because "every scope these grants answer" is the widest thing a
- * Scout report can honestly name — a run that happened to return one group is not a
- * report about one scope.
- */
 function reportScope(input: ScoutReportInput, scopes: readonly ScoutScopeRequest[] | null): ReportHeader['scope'] {
   if (scopes === null) return { profileId: input.profileId };
   const scope: ReportHeader['scope'] = { profileId: input.profileId };
@@ -857,15 +684,6 @@ function authorizeAll(
     assertAuthorized(balance, input, grants, scopes, 'Custody balance', balance.productId);
 }
 
-/**
- * Assemble the Scout report.
- *
- * Every row is authorized before it is counted: its Scout, the scope it was asked
- * under, and the grant that answers that scope. The report then prints one row per
- * (Scout, Scout Campaign, Unit Campaign), which is the shape that keeps two Scout
- * Campaigns two answers and two Unit Campaigns two answers without asking the
- * reader to work it out.
- */
 export function assembleScoutReport(
   input: ScoutReportInput,
   header: Omit<ReportHeader, 'report' | 'scope' | 'finalizationId'>,
@@ -993,8 +811,6 @@ export function assembleScoutReport(
       duplicatePendingRows: pending.duplicates,
       unidentifiedOrderLines: keyed.unidentified,
       retiredPendingRows: retained.retired,
-      // Counted from the rows the report printed, like every other note: a
-      // duplicate read of an unattributed line is one line on the page.
       unattributedOrderLines: keyed.unique.filter((entry) => unnamed(entry.row.unitCampaignId)).length,
     },
   };

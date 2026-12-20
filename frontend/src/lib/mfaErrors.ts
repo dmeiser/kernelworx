@@ -1,11 +1,3 @@
-/**
- * Utilities for matching MFA required API errors
- *
- * The backend emits ErrorCode.MFA_REQUIRED (#451) in the GraphQL error
- * extensions; matching the exact 'MFA required' message string is kept
- * only as a fallback for errors that lack the code.
- */
-
 export const MFA_REQUIRED_MESSAGE = 'MFA required';
 export const MFA_REQUIRED_ERROR_CODE = 'MFA_REQUIRED';
 
@@ -76,11 +68,6 @@ const checkErrorObject = (err: ErrorLike): boolean => {
   return hasNetworkMfaError(err.networkError) || hasDetailMfa(err.detail);
 };
 
-/**
- * Checks if an error object or message matches the MFA required error,
- * keyed on the stable MFA_REQUIRED error code with the exact
- * 'MFA required' message as a fallback.
- */
 export function isMfaRequiredError(error: unknown): boolean {
   if (!error) return false;
   if (isExactMfaMessage(error)) return true;

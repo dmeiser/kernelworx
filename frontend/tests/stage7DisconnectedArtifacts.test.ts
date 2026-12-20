@@ -1,18 +1,3 @@
-/**
- * Stage 7 §7.5.4 — the artifact paths with the application's network taken away.
- *
- * §7.5.4 names five situations and one condition: no-sales print data, offline QR
- * rendering, a non-admin participant's ICS, arbitrary durations, and DST transitions,
- * all "after disconnecting application network access". The condition is what makes
- * this suite different from the unit tests of each writer: here the network is cut
- * first, every request is counted, and each claim is made against bytes that came
- * back through the browser's own download path. A writer that quietly reached for
- * the network would leave a request count behind it.
- *
- * The cut is installed rather than simulated by omission: `fetch` is replaced with a
- * counting stub that throws, and `navigator.onLine` is set false, which is the flag
- * the QR path reads before it decides to fetch anything at all.
- */
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { assembleInventoryReport, type InventoryReportInput } from '../src/lib/inventoryReport';
@@ -48,7 +33,6 @@ function namedMethod(displayName: string): PrintPaymentMethod {
   return { paymentMethodId: `PM#${displayName}`, displayName, qr: null };
 }
 
-/** A read that answers a live pre-signed link, or answers the way a refusal does. */
 function liveRead(outcome: 'live' | 'expired' | 'refused' | 'transport' = 'live'): QrDownloadReader {
   return async (): Promise<QrDownloadAnswer | null> => {
     if (outcome === 'refused') return null;
@@ -57,10 +41,6 @@ function liveRead(outcome: 'live' | 'expired' | 'refused' | 'transport' = 'live'
     return { downloadUrl: 'https://example.invalid/qr.png', expiresAt: '2026-12-16T04:10:00.000Z' };
   };
 }
-
-// ---------------------------------------------------------------------------
-// The dataset, the download seam, and the network cut.
-// ---------------------------------------------------------------------------
 
 const inventoryInput: InventoryReportInput = {
   unitCampaignId: FIXTURE_SCOPE.unitCampaignId,
@@ -113,7 +93,6 @@ function setOnline(value: boolean): void {
   Object.defineProperty(globalThis.navigator, 'onLine', { value, configurable: true });
 }
 
-/** Take the network away: every request is counted, and none of them succeeds. */
 function disconnect(): Cut {
   const cut: Cut = { calls: 0 };
   const stub = (async () => {
@@ -134,19 +113,16 @@ function readBlob(blob: Blob): Promise<string> {
   });
 }
 
-/** The UTC instant form the writer puts in DTSTART and DTEND. */
 function icsToInstant(stamp: string): number {
   const parts = /^(\d{4})(\d{2})(\d{2})T(\d{2})(\d{2})(\d{2})Z$/.exec(stamp);
   if (parts === null) throw new Error(`not a UTC ICS instant: ${stamp}`);
   return Date.UTC(Number(parts[1]), Number(parts[2]) - 1, Number(parts[3]), Number(parts[4]), Number(parts[5]), Number(parts[6]));
 }
 
-/** How long a written VEVENT really runs, read out of the file. */
 function elapsedMinutes(event: { properties: Record<string, string> }): number {
   return (icsToInstant(event.properties.DTEND) - icsToInstant(event.properties.DTSTART)) / 60000;
 }
 
-/** The bytes a data URL carries, which is what a printed QR has to be made of. */
 function bytesOfDataUrl(dataUrl: string): Uint8Array {
   const payload = dataUrl.split(',')[1] ?? '';
   const decoded = atob(payload);
@@ -155,12 +131,9 @@ function bytesOfDataUrl(dataUrl: string): Uint8Array {
   return bytes;
 }
 
-/** The fixture image's own bytes, which the printed sheet has to reproduce exactly. */
 function fixtureQrBytes(): Uint8Array {
   return bytesOfDataUrl(QR_IMAGE_DATA_URL);
 }
-
-// ---------------------------------------------------------------------------
 
 describe('the artifacts leave the browser with no network to ask (§7.5.4)', () => {
   it('the cut is real: a request throws and is counted', async () => {
@@ -233,7 +206,7 @@ describe('an event that has sold nothing still prints (§7.5.4)', () => {
       .flatMap(() => [...document.querySelectorAll('tbody tr th')].map((cell) => String(cell.textContent)));
     for (const product of CATALOG) expect(prices).toContain(product.productName);
     const fillCells = document.querySelectorAll('tbody td.fill');
-    expect(fillCells).toHaveLength(12 * 8); // twelve blank sale lines, eight writable cells each
+    expect(fillCells).toHaveLength(12 * 8);
     expect([...fillCells].some((cell) => String(cell.textContent) !== '')).toBe(false);
     expect(document.querySelectorAll('tbody td.blank').length).toBe((CATALOG.length + 1) * 2);
     expect(cut.calls).toBe(0);
@@ -264,7 +237,7 @@ describe('an event that has sold nothing still prints (§7.5.4)', () => {
     expect([...document.querySelectorAll('p.note')].some((note) => String(note.textContent).includes('nothing to sell on paper'))).toBe(true);
     expect(document.querySelector('h2')?.parentElement).not.toBeNull();
     expect([...document.querySelectorAll('h2, h3')].map((node) => String(node.textContent))).toContain('Payment');
-    expect(document.querySelectorAll('.rules')).toHaveLength(5); // three under Other, two in the entry footer
+    expect(document.querySelectorAll('.rules')).toHaveLength(5);
     expect(cut.calls).toBe(0);
   });
 });

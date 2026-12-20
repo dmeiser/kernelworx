@@ -1,7 +1,3 @@
-/**
- * CreateSharedCampaignDialog - Dialog for creating a new shared campaign
- */
-
 import React, { useEffect, useMemo, useState } from 'react';
 import { useMutation, useQuery } from '@apollo/client/react';
 import {
@@ -193,7 +189,6 @@ const CampaignFormFields: React.FC<CampaignFormFieldsProps> = ({
   myCatalogs,
 }) => (
   <>
-    {/* Catalog Selection */}
     <CatalogSelect
       value={formState.catalogId}
       onChange={formSetters.setCatalogId}
@@ -203,7 +198,6 @@ const CampaignFormFields: React.FC<CampaignFormFieldsProps> = ({
       required
     />
 
-    {/* Catalog Access Warning - only show if catalog is selected */}
     {formState.catalogId && (
       <Alert severity="warning">
         <AlertTitle>⚠️ Participants Will Access This Catalog</AlertTitle>
@@ -211,7 +205,6 @@ const CampaignFormFields: React.FC<CampaignFormFieldsProps> = ({
       </Alert>
     )}
 
-    {/* Campaign Information */}
     <Stack direction={{ xs: 'column', sm: 'row' }} spacing={2}>
       <TextField
         label="Campaign Name"
@@ -232,7 +225,6 @@ const CampaignFormFields: React.FC<CampaignFormFieldsProps> = ({
       />
     </Stack>
 
-    {/* Optional Dates */}
     <Stack direction={{ xs: 'column', sm: 'row' }} spacing={2}>
       <TextField
         label="Start Date (Optional)"
@@ -252,7 +244,6 @@ const CampaignFormFields: React.FC<CampaignFormFieldsProps> = ({
       />
     </Stack>
 
-    {/* Unit Information */}
     <Typography variant="subtitle2" color="text.secondary">
       Unit Information (Required)
     </Typography>
@@ -301,7 +292,6 @@ const CampaignFormFields: React.FC<CampaignFormFieldsProps> = ({
       </Stack>
     </Stack>
 
-    {/* Creator Message */}
     <TextField
       label="Message to Scouts (Optional)"
       value={formState.creatorMessage}
@@ -315,7 +305,6 @@ const CampaignFormFields: React.FC<CampaignFormFieldsProps> = ({
       error={formState.creatorMessage.length > MAX_CREATOR_MESSAGE_LENGTH}
     />
 
-    {/* Description (for internal use) */}
     <TextField
       label="Description (For Your Reference)"
       value={formState.description}

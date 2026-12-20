@@ -1,11 +1,3 @@
-"""Stage 6 catalog teardown removes the lane's Unit Campaign before deleteCatalog.
-
-``deleteCatalog`` refuses while ``catalogId-index`` answers a Unit Campaign.
-The journey and the limits/preflight security lanes therefore sweep their own
-Unit Campaign metadata row first, then retry only the eventual-consistency
-refusal until the GSI reflects the removal.
-"""
-
 from __future__ import annotations
 
 import inspect
@@ -26,15 +18,15 @@ def test_delete_catalog_after_sweep_retries_only_the_in_use_window(monkeypatch: 
         nonlocal calls
         calls += 1
         if calls < 3:
-            # The code rides in exc.codes, not in str(exc) (AppSync puts it in errorType).
-            raise api.GraphQLError("Cannot delete catalog: 1 Unit Campaign(s) are referencing it.", ["CatalogInUse"], {})
+            raise api.GraphQLError(
+                "Cannot delete catalog: 1 Unit Campaign(s) are referencing it.", ["CatalogInUse"], {}
+            )
         return {"deleteCatalog": True}
 
     monkeypatch.setattr(sec.api, "gql", flaky_gql)
     assert sec._delete_catalog_after_sweep("token", "CATALOG#c1") == "deleted"
     assert calls == 3
 
-    # A codeless legacy/shared-campaign refusal carries the same message text but is never retried.
     legacy_refusal_calls = 0
 
     def legacy_refusal(_token: str, _doc: str, _vars: dict[str, Any]) -> dict[str, Any]:

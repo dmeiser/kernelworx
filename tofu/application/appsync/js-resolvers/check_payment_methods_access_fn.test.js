@@ -47,7 +47,6 @@ describe('check_payment_methods_access_fn request', () => {
 
         const result = request(ctx);
 
-        // Must not be OWNER; must query shares table
         assert.strictEqual(result.operation, 'GetItem');
         assert.strictEqual(result.consistentRead, true);
         assert.deepStrictEqual(result.key, {

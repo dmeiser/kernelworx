@@ -1,12 +1,3 @@
-/**
- * Tests for the seller's "mark payment confirmed" action on the Orders page.
- *
- * The transition is permanent, so it must never fire off a bare click: the
- * confirm dialog is the gate, the mutation carries only `status: CONFIRMED`,
- * and the row's chip flips from the refetched server state. Only the public
- * order path writes a status, so authenticated rows (no status) and already
- * CONFIRMED rows get no affordance at all.
- */
 
 import { describe, it, expect } from 'vitest';
 import { render, screen, waitFor } from '@testing-library/react';
@@ -42,8 +33,6 @@ const order = (overrides: Record<string, unknown>) => ({
   ...overrides,
 });
 
-// Drives the list result so the chip flip is observed through a real refetch
-// rather than a hand-edited cache, and counts the lifecycle mutation.
 function makeHarness(
   options: { isOwner?: boolean; permissions?: string[] | null; mutationError?: string; initiallyConfirmed?: boolean } = {},
 ) {
@@ -126,7 +115,6 @@ describe('OrdersPage payment confirmation', () => {
     const buttons = await screen.findAllByTestId('confirm-payment-button');
     expect(buttons).toHaveLength(1);
     expect(buttons[0].getAttribute('aria-label')).toBe('Confirm payment for Public Buyer');
-    // The authenticated row (no status) carries no lifecycle affordance.
     const authRow = screen.getByText('Signed In Buyer').closest('tr');
     expect(authRow?.querySelector('[data-testid="confirm-payment-button"]')).toBeNull();
     ui.unmount();
@@ -135,8 +123,6 @@ describe('OrdersPage payment confirmation', () => {
   it('hides the confirm action once the order is CONFIRMED (no path back)', async () => {
     const { ui, state } = makeHarness({ initiallyConfirmed: true });
     await screen.findByText('Public Buyer');
-    // The permission gate is a second, independent await: wait for the profile
-    // read to land before asserting an affordance is absent.
     await waitFor(() => expect(state.profileCalls).toBeGreaterThan(0));
     expect(screen.queryByTestId('confirm-payment-button')).toBeNull();
     expect(screen.getByTestId('order-status-chip')).toHaveTextContent('Payment confirmed');
@@ -147,7 +133,6 @@ describe('OrdersPage payment confirmation', () => {
     const { ui, state } = makeHarness();
     await userEvent.click(await screen.findByTestId('confirm-payment-button'));
 
-    // The permanent action is gated by the house confirm dialog, not window.confirm.
     const dialog = await screen.findByRole('dialog');
     expect(dialog).toHaveTextContent('Confirm payment?');
     expect(state.confirmCalls).toBe(0);
@@ -155,7 +140,6 @@ describe('OrdersPage payment confirmation', () => {
     await userEvent.click(screen.getByRole('button', { name: 'Confirm payment' }));
     await waitFor(() => expect(state.confirmCalls).toBe(1));
 
-    // The chip flips from the refetched row, and the dialog closes.
     await waitFor(() => expect(screen.getByTestId('order-status-chip')).toHaveTextContent('Payment confirmed'));
     expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
     ui.unmount();
@@ -180,7 +164,6 @@ describe('OrdersPage payment confirmation', () => {
 
     expect(await screen.findByText(/no path back from CONFIRMED/)).toBeInTheDocument();
     expect(state.confirmCalls).toBe(1);
-    // The failed write must not pretend the order advanced.
     await waitFor(() => expect(screen.getByTestId('order-status-chip')).toHaveTextContent('New'));
     ui.unmount();
   });

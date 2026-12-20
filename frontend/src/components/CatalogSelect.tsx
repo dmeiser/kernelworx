@@ -1,8 +1,3 @@
-/**
- * CatalogSelect - Shared catalog selection component with grouped options
- * Used by campaign creation forms to display public and user catalogs
- */
-
 import React, { useMemo, useId } from 'react';
 import { FormControl, InputLabel, Select, MenuItem, CircularProgress } from '@mui/material';
 import type { GqlCatalog } from '../types';
@@ -20,9 +15,6 @@ interface CatalogSelectProps {
   maxMenuHeight?: number;
 }
 
-/**
- * Builds menu items for the catalog select dropdown
- */
 function buildCatalogMenuItems(
   loading: boolean,
   hasNoCatalogs: boolean,
@@ -99,11 +91,9 @@ export const CatalogSelect: React.FC<CatalogSelectProps> = ({
   const selectId = useId();
   const labelId = `${selectId}-label`;
   const hasNoCatalogs = !loading && myCatalogs.length === 0 && publicCatalogs.length === 0;
-  // CRITICAL: Don't disable during loading - MUI Select has issues with toggling disabled state during interaction
   const selectDisabled = disabled && !loading;
   const labelText = required ? `${label} *` : label;
 
-  // Memoize the menu items to prevent re-renders from causing selection issues
   const menuItems = useMemo(
     () => buildCatalogMenuItems(loading, hasNoCatalogs, myCatalogs, publicCatalogs),
     [loading, hasNoCatalogs, myCatalogs, publicCatalogs],

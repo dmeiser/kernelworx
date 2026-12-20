@@ -1,44 +1,3 @@
-"""Wave 6.4 (§5.4.5) — independent finalization fixtures for the money-out scenarios.
-
-Seven scenarios, each on its own lane: the states the finalization screens and the credit
-projections are accepted against are hard to reach by hand (an approved version, a reopen,
-a re-finalization with a changed sale, a reduction applied by an earlier event), so each
-one is built once, here, and the numbers are stated once too.
-
-| scenario | what it fixes |
-| --- | --- |
-| ``rounding_garage`` | a pool that does not divide: ``$100`` across three confirmed Scouts leaves one cent, so approval is blocked until the Kernel assigns it (SPLIT-10) |
-| ``unchanged_re_finalization`` | approving the same facts twice moves nothing: no stock adjustment, no sale effect (FIN-06) |
-| ``added_and_voided_sales`` | a sale added and a sale voided between versions apply only their delta against the previous approved baseline |
-| ``new_product_zero_baseline`` | a product that appears for the first time in a re-finalization has a zero baseline, not a missing one |
-| ``reopened_mixed_we_owe`` | We Owe fulfilled across a reopen: fulfilled history is kept, corrected remaining applied, reservation released only for the excess |
-| ``return_variance`` | what came back differs from what should have, with the stock-only reason that explains it (FIN-04) |
-| ``morning_afternoon_reductions`` | the four-box Morning/Afternoon oracle: finalizing Morning reduces Afternoon's allocation 3→2 by earlier-event priority |
-
-**What goes through the product and what is arranged (FIX-AC-04).** Events, stock
-receipts, assignments, sales, work confirmations, rounding drafts, approvals and reopens
-all run through ``dispatch_unit_event`` — the deployed resolvers are what these fixtures
-evidence. Slots and signups are written from the production builders, because the slot and
-signup mutations accept ``SCHEDULED`` only and every scenario finalizes a past event; that
-is the same exception ``show_sell_stage4_fixtures`` documents. No finalization, snapshot,
-credit, total or movement row is hand-built.
-
-**Ledger audit reads.** :func:`ledger`, :func:`adjustments`, :func:`balance_row` and
-:func:`reconcile_ledger` are how a validation test audits a finished lane: the whole
-movement history as a table, the re-finalization rows alone, one product's balance row with
-its version, and the sum of every delta back against the balances. The version counter is
-part of the evidence — a scenario that moves two quantities in one balance write leaves one
-version increment behind, and a scenario that moves none leaves the row untouched.
-
-**Lane cleanup.** :func:`clean_finalization_lane` deletes this lane's Unit, Unit Campaigns
-(both of them, the canary included), their join-code pointers, catalog, event partitions and
-inventory rows, addressed by the lane's own ids. The canary is a second Unit Campaign on the
-same Unit that no scenario writes to, so it collects rows a scenario never touches — a
-balance, a marker — and is the sweep's own hardest case: it must go entirely, or the run
-leaves an inventory partition with no campaign behind it. What must survive is a lane this
-lane did not write, asserted row-for-row by ``test_two_attempts_of_one_scenario_do_not_share_a_pointer``.
-"""
-
 from __future__ import annotations
 
 import hashlib
@@ -82,7 +41,6 @@ from tests.unit.show_sell_fixtures import (
 
 _KEY_LIMIT = 128
 
-#: The lane's actors, mapped onto the personas this repository already seeds.
 ADMIN = "Avery"
 SCOUT_A = "Devon"
 SCOUT_B = "Blake"
@@ -95,21 +53,9 @@ def _new_run_id() -> str:
 
 @dataclass(frozen=True)
 class FinalizationLane:
-    """One scenario attempt's identity, and every id derived from it.
-
-    The Unit, both Unit Campaigns, the catalog, the products, the events and every
-    idempotency key carry ``data_id``, so two lanes — and two attempts of one scenario —
-    never replay each other's writes or delete each other's rows.
-    """
-
     data_id: str
     t0: datetime
     run_id: str = ""
-    #: The catalog prices belong to the lane because the dollars are what an acceptance
-    #: oracle names: a scenario that has to land on exactly ``$60`` or exactly ``$400``
-    #: can only buy those at a price that divides into them. The default is the price
-    #: every Wave 6.4 scenario was gated at, so a scenario that does not override it
-    #: keeps the numbers it states.
     prices: Tuple[Decimal, Decimal] = (Decimal("25.00"), Decimal("25.00"))
 
     @classmethod
@@ -120,8 +66,6 @@ class FinalizationLane:
             t0=datetime.now(timezone.utc).replace(microsecond=0),
             run_id=run,
         )
-
-    # --- ids ------------------------------------------------------------------
 
     @property
     def pack(self) -> str:
@@ -149,12 +93,10 @@ class FinalizationLane:
 
     @property
     def lane_campaign(self) -> str:
-        """The Unit Campaign every scenario writes to."""
         return f"uc-{self.data_id}-finalizing"
 
     @property
     def canary_campaign(self) -> str:
-        """Same Unit, never written to: the cleanup's proof of scope."""
         return f"uc-{self.data_id}-canary"
 
     @property
@@ -173,8 +115,6 @@ class FinalizationLane:
     def slot_id(self, label: str) -> str:
         return f"slot-{self.data_id}-{label}"
 
-    # --- time and keys --------------------------------------------------------
-
     def moment(self, step: int) -> str:
         return (self.t0 + timedelta(minutes=step)).isoformat()
 
@@ -182,23 +122,10 @@ class FinalizationLane:
         return f"{self.data_id}-{label}"[:_KEY_LIMIT]
 
 
-#: The reproducible lane the fixture tests assert against.
 DEFAULT_LANE = FinalizationLane(data_id="fin6lane", t0=datetime(2026, 11, 7, 8, 0, tzinfo=timezone.utc))
 
 
-# --- Seed material --------------------------------------------------------------
-
-
 def _join_code(campaign_id: str, lane: FinalizationLane) -> str:
-    """The exactly-16-character code each of this lane's campaigns carries (§6.2, §6.6).
-
-    Derived from the whole scope, not from its ends. A code built from suffixes repeats:
-    the campaign tail is the same word on every attempt ("finalizing"), and a scenario
-    longer than eight characters makes the lane tail constant too, so a second attempt at
-    the same scenario claims the first attempt's ``JOIN_CODE#`` pointer and the seed fails
-    as a collision rather than as a fresh run. One digest over the campaign id — which
-    already carries the run's own ``data_id`` — gives every attempt its own pointer.
-    """
     return hashlib.sha256(f"join-code|{campaign_id}".encode()).hexdigest()[:16]
 
 
@@ -209,7 +136,6 @@ def seed_finalization_lane(
     *,
     lane: FinalizationLane = DEFAULT_LANE,
 ) -> Dict[str, List[Dict[str, Any]]]:
-    """Write this lane's Unit, its two Unit Campaigns, three Scout memberships, and catalog."""
     written: Dict[str, List[Dict[str, Any]]] = {"units": [], "unit_campaigns": [], "catalogs": []}
     metadata = unit_item(
         lane.pack,
@@ -276,9 +202,6 @@ def seed_finalization_lane(
     return written
 
 
-# --- Resolver turns -------------------------------------------------------------
-
-
 def _call(
     field: str,
     caller: Optional[str],
@@ -317,11 +240,6 @@ def create_past_event(
     start_step: int = -120,
     end_step: int = -60,
 ) -> str:
-    """Create one already-ended event through ``createShowAndSell``.
-
-    The interval is in the past on purpose: finalization runs on an ``ENDED`` event, and
-    ``derive_event_status`` derives that from the clock, so no scenario has to wait for one.
-    """
     mutation = {
         "unitCampaignId": lane.lane_campaign,
         "locationName": lane.location(label),
@@ -342,7 +260,6 @@ def receive_stock(
     product_b: int = 0,
     caller: str = ADMIN,
 ) -> None:
-    """Receipt the lane's products into the lane's Unit Campaign."""
     for label, product_id, quantity in (("a", lane.product_a, product_a), ("b", lane.product_b, product_b)):
         if quantity <= 0:
             continue
@@ -368,7 +285,6 @@ def assign(
     caller: str = ADMIN,
     label: str = "assign",
 ) -> Dict[str, Any]:
-    """``assignShowAndSellInventory`` with absolute per-product targets."""
     mutation = {
         "showAndSellId": event_id,
         "items": [{"productId": product_id, "quantity": quantity} for product_id, quantity in targets.items()],
@@ -389,12 +305,6 @@ def arrange_confirmed_work(
     start_step: int = -120,
     end_step: int = -60,
 ) -> Dict[str, Any]:
-    """One past slot plus confirmed work for each Scout in ``minutes``.
-
-    The slot and signup rows come from the production builders (their mutations are
-    ``SCHEDULED``-only); the confirmation — the fact finalization splits on — goes through
-    ``confirmShowAndSellWork``.
-    """
     table = show_and_sells_table or tables.show_and_sells
     event_row = ssm.load_show_and_sell_or_not_found(event_id)
     slot_id = lane.slot_id(label)
@@ -443,7 +353,6 @@ def sell(
     buyer: Optional[str] = None,
     sale_at_step: int = -70,
 ) -> Dict[str, Any]:
-    """One ``createShowAndSellSale`` turn; a line is ``(productId, immediateQty, weOweQty)``."""
     payload: Dict[str, Any] = {
         "showAndSellId": event_id,
         "saleAt": lane.moment(sale_at_step),
@@ -470,7 +379,6 @@ def void_sale(
     reason: str = "the buyer took the boxes back",
     expected_revision: Optional[int] = None,
 ) -> Dict[str, Any]:
-    """One ``voidShowAndSellSale`` turn, pinned to the event version and the sale revision."""
     revision = expected_revision
     if revision is None:
         row = sm.load_sale_or_not_found(event_id, sale_id)
@@ -487,12 +395,6 @@ def void_sale(
 
 
 def expected_cash(event_id: str) -> int:
-    """The cash the preview says the table should be holding for this event.
-
-    The scenarios state their own dollars where the number is the scenario's point, and
-    take the preview's figure everywhere else, so a scenario is never arguing with the
-    resolver's arithmetic — only with the state it changed on purpose.
-    """
     preview = _ok(_call("showAndSellFinalizationPreview", ADMIN, arguments={"showAndSellId": event_id}))
     return int(preview["cashPreview"]["calculatedExpectedCents"])
 
@@ -509,13 +411,6 @@ def _finalize_mutation(
     return_reasons: Optional[Dict[str, str]] = None,
     label: str = "approve",
 ) -> Dict[str, Any]:
-    """The ``finalizeShowAndSell`` mutation, built once for the accepted and the refused turn.
-
-    ``manual_adjustment`` is the Kernel's own correction to expected cash: cents, and the
-    reason that has to ride with them (§11.2, CASH-01..04). It is passed through exactly as
-    typed — a reason with no adjustment, or an adjustment with no reason, is the shape a
-    refusal is about, so the builder does not tidy it away.
-    """
     cash: Dict[str, Any] = {"actualCashCents": actual_cash_cents}
     if discrepancy_explanation is not None:
         cash["discrepancyExplanation"] = discrepancy_explanation
@@ -556,7 +451,6 @@ def approve(
     label: str = "approve",
     caller: str = ADMIN,
 ) -> Dict[str, Any]:
-    """One ``finalizeShowAndSell`` turn, asserted successful."""
     return _ok(
         _call(
             FINALIZE_SHOW_AND_SELL_FIELD,
@@ -589,11 +483,6 @@ def approve_attempt(
     label: str = "approve",
     caller: str = ADMIN,
 ) -> Any:
-    """One ``finalizeShowAndSell`` turn, answered exactly as it came back.
-
-    A cash record that cannot be reconciled has to refuse before a single row is written, so
-    the refusal is the result under test here and must not be asserted away.
-    """
     return _call(
         FINALIZE_SHOW_AND_SELL_FIELD,
         caller,
@@ -619,7 +508,6 @@ def reopen(
     reason: str = "a box came back after the approval",
     caller: str = ADMIN,
 ) -> Dict[str, Any]:
-    """One ``reopenShowAndSell`` turn."""
     mutation = {
         "showAndSellId": event_id,
         "reason": reason,
@@ -637,7 +525,6 @@ def draft_rounding(
     label: str = "rounding-draft",
     caller: str = ADMIN,
 ) -> Dict[str, Any]:
-    """One ``updateShowAndSellRoundingDraft`` turn with absolute per-Scout cents."""
     mutation = {
         "showAndSellId": event_id,
         "assignments": [
@@ -649,11 +536,7 @@ def draft_rounding(
     return _ok(_call(UPDATE_ROUNDING_DRAFT_FIELD, caller, mutation=mutation))
 
 
-# --- Scenario builders ----------------------------------------------------------
-
-
 def rounding_garage(lane: FinalizationLane = DEFAULT_LANE) -> Dict[str, Any]:
-    """``$100`` across three equal-share Scouts: blocked at one cent, then assigned."""
     event_id = create_past_event(lane, label="garage")
     receive_stock(lane, product_a=4)
     assign(event_id, {lane.product_a: 4}, lane=lane, label="garage-assign")
@@ -699,7 +582,6 @@ def rounding_garage(lane: FinalizationLane = DEFAULT_LANE) -> Dict[str, Any]:
 
 
 def unchanged_re_finalization(lane: FinalizationLane = DEFAULT_LANE) -> Dict[str, Any]:
-    """Approve, reopen, approve the identical facts: the second version changes nothing."""
     event_id = create_past_event(lane, label="unchanged")
     receive_stock(lane, product_a=4)
     assign(event_id, {lane.product_a: 4}, lane=lane, label="unchanged-assign")
@@ -734,7 +616,6 @@ def unchanged_re_finalization(lane: FinalizationLane = DEFAULT_LANE) -> Dict[str
 
 
 def added_and_voided_sales(lane: FinalizationLane = DEFAULT_LANE) -> Dict[str, Any]:
-    """A sale voided and a sale added between versions: only the delta moves stock."""
     event_id = create_past_event(lane, label="delta")
     receive_stock(lane, product_a=6)
     assign(event_id, {lane.product_a: 6}, lane=lane, label="delta-assign")
@@ -776,7 +657,6 @@ def added_and_voided_sales(lane: FinalizationLane = DEFAULT_LANE) -> Dict[str, A
 
 
 def new_product_zero_baseline(lane: FinalizationLane = DEFAULT_LANE) -> Dict[str, Any]:
-    """A product that only appears at the second approval starts from a zero baseline."""
     event_id = create_past_event(lane, label="new-product")
     receive_stock(lane, product_a=4, product_b=3)
     assign(event_id, {lane.product_a: 4}, lane=lane, label="new-product-assign-a")
@@ -821,7 +701,6 @@ def fulfill_we_owe(
     source: str = "EXTERNAL_COUNCIL",
     caller: str = ADMIN,
 ) -> Dict[str, Any]:
-    """``fulfillWeOwe`` from Kernel stock, pinned to the obligation's own version."""
     row = sm.load_we_owe_by_id_or_not_found(we_owe_id)
     mutation = {
         "weOweId": we_owe_id,
@@ -834,7 +713,6 @@ def fulfill_we_owe(
 
 
 def reopened_mixed_we_owe(lane: FinalizationLane = DEFAULT_LANE) -> Dict[str, Any]:
-    """A We Owe line that is partly fulfilled across a reopen, then re-approved."""
     event_id = create_past_event(lane, label="weowe", we_owe=True)
     receive_stock(lane, product_a=4)
     assign(event_id, {lane.product_a: 4}, lane=lane, label="weowe-assign")
@@ -886,7 +764,6 @@ def reopened_mixed_we_owe(lane: FinalizationLane = DEFAULT_LANE) -> Dict[str, An
 
 
 def return_variance(lane: FinalizationLane = DEFAULT_LANE) -> Dict[str, Any]:
-    """Fewer boxes came back than should have, with the stock-only reason that says why."""
     event_id = create_past_event(lane, label="variance")
     receive_stock(lane, product_a=4)
     assign(event_id, {lane.product_a: 4}, lane=lane, label="variance-assign")
@@ -916,12 +793,6 @@ def return_variance(lane: FinalizationLane = DEFAULT_LANE) -> Dict[str, Any]:
 
 
 def morning_afternoon_reductions(lane: FinalizationLane = DEFAULT_LANE) -> Dict[str, Any]:
-    """The four-box oracle: Morning's approval reduces Afternoon's allocation 3→2.
-
-    Four boxes physical, Morning assigned 3 and Afternoon assigned 3 (one over the stock
-    it can see), and Morning sells 2. Approving Morning releases what it no longer holds
-    and takes the shortfall from the later event by start-time order.
-    """
     morning = create_past_event(lane, label="morning", start_step=-300, end_step=-240)
     afternoon = create_past_event(lane, label="afternoon", start_step=-120, end_step=-60)
     receive_stock(lane, product_a=4)
@@ -949,16 +820,11 @@ def morning_afternoon_reductions(lane: FinalizationLane = DEFAULT_LANE) -> Dict[
     }
 
 
-# --- Inspection helpers ---------------------------------------------------------
-
-
 def snapshot_of(event_id: str, finalization: Dict[str, Any]) -> Dict[str, Any]:
-    """The same complete picture, addressed by the version row the scenario returned."""
     return version_snapshot(event_id, str(finalization[fm.FINALIZATION_ID_ATTRIBUTE]))
 
 
 def obligation_rows(event_id: str) -> List[Dict[str, Any]]:
-    """Every We Owe obligation row this event has, with the version that froze it."""
     rows: List[Dict[str, Any]] = []
     for row in _paged(
         tables.show_and_sells,
@@ -972,11 +838,6 @@ def obligation_rows(event_id: str) -> List[Dict[str, Any]]:
 
 
 def version_snapshot(event_id: str, finalization_id: str) -> Dict[str, Any]:
-    """A version's complete frozen picture: sales, work, returns and credit, as one count set.
-
-    "Complete" is the point: a snapshot set that dropped a row would still let a report
-    print, so these counts are what the history screens and the credit reads reconcile to.
-    """
     sales = fm.finalization_sale_snapshot_rows(event_id, finalization_id)
     work = fm.finalization_work_snapshot_rows(event_id, finalization_id)
     returns = fm.finalization_return_line_rows(event_id, finalization_id)
@@ -995,7 +856,6 @@ def version_snapshot(event_id: str, finalization_id: str) -> Dict[str, Any]:
 
 
 def allocation_of(event_id: str, product_id: str) -> Dict[str, int]:
-    """What one event currently holds allocated, sold and released for one product."""
     row = inv.load_event_allocation(event_id, product_id) if hasattr(inv, "load_event_allocation") else None
     if row is None:
         for candidate in _paged(
@@ -1023,7 +883,6 @@ def allocation_of(event_id: str, product_id: str) -> Dict[str, int]:
 
 
 def campaign_balances(unit_campaign_id: str) -> Dict[str, Dict[str, int]]:
-    """One campaign's on-hand balance per product — the stock the adjustments had to produce."""
     balances: Dict[str, int] = {}
     for row in _paged(
         tables.inventory,
@@ -1040,7 +899,6 @@ def campaign_balances(unit_campaign_id: str) -> Dict[str, Dict[str, int]]:
 
 
 def movement_counts(inventory_table: Any, unit_campaign_id: str) -> Dict[str, int]:
-    """This lane's movement rows per movement type — the audit trail, counted not described."""
     counts: Dict[str, int] = {}
     for row in inventory_table.scan()["Items"]:
         if row.get("entityType") != inv.MOVEMENT_ENTITY_TYPE:
@@ -1053,22 +911,14 @@ def movement_counts(inventory_table: Any, unit_campaign_id: str) -> Dict[str, in
 
 
 def product_suffix(product_id: Any) -> str:
-    """The catalog suffix of a product id, so an asserted ledger row reads like English."""
     return str(product_id).rsplit("#", 1)[-1]
 
 
 def movement_rows(inventory_table: Any, unit_campaign_id: str) -> List[Dict[str, Any]]:
-    """Every movement row one Unit Campaign holds, in ledger order."""
     return sorted(inv.list_inventory_movements(unit_campaign_id, consistent=True), key=lambda row: str(row["sk"]))
 
 
 def ledger(inventory_table: Any, unit_campaign_id: str) -> List[Tuple[str, str, int, int, int]]:
-    """The audit trail as a table: (movement type, product, physical, assigned, possession).
-
-    A test asserts against this instead of picking rows out one at a time, so an extra
-    movement — a delta applied twice, a row a scenario never asked for — shows up as an
-    unexpected entry rather than passing unnoticed beside the row it duplicated.
-    """
     return [
         (
             str(row[inv.MOVEMENT_TYPE_ATTRIBUTE]),
@@ -1082,14 +932,12 @@ def ledger(inventory_table: Any, unit_campaign_id: str) -> List[Tuple[str, str, 
 
 
 def adjustments(inventory_table: Any, unit_campaign_id: str) -> List[Tuple[str, int, int, int]]:
-    """The rows only a re-approval can write, and no others."""
     return [
         entry[1:] for entry in ledger(inventory_table, unit_campaign_id) if entry[0] == inv.EVENT_RE_FINALIZE_ADJUST
     ]
 
 
 def balance_row(inventory_table: Any, unit_campaign_id: str, product_id: str) -> Dict[str, int]:
-    """One product's balance row: the quantities a ledger of movements has to equal."""
     for row in inventory_table.scan()["Items"]:
         if row.get("entityType") != inv.BALANCE_ENTITY_TYPE:
             continue
@@ -1107,11 +955,6 @@ def balance_row(inventory_table: Any, unit_campaign_id: str, product_id: str) ->
 
 
 def reconcile_ledger(inventory_table: Any, unit_campaign_id: str) -> None:
-    """The ledger *is* the balance: summed movement deltas equal each product's row, exactly.
-
-    A finalization that applied its effect twice, or moved a quantity no row explains, or
-    wrote a movement no balance reflects fails here rather than in someone's report.
-    """
     sums: Dict[str, Dict[str, int]] = {}
     for _kind, product, physical, _assigned, possession in ledger(inventory_table, unit_campaign_id):
         totals = sums.setdefault(product, {"physical": 0, "possession": 0})
@@ -1134,12 +977,6 @@ def reconcile_ledger(inventory_table: Any, unit_campaign_id: str) -> None:
 
 
 def return_line_numbers(event_id: str, finalization: Mapping[str, Any]) -> Dict[str, Tuple[int, int, int, int, int]]:
-    """A version's return lines: product → (allocated, expected, actual, variance, net effect).
-
-    The five numbers are the whole expected/actual reconciliation (§5.16): expected comes
-    from the allocation and the sales, actual from the Kernel's count, variance from those
-    two, and the net stock effect is what the shelf moved.
-    """
     finalization_id = str(finalization[fm.FINALIZATION_ID_ATTRIBUTE])
     return {
         product_suffix(row[inv.PRODUCT_ID_ATTRIBUTE]): (
@@ -1154,12 +991,6 @@ def return_line_numbers(event_id: str, finalization: Mapping[str, Any]) -> Dict[
 
 
 def previous_id_chain(event_id: str) -> List[Dict[str, Any]]:
-    """This event's versions in order, each with the version it replaced.
-
-    The chain is what a history tab is: ``versionNumber`` ascending and
-    ``previousFinalizationId`` pointing at the row before it, with the first version's
-    link empty.
-    """
     rows = fm.finalization_rows(event_id)
     rows.sort(key=lambda row: int(row[fm.VERSION_NUMBER_ATTRIBUTE]))
     return [
@@ -1174,7 +1005,6 @@ def previous_id_chain(event_id: str) -> List[Dict[str, Any]]:
 
 
 def credit_states(event_id: str) -> Dict[str, str]:
-    """Every credit row this event's versions wrote, keyed ``finalizationId/profileId``."""
     states: Dict[str, str] = {}
     for version in fm.finalization_rows(event_id):
         finalization_id = str(version[fm.FINALIZATION_ID_ATTRIBUTE])
@@ -1184,15 +1014,10 @@ def credit_states(event_id: str) -> Dict[str, str]:
 
 
 def campaign_total(unit_campaign_id: str, campaign_id: str) -> Optional[Dict[str, Any]]:
-    """The scoped approved-credit total for one Scout Campaign in one Unit Campaign."""
     return fm.load_campaign_total(unit_campaign_id, campaign_id)
 
 
-# --- Lane cleanup ---------------------------------------------------------------
-
-
 def _paged(table: Any, **kwargs: Any) -> List[Dict[str, Any]]:
-    """Every page of a scan or query, so a sweep never stops at DynamoDB's 100-row page."""
     rows: List[Dict[str, Any]] = []
     token: Optional[str] = None
     while True:
@@ -1206,7 +1031,6 @@ def _paged(table: Any, **kwargs: Any) -> List[Dict[str, Any]]:
 
 
 def _delete_markers(table: Any, needles: Sequence[str]) -> int:
-    """Delete every ``IDEM#`` marker naming one of this lane's scopes."""
     deleted = 0
     for needle in needles:
         for row in _paged(
@@ -1228,18 +1052,6 @@ def clean_finalization_lane(
     *,
     lane: FinalizationLane = DEFAULT_LANE,
 ) -> Dict[str, int]:
-    """Remove one lane's rows in dependency order, addressed only by this lane's ids.
-
-    Order is the data model's: the event partitions first (events, slots, signups, sales,
-    obligations, finalizations, snapshots, credit rows — all of them live under one event
-    key), then this lane's ``IDEM#`` markers, then the campaign's inventory partition
-    (allocations, custody, movements, balance), then the Unit Campaign rows, the scoped
-    credit totals those rows project, and their join-code pointers, the Unit rows and the
-    catalog. Both Unit Campaigns this lane seeded are deleted, the canary included: it is
-    the lane's own row, so leaving its inventory behind would be a half-removed scope. What
-    must survive is anything this lane did not write — a second lane, seeded with its own
-    ids — and the tests assert exactly that.
-    """
     removed = {
         "eventRows": 0,
         "markers": 0,
@@ -1268,12 +1080,6 @@ def clean_finalization_lane(
         ):
             unit_campaigns_table.delete_item(Key={"pk": row["pk"], "sk": row["sk"]})
             removed["unitCampaigns"] += 1
-        # A finalized lane also holds its scoped credit projections under a composite key of
-        # their own — ``UNIT_CAMPAIGN#<unitCampaignId>#SCOUT_CAMPAIGN#<campaignId>``
-        # (``show_and_sell_finalization_models.total_key``) — so the campaign partition above
-        # never reaches them. An approval is what writes them, so a lane that finalized owes
-        # those rows to its own sweep too; the trailing ``#`` keeps the campaign's own row
-        # out of this second pass.
         for row in _paged(
             unit_campaigns_table,
             FilterExpression="begins_with(pk, :nested)",
@@ -1281,14 +1087,8 @@ def clean_finalization_lane(
         ):
             unit_campaigns_table.delete_item(Key={"pk": row["pk"], "sk": row["sk"]})
             removed["scopedTotals"] += 1
-        # The pointer is the campaign's own row under a different partition key, and it is
-        # written at ``POINTER``: a sweep that deletes some other key leaves the code
-        # claimed forever, so the next attempt at this scenario reads a live collision.
         unit_campaigns_table.delete_item(Key={"pk": f"JOIN_CODE#{_join_code(campaign_id, lane)}", "sk": "POINTER"})
         removed["unitCampaigns"] += 1
-        # Both campaigns this lane seeded are fixture-owned, including the canary's
-        # inventory partition. Leaving its balance rows behind while removing the campaign
-        # row is the half-deleted scope that makes a later run's inventory read lie.
         for row in _paged(
             inventory_table,
             KeyConditionExpression="pk = :pk",

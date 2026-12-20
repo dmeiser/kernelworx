@@ -9,32 +9,13 @@ const __dirname = dirname(fileURLToPath(import.meta.url));
 const ROOT_DIR = join(__dirname, '..', '..');
 const APPSYNC_MODULE_DIR = join(ROOT_DIR, 'tofu', 'application', 'modules', 'appsync');
 
-/**
- * Constructs the APPSYNC_JS 1.0.0 runtime refuses to load. A resolver or pipeline
- * function that uses one is rejected at `CreateFunction`/`UpdateFunction` with
- * `BadRequestException: The code contains one or more errors.` — the deploy fails,
- * Node unit tests pass, and nothing else in the toolchain notices.
- *
- * Every entry is either named by the supported-features reference
- * (https://docs.aws.amazon.com/appsync/latest/devguide/supported-features.html)
- * or found by a deploy that failed. `String(...)` is the second kind: deploy run
- * 43759285075 rejected exactly the four bundles that called it and accepted the
- * 167 that did not.
- */
 interface Banned {
     name: string;
     pattern: RegExp;
     instead: string;
 }
 
-/**
- * Method calls the APPSYNC_JS runtime rejects. Checked on the rendered esbuild
- * bundles as well as the sources: whitespace minification can fuse `a + +b` or
- * `a + b + c` into `a++b`, so syntax rules that rely on spacing stay on the
- * authored sources while method tokens hold in both shapes.
- */
 const NUMBER_METHODS: Banned = {
-    // Only Number.isFinite and Number.isNaN are in the supported set.
     name: 'Number methods outside isFinite/isNaN',
     pattern: /Number\.(?!isFinite\b|isNaN\b)[A-Za-z]/,
     instead: 'Number.isFinite or Number.isNaN',
@@ -54,15 +35,7 @@ const BANNED: Banned[] = [
         instead: 'a `value + \'\'` concatenation, or a `typeof` check plus the value itself',
     },
     NUMBER_METHODS,
-    // APPSYNC_JS String supports charAt/indexOf/substring/slice/split/trim and
-    // the case/zone helpers on the supported-features list — not charCodeAt,
-    // codePointAt, substr, padStart/padEnd, repeat, or locale/case variants.
-    // Global parseInt/parseFloat are likewise absent from its Globals list.
-    // Deploy 50662669079 died at UpdateFunction on value.charCodeAt(0) in
-    // lib/order_sort_key.js (inlined into the three order-writer bundles).
-    // `substring` and global `isNaN` are not in the doc table but are already
-    // deployed and accepted (batch_qr_urls_fn.js, create_campaign_fn.js,
-    // lib/order_origin.js), so they are deliberately not banned here.
+    // Deploy 50662669079 failed UpdateFunction on charCodeAt in order_sort_key.js (ADR-0007).
     UNSUPPORTED_METHODS,
     {
         name: 'Function.prototype call/apply/bind, and hasOwnProperty',
@@ -111,25 +84,12 @@ const BANNED: Banned[] = [
     },
 ];
 
-/**
- * The `in` operator is unsupported; `for (const key in obj)` is supported, so a
- * line that opens a for-in is the only place the keyword may appear.
- */
 const IN_OPERATOR = /[A-Za-z0-9_$)\]]\s+in\s+[A-Za-z0-9_$'"`[(.]/;
 
-/** A `/` can only open a regex literal after one of these. */
 const REGEX_CAN_START = /[({[,=:!&|?;]$/;
 const REGEX_KEYWORD_BEFORE =
     /(?:^|[^A-Za-z0-9_$])(?:return|typeof|instanceof|case|do|else|in|of|new|void|delete|yield|await)$/;
 
-/**
- * A regular-expression literal on one line of code (comments and strings are
- * already gone). A `/` that follows a value — `total / count` — is division, so
- * only a `/` that opens a position where an expression is expected counts, and
- * its body is scanned with `\` escapes and `[...]` classes honoured. Written as a
- * scanner rather than one pattern because division and a regex literal differ by
- * what came before, not by anything the slash itself looks like.
- */
 function regexLiteralOn(line: string): string | null {
     for (let at = 0; at < line.length; at += 1) {
         if (line[at] !== '/') {
@@ -163,7 +123,6 @@ function regexLiteralOn(line: string): string | null {
     return null;
 }
 
-/** Every .tf file in the AppSync module, including ones added later. */
 function moduleTerraformFiles(dir: string): string[] {
     return readdirSync(dir)
         .filter((f) => f.endsWith('.tf'))
@@ -172,7 +131,6 @@ function moduleTerraformFiles(dir: string): string[] {
         .sort();
 }
 
-/** Drop HCL comment lines, so comment prose about file() is not counted. */
 function stripHclComments(content: string): string {
     return content
         .split('\n')
@@ -180,12 +138,6 @@ function stripHclComments(content: string): string {
         .join('\n');
 }
 
-/**
- * Where the module reads resolver code from. `variables.tf` points at the bundled
- * directory (`appsync/dist`) that `npm run build:resolvers` produces with
- * `bundle: true`, so the guard walks the `js-resolvers` sources that get inlined
- * into each bundle — dist is generated, gitignored, and may be stale.
- */
 function resolverSourceDir(): string {
     const variables = readFileSync(join(APPSYNC_MODULE_DIR, 'variables.tf'), 'utf8');
     const match = variables.match(/^\s*js_resolvers_dir\s*=\s*"\$\{path\.module\}\/(\S*?)"\s*$/m);
@@ -201,7 +153,6 @@ const SOURCE_DIR = resolverSourceDir();
 
 const CODE_SOURCE = /(?:templatefile|file)\(\s*"\$\{local\.js_resolvers_dir\}\/([^"]+?)"/g;
 
-/** How many JS resolver code sources the module's Terraform declares. */
 function declaredCodeSourceCount(): number {
     let callSites = 0;
     let hashInputs = 0;
@@ -213,12 +164,6 @@ function declaredCodeSourceCount(): number {
     return callSites - hashInputs;
 }
 
-/**
- * Entry files the module loads as APPSYNC_JS code, derived from the Terraform so
- * a new resolver or function is covered automatically. Both `file()` and
- * `templatefile()` call sites count: what reaches AppSync is the bundle either
- * way.
- */
 function resolverEntryFiles(): string[] {
     const entries = new Set<string>();
     for (const tfFile of moduleTerraformFiles(APPSYNC_MODULE_DIR)) {
@@ -233,13 +178,11 @@ function resolverEntryFiles(): string[] {
     return [...entries].sort();
 }
 
-/** Relative `./lib/foo.js` (and `../foo.js`) imports, which esbuild inlines. */
 function localImports(file: string): string[] {
     const specifiers = [...readFileSync(file, 'utf8').matchAll(/(?:from|import)\s+['"](\.[^'"]+)['"]/g)].map((m) => m[1]);
     return specifiers.map((spec) => resolve(dirname(file), spec));
 }
 
-/** The entry file plus every local module inlined into its bundle. */
 function bundledFiles(entry: string): string[] {
     const seen = new Set<string>();
     const queue = [entry];
@@ -254,13 +197,6 @@ function bundledFiles(entry: string): string[] {
     return [...seen];
 }
 
-/**
- * Comments, string bodies and template-literal bodies removed, line for line, so
- * the patterns above read the code AppSync actually parses. Comment prose is free
- * to NAME a forbidden construct — "never use String()" is how this trap gets
- * handed on — and a banned construct inside a string literal is not code.
- * Line numbers are preserved, and multi-line strings keep their newlines.
- */
 function stripNonCode(content: string): string[] {
     const lines: string[] = [];
     let current = '';
@@ -316,7 +252,6 @@ function stripNonCode(content: string): string[] {
     return lines;
 }
 
-/** A readable excerpt of one line: a whitespace-stripped bundle is a single 26KB line. */
 function lineExcerpt(line: string, at = 0, radius = 80): string {
     const trimmed = line.trim();
     if (trimmed.length <= radius * 2) {
@@ -383,7 +318,6 @@ describe('the guard itself (#570-class miss)', () => {
     });
 
     it('reports the constructs that took down deploy run 43759285075', () => {
-        // The guard is only a fix for the class if it fails on the code that shipped.
         const lines = [
             'return String(guard.activeUnitCampaignId);',
             'const match = String((error && error.message) || "").match(/\\[([^\\]]*)\\]/);',
@@ -443,8 +377,6 @@ describe('APPSYNC_JS resolver code avoids constructs the runtime rejects', () =>
     const entries = resolverEntryFiles();
 
     it('captures every JS resolver code source the module declares', () => {
-        // Guards against the guard going vacuous: a call site whose HCL shape this
-        // parser does not understand must fail here, not be skipped.
         const parsedCallSites = moduleTerraformFiles(APPSYNC_MODULE_DIR).reduce(
             (total, tfFile) => total + (stripHclComments(readFileSync(tfFile, 'utf8')).match(CODE_SOURCE) || []).length,
             0,
@@ -457,8 +389,6 @@ describe('APPSYNC_JS resolver code avoids constructs the runtime rejects', () =>
     });
 
     it('scans the lib/ modules esbuild inlines, not just the entry files', () => {
-        // The shape of the #570-class miss: an un-scanned lib/order_origin.js took
-        // the whole dev deploy down.
         const scanned = new Set(entries.flatMap(bundledFiles));
         const entryOnly = new Set(entries);
         let inlined = 0;

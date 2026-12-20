@@ -1,24 +1,9 @@
-/**
- * Tests for ProductPicker.
- *
- * A buyer types quantities one keystroke at a time, and every keystroke replaces
- * the hook's `lineItems` object, so the picker re-renders constantly. Each row is
- * memoized on the primitives it depends on, and the render-count assertions below
- * are what prove it: a getter on `productName` counts how often a row's render
- * body actually ran, so a keystroke in one box that re-rendered the whole catalog
- * fails here rather than only showing up as jank on a phone at an event booth.
- */
 import { describe, it, expect, vi } from 'vitest';
 import { render, screen, fireEvent } from '@testing-library/react';
 import { ProductPicker } from '../../../src/components/public/ProductPicker';
 import { MAX_PUBLIC_QUANTITY } from '../../../src/lib/publicOrderValidation';
 import type { PublicProductView } from '../../../src/components/public/publicOrderTypes';
 
-/**
- * A product view whose name reads are counted. ProductRow touches
- * `productName` in its render body, so the counter is a direct proxy for
- * "did this row re-render".
- */
 const trackedProduct = (productId: string, price: number, reads: Record<string, number>): PublicProductView => ({
   productId,
   price,
@@ -125,7 +110,6 @@ describe('ProductPicker row memoization', () => {
     const baseline = { ...reads };
     expect(baseline.P1).toBeGreaterThan(0);
 
-    // One keystroke: the quantities object is replaced, but only P2's value moves.
     view.rerender(
       <ProductPicker products={products} quantities={{ P1: 1, P2: 2, P3: 1 }} onQuantityChange={onQuantityChange} />,
     );

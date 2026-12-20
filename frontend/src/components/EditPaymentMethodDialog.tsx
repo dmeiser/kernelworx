@@ -1,14 +1,3 @@
-/**
- * EditPaymentMethodDialog - Dialog for renaming an existing custom payment method
- *
- * Thin wrapper over the shared PaymentMethodDialog (mode="edit").
- *
- * Features:
- * - Pre-filled name input
- * - Validation against reserved and existing names
- * - Loading state during update
- */
-
 import React from 'react';
 import { PaymentMethodDialog } from './PaymentMethodDialog';
 

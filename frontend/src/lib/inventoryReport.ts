@@ -1,21 +1,3 @@
-/**
- * Inventory and Council Needs assembly (checklist §7.2.2; spec §5.2, §13.2,
- * §13.3 RPT-04–RPT-09).
- *
- * The position row answers with the server's current quantities, but a report
- * that trusted only those fields could not show the per-Scout custody behind the
- * aggregate, the open allocations behind the assignment, or the obligations
- * behind the We Owe figures — and a dataset read across a write can hold one
- * version of a balance beside another version's allocations. So this assembler
- * builds every derived figure from the raw rows together: open event allocations
- * for the assignment, custody rows for With Scout, obligations for covered and
- * uncovered We Owe, and raw Order lines plus uncovered We Owe for Council
- * demand.
- *
- * Council on-order supply and With Scout custody stand beside the two Council
- * Needs figures and never reduce either one (RPT-08, RPT-09).
- */
-
 import {
   assertSameOrigin,
   columnLabel,
@@ -34,10 +16,8 @@ import {
 } from './reportModel';
 import type { ReportHeader } from './reportModel';
 
-/** The Unit's preference for which Council Needs figure is the primary summary (RPT-07). */
 export type CouncilNeedBasis = 'PHYSICAL_STOCK' | 'AFTER_ASSIGNMENTS';
 
-/** Raw Order line demand: what was ordered and what has already been fulfilled. */
 export interface OrderLineDemandFact {
   unitCampaignId: string;
   productId: string;
@@ -45,7 +25,6 @@ export interface OrderLineDemandFact {
   fulfilledQuantity: number;
 }
 
-/** Open event allocation as the report reads it. */
 export interface EventAllocationFact {
   unitCampaignId: string;
   productId: string;
@@ -57,7 +36,6 @@ export interface EventAllocationFact {
   remainingQty: number;
 }
 
-/** We Owe obligation as the report reads it. */
 export interface WeOweQuantityFact {
   unitCampaignId: string;
   productId: string;
@@ -69,7 +47,6 @@ export interface WeOweQuantityFact {
   remainingQty: number;
 }
 
-/** One product's central balance and its separate Council on-order figure. */
 export interface InventoryBalanceFact {
   unitCampaignId: string;
   productId: string;
@@ -77,7 +54,6 @@ export interface InventoryBalanceFact {
   councilOnOrderQty: number;
 }
 
-/** One Scout's custody of one product in one Unit Campaign. */
 export interface CustodyFact {
   unitCampaignId: string;
   productId: string;
@@ -85,7 +61,6 @@ export interface CustodyFact {
   withScoutQty: number;
 }
 
-/** Everything the inventory and Council Needs assembler reads. */
 export interface InventoryReportInput {
   unitCampaignId: string;
   balances: readonly InventoryBalanceFact[];
@@ -93,15 +68,11 @@ export interface InventoryReportInput {
   allocations: readonly EventAllocationFact[];
   obligations: readonly WeOweQuantityFact[];
   orderLines: readonly OrderLineDemandFact[];
-  /** Which calculation is the Unit's primary summary; both are always present. */
   primaryBasis?: CouncilNeedBasis;
-  /** Display names, keyed by productId. */
   productNames?: Readonly<Record<string, string>>;
-  /** Display names, keyed by profileId. */
   scoutNames?: Readonly<Record<string, string>>;
 }
 
-/** One product's inventory position with its two Council Needs figures (RPT-04–RPT-08). */
 export interface InventoryProductRow extends ReportRowData {
   productId: string;
   productName: string;
@@ -122,7 +93,6 @@ export interface InventoryProductRow extends ReportRowData {
   afterAssignmentsNeed: number;
 }
 
-/** One Scout's custody line for a product (RPT-04 "With Scout in aggregate and per Scout"). */
 export interface CustodyRow extends ReportRowData {
   productId: string;
   productName: string;
@@ -131,22 +101,12 @@ export interface CustodyRow extends ReportRowData {
   withScoutQty: number;
 }
 
-/** The inventory and Council Needs report, with its per-Scout custody lines alongside. */
 export interface InventoryReportResult extends ReportEnvelope {
   table: ReportTableOf<InventoryProductRow>;
-  /** The per-Scout custody lines the With Scout aggregate is made of (RPT-04). */
   custody: ReportTableOf<CustodyRow>;
-  /**
-   * Which of the two Council Needs figures this Unit asked to lead with (RPT-07).
-   *
-   * Both figures are always in the table; this names the one the screen prints
-   * first, so a Unit's stated preference reaches every renderer instead of being
-   * re-decided by each one.
-   */
   councilNeedBasis: CouncilNeedBasis;
 }
 
-/** The per-Scout custody table's columns, so custody prints with the same kinds everywhere. */
 export const CUSTODY_COLUMNS: readonly ReportColumn[] = [
   { key: 'productId', label: 'Product', kind: 'id' },
   { key: 'productName', label: 'Product name', kind: 'text' },
@@ -155,7 +115,6 @@ export const CUSTODY_COLUMNS: readonly ReportColumn[] = [
   { key: 'withScoutQty', label: 'With Scout', kind: 'qty' },
 ];
 
-/** The inventory table's columns, shared by the screen and every writer. */
 export const INVENTORY_COLUMNS: readonly ReportColumn[] = [
   { key: 'productId', label: 'Product', kind: 'id' },
   { key: 'productName', label: 'Product name', kind: 'text' },
@@ -176,12 +135,10 @@ export const INVENTORY_COLUMNS: readonly ReportColumn[] = [
   { key: 'afterAssignmentsNeed', label: 'After-assignments Council need', kind: 'qty' },
 ];
 
-/** Every quantity column carries a total, so a filtered report totals what it printed. */
 const TOTALLED_COLUMNS: readonly string[] = INVENTORY_COLUMNS.filter((column) => column.kind === 'qty').map(
   (column) => column.key,
 );
 
-/** The two Council Needs calculations (RPT-06). Neither reads custody or on-order supply. */
 export function councilNeeds(input: { demandQty: number; sellableKernelQty: number; unassignedKernelQty: number }): {
   physicalStockNeed: number;
   afterAssignmentsNeed: number;
@@ -192,53 +149,23 @@ export function councilNeeds(input: { demandQty: number; sellableKernelQty: numb
   };
 }
 
-/**
- * Unsold, unreleased quantity an open allocation still owes the event.
- *
- * A released or cancelled allocation owes nothing; an open row's `remainingQty`
- * is what the event holds, floored at zero so a stale read never turns a negative
- * quantity into a bigger assignment.
- */
 export function openAllocationQuantity(row: EventAllocationFact): number {
   if (row.status !== 'OPEN') return 0;
   return Math.max(0, row.remainingQty);
 }
 
-/** Individual demand from one Order line: ordered minus already fulfilled (RPT-05). */
 export function orderLineDemand(line: OrderLineDemandFact): number {
   return Math.max(0, line.quantity - line.fulfilledQuantity);
 }
 
-/**
- * Whether an obligation still owes anything — read from its quantities.
- *
- * The row also carries a stored status, which a write can leave behind its numbers.
- * `weOweReport` derives openness from the quantities, so a row stored closed while
- * it still carries quantity would otherwise count as demand in one report and not
- * in the other, and the two screens would state different needs for one line.
- */
 function isOpenObligation(row: WeOweQuantityFact): boolean {
   return isQuantityRowOpen(obligationRemaining(row), Math.max(0, row.reservedQty));
 }
 
-/**
- * What an obligation still owes, from what was ordered, fulfilled, and taken back.
- *
- * One copy of this arithmetic with `weOweReport`, so the two reports cannot print
- * two different remainders for one line.
- */
 export function obligationRemaining(row: WeOweQuantityFact): number {
   return remainingQuantity(row);
 }
 
-/**
- * Covered and uncovered We Owe over the open obligations of one product.
- *
- * Coverage is capped at the remainder exactly as the We Owe lines cap it, so
- * `covered + uncovered` equals the remainder, and a stale row whose reservation
- * exceeds it cannot report more covered stock than exists or drive
- * `sellableKernelQty = kernelPhysical - covered` negative.
- */
 export function weOweCoverageOf(openObligations: readonly WeOweQuantityFact[]): {
   coveredWeOweQty: number;
   uncoveredWeOweQty: number;
@@ -253,7 +180,6 @@ export function weOweCoverageOf(openObligations: readonly WeOweQuantityFact[]): 
   return { coveredWeOweQty: covered, uncoveredWeOweQty: uncovered };
 }
 
-/** One product's raw rows, gathered from every read the report consumes. */
 interface ProductFacts {
   balances: readonly InventoryBalanceFact[];
   custody: readonly CustodyFact[];
@@ -262,7 +188,6 @@ interface ProductFacts {
   orderLines: readonly OrderLineDemandFact[];
 }
 
-/** Each read grouped by product, so one product's row gathers every read's rows for it. */
 interface ProductGroups {
   balances: Map<string, InventoryBalanceFact[]>;
   custody: Map<string, CustodyFact[]>;
@@ -295,7 +220,6 @@ function listOf<T>(grouped: Map<string, T[]>, productId: string): T[] {
   return grouped.get(productId) ?? [];
 }
 
-/** One product's rows from every read, or empty where a read names nothing for it. */
 function factsFor(groups: ProductGroups, productId: string): ProductFacts {
   return {
     balances: listOf(groups.balances, productId),
@@ -306,13 +230,6 @@ function factsFor(groups: ProductGroups, productId: string): ProductFacts {
   };
 }
 
-/**
- * Every product the report covers.
- *
- * A product can appear in any one read — stock with no demand, demand with no
- * balance row yet, custody of a product nothing has received — and the report
- * answers for all of them, because a missing row is a zero, not an omission.
- */
 function productIdsOf(input: InventoryReportInput): string[] {
   const ids = new Set<string>();
   for (const rows of [input.balances, input.custody, input.allocations, input.obligations, input.orderLines]) {
@@ -321,12 +238,6 @@ function productIdsOf(input: InventoryReportInput): string[] {
   return [...ids];
 }
 
-/**
- * The §5.2 quantities for one product, all of them from its raw rows.
- *
- * `soldInPossessionQty` is the We Owe reservation on open obligations, and the
- * sellable/assigned/unassigned/overage figures follow §5.2's definitions exactly.
- */
 function productQuantities(facts: ProductFacts) {
   const openObligations = facts.obligations.filter(isOpenObligation);
   const kernelPhysicalQty = sumQty(facts.balances.map((row) => row.kernelPhysicalQty));
@@ -352,7 +263,6 @@ function productQuantities(facts: ProductFacts) {
   };
 }
 
-/** One product's report row: its quantities, its names, and both Council Needs figures. */
 function productRow(productId: string, facts: ProductFacts, input: InventoryReportInput): InventoryProductRow {
   const quantities = productQuantities(facts);
   const needs = councilNeeds({
@@ -369,7 +279,6 @@ function productRow(productId: string, facts: ProductFacts, input: InventoryRepo
   };
 }
 
-/** The per-Scout custody lines the aggregate is made of, named where a roster name exists. */
 function custodyRowsOf(input: InventoryReportInput): CustodyRow[] {
   return input.custody.map((row) => ({
     productId: row.productId,
@@ -400,7 +309,6 @@ function compareCustody(a: CustodyRow, b: CustodyRow): number {
   );
 }
 
-/** Every read the report consumes, so one scope check can walk each of them. */
 function scopeCheckedRows(
   input: InventoryReportInput,
 ): { subject: string; rows: readonly { unitCampaignId: string; productId: string }[] }[] {
@@ -413,13 +321,6 @@ function scopeCheckedRows(
   ];
 }
 
-/**
- * Refuse a row naming another Unit Campaign.
- *
- * The header stamps one Unit Campaign and every figure in the table is a sum over
- * the rows it counted, so a row from another Unit is silently summed into this
- * Unit's product row. That is the one error an inventory report cannot show.
- */
 function assertRowsInScope(input: InventoryReportInput): void {
   for (const group of scopeCheckedRows(input)) {
     for (const row of group.rows) {
@@ -428,7 +329,6 @@ function assertRowsInScope(input: InventoryReportInput): void {
   }
 }
 
-/** Assemble the product-level inventory report and the per-Scout custody rows. */
 export function assembleInventoryReport(
   input: InventoryReportInput,
   header: Omit<ReportHeader, 'report' | 'scope'>,

@@ -1,4 +1,3 @@
-# AppSync Functions for Sharing Operations
 
 resource "aws_appsync_function" "verify_profile_owner_for_invite" {
   api_id      = aws_appsync_graphql_api.main.id
@@ -13,9 +12,6 @@ resource "aws_appsync_function" "verify_profile_owner_for_invite" {
   code = file("${local.js_resolvers_dir}/verify_profile_owner_for_invite_fn.js")
 }
 
-# #453: confirms at redemption time that the profile is still owned by the
-# invite's creation-time ownerAccountId (transfer moves the item to the new
-# owner's partition, so a base-table GetItem under the old owner fails).
 resource "aws_appsync_function" "verify_invite_owner_current" {
   api_id      = aws_appsync_graphql_api.main.id
   data_source = aws_appsync_datasource.profiles.name
@@ -146,11 +142,6 @@ resource "aws_appsync_function" "verify_profile_read_access" {
   code = file("${local.js_resolvers_dir}/verify_profile_read_access_fn.js")
 }
 
-# Second invocation in the two-phase read owner check (#508), mirroring
-# verify_profile_write_access_step2. AppSync rejects duplicate function IDs in
-# a pipeline, so the second slot needs its own resource; it points at the same
-# JS file, which branches on ctx.stash.isOwner set by the first call (Step 2
-# runs the GSI locator only for non-owners).
 resource "aws_appsync_function" "verify_profile_read_access_step2" {
   api_id      = aws_appsync_graphql_api.main.id
   data_source = aws_appsync_datasource.profiles.name
@@ -255,7 +246,6 @@ resource "aws_appsync_function" "mark_invite_used" {
   code = file("${local.js_resolvers_dir}/mark_invite_used_fn.js")
 }
 
-# listMyShares pipeline (Query) - migrated from the list-my-shares Lambda (#334)
 resource "aws_appsync_function" "query_my_shares" {
   api_id      = aws_appsync_graphql_api.main.id
   data_source = aws_appsync_datasource.shares.name
@@ -279,13 +269,6 @@ resource "aws_appsync_function" "batch_get_shared_profiles" {
     runtime_version = "1.0.0"
   }
 
-  # templatefile() reads the esbuild bundle in appsync/dist/, which strips
-  # ordinary comments, so a dollar-brace sequence that survives bundling is
-  # interpolated as a Terraform expression: in a string literal it aborts every
-  # plan/apply with "Invalid expression". `${table_name}` is the only intended
-  # placeholder; escape a literal as `$${...}` or switch this to file() (#284
-  # defers that switch). Enforced by
-  # tests/unit/check_templatefile_escaping.test.ts (#570).
   code = templatefile("${local.js_resolvers_dir}/batch_get_shared_profiles_fn.js", {
     table_name = var.dynamodb_table_names.profiles
   })

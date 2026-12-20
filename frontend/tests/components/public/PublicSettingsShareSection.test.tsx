@@ -1,6 +1,3 @@
-/**
- * Tests for PublicSettingsShareSection.
- */
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { render, screen, fireEvent, waitFor } from '@testing-library/react';
 import { PublicSettingsShareSection } from '../../../src/components/public/PublicSettingsShareSection';
@@ -38,7 +35,6 @@ describe('PublicSettingsShareSection', () => {
     renderSection();
     expect(screen.getByText('Share Link for Spring Sale')).toBeInTheDocument();
     expect(screen.getByTestId('share-url')).toHaveTextContent(expectedUrl);
-    // The raw CAMPAIGN# prefix never enters the URL (a raw '#' truncates it).
     expect(screen.getByTestId('share-url').textContent).not.toContain('CAMPAIGN#');
     await waitFor(() => {
       expect(screen.getByTestId('share-qr')).toBeInTheDocument();

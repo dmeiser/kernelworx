@@ -1,7 +1,3 @@
-/**
- * Unit type constants for Scouting America programs
- */
-
 export interface UnitType {
   value: string;
   label: string;

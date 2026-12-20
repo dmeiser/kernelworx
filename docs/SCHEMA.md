@@ -388,5 +388,5 @@ flowchart TD
 
 - **GraphQL Schema**: [tofu/application/schema/schema.graphql](../tofu/application/schema/schema.graphql)
 - **DynamoDB Infrastructure**: [tofu/application/modules/dynamodb/main.tf](../tofu/application/modules/dynamodb/main.tf)
-- **Authorization Rules**: [AGENTS.md](../AGENTS.md#appsync-resolver-only-authorization-posture-71)
+- **Authorization Rules**: [ADR-0002](adr/0002-appsync-direct-resolvers-and-resolver-only-authz.md)
 - **Developer Guide**: [DEVELOPER_GUIDE.md](DEVELOPER_GUIDE.md)

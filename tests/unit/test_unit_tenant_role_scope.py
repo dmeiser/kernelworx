@@ -1,25 +1,3 @@
-"""Behavioral scope check for the Unit tenant execution role (Wave 2 §1.7 / SCOPE-1).
-
-The Stage 1 Unit/Unit Campaign fields and the Stage 2 inventory fields run in the
-``unit-operations`` Lambda under the scoped role in ``tofu/application/modules/iam/main.tf``.
-``test_unit_tenant_wiring.py`` pins what that policy declares; this file pins the
-other half of the contract — what the handler actually asks DynamoDB for. moto
-never evaluates IAM, so a handler that stages an action the role omits stays
-green in every other test and fails on ``dev`` with ``AccessDeniedException``,
-with the whole ``TransactWriteItems`` cancelled. That is exactly how the join's
-legacy Campaign link (§8.2) escaped the first cut of the role.
-
-The grant map is read out of the shipped policy rather than copied by hand, so
-drift in either direction fails here: a write the handler starts that the role
-does not grant, and a grant the policy drops that the handler still needs.
-``TransactWriteItems`` is expanded into the item actions it carries and checked
-against every item's table, because DynamoDB authorizes a transaction per table
-and the item actions are not permission to invoke the API (§4.2 of
-``SHOW_AND_SELL_EXISTING_APPLICATION_IMPACT.md``). Index-level grants are not
-modelled: every DynamoDB API call names its base table, so the pair set is the
-right unit of comparison.
-"""
-
 from __future__ import annotations
 
 import os
@@ -100,7 +78,6 @@ from tests.unit.show_sell_fixtures import (
 from tests.unit.table_schemas import create_public_order_throttles_table_schema
 from tests.unit.test_edge_security import TF_APP, block, load_hcl
 
-# The joinable Pack 3149 campaign, and the catalog its admins may build on.
 FALL_CODE = str(UNIT_CAMPAIGNS[PACK_3149_FALL]["joinCode"])
 DEFAULT_CATALOG = str(UNIT_CAMPAIGNS[PACK_3149_FALL]["catalogId"])
 
@@ -118,18 +95,14 @@ _ACTIVE_POLICY = POLICY_NAME
 
 
 def _role_scoped_dispatch(event: Dict[str, Any], context: Any = None) -> Any:
-    """Dispatch to the owning domain handler, tagging its calls for the role audit."""
     global _ACTIVE_POLICY
     _ACTIVE_POLICY = FIELD_TO_POLICY[str((event.get("info") or {}).get("fieldName", ""))]
     return dispatch_unit_event(event, context)
 
 
-# The legacy tables Stage 1 may read. The only one it may write is the joined-
-# scope link §8.2 puts in the join's own transaction.
 LEGACY_TABLE_KEYS = {"accounts", "campaigns", "catalogs", "profiles", "shares"}
 WRITE_ACTIONS = {"PutItem", "UpdateItem", "DeleteItem", "ConditionCheckItem"}
 
-# The transaction API carries item operations; IAM names them per item.
 ITEM_ACTIONS = {
     "Put": "PutItem",
     "Update": "UpdateItem",
@@ -143,7 +116,6 @@ _ACTION_NAMES = re.compile(r'"dynamodb:([A-Za-z]+)"')
 
 
 def _policy_statements(policy_name: str = POLICY_NAME) -> List[Dict[str, Any]]:
-    """The shipped Unit tenant DynamoDB policy, statement by statement."""
     doc = load_hcl(IAM_MODULE)
     for entry in doc.get("data", []):
         bodies = entry.get("aws_iam_policy_document")
@@ -153,7 +125,6 @@ def _policy_statements(policy_name: str = POLICY_NAME) -> List[Dict[str, Any]]:
 
 
 def table_keys(statement: Dict[str, Any]) -> Set[str]:
-    """The ``dynamodb_table_arns`` keys one statement's resources name."""
     text = str(statement["resources"]).replace("\\", "")
     keys = set(_ARN_KEYS.findall(text))
     for group in _FOR_KEYS.findall(text):
@@ -162,7 +133,6 @@ def table_keys(statement: Dict[str, Any]) -> Set[str]:
 
 
 def _actions_of(statement: Dict[str, Any]) -> Set[str]:
-    """The DynamoDB actions one statement allows, without the ``dynamodb:`` prefix."""
     actions = statement.get("actions")
     if isinstance(actions, list):
         return {str(action).split(":")[-1] for action in actions}
@@ -170,7 +140,6 @@ def _actions_of(statement: Dict[str, Any]) -> Set[str]:
 
 
 def role_grants(policy_name: str = POLICY_NAME) -> Dict[str, Set[str]]:
-    """Physical table name to the DynamoDB actions the shipped role allows on it."""
     grants: Dict[str, Set[str]] = {}
     for statement in _policy_statements(policy_name):
         actions = _actions_of(statement)
@@ -184,7 +153,6 @@ def role_grants(policy_name: str = POLICY_NAME) -> Dict[str, Set[str]]:
 
 
 def _physical_table(key: str) -> str:
-    """The table name the test environment gives a policy's table key."""
     return os.environ[f"{key.upper()}_TABLE_NAME"]
 
 
@@ -197,14 +165,6 @@ def _table_key(physical: str) -> str:
 
 
 class DynamoDbCallRecorder:
-    """Records the ``(action, table)`` pairs one handler turn issues.
-
-    Hooks botocore's ``BaseClient._make_api_call`` so resource-style and
-    client-style calls are both captured with their real operation names, and
-    expands the transaction APIs into the pairs DynamoDB authorizes. Seeding
-    done before ``attach()`` is not recorded.
-    """
-
     def __init__(self, monkeypatch: pytest.MonkeyPatch) -> None:
         self.calls: List[Tuple[str, str]] = []
         self.calls_by_policy: Dict[str, List[Tuple[str, str]]] = {}
@@ -226,7 +186,6 @@ class DynamoDbCallRecorder:
 
 
 def _pairs_for(operation: str, params: Dict[str, Any]) -> List[Tuple[str, str]]:
-    """Every ``(action, table)`` pair one DynamoDB API call is authorized against."""
     pairs: List[Tuple[str, str]] = []
     table = params.get("TableName")
     if isinstance(table, str):
@@ -251,7 +210,6 @@ def _pairs_for(operation: str, params: Dict[str, Any]) -> List[Tuple[str, str]]:
 
 
 def assert_within_role_scope(recorder: DynamoDbCallRecorder | List[Tuple[str, str]]) -> None:
-    """Assert every domain's recorded calls stay inside that domain's shipped policy."""
     calls = getattr(recorder, "calls", recorder)
     assert calls, "expected the handler to issue DynamoDB calls"
     assert len(FIELD_TO_POLICY) == 81
@@ -268,7 +226,6 @@ def assert_within_role_scope(recorder: DynamoDbCallRecorder | List[Tuple[str, st
 
 
 def assert_only_the_join_link_writes_a_legacy_table(calls: List[Tuple[str, str]]) -> None:
-    """Only the §8.2 join link and the catalog-usage delete guard write legacy rows."""
     legacy_writes = {
         (action, table) for action, table in calls if action in WRITE_ACTIONS and _table_key(table) in LEGACY_TABLE_KEYS
     }
@@ -286,17 +243,14 @@ def _call(
     mutation: Dict[str, Any] | None = None,
     arguments: Dict[str, Any] | None = None,
 ) -> Any:
-    """One resolver turn through the deployed entry point."""
     return _role_scoped_dispatch(unit_operation_event(field, caller, input=mutation, arguments=arguments), None)
 
 
 def _campaign_of(persona: str) -> str:
-    """The Scout Campaign id the Stage 1 fixtures give a persona."""
     return str(PROFILES[persona]["campaignId"])
 
 
 def _ok(payload: Any) -> Any:
-    """A mutation that errored exercises none of its writes, so fail loudly."""
     failed = isinstance(payload, dict) and payload.get("__isError")
     assert not failed, f"expected a success payload, got {payload!r}"
     return payload
@@ -304,7 +258,6 @@ def _ok(payload: Any) -> Any:
 
 @pytest.fixture(autouse=True)
 def throttles_table(dynamodb_table: Any) -> None:
-    """The existing throttle table (§6.6): new redemptions read the window counter."""
     client = boto3.client("dynamodb", region_name="us-east-1")
     schema = create_public_order_throttles_table_schema()
     ttl = schema.pop("TimeToLiveSpecification")
@@ -321,7 +274,6 @@ def seeded(
     shares_table: Any,
     catalogs_table: Any,
 ) -> Dict[str, Any]:
-    """The Stage 1 persona world: Units, grants, rosters, guards, catalogs."""
     return seed_show_sell_fixtures(
         units_table,
         profiles_table=profiles_table,
@@ -334,7 +286,6 @@ def seeded(
 
 @pytest.fixture
 def dynamodb_calls(monkeypatch: pytest.MonkeyPatch) -> DynamoDbCallRecorder:
-    """A DynamoDB call recorder; call ``attach()`` after seeding the world."""
     return DynamoDbCallRecorder(monkeypatch)
 
 
@@ -350,18 +301,9 @@ def _join_scout(caller: str, join_code: str, campaign_id: str, key: str) -> Any:
     )
 
 
-# --- the join is the write the first cut of the role could not perform ---------
-
-
 def test_join_writes_the_legacy_campaign_link_the_role_must_grant(
     seeded: Dict[str, Any], dynamodb_calls: DynamoDbCallRecorder
 ) -> None:
-    """§8.2 / CAMP-M-03: membership, guard and the Campaign link commit together.
-
-    The link is an ``UpdateItem`` on the legacy ``campaigns`` table inside the
-    same transaction as the roster and the guard, so the role has to grant it or
-    every ``joinUnitCampaign`` on dev is refused and nothing at all is written.
-    """
     dynamodb_calls.attach()
 
     result = _ok(_join_scout("Blake", FALL_CODE, _campaign_of("Blake"), "join-1"))
@@ -379,7 +321,6 @@ def test_join_writes_the_legacy_campaign_link_the_role_must_grant(
 def test_create_unit_campaign_commits_the_catalog_usage_guard_the_role_must_grant(
     seeded: Dict[str, Any], dynamodb_calls: DynamoDbCallRecorder
 ) -> None:
-    """ARCH-9: createUnitCampaign increments unitCampaignCount on the catalog in its transaction."""
     dynamodb_calls.attach()
 
     _ok(
@@ -402,15 +343,9 @@ def test_create_unit_campaign_commits_the_catalog_usage_guard_the_role_must_gran
     assert_within_role_scope(dynamodb_calls.calls)
 
 
-# --- all nineteen operations, audited against the same policy ------------------
-
-
 def test_every_stage_one_mutation_stays_inside_the_shipped_role(
     seeded: Dict[str, Any], units_table: Any, dynamodb_calls: DynamoDbCallRecorder
 ) -> None:
-    """Ten mutations, one audit: no write may ask for an action the role omits."""
-    # A second grant to revoke, seeded before recording starts so the revoke
-    # takes the real path instead of erroring out of its own write.
     units_table.put_item(Item=grant_item(PACK_3149, account_id("Blake"), created_by=account_id("Avery")))
     units_table.update_item(
         Key={"pk": f"UNIT#{PACK_3149}", "sk": "METADATA"},
@@ -521,7 +456,6 @@ def test_every_stage_one_mutation_stays_inside_the_shipped_role(
 def test_a_failed_redemption_increments_the_counter_the_role_grants(
     seeded: Dict[str, Any], dynamodb_calls: DynamoDbCallRecorder
 ) -> None:
-    """§6.6: the failure counter rides a table outside the Unit aggregates."""
     dynamodb_calls.attach()
 
     _call(REDEEM_INVITE_FIELD, "Blake", mutation={"inviteCode": "ABCDEFGH23456789", **_idem("bad-redeem")})
@@ -535,7 +469,6 @@ def test_a_failed_redemption_increments_the_counter_the_role_grants(
 def test_every_stage_one_query_stays_inside_the_shipped_role(
     seeded: Dict[str, Any], dynamodb_calls: DynamoDbCallRecorder
 ) -> None:
-    """Nine queries: the reads the role grants are the reads the handler needs."""
     dynamodb_calls.attach()
 
     _ok(_call(MY_UNITS_FIELD, "Avery", arguments={}))
@@ -555,8 +488,6 @@ def test_every_stage_one_query_stays_inside_the_shipped_role(
     assert_within_role_scope(dynamodb_calls)
 
 
-# --- Stage 2: the inventory balance writes and the reads that answer from them ---
-
 INVENTORY_PRODUCT = f"{DEFAULT_CATALOG}#prod-1"
 
 
@@ -570,7 +501,6 @@ def stocked(
     catalogs_table: Any,
     inventory_table: Any,
 ) -> Dict[str, Any]:
-    """The Stage 1 world plus the empty inventory table Stage 2 writes into."""
     return seed_show_sell_fixtures(
         units_table,
         profiles_table=profiles_table,
@@ -584,13 +514,6 @@ def stocked(
 def test_the_three_balance_mutations_touch_only_the_inventory_table(
     stocked: Dict[str, Any], dynamodb_calls: DynamoDbCallRecorder
 ) -> None:
-    """§2.2.1-03: balance, movement, and marker are inventory rows, and nothing else is.
-
-    Stage 2's promise is that a stock count moves without touching money. A write
-    that reached the Order, payment, or We Owe tables here is an
-    AccessDeniedException on `dev` today, and a reconciliation hole the day the role
-    grew that grant.
-    """
     dynamodb_calls.attach()
 
     _ok(
@@ -647,14 +570,6 @@ def test_the_three_balance_mutations_touch_only_the_inventory_table(
 def test_the_custody_writes_touch_only_the_inventory_table(
     stocked: Dict[str, Any], dynamodb_calls: DynamoDbCallRecorder
 ) -> None:
-    """§2.3.1/§2.3.2: an issue and a return write balance, custody, movement, marker — nowhere else.
-
-    Custody is the one Stage 2 write that also touches a Scout identity, so it is the
-    write most likely to reach across a table boundary: the roster row and the joined
-    Campaign are read for eligibility and never written, and the Kernels move between
-    two attributes of one balance row. Anything else is an AccessDeniedException on
-    `dev` under the shipped Unit-tenant policy.
-    """
     _ok(
         _call(
             RECORD_RECEIPT_FIELD,
@@ -706,7 +621,6 @@ def test_the_custody_writes_touch_only_the_inventory_table(
     assert ("TransactWriteItems", inventory) in dynamodb_calls.calls, (
         "the custody write no longer rides one conditional transaction"
     )
-    # The roster row and the joined Campaign are read for eligibility; neither is written.
     assert ("Query", _physical_table("unit_campaigns")) in dynamodb_calls.calls or (
         "GetItem",
         _physical_table("unit_campaigns"),
@@ -718,7 +632,6 @@ def test_the_custody_writes_touch_only_the_inventory_table(
 def test_every_stage_two_query_stays_inside_the_shipped_role(
     stocked: Dict[str, Any], dynamodb_calls: DynamoDbCallRecorder
 ) -> None:
-    """§2.2.4/§2.3.3: the position, history, and custody reads ask only for what the role grants."""
     _ok(
         _call(
             RECORD_RECEIPT_FIELD,
@@ -749,9 +662,6 @@ def test_every_stage_two_query_stays_inside_the_shipped_role(
 
     positions = _ok(_call(INVENTORY_POSITIONS_FIELD, "Avery", arguments={"unitCampaignId": PACK_3149_FALL}))
     movements = _ok(_call(INVENTORY_MOVEMENTS_FIELD, "Avery", arguments={"unitCampaignId": PACK_3149_FALL}))
-    # Both §2.3.3 reads run through the same handler and the same table: the admin
-    # board reads the campaign partition, the participant read adds a share check and
-    # no storage access at all.
     custody = _ok(_call(SCOUT_CUSTODY_FIELD, "Avery", arguments={"unitCampaignId": PACK_3149_FALL}))
     mine = _ok(
         _call(
@@ -769,8 +679,6 @@ def test_every_stage_two_query_stays_inside_the_shipped_role(
     assert_within_role_scope(dynamodb_calls)
 
 
-# --- Stage 3 §2.4: individual Order fulfillment writes and the audit read ---------
-
 FULFILL_ORDER = sold_order_item("Devon", unit_id=PACK_3149, unit_campaign_id=PACK_3149_FALL)
 
 
@@ -786,12 +694,6 @@ def on_the_books(
     orders_table: Any,
     order_fulfillments_table: Any,
 ) -> Dict[str, Any]:
-    """The stocked Stage 2 world plus the one Order §2.4 fulfills.
-
-    The Order row is a legacy row written by ``createOrder`` — the §2.4 mutations are the
-    first Unit-tenant writes that Order has ever had, which is exactly why the grant on
-    that table is UpdateItem on the base table only.
-    """
     world = seed_show_sell_fixtures(
         units_table,
         unit_campaigns_table=unit_campaigns_table,
@@ -819,16 +721,6 @@ def on_the_books(
 def test_the_fulfillment_writes_touch_exactly_the_order_fulfillment_and_inventory_tables(
     on_the_books: Dict[str, Any], dynamodb_calls: DynamoDbCallRecorder
 ) -> None:
-    """§2.4.3/§2.4.4: marker + Order + fulfillment + balance + movement, and nothing else.
-
-    This is the one Unit-tenant mutation that writes a legacy table it did not create, so
-    the shape of that grant is the whole risk: the fulfillment updates ``lineItems``,
-    ``fulfillmentVersion`` and ``updatedAt`` on a row that already exists, and a PutItem
-    would put a second whole-row writer on the Order the ``createOrder`` pipeline owns.
-    moto never evaluates IAM, so the grant shape is pinned here as well as in the wiring
-    test, and ``assert_within_role_scope`` is what fails when the handler asks for an
-    action the shipped policy omits.
-    """
     dynamodb_calls.attach()
 
     fulfilled = _ok(
@@ -888,7 +780,6 @@ def test_the_fulfillment_writes_touch_exactly_the_order_fulfillment_and_inventor
 def test_the_fulfillment_audit_read_stays_inside_the_shipped_role(
     on_the_books: Dict[str, Any], dynamodb_calls: DynamoDbCallRecorder
 ) -> None:
-    """§2.4.5: the admin audit is a consistent read of the Order and its own partition."""
     _ok(
         _call(
             FULFILL_LINE_FIELD,
@@ -920,12 +811,6 @@ def test_the_fulfillment_audit_read_stays_inside_the_shipped_role(
 def test_the_unit_order_list_read_stays_inside_the_shipped_role(
     on_the_books: Dict[str, Any], dynamodb_calls: DynamoDbCallRecorder
 ) -> None:
-    """§2.6.3: the Order list a Unit Admin fulfills from is a base-table read, and only a read.
-
-    The orders table is hash-keyed on the Scout Campaign, so this read needs no index and
-    no new grant — and it must not grow one: the same role's Order grant is UpdateItem on
-    the base table only, because the Order row's create and delete owners stay elsewhere.
-    """
     dynamodb_calls.attach()
 
     page = _ok(
@@ -946,25 +831,12 @@ def test_the_unit_order_list_read_stays_inside_the_shipped_role(
     assert_within_role_scope(dynamodb_calls)
 
 
-# --- an event holding stock is read and cancelled across two tables -------------
-
-
 def test_an_event_with_allocations_reads_and_releases_the_inventory_table(
     seeded: Dict[str, Any],
     inventory_table: Any,
     show_and_sells_table: Any,
     dynamodb_calls: DynamoDbCallRecorder,
 ) -> None:
-    """§3.1.5 / §3.1.4 / SEC-1: an event's allocations live on the inventory table.
-
-    ``productIds`` is the authoritative locator for an event's allocations (§6.3 note):
-    the read is a keyed ``BatchGetItem`` on the inventory table, never a GSI query, and a
-    cancellation commits the allocation write, its ``EVENT_RELEASE`` movement, the event
-    row and the idempotency marker in one ``TransactWriteItems``. DynamoDB authorizes a
-    transaction per table, so an omitted grant on the inventory table is an
-    ``AccessDeniedException`` that cancels the whole mutation — and moto never evaluates
-    IAM, so only this file can see it before ``dev`` does.
-    """
     now = datetime.now(timezone.utc)
     start, end = (now + timedelta(hours=72)).isoformat(), (now + timedelta(hours=76)).isoformat()
     event_id = "SSE#role-scope"
@@ -1036,14 +908,6 @@ def test_the_stock_assignment_and_the_allocation_read_stay_inside_the_shipped_ro
     show_and_sells_table: Any,
     dynamodb_calls: DynamoDbCallRecorder,
 ) -> None:
-    """§3.2.3 and §3.2.4: one save writes an allocation, a movement and a balance version.
-
-    All three live on the inventory table and ride the same ``TransactWriteItems`` as the
-    event row and its idempotency marker, and the raw allocation read is a ``Query`` on the
-    campaign's inventory partition with the filters applied in memory. A missing grant on
-    any of those is an ``AccessDeniedException`` that cancels the whole save, and moto never
-    evaluates IAM — so this is the only place that sees it before ``dev`` does.
-    """
     now = datetime.now(timezone.utc)
     start, end = (now + timedelta(hours=72)).isoformat(), (now + timedelta(hours=76)).isoformat()
     event_id = "SSE#assign-role-scope"
@@ -1107,12 +971,6 @@ def test_moving_a_staffed_slot_deletes_the_old_commitment_within_the_role(
     show_and_sells_table: Any,
     dynamodb_calls: DynamoDbCallRecorder,
 ) -> None:
-    """SLOT-M-01 / §3.4: moving a staffed slot deletes the Scout's old commitment row.
-
-    ``upsertShowAndSellSlot`` stages the old commitment ``Delete`` on ``unit_campaigns``
-    inside its transaction (§8.7), not on ``inventory``. moto does not evaluate IAM, so
-    only the policy recorder catches a missing ``DeleteItem`` grant on ``unit_campaigns``.
-    """
     now = datetime.now(timezone.utc)
     start = (now + timedelta(hours=24)).isoformat()
     end = (now + timedelta(hours=26)).isoformat()
@@ -1225,11 +1083,6 @@ def test_deleting_an_unused_slot_stays_inside_the_shipped_role(
     show_and_sells_table: Any,
     dynamodb_calls: DynamoDbCallRecorder,
 ) -> None:
-    """§3.3.3: deleting an unused slot stages a conditional ``Delete`` on ``show_and_sells``.
-
-    The unused-slot delete carries no inventory or commitment write, so only the
-    Show & Sell role's ``DeleteItem`` grant on ``show_and_sells`` authorizes it.
-    """
     now = datetime.now(timezone.utc)
     start = (now + timedelta(hours=24)).isoformat()
     end = (now + timedelta(hours=26)).isoformat()

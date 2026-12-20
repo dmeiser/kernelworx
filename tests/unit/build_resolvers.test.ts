@@ -29,7 +29,6 @@ function runNode(script: string, cwd: string): RunResult {
 
 describe('scripts/build-resolvers.mjs (#281)', () => {
     it('resolves paths relative to the script, not cwd', () => {
-        // /tmp is outside the repo, so cwd-relative paths would fail here.
         const result = runNode(SCRIPT, tmpdir());
         expect(result.status).toBe(0);
         expect(result.stdout).toContain('Resolvers bundled successfully');
@@ -37,7 +36,6 @@ describe('scripts/build-resolvers.mjs (#281)', () => {
     });
 
     it('does not delete the previous bundle when the source dir is missing', () => {
-        // Fixture must live inside the repo so `import 'esbuild'` resolves.
         const fixture = mkdtempSync(join(ROOT_DIR, '.tmp-build-resolvers-'));
         try {
             mkdirSync(join(fixture, 'scripts'), { recursive: true });
@@ -49,7 +47,6 @@ describe('scripts/build-resolvers.mjs (#281)', () => {
             const result = runNode(join(fixture, 'scripts', 'build-resolvers.mjs'), fixture);
             expect(result.status).not.toBe(0);
             expect(result.stderr).toContain('js-resolvers');
-            // The previous bundle must survive the failed run.
             expect(existsSync(sentinel)).toBe(true);
             expect(readFileSync(sentinel, 'utf8')).toBe('// last good bundle');
         } finally {
@@ -58,8 +55,6 @@ describe('scripts/build-resolvers.mjs (#281)', () => {
     });
 
     it('fails with an explicit npm ci message when esbuild is missing', () => {
-        // Outside the repo, `import 'esbuild'` cannot resolve — simulates
-        // running before `npm ci` at the repo root.
         const fixture = mkdtempSync(join(tmpdir(), 'kw-build-resolvers-'));
         try {
             mkdirSync(join(fixture, 'scripts'), { recursive: true });

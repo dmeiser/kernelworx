@@ -1,31 +1,3 @@
-"""Campaign-keyed public-order settings pipeline wiring (#679 rev 7).
-
-The settings pipelines are the owner-side half of the public-orders feature, and
-after the campaign-level rework they are the ONLY way to read or write the
-`publicOrders` map. These tests pin the wiring that makes them correct, because
-every part of it is a sharp edge that a plausible-looking pipeline gets wrong:
-
-- The pipeline must START by locating the campaign. The campaigns base table is
-  keyed {profileId, campaignId} and the seller UI only knows the campaign id, so
-  without the locator the two-phase pair has no partition key to read.
-- The pair (`verify_profile_write_access` + `verify_profile_write_access_step2`)
-  must run before anything reads or writes the settings, and the owner gate must
-  sit between the pair and the settings step. A pipeline that puts the settings
-  read before the gate discloses the share token to a share collaborator; one
-  that puts the settings write before the gate lets a collaborator rotate it.
-- The gate must make no DynamoDB call of its own: it decides off
-  `ctx.stash.isOwner` (#438/#545). Re-deriving ownership from the stashed item's
-  `ownerAccountId` is the #545 bug.
-- The write pipeline's order is campaign check -> catalog check -> write. The
-  catalog check is a separate function because it reads a different table, and
-  the write must be last so a failed check never mutates the settings.
-- No function may appear twice in one pipeline list (see
-  test_appsync_pipeline_functions.py), which is why the locator stashes
-  `ctx.stash.campaign` for the pair instead of the pair re-reading the campaign.
-
-Parsed with python-hcl2 via the harness in test_edge_security.py.
-"""
-
 from __future__ import annotations
 
 import re
@@ -69,13 +41,10 @@ def _pipeline(resolver_file: str, resolver_name: str) -> list[str]:
 
 
 def _norm_ref(ref: object) -> str:
-    """python-hcl2 renders a bare interpolation as `${expr}`; unwrap it."""
     text = ref if isinstance(ref, str) else str(ref)
     text = text.replace('"', "").strip()
     if text.startswith("${") and text.endswith("}"):
         text = text[2:-1].strip()
-    # Every pipeline slot references the function's id attribute; compare on the
-    # resource reference itself so the constants stay readable.
     if text.endswith(".function_id"):
         text = text[: -len(".function_id")]
     return text
@@ -102,11 +71,6 @@ def _function_resources() -> dict[str, dict]:
     return found
 
 
-# ---------------------------------------------------------------------------
-# Both pipelines exist and are wired the campaign-keyed way
-# ---------------------------------------------------------------------------
-
-
 def test_both_settings_pipelines_exist() -> None:
     read = _read_query_pipeline()
     write = _write_query_pipeline()
@@ -115,9 +79,6 @@ def test_both_settings_pipelines_exist() -> None:
 
 
 def test_each_pipeline_starts_by_locating_the_campaign() -> None:
-    """The base table is keyed {profileId, campaignId}; the client only knows the
-    campaign id, so the locator has to come first or the pair has no partition
-    key to read."""
     for name, pipeline in (("read", _read_query_pipeline()), ("write", _write_query_pipeline())):
         assert pipeline[0] == LOCATOR, f"{name} pipeline must open with the campaign locator: {pipeline}"
 
@@ -131,8 +92,6 @@ def test_settings_pipelines_run_the_pair_then_the_owner_gate() -> None:
 
 
 def test_gate_precedes_every_settings_read_and_write() -> None:
-    """A settings step before the gate discloses the share token to a WRITE-share
-    collaborator (or rotates it) - the exact bug the gate exists to close."""
     for name, pipeline in (("read", _read_query_pipeline()), ("write", _write_query_pipeline())):
         gate_at = pipeline.index(GATE)
         for step in (SETTINGS_READ, SETTINGS_WRITE):
@@ -160,8 +119,6 @@ def test_write_pipeline_order_is_campaign_then_catalog_then_write() -> None:
 
 
 def test_settings_functions_are_bound_only_in_the_settings_pipelines() -> None:
-    """A settings function wired into another pipeline would leak the share token
-    or the counter into an unrelated response."""
     all_pipelines: list[tuple[str, str, list[str]]] = []
     for filename in (QUERY_RESOLVERS, MUTATION_RESOLVERS):
         for name, functions in _resolver_pipelines(filename).items():
@@ -201,18 +158,12 @@ def test_every_settings_function_is_declared_and_bound_once() -> None:
         "verify_public_settings_owner",
         "validate_public_settings_catalog",
     ):
-        # A function may be shared ACROSS pipelines (the locator serves both
-        # settings pipelines); what AppSync rejects is a repeat WITHIN one list,
-        # which test_pipeline_function_ids_are_unique already pins globally.
         assert bound.count(f"aws_appsync_function.{label}") >= 1, f"{label} is declared but never bound"
     for pipeline in (_read_query_pipeline(), _write_query_pipeline()):
         assert len(pipeline) == len(set(pipeline)), f"a settings pipeline repeats a function: {pipeline}"
 
 
 def test_no_profile_keyed_settings_resolver_survives() -> None:
-    """#679 rev 7 replaces the profile-keyed API outright: no PIPELINE resolver
-    may still be attached to a profile-level settings field. Asserted on the
-    parsed model (resolver field name), not on file text."""
     attached_fields = {
         (attrs.get("type"), attrs.get("field"))
         for filename in (QUERY_RESOLVERS, MUTATION_RESOLVERS)
@@ -225,15 +176,11 @@ def test_no_profile_keyed_settings_resolver_survives() -> None:
         assert ("Query", field) not in attached_fields, f"a resolver still backs the profile-level {field}"
         assert ("Mutation", field) not in attached_fields, f"a resolver still backs the profile-level {field}"
 
-    # The campaign-keyed pair must be attached to exactly the campaign fields.
     assert ("Query", "getCampaignPublicOrderSettings") in attached_fields
     assert ("Mutation", "updateCampaignPublicOrderSettings") in attached_fields
 
 
 def test_settings_function_js_files_exist_where_the_module_loads_them() -> None:
-    """The module reads resolver code from dist/, which build-resolvers.mjs
-    produces from js-resolvers/. A missing source fails every tofu plan with
-    `Invalid function argument`, so pin the source path here."""
     functions = _function_resources()
     for label in (
         "locate_campaign_public_settings",

@@ -1,32 +1,3 @@
-"""The Stage 3 scenario runners (§3.6.2), executed against scripted answers.
-
-:mod:`tests.unit.test_show_sell_stage3_support` proves what the Stage 3 layer *states*: the clock, the
-fixture tree, the refusal table, the ICS validator, the SDL contract, the cleanup vocabulary.  This module
-proves the half that *does* something, and it proves it by running the runners — every named acceptance id
-here is a call that was actually sent, an answer that was actually compared, and a row that was actually
-read back:
-
-* ``SS-SM-05/06/11`` — every §3.6.2 collision goes through :func:`run_conflict_lane` and the scripted
-  transport, and a collision that is *not* refused comes back as a finding (:func:`conflict_lane_problems`).
-* ``API-FIX-03`` — :func:`run_stale_version_lane` reads a version, advances the row with a legal write at
-  that version, and submits the version the read preceded; :func:`run_removed_member_lane` removes through
-  the product's own mutation with the versions the roster read answered.
-* ``SS-SM-05 step 4`` / ``SLOT-02-02`` / ``VER-01`` — :func:`run_race_barrier` rendezvouses two threads on
-  a :class:`threading.Barrier`, and the arrival indexes it reports are the evidence it engaged.
-* ``API-FIX-01`` — FINALIZED and REOPENED go through :func:`apply_state_fixture`, a conditioned
-  ``UpdateItem`` the read-back confirms; a grant the fixture identity lacks returns ``blocked`` naming the
-  ``dynamodb:`` action, never a quiet pass.
-* ``CAL-01``/``CAL-02`` — :func:`validate_invite_captures` runs the validator over the captured bytes of
-  ``buildInvite`` and rebuilds the UID from the documented DTO, so a hand-written ``.ics`` fails.
-* lane cleanup — :func:`run_stage_three_cleanup` deletes, reads back, and proves another lane's canary
-  survived.
-
-Nothing here reaches AWS or an endpoint: the transports answer from a script and the DynamoDB stand-in is a
-dict with a version condition.  That is the point — the same runner code a live lane executes is what CI
-runs, and a fixture that would be blocked on the live stack says so here, in the open, rather than quietly
-disappearing from the tree.
-"""
-
 from __future__ import annotations
 
 import copy
@@ -45,15 +16,12 @@ from tests.e2e.utils import show_sell_stage2_support as stage2
 from tests.e2e.utils import show_sell_stage3_scenario as scenario
 from tests.e2e.utils import show_sell_stage3_support as stage3
 
-#: A scenario setup time, so the clock under test never reads the writer's machine clock.
 T0 = datetime(2026, 11, 15, 14, 30, tzinfo=timezone.utc)
 
-#: RFC 5545's own line limit — the bound the validator enforces, not the emitter's fold budget.
 RFC_MAX_LINE_OCTETS = 75
 
 
 def _clock(lane_id: str = "L02") -> stage3.ScenarioClock:
-    """A clock built the way FIX-AC-03 hands one over, deterministic so payloads are checkable."""
     return stage3.ScenarioClock(
         t0=T0,
         run_id=f"{int(T0.timestamp())}-ff00aa",
@@ -68,7 +36,6 @@ def _fixture(clock: stage3.ScenarioClock) -> dict[str, Any]:
 
 
 def _ids(fixture: Mapping[str, Any], **overrides: str) -> dict[str, str]:
-    """Every ref in the tree bound to a shaped id, so nothing in a payload is a placeholder."""
     answers = {ref: f"ID#{ref}" for ref in scenario.fixture_refs(fixture)}
     answers["account.admin"] = "ACCOUNT#fixture-admin"
     answers["actorAccount"] = "ACCOUNT#fixture-admin"
@@ -88,19 +55,7 @@ def _entry(fixture: Mapping[str, Any], name: str) -> dict[str, Any]:
     return next(row for row in fixture["removedMembers"] if row["profile"] == f"profile.{name}")
 
 
-# ---------------------------------------------------------------------------
-# The scripted transport
-# ---------------------------------------------------------------------------
-
-
 class ScriptedApi:
-    """A transport that answers from a script and keeps what the lane actually sent.
-
-    The recorded calls are the assertion surface: a runner that claims to have sent a collision has to show
-    the field name and the payload, and a script that runs out of answers fails the test rather than
-    answering ``None`` and letting a step look like a refusal it never received.
-    """
-
     def __init__(self, answers: Sequence[Mapping[str, Any]] = ()) -> None:
         self._answers: list[Mapping[str, Any]] = list(answers)
         self.calls: list[tuple[str, dict[str, Any]]] = []
@@ -112,7 +67,6 @@ class ScriptedApi:
         return copy.deepcopy(self._answers.pop(0))
 
     def sent(self, field: str) -> dict[str, Any]:
-        """The ``input`` the lane sent for ``field``, naming the calls when it sent none."""
         for name, variables in self.calls:
             if name == field and isinstance(variables.get("input"), Mapping):
                 return dict(variables["input"])
@@ -124,7 +78,6 @@ class ScriptedApi:
 
 
 def _refusal_body(refusal: str) -> dict[str, Any]:
-    """The answer the refusal table records for ``refusal``, in the decorated-Lambda error shape."""
     answer = stage3.stage_three_refusal(refusal)
     message = f"{answer['sentence']}refused by the scripted answer for {answer['subcode'] or answer['code']}"
     return {"errors": [{"message": message, "extensions": {"code": answer["code"], "errorCode": answer["code"]}}]}
@@ -138,13 +91,7 @@ def _roster_body(rows: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
     return {"data": {"roster": {"items": [dict(row) for row in rows]}}}
 
 
-# ---------------------------------------------------------------------------
-# SS-SM-05 / SS-SM-06 / SS-SM-11: every named collision is a call and a comparison
-# ---------------------------------------------------------------------------
-
-
 def test_every_conflict_pair_is_a_call_the_lane_sent_and_a_refusal_it_compared() -> None:
-    """The table is executable: 20 §3.6.2 collisions, 20 calls, 20 answers compared to the table."""
     clock = _clock()
     ids = _ids(_fixture(clock))
     pairs = stage3.STAGE_THREE_CONFLICT_PAIRS
@@ -159,7 +106,6 @@ def test_every_conflict_pair_is_a_call_the_lane_sent_and_a_refusal_it_compared()
 
 
 def test_the_named_walkthrough_ids_are_carried_by_the_verdicts_they_evidence() -> None:
-    """Each id this card is gated on appears on the verdict that runs its collision."""
     clock = _clock()
     ids = _ids(_fixture(clock))
     wanted = {
@@ -177,7 +123,6 @@ def test_the_named_walkthrough_ids_are_carried_by_the_verdicts_they_evidence() -
 
 
 def test_a_collision_that_is_not_refused_is_a_finding_not_a_pass() -> None:
-    """The check is not satisfied by the table: a write that lands fails every id that collision carries."""
     clock = _clock()
     ids = _ids(_fixture(clock))
     payload = {"showAndSellId": ids["event.four-box.overlap"]}
@@ -191,7 +136,6 @@ def test_a_collision_that_is_not_refused_is_a_finding_not_a_pass() -> None:
 
 
 def test_a_refusal_with_the_wrong_code_is_named_against_the_table() -> None:
-    """A ``FORBIDDEN`` where the table promises ``CONFLICT`` is reported, not rounded to a refusal."""
     clock = _clock()
     ids = _ids(_fixture(clock))
     body = {"errors": [{"message": "not your event", "extensions": {"code": "FORBIDDEN"}}]}
@@ -202,7 +146,6 @@ def test_a_refusal_with_the_wrong_code_is_named_against_the_table() -> None:
 
 
 def test_a_table_row_with_no_executable_call_is_named_rather_than_skipped() -> None:
-    """A collision the runner cannot build is a hole in the lane, not a row nobody had to run."""
     clock = _clock()
     ids = _ids(_fixture(clock))
     row = stage3.conflict_row("signupScoutForShowAndSellSlot", "idempotency-replayed")
@@ -214,7 +157,6 @@ def test_a_table_row_with_no_executable_call_is_named_rather_than_skipped() -> N
 
 
 def test_the_conflict_lane_sends_bound_ids_one_idempotency_key_per_step() -> None:
-    """No payload carries a ``<placeholder>``, and no two collisions share a key."""
     clock = _clock()
     ids = _ids(_fixture(clock))
     pairs = stage3.STAGE_THREE_CONFLICT_PAIRS
@@ -232,13 +174,7 @@ def test_the_conflict_lane_sends_bound_ids_one_idempotency_key_per_step() -> Non
     assert "<" not in json.dumps([dict(variables) for _field, variables in api.calls])
 
 
-# ---------------------------------------------------------------------------
-# API-FIX-03: the stale-version fixture, built by reading and advancing — not by editing an expectation
-# ---------------------------------------------------------------------------
-
-
 def test_api_fix_03_submits_the_version_the_read_answered_after_the_row_moved_past_it() -> None:
-    """Read 7, advance the row at 7, then submit 7: the stale fixture is built and the refusal measured."""
     clock = _clock()
     ids = _ids(_fixture(clock))
     api = ScriptedApi(
@@ -260,7 +196,6 @@ def test_api_fix_03_submits_the_version_the_read_answered_after_the_row_moved_pa
 
 
 def test_api_fix_03_a_read_that_answers_no_version_blocks_the_scenario_before_any_write() -> None:
-    """API-FIX-01: a fixture that cannot be built blocks the lane, and no write is guessed."""
     clock = _clock()
     ids = _ids(_fixture(clock))
     missing = {"data": {"showAndSell": None}, "errors": [{"message": "not found", "extensions": {"code": "NOT_FOUND"}}]}
@@ -272,7 +207,6 @@ def test_api_fix_03_a_read_that_answers_no_version_blocks_the_scenario_before_an
 
 
 def test_api_fix_03_a_stale_submit_that_lands_fails_the_lane() -> None:
-    """If the server took the stale version, the fixture found a bug — and says so."""
     clock = _clock()
     ids = _ids(_fixture(clock))
     api = ScriptedApi(
@@ -288,7 +222,6 @@ def test_api_fix_03_a_stale_submit_that_lands_fails_the_lane() -> None:
 
 
 def test_api_fix_03_an_advancing_write_that_is_refused_is_named_not_retried() -> None:
-    """The fixture cannot be built past a refused advance, and it does not quietly change the version."""
     clock = _clock()
     ids = _ids(_fixture(clock))
     api = ScriptedApi(
@@ -303,13 +236,7 @@ def test_api_fix_03_an_advancing_write_that_is_refused_is_named_not_retried() ->
     assert api.fields == ["showAndSell", "upsertShowAndSellSlot"], "no stale submit after a refused advance"
 
 
-# ---------------------------------------------------------------------------
-# The removed-member fixture: the product's own mutation, with the versions the roster read answered
-# ---------------------------------------------------------------------------
-
-
 def test_the_removed_member_lane_removes_with_the_product_mutation_conditions_on_what_it_read() -> None:
-    """SS-SM-06 step 7 / SIGN-M-01-03: roster read, removal, roster read, refused signup."""
     clock = _clock()
     fixture = _fixture(clock)
     ids = _ids(fixture)
@@ -336,7 +263,6 @@ def test_the_removed_member_lane_removes_with_the_product_mutation_conditions_on
 
 
 def test_the_removed_member_fixture_reaches_the_signup_only_after_the_roster_says_removed() -> None:
-    """A roster that still answers ACTIVE after the removal stops the fixture at that step."""
     clock = _clock()
     fixture = _fixture(clock)
     ids = _ids(fixture)
@@ -357,7 +283,6 @@ def test_the_removed_member_fixture_reaches_the_signup_only_after_the_roster_say
 
 
 def test_the_unjoined_scout_is_not_found_and_the_roster_was_read_first() -> None:
-    """SLOT-03 / SS-SM-06 step 7's Emery: absent from the roster, and the signup earns ``NOT_FOUND``."""
     clock = _clock()
     fixture = _fixture(clock)
     ids = _ids(fixture)
@@ -371,7 +296,6 @@ def test_the_unjoined_scout_is_not_found_and_the_roster_was_read_first() -> None
 
 
 def test_a_roster_that_answers_nothing_for_a_member_blocks_the_fixture() -> None:
-    """No version to condition on means no removal: blocked, and nothing was written."""
     clock = _clock()
     fixture = _fixture(clock)
     ids = _ids(fixture)
@@ -384,7 +308,6 @@ def test_a_roster_that_answers_nothing_for_a_member_blocks_the_fixture() -> None
 
 
 def test_a_signup_the_removed_member_is_allowed_fails_the_lane() -> None:
-    """The step after the removal is the assertion: an accepted signup is a finding, not a pass."""
     clock = _clock()
     fixture = _fixture(clock)
     ids = _ids(fixture)
@@ -404,19 +327,7 @@ def test_a_signup_the_removed_member_is_allowed_fails_the_lane() -> None:
     assert any("removed-member-signup" in problem for problem in scenario.removed_member_problems(steps))
 
 
-# ---------------------------------------------------------------------------
-# Race barriers: a measured rendezvous, not a story about ordering
-# ---------------------------------------------------------------------------
-
-
 class OutcomeServer:
-    """A stack that answers one thread: the write lands, or the recorded refusal does.
-
-    :class:`LastPlaceServer` decides by arrival order; this one decides by which thread the lane named,
-    because the winner of a race is not always the thread that arrived first and a lane that assumed which
-    side won would clean the wrong Scout's marker.
-    """
-
     def __init__(self, *, accepted: bool, refusal: str) -> None:
         self._accepted = accepted
         self._refusal = refusal
@@ -429,12 +340,6 @@ class OutcomeServer:
 
 
 class LastPlaceServer:
-    """A slot with one place left: the first write lands, every later one earns the recorded refusal.
-
-    The race is decided by a lock, so which thread wins is genuinely unknown before the barrier opens —
-    which is the property ``SS-SM-05 step 4`` and ``SLOT-02-02`` are gated on.
-    """
-
     def __init__(self, refusal: str) -> None:
         self._refusal = refusal
         self._lock = threading.Lock()
@@ -452,7 +357,6 @@ class LastPlaceServer:
 
 
 def test_the_capacity_race_lands_exactly_one_signup_and_shows_the_rendezvous() -> None:
-    """SLOT-02-02: two threads meet on the barrier, one place, one refusal, arrival indexes as proof."""
     clock = _clock()
     ids = _ids(_fixture(clock))
     server = LastPlaceServer("capacity-full")
@@ -467,7 +371,6 @@ def test_the_capacity_race_lands_exactly_one_signup_and_shows_the_rendezvous() -
 
 
 def test_the_allocation_race_refuses_the_loser_and_saves_nothing_partial() -> None:
-    """SS-SM-05 step 4: both four-box writes pass validation, one write plan wins, the other is refused."""
     clock = _clock()
     ids = _ids(_fixture(clock))
     server = LastPlaceServer("concurrent-over-assignment")
@@ -481,7 +384,6 @@ def test_the_allocation_race_refuses_the_loser_and_saves_nothing_partial() -> No
 
 
 def test_a_race_where_every_write_lands_is_a_violation() -> None:
-    """Two successes means the server had no exclusion at all, and the barrier says so."""
     clock = _clock()
     ids = _ids(_fixture(clock))
     calls = scenario.RACE_BARRIER_CALLS["version"](clock, ids)
@@ -492,7 +394,6 @@ def test_a_race_where_every_write_lands_is_a_violation() -> None:
 
 
 def test_a_race_thread_that_never_answers_is_named() -> None:
-    """A transport that raises leaves a write with no answer, which is not a lost race."""
     clock = _clock()
     ids = _ids(_fixture(clock))
     calls = scenario.RACE_BARRIER_CALLS["capacity"](clock, ids)
@@ -506,7 +407,6 @@ def test_a_race_thread_that_never_answers_is_named() -> None:
 
 
 def test_a_barrier_needs_one_transport_per_write() -> None:
-    """A race with a thread missing is a mistake in the lane, refused before any thread starts."""
     clock = _clock()
     ids = _ids(_fixture(clock))
     calls = scenario.RACE_BARRIER_CALLS["capacity"](clock, ids)
@@ -514,32 +414,13 @@ def test_a_barrier_needs_one_transport_per_write() -> None:
         scenario.run_race_barrier([ScriptedApi()], calls, refusal="capacity-full")
 
 
-# ---------------------------------------------------------------------------
-# Lane cleanup: plan, delete, read back, and prove another lane's row survived
-# ---------------------------------------------------------------------------
+class AccessDeniedException(RuntimeError): ...
 
 
-class AccessDeniedException(RuntimeError):
-    """The shape a missing IAM grant arrives in, so ``blocked`` can name the action."""
-
-
-class ConditionalCheckFailed(Exception):
-    """The version condition did not hold."""
+class ConditionalCheckFailed(Exception): ...
 
 
 class ScriptedDynamo:
-    """A DynamoDB stand-in that speaks wire form, which is what a low-level client answers.
-
-    Rows are stored as ``AttributeValue`` mappings, ``get_item`` answers ``{"Item": {...wire...}}``, and
-    ``update_item`` receives wire ``ExpressionAttributeValues``.  That is deliberate: a fake holding plain
-    Python values hides the encode/decode boundary the fixture has to get right, and a status comparison
-    against ``{"S": "FINALIZED"}`` never matches — the bug the reviewer's probe found.  Every call is
-    recorded in order, which is how these tests check the rule a ``delete_item`` return value cannot give:
-    each delete has to be followed by a consistent ``get_item`` of the same key.  Seeded rows are
-    ``{"table": ..., "key": {...}, "item": {...}}`` — the address the lane must use, and the row in the
-    plain shape the model builds it in, which the fake then encodes the way the client would.
-    """
-
     def __init__(
         self,
         rows: Iterable[Mapping[str, Any]] = (),
@@ -571,12 +452,10 @@ class ScriptedDynamo:
         return (str(key["pk"]["S"]), str(key["sk"]["S"]))
 
     def row_at(self, keyed: Mapping[str, Any]) -> dict[str, Any] | None:
-        """The stored row at one address, decoded to the plain shape the model works in."""
         stored = self._rows.get(self._address(keyed))
         return None if stored is None else {name: _plain(value) for name, value in stored.items()}
 
     def wire_at(self, keyed: Mapping[str, Any]) -> dict[str, Any] | None:
-        """The stored row in the ``AttributeValue`` shape a low-level client answers with."""
         return self._rows.get(self._address(keyed))
 
     def delete_item(self, **call: Any) -> None:
@@ -617,17 +496,10 @@ class ScriptedDynamo:
 
 
 def _plain(value: Any) -> Any:
-    """One AttributeValue in the plain shape the model reads its rows in, by the lane's own decoder."""
     return scenario._python_value(value)
 
 
 def _wire(value: Any) -> dict[str, Any]:
-    """One Python value in the ``AttributeValue`` shape a low-level client sends and answers with.
-
-    ``mutations.wire_value`` covers the scalars, and the event row also holds a list (``productIds``), so
-    the list and map cases are encoded here rather than stringified — a row encoded wrongly is a row the
-    table would never hold, and a fake holding it hides the bug it exists to catch.
-    """
     if isinstance(value, (list, tuple)):
         return {"L": [_wire(item) for item in value]}
     if isinstance(value, Mapping):
@@ -640,21 +512,12 @@ def _plan(clock: stage3.ScenarioClock, fixture: Mapping[str, Any], **kwargs: Any
 
 
 def _seeds(rows: Sequence[Mapping[str, Any]]) -> list[dict[str, Any]]:
-    """A stored row for every planned key, so the scripted table starts where the lane left it."""
     return [{"table": row["table"], "key": dict(row["key"]), "item": {"entityType": row["kind"]}} for row in rows]
 
 
 def _matching_ledger(
     clock: stage3.ScenarioClock, fixture: Mapping[str, Any], ids: Mapping[str, str]
 ) -> stage3.WriteLedger:
-    """A ledger holding every planned Stage 3 write, recorded as its own actor, scope and key.
-
-    The cleanup runner authorizes a planned marker only against the address a recorded write produced, so a
-    test that wants a clean teardown has to record the writes the plan describes.  Recording from
-    :func:`tests.e2e.utils.show_sell_stage3_support.stage_three_write_steps` — not by copying the plan's
-    keys — keeps the two sides independent, which is the point: an address that only matches because both
-    sides copied the same string proves nothing.
-    """
     ledger = stage3.WriteLedger(clock.token)
     for step in stage3.stage_three_write_steps(fixture, clock.token):
         ledger.record(
@@ -671,7 +534,6 @@ def _matching_ledger(
 
 
 def _census(**answers: str) -> dict[str, str]:
-    """A residue census for the swept tables, keyed by the physical name the sweep line names."""
     return {
         table: answers.get(key, "") for key, tables in stage3.STAGE_THREE_RESIDUE_TABLES.items() for table in tables
     }
@@ -682,7 +544,6 @@ def _canary() -> dict[str, Any]:
 
 
 def test_the_cleanup_run_reads_back_every_row_it_deleted() -> None:
-    """A delete that returned is not evidence: every planned key is deleted and then read again."""
     clock = _clock()
     fixture = _fixture(clock)
     plan = [row for row in _plan(clock, fixture, ids=_ids(fixture)) if row["kind"] != "sweep"]
@@ -701,7 +562,7 @@ def test_the_cleanup_run_reads_back_every_row_it_deleted() -> None:
     )
     assert stage2.cleanup_problems(rows) == []
     assert stage2.cleanup_failures(rows) == []
-    assert len(rows) == len(plan) + 2  # the canary step and the sweep step
+    assert len(rows) == len(plan) + 2
     assert client.deleted == [(row["table"], row["key"]["pk"], row["key"]["sk"]) for row in plan]
     for index, planned in enumerate(plan):
         assert client.reads[index] == client.deleted[index], f"no read-back after the {planned['kind']} delete"
@@ -710,7 +571,6 @@ def test_the_cleanup_run_reads_back_every_row_it_deleted() -> None:
 
 
 def test_a_delete_that_returned_without_removing_the_row_is_a_failed_row() -> None:
-    """The read-back is what makes teardown trustworthy: a row that survives is reported, not counted."""
     clock = _clock()
     fixture = _fixture(clock)
     plan = [row for row in _plan(clock, fixture, ids=_ids(fixture)) if row["kind"] == "event"][:3]
@@ -724,7 +584,6 @@ def test_a_delete_that_returned_without_removing_the_row_is_a_failed_row() -> No
 
 
 def test_a_lane_never_deletes_a_row_another_lane_token_owns() -> None:
-    """Naming a row is not owning it: the refusal happens before the delete, and the row is still there."""
     clock = _clock()
     fixture = _fixture(clock)
     plan = [row for row in _plan(clock, fixture, ids=_ids(fixture)) if row["kind"] == "signup"][:2]
@@ -738,7 +597,6 @@ def test_a_lane_never_deletes_a_row_another_lane_token_owns() -> None:
 
 
 def test_an_unbound_lane_blocks_its_deletes_instead_of_guessing_a_key() -> None:
-    """Every key still holds a ``<placeholder>``, so nothing is deleted and the lane says blocked."""
     clock = _clock()
     fixture = _fixture(clock)
     plan = [row for row in _plan(clock, fixture) if row["kind"] != "sweep"]
@@ -753,7 +611,6 @@ def test_an_unbound_lane_blocks_its_deletes_instead_of_guessing_a_key() -> None:
 
 
 def test_a_denied_delete_reports_blocked_naming_the_action() -> None:
-    """An IAM gap is an owner decision, and the row names the action instead of an empty table."""
     clock = _clock()
     fixture = _fixture(clock)
     plan = [row for row in _plan(clock, fixture, ids=_ids(fixture)) if row["kind"] == "slot"][:2]
@@ -765,7 +622,6 @@ def test_a_denied_delete_reports_blocked_naming_the_action() -> None:
 
 
 def test_the_canary_has_to_be_another_lanes_row_and_still_present() -> None:
-    """Both halves: a canary this lane owns proves nothing, and a canary that is gone is a teardown bug."""
     clock = _clock()
     fixture = _fixture(clock)
     plan = [row for row in _plan(clock, fixture, ids=_ids(fixture)) if row["kind"] == "marker"][:1]
@@ -793,13 +649,11 @@ def test_the_canary_has_to_be_another_lanes_row_and_still_present() -> None:
 
 
 def _uuid(name: str) -> str:
-    """A shaped id for one ref: the sweeper compares a token's value to the shape that kind stores."""
     digit = f"{(abs(hash(name)) % 9) + 1}"
     return f"{digit * 8}-{digit * 4}-4{digit * 3}-8{digit * 3}-{digit * 12}"
 
 
 def _sweep_ids(fixture: Mapping[str, Any]) -> dict[str, str]:
-    """The ids a finished Stage 3 lane really holds: Unit, Unit Campaign, profile and Campaign ids are UUIDs."""
     ids = {
         "unit": _uuid("unit"),
         "unit-campaign": _uuid("unit-campaign"),
@@ -820,12 +674,6 @@ def _sweep_tokens(clock: stage3.ScenarioClock, fixture: Mapping[str, Any]) -> tu
 
 
 def test_the_lane_s_tokens_are_the_typed_tokens_the_sweeper_accepts() -> None:
-    """Every token is a ``kind=value`` the real parser takes, built from the ids this lane was answered.
-
-    The kinds are checked by ``scripts/qa_fixture.py``'s own parser, not by a copy of its rules: that
-    script is what runs with ``--yes`` and deletes without a prompt, so a token it would refuse is a lane
-    that reports a sweep it never performed.
-    """
     clock = _clock()
     fixture = _fixture(clock)
     tokens = _sweep_tokens(clock, fixture)
@@ -845,7 +693,6 @@ def test_the_lane_s_tokens_are_the_typed_tokens_the_sweeper_accepts() -> None:
 
 
 def test_an_unbound_lane_cannot_build_a_sweep_token_out_of_a_placeholder() -> None:
-    """A ``kind=<placeholder>`` token is free text with a kind glued on, and the lane refuses to send one."""
     clock = _clock()
     fixture = _fixture(clock)
     with pytest.raises(ValueError) as error:
@@ -854,7 +701,6 @@ def test_an_unbound_lane_cannot_build_a_sweep_token_out_of_a_placeholder() -> No
 
 
 def test_a_sweep_that_has_not_been_run_keeps_cleanup_blocked() -> None:
-    """The typed-token sweep is part of cleanup: not run, and the lane is blocked, not clean."""
     clock = _clock()
     fixture = _fixture(clock)
     sweep_rows = [row for row in _plan(clock, fixture, ids=_ids(fixture)) if row["kind"] == "sweep"]
@@ -867,13 +713,6 @@ def test_a_sweep_that_has_not_been_run_keeps_cleanup_blocked() -> None:
 
 
 def test_the_plan_addresses_the_markers_production_writes_by_the_writer_s_own_function() -> None:
-    """Cleanup's marker keys come from ``mutations.marker_keys``, computed here from the write's own arguments.
-
-    The seed rows are built here, from the actor, operation, scope and key of each planned write, and are
-    *not* copied from the plan.  A plan that hand-assembled ``IDEM#actor#op#scope`` — one generic actor,
-    one generic scope, one base key per operation — would then address a marker that was never written,
-    and the read-back would answer the absence it was looking for.
-    """
     clock = _clock()
     fixture = _fixture(clock)
     ids = _ids(fixture)
@@ -923,12 +762,6 @@ def test_the_plan_addresses_the_markers_production_writes_by_the_writer_s_own_fu
 
 
 def test_a_planned_marker_whose_key_was_never_recorded_blocks_and_is_left_alone() -> None:
-    """A marker for a key the lane never sent is a row that does not exist, and its absence proves nothing.
-
-    The ledger is the evidence of what the lane wrote.  A planned marker whose key is not in it blocks,
-    naming the key, instead of deleting nothing and reporting the tidy table as cleanup — and the seeded row
-    under that key stays exactly where it was, so a reader can see the lane never reached for it.
-    """
     clock = _clock()
     fixture = _fixture(clock)
     ids = _ids(fixture)
@@ -962,13 +795,6 @@ def test_a_planned_marker_whose_key_was_never_recorded_blocks_and_is_left_alone(
 
 
 def test_a_recorded_key_never_authorizes_a_marker_at_another_address() -> None:
-    """Same idempotency key, different actor: the recorded write does not vouch for this planned row.
-
-    The plan's address is derived from the actor, operation and scope it guessed; the ledger holds what the
-    server actually accepted.  Here the two disagree — the lane recorded the write as the admin, while the
-    plan names the Scout — and the marker that exists is the admin's, not the one the plan points at.  A
-    key-only check would delete the Scout-addressed row, read back an absence, and call that cleanup.
-    """
     clock = _clock()
     fixture = _fixture(clock)
     ids = _ids(fixture)
@@ -979,9 +805,8 @@ def test_a_recorded_key_never_authorizes_a_marker_at_another_address() -> None:
         if row["kind"] == "marker" and row["actorField"] != planned["actorField"]
     )
     plan = [planned]
-    scope = planned["scopeField"]  # already an id: the plan was built with the lane's ids bound
+    scope = planned["scopeField"]
 
-    # The write the lane really sent: same key, same operation, same scope — a different identity.
     recorded_row = {
         "operation": planned["operation"],
         "actorField": other_actor,
@@ -1032,12 +857,6 @@ def test_a_recorded_key_never_authorizes_a_marker_at_another_address() -> None:
 
 
 def test_cleanup_owes_the_sweep_even_when_the_plan_omits_the_sweep_row() -> None:
-    """Leaving the sweep out of the plan is not a way through the gate: the evidence is owed either way.
-
-    The row is appended whether or not the plan asked for it, and when no report was taken the sanctioned
-    sweeper is run here — the test's stub stands in for ``scripts/qa_fixture.py`` and shows the lane handed
-    the same typed tokens it would have sent on ``dev``.
-    """
     clock = _clock()
     fixture = _fixture(clock)
     plan = [row for row in _plan(clock, fixture, ids=_ids(fixture)) if row["kind"] != "sweep"]
@@ -1071,19 +890,6 @@ def test_cleanup_owes_the_sweep_even_when_the_plan_omits_the_sweep_row() -> None
 
 
 def test_blocked_residue_needs_a_measured_census_not_a_name_on_a_list() -> None:
-    """Amendment B accepts blocked residue only where a product read **ran** and counted this lane's rows.
-
-    Four shapes of the same ``BLOCKED`` line, and only one of them is accepted residue:
-
-    * a table no Stage 3 product read enumerates at all;
-    * an enumerable table with no census entry, because the lane never took one;
-    * an enumerable table whose census entry is empty, because the read was refused or answered ``NOT_FOUND``
-      after the Campaign row went away — a read that did not run proves nothing, and reporting its silence
-      as an absence is the false clean this gate exists to prevent;
-    * an enumerable table whose entry is prose rather than a read answer.
-
-    Nothing in the lane grants a blocked table by name: there is no static proof map to be on.
-    """
     clock = _clock()
     fixture = _fixture(clock)
     sweep_rows = [row for row in _plan(clock, fixture, ids=_ids(fixture)) if row["kind"] == "sweep"]
@@ -1132,13 +938,6 @@ def test_blocked_residue_needs_a_measured_census_not_a_name_on_a_list() -> None:
 
 
 def test_a_report_naming_every_denied_swept_table_is_proven_table_by_table() -> None:
-    """The sweeper scans every lane table and all of them deny ``Scan``: a real report names each one.
-
-    A census that answers only some of them is not a clean sweep — each blocked table stands or falls on its
-    **own** measured answer, in its own words, and the record says which ones failed.  The names here
-    are the sweeper's own (``LANE_TABLES`` in ``scripts/qa_fixture.py``), because a census keyed on a table
-    it never prints would leave every real report line unprovable.
-    """
     clock = _clock()
     fixture = _fixture(clock)
     sweep_rows = [row for row in _plan(clock, fixture, ids=_ids(fixture)) if row["kind"] == "sweep"]
@@ -1189,11 +988,6 @@ def test_a_report_naming_every_denied_swept_table_is_proven_table_by_table() -> 
 
 
 def test_the_ledger_records_the_write_the_lane_actually_sent_and_not_the_refusal() -> None:
-    """``API-FIX-03``'s advancing slot write is a real accepted mutation the fixture tree never planned.
-
-    The stale fixture needs a legal write at the version the read answered; that write produced a marker,
-    and the submit that was refused did not.  Recording at the transport path is what tells the two apart.
-    """
     clock = _clock()
     ids = _ids(_fixture(clock))
     ledger = stage3.WriteLedger(clock.token)
@@ -1225,12 +1019,6 @@ def test_the_ledger_records_the_write_the_lane_actually_sent_and_not_the_refusal
 
 
 def test_the_ledger_cleans_the_winner_of_each_race_whichever_side_won() -> None:
-    """A race winner's marker is a real row whichever thread won, and cleanup has to address it.
-
-    Both directions are run, because the lane cannot know in advance which Scout lands: each side is
-    recorded with its own account id and its own ``race-*`` key, and the marker deleted is the one the
-    winner's write produced — computed here from ``mutations.marker_keys`` rather than copied from a plan.
-    """
     clock = _clock()
     ids = _ids(_fixture(clock))
     calls = scenario.RACE_BARRIER_CALLS["capacity"](clock, ids)
@@ -1292,7 +1080,6 @@ def test_the_ledger_cleans_the_winner_of_each_race_whichever_side_won() -> None:
 
 
 def test_the_sweep_verdict_comes_from_the_report_classes_not_from_the_plan() -> None:
-    """The sweeper's own classes decide the row: a residue fails, an unnamed table blocks, and only a clean re-scan observes."""
     clock = _clock()
     fixture = _fixture(clock)
     sweep_rows = [row for row in _plan(clock, fixture, ids=_ids(fixture)) if row["kind"] == "sweep"]
@@ -1328,11 +1115,6 @@ def test_the_sweep_verdict_comes_from_the_report_classes_not_from_the_plan() -> 
     assert unexplained["result"] == stage2.CLEANUP_FAILED, "a non-zero exit no class explains is not a clean sweep"
 
 
-# ---------------------------------------------------------------------------
-# API-FIX-01: FINALIZED and REOPENED as an explicit, read-back fixture builder
-# ---------------------------------------------------------------------------
-
-
 def _stored_event(
     clock: stage3.ScenarioClock,
     ids: Mapping[str, str],
@@ -1343,14 +1125,6 @@ def _stored_event(
     approved: str | None = None,
     latest: str | None = None,
 ) -> dict[str, Any]:
-    """The row the lane's own ``createShowAndSell`` wrote, addressable the way the table holds it.
-
-    The row is built by the model — the same builder the create path uses — and a stored state is then
-    applied as the pair the §5 writer applies it in: ``FINALIZED`` only ever arrives together with
-    ``approvedFinalizationId`` and a ``latestFinalizationId`` pointing at it, and ``REOPENED`` only ever
-    arrives with the approved pointer cleared and the latest pointer still standing.  Seeding a row the
-    product could not produce would test a shape that cannot exist.
-    """
     row = show_and_sell_models.build_show_and_sell_item(
         show_and_sell_id=ids[f"event.{event_ref}"],
         unit_id=ids["unit"],
@@ -1370,7 +1144,6 @@ def _stored_event(
 
 
 def test_api_fix_01_finalized_is_a_builder_fixture_the_read_back_confirms() -> None:
-    """The FINALIZED fixture is a conditioned update of the created row, proven by reading it back."""
     clock = _clock()
     ids = _ids(_fixture(clock))
     plan = scenario.finalize_event_fixture_writes(clock, ids)
@@ -1403,12 +1176,6 @@ def test_api_fix_01_finalized_is_a_builder_fixture_the_read_back_confirms() -> N
 
 
 def test_api_fix_01_the_read_back_judges_the_wire_form_a_low_level_client_answers() -> None:
-    """The fixture compares decoded values, not the ``AttributeValue`` container they arrive in.
-
-    A real ``get_item`` answers ``{"S": "FINALIZED"}``.  A fixture that compared that to the state string
-    fails *after* the write landed, which is the worst possible place to discover it: the row is FINALIZED
-    on the stack and the lane reports the fixture as failed.
-    """
     clock = _clock()
     ids = _ids(_fixture(clock))
     plan = scenario.finalize_event_fixture_writes(clock, ids)
@@ -1425,7 +1192,6 @@ def test_api_fix_01_the_read_back_judges_the_wire_form_a_low_level_client_answer
 
 
 def test_api_fix_01_a_read_back_that_still_answers_the_old_status_names_the_decoded_value() -> None:
-    """An update that was accepted but did not land is caught by the read-back, and reported readably."""
     clock = _clock()
     ids = _ids(_fixture(clock))
     plan = scenario.finalize_event_fixture_writes(clock, ids)
@@ -1438,7 +1204,6 @@ def test_api_fix_01_a_read_back_that_still_answers_the_old_status_names_the_deco
 
 
 def test_api_fix_01_conditions_on_the_version_the_read_answered_not_the_plan_s_guess() -> None:
-    """The condition is the before-image's version, so a row that moved is refused rather than overwritten."""
     clock = _clock()
     ids = _ids(_fixture(clock))
     plan = scenario.finalize_event_fixture_writes(clock, ids)
@@ -1453,8 +1218,6 @@ def test_api_fix_01_conditions_on_the_version_the_read_answered_not_the_plan_s_g
 
 
 class RacingDynamo(ScriptedDynamo):
-    """A table that moves the row between the read and the write — the race the version condition is for."""
-
     def __init__(self, rows: Iterable[Mapping[str, Any]], *, bumped_version: int) -> None:
         super().__init__(rows)
         self._bump = bumped_version
@@ -1470,11 +1233,6 @@ class RacingDynamo(ScriptedDynamo):
 
 
 def test_api_fix_01_the_fixture_writes_the_read_version_plus_one_never_the_version_it_guessed() -> None:
-    """A fixture that moves a version backwards would break the optimistic locking it is meant to prove.
-
-    The plan is built before the row is read, so its own idea of the version (here, 2) is only a guess.
-    Both halves of the write come from the read: the condition is version 12, and the value written is 13.
-    """
     clock = _clock()
     ids = _ids(_fixture(clock))
     plan = scenario.finalize_event_fixture_writes(clock, ids)
@@ -1495,7 +1253,6 @@ def test_api_fix_01_the_fixture_writes_the_read_version_plus_one_never_the_versi
 
 
 def test_api_fix_01_a_row_that_moved_under_the_fixture_is_a_failed_fixture() -> None:
-    """The row advances after the read: the write is refused by the condition, and the lane says failed."""
     clock = _clock()
     ids = _ids(_fixture(clock))
     plan = scenario.finalize_event_fixture_writes(clock, ids)
@@ -1513,7 +1270,6 @@ def test_api_fix_01_a_row_that_moved_under_the_fixture_is_a_failed_fixture() -> 
 
 
 def test_api_fix_01_a_row_with_no_version_refuses_to_write_blind() -> None:
-    """A row the read answers without a version cannot be conditioned on, and that is a failure."""
     clock = _clock()
     ids = _ids(_fixture(clock))
     plan = scenario.finalize_event_fixture_writes(clock, ids)
@@ -1527,7 +1283,6 @@ def test_api_fix_01_a_row_with_no_version_refuses_to_write_blind() -> None:
 
 
 def test_api_fix_01_the_builder_touches_the_event_row_and_writes_no_finalization_row() -> None:
-    """The fixture changes the row ``createShowAndSell`` wrote and nothing else: no ``FINALIZATION#`` row."""
     clock = _clock()
     ids = _ids(_fixture(clock))
     plan = scenario.finalize_event_fixture_writes(clock, ids)
@@ -1549,13 +1304,6 @@ def test_api_fix_01_the_builder_touches_the_event_row_and_writes_no_finalization
 
 
 def test_api_fix_01_reopened_clears_the_approved_pointer_and_keeps_the_history_pointer() -> None:
-    """§5.3.1 reopens by clearing ``approvedFinalizationId`` **while retaining** ``latestFinalizationId``.
-
-    Both halves are asserted on exact values: the approved pointer is gone, and the latest pointer is
-    still the one the row arrived with.  A fixture that cleared it would hand a REOPENED event no
-    finalization history, which is a row the product cannot produce and which every later reopening or
-    re-finalization scenario would then read as if it were real.
-    """
     clock = _clock()
     ids = _ids(_fixture(clock))
     plan = scenario.reopen_event_fixture_writes(clock, ids)
@@ -1597,7 +1345,6 @@ def test_api_fix_01_reopened_clears_the_approved_pointer_and_keeps_the_history_p
 
 
 def test_api_fix_01_a_denied_read_reports_blocked_naming_the_action() -> None:
-    """``kernelworx-qa-ue1-dev`` cannot read that row: the fixture is blocked, and the grant is named."""
     clock = _clock()
     ids = _ids(_fixture(clock))
     plan = scenario.finalize_event_fixture_writes(clock, ids)
@@ -1610,7 +1357,6 @@ def test_api_fix_01_a_denied_read_reports_blocked_naming_the_action() -> None:
 
 
 def test_api_fix_01_a_missing_row_is_a_failed_fixture() -> None:
-    """Nothing at that key means the lane's own create never landed, and the fixture says so."""
     clock = _clock()
     ids = _ids(_fixture(clock))
     plan = scenario.finalize_event_fixture_writes(clock, ids)
@@ -1620,20 +1366,13 @@ def test_api_fix_01_a_missing_row_is_a_failed_fixture() -> None:
 
 
 def test_the_state_builder_refuses_an_id_the_lane_never_minted() -> None:
-    """The builder builds the row through the model, so an illegal id fails before any DynamoDB call."""
     clock = _clock()
     ids = _ids(_fixture(clock), **{"event.finalized": "SSE#"})
     with pytest.raises(AppError):
         scenario.finalize_event_fixture_writes(clock, ids)
 
 
-# ---------------------------------------------------------------------------
-# CAL-01 / CAL-02: the captures are the emitter's bytes, and the validator runs over them
-# ---------------------------------------------------------------------------
-
-
 def test_the_two_captures_are_one_signup_downloaded_twice_and_the_uid_survived() -> None:
-    """CAL-01's stable UID and CAL-02's UTC shape, checked against the bytes the browser wrote."""
     report = scenario.validate_invite_captures()
     assert scenario.invite_capture_names() == stage3.ICS_CAPTURE_NAMES
     assert report["first"] == (), report["first"]
@@ -1646,7 +1385,6 @@ def test_the_two_captures_are_one_signup_downloaded_twice_and_the_uid_survived()
 
 
 def test_a_capture_that_is_not_the_documented_pair_fails_the_validator(monkeypatch: pytest.MonkeyPatch) -> None:
-    """A plausible ``.ics`` nobody downloaded is caught: the UID has to be the DTO's own identity."""
     first_name, repeat_name = scenario.invite_capture_names()
     first = scenario.read_invite_capture(first_name)
     repeat = scenario.read_invite_capture(repeat_name)
@@ -1664,7 +1402,6 @@ def test_a_capture_that_is_not_the_documented_pair_fails_the_validator(monkeypat
 
 
 def test_an_unbound_lane_names_the_refs_it_cannot_identify() -> None:
-    """API-FIX-01's other half: a fixture the lane cannot name blocks it, and no key is guessed."""
     clock = _clock()
     fixture = _fixture(clock)
     refs = scenario.fixture_refs(fixture)

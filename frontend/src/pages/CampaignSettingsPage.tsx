@@ -1,10 +1,3 @@
-/**
- * CampaignSettingsPage - Campaign-specific settings only
- *
- * Note: Profile-level settings (invites, shares, profile deletion) have been moved
- * to ProfileManagementPage to clarify that invites belong to profiles, not campaigns.
- */
-
 import React, { useState } from 'react';
 import { useParams, useNavigate } from 'react-router-dom';
 import { useQuery, useMutation } from '@apollo/client/react';
@@ -50,22 +43,17 @@ const PUBLIC_ORDER_CAP = 500;
 
 /* eslint-disable complexity */
 
-// Helper to extract date part from ISO string
 const extractDatePart = (isoDate: string | undefined): string => isoDate?.split('T')[0] || '';
 
-// Helper to safely decode URL component
 const decodeUrlParam = (encoded: string | undefined): string => (encoded ? decodeURIComponent(encoded) : '');
 
-// Helper to get catalogs with fallback
 const getPublicCatalogs = (data: { listManagedCatalogs?: GqlCatalog[] } | undefined): GqlCatalog[] =>
   data?.listManagedCatalogs || [];
 
 const getMyCatalogs = (data: { listMyCatalogs?: GqlCatalog[] } | undefined): GqlCatalog[] => data?.listMyCatalogs || [];
 
-// Helper to get campaign from query data
 const getCampaign = (data: { getCampaign: GqlCampaign } | undefined): GqlCampaign | undefined => data?.getCampaign;
 
-// Helper to check if unit-related fields have changed
 const hasUnitFieldsChanged = (
   campaign: GqlCampaign | undefined,
   formName: string,
@@ -88,11 +76,9 @@ const hasUnitFieldsChanged = (
   return baseChanged || unitChanged;
 };
 
-// Helper to validate save inputs
 const canSave = (campaignId: string, campaignName: string, catalogId: string): boolean =>
   Boolean(campaignId && campaignName.trim() && catalogId);
 
-// Helper to validate unit fields when a unit type is selected
 const validateUnitFields = (unitType: string, unitNumber: string, city: string, state: string): string | null => {
   if (!unitType) return null;
   const unitNum = Number(unitNumber);
@@ -103,7 +89,6 @@ const validateUnitFields = (unitType: string, unitNumber: string, city: string, 
   return null;
 };
 
-// Helper to build update input
 const buildUpdateInput = (
   dbCampaignId: string,
   campaignName: string,
@@ -124,7 +109,6 @@ const buildUpdateInput = (
     isActive,
   };
 
-  // Only include dates if they're not empty, and convert to ISO datetime
   if (startDate && startDate.trim() !== '') {
     input.startDate = dateToISO(startDate);
   }
@@ -132,7 +116,6 @@ const buildUpdateInput = (
     input.endDate = dateToISO(endDate);
   }
 
-  // Only include unit fields for non-shared campaigns when they have actually changed
   if (!campaign?.sharedCampaignCode) {
     const unitChanged =
       unitType !== (campaign?.unitType ?? '') ||
@@ -147,7 +130,6 @@ const buildUpdateInput = (
         input.city = city.trim();
         input.state = state.trim();
       } else {
-        // Explicitly clear unit fields when no unit type is selected
         input.unitType = null;
         input.unitNumber = null;
         input.city = null;
@@ -158,23 +140,17 @@ const buildUpdateInput = (
 
   return input;
 };
-// Helper to determine if query should be skipped
 const shouldSkipCampaignQuery = (id: string): boolean => !id;
 
-// Helper to check if delete is allowed
 const canDeleteCampaign = (campaignId: string): boolean => Boolean(campaignId);
 
-// Helper to check if campaign has shared campaign code
 const hasSharedCampaignCode = (campaign: GqlCampaign | undefined): boolean => Boolean(campaign?.sharedCampaignCode);
 
-// Type for save click action result
 type SaveAction = 'confirm' | 'save';
 
-// Helper to determine save action based on changes
 const getSaveAction = (hasUnitRelatedChanges: boolean, isShared: boolean): SaveAction =>
   hasUnitRelatedChanges && isShared ? 'confirm' : 'save';
 
-// Helper to conditionally update campaign
 const maybeUpdateCampaign = async (
   isValid: boolean,
   updateCampaign: (options: { variables: { input: object } }) => Promise<unknown>,
@@ -185,13 +161,11 @@ const maybeUpdateCampaign = async (
   }
 };
 
-// Helper to conditionally delete campaign
 const maybeDeleteCampaign = async (
   canDelete: boolean,
   deleteCampaign: (options: { variables: { campaignId: string } }) => Promise<unknown>,
   campaignId: string,
 ): Promise<void> => {
-  // canDelete is always true when reached; handleDeleteCampaign guards the falsy case
   /* v8 ignore start */
   if (canDelete) {
     await deleteCampaign({ variables: { campaignId } });
@@ -199,7 +173,6 @@ const maybeDeleteCampaign = async (
   /* v8 ignore stop */
 };
 
-// Helper component for shared campaign warning
 const SharedCampaignWarning: React.FC<{ campaign: GqlCampaign | undefined }> = ({ campaign }) =>
   hasSharedCampaignCode(campaign) ? (
     <Alert severity="warning" icon={<WarningIcon />} sx={{ mb: 3 }}>
@@ -209,10 +182,8 @@ const SharedCampaignWarning: React.FC<{ campaign: GqlCampaign | undefined }> = (
     </Alert>
   ) : null;
 
-// Helper to get catalog type suffix
 const getCatalogTypeSuffix = (catalogType: string): string => (catalogType === 'ADMIN_MANAGED' ? ' (Official)' : '');
 
-// Helper to check if campaign form fields have changed
 const checkFormChanges = (
   formName: string,
   formStart: string,
@@ -241,11 +212,9 @@ const checkFormChanges = (
   );
 };
 
-// Helper to get all non-deleted catalogs
 const getAllCatalogs = (publicCatalogs: GqlCatalog[], myCatalogs: GqlCatalog[]): GqlCatalog[] =>
   [...publicCatalogs, ...myCatalogs].filter((c) => c.isDeleted !== true);
 
-// Helper to initialize form fields from campaign
 const initializeFormFromCampaign = (
   campaign: GqlCampaign | undefined,
   setCampaignName: (v: string) => void,
@@ -273,10 +242,7 @@ const initializeFormFromCampaign = (
   }
 };
 
-// Helper to format public order mutation error messages
-const getPublicOrderMutationErrorMessage = (
-  error: { operation: string; message: string } | null,
-): string => {
+const getPublicOrderMutationErrorMessage = (error: { operation: string; message: string } | null): string => {
   if (!error) return '';
   switch (error.operation) {
     case 'rotate':
@@ -320,7 +286,6 @@ export const CampaignSettingsPage: React.FC<CampaignSettingsPageProps> = ({ isOw
   const [unitChangeConfirmOpen, setUnitChangeConfirmOpen] = useState(false);
   const [saveError, setSaveError] = useState<string | null>(null);
 
-  // Fetch campaign
   const {
     data: campaignData,
     loading,
@@ -330,9 +295,6 @@ export const CampaignSettingsPage: React.FC<CampaignSettingsPageProps> = ({ isOw
     skip: shouldSkipCampaignQuery(dbCampaignId ?? ''),
   });
 
-  // Fetch catalogs. Use network-only so newly created catalogs made on other
-  // pages (e.g. CatalogsPage) are always visible without relying on cache
-  // updates from the createCatalog mutation.
   const { data: publicCatalogsData } = useQuery<{
     listManagedCatalogs: GqlCatalog[];
   }>(LIST_MANAGED_CATALOGS, {
@@ -349,7 +311,6 @@ export const CampaignSettingsPage: React.FC<CampaignSettingsPageProps> = ({ isOw
   const myCatalogs = getMyCatalogs(myCatalogsData);
   const allCatalogs = getAllCatalogs(publicCatalogs, myCatalogs);
 
-  // Fetch public order settings
   const {
     settings: publicOrderSettings,
     loading: publicOrderLoading,
@@ -373,7 +334,6 @@ export const CampaignSettingsPage: React.FC<CampaignSettingsPageProps> = ({ isOw
     clearMutationError: clearPublicOrderMutationError,
   } = useCampaignPublicOrderSettings({ campaignId: isOwner ? dbCampaignId : null });
 
-  // Initialize form when campaign loads
   React.useEffect(() => {
     const c = getCampaign(campaignData);
     initializeFormFromCampaign(
@@ -391,7 +351,6 @@ export const CampaignSettingsPage: React.FC<CampaignSettingsPageProps> = ({ isOw
     );
   }, [campaignData]);
 
-  // Update campaign mutation
   const [updateCampaign, { loading: updating }] = useMutation(UPDATE_CAMPAIGN, {
     refetchQueries: dbProfileId ? [{ query: LIST_CAMPAIGNS_BY_PROFILE, variables: { profileId: dbProfileId } }] : [],
     onCompleted: () => {
@@ -399,7 +358,6 @@ export const CampaignSettingsPage: React.FC<CampaignSettingsPageProps> = ({ isOw
     },
   });
 
-  // Delete campaign mutation
   const [deleteCampaign] = useMutation(DELETE_CAMPAIGN, {
     onCompleted: () => {
       void navigate(`/scouts/${toUrlId(profileId)}/campaigns`);
@@ -408,7 +366,6 @@ export const CampaignSettingsPage: React.FC<CampaignSettingsPageProps> = ({ isOw
 
   const campaign = getCampaign(campaignData);
 
-  // Check if unit-related fields have changed (campaignName, catalogId, or unit fields)
   const hasUnitRelatedChanges = hasUnitFieldsChanged(
     campaign,
     campaignName,
@@ -439,7 +396,6 @@ export const CampaignSettingsPage: React.FC<CampaignSettingsPageProps> = ({ isOw
       return;
     }
     const isValid = canSave(campaignId, campaignName, catalogId);
-    // Save button is disabled when dbCampaignId is missing
     /* v8 ignore start */
     if (!dbCampaignId) return;
     /* v8 ignore stop */
@@ -518,13 +474,11 @@ export const CampaignSettingsPage: React.FC<CampaignSettingsPageProps> = ({ isOw
         </Button>
       </Stack>
 
-      {/* Basic Settings */}
       <Paper sx={{ p: 3, mb: 3 }}>
         <Typography variant="h6" gutterBottom>
           Basic Information
         </Typography>
 
-        {/* Warning for sharedCampaign-created campaigns */}
         <SharedCampaignWarning campaign={campaign} />
 
         <Stack spacing={3}>
@@ -579,7 +533,6 @@ export const CampaignSettingsPage: React.FC<CampaignSettingsPageProps> = ({ isOw
         </Stack>
       </Paper>
 
-      {/* Unit Information */}
       <Paper sx={{ p: 3, mb: 3 }}>
         <Typography variant="h6" gutterBottom>
           Unit Information
@@ -600,7 +553,6 @@ export const CampaignSettingsPage: React.FC<CampaignSettingsPageProps> = ({ isOw
         />
       </Paper>
 
-      {/* Public Orders */}
       {isOwner && (
         <Paper sx={{ p: 3, mb: 3 }}>
           <Typography variant="h6" gutterBottom>
@@ -613,11 +565,7 @@ export const CampaignSettingsPage: React.FC<CampaignSettingsPageProps> = ({ isOw
               onClose={clearPublicOrderMutationError}
               anchorOrigin={{ vertical: 'bottom', horizontal: 'center' }}
             >
-              <Alert
-                severity="error"
-                onClose={clearPublicOrderMutationError}
-                sx={{ width: '100%' }}
-              >
+              <Alert severity="error" onClose={clearPublicOrderMutationError} sx={{ width: '100%' }}>
                 {getPublicOrderMutationErrorMessage(publicOrderMutationError)}
               </Alert>
             </Snackbar>
@@ -690,7 +638,6 @@ export const CampaignSettingsPage: React.FC<CampaignSettingsPageProps> = ({ isOw
         </Paper>
       )}
 
-      {/* Danger Zone */}
       <Paper
         sx={{
           p: 3,

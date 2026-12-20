@@ -1,16 +1,3 @@
-"""Leaf 1.1.1 / 1.1.3 — Unit and UnitInvite persistence (checklist §1.1).
-
-Covers the model tests the leaf names:
-
-- identity retention (``unitId`` is generated, never derived from metadata);
-- generated display names, and a caller-supplied name surviving verbatim;
-- equal unit numbers in different cities (distinct ``metadataKey``, no
-  number-only collision workaround — UNIT-M-01-03 at the persistence layer);
-- invalid settings rejected with INVALID_INPUT;
-- invite code shape, 14-day expiry, revoked/consumed/expired codes reading
-  identically, and the ``expiresAtEpoch`` TTL mapping.
-"""
-
 from __future__ import annotations
 
 from datetime import datetime, timedelta, timezone
@@ -60,14 +47,12 @@ AVERY = "11111111-1111-4111-8111-111111111111"
 
 CREATED_AT = datetime(2026, 11, 1, 12, 0, tzinfo=timezone.utc)
 
-# Codes drawn from the production alphabet, as production issues them (no I/O/0/1).
 CODE_ACTIVE = INVITE_CODE_ALPHABET[:16]
 CODE_UNKNOWN = INVITE_CODE_ALPHABET[16:]
 CODE_FRESH = INVITE_CODE_ALPHABET[1:17]
 CODE_STALE = INVITE_CODE_ALPHABET[2:18]
 CODE_NEWEST = INVITE_CODE_ALPHABET[3:19]
 CODE_OTHER_UNIT = INVITE_CODE_ALPHABET[4:20]
-# Right length, digits from outside the alphabet, and one character too long.
 CODE_WITH_DIGITS = f"{CODE_ACTIVE[:9]}01234567"
 CODE_TOO_LONG = f"{CODE_ACTIVE}A"
 
@@ -92,33 +77,17 @@ def _put(units_table: Any, item: Dict[str, Any]) -> None:
 
 
 def _live_created_at() -> datetime:
-    """A creation instant whose 14-day expiry is still ahead of the wall clock.
-
-    ``read_invite`` applies the expiry against ``datetime.now`` — it has no
-    ``now`` parameter to pin — so an invite row stamped on a fixed calendar day
-    stops reading as active the day its 14 days run out, whatever the code does.
-    The two reads that go through it stamp their rows live; the shape assertions
-    keep the fixed instant so their expected text stays exact.
-    """
     return datetime.now(timezone.utc)
 
 
-# --- key layout (data model §6.1) ------------------------------------------------
-
-
 def test_key_layout_matches_the_documented_shapes() -> None:
-    """§6.1 physical keys: metadata, grant, and invite items are addressed by prefix."""
     assert unit_pk(PACK_ID) == f"UNIT#{PACK_ID}"
     assert unit_metadata_key(PACK_ID) == {"pk": f"UNIT#{PACK_ID}", "sk": "METADATA"}
     assert grant_key(PACK_ID, AVERY) == {"pk": f"UNIT#{PACK_ID}", "sk": f"GRANT#{AVERY}"}
     assert invite_pk(CODE_ACTIVE) == f"INVITE#{CODE_ACTIVE}"
 
 
-# --- 1.1.1: Unit persistence -----------------------------------------------------
-
-
 def test_unit_item_persists_every_required_field(units_table: Any) -> None:
-    """A built Unit round-trips through DynamoDB with identity, settings, and audit."""
     item = _unit_item()
     _put(units_table, item)
 
@@ -140,7 +109,6 @@ def test_unit_item_persists_every_required_field(units_table: Any) -> None:
 
 
 def test_unit_identity_is_generated_and_never_derived_from_metadata(units_table: Any) -> None:
-    """Two identical metadata submissions are two Units with distinct stable ids."""
     first_id, second_id = new_unit_id(), new_unit_id()
     assert first_id != second_id
 
@@ -149,7 +117,6 @@ def test_unit_identity_is_generated_and_never_derived_from_metadata(units_table:
 
     first, second = read_unit(first_id), read_unit(second_id)
     assert first is not None and second is not None
-    # Same fingerprint, different identity: the id is not a metadata digest.
     assert first["metadataKey"] == second["metadataKey"]
     assert first["unitId"] == first_id
     assert second["unitId"] == second_id
@@ -157,7 +124,6 @@ def test_unit_identity_is_generated_and_never_derived_from_metadata(units_table:
 
 
 def test_generated_display_name_and_explicit_display_name(units_table: Any) -> None:
-    """An omitted display name is generated from metadata; a supplied one is kept."""
     generated = _unit_item(CREW_ID, unit_type="Crew", unit_number=529, city="Denver")
     explicit = _unit_item(PACK_ID, display_name="Aurora Cub Scouts")
     _put(units_table, generated)
@@ -171,7 +137,6 @@ def test_generated_display_name_and_explicit_display_name(units_table: Any) -> N
 
 
 def test_equal_unit_numbers_in_different_cities_are_distinct_metadata() -> None:
-    """No number-only collision workaround: the city discriminates (UNIT-M-01-03)."""
     aurora = normalized_metadata_key("Pack", 3149, "Aurora", "CO")
     boulder = normalized_metadata_key("Pack", 3149, "Boulder", "CO")
     assert aurora != boulder
@@ -180,18 +145,15 @@ def test_equal_unit_numbers_in_different_cities_are_distinct_metadata() -> None:
 
 
 def test_duplicate_metadata_lookup_finds_the_matching_unit_only(units_table: Any) -> None:
-    """The duplicate gate reads the metadataKey index, not the unit number."""
     _put(units_table, _unit_item(PACK_ID))
     _put(units_table, _unit_item(CREW_ID, unit_type="Crew", unit_number=529, city="Denver"))
 
     matches = find_units_with_metadata(normalized_metadata_key("Pack", 3149, "Aurora", "CO"))
     assert [match["unitId"] for match in matches] == [PACK_ID]
-    # An equal number in another city is not a duplicate of Pack 3149.
     assert find_units_with_metadata(normalized_metadata_key("Pack", 3149, "Boulder", "CO")) == []
 
 
 def test_metadata_key_never_grants_access_shape(units_table: Any) -> None:
-    """The metadata index is advisory: it returns Units, never grants."""
     item = _unit_item()
     _put(units_table, item)
     _put(
@@ -203,9 +165,6 @@ def test_metadata_key_never_grants_access_shape(units_table: Any) -> None:
 
     matches = find_units_with_metadata(item["metadataKey"])
     assert [match["sk"] for match in matches] == ["METADATA"]
-
-
-# --- 1.1.1: invalid settings -----------------------------------------------------
 
 
 @pytest.mark.parametrize("field", ["unit_type", "city", "state"])
@@ -287,11 +246,7 @@ def test_read_unit_absent_and_load_unit_errors(units_table: Any) -> None:
     assert load_unit_or_not_found(PACK_ID)["unitId"] == PACK_ID
 
 
-# --- 1.1.1: the builder is the validation seam -----------------------------------
-
-
 def test_unit_builder_normalizes_text_and_number() -> None:
-    """Whitespace is trimmed and a numeric-string unit number is coerced on write."""
     item = _unit_item(city="  Aurora  ", state=" co ", unit_number="3149", display_name="  Aurora Pack  ")
     assert item["city"] == "Aurora"
     assert item["state"] == "co"
@@ -328,7 +283,6 @@ def test_unit_builder_rejects_invalid_settings(field: str) -> None:
 
 @pytest.mark.parametrize(("field", "value"), [("admin_count", 0), ("version", 0), ("admin_count", True)])
 def test_unit_builder_rejects_counts_below_one(field: str, value: Any) -> None:
-    """adminCount >= 1 for the Unit's whole life (§5.1); version starts at 1."""
     with pytest.raises(AppError) as excinfo:
         _unit_item(**{field: value})
     assert excinfo.value.error_code == ErrorCode.INVALID_INPUT
@@ -349,11 +303,7 @@ def test_invite_builder_rejects_a_missing_identity() -> None:
     assert excinfo.value.error_code == ErrorCode.INVALID_INPUT
 
 
-# --- 1.1.3: UnitInvite -----------------------------------------------------------
-
-
 def test_invite_code_shape_and_alphabet() -> None:
-    """16 characters from an unambiguous alphabet; codes do not repeat."""
     codes = {new_invite_code() for _ in range(25)}
     assert len(codes) == 25
     for code in codes:
@@ -370,7 +320,6 @@ def test_invite_code_shape_predicate(value: Any) -> None:
 
 
 def test_invite_is_active_at_or_after_expiry() -> None:
-    """14-day window, enforced application-side, boundary reads as expired."""
     item = build_invite_item(
         invite_code=CODE_ACTIVE, unit_id=PACK_ID, created_by_account_id=AVERY, created_at=CREATED_AT
     )
@@ -381,13 +330,11 @@ def test_invite_is_active_at_or_after_expiry() -> None:
 
 
 def test_invite_ttl_attribute_maps_to_the_expiry_instant() -> None:
-    """``expiresAtEpoch`` is the same instant as ``expiresAt``, in epoch seconds."""
     item = build_invite_item(
         invite_code=CODE_ACTIVE, unit_id=PACK_ID, created_by_account_id=AVERY, created_at=CREATED_AT
     )
     assert item["expiresAtEpoch"] == int(datetime.fromisoformat(item["expiresAt"]).timestamp())
     assert item["expiresAtEpoch"] == int((CREATED_AT + timedelta(days=14)).timestamp())
-    # The units table TTL attribute is the one DynamoDB is configured to collect.
     assert item["pk"].startswith("INVITE#") and item["sk"] == unit_pk(PACK_ID)
 
 
@@ -398,7 +345,6 @@ def test_build_invite_item_rejects_a_malformed_code() -> None:
 
 
 def test_invite_reads_by_code_alone(units_table: Any) -> None:
-    """Redemption knows only the credential: the invite is addressed by pk."""
     _put(
         units_table,
         build_invite_item(
@@ -413,7 +359,6 @@ def test_invite_reads_by_code_alone(units_table: Any) -> None:
 
 
 def test_revoked_and_consumed_invites_read_identically(units_table: Any) -> None:
-    """Deleting the row is how revocation and redemption both take an invite out."""
     item = build_invite_item(
         invite_code=CODE_ACTIVE, unit_id=PACK_ID, created_by_account_id=AVERY, created_at=_live_created_at()
     )
@@ -427,7 +372,6 @@ def test_revoked_and_consumed_invites_read_identically(units_table: Any) -> None
 
 
 def test_expired_invite_is_unreadable_before_the_ttl_collects_it(units_table: Any) -> None:
-    """A physically present but expired row is deniable; the TTL is only eventual."""
     stale = build_invite_item(
         invite_code=CODE_STALE, unit_id=PACK_ID, created_by_account_id=AVERY, created_at=CREATED_AT
     )
@@ -438,17 +382,14 @@ def test_expired_invite_is_unreadable_before_the_ttl_collects_it(units_table: An
 
 
 def test_malformed_expiry_reads_as_expired(units_table: Any) -> None:
-    """A corrupt expiry must deny, never crash."""
     assert invite_is_active({"expiresAt": "not-a-time"}, now=CREATED_AT) is False
     assert invite_is_active({}, now=CREATED_AT) is False
     assert parse_timestamp("nope") is None
     assert parse_timestamp(None) is None
-    # A naive stored timestamp is still comparable (assumed UTC).
     assert parse_timestamp("2026-11-01T12:00:00") == datetime(2026, 11, 1, 12, 0, tzinfo=timezone.utc)
 
 
 def test_active_invites_exclude_expired_units_and_other_row_types(units_table: Any) -> None:
-    """The Unit's invite listing skips metadata/grant rows and expired invites."""
     _put(units_table, _unit_item())
     _put(
         units_table,
@@ -470,7 +411,6 @@ def test_active_invites_exclude_expired_units_and_other_row_types(units_table: A
 
     active = list_active_invites(PACK_ID, now=CREATED_AT + timedelta(days=1))
     assert [invite["inviteCode"] for invite in active] == [CODE_FRESH]
-    # Newest first, so the listing is stable for the per-Unit active cap.
     newer = build_invite_item(
         invite_code=CODE_NEWEST,
         unit_id=PACK_ID,
@@ -483,7 +423,6 @@ def test_active_invites_exclude_expired_units_and_other_row_types(units_table: A
 
 
 def test_invite_key_is_unique_per_code(units_table: Any) -> None:
-    """A second invite may never overwrite an existing code's row."""
     item = build_invite_item(
         invite_code=CODE_ACTIVE, unit_id=PACK_ID, created_by_account_id=AVERY, created_at=CREATED_AT
     )

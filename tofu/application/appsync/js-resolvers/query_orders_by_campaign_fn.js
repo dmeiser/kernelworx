@@ -4,7 +4,6 @@ import { normalizeIdOrPrefix } from './lib/ids.js';
 const MAX_PAGE_LIMIT = 100;
 
 export function request(ctx) {
-    // If campaign not found or not authorized, return empty query (will return empty array)
     if (ctx.stash.campaignNotFound || !ctx.stash.authorized) {
         return {
         operation: 'Query',
@@ -17,10 +16,7 @@ export function request(ctx) {
         };
     }
     
-    // The orders table PK is the DB form, so an unprefixed campaignId would
-    // query a partition that never exists (#717).
     const campaignId = normalizeIdOrPrefix(ctx.args.campaignId, 'CAMPAIGN#');
-    // Direct PK query on orders table (V2 schema: PK=campaignId)
     const request = {
         operation: 'Query',
         query: {

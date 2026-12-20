@@ -1,6 +1,3 @@
-/**
- * Shared hook for QR code data URL generation.
- */
 import { useCallback, useEffect, useState } from 'react';
 import QRCode from 'qrcode';
 

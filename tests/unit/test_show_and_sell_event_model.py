@@ -1,21 +1,3 @@
-"""Leaf 3.1.1 — the ``ShowAndSell`` event model (data model §5.10, §6.4, §9.1).
-
-Model-layer tests for the row §3.1 writes: ``SHOW_AND_SELL#<id> / METADATA`` with
-Unit/Campaign scope, required location, optional address, immutable UTC start/end,
-state, split override, We Owe default-off, cumulative ``productIds``, finalization
-pointers, version, and cancellation audit. The §3.1.1 work order names the four
-families this file is organized around — overlap, empty-product, immutable-time and
-state-invariant — and each is asserted against the model rather than through a
-resolver, because every later stage (§3.2 allocation, §3.3 slots, §3.4 signup, §3.6
-finalization) re-reads this row and must inherit these rules rather than re-state
-them.
-
-The reads and conditional actions are exercised against moto so the key shapes are
-the ones DynamoDB actually holds, and the projections are asserted by key SET rather
-than by spot-checking fields: SEC-04 is a claim about what a participant surface may
-never contain, and a claim about absence is only provable against a complete set.
-"""
-
 from __future__ import annotations
 
 from datetime import datetime, timedelta, timezone
@@ -46,7 +28,6 @@ AFTER = "2026-11-07T14:00:00+00:00"
 
 
 def _event_row(event_id: str = EVENT_ID, **overrides: Any) -> Dict[str, Any]:
-    """A complete, legal METADATA row, with per-test overrides."""
     fields: Dict[str, Any] = {
         "show_and_sell_id": event_id,
         "unit_id": UNIT,
@@ -62,12 +43,6 @@ def _event_row(event_id: str = EVENT_ID, **overrides: Any) -> Dict[str, Any]:
 
 
 def _stored_row(status: str, **overrides: Any) -> Dict[str, Any]:
-    """A row whose stored state is set after the build.
-
-    :func:`src.utils.show_and_sell_models.build_show_and_sell_item` refuses a state
-    whose audit is missing, so a test that wants to assert the refusal has to build
-    the broken row by hand — that is the point of the assertion.
-    """
     row = dict(_event_row())
     row[ssm.STATUS_ATTRIBUTE] = status
     row.update(overrides)
@@ -83,11 +58,6 @@ def _slot_row(
     capacity: int = 4,
     version: int = 1,
 ) -> Dict[str, Any]:
-    """A slot projection (§5.12) in the shape §3.3 will write it.
-
-    §3.3 owns the authoritative builder; the event leaf only ever READS these rows,
-    so the test builds the minimum the reads and projections consume.
-    """
     return {
         "pk": ssm.show_and_sell_pk(event_id),
         "sk": ssm.slot_sk(slot_id),
@@ -116,13 +86,6 @@ def _signup_row(
     actual_minutes: int = 0,
     version: int = 1,
 ) -> Dict[str, Any]:
-    """A signup projection (§5.13) in the shape §3.4 will write it.
-
-    Deliberately no ``startAt``/``endAt``: §5.13 gives ``ShowAndSellSignup`` no interval,
-    because a signup runs when its slot runs. A fixture that denormalized the interval
-    onto the signup would let a projection read it and then raise ``KeyError`` against
-    the canonical rows §3.4 actually writes.
-    """
     return {
         "pk": ssm.show_and_sell_pk(event_id),
         "sk": ssm.signup_sk(slot_id, profile_id),
@@ -151,7 +114,6 @@ def _commitment_row(
     status: str = ssm.SIGNUP_ACTIVE,
     version: int = 1,
 ) -> Dict[str, Any]:
-    """The Scout-side commitment projection (§5.13) on ``unit_campaigns``."""
     return {
         "pk": ssm.commitment_pk(profile_id),
         "sk": ssm.commitment_sk(START, CAMPAIGN, slot_id),
@@ -178,7 +140,6 @@ def _allocation_row(
     remaining: int = 10,
     version: int = 1,
 ) -> Dict[str, Any]:
-    """An event allocation (§5.11) on the inventory table."""
     return {
         **ssm.event_allocation_key(CAMPAIGN, product_id, event_id),
         "entityType": inv.ALLOCATION_ENTITY_TYPE,
@@ -199,17 +160,7 @@ def _allocation_row(
 
 
 def _iso(days: float) -> str:
-    """An instant a fixed number of days from the real clock.
-
-    The resolvers derive state from ``utc_now_iso()``, so a fixture whose
-    "future" is a literal date goes stale the day the calendar crosses it. These
-    instants are relative to the run, which is what keeps ``SCHEDULED`` meaning
-    scheduled on every date the suite runs on.
-    """
     return (datetime.now(timezone.utc) + timedelta(days=days)).isoformat()
-
-
-# --- Key layout (§6.4) -----------------------------------------------------------
 
 
 def test_event_keys_are_the_documented_partition_and_sort_key() -> None:
@@ -233,9 +184,6 @@ def test_allocation_key_sits_in_the_same_partition_as_the_balance_it_competes_wi
     key = ssm.event_allocation_key(CAMPAIGN, PRODUCT, EVENT_ID)
     assert key["pk"] == inv.inventory_pk(CAMPAIGN)
     assert key["sk"] == inv.allocation_sk(PRODUCT, EVENT_ID)
-
-
-# --- Normalization and validation (§3.4) ----------------------------------------
 
 
 def test_new_ids_are_unique_and_uuid_shaped() -> None:
@@ -292,7 +240,6 @@ def test_moments_are_canonicalized_to_one_utc_spelling_so_sort_keys_compare_as_i
 
 def test_the_interval_is_validated_once_and_only_order_is_enforced() -> None:
     assert ssm.normalize_interval(START, END) == (START, END)
-    # SSE-03: no assumed hour or half-hour, so a 41-minute event is legal.
     assert ssm.normalize_interval(START, "2026-11-07T08:41:00+00:00") == (START, "2026-11-07T08:41:00+00:00")
     for start_at, end_at in ((START, START), (END, START), (None, END), (START, None)):
         with pytest.raises(AppError):
@@ -346,14 +293,9 @@ def test_merging_products_keeps_older_entries_first_and_never_drops_one() -> Non
 def test_versions_are_positive_integers_and_a_bool_is_never_a_version() -> None:
     assert ssm.normalize_required_version(3) == 3
     assert ssm.normalize_required_version(Decimal("4")) == 4
-    # A decimal string is the resolver's to coerce, not the model's: by the time a
-    # version reaches here it is a number, so a string here is a caller bug.
     for rejected in (None, 0, -1, True, "3", Decimal("0")):
         with pytest.raises(AppError):
             ssm.normalize_required_version(rejected)
-
-
-# --- Row shape and invariants (§5.10) -------------------------------------------
 
 
 def test_the_created_row_carries_every_section_5_10_field_and_nothing_else() -> None:
@@ -392,9 +334,6 @@ def test_an_omitted_address_stays_off_the_row_rather_than_becoming_an_empty_one(
 
 
 def test_overlap_is_never_a_reason_to_refuse_an_event_interval() -> None:
-    # SSE-02: two events may run at the same time; the refusal lives in §3.2's
-    # concurrent-stock rule, so the model states the interval fact only. Two events
-    # on identical times both build, because nothing here may reject the second.
     first = _event_row()
     second = _event_row(OTHER_EVENT_ID)
     assert first[ssm.START_AT_ATTRIBUTE] == second[ssm.START_AT_ATTRIBUTE]
@@ -430,11 +369,6 @@ def test_the_interval_and_state_and_shape_invariants_are_each_named() -> None:
     unknown[ssm.STATUS_ATTRIBUTE] = "ABANDONED"
     assert ssm._state_violations(unknown) != []
 
-    # Three of the six states are answers the clock gives. Only ``SCHEDULED`` is the
-    # stored placeholder; ``ACTIVE`` and ``ENDED`` are what that placeholder reads as
-    # once the interval is passed, so a row holding either one is a second, staler
-    # answer that nothing recomputes and that ``require_cancellable`` would start
-    # agreeing with instead of with the interval.
     for stored in (ssm.STATUS_ACTIVE, ssm.STATUS_ENDED):
         problems = ssm._state_violations(_stored_row(stored))
         assert any(stored in problem for problem in problems), f"{stored} must never be stored"
@@ -472,16 +406,11 @@ def test_only_the_four_settings_are_writable_and_a_smuggled_time_is_refused() ->
         assert smuggled in str(raised.value)
 
 
-# --- State derivation (§9.1) ----------------------------------------------------
-
-
 def test_the_clock_states_are_derived_from_the_immutable_interval() -> None:
     row = _event_row()
     assert ssm.derive_event_status(row, BEFORE) == "SCHEDULED"
     assert ssm.derive_event_status(row, DURING) == "ACTIVE"
     assert ssm.derive_event_status(row, AFTER) == "ENDED"
-    # The boundary belongs to the later state: the event is running AT startAt and
-    # ended AT endAt, which is what makes "cancellable only before startAt" decidable.
     assert ssm.derive_event_status(row, START) == "ACTIVE"
     assert ssm.derive_event_status(row, END) == "ENDED"
     assert ssm.derive_event_status(row) in ssm.DERIVED_STATUSES
@@ -518,8 +447,6 @@ def test_cancellation_needs_both_the_scheduled_state_and_the_clock_before_start(
     for stored in (ssm.STATUS_CANCELLED, ssm.STATUS_FINALIZED, ssm.STATUS_REOPENED):
         with pytest.raises(AppError):
             ssm.require_cancellable(_stored_row(stored), BEFORE)
-    # A stored SCHEDULED whose interval has already passed is not cancellable: the
-    # second guard catches the state the clock moved past.
     with pytest.raises(AppError):
         ssm.require_cancellable(_event_row(), AFTER)
 
@@ -532,12 +459,8 @@ def test_an_open_we_owe_obligation_blocks_turning_we_owe_off_and_a_closed_one_do
     )
 
 
-# --- Reads (§6.3, §6.4, SEC-06) -------------------------------------------------
-
-
 @pytest.fixture
 def tables_are_ready(show_and_sells_table: Any, inventory_table: Any, unit_campaigns_table: Any) -> Dict[str, Any]:
-    """The three tables an event aggregate's reads reach, with nothing in them yet."""
     return {
         "show_and_sells": show_and_sells_table,
         "inventory": inventory_table,
@@ -626,9 +549,6 @@ def test_a_scout_without_a_guard_has_none_and_a_scout_with_one_has_it(tables_are
     assert ssm.read_commitment_guard(PROFILE)["commitmentVersion"] == 3
 
 
-# --- Conditional actions (§8.8, §8.10) ------------------------------------------
-
-
 def test_create_is_a_conditional_insert_so_two_creates_of_one_id_cannot_both_land() -> None:
     kind, payload = ssm.put_show_and_sell_action(_event_row())
     assert kind == "Put"
@@ -666,10 +586,6 @@ def test_cancellation_conditions_on_version_and_on_the_state_it_read() -> None:
     )
     assert kind == "Update"
     assert "#version = :expectedVersion" in payload["ConditionExpression"]
-    # The precondition §3.1.4 states is in the write itself: the row must still be the
-    # SCHEDULED row this request checked. ``<> FINALIZED`` would let a second
-    # cancellation replace the first one's reason, actor and ``cancelledAt`` and advance
-    # the event to a third version.
     assert "#status = :stateCondition" in payload["ConditionExpression"]
     assert payload["ExpressionAttributeValues"][":stateCondition"] == {"S": ssm.STATUS_SCHEDULED}
     assert payload["ExpressionAttributeValues"][f":{ssm.CANCELLATION_REASON_ATTRIBUTE}"] == {"S": "storm warning"}
@@ -710,21 +626,10 @@ def test_the_release_movement_is_the_only_delta_a_cancellation_moves() -> None:
         inv.COUNCIL_ON_ORDER_DELTA,
     ):
         assert item[unchanged] == {"N": "0"}, f"a cancellation must not move {unchanged}"
-    # SDL §5.8 makes ``inventoryVersion`` non-null only when an ``InventoryPosition``
-    # moved. A cancellation moves the allocation row and writes its own history; no
-    # balance is written, so the movement may not name a balance version.
     assert inv.INVENTORY_VERSION_ATTRIBUTE not in item, "a movement with no balance write names no balance version"
 
 
 def test_a_release_reports_the_quantity_this_request_moved_not_the_new_total() -> None:
-    """An allocation released before must not double-count its earlier release.
-
-    ``releasedQty`` on the allocation is cumulative; the ``EVENT_RELEASE`` movement is a
-    delta. With 1 already released and 7 remaining, the row goes to 8 and the movement
-    says -7. Reporting 8 would leave the trail summing to more released assignment than
-    the allocation ever held, and the reconciliation that checks the movement trail
-    against the balance would fail on a cancellation that was correct.
-    """
     allocation = _allocation_row(released=1, remaining=7, allocated=10, sold=2)
     _, update = ssm.cancel_allocation_action(allocation=allocation, released_total=8, updated_at=AFTER)
     values = update["ExpressionAttributeValues"]
@@ -763,12 +668,8 @@ def test_zeroing_a_slot_and_cancelling_a_signup_and_a_commitment_all_condition_o
     assert slot[1]["ExpressionAttributeValues"][f":{ssm.ACTIVE_SIGNUP_COUNT_ATTRIBUTE}"] == {"N": "0"}
     assert signup[1]["ExpressionAttributeValues"][f":{ssm.STATUS_ATTRIBUTE}"] == {"S": ssm.SIGNUP_CANCELLED}
     assert commitment[1]["TableName"] == tables_are_ready["unit_campaigns"].table_name
-    # §5.13: ``ScoutCommitment.version`` matches the source signup's update, so a reader
-    # who compares the pair sees one transition rather than two disagreeing versions.
     assert signup[1]["ExpressionAttributeValues"][f":{ssm.VERSION_ATTRIBUTE}"] == {"N": "3"}
     assert commitment[1]["ExpressionAttributeValues"][f":{ssm.VERSION_ATTRIBUTE}"] == {"N": "3"}
-    # A signup or commitment that is already cancelled is history this request must not
-    # rewrite, and both rows carry the terminal condition in their own write.
     assert "#status <> :cancelledCondition" in commitment[1]["ConditionExpression"]
     assert "#status <> :cancelledCondition" in signup[1]["ConditionExpression"]
     cancelled_commitment = _commitment_row(status=ssm.SIGNUP_CANCELLED)
@@ -798,9 +699,6 @@ def test_expression_values_stay_scalar_and_row_values_get_the_total_encoder() ->
     assert row[ssm.APPROVED_FINALIZATION_ID_ATTRIBUTE] == {"NULL": True}
 
 
-# --- Projections (API contract §3.2, SEC-04) ------------------------------------
-
-
 def test_the_admin_projection_reports_the_derived_state_and_the_full_audit() -> None:
     row = dict(_event_row(address="12 Main St"))
     row[ssm.STATUS_ATTRIBUTE] = ssm.STATUS_CANCELLED
@@ -813,10 +711,6 @@ def test_the_admin_projection_reports_the_derived_state_and_the_full_audit() -> 
     assert payload[ssm.VERSION_ATTRIBUTE] == 1
     assert payload[ssm.UNIT_ID_ATTRIBUTE] == UNIT
     assert payload[ssm.ADDRESS_ATTRIBUTE] == "12 Main St"
-    # Neither draft is a field of `ShowAndSellAdmin`: both are write-side inputs. The
-    # cents-rounding draft is read back through `FinalizationPreview` (API §7.2); the
-    # stock-assignment draft is the input §8.6's re-finalization applies, and the §3.2.4
-    # allocation read returns allocation rows, of which a draft has none.
     assert set(payload) == set(ssm.EVENT_ROW_ATTRIBUTES) - {
         "pk",
         "sk",
@@ -887,9 +781,6 @@ def test_the_participant_projection_is_the_allowlist_and_carries_no_administrati
     for surface in surfaces:
         for name in forbidden:
             assert name not in surface, f"{name} must never reach a participant surface"
-    # The exact key sets, not only an absence list: the nested types are part of the
-    # contract, and one added field on a slot or signup projection is exactly how an
-    # administrative fact would reach a Scout.
     assert set(opportunity["slots"][0]) == {"slotId", "label", "startAt", "endAt", "capacity", "openCapacity"}
     assert set(opportunity["mySignups"][0]) == {
         "showAndSellId",
@@ -920,15 +811,12 @@ def test_the_admin_side_projections_carry_the_counters_and_audit_a_kernel_needs(
     assert signup[ssm.SIGNED_UP_BY_ATTRIBUTE] == ACTOR
     assert signup[ssm.VERSION_ATTRIBUTE] == 2
 
-    # A signup names the slot it holds; a signup pointing outside the event's slot
-    # partition is a broken aggregate, not a payload with a blank interval.
     with pytest.raises(KeyError):
         ssm._slot_for([_slot_row()], _signup_row(slot_id="slot-nowhere"))
 
     summary = ssm.signup_summary_payload(_signup_row(actual_minutes=45, version=2), _slot_row())
     assert summary["actualMinutes"] == 45
     assert summary["signupVersion"] == 2
-    # §5.13 puts the interval on the slot, so the participant view inherits it there.
     assert summary[ssm.START_AT_ATTRIBUTE] == START
     assert summary[ssm.END_AT_ATTRIBUTE] == END
     assert ssm.SIGNED_UP_BY_ATTRIBUTE not in summary

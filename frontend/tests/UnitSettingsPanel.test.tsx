@@ -1,11 +1,3 @@
-/**
- * Unit settings screen (§1.6.1): the edit half of Unit administration.
- *
- * The contract under test is what the write carries — the version this form was
- * rendered with, one idempotency key per edit intent, and only the fields that
- * actually changed — plus what a stale version costs the person editing: a re-read,
- * not a blind second write.
- */
 
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { render, screen } from '@testing-library/react';
@@ -240,7 +232,6 @@ describe('UnitSettingsPanel', () => {
     expect(screen.queryByTestId('reload-unit')).not.toBeInTheDocument();
   });
 
-
   it('states a failed save when the server sends no reason, and counts a sole admin', async () => {
     const unit = unitFixture({ adminCount: 1 });
     const mocks = [
@@ -269,7 +260,6 @@ describe('UnitSettingsPanel', () => {
     expect(await screen.findByText('Could not save the Unit settings.')).toBeInTheDocument();
     expect(screen.getByTestId('unit-version')).toHaveTextContent('Version 3 · 1 admin');
   });
-
 
   it('makes a second edit after a stale refusal a new write, not a replay of the refused one', async () => {
     const unit = unitFixture();
