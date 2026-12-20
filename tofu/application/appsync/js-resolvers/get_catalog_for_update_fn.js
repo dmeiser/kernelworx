@@ -27,6 +27,7 @@ export function response(ctx) {
         util.error('Catalog not found or access denied', 'FORBIDDEN');
     }
     ctx.stash.existingCatalogProducts = catalog.products || [];
+    ctx.stash.existingCatalogProductsExisted = Array.isArray(catalog.products);
     ctx.stash.existingCatalogUpdatedAt = catalog.updatedAt || null;
     return catalog;
 }

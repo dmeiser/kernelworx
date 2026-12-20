@@ -75,13 +75,17 @@ export function request(ctx) {
         'attribute_exists(catalogId)',
         'ownerAccountId = :ownerId',
         '(attribute_not_exists(isDeleted) OR isDeleted = :notDeleted)',
-        'products = :expectedProducts',
     ];
     const conditionValues = {
         ':ownerId': normalizeIdOrPrefix(ctx.identity.sub, 'ACCOUNT#'),
         ':notDeleted': false,
-        ':expectedProducts': existingProducts,
     };
+    if (ctx.stash && ctx.stash.existingCatalogProductsExisted === true) {
+        conditions.push('products = :expectedProducts');
+        conditionValues[':expectedProducts'] = existingProducts;
+    } else {
+        conditions.push('attribute_not_exists(products)');
+    }
     const storedUpdatedAt = ctx.stash ? ctx.stash.existingCatalogUpdatedAt : null;
     if (typeof storedUpdatedAt === 'string' && storedUpdatedAt.length > 0) {
         conditions.push('updatedAt = :expectedUpdatedAt');
@@ -114,6 +118,9 @@ export function response(ctx) {
     if (ctx.error) {
         if (ctx.error.type === 'DynamoDB:ConditionalCheckFailedException') {
             util.error('Catalog was modified or deleted; reload and try again', 'CONFLICT');
+        }
+        if (ctx.error.type && ctx.error.type.startsWith('DynamoDB:')) {
+            util.error('Catalog update failed; please try again', 'INTERNAL_ERROR');
         }
         util.error(ctx.error.message, ctx.error.type);
     }

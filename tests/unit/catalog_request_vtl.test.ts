@@ -197,8 +197,24 @@ describe('catalog request VTL templates — emitted DynamoDB request', () => {
           } catch (error) {
             throttledError = error;
           }
-          expect(throttledError?.errorType).toBe('DynamoDB:ThrottlingException');
-          expect(throttledError?.message).toBe('Request rate exceeded');
+          expect(throttledError?.errorType).toBe('INTERNAL_ERROR');
+          expect(throttledError?.message).toBe('Catalog update failed; please try again');
+        });
+
+        test('write condition handles a legacy catalog row with no products attribute', () => {
+          const input = validInput();
+          input.products = [{ productName: 'New', price: 4, sortOrder: 0 }];
+          const ctx: any = makeCtx(input);
+          ctx.result = {
+            catalogId: 'CATALOG#existing-123',
+            ownerAccountId: 'ACCOUNT#user-sub-123',
+            isDeleted: false,
+          };
+          getCatalogForUpdate.response(ctx);
+          const request = updateCatalog.request(ctx);
+          expect(request.condition.expression).toContain('attribute_not_exists(products)');
+          expect(request.condition.expression).not.toContain('products = :expectedProducts');
+          expect(request.condition.expressionValues[':expectedProducts']).toBeUndefined();
         });
 
         test('rejects an unknown productId before writing', () => {
