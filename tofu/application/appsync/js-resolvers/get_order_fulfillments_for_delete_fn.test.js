@@ -21,8 +21,8 @@ describe('get_order_fulfillments_for_delete_fn request', () => {
         });
     });
 
-    it('carries one transaction window, leaving room for the Order row', () => {
-        assert.strictEqual(request(ctxFor(ORDER)).limit, 99);
+    it('reads one past the 99-child window so an exact 99-row order does not report a continuation', () => {
+        assert.strictEqual(request(ctxFor(ORDER)).limit, 100);
     });
 
     it('issues no datastore call at all when the Order is already gone', () => {

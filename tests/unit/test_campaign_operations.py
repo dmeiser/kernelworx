@@ -994,7 +994,11 @@ class TestDeleteOrderAndFulfillments:
 
         assert excinfo.value.error_code == ErrorCode.RESOURCE_BUSY
 
-    def test_a_transaction_cancellation_with_retryable_reason_raises_resource_busy(self) -> None:
+    @pytest.mark.parametrize(
+        "reason_code",
+        ["ThrottlingError", "ProvisionedThroughputExceeded", "TransactionConflict"],
+    )
+    def test_a_transaction_cancellation_with_retryable_reason_raises_resource_busy(self, reason_code: str) -> None:
         from botocore.exceptions import ClientError
 
         order_item = {"campaignId": "CAMPAIGN#c1", "orderId": "ORDER#1", "fulfillmentVersion": Decimal("2")}
@@ -1003,8 +1007,32 @@ class TestDeleteOrderAndFulfillments:
         mock_client.transact_write_items.side_effect = ClientError(
             {
                 "Error": {"Code": "TransactionCanceledException", "Message": "Cancelled"},
-                "CancellationReasons": [{"Code": "TransactionConflict"}],
+                "CancellationReasons": [{"Code": reason_code}],
             },
+            "TransactWriteItems",
+        )
+        with (
+            patch("src.handlers.campaign_operations.tables", mock_tables),
+            patch(
+                "src.handlers.campaign_operations._query_order_fulfillment_keys_bounded",
+                return_value=[{"pk": "ORDER#1", "sk": "FULFILLMENT#a"}],
+            ),
+            patch("src.handlers.campaign_operations.get_dynamodb_client", return_value=mock_client),
+            pytest.raises(AppError) as excinfo,
+        ):
+            delete_order_and_fulfillments("CAMPAIGN#c1", "ORDER#1")
+
+        assert excinfo.value.error_code == ErrorCode.RESOURCE_BUSY
+
+    @pytest.mark.parametrize("error_code", ["TransactionInProgressException", "TransactionConflictException"])
+    def test_top_level_transaction_contention_raises_resource_busy(self, error_code: str) -> None:
+        from botocore.exceptions import ClientError
+
+        order_item = {"campaignId": "CAMPAIGN#c1", "orderId": "ORDER#1", "fulfillmentVersion": Decimal("2")}
+        mock_tables = self._tables(order_item)
+        mock_client = MagicMock()
+        mock_client.transact_write_items.side_effect = ClientError(
+            {"Error": {"Code": error_code, "Message": "Contention"}},
             "TransactWriteItems",
         )
         with (

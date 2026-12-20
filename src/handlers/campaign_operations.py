@@ -143,9 +143,8 @@ ORDER_FULFILLMENT_VERSION_ATTRIBUTE = "fulfillmentVersion"
 # DynamoDB TransactWriteItems caps at 100 actions; 1 slot is reserved for the Order Delete.
 MAX_ORDER_DELETE_TRANSACTION_ACTIONS = 100
 MAX_ORDER_DELETE_FULFILLMENTS = MAX_ORDER_DELETE_TRANSACTION_ACTIONS - 1
-_RETRYABLE_TX_CANCEL_CODES = frozenset(
-    {"ThrottlingException", "ProvisionedThroughputExceededException", "TransactionConflict"}
-)
+_RETRYABLE_TX_CANCEL_CODES = frozenset({"ThrottlingError", "ProvisionedThroughputExceeded", "TransactionConflict"})
+_TOP_LEVEL_TX_CONTENTION_CODES = frozenset({"TransactionInProgressException", "TransactionConflictException"})
 _type_serializer = TypeSerializer()
 
 
@@ -204,6 +203,8 @@ def _handle_order_delete_tx_error(
     log: Any,
 ) -> NoReturn:
     code = error.response.get("Error", {}).get("Code", "")
+    if code in _TOP_LEVEL_TX_CONTENTION_CODES:
+        raise AppError(ErrorCode.RESOURCE_BUSY, "Temporarily unable to delete data. Please retry.") from error
     if code in ("TransactionCanceledException", "ConditionalCheckFailedException"):
         if any(reason in _RETRYABLE_TX_CANCEL_CODES for reason in _cancellation_codes(error)):
             raise AppError(ErrorCode.RESOURCE_BUSY, "Temporarily unable to delete data. Please retry.") from error

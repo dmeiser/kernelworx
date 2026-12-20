@@ -73,7 +73,14 @@ describe('delete_order_fn version pin: no fulfillment slips into the gap', () =>
 
     it('answers a failed pin as a retryable CONFLICT, with nothing deleted', () => {
         assert.throws(
-            () => response({ stash: { sweepBatchOnly: false }, error: { message: 'The conditional check failed.', type: 'DynamoDB:ConditionalCheckFailedException' } }),
+            () => response({ stash: {}, error: { message: 'The conditional check failed.', type: 'DynamoDB:ConditionalCheckFailedException' } }),
+            /CONFLICT: This order changed while the delete was in flight; no order was deleted, re-read it and try again/
+        );
+    });
+
+    it('answers a TransactionCanceledException carrying ConditionalCheckFailed as CONFLICT', () => {
+        assert.throws(
+            () => response({ stash: {}, error: { message: 'Transaction cancelled, please refer cancellation reasons [None, ConditionalCheckFailed].', type: 'DynamoDB:TransactionCanceledException' } }),
             /CONFLICT: This order changed while the delete was in flight; no order was deleted, re-read it and try again/
         );
     });

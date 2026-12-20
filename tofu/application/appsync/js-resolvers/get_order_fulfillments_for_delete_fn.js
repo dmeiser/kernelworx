@@ -16,7 +16,8 @@ export function request(ctx) {
         operation: 'Query',
         index: null,
         consistentRead: true,
-        limit: CHILD_WINDOW,
+        // Read one past the 99-child cap so an exact 99-row partition finishes with nextToken=null.
+        limit: CHILD_WINDOW + 1,
         query: {
             expression: 'pk = :pk',
             expressionValues: util.dynamodb.toMapValues({ ':pk': pk })
