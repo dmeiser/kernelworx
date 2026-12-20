@@ -233,8 +233,7 @@ def _delete_order_with_fulfillments_tx(
     condition = _fulfillment_version_delete_condition(observed_version)
 
     transact_items: List[Dict[str, Any]] = [
-        {"Delete": {"TableName": fulfillments_table_name, "Key": _serialize_map(child)}}
-        for child in fulfillment_keys
+        {"Delete": {"TableName": fulfillments_table_name, "Key": _serialize_map(child)}} for child in fulfillment_keys
     ]
     transact_items.append(
         {
