@@ -3514,30 +3514,6 @@ def run_journey(
             try:
                 journey.sessions.close()
             finally:
-                open_contexts = len(browser.contexts)
-                browser.close()
-                journey.record(
-                    "browser.cleanup",
-                    contextsClosed=contexts_closed,
-                    openContexts=open_contexts,
-                    downloads=list(journey.sessions.downloads),
-                )
-                if record is not None:
-                    record["steps"] = journey.steps
-                    (Path(evidence) / "journey.json").write_text(
-                        json.dumps(record, indent=2, sort_keys=True, default=str), encoding="utf-8"
-                    )
-                else:
-                    journey_file = Path(evidence) / "journey.json"
-                    if journey_file.is_file():
-                        try:
-                            persisted = json.loads(journey_file.read_text(encoding="utf-8"))
-                            persisted["steps"] = journey.steps
-                            journey_file.write_text(
-                                json.dumps(persisted, indent=2, sort_keys=True, default=str), encoding="utf-8"
-                            )
-                        except (OSError, json.JSONDecodeError) as exc:
-                            print(f"[stage6] the failure record could not be rewritten: {exc}", file=sys.stderr)
                 passwords = [
                     str(identity.get("password") or "")
                     for identity in journey.sessions._identities.values()
@@ -3545,7 +3521,33 @@ def run_journey(
                 ]
                 code_keys = (str(journey.plan["unitCampaign"]["joinCodeRef"]), "invite.casey")
                 codes = [journey._ids[key] for key in code_keys if journey._ids.get(key)]
-                evidence_artifacts.redact_and_scan(Path(evidence), passwords=passwords, codes=codes)
+                try:
+                    open_contexts = len(browser.contexts)
+                    browser.close()
+                    journey.record(
+                        "browser.cleanup",
+                        contextsClosed=contexts_closed,
+                        openContexts=open_contexts,
+                        downloads=list(journey.sessions.downloads),
+                    )
+                    if record is not None:
+                        record["steps"] = journey.steps
+                        (Path(evidence) / "journey.json").write_text(
+                            json.dumps(record, indent=2, sort_keys=True, default=str), encoding="utf-8"
+                        )
+                    else:
+                        journey_file = Path(evidence) / "journey.json"
+                        if journey_file.is_file():
+                            try:
+                                persisted = json.loads(journey_file.read_text(encoding="utf-8"))
+                                persisted["steps"] = journey.steps
+                                journey_file.write_text(
+                                    json.dumps(persisted, indent=2, sort_keys=True, default=str), encoding="utf-8"
+                                )
+                            except (OSError, json.JSONDecodeError) as exc:
+                                print(f"[stage6] the failure record could not be rewritten: {exc}", file=sys.stderr)
+                finally:
+                    evidence_artifacts.redact_and_scan(Path(evidence), passwords=passwords, codes=codes)
     return record
 
 

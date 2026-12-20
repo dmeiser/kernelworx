@@ -470,6 +470,7 @@ def test_trace_zip_sanitizes_bearer_headers_and_removes_screencast_frames(tmp_pa
         f"Host: dev.kernelworx.app\r\n"
     )
     raw_jwt_http = f"POST /graphql HTTP/1.1\r\nAuthorization: {raw_jwt}\r\nHost: dev.kernelworx.app\r\n"
+    escaped_raw_jwt = json.dumps({"raw": f"POST /graphql HTTP/1.1\r\nAuthorization: {raw_jwt}\r\nHost: dev.kernelworx.app\r\n"})
 
     with zipfile.ZipFile(trace_path, "w") as writer:
         writer.writestr("0-trace.network", network_lines + "\n")
@@ -482,6 +483,7 @@ def test_trace_zip_sanitizes_bearer_headers_and_removes_screencast_frames(tmp_pa
         writer.writestr("screenshots/call@1-after.png", b"\x89PNG\r\n\x1a\nv9-shot")
         writer.writestr("resources/request.txt", raw_http)
         writer.writestr("resources/raw-jwt.txt", raw_jwt_http)
+        writer.writestr("resources/escaped-jwt.json", escaped_raw_jwt)
 
     redactions = artifacts.redact_and_scan(tmp_path, passwords=[SENTINEL_PASSWORD], codes=[join_code])
     assert redactions > 0
@@ -501,12 +503,20 @@ def test_trace_zip_sanitizes_bearer_headers_and_removes_screencast_frames(tmp_pa
         trace_text = reader.read("0-trace.trace").decode("utf-8")
         http_text = reader.read("resources/request.txt").decode("utf-8")
         raw_jwt_text = reader.read("resources/raw-jwt.txt").decode("utf-8")
+        escaped_text = reader.read("resources/escaped-jwt.json").decode("utf-8")
+
+    # Byte-length invariant preserved for NDJSON/text members.
+    assert len(net_text) == len(network_lines + "\n")
+    assert len(http_text) == len(raw_http)
+    assert len(raw_jwt_text) == len(raw_jwt_http)
+    assert len(escaped_text) == len(escaped_raw_jwt)
 
     for secret in (bearer_jwt, raw_jwt, proxy_token, inline_token, join_code):
         assert secret not in net_text
         assert secret not in trace_text
         assert secret not in http_text
         assert secret not in raw_jwt_text
+        assert secret not in escaped_text
     assert "application/json" in net_text
     assert "context-options" in trace_text
     assert "screencast-frame" not in trace_text
@@ -515,9 +525,26 @@ def test_trace_zip_sanitizes_bearer_headers_and_removes_screencast_frames(tmp_pa
     assert "Bearer REDACTED" in http_text
     assert "Proxy-Authorization: REDACTED" in http_text
     assert "Authorization: REDACTED" in raw_jwt_text
+    assert "Authorization: REDACTED" in escaped_text
 
     # Idempotent: a second pass finds nothing new to redact.
     assert artifacts.redact_and_scan(tmp_path, passwords=[SENTINEL_PASSWORD], codes=[join_code]) == 0
+
+
+def test_code_in_binary_artifact_fails_the_run(tmp_path: Path) -> None:
+    from tests.e2e.utils import show_sell_evidence as artifacts
+
+    join_code = "ABCDEFGHIJKL1234"
+    (tmp_path / "shot.png").write_bytes(b"\x89PNG\r\n\x1a\n" + join_code.encode("utf-8"))
+    with pytest.raises(AssertionError, match="a code appears in shot.png"):
+        artifacts.redact_and_scan(tmp_path, passwords=[SENTINEL_PASSWORD], codes=[join_code])
+
+    (tmp_path / "shot.png").unlink()
+    trace_path = tmp_path / "trace.zip"
+    with zipfile.ZipFile(trace_path, "w") as writer:
+        writer.writestr("resources/other.png", b"\x89PNG\r\n\x1a\n" + join_code.encode("utf-8"))
+    with pytest.raises(AssertionError, match="a code appears in trace.zip:resources/other.png"):
+        artifacts.redact_and_scan(tmp_path, passwords=[SENTINEL_PASSWORD], codes=[join_code])
 
 
 def test_scan_zip_rejects_unmasked_headers_and_screencast_frames(tmp_path: Path) -> None:
@@ -539,6 +566,15 @@ def test_scan_zip_rejects_unmasked_headers_and_screencast_frames(tmp_path: Path)
         )
     with pytest.raises(AssertionError, match="unmasked authorization header"):
         artifacts.scan_zip(crlf_raw_zip, [])
+
+    escaped_raw_zip = tmp_path / "escaped-raw.zip"
+    with zipfile.ZipFile(escaped_raw_zip, "w") as writer:
+        writer.writestr(
+            "0-trace.network",
+            json.dumps({"raw": "POST /graphql HTTP/1.1\r\nAuthorization: eyJhbGciOiJIUzI1NiJ9.payload.sig\r\n"}),
+        )
+    with pytest.raises(AssertionError, match="unmasked authorization header"):
+        artifacts.scan_zip(escaped_raw_zip, [])
 
     frame_zip = tmp_path / "frame.zip"
     with zipfile.ZipFile(frame_zip, "w") as writer:
