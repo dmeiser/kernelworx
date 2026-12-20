@@ -218,11 +218,19 @@ def test_custody_sale_authorization_precedes_payment_validation() -> None:
     resolvers = _resolver_pipelines("resolvers_mutations.tf")
     pipeline = resolvers["create_order"]
     share = "${aws_appsync_function.check_share_permissions.function_id}"
+    strong_campaign = "${aws_appsync_function.get_campaign_strong_for_order.function_id}"
     guard = "${aws_appsync_function.get_membership_guard_for_order.function_id}"
     payment = "${aws_appsync_function.validate_payment_method_appsync.function_id}"
     write = "${aws_appsync_function.create_order.function_id}"
 
+    assert pipeline.count(strong_campaign) == 1
     assert pipeline.count(guard) == 1 and pipeline.count(payment) == 1
+    assert pipeline.index(strong_campaign) < pipeline.index(guard), (
+        "SEC-2: campaign ownership must be verified before the custody read step"
+    )
+    assert pipeline.index(strong_campaign) < pipeline.index(payment), (
+        "SEC-2: campaign ownership must be verified before payment-method validation"
+    )
     assert pipeline.index(share) < pipeline.index(guard), (
         "the deferred share verdict must be closed by the guard step, not left open"
     )

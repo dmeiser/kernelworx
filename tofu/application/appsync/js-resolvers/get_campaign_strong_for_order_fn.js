@@ -1,5 +1,5 @@
 import { util } from '@aws-appsync/utils';
-import { normalizeIdOrPrefix } from './lib/ids.js';
+import { normalizeId, normalizeIdOrPrefix } from './lib/ids.js';
 
 export function request(ctx) {
     const located = (ctx.stash || {}).campaign;
@@ -25,6 +25,24 @@ export function response(ctx) {
         util.error('Campaign not found', 'NOT_FOUND');
     }
     const campaign = ctx.result;
+    // SEC-2: verify the strongly read campaign belongs to the requested profile
+    // before downstream steps run. In a custody sale, check_share_permissions
+    // defers its denial and validate_payment_method reads ctx.stash.profileOwner
+    // (derived from input.profileId); rejecting a profile mismatch here ensures
+    // neither custody reads nor payment-method validation run for an unrelated
+    // profile.
+    const requestedProfileIdRaw =
+        (ctx.args && ctx.args.input && ctx.args.input.profileId) ||
+        (ctx.stash && ctx.stash.profileId);
+    const requestedProfileId = normalizeId(requestedProfileIdRaw, 'PROFILE#');
+    if (requestedProfileId) {
+        if (!campaign.profileId) {
+            util.error('Campaign profile association missing', 'INVALID_INPUT');
+        }
+        if (normalizeId(campaign.profileId, 'PROFILE#') !== requestedProfileId) {
+            util.error('Campaign does not belong to the specified profile', 'UNAUTHORIZED');
+        }
+    }
     if (campaign.isActive == null) {
         campaign.isActive = true;
     }
