@@ -115,7 +115,7 @@ interface FixtureOptions {
   profiles?: typeof PROFILES;
   sharedCampaigns?: typeof TEST_CAMPAIGN[];
   ordersByCampaign?: Record<string, unknown[]>;
-  campaigns?: Record<string, unknown[]>;
+  campaigns?: Record<string, { campaignId: string }[]>;
   failOrders?: boolean;
 }
 
@@ -130,6 +130,12 @@ function browserClient(options: FixtureOptions = {}, asked: string[] = []): Apol
     }),
     ListOrdersByCampaign: () => ({
       listOrdersByCampaign: { orders: options.ordersByCampaign?.[String(operationVariables.campaignId)] ?? [], nextToken: null },
+    }),
+    GetCampaign: () => ({
+      getCampaign:
+        Object.values(options.campaigns ?? {})
+          .flat()
+          .find((campaign) => campaign.campaignId === operationVariables.campaignId) ?? null,
     }),
   };
   let operationVariables: Record<string, unknown> = {};

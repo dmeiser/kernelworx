@@ -46,6 +46,7 @@ import {
   type LegacyOrder,
   type LegacyOrderRow,
 } from '../lib/legacyReportLoader';
+import { assertLegacyCampaignsReadable } from '../lib/legacyCampaignRecheck';
 import {
   CAMPAIGN_ORDER_LEADING,
   campaignOrderScreenQuantity,
@@ -135,6 +136,10 @@ async function walkCampaignOrders(client: ApolloClient, campaignId: string, sign
       signal,
       identity: (row) => String(row.orderId),
     });
+    // A revoked share makes the deployed order resolver answer an empty terminal
+    // page, so confirm access through getCampaign's consistent share check before
+    // publishing the rows.
+    await assertLegacyCampaignsReadable(client, [{ campaignId, profileId: campaignId }], signal);
     return { loading: false, error: null, orders: dataset.rows.map(normalizeLegacyOrder) };
   } catch (error) {
     return { loading: false, error: loadFailureMessage(error), orders: [] };

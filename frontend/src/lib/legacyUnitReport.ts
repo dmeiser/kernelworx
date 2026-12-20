@@ -23,6 +23,7 @@ import {
   legacyOrderFetcher,
   type LegacyUnitScope,
 } from './legacyReportLoader';
+import { assertLegacyCampaignsReadable } from './legacyCampaignRecheck';
 import { discoverLegacyScouts, legacyDiscoveryReads } from './legacyScoutDiscovery';
 import { assembleLegacyUnitSummary, type LegacyUnitSummary } from './legacyUnitSummary';
 import {
@@ -109,6 +110,9 @@ export async function loadLegacyUnitReport(
     (campaignId) => legacyOrderFetcher(client, campaignId, signal),
     { signal, onProgress: trackPhase()(), revalidateAccess },
   );
+  // listMyShares reads an eventually consistent GSI; re-read each campaign in
+  // scope through getCampaign's strongly consistent share check before publishing.
+  await assertLegacyCampaignsReadable(client, campaignDataset.inScope, signal);
   const summary = assembleLegacyUnitSummary({
     scope,
     scouts: discovery.scouts,

@@ -64,6 +64,12 @@ function fixtureClient(overrides: {
       overrides.onOrderPage?.(campaignId);
       return { listOrdersByCampaign: orderPageAt(campaignId, v.nextToken) };
     },
+    GetCampaign: (v) => ({
+      getCampaign:
+        Object.values(legacyCampaignsByProfile)
+          .flat()
+          .find((campaign) => campaign.campaignId === v.campaignId) ?? null,
+    }),
   };
   const client = {
     query: async (request: { query: Parameters<typeof operationNameOf>[0]; variables: Record<string, unknown> }) => {
@@ -124,6 +130,28 @@ describe('loadLegacyUnitReport', () => {
     // filter); her Troop 7 campaign is not.
     const erin = summary.sellers.find((seller) => seller.profileId === 'PROFILE#erin');
     expect(erin?.orders.map((order) => order.campaignId)).toEqual(['CAMPAIGN#erin-fall']);
+  });
+
+  it('fails closed through getCampaign even when the eventually consistent listMyShares index still lists the share', async () => {
+    const { client } = fixtureClient();
+    const originalQuery = (client as { query: (r: unknown) => Promise<unknown> }).query.bind(client);
+    const laggingIndexClient = {
+      query: async (request: { query: Parameters<typeof operationNameOf>[0]; variables: Record<string, unknown> }) => {
+        if (operationNameOf(request.query) === 'GetCampaign') return { data: { getCampaign: null } };
+        return originalQuery(request);
+      },
+    } as never;
+    await expect(loadLegacyUnitReport(laggingIndexClient, legacyScope)).rejects.toBeInstanceOf(LegacyAccessRevokedError);
+  });
+
+  it('reports one cumulative progress count across discovery, campaign, and order phases', async () => {
+    const { client } = fixtureClient();
+    const progress: { pages: number; rows: number }[] = [];
+    await loadLegacyUnitReport(client, legacyScope, { onProgress: (next) => progress.push(next) });
+    expect(progress.length).toBeGreaterThan(1);
+    const pages = progress.map((entry) => entry.pages);
+    expect(pages).toEqual([...pages].sort((a, b) => a - b));
+    expect(pages[0]).toBe(1);
   });
 
   it('maps a shared campaign to the exact legacy scope', () => {
