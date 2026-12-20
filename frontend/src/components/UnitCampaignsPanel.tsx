@@ -18,6 +18,7 @@ import React, {useCallback, useEffect, useState} from 'react';
 import { useMutation, useQuery } from '@apollo/client/react';
 import { useNavigate } from 'react-router-dom';
 import {
+  Alert,
   Box,
   Button,
   Card,
@@ -371,6 +372,27 @@ const CreatedCampaignNote: React.FC<{ campaign: GqlUnitCampaignAdmin | null; onD
   );
 };
 
+interface CreateCampaignInput {
+  unitId: string;
+  campaignName: string;
+  campaignYear: number;
+  catalogId: string;
+}
+
+interface CreateCampaignAttempt {
+  input: CreateCampaignInput;
+  idempotencyKey: string;
+}
+
+function sameCreateInput(a: CreateCampaignInput, b: CreateCampaignInput): boolean {
+  return (
+    a.unitId === b.unitId &&
+    a.campaignName === b.campaignName &&
+    a.campaignYear === b.campaignYear &&
+    a.catalogId === b.catalogId
+  );
+}
+
 /**
  * The create form. The catalog is chosen here and nowhere afterwards, which is why
  * the immutability note sits under the selector rather than in a tooltip.
@@ -385,31 +407,31 @@ const CreateCampaignDialog: React.FC<{
   const [year, setYear] = useState(new Date().getFullYear());
   const [catalogId, setCatalogId] = useState('');
   const [formError, setFormError] = useState<string | null>(null);
-  // One key per dialog attempt: opening the dialog starts the attempt, and every
-  // retry of a failed submit sends the same key so a lost response replays the
-  // campaign that was already created. A fresh open is a new intent.
-  const [attemptKey, setAttemptKey] = useState<string | null>(null);
+  // The last failed submit keeps its payload and key together: an unchanged retry
+  // replays that attempt, while edited values require an explicit new attempt
+  // because the server refuses a reused key carrying different content.
+  const [attempt, setAttempt] = useState<CreateCampaignAttempt | null>(null);
   useEffect(() => {
-    setAttemptKey(open ? newIdempotencyKey() : null);
+    setAttempt(null);
   }, [open]);
   const { filteredMyCatalogs, filteredPublicCatalogs, catalogsLoading } = useCatalogsData(false);
   const [createCampaign] = useMutation(CREATE_UNIT_CAMPAIGN);
 
-  const submit = async () => {
-    const invalid = missingCreateField(name, catalogId);
-    if (invalid) {
-      setFormError(invalid);
-      return;
-    }
+  const currentInput: CreateCampaignInput = {
+    unitId: unit.unitId,
+    campaignName: name.trim(),
+    campaignYear: year,
+    catalogId,
+  };
+  const editedAfterAttempt = attempt !== null && !sameCreateInput(attempt.input, currentInput);
+
+  const runCreate = async (current: CreateCampaignAttempt) => {
     try {
       const result = await createCampaign({
         variables: {
           input: {
-            unitId: unit.unitId,
-            campaignName: name.trim(),
-            campaignYear: year,
-            catalogId,
-            idempotency: { idempotencyKey: attemptKey },
+            ...current.input,
+            idempotency: { idempotencyKey: current.idempotencyKey },
           },
         },
       });
@@ -417,8 +439,30 @@ const CreateCampaignDialog: React.FC<{
       if (created) onCreated(created);
       onClose();
     } catch (mutationError) {
+      setAttempt(current);
       setFormError((mutationError as Error).message || 'Could not create the campaign.');
     }
+  };
+
+  const submit = async () => {
+    const invalid = missingCreateField(name, catalogId);
+    if (invalid) {
+      setFormError(invalid);
+      return;
+    }
+    if (editedAfterAttempt) return;
+    await runCreate(attempt ?? { input: currentInput, idempotencyKey: newIdempotencyKey() });
+  };
+
+  const restoreAttempt = () => {
+    if (!attempt) return;
+    setName(attempt.input.campaignName);
+    setYear(attempt.input.campaignYear);
+    setCatalogId(attempt.input.catalogId);
+  };
+
+  const startEditedAttempt = () => {
+    void runCreate({ input: currentInput, idempotencyKey: newIdempotencyKey() });
   };
 
   if (!open) return null;
@@ -432,6 +476,25 @@ const CreateCampaignDialog: React.FC<{
       onDismissError={() => setFormError(null)}
     >
       <Stack spacing={2}>
+        {editedAfterAttempt && attempt && (
+          <Alert
+            severity="warning"
+            data-testid="campaign-attempt-edited"
+            action={
+              <Stack direction="row" spacing={1}>
+                <Button size="small" onClick={restoreAttempt} data-testid="campaign-restore-attempt">
+                  Restore
+                </Button>
+                <Button size="small" onClick={startEditedAttempt} data-testid="campaign-new-attempt">
+                  Create as new
+                </Button>
+              </Stack>
+            }
+          >
+            The earlier attempt may have already created “{attempt.input.campaignName}”. Revert your edits and retry
+            to recover that campaign, or choose “Create as new” to save the edited details as a separate campaign.
+          </Alert>
+        )}
         <TextField
           label="Campaign name"
           value={name}
