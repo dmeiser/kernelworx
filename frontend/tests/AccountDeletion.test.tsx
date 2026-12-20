@@ -9,7 +9,8 @@ import { MockLink } from '@apollo/client/testing';
 import { GraphQLError } from 'graphql';
 import { DeleteAccountSection } from '../src/components/settings/DeleteAccountSection';
 import { apolloClient } from '../src/lib/apollo';
-import { LIST_MY_PROFILES, DELETE_SELLER_PROFILE, DELETE_MY_ACCOUNT } from '../src/lib/graphql';
+import { LIST_MY_PROFILES, DELETE_SELLER_PROFILE, DELETE_MY_ACCOUNT, MY_UNITS } from '../src/lib/graphql';
+import { UNIT_PAGE_SIZE } from '../src/lib/units';
 
 describe('DeleteAccountSection & AccountDeletionDialog', () => {
   beforeEach(() => {
@@ -91,6 +92,21 @@ describe('DeleteAccountSection & AccountDeletionDialog', () => {
     },
   });
 
+  const createMyUnitsMock = () => ({
+    request: {
+      query: MY_UNITS,
+      variables: { page: { limit: UNIT_PAGE_SIZE } },
+    },
+    result: {
+      data: {
+        myUnits: {
+          items: [],
+          pageInfo: { hasNextPage: false, endCursor: null },
+        },
+      },
+    },
+  });
+
   test('renders warning and notes that catalogs are preserved', () => {
     render(
       <MockedProvider>
@@ -114,6 +130,7 @@ describe('DeleteAccountSection & AccountDeletionDialog', () => {
           createListProfilesMock(),
           createDeleteProfileMock('PROFILE#scout-1'),
           createDeleteProfileMock('PROFILE#scout-2'),
+          createMyUnitsMock(),
           createDeleteAccountMock(),
         ]}
       >
@@ -174,6 +191,7 @@ describe('DeleteAccountSection & AccountDeletionDialog', () => {
           failingMock,
           retryMock,
           createDeleteProfileMock('PROFILE#scout-2'),
+          createMyUnitsMock(),
           createDeleteAccountMock(),
         ]}
       >
@@ -246,6 +264,7 @@ describe('DeleteAccountSection & AccountDeletionDialog', () => {
           createListProfilesMock(),
           notFoundMock,
           createDeleteProfileMock('PROFILE#scout-2'),
+          createMyUnitsMock(),
           createDeleteAccountMock(),
         ]}
       >
@@ -284,7 +303,7 @@ describe('DeleteAccountSection & AccountDeletionDialog', () => {
     };
 
     render(
-      <MockedProvider mocks={[emptyProfilesMock, createDeleteAccountMock()]}>
+      <MockedProvider mocks={[emptyProfilesMock, createMyUnitsMock(), createDeleteAccountMock()]}>
         <DeleteAccountSection userEmail="noprofiles@example.com" />
       </MockedProvider>
     );
@@ -389,6 +408,7 @@ describe('DeleteAccountSection & AccountDeletionDialog', () => {
           createListProfilesMock(),
           createDeleteProfileMock('PROFILE#scout-1'),
           createDeleteProfileMock('PROFILE#scout-2'),
+          createMyUnitsMock(),
           createDeleteAccountMock(),
         ]}
       >
@@ -436,6 +456,7 @@ describe('DeleteAccountSection & AccountDeletionDialog', () => {
           createDeleteProfileMock('PROFILE#scout-1'),
           createDeleteProfileMock('PROFILE#scout-2'),
           failingAccountMock,
+          createMyUnitsMock(),
           createDeleteAccountMock(),
         ]}
       >
@@ -540,6 +561,7 @@ describe('DeleteAccountSection & AccountDeletionDialog', () => {
           page2Mock,
           createDeleteProfileMock('PROFILE#page-1'),
           createDeleteProfileMock('PROFILE#page-2'),
+          createMyUnitsMock(),
           createDeleteAccountMock(),
         ]}
       >
@@ -587,6 +609,7 @@ describe('DeleteAccountSection & AccountDeletionDialog', () => {
           createListProfilesMock(),
           createDeleteProfileMock('PROFILE#scout-1'),
           createDeleteProfileMock('PROFILE#scout-2'),
+          createMyUnitsMock(),
           createDeleteAccountMock(),
         ]}
       >
@@ -704,6 +727,7 @@ describe('DeleteAccountSection & AccountDeletionDialog', () => {
           createDeleteProfileMock('PROFILE#scout-1'),
           createDeleteProfileMock('PROFILE#scout-2'),
           failingAccountMock,
+          createMyUnitsMock(),
           createDeleteAccountMock(),
         ]}
       >
@@ -742,6 +766,7 @@ describe('DeleteAccountSection & AccountDeletionDialog', () => {
           createDeleteProfileMock('PROFILE#scout-1'),
           failingSecond,
           retrySecond,
+          createMyUnitsMock(),
           createDeleteAccountMock(),
         ]}
       >

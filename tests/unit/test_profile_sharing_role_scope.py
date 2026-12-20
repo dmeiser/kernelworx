@@ -14,9 +14,24 @@ INVITES_TABLE = "kernelworx-invites-ue1-dev"
 CAMPAIGNS_TABLE = "kernelworx-campaigns-v2-ue1-dev"
 ORDERS_TABLE = "kernelworx-orders-v2-ue1-dev"
 ORDER_FULFILLMENTS_TABLE = "kernelworx-order-fulfillments-ue1-dev"
+UNITS_TABLE = "kernelworx-units-ue1-dev"
+UNIT_CAMPAIGNS_TABLE = "kernelworx-unit-campaigns-ue1-dev"
+INVENTORY_TABLE = "kernelworx-inventory-ue1-dev"
+SHOW_AND_SELLS_TABLE = "kernelworx-show-and-sells-ue1-dev"
 EXPORTS_BUCKET = "kernelworx-exports-ue1-dev"
 
-DOMAIN_TABLES = {PROFILES_TABLE, SHARES_TABLE, INVITES_TABLE, CAMPAIGNS_TABLE, ORDERS_TABLE, ORDER_FULFILLMENTS_TABLE}
+DOMAIN_TABLES = {
+    PROFILES_TABLE,
+    SHARES_TABLE,
+    INVITES_TABLE,
+    CAMPAIGNS_TABLE,
+    ORDERS_TABLE,
+    ORDER_FULFILLMENTS_TABLE,
+    UNITS_TABLE,
+    UNIT_CAMPAIGNS_TABLE,
+    INVENTORY_TABLE,
+    SHOW_AND_SELLS_TABLE,
+}
 
 BATCH_WRITE_TABLES = {SHARES_TABLE, INVITES_TABLE, CAMPAIGNS_TABLE}
 

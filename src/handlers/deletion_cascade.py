@@ -15,6 +15,7 @@ try:  # pragma: no cover
     from utils.ids import ensure_account_id
     from utils.logging import get_logger
     from utils.payment_methods import delete_all_user_qr_codes
+    from utils.unit_deletion import assert_profile_deletable, reconcile_account_unit_grants
 except ModuleNotFoundError:  # pragma: no cover
     from ..utils.cognito import is_transient_cognito_error
     from ..utils.dynamodb import is_transient_client_error, tables
@@ -22,6 +23,7 @@ except ModuleNotFoundError:  # pragma: no cover
     from ..utils.ids import ensure_account_id
     from ..utils.logging import get_logger
     from ..utils.payment_methods import delete_all_user_qr_codes
+    from ..utils.unit_deletion import assert_profile_deletable, reconcile_account_unit_grants
 
 if TYPE_CHECKING:  # pragma: no cover
     from ..utils.pagination import query_all_items
@@ -99,6 +101,7 @@ def delete_user_campaigns(profiles: list[Dict[str, Any]], logger: Any) -> int:
             for campaign in campaigns
             if campaign.get("campaignId")
         ]
+        assert_profile_deletable(profile_id, campaigns)
         if campaign_keys:
             deleted_count += batch_delete_keys(
                 tables.campaigns, campaign_keys, ["profileId", "campaignId"], logger=logger
@@ -213,6 +216,11 @@ def delete_user_s3_reports(profiles: list[Dict[str, Any]], logger: Any) -> int:
 
 def delete_all_user_data(account_id: str, logger: Any = None) -> None:
     log = logger or get_logger(__name__)
+
+    # Preflight and reconcile Unit grants before any account data is removed:
+    # a sole Unit admin is refused whole, while a co-admin's grants are
+    # atomically revoked with their adminCount decrement (ARCH-4).
+    reconcile_account_unit_grants(account_id, log)
 
     profiles = get_user_profiles(ensure_account_id(account_id))
 

@@ -3289,12 +3289,14 @@ class TestAdminDeleteUserCampaigns:
         with (
             patch("src.handlers.deletion_cascade.tables") as mock_tables,
             patch("src.handlers.campaign_operations.tables") as mock_campaign_tables,
+            patch("src.utils.unit_deletion.tables") as mock_unit_tables,
         ):
             mock_campaign_tables.order_fulfillments.query.return_value = {"Items": []}
             mock_tables.profiles.query.return_value = {
                 "Items": [{"profileId": "profile-1", "ownerAccountId": "ACCOUNT#target-user-123"}]
             }
             mock_tables.campaigns.query.return_value = {"Items": []}
+            mock_unit_tables.unit_campaigns.query.return_value = {"Items": []}
             accept_batch_deletes(mock_tables.campaigns, mock_campaign_tables.campaigns)
 
             result = admin_delete_user_campaigns(event, lambda_context)

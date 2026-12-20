@@ -1,7 +1,9 @@
 import { useState, useCallback } from 'react';
 import { useApolloClient } from '@apollo/client/react';
-import { DELETE_SELLER_PROFILE, DELETE_MY_ACCOUNT } from '../lib/graphql';
+import { DELETE_SELLER_PROFILE, DELETE_MY_ACCOUNT, MY_UNITS } from '../lib/graphql';
 import { fetchAllMyProfiles } from '../lib/myProfiles';
+import { UNIT_PAGE_SIZE, unitDisplayName } from '../lib/units';
+import type { GqlMyUnitsQuery, GqlUnit } from '../types/graphql-generated';
 
 export type DeletionStep = 'idle' | 'discovering' | 'deleting-profiles' | 'deleting-account' | 'completed' | 'error';
 
@@ -74,6 +76,53 @@ async function executeAccountDeletion(client: ReturnType<typeof useApolloClient>
   if (result.error) {
     throw result.error;
   }
+}
+
+/**
+ * Find any Unit where the caller is the sole admin before deleting a profile.
+ *
+ * The server refuses final-admin account deletion with CONFLICT; checking here
+ * first stops the client cascade before it removes Scout profiles that would
+ * have to be rebuilt once another admin is added.
+ */
+type UnitsPage = NonNullable<GqlMyUnitsQuery['myUnits']>;
+
+async function fetchMyUnitsPage(client: ReturnType<typeof useApolloClient>, cursor?: string): Promise<UnitsPage | null> {
+  const { data, error } = await client.query<GqlMyUnitsQuery>({
+    query: MY_UNITS,
+    variables: { page: cursor ? { limit: UNIT_PAGE_SIZE, cursor } : { limit: UNIT_PAGE_SIZE } },
+    fetchPolicy: 'network-only',
+  });
+  if (error) {
+    throw error;
+  }
+  return data?.myUnits ?? null;
+}
+
+function nextUnitsCursor(page: UnitsPage | null): string | undefined {
+  return page?.pageInfo.hasNextPage ? (page.pageInfo.endCursor ?? undefined) : undefined;
+}
+
+function isSoleAdminUnit(unit: GqlUnit): boolean {
+  return (unit.adminCount ?? 0) <= 1;
+}
+
+async function fetchSoleAdminUnits(client: ReturnType<typeof useApolloClient>): Promise<GqlUnit[]> {
+  const soleAdminUnits: GqlUnit[] = [];
+  let cursor: string | undefined;
+  do {
+    const page = await fetchMyUnitsPage(client, cursor);
+    soleAdminUnits.push(...(page?.items ?? []).filter(isSoleAdminUnit));
+    cursor = nextUnitsCursor(page);
+  } while (cursor);
+  return soleAdminUnits;
+}
+
+function soleAdminError(units: GqlUnit[]): Error {
+  const names = units.map(unitDisplayName).join(', ');
+  return new Error(
+    `You are the last Unit admin of ${names}. Add another Unit admin before deleting your account; no profiles were deleted.`,
+  );
 }
 
 const COMPLETION_BANNER_DELAY_MS = 500;
@@ -168,6 +217,20 @@ export function useAccountDeletion(options?: UseAccountDeletionOptions): UseAcco
     }
   }, [client]);
 
+  const checkNoSoleAdminUnits = useCallback(async (): Promise<boolean> => {
+    try {
+      const soleAdminUnits = await fetchSoleAdminUnits(client);
+      if (soleAdminUnits.length === 0) {
+        return true;
+      }
+      setError(soleAdminError(soleAdminUnits).message);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to check Unit admin status');
+    }
+    setStep('error');
+    return false;
+  }, [client]);
+
   const startDeletion = useCallback(async () => {
     setError(null);
     let current = profiles;
@@ -180,9 +243,11 @@ export function useAccountDeletion(options?: UseAccountDeletionOptions): UseAcco
       current = discovered;
     }
 
-    setStep('deleting-profiles');
-    await runProfileDeletionLoop(current, 0);
-  }, [discoverProfiles, isDiscovered, profiles, runProfileDeletionLoop]);
+    if (await checkNoSoleAdminUnits()) {
+      setStep('deleting-profiles');
+      await runProfileDeletionLoop(current, 0);
+    }
+  }, [checkNoSoleAdminUnits, discoverProfiles, isDiscovered, profiles, runProfileDeletionLoop]);
 
   const resumeDeletion = useCallback(async () => {
     setError(null);

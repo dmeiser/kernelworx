@@ -90,6 +90,9 @@ data "aws_iam_policy_document" "lambda_dynamodb" {
       "dynamodb:Scan",
       "dynamodb:BatchGetItem",
       "dynamodb:BatchWriteItem",
+      # admin_account_purge revokes the purged account's co-admin Unit grants
+      # and decrements adminCount in one TransactWriteItems (ARCH-4).
+      "dynamodb:TransactWriteItems",
     ]
     resources = concat(local.dynamodb_table_arns, local.dynamodb_index_arns)
   }
@@ -358,6 +361,22 @@ data "aws_iam_policy_document" "lambda_profile_sharing_dynamodb" {
     effect    = "Allow"
     actions   = ["dynamodb:BatchWriteItem"]
     resources = local.profile_sharing_batch_write_table_arns
+  }
+
+  # delete-profile-cascade preflights Unit-domain dependencies (ACTIVE roster
+  # membership/join guard, commitments, custody, and credit) before deleting a
+  # Profile (ARCH-4). It only reads the Unit tables, never writes them.
+  statement {
+    effect = "Allow"
+    actions = [
+      "dynamodb:GetItem",
+      "dynamodb:Query",
+      "dynamodb:BatchGetItem",
+    ]
+    resources = concat(
+      [for k in ["units", "unit_campaigns", "inventory", "show_and_sells"] : var.dynamodb_table_arns[k]],
+      [for k in ["units", "unit_campaigns", "inventory", "show_and_sells"] : "${var.dynamodb_table_arns[k]}/index/*"],
+    )
   }
 }
 

@@ -14,14 +14,27 @@ vi.mock('../../src/lib/myProfiles', () => ({
 
 const mockClient = {
   mutate: vi.fn(),
+  query: vi.fn(),
 };
 
 vi.mocked(fetchAllMyProfiles);
 
 const notFoundError = new Error('Profile not found');
 
+function emptyUnitsPage() {
+  return {
+    data: {
+      myUnits: {
+        items: [],
+        pageInfo: { hasNextPage: false, endCursor: null },
+      },
+    },
+  };
+}
+
 beforeEach(() => {
   vi.resetAllMocks();
+  mockClient.query.mockResolvedValue(emptyUnitsPage());
 });
 
 function setup(options?: { onSuccess?: () => void }) {
@@ -161,5 +174,117 @@ describe('useAccountDeletion — account finalization and discovery branches', (
 
     expect(result.current.step).toBe('error');
     expect(result.current.error).toBe('Failed to load user profiles');
+  });
+});
+
+describe('useAccountDeletion — Unit final-admin preflight', () => {
+  const unit = (unitId: string, adminCount: number) => ({
+    unitId,
+    unitType: 'Pack',
+    unitNumber: 559,
+    city: 'Ann Arbor',
+    state: 'MI',
+    displayName: `Pack ${unitId}`,
+    adminCount,
+  });
+
+  test('refuses before deleting any profile when the caller is the sole Unit admin', async () => {
+    vi.mocked(fetchAllMyProfiles).mockResolvedValue([
+      { profileId: 'PROFILE#a', sellerName: 'Scout Alex' },
+    ] as never);
+    mockClient.query.mockResolvedValue({
+      data: {
+        myUnits: {
+          items: [unit('UNIT#u1', 1), unit('UNIT#u2', 2)],
+          pageInfo: { hasNextPage: false, endCursor: null },
+        },
+      },
+    });
+
+    const { result } = setup();
+    await act(async () => {
+      await result.current.startDeletion();
+    });
+
+    expect(result.current.step).toBe('error');
+    expect(result.current.error).toContain('Pack UNIT#u1');
+    expect(result.current.error).toContain('no profiles were deleted');
+    expect(result.current.error).not.toContain('UNIT#u2');
+    expect(mockClient.mutate).not.toHaveBeenCalled();
+    expect(result.current.profiles[0].status).toBe('pending');
+  });
+
+  test('pages through myUnits and proceeds when another admin exists on every Unit', async () => {
+    vi.mocked(fetchAllMyProfiles).mockResolvedValue([
+      { profileId: 'PROFILE#a', sellerName: 'Scout Alex' },
+    ] as never);
+    mockClient.query
+      .mockResolvedValueOnce({
+        data: {
+          myUnits: {
+            items: [unit('UNIT#u1', 2)],
+            pageInfo: { hasNextPage: true, endCursor: 'cursor-1' },
+          },
+        },
+      })
+      .mockResolvedValueOnce({
+        data: {
+          myUnits: {
+            items: [unit('UNIT#u2', 3)],
+            pageInfo: { hasNextPage: false, endCursor: null },
+          },
+        },
+      });
+    mockClient.mutate
+      .mockResolvedValueOnce({ data: { deleteSellerProfile: true } })
+      .mockResolvedValueOnce({ data: { deleteMyAccount: true } });
+
+    const { result } = setup();
+    await act(async () => {
+      await result.current.startDeletion();
+    });
+
+    await waitFor(() => expect(result.current.step).toBe('completed'));
+    expect(mockClient.query).toHaveBeenCalledTimes(2);
+    expect(mockClient.query).toHaveBeenNthCalledWith(
+      2,
+      expect.objectContaining({ variables: { page: { limit: expect.any(Number), cursor: 'cursor-1' } } }),
+    );
+  });
+
+  test('surfaces a preflight query rejection and deletes nothing', async () => {
+    vi.mocked(fetchAllMyProfiles).mockResolvedValue([
+      { profileId: 'PROFILE#a', sellerName: 'Scout Alex' },
+    ] as never);
+    mockClient.query.mockRejectedValue(new Error('Unit lookup unavailable'));
+
+    const { result } = setup();
+    await act(async () => {
+      await result.current.startDeletion();
+    });
+
+    expect(result.current.step).toBe('error');
+    expect(result.current.error).toBe('Unit lookup unavailable');
+    expect(mockClient.mutate).not.toHaveBeenCalled();
+  });
+
+  test('surfaces a preflight GraphQL error and a non-Error rejection message', async () => {
+    vi.mocked(fetchAllMyProfiles).mockResolvedValue([
+      { profileId: 'PROFILE#a', sellerName: 'Scout Alex' },
+    ] as never);
+    mockClient.query.mockResolvedValueOnce({ error: new Error('GraphQL denied') });
+
+    const { result } = setup();
+    await act(async () => {
+      await result.current.startDeletion();
+    });
+    expect(result.current.error).toBe('GraphQL denied');
+
+    mockClient.query.mockRejectedValueOnce('offline');
+    await act(async () => {
+      await result.current.startDeletion();
+    });
+    expect(result.current.error).toBe('Failed to check Unit admin status');
+    expect(mockClient.mutate).not.toHaveBeenCalled();
   });
 });
