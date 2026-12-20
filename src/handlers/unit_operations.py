@@ -458,6 +458,19 @@ def invite_payload(invite: Mapping[str, Any]) -> Dict[str, Any]:
     }
 
 
+_ADMIN_GRANT_CHECK_ACTION_INDEX = 1
+
+
+def _admin_grant_check(unit_id: str, account_id: str) -> Dict[str, Any]:
+    return {
+        "TableName": tables.units.table_name,
+        "Key": wire_key(unit_models.grant_key(unit_id, account_id)),
+        "ConditionExpression": "attribute_exists(#pk) AND attribute_exists(#sk)",
+        "ExpressionAttributeNames": {"#pk": "pk", "#sk": "sk"},
+        "ReturnValuesOnConditionCheckFailure": "ALL_OLD",
+    }
+
+
 def _create_invite(event: Dict[str, Any], caller_id: str) -> Dict[str, Any]:
     log = get_logger(__name__)
     payload = _require_input(event)
@@ -489,17 +502,23 @@ def _create_invite(event: Dict[str, Any], caller_id: str) -> Dict[str, Any]:
     )
     plan = WritePlan()
     runner.stage_marker(plan, keys, fingerprint=fingerprint, result_id=invite_code)
+    plan.add("ConditionCheck", _admin_grant_check(unit_id, caller_id))
     plan.add("Put", _put_action(item))
     build_result = _once(lambda: _loaded_invite(invite_code))
-    runner.execute(
-        keys,
-        plan,
-        operation=CREATE_INVITE_FIELD,
-        fingerprint=fingerprint,
-        result_id=invite_code,
-        load_result=lambda stored: _loaded_invite(str(stored)),
-        result_payload=build_result,
-    )
+    try:
+        runner.execute(
+            keys,
+            plan,
+            operation=CREATE_INVITE_FIELD,
+            fingerprint=fingerprint,
+            result_id=invite_code,
+            load_result=lambda stored: _loaded_invite(str(stored)),
+            result_payload=build_result,
+        )
+    except AppError as exc:
+        if exc.error_code == ErrorCode.CONFLICT and _condition_check_rejected(exc, _ADMIN_GRANT_CHECK_ACTION_INDEX):
+            raise AppError(ErrorCode.NOT_FOUND, "Unit not found") from exc
+        raise
     log.info("Unit invite created", unit_id=unit_id, caller_id=caller_id, invite_expires_at=item["expiresAt"])
     return build_result()
 
@@ -591,17 +610,21 @@ def _window_capacity_check(account_id: str, window_start: str) -> Dict[str, Any]
 _WINDOW_CHECK_ACTION_INDEX = 1
 
 
-def _window_condition_rejected(exc: "AppErrorType") -> bool:
+def _condition_check_rejected(exc: "AppErrorType", action_index: int) -> bool:
     cause = exc.__cause__
     if not isinstance(cause, ClientError):
         return False
     if cause.response.get("Error", {}).get("Code") != "TransactionCanceledException":
         return False
     reasons = cause.response.get("CancellationReasons") or []
-    if not isinstance(reasons, list) or len(reasons) <= _WINDOW_CHECK_ACTION_INDEX:
+    if not isinstance(reasons, list) or len(reasons) <= action_index:
         return False
-    reason = reasons[_WINDOW_CHECK_ACTION_INDEX]
+    reason = reasons[action_index]
     return isinstance(reason, Mapping) and reason.get("Code") == "ConditionalCheckFailed"
+
+
+def _window_condition_rejected(exc: "AppErrorType") -> bool:
+    return _condition_check_rejected(exc, _WINDOW_CHECK_ACTION_INDEX)
 
 
 _RETRYABLE_COUNTER_ERRORS: frozenset[str] = frozenset(
