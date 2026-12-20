@@ -138,6 +138,8 @@ def test_profiles_without_profile_id_skip_preflight() -> None:
         patch.object(deletion_cascade, "batch_delete_keys", return_value=0),
     ):
         assert deletion_cascade.delete_user_profiles("user-1", [{"sellerName": "no-id"}], log) == 0
+        assert deletion_cascade.delete_user_orders([{"sellerName": "no-id"}], log) == 0
+        assert deletion_cascade.delete_user_shares([{"sellerName": "no-id"}], log) == 0
         mock_guard.assert_not_called()
 
     with (

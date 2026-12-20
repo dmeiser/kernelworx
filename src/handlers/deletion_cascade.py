@@ -60,23 +60,18 @@ def get_user_profiles(db_account_id: str) -> list[Dict[str, Any]]:
 
 def delete_user_orders(profiles: list[Dict[str, Any]], logger: Any) -> int:
     # Standalone admin order deletion must refuse Unit-bound Profiles before
-    # removing any Order or fulfillment history.
-    for profile in profiles:
-        if profile.get("profileId"):
-            profile_id = profile["profileId"]
-            assert_profile_deletable(profile_id, _campaigns_for_profile(profile_id))
+    # removing any Order or fulfillment history. Query campaigns once per
+    # profile so the preflight and delete loops share the same view.
+    loaded = [
+        (profile["profileId"], _campaigns_for_profile(profile["profileId"]))
+        for profile in profiles
+        if profile.get("profileId")
+    ]
+    for profile_id, campaigns in loaded:
+        assert_profile_deletable(profile_id, campaigns)
 
     deleted_count = 0
-
-    for profile in profiles:
-        profile_id = profile["profileId"]
-        campaigns = query_all_items(
-            tables.campaigns,
-            {
-                "KeyConditionExpression": "profileId = :pid",
-                "ExpressionAttributeValues": {":pid": profile_id},
-            },
-        )
+    for _profile_id, campaigns in loaded:
         for campaign in campaigns:
             deleted_count += delete_orders_for_campaign(campaign["campaignId"], logger=logger)
 
@@ -130,15 +125,13 @@ def delete_user_campaigns(profiles: list[Dict[str, Any]], logger: Any) -> int:
 
 
 def delete_user_shares(profiles: list[Dict[str, Any]], logger: Any) -> int:
-    for profile in profiles:
-        if profile.get("profileId"):
-            profile_id = profile["profileId"]
-            assert_profile_deletable(profile_id, _campaigns_for_profile(profile_id))
+    profile_ids = [profile["profileId"] for profile in profiles if profile.get("profileId")]
+    for profile_id in profile_ids:
+        assert_profile_deletable(profile_id, _campaigns_for_profile(profile_id))
 
     deleted_count = 0
 
-    for profile in profiles:
-        profile_id = profile["profileId"]
+    for profile_id in profile_ids:
         shares = query_all_items(
             tables.shares,
             {

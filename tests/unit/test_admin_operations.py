@@ -3156,6 +3156,15 @@ class TestAdminDeleteUserOrders:
 
 
 class TestAdminDeleteUserCampaigns:
+    @pytest.fixture(autouse=True)
+    def no_unit_dependencies(self) -> Any:
+        with (
+            patch("src.utils.unit_deletion._campaign_has_credit", return_value=False),
+            patch("src.utils.unit_deletion._assert_no_active_commitments"),
+            patch("src.utils.unit_deletion._discover_custody_campaigns", return_value=set()),
+        ):
+            yield
+
     def test_success_deletes_all_campaigns(
         self,
         dynamodb_table: Any,
@@ -3403,6 +3412,7 @@ class TestAdminDeleteUserShares:
                     {"profileId": "profile-1", "targetAccountId": "shared-user-2"},
                 ]
             }
+            mock_tables.campaigns.query.return_value = {"Items": []}
 
             accept_batch_deletes(mock_tables.shares)
 
@@ -3414,6 +3424,7 @@ class TestAdminDeleteUserShares:
 
     def test_profile_with_no_shares_deletes_nothing(
         self,
+        dynamodb_table: Any,
         admin_appsync_event: Dict[str, Any],
         lambda_context: Any,
         monkeypatch: Any,
@@ -3432,6 +3443,7 @@ class TestAdminDeleteUserShares:
                 "Items": [{"profileId": "profile-1", "ownerAccountId": "ACCOUNT#target-user-123"}]
             }
             mock_tables.shares.query.return_value = {"Items": []}
+            mock_tables.campaigns.query.return_value = {"Items": []}
             accept_batch_deletes(mock_tables.shares)
 
             result = admin_delete_user_shares(event, lambda_context)
@@ -3501,6 +3513,15 @@ class TestAdminDeleteUserShares:
 
 
 class TestAdminDeleteUserProfiles:
+    @pytest.fixture(autouse=True)
+    def no_unit_dependencies(self) -> Any:
+        with (
+            patch("src.utils.unit_deletion._campaign_has_credit", return_value=False),
+            patch("src.utils.unit_deletion._assert_no_active_commitments"),
+            patch("src.utils.unit_deletion._discover_custody_campaigns", return_value=set()),
+        ):
+            yield
+
     def test_success_deletes_all_profiles(
         self,
         dynamodb_table: Any,
