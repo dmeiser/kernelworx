@@ -17,7 +17,7 @@ import { CREATE_UNIT_CAMPAIGN, LIST_MY_CATALOGS, LIST_UNIT_CAMPAIGNS, LIST_MANAG
 import { UNIT_PAGE_SIZE } from '../src/lib/units';
 import { GraphQLError } from 'graphql';
 import { campaignFixture, unitFixture } from './helpers/unitFixtures';
-import { chooseOptionByName, typeInto } from './helpers/unitUi';
+import { chooseOptionByName, clearAndType, clearField, typeInto } from './helpers/unitUi';
 
 const UNIT_ID = 'UNIT#pack-3149';
 const CAMPAIGN_ID = 'UNITCAMP#pack-3149-fall';
@@ -60,6 +60,25 @@ const catalogMock = {
   isDeleted: false,
   products: [],
 };
+
+function createVariables(campaignName: string, idempotencyKey: string) {
+  return {
+    input: {
+      unitId: UNIT_ID,
+      campaignName,
+      campaignYear: YEAR,
+      catalogId: catalogMock.catalogId,
+      idempotency: { idempotencyKey },
+    },
+  };
+}
+
+async function openAndSubmitFall(user: ReturnType<typeof userEvent.setup>) {
+  await user.click(await screen.findByTestId('create-campaign'));
+  await typeInto('campaign-name', 'Fall Popcorn', user);
+  await chooseOptionByName('Catalog *', 'Popcorn 2026', user);
+  await user.click(await screen.findByTestId('form-dialog-confirm'));
+}
 
 function renderPanel(mocks: unknown[]) {
   render(
@@ -165,6 +184,252 @@ describe('UnitCampaignsPanel', () => {
 
     expect(await screen.findByTestId('created-join-code')).toHaveTextContent('JOIN1234CODE5678');
     expect(await screen.findByTestId(`campaign-row-${CAMPAIGN_ID}`)).toBeInTheDocument();
+  });
+
+  it('a create retried after a lost response reuses the attempt’s idempotency key', async () => {
+    const created = campaignFixture();
+    const variables = {
+      input: {
+        unitId: UNIT_ID,
+        campaignName: 'Fall Popcorn',
+        campaignYear: YEAR,
+        catalogId: catalogMock.catalogId,
+        idempotency: { idempotencyKey: 'test-idem-1' },
+      },
+    };
+    const mocks = [
+      campaignsQuery([]),
+      { request: { query: LIST_MY_CATALOGS }, result: { data: { listMyCatalogs: [catalogMock] } } },
+      { request: { query: LIST_MANAGED_CATALOGS }, result: { data: { listManagedCatalogs: [] } } },
+      // The server may have committed, but the response never arrived.
+      { request: { query: CREATE_UNIT_CAMPAIGN, variables }, error: new Error('Network error') },
+      // Retrying the same attempt replays with the same key and returns that campaign.
+      { request: { query: CREATE_UNIT_CAMPAIGN, variables }, result: { data: { createUnitCampaign: created } } },
+      campaignsQuery([created]),
+    ];
+    renderPanel(mocks);
+
+    const user = userEvent.setup();
+    await user.click(await screen.findByTestId('create-campaign'));
+    await typeInto('campaign-name', 'Fall Popcorn', user);
+    await chooseOptionByName('Catalog *', 'Popcorn 2026', user);
+    await user.click(await screen.findByTestId('form-dialog-confirm'));
+
+    expect(await screen.findByText('Network error')).toBeInTheDocument();
+
+    await user.click(await screen.findByTestId('form-dialog-confirm'));
+
+    expect(await screen.findByTestId('created-join-code')).toHaveTextContent('JOIN1234CODE5678');
+    expect(await screen.findByTestId(`campaign-row-${CAMPAIGN_ID}`)).toBeInTheDocument();
+  });
+
+  it('a second campaign after a successful create is a new attempt with a new key', async () => {
+    const first = campaignFixture();
+    const second = campaignFixture({ unitCampaignId: 'UNITCAMP#pack-3149-spring', campaignName: 'Spring Popcorn', joinCode: 'JOIN1234CODE5680' });
+    const inputFor = (campaignName: string, idempotencyKey: string) => ({
+      input: {
+        unitId: UNIT_ID,
+        campaignName,
+        campaignYear: YEAR,
+        catalogId: catalogMock.catalogId,
+        idempotency: { idempotencyKey },
+      },
+    });
+    const mocks = [
+      campaignsQuery([]),
+      { request: { query: LIST_MY_CATALOGS }, result: { data: { listMyCatalogs: [catalogMock] } } },
+      { request: { query: LIST_MANAGED_CATALOGS }, result: { data: { listManagedCatalogs: [] } } },
+      {
+        request: { query: CREATE_UNIT_CAMPAIGN, variables: inputFor('Fall Popcorn', 'test-idem-1') },
+        result: { data: { createUnitCampaign: first } },
+      },
+      campaignsQuery([first]),
+      {
+        request: { query: CREATE_UNIT_CAMPAIGN, variables: inputFor('Spring Popcorn', 'test-idem-2') },
+        result: { data: { createUnitCampaign: second } },
+      },
+      campaignsQuery([first, second]),
+    ];
+    renderPanel(mocks);
+
+    const user = userEvent.setup();
+    await user.click(await screen.findByTestId('create-campaign'));
+    await typeInto('campaign-name', 'Fall Popcorn', user);
+    await chooseOptionByName('Catalog *', 'Popcorn 2026', user);
+    await user.click(await screen.findByTestId('form-dialog-confirm'));
+    expect(await screen.findByTestId('created-join-code')).toHaveTextContent('JOIN1234CODE5678');
+
+    await user.click(await screen.findByTestId('create-campaign'));
+    await clearAndType('campaign-name', 'Spring Popcorn', user);
+    await user.click(await screen.findByTestId('form-dialog-confirm'));
+
+    await waitFor(() => expect(screen.getByTestId('created-join-code')).toHaveTextContent('JOIN1234CODE5680'));
+    expect(await screen.findByTestId('campaign-row-UNITCAMP#pack-3149-spring')).toBeInTheDocument();
+  });
+
+  it('editing after a lost create response offers an explicit new attempt instead of reusing the key', async () => {
+    const created = campaignFixture();
+    const edited = campaignFixture({ unitCampaignId: 'UNITCAMP#pack-3149-edited', campaignName: 'Fall Popcorn 2' });
+    const inputFor = (campaignName: string, idempotencyKey: string) => ({
+      input: {
+        unitId: UNIT_ID,
+        campaignName,
+        campaignYear: YEAR,
+        catalogId: catalogMock.catalogId,
+        idempotency: { idempotencyKey },
+      },
+    });
+    const mocks = [
+      campaignsQuery([]),
+      { request: { query: LIST_MY_CATALOGS }, result: { data: { listMyCatalogs: [catalogMock] } } },
+      { request: { query: LIST_MANAGED_CATALOGS }, result: { data: { listManagedCatalogs: [] } } },
+      { request: { query: CREATE_UNIT_CAMPAIGN, variables: inputFor('Fall Popcorn', 'test-idem-1') }, error: new Error('Network error') },
+      {
+        request: { query: CREATE_UNIT_CAMPAIGN, variables: inputFor('Fall Popcorn 2', 'test-idem-2') },
+        result: { data: { createUnitCampaign: edited } },
+      },
+      campaignsQuery([created, edited]),
+    ];
+    renderPanel(mocks);
+
+    const user = userEvent.setup();
+    await user.click(await screen.findByTestId('create-campaign'));
+    await typeInto('campaign-name', 'Fall Popcorn', user);
+    await chooseOptionByName('Catalog *', 'Popcorn 2026', user);
+    await user.click(await screen.findByTestId('form-dialog-confirm'));
+    expect(await screen.findByText('Network error')).toBeInTheDocument();
+
+    await clearAndType('campaign-name', 'Fall Popcorn 2', user);
+    expect(await screen.findByTestId('campaign-attempt-edited')).toBeInTheDocument();
+
+    // The ordinary confirm button cannot send edited content under the old key.
+    await user.click(await screen.findByTestId('form-dialog-confirm'));
+    expect(screen.getByTestId('form-dialog-confirm')).toBeInTheDocument();
+
+    // Restoring the original payload makes the unchanged retry recover the first campaign.
+    await user.click(await screen.findByTestId('campaign-restore-attempt'));
+    expect(screen.queryByTestId('campaign-attempt-edited')).not.toBeInTheDocument();
+    expect(within(screen.getByTestId('campaign-name')).getByRole('textbox')).toHaveValue('Fall Popcorn');
+
+    // Choosing an explicit new attempt sends the edited payload under a fresh key.
+    await clearAndType('campaign-name', 'Fall Popcorn 2', user);
+    await user.click(await screen.findByTestId('campaign-new-attempt'));
+
+    expect(await screen.findByTestId('created-join-code')).toHaveTextContent('JOIN1234CODE5678');
+    expect(await screen.findByTestId('campaign-row-UNITCAMP#pack-3149-edited')).toBeInTheDocument();
+  });
+
+  it('double-clicking Create as new sends only one edited create request', async () => {
+    const edited = campaignFixture({ unitCampaignId: 'UNITCAMP#pack-3149-edited', campaignName: 'Fall Popcorn 2' });
+    const mocks = [
+      campaignsQuery([]),
+      { request: { query: LIST_MY_CATALOGS }, result: { data: { listMyCatalogs: [catalogMock] } } },
+      { request: { query: LIST_MANAGED_CATALOGS }, result: { data: { listManagedCatalogs: [] } } },
+      { request: { query: CREATE_UNIT_CAMPAIGN, variables: createVariables('Fall Popcorn', 'test-idem-1') }, error: new Error('Network error') },
+      {
+        request: { query: CREATE_UNIT_CAMPAIGN, variables: createVariables('Fall Popcorn 2', 'test-idem-2') },
+        delay: 100,
+        result: { data: { createUnitCampaign: edited } },
+      },
+      campaignsQuery([edited]),
+    ];
+    renderPanel(mocks);
+
+    const user = userEvent.setup();
+    await openAndSubmitFall(user);
+    expect(await screen.findByText('Network error')).toBeInTheDocument();
+
+    await clearAndType('campaign-name', 'Fall Popcorn 2', user);
+    const newAttempt = await screen.findByTestId('campaign-new-attempt');
+    await user.click(newAttempt);
+
+    // While the delayed create is in flight, both alert actions are disabled and a
+    // second native click cannot fire another create with a fresh key.
+    expect(screen.getByTestId('campaign-new-attempt')).toBeDisabled();
+    expect(screen.getByTestId('campaign-restore-attempt')).toBeDisabled();
+    newAttempt.click();
+
+    expect(await screen.findByTestId('campaign-row-UNITCAMP#pack-3149-edited')).toBeInTheDocument();
+  });
+
+  it('clearing the campaign name disables Create as new while Restore stays available', async () => {
+    renderPanel([
+      campaignsQuery([]),
+      { request: { query: LIST_MY_CATALOGS }, result: { data: { listMyCatalogs: [catalogMock] } } },
+      { request: { query: LIST_MANAGED_CATALOGS }, result: { data: { listManagedCatalogs: [] } } },
+      { request: { query: CREATE_UNIT_CAMPAIGN, variables: createVariables('Fall Popcorn', 'test-idem-1') }, error: new Error('Network error') },
+    ]);
+
+    const user = userEvent.setup();
+    await openAndSubmitFall(user);
+    expect(await screen.findByText('Network error')).toBeInTheDocument();
+
+    await clearField('campaign-name', user);
+    expect(await screen.findByTestId('campaign-new-attempt')).toBeDisabled();
+
+    await waitFor(() => expect(screen.getByTestId('campaign-restore-attempt')).toBeEnabled());
+    await user.click(await screen.findByTestId('campaign-restore-attempt'));
+    expect(screen.queryByTestId('campaign-attempt-edited')).not.toBeInTheDocument();
+    expect(within(screen.getByTestId('campaign-name')).getByRole('textbox')).toHaveValue('Fall Popcorn');
+  });
+
+  it('a second lost response still keeps the first unresolved attempt recoverable', async () => {
+    const created = campaignFixture();
+    const mocks = [
+      campaignsQuery([]),
+      { request: { query: LIST_MY_CATALOGS }, result: { data: { listMyCatalogs: [catalogMock] } } },
+      { request: { query: LIST_MANAGED_CATALOGS }, result: { data: { listManagedCatalogs: [] } } },
+      { request: { query: CREATE_UNIT_CAMPAIGN, variables: createVariables('Fall Popcorn', 'test-idem-1') }, error: new Error('Network error') },
+      { request: { query: CREATE_UNIT_CAMPAIGN, variables: createVariables('Fall Popcorn 2', 'test-idem-2') }, error: new Error('Network error') },
+      { request: { query: CREATE_UNIT_CAMPAIGN, variables: createVariables('Fall Popcorn', 'test-idem-1') }, result: { data: { createUnitCampaign: created } } },
+      campaignsQuery([created]),
+    ];
+    renderPanel(mocks);
+
+    const user = userEvent.setup();
+    await openAndSubmitFall(user);
+    expect(await screen.findByText('Network error')).toBeInTheDocument();
+
+    await clearAndType('campaign-name', 'Fall Popcorn 2', user);
+    await user.click(await screen.findByTestId('campaign-new-attempt'));
+    expect(await screen.findByText('Network error')).toBeInTheDocument();
+    expect(screen.getByTestId('campaign-attempt-edited')).toHaveTextContent('Fall Popcorn”');
+
+    await waitFor(() => expect(screen.getByTestId('campaign-restore-attempt')).toBeEnabled());
+    await user.click(await screen.findByTestId('campaign-restore-attempt'));
+    await user.click(await screen.findByTestId('form-dialog-confirm'));
+
+    expect(await screen.findByTestId('created-join-code')).toHaveTextContent('JOIN1234CODE5678');
+    expect(await screen.findByTestId(`campaign-row-${CAMPAIGN_ID}`)).toBeInTheDocument();
+  });
+
+  it('a definite server refusal does not arm duplicate recovery on the next edit', async () => {
+    const edited = campaignFixture({ unitCampaignId: 'UNITCAMP#pack-3149-edited', campaignName: 'Fall Popcorn 2' });
+    const mocks = [
+      campaignsQuery([]),
+      { request: { query: LIST_MY_CATALOGS }, result: { data: { listMyCatalogs: [catalogMock] } } },
+      { request: { query: LIST_MANAGED_CATALOGS }, result: { data: { listManagedCatalogs: [] } } },
+      {
+        request: { query: CREATE_UNIT_CAMPAIGN, variables: createVariables('Fall Popcorn', 'test-idem-1') },
+        error: new GraphQLError('That catalog is not yours to use.', { extensions: { code: 'FORBIDDEN' } }),
+      },
+      {
+        request: { query: CREATE_UNIT_CAMPAIGN, variables: createVariables('Fall Popcorn 2', 'test-idem-2') },
+        result: { data: { createUnitCampaign: edited } },
+      },
+      campaignsQuery([edited]),
+    ];
+    renderPanel(mocks);
+
+    const user = userEvent.setup();
+    await openAndSubmitFall(user);
+    expect(await screen.findByText('That catalog is not yours to use.')).toBeInTheDocument();
+
+    await clearAndType('campaign-name', 'Fall Popcorn 2', user);
+    expect(screen.queryByTestId('campaign-attempt-edited')).not.toBeInTheDocument();
+
+    await user.click(await screen.findByTestId('form-dialog-confirm'));
+    expect(await screen.findByTestId('campaign-row-UNITCAMP#pack-3149-edited')).toBeInTheDocument();
   });
 
 
