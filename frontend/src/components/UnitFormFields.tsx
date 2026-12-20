@@ -14,6 +14,7 @@
 import React from 'react';
 import { Box, MenuItem, TextField } from '@mui/material';
 import { StateAutocomplete } from './StateAutocomplete';
+import { UNIT_TYPES } from '../constants/unitTypes';
 import { UNIT_TIMEZONES } from '../lib/units';
 import { previewUnitDisplayName, type UnitFormValues } from '../lib/unitForm';
 import type { GqlCouncilNeedBasis, GqlSplitMethod } from '../types/graphql-generated';
@@ -31,6 +32,11 @@ type FieldSetter = <K extends keyof UnitFormValues>(field: K, value: UnitFormVal
 
 export const UnitFormFields: React.FC<UnitFormFieldsProps> = ({ values, onChange, errors = {}, disabled, isCreate }) => {
   const set: FieldSetter = (field, value) => onChange({ ...values, [field]: value });
+  const canonicalTypes = UNIT_TYPES.filter((option) => option.value !== '');
+  const typeOptions =
+    values.unitType && !canonicalTypes.some((option) => option.value === values.unitType)
+      ? [...canonicalTypes, { value: values.unitType, label: values.unitType }]
+      : canonicalTypes;
 
   return (
     <Box sx={{ display: 'grid', gap: 2, gridTemplateColumns: { xs: '1fr', sm: '1fr 1fr' } }}>
@@ -45,9 +51,9 @@ export const UnitFormFields: React.FC<UnitFormFieldsProps> = ({ values, onChange
         required
         data-testid="unit-type"
       >
-        {['Pack', 'Troop', 'Crew', 'Ships', 'District', 'Other'].map((type) => (
-          <MenuItem key={type} value={type}>
-            {type}
+        {typeOptions.map((option) => (
+          <MenuItem key={option.value} value={option.value}>
+            {option.label}
           </MenuItem>
         ))}
       </TextField>
