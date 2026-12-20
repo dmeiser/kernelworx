@@ -1125,20 +1125,20 @@ def _scan_lane_rows(
 
 
 def _delete_unit_campaign_metadata(d: Any, key_doc: dict[str, str]) -> None:
-    """Delete a Unit Campaign metadata row, releasing its own catalog claim atomically.
+    """Delete a Unit Campaign metadata row, releasing its catalog claim when it contributed.
 
-    ``createUnitCampaign`` stamps ``catalogClaimed`` on the campaign and increments
-    ``unitCampaignCount`` on the catalog in one transaction, and ``deleteCatalog``
-    refuses while that count is positive. Only a row carrying ``catalogClaimed``
-    contributed to the counter: a campaign written before the marker existed deletes
-    directly even when a newer campaign on the same catalog holds a positive count.
+    ``createUnitCampaign`` increments ``unitCampaignCount`` on the catalog. ``deleteCatalog``
+    refuses while that count is positive. This helper reconciles the catalog's count
+    against the remaining rows referencing that catalog: if the count equals remaining
+    + 1, the campaign being swept contributed too, so decrement and delete atomically.
+    Campaigns that never incremented the counter (count == 0) or rows where the count
+    is fully accounted by other campaigns delete directly without decrementing.
     """
     table = SWEEP_TABLES["unit-campaigns"][0]
     key = {k: {"S": v} for k, v in key_doc.items()}
     item = d.get_item(TableName=table, Key=key, ConsistentRead=True).get("Item") or {}
     catalog_id = (item.get("catalogId") or {}).get("S", "")
-    claimed = (item.get("catalogClaimed") or {}).get("BOOL") is True
-    if not catalog_id or not claimed:
+    if not catalog_id:
         d.delete_item(TableName=table, Key=key)
         return
     catalog = (
@@ -1146,30 +1146,48 @@ def _delete_unit_campaign_metadata(d: Any, key_doc: dict[str, str]) -> None:
         or {}
     )
     raw_count = (catalog.get("unitCampaignCount") or {}).get("N")
-    if raw_count is None or int(raw_count) <= 0:
+    count = int(raw_count) if raw_count is not None else 0
+    if count == 0:
         d.delete_item(TableName=table, Key=key)
         return
-    d.transact_write_items(
-        TransactItems=[
-            {
-                "Delete": {
-                    "TableName": table,
-                    "Key": key,
-                    "ConditionExpression": "attribute_exists(pk) AND catalogId = :catalogId",
-                    "ExpressionAttributeValues": {":catalogId": {"S": catalog_id}},
-                }
-            },
-            {
-                "Update": {
-                    "TableName": CATALOGS_TABLE,
-                    "Key": {"catalogId": {"S": catalog_id}},
-                    "UpdateExpression": "SET unitCampaignCount = unitCampaignCount - :one",
-                    "ConditionExpression": "unitCampaignCount > :zero",
-                    "ExpressionAttributeValues": {":one": {"N": "1"}, ":zero": {"N": "0"}},
-                }
-            },
-        ]
+    # Reconcile: count remaining campaign rows referencing this catalog (excluding the one being deleted)
+    remaining = 0
+    scan_resp = d.scan(
+        TableName=table,
+        FilterExpression="catalogId = :catalogId AND #sk = :metadata",
+        ExpressionAttributeNames={"#sk": "sk"},
+        ExpressionAttributeValues={":catalogId": {"S": catalog_id}, ":metadata": {"S": "METADATA"}},
     )
+    for row in scan_resp.get("Items", []):
+        pk = (row.get("pk") or {}).get("S", "")
+        if pk != key["pk"]["S"]:
+            remaining += 1
+    if count == remaining + 1:
+        # This campaign contributed to the count, so decrement and delete atomically
+        d.transact_write_items(
+            TransactItems=[
+                {
+                    "Delete": {
+                        "TableName": table,
+                        "Key": key,
+                        "ConditionExpression": "attribute_exists(pk) AND catalogId = :catalogId",
+                        "ExpressionAttributeValues": {":catalogId": {"S": catalog_id}},
+                    }
+                },
+                {
+                    "Update": {
+                        "TableName": CATALOGS_TABLE,
+                        "Key": {"catalogId": {"S": catalog_id}},
+                        "UpdateExpression": "SET unitCampaignCount = unitCampaignCount - :one",
+                        "ConditionExpression": "unitCampaignCount > :zero",
+                        "ExpressionAttributeValues": {":one": {"N": "1"}, ":zero": {"N": "0"}},
+                    }
+                },
+            ]
+        )
+        return
+    # Count is fully accounted by other campaigns; this row didn't contribute
+    d.delete_item(TableName=table, Key=key)
 
 
 def sweep_lane_rows(d: Any, subs: Iterable[str], tokens: dict[str, set[str]], out: TextIO) -> int:

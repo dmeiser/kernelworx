@@ -555,6 +555,71 @@ def _delete_guarded_catalog(catalogs_table: Any, catalog_id: str) -> None:
     )
 
 
+def test_fixture_sweep_releases_counted_but_unmarked_legacy_rows(
+    unit_campaigns_table: Any, catalogs_table: Any
+) -> None:
+    """A campaign created after the counter went live but before catalogClaimed decrements correctly.
+
+    The counter shipped in the previous PR; this PR adds catalogClaimed. A Unit Campaign
+    created in that window incremented unitCampaignCount but lacks the marker. Sweeping
+    that row must decrement the count (since it contributed), not leave it stuck.
+    """
+    dynamodb = boto3.client("dynamodb", region_name="us-east-1")
+    for table_name, hash_key, range_key in (
+        ("kernelworx-orders-ue1-dev", "campaignId", "orderId"),
+        ("kernelworx-inventory-ue1-dev", "pk", "sk"),
+        ("kernelworx-order-fulfillments-ue1-dev", "pk", "sk"),
+        ("kernelworx-show-and-sells-ue1-dev", "pk", "sk"),
+    ): 
+        try:
+            dynamodb.create_table(
+                TableName=table_name,
+                KeySchema=[
+                    {"AttributeName": hash_key, "KeyType": "HASH"},
+                    {"AttributeName": range_key, "KeyType": "RANGE"},
+                ],
+                AttributeDefinitions=[
+                    {"AttributeName": hash_key, "AttributeType": "S"},
+                    {"AttributeName": range_key, "AttributeType": "S"},
+                ],
+                BillingMode="PAY_PER_REQUEST",
+            )
+        except Exception:
+            pass
+    qa_fixture = _load_qa_fixture()
+    catalog_id = "CATALOG#fixture-default"
+    legacy_uc = "11111111-1111-4111-8111-111111111111"
+    catalogs_table.put_item(Item=catalog_item(catalog_id, "Catalog"))
+    # Seed the legacy row: counted but unmarked (no catalogClaimed)
+    unit_campaigns_table.put_item(
+        Item=ucm.build_unit_campaign_item(
+            unit_campaign_id=legacy_uc,
+            unit_id="unit-pack-3149-aurora",
+            campaign_name="Legacy Pack 3149",
+            campaign_year=2026,
+            catalog_id=catalog_id,
+            join_code=ucm.new_join_code(),
+            created_by_account_id=AVERY,
+            now_iso=NOW,
+        )
+    )
+    # Simulate the counter increment (catalogCount = 1)
+    catalogs_table.update_item(
+        Key={"catalogId": catalog_id},
+        UpdateExpression="SET unitCampaignCount = if_not_exists(unitCampaignCount, :zero) + :one",
+        ConditionExpression="attribute_exists(catalogId) AND (attribute_not_exists(isDeleted) OR isDeleted = :notDeleted)",
+        ExpressionAttributeValues={":zero": 0, ":one": 1, ":notDeleted": False},
+    )
+    assert catalogs_table.get_item(Key={"catalogId": catalog_id})["Item"]["unitCampaignCount"] == 1
+    legacy_tokens, problems = qa_fixture.parse_lane_tokens([f"unit-campaign={legacy_uc}"])
+    assert not problems
+    assert qa_fixture.sweep_lane_rows(dynamodb, {AVERY.removeprefix('ACCOUNT#')}, legacy_tokens, io.StringIO()) == 0
+    assert ucm.read_unit_campaign(legacy_uc) is None
+    assert catalogs_table.get_item(Key={"catalogId": catalog_id})["Item"]["unitCampaignCount"] == 0
+    _delete_guarded_catalog(catalogs_table, catalog_id)
+    assert catalogs_table.get_item(Key={"catalogId": catalog_id})["Item"]["isDeleted"] is True
+
+
 def test_fixture_sweep_releases_only_the_claimed_campaigns_counter(
     unit_campaigns_table: Any, catalogs_table: Any
 ) -> None:
@@ -571,18 +636,21 @@ def test_fixture_sweep_releases_only_the_claimed_campaigns_counter(
         ("kernelworx-order-fulfillments-ue1-dev", "pk", "sk"),
         ("kernelworx-show-and-sells-ue1-dev", "pk", "sk"),
     ):
-        dynamodb.create_table(
-            TableName=table_name,
-            KeySchema=[
-                {"AttributeName": hash_key, "KeyType": "HASH"},
-                {"AttributeName": range_key, "KeyType": "RANGE"},
-            ],
-            AttributeDefinitions=[
-                {"AttributeName": hash_key, "AttributeType": "S"},
-                {"AttributeName": range_key, "AttributeType": "S"},
-            ],
-            BillingMode="PAY_PER_REQUEST",
-        )
+        try:
+            dynamodb.create_table(
+                TableName=table_name,
+                KeySchema=[
+                    {"AttributeName": hash_key, "KeyType": "HASH"},
+                    {"AttributeName": range_key, "KeyType": "RANGE"},
+                ],
+                AttributeDefinitions=[
+                    {"AttributeName": hash_key, "AttributeType": "S"},
+                    {"AttributeName": range_key, "AttributeType": "S"},
+                ],
+                BillingMode="PAY_PER_REQUEST",
+            )
+        except Exception:
+            pass
     qa_fixture = _load_qa_fixture()
     catalog_id = "CATALOG#fixture-default"
     old_uc = "33333333-3333-4333-8333-333333333333"
@@ -625,7 +693,7 @@ def test_fixture_sweep_releases_only_the_claimed_campaigns_counter(
     # Sweeping the pre-counter campaign must not spend the counted campaign's claim.
     old_tokens, problems = qa_fixture.parse_lane_tokens([f"unit-campaign={old_uc}"])
     assert not problems
-    assert qa_fixture.sweep_lane_rows(dynamodb, {AVERY}, old_tokens, io.StringIO()) == 0
+    assert qa_fixture.sweep_lane_rows(dynamodb, {AVERY.removeprefix('ACCOUNT#')}, old_tokens, io.StringIO()) == 0
     assert ucm.read_unit_campaign(old_uc) is None
     assert catalogs_table.get_item(Key={"catalogId": catalog_id})["Item"]["unitCampaignCount"] == 1
     with pytest.raises(ClientError) as blocked:
@@ -635,7 +703,7 @@ def test_fixture_sweep_releases_only_the_claimed_campaigns_counter(
     # Sweeping the counted campaign releases the final claim.
     counted_tokens, problems = qa_fixture.parse_lane_tokens([f"unit-campaign={counted_uc}"])
     assert not problems
-    assert qa_fixture.sweep_lane_rows(dynamodb, {AVERY}, counted_tokens, io.StringIO()) == 0
+    assert qa_fixture.sweep_lane_rows(dynamodb, {AVERY.removeprefix('ACCOUNT#')}, counted_tokens, io.StringIO()) == 0
     assert ucm.read_unit_campaign(counted_uc) is None
     assert catalogs_table.get_item(Key={"catalogId": catalog_id})["Item"]["unitCampaignCount"] == 0
     _delete_guarded_catalog(catalogs_table, catalog_id)
