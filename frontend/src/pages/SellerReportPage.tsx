@@ -8,8 +8,14 @@ import {
   LIST_UNIT_CAMPAIGN_ROSTER,
 } from '../lib/graphql';
 import { loadReportDataset, mapBounded, reportPageFetcher } from '../lib/reportLoader';
-import { orderLineIdentity, reportRead, type ReportRead, type ReportWalkResult } from '../lib/reportScreen';
-import type { VersionSource } from '../lib/reportValidation';
+import {
+  orderLineIdentity,
+  reportRead,
+  verifyVersionPicture,
+  type ReportRead,
+  type ReportWalkResult,
+} from '../lib/reportScreen';
+import { orderLineSource, sellerCreditSource, type VersionSource } from '../lib/reportValidation';
 import {
   assembleSellerReport,
   type DeduplicationReport,
@@ -52,6 +58,7 @@ function sellerReads(unitCampaignId: string): ReportRead[] {
       field: 'unitCampaignOrderLines',
       variables: { unitCampaignId },
       createIdentity: () => orderLineIdentity('line:'),
+      versions: orderLineSource,
     }),
     reportRead<GqlScoutSalesAllocation>({
       label: 'Show & Sell credit',
@@ -59,6 +66,7 @@ function sellerReads(unitCampaignId: string): ReportRead[] {
       field: 'unitCampaignCreditAllocations',
       variables: { unitCampaignId },
       identity: (row) => `credit:${row.allocationId}`,
+      versions: sellerCreditSource,
     }),
   ];
 }
@@ -172,6 +180,7 @@ const SellerReportBody: React.FC<{ unitId: string; unitCampaignId: string; campa
       const [rosterRows, lineRows, creditRows] = walk.reads.map((read) => read.rows);
       const roster = rosterFacts(rosterRows);
       const pendingAllocations = await pendingFacts(client, unitCampaignId, roster, signal);
+      await verifyVersionPicture(client, reads, walk.versions, { scope: { unitCampaignId }, signal });
       return assembleSellerReport(
         {
           unitCampaignId,
@@ -183,7 +192,7 @@ const SellerReportBody: React.FC<{ unitId: string; unitCampaignId: string; campa
         { filters: [], generatedAt, sourceVersions: walk.versions },
       );
     },
-    [client, unitCampaignId],
+    [client, reads, unitCampaignId],
   );
 
   const screen = useReportScreen<SellerReportResult>({

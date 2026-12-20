@@ -148,6 +148,91 @@ export const obligationSource: VersionSource<ObligationKeyRow> = {
   version: (row) => row.version,
 };
 
+export function assertVersionPictureUnchanged(
+  expected: Readonly<Record<string, number>>,
+  actual: Readonly<Record<string, number>>,
+): void {
+  for (const [id, expectedVersion] of Object.entries(expected)) {
+    assertVersionMatch(id, expectedVersion, actual[id]);
+  }
+  assertNoAddedVersions(expected, actual);
+}
+
+function assertNoAddedVersions(
+  expected: Readonly<Record<string, number>>,
+  actual: Readonly<Record<string, number>>,
+): void {
+  for (const [id, actualVersion] of Object.entries(actual)) {
+    if (!(id in expected)) {
+      throw new ReportValidationError(
+        'version-mismatch',
+        id,
+        `${id} appeared at version ${actualVersion} while this report was being read. Reload the report.`,
+      );
+    }
+  }
+}
+
+export function assertVersionMatch(id: string, expected: number, actual: number | undefined): void {
+  if (actual === undefined) {
+    throw new ReportValidationError(
+      'version-mismatch',
+      id,
+      `${id} disappeared while this report was being read. Reload the report.`,
+    );
+  }
+  if (actual !== expected) {
+    throw new ReportValidationError(
+      'version-mismatch',
+      id,
+      `${id} moved from version ${expected} to ${actual} while this report was being read. Reload the report.`,
+    );
+  }
+}
+
+export interface OrderLineVersionRow {
+  orderId: string;
+  lineItemId?: string | null;
+  productId: string;
+  orderDate: string;
+  fulfillmentVersion: number;
+}
+
+export interface SellerCreditVersionRow {
+  allocationId: string;
+  versionNumber: number;
+}
+
+export interface ParticipantEventVersionRow {
+  showAndSellId: string;
+  campaignId: string;
+  profileId: string;
+  unitCampaignId: string;
+  eventVersion: number;
+}
+
+export const orderLineSource: VersionSource<OrderLineVersionRow> = {
+  sourceId: (row) => `orderLine:${row.orderId}:${row.lineItemId ?? `${row.productId}:${row.orderDate}`}`,
+  version: (row) => row.fulfillmentVersion,
+};
+
+export const sellerCreditSource: VersionSource<SellerCreditVersionRow> = {
+  sourceId: (row) => `credit:${row.allocationId}`,
+  version: (row) => row.versionNumber,
+};
+
+export const participantCreditSource: VersionSource<ParticipantEventVersionRow> = {
+  sourceId: (row) =>
+    `participant-credit:${row.showAndSellId}:${row.campaignId}:${row.profileId}:${row.unitCampaignId}`,
+  version: (row) => row.eventVersion,
+};
+
+export const participantPendingSource: VersionSource<ParticipantEventVersionRow> = {
+  sourceId: (row) =>
+    `participant-pending:${row.showAndSellId}:${row.campaignId}:${row.profileId}:${row.unitCampaignId}`,
+  version: (row) => row.eventVersion,
+};
+
 export function mergeVersionPictures(pictures: readonly Record<string, number>[]): Record<string, number> {
   const merged: Record<string, number> = {};
   for (const picture of pictures) {

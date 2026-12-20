@@ -220,11 +220,12 @@ function scopeReads(
   rows: { lines?: GqlParticipantOrderLineFact[]; credits?: GqlParticipantSalesCredit[]; pending?: GqlParticipantPendingAllocation[] },
 ) {
   const scope = { campaignId, unitCampaignId };
-  return [
+  const pass = () => [
     read(LIST_SCOUT_CAMPAIGN_ORDER_LINES, { ...scope, productId: undefined, fulfilled: undefined, page: PAGE }, connection('scoutCampaignOrderLines', rows.lines ?? [])),
     read(LIST_SCOUT_CAMPAIGN_CREDIT_ALLOCATIONS, { ...scope, creditState: undefined, page: PAGE }, connection('scoutCampaignCreditAllocations', rows.credits ?? [])),
     read(LIST_SCOUT_CAMPAIGN_PENDING_ALLOCATIONS, { ...scope, page: PAGE }, connection('scoutCampaignPendingAllocations', rows.pending ?? [])),
   ];
+  return [...pass(), ...pass()];
 }
 
 function custodyRead(profileId: string, unitCampaignId: string, balances: readonly GqlScoutCustodyBalance[]) {
@@ -1125,7 +1126,7 @@ describe('ScoutReportPage', () => {
     await userEvent.click(retry);
 
     expect(await screen.findByTestId('scouts-table')).toBeInTheDocument();
-    expect(asked(operations, 'query ListScoutCampaignOrderLines')).toBe(4);
+    expect(asked(operations, 'query ListScoutCampaignOrderLines')).toBe(5);
     expect(asked(operations, 'query ListMyShares')).toBe(2);
     for (const kind of ['csv', 'xlsx', 'print']) expect(screen.getByTestId(`report-${kind}`)).toBeEnabled();
   }, 60000);
@@ -1173,15 +1174,17 @@ describe('ScoutReportPage', () => {
     await userEvent.click(screen.getByTestId('report-refresh'));
 
     expect(await screen.findByTestId('scouts-table')).toBeInTheDocument();
-    await waitFor(() => expect(asked(operations, 'query ListScoutCampaignOrderLines')).toBe(2));
+    await waitFor(() => expect(asked(operations, 'query ListScoutCampaignOrderLines')).toBe(4));
     expect(asked(operations, 'query ListMyShares')).toBe(2);
   }, 60000);
 
   it('walks a refused report again when the rows it answers with are tried a second time', async () => {
     const operations: RecordedOperation[] = [];
     renderAt(`/show-sell/campaigns/${encodeURIComponent(UC_ONE)}/scout-report`, [
-      ...oneScout({ lines: [line({ unitCampaignId: UC_TWO })], credits: [], pending: [] }, UC_ONE),
-      custodyRead(PROFILE, UC_ONE, []),
+      myProfiles([{ profileId: PROFILE, name: 'Ana Scout' }]),
+      myShares([]),
+      profileCampaigns(PROFILE, [{ campaignId: CAMPAIGN, name: 'Camp Shop' }]),
+      read(LIST_SCOUT_CAMPAIGN_ORDER_LINES, { campaignId: CAMPAIGN, unitCampaignId: UC_ONE, productId: undefined, fulfilled: undefined, page: PAGE }, connection('scoutCampaignOrderLines', [line({ unitCampaignId: UC_TWO })])),
       myProfiles([{ profileId: PROFILE, name: 'Ana Scout' }]),
       myShares([]),
       profileCampaigns(PROFILE, [{ campaignId: CAMPAIGN, name: 'Camp Shop' }]),
@@ -1194,7 +1197,7 @@ describe('ScoutReportPage', () => {
     await userEvent.click(retry);
 
     expect(await screen.findByTestId('scouts-table')).toBeInTheDocument();
-    expect(asked(operations, 'query ListScoutCampaignOrderLines')).toBe(2);
+    expect(asked(operations, 'query ListScoutCampaignOrderLines')).toBe(3);
   }, 60000);
 
   it('offers every Scout when both identity reads answer the picker', async () => {

@@ -18,8 +18,8 @@ import {
 } from '../lib/graphql';
 import { abortContext } from '../lib/reportLoader';
 import { useCompleteConnection } from '../hooks/useCompleteConnection';
-import { reportRead, type ReportRead, type ReportWalkResult } from '../lib/reportScreen';
-import type { ReportScope } from '../lib/reportValidation';
+import { reportRead, verifyVersionPicture, type ReportRead, type ReportWalkResult } from '../lib/reportScreen';
+import { assertVersionMatch, type ReportScope } from '../lib/reportValidation';
 import type { ReportTable } from '../lib/reportModel';
 import {
   assembleCurrentShowAndSellReport,
@@ -240,15 +240,22 @@ async function readRecord<T>(
 async function roundingDrafts(
   client: ReturnType<typeof useApolloClient>,
   showAndSellId: string,
+  expectedEventVersion: number,
   signal: AbortSignal,
 ): Promise<RoundingDraftFact[]> {
-  const preview = await readRecord<{ baseAllocations: readonly { profileId: string; roundingCreditCents: number }[] }>(
+  const preview = await readRecord<{
+    eventVersion?: number;
+    baseAllocations: readonly { profileId: string; roundingCreditCents: number }[];
+  }>(
     client,
     GET_SHOW_AND_SELL_FINALIZATION_PREVIEW,
     { showAndSellId },
     'showAndSellFinalizationPreview',
     signal,
   );
+  if (preview !== null) {
+    assertVersionMatch(`event:${showAndSellId}`, expectedEventVersion, preview.eventVersion);
+  }
   return (preview?.baseAllocations ?? []).map((row) => ({
     profileId: row.profileId,
     roundingCreditCents: row.roundingCreditCents,
@@ -383,22 +390,27 @@ const ShowSellReportBody: React.FC<{ unitId: string; campaignName: string; event
       const [first, second, third, fourth] = walk.reads.map((read) => read.rows);
       const header = { filters: [filterLabel(finalizationId)], generatedAt, sourceVersions: walk.versions };
       if (finalizationId === null) {
+        const roundingCredits = NO_PENDING_PICTURE.includes(event.status)
+          ? []
+          : await roundingDrafts(client, showAndSellId, event.version, signal);
+        await verifyVersionPicture(client, reads, walk.versions, {
+          scope: { unitCampaignId: event.unitCampaignId, showAndSellId },
+          signal,
+        });
         return assembleCurrentShowAndSellReport(
           {
             event: eventFact(event),
             sales: (first as readonly GqlShowAndSellSale[]).map(currentSaleFact),
             signups: (second as readonly GqlShowAndSellSignup[]).map(signupFact),
             allocations: (third as readonly GqlShowAndSellAllocation[]).map(allocationFact),
-            roundingCredits: NO_PENDING_PICTURE.includes(event.status)
-              ? []
-              : await roundingDrafts(client, showAndSellId, signal),
+            roundingCredits,
           },
           header,
         );
       }
       return assembleHistorical(finalizationId, first, second, third, fourth, event, client, signal, header);
     },
-    [client, event, finalizationId, showAndSellId],
+    [client, event, finalizationId, reads, showAndSellId],
   );
 
   const screen = useReportScreen<ShowAndSellReportResult>({

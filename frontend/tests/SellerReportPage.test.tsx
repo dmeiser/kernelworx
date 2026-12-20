@@ -112,13 +112,17 @@ function sellerReadMocks(overrides: { orderLines?: unknown[]; secondPage?: unkno
   const first = overrides.orderLines ?? [orderLineRows[0]];
   const second = overrides.secondPage ?? orderLineRows.slice(1);
   const cursor = overrides.cursor === undefined ? 'lines-2' : overrides.cursor;
-  return [
+  const walkReads = () => [
     read(LIST_UNIT_CAMPAIGN_ROSTER, { unitCampaignId: CAMPAIGN_ID, status: undefined, page: PAGE }, connection('unitCampaignRoster', rosterRows)),
     read(LIST_UNIT_CAMPAIGN_ORDER_LINES, { unitCampaignId: CAMPAIGN_ID, page: PAGE }, connection('unitCampaignOrderLines', first, cursor)),
     read(LIST_UNIT_CAMPAIGN_ORDER_LINES, { unitCampaignId: CAMPAIGN_ID, page: { ...PAGE, cursor: 'lines-2' } }, connection('unitCampaignOrderLines', second)),
     read(LIST_UNIT_CAMPAIGN_CREDIT_ALLOCATIONS, { unitCampaignId: CAMPAIGN_ID, page: PAGE }, connection('unitCampaignCreditAllocations', creditRows)),
+  ];
+  return [
+    ...walkReads(),
     read(LIST_SCOUT_CAMPAIGN_PENDING_ALLOCATIONS, { campaignId: CAMPAIGN_DEVON, unitCampaignId: CAMPAIGN_ID, page: PAGE }, connection('scoutCampaignPendingAllocations', [pendingRow(CAMPAIGN_DEVON, DEVON, 250)])),
     read(LIST_SCOUT_CAMPAIGN_PENDING_ALLOCATIONS, { campaignId: CAMPAIGN_IVO, unitCampaignId: CAMPAIGN_ID, page: PAGE }, connection('scoutCampaignPendingAllocations', [pendingRow(CAMPAIGN_IVO, IVO, 150)])),
+    ...walkReads(),
   ];
 }
 
@@ -217,7 +221,9 @@ describe('SellerReportPage', () => {
       expect(within(lines).getByTestId(`lines-total-${total.key}`)).toHaveTextContent(formatCell(total.kind, total.value));
     }
     expect(screen.getByTestId('report-scope')).toHaveTextContent(CAMPAIGN_ID);
-    expect(screen.getByTestId('report-source-versions')).toHaveTextContent('roster:UNITCAMP-fall:CAMPAIGN#devon:PROFILE#devon v2');
+    expect(screen.getByTestId('report-source-versions')).toHaveTextContent('credit:ALLOC-1 v1');
+    expect(screen.getByTestId('report-source-versions')).toHaveTextContent('orderLine:ORD-1:ORD-1-1 v0');
+    expect(screen.getByTestId('report-source-versions')).toHaveTextContent('Assembled from 8 source records');
     expect(screen.getByTestId('report-csv')).toBeEnabled();
   });
 
@@ -344,7 +350,9 @@ describe('SellerReportPage', () => {
     const movedA = { ...pageOneA, orderDate: '2026-02-01T18:30:00Z' };
     renderSellers([
       gateMock(),
-      ...sellerReadMocks({ orderLines: [pageOneA, pageOneB], secondPage: [movedA], cursor: 'lines-2' }),
+      read(LIST_UNIT_CAMPAIGN_ROSTER, { unitCampaignId: CAMPAIGN_ID, status: undefined, page: PAGE }, connection('unitCampaignRoster', rosterRows)),
+      read(LIST_UNIT_CAMPAIGN_ORDER_LINES, { unitCampaignId: CAMPAIGN_ID, page: PAGE }, connection('unitCampaignOrderLines', [pageOneA, pageOneB], 'lines-2')),
+      read(LIST_UNIT_CAMPAIGN_ORDER_LINES, { unitCampaignId: CAMPAIGN_ID, page: { ...PAGE, cursor: 'lines-2' } }, connection('unitCampaignOrderLines', [movedA])),
       ...sellerReadMocks({ orderLines: [pageOneB, movedA], secondPage: [], cursor: null }),
     ]);
 

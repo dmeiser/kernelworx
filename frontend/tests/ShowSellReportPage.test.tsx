@@ -150,13 +150,17 @@ const liveSales = [saleRow('SALE-1', 10000, 'ACTIVE', 1), saleRow('SALE-2', 5000
 const liveSignups = [signupRow(DEVON, 90, 'account#admin'), signupRow(IVO, 30, 'account#admin'), signupRow('PROFILE#idle', 60, null)];
 
 function liveReadMocks(event = eventRow) {
-  return [
-    read(GET_UNIT_CAMPAIGN, { unitCampaignId: CAMPAIGN_ID }, { unitCampaign: campaignFixture({ unitCampaignId: CAMPAIGN_ID, unitId: UNIT_ID }) }),
-    read(GET_SHOW_AND_SELL, { showAndSellId: EVENT_ID }, { showAndSell: event }),
+  const walkReads = () => [
     read(LIST_SHOW_AND_SELL_SALES, { showAndSellId: EVENT_ID, status: undefined, page: PAGE }, connection('showAndSellSales', [liveSales[0]], 'sales-2')),
     read(LIST_SHOW_AND_SELL_SALES, { showAndSellId: EVENT_ID, status: undefined, page: { ...PAGE, cursor: 'sales-2' } }, connection('showAndSellSales', [liveSales[1], saleRow('SALE-3', 2000, 'VOIDED', 3)])),
     read(LIST_SHOW_AND_SELL_SIGNUPS, { showAndSellId: EVENT_ID, status: undefined, page: PAGE }, connection('showAndSellSignups', liveSignups)),
     read(LIST_EVENT_INVENTORY_ALLOCATIONS, { unitCampaignId: CAMPAIGN_ID, showAndSellId: EVENT_ID, page: PAGE }, connection('eventInventoryAllocations', [allocationRow])),
+  ];
+  return [
+    read(GET_UNIT_CAMPAIGN, { unitCampaignId: CAMPAIGN_ID }, { unitCampaign: campaignFixture({ unitCampaignId: CAMPAIGN_ID, unitId: UNIT_ID }) }),
+    read(GET_SHOW_AND_SELL, { showAndSellId: EVENT_ID }, { showAndSell: event }),
+    ...walkReads(),
+    ...walkReads(),
     read(
       GET_SHOW_AND_SELL_FINALIZATION_PREVIEW,
       { showAndSellId: EVENT_ID },

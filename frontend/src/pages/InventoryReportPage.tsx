@@ -20,6 +20,7 @@ import {
   inventoryAllocationSource,
   inventoryBalanceSource,
   obligationSource,
+  orderLineSource,
 } from '../lib/reportValidation';
 import {
   assembleInventoryReport,
@@ -98,6 +99,7 @@ function inventoryReads(unitCampaignId: string, productId: string): ReportRead[]
       field: 'unitCampaignOrderLines',
       variables: byProduct,
       createIdentity: () => orderLineIdentity(''),
+      versions: orderLineSource,
     }),
   ];
 }
@@ -285,6 +287,7 @@ const InventoryReportBody: React.FC<{
     reads,
     walkKey: `${unitCampaignId}|${productId}`,
     enabled: ready,
+    verifyConsistency: true,
     assemble,
   });
 
