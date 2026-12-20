@@ -340,7 +340,7 @@ export const ReportsPage: React.FC = () => {
   const { profileId: routeProfileId, campaignId: encodedCampaignId } = useParams<{ profileId?: string; campaignId: string }>();
   const campaignId = decodeUrlParam(encodedCampaignId);
   const dbCampaignId = ensureCampaignId(campaignId);
-  const profileId = ensureProfileId(routeProfileId) ?? '';
+  const profileId = ensureProfileId(decodeUrlParam(routeProfileId)) ?? '';
   const theme = useTheme();
   const isMobile = useMediaQuery(theme.breakpoints.down('md'));
 

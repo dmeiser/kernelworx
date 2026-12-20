@@ -176,8 +176,8 @@ export function legacySellerReportTable(summary: LegacyUnitSummary): LegacyRepor
 
 /** The trailing cells for a Seller Report row, in the manifest's trailing column order. */
 function sellerTrailingCells(totalItems: number, salesCents: number): LegacyCell[] {
-  return LEGACY_SELLER_REPORT_MANIFEST.trailingColumns.map((label) =>
-    label === 'Total Items' ? totalItems : legacyDollars(salesCents),
+  return LEGACY_SELLER_REPORT_MANIFEST.trailingColumns.map((_label, index) =>
+    index === 0 ? totalItems : legacyDollars(salesCents),
   );
 }
 
@@ -301,7 +301,7 @@ export function legacyOrderDetailsTable(summary: LegacyUnitSummary, filter: Lega
 /** One order's row: the quantities as numbers, and the surface writes the zeros. */
 function orderDetailsRow(row: LegacyOrderRowView, productNames: readonly string[]): LegacyCell[] {
   return [
-    ...ORDER_DETAILS_LEADING.map((label) => (label === 'Scout' ? row.sellerName : row.customerName)),
+    ...ORDER_DETAILS_LEADING.map((_label, index) => (index === 0 ? row.sellerName : row.customerName)),
     ...productNames.map((name) => row.quantities[name] ?? 0),
     ...LEGACY_ORDER_DETAILS_MANIFEST.trailingColumns.map(() => legacyDollars(row.totalCents)),
   ];
