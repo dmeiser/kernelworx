@@ -1584,13 +1584,17 @@ def _event_obligation_count(event_id: str) -> int:
     )
 
 
-def _event_sale_count(event_id: str) -> int:
-    return sum(
-        1
+def _active_event_sales(event_id: str) -> List[Dict[str, Any]]:
+    return [
+        dict(row)
         for row in show_and_sell_sale_models.event_sale_rows(event_id)
         if str(row.get(show_and_sell_sale_models.STATUS_ATTRIBUTE) or "")
         == show_and_sell_sale_models.SALE_STATUS_ACTIVE
-    )
+    ]
+
+
+def _event_sale_count(event_id: str) -> int:
+    return len(_active_event_sales(event_id))
 
 
 def _event_work_counts(event_id: str) -> Tuple[int, int]:
@@ -1623,15 +1627,17 @@ def _require_event_finalization_feasible(
     obligation_delta: int = 0,
     confirmed_work_rows: Optional[int] = None,
     participating_scouts: Optional[int] = None,
+    sale_count: Optional[int] = None,
 ) -> None:
     event_id = str(event_row[show_and_sell_models.SHOW_AND_SELL_ID_ATTRIBUTE])
     default_work_rows, default_scouts = _event_work_counts(event_id)
+    base_sale_count = _event_sale_count(event_id) if sale_count is None else sale_count
     allocation_models.require_finalization_feasible(
         product_count,
         MAX_TRANSACTION_ACTIONS,
         confirmed_work_rows=default_work_rows if confirmed_work_rows is None else confirmed_work_rows,
         participating_scouts=default_scouts if participating_scouts is None else participating_scouts,
-        sale_count=_event_sale_count(event_id) + sale_delta,
+        sale_count=base_sale_count + sale_delta,
         we_owe_count=_event_obligation_count(event_id) + obligation_delta,
         re_approval_credit_count=_re_approval_credit_count(event_row),
     )
@@ -4704,13 +4710,28 @@ def _sale_feasible(
     product_ids: Sequence[str],
     *,
     sale_delta: int,
+    pool_delta_cents: int,
     obligation_delta: int = 0,
 ) -> None:
+    event_id = str(event_row[show_and_sell_models.SHOW_AND_SELL_ID_ATTRIBUTE])
+    active_sales = _active_event_sales(event_id)
+    projected_pool = show_and_sell_finalization_models.whole_pool_cents(active_sales) + pool_delta_cents
+    if projected_pool > show_and_sell_sale_models.MAX_MONEY_CENTS:
+        raise AppError(
+            ErrorCode.INVALID_INPUT,
+            f"event sale pool cannot exceed {show_and_sell_sale_models.MAX_MONEY_CENTS} cents",
+            details={
+                "field": show_and_sell_finalization_models.WHOLE_POOL_CENTS_ATTRIBUTE,
+                "maxCents": show_and_sell_sale_models.MAX_MONEY_CENTS,
+                "projectedTotalCents": projected_pool,
+            },
+        )
     _require_event_finalization_feasible(
         event_row,
         len(product_ids),
         sale_delta=sale_delta,
         obligation_delta=obligation_delta,
+        sale_count=len(active_sales),
     )
 
 
@@ -4853,6 +4874,7 @@ def _create_show_and_sell_sale(event: Dict[str, Any], caller_id: str) -> Dict[st
         event_row,
         product_ids,
         sale_delta=1,
+        pool_delta_cents=int(sale_row[show_and_sell_sale_models.TOTAL_CENTS_ATTRIBUTE]),
         obligation_delta=sum(1 for line in line_items if int(line[show_and_sell_sale_models.WE_OWE_QTY_ATTRIBUTE]) > 0),
     )
 
@@ -4970,7 +4992,15 @@ def _correct_show_and_sell_sale(event: Dict[str, Any], caller_id: str) -> Dict[s
     product_ids = _sale_product_ids(
         event_row, sorted({str(line[show_and_sell_sale_models.PRODUCT_ID_ATTRIBUTE]) for line in line_items})
     )
-    _sale_feasible(event_row, product_ids, sale_delta=0, obligation_delta=len(created))
+    corrected_total_cents = show_and_sell_sale_models.sale_total_cents(line_items)
+    prior_total_cents = int(sale_row[show_and_sell_sale_models.TOTAL_CENTS_ATTRIBUTE])
+    _sale_feasible(
+        event_row,
+        product_ids,
+        sale_delta=0,
+        pool_delta_cents=corrected_total_cents - prior_total_cents,
+        obligation_delta=len(created),
+    )
 
     plan = WritePlan()
     runner.stage_marker(plan, keys, fingerprint=fingerprint, result_id=f"{event_id}:{sale_id}")
@@ -4988,7 +5018,7 @@ def _correct_show_and_sell_sale(event: Dict[str, Any], caller_id: str) -> Dict[s
             expected_revision=expected_revision,
             sets={
                 show_and_sell_sale_models.LINE_ITEMS_ATTRIBUTE: [dict(line) for line in line_items],
-                show_and_sell_sale_models.TOTAL_CENTS_ATTRIBUTE: show_and_sell_sale_models.sale_total_cents(line_items),
+                show_and_sell_sale_models.TOTAL_CENTS_ATTRIBUTE: corrected_total_cents,
                 show_and_sell_sale_models.PAYMENT_SNAPSHOT_ATTRIBUTE: snapshot,
                 show_and_sell_sale_models.BUYER_NAME_ATTRIBUTE: buyer,
                 show_and_sell_sale_models.BUYER_PHONE_ATTRIBUTE: buyer_phone,

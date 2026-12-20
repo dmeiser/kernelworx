@@ -1545,3 +1545,115 @@ def test_sale_m_03_03_a_void_is_guarded_by_tenancy_stale_versions_and_replay(wor
     error = assert_is_error(again, "CONFLICT")
     assert "already voided" in error["message"]
     assert _stored_balance(world["inventory"])[inv.KERNEL_PHYSICAL_QTY] == 4
+
+
+def test_func_13_event_sale_pool_bound_enforced_on_create_and_correct(world: Dict[str, Any]) -> None:
+    from src.handlers.show_and_sell_operations import (
+        FINALIZE_SHOW_AND_SELL_FIELD,
+        SHOW_AND_SELL_FINALIZATION_PREVIEW_FIELD,
+    )
+
+    high_prod = f"{CATALOG_ID}#high"
+    mid_prod = f"{CATALOG_ID}#mid"
+    penny_prod = f"{CATALOG_ID}#penny"
+    world["catalogs"].put_item(
+        Item=catalog_item(
+            CATALOG_ID,
+            "High value catalog",
+            products=[
+                {"productId": high_prod, "productName": "High", "price": Decimal("600000.00"), "sortOrder": 1},
+                {"productId": mid_prod, "productName": "Mid", "price": Decimal("400000.00"), "sortOrder": 2},
+                {"productId": penny_prod, "productName": "Penny", "price": Decimal("0.01"), "sortOrder": 3},
+            ],
+        )
+    )
+    _seed_event(world["show_and_sells"], ACTIVE_EVENT, start_at=ENDED_START, end_at=ENDED_END)
+    for prod in (high_prod, mid_prod, penny_prod):
+        _seed_balance(world["inventory"], prod, physical=10)
+        _seed_allocation(world["inventory"], ACTIVE_EVENT, prod, allocated=10)
+
+    # First sale: 60,000,000 cents (succeeds).
+    sale1 = _ok(_create(lines=[_line(high_prod, immediate=1)], sale_at=ENDED_SALE_AT, version=1, key="pool-s1"))
+    assert sale1["sale"]["totalCents"] == 60_000_000
+
+    # Second sale pushing pool to 120,000,000 cents is refused.
+    over_create = _create(lines=[_line(high_prod, immediate=1)], sale_at=ENDED_SALE_AT, version=2, key="pool-s2-over")
+    err = assert_is_error(over_create, "INVALID_INPUT")
+    assert str(sm.MAX_MONEY_CENTS) in err["message"]
+    assert "event sale pool cannot exceed" in err["message"]
+
+    # Second sale landing at exactly 100,000,000 cents succeeds.
+    sale2 = _ok(_create(lines=[_line(mid_prod, immediate=1)], sale_at=ENDED_SALE_AT, version=2, key="pool-s2-exact"))
+    sale2_id = sale2["sale"]["saleId"]
+    sale2_line_id = sale2["sale"]["lineItems"][0][sm.LINE_ITEM_ID_ATTRIBUTE]
+    assert sale2["sale"]["totalCents"] == 40_000_000
+
+    # Third sale of 1 cent pushes pool to 100,000,001 cents and is refused.
+    penny_over = _create(lines=[_line(penny_prod, immediate=1)], sale_at=ENDED_SALE_AT, version=3, key="pool-s3-penny")
+    assert "event sale pool cannot exceed" in assert_is_error(penny_over, "INVALID_INPUT")["message"]
+
+    # Correcting sale2 upward past the bound is refused.
+    over_correct = _correct(
+        sale_id=sale2_id,
+        lines=[{"lineItemId": sale2_line_id, "productId": mid_prod, "immediateQty": 2, "weOweQty": 0}],
+        revision=1,
+        version=3,
+        key="pool-c-over",
+        reason="trying to exceed pool bound",
+    )
+    assert "event sale pool cannot exceed" in assert_is_error(over_correct, "INVALID_INPUT")["message"]
+
+    # Voiding sale2 frees its cents so a replacement 40,000,000 sale succeeds again.
+    _ok(_void(sale_id=sale2_id, revision=1, version=3, key="pool-v2", reason="replace sale"))
+    sale3 = _ok(_create(lines=[_line(mid_prod, immediate=1)], sale_at=ENDED_SALE_AT, version=4, key="pool-s3-exact"))
+    assert sale3["sale"]["totalCents"] == 40_000_000
+
+    # Preview and finalization succeed at the exact MAX_MONEY_CENTS bound.
+    event_row = ssm.load_show_and_sell_or_not_found(ACTIVE_EVENT)
+    slot_id = "SLOT#pool"
+    world["show_and_sells"].put_item(
+        Item=ssm.build_show_and_sell_slot_item(
+            event=event_row,
+            slot_id=slot_id,
+            start_at=ENDED_START,
+            end_at=ENDED_END,
+            capacity=2,
+            now_iso=ENDED_START,
+        )
+    )
+    world["show_and_sells"].put_item(
+        Item=ssm.build_show_and_sell_signup_item(
+            event=event_row,
+            slot_id=slot_id,
+            profile_id="PROF#scout-1",
+            campaign_id="CAMP#scout-1",
+            signed_up_by_account_id=AVERY,
+            now_iso=ENDED_START,
+            actual_minutes=60,
+            confirmed_by_account_id=AVERY,
+            confirmed_at=ENDED_END,
+        )
+    )
+
+    preview = _ok(_call(SHOW_AND_SELL_FINALIZATION_PREVIEW_FIELD, "Avery", arguments={"showAndSellId": ACTIVE_EVENT}))
+    assert preview["wholePoolCents"] == sm.MAX_MONEY_CENTS
+    assert preview["unassignedCents"] == 0
+
+    finalized = _ok(
+        _call(
+            FINALIZE_SHOW_AND_SELL_FIELD,
+            "Avery",
+            mutation={
+                "showAndSellId": ACTIVE_EVENT,
+                "returns": [
+                    {"productId": high_prod, "actualQty": 9},
+                    {"productId": mid_prod, "actualQty": 9},
+                ],
+                "cash": {"actualCashCents": sm.MAX_MONEY_CENTS},
+                "roundingAssignments": [],
+                **_version(5),
+                **_idem("pool-finalize-exact"),
+            },
+        )
+    )
+    assert finalized["finalization"]["wholePoolCents"] == sm.MAX_MONEY_CENTS
