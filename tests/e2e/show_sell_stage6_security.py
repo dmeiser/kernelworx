@@ -7080,8 +7080,8 @@ LIMITS_SCENARIOS = (
     "16th distinct product batch, all-or-nothing, idempotent replay",
     "largest computed immediate and mixed We Owe sale; exact cash and credit",
     "the money ceiling is taken AT the boundary with the widest legal batches: an exact 100,000,000-cent line and total accepted, one item past refused fail-before-write",
-    "the widest multi-product sale batches stand ACTIVE through approval at exactly the money ceiling; the board's plan then grows to the 90-action finalization budget, and the first product past it is refused pre-write with replay witness",
-    "the whole-event sale pool is capped at approval: a board over the pool bound is refused pre-write, and the product's own void restores a finalizable pool",
+    "the widest multi-product sale batches stand ACTIVE through approval at a 1,000,000-cent ($10,000) pool (exact-ceiling approval is proven on the maximal board); the board's plan then grows to the 90-action finalization budget, and the first product past it is refused pre-write with replay witness",
+    "the whole-event sale pool is capped at approval: a board over the pool bound is refused pre-write, and voiding the probe sales plus one exact-boundary sale takes approval AT 100,000,000 cents",
     "the largest supported immediate and mixed SALE plans are found under their own write budgets - the first sale plan past the budget is refused with state unmoved, and the largest accepted fixtures finalize",
     "the sale-triggered finalization preflight (unit_operations.py:11568 - the sale runs the 90-action finalization-feasibility guard, data model 8.10, over its own resulting plan before building its write plan) is located on the We Owe shape from a write-free descending boundary walk, the exact over-budget action counts are asserted, and the largest accepted mixed sale is approved on an independent equivalent fixture board with its sale and obligations present",
     "concurrent over-assignment refused with no stock change",
@@ -7772,8 +7772,8 @@ def _limits_probes(
         )
 
     def money_refused(body: dict[str, Any], field: str) -> bool:
-        messages = " ".join(str(err.get("message") or "") for err in (body.get("errors") or []))
-        return not _won(body) and field in messages and "100000000" in messages
+        messages = [str(err.get("message") or "") for err in (body.get("errors") or [])]
+        return not _won(body) and any(f"{field} must be at most 100000000" in message for message in messages)
 
     money_scenario = (
         "the money ceiling is taken AT the boundary with the widest legal batches: "
@@ -8068,7 +8068,7 @@ def _limits_probes(
     at_w = width_sale("at-total", "limits-width-at-total", width_lines(mixed=False))
     at_w_sale = ((_winner_data(at_w).get("createShowAndSellSale") or {}).get("sale")) or {}
     verdict(
-        "the widest multi-product sale batches stand ACTIVE through approval at exactly the money ceiling; the board's plan then grows to the 90-action finalization budget, and the first product past it is refused pre-write with replay witness",
+        "the widest multi-product sale batches stand ACTIVE through approval at a 1,000,000-cent ($10,000) pool (exact-ceiling approval is proven on the maximal board); the board's plan then grows to the 90-action finalization budget, and the first product past it is refused pre-write with replay witness",
         "the widest immediate batch: 16 lines over 16 distinct products, line-by-line cent computation exactly 500,000, accepted",
         "accepted; totalCents 500000",
         f"codes={','.join(_codes(at_w)) or 'W'}; total={at_w_sale.get('totalCents')}",
@@ -8077,7 +8077,7 @@ def _limits_probes(
     mixed_w = width_sale("at-mixed", "limits-width-at-mixed", width_lines(mixed=True))
     mixed_w_sale = ((_winner_data(mixed_w).get("createShowAndSellSale") or {}).get("sale")) or {}
     verdict(
-        "the widest multi-product sale batches stand ACTIVE through approval at exactly the money ceiling; the board's plan then grows to the 90-action finalization budget, and the first product past it is refused pre-write with replay witness",
+        "the widest multi-product sale batches stand ACTIVE through approval at a 1,000,000-cent ($10,000) pool (exact-ceiling approval is proven on the maximal board); the board's plan then grows to the 90-action finalization budget, and the first product past it is refused pre-write with replay witness",
         "the widest mixed batch: the same 16 distinct products with We Owe items on three lines, total exactly 500,000, accepted; BOTH shapes stay ACTIVE into this board's approval",
         "accepted; totalCents 500000",
         f"codes={','.join(_codes(mixed_w)) or 'W'}; total={mixed_w_sale.get('totalCents')}",
@@ -8153,7 +8153,7 @@ def _limits_probes(
             break
     grow_messages = " ".join(str(err.get("message") or "") for err in (grow_refusal.get("errors") or []))
     verdict(
-        "the widest multi-product sale batches stand ACTIVE through approval at exactly the money ceiling; the board's plan then grows to the 90-action finalization budget, and the first product past it is refused pre-write with replay witness",
+        "the widest multi-product sale batches stand ACTIVE through approval at a 1,000,000-cent ($10,000) pool (exact-ceiling approval is proven on the maximal board); the board's plan then grows to the 90-action finalization budget, and the first product past it is refused pre-write with replay witness",
         "past the two accepted shape sales the plan grows one product at a time until the shipped 90-action finalization budget refuses the next addition naming the ceiling; the write count changes only for plans the budget can carry",
         "refused naming the 90-action ceiling",
         f"accepted extra={accepted_extra}; codes={','.join(_codes(grow_refusal)) or 'ACCEPTED'}; names 90: {'90' in grow_messages}; messages={grow_messages[:160]}",
@@ -8172,7 +8172,7 @@ def _limits_probes(
     rows_post_refusal = w_alloc_rows()
     version_post_refusal = _event_version(alex, event_w)
     verdict(
-        "the widest multi-product sale batches stand ACTIVE through approval at exactly the money ceiling; the board's plan then grows to the 90-action finalization budget, and the first product past it is refused pre-write with replay witness",
+        "the widest multi-product sale batches stand ACTIVE through approval at a 1,000,000-cent ($10,000) pool (exact-ceiling approval is proven on the maximal board); the board's plan then grows to the 90-action finalization budget, and the first product past it is refused pre-write with replay witness",
         "the same key re-answers the same refusal; no marker of a committed write exists - the event version and the allocation rows are unmoved across the refused attempt and its same-key replay (snapshots taken around the refusal, not around the accepted growth)",
         f"same codes={','.join(_codes(grow_refusal))}; rows unmoved; version unmoved",
         f"replay codes={','.join(_codes(replay_grow)) or 'W'}; rows {len(rows_pre_refusal)}->{len(rows_post_refusal)} ({sorted(rows_pre_refusal ^ rows_post_refusal)[:3]}); version {version_pre_refusal}->{version_post_refusal}",
@@ -8209,7 +8209,7 @@ def _limits_probes(
     )["eventInventoryAllocations"]["items"]
     p_bnd_qty_after = int(next(a["allocatedQty"] for a in w_alloc_after_control if str(a["productId"]) == p_bnd))
     verdict(
-        "the widest multi-product sale batches stand ACTIVE through approval at exactly the money ceiling; the board's plan then grows to the 90-action finalization budget, and the first product past it is refused pre-write with replay witness",
+        "the widest multi-product sale batches stand ACTIVE through approval at a 1,000,000-cent ($10,000) pool (exact-ceiling approval is proven on the maximal board); the board's plan then grows to the 90-action finalization budget, and the first product past it is refused pre-write with replay witness",
         "valid same-key control: the refused addition's key reused with content that still fits the budget WRITES (a +1 to an already-allocated product's row changes no action count) - the refusal left no idempotency marker, the opposite of the measured sale money-refusal key consumption above",
         "accepted under the reused key; allocation row moved by one",
         f"codes={','.join(_codes(control_grow)) or 'W'}; p_bnd allocated {p_bnd_qty}->{p_bnd_qty_after}",
@@ -8242,7 +8242,7 @@ def _limits_probes(
     )["finalizeShowAndSell"]
     credit_w = finalized_w["scoutAllocations"]
     verdict(
-        "the widest multi-product sale batches stand ACTIVE through approval at exactly the money ceiling; the board's plan then grows to the 90-action finalization budget, and the first product past it is refused pre-write with replay witness",
+        "the widest multi-product sale batches stand ACTIVE through approval at a 1,000,000-cent ($10,000) pool (exact-ceiling approval is proven on the maximal board); the board's plan then grows to the 90-action finalization budget, and the first product past it is refused pre-write with replay witness",
         "the width board finalizes with BOTH accepted shapes ACTIVE - an event pool of exactly 1,000,000 cents ($10,000), accepted under the 100,000,000-cent MAX_MONEY_CENTS bound - and exact cent credit to the worked Scout",
         "FINALIZED; pool 1000000; one credit at 1000000",
         f"status={finalized_w['event']['status']}; pool={total_w}; credits={[(c['profileId'], c['amountCents']) for c in credit_w]}",
@@ -8544,12 +8544,18 @@ def _limits_probes(
         alex,
         RACE_DOCUMENTS["createShowAndSellSale"],
         {
-            "input": _sale_input(
-                event_f,
-                [(p_money, 99000, 0), (p_bnd, 1, 0)],
-                "CHECK",
-                key_of("createShowAndSellSale", "limits-sale-pool-exact"),
-            )
+            "input": {
+                "showAndSellId": event_f,
+                "saleAt": (f_start + dt.timedelta(minutes=2)).isoformat(),
+                "buyerName": "Pool ceiling exact",
+                "lineItems": [
+                    {"productId": p_money, "immediateQty": 99000, "weOweQty": 0},
+                    {"productId": p_bnd, "immediateQty": 1, "weOweQty": 0},
+                ],
+                "paymentMethodCode": "CHECK",
+                "version": {"expectedVersion": _event_version(alex, event_f)},
+                "idempotency": {"idempotencyKey": key_of("createShowAndSellSale", "limits-sale-pool-exact")},
+            }
         },
     )["createShowAndSellSale"]["sale"]
     verdict(
