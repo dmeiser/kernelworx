@@ -1516,6 +1516,73 @@ describe('OrderEditorPage - Edit Order', () => {
     });
   }, 25000);
 
+  test('blocks the editable form and mutation when the order load fails, and recovers on retry', async () => {
+    const loadedOrder = {
+      ...mockExistingOrder.getOrder,
+      status: 'NEW',
+      lineItems: [
+        {
+          __typename: 'LineItem',
+          productId: 'PROD~A',
+          productName: 'Caramel Corn',
+          quantity: 5,
+          pricePerUnit: 10,
+          subtotal: 50,
+          lineItemId: 'LINE#1',
+          fulfilledQuantity: 2,
+        },
+      ],
+      totalAmount: 50,
+    };
+    let updateCalls = 0;
+    const client = new ApolloClient({
+      link: new MockLink([
+        { request: { query: GET_CAMPAIGN, variables: { campaignId: CAMPAIGN_DB } }, result: { data: mockCampaign } },
+        { request: { query: GET_PROFILE, variables: { profileId: PROFILE_DB } }, result: { data: mockProfileOwner } },
+        {
+          request: { query: GET_PAYMENT_METHODS_FOR_PROFILE, variables: { profileId: PROFILE_DB } },
+          result: { data: mockPaymentMethods },
+        },
+        {
+          request: { query: GET_ORDER, variables: { orderId: ORDER_DB } },
+          error: new Error('Network read failed'),
+        },
+        { request: { query: GET_ORDER, variables: { orderId: ORDER_DB } }, result: { data: { getOrder: loadedOrder } } },
+        {
+          request: { query: UPDATE_ORDER, variables: () => true },
+          result: () => {
+            updateCalls += 1;
+            return { data: { updateOrder: loadedOrder } };
+          },
+        },
+      ]),
+      cache: new InMemoryCache(),
+      defaultOptions: { watchQuery: { fetchPolicy: 'cache-and-network' } },
+    });
+
+    renderEditOrderWithClient([], client);
+
+    await waitFor(
+      () => {
+        expect(screen.getByRole('alert')).toHaveTextContent('Network read failed');
+      },
+      { timeout: 10000 },
+    );
+    expect(screen.queryByRole('button', { name: /update order/i })).not.toBeInTheDocument();
+    expect(screen.queryByLabelText(/Customer Name/i)).not.toBeInTheDocument();
+    expect(updateCalls).toBe(0);
+
+    fireEvent.click(screen.getByRole('button', { name: /retry/i }));
+
+    await waitFor(
+      () => {
+        expect(screen.getByDisplayValue('Jane Smith')).toBeInTheDocument();
+        expect(screen.getByRole('button', { name: /update order/i })).toBeInTheDocument();
+      },
+      { timeout: 10000 },
+    );
+  }, 25000);
+
   test('shows loading spinner while order loads', async () => {
     const loadingMocks: MockedResponse[] = [
       { request: { query: GET_CAMPAIGN, variables: { campaignId: CAMPAIGN_DB } }, result: { data: mockCampaign } },
