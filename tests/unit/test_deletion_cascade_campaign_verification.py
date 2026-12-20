@@ -123,3 +123,34 @@ class TestCampaignDeleteVerification:
         assert mock_tables.campaigns.meta.client.batch_write_item.call_count == 0
         assert mock_tables.campaigns.query.call_count == 2
         assert mock_tables.campaigns.query.call_args.kwargs["ConsistentRead"] is True
+
+
+def test_profiles_without_profile_id_skip_preflight() -> None:
+    """Malformed profile rows without a profileId are skipped by the preflight loop."""
+    from src.handlers import deletion_cascade
+
+    log = MagicMock()
+    with (
+        patch.object(deletion_cascade, "assert_profile_deletable") as mock_guard,
+        patch.object(deletion_cascade, "batch_delete_keys", return_value=0),
+    ):
+        assert deletion_cascade.delete_user_profiles("user-1", [{"sellerName": "no-id"}], log) == 0
+        mock_guard.assert_not_called()
+
+    with (
+        patch.object(deletion_cascade, "get_user_profiles", return_value=[{"sellerName": "no-id"}]),
+        patch.object(deletion_cascade, "assert_account_not_final_unit_admin"),
+        patch.object(deletion_cascade, "assert_profile_deletable") as mock_guard,
+        patch.object(deletion_cascade, "reconcile_account_unit_grants"),
+        patch.object(deletion_cascade, "delete_user_orders"),
+        patch.object(deletion_cascade, "delete_user_campaigns"),
+        patch.object(deletion_cascade, "delete_user_shares"),
+        patch.object(deletion_cascade, "delete_invites_for_owned_profiles"),
+        patch.object(deletion_cascade, "delete_inbound_shares"),
+        patch.object(deletion_cascade, "delete_user_s3_reports"),
+        patch.object(deletion_cascade, "delete_user_profiles"),
+        patch.object(deletion_cascade, "delete_all_user_qr_codes"),
+        patch.object(deletion_cascade.tables.accounts, "delete_item"),
+    ):
+        deletion_cascade.delete_all_user_data("user-1", log)
+        mock_guard.assert_not_called()
