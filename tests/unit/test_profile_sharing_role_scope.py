@@ -37,6 +37,8 @@ BATCH_WRITE_TABLES = {SHARES_TABLE, INVITES_TABLE, CAMPAIGNS_TABLE}
 
 DELETE_ITEM_TABLES = {PROFILES_TABLE, SHARES_TABLE, ORDERS_TABLE, CAMPAIGNS_TABLE}
 
+UPDATE_ITEM_TABLES = {SHARES_TABLE, CAMPAIGNS_TABLE}
+
 ALLOWED_DYNAMODB_ACTIONS = {
     "GetItem",
     "Query",
@@ -130,6 +132,10 @@ def assert_within_profile_sharing_role_scope(recorder: ApiCallRecorder) -> None:
     delete_item_tables = {table for op, table in recorder.dynamodb_calls if op == "DeleteItem"}
     assert delete_item_tables <= DELETE_ITEM_TABLES, (
         f"DeleteItem outside the item-level tables of the #352 role: {delete_item_tables}"
+    )
+    update_item_tables = {table for op, table in recorder.dynamodb_calls if op == "UpdateItem"}
+    assert update_item_tables <= UPDATE_ITEM_TABLES, (
+        f"UpdateItem outside the item-level tables of the #352 role: {update_item_tables}"
     )
     transact_tables = {table for op, table in recorder.dynamodb_calls if op == "TransactWriteItems"}
     assert transact_tables <= {PROFILES_TABLE, ORDERS_TABLE, ORDER_FULFILLMENTS_TABLE}, (

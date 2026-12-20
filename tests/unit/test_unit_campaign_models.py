@@ -797,6 +797,28 @@ def test_join_link_cancels_when_scout_catalog_changed_before_commit(
     assert "unitCampaignId" not in stored
 
 
+def test_join_cancels_when_scout_campaign_is_marked_for_deletion(
+    unit_campaigns_table: Any, campaigns_table: Any
+) -> None:
+    """ARCH-4: a join arriving after a deletion claim cancels instead of orphaning Orders."""
+    from src.utils.unit_deletion import claim_unjoined_campaign_rows
+
+    _seed_campaign(unit_campaigns_table)
+    scout = _seed_scout_campaign(campaigns_table)
+    assert claim_unjoined_campaign_rows(PACK_PROFILE, [{"campaignId": PACK_CAMPAIGN}]) == 1
+
+    with pytest.raises(ClientError) as caught:
+        _transact(_join_actions(_membership(), expected_guard_version=None))
+
+    assert caught.value.response["Error"]["Code"] == "TransactionCanceledException"
+    assert _cancellation_codes(caught.value)[-1] == "ConditionalCheckFailed"
+    assert ucm.read_membership(PACK_ID, PACK_PROFILE) is None
+    assert ucm.read_membership_guard(PACK_CAMPAIGN) is None
+    stored = campaigns_table.get_item(Key={"profileId": scout["profileId"], "campaignId": scout["campaignId"]})["Item"]
+    assert stored["deletionPending"] is True
+    assert "unitCampaignId" not in stored
+
+
 def test_second_active_join_for_one_scout_campaign_is_refused(unit_campaigns_table: Any, campaigns_table: Any) -> None:
     _seed_campaign(unit_campaigns_table)
     _seed_campaign(

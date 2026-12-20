@@ -361,6 +361,15 @@ data "aws_iam_policy_document" "lambda_profile_sharing_dynamodb" {
     resources = [var.dynamodb_table_arns["campaigns"]]
   }
 
+  # delete-profile-cascade marks an unjoined Scout Campaign deletionPending
+  # before removing Orders/S3 reports so a concurrent Unit join cannot commit
+  # mid-cascade (ARCH-4). Scoped to campaigns only.
+  statement {
+    effect    = "Allow"
+    actions   = ["dynamodb:UpdateItem"]
+    resources = [var.dynamodb_table_arns["campaigns"]]
+  }
+
   statement {
     effect    = "Allow"
     actions   = ["dynamodb:BatchWriteItem"]

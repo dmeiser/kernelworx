@@ -718,6 +718,39 @@ def test_scan_and_convergence_edge_branches(unit_tables: Any) -> None:
     assert busy_info.value.error_code == ErrorCode.RESOURCE_BUSY
 
 
+def test_claim_campaign_error_mapping_and_direct_delete_refusal(unit_tables: Any) -> None:
+    """claim_unjoined_campaign_rows maps throttling/validation errors and skips id-less rows."""
+    from src.utils.unit_deletion import claim_unjoined_campaign_rows, delete_unjoined_campaign_rows
+
+    _seed_profile()
+    _seed_campaign()
+    assert claim_unjoined_campaign_rows(PROFILE_ID, [{"campaignName": "no-id"}]) == 0
+    assert delete_unjoined_campaign_rows(PROFILE_ID, [{"campaignName": "no-id"}]) == 0
+
+    validation_error = ClientError({"Error": {"Code": "ValidationException", "Message": "bad key"}}, "UpdateItem")
+    with (
+        patch("src.utils.unit_deletion.tables.campaigns.update_item", side_effect=validation_error),
+        pytest.raises(ClientError),
+    ):
+        claim_unjoined_campaign_rows(PROFILE_ID, [{"campaignId": CAMPAIGN_ID}])
+
+    throttled_error = ClientError(
+        {"Error": {"Code": "ProvisionedThroughputExceededException", "Message": "slow"}}, "UpdateItem"
+    )
+    with (
+        patch("src.utils.unit_deletion.tables.campaigns.update_item", side_effect=throttled_error),
+        pytest.raises(AppError) as busy_info,
+    ):
+        claim_unjoined_campaign_rows(PROFILE_ID, [{"campaignId": CAMPAIGN_ID}])
+    assert busy_info.value.error_code == ErrorCode.RESOURCE_BUSY
+
+    # A link written directly (without passing the claim) is still refused by the delete condition.
+    _commit_unit_link_after_preflight(PROFILE_ID, [])
+    with pytest.raises(AppError) as conflict_info:
+        delete_unjoined_campaign_rows(PROFILE_ID, [{"campaignId": CAMPAIGN_ID}])
+    assert conflict_info.value.error_code == ErrorCode.CONFLICT
+
+
 def test_authoritative_credit_scan_and_zero_custody_paths(unit_tables: Any) -> None:
     """The consistent credit scan catches rows missing from the index; zero custody passes."""
     from src.utils.unit_deletion import assert_profile_deletable
@@ -762,3 +795,112 @@ def test_assert_account_not_final_unit_admin_checks_every_grant(unit_tables: Any
     with pytest.raises(AppError) as exc_info:
         assert_account_not_final_unit_admin(OWNER_SUB)
     assert exc_info.value.error_code == ErrorCode.CONFLICT
+
+
+@pytest.mark.parametrize("entity", ["orders", "shares"])
+def test_admin_delete_orders_and_shares_refuse_unit_bound_profile_before_writes(
+    unit_tables: Any, entity: str
+) -> None:
+    """Admin per-entity order/share deletion refuses a Unit-bound Profile without deleting rows."""
+    from src.handlers.admin_user_deletion import admin_delete_user_orders, admin_delete_user_shares
+
+    _seed_account(OWNER_SUB)
+    _seed_unit([OWNER_SUB, OTHER_ADMIN_SUB])
+    _seed_profile()
+    _seed_campaign()
+    _seed_membership(unit_campaign_models.MEMBERSHIP_STATUS_REMOVED, with_guard=False)
+    orders = _table("kernelworx-orders-v2-ue1-dev")
+    shares = _table("kernelworx-shares-ue1-dev")
+    orders.put_item(Item={"campaignId": CAMPAIGN_ID, "orderId": "ORDER#keep-1", "profileId": PROFILE_ID})
+    shares.put_item(
+        Item={"profileId": PROFILE_ID, "targetAccountId": f"ACCOUNT#{OTHER_ADMIN_SUB}", "permissions": ["READ"]}
+    )
+
+    handler = admin_delete_user_orders if entity == "orders" else admin_delete_user_shares
+    result = handler(_admin_event(OWNER_SUB), None)
+
+    assert result["__isError"] is True
+    assert result["errorCode"] == ErrorCode.CONFLICT
+    assert "Item" in orders.get_item(Key={"campaignId": CAMPAIGN_ID, "orderId": "ORDER#keep-1"})
+    assert "Item" in shares.get_item(Key={"profileId": PROFILE_ID, "targetAccountId": f"ACCOUNT#{OTHER_ADMIN_SUB}"})
+
+
+def _commit_unit_link_after_preflight(profile_id: str, campaigns: Any) -> None:
+    """Simulate a concurrent join committing after the preflight read."""
+    _table("kernelworx-campaigns-v2-ue1-dev").update_item(
+        Key={"profileId": PROFILE_ID, "campaignId": CAMPAIGN_ID},
+        UpdateExpression="SET unitId = :u, unitCampaignId = :uc",
+        ExpressionAttributeValues={":u": UNIT_ID, ":uc": UNIT_CAMPAIGN_ID},
+    )
+
+
+def test_join_during_profile_cascade_preserves_orders_s3_and_profile(unit_tables: Any) -> None:
+    """A join landing after preflight aborts delete_profile_cascade before Orders or S3 cleanup."""
+    import src.handlers.delete_profile_cascade as profile_cascade
+
+    _seed_profile()
+    _seed_campaign()
+    orders = _table("kernelworx-orders-v2-ue1-dev")
+    orders.put_item(Item={"campaignId": CAMPAIGN_ID, "orderId": "ORDER#race-1", "profileId": PROFILE_ID})
+
+    real_guard = profile_cascade.assert_profile_deletable
+
+    def join_after_guard(profile_id: str, campaigns: Any) -> None:
+        real_guard(profile_id, campaigns)
+        _commit_unit_link_after_preflight(profile_id, campaigns)
+
+    with (
+        patch.object(profile_cascade, "assert_profile_deletable", side_effect=join_after_guard),
+        patch.object(profile_cascade, "_delete_s3_reports") as mock_s3,
+    ):
+        result = delete_profile_handler({"identity": {"sub": OWNER_SUB}, "arguments": {"profileId": PROFILE_ID}}, None)
+
+    assert result["__isError"] is True
+    assert result["errorCode"] == ErrorCode.CONFLICT
+    mock_s3.assert_not_called()
+    assert "Item" in orders.get_item(Key={"campaignId": CAMPAIGN_ID, "orderId": "ORDER#race-1"})
+    assert "Item" in _table("kernelworx-campaigns-v2-ue1-dev").get_item(
+        Key={"profileId": PROFILE_ID, "campaignId": CAMPAIGN_ID}
+    )
+    assert "Item" in _table("kernelworx-profiles-v2-ue1-dev").get_item(
+        Key={"ownerAccountId": f"ACCOUNT#{OWNER_SUB}", "profileId": PROFILE_ID}
+    )
+
+
+def test_join_during_account_deletion_preserves_orders_campaign_and_coadmin_grant(unit_tables: Any) -> None:
+    """A join landing after preflight aborts delete_all_user_data before Orders, S3, or grant revocation."""
+    import src.handlers.deletion_cascade as account_cascade
+
+    _seed_account(OWNER_SUB)
+    _seed_unit([OWNER_SUB, OTHER_ADMIN_SUB])
+    _seed_profile()
+    _seed_campaign()
+    orders = _table("kernelworx-orders-v2-ue1-dev")
+    orders.put_item(Item={"campaignId": CAMPAIGN_ID, "orderId": "ORDER#race-2", "profileId": PROFILE_ID})
+
+    real_guard = account_cascade.assert_profile_deletable
+
+    def join_after_guard(profile_id: str, campaigns: Any) -> None:
+        real_guard(profile_id, campaigns)
+        _commit_unit_link_after_preflight(profile_id, campaigns)
+
+    with (
+        patch.object(account_cascade, "assert_profile_deletable", side_effect=join_after_guard),
+        patch.object(account_cascade, "delete_user_s3_reports") as mock_s3,
+        pytest.raises(AppError) as exc_info,
+    ):
+        account_cascade.delete_all_user_data(OWNER_SUB, MagicMock())
+
+    assert exc_info.value.error_code == ErrorCode.CONFLICT
+    mock_s3.assert_not_called()
+    assert "Item" in orders.get_item(Key={"campaignId": CAMPAIGN_ID, "orderId": "ORDER#race-2"})
+    assert "Item" in _table("kernelworx-campaigns-v2-ue1-dev").get_item(
+        Key={"profileId": PROFILE_ID, "campaignId": CAMPAIGN_ID}
+    )
+    assert "Item" in _table("kernelworx-profiles-v2-ue1-dev").get_item(
+        Key={"ownerAccountId": f"ACCOUNT#{OWNER_SUB}", "profileId": PROFILE_ID}
+    )
+    units = _table("kernelworx-units-ue1-dev")
+    assert "Item" in units.get_item(Key=unit_models.grant_key(UNIT_ID, OWNER_SUB))
+    assert int(units.get_item(Key=unit_models.unit_metadata_key(UNIT_ID))["Item"]["adminCount"]) == 2
+    assert "Item" in _table("kernelworx-accounts-ue1-dev").get_item(Key={"accountId": f"ACCOUNT#{OWNER_SUB}"})

@@ -2900,6 +2900,15 @@ class TestCreateManagedCatalog:
 
 
 class TestAdminDeleteUserOrders:
+    @pytest.fixture(autouse=True)
+    def no_unit_dependencies(self) -> Any:
+        with (
+            patch("src.utils.unit_deletion._campaign_has_credit", return_value=False),
+            patch("src.utils.unit_deletion._assert_no_active_commitments"),
+            patch("src.utils.unit_deletion._discover_custody_campaigns", return_value=set()),
+        ):
+            yield
+
     def test_success_deletes_all_orders(
         self,
         dynamodb_table: Any,
@@ -3352,6 +3361,15 @@ class TestAdminDeleteUserCampaigns:
 
 
 class TestAdminDeleteUserShares:
+    @pytest.fixture(autouse=True)
+    def no_unit_dependencies(self) -> Any:
+        with (
+            patch("src.utils.unit_deletion._campaign_has_credit", return_value=False),
+            patch("src.utils.unit_deletion._assert_no_active_commitments"),
+            patch("src.utils.unit_deletion._discover_custody_campaigns", return_value=set()),
+        ):
+            yield
+
     def test_success_deletes_all_shares(
         self,
         dynamodb_table: Any,

@@ -63,6 +63,7 @@ def admin_delete_user_shares(event: Dict[str, Any], context: Any) -> int:
     logger = get_logger(__name__)
 
     account_id, actor_sub = _require_admin_and_get_target_account_id(event)
+    assert_account_not_final_unit_admin(account_id)
     deleted_count = delete_user_shares(_user_profiles_for(account_id), logger)
     logger.info("Admin deleted user shares", account_id=account_id, count=deleted_count, actor_sub=actor_sub)
     return deleted_count

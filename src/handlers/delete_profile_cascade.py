@@ -17,7 +17,11 @@ try:  # pragma: no cover
     from utils.ids import ensure_account_id, ensure_profile_id
     from utils.logging import get_logger
     from utils.s3 import purge_s3_prefix
-    from utils.unit_deletion import assert_profile_deletable, delete_unjoined_campaign_rows
+    from utils.unit_deletion import (
+        assert_profile_deletable,
+        claim_unjoined_campaign_rows,
+        delete_unjoined_campaign_rows,
+    )
 except ModuleNotFoundError:  # pragma: no cover
     from ..utils.appsync_types import get_caller_id
     from ..utils.boto import get_s3_client
@@ -26,7 +30,11 @@ except ModuleNotFoundError:  # pragma: no cover
     from ..utils.ids import ensure_account_id, ensure_profile_id
     from ..utils.logging import get_logger
     from ..utils.s3 import purge_s3_prefix
-    from ..utils.unit_deletion import assert_profile_deletable, delete_unjoined_campaign_rows
+    from ..utils.unit_deletion import (
+        assert_profile_deletable,
+        claim_unjoined_campaign_rows,
+        delete_unjoined_campaign_rows,
+    )
 
 if TYPE_CHECKING:  # pragma: no cover
     from ..utils.pagination import query_all_items
@@ -185,8 +193,10 @@ def lambda_handler(event: Dict[str, Any], context: Any) -> bool:
 
     # Refuse hard deletion while Unit-domain dependencies (ACTIVE roster
     # membership/guard, commitments, custody, or credit) still name this
-    # Profile, before any legacy Order, Campaign, or Profile row is removed.
+    # Profile, then claim unjoined Campaigns against a concurrent Unit join
+    # before any Order, S3 report, Campaign, or Profile row is removed.
     assert_profile_deletable(db_profile_id, campaigns)
+    claim_unjoined_campaign_rows(db_profile_id, campaigns)
 
     order_keys = _collect_order_keys(campaigns)
 
