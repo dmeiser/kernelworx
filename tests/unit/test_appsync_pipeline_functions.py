@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from tests.unit.test_edge_security import TF_APP, block, load_hcl
+from tests.unit.test_order_origin_wiring import _function_attrs
 
 APPSYNC_DIR = TF_APP / "modules" / "appsync"
 
@@ -185,6 +186,32 @@ def test_update_campaign_guards_joined_catalog_change() -> None:
     assert "templatefile(" in write_code and "update_campaign_fn.js" in write_code
     assert "campaigns_table_name = var.dynamodb_table_names.campaigns" in write_code
     assert "unit_campaigns_table_name = var.dynamodb_table_names.unit_campaigns" in write_code
+
+
+def test_update_order_resolves_joined_catalog_from_originating_unit_campaign() -> None:
+    """FUNC-6: editing a joined Order's line items prices against the Order's
+    immutable originating Unit Campaign catalog, not the Scout Campaign's current one.
+
+    The Scout Campaign catalog lookup runs first (independent Orders keep its
+    catalogId); the originating Unit Campaign step must sit between it and the
+    catalog fetch on the UnitCampaignsDS datasource, without pushing the
+    pipeline past AppSync's 10-function cap.
+    """
+    resolvers = _resolver_pipelines("resolvers_mutations.tf")
+    pipeline = resolvers["update_order"]
+    scout_catalog = "${aws_appsync_function.get_catalog_for_update_order.function_id}"
+    originating = "${aws_appsync_function.get_unit_campaign_catalog_for_update_order.function_id}"
+    fetch_catalog = "${aws_appsync_function.fetch_catalog_for_update.function_id}"
+    write = "${aws_appsync_function.update_order.function_id}"
+
+    assert pipeline.count(originating) == 1
+    assert pipeline.index(scout_catalog) < pipeline.index(originating) < pipeline.index(fetch_catalog) < pipeline.index(write)
+    assert len(pipeline) <= 10, f"updateOrder carries {len(pipeline)} functions"
+
+    functions = _function_attrs("functions_orders.tf")
+    attrs = functions["get_unit_campaign_catalog_for_update_order"]
+    assert "aws_appsync_datasource.unit_campaigns" in str(attrs["data_source"])
+    assert "get_unit_campaign_catalog_for_update_order_fn.js" in attrs["code"]
 
 
 def test_custody_sale_authorization_precedes_payment_validation() -> None:
