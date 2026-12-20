@@ -9,6 +9,7 @@ actually wrote at first approval — not a fixture that happens to look like the
 
 from __future__ import annotations
 
+import json
 from typing import Any, Dict, List, Optional, Sequence, cast
 
 import botocore.client
@@ -188,6 +189,108 @@ def test_fin_m_03_01_reopen_suspends_credit_and_leaves_returned_stock_where_it_w
 
     assert sum(int(row[fm.APPROVED_AMOUNT_CENTS_ATTRIBUTE]) for row in _totals(world)) == 0
     assert _unchanged_rows(world) == before, "REOPEN-02: no stock, allocation, movement, sale or obligation moves"
+
+
+def test_finalize_and_reopen_return_the_full_event_detail_with_allocations_and_slots(
+    world: Dict[str, Any],
+) -> None:
+    """Finalize and reopen answers carry the non-null ``allocations`` and ``slots`` of ``ShowAndSellAdmin``.
+
+    ``event_admin_payload`` omits both fields, so a mutation that committed and then
+    selected ``event { allocations slots }`` failed schema validation after the write.
+    Both the fresh answer and the marker-less reload must use ``_event_detail``.
+    """
+    _ended(world, boxes=12, split="TIME_WORKED")
+    _seed_slot(world["show_and_sells"], ENDED_EVENT, "slot-2", start_at=ENDED_START, end_at=ENDED_END)
+    _seed_slot(world["show_and_sells"], ENDED_EVENT, "slot-1", start_at=ENDED_START, end_at=ENDED_END)
+    _two_shares(world)
+    _sell(world, boxes=12, key="detail-sale")
+    finalize_version = int(_stored_event(world["show_and_sells"], ENDED_EVENT)[ssm.VERSION_ATTRIBUTE])
+    approved = _ok(_finalize(world, returns=[_return(actual=0)], cash=_cash(6000), version=finalize_version))
+    approved_event = approved["event"]
+    assert [row["productId"] for row in approved_event["allocations"]] == [PRODUCT]
+    assert [row["slotId"] for row in approved_event["slots"]] == ["slot-1", "slot-2"]
+
+    reopen_version = int(_stored_event(world["show_and_sells"], ENDED_EVENT)[ssm.VERSION_ATTRIBUTE])
+    reopened = _ok(_reopen(world, version=reopen_version))
+    reopened_event = reopened["event"]
+    assert reopened_event["status"] == ssm.STATUS_REOPENED
+    assert [row["productId"] for row in reopened_event["allocations"]] == [PRODUCT]
+    assert [row["slotId"] for row in reopened_event["slots"]] == ["slot-1", "slot-2"]
+
+    for operation, key, replay in (
+        (
+            uo.FINALIZE_SHOW_AND_SELL_FIELD,
+            "approve-1",
+            lambda: _finalize(world, returns=[_return(actual=0)], cash=_cash(6000), version=finalize_version),
+        ),
+        (REOPEN_SHOW_AND_SELL_FIELD, "reopen-1", lambda: _reopen(world, version=reopen_version)),
+    ):
+        marker = uo._show_and_sell_marker(
+            caller_id=account_id("Avery"), operation=operation, scope=ENDED_EVENT, idempotency_key=key
+        )
+        world["show_and_sells"].update_item(
+            Key={"pk": marker.pk, "sk": marker.sk}, UpdateExpression="REMOVE resultPayload"
+        )
+        reloaded = _ok(replay())
+        assert [row["productId"] for row in reloaded["event"]["allocations"]] == [PRODUCT]
+        assert [row["slotId"] for row in reloaded["event"]["slots"]] == ["slot-1", "slot-2"]
+
+
+def test_a_retry_of_a_pre_fix_marker_fills_missing_allocations_and_slots_without_rewriting_the_answer(
+    world: Dict[str, Any],
+) -> None:
+    """A marker stored before the ``_event_detail`` fix replays with ``allocations`` and ``slots`` filled.
+
+    The stored answer predates the deploy, so its ``event`` came from ``event_admin_payload``.
+    Replaying it verbatim would fail the non-null schema after the write committed; filling
+    only the missing child lists keeps the frozen status and every other stored byte intact.
+    """
+    _ended(world, boxes=12, split="TIME_WORKED")
+    _seed_slot(world["show_and_sells"], ENDED_EVENT, "slot-1", start_at=ENDED_START, end_at=ENDED_END)
+    _two_shares(world)
+    _sell(world, boxes=12, key="legacy-detail-sale")
+    finalize_version = int(_stored_event(world["show_and_sells"], ENDED_EVENT)[ssm.VERSION_ATTRIBUTE])
+    approved = _ok(_finalize(world, returns=[_return(actual=0)], cash=_cash(6000), version=finalize_version))
+    reopen_version = int(_stored_event(world["show_and_sells"], ENDED_EVENT)[ssm.VERSION_ATTRIBUTE])
+    reopened = _ok(_reopen(world, version=reopen_version))
+
+    for operation, key, answer, replay in (
+        (
+            uo.FINALIZE_SHOW_AND_SELL_FIELD,
+            "approve-1",
+            approved,
+            lambda: _finalize(world, returns=[_return(actual=0)], cash=_cash(6000), version=finalize_version),
+        ),
+        (REOPEN_SHOW_AND_SELL_FIELD, "reopen-1", reopened, lambda: _reopen(world, version=reopen_version)),
+    ):
+        legacy_event = ssm.event_admin_payload(_stored_event(world["show_and_sells"], ENDED_EVENT))
+        legacy_payload = json.dumps({**answer, "event": legacy_event})
+        marker = uo._show_and_sell_marker(
+            caller_id=account_id("Avery"), operation=operation, scope=ENDED_EVENT, idempotency_key=key
+        )
+        world["show_and_sells"].update_item(
+            Key={"pk": marker.pk, "sk": marker.sk},
+            UpdateExpression="SET resultPayload = :payload",
+            ExpressionAttributeValues={":payload": legacy_payload},
+        )
+        replayed = _ok(replay())
+        assert [row["productId"] for row in replayed["event"]["allocations"]] == [PRODUCT]
+        assert [row["slotId"] for row in replayed["event"]["slots"]] == ["slot-1"]
+        assert replayed["event"]["status"] == legacy_event["status"]
+        assert replayed["finalization"] == answer["finalization"]
+        assert replayed["scoutAllocations"] == answer["scoutAllocations"]
+
+    stored_event = _stored_event(world["show_and_sells"], ENDED_EVENT)[ssm.SHOW_AND_SELL_ID_ATTRIBUTE]
+    partial_allocations = {"event": {"showAndSellId": stored_event, "slots": []}}
+    assert uo._enrich_replayed_answer(partial_allocations)["event"]["allocations"][0]["productId"] == PRODUCT
+    assert uo._enrich_replayed_answer(partial_allocations)["event"]["slots"] == []
+    partial_slots = {"event": {"showAndSellId": stored_event, "allocations": []}}
+    assert uo._enrich_replayed_answer(partial_slots)["event"]["slots"][0]["slotId"] == "slot-1"
+    assert uo._enrich_replayed_answer(partial_slots)["event"]["allocations"] == []
+    for odd_event in ("not-a-dict", {}, {"showAndSellId": ""}):
+        odd = {"event": odd_event}
+        assert uo._enrich_replayed_answer(odd) == odd
 
 
 def test_fin_m_03_02_a_non_finalized_event_cannot_be_reopened(world: Dict[str, Any]) -> None:
