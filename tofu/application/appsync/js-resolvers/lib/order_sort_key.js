@@ -84,12 +84,19 @@ function withUtcZone(value) {
     return value;
 }
 
+const DIGITS = '0123456789';
+
 // Two ASCII digits as a number, or null when either character is not a digit.
-// `Number(...)` and `parseInt` are avoided so the coercion is explicit.
+// `Number(...)`, `parseInt` and `charCodeAt` are avoided so the coercion is
+// explicit and the bundle stays inside APPSYNC_JS's supported String methods
+// (`charCodeAt` failed UpdateFunction in deploy run 50662669079).
 function twoDigits(value) {
-    const high = value.charCodeAt(0) - 48;
-    const low = value.charCodeAt(1) - 48;
-    if (high < 0 || high > 9 || low < 0 || low > 9) {
+    if (value.length !== 2) {
+        return null;
+    }
+    const high = DIGITS.indexOf(value.charAt(0));
+    const low = DIGITS.indexOf(value.charAt(1));
+    if (high === -1 || low === -1) {
         return null;
     }
     return high * 10 + low;

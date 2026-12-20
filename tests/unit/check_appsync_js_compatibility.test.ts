@@ -2,6 +2,8 @@ import { describe, it, expect } from 'vitest';
 import { readFileSync, readdirSync, statSync } from 'node:fs';
 import { join, dirname, resolve, relative } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import * as esbuild from 'esbuild';
+import { renderArtifact } from '../../scripts/build-resolvers.mjs';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const ROOT_DIR = join(__dirname, '..', '..');
@@ -25,18 +27,43 @@ interface Banned {
     instead: string;
 }
 
+/**
+ * Method calls the APPSYNC_JS runtime rejects. Checked on the rendered esbuild
+ * bundles as well as the sources: whitespace minification can fuse `a + +b` or
+ * `a + b + c` into `a++b`, so syntax rules that rely on spacing stay on the
+ * authored sources while method tokens hold in both shapes.
+ */
+const NUMBER_METHODS: Banned = {
+    // Only Number.isFinite and Number.isNaN are in the supported set.
+    name: 'Number methods outside isFinite/isNaN',
+    pattern: /Number\.(?!isFinite\b|isNaN\b)[A-Za-z]/,
+    instead: 'Number.isFinite or Number.isNaN',
+};
+
+const UNSUPPORTED_METHODS: Banned = {
+    name: 'unsupported String/Number methods outside the APPSYNC_JS runtime list',
+    pattern:
+        /(^|[^A-Za-z0-9_$.])(parseInt|parseFloat)\s*\(|\.(charCodeAt|codePointAt|fromCharCode|fromCodePoint|substr|padStart|padEnd|repeat|trimLeft|trimRight|localeCompare|toLocaleLowerCase|toLocaleUpperCase|toLocaleString|normalize|toFixed|toExponential|toPrecision)\s*\(/,
+    instead: 'charAt(0) + indexOf over the digit alphabet, or substring/slice/trim',
+};
+
 const BANNED: Banned[] = [
     {
         name: 'the primitive-conversion globals (String/Number/Boolean/BigInt/Symbol)',
         pattern: /(^|[^A-Za-z0-9_$.])(String|Number|Boolean|BigInt|Symbol)\s*\(/,
         instead: 'a `value + \'\'` concatenation, or a `typeof` check plus the value itself',
     },
-    {
-        // Only Number.isFinite and Number.isNaN are in the supported set.
-        name: 'Number methods outside isFinite/isNaN',
-        pattern: /Number\.(?!isFinite\b|isNaN\b)[A-Za-z]/,
-        instead: 'Number.isFinite or Number.isNaN',
-    },
+    NUMBER_METHODS,
+    // APPSYNC_JS String supports charAt/indexOf/substring/slice/split/trim and
+    // the case/zone helpers on the supported-features list — not charCodeAt,
+    // codePointAt, substr, padStart/padEnd, repeat, or locale/case variants.
+    // Global parseInt/parseFloat are likewise absent from its Globals list.
+    // Deploy 50662669079 died at UpdateFunction on value.charCodeAt(0) in
+    // lib/order_sort_key.js (inlined into the three order-writer bundles).
+    // `substring` and global `isNaN` are not in the doc table but are already
+    // deployed and accepted (batch_qr_urls_fn.js, create_campaign_fn.js,
+    // lib/order_origin.js), so they are deliberately not banned here.
+    UNSUPPORTED_METHODS,
     {
         name: 'Function.prototype call/apply/bind, and hasOwnProperty',
         pattern: /\.(call|apply|bind|hasOwnProperty)\s*\(|(^|[^A-Za-z0-9_$.])Function\s*\(/,
@@ -289,31 +316,47 @@ function stripNonCode(content: string): string[] {
     return lines;
 }
 
-function offenders(file: string): string[] {
+/** A readable excerpt of one line: a whitespace-stripped bundle is a single 26KB line. */
+function lineExcerpt(line: string, at = 0, radius = 80): string {
+    const trimmed = line.trim();
+    if (trimmed.length <= radius * 2) {
+        return trimmed;
+    }
+    const start = Math.max(0, at - radius);
+    const end = Math.min(line.length, at + radius);
+    return `${start > 0 ? '...' : ''}${line.slice(start, end).trim()}${end < line.length ? '...' : ''}`;
+}
+
+function scanCode(label: string, content: string): string[] {
     const found: string[] = [];
-    stripNonCode(readFileSync(file, 'utf8')).forEach((line, index) => {
+    stripNonCode(content).forEach((line, index) => {
         const lineText = line.trimEnd();
         if (!lineText) {
             return;
         }
-        const where = `${relative(ROOT_DIR, file)}:${index + 1}`;
+        const where = `${label}:${index + 1}`;
         for (const banned of BANNED) {
-            if (banned.pattern.test(lineText)) {
-                found.push(`${where}: ${banned.name} — use ${banned.instead} (found: ${lineText.trim()})`);
+            const match = banned.pattern.exec(lineText);
+            if (match) {
+                found.push(`${where}: ${banned.name} — use ${banned.instead} (found: ${lineExcerpt(lineText, match.index)})`);
             }
         }
         if (IN_OPERATOR.test(lineText) && !/\bfor\s*\(/.test(lineText)) {
-            found.push(`${where}: the in operator — use Object.hasOwn(...) (found: ${lineText.trim()})`);
+            found.push(`${where}: the in operator — use Object.hasOwn(...) (found: ${lineExcerpt(lineText)})`);
         }
         const literal = regexLiteralOn(lineText);
         if (literal) {
             found.push(
                 `${where}: a regular-expression literal ${literal} — the runtime supports no regular expressions; use ` +
-                    `indexOf/substring/split/startsWith/endsWith (found: ${lineText.trim()})`,
+                    `indexOf/substring/split/startsWith/endsWith (found: ${lineExcerpt(lineText)})`,
             );
         }
     });
     return found;
+}
+
+function offenders(file: string): string[] {
+    return scanCode(relative(ROOT_DIR, file), readFileSync(file, 'utf8'));
 }
 
 describe('the guard itself (#570-class miss)', () => {
@@ -358,6 +401,41 @@ describe('the guard itself (#570-class miss)', () => {
             expect(found, expected).toContain(expected);
         }
         expect(regexLiteralOn(lines[1])).not.toBeNull();
+    });
+
+    it('flags the charCodeAt twoDigits shape from deploy run 50662669079', () => {
+        const flagged = [
+            'const high = value.charCodeAt(0) - 48;',
+            'const low = value.charCodeAt(1) - 48;',
+            'const code = value.codePointAt(0);',
+            'const stamp = value.substr(0, 10);',
+            'const padded = value.padStart(2, "0");',
+            'const mask = "0".repeat(6);',
+            'const whole = value.toFixed(2);',
+            'const n = parseInt(value, 10);',
+        ];
+        for (const line of flagged) {
+            const found = BANNED.filter((banned) => banned.pattern.test(line)).map((banned) => banned.name);
+            expect(found, line).toContain('unsupported String/Number methods outside the APPSYNC_JS runtime list');
+        }
+        const accepted = [
+            'return value.substring(0, 3);',
+            'if (parsedMs === null || isNaN(parsedMs)) {',
+            'const high = "0123456789".indexOf(value.charAt(0));',
+        ];
+        for (const line of accepted) {
+            const found = BANNED.filter((banned) => banned.pattern.test(line)).map((banned) => banned.name);
+            expect(found, line).toEqual([]);
+        }
+    });
+
+    it('scans a minified bundle line and excerpts only the offending window', () => {
+        const minified = `import{util}from"@aws-appsync/utils";${'a'.repeat(500)};const high=value.charCodeAt(0)-48;export{high};`;
+        const found = scanCode('bundle:minified.js', minified);
+        expect(found.length).toBeGreaterThan(0);
+        expect(found[0]).toContain('unsupported String/Number methods outside the APPSYNC_JS runtime list');
+        expect(found[0]).toContain('value.charCodeAt(0)-48');
+        expect(found[0].length).toBeLessThan(500);
     });
 });
 
@@ -414,4 +492,40 @@ describe('APPSYNC_JS resolver code avoids constructs the runtime rejects', () =>
             ).toEqual([]);
         });
     }
+});
+
+describe('the rendered AppSync bundles avoid constructs the runtime rejects', () => {
+    it(
+        'scans every esbuild artifact the module submits, including the three order writers',
+        async () => {
+            const entries = resolverEntryFiles();
+            const names = entries.map((entry) => relative(SOURCE_DIR, entry));
+            for (const orderWriter of ['create_order_fn.js', 'update_order_fn.js', 'create_public_order_fn.js']) {
+                expect(names, `${orderWriter} must be declared in the AppSync module`).toContain(orderWriter);
+            }
+            const breaches: string[] = [];
+            for (const entry of entries) {
+                const { code } = await renderArtifact(esbuild, entry);
+                const label = `bundle:${relative(SOURCE_DIR, entry)}`;
+                stripNonCode(code).forEach((line, index) => {
+                    for (const rule of [UNSUPPORTED_METHODS, NUMBER_METHODS]) {
+                        const match = rule.pattern.exec(line);
+                        if (match) {
+                            breaches.push(
+                                `${label}:${index + 1}: ${rule.name} — use ${rule.instead} ` +
+                                    `(found: ${lineExcerpt(line, match.index)})`,
+                            );
+                        }
+                    }
+                });
+            }
+            expect(
+                breaches,
+                'APPSYNC_JS validates the rendered bundle at CreateFunction/UpdateFunction (deploy run 50662669079 ' +
+                    'failed on value.charCodeAt in the minified create_order_fn bundle). Offenders:\n' +
+                    breaches.join('\n'),
+            ).toEqual([]);
+        },
+        180000,
+    );
 });
