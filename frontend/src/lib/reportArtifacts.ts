@@ -1,7 +1,7 @@
 import { buildCalendar, calendarFileName, downloadInvite, IcsBuildError } from './reportIcs';
 import type { ReportDataset, ReportEnvelope, ReportHeader } from './reportModel';
 import { csvFileName, downloadCsv } from './reportCsv';
-import { buildWorkbookBytes, xlsxFileName } from './reportXlsx';
+import { buildWorkbookBytes, ReportWorkbookError, xlsxFileName } from './reportXlsx';
 import { downloadBlob } from './reportExport';
 import { printDocument } from './printDocuments';
 import type { GqlCalendarInviteData } from '../types/graphql-generated';
@@ -153,5 +153,6 @@ export function artifactErrorMessage(error: unknown): string {
 
 export function artifactErrorRetryable(error: unknown): boolean {
   if (error instanceof ReportArtifactUnavailableError) return false;
+  if (error instanceof ReportWorkbookError && error.stage === 'oversize') return false;
   return !(error instanceof IcsBuildError && error.kind === 'oversize');
 }

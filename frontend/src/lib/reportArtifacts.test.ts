@@ -10,7 +10,7 @@ import {
 } from './reportArtifacts';
 import { ReportArtifactUnavailableError } from './reportArtifacts';
 import { csvFileName } from './reportCsv';
-import { xlsxFileName } from './reportXlsx';
+import { ReportWorkbookError, xlsxFileName } from './reportXlsx';
 import { calendarFileName, IcsBuildError } from './reportIcs';
 import { PrintDocumentError } from './printDocuments';
 import { assembleReport, type ReportColumn, type ReportEnvelope, type ReportHeader } from './reportModel';
@@ -272,6 +272,8 @@ describe('one error sentence per failure (§7.4.3)', () => {
 
     expect(artifactErrorMessage(oversize)).toBe('These invites would make an over-large file. Fewer slots at a time.');
     expect(artifactErrorRetryable(oversize)).toBe(false);
+    expect(artifactErrorRetryable(new ReportWorkbookError('oversize', 'Too large. Narrow your filters.'))).toBe(false);
+    expect(artifactErrorRetryable(new ReportWorkbookError('write', 'Write failed.'))).toBe(true);
     expect(artifactErrorMessage(new Error('The workbook could not be written.'))).toBe(
       'The workbook could not be written.',
     );

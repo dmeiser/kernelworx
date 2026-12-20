@@ -1,6 +1,8 @@
 import { csvFileName, REPORT_HEADER_FIELDS, REPORT_SCOPE_FIELDS } from './reportCsv';
 import {
   datasetTables,
+  measureReportDataset,
+  reportBudgetMessage,
   rowSheetCells,
   sheetCellValue,
   type ReportColumn,
@@ -22,8 +24,8 @@ const FALLBACK_SHEET_NAME = 'Report';
 const MAX_COLUMN_WIDTH = 50;
 
 export class ReportWorkbookError extends Error {
-  readonly stage: 'import' | 'write';
-  constructor(stage: 'import' | 'write', message: string) {
+  readonly stage: 'import' | 'write' | 'oversize';
+  constructor(stage: 'import' | 'write' | 'oversize', message: string) {
     super(message);
     this.name = 'ReportWorkbookError';
     this.stage = stage;
@@ -179,6 +181,10 @@ export function sheetNamesFor(header: ReportHeader, tables: readonly ReportTable
 }
 
 export async function buildWorkbookBytes(subject: ReportEnvelope | ReportDataset): Promise<ArrayBuffer> {
+  const budget = measureReportDataset(subject);
+  if (budget.exceeded) {
+    throw new ReportWorkbookError('oversize', reportBudgetMessage(budget, 'workbook'));
+  }
   const XLSX = await loadWorkbookLibrary();
   const tables = datasetTables(subject);
   const names = sheetNamesFor(subject.header, tables);

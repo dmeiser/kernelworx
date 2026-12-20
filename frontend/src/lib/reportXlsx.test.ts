@@ -16,6 +16,8 @@ import {
   assembleReport,
   centsTotal,
   qtyTotal,
+  REPORT_MAX_CELLS,
+  REPORT_MAX_ROWS,
   type ReportColumn,
   type ReportEnvelope,
   type ReportHeader,
@@ -500,5 +502,46 @@ describe('a workbook with several tables (§7.4.2)', () => {
 
   it('keeps one tab, named as it always was, for a one-table report', () => {
     expect(sheetNamesFor(header(), [{ caption: 'Sellers', table: report().table }])).toEqual([sheetName(header())]);
+  });
+
+  it('refuses a 10,000-row x 15-column workbook before serializing it', async () => {
+    const columns: ReportColumn[] = Array.from({ length: 15 }, (_, index) => ({
+      key: `col${String(index)}`,
+      label: `Column ${String(index)}`,
+      kind: 'text',
+    }));
+    const row: ReportRowData = Object.fromEntries(columns.map((column) => [column.key, 'x']));
+    const rows: ReportRowData[] = Array.from({ length: 10_000 }, () => row);
+    const oversized = assembleReport(header(), { columns, rows, totals: [] });
+
+    await expect(buildWorkbookBytes(oversized)).rejects.toMatchObject({
+      name: 'ReportWorkbookError',
+      stage: 'oversize',
+      message: expect.stringMatching(
+        new RegExp(`150,000 cells exceeds the ${REPORT_MAX_CELLS.toLocaleString('en-US')}-cell limit.*Narrow your filters`, 'i'),
+      ),
+    });
+  });
+
+  it('refuses a dataset whose combined tables exceed the row limit', async () => {
+    const columns: ReportColumn[] = [{ key: 'id', label: 'ID', kind: 'id' }];
+    const halfRows = Math.floor(REPORT_MAX_ROWS / 2) + 1;
+    const row: ReportRowData = { id: 'a' };
+    const table = { columns, rows: Array.from({ length: halfRows }, () => row), totals: [] };
+    const oversized = {
+      header: header(),
+      tables: [
+        { caption: 'First', table },
+        { caption: 'Second', table },
+      ],
+    };
+
+    await expect(buildWorkbookBytes(oversized)).rejects.toMatchObject({
+      name: 'ReportWorkbookError',
+      stage: 'oversize',
+      message: expect.stringMatching(
+        new RegExp(`${REPORT_MAX_ROWS.toLocaleString('en-US')}-row limit.*Narrow your filters`, 'i'),
+      ),
+    });
   });
 });

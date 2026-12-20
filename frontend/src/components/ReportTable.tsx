@@ -1,7 +1,9 @@
 import React from 'react';
-import { Table, TableBody, TableCell, TableContainer, TableFooter, TableHead, TableRow, Paper } from '@mui/material';
+import { Alert, Table, TableBody, TableCell, TableContainer, TableFooter, TableHead, TableRow, Paper } from '@mui/material';
 import {
   formatCell,
+  measureReportTable,
+  reportBudgetMessage,
   type ReportColumn,
   type ReportTable as ReportTableModel,
   type ReportTotal,
@@ -32,54 +34,71 @@ const TotalRow: React.FC<{ columns: ReportTableModel['columns']; totals: readonl
   );
 };
 
+const OversizeNotice: React.FC<{
+  caption: string;
+  testId: string;
+  message: string;
+}> = ({ caption, testId, message }) => (
+  <Alert severity="warning" data-testid={`${testId}-oversize`}>
+    {caption !== '' && <strong>{caption}: </strong>}
+    {message}
+  </Alert>
+);
+
 export const ReportTable: React.FC<{ table: ReportTableModel; testId: string; caption: string }> = ({
   table,
   testId,
   caption,
-}) => (
-  <TableContainer
-    component={Paper}
-    variant="outlined"
-    tabIndex={0}
-    role={caption === '' ? undefined : 'region'}
-    aria-label={caption === '' ? undefined : caption}
-    data-testid={`${testId}-table`}
-  >
-    <Table
-      size="small"
-      sx={{
-        '& > caption': {
-          captionSide: 'top',
-          textAlign: 'left',
-          fontWeight: 600,
-          px: 1.5,
-          py: 1,
-          color: 'text.primary',
-        },
-      }}
+}) => {
+  const budget = measureReportTable(table);
+  if (budget.exceeded) {
+    return <OversizeNotice caption={caption} testId={testId} message={reportBudgetMessage(budget, 'table')} />;
+  }
+  return (
+    <TableContainer
+      component={Paper}
+      variant="outlined"
+      tabIndex={0}
+      role={caption === '' ? undefined : 'region'}
+      aria-label={caption === '' ? undefined : caption}
+      data-testid={`${testId}-table`}
     >
-      {caption !== '' && <caption data-testid={`${testId}-caption`}>{caption}</caption>}
-      <TableHead>
-        <TableRow>
-          {table.columns.map((column) => (
-            <TableCell key={column.key} sx={{ whiteSpace: 'nowrap', fontWeight: 700 }}>
-              {column.label}
-            </TableCell>
-          ))}
-        </TableRow>
-      </TableHead>
-      <TableBody>
-        {table.rows.map((row, index) => (
-          <TableRow key={String(row[table.columns[0].key] ?? index)} data-testid={`${testId}-row-${String(index)}`}>
+      <Table
+        size="small"
+        sx={{
+          '& > caption': {
+            captionSide: 'top',
+            textAlign: 'left',
+            fontWeight: 600,
+            px: 1.5,
+            py: 1,
+            color: 'text.primary',
+          },
+        }}
+      >
+        {caption !== '' && <caption data-testid={`${testId}-caption`}>{caption}</caption>}
+        <TableHead>
+          <TableRow>
             {table.columns.map((column) => (
-              <TableCell key={column.key} data-testid={`${testId}-cell-${column.key}-${String(index)}`}>
-                {formatCell(column.kind, row[column.key] ?? null)}
+              <TableCell key={column.key} sx={{ whiteSpace: 'nowrap', fontWeight: 700 }}>
+                {column.label}
               </TableCell>
             ))}
           </TableRow>
-        ))}
-      </TableBody>
-      <TotalRow columns={table.columns} totals={table.totals} testId={testId} />
-    </Table>
-  </TableContainer>
-);
+        </TableHead>
+        <TableBody>
+          {table.rows.map((row, index) => (
+            <TableRow key={String(row[table.columns[0].key] ?? index)} data-testid={`${testId}-row-${String(index)}`}>
+              {table.columns.map((column) => (
+                <TableCell key={column.key} data-testid={`${testId}-cell-${column.key}-${String(index)}`}>
+                  {formatCell(column.kind, row[column.key] ?? null)}
+                </TableCell>
+              ))}
+            </TableRow>
+          ))}
+        </TableBody>
+        <TotalRow columns={table.columns} totals={table.totals} testId={testId} />
+      </Table>
+    </TableContainer>
+  );
+};
