@@ -296,6 +296,25 @@ def test_domain_role_has_only_its_domain_write_surface(function_key: str) -> Non
             assert set(statement["actions"]) <= {"dynamodb:GetItem", "dynamodb:BatchGetItem", "dynamodb:Query"}
 
 
+def test_inventory_operations_can_query_only_the_orders_reporting_index() -> None:
+    policy = _resource(
+        load_hcl(IAM_MODULE),
+        "aws_iam_policy_document",
+        DOMAIN_LAMBDAS["inventory-operations"][4],
+        section="data",
+    )
+    index_statements = [
+        block(s)
+        for s in policy["statement"]
+        if any("orders" in str(r) and "/index/" in str(r) for r in s["resources"])
+    ]
+    assert len(index_statements) == 1
+    assert set(index_statements[0]["actions"]) == {"dynamodb:Query"}
+    assert [str(r).strip('"') for r in index_statements[0]["resources"]] == [
+        '${var.dynamodb_table_arns["orders"]}/index/unitCampaignId-orderSortKey-index'
+    ]
+
+
 @pytest.mark.parametrize("env_name", ["dev", "prod", "ephemeral"])
 def test_every_environment_assigns_each_scoped_domain_role(env_name: str) -> None:
     doc = _hcl(ENVIRONMENTS / env_name / "main.tf")

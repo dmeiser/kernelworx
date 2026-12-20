@@ -146,6 +146,21 @@ class TestOrdersTableSchema:
         assert "orderId-index" in gsi_names
         assert "profileId-index" not in gsi_names
 
+    def test_has_unit_campaign_report_index(self):
+        """Schema includes the reporting-only Unit Campaign (orderSortKey) GSI."""
+        schema = create_orders_table_schema()
+        (gsi,) = [
+            gsi for gsi in schema["GlobalSecondaryIndexes"] if gsi["IndexName"] == "unitCampaignId-orderSortKey-index"
+        ]
+        assert gsi["KeySchema"] == [
+            {"AttributeName": "unitCampaignId", "KeyType": "HASH"},
+            {"AttributeName": "orderSortKey", "KeyType": "RANGE"},
+        ]
+        assert gsi["Projection"] == {"ProjectionType": "ALL"}
+        definitions = {d["AttributeName"]: d["AttributeType"] for d in schema["AttributeDefinitions"]}
+        assert definitions["unitCampaignId"] == "S"
+        assert definitions["orderSortKey"] == "S"
+
 
 class TestSharesTableSchema:
     """Tests for shares table schema."""

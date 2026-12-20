@@ -10,7 +10,15 @@ vi.mock('@aws-appsync/utils', () => {
   return {
     util: {
       autoId: () => 'TESTID',
-      time: { nowISO8601: () => '2025-01-01T00:00:00.000Z' },
+      time: {
+        nowISO8601: () => '2025-01-01T00:00:00.000Z',
+        parseISO8601ToEpochMilliSeconds: (s: string) => {
+          const iso = !s.endsWith('Z') && !s.includes('+') && s.lastIndexOf('-') <= 10 ? `${s}Z` : s;
+          const ms = Date.parse(iso);
+          return Number.isNaN(ms) ? null : ms;
+        },
+        epochMilliSecondsToISO8601: (ms: number) => new Date(ms).toISOString()
+      },
       dynamodb: { toMapValues: (v: any) => v },
       // Deliberately does NOT throw: exercises the early-return guards.
       error: (msg: string, type?: string) => {

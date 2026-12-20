@@ -3,6 +3,7 @@ import { validatePhone, validateAddress } from './lib/validation.js';
 import { normalizeId } from './lib/ids.js';
 import { enrichLineItems } from './lib/line_items.js';
 import { buildOrderKey } from './lib/order_keys.js';
+import { buildOrderSortKey } from './lib/order_sort_key.js';
 import { orderOrigin, membershipGuardCurrencyCheck, cancelledTransactIndexes } from './lib/order_origin.js';
 import {
     MODE_CONSUME_SCOUT_CUSTODY,
@@ -369,6 +370,9 @@ export function request(ctx) {
     // so the guard alone names both halves of the scope with one strong read.
     orderItem.unitId = origin.unitId;
     orderItem.unitCampaignId = origin.unitCampaignId;
+    if (origin.unitCampaignId !== null && origin.unitCampaignId !== '') {
+        orderItem.orderSortKey = buildOrderSortKey(orderItem.orderDate, now, orderId);
+    }
 
     if (customerPhone) {
         orderItem.customerPhone = customerPhone;

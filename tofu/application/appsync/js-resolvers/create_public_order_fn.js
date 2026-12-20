@@ -1,6 +1,7 @@
 import { util } from '@aws-appsync/utils';
 import { enrichLineItems } from './lib/line_items.js';
 import { buildOrderKey } from './lib/order_keys.js';
+import { buildOrderSortKey } from './lib/order_sort_key.js';
 import { composePublicOrderReceipt, PUBLIC_ORDER_CAP, isConditionFailure } from './lib/public_order.js';
 import { orderOrigin, membershipGuardCurrencyCheck, cancelledTransactIndexes } from './lib/order_origin.js';
 
@@ -163,6 +164,9 @@ export function request(ctx) {
     const origin = orderOrigin(stash.membershipGuard);
     orderItem.unitId = origin.unitId;
     orderItem.unitCampaignId = origin.unitCampaignId;
+    if (origin.unitCampaignId !== null && origin.unitCampaignId !== '') {
+        orderItem.orderSortKey = buildOrderSortKey(orderItem.orderDate, now, orderId);
+    }
 
     if (mapped.customerEmail) {
         orderItem.customerEmail = mapped.customerEmail;

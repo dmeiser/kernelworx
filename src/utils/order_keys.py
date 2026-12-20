@@ -20,6 +20,7 @@ Both helpers accept the prefixed and the bare spelling of a campaign id, because
 both cross the AppSync payload boundary; neither spelling is ever rejected.
 """
 
+from datetime import datetime, timezone
 from typing import Any, Optional, Tuple
 
 from .ids import ensure_campaign_id, strip_prefix
@@ -59,3 +60,42 @@ def parse_order_id(order_id: Any) -> Optional[Tuple[str, str]]:
     if len(parts) != _ORDER_ID_PARTS or not parts[1] or not parts[2]:
         return None
     return parts[1], parts[2]
+
+
+#: The range-key attribute on the reporting-only GSI ``unitCampaignId-orderSortKey-index``.
+ORDER_SORT_KEY_ATTRIBUTE = "orderSortKey"
+
+#: The fixed-width UTC instant a missing or unparseable ``orderDate`` sorts as
+#: (``datetime.min`` in UTC), matching ``unit_operations._order_sort_instant``.
+MIN_ORDER_INSTANT_ISO = "0001-01-01T00:00:00.000000Z"
+
+
+def build_order_sort_key(order_date: Any, order_id: Any) -> str:
+    """Return the normalized ``<utc-instant>#<orderId>`` sort key for an Order row.
+
+    The instant is rendered as fixed-width UTC ``YYYY-MM-DDTHH:MM:SS.ffffffZ`` so
+    DynamoDB's byte-wise sort-key order equals chronological order, and ``orderId``
+    breaks ties between Orders taken in the same microsecond. ``orderDate`` arrives
+    with mixed ISO-8601 offsets (``Z``, ``+00:00``, other offsets, or naive UTC), so
+    comparing the stored string orders by offset text rather than by instant. A
+    missing or malformed date sorts at ``datetime.min`` UTC, keeping it at the end
+    of a newest-first report, exactly as ``unit_operations._order_sort_instant``
+    places it. ``lib/order_sort_key.js`` is the JS writer half of this grammar.
+
+    Parsed here rather than via ``unit_models.parse_timestamp`` so this key
+    grammar stays free of table accessors (``public_orders_receipt`` imports it,
+    and importing ``unit_models`` would pull ``tables.units`` into the
+    public-orders Lambda's closure).
+    """
+    parsed: Optional[datetime] = None
+    if isinstance(order_date, str):
+        try:
+            parsed = datetime.fromisoformat(order_date)
+        except ValueError:
+            parsed = None
+    if parsed is None:
+        moment = datetime.min.replace(tzinfo=timezone.utc)
+    else:
+        moment = parsed if parsed.tzinfo is not None else parsed.replace(tzinfo=timezone.utc)
+    iso = moment.astimezone(timezone.utc).isoformat(timespec="microseconds").replace("+00:00", "Z")
+    return f"{iso}#{order_id}"

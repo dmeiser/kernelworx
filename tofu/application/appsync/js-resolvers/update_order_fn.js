@@ -3,6 +3,7 @@ import { validatePhone, validateAddress } from './lib/validation.js';
 import { enrichLineItems } from './lib/line_items.js';
 import { fulfillmentVersionGuard, currentFulfillmentVersion, nextFulfillmentVersion } from './lib/fulfillment_version.js';
 import { normalizeIdOrPrefix } from './lib/ids.js';
+import { buildOrderSortKey } from './lib/order_sort_key.js';
 
 // The order lifecycle slice: the seller's "payment confirmed" transition.
 // Deliberately narrow, and the only lifecycle write this resolver honors:
@@ -199,6 +200,14 @@ export function request(ctx) {
 
     if (!applyStatusUpdate(input, order, updates, exprValues, exprNames, ctx)) {
         return;
+    }
+
+    // The GSI sort key depends only on orderDate and orderId, so a joined Order
+    // keeps it in step when orderDate changes (or fills it on a pre-GSI row).
+    if (order && typeof order.unitCampaignId === 'string' && order.unitCampaignId !== '') {
+        const effectiveOrderDate = input.orderDate !== undefined ? input.orderDate : (order.orderDate || order.createdAt);
+        updates.push('orderSortKey = :orderSortKey');
+        exprValues[':orderSortKey'] = buildOrderSortKey(effectiveOrderDate, order.createdAt, order.orderId);
     }
 
     updates.push('updatedAt = :updatedAt');

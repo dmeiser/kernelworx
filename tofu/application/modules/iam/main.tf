@@ -1122,6 +1122,19 @@ data "aws_iam_policy_document" "lambda_inventory_dynamodb" {
     resources = [var.dynamodb_table_arns["orders"]]
   }
 
+  # Reporting-only Query on the Unit Campaign order-line GSI so
+  # unitCampaignOrderLines (served by inventory-operations) can seek across
+  # pages instead of draining every Scout Campaign's base-table partition.
+  statement {
+    effect = "Allow"
+    actions = [
+      "dynamodb:Query",
+    ]
+    resources = [
+      "${var.dynamodb_table_arns["orders"]}/index/unitCampaignId-orderSortKey-index",
+    ]
+  }
+
   statement {
     effect  = "Allow"
     actions = ["dynamodb:GetItem", "dynamodb:BatchGetItem", "dynamodb:Query"]

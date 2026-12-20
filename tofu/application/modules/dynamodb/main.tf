@@ -375,6 +375,7 @@ resource "aws_dynamodb_table" "campaigns" {
 # Orders Table
 # PK: campaignId, SK: orderId
 # GSI: orderId-index
+# GSI: unitCampaignId-orderSortKey-index (reporting only; data model rule 7)
 # ============================================================================
 resource "aws_dynamodb_table" "orders" {
   name                        = "${var.name_prefix}-orders${local.table_suffix}"
@@ -393,6 +394,16 @@ resource "aws_dynamodb_table" "orders" {
     type = "S"
   }
 
+  attribute {
+    name = "unitCampaignId"
+    type = "S"
+  }
+
+  attribute {
+    name = "orderSortKey"
+    type = "S"
+  }
+
   global_secondary_index {
     name            = "orderId-index"
     projection_type = "ALL"
@@ -400,6 +411,27 @@ resource "aws_dynamodb_table" "orders" {
     key_schema {
       attribute_name = "orderId"
       key_type       = "HASH"
+    }
+  }
+
+  # Reporting-only access path for Unit Campaign order-line reports (Seller
+  # Report, Order Details, Council Needs): one Query per page on the Unit
+  # Campaign's own partition, ordered newest-first by normalized UTC instant
+  # and then orderId. Rows without unitCampaignId (independent Orders) are not
+  # indexed. ALL projection because the report flattens lineItems and money
+  # fields per page, avoiding a second base-table BatchGetItem per page.
+  global_secondary_index {
+    name            = "unitCampaignId-orderSortKey-index"
+    projection_type = "ALL"
+
+    key_schema {
+      attribute_name = "unitCampaignId"
+      key_type       = "HASH"
+    }
+
+    key_schema {
+      attribute_name = "orderSortKey"
+      key_type       = "RANGE"
     }
   }
 
