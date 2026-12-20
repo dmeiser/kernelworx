@@ -8,11 +8,15 @@ import type { GqlAddress } from '../types';
 export interface LineItemInput {
   productId: string;
   quantity: number;
+  lineItemId?: string;
+  fulfilledQuantity?: number;
 }
 
 interface OrderLineItem {
   productId: string;
   quantity: number;
+  lineItemId?: string | null;
+  fulfilledQuantity?: number | null;
 }
 
 interface OrderData {
@@ -78,6 +82,8 @@ function mapLineItems(items: OrderLineItem[]): LineItemInput[] {
   return items.map((item) => ({
     productId: item.productId,
     quantity: item.quantity,
+    ...(item.lineItemId ? { lineItemId: item.lineItemId } : {}),
+    ...(item.fulfilledQuantity != null ? { fulfilledQuantity: item.fulfilledQuantity } : {}),
   }));
 }
 

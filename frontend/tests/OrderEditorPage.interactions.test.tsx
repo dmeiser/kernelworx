@@ -9,7 +9,7 @@ import userEvent from '@testing-library/user-event';
 import { MockedProvider } from '@apollo/client/testing/react';
 import type { MockedResponse } from '@apollo/client/testing';
 import { MockLink } from '@apollo/client/testing';
-import { ApolloClient, InMemoryCache } from '@apollo/client';
+import { ApolloClient, ApolloLink, InMemoryCache, Observable } from '@apollo/client';
 import { ApolloProvider } from '@apollo/client/react';
 import { MemoryRouter, Routes, Route } from 'react-router-dom';
 import {
@@ -242,11 +242,15 @@ function renderEditOrder(mocks: MockedResponse[]) {
   );
 }
 
-function renderEditOrderWithClient(mocks: MockedResponse[]) {
+function renderEditOrderWithClient(mocks: MockedResponse[], existingClient?: ApolloClient) {
   const path = `/scouts/${encodeURIComponent(PROFILE_RAW)}/campaigns/${encodeURIComponent(CAMPAIGN_RAW)}/orders/${encodeURIComponent(ORDER_RAW)}/edit`;
-  const link = new MockLink(mocks);
-  const cache = new InMemoryCache();
-  const client = new ApolloClient({ link, cache });
+  const client =
+    existingClient ??
+    new ApolloClient({
+      link: new MockLink(mocks),
+      cache: new InMemoryCache(),
+      defaultOptions: { watchQuery: { fetchPolicy: 'cache-and-network' } },
+    });
   return {
     client,
     ...render(
@@ -1011,6 +1015,68 @@ describe('OrderEditorPage - Create Order', () => {
   }, 15000);
 });
 
+interface ReopenSession {
+  saved: boolean;
+  firstSaveInput?: Record<string, unknown>;
+  secondSaveInput?: Record<string, unknown>;
+}
+
+function createReopenLink(
+  staleOrder: Record<string, unknown>,
+  savedOrder: Record<string, unknown>,
+  session: ReopenSession,
+): ApolloLink {
+  const staticResults: Record<string, Record<string, unknown>> = {
+    GetCampaign: mockCampaign,
+    GetProfile: mockProfileOwner,
+    GetPaymentMethodsForProfile: mockPaymentMethods,
+  };
+
+  return new ApolloLink(
+    (operation) =>
+      new Observable((observer) =>
+        observeReopenOperation(operation.operationName ?? '', operation.variables.input, observer, staticResults, staleOrder, savedOrder, session),
+      ),
+  );
+}
+
+function observeReopenOperation(
+  name: string,
+  input: unknown,
+  observer: { next: (value: { data: Record<string, unknown> }) => void; complete: () => void },
+  staticResults: Record<string, Record<string, unknown>>,
+  staleOrder: Record<string, unknown>,
+  savedOrder: Record<string, unknown>,
+  session: ReopenSession,
+): (() => void) | undefined {
+  if (name in staticResults) {
+    observer.next({ data: staticResults[name] });
+    observer.complete();
+    return undefined;
+  }
+  if (name === 'UpdateOrder') {
+    if (!session.saved) {
+      session.firstSaveInput = input as Record<string, unknown>;
+      session.saved = true;
+    } else {
+      session.secondSaveInput = input as Record<string, unknown>;
+    }
+    observer.next({ data: { updateOrder: savedOrder } });
+    observer.complete();
+    return undefined;
+  }
+  if (!session.saved) {
+    observer.next({ data: { getOrder: staleOrder } });
+    observer.complete();
+    return undefined;
+  }
+  const timer = setTimeout(() => {
+    observer.next({ data: { getOrder: savedOrder } });
+    observer.complete();
+  }, 200);
+  return () => clearTimeout(timer);
+}
+
 describe('OrderEditorPage - Edit Order', () => {
   beforeEach(() => {
     vi.clearAllMocks();
@@ -1215,6 +1281,305 @@ describe('OrderEditorPage - Edit Order', () => {
         expect(mockNavigate).toHaveBeenCalled();
       },
       { timeout: 5000 },
+    );
+  }, 25000);
+
+  test('preserves fulfilled line identity and fulfilledQuantity across save and reload', async () => {
+    const fulfilledOrder = {
+      ...mockExistingOrder.getOrder,
+      lineItems: [
+        {
+          __typename: 'LineItem',
+          productId: 'PROD~A',
+          productName: 'Caramel Corn',
+          quantity: 5,
+          pricePerUnit: 10,
+          subtotal: 50,
+          lineItemId: 'LINE#1',
+          fulfilledQuantity: 2,
+        },
+        {
+          __typename: 'LineItem',
+          productId: 'PROD~B',
+          productName: 'Butter Popcorn',
+          quantity: 3,
+          pricePerUnit: 20,
+          subtotal: 60,
+          lineItemId: 'LINE#2',
+          fulfilledQuantity: 0,
+        },
+      ],
+      totalAmount: 110,
+    };
+    const savedOrder = {
+      ...fulfilledOrder,
+      lineItems: [
+        { ...fulfilledOrder.lineItems[0], quantity: 6, subtotal: 60 },
+        fulfilledOrder.lineItems[1],
+      ],
+      totalAmount: 120,
+      updatedAt: '2025-10-02T00:00:00Z',
+    };
+
+    let firstSaveInput: Record<string, unknown> | undefined;
+    const firstSave: MockedResponse = {
+      request: {
+        query: UPDATE_ORDER,
+        variables: (vars: { input: Record<string, unknown> }) => {
+          firstSaveInput = vars.input;
+          return true;
+        },
+      },
+      result: { data: { updateOrder: savedOrder } },
+    };
+    const initialMocks = [
+      { request: { query: GET_CAMPAIGN, variables: { campaignId: CAMPAIGN_DB } }, result: { data: mockCampaign } },
+      { request: { query: GET_PROFILE, variables: { profileId: PROFILE_DB } }, result: { data: mockProfileOwner } },
+      {
+        request: { query: GET_PAYMENT_METHODS_FOR_PROFILE, variables: { profileId: PROFILE_DB } },
+        result: { data: mockPaymentMethods },
+      },
+      { request: { query: GET_ORDER, variables: { orderId: ORDER_DB } }, result: { data: { getOrder: fulfilledOrder } } },
+      firstSave,
+    ];
+
+    const firstRender = renderEditOrderWithClient(initialMocks);
+
+    await waitFor(
+      () => {
+        expect(screen.getByDisplayValue('Jane Smith')).toBeInTheDocument();
+      },
+      { timeout: 10000 },
+    );
+    await waitFor(
+      () => {
+        const quantities = screen.getAllByRole('spinbutton') as HTMLInputElement[];
+        expect(quantities.map((input) => input.value)).toEqual(['5', '3']);
+      },
+      { timeout: 5000 },
+    );
+
+    const quantityInputs = screen.getAllByRole('spinbutton') as HTMLInputElement[];
+    fireEvent.change(quantityInputs[0], { target: { value: '6' } });
+    fireEvent.click(screen.getByRole('button', { name: /update order/i }));
+
+    await waitFor(
+      () => {
+        expect(firstSaveInput).toBeDefined();
+      },
+      { timeout: 5000 },
+    );
+    expect(firstSaveInput).toEqual({
+      orderId: ORDER_DB,
+      customerName: 'Jane Smith',
+      customerPhone: '555-987-6543',
+      customerAddress: { street: '123 Oak St', city: 'Springfield', state: 'IL', zipCode: '62701' },
+      paymentMethod: 'Venmo',
+      lineItems: [
+        { productId: 'PROD~A', quantity: 6, lineItemId: 'LINE#1' },
+        { productId: 'PROD~B', quantity: 3, lineItemId: 'LINE#2' },
+      ],
+      notes: 'Ring doorbell',
+    });
+    expect(mockNavigate).toHaveBeenCalled();
+
+    // Reload the saved order in a fresh editor (fresh Apollo cache) and save again.
+    firstRender.unmount();
+    let reloadSaveInput: Record<string, unknown> | undefined;
+    const reloadMocks = [
+      { request: { query: GET_CAMPAIGN, variables: { campaignId: CAMPAIGN_DB } }, result: { data: mockCampaign } },
+      { request: { query: GET_PROFILE, variables: { profileId: PROFILE_DB } }, result: { data: mockProfileOwner } },
+      {
+        request: { query: GET_PAYMENT_METHODS_FOR_PROFILE, variables: { profileId: PROFILE_DB } },
+        result: { data: mockPaymentMethods },
+      },
+      { request: { query: GET_ORDER, variables: { orderId: ORDER_DB } }, result: { data: { getOrder: savedOrder } } },
+      {
+        request: {
+          query: UPDATE_ORDER,
+          variables: (vars: { input: Record<string, unknown> }) => {
+            reloadSaveInput = vars.input;
+            return true;
+          },
+        },
+        result: { data: { updateOrder: savedOrder } },
+      },
+    ];
+    renderEditOrderWithClient(reloadMocks);
+
+    await waitFor(
+      () => {
+        const quantities = screen.getAllByRole('spinbutton') as HTMLInputElement[];
+        expect(quantities.map((input) => input.value)).toEqual(['6', '3']);
+      },
+      { timeout: 10000 },
+    );
+    fireEvent.click(screen.getByRole('button', { name: /update order/i }));
+
+    await waitFor(
+      () => {
+        expect(reloadSaveInput).toBeDefined();
+      },
+      { timeout: 5000 },
+    );
+    expect(reloadSaveInput).toEqual(firstSaveInput);
+  }, 25000);
+
+  test('reopening with the same Apollo client ignores stale cached lines and loads the saved server result', async () => {
+    const staleCachedOrder = {
+      ...mockExistingOrder.getOrder,
+      status: 'NEW',
+      lineItems: [
+        {
+          __typename: 'LineItem',
+          productId: 'PROD~A',
+          productName: 'Caramel Corn',
+          quantity: 5,
+          pricePerUnit: 10,
+          subtotal: 50,
+          lineItemId: 'LINE#1',
+          fulfilledQuantity: 2,
+        },
+        {
+          __typename: 'LineItem',
+          productId: 'PROD~B',
+          productName: 'Butter Popcorn',
+          quantity: 3,
+          pricePerUnit: 20,
+          subtotal: 60,
+          lineItemId: 'LINE#2',
+          fulfilledQuantity: 0,
+        },
+      ],
+      totalAmount: 110,
+    };
+    const savedOrder = {
+      ...staleCachedOrder,
+      lineItems: [{ ...staleCachedOrder.lineItems[0], quantity: 6, subtotal: 60 }],
+      totalAmount: 60,
+      updatedAt: '2025-10-02T00:00:00Z',
+    };
+
+    const session: ReopenSession = { saved: false };
+    const client = new ApolloClient({
+      link: createReopenLink(staleCachedOrder, savedOrder, session),
+      cache: new InMemoryCache(),
+      defaultOptions: { watchQuery: { fetchPolicy: 'cache-and-network' } },
+    });
+
+    // First open: load the fulfilled order with two lines, increase LINE#1 and remove LINE#2.
+    const firstRender = renderEditOrderWithClient([], client);
+    await waitFor(
+      () => {
+        const quantities = screen.getAllByRole('spinbutton') as HTMLInputElement[];
+        expect(quantities.map((input) => input.value)).toEqual(['5', '3']);
+      },
+      { timeout: 10000 },
+    );
+    fireEvent.change(screen.getAllByRole('spinbutton')[0], { target: { value: '6' } });
+    fireEvent.click(screen.getAllByRole('button', { name: /remove product/i })[1]);
+    fireEvent.click(screen.getByRole('button', { name: /update order/i }));
+    await waitFor(() => {
+      expect(session.firstSaveInput).toBeDefined();
+    });
+    firstRender.unmount();
+
+    // Reopen with the same Apollo client while the network refetch is delayed; the cached
+    // pre-edit order still contains LINE#2 and must not be used to initialize the form.
+    renderEditOrderWithClient([], client);
+
+    await waitFor(
+      () => {
+        expect(screen.getByRole('button', { name: /update order/i })).toBeInTheDocument();
+        const quantities = screen.getAllByRole('spinbutton') as HTMLInputElement[];
+        expect(quantities.map((input) => input.value)).toEqual(['6']);
+      },
+      { timeout: 10000 },
+    );
+
+    fireEvent.click(screen.getByRole('button', { name: /update order/i }));
+
+    await waitFor(
+      () => {
+        expect(session.secondSaveInput).toBeDefined();
+      },
+      { timeout: 5000 },
+    );
+    expect(session.secondSaveInput).toEqual({
+      orderId: ORDER_DB,
+      customerName: 'Jane Smith',
+      customerPhone: '555-987-6543',
+      customerAddress: { street: '123 Oak St', city: 'Springfield', state: 'IL', zipCode: '62701' },
+      paymentMethod: 'Venmo',
+      lineItems: [{ productId: 'PROD~A', quantity: 6, lineItemId: 'LINE#1' }],
+      notes: 'Ring doorbell',
+    });
+  }, 25000);
+
+  test('blocks the editable form and mutation when the order load fails, and recovers on retry', async () => {
+    const loadedOrder = {
+      ...mockExistingOrder.getOrder,
+      status: 'NEW',
+      lineItems: [
+        {
+          __typename: 'LineItem',
+          productId: 'PROD~A',
+          productName: 'Caramel Corn',
+          quantity: 5,
+          pricePerUnit: 10,
+          subtotal: 50,
+          lineItemId: 'LINE#1',
+          fulfilledQuantity: 2,
+        },
+      ],
+      totalAmount: 50,
+    };
+    let updateCalls = 0;
+    const client = new ApolloClient({
+      link: new MockLink([
+        { request: { query: GET_CAMPAIGN, variables: { campaignId: CAMPAIGN_DB } }, result: { data: mockCampaign } },
+        { request: { query: GET_PROFILE, variables: { profileId: PROFILE_DB } }, result: { data: mockProfileOwner } },
+        {
+          request: { query: GET_PAYMENT_METHODS_FOR_PROFILE, variables: { profileId: PROFILE_DB } },
+          result: { data: mockPaymentMethods },
+        },
+        {
+          request: { query: GET_ORDER, variables: { orderId: ORDER_DB } },
+          error: new Error('Network read failed'),
+        },
+        { request: { query: GET_ORDER, variables: { orderId: ORDER_DB } }, result: { data: { getOrder: loadedOrder } } },
+        {
+          request: { query: UPDATE_ORDER, variables: () => true },
+          result: () => {
+            updateCalls += 1;
+            return { data: { updateOrder: loadedOrder } };
+          },
+        },
+      ]),
+      cache: new InMemoryCache(),
+      defaultOptions: { watchQuery: { fetchPolicy: 'cache-and-network' } },
+    });
+
+    renderEditOrderWithClient([], client);
+
+    await waitFor(
+      () => {
+        expect(screen.getByRole('alert')).toHaveTextContent('Network read failed');
+      },
+      { timeout: 10000 },
+    );
+    expect(screen.queryByRole('button', { name: /update order/i })).not.toBeInTheDocument();
+    expect(screen.queryByLabelText(/Customer Name/i)).not.toBeInTheDocument();
+    expect(updateCalls).toBe(0);
+
+    fireEvent.click(screen.getByRole('button', { name: /retry/i }));
+
+    await waitFor(
+      () => {
+        expect(screen.getByDisplayValue('Jane Smith')).toBeInTheDocument();
+        expect(screen.getByRole('button', { name: /update order/i })).toBeInTheDocument();
+      },
+      { timeout: 10000 },
     );
   }, 25000);
 

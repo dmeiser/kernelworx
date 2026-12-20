@@ -198,7 +198,7 @@ function buildCreateOrderInput(
     customerAddress: buildAddressInput(formState),
     orderDate: new Date().toISOString(),
     paymentMethod: formState.paymentMethod,
-    lineItems: validLineItems,
+    lineItems: validLineItems.map(({ productId, quantity }) => ({ productId, quantity })),
     notes: formState.notes.trim() || null,
   };
 }
@@ -215,7 +215,11 @@ function buildUpdateOrderInput(formState: OrderFormState, dbOrderId: string | nu
     customerPhone: formState.customerPhone.trim() || null,
     customerAddress: buildAddressInput(formState),
     paymentMethod: formState.paymentMethod,
-    lineItems: validLineItems,
+    lineItems: validLineItems.map(({ productId, quantity, lineItemId }) => ({
+      productId,
+      quantity,
+      ...(lineItemId ? { lineItemId } : {}),
+    })),
     notes: formState.notes.trim() || null,
   };
 }
@@ -779,6 +783,8 @@ interface UseOrderDataResult {
   paymentMethodsLoading: boolean;
   orderLoading: boolean;
   orderData: OrderData | undefined;
+  orderError: Error | undefined;
+  retryOrder: () => Promise<unknown>;
 }
 
 function extractProducts(campaignData: { getCampaign: CampaignData } | undefined): GqlProduct[] {
@@ -817,11 +823,12 @@ function useOrderData(urlParams: ParsedOrderParams): UseOrderDataResult {
     skip: !urlParams.dbProfileId,
   });
 
-  const { data: orderData, loading: orderLoading } = useQuery<{
+  const { data: orderData, loading: orderLoading, error: orderError, refetch: retryOrder } = useQuery<{
     getOrder: OrderData;
   }>(GET_ORDER, {
     variables: { orderId: urlParams.dbOrderId },
     skip: !urlParams.dbOrderId,
+    fetchPolicy: 'network-only',
   });
 
   const { data: paymentMethodsData, loading: paymentMethodsLoading } = useQuery<{
@@ -839,6 +846,8 @@ function useOrderData(urlParams: ParsedOrderParams): UseOrderDataResult {
     paymentMethodsLoading,
     orderLoading,
     orderData: orderData?.getOrder,
+    orderError,
+    retryOrder,
   };
 }
 
@@ -856,6 +865,42 @@ export const PermissionError: React.FC<PermissionErrorProps> = ({ hasPermission 
   }
   return <Alert severity="error">You don't have permission to edit orders</Alert>;
 };
+
+interface OrderLoadErrorProps {
+  error: Error | undefined;
+  onRetry: () => void;
+}
+
+const OrderLoadError: React.FC<OrderLoadErrorProps> = ({ error, onRetry }) => (
+  <Stack spacing={2} alignItems="flex-start" sx={{ mb: 3 }}>
+    <Alert severity="error" sx={{ width: '100%' }}>
+      {error?.message || 'Failed to load order. Please try again.'}
+    </Alert>
+    <Button variant="outlined" onClick={onRetry}>
+      Retry
+    </Button>
+  </Stack>
+);
+
+type OrderEditorGate = 'loading' | 'load-error' | 'forbidden' | 'ready';
+
+function resolveOrderGate(
+  isEditing: boolean,
+  orderLoading: boolean,
+  orderData: OrderData | undefined,
+  hasWritePermission: boolean,
+): OrderEditorGate {
+  if (orderLoading) {
+    return 'loading';
+  }
+  if (isEditing && !orderData) {
+    return 'load-error';
+  }
+  if (!hasWritePermission) {
+    return 'forbidden';
+  }
+  return 'ready';
+}
 
 // ============================================================================
 // Main Component
@@ -878,6 +923,8 @@ export const OrderEditorPage: React.FC = () => {
     paymentMethodsLoading,
     orderLoading,
     orderData,
+    orderError,
+    retryOrder,
   } = useOrderData(urlParams);
 
   const [createOrder] = useMutation(CREATE_ORDER, {
@@ -902,11 +949,11 @@ export const OrderEditorPage: React.FC = () => {
   const { loadFromOrder, setPaymentMethod } = formState;
   const loadedOrderIdRef = useRef<string | undefined>(undefined);
 
-  // Only load order data into the form when the order ID changes. Apollo can re-emit the same
-  // order with a new object identity (for example, after a cache write), and reloading would
-  // overwrite any in-progress edits the user has made.
+  // Initialize from the completed query result (never a pending cache-and-network emission),
+  // and only once per order ID. Apollo can re-emit the same order with a new object identity
+  // (for example, after a cache write), and reloading would overwrite in-progress edits.
   useEffect(() => {
-    if (!orderData) {
+    if (!orderData || orderLoading) {
       return;
     }
     if (loadedOrderIdRef.current === orderData.orderId) {
@@ -914,7 +961,7 @@ export const OrderEditorPage: React.FC = () => {
     }
     loadedOrderIdRef.current = orderData.orderId;
     loadFromOrder(orderData);
-  }, [orderData, loadFromOrder]);
+  }, [orderData, orderLoading, loadFromOrder]);
 
   // Set default payment method when payment methods load for a new order.
   // Uses a functional update so a stale closure value cannot clobber a payment method
@@ -924,7 +971,9 @@ export const OrderEditorPage: React.FC = () => {
     setPaymentMethod((current) => current || getDefaultPaymentMethodName(paymentMethods));
   }, [paymentMethods, orderData, setPaymentMethod]);
 
-  const handleCancel = () => navigate(urlParams.ordersUrl);
+  const handleCancel = () => {
+    void navigate(urlParams.ordersUrl);
+  };
 
   const handleSubmit = () => {
     // Validate payment method exists before submitting
@@ -947,11 +996,27 @@ export const OrderEditorPage: React.FC = () => {
     });
   };
 
-  if (orderLoading) {
+  const gate = resolveOrderGate(urlParams.isEditing, orderLoading, orderData, hasWritePermission);
+
+  if (gate === 'loading') {
     return <LoadingState minHeight="200px" />;
   }
 
-  if (!hasWritePermission) {
+  if (gate === 'load-error') {
+    return (
+      <Box>
+        <OrderHeader isEditing={urlParams.isEditing} onCancel={handleCancel} />
+        <OrderLoadError
+          error={orderError}
+          onRetry={() => {
+            void retryOrder();
+          }}
+        />
+      </Box>
+    );
+  }
+
+  if (gate === 'forbidden') {
     return <PermissionError hasPermission={false} />;
   }
 
