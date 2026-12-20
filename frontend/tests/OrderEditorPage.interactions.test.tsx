@@ -1381,7 +1381,12 @@ describe('OrderEditorPage - Edit Order', () => {
       ],
       notes: 'Ring doorbell',
     });
-    expect(mockNavigate).toHaveBeenCalled();
+    await waitFor(
+      () => {
+        expect(mockNavigate).toHaveBeenCalled();
+      },
+      { timeout: 5000 },
+    );
 
     // Reload the saved order in a fresh editor (fresh Apollo cache) and save again.
     firstRender.unmount();
