@@ -1,5 +1,6 @@
 import type { DocumentNode } from '@apollo/client';
 import type { ApolloClient } from '@apollo/client';
+import { claimNextCursor } from './paginationCursor';
 import { graphQLErrorCode } from './units';
 
 export const REPORT_DEFAULT_PAGE_SIZE = 50;
@@ -211,19 +212,18 @@ class Walk<T> {
   private nextCursor(items: readonly T[], info: NonNullable<ReportConnection<T>['pageInfo']>): string | null {
     if (!info.hasNextPage) return null;
     if (items.length === 0) this.fail('empty-page', 'A page of this report was empty while more rows remained.');
-    const next = this.usableCursor(info.endCursor);
-    this.askedCursors.add(next);
-    return next;
+    return this.usableCursor(info.endCursor);
   }
 
   private usableCursor(endCursor: string | null | undefined): string {
-    if (!endCursor || typeof endCursor !== 'string') {
-      this.fail('no-cursor', 'This report says more rows exist but cannot say where they start.');
-    }
-    if (endCursor === this.cursor || this.askedCursors.has(endCursor)) {
+    const result = claimNextCursor(endCursor, this.cursor, this.askedCursors);
+    if (!result.ok) {
+      if (result.reason === 'no-cursor') {
+        this.fail('no-cursor', 'This report says more rows exist but cannot say where they start.');
+      }
       this.fail('stalled-cursor', 'This report pointed a page back at one the walk already read.');
     }
-    return endCursor;
+    return result.cursor;
   }
 
   report(): void {

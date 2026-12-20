@@ -1,5 +1,6 @@
 import type { ApolloClient } from '@apollo/client';
 import { GET_INVENTORY_POSITIONS, LIST_UNIT_SCOUT_CAMPAIGN_ORDERS } from './graphql';
+import { claimNextCursor } from './paginationCursor';
 import { graphQLErrorCode } from './units';
 import type {
   GqlDateRangeFilter,
@@ -254,14 +255,20 @@ const MAX_PAGES_PER_WALK = 50;
 function nextConnectionCursor(
   connection: { pageInfo?: { endCursor?: string | null; hasNextPage?: boolean } | null },
   readCursor: string | null,
+  seenCursors: Set<string>,
   label: string,
 ): string | null {
   const info = connection.pageInfo;
   if (!info || !info.hasNextPage) return null;
-  const next = info.endCursor;
-  if (!next) throw new Error(`${label} reports a next page with no cursor`);
-  if (next === readCursor) throw new Error(`${label} cursor did not advance`);
-  return next;
+  const result = claimNextCursor(info.endCursor, readCursor, seenCursors);
+  if (!result.ok) {
+    throw new Error(
+      result.reason === 'no-cursor'
+        ? `${label} reports a next page with no cursor`
+        : `${label} cursor did not advance`,
+    );
+  }
+  return result.cursor;
 }
 
 interface PageLike<T> {
@@ -274,11 +281,12 @@ async function drainEveryPage<T>(
   label: string,
 ): Promise<T[]> {
   const items: T[] = [];
+  const seenCursors = new Set<string>();
   let cursor: string | null = null;
   for (let pages = 0; pages < MAX_PAGES_PER_WALK; pages += 1) {
     const page = await readPage(cursor);
     items.push(...(page.items ?? []));
-    cursor = nextConnectionCursor(page, cursor, label);
+    cursor = nextConnectionCursor(page, cursor, seenCursors, label);
     if (!cursor) return items;
   }
   throw new Error(`${label} did not finish within the page limit`);

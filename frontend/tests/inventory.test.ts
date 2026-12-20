@@ -295,6 +295,39 @@ describe('fetchUnitScoutCampaignOrders', () => {
     );
   });
 
+  it('refuses an empty continuation cursor', async () => {
+    const client = fakeClient([{ data: orderPage([order('ORDER#1')], { endCursor: '', hasNextPage: true }) }]);
+    await expect(fetchUnitScoutCampaignOrders(client, UNIT_CAMPAIGN, 'CAMPAIGN#devon')).rejects.toThrow(
+      'next page with no cursor',
+    );
+  });
+
+  it('refuses a self-looping cursor', async () => {
+    const client = fakeClient([
+      { data: orderPage([order('ORDER#1')], { endCursor: 'C1', hasNextPage: true }) },
+      { data: orderPage([order('ORDER#2')], { endCursor: 'C1', hasNextPage: true }) },
+    ]);
+    await expect(fetchUnitScoutCampaignOrders(client, UNIT_CAMPAIGN, 'CAMPAIGN#devon')).rejects.toThrow(
+      'cursor did not advance',
+    );
+  });
+
+  it('refuses a multi-step cyclic cursor before hitting the page limit', async () => {
+    const seen: unknown[] = [];
+    const client = fakeClient(
+      [
+        { data: orderPage([order('ORDER#1')], { endCursor: 'C1', hasNextPage: true }) },
+        { data: orderPage([order('ORDER#2')], { endCursor: 'C2', hasNextPage: true }) },
+        { data: orderPage([order('ORDER#3')], { endCursor: 'C1', hasNextPage: true }) },
+      ],
+      seen,
+    );
+    await expect(fetchUnitScoutCampaignOrders(client, UNIT_CAMPAIGN, 'CAMPAIGN#devon')).rejects.toThrow(
+      'cursor did not advance',
+    );
+    expect(seen).toHaveLength(3);
+  });
+
   it('refuses an answer that carries no Order payload', async () => {
     await expect(fetchUnitScoutCampaignOrders(fakeClient([{}]), UNIT_CAMPAIGN, 'CAMPAIGN#devon')).rejects.toThrow(
       'answered no payload',

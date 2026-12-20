@@ -217,4 +217,38 @@ describe('naming', () => {
       drainConnection(failed as never, { query: {} as never, field: 'myUnits', limit: 50 }, 'cursor-1'),
     ).rejects.toThrow('offline');
   });
+
+  it('refuses an empty continuation cursor instead of truncating the walk', async () => {
+    const emptyContinuation = {
+      query: async () => ({ data: { myUnits: { items: ['a'], pageInfo: { endCursor: '', hasNextPage: true } } } }),
+    };
+    await expect(
+      drainConnection(emptyContinuation as never, { query: {} as never, field: 'myUnits', limit: 50 }, 'cursor-1'),
+    ).rejects.toThrow('reports a next page with no cursor');
+  });
+
+  it('refuses an empty initial cursor instead of returning an empty list', async () => {
+    const client = {
+      query: async () => ({ data: { myUnits: { items: ['a'], pageInfo: { hasNextPage: false } } } }),
+    };
+    await expect(
+      drainConnection(client as never, { query: {} as never, field: 'myUnits', limit: 50 }, ''),
+    ).rejects.toThrow('reports a next page with no cursor');
+  });
+
+  it('refuses a multi-step cyclic cursor instead of looping', async () => {
+    let cycleCalls = 0;
+    const cycle = {
+      query: async () => {
+        cycleCalls += 1;
+        if (cycleCalls > 5) throw new Error('infinite cycle');
+        const next = cycleCalls % 2 === 1 ? 'cursor-2' : 'cursor-1';
+        return { data: { myUnits: { items: [`p${cycleCalls}`], pageInfo: { endCursor: next, hasNextPage: true } } } };
+      },
+    };
+    await expect(
+      drainConnection(cycle as never, { query: {} as never, field: 'myUnits', limit: 50 }, 'cursor-1'),
+    ).rejects.toThrow('cursor did not advance');
+    expect(cycleCalls).toBe(2);
+  });
 });
