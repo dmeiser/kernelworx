@@ -500,7 +500,7 @@ def test_trace_zip_sanitizes_bearer_headers_and_removes_screencast_frames(tmp_pa
     assert artifacts.redact_and_scan(tmp_path, passwords=[SENTINEL_PASSWORD], codes=[join_code]) == 0
 
 
-def test_scan_zip_rejects_unsanitized_headers_and_screencast_frames(tmp_path: Path) -> None:
+def test_scan_zip_rejects_unmasked_headers_and_screencast_frames(tmp_path: Path) -> None:
     import json
 
     from tests.e2e.utils import show_sell_evidence as artifacts
@@ -508,7 +508,7 @@ def test_scan_zip_rejects_unsanitized_headers_and_screencast_frames(tmp_path: Pa
     bearer_zip = tmp_path / "bearer.zip"
     with zipfile.ZipFile(bearer_zip, "w") as writer:
         writer.writestr("0-trace.network", json.dumps({"headers": [{"name": "authorization", "value": "Bearer abc"}]}))
-    with pytest.raises(AssertionError, match="unsanitized authorization header"):
+    with pytest.raises(AssertionError, match="unmasked authorization header"):
         artifacts.scan_zip(bearer_zip, [])
 
     frame_zip = tmp_path / "frame.zip"

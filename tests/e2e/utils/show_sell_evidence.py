@@ -104,7 +104,7 @@ def _is_binary_member(filename: str) -> bool:
     return Path(filename).suffix.lower() in _BINARY_SUFFIXES
 
 
-def _find_unsanitized_header(blob: bytes) -> str | None:
+def _find_unmasked_header(blob: bytes) -> str | None:
     for pattern, group_index, label in (
         (_JSON_HEADER_NAME_VALUE, 2, "authorization header"),
         (_JSON_HEADER_VALUE_NAME, 2, "authorization header"),
@@ -134,9 +134,9 @@ def scan_zip(path: Path, password_bytes: list[bytes]) -> None:
                 _, refs, removed = _strip_screencast_events(blob)
                 if removed or refs:
                     raise AssertionError(f"a screencast-frame event appears in {path.name}:{info.filename}")
-            finding = _find_unsanitized_header(blob)
+            finding = _find_unmasked_header(blob)
             if finding is not None:
-                raise AssertionError(f"an unsanitized {finding} appears in {path.name}:{info.filename}")
+                raise AssertionError(f"an unmasked {finding} appears in {path.name}:{info.filename}")
 
 
 def bare_account_id(account_id: str) -> str:
