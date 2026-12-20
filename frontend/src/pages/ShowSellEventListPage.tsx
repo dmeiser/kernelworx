@@ -18,7 +18,7 @@ import {
   Typography,
 } from '@mui/material';
 import AddIcon from '@mui/icons-material/Add';
-import { GET_UNIT, GET_UNIT_CAMPAIGN, LIST_SHOW_AND_SELLS } from '../lib/graphql';
+import { GET_UNIT, LIST_SHOW_AND_SELLS } from '../lib/graphql';
 import {
   SHOW_AND_SELL_PAGE_SIZE,
   durationLabel,
@@ -35,6 +35,7 @@ import { ErrorAlert } from '../components/ErrorAlert';
 import { LoadingState } from '../components/LoadingState';
 import { PageHeader } from '../components/PageHeader';
 import { QueryGate } from '../components/QueryGate';
+import { ReportAccessGate } from '../components/ReportAccessGate';
 import { useCompleteConnection } from '../hooks/useCompleteConnection';
 import {
   EventActionDialogs,
@@ -43,16 +44,16 @@ import {
   type PendingEventAction,
 } from '../components/showSell/EventDialogs';
 import type {
-  GqlGetUnitCampaignQuery,
   GqlGetUnitQuery,
   GqlListShowAndSellsQuery,
   GqlShowAndSellAdminFieldsFragment,
   GqlShowAndSellStatus,
+  GqlUnitCampaignAdmin,
 } from '../types/graphql-generated';
 
 type Event = GqlShowAndSellAdminFieldsFragment;
 type Unit = NonNullable<GqlGetUnitQuery['unit']>;
-type UnitCampaign = NonNullable<GqlGetUnitCampaignQuery['unitCampaign']>;
+type UnitCampaign = GqlUnitCampaignAdmin;
 
 const LIST_VARIABLES = (unitCampaignId: string, status: GqlShowAndSellStatus | '') => ({
   unitCampaignId,
@@ -65,15 +66,6 @@ function unitOf(data?: GqlGetUnitQuery): Unit | null {
   return data?.unit ?? null;
 }
 
-function campaignOf(data?: GqlGetUnitCampaignQuery): UnitCampaign | null {
-  return data?.unitCampaign ?? null;
-}
-
-function campaignNameOf(campaign: UnitCampaign | null, unitCampaignId: string): string {
-  if (campaign === null) return unitCampaignId;
-  return campaign.campaignName;
-}
-
 function useRouteIds(): { unitId: string; unitCampaignId: string } {
   const params = useParams();
   return { unitId: params.unitId ?? '', unitCampaignId: params.unitCampaignId ?? '' };
@@ -81,24 +73,28 @@ function useRouteIds(): { unitId: string; unitCampaignId: string } {
 
 export const ShowSellEventListPage: React.FC = () => {
   const { unitId, unitCampaignId } = useRouteIds();
-  const unitQuery = useQuery<GqlGetUnitQuery>(GET_UNIT, { variables: { unitId } });
+  return (
+    <ReportAccessGate unitCampaignId={unitCampaignId} unitId={unitId}>
+      {(campaign) => <EventListUnitGate campaign={campaign} />}
+    </ReportAccessGate>
+  );
+};
+
+const EventListUnitGate: React.FC<{ campaign: UnitCampaign }> = ({ campaign }) => {
+  const unitQuery = useQuery<GqlGetUnitQuery>(GET_UNIT, { variables: { unitId: campaign.unitId } });
   const unit = unitOf(unitQuery.data);
   if (unitQuery.loading && !unitQuery.data) return <LoadingState />;
   if (unit === null) return <ErrorAlert message="This Unit is not yours, or it no longer exists." />;
-  return <EventListBody unit={unit} unitId={unitId} unitCampaignId={unitCampaignId} />;
+  return <EventListBody unit={unit} campaign={campaign} />;
 };
 
-const EventListBody: React.FC<{ unit: Unit; unitId: string; unitCampaignId: string }> = ({
-  unit,
-  unitId,
-  unitCampaignId,
-}) => {
+const EventListBody: React.FC<{ unit: Unit; campaign: UnitCampaign }> = ({ unit, campaign }) => {
   const navigate = useNavigate();
   const [status, setStatus] = useState<GqlShowAndSellStatus | ''>('');
   const [pending, setPending] = useState<PendingEventAction>(null);
   const [cancelled, setCancelled] = useState<CancelSummary | null>(null);
+  const { unitId, unitCampaignId, campaignName } = campaign;
 
-  const campaignQuery = useQuery<GqlGetUnitCampaignQuery>(GET_UNIT_CAMPAIGN, { variables: { unitCampaignId } });
   const eventsQuery = useQuery<GqlListShowAndSellsQuery>(LIST_SHOW_AND_SELLS, {
     variables: LIST_VARIABLES(unitCampaignId, status),
   });
@@ -114,7 +110,7 @@ const EventListBody: React.FC<{ unit: Unit; unitId: string; unitCampaignId: stri
     unitCampaignId,
     timezone: unit.timezone,
     splitDefault: unit.splitDefault,
-    campaignName: campaignNameOf(campaignOf(campaignQuery.data), unitCampaignId),
+    campaignName,
   };
   const eventsPath = `${SHOW_SELL_BASE}/units/${unitId}/campaigns/${unitCampaignId}/show-sell`;
 
