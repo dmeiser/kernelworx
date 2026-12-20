@@ -1,6 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { useApolloClient, useMutation, useQuery } from '@apollo/client/react';
-import { Link, useParams } from 'react-router-dom';
+import { Link, useParams, useSearchParams } from 'react-router-dom';
 import { Alert, Box, Button, Card, CardContent, Chip, MenuItem, Stack, TextField, Typography } from '@mui/material';
 import FileDownloadIcon from '@mui/icons-material/FileDownload';
 import {
@@ -63,9 +63,14 @@ const OPPORTUNITY_VARIABLES = (unitCampaignId: string, includePast: boolean) => 
   page: { limit: SHOW_AND_SELL_PAGE_SIZE },
 });
 
-function chosenOf(picked: string | null, options: readonly Profile[]): string {
+function matchedOption(options: readonly Profile[], requested: string | null): string | null {
+  if (!requested) return null;
+  return options.some((option) => option.profileId === requested) ? requested : null;
+}
+
+function chosenOf(picked: string | null, options: readonly Profile[], requested: string | null): string {
   if (picked !== null) return picked;
-  return options[0]?.profileId ?? '';
+  return matchedOption(options, requested) ?? options[0]?.profileId ?? '';
 }
 
 function scoutCampaignOf(campaigns: readonly ScoutCampaignJoin[], unitCampaignId: string): string | null {
@@ -184,8 +189,9 @@ const ScoutWorkspace: React.FC<{
   shares: { data?: GqlListMySharesQuery };
 }> = ({ options, unitCampaignId, profiles, shares }) => {
   const client = useApolloClient();
+  const [searchParams] = useSearchParams();
   const [picked, setPicked] = useState<string | null>(null);
-  const profileId = chosenOf(picked, options);
+  const profileId = chosenOf(picked, options, searchParams.get('profile'));
 
   const joins = useQuery<GqlListScoutCampaignJoinsQuery>(LIST_SCOUT_CAMPAIGN_JOINS, {
     variables: { profileId },

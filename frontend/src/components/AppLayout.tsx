@@ -32,12 +32,16 @@ import PaymentIcon from '@mui/icons-material/Payment';
 import GroupWorkIcon from '@mui/icons-material/GroupWork';
 import EventAvailableIcon from '@mui/icons-material/EventAvailable';
 import { useAuth } from '../contexts/AuthContext';
-import { SHOW_SELL_BASE } from '../lib/units';
+import { joinableProfiles, scoutReportPath, scoutSignupsPath, SHOW_SELL_BASE } from '../lib/units';
 import { Toast } from './Toast';
 import { Outlet } from 'react-router-dom';
-import { LIST_MY_PROFILES, LIST_MY_SHARED_CAMPAIGNS, LIST_SCOUT_CAMPAIGN_JOINS } from '../lib/graphql';
+import { LIST_MY_PROFILES, LIST_MY_SHARED_CAMPAIGNS, LIST_MY_SHARES, LIST_SCOUT_CAMPAIGN_JOINS } from '../lib/graphql';
 import { brand, displayFont } from '../lib/theme';
-import type { GqlListMyProfilesQuery, GqlListScoutCampaignJoinsQuery } from '../types/graphql-generated';
+import type {
+  GqlListMyProfilesQuery,
+  GqlListMySharesQuery,
+  GqlListScoutCampaignJoinsQuery,
+} from '../types/graphql-generated';
 
 const DRAWER_WIDTH = 240;
 
@@ -108,7 +112,7 @@ const DrawerContent: React.FC<{
   isActive: (path: string) => boolean;
   hasSharedCampaigns: boolean;
   scoutSignupsPath: string | null;
-  scoutReportPath: string;
+  scoutReportPath: string | null;
   isAdmin: boolean;
   displayName: string;
   onLogout: () => void;
@@ -213,17 +217,19 @@ const DrawerContent: React.FC<{
           <ListItemText primary="Show & Sell signups" />
         </ListItemButton>
       )}
-      <ListItemButton
-        onClick={() => onNavigate(scoutReportPath)}
-        selected={isActive(scoutReportPath)}
-        sx={navItemSx}
-        data-testid="nav-scout-report"
-      >
-        <ListItemIcon>
-          <AssessmentIcon />
-        </ListItemIcon>
-        <ListItemText primary="Scout report" />
-      </ListItemButton>
+      {scoutReportPath && (
+        <ListItemButton
+          onClick={() => onNavigate(scoutReportPath)}
+          selected={isActive(scoutReportPath)}
+          sx={navItemSx}
+          data-testid="nav-scout-report"
+        >
+          <ListItemIcon>
+            <AssessmentIcon />
+          </ListItemIcon>
+          <ListItemText primary="Scout report" />
+        </ListItemButton>
+      )}
 
       <Divider sx={sectionDividerSx} />
 
@@ -341,13 +347,15 @@ export const AppLayout: React.FC<{ children?: React.ReactNode }> = ({ children }
 
 interface ScoutNavigation {
   scoutSignupsPath: string | null;
-  scoutReportPath: string;
+  scoutReportPath: string | null;
 }
 
-function firstProfileId(data: GqlListMyProfilesQuery | undefined): string {
-  const profiles = data?.listMyProfiles?.profiles;
-  if (!profiles || profiles.length === 0) return '';
-  return profiles[0].profileId;
+function ownProfilesOf(data: GqlListMyProfilesQuery | undefined) {
+  return data?.listMyProfiles?.profiles ?? [];
+}
+
+function sharedProfilesOf(data: GqlListMySharesQuery | undefined) {
+  return data?.listMyShares ?? [];
 }
 
 function pickJoinedUnitCampaignId(data: GqlListScoutCampaignJoinsQuery | undefined): string | null {
@@ -356,36 +364,55 @@ function pickJoinedUnitCampaignId(data: GqlListScoutCampaignJoinsQuery | undefin
   return selectUnitCampaignId(campaigns);
 }
 
-function selectUnitCampaignId(campaigns: readonly { unitCampaignId?: string | null; isActive: boolean }[]): string | null {
-  const joined = campaigns.filter((campaign) => Boolean(campaign.unitCampaignId));
-  const selected = joined.find((campaign) => campaign.isActive) ?? joined[0];
+function selectUnitCampaignId(
+  campaigns: readonly { unitCampaignId?: string | null; isActive: boolean; campaignYear: number }[],
+): string | null {
+  const active = campaigns.filter((campaign) => Boolean(campaign.unitCampaignId) && campaign.isActive);
+  const selected = [...active].sort((a, b) => b.campaignYear - a.campaignYear)[0];
   return selected ? selected.unitCampaignId! : null;
 }
 
-function buildScoutNavigation(profileId: string, unitCampaignId: string | null): ScoutNavigation {
-  const encodedProfile = profileId ? `/${encodeURIComponent(profileId)}` : '';
-  if (!unitCampaignId) {
-    return { scoutSignupsPath: null, scoutReportPath: `${SHOW_SELL_BASE}/scout/report${encodedProfile}` };
-  }
-  const base = `${SHOW_SELL_BASE}/campaigns/${encodeURIComponent(unitCampaignId)}`;
+function buildScoutNavigation(
+  profileCount: number,
+  singleProfileId: string,
+  unitCampaignId: string | null,
+): ScoutNavigation {
+  if (profileCount === 0) return { scoutSignupsPath: null, scoutReportPath: null };
+  if (profileCount > 1) return { scoutSignupsPath: null, scoutReportPath: scoutReportPath() };
   return {
-    scoutSignupsPath: `${base}/opportunities`,
-    scoutReportPath: `${base}/scout-report${encodedProfile}`,
+    scoutSignupsPath: unitCampaignId ? scoutSignupsPath(unitCampaignId, singleProfileId) : null,
+    scoutReportPath: scoutReportPath(singleProfileId, unitCampaignId),
   };
 }
 
+function isPendingOrFailed(query: { loading: boolean; error?: unknown }): boolean {
+  return query.loading || Boolean(query.error);
+}
+
+function hasIdentityResult(
+  profiles: { loading: boolean; error?: unknown; data?: GqlListMyProfilesQuery },
+  shares: { loading: boolean; error?: unknown; data?: GqlListMySharesQuery },
+): boolean {
+  if (isPendingOrFailed(profiles) || isPendingOrFailed(shares)) return false;
+  return Boolean(profiles.data?.listMyProfiles);
+}
+
 function useScoutNavigation(): ScoutNavigation {
-  const { data: profilesData } = useQuery<GqlListMyProfilesQuery>(LIST_MY_PROFILES, {
+  const profiles = useQuery<GqlListMyProfilesQuery>(LIST_MY_PROFILES, {
     variables: { limit: 100 },
     fetchPolicy: 'cache-first',
   });
-  const profileId = firstProfileId(profilesData);
+  const shares = useQuery<GqlListMySharesQuery>(LIST_MY_SHARES, { fetchPolicy: 'cache-first' });
+  const ready = hasIdentityResult(profiles, shares);
+  const candidates = ready ? joinableProfiles(ownProfilesOf(profiles.data), sharedProfilesOf(shares.data)) : [];
+  const singleProfileId = candidates.length === 1 ? candidates[0].profileId : '';
   const { data: joinsData } = useQuery<GqlListScoutCampaignJoinsQuery>(LIST_SCOUT_CAMPAIGN_JOINS, {
-    variables: { profileId },
-    skip: profileId === '',
+    variables: { profileId: singleProfileId },
+    skip: singleProfileId === '',
     fetchPolicy: 'cache-first',
   });
-  return buildScoutNavigation(profileId, pickJoinedUnitCampaignId(joinsData));
+  if (!ready) return { scoutSignupsPath: null, scoutReportPath: null };
+  return buildScoutNavigation(candidates.length, singleProfileId, pickJoinedUnitCampaignId(joinsData));
 }
 
 const AppLayoutView: React.FC<{
@@ -398,7 +425,7 @@ const AppLayoutView: React.FC<{
   mobileDrawerOpen: boolean;
   hasSharedCampaigns: boolean;
   scoutSignupsPath: string | null;
-  scoutReportPath: string;
+  scoutReportPath: string | null;
   isAdmin: boolean;
   children?: React.ReactNode;
 }> = ({

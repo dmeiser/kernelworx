@@ -5,7 +5,7 @@ import userEvent from '@testing-library/user-event';
 import { MockedProvider } from '@apollo/client/testing/react';
 import { BrowserRouter } from 'react-router-dom';
 import { AppLayout } from '../src/components/AppLayout';
-import { LIST_MY_PROFILES, LIST_MY_SHARED_CAMPAIGNS, LIST_SCOUT_CAMPAIGN_JOINS } from '../src/lib/graphql';
+import { LIST_MY_PROFILES, LIST_MY_SHARED_CAMPAIGNS, LIST_MY_SHARES, LIST_SCOUT_CAMPAIGN_JOINS } from '../src/lib/graphql';
 import type { Account } from '../src/types/auth';
 
 const navigate = vi.fn();
@@ -48,14 +48,43 @@ function renderLayout(extraMocks: unknown[] = []) {
   );
 }
 
+function profile(profileId: string, sellerName: string) {
+  return {
+    __typename: 'SellerProfile',
+    profileId,
+    ownerAccountId: 'ACCOUNT#avery',
+    sellerName,
+    unitType: 'Pack',
+    unitNumber: 3149,
+    createdAt: '2026-01-01T00:00:00Z',
+    updatedAt: '2026-01-01T00:00:00Z',
+    isOwner: true,
+    permissions: null,
+    latestCampaign: null,
+  };
+}
+
+function profilesMock(profiles: unknown[]) {
+  return {
+    request: { query: LIST_MY_PROFILES, variables: { limit: 100 } },
+    result: { data: { listMyProfiles: { __typename: 'ProfileConnection', profiles, nextToken: null } } },
+  };
+}
+
+function sharesMock(shares: unknown[] = []) {
+  return { request: { query: LIST_MY_SHARES, variables: {} }, result: { data: { listMyShares: shares } } };
+}
+
+function joinsMock(profileId: string, campaigns: unknown[]) {
+  return {
+    request: { query: LIST_SCOUT_CAMPAIGN_JOINS, variables: { profileId } },
+    result: { data: { listCampaignsByProfile: { __typename: 'CampaignConnection', campaigns, nextToken: null } } },
+  };
+}
+
 describe('AppLayout Show & Sell navigation', () => {
-  it('offers Units and the join screen to an account with no preview group, and routes both', async () => {
-    renderLayout([
-      {
-        request: { query: LIST_MY_PROFILES, variables: { limit: 100 } },
-        result: { data: { listMyProfiles: { __typename: 'ProfileConnection', profiles: [], nextToken: null } } },
-      },
-    ]);
+  it('offers Units and the join screen to an account with no preview group, and hides Scout links when no profile exists', async () => {
+    renderLayout([profilesMock([]), sharesMock()]);
 
     await userEvent.setup().click(await screen.findByTestId('nav-units'));
     expect(navigate).toHaveBeenCalledWith('/show-sell/units');
@@ -64,64 +93,46 @@ describe('AppLayout Show & Sell navigation', () => {
     expect(navigate).toHaveBeenCalledWith('/show-sell/join');
 
     expect(screen.queryByTestId('nav-scout-signups')).not.toBeInTheDocument();
-    await userEvent.setup().click(await screen.findByTestId('nav-scout-report'));
-    expect(navigate).toHaveBeenCalledWith('/show-sell/scout/report');
+    expect(screen.queryByTestId('nav-scout-report')).not.toBeInTheDocument();
   });
 
-  it('gives returning joined Scouts persistent links to their signups and Scout report', async () => {
+  it('gives a single returning joined Scout links to the latest active campaign', async () => {
     renderLayout([
-      {
-        request: { query: LIST_MY_PROFILES, variables: { limit: 100 } },
-        result: {
-          data: {
-            listMyProfiles: {
-              __typename: 'ProfileConnection',
-              profiles: [
-                {
-                  __typename: 'SellerProfile',
-                  profileId: 'PROFILE#devon',
-                  ownerAccountId: 'ACCOUNT#avery',
-                  sellerName: 'Devon Scout',
-                  unitType: 'Pack',
-                  unitNumber: 3149,
-                  createdAt: '2026-01-01T00:00:00Z',
-                  updatedAt: '2026-01-01T00:00:00Z',
-                  isOwner: true,
-                  permissions: null,
-                  latestCampaign: null,
-                },
-              ],
-              nextToken: null,
-            },
-          },
+      profilesMock([profile('PROFILE#devon', 'Devon Scout')]),
+      sharesMock(),
+      joinsMock('PROFILE#devon', [
+        {
+          __typename: 'Campaign',
+          campaignId: 'CAMPAIGN#old',
+          campaignName: 'Devon 2025',
+          campaignYear: 2025,
+          isActive: true,
+          unitCampaignId: 'UNITCAMP#pack-3149-2025',
         },
-      },
-      {
-        request: { query: LIST_SCOUT_CAMPAIGN_JOINS, variables: { profileId: 'PROFILE#devon' } },
-        result: {
-          data: {
-            listCampaignsByProfile: {
-              __typename: 'CampaignConnection',
-              campaigns: [
-                {
-                  __typename: 'Campaign',
-                  campaignId: 'CAMPAIGN#devon',
-                  campaignName: 'Devon 2026',
-                  campaignYear: 2026,
-                  isActive: true,
-                  unitCampaignId: 'UNITCAMP#pack-3149-fall',
-                },
-              ],
-              nextToken: null,
-            },
-          },
+        {
+          __typename: 'Campaign',
+          campaignId: 'CAMPAIGN#inactive',
+          campaignName: 'Devon 2027',
+          campaignYear: 2027,
+          isActive: false,
+          unitCampaignId: 'UNITCAMP#pack-3149-inactive',
         },
-      },
+        {
+          __typename: 'Campaign',
+          campaignId: 'CAMPAIGN#devon',
+          campaignName: 'Devon 2026',
+          campaignYear: 2026,
+          isActive: true,
+          unitCampaignId: 'UNITCAMP#pack-3149-fall',
+        },
+      ]),
     ]);
 
     const user = userEvent.setup();
     await user.click(await screen.findByTestId('nav-scout-signups'));
-    expect(navigate).toHaveBeenCalledWith('/show-sell/campaigns/UNITCAMP%23pack-3149-fall/opportunities');
+    expect(navigate).toHaveBeenCalledWith(
+      '/show-sell/campaigns/UNITCAMP%23pack-3149-fall/opportunities?profile=PROFILE%23devon',
+    );
 
     await user.click(await screen.findByTestId('nav-scout-report'));
     expect(navigate).toHaveBeenCalledWith(
@@ -129,60 +140,37 @@ describe('AppLayout Show & Sell navigation', () => {
     );
   });
 
-  it('omits signups nav when a Scout profile has not joined a Unit Campaign', async () => {
+  it('omits signups nav when a Scout profile has no active joined Unit Campaign', async () => {
     renderLayout([
-      {
-        request: { query: LIST_MY_PROFILES, variables: { limit: 100 } },
-        result: {
-          data: {
-            listMyProfiles: {
-              __typename: 'ProfileConnection',
-              profiles: [
-                {
-                  __typename: 'SellerProfile',
-                  profileId: 'PROFILE#devon',
-                  ownerAccountId: 'ACCOUNT#avery',
-                  sellerName: 'Devon Scout',
-                  unitType: 'Pack',
-                  unitNumber: 3149,
-                  createdAt: '2026-01-01T00:00:00Z',
-                  updatedAt: '2026-01-01T00:00:00Z',
-                  isOwner: true,
-                  permissions: null,
-                  latestCampaign: null,
-                },
-              ],
-              nextToken: null,
-            },
-          },
+      profilesMock([profile('PROFILE#devon', 'Devon Scout')]),
+      sharesMock(),
+      joinsMock('PROFILE#devon', [
+        {
+          __typename: 'Campaign',
+          campaignId: 'CAMPAIGN#devon',
+          campaignName: 'Devon 2026',
+          campaignYear: 2026,
+          isActive: true,
+          unitCampaignId: null,
         },
-      },
-      {
-        request: { query: LIST_SCOUT_CAMPAIGN_JOINS, variables: { profileId: 'PROFILE#devon' } },
-        result: {
-          data: {
-            listCampaignsByProfile: {
-              __typename: 'CampaignConnection',
-              campaigns: [
-                {
-                  __typename: 'Campaign',
-                  campaignId: 'CAMPAIGN#devon',
-                  campaignName: 'Devon 2026',
-                  campaignYear: 2026,
-                  isActive: true,
-                  unitCampaignId: null,
-                },
-              ],
-              nextToken: null,
-            },
-          },
-        },
-      },
+      ]),
     ]);
 
     const user = userEvent.setup();
     await user.click(await screen.findByTestId('nav-scout-report'));
     expect(navigate).toHaveBeenCalledWith('/show-sell/scout/report/PROFILE%23devon');
+    expect(screen.queryByTestId('nav-scout-signups')).not.toBeInTheDocument();
+  });
+
+  it('falls back to the generic Scout report picker route when multiple joinable profiles exist', async () => {
+    renderLayout([
+      profilesMock([profile('PROFILE#devon', 'Devon Scout'), profile('PROFILE#emery', 'Emery Scout')]),
+      sharesMock(),
+    ]);
+
+    const user = userEvent.setup();
+    await user.click(await screen.findByTestId('nav-scout-report'));
+    expect(navigate).toHaveBeenCalledWith('/show-sell/scout/report');
     expect(screen.queryByTestId('nav-scout-signups')).not.toBeInTheDocument();
   });
 });

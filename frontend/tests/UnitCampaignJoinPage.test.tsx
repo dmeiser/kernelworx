@@ -131,7 +131,7 @@ describe('UnitCampaignJoinPage', () => {
     );
     expect(screen.getByTestId('join-success-signups')).toHaveAttribute(
       'href',
-      '/show-sell/campaigns/UNITCAMP%23pack-3149-fall/opportunities',
+      '/show-sell/campaigns/UNITCAMP%23pack-3149-fall/opportunities?profile=PROFILE%23devon',
     );
     expect(screen.getByTestId('join-success-report')).toHaveAttribute(
       'href',
@@ -295,6 +295,8 @@ describe('UnitCampaignJoinPage', () => {
     await user.click(await screen.findByTestId('submit-join'));
 
     expect(await screen.findByTestId('join-success')).toHaveTextContent('Your membership in Fall Popcorn is REMOVED.');
+    expect(screen.queryByTestId('join-success-signups')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('join-success-report')).not.toBeInTheDocument();
   });
 
   it('says so when the account has no Scout profile to enrol', async () => {

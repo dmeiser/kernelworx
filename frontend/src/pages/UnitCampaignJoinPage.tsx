@@ -7,9 +7,10 @@ import { GET_UNIT_CAMPAIGN_JOIN_INFO, JOIN_UNIT_CAMPAIGN, LIST_MY_PROFILES, LIST
 import { JoinProfilePicker } from '../components/JoinProfilePicker';
 import { ErrorAlert, ErrorNote } from '../components/ErrorAlert';
 import { PageHeader } from '../components/PageHeader';
-import { createWriteIntent, joinableProfiles, refreshQuery, SHOW_SELL_BASE } from '../lib/units';
+import { createWriteIntent, joinableProfiles, refreshQuery, scoutReportPath, scoutSignupsPath } from '../lib/units';
 import type {
   GqlGetUnitCampaignJoinInfoQuery,
+  GqlJoinUnitCampaignMutation,
   GqlListMyProfilesQuery,
   GqlListMySharesQuery,
 } from '../types/graphql-generated';
@@ -155,7 +156,9 @@ const JoinProfileCard: React.FC<{
   const [profileId, setProfileId] = useState('');
   const [error, setError] = useState<string | null>(null);
   const intent = useRef(createWriteIntent());
-  const [joinCampaign, { loading }] = useMutation(JOIN_UNIT_CAMPAIGN);
+  const [joinCampaign, { loading }] = useMutation<GqlJoinUnitCampaignMutation>(JOIN_UNIT_CAMPAIGN, {
+    refetchQueries: ['ListScoutCampaignJoins'],
+  });
 
   if (!preview || joined) return null;
 
@@ -220,23 +223,25 @@ const JoinedNoticeAlert: React.FC<{ notice: JoinedNotice | null }> = ({ notice }
 };
 
 const JoinedNoticeLinks: React.FC<{ notice: JoinedNotice }> = ({ notice }) => {
-  if (!notice.unitCampaignId) return null;
-  const base = `${SHOW_SELL_BASE}/campaigns/${encodeURIComponent(notice.unitCampaignId)}`;
-  const reportPath = notice.profileId
-    ? `${base}/scout-report/${encodeURIComponent(notice.profileId)}`
-    : `${base}/scout-report`;
+  if (!notice.unitCampaignId || notice.status !== 'ACTIVE') return null;
   return (
     <Stack direction={{ xs: 'column', sm: 'row' }} spacing={1}>
       <Button
         component={Link}
-        to={`${base}/opportunities`}
+        to={scoutSignupsPath(notice.unitCampaignId, notice.profileId || undefined)}
         variant="contained"
         size="small"
         data-testid="join-success-signups"
       >
         View Show &amp; Sell signups
       </Button>
-      <Button component={Link} to={reportPath} variant="outlined" size="small" data-testid="join-success-report">
+      <Button
+        component={Link}
+        to={scoutReportPath(notice.profileId || undefined, notice.unitCampaignId)}
+        variant="outlined"
+        size="small"
+        data-testid="join-success-report"
+      >
         My Scout report
       </Button>
     </Stack>
@@ -252,22 +257,16 @@ function campaignIdForProfile(profiles: ScoutProfile[], profileId: string): stri
   return profiles.find((profile) => profile.profileId === profileId)?.latestCampaign?.campaignId;
 }
 
-interface RawMembership {
-  status?: string;
-  unitCampaignId?: string;
-  profileId?: string;
-}
-
-function unwrapMembership(result: unknown): RawMembership | undefined {
-  return (result as { data?: { joinUnitCampaign?: RawMembership } } | undefined)?.data?.joinUnitCampaign;
-}
-
-function readMembership(result: unknown): { status: string; unitCampaignId: string; profileId: string } {
-  const membership = unwrapMembership(result);
+function readMembership(result: { data?: GqlJoinUnitCampaignMutation | null }): {
+  status: string;
+  unitCampaignId: string;
+  profileId: string;
+} {
+  const membership = result.data?.joinUnitCampaign;
   if (!membership) return { status: 'ACTIVE', unitCampaignId: '', profileId: '' };
   return {
     status: membership.status ?? 'ACTIVE',
-    unitCampaignId: membership.unitCampaignId ?? '',
-    profileId: membership.profileId ?? '',
+    unitCampaignId: membership.unitCampaignId,
+    profileId: membership.profileId,
   };
 }

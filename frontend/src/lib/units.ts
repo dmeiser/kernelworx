@@ -78,6 +78,17 @@ function namesTakenMethod(error: unknown): boolean {
 
 export const SHOW_SELL_BASE = '/show-sell';
 
+export function scoutSignupsPath(unitCampaignId: string, profileId?: string): string {
+  const base = `${SHOW_SELL_BASE}/campaigns/${encodeURIComponent(unitCampaignId)}/opportunities`;
+  return profileId ? `${base}?profile=${encodeURIComponent(profileId)}` : base;
+}
+
+export function scoutReportPath(profileId?: string, unitCampaignId?: string | null): string {
+  const encodedProfile = profileId ? `/${encodeURIComponent(profileId)}` : '';
+  if (!unitCampaignId) return `${SHOW_SELL_BASE}/scout/report${encodedProfile}`;
+  return `${SHOW_SELL_BASE}/campaigns/${encodeURIComponent(unitCampaignId)}/scout-report${encodedProfile}`;
+}
+
 export function bareAccountId(accountId: string): string {
   return accountId.replace(/^ACCOUNT#/, '');
 }
