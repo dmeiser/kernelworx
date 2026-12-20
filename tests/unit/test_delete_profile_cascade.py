@@ -302,7 +302,7 @@ class TestDeleteProfileCascade:
     def test_a_fulfillment_landing_mid_cascade_leaves_the_order_and_profile_for_the_retry(
         self, profiles_table: Any, campaigns_table: Any, orders_table: Any, order_fulfillments_table: Any
     ) -> None:
-        from src.handlers.campaign_operations import delete_fulfillments_for_orders
+        from src.handlers.campaign_operations import _query_order_fulfillment_keys_bounded
 
         owner_id = "owner-race"
         profile_id = "PROFILE#race"
@@ -312,11 +312,11 @@ class TestDeleteProfileCascade:
         _create_campaign(campaigns_table, profile_id, campaign_id)
         _create_order(orders_table, profile_id, campaign_id, "ORDER#1")
 
-        real_sweep = delete_fulfillments_for_orders
+        real_query = _query_order_fulfillment_keys_bounded
         injections = {"count": 0}
 
-        def sweep_then_fulfill(order_ids: List[str], *, logger: Any = None) -> int:
-            deleted = real_sweep(order_ids, logger=logger)
+        def query_then_fulfill(order_id: str) -> List[Dict[str, str]]:
+            keys = real_query(order_id)
             if injections["count"] == 0:
                 injections["count"] = 1
                 order_fulfillments_table.put_item(
@@ -336,10 +336,13 @@ class TestDeleteProfileCascade:
                     UpdateExpression="SET fulfillmentVersion = :v",
                     ExpressionAttributeValues={":v": 1},
                 )
-            return deleted
+            return keys
 
         event = {"arguments": {"profileId": profile_id}, "identity": {"sub": owner_id}}
-        with patch("src.handlers.campaign_operations.delete_fulfillments_for_orders", side_effect=sweep_then_fulfill):
+        with patch(
+            "src.handlers.campaign_operations._query_order_fulfillment_keys_bounded",
+            side_effect=query_then_fulfill,
+        ):
             first = lambda_handler(event, None)
 
         assert isinstance(first, dict) and first.get("__isError") is True, f"expected a CONFLICT payload: {first!r}"

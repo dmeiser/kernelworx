@@ -130,43 +130,52 @@ describe('delete_order_fn request: the fulfillment children ride the delete', ()
         assert.deepStrictEqual(result.key, { campaignId: 'CAMPAIGN#c1', orderId: 'ORDER#c1#o1' });
     });
 
-    it('takes the exact window in one transaction: 98 children plus the Order is 99 actions', () => {
-        const result = request(ctxFor({ order: ORDER, fulfillmentKeys: childKeys(98), fulfillmentSweepIncomplete: false }));
+    it('takes the exact window in one transaction: 99 children plus the Order is 100 actions', () => {
+        const result = request(ctxFor({ order: ORDER, fulfillmentKeys: childKeys(99), fulfillmentSweepIncomplete: false }));
 
         assert.strictEqual(result.operation, 'TransactWriteItems');
-        assert.strictEqual(result.transactItems.length, 99, 'TransactWriteItems caps at 100 item operations');
+        assert.strictEqual(result.transactItems.length, 100, 'TransactWriteItems caps at 100 item operations');
         assert.strictEqual(result.transactItems.filter(function (i) { return i.table === ORDERS_TABLE; }).length, 1);
-        assert.strictEqual(result.transactItems[98].operation, 'DeleteItem');
+        assert.strictEqual(result.transactItems[99].operation, 'DeleteItem');
     });
 
-    it('sweeps a window and keeps the Order when the history continues past the window', () => {
-        const ctx = ctxFor({ order: ORDER, fulfillmentKeys: childKeys(98), fulfillmentSweepIncomplete: true });
+    it('refuses before any write with CONFLICT / OPERATION_TOO_LARGE when history continues past the window', () => {
+        const ctx = ctxFor({ order: ORDER, fulfillmentKeys: childKeys(99), fulfillmentSweepIncomplete: true });
 
-        const result = request(ctx);
-
-        assert.strictEqual(result.operation, 'TransactWriteItems');
-        assert.strictEqual(result.transactItems.length, 99, 'the window plus the version pin, and no Order delete');
-        assert.strictEqual(result.transactItems[0].table, ORDERS_TABLE);
-        assert.strictEqual(result.transactItems[0].operation, 'ConditionCheck');
-        assert.strictEqual(result.transactItems[0].condition.expressionValues[':expectedFulfillmentVersion'], 2);
-        assert.strictEqual(
-            result.transactItems.filter(function (i) { return i.table === ORDERS_TABLE; }).length,
-            1,
-            'a batch pass must not remove the Order it has not finished sweeping'
-        );
-        assert.strictEqual(ctx.stash.totalsDelta, undefined, 'the Order is still present, so the campaign counters do not move');
-        assert.strictEqual(ctx.stash.sweepBatchOnly, true);
-        assert.strictEqual(ctx.stash.sweptRecords, 98);
-    });
-
-    it('reports a swept-but-unfinished delete as a retryable RESOURCE_BUSY, not as success', () => {
         assert.throws(
-            () => response({ stash: { sweepBatchOnly: true, sweptRecords: 98 } }),
-            /RESOURCE_BUSY: This order has more fulfillment history than one delete can remove; 98 record\(s\) were just removed and the order is still present\. Delete the order again to remove the rest/
+            () => request(ctx),
+            (err) => {
+                assert.match(err.message, /CONFLICT: This order has more than 99 fulfillment records/);
+                assert.deepStrictEqual(err.errorInfo, {
+                    subcode: 'OPERATION_TOO_LARGE',
+                    maxChildren: 99,
+                    maxActions: 100
+                });
+                return true;
+            }
         );
+        assert.strictEqual(ctx.stash.totalsDelta, undefined, 'no write happens, so the campaign counters do not move');
+    });
+
+    it('refuses before any write if more than 99 children are supplied even without the incomplete flag', () => {
+        const ctx = ctxFor({ order: ORDER, fulfillmentKeys: childKeys(100), fulfillmentSweepIncomplete: false });
+
+        assert.throws(
+            () => request(ctx),
+            (err) => {
+                assert.match(err.message, /CONFLICT: This order has more than 99 fulfillment records/);
+                assert.deepStrictEqual(err.errorInfo, {
+                    subcode: 'OPERATION_TOO_LARGE',
+                    maxChildren: 99,
+                    maxActions: 100
+                });
+                return true;
+            }
+        );
+        assert.strictEqual(ctx.stash.totalsDelta, undefined);
     });
 
     it('answers true once the Order is gone', () => {
-        assert.strictEqual(response({ stash: { sweepBatchOnly: false } }), true);
+        assert.strictEqual(response({ stash: {} }), true);
     });
 });

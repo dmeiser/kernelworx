@@ -1,7 +1,7 @@
 import { util, runtime } from '@aws-appsync/utils';
 import { normalizeIdOrPrefix } from './lib/ids.js';
 
-const CHILD_WINDOW = 98;
+const CHILD_WINDOW = 99;
 
 export function request(ctx) {
     const order = ctx.stash.order;

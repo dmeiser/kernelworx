@@ -18,7 +18,7 @@ EXPORTS_BUCKET = "kernelworx-exports-ue1-dev"
 
 DOMAIN_TABLES = {PROFILES_TABLE, SHARES_TABLE, INVITES_TABLE, CAMPAIGNS_TABLE, ORDERS_TABLE, ORDER_FULFILLMENTS_TABLE}
 
-BATCH_WRITE_TABLES = {SHARES_TABLE, INVITES_TABLE, CAMPAIGNS_TABLE, ORDER_FULFILLMENTS_TABLE}
+BATCH_WRITE_TABLES = {SHARES_TABLE, INVITES_TABLE, CAMPAIGNS_TABLE}
 
 DELETE_ITEM_TABLES = {PROFILES_TABLE, SHARES_TABLE, ORDERS_TABLE}
 
@@ -116,7 +116,9 @@ def assert_within_profile_sharing_role_scope(recorder: ApiCallRecorder) -> None:
         f"DeleteItem outside the item-level tables of the #352 role: {delete_item_tables}"
     )
     transact_tables = {table for op, table in recorder.dynamodb_calls if op == "TransactWriteItems"}
-    assert transact_tables <= {PROFILES_TABLE}, f"TransactWriteItems outside profiles table: {transact_tables}"
+    assert transact_tables <= {PROFILES_TABLE, ORDERS_TABLE, ORDER_FULFILLMENTS_TABLE}, (
+        f"TransactWriteItems outside profiles/orders/order-fulfillments tables: {transact_tables}"
+    )
     for op, subject in recorder.s3_calls:
         assert op in ALLOWED_S3_OPERATIONS, f"unexpected S3 operation: {op}"
         assert subject.startswith(ALLOWED_S3_PREFIX), f"S3 access outside reports/ prefix: {subject!r}"
@@ -281,5 +283,9 @@ class TestDeleteProfileCascadeScope:
 
         calls = api_calls.dynamodb_calls
         sweep = next(i for i, (op, table) in enumerate(calls) if table == ORDER_FULFILLMENTS_TABLE and op == "Query")
-        order_delete = next(i for i, (op, table) in enumerate(calls) if table == ORDERS_TABLE and op == "DeleteItem")
-        assert sweep < order_delete, "the cascade deleted the Order before its fulfillment history"
+        tx_delete = next(i for i, (op, table) in enumerate(calls) if table == ORDERS_TABLE and op == "TransactWriteItems")
+        assert sweep < tx_delete, "the cascade deleted the Order before reading its fulfillment history"
+        assert (
+            "TransactWriteItems",
+            ORDER_FULFILLMENTS_TABLE,
+        ) in calls, "the cascade must delete fulfillment history in the same transaction as the Order"

@@ -21,8 +21,8 @@ describe('get_order_fulfillments_for_delete_fn request', () => {
         });
     });
 
-    it('carries one transaction window, leaving room for the pin and the Order row', () => {
-        assert.strictEqual(request(ctxFor(ORDER)).limit, 98);
+    it('carries one transaction window, leaving room for the Order row', () => {
+        assert.strictEqual(request(ctxFor(ORDER)).limit, 99);
     });
 
     it('issues no datastore call at all when the Order is already gone', () => {
