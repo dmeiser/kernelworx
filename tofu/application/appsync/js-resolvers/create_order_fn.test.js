@@ -474,6 +474,59 @@ describe('create_order_fn request: CONSUME_SCOUT_CUSTODY (ORD-API-02)', () => {
         assert.throws(() => request(ctx), /CONFLICT: The campaign changed scope while this order was being placed; try again/);
     });
 
+    it('answers a retry from the completed marker even after the product is removed from the catalog (WORK-608)', () => {
+        const stored = { orderId: 'ORDER#c1#old', fulfillmentVersion: 0, lineItems: [{ productId: 'PROD#1', quantity: 5, pricePerUnit: 1.99, subtotal: 9.95 }] };
+        const ctx = saleCtx({ custodyRows: [] });
+        ctx.stash.catalog = { products: [{ productId: 'PROD#2', productName: 'Caramel', price: 0.1 }] };
+        ctx.stash.idempotencyMarker = {
+            pk: 'IDEM#' + ACCOUNT + '#createOrder#CAMPAIGN%23c1',
+            sk: 'IDEM#sale-1',
+            status: 'COMPLETED',
+            fingerprint: fingerprintOf(ctx),
+            resultPayload: JSON.stringify(stored)
+        };
+        const answered = request(ctx);
+        assert.deepStrictEqual(answered, stored);
+        assert.strictEqual(ctx.stash.totalsDelta, undefined);
+        assert.strictEqual(ctx.stash.orderItem, undefined);
+    });
+
+    it('answers a retry from the completed marker even when the catalog is absent or the product price is invalid (WORK-608)', () => {
+        const stored = { orderId: 'ORDER#c1#old', fulfillmentVersion: 0, lineItems: [{ productId: 'PROD#1', quantity: 5, pricePerUnit: 1.99, subtotal: 9.95 }] };
+        for (const catalog of [null, { products: [{ productId: 'PROD#1', productName: 'Popcorn', price: -1 }] }]) {
+            const ctx = saleCtx({ custodyRows: [] });
+            ctx.stash.catalog = catalog;
+            ctx.stash.idempotencyMarker = {
+                pk: 'IDEM#' + ACCOUNT + '#createOrder#CAMPAIGN%23c1',
+                sk: 'IDEM#sale-1',
+                status: 'COMPLETED',
+                fingerprint: fingerprintOf(ctx),
+                resultPayload: JSON.stringify(stored)
+            };
+            const answered = request(ctx);
+            assert.deepStrictEqual(answered, stored);
+        }
+    });
+
+    it('answers a retry from the completed marker after the product is repriced, and still rejects a changed payload (WORK-608)', () => {
+        const stored = { orderId: 'ORDER#c1#old', fulfillmentVersion: 0, lineItems: [{ productId: 'PROD#1', quantity: 5, pricePerUnit: 1.99, subtotal: 9.95 }] };
+        const ctx = saleCtx({ custodyRows: [] });
+        ctx.stash.catalog = { products: [{ productId: 'PROD#1', productName: 'Popcorn', price: 9.99 }] };
+        ctx.stash.idempotencyMarker = {
+            pk: 'IDEM#' + ACCOUNT + '#createOrder#CAMPAIGN%23c1',
+            sk: 'IDEM#sale-1',
+            status: 'COMPLETED',
+            fingerprint: fingerprintOf(ctx),
+            resultPayload: JSON.stringify(stored)
+        };
+        assert.deepStrictEqual(request(ctx), stored);
+
+        const changed = saleCtx({ input: { lineItems: [{ productId: 'PROD#1', quantity: 6 }] }, custodyRows: [] });
+        changed.stash.catalog = { products: [{ productId: 'PROD#2', productName: 'Caramel', price: 0.1 }] };
+        changed.stash.idempotencyMarker = ctx.stash.idempotencyMarker;
+        assert.throws(() => request(changed), /INVALID_INPUT: That idempotencyKey was already used for a different order/);
+    });
+
     it('answers a retry from the completed marker and writes nothing (ORD-API-02-03)', () => {
         const stored = { orderId: 'ORDER#c1#old', fulfillmentVersion: 0, lineItems: [] };
         const ctx = saleCtx({ custodyRows: [{ productId: 'PROD#1', withScoutQty: 9, version: 1 }] });
