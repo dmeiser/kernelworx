@@ -294,17 +294,25 @@ def _event_detail(event_row: Mapping[str, Any]) -> Dict[str, Any]:
     from three different moments.
     """
     payload: Dict[str, Any] = dict(show_and_sell_models.event_admin_payload(event_row))
-    payload["allocations"] = [
-        show_and_sell_models.allocation_payload(row) for row in show_and_sell_models.event_allocations(event_row)
-    ]
-    payload["slots"] = [
+    payload["allocations"] = _event_allocations_payload(event_row)
+    payload["slots"] = _event_slots_payload(str(event_row[show_and_sell_models.SHOW_AND_SELL_ID_ATTRIBUTE]))
+    return payload
+
+
+def _event_allocations_payload(event_row: Mapping[str, Any]) -> List[Dict[str, Any]]:
+    """The event's stock allocations, projected for the API."""
+    return [show_and_sell_models.allocation_payload(row) for row in show_and_sell_models.event_allocations(event_row)]
+
+
+def _event_slots_payload(event_id: str) -> List[Dict[str, Any]]:
+    """The event's working slots, projected for the API soonest first."""
+    return [
         show_and_sell_models.slot_admin_payload(row)
         for row in sorted(
-            show_and_sell_models.event_slot_rows(str(event_row[show_and_sell_models.SHOW_AND_SELL_ID_ATTRIBUTE])),
+            show_and_sell_models.event_slot_rows(event_id),
             key=lambda row: (str(row.get(show_and_sell_models.START_AT_ATTRIBUTE) or ""), str(row.get("slotId") or "")),
         )
     ]
-    return payload
 
 
 def _event_list_filters(event: Dict[str, Any]) -> Dict[str, Any]:
@@ -4506,7 +4514,7 @@ def _finalization_answer(
     campaign_id = str(event_row[show_and_sell_models.UNIT_CAMPAIGN_ID_ATTRIBUTE])
     sections = inventory_models.campaign_product_sections(campaign_id, product_ids)
     return {
-        "event": show_and_sell_models.event_admin_payload(event_row),
+        "event": _event_detail(event_row),
         "finalization": fm.finalization_detail_payload(row),
         "scoutAllocations": [
             fm.finalization_credit_payload(credit, int(row[fm.VERSION_NUMBER_ATTRIBUTE])) for credit in credits
@@ -4541,6 +4549,31 @@ def _answer_with_version_number(answer: Dict[str, Any]) -> Dict[str, Any]:
         row if not isinstance(row, dict) or "versionNumber" in row else {**row, "versionNumber": number} for row in rows
     ]
     return enriched
+
+
+def _enrich_replayed_answer(answer: Dict[str, Any]) -> Dict[str, Any]:
+    """Fill fields a stored marker payload predates without rewriting the rest of the answer.
+
+    ``versionNumber`` comes from the stored finalization itself; a stored ``event``
+    written before finalize/reopen used ``_event_detail`` lacks the non-null
+    ``allocations`` and ``slots`` fields, so a retry of a committed pre-fix write
+    would fail schema validation after its write already succeeded. Those two
+    child reads come from the event's own rows; every other stored byte is kept.
+    """
+    enriched = _answer_with_version_number(answer)
+    event = enriched.get("event")
+    if not isinstance(event, dict) or ("allocations" in event and "slots" in event):
+        return enriched
+    event_id = event.get(show_and_sell_models.SHOW_AND_SELL_ID_ATTRIBUTE)
+    if not isinstance(event_id, str) or not event_id:
+        return enriched
+    event_row = show_and_sell_models.load_show_and_sell_or_not_found(event_id)
+    patched = dict(event)
+    if "allocations" not in patched:
+        patched["allocations"] = _event_allocations_payload(event_row)
+    if "slots" not in patched:
+        patched["slots"] = _event_slots_payload(event_id)
+    return {**enriched, "event": patched}
 
 
 def _load_finalization_answer(stored_id: str) -> Dict[str, Any]:
@@ -4945,7 +4978,7 @@ def _finalize_show_and_sell(event: Dict[str, Any], caller_id: str) -> Dict[str, 
     result_id = f"{event_id}:{show_and_sell_finalization_models.new_finalization_id()}"
     replayed = _replay(runner, keys, fingerprint, FINALIZE_SHOW_AND_SELL_FIELD, _load_finalization_answer)
     if replayed is not None:
-        return _answer_with_version_number(replayed)
+        return _enrich_replayed_answer(replayed)
 
     _require_read_version(event_row, expected_version)
     state = show_and_sell_models.derive_event_status(event_row)
@@ -5064,7 +5097,7 @@ def _finalize_show_and_sell(event: Dict[str, Any], caller_id: str) -> Dict[str, 
         # An identical request won the marker race between this handler's replay
         # check and the transaction. The runner already holds that request's
         # answer; this plan never committed and its generated id names no row.
-        return _answer_with_version_number(dict(committed_result))
+        return _enrich_replayed_answer(dict(committed_result))
     answer = build_result()
     log.info(
         "Show & Sell finalized",
@@ -5140,7 +5173,7 @@ def _reopen_answer(
         row = dict(committed["finalization"])
         credits = list(committed["credits"])
     return {
-        "event": show_and_sell_models.event_admin_payload(event_row),
+        "event": _event_detail(event_row),
         "finalization": fm.finalization_detail_payload(row),
         "scoutAllocations": [
             fm.finalization_credit_payload(credit, int(row[fm.VERSION_NUMBER_ATTRIBUTE])) for credit in credits
@@ -5196,7 +5229,7 @@ def _reopen_show_and_sell(event: Dict[str, Any], caller_id: str) -> Dict[str, An
     result_id = f"{event_id}:{approved_id}"
     replayed = _replay(runner, keys, fingerprint, REOPEN_SHOW_AND_SELL_FIELD, _load_reopen_answer)
     if replayed is not None:
-        return _answer_with_version_number(replayed)
+        return _enrich_replayed_answer(replayed)
 
     _require_read_version(event_row, expected_version)
     state = show_and_sell_models.derive_event_status(event_row)
@@ -5276,7 +5309,7 @@ def _reopen_show_and_sell(event: Dict[str, Any], caller_id: str) -> Dict[str, An
         result_payload=build_result,
     )
     if not isinstance(committed_result, str):
-        return _answer_with_version_number(dict(committed_result))
+        return _enrich_replayed_answer(dict(committed_result))
     answer = build_result()
     get_logger(__name__).info(
         "Show & Sell reopened",
