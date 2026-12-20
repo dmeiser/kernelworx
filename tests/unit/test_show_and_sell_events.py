@@ -2,7 +2,7 @@
 
 Resolver-level tests for `EVT-M-01`, `EVT-M-02`, `EVT-M-03`, `EVT-Q-01`-`03`,
 `AUTH-U`, `AUTH-P`, `VER-01`, `IDEM` and `PAGE-01`. Every case goes through
-``handle_unit_operation`` against moto, so it exercises the real Unit Admin check, the
+``dispatch_unit_event`` against moto, so it exercises the real Unit Admin check, the
 real Profile share check, the real idempotency marker, the real conditional
 transaction, and the real payload the browser receives — the layer where "the
 allocation was released and the signup cancelled in the same commit" is either true
@@ -27,15 +27,16 @@ from typing import Any, Dict, List, Optional
 
 import pytest
 
-from src.handlers.unit_operations import (
+from src.handlers.participant_data import (
+    SHOW_AND_SELL_OPPORTUNITY_FIELD,
+    UNIT_CAMPAIGN_OPPORTUNITIES_FIELD,
+)
+from src.handlers.show_and_sell_operations import (
     CANCEL_SHOW_AND_SELL_FIELD,
     CREATE_SHOW_AND_SELL_FIELD,
     SHOW_AND_SELL_FIELD,
-    SHOW_AND_SELL_OPPORTUNITY_FIELD,
     SHOW_AND_SELLS_FIELD,
-    UNIT_CAMPAIGN_OPPORTUNITIES_FIELD,
     UPDATE_SHOW_AND_SELL_FIELD,
-    handle_unit_operation,
 )
 from src.utils import inventory_models as inv
 from src.utils import show_and_sell_models as ssm
@@ -48,6 +49,7 @@ from tests.unit.show_sell_fixtures import (
     PROFILES,
     account_id,
     assert_is_error,
+    dispatch_unit_event,
     seed_show_sell_fixtures,
     unit_campaign_item,
     unit_campaign_membership_item,
@@ -94,7 +96,7 @@ def _call(
     mutation: Optional[Dict[str, Any]] = None,
     arguments: Optional[Dict[str, Any]] = None,
 ) -> Any:
-    return handle_unit_operation(unit_operation_event(field, caller, input=mutation, arguments=arguments), None)
+    return dispatch_unit_event(unit_operation_event(field, caller, input=mutation, arguments=arguments), None)
 
 
 def _ok(payload: Any) -> Dict[str, Any]:

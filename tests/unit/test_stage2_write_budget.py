@@ -27,7 +27,9 @@ from typing import Any, Dict, List
 import botocore.client
 import pytest
 
-from src.handlers.unit_operations import RETURN_STOCK_FIELD, handle_unit_operation
+from src.handlers.inventory_operations import (
+    RETURN_STOCK_FIELD,
+)
 from src.utils import inventory_models as inv
 from src.utils import order_fulfillment_models as ful
 from src.utils.dynamodb import tables
@@ -46,6 +48,7 @@ from tests.unit.show_sell_fixtures import (
     PROFILES,
     account_id,
     assert_is_error,
+    dispatch_unit_event,
     order_line_item,
     seed_show_sell_fixtures,
     sold_order_item,
@@ -443,7 +446,7 @@ def test_a_return_action_is_three_actions_and_no_more(world: Dict[str, Any], inv
 
 
 def _return(items: List[Dict[str, Any]], key: str) -> Any:
-    return handle_unit_operation(
+    return dispatch_unit_event(
         unit_operation_event(
             RETURN_STOCK_FIELD,
             ACTOR,

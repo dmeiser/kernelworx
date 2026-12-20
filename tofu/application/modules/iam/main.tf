@@ -879,12 +879,9 @@ resource "aws_iam_role_policy_attachment" "lambda_unit_tenant_basic" {
 }
 
 data "aws_iam_policy_document" "lambda_unit_tenant_dynamodb" {
-  # The two aggregate tables carry every Stage 1 write except the one legacy
-  # join link scoped below: Unit rows, admin grants, invites, Unit Campaigns,
-  # rosters, membership guards, and the idempotency markers all live on them,
-  # and every Stage 1 mutation commits its plan through TransactWriteItems
-  # (hence ConditionCheckItem; the marker/fingerprint guards ride those
-  # transactions).
+  # Units aggregate: Unit metadata, admin grants, invites, payment methods, and
+  # idempotency markers live on the units table and commit through conditional
+  # TransactWriteItems.
   statement {
     effect = "Allow"
     actions = [
@@ -900,88 +897,11 @@ data "aws_iam_policy_document" "lambda_unit_tenant_dynamodb" {
     resources = [
       var.dynamodb_table_arns["units"],
       "${var.dynamodb_table_arns["units"]}/index/*",
-      var.dynamodb_table_arns["unit_campaigns"],
-      "${var.dynamodb_table_arns["unit_campaigns"]}/index/*",
     ]
-  }
-
-  # Stage 2 inventory: the §5.7 balance and §5.8 movement rows for one Unit
-  # Campaign's products. Every Stage 2 stock mutation commits balance + movement +
-  # marker in one TransactWriteItems, and the balance write is conditional
-  # (attribute_not_exists for the first receipt of a product, version + §4.1 floor
-  # guards afterwards), so ConditionCheckItem rides with the item actions and
-  # TransactWriteItems rides with them because the item actions are not permission
-  # to invoke the transaction API. BatchGetItem is here for the §3.1 event reads and
-  # the cancellation plan: an event's allocations are read authoritatively by key from
-  # its own productIds (§6.3 note), not through an index, so an event with any product
-  # on it reads the inventory table by key before it can answer or cancel.
-  statement {
-    effect = "Allow"
-    actions = [
-      "dynamodb:GetItem",
-      "dynamodb:BatchGetItem",
-      "dynamodb:Query",
-      "dynamodb:PutItem",
-      "dynamodb:UpdateItem",
-      "dynamodb:ConditionCheckItem",
-      "dynamodb:TransactWriteItems",
-    ]
-    resources = [
-      var.dynamodb_table_arns["inventory"],
-      "${var.dynamodb_table_arns["inventory"]}/index/*",
-    ]
-  }
-
-  # Wave 3 §2.4 individual-Order fulfillment: the append-only OrderFulfillment
-  # rows of data model §6.5. The fulfillment and reversal mutations commit
-  # marker + Order + fulfillment row (+ balance/movement rows on the inventory
-  # table) in one TransactWriteItems, and the row write is conditional
-  # (attribute_not_exists on pk/sk — that condition IS the "at most one reversal
-  # per fulfillment" rule, because the reversal's sort key is derived from the
-  # id it reverses). Read side: the per-Order audit is a partition Query, and the
-  # campaignId GSI answers Campaign-wide history. No DeleteItem — the history is
-  # append-only and a cleanup sweep that deletes audit rows is a data-loss
-  # incident, not maintenance.
-  statement {
-    effect = "Allow"
-    actions = [
-      "dynamodb:GetItem",
-      "dynamodb:Query",
-      "dynamodb:PutItem",
-      "dynamodb:UpdateItem",
-      "dynamodb:ConditionCheckItem",
-      "dynamodb:TransactWriteItems",
-    ]
-    resources = [
-      var.dynamodb_table_arns["order_fulfillments"],
-      "${var.dynamodb_table_arns["order_fulfillments"]}/index/*",
-    ]
-  }
-
-  # Wave 3 §2.4: the Order row a fulfillment moves. UpdateItem only, and base
-  # table only — a fulfillment changes exactly lineItems, fulfillmentVersion and
-  # updatedAt on a row that already exists, never creates or deletes one. The
-  # orders table's create and delete owners stay createOrder/publicCreateOrder
-  # and the delete cascades; granting PutItem or DeleteItem here would put a
-  # second writer on the whole Order shape.
-  statement {
-    effect = "Allow"
-    actions = [
-      "dynamodb:GetItem",
-      "dynamodb:Query",
-      "dynamodb:UpdateItem",
-      "dynamodb:ConditionCheckItem",
-      "dynamodb:TransactWriteItems",
-    ]
-    resources = [var.dynamodb_table_arns["orders"]]
   }
 
   # The redemption throttle counter reuses the shared throttle table: one
   # atomic UpdateItem increment per failed invite redemption, TTL-expired.
-  # A valid redemption's transaction carries a ConditionCheck on this row so
-  # the tenth failure cannot land between the pre-check and the commit: DynamoDB
-  # authorizes that ConditionCheckItem and requires TransactWriteItems on every
-  # table the transaction references.
   statement {
     effect = "Allow"
     actions = [
@@ -993,80 +913,13 @@ data "aws_iam_policy_document" "lambda_unit_tenant_dynamodb" {
     resources = [var.dynamodb_table_arns["public_order_throttles"]]
   }
 
-
-  # Stage 3 §3.1: the Show & Sell event aggregate of data model §6.4 — the event
-  # METADATA row and, in the same partition, its slots, signups, We Owe
-  # obligations and (from later waves) sales and finalization rows. Reads: the
-  # event is a base-table GetItem, its slots and signups are a partition Query,
-  # and a campaign's schedule is discovered through unitCampaignId-startAt-index
-  # and then re-read consistently by key, which is why BatchGetItem and the index
-  # grant are both here. Writes: create is a conditional Put (the
-  # attribute_not_exists condition IS the duplicate guard), update and cancel are
-  # versioned Updates, and a cancellation commits event + allocation + signup +
-  # commitment + guard + counter rows in one TransactWriteItems, each conditioned
-  # on the version it read — hence ConditionCheckItem and TransactWriteItems
-  # riding with the item actions (impact map §4.2). DeleteItem is for one row
-  # only: §3.3.3 lets an unused slot row be deleted, and it is the sole delete
-  # this aggregate takes — SSE-05 and §8.8 keep every cancelled signup,
-  # allocation and event row as history, and the write itself carries the
-  # zero-active-signups condition so the grant cannot delete a slot in use. The
-  # marker row on this table expires through the table's own seven-day TTL (§8.9).
-  statement {
-    effect = "Allow"
-    actions = [
-      "dynamodb:GetItem",
-      "dynamodb:BatchGetItem",
-      "dynamodb:Query",
-      "dynamodb:PutItem",
-      "dynamodb:UpdateItem",
-      "dynamodb:DeleteItem",
-      "dynamodb:ConditionCheckItem",
-      "dynamodb:TransactWriteItems",
-    ]
-    resources = [
-      var.dynamodb_table_arns["show_and_sells"],
-      "${var.dynamodb_table_arns["show_and_sells"]}/index/*",
-    ]
-  }
-  # Authorization and join inputs that live outside the Unit tables: Profile
-  # ownership/shares, the catalog usability guard, the account directory for
-  # invite/grant display, and the legacy Campaign read behind the join guard.
-  # Reads only; the two legacy writes Stage 1 makes are scoped below.
   statement {
     effect  = "Allow"
     actions = ["dynamodb:GetItem", "dynamodb:BatchGetItem", "dynamodb:Query"]
     resources = concat(
-      [for k in ["accounts", "campaigns", "catalogs", "profiles", "shares"] : var.dynamodb_table_arns[k]],
-      [for k in ["accounts", "campaigns", "catalogs", "profiles", "shares"] : "${var.dynamodb_table_arns[k]}/index/*"],
+      [for k in ["accounts", "campaigns", "catalogs", "inventory", "order_fulfillments", "orders", "profiles", "shares", "show_and_sells", "unit_campaigns"] : var.dynamodb_table_arns[k]],
+      [for k in ["accounts", "campaigns", "catalogs", "inventory", "order_fulfillments", "orders", "profiles", "shares", "show_and_sells", "unit_campaigns"] : "${var.dynamodb_table_arns[k]}/index/*"],
     )
-  }
-
-  # The one legacy write Stage 1 makes (§8.2): joinUnitCampaign points the
-  # joined Scout Campaign at its Unit Campaign on the campaigns table inside
-  # the same transaction as the membership, the roster and the membership
-  # guard, so a Scout Campaign is never joined in one row and unjoined in the
-  # other. Removal never rewrites the pair — the link is history and only the
-  # guard says whether it is current (§5.6). Base table only: the
-  # campaignId-index GSI is how the join locates the campaign and is never
-  # written. TransactWriteItems rides with UpdateItem because the item actions
-  # are not permission to invoke the transaction API
-  # (docs/specs/show_sell/SHOW_AND_SELL_EXISTING_APPLICATION_IMPACT.md §4.2),
-  # and without it the whole join cancels with AccessDeniedException.
-  statement {
-    effect    = "Allow"
-    actions   = ["dynamodb:UpdateItem", "dynamodb:TransactWriteItems"]
-    resources = [var.dynamodb_table_arns["campaigns"]]
-  }
-
-  # The catalog-usage delete guard (ARCH-9): createUnitCampaign increments
-  # unitCampaignCount on the catalog row inside its create transaction, and
-  # deleteCatalog's conditional soft delete requires that count to be zero or
-  # absent, serializing both writes on the catalog item even before the
-  # catalogId-index GSI has propagated. Base table only, UpdateItem only.
-  statement {
-    effect    = "Allow"
-    actions   = ["dynamodb:UpdateItem", "dynamodb:TransactWriteItems"]
-    resources = [var.dynamodb_table_arns["catalogs"]]
   }
 }
 
@@ -1133,6 +986,277 @@ resource "aws_iam_role_policy" "lambda_unit_tenant_s3" {
   name   = "s3-qr-codes"
   role   = aws_iam_role.lambda_unit_tenant_execution.id
   policy = data.aws_iam_policy_document.lambda_unit_tenant_s3.json
+}
+
+# =============================================================================
+# Unit Campaign, inventory, Show & Sell, and participant-data Lambda roles
+# (WORK-575): split out of the unit-operations container so each handler holds
+# only the table writes its own operations perform.
+# =============================================================================
+
+resource "aws_iam_role" "lambda_unit_campaign_execution" {
+  name               = "${var.name_prefix}-lambda-unit-campaign-exec${local.role_suffix}"
+  assume_role_policy = data.aws_iam_policy_document.lambda_assume_role.json
+
+  lifecycle {
+    prevent_destroy = var.prevent_destroy
+  }
+}
+
+resource "aws_iam_role_policy_attachment" "lambda_unit_campaign_basic" {
+  role       = aws_iam_role.lambda_unit_campaign_execution.name
+  policy_arn = "arn:aws:iam::aws:policy/service-role/AWSLambdaBasicExecutionRole"
+}
+
+data "aws_iam_policy_document" "lambda_unit_campaign_dynamodb" {
+  statement {
+    effect = "Allow"
+    actions = [
+      "dynamodb:GetItem",
+      "dynamodb:BatchGetItem",
+      "dynamodb:Query",
+      "dynamodb:PutItem",
+      "dynamodb:UpdateItem",
+      "dynamodb:DeleteItem",
+      "dynamodb:ConditionCheckItem",
+      "dynamodb:TransactWriteItems",
+    ]
+    resources = [
+      var.dynamodb_table_arns["unit_campaigns"],
+      "${var.dynamodb_table_arns["unit_campaigns"]}/index/*",
+    ]
+  }
+
+  # The §8.2 joined-scope link on the legacy campaigns table is written in the
+  # join's transaction; base table only, UpdateItem + TransactWriteItems.
+  statement {
+    effect    = "Allow"
+    actions   = ["dynamodb:UpdateItem", "dynamodb:TransactWriteItems"]
+    resources = [var.dynamodb_table_arns["campaigns"]]
+  }
+
+  # The catalog-usage delete guard (ARCH-9): createUnitCampaign increments
+  # unitCampaignCount on the catalog row inside its create transaction, and
+  # deleteCatalog's conditional soft delete requires that count to be zero or
+  # absent, serializing both writes on the catalog item even before the
+  # catalogId-index GSI has propagated. Base table only, UpdateItem only.
+  statement {
+    effect    = "Allow"
+    actions   = ["dynamodb:UpdateItem", "dynamodb:TransactWriteItems"]
+    resources = [var.dynamodb_table_arns["catalogs"]]
+  }
+
+  statement {
+    effect  = "Allow"
+    actions = ["dynamodb:GetItem", "dynamodb:BatchGetItem", "dynamodb:Query"]
+    resources = concat(
+      [for k in ["accounts", "campaigns", "catalogs", "inventory", "order_fulfillments", "orders", "profiles", "shares", "show_and_sells", "units"] : var.dynamodb_table_arns[k]],
+      [for k in ["accounts", "campaigns", "catalogs", "inventory", "order_fulfillments", "orders", "profiles", "shares", "show_and_sells", "units"] : "${var.dynamodb_table_arns[k]}/index/*"],
+    )
+  }
+}
+
+resource "aws_iam_role_policy" "lambda_unit_campaign_dynamodb" {
+  name   = "dynamodb-access"
+  role   = aws_iam_role.lambda_unit_campaign_execution.id
+  policy = data.aws_iam_policy_document.lambda_unit_campaign_dynamodb.json
+}
+
+resource "aws_iam_role" "lambda_inventory_execution" {
+  name               = "${var.name_prefix}-lambda-inventory-exec${local.role_suffix}"
+  assume_role_policy = data.aws_iam_policy_document.lambda_assume_role.json
+
+  lifecycle {
+    prevent_destroy = var.prevent_destroy
+  }
+}
+
+resource "aws_iam_role_policy_attachment" "lambda_inventory_basic" {
+  role       = aws_iam_role.lambda_inventory_execution.name
+  policy_arn = "arn:aws:iam::aws:policy/service-role/AWSLambdaBasicExecutionRole"
+}
+
+data "aws_iam_policy_document" "lambda_inventory_dynamodb" {
+  statement {
+    effect = "Allow"
+    actions = [
+      "dynamodb:GetItem",
+      "dynamodb:BatchGetItem",
+      "dynamodb:Query",
+      "dynamodb:PutItem",
+      "dynamodb:UpdateItem",
+      "dynamodb:ConditionCheckItem",
+      "dynamodb:TransactWriteItems",
+    ]
+    resources = [
+      var.dynamodb_table_arns["inventory"],
+      "${var.dynamodb_table_arns["inventory"]}/index/*",
+    ]
+  }
+
+  statement {
+    effect = "Allow"
+    actions = [
+      "dynamodb:GetItem",
+      "dynamodb:Query",
+      "dynamodb:PutItem",
+      "dynamodb:UpdateItem",
+      "dynamodb:ConditionCheckItem",
+      "dynamodb:TransactWriteItems",
+    ]
+    resources = [
+      var.dynamodb_table_arns["order_fulfillments"],
+      "${var.dynamodb_table_arns["order_fulfillments"]}/index/*",
+    ]
+  }
+
+  statement {
+    effect = "Allow"
+    actions = [
+      "dynamodb:GetItem",
+      "dynamodb:Query",
+      "dynamodb:UpdateItem",
+      "dynamodb:ConditionCheckItem",
+      "dynamodb:TransactWriteItems",
+    ]
+    resources = [var.dynamodb_table_arns["orders"]]
+  }
+
+  statement {
+    effect  = "Allow"
+    actions = ["dynamodb:GetItem", "dynamodb:BatchGetItem", "dynamodb:Query"]
+    resources = concat(
+      [for k in ["accounts", "campaigns", "catalogs", "profiles", "shares", "show_and_sells", "unit_campaigns", "units"] : var.dynamodb_table_arns[k]],
+      [for k in ["accounts", "campaigns", "catalogs", "profiles", "shares", "show_and_sells", "unit_campaigns", "units"] : "${var.dynamodb_table_arns[k]}/index/*"],
+    )
+  }
+}
+
+resource "aws_iam_role_policy" "lambda_inventory_dynamodb" {
+  name   = "dynamodb-access"
+  role   = aws_iam_role.lambda_inventory_execution.id
+  policy = data.aws_iam_policy_document.lambda_inventory_dynamodb.json
+}
+
+resource "aws_iam_role" "lambda_show_and_sell_execution" {
+  name               = "${var.name_prefix}-lambda-show-and-sell-exec${local.role_suffix}"
+  assume_role_policy = data.aws_iam_policy_document.lambda_assume_role.json
+
+  lifecycle {
+    prevent_destroy = var.prevent_destroy
+  }
+}
+
+resource "aws_iam_role_policy_attachment" "lambda_show_and_sell_basic" {
+  role       = aws_iam_role.lambda_show_and_sell_execution.name
+  policy_arn = "arn:aws:iam::aws:policy/service-role/AWSLambdaBasicExecutionRole"
+}
+
+data "aws_iam_policy_document" "lambda_show_and_sell_dynamodb" {
+  # DeleteItem on show_and_sells is for one row only: §3.3.3 lets an unused
+  # slot row be deleted, conditioned on zero active signups.
+  statement {
+    effect = "Allow"
+    actions = [
+      "dynamodb:GetItem",
+      "dynamodb:BatchGetItem",
+      "dynamodb:Query",
+      "dynamodb:PutItem",
+      "dynamodb:UpdateItem",
+      "dynamodb:DeleteItem",
+      "dynamodb:ConditionCheckItem",
+      "dynamodb:TransactWriteItems",
+    ]
+    resources = [
+      var.dynamodb_table_arns["show_and_sells"],
+      "${var.dynamodb_table_arns["show_and_sells"]}/index/*",
+    ]
+  }
+
+  statement {
+    effect = "Allow"
+    actions = [
+      "dynamodb:GetItem",
+      "dynamodb:BatchGetItem",
+      "dynamodb:Query",
+      "dynamodb:PutItem",
+      "dynamodb:UpdateItem",
+      "dynamodb:ConditionCheckItem",
+      "dynamodb:TransactWriteItems",
+    ]
+    resources = [
+      var.dynamodb_table_arns["inventory"],
+      "${var.dynamodb_table_arns["inventory"]}/index/*",
+    ]
+  }
+
+  # Finalization writes Scout credit totals onto the Unit Campaign aggregate,
+  # and moving a staffed slot deletes the old slot commitment row.
+  statement {
+    effect = "Allow"
+    actions = [
+      "dynamodb:GetItem",
+      "dynamodb:BatchGetItem",
+      "dynamodb:Query",
+      "dynamodb:PutItem",
+      "dynamodb:UpdateItem",
+      "dynamodb:DeleteItem",
+      "dynamodb:ConditionCheckItem",
+      "dynamodb:TransactWriteItems",
+    ]
+    resources = [
+      var.dynamodb_table_arns["unit_campaigns"],
+      "${var.dynamodb_table_arns["unit_campaigns"]}/index/*",
+    ]
+  }
+
+  statement {
+    effect  = "Allow"
+    actions = ["dynamodb:GetItem", "dynamodb:BatchGetItem", "dynamodb:Query"]
+    resources = concat(
+      [for k in ["accounts", "campaigns", "catalogs", "order_fulfillments", "orders", "profiles", "shares", "units"] : var.dynamodb_table_arns[k]],
+      [for k in ["accounts", "campaigns", "catalogs", "order_fulfillments", "orders", "profiles", "shares", "units"] : "${var.dynamodb_table_arns[k]}/index/*"],
+    )
+  }
+}
+
+resource "aws_iam_role_policy" "lambda_show_and_sell_dynamodb" {
+  name   = "dynamodb-access"
+  role   = aws_iam_role.lambda_show_and_sell_execution.id
+  policy = data.aws_iam_policy_document.lambda_show_and_sell_dynamodb.json
+}
+
+resource "aws_iam_role" "lambda_participant_data_execution" {
+  name               = "${var.name_prefix}-lambda-participant-data-exec${local.role_suffix}"
+  assume_role_policy = data.aws_iam_policy_document.lambda_assume_role.json
+
+  lifecycle {
+    prevent_destroy = var.prevent_destroy
+  }
+}
+
+resource "aws_iam_role_policy_attachment" "lambda_participant_data_basic" {
+  role       = aws_iam_role.lambda_participant_data_execution.name
+  policy_arn = "arn:aws:iam::aws:policy/service-role/AWSLambdaBasicExecutionRole"
+}
+
+data "aws_iam_policy_document" "lambda_participant_data_dynamodb" {
+  # Participant-safe projections are strictly read-only: no PutItem, UpdateItem,
+  # DeleteItem, ConditionCheckItem, or TransactWriteItems anywhere.
+  statement {
+    effect  = "Allow"
+    actions = ["dynamodb:GetItem", "dynamodb:BatchGetItem", "dynamodb:Query"]
+    resources = concat(
+      [for k in ["accounts", "campaigns", "catalogs", "inventory", "order_fulfillments", "orders", "profiles", "shares", "show_and_sells", "unit_campaigns", "units"] : var.dynamodb_table_arns[k]],
+      [for k in ["accounts", "campaigns", "catalogs", "inventory", "order_fulfillments", "orders", "profiles", "shares", "show_and_sells", "unit_campaigns", "units"] : "${var.dynamodb_table_arns[k]}/index/*"],
+    )
+  }
+}
+
+resource "aws_iam_role_policy" "lambda_participant_data_dynamodb" {
+  name   = "dynamodb-access"
+  role   = aws_iam_role.lambda_participant_data_execution.id
+  policy = data.aws_iam_policy_document.lambda_participant_data_dynamodb.json
 }
 
 data "aws_iam_policy_document" "lambda_public_orders_s3" {
@@ -1359,6 +1483,26 @@ output "lambda_profile_sharing_execution_role_arn" {
 output "lambda_unit_tenant_execution_role_arn" {
   description = "Scoped execution role for the unit-operations Lambda (Unit tenant, Wave 2)."
   value       = aws_iam_role.lambda_unit_tenant_execution.arn
+}
+
+output "lambda_unit_campaign_execution_role_arn" {
+  description = "Scoped execution role for the unit-campaign-operations Lambda (WORK-575)."
+  value       = aws_iam_role.lambda_unit_campaign_execution.arn
+}
+
+output "lambda_inventory_execution_role_arn" {
+  description = "Scoped execution role for the inventory-operations Lambda (WORK-575)."
+  value       = aws_iam_role.lambda_inventory_execution.arn
+}
+
+output "lambda_show_and_sell_execution_role_arn" {
+  description = "Scoped execution role for the show-and-sell-operations Lambda (WORK-575)."
+  value       = aws_iam_role.lambda_show_and_sell_execution.arn
+}
+
+output "lambda_participant_data_execution_role_arn" {
+  description = "Scoped read-only execution role for the participant-data Lambda (WORK-575)."
+  value       = aws_iam_role.lambda_participant_data_execution.arn
 }
 
 output "lambda_public_orders_execution_role_arn" {

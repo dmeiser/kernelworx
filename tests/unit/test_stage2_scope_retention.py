@@ -31,15 +31,16 @@ from typing import Any, Dict, List, Optional
 
 import pytest
 
-from src.handlers.unit_operations import (
+from src.handlers.inventory_operations import (
     FULFILL_LINE_FIELD,
     INVENTORY_POSITIONS_FIELD,
-    JOIN_UNIT_CAMPAIGN_FIELD,
     ORDER_FULFILLMENTS_FIELD,
-    REMOVE_MEMBERSHIP_FIELD,
     SCOUT_CUSTODY_FIELD,
     UNIT_SCOUT_ORDERS_FIELD,
-    handle_unit_operation,
+)
+from src.handlers.unit_campaign_operations import (
+    JOIN_UNIT_CAMPAIGN_FIELD,
+    REMOVE_MEMBERSHIP_FIELD,
 )
 from src.utils import inventory_models as inv
 from src.utils import order_fulfillment_models as ful
@@ -52,6 +53,7 @@ from tests.unit.show_sell_fixtures import (
     PROFILES,
     account_id,
     assert_is_error,
+    dispatch_unit_event,
     order_line_item,
     seed_show_sell_fixtures,
     sold_order_item,
@@ -88,7 +90,7 @@ def _call(
     arguments: Optional[Dict[str, Any]] = None,
 ) -> Any:
     """One resolver turn through the deployed entry point (errors arrive as payloads)."""
-    return handle_unit_operation(unit_operation_event(field, caller, input=mutation, arguments=arguments), None)
+    return dispatch_unit_event(unit_operation_event(field, caller, input=mutation, arguments=arguments), None)
 
 
 def _ok(payload: Any) -> Any:
@@ -132,7 +134,9 @@ def _positions(unit_campaign_id: str, *, caller: str = ADMIN) -> List[Dict[str, 
 
 
 def _custody(unit_campaign_id: str, *, caller: str = ADMIN) -> List[Dict[str, Any]]:
-    page = _ok(_call(SCOUT_CUSTODY_FIELD, caller, arguments={"unitCampaignId": unit_campaign_id, "page": {"limit": 20}}))
+    page = _ok(
+        _call(SCOUT_CUSTODY_FIELD, caller, arguments={"unitCampaignId": unit_campaign_id, "page": {"limit": 20}})
+    )
     return list(page["items"])
 
 
@@ -428,7 +432,9 @@ def test_the_old_campaign_is_still_the_one_whose_stock_pays(lane: Dict[str, Any]
     assert _positions(TO_CAMPAIGN) == [], "the move created no shelf for a sale it does not own"
 
     new_record = next(
-        record for record in _fulfillments(lane["order_id"]) if record["fulfillmentId"] == second["fulfillment"]["fulfillmentId"]
+        record
+        for record in _fulfillments(lane["order_id"])
+        if record["fulfillmentId"] == second["fulfillment"]["fulfillmentId"]
     )
     assert new_record["unitCampaignId"] == FROM_CAMPAIGN, "a new fulfillment names the sale's origin, not today's scope"
     assert new_record["source"] == ful.SOURCE_KERNEL_STOCK
@@ -440,7 +446,9 @@ def test_custody_and_balances_do_not_travel_with_the_membership(lane: Dict[str, 
     """``ROSTER-04``: joining another Unit Campaign moves no custody, no stock, and no history."""
     _rejoin()
 
-    assert [(row["profileId"], row["withScoutQty"]) for row in _custody(FROM_CAMPAIGN)] == [(SCOUT_PROFILE, CUSTODY_AT_T0)]
+    assert [(row["profileId"], row["withScoutQty"]) for row in _custody(FROM_CAMPAIGN)] == [
+        (SCOUT_PROFILE, CUSTODY_AT_T0)
+    ]
     assert _custody(TO_CAMPAIGN) == []
     assert _positions(TO_CAMPAIGN) == []
 

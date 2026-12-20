@@ -2,7 +2,7 @@
 
 §5.4.2-§5.4.4 proved the three credit *reads* move with the lifecycle
 (``test_show_and_sell_credit_projections``). This file counts the money the reads report,
-on the Wave 6.4 lane, through ``handle_unit_operation``:
+on the Wave 6.4 lane, through ``dispatch_unit_event``:
 
 - **pending never changes an approved total** — an approved event's scoped
   ``ScoutCampaignShowAndSellTotal`` stays byte-for-byte where the approval left it while a
@@ -27,14 +27,21 @@ from typing import Any, Dict, List, Optional
 
 import pytest
 
-from src.handlers.unit_operations import (
+from src.handlers.participant_data import (
     SCOUT_CAMPAIGN_PENDING_ALLOCATIONS_FIELD,
+)
+from src.handlers.show_and_sell_operations import (
     UNIT_CAMPAIGN_CREDIT_ALLOCATIONS_FIELD,
-    handle_unit_operation,
 )
 from src.utils import show_and_sell_finalization_models as fm
 from src.utils import show_and_sell_models as ssm
-from tests.unit.show_sell_fixtures import PROFILES, account_id, seed_show_sell_fixtures, unit_operation_event
+from tests.unit.show_sell_fixtures import (
+    PROFILES,
+    account_id,
+    dispatch_unit_event,
+    seed_show_sell_fixtures,
+    unit_operation_event,
+)
 from tests.unit.show_sell_stage5_fixtures import (
     ADMIN,
     SCOUT_A,
@@ -95,7 +102,7 @@ def _lane(world: Dict[str, Any]) -> FinalizationLane:
 
 
 def _call(field: str, arguments: Dict[str, Any], caller: str = ADMIN) -> Any:
-    return handle_unit_operation(unit_operation_event(field, caller, arguments=arguments), None)
+    return dispatch_unit_event(unit_operation_event(field, caller, arguments=arguments), None)
 
 
 def _ok(payload: Any) -> Dict[str, Any]:

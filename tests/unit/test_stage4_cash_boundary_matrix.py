@@ -32,16 +32,17 @@ from typing import Any, Dict, List
 
 import pytest
 
-from src.handlers.unit_operations import (
-    CREATE_PAYMENT_METHOD_FIELD,
+from src.handlers.show_and_sell_operations import (
     CREATE_SALE_FIELD,
     SHOW_AND_SELL_SALES_FIELD,
-    handle_unit_operation,
+)
+from src.handlers.unit_operations import (
+    CREATE_PAYMENT_METHOD_FIELD,
 )
 from src.utils import inventory_models as inv
 from src.utils import show_and_sell_models as ssm
 from src.utils import show_and_sell_sale_models as sm
-from tests.unit.show_sell_fixtures import assert_is_error, unit_operation_event
+from tests.unit.show_sell_fixtures import assert_is_error, dispatch_unit_event, unit_operation_event
 from tests.unit.show_sell_stage4_fixtures import (
     ACTUAL_CASH_CENTS,
     ADMIN,
@@ -145,7 +146,7 @@ def _ok(payload: Any) -> Dict[str, Any]:
 
 
 def _turn(field: str, mutation: Dict[str, Any]) -> Any:
-    return handle_unit_operation(unit_operation_event(field, ADMIN, input=mutation), None)
+    return dispatch_unit_event(unit_operation_event(field, ADMIN, input=mutation), None)
 
 
 def _sale_turn(mutation: Dict[str, Any]) -> Any:
@@ -156,7 +157,7 @@ def _sale_turn(mutation: Dict[str, Any]) -> Any:
 def _sales_page(desk_state: Dict[str, Any], **arguments: Any) -> Dict[str, Any]:
     """The sale list as the desk screen reads it: the resolver's page, not a model call."""
     return _ok(
-        handle_unit_operation(
+        dispatch_unit_event(
             unit_operation_event(
                 SHOW_AND_SELL_SALES_FIELD, ADMIN, arguments={"showAndSellId": desk_state["eventId"], **arguments}
             ),

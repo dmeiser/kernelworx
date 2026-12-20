@@ -33,14 +33,18 @@ import botocore.client
 import pytest
 from botocore.exceptions import ClientError, EndpointConnectionError
 
-from src.handlers.unit_operations import handle_unit_operation
 from src.utils import allocation_models as am
 from src.utils import inventory_models as inv
 from src.utils import show_and_sell_finalization_models as fm
 from src.utils import show_and_sell_models as ssm
 from src.utils import show_and_sell_sale_models as sm
 from src.utils.mutations import MAX_TRANSACTION_ACTIONS, WritePlan
-from tests.unit.show_sell_fixtures import catalog_item, seed_show_sell_fixtures, unit_operation_event
+from tests.unit.show_sell_fixtures import (
+    catalog_item,
+    dispatch_unit_event,
+    seed_show_sell_fixtures,
+    unit_operation_event,
+)
 from tests.unit.show_sell_stage5_fixtures import (
     ADMIN,
     SCOUT_A,
@@ -145,7 +149,7 @@ def budget_world(
 
 
 def _turn(field: str, mutation: Dict[str, Any], caller: str = ADMIN) -> Any:
-    return handle_unit_operation(unit_operation_event(field, caller, input=mutation), None)
+    return dispatch_unit_event(unit_operation_event(field, caller, input=mutation), None)
 
 
 def _wide_lane(budget_world: Dict[str, Any], label: str) -> FinalizationLane:

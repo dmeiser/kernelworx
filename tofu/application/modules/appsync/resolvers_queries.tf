@@ -732,7 +732,7 @@ resource "aws_appsync_resolver" "unit_campaign_join_info" {
   api_id      = aws_appsync_graphql_api.main.id
   type        = "Query"
   field       = "unitCampaignJoinInfo"
-  data_source = aws_appsync_datasource.unit_operations.name
+  data_source = aws_appsync_datasource.unit_campaign_operations.name
 
   runtime {
     name            = "APPSYNC_JS"
@@ -746,7 +746,7 @@ resource "aws_appsync_resolver" "unit_campaign" {
   api_id      = aws_appsync_graphql_api.main.id
   type        = "Query"
   field       = "unitCampaign"
-  data_source = aws_appsync_datasource.unit_operations.name
+  data_source = aws_appsync_datasource.unit_campaign_operations.name
 
   runtime {
     name            = "APPSYNC_JS"
@@ -760,7 +760,7 @@ resource "aws_appsync_resolver" "unit_campaign_catalog" {
   api_id      = aws_appsync_graphql_api.main.id
   type        = "Query"
   field       = "unitCampaignCatalog"
-  data_source = aws_appsync_datasource.unit_operations.name
+  data_source = aws_appsync_datasource.unit_campaign_operations.name
 
   runtime {
     name            = "APPSYNC_JS"
@@ -774,7 +774,7 @@ resource "aws_appsync_resolver" "unit_campaigns" {
   api_id      = aws_appsync_graphql_api.main.id
   type        = "Query"
   field       = "unitCampaigns"
-  data_source = aws_appsync_datasource.unit_operations.name
+  data_source = aws_appsync_datasource.unit_campaign_operations.name
 
   runtime {
     name            = "APPSYNC_JS"
@@ -788,7 +788,7 @@ resource "aws_appsync_resolver" "unit_campaign_roster" {
   api_id      = aws_appsync_graphql_api.main.id
   type        = "Query"
   field       = "unitCampaignRoster"
-  data_source = aws_appsync_datasource.unit_operations.name
+  data_source = aws_appsync_datasource.unit_campaign_operations.name
 
   runtime {
     name            = "APPSYNC_JS"
@@ -805,7 +805,7 @@ resource "aws_appsync_resolver" "inventory_positions" {
   api_id      = aws_appsync_graphql_api.main.id
   type        = "Query"
   field       = "inventoryPositions"
-  data_source = aws_appsync_datasource.unit_operations.name
+  data_source = aws_appsync_datasource.inventory_operations.name
 
   runtime {
     name            = "APPSYNC_JS"
@@ -819,7 +819,7 @@ resource "aws_appsync_resolver" "inventory_movements" {
   api_id      = aws_appsync_graphql_api.main.id
   type        = "Query"
   field       = "inventoryMovements"
-  data_source = aws_appsync_datasource.unit_operations.name
+  data_source = aws_appsync_datasource.inventory_operations.name
 
   runtime {
     name            = "APPSYNC_JS"
@@ -836,7 +836,7 @@ resource "aws_appsync_resolver" "scout_custody_balances" {
   api_id      = aws_appsync_graphql_api.main.id
   type        = "Query"
   field       = "scoutCustodyBalances"
-  data_source = aws_appsync_datasource.unit_operations.name
+  data_source = aws_appsync_datasource.inventory_operations.name
 
   runtime {
     name            = "APPSYNC_JS"
@@ -850,7 +850,7 @@ resource "aws_appsync_resolver" "my_scout_custody" {
   api_id      = aws_appsync_graphql_api.main.id
   type        = "Query"
   field       = "myScoutCustody"
-  data_source = aws_appsync_datasource.unit_operations.name
+  data_source = aws_appsync_datasource.participant_data.name
 
   runtime {
     name            = "APPSYNC_JS"
@@ -864,7 +864,7 @@ resource "aws_appsync_resolver" "my_scout_custody_scopes" {
   api_id      = aws_appsync_graphql_api.main.id
   type        = "Query"
   field       = "myScoutCustodyScopes"
-  data_source = aws_appsync_datasource.unit_operations.name
+  data_source = aws_appsync_datasource.participant_data.name
 
   runtime {
     name            = "APPSYNC_JS"
@@ -883,7 +883,7 @@ resource "aws_appsync_resolver" "order_fulfillments_query" {
   api_id      = aws_appsync_graphql_api.main.id
   type        = "Query"
   field       = "orderFulfillments"
-  data_source = aws_appsync_datasource.unit_operations.name
+  data_source = aws_appsync_datasource.inventory_operations.name
 
   runtime {
     name            = "APPSYNC_JS"
@@ -903,7 +903,7 @@ resource "aws_appsync_resolver" "unit_scout_campaign_orders_query" {
   api_id      = aws_appsync_graphql_api.main.id
   type        = "Query"
   field       = "unitScoutCampaignOrders"
-  data_source = aws_appsync_datasource.unit_operations.name
+  data_source = aws_appsync_datasource.inventory_operations.name
 
   runtime {
     name            = "APPSYNC_JS"
@@ -929,7 +929,7 @@ resource "aws_appsync_resolver" "show_and_sell_query" {
   api_id      = aws_appsync_graphql_api.main.id
   type        = "Query"
   field       = "showAndSell"
-  data_source = aws_appsync_datasource.unit_operations.name
+  data_source = aws_appsync_datasource.show_and_sell_operations.name
 
   runtime {
     name            = "APPSYNC_JS"
@@ -943,7 +943,7 @@ resource "aws_appsync_resolver" "show_and_sells_query" {
   api_id      = aws_appsync_graphql_api.main.id
   type        = "Query"
   field       = "showAndSells"
-  data_source = aws_appsync_datasource.unit_operations.name
+  data_source = aws_appsync_datasource.show_and_sell_operations.name
 
   runtime {
     name            = "APPSYNC_JS"
@@ -957,7 +957,7 @@ resource "aws_appsync_resolver" "unit_campaign_opportunities_query" {
   api_id      = aws_appsync_graphql_api.main.id
   type        = "Query"
   field       = "unitCampaignOpportunities"
-  data_source = aws_appsync_datasource.unit_operations.name
+  data_source = aws_appsync_datasource.participant_data.name
 
   runtime {
     name            = "APPSYNC_JS"
@@ -971,7 +971,7 @@ resource "aws_appsync_resolver" "show_and_sell_opportunity_query" {
   api_id      = aws_appsync_graphql_api.main.id
   type        = "Query"
   field       = "showAndSellOpportunity"
-  data_source = aws_appsync_datasource.unit_operations.name
+  data_source = aws_appsync_datasource.participant_data.name
 
   runtime {
     name            = "APPSYNC_JS"
@@ -985,7 +985,7 @@ resource "aws_appsync_resolver" "event_inventory_allocations_query" {
   api_id      = aws_appsync_graphql_api.main.id
   type        = "Query"
   field       = "eventInventoryAllocations"
-  data_source = aws_appsync_datasource.unit_operations.name
+  data_source = aws_appsync_datasource.show_and_sell_operations.name
 
   runtime {
     name            = "APPSYNC_JS"
@@ -999,7 +999,7 @@ resource "aws_appsync_resolver" "show_and_sell_signups_query" {
   api_id      = aws_appsync_graphql_api.main.id
   type        = "Query"
   field       = "showAndSellSignups"
-  data_source = aws_appsync_datasource.unit_operations.name
+  data_source = aws_appsync_datasource.show_and_sell_operations.name
 
   runtime {
     name            = "APPSYNC_JS"
@@ -1013,7 +1013,7 @@ resource "aws_appsync_resolver" "my_scout_commitments_query" {
   api_id      = aws_appsync_graphql_api.main.id
   type        = "Query"
   field       = "myScoutCommitments"
-  data_source = aws_appsync_datasource.unit_operations.name
+  data_source = aws_appsync_datasource.participant_data.name
 
   runtime {
     name            = "APPSYNC_JS"
@@ -1027,7 +1027,7 @@ resource "aws_appsync_resolver" "show_and_sell_signup_calendar_data_query" {
   api_id      = aws_appsync_graphql_api.main.id
   type        = "Query"
   field       = "showAndSellSignupCalendarData"
-  data_source = aws_appsync_datasource.unit_operations.name
+  data_source = aws_appsync_datasource.participant_data.name
 
   runtime {
     name            = "APPSYNC_JS"
@@ -1045,7 +1045,7 @@ resource "aws_appsync_resolver" "we_owe_obligation_query" {
   api_id      = aws_appsync_graphql_api.main.id
   type        = "Query"
   field       = "weOweObligation"
-  data_source = aws_appsync_datasource.unit_operations.name
+  data_source = aws_appsync_datasource.show_and_sell_operations.name
 
   runtime {
     name            = "APPSYNC_JS"
@@ -1059,7 +1059,7 @@ resource "aws_appsync_resolver" "we_owe_obligations_query" {
   api_id      = aws_appsync_graphql_api.main.id
   type        = "Query"
   field       = "weOweObligations"
-  data_source = aws_appsync_datasource.unit_operations.name
+  data_source = aws_appsync_datasource.show_and_sell_operations.name
 
   runtime {
     name            = "APPSYNC_JS"
@@ -1073,7 +1073,7 @@ resource "aws_appsync_resolver" "show_and_sell_sales_query" {
   api_id      = aws_appsync_graphql_api.main.id
   type        = "Query"
   field       = "showAndSellSales"
-  data_source = aws_appsync_datasource.unit_operations.name
+  data_source = aws_appsync_datasource.show_and_sell_operations.name
 
   runtime {
     name            = "APPSYNC_JS"
@@ -1087,7 +1087,7 @@ resource "aws_appsync_resolver" "show_and_sell_finalization_preview_query" {
   api_id      = aws_appsync_graphql_api.main.id
   type        = "Query"
   field       = "showAndSellFinalizationPreview"
-  data_source = aws_appsync_datasource.unit_operations.name
+  data_source = aws_appsync_datasource.show_and_sell_operations.name
 
   runtime {
     name            = "APPSYNC_JS"
@@ -1101,7 +1101,7 @@ resource "aws_appsync_resolver" "show_and_sell_finalizations_query" {
   api_id      = aws_appsync_graphql_api.main.id
   type        = "Query"
   field       = "showAndSellFinalizations"
-  data_source = aws_appsync_datasource.unit_operations.name
+  data_source = aws_appsync_datasource.show_and_sell_operations.name
 
   runtime {
     name            = "APPSYNC_JS"
@@ -1115,7 +1115,7 @@ resource "aws_appsync_resolver" "show_and_sell_finalization_query" {
   api_id      = aws_appsync_graphql_api.main.id
   type        = "Query"
   field       = "showAndSellFinalization"
-  data_source = aws_appsync_datasource.unit_operations.name
+  data_source = aws_appsync_datasource.show_and_sell_operations.name
 
   runtime {
     name            = "APPSYNC_JS"
@@ -1129,7 +1129,7 @@ resource "aws_appsync_resolver" "show_and_sell_finalization_sale_snapshots_query
   api_id      = aws_appsync_graphql_api.main.id
   type        = "Query"
   field       = "showAndSellFinalizationSaleSnapshots"
-  data_source = aws_appsync_datasource.unit_operations.name
+  data_source = aws_appsync_datasource.show_and_sell_operations.name
 
   runtime {
     name            = "APPSYNC_JS"
@@ -1143,7 +1143,7 @@ resource "aws_appsync_resolver" "show_and_sell_finalization_work_snapshots_query
   api_id      = aws_appsync_graphql_api.main.id
   type        = "Query"
   field       = "showAndSellFinalizationWorkSnapshots"
-  data_source = aws_appsync_datasource.unit_operations.name
+  data_source = aws_appsync_datasource.show_and_sell_operations.name
 
   runtime {
     name            = "APPSYNC_JS"
@@ -1157,7 +1157,7 @@ resource "aws_appsync_resolver" "show_and_sell_finalization_return_lines_query" 
   api_id      = aws_appsync_graphql_api.main.id
   type        = "Query"
   field       = "showAndSellFinalizationReturnLines"
-  data_source = aws_appsync_datasource.unit_operations.name
+  data_source = aws_appsync_datasource.show_and_sell_operations.name
 
   runtime {
     name            = "APPSYNC_JS"
@@ -1171,7 +1171,7 @@ resource "aws_appsync_resolver" "show_and_sell_finalization_credits_query" {
   api_id      = aws_appsync_graphql_api.main.id
   type        = "Query"
   field       = "showAndSellFinalizationCredits"
-  data_source = aws_appsync_datasource.unit_operations.name
+  data_source = aws_appsync_datasource.show_and_sell_operations.name
 
   runtime {
     name            = "APPSYNC_JS"
@@ -1185,7 +1185,7 @@ resource "aws_appsync_resolver" "unit_campaign_credit_allocations_query" {
   api_id      = aws_appsync_graphql_api.main.id
   type        = "Query"
   field       = "unitCampaignCreditAllocations"
-  data_source = aws_appsync_datasource.unit_operations.name
+  data_source = aws_appsync_datasource.show_and_sell_operations.name
 
   runtime {
     name            = "APPSYNC_JS"
@@ -1199,7 +1199,7 @@ resource "aws_appsync_resolver" "scout_campaign_credit_allocations_query" {
   api_id      = aws_appsync_graphql_api.main.id
   type        = "Query"
   field       = "scoutCampaignCreditAllocations"
-  data_source = aws_appsync_datasource.unit_operations.name
+  data_source = aws_appsync_datasource.participant_data.name
 
   runtime {
     name            = "APPSYNC_JS"
@@ -1213,7 +1213,7 @@ resource "aws_appsync_resolver" "scout_campaign_pending_allocations_query" {
   api_id      = aws_appsync_graphql_api.main.id
   type        = "Query"
   field       = "scoutCampaignPendingAllocations"
-  data_source = aws_appsync_datasource.unit_operations.name
+  data_source = aws_appsync_datasource.participant_data.name
 
   runtime {
     name            = "APPSYNC_JS"
@@ -1232,7 +1232,7 @@ resource "aws_appsync_resolver" "unit_campaign_order_lines_query" {
   api_id      = aws_appsync_graphql_api.main.id
   type        = "Query"
   field       = "unitCampaignOrderLines"
-  data_source = aws_appsync_datasource.unit_operations.name
+  data_source = aws_appsync_datasource.inventory_operations.name
 
   runtime {
     name            = "APPSYNC_JS"
@@ -1246,7 +1246,7 @@ resource "aws_appsync_resolver" "scout_campaign_order_lines_query" {
   api_id      = aws_appsync_graphql_api.main.id
   type        = "Query"
   field       = "scoutCampaignOrderLines"
-  data_source = aws_appsync_datasource.unit_operations.name
+  data_source = aws_appsync_datasource.inventory_operations.name
 
   runtime {
     name            = "APPSYNC_JS"

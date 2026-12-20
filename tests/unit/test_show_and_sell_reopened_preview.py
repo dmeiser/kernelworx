@@ -18,9 +18,12 @@ from typing import Any, Dict, List, Tuple
 
 import pytest
 
-from src.handlers.unit_operations import SHOW_AND_SELL_FINALIZATION_PREVIEW_FIELD, handle_unit_operation
+from src.handlers.show_and_sell_operations import (
+    SHOW_AND_SELL_FINALIZATION_PREVIEW_FIELD,
+)
 from src.utils import show_and_sell_models as ssm
 from tests.unit.show_sell_fixtures import (
+    dispatch_unit_event,
     seed_show_sell_fixtures,
     unit_operation_event,
 )
@@ -61,7 +64,7 @@ def world(
 
 
 def _preview() -> Any:
-    return handle_unit_operation(
+    return dispatch_unit_event(
         unit_operation_event(
             SHOW_AND_SELL_FINALIZATION_PREVIEW_FIELD, "Avery", arguments={"showAndSellId": ENDED_EVENT}
         ),

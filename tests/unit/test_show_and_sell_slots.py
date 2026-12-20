@@ -1,7 +1,7 @@
 """Wave 4.3 — the slot board: ``upsertShowAndSellSlot`` and ``deleteShowAndSellSlot`` (§3.3.2, §3.3.3).
 
 Resolver-level cases for ``SLOT-M-01`` and ``SLOT-M-02``, with ``AUTH-U``, ``VER-01`` and
-``IDEM`` from the API contract. Everything runs through ``handle_unit_operation`` against
+``IDEM`` from the API contract. Everything runs through ``dispatch_unit_event`` against
 moto, so what is proved is the committed transaction rather than the plan: the slot row,
 the commitment projections a time move carries with it, the affected Scouts' guards, the
 event version and the idempotency marker either all land or none of them do, and the
@@ -23,11 +23,10 @@ from typing import Any, Dict, List, Mapping, Optional, Sequence
 
 import pytest
 
-from src.handlers.unit_operations import (
+from src.handlers.show_and_sell_operations import (
     DELETE_SLOT_FIELD,
     SHOW_AND_SELL_FIELD,
     UPSERT_SLOT_FIELD,
-    handle_unit_operation,
 )
 from src.utils import show_and_sell_models as ssm
 from src.utils.mutations import MAX_TRANSACTION_ACTIONS
@@ -36,6 +35,7 @@ from tests.unit.show_sell_fixtures import (
     PACK_3149_FALL,
     PROFILES,
     assert_is_error,
+    dispatch_unit_event,
     seed_show_sell_fixtures,
     unit_operation_event,
 )
@@ -100,7 +100,7 @@ def _call(
     mutation: Optional[Dict[str, Any]] = None,
     arguments: Optional[Dict[str, Any]] = None,
 ) -> Any:
-    return handle_unit_operation(unit_operation_event(field, caller, input=mutation, arguments=arguments), None)
+    return dispatch_unit_event(unit_operation_event(field, caller, input=mutation, arguments=arguments), None)
 
 
 def _ok(payload: Any) -> Dict[str, Any]:

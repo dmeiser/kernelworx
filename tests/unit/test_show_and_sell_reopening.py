@@ -15,8 +15,11 @@ import botocore.client
 import pytest
 from botocore.exceptions import ClientError
 
-from src.handlers import unit_operations as uo
-from src.handlers.unit_operations import REOPEN_SHOW_AND_SELL_FIELD, handle_unit_operation
+from src.handlers import show_and_sell_operations as uo
+from src.handlers.inventory_operations import RECORD_RECEIPT_FIELD
+from src.handlers.show_and_sell_operations import (
+    REOPEN_SHOW_AND_SELL_FIELD,
+)
 from src.utils import inventory_models as inv
 from src.utils import show_and_sell_finalization_models as fm
 from src.utils import show_and_sell_models as ssm
@@ -25,6 +28,7 @@ from src.utils.dynamodb import get_dynamodb_client
 from tests.unit.show_sell_fixtures import (
     account_id,
     assert_is_error,
+    dispatch_unit_event,
     seed_show_sell_fixtures,
     unit_operation_event,
 )
@@ -132,7 +136,7 @@ def _reopen(
         "version": {"expectedVersion": version},
         "idempotency": {"idempotencyKey": key},
     }
-    return handle_unit_operation(unit_operation_event(REOPEN_SHOW_AND_SELL_FIELD, caller, input=input), None)
+    return dispatch_unit_event(unit_operation_event(REOPEN_SHOW_AND_SELL_FIELD, caller, input=input), None)
 
 
 def _totals(world: Dict[str, Any]) -> List[Dict[str, Any]]:
@@ -392,14 +396,14 @@ def _assert_frozen(
 
 
 def _call(field: str, payload: Dict[str, Any]) -> Any:
-    return handle_unit_operation(unit_operation_event(field, "Avery", input=payload), None)
+    return dispatch_unit_event(unit_operation_event(field, "Avery", input=payload), None)
 
 
 def _receive_more(world: Dict[str, Any], *, quantity: int, key: str) -> Dict[str, Any]:
     """Stock arriving for the Unit, so a later event's claim has a funded pool behind it."""
     return _ok(
         _call(
-            uo.RECORD_RECEIPT_FIELD,
+            RECORD_RECEIPT_FIELD,
             {
                 "unitCampaignId": _stored_event(world["show_and_sells"], ENDED_EVENT)[ssm.UNIT_CAMPAIGN_ID_ATTRIBUTE],
                 "productId": PRODUCT,

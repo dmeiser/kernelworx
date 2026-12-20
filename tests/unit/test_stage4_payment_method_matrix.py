@@ -34,7 +34,6 @@ from src.handlers.unit_operations import (
     DELETE_PAYMENT_QR_FIELD,
     PAYMENT_QR_DOWNLOAD_FIELD,
     REQUEST_PAYMENT_QR_FIELD,
-    handle_unit_operation,
 )
 from src.utils import show_and_sell_sale_models as sm
 from src.utils import unit_payment_models as upm
@@ -44,6 +43,7 @@ from tests.unit.show_sell_fixtures import (
     TROOP_7150,
     account_id,
     assert_is_error,
+    dispatch_unit_event,
     seed_show_sell_fixtures,
     unit_operation_event,
 )
@@ -209,7 +209,7 @@ def _qr_call(field: str, caller: str, *, unit_id: str, payment_method_id: str) -
     """One QR field, addressed at a method id the caller's Unit does not own."""
     if field == PAYMENT_QR_DOWNLOAD_FIELD:
         event = unit_operation_event(field, caller, arguments={"unitId": unit_id, "paymentMethodId": payment_method_id})
-        return handle_unit_operation(event, None)
+        return dispatch_unit_event(event, None)
 
     payload: Dict[str, Any] = {
         "unitId": unit_id,
@@ -223,7 +223,7 @@ def _qr_call(field: str, caller: str, *, unit_id: str, payment_method_id: str) -
         payload["version"] = {"expectedVersion": 2}
         if field == CONFIRM_PAYMENT_QR_FIELD:
             payload["s3Key"] = f"{upm.UNIT_QR_ROOT}/{unit_id}/{payment_method_id}/uploads/{'0' * 64}-00000000.png"
-    return handle_unit_operation(unit_operation_event(field, caller, input=payload), None)
+    return dispatch_unit_event(unit_operation_event(field, caller, input=payload), None)
 
 
 # --- built-ins and customs, answered as one vocabulary ----------------------------

@@ -274,7 +274,7 @@ module "lambda" {
     # #354 (chunk 4 of #326): account/reporting-domain handlers use the scoped
     # account-reporting execution role. delete-account stays on the admin role
     # (#121, which takes precedence in the lambda module's role resolution).
-    "list-catalogs-in-use"        = module.iam.lambda_account_reporting_execution_role_arn
+    "list-catalogs-in-use" = module.iam.lambda_account_reporting_execution_role_arn
     # #355 (chunk 5 of #326, final): the Cognito post-auth account-bootstrap
     # trigger uses its own scoped role (accounts table only). The monolithic
     # shared role is retired.
@@ -285,7 +285,11 @@ module "lambda" {
     # Wave 2 Unit tenant: the unit-operations Lambda (the 19 Stage 1 Unit/Unit
     # Campaign operations) uses its own scoped role: the two Unit aggregate
     # tables read-write, the legacy tables it authorizes against read-only.
-    "unit-operations" = module.iam.lambda_unit_tenant_execution_role_arn
+    "unit-operations"          = module.iam.lambda_unit_tenant_execution_role_arn
+    "unit-campaign-operations" = module.iam.lambda_unit_campaign_execution_role_arn
+    "inventory-operations"     = module.iam.lambda_inventory_execution_role_arn
+    "show-and-sell-operations" = module.iam.lambda_show_and_sell_execution_role_arn
+    "participant-data"         = module.iam.lambda_participant_data_execution_role_arn
   }
   exports_bucket_name = module.s3.exports_bucket_name
 
@@ -380,9 +384,9 @@ module "cloudfront" {
 module "waf" {
   source = "../../modules/waf"
 
-  name_prefix        = local.name_prefix
-  environment        = var.environment
-  github_token       = var.github_token
+  name_prefix  = local.name_prefix
+  environment  = var.environment
+  github_token = var.github_token
 }
 
 module "route53" {

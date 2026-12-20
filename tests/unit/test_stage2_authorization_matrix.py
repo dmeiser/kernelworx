@@ -29,21 +29,22 @@ from typing import Any, Dict, List, Mapping, Optional
 
 import pytest
 
-from src.handlers.unit_operations import (
+from src.handlers.inventory_operations import (
     ADJUST_COUNCIL_FIELD,
     ADJUST_INVENTORY_FIELD,
     FULFILL_LINE_FIELD,
     INVENTORY_MOVEMENTS_FIELD,
     INVENTORY_POSITIONS_FIELD,
     ISSUE_STOCK_FIELD,
-    MY_SCOUT_CUSTODY_FIELD,
     ORDER_FULFILLMENTS_FIELD,
     RECORD_RECEIPT_FIELD,
     RETURN_STOCK_FIELD,
     REVERSE_FULFILLMENT_FIELD,
     SCOUT_CUSTODY_FIELD,
     UNIT_SCOUT_ORDERS_FIELD,
-    handle_unit_operation,
+)
+from src.handlers.participant_data import (
+    MY_SCOUT_CUSTODY_FIELD,
 )
 from src.utils import inventory_models as inv
 from src.utils import order_fulfillment_models as ful
@@ -54,6 +55,7 @@ from tests.unit.show_sell_fixtures import (
     PROFILES,
     account_id,
     assert_is_error,
+    dispatch_unit_event,
     order_line_item,
     seed_show_sell_fixtures,
     share_item,
@@ -214,7 +216,7 @@ def _event(field: str, identity: Optional[Mapping[str, Any]], arguments: Dict[st
 
 
 def _call(field: str, identity: Optional[Mapping[str, Any]], arguments: Optional[Dict[str, Any]] = None) -> Any:
-    return handle_unit_operation(_event(field, identity, arguments or arguments_for(field)), None)
+    return dispatch_unit_event(_event(field, identity, arguments or arguments_for(field)), None)
 
 
 def _persona_identity(name: str, *, groups: Optional[List[str]] = None) -> Dict[str, Any]:

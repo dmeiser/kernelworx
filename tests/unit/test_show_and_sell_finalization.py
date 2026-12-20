@@ -1,7 +1,7 @@
 """Wave 6.2 — first finalization, automatic reductions and cash/return reconciliation (§5.2).
 
 Resolver-level cases for ``finalizeShowAndSell``. Everything runs through
-``handle_unit_operation`` against moto: the cohort of rows that must commit together
+``dispatch_unit_event`` against moto: the cohort of rows that must commit together
 (finalization, snapshots, credit, scoped totals, allocation releases, return and
 automatic-reduction movements, later-event versions, the approved pointer) is asserted
 by reading the tables back, and every refusal is followed by a read that proves nothing
@@ -15,8 +15,10 @@ from typing import Any, Dict, List, Optional, Sequence
 
 import pytest
 
-from src.handlers import unit_operations as uo
-from src.handlers.unit_operations import FINALIZE_SHOW_AND_SELL_FIELD, handle_unit_operation
+from src.handlers import show_and_sell_operations as uo
+from src.handlers.show_and_sell_operations import (
+    FINALIZE_SHOW_AND_SELL_FIELD,
+)
 from src.utils import inventory_models as inv
 from src.utils import show_and_sell_finalization_models as fm
 from src.utils import show_and_sell_models as ssm
@@ -24,6 +26,7 @@ from src.utils import show_and_sell_sale_models as sm
 from tests.unit.show_sell_fixtures import (
     account_id,
     assert_is_error,
+    dispatch_unit_event,
     seed_show_sell_fixtures,
     unit_operation_event,
 )
@@ -158,7 +161,7 @@ def _finalize(
         "idempotency": {"idempotencyKey": key},
         **extra,
     }
-    return handle_unit_operation(unit_operation_event(FINALIZE_SHOW_AND_SELL_FIELD, caller, input=payload), None)
+    return dispatch_unit_event(unit_operation_event(FINALIZE_SHOW_AND_SELL_FIELD, caller, input=payload), None)
 
 
 def _ok(payload: Any) -> Dict[str, Any]:
@@ -454,7 +457,7 @@ def test_an_edit_using_a_later_events_old_version_conflicts_with_its_reduction(w
     """A reduced event cannot be edited with the version the Kernel read before approval."""
     _four_boxes_with_two_later_events(world)
     _ok(_finalize(world, returns=[_return(actual=1)], cash=_cash(1000)))
-    stale = handle_unit_operation(
+    stale = dispatch_unit_event(
         unit_operation_event(
             "updateShowAndSell",
             "Avery",

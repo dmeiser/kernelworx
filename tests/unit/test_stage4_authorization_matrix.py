@@ -36,24 +36,25 @@ from typing import Any, Dict, List, Mapping, Optional, Tuple
 
 import pytest
 
-from src.handlers.unit_operations import (
-    CONFIRM_PAYMENT_QR_FIELD,
+from src.handlers.show_and_sell_operations import (
     CORRECT_SALE_FIELD,
-    CREATE_PAYMENT_METHOD_FIELD,
     CREATE_SALE_FIELD,
-    DEACTIVATE_PAYMENT_METHOD_FIELD,
-    DELETE_PAYMENT_QR_FIELD,
     FULFILL_WE_OWE_FIELD,
-    PAYMENT_QR_DOWNLOAD_FIELD,
-    REQUEST_PAYMENT_QR_FIELD,
     SET_WE_OWE_RESERVATION_FIELD,
     SHOW_AND_SELL_SALES_FIELD,
-    UNIT_PAYMENT_METHODS_FIELD,
-    UPDATE_PAYMENT_METHOD_FIELD,
     VOID_SALE_FIELD,
     WE_OWE_OBLIGATION_FIELD,
     WE_OWE_OBLIGATIONS_FIELD,
-    handle_unit_operation,
+)
+from src.handlers.unit_operations import (
+    CONFIRM_PAYMENT_QR_FIELD,
+    CREATE_PAYMENT_METHOD_FIELD,
+    DEACTIVATE_PAYMENT_METHOD_FIELD,
+    DELETE_PAYMENT_QR_FIELD,
+    PAYMENT_QR_DOWNLOAD_FIELD,
+    REQUEST_PAYMENT_QR_FIELD,
+    UNIT_PAYMENT_METHODS_FIELD,
+    UPDATE_PAYMENT_METHOD_FIELD,
 )
 from src.utils import show_and_sell_models as ssm
 from src.utils import show_and_sell_sale_models as sm
@@ -63,6 +64,7 @@ from tests.unit.show_sell_fixtures import (
     TROOP_7150,
     account_id,
     assert_is_error,
+    dispatch_unit_event,
     grant_item,
     seed_show_sell_fixtures,
     unit_campaign_item,
@@ -237,7 +239,7 @@ def _arrange(world: Dict[str, Any]) -> Dict[str, str]:
     #: what a reservation may claim, so the reservation endpoint has something to answer.
     _seed_stock(world, product_id=PRODUCT, physical=6, allocated=4)
     venmo = _ok(
-        handle_unit_operation(
+        dispatch_unit_event(
             _event(
                 CREATE_PAYMENT_METHOD_FIELD,
                 _identity("Avery"),
@@ -385,8 +387,8 @@ def _call(
 ) -> Any:
     """One Stage 4 field, one identity, one request that would otherwise be accepted."""
     if field in STAGE4_QUERY_FIELDS:
-        return handle_unit_operation(_event(field, identity, arguments=_arguments(field, ids)), None)
-    return handle_unit_operation(_event(field, identity, mutation=_input(field, ids, key=key, s3_key=s3_key)), None)
+        return dispatch_unit_event(_event(field, identity, arguments=_arguments(field, ids)), None)
+    return dispatch_unit_event(_event(field, identity, mutation=_input(field, ids, key=key, s3_key=s3_key)), None)
 
 
 def _payment_key(payment_method_id: str) -> Dict[str, str]:
@@ -415,7 +417,7 @@ def _attach_qr(world: Dict[str, Any], ids: Mapping[str, str], s3_bucket: Any, *,
         world["units"].get_item(Key=_payment_key(ids["paymentMethodId"])).get("Item", {}).get("version", 1)
     )
     confirmed = _ok(
-        handle_unit_operation(
+        dispatch_unit_event(
             _event(
                 CONFIRM_PAYMENT_QR_FIELD,
                 _identity("Avery"),
@@ -468,7 +470,7 @@ def test_the_qr_chain_runs_end_to_end_for_a_unit_admin(desk: Dict[str, Any], s3_
     )
 
     confirmed = _ok(
-        handle_unit_operation(
+        dispatch_unit_event(
             _event(
                 CONFIRM_PAYMENT_QR_FIELD,
                 _identity("Avery"),
@@ -493,7 +495,7 @@ def test_the_qr_chain_runs_end_to_end_for_a_unit_admin(desk: Dict[str, Any], s3_
 
     _ok(_call(DELETE_PAYMENT_QR_FIELD, _identity("Avery"), ids, key="qr-delete"))
     history = _ok(
-        handle_unit_operation(
+        dispatch_unit_event(
             _event(
                 UNIT_PAYMENT_METHODS_FIELD,
                 _identity("Avery"),
@@ -613,9 +615,9 @@ def test_a_pack_admin_reaching_another_units_desk_is_denied(desk: Dict[str, Any]
     block = _readdressed(field, ids)
 
     if field in STAGE4_QUERY_FIELDS:
-        answer = handle_unit_operation(_event(field, _identity(ALEX), arguments=block), None)
+        answer = dispatch_unit_event(_event(field, _identity(ALEX), arguments=block), None)
     else:
-        answer = handle_unit_operation(_event(field, _identity(ALEX), mutation=block), None)
+        answer = dispatch_unit_event(_event(field, _identity(ALEX), mutation=block), None)
 
     denied = assert_is_error(answer, "NOT_FOUND")
     assert denied["message"] in {"Unit not found", "Show & Sell not found", "Unit Campaign not found"}, denied[

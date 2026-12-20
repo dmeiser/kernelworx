@@ -60,7 +60,6 @@ from src.handlers.unit_operations import (
     PAYMENT_QR_DOWNLOAD_FIELD,
     REQUEST_PAYMENT_QR_FIELD,
     UPDATE_PAYMENT_METHOD_FIELD,
-    handle_unit_operation,
 )
 from src.utils import qr_objects
 from src.utils.errors import AppError, ErrorCode
@@ -90,6 +89,7 @@ from src.utils.unit_payment_models import (
 from tests.unit.show_sell_fixtures import (
     account_id,
     assert_is_error,
+    dispatch_unit_event,
     grant_item,
     unit_item,
     unit_operation_event,
@@ -198,7 +198,7 @@ def _keys(s3_bucket: Any) -> List[str]:
 def _create(caller: Any, *, unit_id: str = PACK_ID, key: str = "create-1", display_name: str = "Wise") -> str:
     """Create a custom method and return its paymentMethodId."""
     payload = {"unitId": unit_id, "displayName": display_name, "idempotency": {"idempotencyKey": key}}
-    created = handle_unit_operation(unit_operation_event(CREATE_PAYMENT_METHOD_FIELD, caller, input=payload), None)
+    created = dispatch_unit_event(unit_operation_event(CREATE_PAYMENT_METHOD_FIELD, caller, input=payload), None)
     assert isinstance(created, dict) and "paymentMethodId" in created, created
     return str(created["paymentMethodId"])
 
@@ -223,7 +223,7 @@ def _request(
         "sha256": _digest(body) if sha256 is _BODY_DIGEST else sha256,
         "idempotency": {"idempotencyKey": key},
     }
-    return handle_unit_operation(unit_operation_event(REQUEST_PAYMENT_QR_FIELD, caller, input=payload), None)
+    return dispatch_unit_event(unit_operation_event(REQUEST_PAYMENT_QR_FIELD, caller, input=payload), None)
 
 
 def _confirm(
@@ -242,7 +242,7 @@ def _confirm(
         "version": {"expectedVersion": version},
         "idempotency": {"idempotencyKey": key},
     }
-    return handle_unit_operation(unit_operation_event(CONFIRM_PAYMENT_QR_FIELD, caller, input=payload), None)
+    return dispatch_unit_event(unit_operation_event(CONFIRM_PAYMENT_QR_FIELD, caller, input=payload), None)
 
 
 def _delete(
@@ -259,12 +259,12 @@ def _delete(
         "version": {"expectedVersion": version},
         "idempotency": {"idempotencyKey": key},
     }
-    return handle_unit_operation(unit_operation_event(DELETE_PAYMENT_QR_FIELD, caller, input=payload), None)
+    return dispatch_unit_event(unit_operation_event(DELETE_PAYMENT_QR_FIELD, caller, input=payload), None)
 
 
 def _download(caller: Any, payment_method_id: str, *, unit_id: str = PACK_ID) -> Any:
     arguments = {"unitId": unit_id, "paymentMethodId": payment_method_id}
-    return handle_unit_operation(unit_operation_event(PAYMENT_QR_DOWNLOAD_FIELD, caller, arguments=arguments), None)
+    return dispatch_unit_event(unit_operation_event(PAYMENT_QR_DOWNLOAD_FIELD, caller, arguments=arguments), None)
 
 
 def _rename(
@@ -283,7 +283,7 @@ def _rename(
         "version": {"expectedVersion": version},
         "idempotency": {"idempotencyKey": key},
     }
-    return handle_unit_operation(unit_operation_event(UPDATE_PAYMENT_METHOD_FIELD, caller, input=payload), None)
+    return dispatch_unit_event(unit_operation_event(UPDATE_PAYMENT_METHOD_FIELD, caller, input=payload), None)
 
 
 # --- The key contract every QR path is decided by ---------------------------------
@@ -907,7 +907,7 @@ def test_a_deactivation_drains_a_cleanup_debt_too(units_table: Any, s3_bucket: A
         ExpressionAttributeValues={":keys": {orphan}},
     )
 
-    deactivated = handle_unit_operation(
+    deactivated = dispatch_unit_event(
         unit_operation_event(
             DEACTIVATE_PAYMENT_METHOD_FIELD,
             AVERY,

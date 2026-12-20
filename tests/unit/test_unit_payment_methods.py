@@ -35,7 +35,6 @@ from src.handlers.unit_operations import (
     DEACTIVATE_PAYMENT_METHOD_FIELD,
     UNIT_PAYMENT_METHODS_FIELD,
     UPDATE_PAYMENT_METHOD_FIELD,
-    handle_unit_operation,
 )
 from src.utils import unit_payment_models
 from src.utils.errors import AppError, ErrorCode
@@ -44,6 +43,7 @@ from src.utils.unit_payment_models import MAX_ACTIVE_PAYMENT_METHODS, PAYMENT_CA
 from tests.unit.show_sell_fixtures import (
     account_id,
     assert_is_error,
+    dispatch_unit_event,
     grant_item,
     unit_item,
     unit_operation_event,
@@ -88,7 +88,7 @@ def _markers_for(units_table: Any, operation: str) -> List[Dict[str, Any]]:
 
 def _create(units_table: Any, caller: Any, *, unit_id: str = PACK_ID, key: str = "create-1", **input: Any) -> Any:
     payload = {"unitId": unit_id, **input, "idempotency": {"idempotencyKey": key}}
-    return handle_unit_operation(unit_operation_event(CREATE_PAYMENT_METHOD_FIELD, caller, input=payload), None)
+    return dispatch_unit_event(unit_operation_event(CREATE_PAYMENT_METHOD_FIELD, caller, input=payload), None)
 
 
 def _rename(
@@ -106,7 +106,7 @@ def _rename(
         "version": {"expectedVersion": version},
         "idempotency": {"idempotencyKey": key},
     }
-    return handle_unit_operation(unit_operation_event(UPDATE_PAYMENT_METHOD_FIELD, caller, input=payload), None)
+    return dispatch_unit_event(unit_operation_event(UPDATE_PAYMENT_METHOD_FIELD, caller, input=payload), None)
 
 
 def _deactivate(
@@ -124,14 +124,14 @@ def _deactivate(
         "version": {"expectedVersion": version},
         "idempotency": {"idempotencyKey": key},
     }
-    return handle_unit_operation(unit_operation_event(DEACTIVATE_PAYMENT_METHOD_FIELD, caller, input=payload), None)
+    return dispatch_unit_event(unit_operation_event(DEACTIVATE_PAYMENT_METHOD_FIELD, caller, input=payload), None)
 
 
 def _list(units_table: Any, caller: Any, *, unit_id: str = PACK_ID, include_inactive: Any = None) -> Any:
     arguments: Dict[str, Any] = {"unitId": unit_id}
     if include_inactive is not None:
         arguments["includeInactive"] = include_inactive
-    return handle_unit_operation(unit_operation_event(UNIT_PAYMENT_METHODS_FIELD, caller, arguments=arguments), None)
+    return dispatch_unit_event(unit_operation_event(UNIT_PAYMENT_METHODS_FIELD, caller, arguments=arguments), None)
 
 
 def _seed_wise_with_qr(units_table: Any) -> Dict[str, Any]:

@@ -39,7 +39,13 @@ from typing import Any, Callable, Dict, Optional
 
 import pytest
 
-from src.handlers.unit_operations import (
+from src.handlers.participant_data import (
+    MY_COMMITMENTS_FIELD,
+    SHOW_AND_SELL_OPPORTUNITY_FIELD,
+    SIGNUP_CALENDAR_FIELD,
+    UNIT_CAMPAIGN_OPPORTUNITIES_FIELD,
+)
+from src.handlers.show_and_sell_operations import (
     ASSIGN_SHOW_AND_SELL_INVENTORY_FIELD,
     CANCEL_SHOW_AND_SELL_FIELD,
     CANCEL_SIGNUP_FIELD,
@@ -47,17 +53,12 @@ from src.handlers.unit_operations import (
     CREATE_SHOW_AND_SELL_FIELD,
     DELETE_SLOT_FIELD,
     EVENT_INVENTORY_ALLOCATIONS_FIELD,
-    MY_COMMITMENTS_FIELD,
     SHOW_AND_SELL_FIELD,
-    SHOW_AND_SELL_OPPORTUNITY_FIELD,
     SHOW_AND_SELL_SIGNUPS_FIELD,
     SHOW_AND_SELLS_FIELD,
-    SIGNUP_CALENDAR_FIELD,
     SIGNUP_SCOUT_FIELD,
-    UNIT_CAMPAIGN_OPPORTUNITIES_FIELD,
     UPDATE_SHOW_AND_SELL_FIELD,
     UPSERT_SLOT_FIELD,
-    handle_unit_operation,
 )
 from src.utils import inventory_models as inv
 from src.utils import show_and_sell_models as ssm
@@ -66,6 +67,7 @@ from tests.unit.show_sell_fixtures import (
     PACK_3149_FALL,
     PROFILES,
     assert_is_error,
+    dispatch_unit_event,
     seed_show_sell_fixtures,
     share_item,
     unit_operation_event,
@@ -115,7 +117,7 @@ def _call(
     mutation: Optional[Dict[str, Any]] = None,
     arguments: Optional[Dict[str, Any]] = None,
 ) -> Any:
-    return handle_unit_operation(unit_operation_event(field, caller, input=mutation, arguments=arguments), None)
+    return dispatch_unit_event(unit_operation_event(field, caller, input=mutation, arguments=arguments), None)
 
 
 def _ok(payload: Any) -> Dict[str, Any]:
@@ -336,9 +338,7 @@ def _field_calls(caller: Optional[str], world: Dict[str, Any]) -> Dict[str, Call
             },
         ),
         SHOW_AND_SELL_FIELD: lambda: _call(SHOW_AND_SELL_FIELD, caller, arguments={"showAndSellId": BOARD}),
-        SHOW_AND_SELLS_FIELD: lambda: _call(
-            SHOW_AND_SELLS_FIELD, caller, arguments={"unitCampaignId": CAMPAIGN}
-        ),
+        SHOW_AND_SELLS_FIELD: lambda: _call(SHOW_AND_SELLS_FIELD, caller, arguments={"unitCampaignId": CAMPAIGN}),
         UNIT_CAMPAIGN_OPPORTUNITIES_FIELD: lambda: _call(
             UNIT_CAMPAIGN_OPPORTUNITIES_FIELD, caller, arguments={"unitCampaignId": CAMPAIGN}
         ),
@@ -412,9 +412,7 @@ def _field_calls(caller: Optional[str], world: Dict[str, Any]) -> Dict[str, Call
         SHOW_AND_SELL_SIGNUPS_FIELD: lambda: _call(
             SHOW_AND_SELL_SIGNUPS_FIELD, caller, arguments={"showAndSellId": BOARD}
         ),
-        MY_COMMITMENTS_FIELD: lambda: _call(
-            MY_COMMITMENTS_FIELD, caller, arguments={"profileId": _profile("Devon")}
-        ),
+        MY_COMMITMENTS_FIELD: lambda: _call(MY_COMMITMENTS_FIELD, caller, arguments={"profileId": _profile("Devon")}),
         SIGNUP_CALENDAR_FIELD: lambda: _call(
             SIGNUP_CALENDAR_FIELD,
             caller,
@@ -631,9 +629,21 @@ def test_participant_surfaces_answer_no_actor_admin_stock_or_money_field(board: 
     }
     answers = [
         _ok(_call(UNIT_CAMPAIGN_OPPORTUNITIES_FIELD, "Devon", arguments={"unitCampaignId": CAMPAIGN})),
-        _ok(_call(SHOW_AND_SELL_OPPORTUNITY_FIELD, "Devon", arguments={"showAndSellId": BOARD, "profileId": _profile("Devon")})),
+        _ok(
+            _call(
+                SHOW_AND_SELL_OPPORTUNITY_FIELD,
+                "Devon",
+                arguments={"showAndSellId": BOARD, "profileId": _profile("Devon")},
+            )
+        ),
         _ok(_call(MY_COMMITMENTS_FIELD, "Devon", arguments={"profileId": _profile("Devon")})),
-        _ok(_call(SIGNUP_CALENDAR_FIELD, "Devon", arguments={"showAndSellId": BOARD, "slotId": "slot-1", "profileId": _profile("Devon")})),
+        _ok(
+            _call(
+                SIGNUP_CALENDAR_FIELD,
+                "Devon",
+                arguments={"showAndSellId": BOARD, "slotId": "slot-1", "profileId": _profile("Devon")},
+            )
+        ),
     ]
     for answer in answers:
         leaked = forbidden & _nested_keys(answer)

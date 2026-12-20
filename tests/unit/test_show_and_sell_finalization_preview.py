@@ -5,7 +5,7 @@ Resolver-level cases for ``showAndSellFinalizationPreview``: the three checklist
 ``EQUAL`` pool, one hundred twenty dollars counted with open We Owe exactly once), the
 empty-pool answer, and the load-bearing no-side-effect rule — repeated previews create no
 finalization, allocation, credit, or inventory record and do not move the event version
-(EVT-Q-06-02, SPLIT-06). Everything runs through ``handle_unit_operation`` against moto,
+(EVT-Q-06-02, SPLIT-06). Everything runs through ``dispatch_unit_event`` against moto,
 and the sales being computed over are written by ``createShowAndSellSale`` rather than
 seeded: the payment snapshot ``expectedCashCents`` reads by code, the obligation an open
 We Owe leaves behind, and the ``soldQty`` an allocation carries are all things the write
@@ -26,9 +26,8 @@ from typing import Any, Dict, List
 
 import pytest
 
-from src.handlers.unit_operations import (
+from src.handlers.show_and_sell_operations import (
     SHOW_AND_SELL_FINALIZATION_PREVIEW_FIELD,
-    handle_unit_operation,
 )
 from src.utils import inventory_models as inv
 from src.utils import show_and_sell_finalization_models as fm
@@ -36,6 +35,7 @@ from src.utils import show_and_sell_models as ssm
 from src.utils import show_and_sell_sale_models as sm
 from tests.unit.show_sell_fixtures import (
     assert_is_error,
+    dispatch_unit_event,
     seed_show_sell_fixtures,
     unit_operation_event,
 )
@@ -79,7 +79,7 @@ def _call(
     event = unit_operation_event(field, caller, arguments=arguments)
     if mutation is not None:
         event["arguments"] = {"input": mutation}
-    return handle_unit_operation(event, None)
+    return dispatch_unit_event(event, None)
 
 
 def _ok(payload: Any) -> Dict[str, Any]:

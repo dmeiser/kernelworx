@@ -25,7 +25,9 @@ from typing import Any, Dict, List, cast
 import pytest
 from botocore.exceptions import ClientError
 
-from src.handlers.unit_operations import DEACTIVATE_PAYMENT_METHOD_FIELD, handle_unit_operation
+from src.handlers.unit_operations import (
+    DEACTIVATE_PAYMENT_METHOD_FIELD,
+)
 from src.utils.dynamodb import get_dynamodb_client
 from src.utils.errors import AppError, ErrorCode
 from src.utils.sale_payment_models import (
@@ -42,7 +44,7 @@ from src.utils.sale_payment_models import (
     sale_payment_decision,
 )
 from src.utils.unit_payment_models import build_payment_item, payment_key
-from tests.unit.show_sell_fixtures import account_id, grant_item, unit_item, unit_operation_event
+from tests.unit.show_sell_fixtures import account_id, dispatch_unit_event, grant_item, unit_item, unit_operation_event
 
 AVERY = account_id("Avery")
 
@@ -88,7 +90,7 @@ def _retire_method(units_table: Any, *, unit_id: str = PACK_ID, payment_method_i
     The version bump and the active flag come from the production path, so what the
     sale's condition meets afterwards is the state a real deactivation leaves behind.
     """
-    payload = handle_unit_operation(
+    payload = dispatch_unit_event(
         unit_operation_event(
             DEACTIVATE_PAYMENT_METHOD_FIELD,
             "Avery",

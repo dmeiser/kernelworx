@@ -31,44 +31,56 @@ import boto3
 import botocore.client
 import pytest
 
-from src.handlers.unit_operations import (
+from src.handlers.inventory_operations import (
+    _INVENTORY_RESOLVERS,
     ADJUST_COUNCIL_FIELD,
     ADJUST_INVENTORY_FIELD,
-    ASSIGN_SHOW_AND_SELL_INVENTORY_FIELD,
-    CANCEL_SHOW_AND_SELL_FIELD,
-    CREATE_INVITE_FIELD,
-    CREATE_UNIT_CAMPAIGN_FIELD,
-    CREATE_UNIT_FIELD,
-    EVENT_INVENTORY_ALLOCATIONS_FIELD,
     FULFILL_LINE_FIELD,
     INVENTORY_MOVEMENTS_FIELD,
     INVENTORY_POSITIONS_FIELD,
     ISSUE_STOCK_FIELD,
-    JOIN_PREVIEW_FIELD,
-    JOIN_UNIT_CAMPAIGN_FIELD,
-    MY_SCOUT_CUSTODY_FIELD,
-    MY_UNITS_FIELD,
     ORDER_FULFILLMENTS_FIELD,
     RECORD_RECEIPT_FIELD,
-    REDEEM_INVITE_FIELD,
-    REMOVE_MEMBERSHIP_FIELD,
     RETURN_STOCK_FIELD,
     REVERSE_FULFILLMENT_FIELD,
-    REVOKE_GRANT_FIELD,
-    REVOKE_INVITE_FIELD,
     SCOUT_CUSTODY_FIELD,
+    UNIT_SCOUT_ORDERS_FIELD,
+)
+from src.handlers.participant_data import (
+    _PARTICIPANT_DATA_RESOLVERS,
+    MY_SCOUT_CUSTODY_FIELD,
+)
+from src.handlers.show_and_sell_operations import (
+    _SHOW_AND_SELL_RESOLVERS,
+    ASSIGN_SHOW_AND_SELL_INVENTORY_FIELD,
+    CANCEL_SHOW_AND_SELL_FIELD,
+    EVENT_INVENTORY_ALLOCATIONS_FIELD,
     SHOW_AND_SELL_FIELD,
-    UNIT_ADMINS_FIELD,
+)
+from src.handlers.unit_campaign_operations import (
+    _UNIT_CAMPAIGN_RESOLVERS,
+    CREATE_UNIT_CAMPAIGN_FIELD,
+    JOIN_PREVIEW_FIELD,
+    JOIN_UNIT_CAMPAIGN_FIELD,
+    REMOVE_MEMBERSHIP_FIELD,
     UNIT_CAMPAIGN_CATALOG_FIELD,
     UNIT_CAMPAIGN_FIELD,
     UNIT_CAMPAIGN_ROSTER_FIELD,
     UNIT_CAMPAIGNS_FIELD,
+    UPDATE_UNIT_CAMPAIGN_FIELD,
+)
+from src.handlers.unit_operations import (
+    _RESOLVERS,
+    CREATE_INVITE_FIELD,
+    CREATE_UNIT_FIELD,
+    MY_UNITS_FIELD,
+    REDEEM_INVITE_FIELD,
+    REVOKE_GRANT_FIELD,
+    REVOKE_INVITE_FIELD,
+    UNIT_ADMINS_FIELD,
     UNIT_FIELD,
     UNIT_INVITES_FIELD,
-    UNIT_SCOUT_ORDERS_FIELD,
-    UPDATE_UNIT_CAMPAIGN_FIELD,
     UPDATE_UNIT_FIELD,
-    handle_unit_operation,
 )
 from src.utils import inventory_models as inv
 from src.utils import show_and_sell_models as ssm
@@ -79,6 +91,7 @@ from tests.unit.show_sell_fixtures import (
     PROFILES,
     UNIT_CAMPAIGNS,
     account_id,
+    dispatch_unit_event,
     grant_item,
     seed_show_sell_fixtures,
     sold_order_item,
@@ -93,6 +106,23 @@ DEFAULT_CATALOG = str(UNIT_CAMPAIGNS[PACK_3149_FALL]["catalogId"])
 
 IAM_MODULE = TF_APP / "modules" / "iam" / "main.tf"
 POLICY_NAME = "lambda_unit_tenant_dynamodb"
+
+FIELD_TO_POLICY = {
+    **{field: "lambda_unit_tenant_dynamodb" for field in _RESOLVERS},
+    **{field: "lambda_unit_campaign_dynamodb" for field in _UNIT_CAMPAIGN_RESOLVERS},
+    **{field: "lambda_inventory_dynamodb" for field in _INVENTORY_RESOLVERS},
+    **{field: "lambda_show_and_sell_dynamodb" for field in _SHOW_AND_SELL_RESOLVERS},
+    **{field: "lambda_participant_data_dynamodb" for field in _PARTICIPANT_DATA_RESOLVERS},
+}
+_ACTIVE_POLICY = POLICY_NAME
+
+
+def _role_scoped_dispatch(event: Dict[str, Any], context: Any = None) -> Any:
+    """Dispatch to the owning domain handler, tagging its calls for the role audit."""
+    global _ACTIVE_POLICY
+    _ACTIVE_POLICY = FIELD_TO_POLICY[str((event.get("info") or {}).get("fieldName", ""))]
+    return dispatch_unit_event(event, context)
+
 
 # The legacy tables Stage 1 may read. The only one it may write is the joined-
 # scope link §8.2 puts in the join's own transaction.
@@ -112,14 +142,14 @@ _FOR_KEYS = re.compile(r"for k in \[([^\]]*)\]")
 _ACTION_NAMES = re.compile(r'"dynamodb:([A-Za-z]+)"')
 
 
-def _policy_statements() -> List[Dict[str, Any]]:
+def _policy_statements(policy_name: str = POLICY_NAME) -> List[Dict[str, Any]]:
     """The shipped Unit tenant DynamoDB policy, statement by statement."""
     doc = load_hcl(IAM_MODULE)
     for entry in doc.get("data", []):
         bodies = entry.get("aws_iam_policy_document")
-        if isinstance(bodies, dict) and POLICY_NAME in bodies:
-            return [block(statement) for statement in bodies[POLICY_NAME]["statement"]]
-    raise AssertionError(f"data.aws_iam_policy_document.{POLICY_NAME} is not declared")
+        if isinstance(bodies, dict) and policy_name in bodies:
+            return [block(statement) for statement in bodies[policy_name]["statement"]]
+    raise AssertionError(f"data.aws_iam_policy_document.{policy_name} is not declared")
 
 
 def table_keys(statement: Dict[str, Any]) -> Set[str]:
@@ -139,17 +169,17 @@ def _actions_of(statement: Dict[str, Any]) -> Set[str]:
     return set(_ACTION_NAMES.findall(str(actions).replace("\\", "")))
 
 
-def role_grants() -> Dict[str, Set[str]]:
+def role_grants(policy_name: str = POLICY_NAME) -> Dict[str, Set[str]]:
     """Physical table name to the DynamoDB actions the shipped role allows on it."""
     grants: Dict[str, Set[str]] = {}
-    for statement in _policy_statements():
+    for statement in _policy_statements(policy_name):
         actions = _actions_of(statement)
-        assert actions, f"the {POLICY_NAME} policy has a statement with no DynamoDB action"
+        assert actions, f"the {policy_name} policy has a statement with no DynamoDB action"
         keys = table_keys(statement)
-        assert keys, f"the {POLICY_NAME} policy has a statement naming no table"
+        assert keys, f"the {policy_name} policy has a statement naming no table"
         for key in keys:
             grants.setdefault(_physical_table(key), set()).update(actions)
-    assert grants, f"the {POLICY_NAME} policy grants nothing"
+    assert grants, f"the {policy_name} policy grants nothing"
     return grants
 
 
@@ -177,15 +207,19 @@ class DynamoDbCallRecorder:
 
     def __init__(self, monkeypatch: pytest.MonkeyPatch) -> None:
         self.calls: List[Tuple[str, str]] = []
+        self.calls_by_policy: Dict[str, List[Tuple[str, str]]] = {}
         self._monkeypatch = monkeypatch
 
     def attach(self) -> None:
         original = botocore.client.BaseClient._make_api_call
         calls = self.calls
+        calls_by_policy = self.calls_by_policy
 
         def recording_call(client: Any, operation_name: str, params: Any) -> Any:
             if client.meta.service_model.service_name == "dynamodb" and isinstance(params, dict):
-                calls.extend(_pairs_for(operation_name, params))
+                pairs = _pairs_for(operation_name, params)
+                calls.extend(pairs)
+                calls_by_policy.setdefault(_ACTIVE_POLICY, []).extend(pairs)
             return original(client, operation_name, params)
 
         self._monkeypatch.setattr(botocore.client.BaseClient, "_make_api_call", recording_call)
@@ -216,17 +250,21 @@ def _pairs_for(operation: str, params: Dict[str, Any]) -> List[Tuple[str, str]]:
     return pairs
 
 
-def assert_within_role_scope(calls: List[Tuple[str, str]]) -> None:
-    """Assert every pair the handler asked for is inside the shipped policy."""
+def assert_within_role_scope(recorder: DynamoDbCallRecorder | List[Tuple[str, str]]) -> None:
+    """Assert every domain's recorded calls stay inside that domain's shipped policy."""
+    calls = getattr(recorder, "calls", recorder)
     assert calls, "expected the handler to issue DynamoDB calls"
-    grants = role_grants()
-    outside = sorted({(action, table) for action, table in calls if action not in grants.get(table, set())})
-    refused = ", ".join(f"dynamodb:{action} on {table}" for action, table in outside)
-    assert not outside, (
-        f"the unit-tenant role grants none of these: {refused}. A DynamoDB write the role does not "
-        "grant is an AccessDeniedException on dev, and a conditional transaction cancels the whole "
-        "mutation with it."
-    )
+    assert len(FIELD_TO_POLICY) == 81
+    by_policy = recorder.calls_by_policy if isinstance(recorder, DynamoDbCallRecorder) else {_ACTIVE_POLICY: calls}
+    for policy_name, policy_calls in by_policy.items():
+        grants = role_grants(policy_name)
+        outside = sorted({(action, table) for action, table in policy_calls if action not in grants.get(table, set())})
+        refused = ", ".join(f"dynamodb:{action} on {table}" for action, table in outside)
+        assert not outside, (
+            f"the {policy_name} role grants none of these: {refused}. A DynamoDB write the role does not "
+            "grant is an AccessDeniedException on dev, and a conditional transaction cancels the whole "
+            "mutation with it."
+        )
 
 
 def assert_only_the_join_link_writes_a_legacy_table(calls: List[Tuple[str, str]]) -> None:
@@ -249,7 +287,7 @@ def _call(
     arguments: Dict[str, Any] | None = None,
 ) -> Any:
     """One resolver turn through the deployed entry point."""
-    return handle_unit_operation(unit_operation_event(field, caller, input=mutation, arguments=arguments), None)
+    return _role_scoped_dispatch(unit_operation_event(field, caller, input=mutation, arguments=arguments), None)
 
 
 def _campaign_of(persona: str) -> str:
@@ -335,7 +373,7 @@ def test_join_writes_the_legacy_campaign_link_the_role_must_grant(
         "the link rides the same transaction as the membership and the guard"
     )
     assert_only_the_join_link_writes_a_legacy_table(dynamodb_calls.calls)
-    assert_within_role_scope(dynamodb_calls.calls)
+    assert_within_role_scope(dynamodb_calls)
 
 
 def test_create_unit_campaign_commits_the_catalog_usage_guard_the_role_must_grant(
@@ -477,7 +515,7 @@ def test_every_stage_one_mutation_stays_inside_the_shipped_role(
     )
 
     assert_only_the_join_link_writes_a_legacy_table(dynamodb_calls.calls)
-    assert_within_role_scope(dynamodb_calls.calls)
+    assert_within_role_scope(dynamodb_calls)
 
 
 def test_a_failed_redemption_increments_the_counter_the_role_grants(
@@ -491,7 +529,7 @@ def test_a_failed_redemption_increments_the_counter_the_role_grants(
     counter = ("UpdateItem", _physical_table("public_order_throttles"))
     assert counter in dynamodb_calls.calls, "the redemption throttle counter is no longer incremented"
     assert_only_the_join_link_writes_a_legacy_table(dynamodb_calls.calls)
-    assert_within_role_scope(dynamodb_calls.calls)
+    assert_within_role_scope(dynamodb_calls)
 
 
 def test_every_stage_one_query_stays_inside_the_shipped_role(
@@ -514,7 +552,7 @@ def test_every_stage_one_query_stays_inside_the_shipped_role(
     assert not [pair for pair in dynamodb_calls.calls if pair[0] in WRITE_ACTIONS], (
         "a Stage 1 query wrote something: the read audit stops being a read audit"
     )
-    assert_within_role_scope(dynamodb_calls.calls)
+    assert_within_role_scope(dynamodb_calls)
 
 
 # --- Stage 2: the inventory balance writes and the reads that answer from them ---
@@ -603,7 +641,7 @@ def test_the_three_balance_mutations_touch_only_the_inventory_table(
         "the balance write no longer rides one conditional transaction"
     )
     assert_only_the_join_link_writes_a_legacy_table(dynamodb_calls.calls)
-    assert_within_role_scope(dynamodb_calls.calls)
+    assert_within_role_scope(dynamodb_calls)
 
 
 def test_the_custody_writes_touch_only_the_inventory_table(
@@ -674,7 +712,7 @@ def test_the_custody_writes_touch_only_the_inventory_table(
         _physical_table("unit_campaigns"),
     ) in dynamodb_calls.calls, "the roster eligibility read stopped consulting the roster"
     assert_only_the_join_link_writes_a_legacy_table(dynamodb_calls.calls)
-    assert_within_role_scope(dynamodb_calls.calls)
+    assert_within_role_scope(dynamodb_calls)
 
 
 def test_every_stage_two_query_stays_inside_the_shipped_role(
@@ -728,7 +766,7 @@ def test_every_stage_two_query_stays_inside_the_shipped_role(
     assert not [pair for pair in dynamodb_calls.calls if pair[0] in WRITE_ACTIONS], (
         "a Stage 2 query wrote something: the audit trail stops being a record of mutations"
     )
-    assert_within_role_scope(dynamodb_calls.calls)
+    assert_within_role_scope(dynamodb_calls)
 
 
 # --- Stage 3 §2.4: individual Order fulfillment writes and the audit read ---------
@@ -844,7 +882,7 @@ def test_the_fulfillment_writes_touch_exactly_the_order_fulfillment_and_inventor
         for pair in dynamodb_calls.calls
         if pair[1] in {_physical_table(k) for k in LEGACY_TABLE_KEYS} and pair[0] in WRITE_ACTIONS
     ], "§2.4 writes no legacy row beyond the Order itself — the join link is not its to write"
-    assert_within_role_scope(dynamodb_calls.calls)
+    assert_within_role_scope(dynamodb_calls)
 
 
 def test_the_fulfillment_audit_read_stays_inside_the_shipped_role(
@@ -876,7 +914,7 @@ def test_the_fulfillment_audit_read_stays_inside_the_shipped_role(
     assert ("Query", _physical_table("order_fulfillments")) in dynamodb_calls.calls, (
         "the audit no longer reads the Order's own partition"
     )
-    assert_within_role_scope(dynamodb_calls.calls)
+    assert_within_role_scope(dynamodb_calls)
 
 
 def test_the_unit_order_list_read_stays_inside_the_shipped_role(
@@ -905,7 +943,7 @@ def test_the_unit_order_list_read_stays_inside_the_shipped_role(
     assert ("Query", _physical_table("orders")) in dynamodb_calls.calls, (
         "the Order list no longer reads the Scout Campaign's own partition on the base table"
     )
-    assert_within_role_scope(dynamodb_calls.calls)
+    assert_within_role_scope(dynamodb_calls)
 
 
 # --- an event holding stock is read and cancelled across two tables -------------
@@ -988,7 +1026,7 @@ def test_an_event_with_allocations_reads_and_releases_the_inventory_table(
     assert ("TransactWriteItems", _physical_table("inventory")) in inventory_calls, (
         "both ride the same transaction as the event row, so the role needs the API grant too"
     )
-    assert_within_role_scope(dynamodb_calls.calls)
+    assert_within_role_scope(dynamodb_calls)
     assert_only_the_join_link_writes_a_legacy_table(dynamodb_calls.calls)
 
 
@@ -1059,5 +1097,185 @@ def test_the_stock_assignment_and_the_allocation_read_stay_inside_the_shipped_ro
     assert ("TransactWriteItems", inventory) in inventory_calls, (
         "the whole save is one transaction, so the role needs the API grant on this table too"
     )
-    assert_within_role_scope(dynamodb_calls.calls)
+    assert_within_role_scope(dynamodb_calls)
+    assert_only_the_join_link_writes_a_legacy_table(dynamodb_calls.calls)
+
+
+def test_moving_a_staffed_slot_deletes_the_old_commitment_within_the_role(
+    seeded: Dict[str, Any],
+    unit_campaigns_table: Any,
+    show_and_sells_table: Any,
+    dynamodb_calls: DynamoDbCallRecorder,
+) -> None:
+    """SLOT-M-01 / §3.4: moving a staffed slot deletes the Scout's old commitment row.
+
+    ``upsertShowAndSellSlot`` stages the old commitment ``Delete`` on ``unit_campaigns``
+    inside its transaction (§8.7), not on ``inventory``. moto does not evaluate IAM, so
+    only the policy recorder catches a missing ``DeleteItem`` grant on ``unit_campaigns``.
+    """
+    now = datetime.now(timezone.utc)
+    start = (now + timedelta(hours=24)).isoformat()
+    end = (now + timedelta(hours=26)).isoformat()
+    new_start = (now + timedelta(hours=28)).isoformat()
+    new_end = (now + timedelta(hours=30)).isoformat()
+    event_end = (now + timedelta(hours=34)).isoformat()
+    event_id = "SSE#role-scope-move"
+    profile_id = str(PROFILES["Devon"]["profileId"])
+
+    show_and_sells_table.put_item(
+        Item=ssm.build_show_and_sell_item(
+            show_and_sell_id=event_id,
+            unit_id=PACK_3149,
+            unit_campaign_id=PACK_3149_FALL,
+            location_name="Aurora armory lot",
+            start_at=start,
+            end_at=event_end,
+            created_by_account_id=account_id("Avery"),
+            now_iso=now.isoformat(),
+        )
+    )
+    show_and_sells_table.put_item(
+        Item=ssm.build_show_and_sell_slot_item(
+            event=ssm.build_show_and_sell_item(
+                show_and_sell_id=event_id,
+                unit_id=PACK_3149,
+                unit_campaign_id=PACK_3149_FALL,
+                location_name="Aurora armory lot",
+                start_at=start,
+                end_at=event_end,
+                created_by_account_id=account_id("Avery"),
+                now_iso=now.isoformat(),
+            ),
+            slot_id="slot-1",
+            start_at=start,
+            end_at=end,
+            capacity=4,
+            active_signup_count=1,
+            version=1,
+            label="Morning door",
+            now_iso=now.isoformat(),
+        )
+    )
+    show_and_sells_table.put_item(
+        Item=ssm.build_show_and_sell_signup_item(
+            event=ssm.build_show_and_sell_item(
+                show_and_sell_id=event_id,
+                unit_id=PACK_3149,
+                unit_campaign_id=PACK_3149_FALL,
+                location_name="Aurora armory lot",
+                start_at=start,
+                end_at=event_end,
+                created_by_account_id=account_id("Avery"),
+                now_iso=now.isoformat(),
+            ),
+            slot_id="slot-1",
+            profile_id=profile_id,
+            campaign_id=str(PROFILES["Devon"]["campaignId"]),
+            signed_up_by_account_id=account_id("Devon"),
+            now_iso=now.isoformat(),
+            status=ssm.SIGNUP_ACTIVE,
+            version=1,
+        )
+    )
+    unit_campaigns_table.put_item(
+        Item=ssm.build_scout_commitment_item(
+            profile_id=profile_id,
+            unit_campaign_id=PACK_3149_FALL,
+            show_and_sell_id=event_id,
+            slot_id="slot-1",
+            start_at=start,
+            end_at=event_end,
+            now_iso=now.isoformat(),
+            version=1,
+            status=ssm.SIGNUP_ACTIVE,
+        )
+    )
+    unit_campaigns_table.put_item(
+        Item=ssm.build_commitment_guard_item(profile_id=profile_id, commitment_version=1, now_iso=now.isoformat())
+    )
+
+    dynamodb_calls.attach()
+    moved = _ok(
+        _call(
+            "upsertShowAndSellSlot",
+            "Avery",
+            mutation={
+                "showAndSellId": event_id,
+                "slotId": "slot-1",
+                "slotVersion": {"expectedVersion": 1},
+                "startAt": new_start,
+                "endAt": new_end,
+                "capacity": 4,
+                "version": {"expectedVersion": 1},
+                **_idem("move-staffed-slot-role-scope"),
+            },
+        )
+    )
+    assert moved is not None
+    assert (
+        "DeleteItem",
+        _physical_table("unit_campaigns"),
+    ) in {(action, table) for action, table in dynamodb_calls.calls if action == "DeleteItem"}
+    assert_within_role_scope(dynamodb_calls)
+    assert_only_the_join_link_writes_a_legacy_table(dynamodb_calls.calls)
+
+
+def test_deleting_an_unused_slot_stays_inside_the_shipped_role(
+    seeded: Dict[str, Any],
+    show_and_sells_table: Any,
+    dynamodb_calls: DynamoDbCallRecorder,
+) -> None:
+    """§3.3.3: deleting an unused slot stages a conditional ``Delete`` on ``show_and_sells``.
+
+    The unused-slot delete carries no inventory or commitment write, so only the
+    Show & Sell role's ``DeleteItem`` grant on ``show_and_sells`` authorizes it.
+    """
+    now = datetime.now(timezone.utc)
+    start = (now + timedelta(hours=24)).isoformat()
+    end = (now + timedelta(hours=26)).isoformat()
+    event_id = "SSE#role-scope-unused-slot"
+    event_row = ssm.build_show_and_sell_item(
+        show_and_sell_id=event_id,
+        unit_id=PACK_3149,
+        unit_campaign_id=PACK_3149_FALL,
+        location_name="Aurora armory lot",
+        start_at=start,
+        end_at=end,
+        created_by_account_id=account_id("Avery"),
+        now_iso=now.isoformat(),
+    )
+    show_and_sells_table.put_item(Item=event_row)
+    show_and_sells_table.put_item(
+        Item=ssm.build_show_and_sell_slot_item(
+            event=event_row,
+            slot_id="slot-unused",
+            start_at=start,
+            end_at=end,
+            capacity=4,
+            active_signup_count=0,
+            version=1,
+            label="Unused slot",
+            now_iso=now.isoformat(),
+        )
+    )
+
+    dynamodb_calls.attach()
+    deleted = _ok(
+        _call(
+            "deleteShowAndSellSlot",
+            "Avery",
+            mutation={
+                "showAndSellId": event_id,
+                "slotId": "slot-unused",
+                "version": {"expectedVersion": 1},
+                **_idem("delete-unused-slot-role-scope"),
+            },
+        )
+    )
+    assert deleted is not None
+    assert show_and_sells_table.get_item(Key=ssm.slot_key(event_id, "slot-unused")).get("Item") is None
+    assert ("DeleteItem", _physical_table("show_and_sells")) in {
+        (action, table) for action, table in dynamodb_calls.calls if action == "DeleteItem"
+    }
+    assert_within_role_scope(dynamodb_calls)
     assert_only_the_join_link_writes_a_legacy_table(dynamodb_calls.calls)

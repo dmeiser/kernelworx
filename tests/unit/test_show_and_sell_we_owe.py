@@ -2,7 +2,7 @@
 
 Resolver-level cases for ``OWE-M-01``, ``OWE-M-02`` and ``OWE-Q-01``, plus the ``AUTH-U``,
 ``PAGE-01``, ``VER-01`` and ``IDEM`` halves of each. Everything runs through
-``handle_unit_operation`` against moto, so what is proved is the transaction: the
+``dispatch_unit_event`` against moto, so what is proved is the transaction: the
 obligation row, its append-only fulfillment record, the balance write, the movement, and
 the idempotency marker either commit together or not at all — and that a reservation moves
 sold-in-possession while leaving the shelf alone (OWE-04), while a Kernel fulfillment moves
@@ -24,23 +24,30 @@ from uuid import uuid4
 
 import pytest
 
-from src.handlers.unit_operations import (
+from src.handlers.inventory_operations import (
+    RECORD_RECEIPT_FIELD,
+)
+from src.handlers.show_and_sell_operations import (
     CREATE_SALE_FIELD,
     FULFILL_WE_OWE_FIELD,
-    RECORD_RECEIPT_FIELD,
     SET_WE_OWE_RESERVATION_FIELD,
     WE_OWE_OBLIGATION_FIELD,
     WE_OWE_OBLIGATIONS_FIELD,
     _sale_sections,
     _stage_reservation_writes,
-    handle_unit_operation,
 )
 from src.utils import inventory_models as inv
 from src.utils import show_and_sell_models as ssm
 from src.utils import show_and_sell_sale_models as sm
 from src.utils.dynamodb import tables
 from src.utils.mutations import IdempotentMutationRunner, WritePlan, marker_keys, utc_now_iso, wire_key, wire_value
-from tests.unit.show_sell_fixtures import account_id, assert_is_error, seed_show_sell_fixtures, unit_operation_event
+from tests.unit.show_sell_fixtures import (
+    account_id,
+    assert_is_error,
+    dispatch_unit_event,
+    seed_show_sell_fixtures,
+    unit_operation_event,
+)
 from tests.unit.show_sell_stock_fixtures import race_two_plans
 from tests.unit.test_show_and_sell_sales import (  # the Wave 5.2 scenario: one table, one catalog
     ACTIVE_EVENT,
@@ -121,7 +128,7 @@ def _call(
     mutation: Optional[Dict[str, Any]] = None,
     arguments: Optional[Dict[str, Any]] = None,
 ) -> Any:
-    return handle_unit_operation(unit_operation_event(field, caller, input=mutation, arguments=arguments), None)
+    return dispatch_unit_event(unit_operation_event(field, caller, input=mutation, arguments=arguments), None)
 
 
 def _ok(payload: Any) -> Dict[str, Any]:
@@ -307,7 +314,9 @@ def _owe_id(world: Dict[str, Any], **kwargs: Any) -> str:
 
 def _fulfillment_rows(show_and_sells_table: Any) -> List[Dict[str, Any]]:
     return [
-        row for row in show_and_sells_table.scan()["Items"] if row.get("entityType") == sm.WE_OWE_FULFILLMENT_ENTITY_TYPE
+        row
+        for row in show_and_sells_table.scan()["Items"]
+        if row.get("entityType") == sm.WE_OWE_FULFILLMENT_ENTITY_TYPE
     ]
 
 
@@ -450,7 +459,9 @@ def test_owe_m_01_02_targets_above_remaining_or_unassigned_are_refused_and_write
         assert_is_error(_reserve(we_owe_id, target, version=2, key=f"reserve-{target}"), "INVALID_INPUT")
 
     stored = _stored_owe(world, we_owe_id)
-    assert (stored[sm.RESERVED_QTY_ATTRIBUTE], stored[sm.VERSION_ATTRIBUTE]) == (2, 2), "only the accepted write moved it"
+    assert (stored[sm.RESERVED_QTY_ATTRIBUTE], stored[sm.VERSION_ATTRIBUTE]) == (2, 2), (
+        "only the accepted write moved it"
+    )
     balance = _stored_balance(world["inventory"], PRODUCT)
     assert (balance[inv.SOLD_IN_POSSESSION_QTY], balance[inv.VERSION_ATTRIBUTE]) == (2, 3)
     assert len(_movement_of(world["inventory"], inv.WE_OWE_RESERVE)) == 1
@@ -846,7 +857,9 @@ def test_owe_m_02_02_a_covered_quantity_must_be_released_before_a_council_may_su
         2,
     )
 
-    still_covered = assert_is_error(_fulfill(we_owe_id, 2, sm.WE_OWE_SOURCE_EXTERNAL, version=3, key="fulfill-3"), "CONFLICT")
+    still_covered = assert_is_error(
+        _fulfill(we_owe_id, 2, sm.WE_OWE_SOURCE_EXTERNAL, version=3, key="fulfill-3"), "CONFLICT"
+    )
     assert "uncovered" in still_covered["message"], still_covered["message"]
 
     _ok(_reserve(we_owe_id, 0, version=3, key="reserve-release"))
@@ -963,9 +976,7 @@ def test_a_fulfillment_retry_whose_record_is_gone_is_an_internal_fault(world: Di
     first = _ok(_fulfill(we_owe_id, 1, sm.WE_OWE_SOURCE_KERNEL, version=2, key="fulfill-1"))
 
     markers = [
-        row
-        for row in _markers_for(world["show_and_sells"], FULFILL_WE_OWE_FIELD)
-        if row["sk"] == "IDEM#fulfill-1"
+        row for row in _markers_for(world["show_and_sells"], FULFILL_WE_OWE_FIELD) if row["sk"] == "IDEM#fulfill-1"
     ]
     assert len(markers) == 1, "the write's marker is in the same table as the obligation"
     world["show_and_sells"].update_item(
@@ -976,7 +987,9 @@ def test_a_fulfillment_retry_whose_record_is_gone_is_an_internal_fault(world: Di
         Key=sm.we_owe_fulfillment_key(ACTIVE_EVENT, we_owe_id, first["fulfillment"]["fulfillmentId"])
     )
 
-    error = assert_is_error(_fulfill(we_owe_id, 1, sm.WE_OWE_SOURCE_KERNEL, version=2, key="fulfill-1"), "INTERNAL_ERROR")
+    error = assert_is_error(
+        _fulfill(we_owe_id, 1, sm.WE_OWE_SOURCE_KERNEL, version=2, key="fulfill-1"), "INTERNAL_ERROR"
+    )
     assert "could not be loaded" in error["message"]
     assert _fulfillment_rows(world["show_and_sells"]) == [], "the retry does not write a second record"
     assert len(_movement_of(world["inventory"], inv.WE_OWE_FULFILL)) == 1
@@ -1048,7 +1061,9 @@ def test_the_direct_read_addresses_the_obligation_and_not_its_history_by_id(
     _ok(_reserve(we_owe_id, 1))
     _ok(_fulfill(we_owe_id, 1, sm.WE_OWE_SOURCE_KERNEL, version=2))
 
-    index_rows = [row for row in world["show_and_sells"].scan()["Items"] if row.get(sm.WE_OWE_ID_ATTRIBUTE) == we_owe_id]
+    index_rows = [
+        row for row in world["show_and_sells"].scan()["Items"] if row.get(sm.WE_OWE_ID_ATTRIBUTE) == we_owe_id
+    ]
     assert len(index_rows) == 2, "the obligation and its one fulfillment share the weOweId index key"
 
     answer = _ok(_obligation(we_owe_id))
@@ -1142,6 +1157,7 @@ def test_owe_q_01_01_filters_select_by_state_event_product_and_buyer(world: Dict
         "a filter on an event this campaign never held selects nothing; it is not an error and not every row"
     )
 
+
 def test_page_01_obligation_pages_are_complete_ordered_and_scoped_to_their_filters(
     world: Dict[str, Any],
 ) -> None:
@@ -1167,7 +1183,9 @@ def test_page_01_obligation_pages_are_complete_ordered_and_scoped_to_their_filte
     assert [item["weOweId"] for item in filtered["items"]] == [newest]
     assert filtered["pageInfo"]["hasNextPage"] is True
     cursor = filtered["pageInfo"]["endCursor"]
-    assert _ok(_obligations(productId=OTHER_PRODUCT, page={"limit": 1, "cursor": cursor}))["items"][0]["weOweId"] == middle
+    assert (
+        _ok(_obligations(productId=OTHER_PRODUCT, page={"limit": 1, "cursor": cursor}))["items"][0]["weOweId"] == middle
+    )
 
     assert_is_error(_obligations(page={"limit": 1, "cursor": cursor}), "INVALID_INPUT")
     assert_is_error(_obligations(buyerName="Buyer 2", page={"limit": 1, "cursor": cursor}), "INVALID_INPUT")
@@ -1241,7 +1259,9 @@ def test_a_lagging_obligation_index_never_answers_for_the_base_table_on_either_r
 
     answer = _ok(_reserve(reserved_id, 0))
     assert (answer["obligation"]["reservedQty"], answer["obligation"]["version"]) == (0, 3)
-    assert _stored_owe(world, reserved_id)[sm.VERSION_ATTRIBUTE] == 3, "the write was pinned to the row, not to the projection"
+    assert _stored_owe(world, reserved_id)[sm.VERSION_ATTRIBUTE] == 3, (
+        "the write was pinned to the row, not to the projection"
+    )
 
 
 def test_owe_q_01_02_tenancy_is_the_obligations_row_and_the_buyer_is_only_a_name(
@@ -1257,7 +1277,9 @@ def test_owe_q_01_02_tenancy_is_the_obligations_row_and_the_buyer_is_only_a_name
         assert_is_error(_obligation(we_owe_id, persona), "NOT_FOUND")
         assert_is_error(_obligations(persona), "NOT_FOUND")
         assert_is_error(_reserve(we_owe_id, 1, persona, key=f"reserve-{persona}"), "NOT_FOUND")
-        assert_is_error(_fulfill(we_owe_id, 1, sm.WE_OWE_SOURCE_EXTERNAL, persona, key=f"fulfill-{persona}"), "NOT_FOUND")
+        assert_is_error(
+            _fulfill(we_owe_id, 1, sm.WE_OWE_SOURCE_EXTERNAL, persona, key=f"fulfill-{persona}"), "NOT_FOUND"
+        )
     assert_is_error(_obligation(we_owe_id, None), "UNAUTHORIZED")
     assert_is_error(_obligations(None), "UNAUTHORIZED")
 

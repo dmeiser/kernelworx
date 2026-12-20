@@ -1,7 +1,7 @@
 """Wave 4.2 — event stock assignment and the raw allocation read (§3.2.3, §3.2.4).
 
 Resolver-level cases for `EVT-M-04`, `SS-API-01`, `DATA-Q-03`, `AUTH-U`, `PAGE-01`,
-`VER-01` and `IDEM`. Everything runs through ``handle_unit_operation`` against moto, so
+`VER-01` and `IDEM`. Everything runs through ``dispatch_unit_event`` against moto, so
 what is proved is the transaction, not the plan: the allocation row, its movement, the
 balance version, the event's cumulative ``productIds`` and the idempotency marker either
 commit together or not at all, and the denial the browser sees is the one the resolver
@@ -22,11 +22,12 @@ from typing import Any, Dict, List, Optional, Sequence
 
 import pytest
 
-from src.handlers.unit_operations import (
+from src.handlers.inventory_operations import (
+    INVENTORY_POSITIONS_FIELD,
+)
+from src.handlers.show_and_sell_operations import (
     ASSIGN_SHOW_AND_SELL_INVENTORY_FIELD,
     EVENT_INVENTORY_ALLOCATIONS_FIELD,
-    INVENTORY_POSITIONS_FIELD,
-    handle_unit_operation,
 )
 from src.utils import allocation_models as am
 from src.utils import inventory_models as inv
@@ -38,6 +39,7 @@ from tests.unit.show_sell_fixtures import (
     PACK_3149_FALL,
     assert_is_error,
     catalog_item,
+    dispatch_unit_event,
     seed_show_sell_fixtures,
     unit_operation_event,
 )
@@ -87,7 +89,7 @@ def _call(
     mutation: Optional[Dict[str, Any]] = None,
     arguments: Optional[Dict[str, Any]] = None,
 ) -> Any:
-    return handle_unit_operation(unit_operation_event(field, caller, input=mutation, arguments=arguments), None)
+    return dispatch_unit_event(unit_operation_event(field, caller, input=mutation, arguments=arguments), None)
 
 
 def _ok(payload: Any) -> Dict[str, Any]:

@@ -24,7 +24,7 @@ that cannot be cleaned up.
 
 **What goes through the product and what is arranged (FIX-AC-04).** Every receipt,
 adjustment, on-order change, issue, return, fulfillment and reversal in this module is
-driven through ``handle_unit_operation``, because those are the rules a stock scenario
+driven through ``dispatch_unit_event``, because those are the rules a stock scenario
 asserts. Two things are arranged as rows, and only two:
 
 - the ``CONSUME_SCOUT_CUSTODY`` sale (SS-SM-04 steps 2 and 3). That write is an AppSync
@@ -60,7 +60,7 @@ from typing import Any, Dict, Iterable, List, Mapping, Optional, Sequence, Tuple
 
 from botocore.exceptions import ClientError
 
-from src.handlers.unit_operations import (
+from src.handlers.inventory_operations import (
     ADJUST_COUNCIL_FIELD,
     ADJUST_INVENTORY_FIELD,
     FULFILL_LINE_FIELD,
@@ -71,7 +71,6 @@ from src.handlers.unit_operations import (
     RETURN_STOCK_FIELD,
     REVERSE_FULFILLMENT_FIELD,
     SCOUT_CUSTODY_FIELD,
-    handle_unit_operation,
 )
 from src.utils import inventory_models as inv
 from src.utils import order_fulfillment_models as ful
@@ -81,6 +80,7 @@ from tests.unit.show_sell_fixtures import (
     PROFILES,
     account_id,
     catalog_item,
+    dispatch_unit_event,
     grant_item,
     join_code_pointer_item,
     order_line_item,
@@ -285,6 +285,7 @@ class SmokeLane:
         """The short tail every id inside a shared partition carries."""
         return self.attempt_id or self.data_id
 
+
 #: The reproducible lane the plan-fidelity tests assert against: the same ids every run, so a
 #: number that disagrees with §3.3 is a fixture bug rather than a different attempt.
 DEFAULT_LANE = SmokeLane(data_id="smoke3149", t0=datetime(2026, 11, 7, 8, 0, tzinfo=timezone.utc))
@@ -377,7 +378,10 @@ def smoke_catalog_item(lane: SmokeLane = DEFAULT_LANE) -> Dict[str, Any]:
 
 def smoke_join_codes(lane: SmokeLane = DEFAULT_LANE) -> Dict[str, str]:
     """Each of this lane's Unit Campaigns' join codes, so a test can name one without rebuilding it."""
-    return {campaign_id: _join_code(campaign_id.split("-")[-1], f"{lane.data_id}|{campaign_id}") for campaign_id in lane.unit_campaigns}
+    return {
+        campaign_id: _join_code(campaign_id.split("-")[-1], f"{lane.data_id}|{campaign_id}")
+        for campaign_id in lane.unit_campaigns
+    }
 
 
 def smoke_unit_metadata_item(lane: SmokeLane = DEFAULT_LANE) -> Dict[str, Any]:
@@ -491,7 +495,7 @@ def _call(
     arguments: Optional[Dict[str, Any]] = None,
 ) -> Any:
     """One resolver turn through the deployed entry point."""
-    return handle_unit_operation(unit_operation_event(field, caller, input=mutation, arguments=arguments), None)
+    return dispatch_unit_event(unit_operation_event(field, caller, input=mutation, arguments=arguments), None)
 
 
 def _idem(key: str) -> Dict[str, Any]:
@@ -636,9 +640,7 @@ def fulfill_line(
     )
 
 
-def reverse_fulfillment(
-    order_id: str, fulfillment_id: str, *, version: int, caller: str = ADMIN, key: str
-) -> Any:
+def reverse_fulfillment(order_id: str, fulfillment_id: str, *, version: int, caller: str = ADMIN, key: str) -> Any:
     """``reverseIndividualOrderFulfillment``: restore demand and its original source (§2.4.4)."""
     return _call(
         REVERSE_FULFILLMENT_FIELD,
@@ -701,9 +703,7 @@ def lane_inventory_rows(inventory_table: Any, unit_campaign_id: str) -> List[Dic
 def product_rows(inventory_table: Any, unit_campaign_id: str, product_id: str) -> List[Dict[str, Any]]:
     """One product's rows: balance, allocations, custody, and its whole movement trail."""
     prefix = inv.product_scope_prefix(product_id)
-    return [
-        row for row in lane_inventory_rows(inventory_table, unit_campaign_id) if str(row["sk"]).startswith(prefix)
-    ]
+    return [row for row in lane_inventory_rows(inventory_table, unit_campaign_id) if str(row["sk"]).startswith(prefix)]
 
 
 def _of_type(rows: Iterable[Dict[str, Any]], entity_type: str) -> List[Dict[str, Any]]:
@@ -1000,7 +1000,9 @@ def arrange_custody_sale(
 CREATE_ORDER_OPERATION = "createOrder"
 
 
-def _write_sale_marker(fulfillments_table: Any, order: Mapping[str, Any], actor: str, idempotency_key: str) -> MarkerKeys:
+def _write_sale_marker(
+    fulfillments_table: Any, order: Mapping[str, Any], actor: str, idempotency_key: str
+) -> MarkerKeys:
     """The ``createOrder`` replay marker at the address the pipeline would have written it.
 
     The key is actor + operation + Scout Campaign (``lib/custody_sale.js:markerKeysFor``), and
@@ -1257,7 +1259,9 @@ def _run_ss_sm_04_step(
     if action == "receipt":
         record_receipt(lane.door_to_door, lane.butter, quantity, key=lane.key("receipt"), occurred_at=when)
     elif action == "issue":
-        issue_to_scout(lane.door_to_door, ADMIN, lane.butter, quantity, key=lane.key(f"issue-{stamp}"), occurred_at=when)
+        issue_to_scout(
+            lane.door_to_door, ADMIN, lane.butter, quantity, key=lane.key(f"issue-{stamp}"), occurred_at=when
+        )
     elif action == "sale":
         arrange_custody_sale(
             orders_table,
@@ -1394,7 +1398,9 @@ def _issue_plan(
         )
     )
     plan.add(*_custody_change(unit_campaign_id, product_id, scout, custody, quantity, occurred_at))
-    plan.add(*_custody_movement(unit_campaign_id, product_id, scout, -quantity, quantity, version + 1, occurred_at, key))
+    plan.add(
+        *_custody_movement(unit_campaign_id, product_id, scout, -quantity, quantity, version + 1, occurred_at, key)
+    )
     return plan
 
 

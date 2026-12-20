@@ -2,7 +2,7 @@
 
 Resolver-level cases for ``SIGN-M-01``, ``SIGN-M-02`` and ``SIGN-M-03``, with ``EVT-Q-05``,
 ``INV-Q-06``, ``AUTH-U``, ``AUTH-P``, ``PAGE-01``, ``DATA-Q-05`` and ``AUTH-P-02/05`` from the
-API contract. Everything runs through ``handle_unit_operation`` against moto, so what is
+API contract. Everything runs through ``dispatch_unit_event`` against moto, so what is
 proved is the committed aggregate rather than the plan: the signup row, its cross-campaign
 commitment projection, the Scout's commitment guard, the slot counter, the roster row's
 condition and the event version either all land or none of them do — and the denial the
@@ -23,14 +23,15 @@ from typing import Any, Dict, List, Mapping, Optional
 
 import pytest
 
-from src.handlers.unit_operations import (
+from src.handlers.participant_data import (
+    MY_COMMITMENTS_FIELD,
+    SIGNUP_CALENDAR_FIELD,
+)
+from src.handlers.show_and_sell_operations import (
     CANCEL_SIGNUP_FIELD,
     CONFIRM_WORK_FIELD,
-    MY_COMMITMENTS_FIELD,
     SHOW_AND_SELL_SIGNUPS_FIELD,
-    SIGNUP_CALENDAR_FIELD,
     SIGNUP_SCOUT_FIELD,
-    handle_unit_operation,
 )
 from src.utils import show_and_sell_models as ssm
 from src.utils import unit_campaign_models as ucm
@@ -40,6 +41,7 @@ from tests.unit.show_sell_fixtures import (
     PROFILES,
     account_id,
     assert_is_error,
+    dispatch_unit_event,
     generated_display_name,
     seed_show_sell_fixtures,
     unit_campaign_membership_item,
@@ -118,7 +120,7 @@ def _call(
     mutation: Optional[Dict[str, Any]] = None,
     arguments: Optional[Dict[str, Any]] = None,
 ) -> Any:
-    return handle_unit_operation(unit_operation_event(field, caller, input=mutation, arguments=arguments), None)
+    return dispatch_unit_event(unit_operation_event(field, caller, input=mutation, arguments=arguments), None)
 
 
 def _ok(payload: Any) -> Dict[str, Any]:
