@@ -21,7 +21,7 @@ import type { WorkbookCell } from './artifactReaders';
 export const legacyCampaignFileStem = 'campaign-reports-demo';
 
 /** The CSV download name and blob type the shipped writer used. */
-export const legacyCampaignCsvName = 'campaign-reports-demo.csv';
+export const legacyCampaignCsvName = `${legacyCampaignFileStem}.csv`;
 export const legacyCampaignCsvBlobType = 'text/csv;charset=utf-8;';
 
 /** The CSV body exactly as the shipped writer produced it, every cell quoted. */
@@ -32,7 +32,7 @@ export const legacyCampaignCsvText = `"Name","Phone","Address","Butter Corn","Ca
 "'@SUM(A:A)","555-0100","","","","","","0"`;
 
 /** The workbook download name and sheet list the shipped writer used. */
-export const legacyCampaignXlsxName = 'campaign-reports-demo.xlsx';
+export const legacyCampaignXlsxName = `${legacyCampaignFileStem}.xlsx`;
 export const legacyCampaignXlsxSheets: readonly string[] = ['Orders'];
 
 /**

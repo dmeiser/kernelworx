@@ -38,7 +38,6 @@ import { legacyDollars } from '../lib/legacyUnitSummary';
 import { writeLegacyWorkbook } from '../lib/legacyReportTables';
 import {
   loadLegacyUnitReport,
-  legacyScopeOfCampaign,
   type LegacyUnitReport,
 } from '../lib/legacyUnitReport';
 import type { GqlSharedCampaign, GqlLineItem } from '../types';
@@ -756,44 +755,90 @@ const useSharedCampaignSelection = () => {
 };
 
 // Helper: Extract unit report variables from campaign
+type LoadedReportState = { scopeKey: string; report?: LegacyUnitReport };
+
+type LegacyUnitReportScope = Parameters<typeof loadLegacyUnitReport>[1];
+
+const scopeFromKey = (scopeKey: string): LegacyUnitReportScope | undefined => {
+  if (!scopeKey) return undefined;
+  const [unitType, unitNumber, city, state, campaignName, campaignYear, catalogId] = JSON.parse(scopeKey) as [
+    string,
+    number,
+    string,
+    string,
+    string,
+    number,
+    string,
+  ];
+  return { unitType, unitNumber, city, state, campaignName, campaignYear, catalogId };
+};
+
+/** Run one scope's browser load and publish only if it was not superseded or aborted. */
+const runUnitReportLoad = (
+  client: ReturnType<typeof useApolloClient>,
+  scope: LegacyUnitReportScope,
+  scopeKey: string,
+  controller: AbortController,
+  setLoadedState: (state: LoadedReportState) => void,
+  setLoading: (loading: boolean) => void,
+  setError: (error: Error | null) => void,
+): Promise<void> =>
+  loadLegacyUnitReport(client, scope, { signal: controller.signal })
+    .then((next) => {
+      if (!controller.signal.aborted) setLoadedState({ scopeKey, report: next });
+    })
+    .catch((cause: unknown) => {
+      if (controller.signal.aborted) return;
+      setLoadedState({ scopeKey });
+      setError(cause instanceof Error ? cause : new Error('Failed to load the report.'));
+    })
+    .finally(() => {
+      if (!controller.signal.aborted) setLoading(false);
+    });
+
 const useUnitReport = (selectedCampaign: GqlSharedCampaign | undefined, canGenerateReport: boolean) => {
   const client = useApolloClient();
-  const [loaded, setLoaded] = useState<LegacyUnitReport | undefined>(undefined);
+  const scopeKey = selectedCampaign
+    ? JSON.stringify([
+        selectedCampaign.unitType,
+        selectedCampaign.unitNumber,
+        selectedCampaign.city,
+        selectedCampaign.state,
+        selectedCampaign.campaignName,
+        selectedCampaign.campaignYear,
+        selectedCampaign.catalogId,
+      ])
+    : '';
+  const scope = useMemo(() => scopeFromKey(scopeKey), [scopeKey]);
+  // Tag the result with the scope it was assembled for: a campaign switch hides
+  // the previous unit's report (and export buttons) while the new scope loads,
+  // while a same-scope refetch keeps the current rows on screen.
+  const [loadedState, setLoadedState] = useState<LoadedReportState>({ scopeKey: '' });
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<Error | null>(null);
   const [reloadCount, setReloadCount] = useState(0);
 
   useEffect(() => {
-    if (!canGenerateReport || !selectedCampaign) {
-      setLoaded(undefined);
+    if (!canGenerateReport || !scope) {
+      setLoadedState({ scopeKey: '' });
+      setLoading(false);
+      setError(null);
       return;
     }
     const controller = new AbortController();
     setLoading(true);
     setError(null);
-    void loadLegacyUnitReport(client, legacyScopeOfCampaign(selectedCampaign), { signal: controller.signal })
-      .then((next) => {
-        if (!controller.signal.aborted) setLoaded(next);
-      })
-      .catch((cause: unknown) => {
-        if (!controller.signal.aborted) {
-          setLoaded(undefined);
-          setError(cause instanceof Error ? cause : new Error('Failed to load the report.'));
-        }
-      })
-      .finally(() => {
-        if (!controller.signal.aborted) setLoading(false);
-      });
+    void runUnitReportLoad(client, scope, scopeKey, controller, setLoadedState, setLoading, setError);
     return () => controller.abort();
-  }, [client, selectedCampaign, canGenerateReport, reloadCount]);
+  }, [client, scope, scopeKey, canGenerateReport, reloadCount]);
 
-  return {
-    report: loaded === undefined ? undefined : toUnitReport(loaded),
-    loaded,
-    loading,
-    error,
-    refetch: async () => setReloadCount((count) => count + 1),
-  };
+  const loaded = loadedState.scopeKey === scopeKey ? loadedState.report : undefined;
+  const report = useMemo(() => (loaded === undefined ? undefined : toUnitReport(loaded)), [loaded]);
+  const refetch = useCallback(() => {
+    setReloadCount((count) => count + 1);
+  }, []);
+
+  return { report, loaded, loading, error, refetch };
 };
 
 const useReportDerivatives = (report: UnitReport | undefined) =>
@@ -811,15 +856,16 @@ const useReportDerivatives = (report: UnitReport | undefined) =>
   }, [report]);
 
 // Helper: Create generate report handler
-const createGenerateHandler = (canGenerate: boolean, refetch: () => Promise<unknown>) => {
+const createGenerateHandler = (canGenerate: boolean, refetch: () => void) => {
   if (!canGenerate) return;
-  void refetch();
+  refetch();
 };
 
 /** Write one assembled legacy workbook to the browser as a download. */
 const downloadLegacyTable = async (table: Parameters<typeof writeLegacyWorkbook>[0]) => {
   const bytes = await writeLegacyWorkbook(table);
-  downloadBlob(new Blob([bytes.buffer as ArrayBuffer], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' }), table.fileName);
+  const buffer = (bytes.buffer as ArrayBuffer).slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength);
+  downloadBlob(new Blob([buffer], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' }), table.fileName);
 };
 
 // Helper: Create export seller report handler
@@ -862,7 +908,7 @@ const useReportActions = ({
   showSnackbar,
 }: {
   canGenerateReport: boolean;
-  refetch: () => Promise<unknown>;
+  refetch: () => void;
   loaded: LegacyUnitReport | undefined;
   productList: string[];
   showSnackbar: (message: string) => void;

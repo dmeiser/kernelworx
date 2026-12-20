@@ -14,7 +14,7 @@
  * rows in the order the rules below name.
  */
 
-/** How each surface writes a quantity of zero. */
+/** How each report surface writes a quantity of zero. */
 export const LEGACY_ZERO_CELLS = {
   sellerWorkbook: 0,
   sellerScreen: 0,
@@ -22,8 +22,10 @@ export const LEGACY_ZERO_CELLS = {
   orderScreen: '-',
   campaignWorkbook: '',
   campaignScreen: '-',
-  campaignScreenPhone: '—',
 } as const;
+
+/** What the campaign screen prints when an order has no phone number. */
+export const LEGACY_CAMPAIGN_SCREEN_EMPTY_PHONE = '—';
 
 /** The Seller Report's contract: one row per seller, highest sales first. */
 export const LEGACY_SELLER_REPORT_MANIFEST = {
@@ -31,6 +33,8 @@ export const LEGACY_SELLER_REPORT_MANIFEST = {
   workbookFirstColumn: 'Scout Name',
   screenFirstColumn: 'Scout',
   trailingColumns: ['Total Items', 'Total Sales'],
+  workbookZeroQuantity: LEGACY_ZERO_CELLS.sellerWorkbook,
+  screenZeroQuantity: LEGACY_ZERO_CELLS.sellerScreen,
   sheetName: 'Seller Report',
   fileSuffix: 'Seller_Report',
   currency: 'dollars-at-row-boundary',
@@ -56,7 +60,7 @@ export const LEGACY_ORDER_DETAILS_MANIFEST = {
   emptyState: 'no-order-rows-zero-totals-row',
 } as const;
 
-/** The Unit Summary's contract: the four stat tiles and the top-sellers table. */
+/** The Unit Summary's contract: the five stat tiles and the top-sellers table. */
 export const LEGACY_UNIT_SUMMARY_MANIFEST = {
   surface: 'unit-summary',
   tiles: ['Total Sellers', 'Total Orders', 'Total Items', 'Total Sales', 'Avg per Seller'],
@@ -77,7 +81,7 @@ export const LEGACY_CAMPAIGN_EXPORT_MANIFEST = {
   filePrefix: 'campaign-',
   workbookZeroQuantity: LEGACY_ZERO_CELLS.campaignWorkbook,
   screenZeroQuantity: LEGACY_ZERO_CELLS.campaignScreen,
-  screenEmptyPhone: LEGACY_ZERO_CELLS.campaignScreenPhone,
+  screenEmptyPhone: LEGACY_CAMPAIGN_SCREEN_EMPTY_PHONE,
   phoneRule: 'ten-or-eleven-digits-to-US-format-else-raw',
   addressRule: 'street-comma-city-state-zip-single-line',
   currency: 'dollars-number-in-file-formatCurrency-on-screen',
@@ -93,7 +97,7 @@ export const LEGACY_PARITY_MANIFEST = {
   'unit-summary': LEGACY_UNIT_SUMMARY_MANIFEST,
   'seller-report': LEGACY_SELLER_REPORT_MANIFEST,
   'order-details': LEGACY_ORDER_DETAILS_MANIFEST,
-  'campaign-export': LEGACY_CAMPAIGN_EXPORT_MANIFEST,
+  'campaign-csv-xlsx': LEGACY_CAMPAIGN_EXPORT_MANIFEST,
 } as const;
 
 /** Build the legacy download name for a unit summary, exactly as the page built it. */

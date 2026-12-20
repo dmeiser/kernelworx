@@ -72,6 +72,8 @@ export interface LegacyReportTable {
   totalsRow: LegacyCell[];
   /** Which columns hold sold quantities: a zero there is written differently per surface. */
   quantityColumns: readonly number[];
+  /** How this report writes a zero quantity on each surface, from its manifest. */
+  zeroCells: Record<LegacyReportSurface, LegacyCell>;
 }
 
 /** One surface's rendering: the header and cells that surface prints. */
@@ -94,9 +96,6 @@ export const LEGACY_ORDER_SHEET: string = LEGACY_ORDER_DETAILS_MANIFEST.sheetNam
 export function legacyReportFileName(summary: LegacyUnitSummary, suffix: string): string {
   return legacySummaryFileName(summary, suffix);
 }
-
-/** A quantity nobody sold, as each surface writes it. */
-const ZERO_QUANTITY: Record<LegacyReportSurface, LegacyCell> = { workbook: '', screen: '-' };
 
 /**
  * Whether a quantity column's value is an unsold one on this surface.
@@ -123,7 +122,7 @@ function isUnsoldQuantity(cell: LegacyCell, surface: LegacyReportSurface): boole
 export function legacyRenderedTable(table: LegacyReportTable, surface: LegacyReportSurface): LegacyRenderedTable {
   const header = surface === 'workbook' ? table.workbookHeader : table.screenHeader;
   const line = (cells: LegacyCell[]): LegacyCell[] =>
-    cells.map((cell, column) => cellForSurface(cell, surface, table.quantityColumns.includes(column)));
+    cells.map((cell, column) => cellForSurface(cell, surface, table.zeroCells, table.quantityColumns.includes(column)));
   return {
     sheetName: table.sheetName,
     fileName: table.fileName,
@@ -131,12 +130,17 @@ export function legacyRenderedTable(table: LegacyReportTable, surface: LegacyRep
     rows: table.rows.map(line),
     // The footer keeps its zeros as numbers on both surfaces, as both shipped
     // builders write them.
-    totalsRow: table.totalsRow.map((cell) => cellForSurface(cell, surface, false)),
+    totalsRow: table.totalsRow.map((cell) => cellForSurface(cell, surface, table.zeroCells, false)),
   };
 }
 
-function cellForSurface(cell: LegacyCell, surface: LegacyReportSurface, isQuantity: boolean): LegacyCell {
-  if (isQuantity && isUnsoldQuantity(cell, surface)) return ZERO_QUANTITY[surface];
+function cellForSurface(
+  cell: LegacyCell,
+  surface: LegacyReportSurface,
+  zeroCells: Record<LegacyReportSurface, LegacyCell>,
+  isQuantity: boolean,
+): LegacyCell {
+  if (isQuantity && isUnsoldQuantity(cell, surface)) return zeroCells[surface];
   // Only the workbook neutralizes: React escapes what it renders.
   return surface === 'workbook' && typeof cell === 'string' ? String(sanitizeReportValue(cell)) : cell;
 }
@@ -160,31 +164,37 @@ export function legacySellerReportTable(summary: LegacyUnitSummary): LegacyRepor
     screenHeader: labels(LEGACY_SELLER_REPORT_MANIFEST.screenFirstColumn),
     rows,
     totalsRow: sellerTotalsRow(summary, productNames),
-    // Both shipped renderings print an unsold product as 0 here; there is no
-    // per-surface zero to carry.
+    // Both shipped renderings print an unsold product as 0 here; the manifest's
+    // zero cells are what the trailing totals use.
     quantityColumns: [],
+    zeroCells: {
+      workbook: LEGACY_SELLER_REPORT_MANIFEST.workbookZeroQuantity,
+      screen: LEGACY_SELLER_REPORT_MANIFEST.screenZeroQuantity,
+    },
   };
 }
 
-/** One seller's row: name, per-product quantities, item count, sales in dollars. */
+/** One seller's row: name, per-product quantities, then the manifest's trailing columns. */
 function sellerReportRow(seller: LegacyUnitSummary['sellers'][number], productNames: readonly string[]): LegacyCell[] {
   const { totals, totalItems } = sellerProductTotals(seller, productNames);
   return [
     seller.sellerName,
     ...productNames.map((name) => totals[name]),
-    totalItems,
-    legacyDollars(seller.totalSalesCents),
+    ...LEGACY_SELLER_REPORT_MANIFEST.trailingColumns.map((label) =>
+      label === 'Total Items' ? totalItems : legacyDollars(seller.totalSalesCents),
+    ),
   ];
 }
 
-/** The grand-total row: every product of the unit, every item, every dollar. */
+/** The grand-total row: every product of the unit, then the manifest's trailing totals. */
 function sellerTotalsRow(summary: LegacyUnitSummary, productNames: readonly string[]): LegacyCell[] {
   const { totals, totalItems } = grandProductTotals(summary, productNames);
   return [
     'Total',
     ...productNames.map((name) => totals[name]),
-    totalItems,
-    legacyDollars(summary.totalSalesCents),
+    ...LEGACY_SELLER_REPORT_MANIFEST.trailingColumns.map((label) =>
+      label === 'Total Items' ? totalItems : legacyDollars(summary.totalSalesCents),
+    ),
   ];
 }
 
@@ -278,16 +288,19 @@ export function legacyOrderDetailsTable(summary: LegacyUnitSummary, filter: Lega
     // The product columns: the workbook leaves an unsold one empty, the screen
     // prints a dash, which is what each of the shipped builders writes.
     quantityColumns: productNames.map((_name, index) => ORDER_DETAILS_LEADING.length + index),
+    zeroCells: {
+      workbook: LEGACY_ORDER_DETAILS_MANIFEST.workbookZeroQuantity,
+      screen: LEGACY_ORDER_DETAILS_MANIFEST.screenZeroQuantity,
+    },
   };
 }
 
 /** One order's row: the quantities as numbers, and the surface writes the zeros. */
 function orderDetailsRow(row: LegacyOrderRowView, productNames: readonly string[]): LegacyCell[] {
   return [
-    row.sellerName,
-    row.customerName,
+    ...ORDER_DETAILS_LEADING.map((label) => (label === 'Scout' ? row.sellerName : row.customerName)),
     ...productNames.map((name) => row.quantities[name] ?? 0),
-    legacyDollars(row.totalCents),
+    ...LEGACY_ORDER_DETAILS_MANIFEST.trailingColumns.map(() => legacyDollars(row.totalCents)),
   ];
 }
 
@@ -312,10 +325,9 @@ function orderDetailsTotals(rows: readonly LegacyOrderRowView[], productNames: r
     }
   }
   return [
-    'Total',
-    '',
+    ...ORDER_DETAILS_LEADING.map((_label, index) => (index === 0 ? 'Total' : '')),
     ...productNames.map((name) => totals[name]),
-    legacyDollars(salesCents),
+    ...LEGACY_ORDER_DETAILS_MANIFEST.trailingColumns.map(() => legacyDollars(salesCents)),
   ];
 }
 

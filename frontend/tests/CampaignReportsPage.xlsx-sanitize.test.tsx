@@ -293,6 +293,29 @@ describe('CampaignReportsPage browser reports and workbook sanitization', () => 
     expect(screen.getByText('Unit Overview')).toBeInTheDocument();
   });
 
+  test('hides the previous campaign report while a newly selected campaign is still loading', async () => {
+    const user = userEvent.setup();
+    const client = browserClient({
+      sharedCampaigns: [TEST_CAMPAIGN, SECOND_CAMPAIGN],
+      campaigns: { 'PROFILE#profile-a': [scopedCampaign('PROFILE#profile-a', 'CAMPAIGN#a-fall')], 'PROFILE#profile-b': [scopedCampaign('PROFILE#profile-b', 'CAMPAIGN#b-fall')] },
+      ordersByCampaign: defaultOrders,
+    });
+    renderPage(client);
+
+    await screen.findByText('Select Shared Campaign');
+    await user.click(await screen.findByRole('combobox'));
+    await user.click(await screen.findByRole('option', { name: /Troop 101 - Fall Fundraiser 2025/i }));
+    await generate(user);
+    expect(screen.getByText('$120.00 Total Sales')).toBeInTheDocument();
+
+    await user.click(screen.getByRole('combobox'));
+    await user.click(await screen.findByRole('option', { name: /Pack 202 - Spring Fundraiser 2025/i }));
+    // Pack 202 has no campaigns in the fixture, so the old unit's totals and
+    // export buttons must disappear immediately rather than sit under Pack 202.
+    expect(screen.queryByText('$120.00 Total Sales')).not.toBeInTheDocument();
+    expect(await screen.findByText(/No sales data found for this unit in 2025/i)).toBeInTheDocument();
+  });
+
   test('shows the info alert when the unit has no sellers with sales', async () => {
     const user = userEvent.setup();
     renderPage(browserClient({ profiles: [], ordersByCampaign: {} }));

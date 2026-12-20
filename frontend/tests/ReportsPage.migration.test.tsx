@@ -126,11 +126,11 @@ describe('WEB-MIG-02: ReportsPage reads every order page and writes the same fil
     expect(cells).toEqual(['Ivy West', '(202) 555-0143', 'Springfield', '-', '-', '3', '-', '$36.00']);
   });
 
-  it('says so when a page fails, and offers nothing to download over the failure', async () => {
+  it('says so when a page fails, and offers neither an empty state nor downloads over the failure', async () => {
     const asked: Asked[] = [];
     renderPage(failingClient(asked));
     expect(await screen.findByRole('alert')).toHaveTextContent('FORBIDDEN');
-    expect(screen.getByText('No orders found for this campaign.')).toBeInTheDocument();
+    expect(screen.queryByText('No orders found for this campaign.')).not.toBeInTheDocument();
     expect(screen.queryByRole('button', { name: 'CSV' })).not.toBeInTheDocument();
   });
 

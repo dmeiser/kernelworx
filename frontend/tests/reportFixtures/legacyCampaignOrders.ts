@@ -9,7 +9,8 @@
  * what the columns are when a product appears on only one order.
  *
  * So the rows carry the cases, one per rule, and the recorded legacy answer beside
- * them is what the shipped writer actually produced for them — captured by running
+ * them (in `legacyCampaignExports`) is what the shipped writer actually produced for
+ * them — captured by running
  * the shipped writer, never hand-written. Everything here is synthetic: `CAMPAIGN#`,
  * `ORDER#`, `PROFILE#` identifiers and the 555 exchange.
  */
@@ -20,7 +21,7 @@ import type { LegacyOrderRow } from '../../src/lib/legacyReportLoader';
 export const reportsCampaignId = 'CAMPAIGN#reports-demo';
 
 /** The same campaign id without its prefix, which is how the URL carries it. */
-export const reportsCampaignUrlId = 'reports-demo';
+export const reportsCampaignUrlId = reportsCampaignId.replace('CAMPAIGN#', '');
 
 /**
  * The campaign's orders, in the page-sized groups `listOrdersByCampaign` answers.
@@ -92,7 +93,8 @@ export const reportsOrdersByPage: LegacyOrderRow[][] = [
       orderId: 'ORDER#reports-4',
       profileId: 'PROFILE#reports-scout',
       campaignId: reportsCampaignId,
-      // A phone that is not a US number: the file prints it as recorded.
+      // An `@`-prefixed name: a formula trigger Excel also evaluates, so the file
+      // neutralizes it to text while the screen prints it as read.
       customerName: '@SUM(A:A)',
       customerPhone: '555-0100',
       customerAddress: { street: null, city: null, state: null, zipCode: null },

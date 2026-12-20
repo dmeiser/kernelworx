@@ -127,7 +127,9 @@ function fileRowOf(view: CampaignOrderRowView): (string | number)[] {
     sanitizeReportValue(view.customerName),
     sanitizeReportValue(view.filePhone),
     sanitizeReportValue(view.fileAddress),
-    ...view.quantities.map((quantity) => sanitizeReportValue(quantity || '')),
+    ...view.quantities.map((quantity) =>
+      sanitizeReportValue(quantity === 0 ? LEGACY_CAMPAIGN_EXPORT_MANIFEST.workbookZeroQuantity : quantity),
+    ),
     view.totalDollars,
   ];
 }
@@ -153,7 +155,9 @@ function rowViewOf(order: LegacyOrder, productNames: readonly string[]): Campaig
     orderId: order.orderId,
     customerName: order.customerName,
     filePhone: formatCampaignReportPhone(order.customerPhone),
-    screenPhone: formatPhoneNumber(order.customerPhone ?? undefined),
+    screenPhone: order.customerPhone
+      ? formatPhoneNumber(order.customerPhone)
+      : LEGACY_CAMPAIGN_EXPORT_MANIFEST.screenEmptyPhone,
     address: order.customerAddress,
     fileAddress: formatCampaignReportAddress(order.customerAddress),
     quantities: quantitiesOf(order, productNames),
@@ -213,7 +217,7 @@ export async function downloadCampaignOrderWorkbook(orders: readonly LegacyOrder
 
 /** The screen's quantity cell: a dash for anything that is not a sold count. */
 export function campaignOrderScreenQuantity(quantity: number): string | number {
-  return quantity > 0 ? quantity : '-';
+  return quantity > 0 ? quantity : LEGACY_CAMPAIGN_EXPORT_MANIFEST.screenZeroQuantity;
 }
 
 /** The screen's money cell. */

@@ -47,6 +47,7 @@ import {
   type LegacyOrderRow,
 } from '../lib/legacyReportLoader';
 import {
+  CAMPAIGN_ORDER_LEADING,
   campaignOrderScreenQuantity,
   campaignOrderScreenTotal,
   campaignOrderTable,
@@ -167,7 +168,7 @@ const OrderTableContent: React.FC<{
         <TableHead>
           <TableRow sx={{ bgcolor: 'grey.100' }}>
             {table.screenHeader.map((label, index) => (
-              <TableCell key={label} align={headerAlign(index, table.screenHeader.length)}>
+              <TableCell key={`${label}-${index}`} align={headerAlign(index, table.screenHeader.length)}>
                 <strong>{label}</strong>
               </TableCell>
             ))}
@@ -186,7 +187,7 @@ const OrderTableContent: React.FC<{
 /** Which columns are numeric: the product columns and the total are centered or right-aligned. */
 const headerAlign = (index: number, columnCount: number): 'left' | 'center' | 'right' => {
   if (index === columnCount - 1) return 'right';
-  return index >= 3 ? 'center' : 'left';
+  return index >= CAMPAIGN_ORDER_LEADING.length ? 'center' : 'left';
 };
 
 // Helper component for single order row
@@ -284,20 +285,53 @@ const MobileWarning: React.FC<{ show: boolean }> = ({ show }) => {
   );
 };
 
+/** The collapsible complete-order table; hidden entirely while the load error is shown. */
+const OrderTableCard: React.FC<{
+  isMobile: boolean;
+  ordersLoading: boolean;
+  ordersError: string | null;
+  orders: LegacyOrder[];
+  campaignId: string;
+  table: CampaignOrderTable;
+}> = ({ isMobile, ordersLoading, ordersError, orders, campaignId, table }) => {
+  const [aboutExpanded, setAboutExpanded] = React.useState(!isMobile);
+
+  React.useEffect(() => {
+    setAboutExpanded(!isMobile);
+  }, [isMobile]);
+
+  return (
+    <Box mb={3}>
+      <Button
+        onClick={() => setAboutExpanded(!aboutExpanded)}
+        startIcon={aboutExpanded ? <ExpandLessIcon /> : <ExpandMoreIcon />}
+        sx={{ mb: 1 }}
+        size="small"
+      >
+        {aboutExpanded ? 'Hide Order Table' : 'Show Order Table'}
+      </Button>
+      {aboutExpanded && (
+        <Box sx={{ width: '100%', overflowX: 'auto' }}>
+          <Paper sx={{ p: { xs: 1.5, sm: 3 }, mt: 3 }}>
+            <Stack direction="row" justifyContent="space-between" alignItems="center" flexWrap="wrap" gap={1} mb={2}>
+              <Typography variant="h6">All Orders</Typography>
+              <DownloadButtons orders={orders} campaignId={campaignId} />
+            </Stack>
+
+            {ordersError ? null : <OrderTableContent loading={ordersLoading} table={table} />}
+          </Paper>
+        </Box>
+      )}
+    </Box>
+  );
+};
+
 export const ReportsPage: React.FC = () => {
   const { campaignId: encodedCampaignId } = useParams<{ campaignId: string }>();
   const campaignId = decodeUrlParam(encodedCampaignId);
   const dbCampaignId = ensureCampaignId(campaignId);
   const theme = useTheme();
   const isMobile = useMediaQuery(theme.breakpoints.down('md'));
-
-  // About Reports collapse state - collapsed on mobile by default, expanded on desktop
-  const [aboutExpanded, setAboutExpanded] = React.useState(!isMobile);
-
-  // Update when screen size changes
-  React.useEffect(() => {
-    setAboutExpanded(!isMobile);
-  }, [isMobile]);
 
   const { loading: ordersLoading, error: ordersError, orders } = useCampaignOrders(dbCampaignId);
   // One assembly for the table, the CSV and the workbook, so the three cannot disagree.
@@ -349,30 +383,14 @@ export const ReportsPage: React.FC = () => {
       {/* Mobile Warning */}
       <MobileWarning show={isMobile} />
 
-      {/* Complete Order Table - Collapsible */}
-      <Box mb={3}>
-        <Button
-          onClick={() => setAboutExpanded(!aboutExpanded)}
-          startIcon={aboutExpanded ? <ExpandLessIcon /> : <ExpandMoreIcon />}
-          sx={{ mb: 1 }}
-          size="small"
-        >
-          {aboutExpanded ? 'Hide Order Table' : 'Show Order Table'}
-        </Button>
-        {aboutExpanded && (
-          <Box sx={{ width: '100%', overflowX: 'auto' }}>
-            {/* Complete Order Table */}
-            <Paper sx={{ p: { xs: 1.5, sm: 3 }, mt: 3 }}>
-              <Stack direction="row" justifyContent="space-between" alignItems="center" flexWrap="wrap" gap={1} mb={2}>
-                <Typography variant="h6">All Orders</Typography>
-                <DownloadButtons orders={orders} campaignId={campaignId} />
-              </Stack>
-
-              <OrderTableContent loading={ordersLoading} table={table} />
-            </Paper>
-          </Box>
-        )}
-      </Box>
+      <OrderTableCard
+        isMobile={isMobile}
+        ordersLoading={ordersLoading}
+        ordersError={ordersError}
+        orders={orders}
+        campaignId={campaignId}
+        table={table}
+      />
     </Box>
   );
 };

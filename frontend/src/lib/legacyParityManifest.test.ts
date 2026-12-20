@@ -119,9 +119,16 @@ describe('Seller Report parity', () => {
     const table = legacySellerReportTable(summary);
     const products = legacyProductNames(summary);
 
+    // Independent goldens pin the manifest itself, so both writer and test cannot
+    // drift together from the shipped sheet names or headers.
+    expect(manifest.sheetName).toBe('Seller Report');
+    expect(manifest.workbookFirstColumn).toBe('Scout Name');
+    expect(manifest.screenFirstColumn).toBe('Scout');
+    expect(manifest.trailingColumns).toEqual(['Total Items', 'Total Sales']);
+
     expect(table.workbookHeader).toEqual([manifest.workbookFirstColumn, ...products, ...manifest.trailingColumns]);
     expect(table.screenHeader).toEqual([manifest.screenFirstColumn, ...products, ...manifest.trailingColumns]);
-    expect(table.sheetName).toBe(manifest.sheetName);
+    expect(table.sheetName).toBe('Seller Report');
     expect(table.fileName).toBe(legacySummaryFileName(summary, manifest.fileSuffix));
 
     // Zero-quantity cells stay numbers here, not dashes or blanks, on both surfaces.
@@ -131,10 +138,11 @@ describe('Seller Report parity', () => {
 
     const XLSX = await import('xlsx');
     const parsed = XLSX.read(await writeLegacyWorkbook(table), { type: 'array' });
-    expect(parsed.SheetNames).toEqual([manifest.sheetName]);
+    expect(parsed.SheetNames).toEqual(['Seller Report']);
     const rows = await parseWorkbookRows(XLSX.write(parsed, { type: 'array', bookType: 'xlsx' }) as ArrayBuffer);
     expect(rows[0]).toEqual(table.workbookHeader);
     expect(rows.at(-1)).toEqual(table.totalsRow);
+    for (const row of rows) expect(row.length).toBe(rows[0].length);
     expect(rows.length).toBe(summary.sellers.length + 2);
   });
 });
@@ -146,12 +154,19 @@ describe('Order Details parity', () => {
     const table = legacyOrderDetailsTable(summary);
     const products = legacyProductNames(summary);
 
+    expect(manifest.sheetName).toBe('Order Details');
+    expect(manifest.leadingColumns).toEqual(['Scout', 'Customer']);
+    expect(manifest.trailingColumns).toEqual(['Total']);
+
     expect(table.workbookHeader).toEqual([...manifest.leadingColumns, ...products, ...manifest.trailingColumns]);
-    expect(table.sheetName).toBe(manifest.sheetName);
+    expect(table.sheetName).toBe('Order Details');
     expect(table.fileName).toBe(legacySummaryFileName(summary, manifest.fileSuffix));
 
     const workbook = legacyRenderedTable(table, 'workbook');
     const screen = legacyRenderedTable(table, 'screen');
+    for (const row of [...workbook.rows, workbook.totalsRow, ...screen.rows, screen.totalsRow]) {
+      expect(row.length).toBe(table.workbookHeader.length);
+    }
     // Every row has at least one product, and any other product is '' in the file, '-' on screen.
     for (let row = 0; row < table.rows.length; row += 1) {
       for (let col = 2; col < 2 + products.length; col += 1) {
@@ -199,7 +214,8 @@ describe('campaign CSV and XLSX parity', () => {
     const XLSX = await import('xlsx');
     const parsed = XLSX.read(new Uint8Array(bytes), { type: 'array' });
     const rows = await parseWorkbookRows(bytes);
-    expect(parsed.SheetNames).toEqual([...legacyCampaignXlsxSheets]);
+    expect(parsed.SheetNames).toEqual(['Orders']);
+    expect(legacyCampaignXlsxSheets).toEqual(['Orders']);
     expect(legacyCampaignXlsxName).toBe(`${manifest.filePrefix}${reportsCampaignUrlId}.xlsx`);
     expect(rows).toEqual(legacyCampaignXlsxRows);
     // Money is a number in every row of the file, never a formatted string.
