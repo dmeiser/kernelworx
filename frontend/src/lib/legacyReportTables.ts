@@ -174,11 +174,20 @@ export function legacySellerReportTable(summary: LegacyUnitSummary): LegacyRepor
   };
 }
 
+/** Bind cells to manifest columns by name, so reordering moves values with their headers. */
+function cellsForColumns<T extends string>(columns: readonly T[], values: Record<T, LegacyCell>): LegacyCell[] {
+  return columns.map((label) => {
+    if (!Object.hasOwn(values, label)) throw new Error(`Legacy report manifest column "${label}" has no bound cell.`);
+    return values[label];
+  });
+}
+
 /** The trailing cells for a Seller Report row, in the manifest's trailing column order. */
 function sellerTrailingCells(totalItems: number, salesCents: number): LegacyCell[] {
-  return LEGACY_SELLER_REPORT_MANIFEST.trailingColumns.map((_label, index) =>
-    index === 0 ? totalItems : legacyDollars(salesCents),
-  );
+  return cellsForColumns(LEGACY_SELLER_REPORT_MANIFEST.trailingColumns, {
+    'Total Items': totalItems,
+    'Total Sales': legacyDollars(salesCents),
+  });
 }
 
 /** One seller's row: name, per-product quantities, then the manifest's trailing columns. */
@@ -301,7 +310,7 @@ export function legacyOrderDetailsTable(summary: LegacyUnitSummary, filter: Lega
 /** One order's row: the quantities as numbers, and the surface writes the zeros. */
 function orderDetailsRow(row: LegacyOrderRowView, productNames: readonly string[]): LegacyCell[] {
   return [
-    ...ORDER_DETAILS_LEADING.map((_label, index) => (index === 0 ? row.sellerName : row.customerName)),
+    ...cellsForColumns(ORDER_DETAILS_LEADING, { Scout: row.sellerName, Customer: row.customerName }),
     ...productNames.map((name) => row.quantities[name] ?? 0),
     ...LEGACY_ORDER_DETAILS_MANIFEST.trailingColumns.map(() => legacyDollars(row.totalCents)),
   ];
@@ -328,7 +337,7 @@ function orderDetailsTotals(rows: readonly LegacyOrderRowView[], productNames: r
     }
   }
   return [
-    ...ORDER_DETAILS_LEADING.map((_label, index) => (index === 0 ? 'Total' : '')),
+    ...cellsForColumns(ORDER_DETAILS_LEADING, { Scout: 'Total', Customer: '' }),
     ...productNames.map((name) => totals[name]),
     ...LEGACY_ORDER_DETAILS_MANIFEST.trailingColumns.map(() => legacyDollars(salesCents)),
   ];
