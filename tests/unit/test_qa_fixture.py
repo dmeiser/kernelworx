@@ -230,6 +230,95 @@ def test_up_writes_a_readable_secrets_file_outside_the_repo(mod: ModuleType, tmp
     }
 
 
+def test_write_secrets_atomically_replaces_wider_mode_file(
+    mod: ModuleType, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    path = tmp_path / "secrets.json"
+    path.write_text('{"old": "value"}', encoding="utf-8")
+    os.chmod(path, 0o644)
+    old_ino = path.stat().st_ino
+    assert (path.stat().st_mode & 0o777) == 0o644
+
+    replace_calls: List[tuple[str, str]] = []
+    real_replace = os.replace
+
+    def spy_replace(src: str | os.PathLike[str], dst: str | os.PathLike[str]) -> None:
+        src_s, dst_s = os.fspath(src), os.fspath(dst)
+        assert src_s != dst_s
+        assert Path(src_s).parent == Path(dst_s).parent
+        assert (os.stat(src_s).st_mode & 0o777) == 0o600
+        assert json.loads(Path(src_s).read_text(encoding="utf-8")) == payload
+        assert Path(dst_s).read_text(encoding="utf-8") == '{"old": "value"}'
+        replace_calls.append((src_s, dst_s))
+        real_replace(src, dst)
+
+    monkeypatch.setattr(mod.os, "replace", spy_replace)
+    payload = {"TEST_QA_SHOW_SELL_ADMIN_PASSWORD": "secret-value"}
+    mod.write_secrets(payload, str(path))
+
+    assert len(replace_calls) == 1
+    assert path.stat().st_ino != old_ino
+    assert (path.stat().st_mode & 0o777) == 0o600
+    assert json.loads(path.read_text(encoding="utf-8")) == payload
+    assert list(tmp_path.iterdir()) == [path]
+
+
+def test_write_secrets_bare_filename_uses_current_dir(
+    mod: ModuleType, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.chdir(tmp_path)
+    replace_calls: List[tuple[Path, Path]] = []
+    real_replace = os.replace
+
+    def spy_replace(src: str | os.PathLike[str], dst: str | os.PathLike[str]) -> None:
+        src_p = Path(os.fspath(src)).resolve()
+        dst_p = Path(os.fspath(dst)).resolve()
+        assert src_p.parent == tmp_path.resolve()
+        assert dst_p == (tmp_path / "secrets.json").resolve()
+        assert (os.stat(src_p).st_mode & 0o777) == 0o600
+        replace_calls.append((src_p, dst_p))
+        real_replace(src, dst)
+
+    monkeypatch.setattr(mod.os, "replace", spy_replace)
+    payload = {"TEST_QA_SHOW_SELL_ADMIN_PASSWORD": "secret-value"}
+    mod.write_secrets(payload, "secrets.json")
+
+    assert len(replace_calls) == 1
+    dest = tmp_path / "secrets.json"
+    assert (dest.stat().st_mode & 0o777) == 0o600
+    assert json.loads(dest.read_text(encoding="utf-8")) == payload
+    assert list(tmp_path.iterdir()) == [dest]
+
+
+def test_write_secrets_cleans_up_temp_file_on_replace_failure(
+    mod: ModuleType, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    path = tmp_path / "secrets.json"
+    path.write_text('{"old": "value"}', encoding="utf-8")
+    os.chmod(path, 0o644)
+
+    def fail_replace(src: str | os.PathLike[str], dst: str | os.PathLike[str]) -> None:
+        raise OSError("replace failed")
+
+    monkeypatch.setattr(mod.os, "replace", fail_replace)
+    with pytest.raises(OSError, match="replace failed"):
+        mod.write_secrets({"TEST_QA_SHOW_SELL_ADMIN_PASSWORD": "secret-value"}, str(path))
+
+    assert path.read_text(encoding="utf-8") == '{"old": "value"}'
+    assert list(tmp_path.iterdir()) == [path]
+
+
+def test_write_secrets_cleans_up_temp_file_on_write_failure(mod: ModuleType, tmp_path: Path) -> None:
+    path = tmp_path / "secrets.json"
+    path.write_text('{"old": "value"}', encoding="utf-8")
+
+    with pytest.raises(TypeError):
+        mod.write_secrets({"bad": object()}, str(path))  # type: ignore[dict-item]
+
+    assert path.read_text(encoding="utf-8") == '{"old": "value"}'
+    assert list(tmp_path.iterdir()) == [path]
+
+
 def test_no_password_ever_reaches_stdout(mod: ModuleType, tmp_path: Path) -> None:
     c = StubCognito(users=_fixture_users(mod))
     secrets_file = str(tmp_path / "secrets.json")

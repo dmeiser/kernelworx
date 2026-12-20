@@ -3,12 +3,14 @@
 from __future__ import annotations
 
 import base64
+import contextlib
 import json
 import os
 import re
 import secrets
 import string
 import sys
+import tempfile
 from typing import Any, Callable, Iterable, TextIO
 
 import boto3
@@ -181,10 +183,18 @@ def write_secrets(values: dict[str, str], path: str) -> None:
     parent = os.path.dirname(path)
     if parent:
         os.makedirs(parent, mode=0o700, exist_ok=True)
-    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-    with os.fdopen(fd, "w") as fh:
-        json.dump(values, fh, indent=2)
-    os.chmod(path, 0o600)
+    fd, tmp_path = tempfile.mkstemp(prefix=".qa-fixture-secrets-", dir=parent or ".")
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            os.fchmod(fh.fileno(), 0o600)
+            json.dump(values, fh, indent=2)
+            fh.flush()
+            os.fsync(fh.fileno())
+        os.replace(tmp_path, path)
+    except BaseException:
+        with contextlib.suppress(OSError):
+            os.unlink(tmp_path)
+        raise
 
 
 def sign_in_proof(c: Any, values: dict[str, str], out: TextIO) -> bool:
