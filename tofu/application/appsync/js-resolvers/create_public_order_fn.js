@@ -66,11 +66,10 @@ const unitCampaignsTableName = '${unit_campaigns_table_name}';
 //      multiple operations on one item"), and both ADDs must live on exactly
 //      this item.
 //   2. PutItem on the orders table: writes the order row.
-//   3. ConditionCheck on the membership guard row (FUNC-3), present only when
-//      the pipeline read a guard: a removal, move, or rejoin after the strong
-//      read fails the pin and cancels the transaction, so the joined scope
-//      this Order stamps is the one that was current at commit -- or nothing
-//      commits at all.
+//   3. ConditionCheck on the membership guard row (FUNC-3, ARCH-5): a removal,
+//      move, rejoin, or first join after the strong read fails the pin and
+//      cancels the transaction, so the joined scope this Order stamps is the
+//      one that was current at commit -- or nothing commits at all.
 // One UpdateItem instead of the old UpdateItem-plus-step because the
 // publicCreateOrder resolver is at AppSync's 10-function cap; atomic is also
 // strictly better -
@@ -204,12 +203,11 @@ export function request(ctx) {
     // totals ride a single ADD with both counters. Nothing burns on a
     // cancelled transaction -- the ADDs apply only on commit, so even the
     // accepted overcount the standalone step documented is retired here.
-    // The guard pin (FUNC-3), appended last when a guard row was read, makes
-    // the stamped origin current-at-commit or the order simply does not commit.
-    // FUNC-3: the join-scope stamp is only as honest as the write that carries
-    // it. When a guard row was read, the transaction pins it: a removal, a
-    // move, or a rejoin between the strong read and this commit fails the
-    // ConditionCheck and cancels the whole transaction, so no Order commits
+    // The guard pin (FUNC-3, ARCH-5), appended last, makes the stamped origin
+    // current-at-commit or the order simply does not commit. The join-scope
+    // stamp is only as honest as the write that carries it: a removal, a move,
+    // a rejoin, or a first join between the strong read and this commit fails
+    // the ConditionCheck and cancels the whole transaction, so no Order commits
     // with a scope that was not current at commit. The pin rides LAST, so the
     // response's positional reading of the cancellation reasons is stable.
     const transactItems = [
@@ -239,9 +237,7 @@ export function request(ctx) {
         }
     ];
     const guardPin = membershipGuardCurrencyCheck(unitCampaignsTableName, campaignId, stash.membershipGuard);
-    if (guardPin !== null) {
-        transactItems.push(guardPin);
-    }
+    transactItems.push(guardPin);
     return {
         operation: 'TransactWriteItems',
         transactItems: transactItems
@@ -253,7 +249,7 @@ export function response(ctx) {
         // A cancellation lists one reason per transact item, in the order of
         // request(): [0] the campaigns UpdateItem (cap bound + row existence,
         // one condition), [1] the orders PutItem (no condition), [2] the guard
-        // pin (only when a guard row was read). Item 0 failing cannot say
+        // pin (always present). Item 0 failing cannot say
         // whether the cap refused or the campaign was deleted -- the retired
         // increment step answered that union as the limit error with its
         // CloudWatch marker (the public-cap-rejected filter counts

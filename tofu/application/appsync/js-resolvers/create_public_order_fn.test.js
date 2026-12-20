@@ -45,7 +45,7 @@ describe('create_public_order request', () => {
         const stash = makeStash();
         const req = request({ stash });
         assert.strictEqual(req.operation, 'TransactWriteItems');
-        assert.strictEqual(req.transactItems.length, 2);
+        assert.strictEqual(req.transactItems.length, 3);
 
         // ARCH-1: each transact item MUST carry its own operation field -
         // AppSync rejects a TransactWriteItems item without one.
@@ -258,9 +258,30 @@ describe('create_public_order response', () => {
         assert.deepStrictEqual(pin.condition.expressionValues, { ':joinedTo': 'uc-crew-529-spring-2027' });
     });
 
-    it('carries no guard pin for an independent campaign', () => {
+    it('pins an absent guard row as the LAST transact item for an independent campaign (ARCH-5)', () => {
         const req = request({ stash: makeStash() });
-        assert.strictEqual(req.transactItems.length, 2);
-        assert.ok(req.transactItems.every((item) => item.operation !== 'ConditionCheck'));
+        assert.strictEqual(req.transactItems.length, 3);
+        const pin = req.transactItems[2];
+        assert.strictEqual(pin.operation, 'ConditionCheck');
+        assert.strictEqual(pin.table, '${unit_campaigns_table_name}');
+        assert.deepStrictEqual(pin.key, { pk: 'SCOUT_CAMPAIGN#CAMPAIGN#c1', sk: 'MEMBERSHIP_GUARD' });
+        assert.strictEqual(pin.condition.expression, 'attribute_not_exists(#pk)');
+        assert.deepStrictEqual(pin.condition.expressionNames, { '#pk': 'pk' });
+    });
+
+    it('refuses an order whose absent-guard pin lost to a concurrent first join (ARCH-5)', () => {
+        // The pin at index 2 fails when a first join commits between the strong
+        // guard read and this transaction; response() answers CONFLICT so the
+        // retry re-reads the guard and stamps the live Unit Campaign.
+        assert.throws(
+            () =>
+                response({
+                    error: {
+                        type: 'DynamoDB:TransactionCanceledException',
+                        message: 'Transaction cancelled, reasons [None, None, ConditionalCheckFailedException]',
+                    },
+                }),
+            /CONFLICT: The campaign changed while this order was being placed/
+        );
     });
 });

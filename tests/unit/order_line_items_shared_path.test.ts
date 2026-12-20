@@ -85,7 +85,7 @@ describe('create_order_fn line-item enrichment', () => {
     expect(calls[0].lineItems).toBe(LINE_ITEMS);
     expect(calls[0].catalog).toBe(CATALOG);
     // The order item is the stub's output, not a locally recomputed total.
-    expect(req.attributeValues.lineItems).toEqual([
+    expect(req.transactItems[0].attributeValues.lineItems).toEqual([
       {
         productId: 'FROM_SHARED_HELPER',
         productName: 'Stub product',
@@ -94,7 +94,7 @@ describe('create_order_fn line-item enrichment', () => {
         subtotal: 7.77
       }
     ]);
-    expect(req.attributeValues.totalAmount).toBe(7.77);
+    expect(req.transactItems[0].attributeValues.totalAmount).toBe(7.77);
   });
 });
 
