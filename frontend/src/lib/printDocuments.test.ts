@@ -153,7 +153,10 @@ describe('We Owe indicator, payment names, and the Other area (PRINT-01)', () =>
   it('prints the We Owe column and what to do with it when the event offers We Owe', () => {
     const document = parse(salesSheet());
     expect(saleRows(document)[0].children).toHaveLength(9);
-    expect(document.body.textContent).toContain('We Owe is offered at this event.');
+    expect(document.body.textContent).toContain(
+      'We Owe is offered at this event. Mark the We Owe box on a sale line for the quantity the Unit will deliver to the buyer later.',
+    );
+    expect(document.body.textContent).not.toContain('the buyer will deliver later');
   });
 
   it('drops the column and says the event does not offer it when We Owe is off', () => {

@@ -227,7 +227,7 @@ function weOweIndicator(event: PrintEventIdentity): string {
   if (!event.weOweEnabled) {
     return '<p class="note">We Owe is <strong>not offered</strong> at this event. Leave the We Owe column blank.</p>';
   }
-  return '<p class="note">We Owe <strong>is offered</strong> at this event. Mark the We Owe box on a sale line for the quantity the buyer will deliver later.</p>';
+  return '<p class="note">We Owe <strong>is offered</strong> at this event. Mark the We Owe box on a sale line for the quantity the Unit will deliver to the buyer later.</p>';
 }
 
 /** The payment-method block: names to tick, and the Other area to write in. */
