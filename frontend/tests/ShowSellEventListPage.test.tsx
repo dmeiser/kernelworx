@@ -384,18 +384,41 @@ describe('the read the page is standing on', () => {
     expect(within(row).queryByTestId('event-address-library')).toBeNull();
   });
 
+  it('a mismatched URL unitId/unitCampaignId shows a scope error and offers no write controls', async () => {
+    renderPage([
+      {
+        request: { query: GET_UNIT_CAMPAIGN, variables: { unitCampaignId: UC } },
+        result: {
+          data: {
+            unitCampaign: {
+              ...campaignMock.result.data.unitCampaign,
+              unitId: 'pack-9999',
+            },
+          },
+        },
+      },
+      unitMock,
+      listMock([eventFixture()]),
+    ]);
+
+    await screen.findByText('This campaign is not part of that Unit, so there is nothing to report on for that pair.');
+    expect(screen.queryByTestId('new-show-and-sell')).toBeNull();
+    expect(screen.queryByTestId('show-sell-landing')).toBeNull();
+    expect(screen.queryByTestId('event-row-library')).toBeNull();
+  });
+
   it('reads nothing and answers a sentence when the route names no ids', async () => {
     renderPage(
       [
         {
-          request: { query: GET_UNIT, variables: { unitId: '' } },
-          error: new GraphQLError('no such unit', { extensions: { errorCode: 'NOT_FOUND' } }),
+          request: { query: GET_UNIT_CAMPAIGN, variables: { unitCampaignId: '' } },
+          result: { data: { unitCampaign: null } },
         },
       ],
       '/show-sell/show-sell',
     );
 
-    await screen.findByText('This Unit is not yours, or it no longer exists.');
+    await screen.findByText('This campaign is not yours, or it no longer exists.');
     expect(screen.queryByTestId('show-sell-landing')).toBeNull();
   });
 });

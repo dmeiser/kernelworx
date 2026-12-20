@@ -393,14 +393,25 @@ describe('the paper fallback when the network or data is not whole', () => {
     expect(lastPrintedHtml()).toContain('catalog has no products');
   });
 
-  it('falls back to the raw ids when the Unit and Unit Campaign reads are refused', async () => {
+  it('refuses to mount the print dialog when the Unit Campaign read is refused', async () => {
+    const mocks = baseReads().map((mock) => {
+      const query = (mock as { request: { query: unknown } }).request.query;
+      return query === GET_UNIT_CAMPAIGN ? { ...mock, result: { data: { unitCampaign: null } } } : mock;
+    });
+    renderPage(mocks);
+
+    await screen.findByText('This campaign is not yours, or it no longer exists.');
+    expect(screen.queryByTestId('print-sheets-open')).toBeNull();
+  });
+
+  it('falls back to the raw Unit id when only the Unit read is refused', async () => {
     const user = userEvent.setup();
     const mocks = baseReads().map((mock) => {
       const query = (mock as { request: { query: unknown } }).request.query;
       if (query === GET_UNIT) {
         return { ...mock, error: new GraphQLError('forbidden', { extensions: { errorCode: 'FORBIDDEN' } }) };
       }
-      return query === GET_UNIT_CAMPAIGN ? { ...mock, result: { data: { unitCampaign: null } } } : mock;
+      return mock;
     });
     renderPage(mocks);
 
@@ -408,7 +419,6 @@ describe('the paper fallback when the network or data is not whole', () => {
     await user.click(screen.getByTestId('print-sales-sheet'));
     await waitFor(() => expect(mockedPrint).toHaveBeenCalledTimes(1));
     expect(lastPrintedHtml()).toContain(`Unit ${UNIT}`);
-    expect(lastPrintedHtml()).toContain(`${UC} (${UC})`);
   });
 
   it('ignores a QR snapshot that finishes after the dialog has already closed', async () => {

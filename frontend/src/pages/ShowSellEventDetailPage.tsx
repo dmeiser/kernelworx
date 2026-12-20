@@ -17,6 +17,7 @@ import { SHOW_SELL_BASE, unitDisplayName } from '../lib/units';
 import { ErrorAlert } from '../components/ErrorAlert';
 import { LoadingState } from '../components/LoadingState';
 import { PageHeader } from '../components/PageHeader';
+import { ReportAccessGate } from '../components/ReportAccessGate';
 import { AllocationEditor } from '../components/showSell/AllocationEditor';
 import { SlotBoard } from '../components/showSell/SlotBoard';
 import { SignupWorkBoard } from '../components/showSell/SignupWorkBoard';
@@ -35,6 +36,7 @@ import type {
   GqlGetUnitQuery,
   GqlShowAndSellAdminFieldsFragment,
   GqlShowAndSellStatus,
+  GqlUnitCampaignAdmin,
 } from '../types/graphql-generated';
 
 type Event = GqlShowAndSellAdminFieldsFragment;
@@ -73,12 +75,33 @@ function contextOf(unit: Unit | null, unitCampaignId: string, timezone: string):
 
 export const ShowSellEventDetailPage: React.FC = () => {
   const { unitId, unitCampaignId, showAndSellId } = useRouteIds();
-  const eventQuery = useQuery<GqlGetShowAndSellQuery>(GET_SHOW_AND_SELL, { variables: { showAndSellId } });
-  const unitQuery = useQuery<GqlGetUnitQuery>(GET_UNIT, { variables: { unitId } });
+  return (
+    <ReportAccessGate unitCampaignId={unitCampaignId} unitId={unitId}>
+      {(campaign) => <EventDetailContent campaign={campaign} showAndSellId={showAndSellId} />}
+    </ReportAccessGate>
+  );
+};
 
-  if (eventQuery.loading && !eventQuery.data) return <LoadingState />;
+function isDetailLoading(eventQuery: { loading: boolean; data?: unknown }, unitQuery: { loading: boolean; data?: unknown }): boolean {
+  return (eventQuery.loading && !eventQuery.data) || (unitQuery.loading && !unitQuery.data);
+}
+
+function eventBelongsToCampaign(event: Event | null, campaign: GqlUnitCampaignAdmin): event is Event {
+  return event !== null && event.unitCampaignId === campaign.unitCampaignId && event.unitId === campaign.unitId;
+}
+
+const EventDetailContent: React.FC<{
+  campaign: GqlUnitCampaignAdmin;
+  showAndSellId: string;
+}> = ({ campaign, showAndSellId }) => {
+  const eventQuery = useQuery<GqlGetShowAndSellQuery>(GET_SHOW_AND_SELL, { variables: { showAndSellId } });
+  const unitQuery = useQuery<GqlGetUnitQuery>(GET_UNIT, { variables: { unitId: campaign.unitId } });
+
+  if (isDetailLoading(eventQuery, unitQuery)) {
+    return <LoadingState />;
+  }
   const event = eventOf(eventQuery.data);
-  if (event === null || event.unitCampaignId !== unitCampaignId) {
+  if (!eventBelongsToCampaign(event, campaign)) {
     return <ErrorAlert message="This event is not yours, or it no longer exists." />;
   }
   const onChanged = async () => {
@@ -88,7 +111,7 @@ export const ShowSellEventDetailPage: React.FC = () => {
     <EventDetailBody
       event={event}
       unit={unitOf(unitQuery.data)}
-      unitCampaignId={unitCampaignId}
+      unitCampaignId={campaign.unitCampaignId}
       onChanged={onChanged}
     />
   );

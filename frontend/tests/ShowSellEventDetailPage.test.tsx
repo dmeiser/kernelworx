@@ -9,6 +9,7 @@ import {
   CANCEL_SHOW_AND_SELL,
   GET_SHOW_AND_SELL,
   GET_UNIT,
+  GET_UNIT_CAMPAIGN,
   GET_UNIT_CAMPAIGN_CATALOG,
   LIST_EVENT_INVENTORY_ALLOCATIONS,
   LIST_SHOW_AND_SELL_SALES,
@@ -42,6 +43,8 @@ const LIST_ROUTE = `/show-sell/units/${UNIT}/campaigns/${UC}/show-sell`;
 const READ_LIMIT = 8;
 
 const EVENT_SENTENCE = 'This event is not yours, or it no longer exists.';
+const CAMPAIGN_SENTENCE = 'This campaign is not yours, or it no longer exists.';
+const SCOPE_MISMATCH = 'This campaign is not part of that Unit, so there is nothing to report on for that pair.';
 
 const ALLOCATION_VARIABLES = {
   unitCampaignId: UC,
@@ -223,6 +226,33 @@ function unitRefusal() {
   };
 }
 
+function campaignFixture(overrides: Record<string, unknown> = {}) {
+  return {
+    __typename: 'UnitCampaignAdmin',
+    unitCampaignId: UC,
+    unitId: UNIT,
+    campaignName: 'Fall Popcorn 2026',
+    campaignYear: 2026,
+    catalogId: 'CATALOG#popcorn-2026',
+    joinCode: 'MAPLE-3149',
+    isActive: true,
+    version: 2,
+    createdAt: '2026-01-01T15:00:00.000Z',
+    updatedAt: '2026-01-01T15:00:00.000Z',
+    createdByAccountId: 'ACCOUNT#casey',
+    updatedByAccountId: 'ACCOUNT#casey',
+    ...overrides,
+  };
+}
+
+function campaignRead(overrides: Record<string, unknown> = {}) {
+  return {
+    request: { query: GET_UNIT_CAMPAIGN, variables: { unitCampaignId: UC } },
+    maxUsageCount: READ_LIMIT,
+    result: { data: { unitCampaign: campaignFixture(overrides) } },
+  };
+}
+
 function catalogRead() {
   return {
     request: { query: GET_UNIT_CAMPAIGN_CATALOG, variables: { unitCampaignId: UC } },
@@ -372,7 +402,7 @@ function moneyPageReads() {
 }
 
 function pageReads(event: unknown = eventFixture()) {
-  return [eventRead(event), unitRead(), catalogRead(), allocationsRead(), signupsRead(), rosterRead()];
+  return [campaignRead(), eventRead(event), unitRead(), catalogRead(), allocationsRead(), signupsRead(), rosterRead()];
 }
 
 function cancelWrite(reason: string, idempotencyKey: string, released: unknown[], signups: unknown[]) {
@@ -445,6 +475,11 @@ function renderPageWithoutIds(mocks: unknown[] = []) {
 }
 
 function emptyIdReads() {
+  const campaignReadMock = {
+    request: { query: GET_UNIT_CAMPAIGN, variables: { unitCampaignId: '' } },
+    maxUsageCount: READ_LIMIT,
+    result: { data: { unitCampaign: null } },
+  };
   const eventReadMock = {
     request: { query: GET_SHOW_AND_SELL, variables: { showAndSellId: '' } },
     maxUsageCount: READ_LIMIT,
@@ -461,7 +496,7 @@ function emptyIdReads() {
       return { data: { unit: null } };
     },
   };
-  return [eventReadMock, unitReadMock];
+  return [campaignReadMock, eventReadMock, unitReadMock];
 }
 
 describe('EVT-M-01: the header is the read, stated in the Unit’s own zone', () => {
@@ -508,7 +543,7 @@ describe('EVT-M-01: the header is the read, stated in the Unit’s own zone', ()
   });
 
   it('EVT-M-01: a Unit read that fails still names the event, with its times read in UTC', async () => {
-    renderPage([eventRead(), unitRefusal(), catalogRead(), allocationsRead()]);
+    renderPage([campaignRead(), eventRead(), unitRefusal(), catalogRead(), allocationsRead()]);
 
     const interval = await screen.findByTestId('event-interval');
     expect(interval.textContent).toContain('3:00 PM');
@@ -716,7 +751,7 @@ describe('§3.5.2-§3.5.4: the boards under the header belong to this event', ()
 
 describe('the read the page is standing on', () => {
   it('FORBIDDEN answers a sentence, not a blank page', async () => {
-    renderPage([eventRefusal(new GraphQLError('not yours', { extensions: { errorCode: 'FORBIDDEN' } })), unitRead()]);
+    renderPage([campaignRead(), eventRefusal(new GraphQLError('not yours', { extensions: { errorCode: 'FORBIDDEN' } })), unitRead()]);
 
     await screen.findByText(EVENT_SENTENCE);
     expect(screen.queryByTestId('tab-allocations')).toBeNull();
@@ -724,14 +759,14 @@ describe('the read the page is standing on', () => {
   });
 
   it('NOT_FOUND answers the same sentence, so an id is never confirmed real', async () => {
-    renderPage([eventRefusal(new GraphQLError('no such event', { extensions: { errorCode: 'NOT_FOUND' } })), unitRead()]);
+    renderPage([campaignRead(), eventRefusal(new GraphQLError('no such event', { extensions: { errorCode: 'NOT_FOUND' } })), unitRead()]);
 
     await screen.findByText(EVENT_SENTENCE);
     expect(screen.queryByTestId('event-status')).toBeNull();
   });
 
   it('a transport failure answers the same sentence rather than a spinner forever', async () => {
-    renderPage([eventRefusal(new Error('network is unreachable')), unitRead()]);
+    renderPage([campaignRead(), eventRefusal(new Error('network is unreachable')), unitRead()]);
 
     await screen.findByText(EVENT_SENTENCE);
     expect(screen.queryByRole('progressbar')).toBeNull();
@@ -745,13 +780,34 @@ describe('the read the page is standing on', () => {
     expect(sent.event[0]).toEqual({ showAndSellId: SSE });
   });
 
+  it('an event id under another Unit answers like one that does not exist and mounts no write controls', async () => {
+    renderPage(pageReads(eventFixture({ unitId: 'pack-9999' })));
+
+    await screen.findByText(EVENT_SENTENCE);
+    expect(screen.queryByTestId('event-status')).toBeNull();
+    expect(screen.queryByTestId('edit-event')).toBeNull();
+    expect(screen.queryByTestId('cancel-event')).toBeNull();
+    expect(screen.queryByTestId('tab-allocations')).toBeNull();
+  });
+
+  it('a mismatched URL unitId/unitCampaignId shows a scope error and mounts no write controls', async () => {
+    renderPage([campaignRead({ unitId: 'pack-9999' }), eventRead(), unitRead()]);
+
+    await screen.findByText(SCOPE_MISMATCH);
+    expect(screen.queryByTestId('event-status')).toBeNull();
+    expect(screen.queryByTestId('edit-event')).toBeNull();
+    expect(screen.queryByTestId('cancel-event')).toBeNull();
+    expect(screen.queryByTestId('tab-allocations')).toBeNull();
+    expect(sent.event).toHaveLength(0);
+    expect(sent.unit).toHaveLength(0);
+  });
+
   it('a route that names no id reads nothing and answers the same sentence', async () => {
     renderPageWithoutIds(emptyIdReads());
 
-    await screen.findByText(EVENT_SENTENCE);
-    await waitFor(() => expect(sent.unit).toHaveLength(1));
-    expect(sent.event[0]).toEqual({ showAndSellId: '' });
-    expect(sent.unit[0]).toEqual({ unitId: '' });
+    await screen.findByText(CAMPAIGN_SENTENCE);
+    expect(sent.event).toHaveLength(0);
+    expect(sent.unit).toHaveLength(0);
     expect(screen.queryByTestId('event-status')).toBeNull();
     expect(screen.queryByTestId('tab-allocations')).toBeNull();
   });
