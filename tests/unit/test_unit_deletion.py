@@ -30,6 +30,7 @@ from src.utils.errors import AppError, ErrorCode
 from src.utils.unit_deletion import (
     AccountGrantSnapshot,
     _revoke_non_final_grant,
+    assert_account_not_final_unit_admin,
     bare_account_sub,
     list_account_grants,
     reconcile_account_unit_grants,
@@ -745,3 +746,19 @@ def test_authoritative_credit_scan_and_zero_custody_paths(unit_tables: Any) -> N
         patch("src.utils.unit_deletion.show_and_sell_finalization_models.campaign_credit_rows", return_value=[]),
     ):
         assert_profile_deletable(PROFILE_ID, [{"campaignId": CAMPAIGN_ID}])
+
+
+def test_assert_account_not_final_unit_admin_checks_every_grant(unit_tables: Any) -> None:
+    """The standalone preflight used by admin per-entity deletion refuses sole-admin Units."""
+    _seed_unit([OWNER_SUB, OTHER_ADMIN_SUB])
+    assert_account_not_final_unit_admin(OWNER_SUB)
+
+    _table("kernelworx-units-ue1-dev").update_item(
+        Key={"pk": f"UNIT#{UNIT_ID}", "sk": "METADATA"},
+        UpdateExpression="SET #count = :one",
+        ExpressionAttributeNames={"#count": "adminCount"},
+        ExpressionAttributeValues={":one": 1},
+    )
+    with pytest.raises(AppError) as exc_info:
+        assert_account_not_final_unit_admin(OWNER_SUB)
+    assert exc_info.value.error_code == ErrorCode.CONFLICT

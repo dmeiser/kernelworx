@@ -132,7 +132,12 @@ def _assert_everything_deleted() -> None:
 
 class TestDeleteAllUserDataProfileSweep:
     def test_delete_all_user_data_queries_profiles_once(
-        self, dynamodb_table: Any, order_fulfillments_table: Any, recorder: DynamoDbCallRecorder
+        self,
+        dynamodb_table: Any,
+        order_fulfillments_table: Any,
+        inventory_table: Any,
+        show_and_sells_table: Any,
+        recorder: DynamoDbCallRecorder,
     ) -> None:
         from src.handlers.deletion_cascade import delete_all_user_data
 
@@ -149,7 +154,12 @@ class TestDeleteAllUserDataProfileSweep:
         _assert_everything_deleted()
 
     def test_delete_all_user_data_preserves_catalogs(
-        self, dynamodb_table: Any, order_fulfillments_table: Any, recorder: DynamoDbCallRecorder
+        self,
+        dynamodb_table: Any,
+        order_fulfillments_table: Any,
+        inventory_table: Any,
+        show_and_sells_table: Any,
+        recorder: DynamoDbCallRecorder,
     ) -> None:
         from src.handlers.deletion_cascade import delete_all_user_data
 
@@ -163,7 +173,12 @@ class TestDeleteAllUserDataProfileSweep:
         assert _table(CATALOGS_TABLE).scan()["Count"] == 1
 
     def test_delete_all_user_data_removes_s3_reports_and_qr_codes(
-        self, dynamodb_table: Any, order_fulfillments_table: Any, recorder: DynamoDbCallRecorder
+        self,
+        dynamodb_table: Any,
+        order_fulfillments_table: Any,
+        inventory_table: Any,
+        show_and_sells_table: Any,
+        recorder: DynamoDbCallRecorder,
     ) -> None:
         from src.handlers.deletion_cascade import delete_all_user_data
 
