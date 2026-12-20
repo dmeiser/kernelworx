@@ -554,7 +554,7 @@ const CorrectionFormView: React.FC<{
           {priorRevisionNote !== null ? 'Done' : 'Cancel'}
         </Button>
         <Tooltip
-          title="The correction is written against this event’s current version and the sale’s current revision."
+          title="If a save is interrupted, keep this form open and submit the same details again to retry safely without recording the correction twice. If someone else changed this event or sale in the meantime, reload the page, reopen the sale, and review the latest details before trying again."
           describeChild
         >
           <IconButton size="small" aria-label="Why the correction is saved this way" data-testid="sale-correction-help">

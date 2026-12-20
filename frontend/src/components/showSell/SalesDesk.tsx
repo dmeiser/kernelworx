@@ -705,7 +705,10 @@ const SaleEntryFormView: React.FC<{
           <Button variant="contained" onClick={onSubmit} disabled={!canSubmit} data-testid="save-sale">
             {loading ? 'Saving…' : 'Enter the sale'}
           </Button>
-          <Tooltip title="A sale is written against this event’s current version, and the same body reuses one idempotency key." describeChild>
+          <Tooltip
+            title="If a save is interrupted, keep this form open and submit the same details again to retry safely without recording the sale twice. If someone else changed this event while you were editing, we’ll reload the latest event details so you can review them before trying again."
+            describeChild
+          >
             <IconButton size="small" aria-label="Why the sale is saved this way" data-testid="sale-entry-help">
               <HelpOutlineIcon fontSize="small" />
             </IconButton>
