@@ -352,6 +352,15 @@ def wire_line_items(lines: List[Mapping[str, Any]]) -> Dict[str, Any]:
 def order_fulfillment_update_action(
     *, order: Mapping[str, Any], line_items: List[Mapping[str, Any]], expected_version: int, occurred_at: str
 ) -> tuple[str, Dict[str, Any]]:
+    # WORK-595: line math uses the snapshot; without this check two requests reading
+    # version 0 can commit against versions 0 and 1, recording two fills while counting one.
+    read_version = _count(order, FULFILLMENT_VERSION_ATTRIBUTE)
+    if read_version != expected_version:
+        raise AppError(
+            ErrorCode.CONFLICT,
+            f"the Order changed since it was read: expected fulfillmentVersion {expected_version}, read {read_version}",
+        )
+
     condition = fulfillment_version_condition(expected_version)
     names = dict(condition["ExpressionAttributeNames"])
     names["#" + LINE_ITEMS_ATTRIBUTE] = LINE_ITEMS_ATTRIBUTE
