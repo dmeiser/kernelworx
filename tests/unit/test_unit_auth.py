@@ -23,7 +23,7 @@ from src.utils.unit_auth import (
     read_grant,
     require_unit_admin,
 )
-from src.utils.unit_models import UNIT_ROLE_ADMIN, build_grant_item, build_unit_item
+from src.utils.unit_models import UNIT_ROLE_ADMIN, build_grant_item, build_unit_item, grant_key
 
 PACK_ID = "unit-pack-3149-aurora"
 CREW_ID = "unit-crew-529-denver"
@@ -138,6 +138,40 @@ def test_discovery_returns_ids_only_and_never_another_units_data(units_table: An
     ]
     assert [row["sk"] for row in rows] == [f"GRANT#{AVERY}"]
     assert list_unit_ids_for_account(RILEY) == []
+
+
+def test_discovery_revalidates_grants_against_the_base_table(units_table: Any) -> None:
+    """A stale GSI hit whose base-table grant was revoked is dropped after a consistent re-read."""
+    _seed_unit(units_table, PACK_ID)
+    _seed_unit(units_table, CREW_ID)
+    stale_grant = _grant(units_table, PACK_ID, AVERY)
+    live_grant = _grant(units_table, CREW_ID, AVERY, created_by=CASEY)
+    units_table.delete_item(Key=grant_key(PACK_ID, AVERY))
+
+    calls: list[Dict[str, Any]] = []
+
+    class _StaleDiscoveryTable:
+        def __init__(self, inner: Any) -> None:
+            self._inner = inner
+
+        def query(self, **kwargs: Any) -> Dict[str, Any]:
+            if kwargs.get("IndexName") == "accountId-unitId-index":
+                return {"Items": [stale_grant, live_grant]}
+            return self._inner.query(**kwargs)
+
+        def get_item(self, **kwargs: Any) -> Dict[str, Any]:
+            calls.append(kwargs)
+            return self._inner.get_item(**kwargs)
+
+    from src.utils import dynamodb
+
+    dynamodb.override_table("units", _StaleDiscoveryTable(units_table))
+
+    assert list_unit_ids_for_account(AVERY) == [CREW_ID]
+    assert {(call["Key"]["pk"], call["Key"]["sk"], call["ConsistentRead"]) for call in calls} == {
+        (grant_key(CREW_ID, AVERY)["pk"], grant_key(CREW_ID, AVERY)["sk"], True),
+        (grant_key(PACK_ID, AVERY)["pk"], grant_key(PACK_ID, AVERY)["sk"], True),
+    }
 
 
 # --- cross-Unit denial and the global ADMIN rule ---------------------------------
