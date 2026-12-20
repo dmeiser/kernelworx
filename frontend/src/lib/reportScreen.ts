@@ -108,8 +108,15 @@ export async function verifyVersionPicture(
   expectedVersions: Readonly<Record<string, number>>,
   options: Pick<ReportWalkOptions, 'scope' | 'signal' | 'limit' | 'onProgress'>,
 ): Promise<void> {
-  const versionedReads = reads.filter((read) => read.versions !== undefined);
-  if (versionedReads.length === 0) {
+  const unversioned = reads.filter((read) => read.versions === undefined);
+  if (unversioned.length > 0) {
+    throw new ReportValidationError(
+      'version-mismatch',
+      'verification',
+      `Consistency verification requires versions on every read, missing on: ${unversioned.map((r) => r.label).join(', ')}.`,
+    );
+  }
+  if (reads.length === 0) {
     throw new ReportValidationError(
       'version-mismatch',
       'verification',
@@ -117,14 +124,12 @@ export async function verifyVersionPicture(
     );
   }
   const pictures: Record<string, number>[] = [];
-  for (const read of versionedReads) {
+  for (const read of reads) {
     const done = await walkOne(client, read as unknown as ReportReadSpec<RowScope>, {
       scope: options.scope,
       signal: options.signal,
       limit: options.limit,
-      onProgress: options.onProgress
-        ? (_label, progress) => options.onProgress?.(`Verifying ${read.label}`, progress)
-        : undefined,
+      onProgress: options.onProgress,
     });
     pictures.push(done.versions);
   }

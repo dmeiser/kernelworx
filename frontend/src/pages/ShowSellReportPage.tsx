@@ -412,23 +412,37 @@ const ShowSellReportBody: React.FC<{ unitId: string; campaignName: string; event
       const [first, second, third, fourth] = walk.reads.map((read) => read.rows);
       const header = { filters: [filterLabel(finalizationId)], generatedAt, sourceVersions: walk.versions };
       if (finalizationId === null) {
-        const roundingCredits = NO_PENDING_PICTURE.includes(event.status)
+        const freshEvent = await readRecord<GqlShowAndSellAdmin>(
+          client,
+          GET_SHOW_AND_SELL,
+          { showAndSellId },
+          'showAndSell',
+          signal,
+        );
+        if (freshEvent === null) {
+          throw new ReportValidationError(
+            'version-mismatch',
+            `event:${showAndSellId}`,
+            `event:${showAndSellId} disappeared while this report was being read. Reload the report.`,
+          );
+        }
+        const roundingCredits = NO_PENDING_PICTURE.includes(freshEvent.status)
           ? []
-          : await roundingDrafts(client, showAndSellId, event.version, signal);
+          : await roundingDrafts(client, showAndSellId, freshEvent.version, signal);
         await verifyVersionPicture(client, reads, walk.versions, {
-          scope: { unitCampaignId: event.unitCampaignId, showAndSellId },
+          scope: { unitCampaignId: freshEvent.unitCampaignId, showAndSellId },
           signal,
         });
-        await verifyLiveEventUnchanged(client, event, signal);
+        await verifyLiveEventUnchanged(client, freshEvent, signal);
         return assembleCurrentShowAndSellReport(
           {
-            event: eventFact(event),
+            event: eventFact(freshEvent),
             sales: (first as readonly GqlShowAndSellSale[]).map(currentSaleFact),
             signups: (second as readonly GqlShowAndSellSignup[]).map(signupFact),
             allocations: (third as readonly GqlShowAndSellAllocation[]).map(allocationFact),
             roundingCredits,
           },
-          header,
+          { ...header, sourceVersions: { ...header.sourceVersions, [`event:${showAndSellId}`]: freshEvent.version } },
         );
       }
       return assembleHistorical(finalizationId, first, second, third, fourth, event, client, signal, header);

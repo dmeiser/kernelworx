@@ -949,7 +949,7 @@ describe('ScoutReportPage', () => {
       myShares([{ profileId: SHARED, name: 'Bo Scout', permissions: ['WRITE'] }]),
       profileCampaigns(SHARED, [{ campaignId: CAMPAIGN, name: 'Camp Shop' }]),
       ...scopeReads(CAMPAIGN, null, { lines: [line({ profileId: SHARED })], credits: [], pending: [] }),
-      { request: { query: MY_SCOUT_CUSTODY, variables: { profileId: SHARED, unitCampaignId: UC_ONE } }, result: { data: {} } },
+      { request: { query: MY_SCOUT_CUSTODY, variables: { profileId: SHARED, unitCampaignId: UC_ONE } }, result: { data: {} }, maxUsageCount: Number.POSITIVE_INFINITY },
     ]);
     await screen.findByTestId('scouts-table');
     expect(screen.getByTestId('custody-table')).toBeInTheDocument();

@@ -23,6 +23,7 @@ import {
   assertVersionPictureUnchanged,
   collectVersions,
   custodyBalanceSource,
+  mergeVersionPictures,
   orderLineSource,
   participantCreditSource,
   participantPendingSource,
@@ -295,7 +296,16 @@ const ScoutReportBody: React.FC<{
       const pendingAllocations = grouped.pending.map(pendingFact);
       const custody = await readCustody(client, profileId, own, orderLines, creditRows, unitCampaignId, signal);
       await verifyVersionPicture(client, reads, walk.versions, { scope, signal });
-      await verifyCustodySnapshot(client, profileId, own, orderLines, creditRows, unitCampaignId, custody, signal);
+      const custodyVersions = await verifyCustodySnapshot(
+        client,
+        profileId,
+        own,
+        orderLines,
+        creditRows,
+        unitCampaignId,
+        custody,
+        signal,
+      );
       return assembleScoutReport(
         scoutInput(
           profileId,
@@ -309,7 +319,7 @@ const ScoutReportBody: React.FC<{
         {
           filters: filterLabels(unitCampaignId, profileId),
           generatedAt,
-          sourceVersions: walk.versions,
+          sourceVersions: mergeVersionPictures([walk.versions, custodyVersions]),
         },
       );
     },
@@ -448,12 +458,12 @@ async function verifyCustodySnapshot(
   unitCampaignId: string | null,
   custody: readonly ScoutCustodyFact[],
   signal: AbortSignal,
-): Promise<void> {
-  if (custody.length === 0) return;
+): Promise<Record<string, number>> {
   const rechecked = await readCustody(client, profileId, scopes, orderLines, creditRows, unitCampaignId, signal);
   const expected = collectVersions(custody, custodyBalanceSource);
   const actual = collectVersions(rechecked, custodyBalanceSource);
   assertVersionPictureUnchanged(expected, actual);
+  return expected;
 }
 
 async function readCustody(

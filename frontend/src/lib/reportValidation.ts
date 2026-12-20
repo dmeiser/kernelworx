@@ -227,11 +227,15 @@ export const orderLineSource: VersionSource<OrderLineVersionRow> = {
   version: (row) => row.fulfillmentVersion,
 };
 
+// Status is part of sourceId: a reopen suspends a credit in place (same
+// allocationId and versionNumber), so only status distinguishes the pictures.
 export const sellerCreditSource: VersionSource<SellerCreditVersionRow> = {
   sourceId: (row) => `credit:${row.allocationId}:${row.status}`,
   version: (row) => row.versionNumber,
 };
 
+// creditState is part of sourceId: a reopen leaves sourceEventVersion unchanged,
+// so only creditState distinguishes pre-reopen approved from suspended credit.
 export const participantCreditSource: VersionSource<ParticipantCreditVersionRow> = {
   sourceId: (row) =>
     `participant-credit:${row.showAndSellId}:${row.campaignId}:${row.profileId}:${row.unitCampaignId}:${row.creditState}`,

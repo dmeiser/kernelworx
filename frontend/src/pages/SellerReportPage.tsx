@@ -202,7 +202,7 @@ const SellerReportBody: React.FC<{ unitId: string; unitCampaignId: string; campa
           pendingAllocations: pending.rows,
           roster,
         },
-        { filters: [], generatedAt, sourceVersions: walk.versions },
+        { filters: [], generatedAt, sourceVersions: mergeVersionPictures([walk.versions, pending.versions]) },
       );
     },
     [client, reads, unitCampaignId],

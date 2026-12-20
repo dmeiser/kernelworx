@@ -99,9 +99,9 @@ describe('snapshot version helpers (ARCH-1)', () => {
     expect(() => assertVersionPictureUnchanged(scoutBefore, scoutAfter)).toThrow(/disappeared/);
   });
 
-  it('fails explicitly when verifyVersionPicture receives no versioned reads', async () => {
+  it('fails explicitly when verifyVersionPicture receives unversioned reads', async () => {
     const unversioned = reportRead({ label: 'Unversioned', query: LIST_WE_OWE_OBLIGATIONS, field: 'weOweObligations' });
-    await expect(verifyVersionPicture({} as never, [unversioned], {}, { scope: {} })).rejects.toThrow(/no read exposes versions/);
+    await expect(verifyVersionPicture({} as never, [unversioned], {}, { scope: {} })).rejects.toThrow(/missing on: Unversioned/);
   });
 });
 
@@ -496,6 +496,7 @@ describe('cross-connection snapshot consistency refusal (ARCH-1)', () => {
     const mocks = [
       read(GET_UNIT_CAMPAIGN, { unitCampaignId: CAMPAIGN_ID }, { unitCampaign: campaignFixture({ unitCampaignId: CAMPAIGN_ID, unitId: UNIT_ID }) }),
       read(GET_SHOW_AND_SELL, { showAndSellId: EVENT_ID }, { showAndSell: eventRow }),
+      read(GET_SHOW_AND_SELL, { showAndSellId: EVENT_ID }, { showAndSell: eventRow }),
       read(LIST_SHOW_AND_SELL_FINALIZATIONS, { showAndSellId: EVENT_ID, page: { limit: 50 } }, connection('showAndSellFinalizations', [])),
       read(LIST_SHOW_AND_SELL_SALES, { showAndSellId: EVENT_ID, status: undefined, page: PAGE }, connection('showAndSellSales', [])),
       read(LIST_SHOW_AND_SELL_SIGNUPS, { showAndSellId: EVENT_ID, status: undefined, page: PAGE }, connection('showAndSellSignups', [])),
@@ -550,6 +551,7 @@ describe('cross-connection snapshot consistency refusal (ARCH-1)', () => {
     });
     const mocks = [
       read(GET_UNIT_CAMPAIGN, { unitCampaignId: CAMPAIGN_ID }, { unitCampaign: campaignFixture({ unitCampaignId: CAMPAIGN_ID, unitId: UNIT_ID }) }),
+      read(GET_SHOW_AND_SELL, { showAndSellId: EVENT_ID }, { showAndSell: eventRow(4, 'ENDED') }),
       read(GET_SHOW_AND_SELL, { showAndSellId: EVENT_ID }, { showAndSell: eventRow(4, 'ENDED') }),
       read(LIST_SHOW_AND_SELL_FINALIZATIONS, { showAndSellId: EVENT_ID, page: { limit: 50 } }, connection('showAndSellFinalizations', [])),
       read(LIST_SHOW_AND_SELL_SALES, { showAndSellId: EVENT_ID, status: undefined, page: PAGE }, connection('showAndSellSales', [])),
