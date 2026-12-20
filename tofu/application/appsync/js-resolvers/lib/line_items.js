@@ -79,6 +79,70 @@ function resolveLineIdentity(lineItem, existingLineItems, consumed, productCount
     return { lineItemId: util.autoId(), fulfilledQuantity: 0 };
 }
 
+const DIGITS = '0123456789';
+
+function parseDecimalInteger(text) {
+    let value = 0;
+    for (const ch of text) {
+        const digit = DIGITS.indexOf(ch);
+        if (digit < 0) {
+            return NaN;
+        }
+        value = value * 10 + digit;
+    }
+    return value;
+}
+
+function parseSignedExponent(text) {
+    if (text === '') {
+        return 0;
+    }
+    const first = text.charAt(0);
+    const negative = first === '-';
+    const digits = (first === '-' || first === '+') ? text.substring(1) : text;
+    if (digits === '') {
+        return NaN;
+    }
+    const magnitude = parseDecimalInteger(digits);
+    return negative ? -magnitude : magnitude;
+}
+
+export function unitPriceCents(price) {
+    if (typeof price !== 'number' || !Number.isFinite(price) || price < 0) {
+        util.error('Product price must be a non-negative finite number', 'INVALID_INPUT');
+    }
+    if (price === 0) {
+        return 0;
+    }
+    const raw = '' + price;
+    const eIndex = raw.indexOf('e');
+    const expIndex = eIndex >= 0 ? eIndex : raw.indexOf('E');
+    const mantissa = expIndex >= 0 ? raw.substring(0, expIndex) : raw;
+    const exponent = expIndex >= 0 ? parseSignedExponent(raw.substring(expIndex + 1)) : 0;
+    const dotIndex = mantissa.indexOf('.');
+    const intPart = dotIndex >= 0 ? mantissa.substring(0, dotIndex) : mantissa;
+    const fracPart = dotIndex >= 0 ? mantissa.substring(dotIndex + 1) : '';
+    const digits = intPart + fracPart;
+    if (!Number.isFinite(exponent) || digits === '') {
+        util.error('Product price must be a non-negative finite number', 'INVALID_INPUT');
+    }
+    const shift = exponent + 2 - fracPart.length;
+    if (shift >= 0) {
+        return Math.round(price * 100);
+    }
+    const drop = -shift;
+    if (drop > digits.length) {
+        return 0;
+    }
+    if (drop === digits.length) {
+        return '56789'.indexOf(digits.charAt(0)) >= 0 ? 1 : 0;
+    }
+    const cut = digits.length - drop;
+    const whole = parseDecimalInteger(digits.substring(0, cut));
+    const roundUp = '56789'.indexOf(digits.charAt(cut)) >= 0;
+    return roundUp ? whole + 1 : whole;
+}
+
 export function enrichLineItems(lineItems, catalog, existingLineItems) {
     const productsMap = {};
     for (const product of (catalog && catalog.products) || []) {
@@ -133,7 +197,7 @@ export function enrichLineItems(lineItems, catalog, existingLineItems) {
         if (!product || typeof product.price !== 'number' || !Number.isFinite(product.price) || product.price < 0) {
             util.error('Product ' + productId + ' has no valid price', 'INVALID_INPUT');
         }
-        const pricePerUnitCents = Math.round(product.price * 100);
+        const pricePerUnitCents = unitPriceCents(product.price);
         const pricePerUnit = pricePerUnitCents / 100;
         const subtotalCents = pricePerUnitCents * quantity;
         totalAmountCents += subtotalCents;

@@ -1,6 +1,7 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert';
-import { enrichLineItems } from './line_items.js';
+import { readFileSync } from 'node:fs';
+import { enrichLineItems, unitPriceCents } from './line_items.js';
 
 const CATALOG = {
     products: [
@@ -280,5 +281,49 @@ describe('enrichLineItems', () => {
             enrichedLineItems.map(function (line) { return [line.lineItemId, line.fulfilledQuantity, line.quantity]; }),
             [['LINE#A', 2, 2], ['LINE#B', 1, 1]]
         );
+    });
+});
+
+describe('shared Python/JS price-to-cents vectors', () => {
+    const vectors = JSON.parse(
+        readFileSync(new URL('../../../../../tests/unit/fixtures/price_to_cents_vectors.json', import.meta.url), 'utf8')
+    );
+
+    it('enrichLineItems matches every shared ROUND_HALF_UP vector (including 1.005 -> 101)', () => {
+        for (const vector of vectors) {
+            const { enrichedLineItems, totalAmountCents } = enrichLineItems(
+                [{ productId: 'PROD#V', quantity: 1 }],
+                { products: [{ productId: 'PROD#V', productName: 'Vector', price: vector.price }] }
+            );
+            assert.strictEqual(
+                totalAmountCents,
+                vector.expectedCents,
+                'enrichLineItems price=' + vector.price + ' (' + vector.note + ')'
+            );
+            assert.strictEqual(
+                enrichedLineItems[0].pricePerUnit,
+                vector.expectedCents / 100,
+                'pricePerUnit price=' + vector.price + ' (' + vector.note + ')'
+            );
+        }
+    });
+
+    it('unitPriceCents matches every shared ROUND_HALF_UP vector', () => {
+        for (const vector of vectors) {
+            assert.strictEqual(
+                unitPriceCents(vector.price),
+                vector.expectedCents,
+                'unitPriceCents price=' + vector.price + ' (' + vector.note + ')'
+            );
+        }
+    });
+
+    it('unitPriceCents rejects non-numeric, non-finite, and negative prices', () => {
+        for (const bad of [null, undefined, '1.00', NaN, Infinity, -Infinity, -0.01]) {
+            assert.throws(
+                () => unitPriceCents(bad),
+                /INVALID_INPUT/
+            );
+        }
     });
 });

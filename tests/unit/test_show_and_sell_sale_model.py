@@ -1,6 +1,8 @@
 from __future__ import annotations
 
+import json
 from decimal import Decimal
+from pathlib import Path
 from typing import Any, Dict, List, Mapping, Optional
 
 import pytest
@@ -202,6 +204,14 @@ def test_unit_price_cents_rounds_half_up_through_decimal_str() -> None:
     assert sm.unit_price_cents(Decimal("5.00")) == 500
     assert sm.unit_price_cents(5.005) == 501
     assert sm.unit_price_cents(Decimal("0.1")) == 10
+
+
+def test_unit_price_cents_matches_shared_cross_runtime_vectors() -> None:
+    """Shared Python/JS price-to-cents vectors agree on ROUND_HALF_UP (DRY-1)."""
+    vectors_path = Path(__file__).resolve().parent / "fixtures" / "price_to_cents_vectors.json"
+    vectors = json.loads(vectors_path.read_text(encoding="utf-8"))
+    for vector in vectors:
+        assert sm.unit_price_cents(vector["price"]) == vector["expectedCents"], vector["note"]
 
 
 def test_sale_line_input_rejects_zero_total_and_non_object_lines() -> None:
