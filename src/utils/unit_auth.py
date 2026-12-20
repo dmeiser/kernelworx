@@ -106,8 +106,10 @@ def list_unit_grants(unit_id: str) -> List[Dict[str, Any]]:
 def list_unit_ids_for_account(account_id: str) -> List[str]:
     """The Unit ids on which the Account holds a grant (``accountId-unitId-index``).
 
-    Discovery only — it returns ids, not Units, so a caller can never read a
-    Unit it was not granted on. Backs ``myUnits`` (§1.3.4).
+    The GSI is eventually consistent, so its hits are only candidates: each one
+    is re-validated against its base-table grant with a strongly consistent read
+    before its id is returned, so a revoked grant cannot leak a Unit into
+    ``myUnits`` (§1.3.4).
     """
     items = query_all_items(
         tables.units,
@@ -119,5 +121,5 @@ def list_unit_ids_for_account(account_id: str) -> List[str]:
             "ExpressionAttributeValues": {":grant_prefix": GRANT_SK_PREFIX},
         },
     )
-    unit_ids = [str(item["unitId"]) for item in items if item.get("unitId")]
-    return sorted(set(unit_ids))
+    unit_ids = {str(item["unitId"]) for item in items if item.get("unitId")}
+    return sorted(unit_id for unit_id in unit_ids if read_grant(unit_id, account_id) is not None)

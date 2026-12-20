@@ -852,6 +852,44 @@ def test_my_units_returns_only_granted_units(units_table: Any) -> None:
     assert_is_error(_call(MY_UNITS_FIELD, None, arguments={}), ErrorCode.UNAUTHORIZED)
 
 
+def test_my_units_excludes_a_revoked_grant_despite_a_stale_discovery_index(units_table: Any) -> None:
+    """SEC-2: a GSI still listing a just-revoked grant cannot leak the Unit into ``myUnits``."""
+    _seed_unit(units_table, PACK_ID, admins=[AVERY, BLAKE])
+    _seed_unit(units_table, CREW_ID, admins=[AVERY, BLAKE], city="Denver")
+    stale_grant = grant_item(CREW_ID, BLAKE, created_by="Avery")
+    live_grant = grant_item(PACK_ID, BLAKE, created_by="Avery")
+
+    _call(
+        REVOKE_GRANT_FIELD,
+        AVERY,
+        input={
+            "unitId": CREW_ID,
+            "accountId": BLAKE,
+            "version": {"expectedVersion": 1},
+            "idempotency": {"idempotencyKey": "revoke-blake-stale-gsi"},
+        },
+    )
+
+    class _StaleDiscoveryTable:
+        def __init__(self, inner: Any) -> None:
+            self._inner = inner
+
+        def query(self, **kwargs: Any) -> Dict[str, Any]:
+            if kwargs.get("IndexName") == "accountId-unitId-index":
+                return {"Items": [stale_grant, live_grant]}
+            return self._inner.query(**kwargs)
+
+        def __getattr__(self, name: str) -> Any:
+            return getattr(self._inner, name)
+
+    from src.utils import dynamodb
+
+    dynamodb.override_table("units", _StaleDiscoveryTable(units_table))
+
+    mine = _call(MY_UNITS_FIELD, BLAKE, arguments={"page": {"limit": 10}})
+    assert [item["unitId"] for item in mine["items"]] == [PACK_ID]
+
+
 def test_my_units_pages_with_an_opaque_cursor(units_table: Any) -> None:
     """Every granted Unit is reachable, with no gap or repeat across pages."""
     seeded = ["unit-a-1", "unit-b-2", "unit-c-3"]
