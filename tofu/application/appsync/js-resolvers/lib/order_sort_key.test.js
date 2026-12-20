@@ -41,6 +41,12 @@ describe('normalizeOrderInstantIso', () => {
             assert.strictEqual(normalizeOrderInstantIso(bad), MIN_ORDER_INSTANT_ISO);
         }
     });
+
+    it('rejects non-digit or out-of-width offset seconds rather than coercing them', () => {
+        for (const bad of ['2026-12-09T13:30:00+05:30:ab', '2026-12-09T13:30:00+05:30:1a', '2026-12-09T13:30:00+05:30: 1', '2026-12-09T13:30:00-05:30:1']) {
+            assert.strictEqual(normalizeOrderInstantIso(bad), MIN_ORDER_INSTANT_ISO);
+        }
+    });
 });
 
 describe('buildOrderSortKey', () => {
