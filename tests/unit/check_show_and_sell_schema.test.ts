@@ -684,8 +684,8 @@ describe("Show & Sell Stage 3 order-fulfillment SDL (schema.graphql)", () => {
   test("§2.4.3/§2.4.4: the payload answers the Order, the record, and a position only when stock moved", () => {
     for (const [payload, record] of [["FulfillIndividualOrderLinePayload", "fulfillment"], ["ReverseIndividualOrderFulfillmentPayload", "reversal"]]) {
       const order = fieldsOf(definition(payload)).find((f) => f.name === "order");
-      expect(returnTypeName(order!.text), `${payload}.order`).toBe("Order");
-      expect(order!.text, `${payload}.order is non-null`).toMatch(/order\s*:\s*Order!/);
+      expect(returnTypeName(order!.text), `${payload}.order`).toBe("UnitOrder");
+      expect(order!.text, `${payload}.order is non-null`).toMatch(/order\s*:\s*UnitOrder!/);
       const row = fieldsOf(definition(payload)).find((f) => f.name === record);
       expect(returnTypeName(row!.text), `${payload}.${record}`).toBe("OrderFulfillment");
       expect(row!.text, `${payload}.${record} is non-null`).toMatch(new RegExp(`${record}:\\s*OrderFulfillment!`));

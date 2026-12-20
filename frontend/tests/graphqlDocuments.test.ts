@@ -142,6 +142,7 @@ describe('browser GraphQL documents against the served SDL', () => {
       'OrderFulfillmentFields',
       'UnitOrderFields',
       'OrderWriteState',
+      'UnitOrderWriteState',
       'ShowAndSellAdminFields',
       'ShowAndSellAllocationFields',
       'ShowAndSellSlotFields',
@@ -168,8 +169,13 @@ describe('browser GraphQL documents against the served SDL', () => {
     for (const needed of ['fulfillmentVersion', 'lineItemId', 'fulfilledQuantity']) {
       expect(writeState).toContain(needed);
     }
-    for (const notNeeded of ['customerPhone', 'address', 'notes']) {
-      expect(writeState.has(notNeeded), `OrderWriteState.${notNeeded} is not part of fulfilling`).toBe(false);
+    for (const notNeeded of ['customerPhone', 'customerAddress', 'paymentMethod', 'totalAmount', 'status', 'notes']) {
+      expect(writeState.has(notNeeded), `UnitOrderWriteState.${notNeeded} is not part of fulfilling`).toBe(false);
+    }
+    for (const mutationName of ['FULFILL_INDIVIDUAL_ORDER_LINE', 'REVERSE_INDIVIDUAL_ORDER_FULFILLMENT']) {
+      const spreads = collectFragmentNames(documentNamed(mutationName));
+      expect(spreads, `${mutationName} selects its Order through the UnitOrder projection`).toContain('UnitOrderWriteState');
+      expect(spreads, `${mutationName} never selects the legacy Order write fragment`).not.toContain('OrderWriteState');
     }
   });
 

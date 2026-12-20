@@ -132,6 +132,16 @@ function orderFixture(overrides: Record<string, unknown> = {}) {
   };
 }
 
+/** Allowlisted UnitOrder projection returned by fulfill and reverse mutations. */
+function unitOrderFixture(overrides: Record<string, unknown> = {}) {
+  const { paymentMethod: _paymentMethod, totalAmount: _totalAmount, status: _status, createdAt: _createdAt, ...rest } =
+    orderFixture(overrides);
+  const lineItems = (rest.lineItems as Record<string, unknown>[]).map(
+    ({ pricePerUnit: _pricePerUnit, subtotal: _subtotal, ...line }) => line,
+  );
+  return { ...rest, __typename: 'UnitOrder', lineItems };
+}
+
 function ordersQuery(items: unknown[], endCursor: string | null = null, cursor: string | null = null, delay?: number) {
   return {
     request: {
@@ -512,7 +522,7 @@ describe('OrderFulfillmentPanel', () => {
           data: {
             fulfillIndividualOrderLine: {
               __typename: 'FulfillIndividualOrderLinePayload',
-              order: orderFixture({ fulfillmentVersion: 4, lineItems: [lineFixture({ fulfilledQuantity: 3 })] }),
+              order: unitOrderFixture({ fulfillmentVersion: 4, lineItems: [lineFixture({ fulfilledQuantity: 3 })] }),
               fulfillment: fulfillmentFixture({
                 fulfillmentId: 'FUL#kernel-1',
                 quantity: 2,
@@ -570,7 +580,7 @@ describe('OrderFulfillmentPanel', () => {
           data: {
             fulfillIndividualOrderLine: {
               __typename: 'FulfillIndividualOrderLinePayload',
-              order: orderFixture({ fulfillmentVersion: 4, lineItems: [lineFixture({ fulfilledQuantity: 2 })] }),
+              order: unitOrderFixture({ fulfillmentVersion: 4, lineItems: [lineFixture({ fulfilledQuantity: 2 })] }),
               fulfillment: fulfillmentFixture({
                 fulfillmentId: 'FUL#ext-1',
                 quantity: 1,
@@ -675,7 +685,7 @@ describe('OrderFulfillmentPanel', () => {
           data: {
             fulfillIndividualOrderLine: {
               __typename: 'FulfillIndividualOrderLinePayload',
-              order: orderFixture({ fulfillmentVersion: 5, lineItems: [lineFixture({ fulfilledQuantity: 3 })] }),
+              order: unitOrderFixture({ fulfillmentVersion: 5, lineItems: [lineFixture({ fulfilledQuantity: 3 })] }),
               fulfillment: fulfillmentFixture({
                 fulfillmentId: 'FUL#kernel-2',
                 quantity: 1,
@@ -784,7 +794,7 @@ describe('OrderFulfillmentPanel', () => {
           data: {
             reverseIndividualOrderFulfillment: {
               __typename: 'ReverseIndividualOrderFulfillmentPayload',
-              order: orderFixture({ fulfillmentVersion: 4 }),
+              order: unitOrderFixture({ fulfillmentVersion: 4 }),
               reversal: custodyReversal,
               inventoryPosition: null,
             },
@@ -809,7 +819,7 @@ describe('OrderFulfillmentPanel', () => {
           data: {
             reverseIndividualOrderFulfillment: {
               __typename: 'ReverseIndividualOrderFulfillmentPayload',
-              order: orderFixture({ fulfillmentVersion: 5 }),
+              order: unitOrderFixture({ fulfillmentVersion: 5 }),
               reversal: kernelReversal,
               inventoryPosition: { __typename: 'InventoryPosition', unitCampaignId: UC, productId: CARAMEL },
             },
@@ -870,7 +880,7 @@ describe('OrderFulfillmentPanel', () => {
       createdAt: '2026-02-07T15:00:00Z',
     });
     const reversedOrder = (version: number) =>
-      orderFixture({ fulfillmentVersion: version, lineItems: [lineFixture({ fulfilledQuantity: 0 })] });
+      unitOrderFixture({ fulfillmentVersion: version, lineItems: [lineFixture({ fulfilledQuantity: 0 })] });
     const kernelReversal = fulfillmentFixture({
       fulfillmentId: 'REV#kernel-1',
       quantity: 2,
