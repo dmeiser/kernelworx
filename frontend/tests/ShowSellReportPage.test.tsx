@@ -159,6 +159,7 @@ function liveReadMocks(event = eventRow) {
   return [
     read(GET_UNIT_CAMPAIGN, { unitCampaignId: CAMPAIGN_ID }, { unitCampaign: campaignFixture({ unitCampaignId: CAMPAIGN_ID, unitId: UNIT_ID }) }),
     read(GET_SHOW_AND_SELL, { showAndSellId: EVENT_ID }, { showAndSell: event }),
+    read(GET_SHOW_AND_SELL, { showAndSellId: EVENT_ID }, { showAndSell: event }),
     ...walkReads(),
     ...walkReads(),
     read(

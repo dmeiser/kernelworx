@@ -78,7 +78,7 @@ export function useReportScreen<R>(input: UseReportScreenInput<R>) {
       return;
     }
     void run();
-  }, [input.enabled, input.walkKey, run]);
+  }, [input.enabled, input.walkKey, input.verifyConsistency, run]);
 
   const reload = useCallback(() => void run(), [run]);
 

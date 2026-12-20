@@ -19,7 +19,7 @@ import {
 import { abortContext } from '../lib/reportLoader';
 import { useCompleteConnection } from '../hooks/useCompleteConnection';
 import { reportRead, verifyVersionPicture, type ReportRead, type ReportWalkResult } from '../lib/reportScreen';
-import { assertVersionMatch, type ReportScope } from '../lib/reportValidation';
+import { ReportValidationError, assertVersionMatch, type ReportScope } from '../lib/reportValidation';
 import type { ReportTable } from '../lib/reportModel';
 import {
   assembleCurrentShowAndSellReport,
@@ -237,6 +237,28 @@ async function readRecord<T>(
   return ((answer.data as Record<string, unknown> | undefined)?.[field] as T | undefined) ?? null;
 }
 
+async function verifyLiveEventUnchanged(
+  client: ReturnType<typeof useApolloClient>,
+  event: GqlShowAndSellAdmin,
+  signal: AbortSignal,
+): Promise<void> {
+  const rechecked = await readRecord<GqlShowAndSellAdmin>(
+    client,
+    GET_SHOW_AND_SELL,
+    { showAndSellId: event.showAndSellId },
+    'showAndSell',
+    signal,
+  );
+  assertVersionMatch(`event:${event.showAndSellId}`, event.version, rechecked?.version);
+  if (rechecked !== null && rechecked.status !== event.status) {
+    throw new ReportValidationError(
+      'version-mismatch',
+      `event:${event.showAndSellId}`,
+      `event:${event.showAndSellId} changed status from ${event.status} to ${rechecked.status} while this report was being read. Reload the report.`,
+    );
+  }
+}
+
 async function roundingDrafts(
   client: ReturnType<typeof useApolloClient>,
   showAndSellId: string,
@@ -397,6 +419,7 @@ const ShowSellReportBody: React.FC<{ unitId: string; campaignName: string; event
           scope: { unitCampaignId: event.unitCampaignId, showAndSellId },
           signal,
         });
+        await verifyLiveEventUnchanged(client, event, signal);
         return assembleCurrentShowAndSellReport(
           {
             event: eventFact(event),

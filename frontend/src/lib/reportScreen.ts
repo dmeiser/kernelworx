@@ -1,6 +1,7 @@
 import type { ApolloClient, DocumentNode } from '@apollo/client';
 import { loadReportDataset, reportPageFetcher, type ReportProgress, type ReportScopeRule } from './reportLoader';
 import {
+  ReportValidationError,
   assertVersionPictureUnchanged,
   mergeVersionPictures,
   validateReportDataset,
@@ -105,16 +106,25 @@ export async function verifyVersionPicture(
   client: ApolloClient,
   reads: readonly ReportRead[],
   expectedVersions: Readonly<Record<string, number>>,
-  options: Pick<ReportWalkOptions, 'scope' | 'signal' | 'limit'>,
+  options: Pick<ReportWalkOptions, 'scope' | 'signal' | 'limit' | 'onProgress'>,
 ): Promise<void> {
   const versionedReads = reads.filter((read) => read.versions !== undefined);
-  if (versionedReads.length === 0) return;
+  if (versionedReads.length === 0) {
+    throw new ReportValidationError(
+      'version-mismatch',
+      'verification',
+      'Consistency verification was requested, but no read exposes versions to verify.',
+    );
+  }
   const pictures: Record<string, number>[] = [];
   for (const read of versionedReads) {
     const done = await walkOne(client, read as unknown as ReportReadSpec<RowScope>, {
       scope: options.scope,
       signal: options.signal,
       limit: options.limit,
+      onProgress: options.onProgress
+        ? (_label, progress) => options.onProgress?.(`Verifying ${read.label}`, progress)
+        : undefined,
     });
     pictures.push(done.versions);
   }
@@ -135,11 +145,12 @@ export async function walkReportReads(
     pictures.push(done.versions);
   }
   const versions = mergeVersionPictures(pictures);
-  if (options.verifyConsistency === true && reads.length > 1) {
+  if (options.verifyConsistency === true) {
     await verifyVersionPicture(client, reads, versions, {
       scope: options.scope,
       signal: options.signal,
       limit: options.limit,
+      onProgress: options.onProgress,
     });
   }
   return { reads: loaded, versions };

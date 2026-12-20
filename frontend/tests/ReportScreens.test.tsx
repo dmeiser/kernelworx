@@ -443,9 +443,12 @@ function fulfillment(weOweId: string, fulfillmentId: string, quantity: number, s
 }
 
 function weOweReadMocks() {
-  return [
+  const listPass = () => [
     read(LIST_WE_OWE_OBLIGATIONS, { ...WE_OWE_VARS, page: PAGE }, connection('weOweObligations', OBLIGATION_PAGE_1, 'owe-2')),
     read(LIST_WE_OWE_OBLIGATIONS, { ...WE_OWE_VARS, page: { ...PAGE, cursor: 'owe-2' } }, connection('weOweObligations', OBLIGATION_PAGE_2)),
+  ];
+  return [
+    ...listPass(),
     read(
       GET_WE_OWE_OBLIGATION,
       { weOweId: 'OWE-1' },
@@ -456,6 +459,7 @@ function weOweReadMocks() {
       { weOweId: 'OWE-2' },
       { weOweObligation: { obligation: OBLIGATION_PAGE_2[0], fulfillments: [fulfillment('OWE-2', 'F-3', 3, 'EXTERNAL_COUNCIL')] } },
     ),
+    ...listPass(),
   ];
 }
 

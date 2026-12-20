@@ -15,7 +15,15 @@ import {
   type ReportRead,
   type ReportWalkResult,
 } from '../lib/reportScreen';
-import { orderLineSource, sellerCreditSource, type VersionSource } from '../lib/reportValidation';
+import {
+  assertVersionPictureUnchanged,
+  collectVersions,
+  mergeVersionPictures,
+  orderLineSource,
+  participantPendingSource,
+  sellerCreditSource,
+  type VersionSource,
+} from '../lib/reportValidation';
 import {
   assembleSellerReport,
   type DeduplicationReport,
@@ -136,8 +144,9 @@ async function pendingFacts(
   unitCampaignId: string,
   roster: readonly RosterFact[],
   signal: AbortSignal,
-): Promise<SellerPendingFact[]> {
-  return mapBounded(
+): Promise<{ rows: SellerPendingFact[]; versions: Record<string, number> }> {
+  const pictures: Record<string, number>[] = [];
+  const rows = await mapBounded(
     campaignIdsOf(roster),
     async (campaignId) => {
       const dataset = await loadReportDataset<GqlParticipantPendingAllocation>(
@@ -150,10 +159,12 @@ async function pendingFacts(
         }),
         { signal },
       );
+      pictures.push(collectVersions(dataset.rows, participantPendingSource));
       return dataset.rows.map(pendingFact);
     },
     { signal },
   );
+  return { rows, versions: mergeVersionPictures(pictures) };
 }
 
 export const SellerReportPage: React.FC = () => {
@@ -179,14 +190,16 @@ const SellerReportBody: React.FC<{ unitId: string; unitCampaignId: string; campa
     async (walk: ReportWalkResult, generatedAt: string, signal: AbortSignal): Promise<SellerReportResult> => {
       const [rosterRows, lineRows, creditRows] = walk.reads.map((read) => read.rows);
       const roster = rosterFacts(rosterRows);
-      const pendingAllocations = await pendingFacts(client, unitCampaignId, roster, signal);
+      const pending = await pendingFacts(client, unitCampaignId, roster, signal);
       await verifyVersionPicture(client, reads, walk.versions, { scope: { unitCampaignId }, signal });
+      const recheckedPending = await pendingFacts(client, unitCampaignId, roster, signal);
+      assertVersionPictureUnchanged(pending.versions, recheckedPending.versions);
       return assembleSellerReport(
         {
           unitCampaignId,
           orderLines: orderLineFacts(lineRows),
           creditRows: creditFacts(creditRows),
-          pendingAllocations,
+          pendingAllocations: pending.rows,
           roster,
         },
         { filters: [], generatedAt, sourceVersions: walk.versions },

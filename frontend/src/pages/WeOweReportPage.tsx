@@ -4,7 +4,7 @@ import { MenuItem, TextField } from '@mui/material';
 import { GET_UNIT_CAMPAIGN_CATALOG, GET_WE_OWE_OBLIGATION, LIST_WE_OWE_OBLIGATIONS } from '../lib/graphql';
 import { abortContext, mapBounded } from '../lib/reportLoader';
 import { assertVersionMatch, obligationSource } from '../lib/reportValidation';
-import { reportRead, type ReportRead, type ReportWalkResult } from '../lib/reportScreen';
+import { reportRead, verifyVersionPicture, type ReportRead, type ReportWalkResult } from '../lib/reportScreen';
 import {
   assembleWeOweReport,
   type WeOweFulfillmentFact,
@@ -131,12 +131,13 @@ const WeOweReportBody: React.FC<{ unitId: string; unitCampaignId: string; campai
     async (walk: ReportWalkResult, generatedAt: string, signal: AbortSignal): Promise<WeOweReportResult> => {
       const obligations = (walk.reads[0].rows as readonly GqlWeOweObligation[]).map(obligationFact);
       const fulfillments = await readFulfillments(client, obligations, walk.versions, signal);
+      await verifyVersionPicture(client, reads, walk.versions, { scope: { unitCampaignId }, signal });
       return assembleWeOweReport(
         { unitCampaignId, obligations, fulfillments, filter: assemblerFilter(filter) },
         { filters: filterLabels(filter), generatedAt, sourceVersions: walk.versions },
       );
     },
-    [client, filter, unitCampaignId],
+    [client, filter, reads, unitCampaignId],
   );
 
   const screen = useReportScreen<WeOweReportResult>({

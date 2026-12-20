@@ -201,6 +201,16 @@ export interface OrderLineVersionRow {
 export interface SellerCreditVersionRow {
   allocationId: string;
   versionNumber: number;
+  status: string;
+}
+
+export interface ParticipantCreditVersionRow {
+  showAndSellId: string;
+  campaignId: string;
+  profileId: string;
+  unitCampaignId: string;
+  eventVersion: number;
+  creditState: string;
 }
 
 export interface ParticipantEventVersionRow {
@@ -211,19 +221,20 @@ export interface ParticipantEventVersionRow {
   eventVersion: number;
 }
 
+// Legacy lines without lineItemId collapse to product+orderDate; fulfillmentVersion is order-level.
 export const orderLineSource: VersionSource<OrderLineVersionRow> = {
   sourceId: (row) => `orderLine:${row.orderId}:${row.lineItemId ?? `${row.productId}:${row.orderDate}`}`,
   version: (row) => row.fulfillmentVersion,
 };
 
 export const sellerCreditSource: VersionSource<SellerCreditVersionRow> = {
-  sourceId: (row) => `credit:${row.allocationId}`,
+  sourceId: (row) => `credit:${row.allocationId}:${row.status}`,
   version: (row) => row.versionNumber,
 };
 
-export const participantCreditSource: VersionSource<ParticipantEventVersionRow> = {
+export const participantCreditSource: VersionSource<ParticipantCreditVersionRow> = {
   sourceId: (row) =>
-    `participant-credit:${row.showAndSellId}:${row.campaignId}:${row.profileId}:${row.unitCampaignId}`,
+    `participant-credit:${row.showAndSellId}:${row.campaignId}:${row.profileId}:${row.unitCampaignId}:${row.creditState}`,
   version: (row) => row.eventVersion,
 };
 

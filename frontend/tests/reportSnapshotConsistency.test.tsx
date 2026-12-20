@@ -30,13 +30,18 @@ import {
   LIST_UNIT_CAMPAIGN_ORDER_LINES,
   LIST_UNIT_CAMPAIGN_ROSTER,
   LIST_WE_OWE_OBLIGATIONS,
+  MY_SCOUT_CUSTODY,
   MY_SCOUT_CUSTODY_SCOPES,
 } from '../src/lib/graphql';
 import { REPORT_DEFAULT_PAGE_SIZE } from '../src/lib/reportLoader';
+import { reportRead, verifyVersionPicture } from '../src/lib/reportScreen';
 import {
   ReportValidationError,
   assertVersionMatch,
   assertVersionPictureUnchanged,
+  collectVersions,
+  participantCreditSource,
+  sellerCreditSource,
 } from '../src/lib/reportValidation';
 import { campaignFixture, catalogViewFixture, membershipFixture, unitFixture } from './helpers/unitFixtures';
 
@@ -76,6 +81,27 @@ describe('snapshot version helpers (ARCH-1)', () => {
     expect(() => assertVersionPictureUnchanged({}, { 'participant-credit:e': 2 })).toThrow(/appeared/);
     expect(() => assertVersionMatch('obligation:o1', 1, 2)).toThrow(/moved from version 1 to 2/);
     expect(() => assertVersionMatch('obligation:o1', 1, undefined)).toThrow(/disappeared/);
+  });
+
+  it('detects reopen status flips even when versionNumber and eventVersion are unchanged', () => {
+    const sellerBefore = collectVersions([{ allocationId: 'A1', versionNumber: 1, status: 'APPROVED' }], sellerCreditSource);
+    const sellerAfter = collectVersions([{ allocationId: 'A1', versionNumber: 1, status: 'SUSPENDED' }], sellerCreditSource);
+    expect(() => assertVersionPictureUnchanged(sellerBefore, sellerAfter)).toThrow(/disappeared/);
+
+    const scoutBefore = collectVersions(
+      [{ showAndSellId: 'SS-1', campaignId: 'C1', profileId: 'P1', unitCampaignId: 'UC-1', eventVersion: 4, creditState: 'APPROVED' }],
+      participantCreditSource,
+    );
+    const scoutAfter = collectVersions(
+      [{ showAndSellId: 'SS-1', campaignId: 'C1', profileId: 'P1', unitCampaignId: 'UC-1', eventVersion: 4, creditState: 'SUSPENDED' }],
+      participantCreditSource,
+    );
+    expect(() => assertVersionPictureUnchanged(scoutBefore, scoutAfter)).toThrow(/disappeared/);
+  });
+
+  it('fails explicitly when verifyVersionPicture receives no versioned reads', async () => {
+    const unversioned = reportRead({ label: 'Unversioned', query: LIST_WE_OWE_OBLIGATIONS, field: 'weOweObligations' });
+    await expect(verifyVersionPicture({} as never, [unversioned], {}, { scope: {} })).rejects.toThrow(/no read exposes versions/);
   });
 });
 
@@ -166,6 +192,7 @@ describe('cross-connection snapshot consistency refusal (ARCH-1)', () => {
       read(LIST_MY_SHARES, {}, { listMyShares: [] }),
       read(LIST_CAMPAIGNS_BY_PROFILE, { profileId: PROFILE_ID, limit: 100, nextToken: null }, { listCampaignsByProfile: { __typename: 'CampaignConnection', campaigns: [{ __typename: 'Campaign', campaignId: SCOUT_CAMPAIGN_ID, profileId: PROFILE_ID, campaignName: 'Devon Fall', campaignYear: 2026, startDate: '2026-03-01', endDate: '2026-03-31', catalogId: 'CAT-1', unitType: 'Unit', unitNumber: '12', city: 'X', state: 'OR', sharedCampaignCode: 'CODE-1', isActive: true, unitCampaignId: CAMPAIGN_ID }], nextToken: null } }),
       { ...read(MY_SCOUT_CUSTODY_SCOPES, { profileId: PROFILE_ID }, { myScoutCustodyScopes: [] }), maxUsageCount: Number.POSITIVE_INFINITY },
+      { ...read(MY_SCOUT_CUSTODY, { profileId: PROFILE_ID, unitCampaignId: CAMPAIGN_ID }, { myScoutCustody: [] }), maxUsageCount: Number.POSITIVE_INFINITY },
       // Pass 1: event absent from both credit and pending.
       read(LIST_SCOUT_CAMPAIGN_ORDER_LINES, { campaignId: SCOUT_CAMPAIGN_ID, unitCampaignId: CAMPAIGN_ID, productId: undefined, fulfilled: undefined, page: PAGE }, connection('scoutCampaignOrderLines', [])),
       read(LIST_SCOUT_CAMPAIGN_CREDIT_ALLOCATIONS, { campaignId: SCOUT_CAMPAIGN_ID, unitCampaignId: CAMPAIGN_ID, creditState: undefined, page: PAGE }, connection('scoutCampaignCreditAllocations', [])),
@@ -245,6 +272,148 @@ describe('cross-connection snapshot consistency refusal (ARCH-1)', () => {
     expect(status.textContent).toMatch(/reload/i);
     expectArtifactsDisabled();
     expect(screen.queryByTestId('sellers-table')).toBeNull();
+  });
+
+  it('refuses SellerReportPage when a pending allocation changes after the first pending read', async () => {
+    const roster = [membershipFixture({ unitCampaignId: CAMPAIGN_ID, unitId: UNIT_ID, profileId: PROFILE_ID, campaignId: SCOUT_CAMPAIGN_ID, scoutName: 'Devon', campaignName: 'Devon Fall', status: 'ACTIVE', version: 2 })];
+    const pending = (eventVersion: number, pendingAmountCents: number) => ({
+      __typename: 'ParticipantPendingAllocation',
+      showAndSellId: EVENT_ID,
+      unitCampaignId: CAMPAIGN_ID,
+      campaignId: SCOUT_CAMPAIGN_ID,
+      profileId: PROFILE_ID,
+      pendingAmountCents,
+      eventVersion,
+      computedAt: '2026-03-05T15:00:00Z',
+    });
+    const mocks = [
+      read(GET_UNIT_CAMPAIGN, { unitCampaignId: CAMPAIGN_ID }, { unitCampaign: campaignFixture({ unitCampaignId: CAMPAIGN_ID, unitId: UNIT_ID }) }),
+      read(LIST_UNIT_CAMPAIGN_ROSTER, { unitCampaignId: CAMPAIGN_ID, status: undefined, page: PAGE }, connection('unitCampaignRoster', roster)),
+      read(LIST_UNIT_CAMPAIGN_ORDER_LINES, { unitCampaignId: CAMPAIGN_ID, page: PAGE }, connection('unitCampaignOrderLines', [])),
+      read(LIST_UNIT_CAMPAIGN_CREDIT_ALLOCATIONS, { unitCampaignId: CAMPAIGN_ID, page: PAGE }, connection('unitCampaignCreditAllocations', [])),
+      read(LIST_SCOUT_CAMPAIGN_PENDING_ALLOCATIONS, { campaignId: SCOUT_CAMPAIGN_ID, unitCampaignId: CAMPAIGN_ID, page: PAGE }, connection('scoutCampaignPendingAllocations', [pending(3, 500)])),
+      read(LIST_UNIT_CAMPAIGN_ROSTER, { unitCampaignId: CAMPAIGN_ID, status: undefined, page: PAGE }, connection('unitCampaignRoster', roster)),
+      read(LIST_UNIT_CAMPAIGN_ORDER_LINES, { unitCampaignId: CAMPAIGN_ID, page: PAGE }, connection('unitCampaignOrderLines', [])),
+      read(LIST_UNIT_CAMPAIGN_CREDIT_ALLOCATIONS, { unitCampaignId: CAMPAIGN_ID, page: PAGE }, connection('unitCampaignCreditAllocations', [])),
+      read(LIST_SCOUT_CAMPAIGN_PENDING_ALLOCATIONS, { campaignId: SCOUT_CAMPAIGN_ID, unitCampaignId: CAMPAIGN_ID, page: PAGE }, connection('scoutCampaignPendingAllocations', [pending(4, 700)])),
+    ];
+
+    render(
+      <MockedProvider mocks={mocks as never}>
+        <MemoryRouter initialEntries={[`/units/${UNIT_ID}/campaigns/${CAMPAIGN_ID}/reports/sellers`]}>
+          <Routes>
+            <Route path="/units/:unitId/campaigns/:unitCampaignId/reports/sellers" element={<SellerReportPage />} />
+          </Routes>
+        </MemoryRouter>
+      </MockedProvider>,
+    );
+
+    const status = await waitFor(() => {
+      const el = screen.getByTestId('report-status');
+      expect(el.textContent ?? '').toMatch(/moved from version 3 to 4/i);
+      return el;
+    });
+    expect(status.textContent).toMatch(/reload/i);
+    expectArtifactsDisabled();
+    expect(screen.queryByTestId('sellers-table')).toBeNull();
+  });
+
+  it('refuses ScoutReportPage when custody changes after walk verification', async () => {
+    const custody = (version: number, withScoutQty: number) => ({
+      __typename: 'ScoutCustodyBalance',
+      unitCampaignId: CAMPAIGN_ID,
+      productId: 'PROD#cheese',
+      profileId: PROFILE_ID,
+      campaignId: SCOUT_CAMPAIGN_ID,
+      withScoutQty,
+      version,
+    });
+    const mocks = [
+      read(LIST_MY_PROFILES, { limit: 100 }, { listMyProfiles: { __typename: 'ProfileConnection', profiles: [{ __typename: 'SellerProfile', profileId: PROFILE_ID, sellerName: 'Devon', ownerAccountId: 'acct-1', isOwner: true, permissions: ['READ', 'WRITE'], latestCampaign: null, createdAt: '2026-01-01T00:00:00Z', updatedAt: '2026-01-01T00:00:00Z' }], nextToken: null } }),
+      read(LIST_MY_SHARES, {}, { listMyShares: [] }),
+      read(LIST_CAMPAIGNS_BY_PROFILE, { profileId: PROFILE_ID, limit: 100, nextToken: null }, { listCampaignsByProfile: { __typename: 'CampaignConnection', campaigns: [{ __typename: 'Campaign', campaignId: SCOUT_CAMPAIGN_ID, profileId: PROFILE_ID, campaignName: 'Devon Fall', campaignYear: 2026, startDate: '2026-03-01', endDate: '2026-03-31', catalogId: 'CAT-1', unitType: 'Unit', unitNumber: '12', city: 'X', state: 'OR', sharedCampaignCode: 'CODE-1', isActive: true, unitCampaignId: CAMPAIGN_ID }], nextToken: null } }),
+      { ...read(MY_SCOUT_CUSTODY_SCOPES, { profileId: PROFILE_ID }, { myScoutCustodyScopes: [{ __typename: 'ScoutCustodyScope', unitCampaignId: CAMPAIGN_ID, profileId: PROFILE_ID, campaignId: SCOUT_CAMPAIGN_ID }] }), maxUsageCount: Number.POSITIVE_INFINITY },
+      read(LIST_SCOUT_CAMPAIGN_ORDER_LINES, { campaignId: SCOUT_CAMPAIGN_ID, unitCampaignId: CAMPAIGN_ID, productId: undefined, fulfilled: undefined, page: PAGE }, connection('scoutCampaignOrderLines', [])),
+      read(LIST_SCOUT_CAMPAIGN_CREDIT_ALLOCATIONS, { campaignId: SCOUT_CAMPAIGN_ID, unitCampaignId: CAMPAIGN_ID, creditState: undefined, page: PAGE }, connection('scoutCampaignCreditAllocations', [])),
+      read(LIST_SCOUT_CAMPAIGN_PENDING_ALLOCATIONS, { campaignId: SCOUT_CAMPAIGN_ID, unitCampaignId: CAMPAIGN_ID, page: PAGE }, connection('scoutCampaignPendingAllocations', [])),
+      read(MY_SCOUT_CUSTODY, { profileId: PROFILE_ID, unitCampaignId: CAMPAIGN_ID }, { myScoutCustody: [custody(1, 5)] }),
+      read(LIST_SCOUT_CAMPAIGN_ORDER_LINES, { campaignId: SCOUT_CAMPAIGN_ID, unitCampaignId: CAMPAIGN_ID, productId: undefined, fulfilled: undefined, page: PAGE }, connection('scoutCampaignOrderLines', [])),
+      read(LIST_SCOUT_CAMPAIGN_CREDIT_ALLOCATIONS, { campaignId: SCOUT_CAMPAIGN_ID, unitCampaignId: CAMPAIGN_ID, creditState: undefined, page: PAGE }, connection('scoutCampaignCreditAllocations', [])),
+      read(LIST_SCOUT_CAMPAIGN_PENDING_ALLOCATIONS, { campaignId: SCOUT_CAMPAIGN_ID, unitCampaignId: CAMPAIGN_ID, page: PAGE }, connection('scoutCampaignPendingAllocations', [])),
+      read(MY_SCOUT_CUSTODY, { profileId: PROFILE_ID, unitCampaignId: CAMPAIGN_ID }, { myScoutCustody: [custody(2, 8)] }),
+    ];
+
+    render(
+      <MockedProvider mocks={mocks as never}>
+        <MemoryRouter initialEntries={[`/show-sell/campaigns/${CAMPAIGN_ID}/scout-report/${encodeURIComponent(PROFILE_ID)}`]}>
+          <Routes>
+            <Route path="/show-sell/campaigns/:unitCampaignId/scout-report/:profileId" element={<ScoutReportPage />} />
+          </Routes>
+        </MemoryRouter>
+      </MockedProvider>,
+    );
+
+    const status = await waitFor(() => {
+      const el = screen.getByTestId('report-status');
+      expect(el.textContent ?? '').toMatch(/moved from version 1 to 2/i);
+      return el;
+    });
+    expect(status.textContent).toMatch(/reload/i);
+    expectArtifactsDisabled();
+    expect(screen.queryByTestId('custody-table')).toBeNull();
+  });
+
+  it('refuses WeOweReportPage when a new obligation appears between list and detail reads', async () => {
+    const obligation = (weOweId: string, version: number) => ({
+      __typename: 'WeOweObligation',
+      weOweId,
+      unitCampaignId: CAMPAIGN_ID,
+      showAndSellId: EVENT_ID,
+      saleId: `SALE-${weOweId}`,
+      lineItemId: `LINE-${weOweId}`,
+      buyerName: 'Rosa Buyer',
+      buyerPhone: null,
+      buyerEmail: null,
+      productId: 'PROD#cheese',
+      productNameSnapshot: 'Cheese',
+      originalQty: 5,
+      fulfilledQty: 1,
+      cancelledQty: 0,
+      reservedQty: 0,
+      remainingQty: 4,
+      valueCentsSnapshot: 5000,
+      status: 'OPEN',
+      closeReason: null,
+      version,
+      createdAt: '2026-03-01T15:00:00Z',
+      updatedAt: '2026-03-02T15:00:00Z',
+    });
+    const mocks = [
+      read(GET_UNIT_CAMPAIGN, { unitCampaignId: CAMPAIGN_ID }, { unitCampaign: campaignFixture({ unitCampaignId: CAMPAIGN_ID, unitId: UNIT_ID }) }),
+      read(GET_UNIT_CAMPAIGN_CATALOG, { unitCampaignId: CAMPAIGN_ID }, { unitCampaignCatalog: catalogViewFixture() }),
+      read(LIST_WE_OWE_OBLIGATIONS, { unitCampaignId: CAMPAIGN_ID, page: PAGE }, connection('weOweObligations', [obligation('OWE-1', 1)])),
+      read(GET_WE_OWE_OBLIGATION, { weOweId: 'OWE-1' }, { weOweObligation: { __typename: 'WeOweObligationDetail', obligation: obligation('OWE-1', 1), fulfillments: [] } }),
+      read(LIST_WE_OWE_OBLIGATIONS, { unitCampaignId: CAMPAIGN_ID, page: PAGE }, connection('weOweObligations', [obligation('OWE-1', 1), obligation('OWE-2', 1)])),
+    ];
+
+    render(
+      <MockedProvider mocks={mocks as never}>
+        <MemoryRouter initialEntries={[`/units/${UNIT_ID}/campaigns/${CAMPAIGN_ID}/reports/we-owe`]}>
+          <Routes>
+            <Route path="/units/:unitId/campaigns/:unitCampaignId/reports/we-owe" element={<WeOweReportPage />} />
+          </Routes>
+        </MemoryRouter>
+      </MockedProvider>,
+    );
+
+    const status = await waitFor(() => {
+      const el = screen.getByTestId('report-status');
+      expect(el.textContent ?? '').toMatch(/appeared at version 1/i);
+      return el;
+    });
+    expect(status.textContent).toMatch(/reload/i);
+    expectArtifactsDisabled();
+    expect(screen.queryByTestId('weowe-table')).toBeNull();
   });
 
   it('refuses WeOweReportPage when a delivery update commits between list and fulfillment detail reads', async () => {
@@ -332,6 +501,65 @@ describe('cross-connection snapshot consistency refusal (ARCH-1)', () => {
       read(LIST_SHOW_AND_SELL_SIGNUPS, { showAndSellId: EVENT_ID, status: undefined, page: PAGE }, connection('showAndSellSignups', [])),
       read(LIST_EVENT_INVENTORY_ALLOCATIONS, { unitCampaignId: CAMPAIGN_ID, showAndSellId: EVENT_ID, page: PAGE }, connection('eventInventoryAllocations', [])),
       read(GET_SHOW_AND_SELL_FINALIZATION_PREVIEW, { showAndSellId: EVENT_ID }, { showAndSellFinalizationPreview: { __typename: 'FinalizationPreview', wholePoolCents: 0, unassignedCents: 0, eventVersion: 5, baseAllocations: [], returnLines: [], cashPreview: { __typename: 'FinalizationCashPreview', calculatedExpectedCents: 0 }, issues: [] } }),
+    ];
+
+    render(
+      <MockedProvider mocks={mocks as never}>
+        <MemoryRouter initialEntries={[`/units/${UNIT_ID}/campaigns/${CAMPAIGN_ID}/show-sell/${EVENT_ID}/report`]}>
+          <Routes>
+            <Route path="/units/:unitId/campaigns/:unitCampaignId/show-sell/:showAndSellId/report" element={<ShowSellReportPage />} />
+          </Routes>
+        </MemoryRouter>
+      </MockedProvider>,
+    );
+
+    const status = await waitFor(() => {
+      const el = screen.getByTestId('report-status');
+      expect(el.textContent ?? '').toMatch(/moved from version 4 to 5/i);
+      return el;
+    });
+    expect(status.textContent).toMatch(/reload/i);
+    expectArtifactsDisabled();
+    expect(screen.queryByTestId('sales-table')).toBeNull();
+  });
+
+  it('refuses ShowSellReportPage when the event changes after preview verification', async () => {
+    const eventRow = (version: number, status: string) => ({
+      __typename: 'ShowAndSellAdmin',
+      showAndSellId: EVENT_ID,
+      unitId: UNIT_ID,
+      unitCampaignId: CAMPAIGN_ID,
+      locationName: 'Firehouse',
+      address: null,
+      startAt: '2026-03-07T18:00:00Z',
+      endAt: '2026-03-07T21:00:00Z',
+      status,
+      splitMethod: 'TIME_WORKED',
+      weOweEnabled: true,
+      productIds: ['PROD#corn'],
+      allocations: [],
+      slots: [],
+      version,
+      createdAt: '2026-03-01T15:00:00Z',
+      updatedAt: '2026-03-07T18:00:00Z',
+      createdByAccountId: 'acct-1',
+      updatedByAccountId: 'acct-1',
+      cancelledByAccountId: null,
+      cancelledAt: null,
+      cancellationReason: null,
+    });
+    const mocks = [
+      read(GET_UNIT_CAMPAIGN, { unitCampaignId: CAMPAIGN_ID }, { unitCampaign: campaignFixture({ unitCampaignId: CAMPAIGN_ID, unitId: UNIT_ID }) }),
+      read(GET_SHOW_AND_SELL, { showAndSellId: EVENT_ID }, { showAndSell: eventRow(4, 'ENDED') }),
+      read(LIST_SHOW_AND_SELL_FINALIZATIONS, { showAndSellId: EVENT_ID, page: { limit: 50 } }, connection('showAndSellFinalizations', [])),
+      read(LIST_SHOW_AND_SELL_SALES, { showAndSellId: EVENT_ID, status: undefined, page: PAGE }, connection('showAndSellSales', [])),
+      read(LIST_SHOW_AND_SELL_SIGNUPS, { showAndSellId: EVENT_ID, status: undefined, page: PAGE }, connection('showAndSellSignups', [])),
+      read(LIST_EVENT_INVENTORY_ALLOCATIONS, { unitCampaignId: CAMPAIGN_ID, showAndSellId: EVENT_ID, page: PAGE }, connection('eventInventoryAllocations', [])),
+      read(GET_SHOW_AND_SELL_FINALIZATION_PREVIEW, { showAndSellId: EVENT_ID }, { showAndSellFinalizationPreview: { __typename: 'FinalizationPreview', wholePoolCents: 0, unassignedCents: 0, eventVersion: 4, baseAllocations: [], returnLines: [], cashPreview: { __typename: 'FinalizationCashPreview', calculatedExpectedCents: 0 }, issues: [] } }),
+      read(LIST_SHOW_AND_SELL_SALES, { showAndSellId: EVENT_ID, status: undefined, page: PAGE }, connection('showAndSellSales', [])),
+      read(LIST_SHOW_AND_SELL_SIGNUPS, { showAndSellId: EVENT_ID, status: undefined, page: PAGE }, connection('showAndSellSignups', [])),
+      read(LIST_EVENT_INVENTORY_ALLOCATIONS, { unitCampaignId: CAMPAIGN_ID, showAndSellId: EVENT_ID, page: PAGE }, connection('eventInventoryAllocations', [])),
+      read(GET_SHOW_AND_SELL, { showAndSellId: EVENT_ID }, { showAndSell: eventRow(5, 'FINALIZED') }),
     ];
 
     render(

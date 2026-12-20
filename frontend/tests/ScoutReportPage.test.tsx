@@ -229,9 +229,12 @@ function scopeReads(
 }
 
 function custodyRead(profileId: string, unitCampaignId: string, balances: readonly GqlScoutCustodyBalance[]) {
-  return read(MY_SCOUT_CUSTODY, { profileId, unitCampaignId }, {
-    myScoutCustody: balances.map((balance) => ({ __typename: 'ScoutCustodyBalance', ...balance })),
-  });
+  return {
+    ...read(MY_SCOUT_CUSTODY, { profileId, unitCampaignId }, {
+      myScoutCustody: balances.map((balance) => ({ __typename: 'ScoutCustodyBalance', ...balance })),
+    }),
+    maxUsageCount: Number.POSITIVE_INFINITY,
+  };
 }
 
 function custodyScopesRead(profileId: string, scopes: readonly GqlScoutCustodyScope[], maxUsageCount?: number) {
@@ -537,15 +540,15 @@ describe('ScoutReportPage', () => {
         myShares([]),
         profileCampaigns(PROFILE, [{ campaignId: CAMPAIGN, name: 'Camp Shop', unitCampaignId: UC_ONE }]),
         ...scopeReads(CAMPAIGN, null, { lines: [], credits: [], pending: [] }),
-        custodyScopesRead(PROFILE, [{ unitCampaignId: UC_ONE, profileId: PROFILE, campaignId: CAMPAIGN }]),
+        custodyScopesRead(PROFILE, [{ unitCampaignId: UC_ONE, profileId: PROFILE, campaignId: CAMPAIGN }], Number.POSITIVE_INFINITY),
         custodyRead(PROFILE, UC_ONE, [custody({ withScoutQty: 6 })]),
       ],
       operations,
     );
 
     await screen.findByTestId('custody-table');
-    expect(asked(operations, 'query MyScoutCustodyScopes')).toBe(1);
-    expect(asked(operations, 'query MyScoutCustody(')).toBe(1);
+    expect(asked(operations, 'query MyScoutCustodyScopes')).toBe(2);
+    expect(asked(operations, 'query MyScoutCustody(')).toBe(2);
     expect(document.querySelectorAll('[data-testid^="custody-row-"]')).toHaveLength(1);
     expect(screen.getByTestId('custody-cell-unitCampaignId-0').textContent).toBe(UC_ONE);
     expect(screen.getByTestId('custody-cell-withScoutQty-0').textContent).toBe('6');
@@ -562,10 +565,14 @@ describe('ScoutReportPage', () => {
         myShares([]),
         profileCampaigns(PROFILE, [{ campaignId: CAMPAIGN, name: 'Camp Shop', unitCampaignId: UC_TWO }]),
         ...scopeReads(CAMPAIGN, null, { lines: [], credits: [], pending: [] }),
-        custodyScopesRead(PROFILE, [
-          { unitCampaignId: UC_ONE, profileId: PROFILE, campaignId: CAMPAIGN },
-          { unitCampaignId: UC_TWO, profileId: PROFILE, campaignId: CAMPAIGN },
-        ]),
+        custodyScopesRead(
+          PROFILE,
+          [
+            { unitCampaignId: UC_ONE, profileId: PROFILE, campaignId: CAMPAIGN },
+            { unitCampaignId: UC_TWO, profileId: PROFILE, campaignId: CAMPAIGN },
+          ],
+          Number.POSITIVE_INFINITY,
+        ),
         custodyRead(PROFILE, UC_ONE, [custody({ unitCampaignId: UC_ONE, withScoutQty: 4 })]),
         custodyRead(PROFILE, UC_TWO, [custody({ unitCampaignId: UC_TWO, withScoutQty: 2 })]),
       ],
@@ -573,7 +580,7 @@ describe('ScoutReportPage', () => {
     );
 
     await screen.findByTestId('custody-table');
-    expect(asked(operations, 'query MyScoutCustody(')).toBe(2);
+    expect(asked(operations, 'query MyScoutCustody(')).toBe(4);
     expect(within(screen.getByTestId('custody-table')).getByText(UC_ONE)).toBeInTheDocument();
     expect(within(screen.getByTestId('custody-table')).getByText(UC_TWO)).toBeInTheDocument();
     expect(screen.getByTestId('custody-cell-withScoutQty-0').textContent).toBe('4');

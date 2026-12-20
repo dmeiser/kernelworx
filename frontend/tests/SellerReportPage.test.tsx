@@ -118,11 +118,15 @@ function sellerReadMocks(overrides: { orderLines?: unknown[]; secondPage?: unkno
     read(LIST_UNIT_CAMPAIGN_ORDER_LINES, { unitCampaignId: CAMPAIGN_ID, page: { ...PAGE, cursor: 'lines-2' } }, connection('unitCampaignOrderLines', second)),
     read(LIST_UNIT_CAMPAIGN_CREDIT_ALLOCATIONS, { unitCampaignId: CAMPAIGN_ID, page: PAGE }, connection('unitCampaignCreditAllocations', creditRows)),
   ];
-  return [
-    ...walkReads(),
+  const pendingPass = () => [
     read(LIST_SCOUT_CAMPAIGN_PENDING_ALLOCATIONS, { campaignId: CAMPAIGN_DEVON, unitCampaignId: CAMPAIGN_ID, page: PAGE }, connection('scoutCampaignPendingAllocations', [pendingRow(CAMPAIGN_DEVON, DEVON, 250)])),
     read(LIST_SCOUT_CAMPAIGN_PENDING_ALLOCATIONS, { campaignId: CAMPAIGN_IVO, unitCampaignId: CAMPAIGN_ID, page: PAGE }, connection('scoutCampaignPendingAllocations', [pendingRow(CAMPAIGN_IVO, IVO, 150)])),
+  ];
+  return [
     ...walkReads(),
+    ...pendingPass(),
+    ...walkReads(),
+    ...pendingPass(),
   ];
 }
 
@@ -221,7 +225,7 @@ describe('SellerReportPage', () => {
       expect(within(lines).getByTestId(`lines-total-${total.key}`)).toHaveTextContent(formatCell(total.kind, total.value));
     }
     expect(screen.getByTestId('report-scope')).toHaveTextContent(CAMPAIGN_ID);
-    expect(screen.getByTestId('report-source-versions')).toHaveTextContent('credit:ALLOC-1 v1');
+    expect(screen.getByTestId('report-source-versions')).toHaveTextContent('credit:ALLOC-1:APPROVED v1');
     expect(screen.getByTestId('report-source-versions')).toHaveTextContent('orderLine:ORD-1:ORD-1-1 v0');
     expect(screen.getByTestId('report-source-versions')).toHaveTextContent('Assembled from 8 source records');
     expect(screen.getByTestId('report-csv')).toBeEnabled();

@@ -285,7 +285,7 @@ const InventoryReportBody: React.FC<{
     client,
     scope: { unitCampaignId },
     reads,
-    walkKey: `${unitCampaignId}|${productId}`,
+    walkKey: `${unitCampaignId}|${productId}|${basis}`,
     enabled: ready,
     verifyConsistency: true,
     assemble,
