@@ -16,6 +16,7 @@ from botocore.exceptions import ClientError
 
 from src.handlers.account_operations import delete_my_account
 from src.handlers.admin_account_purge import admin_purge_user_account
+from src.handlers.admin_user_deletion import admin_delete_user_profiles
 from src.handlers.delete_profile_cascade import lambda_handler as delete_profile_handler
 from src.utils import (
     inventory_models,
@@ -315,7 +316,8 @@ def test_profile_deletion_refuses_outstanding_custody(unit_tables: Any) -> None:
     _seed_membership(unit_campaign_models.MEMBERSHIP_STATUS_REMOVED, with_guard=False)
     _seed_custody(3)
 
-    result = delete_profile_handler({"identity": {"sub": OWNER_SUB}, "arguments": {"profileId": PROFILE_ID}}, None)
+    with patch("src.utils.unit_deletion._list_profile_memberships", return_value=[]):
+        result = delete_profile_handler({"identity": {"sub": OWNER_SUB}, "arguments": {"profileId": PROFILE_ID}}, None)
 
     assert result["__isError"] is True
     assert result["errorCode"] == ErrorCode.CONFLICT
@@ -329,7 +331,8 @@ def test_profile_deletion_refuses_active_commitment(unit_tables: Any) -> None:
     _seed_membership(unit_campaign_models.MEMBERSHIP_STATUS_REMOVED, with_guard=False)
     _seed_commitment(show_and_sell_models.SIGNUP_ACTIVE)
 
-    result = delete_profile_handler({"identity": {"sub": OWNER_SUB}, "arguments": {"profileId": PROFILE_ID}}, None)
+    with patch("src.utils.unit_deletion._list_profile_memberships", return_value=[]):
+        result = delete_profile_handler({"identity": {"sub": OWNER_SUB}, "arguments": {"profileId": PROFILE_ID}}, None)
 
     assert result["__isError"] is True
     assert result["errorCode"] == ErrorCode.CONFLICT
@@ -343,18 +346,56 @@ def test_profile_deletion_refuses_finalized_credit(unit_tables: Any) -> None:
     _seed_membership(unit_campaign_models.MEMBERSHIP_STATUS_REMOVED, with_guard=False)
     _seed_credit()
 
-    result = delete_profile_handler({"identity": {"sub": OWNER_SUB}, "arguments": {"profileId": PROFILE_ID}}, None)
+    with patch("src.utils.unit_deletion._list_profile_memberships", return_value=[]):
+        result = delete_profile_handler({"identity": {"sub": OWNER_SUB}, "arguments": {"profileId": PROFILE_ID}}, None)
 
     assert result["__isError"] is True
     assert result["errorCode"] == ErrorCode.CONFLICT
     assert "finalized Show & Sell credit" in result["message"]
 
 
-def test_profile_deletion_allows_removed_membership_and_zero_custody(unit_tables: Any) -> None:
-    """A cancelled signup, REMOVED membership, and zero custody leave no blocker to profile deletion."""
+def test_profile_deletion_refuses_removed_membership_to_preserve_roster_names(unit_tables: Any) -> None:
+    """REMOVED roster history must keep resolving the Scout and Campaign names after a refused delete."""
+    _seed_unit([OWNER_SUB, OTHER_ADMIN_SUB])
+    _table("kernelworx-unit-campaigns-ue1-dev").put_item(
+        Item={
+            "pk": unit_campaign_models.unit_campaign_pk(UNIT_CAMPAIGN_ID),
+            "sk": "METADATA",
+            "unitCampaignId": UNIT_CAMPAIGN_ID,
+            "unitId": UNIT_ID,
+            "campaignName": "Fall Popcorn",
+        }
+    )
     _seed_profile()
     _seed_campaign()
     _seed_membership(unit_campaign_models.MEMBERSHIP_STATUS_REMOVED, with_guard=False)
+    _seed_custody(0)
+    _seed_commitment(show_and_sell_models.SIGNUP_CANCELLED)
+
+    before = unit_campaign_models.roster_display([{"profileId": PROFILE_ID, "campaignId": CAMPAIGN_ID}])[PROFILE_ID]
+    assert before["scoutName"] == "Scout 559"
+    assert before["campaignName"] == "Fall 2026"
+
+    result = delete_profile_handler({"identity": {"sub": OWNER_SUB}, "arguments": {"profileId": PROFILE_ID}}, None)
+
+    assert result["__isError"] is True
+    assert result["errorCode"] == ErrorCode.CONFLICT
+    assert "roster history" in result["message"]
+    assert "Item" in _table("kernelworx-profiles-v2-ue1-dev").get_item(
+        Key={"ownerAccountId": f"ACCOUNT#{OWNER_SUB}", "profileId": PROFILE_ID}
+    )
+    assert "Item" in _table("kernelworx-campaigns-v2-ue1-dev").get_item(
+        Key={"profileId": PROFILE_ID, "campaignId": CAMPAIGN_ID}
+    )
+    after = unit_campaign_models.roster_display([{"profileId": PROFILE_ID, "campaignId": CAMPAIGN_ID}])[PROFILE_ID]
+    assert after["scoutName"] == "Scout 559"
+    assert after["campaignName"] == "Fall 2026"
+
+
+def test_profile_deletion_allows_unjoined_profile_with_zero_custody_and_cancelled_signup(unit_tables: Any) -> None:
+    """A Profile with no roster history, zero custody, and only a cancelled signup can be deleted."""
+    _seed_profile()
+    _seed_campaign()
     _seed_custody(0)
     _seed_commitment(show_and_sell_models.SIGNUP_CANCELLED)
 
@@ -366,20 +407,44 @@ def test_profile_deletion_allows_removed_membership_and_zero_custody(unit_tables
     )
 
 
-def test_discovery_ignores_stale_grant_and_unit_rows(unit_tables: Any) -> None:
-    """GSI hits whose base-table grant or Unit metadata is gone are not treated as live grants."""
+def test_committed_grant_missing_from_gsi_still_blocks_sole_admin_deletion(unit_tables: Any, monkeypatch: Any) -> None:
+    """Discovery reads the base table consistently, so GSI propagation lag cannot hide a sole-admin grant."""
+    monkeypatch.setenv("USER_POOL_ID", "pool-559")
+    _seed_account(OWNER_SUB)
+    _seed_profile()
     _seed_unit([OWNER_SUB])
-    units = _table("kernelworx-units-ue1-dev")
-    units.put_item(
-        Item=unit_models.build_grant_item(
-            unit_id="UNIT#gone", account_id=OWNER_SUB, created_by_account_id=OWNER_SUB, now_iso=NOW
-        )
-    )
-    units.delete_item(Key=unit_models.grant_key(UNIT_ID, OWNER_SUB))
+    cognito = _mock_cognito()
 
-    with patch("src.utils.unit_deletion.unit_auth.list_unit_ids_for_account", return_value=["UNIT#gone", UNIT_ID]):
-        assert list_account_grants(OWNER_SUB) == []
-    reconcile_account_unit_grants(f"ACCOUNT#{OWNER_SUB}")
+    with (
+        patch("src.handlers.account_operations.get_cognito_client", return_value=cognito),
+        patch("src.utils.unit_deletion.unit_auth.list_unit_ids_for_account", return_value=[]),
+    ):
+        result = delete_my_account(_self_service_event(), None)
+
+    assert result["__isError"] is True
+    assert result["errorCode"] == ErrorCode.CONFLICT
+    assert "Item" in _table("kernelworx-accounts-ue1-dev").get_item(Key={"accountId": f"ACCOUNT#{OWNER_SUB}"})
+    assert "Item" in _table("kernelworx-units-ue1-dev").get_item(Key=unit_models.grant_key(UNIT_ID, OWNER_SUB))
+    cognito.admin_delete_user.assert_not_called()
+
+
+def test_grant_committed_during_revocation_is_caught_on_second_pass(unit_tables: Any) -> None:
+    """A co-admin grant added while the first pass revokes is revoked before deletion proceeds."""
+    _seed_unit([OWNER_SUB, OTHER_ADMIN_SUB])
+    original_revoke = _revoke_non_final_grant
+    injected = False
+
+    def _revoke_then_add(snapshot: AccountGrantSnapshot) -> None:
+        nonlocal injected
+        original_revoke(snapshot)
+        if not injected:
+            injected = True
+            _seed_unit([OWNER_SUB, OTHER_ADMIN_SUB], unit_id="UNIT#late-559")
+
+    with patch("src.utils.unit_deletion._revoke_non_final_grant", side_effect=_revoke_then_add):
+        reconcile_account_unit_grants(OWNER_SUB)
+
+    assert list_account_grants(OWNER_SUB) == []
 
 
 def test_revoke_grant_race_tolerates_already_removed_grant() -> None:
@@ -499,7 +564,7 @@ def test_bare_account_sub_and_missing_unit_id_rows(unit_tables: Any) -> None:
         ),
         patch(
             "src.utils.unit_deletion._list_profile_memberships",
-            return_value=[{"profileId": PROFILE_ID}, {"profileId": PROFILE_ID, "unitCampaignId": UNIT_CAMPAIGN_ID}],
+            return_value=[{"profileId": PROFILE_ID}],
         ),
     ):
         assert_profile_deletable(PROFILE_ID, [{"profileId": PROFILE_ID, "campaignId": CAMPAIGN_ID}])
@@ -520,3 +585,145 @@ def test_multi_unit_deletion_refuses_before_revoking_any_grant(unit_tables: Any)
     units = _table("kernelworx-units-ue1-dev")
     assert "Item" in units.get_item(Key=unit_models.grant_key("UNIT#shared-559", OWNER_SUB))
     assert int(units.get_item(Key=unit_models.unit_metadata_key("UNIT#shared-559"))["Item"]["adminCount"]) == 2
+
+
+def test_join_landing_before_campaign_delete_preserves_orders_and_profile(unit_tables: Any) -> None:
+    """A join that commits after preflight trips the conditional campaign delete and stops the cascade."""
+    _seed_profile()
+    _seed_campaign()
+    _table("kernelworx-orders-v2-ue1-dev").put_item(
+        Item={"campaignId": CAMPAIGN_ID, "orderId": "ORDER#race-1", "profileId": PROFILE_ID, "orderTotal": 100}
+    )
+
+    def _join_after_preflight(profile_id: str, campaigns: Any) -> None:
+        # Mirror unit_campaign_models.campaign_latest_link_action, which the join
+        # transaction writes on the Scout Campaign row alongside the roster guard.
+        _table("kernelworx-campaigns-v2-ue1-dev").update_item(
+            Key={"profileId": PROFILE_ID, "campaignId": CAMPAIGN_ID},
+            UpdateExpression="SET unitId = :u, unitCampaignId = :uc",
+            ExpressionAttributeValues={":u": UNIT_ID, ":uc": UNIT_CAMPAIGN_ID},
+        )
+
+    from src.handlers.deletion_cascade import delete_user_campaigns
+
+    with (
+        patch("src.handlers.deletion_cascade.assert_profile_deletable", side_effect=_join_after_preflight),
+        pytest.raises(AppError) as exc_info,
+    ):
+        delete_user_campaigns([{"profileId": PROFILE_ID}], MagicMock())
+
+    assert exc_info.value.error_code == ErrorCode.CONFLICT
+    assert "joined a Unit Campaign while deletion was in progress" in str(exc_info.value)
+    assert "Item" in _table("kernelworx-orders-v2-ue1-dev").get_item(
+        Key={"campaignId": CAMPAIGN_ID, "orderId": "ORDER#race-1"}
+    )
+    assert "Item" in _table("kernelworx-campaigns-v2-ue1-dev").get_item(
+        Key={"profileId": PROFILE_ID, "campaignId": CAMPAIGN_ID}
+    )
+    assert "Item" in _table("kernelworx-profiles-v2-ue1-dev").get_item(
+        Key={"ownerAccountId": f"ACCOUNT#{OWNER_SUB}", "profileId": PROFILE_ID}
+    )
+
+
+def test_admin_purge_verifies_profiles_before_revoking_grants(unit_tables: Any, monkeypatch: Any) -> None:
+    """When any profile still exists, purge refuses without revoking a co-admin grant."""
+    monkeypatch.setenv("USER_POOL_ID", "pool-559")
+    _seed_account(OWNER_SUB)
+    _seed_profile()
+    _seed_unit([OWNER_SUB, OTHER_ADMIN_SUB])
+
+    with patch("src.handlers.admin_account_purge.get_cognito_client", return_value=_mock_cognito()):
+        result = admin_purge_user_account(_admin_event(OWNER_SUB, profile_ids=[PROFILE_ID]), None)
+
+    assert result["__isError"] is True
+    assert result["errorCode"] == ErrorCode.CONFLICT
+    units = _table("kernelworx-units-ue1-dev")
+    assert "Item" in units.get_item(Key=unit_models.grant_key(UNIT_ID, OWNER_SUB))
+    assert int(units.get_item(Key=unit_models.unit_metadata_key(UNIT_ID))["Item"]["adminCount"]) == 2
+
+
+def test_standalone_admin_delete_profiles_enforces_unit_guard(unit_tables: Any) -> None:
+    """The adminDeleteUserProfiles entry point refuses before batch-deleting a Unit-bound profile."""
+    _seed_profile()
+    _seed_campaign()
+    _seed_membership(unit_campaign_models.MEMBERSHIP_STATUS_ACTIVE, with_guard=True)
+
+    result = admin_delete_user_profiles(_admin_event(OWNER_SUB), None)
+
+    assert result["__isError"] is True
+    assert result["errorCode"] == ErrorCode.CONFLICT
+    assert "Item" in _table("kernelworx-profiles-v2-ue1-dev").get_item(
+        Key={"ownerAccountId": f"ACCOUNT#{OWNER_SUB}", "profileId": PROFILE_ID}
+    )
+
+
+def test_scan_and_convergence_edge_branches(unit_tables: Any) -> None:
+    """Rows missing unitId or vanished metadata are skipped; non-converging grant writes refuse."""
+    from src.utils.unit_deletion import _assert_no_credit_history, delete_unjoined_campaign_rows
+
+    with (
+        patch("src.utils.unit_deletion.scan_all_items", return_value=[{"sk": "METADATA"}, {"unitId": "UNIT#gone"}]),
+        patch("src.utils.unit_deletion.unit_auth.read_grant", return_value={"accountId": OWNER_SUB}),
+        patch("src.utils.unit_deletion.unit_models.read_unit", return_value=None),
+    ):
+        assert list_account_grants(OWNER_SUB) == []
+
+    snapshot = AccountGrantSnapshot(
+        unit_id=UNIT_ID, unit={"adminCount": 2}, grant={"accountId": OWNER_SUB}, grant_count=2
+    )
+    with (
+        patch("src.utils.unit_deletion.list_account_grants", side_effect=[[snapshot], [snapshot], [snapshot]]),
+        patch("src.utils.unit_deletion._revoke_non_final_grant"),
+        pytest.raises(AppError) as exc_info,
+    ):
+        reconcile_account_unit_grants(OWNER_SUB)
+    assert "Unit access changed" in str(exc_info.value)
+
+    _assert_no_credit_history([{"profileId": PROFILE_ID}])
+
+    validation_error = ClientError({"Error": {"Code": "ValidationException", "Message": "bad key"}}, "DeleteItem")
+    with (
+        patch("src.utils.unit_deletion.tables.campaigns.delete_item", side_effect=validation_error),
+        pytest.raises(ClientError),
+    ):
+        delete_unjoined_campaign_rows(PROFILE_ID, [{"campaignId": CAMPAIGN_ID}])
+
+    throttled_error = ClientError(
+        {"Error": {"Code": "ProvisionedThroughputExceededException", "Message": "slow"}}, "DeleteItem"
+    )
+    with (
+        patch("src.utils.unit_deletion.tables.campaigns.delete_item", side_effect=throttled_error),
+        pytest.raises(AppError) as busy_info,
+    ):
+        delete_unjoined_campaign_rows(PROFILE_ID, [{"campaignId": CAMPAIGN_ID}])
+    assert busy_info.value.error_code == ErrorCode.RESOURCE_BUSY
+
+
+def test_authoritative_credit_scan_and_zero_custody_paths(unit_tables: Any) -> None:
+    """The consistent credit scan catches rows missing from the index; zero custody passes."""
+    from src.utils.unit_deletion import assert_profile_deletable
+
+    _seed_profile()
+    _seed_campaign()
+    _seed_membership(unit_campaign_models.MEMBERSHIP_STATUS_REMOVED, with_guard=False)
+    _seed_custody(0)
+    _seed_credit()
+    with (
+        patch("src.utils.unit_deletion._list_profile_memberships", return_value=[]),
+        patch("src.utils.unit_deletion.show_and_sell_finalization_models.campaign_credit_rows", return_value=[]),
+        pytest.raises(AppError) as exc_info,
+    ):
+        assert_profile_deletable(PROFILE_ID, [{"campaignId": CAMPAIGN_ID}])
+    assert "finalized Show & Sell credit" in str(exc_info.value)
+
+    _table("kernelworx-show-and-sells-ue1-dev").delete_item(
+        Key={
+            "pk": show_and_sell_finalization_models.show_and_sell_pk("sas-559"),
+            "sk": show_and_sell_finalization_models.credit_sk("fin-1", PROFILE_ID),
+        }
+    )
+    with (
+        patch("src.utils.unit_deletion._list_profile_memberships", return_value=[]),
+        patch("src.utils.unit_deletion.show_and_sell_finalization_models.campaign_credit_rows", return_value=[]),
+    ):
+        assert_profile_deletable(PROFILE_ID, [{"campaignId": CAMPAIGN_ID}])

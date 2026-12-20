@@ -15,7 +15,12 @@ try:  # pragma: no cover
     from utils.ids import ensure_account_id
     from utils.logging import get_logger
     from utils.payment_methods import delete_all_user_qr_codes
-    from utils.unit_deletion import assert_profile_deletable, reconcile_account_unit_grants
+    from utils.unit_deletion import (
+        assert_account_not_final_unit_admin,
+        assert_profile_deletable,
+        delete_unjoined_campaign_rows,
+        reconcile_account_unit_grants,
+    )
 except ModuleNotFoundError:  # pragma: no cover
     from ..utils.cognito import is_transient_cognito_error
     from ..utils.dynamodb import is_transient_client_error, tables
@@ -23,7 +28,12 @@ except ModuleNotFoundError:  # pragma: no cover
     from ..utils.ids import ensure_account_id
     from ..utils.logging import get_logger
     from ..utils.payment_methods import delete_all_user_qr_codes
-    from ..utils.unit_deletion import assert_profile_deletable, reconcile_account_unit_grants
+    from ..utils.unit_deletion import (
+        assert_account_not_final_unit_admin,
+        assert_profile_deletable,
+        delete_unjoined_campaign_rows,
+        reconcile_account_unit_grants,
+    )
 
 if TYPE_CHECKING:  # pragma: no cover
     from ..utils.pagination import query_all_items
@@ -65,6 +75,17 @@ def delete_user_orders(profiles: list[Dict[str, Any]], logger: Any) -> int:
     return deleted_count
 
 
+def _campaigns_for_profile(profile_id: str) -> list[Dict[str, Any]]:
+    """Query one Profile's Scout Campaigns."""
+    return query_all_items(
+        tables.campaigns,
+        {
+            "KeyConditionExpression": "profileId = :pid",
+            "ExpressionAttributeValues": {":pid": profile_id},
+        },
+    )
+
+
 def _verify_no_campaigns_remain(profile_id: str, logger: Any) -> None:
     remaining = query_all_items(
         tables.campaigns,
@@ -86,26 +107,12 @@ def _verify_no_campaigns_remain(profile_id: str, logger: Any) -> None:
 
 def delete_user_campaigns(profiles: list[Dict[str, Any]], logger: Any) -> int:
     deleted_count = 0
-
-    for profile in profiles:
-        profile_id = profile["profileId"]
-        campaigns = query_all_items(
-            tables.campaigns,
-            {
-                "KeyConditionExpression": "profileId = :pid",
-                "ExpressionAttributeValues": {":pid": profile_id},
-            },
-        )
-        campaign_keys = [
-            {"profileId": profile_id, "campaignId": campaign["campaignId"]}
-            for campaign in campaigns
-            if campaign.get("campaignId")
-        ]
+    loaded = [(profile["profileId"], _campaigns_for_profile(profile["profileId"])) for profile in profiles]
+    for profile_id, campaigns in loaded:
         assert_profile_deletable(profile_id, campaigns)
-        if campaign_keys:
-            deleted_count += batch_delete_keys(
-                tables.campaigns, campaign_keys, ["profileId", "campaignId"], logger=logger
-            )
+
+    for profile_id, campaigns in loaded:
+        deleted_count += delete_unjoined_campaign_rows(profile_id, campaigns)
         _verify_no_campaigns_remain(profile_id, logger=logger)
 
     logger.info("Deleted user campaigns", count=deleted_count)
@@ -140,6 +147,9 @@ def delete_user_shares(profiles: list[Dict[str, Any]], logger: Any) -> int:
 
 def delete_user_profiles(account_id: str, profiles: list[Dict[str, Any]], logger: Any) -> int:
     db_account_id = ensure_account_id(account_id)
+    for profile in profiles:
+        if profile.get("profileId"):
+            assert_profile_deletable(profile["profileId"], _campaigns_for_profile(profile["profileId"]))
 
     profile_keys = [
         {"ownerAccountId": db_account_id, "profileId": profile["profileId"]}
@@ -217,12 +227,16 @@ def delete_user_s3_reports(profiles: list[Dict[str, Any]], logger: Any) -> int:
 def delete_all_user_data(account_id: str, logger: Any = None) -> None:
     log = logger or get_logger(__name__)
 
-    # Preflight and reconcile Unit grants before any account data is removed:
-    # a sole Unit admin is refused whole, while a co-admin's grants are
-    # atomically revoked with their adminCount decrement (ARCH-4).
-    reconcile_account_unit_grants(account_id, log)
-
+    # Preflight every profile's Unit dependencies and reconcile Unit grants
+    # before any account data is removed: a sole Unit admin or a Unit-bound
+    # Scout profile is refused whole, while a co-admin's grants are atomically
+    # revoked with their adminCount decrement (ARCH-4).
     profiles = get_user_profiles(ensure_account_id(account_id))
+    assert_account_not_final_unit_admin(account_id)
+    for profile in profiles:
+        if profile.get("profileId"):
+            assert_profile_deletable(profile["profileId"], _campaigns_for_profile(profile["profileId"]))
+    reconcile_account_unit_grants(account_id, log)
 
     delete_user_orders(profiles, log)
     delete_user_campaigns(profiles, log)

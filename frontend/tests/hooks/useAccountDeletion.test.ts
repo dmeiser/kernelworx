@@ -268,6 +268,53 @@ describe('useAccountDeletion — Unit final-admin preflight', () => {
     expect(mockClient.mutate).not.toHaveBeenCalled();
   });
 
+  test('resumeDeletion re-runs the sole-admin preflight before deleting remaining profiles', async () => {
+    vi.mocked(fetchAllMyProfiles).mockResolvedValue([
+      { profileId: 'PROFILE#a', sellerName: 'Scout Alex' },
+    ] as never);
+    const soleAdminPage = {
+      data: {
+        myUnits: {
+          items: [unit('UNIT#u1', 1)],
+          pageInfo: { hasNextPage: false, endCursor: null },
+        },
+      },
+    };
+    mockClient.query.mockResolvedValue(soleAdminPage);
+
+    const { result } = setup();
+    await act(async () => {
+      await result.current.startDeletion();
+    });
+    expect(result.current.step).toBe('error');
+    expect(mockClient.mutate).not.toHaveBeenCalled();
+
+    // Still the last admin on resume: refuse again without deleting the profile.
+    await act(async () => {
+      await result.current.resumeDeletion();
+    });
+    expect(result.current.step).toBe('error');
+    expect(mockClient.mutate).not.toHaveBeenCalled();
+    expect(mockClient.query).toHaveBeenCalledTimes(2);
+
+    // Once another admin is added, resume proceeds through the preflight.
+    mockClient.query.mockResolvedValueOnce({
+      data: {
+        myUnits: {
+          items: [unit('UNIT#u1', 2)],
+          pageInfo: { hasNextPage: false, endCursor: null },
+        },
+      },
+    });
+    mockClient.mutate
+      .mockResolvedValueOnce({ data: { deleteSellerProfile: true } })
+      .mockResolvedValueOnce({ data: { deleteMyAccount: true } });
+    await act(async () => {
+      await result.current.resumeDeletion();
+    });
+    await waitFor(() => expect(result.current.step).toBe('completed'));
+  });
+
   test('surfaces a preflight GraphQL error and a non-Error rejection message', async () => {
     vi.mocked(fetchAllMyProfiles).mockResolvedValue([
       { profileId: 'PROFILE#a', sellerName: 'Scout Alex' },

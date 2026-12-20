@@ -231,6 +231,16 @@ export function useAccountDeletion(options?: UseAccountDeletionOptions): UseAcco
     return false;
   }, [client]);
 
+  const deleteProfilesAfterPreflight = useCallback(
+    async (targetProfiles: ProfileDeletionItem[]) => {
+      if (await checkNoSoleAdminUnits()) {
+        setStep('deleting-profiles');
+        await runProfileDeletionLoop(targetProfiles, 0);
+      }
+    },
+    [checkNoSoleAdminUnits, runProfileDeletionLoop],
+  );
+
   const startDeletion = useCallback(async () => {
     setError(null);
     let current = profiles;
@@ -243,11 +253,8 @@ export function useAccountDeletion(options?: UseAccountDeletionOptions): UseAcco
       current = discovered;
     }
 
-    if (await checkNoSoleAdminUnits()) {
-      setStep('deleting-profiles');
-      await runProfileDeletionLoop(current, 0);
-    }
-  }, [checkNoSoleAdminUnits, discoverProfiles, isDiscovered, profiles, runProfileDeletionLoop]);
+    await deleteProfilesAfterPreflight(current);
+  }, [deleteProfilesAfterPreflight, discoverProfiles, isDiscovered, profiles]);
 
   const resumeDeletion = useCallback(async () => {
     setError(null);
@@ -257,20 +264,18 @@ export function useAccountDeletion(options?: UseAccountDeletionOptions): UseAcco
       if (discovered === null) {
         return;
       }
-      setStep('deleting-profiles');
-      await runProfileDeletionLoop(discovered, 0);
+      await deleteProfilesAfterPreflight(discovered);
       return;
     }
 
     const firstUnfinished = profiles.findIndex((p) => p.status !== 'completed');
     if (firstUnfinished !== -1) {
-      setStep('deleting-profiles');
-      await runProfileDeletionLoop(profiles, 0);
+      await deleteProfilesAfterPreflight(profiles);
       return;
     }
 
     await finalizeAccountDeletion();
-  }, [discoverProfiles, finalizeAccountDeletion, isDiscovered, profiles, runProfileDeletionLoop]);
+  }, [deleteProfilesAfterPreflight, discoverProfiles, finalizeAccountDeletion, isDiscovered, profiles]);
 
   const reset = useCallback(() => {
     setStep('idle');

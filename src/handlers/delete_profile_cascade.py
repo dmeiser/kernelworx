@@ -17,7 +17,7 @@ try:  # pragma: no cover
     from utils.ids import ensure_account_id, ensure_profile_id
     from utils.logging import get_logger
     from utils.s3 import purge_s3_prefix
-    from utils.unit_deletion import assert_profile_deletable
+    from utils.unit_deletion import assert_profile_deletable, delete_unjoined_campaign_rows
 except ModuleNotFoundError:  # pragma: no cover
     from ..utils.appsync_types import get_caller_id
     from ..utils.boto import get_s3_client
@@ -26,7 +26,7 @@ except ModuleNotFoundError:  # pragma: no cover
     from ..utils.ids import ensure_account_id, ensure_profile_id
     from ..utils.logging import get_logger
     from ..utils.s3 import purge_s3_prefix
-    from ..utils.unit_deletion import assert_profile_deletable
+    from ..utils.unit_deletion import assert_profile_deletable, delete_unjoined_campaign_rows
 
 if TYPE_CHECKING:  # pragma: no cover
     from ..utils.pagination import query_all_items
@@ -93,12 +93,8 @@ def _collect_order_keys(campaigns: List[Dict[str, Any]]) -> List[Dict[str, str]]
 
 
 def _delete_campaigns(profile_id: str, campaigns: List[Dict[str, Any]]) -> int:
-    keys = [
-        {"profileId": profile_id, "campaignId": str(campaign["campaignId"])}
-        for campaign in campaigns
-        if campaign.get("campaignId")
-    ]
-    return batch_delete_keys(tables.campaigns, keys, ["profileId", "campaignId"], logger=logger)
+    """Delete all campaigns for a profile, conditioned on no concurrent Unit join."""
+    return int(delete_unjoined_campaign_rows(profile_id, campaigns))
 
 
 def _delete_shares(profile_id: str, shares: List[Dict[str, Any]]) -> int:
@@ -207,6 +203,9 @@ def lambda_handler(event: Dict[str, Any], context: Any) -> bool:
         _verify_order_keys_deleted(order_keys)
 
     reports_deleted = _delete_s3_reports(db_profile_id)
+    # Conditional on no concurrent Unit join: a join that landed after the
+    # preflight sets unitId/unitCampaignId on the Scout Campaign row and is
+    # refused here rather than leaving an orphaned roster guard.
     campaigns_deleted = _delete_campaigns(db_profile_id, campaigns)
     for campaign in campaigns:
         campaign_id = campaign.get("campaignId")

@@ -108,6 +108,21 @@ def query_all_items(
     return list(_paginated_query(table, query_kwargs, max_items=max_items))
 
 
+def scan_all_items(
+    table: "Table",
+    scan_kwargs: Dict[str, Any],
+    max_items: Optional[int] = None,
+) -> List[Dict[str, Any]]:
+    """Execute a DynamoDB scan and follow pagination to return all matching items.
+
+    Unlike a GSI query, a scan with ``ConsistentRead=True`` reads the base
+    table authoritatively, so a just-committed row cannot be missed behind
+    index propagation lag. Use a narrow ``FilterExpression`` and
+    ``ProjectionExpression`` to bound the read.
+    """
+    return list(_paginated(table, "scan", scan_kwargs, max_items=max_items, log_label="scan"))
+
+
 def query_all_items_iter(
     table: "Table",
     query_kwargs: Dict[str, Any],

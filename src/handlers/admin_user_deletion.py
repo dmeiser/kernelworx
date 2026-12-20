@@ -11,9 +11,11 @@ from .deletion_cascade import (
 try:  # pragma: no cover
     from utils.ids import ensure_account_id
     from utils.logging import get_logger
+    from utils.unit_deletion import assert_account_not_final_unit_admin
 except ModuleNotFoundError:  # pragma: no cover
     from ..utils.ids import ensure_account_id
     from ..utils.logging import get_logger
+    from ..utils.unit_deletion import assert_account_not_final_unit_admin
 
 if TYPE_CHECKING:  # pragma: no cover
     from ..utils.handlers import lambda_handler as with_error_handling
@@ -35,6 +37,7 @@ def admin_delete_user_orders(event: Dict[str, Any], context: Any) -> int:
     logger = get_logger(__name__)
 
     account_id, actor_sub = _require_admin_and_get_target_account_id(event)
+    assert_account_not_final_unit_admin(account_id)
     deleted_count = delete_user_orders(_user_profiles_for(account_id), logger)
     logger.info("Admin deleted user orders", account_id=account_id, count=deleted_count, actor_sub=actor_sub)
     return deleted_count
@@ -47,6 +50,7 @@ def admin_delete_user_campaigns(event: Dict[str, Any], context: Any) -> int:
     logger = get_logger(__name__)
 
     account_id, actor_sub = _require_admin_and_get_target_account_id(event)
+    assert_account_not_final_unit_admin(account_id)
     deleted_count = delete_user_campaigns(_user_profiles_for(account_id), logger)
     logger.info("Admin deleted user campaigns", account_id=account_id, count=deleted_count, actor_sub=actor_sub)
     return deleted_count
@@ -71,6 +75,7 @@ def admin_delete_user_profiles(event: Dict[str, Any], context: Any) -> int:
     logger = get_logger(__name__)
 
     account_id, actor_sub = _require_admin_and_get_target_account_id(event)
+    assert_account_not_final_unit_admin(account_id)
     deleted_count = delete_user_profiles(account_id, _user_profiles_for(account_id), logger)
     logger.info("Admin deleted user profiles", account_id=account_id, count=deleted_count, actor_sub=actor_sub)
     return deleted_count

@@ -155,12 +155,16 @@ def admin_purge_user_account(event: Dict[str, Any], context: Any) -> bool:
     if not username and not account_exists:
         raise AppError(ErrorCode.NOT_FOUND, f"User not found: {account_id}")
 
+    # The purge runs after the client's per-entity deletes (#521). It verifies
+    # rather than trusts: while any supplied profile still exists the cascade
+    # has not completed, so nothing is deleted, no Unit grant is revoked, and
+    # the account stays intact.
+    _assert_profiles_deleted(account_id, profile_ids, logger, actor_sub)
+
     # Reconcile Unit grants and enforce the final-admin invariant before the
     # account or its Cognito user is removed, so no grant points at a deleted
     # identity and no Unit is orphaned (ARCH-4).
     reconcile_account_unit_grants(account_id, logger)
-
-    _assert_profiles_deleted(account_id, profile_ids, logger, actor_sub)
 
     profiles_for_sweep = [{"profileId": profile_id} for profile_id in profile_ids]
     run_deletion_steps(

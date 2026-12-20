@@ -3170,8 +3170,12 @@ class TestAdminDeleteUserCampaigns:
         with (
             patch("src.handlers.deletion_cascade.tables") as mock_tables,
             patch("src.utils.dynamodb.get_dynamodb_resource") as mock_dynamo_resource,
+            patch("src.utils.unit_deletion.tables") as mock_unit_tables,
         ):
             mock_dynamo_resource.return_value.batch_get_item.return_value = {"Responses": {}}
+            mock_unit_tables.units.scan.return_value = {"Items": []}
+            mock_unit_tables.unit_campaigns.scan.return_value = {"Items": []}
+            mock_unit_tables.inventory.query.return_value = {"Items": []}
             mock_tables.profiles.query.return_value = {
                 "Items": [
                     {"profileId": "profile-1", "ownerAccountId": db_account_id},
@@ -3187,14 +3191,16 @@ class TestAdminDeleteUserCampaigns:
                 },
                 {"Items": []},
             ]
-
-            accept_batch_deletes(mock_tables.campaigns)
+            mock_tables.campaigns.delete_item.return_value = {}
 
             result = admin_delete_user_campaigns(event, lambda_context)
 
             assert result == 2
-            assert mock_tables.campaigns.meta.client.batch_write_item.call_count == 1
-            _assert_delete_requests(mock_tables.campaigns, 2)
+            assert mock_unit_tables.campaigns.delete_item.call_count == 2
+            assert [call.kwargs["Key"] for call in mock_unit_tables.campaigns.delete_item.call_args_list] == [
+                {"profileId": "profile-1", "campaignId": "campaign-1"},
+                {"profileId": "profile-1", "campaignId": "campaign-2"},
+            ]
 
     def test_throttled_returns_resource_busy(
         self,
@@ -3218,7 +3224,13 @@ class TestAdminDeleteUserCampaigns:
             "arguments": {"accountId": target_account_id},
         }
 
-        with patch("src.handlers.deletion_cascade.tables") as mock_tables:
+        with (
+            patch("src.handlers.deletion_cascade.tables") as mock_tables,
+            patch("src.utils.unit_deletion.tables") as mock_unit_tables,
+        ):
+            mock_unit_tables.units.scan.return_value = {"Items": []}
+            mock_unit_tables.unit_campaigns.scan.return_value = {"Items": []}
+            mock_unit_tables.inventory.query.return_value = {"Items": []}
             mock_tables.profiles.query.return_value = {
                 "Items": [{"profileId": "profile-1", "ownerAccountId": db_account_id}]
             }
@@ -3226,9 +3238,7 @@ class TestAdminDeleteUserCampaigns:
                 "Items": [{"campaignId": "campaign-1", "profileId": "profile-1"}]
             }
             error_response = {"Error": {"Code": "ProvisionedThroughputExceededException", "Message": "Throttled"}}
-            mock_tables.campaigns.meta.client.batch_write_item.side_effect = ClientError(
-                error_response, "BatchWriteItem"
-            )
+            mock_unit_tables.campaigns.delete_item.side_effect = ClientError(error_response, "DeleteItem")
 
             result = admin_delete_user_campaigns(event, lambda_context)
 
@@ -3297,6 +3307,8 @@ class TestAdminDeleteUserCampaigns:
             }
             mock_tables.campaigns.query.return_value = {"Items": []}
             mock_unit_tables.unit_campaigns.query.return_value = {"Items": []}
+            mock_unit_tables.unit_campaigns.scan.return_value = {"Items": []}
+            mock_unit_tables.units.scan.return_value = {"Items": []}
             accept_batch_deletes(mock_tables.campaigns, mock_campaign_tables.campaigns)
 
             result = admin_delete_user_campaigns(event, lambda_context)
@@ -3480,7 +3492,12 @@ class TestAdminDeleteUserProfiles:
             "arguments": {"accountId": target_account_id},
         }
 
-        with patch("src.handlers.deletion_cascade.tables") as mock_tables:
+        with (
+            patch("src.handlers.deletion_cascade.tables") as mock_tables,
+            patch("src.utils.unit_deletion.tables") as mock_unit_tables,
+        ):
+            mock_unit_tables.units.scan.return_value = {"Items": []}
+            mock_unit_tables.unit_campaigns.scan.return_value = {"Items": []}
             mock_tables.profiles.query.return_value = {
                 "Items": [
                     {"profileId": "profile-1", "ownerAccountId": db_account_id},
@@ -3488,6 +3505,7 @@ class TestAdminDeleteUserProfiles:
                     {"profileId": "profile-3", "ownerAccountId": db_account_id},
                 ]
             }
+            mock_tables.campaigns.query.return_value = {"Items": []}
 
             accept_batch_deletes(mock_tables.profiles)
 

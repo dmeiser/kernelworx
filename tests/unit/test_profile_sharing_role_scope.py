@@ -35,11 +35,12 @@ DOMAIN_TABLES = {
 
 BATCH_WRITE_TABLES = {SHARES_TABLE, INVITES_TABLE, CAMPAIGNS_TABLE}
 
-DELETE_ITEM_TABLES = {PROFILES_TABLE, SHARES_TABLE, ORDERS_TABLE}
+DELETE_ITEM_TABLES = {PROFILES_TABLE, SHARES_TABLE, ORDERS_TABLE, CAMPAIGNS_TABLE}
 
 ALLOWED_DYNAMODB_ACTIONS = {
     "GetItem",
     "Query",
+    "Scan",
     "BatchGetItem",
     "BatchWriteItem",
     "PutItem",
@@ -261,8 +262,9 @@ class TestDeleteProfileCascadeScope:
 
         assert result is True
         batch_write_tables = {table for op, table in api_calls.dynamodb_calls if op == "BatchWriteItem"}
-        assert batch_write_tables == {SHARES_TABLE, INVITES_TABLE, CAMPAIGNS_TABLE}
+        assert batch_write_tables == {SHARES_TABLE, INVITES_TABLE}
         assert ("DeleteItem", ORDERS_TABLE) in api_calls.dynamodb_calls
+        assert ("DeleteItem", CAMPAIGNS_TABLE) in api_calls.dynamodb_calls
         assert ("ListObjectVersions", f"reports/{PROFILE_ID}/") in api_calls.s3_calls
         assert_within_profile_sharing_role_scope(api_calls)
         remaining = s3.list_objects_v2(Bucket=EXPORTS_BUCKET, Prefix=f"reports/{PROFILE_ID}/")

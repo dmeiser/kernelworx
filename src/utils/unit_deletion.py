@@ -13,10 +13,11 @@ no longer backed by a live identity. This module enforces the safe default from
   orphan the Unit.
 
 Hard SellerProfile deletion likewise checks Unit-domain dependencies before the
-legacy cascade removes Orders, Campaigns, and the Profile: an ACTIVE roster
-membership or join guard, an ACTIVE event commitment, non-zero With-Scout
-custody, or finalized Scout credit. Membership removal (``REMOVED``) preserves
-history by design and does not block deleting a Profile.
+legacy cascade removes Orders, Campaigns, and the Profile: any roster
+membership (ACTIVE or REMOVED, so roster history keeps resolving Scout and
+Campaign names) or join guard, an ACTIVE event commitment, non-zero With-Scout
+custody, or finalized Scout credit. Campaign rows are then deleted under a
+write-boundary condition that rejects any concurrent Unit join.
 """
 
 from __future__ import annotations
@@ -24,7 +25,8 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Any, Dict, List, Mapping, Sequence, Set, cast
 
-from boto3.dynamodb.conditions import Key
+from boto3.dynamodb.conditions import Attr, Key
+from botocore.exceptions import ClientError
 
 from . import (
     inventory_models,
@@ -34,11 +36,11 @@ from . import (
     unit_campaign_models,
     unit_models,
 )
-from .dynamodb import get_dynamodb_client, tables
+from .dynamodb import get_dynamodb_client, is_transient_client_error, tables
 from .errors import AppError, ErrorCode
 from .logging import get_logger
 from .mutations import WritePlan, classify_transaction_error, utc_now_iso, wire_key, wire_value
-from .pagination import query_all_items
+from .pagination import query_all_items, scan_all_items
 
 _FINAL_ADMIN_MESSAGE = (
     "Cannot delete this account: it is the last admin of {unit}. Add another Unit admin before deleting the account."
@@ -61,23 +63,48 @@ def bare_account_sub(account_id: str) -> str:
 
 
 def list_account_grants(account_id: str) -> List[AccountGrantSnapshot]:
-    """Discover the Account's grants via the GSI, then re-read every row consistently.
+    """Discover the Account's grants from the strongly consistent base table.
 
-    ``accountId-unitId-index`` is eventually consistent, so a discovered Unit is
-    only counted when the strongly consistent Unit metadata and the grant itself
-    still exist. ``adminCount`` stays the authoritative count (§1.2.3); the
-    consistent grant listing is what protects the floor when ``adminCount`` was
-    written before the guard existed.
+    ``accountId-unitId-index`` is eventually consistent and can omit a
+    just-committed grant, so discovery scans Unit metadata rows with
+    ``ConsistentRead=True`` and reads each Unit's grant rows consistently.
     """
+    sub = bare_account_sub(account_id)
+    unit_rows = scan_all_items(
+        tables.units,
+        {
+            "FilterExpression": Attr("sk").eq(unit_models.METADATA_SK),
+            "ProjectionExpression": "unitId",
+            "ConsistentRead": True,
+        },
+    )
     snapshots: List[AccountGrantSnapshot] = []
-    for unit_id in unit_auth.list_unit_ids_for_account(bare_account_sub(account_id)):
-        unit = unit_models.read_unit(unit_id)
-        grant = unit_auth.read_grant(unit_id, bare_account_sub(account_id))
-        if unit is None or grant is None:
+    for row in sorted(unit_rows, key=lambda item: str(item.get("unitId") or "")):
+        unit_id = str(row.get("unitId") or "")
+        if not unit_id:
             continue
-        grant_count = len(unit_auth.list_unit_grants(unit_id))
-        snapshots.append(AccountGrantSnapshot(unit_id=unit_id, unit=unit, grant=grant, grant_count=grant_count))
+        grant = unit_auth.read_grant(unit_id, sub)
+        if grant is None:
+            continue
+        unit = unit_models.read_unit(unit_id)
+        if unit is None:
+            continue
+        snapshots.append(
+            AccountGrantSnapshot(
+                unit_id=unit_id,
+                unit=unit,
+                grant=grant,
+                grant_count=len(unit_auth.list_unit_grants(unit_id)),
+            )
+        )
     return snapshots
+
+
+def assert_account_not_final_unit_admin(account_id: str) -> None:
+    """Read-only refusal used before any destructive step of an account cascade."""
+    for snapshot in list_account_grants(account_id):
+        if _is_final_admin(snapshot):
+            raise AppError(ErrorCode.CONFLICT, _FINAL_ADMIN_MESSAGE.format(unit=_unit_label(snapshot.unit)))
 
 
 def _is_final_admin(snapshot: AccountGrantSnapshot) -> bool:
@@ -153,32 +180,39 @@ def _revoke_non_final_grant(snapshot: AccountGrantSnapshot) -> None:
 
 
 def reconcile_account_unit_grants(account_id: str, logger: Any = None) -> None:
-    """Preflight the final-admin invariant, then revoke the Account's remaining grants.
+    """Preflight the final-admin invariant, then revoke the Account's grants.
 
     The final-admin pass completes before any write so a refusal leaves every
-    grant and Unit untouched.
+    grant and Unit untouched. A second authoritative pass catches a grant
+    committed while the first pass was revoking; if that grant made the
+    Account a sole admin, deletion refuses rather than orphaning the new Unit.
     """
     log = logger or get_logger(__name__)
-    snapshots = list_account_grants(account_id)
-    for snapshot in snapshots:
-        if _is_final_admin(snapshot):
-            raise AppError(ErrorCode.CONFLICT, _FINAL_ADMIN_MESSAGE.format(unit=_unit_label(snapshot.unit)))
-    for snapshot in snapshots:
-        _revoke_non_final_grant(snapshot)
-        log.info(
-            "Revoked Unit access grant for deleted account",
-            unit_id=snapshot.unit_id,
-            account_id=bare_account_sub(account_id),
-        )
+    for _ in range(2):
+        snapshots = list_account_grants(account_id)
+        if not snapshots:
+            return
+        for snapshot in snapshots:
+            if _is_final_admin(snapshot):
+                raise AppError(ErrorCode.CONFLICT, _FINAL_ADMIN_MESSAGE.format(unit=_unit_label(snapshot.unit)))
+        for snapshot in snapshots:
+            _revoke_non_final_grant(snapshot)
+            log.info(
+                "Revoked Unit access grant for deleted account",
+                unit_id=snapshot.unit_id,
+                account_id=bare_account_sub(account_id),
+            )
+    if list_account_grants(account_id):
+        raise AppError(ErrorCode.CONFLICT, "Unit access changed while the account was being deleted. Retry deletion.")
 
 
 def _list_profile_memberships(profile_id: str) -> List[Dict[str, Any]]:
-    """Membership rows naming this Profile across Unit Campaigns (GSI discovery)."""
-    return query_all_items(
+    """Membership rows naming this Profile, scanned consistently on the base table."""
+    return scan_all_items(
         tables.unit_campaigns,
         {
-            "IndexName": "profileId-unitCampaignId-index",
-            "KeyConditionExpression": Key("profileId").eq(profile_id),
+            "FilterExpression": Attr("profileId").eq(profile_id) & Attr("sk").begins_with("MEMBERSHIP#"),
+            "ConsistentRead": True,
         },
     )
 
@@ -203,28 +237,31 @@ def _campaign_join_guard_units(campaigns: Sequence[Mapping[str, Any]]) -> Set[st
     return unit_campaign_ids
 
 
-def _assert_no_active_memberships(profile_id: str, unit_campaign_ids: Set[str]) -> None:
-    """Confirm any ACTIVE membership discovered on the GSI against the base table."""
+def _assert_no_roster_memberships(profile_id: str, unit_campaign_ids: Set[str]) -> None:
+    """Refuse any roster row (ACTIVE or REMOVED) that must keep naming this Scout."""
     for row in _list_profile_memberships(profile_id):
         unit_campaign_id = row.get("unitCampaignId")
         if not unit_campaign_id:
             continue
         unit_campaign_ids.add(str(unit_campaign_id))
-        if row.get("status") != unit_campaign_models.MEMBERSHIP_STATUS_ACTIVE:
-            continue
-        current = unit_campaign_models.read_membership(str(unit_campaign_id), profile_id)
-        if current is not None and current.get("status") == unit_campaign_models.MEMBERSHIP_STATUS_ACTIVE:
+        status = str(row.get("status") or "")
+        if status == unit_campaign_models.MEMBERSHIP_STATUS_ACTIVE:
             raise AppError(
                 ErrorCode.CONFLICT,
                 f"Cannot delete this profile: it has an ACTIVE membership on Unit Campaign "
                 f"{unit_campaign_id}. Remove the membership first.",
             )
+        raise AppError(
+            ErrorCode.CONFLICT,
+            f"Cannot delete this profile: Unit Campaign {unit_campaign_id} roster history still names this "
+            "Scout and Campaign. Hard deletion would erase those names from the roster.",
+        )
 
 
-def _assert_no_active_joins(profile_id: str, campaigns: Sequence[Mapping[str, Any]]) -> Set[str]:
-    """Refuse ACTIVE join guards or roster memberships; return discovered Unit Campaign ids."""
+def _assert_no_unit_dependencies(profile_id: str, campaigns: Sequence[Mapping[str, Any]]) -> Set[str]:
+    """Refuse join guards or any roster membership; return discovered Unit Campaign ids."""
     unit_campaign_ids = _campaign_join_guard_units(campaigns)
-    _assert_no_active_memberships(profile_id, unit_campaign_ids)
+    _assert_no_roster_memberships(profile_id, unit_campaign_ids)
     return unit_campaign_ids
 
 
@@ -262,13 +299,30 @@ def _assert_no_outstanding_custody(profile_id: str, unit_campaign_ids: Set[str])
                 )
 
 
+def _campaign_has_credit(campaign_id: str) -> bool:
+    """Check credit from a strongly consistent base-table scan as well as the scoped index."""
+    if show_and_sell_finalization_models.campaign_credit_rows(campaign_id):
+        return True
+    rows = scan_all_items(
+        tables.show_and_sells,
+        {
+            "FilterExpression": Attr("entityType").eq(show_and_sell_finalization_models.CREDIT_ENTITY_TYPE)
+            & Attr(show_and_sell_finalization_models.CAMPAIGN_ID_ATTRIBUTE).eq(campaign_id),
+            "ProjectionExpression": "pk, sk",
+            "ConsistentRead": True,
+        },
+        max_items=1,
+    )
+    return bool(rows)
+
+
 def _assert_no_credit_history(campaigns: Sequence[Mapping[str, Any]]) -> None:
     """Refuse deletion when finalized Scout credit exists on any of the Profile's Campaigns."""
     for campaign in campaigns:
         campaign_id = str(campaign.get("campaignId") or "")
         if not campaign_id:
             continue
-        if show_and_sell_finalization_models.campaign_credit_rows(campaign_id):
+        if _campaign_has_credit(campaign_id):
             raise AppError(
                 ErrorCode.CONFLICT,
                 f"Cannot delete this profile: finalized Show & Sell credit exists for Scout Campaign "
@@ -278,14 +332,49 @@ def _assert_no_credit_history(campaigns: Sequence[Mapping[str, Any]]) -> None:
 
 def assert_profile_deletable(profile_id: str, campaigns: Sequence[Mapping[str, Any]]) -> None:
     """Preflight Unit-domain dependencies before deleting a Profile's legacy data."""
-    unit_campaign_ids = _assert_no_active_joins(profile_id, campaigns)
+    unit_campaign_ids = _assert_no_unit_dependencies(profile_id, campaigns)
     if not unit_campaign_ids and not campaigns:
         return
     _assert_no_active_commitments(profile_id)
-    # Membership rows are never hard-deleted in production (§5.6): a Profile
-    # with no membership on any Unit Campaign has no custody or credit history
-    # to check, and legacy-only accounts never touch the Stage 2 tables.
     if not unit_campaign_ids:
         return
     _assert_no_outstanding_custody(profile_id, unit_campaign_ids)
     _assert_no_credit_history(campaigns)
+
+
+def delete_unjoined_campaign_rows(profile_id: str, campaigns: Sequence[Mapping[str, Any]]) -> int:
+    """Delete the Profile's Scout Campaigns conditioned on no concurrent Unit join.
+
+    The Unit join transaction sets ``unitId``/``unitCampaignId`` on the Scout
+    Campaign row in the same transaction that claims the roster guard
+    (``campaign_latest_link_action``). Conditioning the delete on both
+    attributes being absent serializes the two writers on that item: either
+    our delete lands first and the join's ``attribute_exists`` check fails, or
+    the join lands first and this delete refuses before Orders or the Profile
+    are removed.
+    """
+    keys = [
+        {"profileId": profile_id, "campaignId": str(campaign["campaignId"])}
+        for campaign in campaigns
+        if campaign.get("campaignId")
+    ]
+    for key in keys:
+        try:
+            tables.campaigns.delete_item(
+                Key=key,
+                ConditionExpression="attribute_not_exists(#unitId) AND attribute_not_exists(#unitCampaignId)",
+                ExpressionAttributeNames={"#unitId": "unitId", "#unitCampaignId": "unitCampaignId"},
+            )
+        except ClientError as exc:
+            if exc.response.get("Error", {}).get("Code") == "ConditionalCheckFailedException":
+                raise AppError(
+                    ErrorCode.CONFLICT,
+                    f"Cannot delete this profile: Scout Campaign {key['campaignId']} joined a Unit Campaign "
+                    "while deletion was in progress. Remove the membership first.",
+                ) from exc
+            if is_transient_client_error(exc):
+                raise AppError(
+                    ErrorCode.RESOURCE_BUSY, "Temporarily unable to delete campaigns. Please retry."
+                ) from exc
+            raise
+    return len(keys)
