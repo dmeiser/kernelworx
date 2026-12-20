@@ -1,4 +1,5 @@
 import type { GraphQLFormattedError } from 'graphql';
+import { extractErrorCode, type GraphQLErrorExtensions } from './errorCodes';
 
 export interface ApolloLikeError extends Error {
   graphQLErrors?: ReadonlyArray<GraphQLFormattedError>;
@@ -69,18 +70,34 @@ export function isApolloLikeError(error: unknown): error is ApolloLikeError {
   return Array.isArray(candidate.errors) || Array.isArray(candidate.graphQLErrors);
 }
 
-// eslint-disable-next-line complexity
-export function getErrorCode(error: ApolloLikeError | unknown): string | undefined {
-  if (!isApolloLikeError(error)) {
+interface StructuredGraphQLError extends GraphQLFormattedError {
+  errorType?: unknown;
+  errorInfo?: { errorCode?: unknown; details?: unknown } | null;
+}
+
+function isStructuredErrorCandidate(error: StructuredGraphQLError): boolean {
+  return error.errorInfo !== undefined || error.extensions !== undefined || error.errorType !== undefined;
+}
+
+function firstStructuredError(error: unknown): StructuredGraphQLError | undefined {
+  if (error === null || typeof error !== 'object') {
     return undefined;
   }
+  if (isApolloLikeError(error)) {
+    return graphqlErrorsOf(error)[0] as StructuredGraphQLError | undefined;
+  }
+  const candidate = error as StructuredGraphQLError;
+  return isStructuredErrorCandidate(candidate) ? candidate : undefined;
+}
 
-  const firstError = graphqlErrorsOf(error)[0] as
-    | (GraphQLFormattedError & {
-        errorType?: unknown;
-        errorInfo?: { errorCode?: unknown } | null;
-      })
-    | undefined;
+function asRecord(value: unknown): Record<string, unknown> | undefined {
+  return value !== null && typeof value === 'object' && !Array.isArray(value)
+    ? (value as Record<string, unknown>)
+    : undefined;
+}
+
+export function getErrorCode(error: ApolloLikeError | unknown): string | undefined {
+  const firstError = firstStructuredError(error);
   if (!firstError) {
     return undefined;
   }
@@ -94,17 +111,23 @@ export function getErrorCode(error: ApolloLikeError | unknown): string | undefin
     return firstError.errorType;
   }
 
-  const extensions = firstError.extensions as Record<string, unknown> | undefined;
-  if (extensions) {
-    for (const key of ['errorCode', 'code', 'errorType'] as const) {
-      const value = extensions[key];
-      if (typeof value === 'string') {
-        return value;
-      }
-    }
-  }
+  return extractErrorCode(firstError.extensions as GraphQLErrorExtensions | undefined);
+}
 
-  return undefined;
+export function getErrorDetails(error: ApolloLikeError | unknown): Record<string, unknown> | undefined {
+  const firstError = firstStructuredError(error);
+  if (!firstError) {
+    return undefined;
+  }
+  return (
+    asRecord(firstError.errorInfo?.details) ??
+    asRecord((firstError.extensions as Record<string, unknown> | undefined)?.details)
+  );
+}
+
+export function getErrorSubcode(error: ApolloLikeError | unknown): string | undefined {
+  const subcode = getErrorDetails(error)?.subcode;
+  return typeof subcode === 'string' ? subcode : undefined;
 }
 
 export function isAuthError(error: ApolloLikeError | unknown): boolean {

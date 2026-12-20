@@ -9,7 +9,13 @@ export const extractErrorCode = (extensions: GraphQLErrorExtensions | undefined)
   if (!extensions) {
     return undefined;
   }
-  return extensions.errorCode || extensions.code || extensions.errorType;
+  for (const key of ['errorCode', 'code', 'errorType'] as const) {
+    const value = extensions[key];
+    if (typeof value === 'string') {
+      return value;
+    }
+  }
+  return undefined;
 };
 
 export function mapErrorCodeToMessage(errorCode: string | undefined, defaultMessage: string): string {

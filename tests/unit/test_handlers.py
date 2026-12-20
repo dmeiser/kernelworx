@@ -20,6 +20,88 @@ class TestLambdaHandlerDecorator:
             "message": "User not found",
         }
 
+    def test_app_error_forwards_only_authorized_operation_too_large_details(self) -> None:
+        original = AppError(
+            ErrorCode.CONFLICT,
+            "Too large",
+            {
+                "subcode": ErrorCode.OPERATION_TOO_LARGE,
+                "plannedActions": 95,
+                "maxActions": 90,
+                "reduction": "Split the operation",
+                "internalHint": "secret-table-name",
+            },
+        )
+
+        @lambda_handler
+        def handler(event: Dict[str, Any], context: Any) -> Any:
+            raise original
+
+        result = handler({}, None)
+
+        assert result == {
+            "__isError": True,
+            "errorCode": ErrorCode.CONFLICT,
+            "message": "Too large",
+            "details": {
+                "subcode": ErrorCode.OPERATION_TOO_LARGE,
+                "plannedActions": 95,
+                "maxActions": 90,
+                "reduction": "Split the operation",
+            },
+        }
+
+    def test_app_error_forwards_only_subcode_for_unit_and_payment_method_errors(self) -> None:
+        cases = [
+            (
+                ErrorCode.INVALID_INPUT,
+                {"subcode": "DUPLICATE_UNIT_METADATA", "existingUnitCount": 3},
+                "DUPLICATE_UNIT_METADATA",
+            ),
+            (
+                ErrorCode.CONFLICT,
+                {"subcode": "DUPLICATE_PAYMENT_METHOD_NAME", "internal": "drop"},
+                "DUPLICATE_PAYMENT_METHOD_NAME",
+            ),
+            (
+                ErrorCode.CONFLICT,
+                {"subcode": "PAYMENT_METHOD_LIMIT_REACHED", "activeMethods": 20},
+                "PAYMENT_METHOD_LIMIT_REACHED",
+            ),
+        ]
+        for error_code, details, expected_subcode in cases:
+
+            @lambda_handler
+            def handler(event: Dict[str, Any], context: Any) -> Any:
+                raise AppError(error_code, "Refused", details)
+
+            result = handler({}, None)
+            assert result == {
+                "__isError": True,
+                "errorCode": error_code,
+                "message": "Refused",
+                "details": {"subcode": expected_subcode},
+            }
+
+    def test_app_error_strips_unauthorized_or_mismatched_details(self) -> None:
+        cases = [
+            (ErrorCode.CONFLICT, {"subcode": "INTERNAL_DIAGNOSTIC", "reason": "boom"}),
+            (ErrorCode.NOT_FOUND, {"subcode": ErrorCode.OPERATION_TOO_LARGE}),
+            (ErrorCode.CONFLICT, {"subcode": 123}),
+        ]
+        for error_code, details in cases:
+
+            @lambda_handler
+            def handler(event: Dict[str, Any], context: Any) -> Any:
+                raise AppError(error_code, "Refused", details)
+
+            result = handler({}, None)
+            assert result == {
+                "__isError": True,
+                "errorCode": error_code,
+                "message": "Refused",
+            }
+
     def test_generic_exception_returns_internal_error_payload(self) -> None:
 
         @lambda_handler

@@ -1,6 +1,13 @@
 import { describe, expect, it } from 'vitest';
 import { GraphQLError } from 'graphql';
-import { isIdentityComplete, isIdentitySettled, isOversizedWriteError, isStaleVersionError } from './units';
+import {
+  isDuplicateUnitError,
+  isIdentityComplete,
+  isIdentitySettled,
+  isOversizedWriteError,
+  isPaymentMethodTakenError,
+  isStaleVersionError,
+} from './units';
 
 describe('telling the two CONFLICTs apart', () => {
   it('reads the oversized-write subcode where the server carries it', () => {
@@ -13,7 +20,49 @@ describe('telling the two CONFLICTs apart', () => {
       ],
     };
     expect(isOversizedWriteError(carried)).toBe(true);
-    expect(isStaleVersionError(carried)).toBe(true);
+    expect(isStaleVersionError(carried)).toBe(false);
+  });
+
+  it('reads AppSync errorInfo subcodes on Apollo v4 errors without relying on message text', () => {
+    const oversized = {
+      errors: [
+        {
+          message: 'budget exceeded',
+          errorInfo: {
+            errorCode: 'CONFLICT',
+            details: { subcode: 'OPERATION_TOO_LARGE' },
+          },
+        },
+      ],
+    };
+    expect(isOversizedWriteError(oversized)).toBe(true);
+    expect(isStaleVersionError(oversized)).toBe(false);
+
+    const duplicateUnit = {
+      errors: [
+        {
+          message: 'cannot create',
+          errorInfo: {
+            errorCode: 'INVALID_INPUT',
+            details: { subcode: 'DUPLICATE_UNIT_METADATA' },
+          },
+        },
+      ],
+    };
+    expect(isDuplicateUnitError(duplicateUnit)).toBe(true);
+
+    const takenMethod = {
+      errors: [
+        {
+          message: 'cannot create',
+          errorInfo: {
+            errorCode: 'CONFLICT',
+            details: { subcode: 'PAYMENT_METHOD_LIMIT_REACHED' },
+          },
+        },
+      ],
+    };
+    expect(isPaymentMethodTakenError(takenMethod)).toBe(true);
   });
 
   it('falls back to the sentence the deployed resolver sends', () => {

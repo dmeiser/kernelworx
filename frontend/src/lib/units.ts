@@ -1,5 +1,4 @@
-import { extractErrorCode, type GraphQLErrorExtensions } from './errorCodes';
-import { getErrorCode } from './api-utils';
+import { getErrorCode, getErrorSubcode } from './api-utils';
 import { claimNextCursor } from './paginationCursor';
 import type { GqlUnit } from '../types/graphql-generated';
 
@@ -20,17 +19,8 @@ export function newIdempotencyKey(): string {
   return `idem-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 12)}`;
 }
 
-function firstExtensions(error: unknown): GraphQLErrorExtensions | undefined {
-  const carrier = (error ?? {}) as {
-    graphQLErrors?: { extensions?: GraphQLErrorExtensions }[];
-    extensions?: GraphQLErrorExtensions;
-  };
-  const first = carrier.graphQLErrors?.[0];
-  return first?.extensions ?? carrier.extensions;
-}
-
 export function graphQLErrorCode(error: unknown): string | undefined {
-  return getErrorCode(error) ?? extractErrorCode(firstExtensions(error));
+  return getErrorCode(error);
 }
 
 function errorMessage(error: unknown): string {
@@ -38,43 +28,33 @@ function errorMessage(error: unknown): string {
 }
 
 export function isDuplicateUnitError(error: unknown): boolean {
-  const details = firstExtensions(error)?.['details'] as { subcode?: string } | undefined;
-  if (details?.subcode === 'DUPLICATE_UNIT_METADATA') return true;
+  if (getErrorSubcode(error) === 'DUPLICATE_UNIT_METADATA') return true;
   return graphQLErrorCode(error) === 'INVALID_INPUT' && /already exists/i.test(errorMessage(error));
 }
 
 export function isStaleVersionError(error: unknown): boolean {
-  return graphQLErrorCode(error) === 'CONFLICT';
+  return graphQLErrorCode(error) === 'CONFLICT' && !isOversizedWriteError(error);
 }
 
 export function isOversizedWriteError(error: unknown): boolean {
   return (
     graphQLErrorCode(error) === 'CONFLICT' &&
-    (namesOversizedWrite(error) || TOO_LARGE_SENTENCE.test(errorMessage(error)))
+    (getErrorSubcode(error) === 'OPERATION_TOO_LARGE' || TOO_LARGE_SENTENCE.test(errorMessage(error)))
   );
 }
 
 const TOO_LARGE_SENTENCE = /too large for one atomic write/i;
 
-function namesOversizedWrite(error: unknown): boolean {
-  const details = firstExtensions(error)?.['details'] as { subcode?: string } | undefined;
-  return details?.subcode === 'OPERATION_TOO_LARGE';
-}
-
 export function isPaymentMethodTakenError(error: unknown): boolean {
   return (
-    graphQLErrorCode(error) === 'CONFLICT' && (namesTakenMethod(error) || TAKEN_SENTENCE.test(errorMessage(error)))
+    graphQLErrorCode(error) === 'CONFLICT' &&
+    (TAKEN_SUBCODES.includes(getErrorSubcode(error) ?? '') || TAKEN_SENTENCE.test(errorMessage(error)))
   );
 }
 
 const TAKEN_SUBCODES = ['DUPLICATE_PAYMENT_METHOD_NAME', 'PAYMENT_METHOD_LIMIT_REACHED'];
 
 const TAKEN_SENTENCE = /already has (a payment method|\d+ active payment methods)/i;
-
-function namesTakenMethod(error: unknown): boolean {
-  const details = firstExtensions(error)?.['details'] as { subcode?: string } | undefined;
-  return TAKEN_SUBCODES.includes(details?.subcode ?? '');
-}
 
 export const SHOW_SELL_BASE = '/show-sell';
 
