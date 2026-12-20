@@ -140,17 +140,12 @@ function cellForSurface(
   zeroCells: Record<LegacyReportSurface, LegacyCell> | undefined,
   isQuantity: boolean,
 ): LegacyCell {
-  if (isQuantity && zeroCells) return quantityCellForSurface(cell, surface, zeroCells);
-  // Only the workbook neutralizes: React escapes what it renders.
-  return surface === 'workbook' && typeof cell === 'string' ? String(sanitizeReportValue(cell)) : cell;
+  if (isQuantity && zeroCells && isUnsoldQuantity(cell, surface)) return zeroCells[surface];
+  return neutralizeWorkbookCell(cell, surface);
 }
 
-function quantityCellForSurface(
-  cell: LegacyCell,
-  surface: LegacyReportSurface,
-  zeroCells: Record<LegacyReportSurface, LegacyCell>,
-): LegacyCell {
-  if (isUnsoldQuantity(cell, surface)) return zeroCells[surface];
+function neutralizeWorkbookCell(cell: LegacyCell, surface: LegacyReportSurface): LegacyCell {
+  // Only the workbook neutralizes: React escapes what it renders.
   return surface === 'workbook' && typeof cell === 'string' ? String(sanitizeReportValue(cell)) : cell;
 }
 
@@ -181,7 +176,9 @@ export function legacySellerReportTable(summary: LegacyUnitSummary): LegacyRepor
 
 /** The trailing cells for a Seller Report row, in the manifest's trailing column order. */
 function sellerTrailingCells(totalItems: number, salesCents: number): LegacyCell[] {
-  return [totalItems, legacyDollars(salesCents)];
+  return LEGACY_SELLER_REPORT_MANIFEST.trailingColumns.map((label) =>
+    label === 'Total Items' ? totalItems : legacyDollars(salesCents),
+  );
 }
 
 /** One seller's row: name, per-product quantities, then the manifest's trailing columns. */
@@ -304,8 +301,7 @@ export function legacyOrderDetailsTable(summary: LegacyUnitSummary, filter: Lega
 /** One order's row: the quantities as numbers, and the surface writes the zeros. */
 function orderDetailsRow(row: LegacyOrderRowView, productNames: readonly string[]): LegacyCell[] {
   return [
-    row.sellerName,
-    row.customerName,
+    ...ORDER_DETAILS_LEADING.map((label) => (label === 'Scout' ? row.sellerName : row.customerName)),
     ...productNames.map((name) => row.quantities[name] ?? 0),
     ...LEGACY_ORDER_DETAILS_MANIFEST.trailingColumns.map(() => legacyDollars(row.totalCents)),
   ];

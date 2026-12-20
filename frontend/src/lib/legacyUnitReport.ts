@@ -78,17 +78,16 @@ export async function loadLegacyUnitReport(
   // Each phase walks with its own counter starting at zero; report one running
   // total so a progress line never falls back at a phase boundary.
   let reported: ReportProgress = { pages: 0, rows: 0, nextCursor: null };
-  const trackPhase = () => {
+  const trackPhase = (): ((next: ReportProgress) => void) | undefined => {
     const base = reported;
-    const onProgress = options.onProgress
+    return options.onProgress
       ? (next: ReportProgress) => {
           reported = { pages: base.pages + next.pages, rows: base.rows + next.rows, nextCursor: null };
           options.onProgress?.(reported);
         }
       : undefined;
-    return () => onProgress;
   };
-  const discoveryProgress = trackPhase()();
+  const discoveryProgress = trackPhase();
   const discovery = await discoverLegacyScouts(legacyDiscoveryReads(client, { signal }), { signal, onProgress: discoveryProgress });
   const revalidateAccess = async (profileIds: readonly string[], checkSignal?: AbortSignal) => {
     const rereadSignal = checkSignal ?? signal;
@@ -103,12 +102,12 @@ export async function loadLegacyUnitReport(
     discovery.scouts,
     (profileId) => legacyCampaignFetcher(client, profileId, signal),
     scope,
-    { signal, onProgress: trackPhase()(), revalidateAccess },
+    { signal, onProgress: trackPhase(), revalidateAccess },
   );
   const orderDataset = await loadLegacyOrders(
     campaignDataset.inScope,
     (campaignId) => legacyOrderFetcher(client, campaignId, signal),
-    { signal, onProgress: trackPhase()(), revalidateAccess },
+    { signal, onProgress: trackPhase(), revalidateAccess },
   );
   // listMyShares reads an eventually consistent GSI; re-read each campaign in
   // scope through getCampaign's strongly consistent share check before publishing.

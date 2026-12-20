@@ -37,7 +37,7 @@ import {
   ExpandMore as ExpandMoreIcon,
   ExpandLess as ExpandLessIcon,
 } from '@mui/icons-material';
-import { ensureCampaignId } from '../lib/ids';
+import { ensureCampaignId, ensureProfileId } from '../lib/ids';
 import { loadReportDataset } from '../lib/reportLoader';
 import {
   legacyOrderFetcher,
@@ -144,7 +144,7 @@ async function walkCampaignOrders(
     // A revoked share makes the deployed order resolver answer an empty terminal
     // page, so confirm access through getCampaign's consistent share check before
     // publishing the rows.
-    await assertLegacyCampaignsReadable(client, [{ campaignId, profileId: profileId || campaignId }], signal);
+    await assertLegacyCampaignsReadable(client, [{ campaignId, profileId }], signal);
     return { loading: false, error: null, orders: dataset.rows.map(normalizeLegacyOrder) };
   } catch (error) {
     return { loading: false, error: loadFailureMessage(error), orders: [] };
@@ -337,13 +337,14 @@ const OrderTableCard: React.FC<{
 };
 
 export const ReportsPage: React.FC = () => {
-  const { profileId, campaignId: encodedCampaignId } = useParams<{ profileId?: string; campaignId: string }>();
+  const { profileId: routeProfileId, campaignId: encodedCampaignId } = useParams<{ profileId?: string; campaignId: string }>();
   const campaignId = decodeUrlParam(encodedCampaignId);
   const dbCampaignId = ensureCampaignId(campaignId);
+  const profileId = ensureProfileId(routeProfileId) ?? '';
   const theme = useTheme();
   const isMobile = useMediaQuery(theme.breakpoints.down('md'));
 
-  const { loading: ordersLoading, error: ordersError, orders } = useCampaignOrders(dbCampaignId, profileId ?? '');
+  const { loading: ordersLoading, error: ordersError, orders } = useCampaignOrders(dbCampaignId, profileId);
   // One assembly for the table, the CSV and the workbook, so the three cannot disagree.
   const table = useMemo(() => campaignOrderTable(orders, campaignId), [orders, campaignId]);
 
