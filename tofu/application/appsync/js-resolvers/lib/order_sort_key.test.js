@@ -1,5 +1,6 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert';
+import { readFileSync } from 'node:fs';
 import { buildOrderSortKey, normalizeOrderInstantIso, MIN_ORDER_INSTANT_ISO } from './order_sort_key.js';
 import { request as createOrder } from '../create_order_fn.js';
 import { request as createPublicOrder } from '../create_public_order_fn.js';
@@ -66,6 +67,70 @@ describe('buildOrderSortKey', () => {
             buildOrderSortKey('roughly tuesday', '2026-01-01T00:00:00Z', 'ORDER#c1#a'),
             '0001-01-01T00:00:00.000000Z#ORDER#c1#a'
         );
+    });
+});
+
+describe('shared Python/JS sort-key vectors', () => {
+    const vectors = JSON.parse(
+        readFileSync(new URL('../../../../../tests/unit/fixtures/order_sort_key_vectors.json', import.meta.url), 'utf8')
+    );
+    const catalog = { products: [{ productId: 'PROD#1', productName: 'Popcorn', price: 2.5 }] };
+    const guard = { pk: 'SCOUT_CAMPAIGN#CAMPAIGN#c1', sk: 'MEMBERSHIP_GUARD', activeUnitCampaignId: 'UC#1', unitId: 'UNIT#1' };
+
+    it('the JS normalizer matches every Python-generated vector exactly', () => {
+        for (const vector of vectors) {
+            assert.strictEqual(
+                buildOrderSortKey(vector.orderDate, vector.createdAt, vector.orderId),
+                vector.expectedOrderSortKey,
+                `orderDate=${vector.orderDate}`
+            );
+        }
+    });
+
+    it('every real Order writer emits the Python comparator order over the same rows', () => {
+        const emitted = [];
+        for (const vector of vectors) {
+            const orderId = vector.orderId;
+            const input = {
+                profileId: 'PROFILE#p1',
+                campaignId: 'CAMPAIGN#c1',
+                customerName: 'A',
+                orderDate: vector.orderDate || 'not-a-date',
+                lineItems: [{ productId: 'PROD#1', quantity: 1 }],
+            };
+            const expectedInstant = vector.expectedOrderSortKey.split('#ORDER#')[0];
+            const hasDate = typeof vector.orderDate === 'string' && vector.orderDate !== '';
+            const orderIdMinted = 'ORDER#c1#auto-generated-id';
+            const mintedKey = `${expectedInstant}#${orderIdMinted}`;
+            if (hasDate) {
+                const created = createOrder({ args: { input }, stash: { campaign: { profileId: 'PROFILE#p1' }, catalog, membershipGuard: guard } });
+                const row = created.transactItems[0].attributeValues;
+                assert.strictEqual(row.orderSortKey, mintedKey, `create_order_fn ${orderId}`);
+                assert.strictEqual(row.orderDate, input.orderDate);
+
+                const publicStash = {
+                    campaign: { campaignId: 'CAMPAIGN#c1' },
+                    catalog: { catalogId: 'CATALOG#cat1', products: [{ productId: 'PROD#1', productName: 'Popcorn', price: 2.5 }] },
+                    publicOrder: { customerName: 'B', orderDate: input.orderDate, lineItems: [{ productId: 'PROD#1', quantity: 1 }] },
+                    profileId: 'PROFILE#p1',
+                    campaignId: 'CAMPAIGN#c1',
+                    membershipGuard: guard,
+                };
+                const published = createPublicOrder({ stash: publicStash });
+                assert.strictEqual(published.transactItems[1].attributeValues.orderSortKey, mintedKey, `create_public_order_fn ${orderId}`);
+            }
+
+            // An update of a pre-index joined row fills the identical key,
+            // falling back to stored createdAt when the edit omits orderDate.
+            const updated = updateOrder({
+                args: { input: hasDate ? { orderDate: vector.orderDate } : { customerName: 'Edited' } },
+                stash: { order: { campaignId: 'CAMPAIGN#c1', orderId: orderIdMinted, unitCampaignId: 'UC#1', orderDate: vector.orderDate, createdAt: vector.createdAt } },
+            });
+            assert.strictEqual(updated.update.expressionValues[':orderSortKey'], mintedKey, `update_order_fn ${orderId}`);
+            emitted.push([expectedInstant, orderId]);
+        }
+        const expected = vectors.map((v) => [v.expectedOrderSortKey.split('#ORDER#')[0], v.orderId]).sort().reverse();
+        assert.deepStrictEqual(emitted.sort().reverse(), expected);
     });
 });
 

@@ -372,6 +372,26 @@ def test_inv_m_06_01_a_kernel_stock_fulfillment_moves_line_stock_record_and_mark
     assert record["inventoryMovementId"] == movement["movementId"]
 
 
+def test_fulfilling_a_pre_index_joined_order_populates_its_reporting_sort_key(
+    world: Dict[str, Any], orders_table: Any
+) -> None:
+    """A joined Order written before the reporting GSI existed gains orderSortKey on fulfillment."""
+    from src.utils.order_keys import ORDER_SORT_KEY_ATTRIBUTE, build_order_sort_key
+
+    _ok(_receipt(quantity=10))
+    orders_table.update_item(
+        Key={"campaignId": ORDER["campaignId"], "orderId": ORDER_ID},
+        UpdateExpression="REMOVE orderSortKey",
+    )
+    assert "orderSortKey" not in _stored_order(orders_table)
+
+    result = _ok(_fulfill(quantity=2))
+
+    assert result["order"]["fulfillmentVersion"] == 1
+    stored = _stored_order(orders_table)
+    assert stored[ORDER_SORT_KEY_ATTRIBUTE] == build_order_sort_key(stored["orderDate"], ORDER_ID)
+
+
 def test_inv_m_06_02_two_partial_fulfillments_of_one_line_cannot_double_spend_it(
     world: Dict[str, Any], inventory_table: Any, orders_table: Any, order_fulfillments_table: Any
 ) -> None:

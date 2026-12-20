@@ -43,7 +43,7 @@ from .inventory_models import (
     normalize_signed_delta,
 )
 from .mutations import wire_key, wire_value
-from .order_keys import ORDER_ID_PREFIX, parse_order_id
+from .order_keys import ORDER_ID_PREFIX, ORDER_SORT_KEY_ATTRIBUTE, build_order_sort_key, parse_order_id
 from .pagination import query_all_items
 from .unit_models import MAX_ID_LENGTH, normalize_required_text
 
@@ -683,14 +683,28 @@ def order_fulfillment_update_action(
     values[":lineItems"] = wire_line_items(line_items)
     values[":nextFulfillmentVersion"] = wire_value(expected_version + 1)
     values[":updatedAt"] = wire_value(normalize_moment(occurred_at, "updatedAt"))
+    update_expression = (
+        "SET #lineItems = :lineItems, #fulfillmentVersion = :nextFulfillmentVersion, #updatedAt = :updatedAt"
+    )
+    scope = order.get(UNIT_CAMPAIGN_ID_ATTRIBUTE)
+    if isinstance(scope, str) and scope:
+        # Maintain the reporting GSI key on pre-index joined Orders as they are
+        # fulfilled or reversed, without changing the date or id it derives from.
+        names["#" + ORDER_SORT_KEY_ATTRIBUTE] = ORDER_SORT_KEY_ATTRIBUTE
+        moment = order.get("orderDate") or order.get("createdAt")
+        values[":orderSortKey"] = wire_value(build_order_sort_key(moment, order[ORDER_ID_ATTRIBUTE]))
+        update_expression += f", #{ORDER_SORT_KEY_ATTRIBUTE} = :orderSortKey"
+    elif UNIT_CAMPAIGN_ID_ATTRIBUTE in order and scope is None:
+        # A legacy independent row stored NULL for unitCampaignId; DynamoDB
+        # rejects a NULL GSI key on update, so clear it (GraphQL still answers null).
+        names["#" + UNIT_CAMPAIGN_ID_ATTRIBUTE] = UNIT_CAMPAIGN_ID_ATTRIBUTE
+        update_expression += f" REMOVE #{UNIT_CAMPAIGN_ID_ATTRIBUTE}"
     return (
         "Update",
         {
             "TableName": tables.orders.table_name,
             "Key": wire_key({"campaignId": order[CAMPAIGN_ID_ATTRIBUTE], "orderId": order[ORDER_ID_ATTRIBUTE]}),
-            "UpdateExpression": (
-                "SET #lineItems = :lineItems, #fulfillmentVersion = :nextFulfillmentVersion, #updatedAt = :updatedAt"
-            ),
+            "UpdateExpression": update_expression,
             "ExpressionAttributeNames": names,
             "ExpressionAttributeValues": values,
             "ConditionExpression": condition["ConditionExpression"],

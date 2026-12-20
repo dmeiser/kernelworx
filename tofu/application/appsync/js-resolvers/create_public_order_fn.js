@@ -162,9 +162,11 @@ export function request(ctx) {
     // removal retains. The fields are storage-only: no public read selects them
     // (public API-key surface guard).
     const origin = orderOrigin(stash.membershipGuard);
-    orderItem.unitId = origin.unitId;
-    orderItem.unitCampaignId = origin.unitCampaignId;
+    // Omit the origin pair on independent Orders rather than storing NULL:
+    // DynamoDB rejects a NULL value for the GSI hash key on write.
     if (origin.unitCampaignId !== null && origin.unitCampaignId !== '') {
+        orderItem.unitId = origin.unitId;
+        orderItem.unitCampaignId = origin.unitCampaignId;
         orderItem.orderSortKey = buildOrderSortKey(orderItem.orderDate, now, orderId);
     }
 

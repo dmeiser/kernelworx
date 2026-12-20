@@ -20,12 +20,14 @@ from boto3.dynamodb.conditions import Key
 from moto import mock_aws
 
 from src.handlers.unit_operations import _order_line_position
+from src.utils import order_fulfillment_models as ful
 from src.utils.order_keys import MIN_ORDER_INSTANT_ISO, ORDER_SORT_KEY_ATTRIBUTE, build_order_sort_key
 from tests.unit.table_schemas import create_orders_table_schema
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 DYNAMODB_TF = REPO_ROOT / "tofu" / "application" / "modules" / "dynamodb" / "main.tf"
 IAM_TF = REPO_ROOT / "tofu" / "application" / "modules" / "iam" / "main.tf"
+VECTORS_JSON = Path(__file__).resolve().parent / "fixtures" / "order_sort_key_vectors.json"
 INDEX_NAME = "unitCampaignId-orderSortKey-index"
 
 
@@ -86,18 +88,17 @@ class TestNormalizedSortKey:
     def test_unparseable_dates_sort_at_datetime_min(self, bad: Any) -> None:
         assert build_order_sort_key(bad, "o") == f"{MIN_ORDER_INSTANT_ISO}#o"
 
-    def test_index_key_order_matches_the_report_comparator_over_the_same_rows(self) -> None:
-        rows = [
-            _row("ORDER#c1#z", "2026-12-09T13:30:00Z"),
-            _row("ORDER#c1#plus", "2026-12-09T13:30:00+00:00"),
-            _row("ORDER#c1#minus", "2026-12-09T08:30:00-05:00"),
-            _row("ORDER#c1#micro-z", "2026-12-09T13:30:00.000001Z"),
-            _row("ORDER#c1#micro-plus", "2026-12-09T13:30:00.000001+00:00"),
-            _row("ORDER#c1#newest", "2026-12-10T00:00:00Z"),
-            _row("ORDER#c1#fallback", None, "2026-12-08T00:00:00+00:00"),
-            _row("ORDER#c1#bad", "roughly tuesday"),
-            _row("ORDER#c1#epoch", "0001-01-01T00:00:00Z"),
-        ]
+    def test_shared_vectors_match_the_writer_and_the_report_comparator(self) -> None:
+        """The same vectors lib/order_sort_key.test.js runs through the JS writers.
+
+        Includes mixed offsets, comma fractions, seconds-bearing offsets, tied
+        instants, microsecond differences, and malformed legacy values.
+        """
+        vectors = json.loads(VECTORS_JSON.read_text())
+        rows = [_row(v["orderId"], v["orderDate"], v["createdAt"]) for v in vectors]
+        for vector, row in zip(vectors, rows, strict=True):
+            assert _key_for(row) == vector["expectedOrderSortKey"]
+
         by_report = sorted(
             rows,
             key=lambda r: _order_line_position(r, {"lineItemId": "L1"}, 0, "")[:2],
@@ -109,10 +110,10 @@ class TestNormalizedSortKey:
         # ahead of -05:00; the normalized key must not.
         assert [r["orderId"] for r in by_index_key[:5]] == [
             "ORDER#c1#newest",
+            "ORDER#c1#offset-seconds-neg",
+            "ORDER#c1#comma-offset",
+            "ORDER#c1#comma",
             "ORDER#c1#micro-z",
-            "ORDER#c1#micro-plus",
-            "ORDER#c1#z",
-            "ORDER#c1#plus",
         ]
 
 
@@ -152,9 +153,10 @@ class TestOrdersTableGsiContract:
             for s in statements
             if "dynamodb:UpdateItem" in s["actions"] and any("orders" in r for r in s["resources"])
         ]
-        resources = orders_stmt["resources"]
-        assert '${var.dynamodb_table_arns["orders"]}' in resources
-        assert '${var.dynamodb_table_arns["orders"]}/index/*' in resources
+        assert orders_stmt["resources"] == ['${var.dynamodb_table_arns["orders"]}']
+        (index_stmt,) = [s for s in statements if any("orders" in r and "/index/" in r for r in s["resources"])]
+        assert index_stmt["actions"] == ["dynamodb:Query"]
+        assert index_stmt["resources"] == [f'${{var.dynamodb_table_arns["orders"]}}/index/{INDEX_NAME}']
 
     def test_sparse_gsi_seeks_across_pages_without_base_table_reads(self) -> None:
         with mock_aws():
@@ -219,3 +221,40 @@ class TestOrdersTableGsiContract:
                 Select="COUNT",
             )
             assert count["Count"] == 4
+
+
+def test_fulfillment_update_indexes_a_pre_index_joined_row_and_clears_legacy_null() -> None:
+    """The fulfillment/reversal write maintains the reporting key on older rows.
+
+    A pre-index joined Order has no orderSortKey until its first fulfillment or
+    reversal; a legacy independent Order carries a stored NULL unitCampaignId,
+    which DynamoDB rejects on update unless the write removes it. The joined
+    path is also exercised end to end through moto in
+    test_order_fulfillment_operations.py.
+    """
+    joined = _row("ORDER#c1#pre-index", "2026-12-09T08:30:00-05:00")
+    _, joined_update = ful.order_fulfillment_update_action(
+        order=joined, line_items=[], expected_version=0, occurred_at="2026-12-20T00:00:00Z"
+    )
+    assert f"#{ORDER_SORT_KEY_ATTRIBUTE} = :orderSortKey" in joined_update["UpdateExpression"]
+    assert joined_update["ExpressionAttributeValues"][":orderSortKey"] == {"S": _key_for(joined)}
+
+    independent = {
+        "campaignId": "CAMPAIGN#c1",
+        "orderId": "ORDER#c1#legacy-null",
+        "unitCampaignId": None,
+        "orderDate": "2026-12-09T13:30:00Z",
+    }
+    _, independent_update = ful.order_fulfillment_update_action(
+        order=independent, line_items=[], expected_version=0, occurred_at="2026-12-20T00:00:00Z"
+    )
+    assert "REMOVE #unitCampaignId" in independent_update["UpdateExpression"]
+    assert independent_update["ExpressionAttributeNames"]["#unitCampaignId"] == "unitCampaignId"
+    assert ":orderSortKey" not in independent_update["ExpressionAttributeValues"]
+
+    omitted = {"campaignId": "CAMPAIGN#c1", "orderId": "ORDER#c1#omitted-null", "orderDate": "2026-12-09T13:30:00Z"}
+    _, omitted_update = ful.order_fulfillment_update_action(
+        order=omitted, line_items=[], expected_version=0, occurred_at="2026-12-20T00:00:00Z"
+    )
+    assert "REMOVE" not in omitted_update["UpdateExpression"]
+    assert ":orderSortKey" not in omitted_update["ExpressionAttributeValues"]

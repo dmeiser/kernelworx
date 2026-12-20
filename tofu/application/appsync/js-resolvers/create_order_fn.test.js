@@ -161,8 +161,8 @@ describe('create_order_fn request', () => {
       },
     };
     const order = writtenRow(ctx);
-    assert.strictEqual(order.unitId, null);
-    assert.strictEqual(order.unitCampaignId, null);
+    assert.strictEqual(order.unitId, undefined);
+    assert.strictEqual(order.unitCampaignId, undefined);
   });
 
   it('attributes an order to the Unit the Scout moved to, not the one the campaign row still shows', () => {
@@ -192,12 +192,14 @@ describe('create_order_fn request', () => {
     assert.strictEqual(order.unitId, null);
   });
 
-  it('records an independent campaign as a null origin, not an absent field (ORD-API-01-02)', () => {
-    // Absent would let a later join look like the order's origin; a recorded null
-    // is the fact that this campaign was independent at the moment of sale.
+  it('records an independent campaign as an omitted origin, never a NULL GSI key (ORD-API-01-02)', () => {
+    // DynamoDB rejects a NULL value for the unitCampaignId GSI key, so an
+    // independent Order omits both origin attributes; the nullable GraphQL
+    // fields still resolve to null, never to the campaign's retained link.
     const order = request(baseCtx).transactItems[0].attributeValues;
-    assert.strictEqual(order.unitId, null);
-    assert.strictEqual(order.unitCampaignId, null);
+    assert.strictEqual(Object.hasOwn(order, 'unitId'), false);
+    assert.strictEqual(Object.hasOwn(order, 'unitCampaignId'), false);
+    assert.strictEqual(Object.hasOwn(order, 'orderSortKey'), false);
   });
 
   it('pins an absent guard row in a transaction when no guard row was read (ARCH-5)', () => {
@@ -513,7 +515,7 @@ describe('create_order_fn request: CONSUME_SCOUT_CUSTODY (ORD-API-02)', () => {
         const ctx = saleCtx({ custodyRows: [{ productId: 'PROD#1', withScoutQty: 9, version: 1 }] });
         delete ctx.stash.membershipGuard;
         const result = request(ctx);
-        assert.strictEqual(orderRow(result).unitCampaignId, null);
+        assert.strictEqual(orderRow(result).unitCampaignId, undefined);
         assert.deepStrictEqual(itemsByTable(result, INVENTORY_TABLE), []);
         assert.strictEqual(orderRow(result).lineItems[0].fulfilledQuantity, 0);
     });

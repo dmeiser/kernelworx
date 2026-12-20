@@ -368,9 +368,13 @@ export function request(ctx) {
     // would follow them into another Unit. The membership guard is the current
     // answer: the join claim denormalized the parent Unit beside the pointer,
     // so the guard alone names both halves of the scope with one strong read.
-    orderItem.unitId = origin.unitId;
-    orderItem.unitCampaignId = origin.unitCampaignId;
+    // An independent Order omits both origin attributes rather than storing
+    // NULL: DynamoDB rejects a NULL value for a GSI key attribute on write.
+    // Order.unitId/unitCampaignId are nullable in the SDL, so GraphQL still
+    // answers null when the stored attributes are absent.
     if (origin.unitCampaignId !== null && origin.unitCampaignId !== '') {
+        orderItem.unitId = origin.unitId;
+        orderItem.unitCampaignId = origin.unitCampaignId;
         orderItem.orderSortKey = buildOrderSortKey(orderItem.orderDate, now, orderId);
     }
 

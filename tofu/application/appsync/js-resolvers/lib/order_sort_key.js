@@ -84,16 +84,67 @@ function withUtcZone(value) {
     return value;
 }
 
+// Two ASCII digits as a number, or null when either character is not a digit.
+// `Number(...)` and `parseInt` are avoided so the coercion is explicit.
+function twoDigits(value) {
+    const high = value.charCodeAt(0) - 48;
+    const low = value.charCodeAt(1) - 48;
+    if (high < 0 || high > 9 || low < 0 || low > 9) {
+        return null;
+    }
+    return high * 10 + low;
+}
+
+// `datetime.fromisoformat` accepts a comma decimal separator and an offset
+// carrying seconds (`+05:30:15`, `-050030`, or hours-only `+05`); JS `Date.parse`
+// accepts none of those. Rewrite a comma to a dot, and reduce a seconds-bearing
+// offset to `+HHMM`/`-HHMM` for the parser, returning the offset seconds so the
+// caller can subtract them back out of the UTC epoch milliseconds.
+function parseableIsoShape(value) {
+    const comma = value.indexOf(',', 10);
+    const text = comma === -1 ? value : value.substring(0, comma) + '.' + value.substring(comma + 1);
+    const plus = text.indexOf('+', 10);
+    const minus = text.indexOf('-', 10);
+    let offsetAt = -1;
+    let sign = 1;
+    if (plus !== -1) {
+        offsetAt = plus;
+    } else if (minus !== -1) {
+        offsetAt = minus;
+        sign = -1;
+    }
+    if (offsetAt === -1) {
+        return { iso: withUtcZone(text), offsetSeconds: 0 };
+    }
+    const zone = text.substring(offsetAt).split(':').join('');
+    if (zone.length === 3) {
+        return { iso: text.substring(0, offsetAt) + zone + '00', offsetSeconds: 0 };
+    }
+    if (zone.length === 7) {
+        const seconds = twoDigits(zone.substring(5, 7));
+        if (seconds === null) {
+            return { iso: text, offsetSeconds: 0 };
+        }
+        return { iso: text.substring(0, offsetAt) + zone.substring(0, 5), offsetSeconds: sign * seconds };
+    }
+    return { iso: text, offsetSeconds: 0 };
+}
+
 export function normalizeOrderInstantIso(value) {
     if (typeof value !== 'string' || value === '') {
         return MIN_ORDER_INSTANT_ISO;
     }
-    const ms = util.time.parseISO8601ToEpochMilliSeconds(withUtcZone(value));
-    if (ms === null || ms === undefined || isNaN(ms) || ms < MIN_EPOCH_MS || ms > MAX_EPOCH_MS) {
+    const shape = parseableIsoShape(value);
+    const parsedMs = util.time.parseISO8601ToEpochMilliSeconds(shape.iso);
+    if (parsedMs === null || parsedMs === undefined || isNaN(parsedMs)) {
+        return MIN_ORDER_INSTANT_ISO;
+    }
+    const ms = parsedMs - shape.offsetSeconds * 1000;
+    if (ms < MIN_EPOCH_MS || ms > MAX_EPOCH_MS) {
         return MIN_ORDER_INSTANT_ISO;
     }
     const iso = util.time.epochMilliSecondsToISO8601(ms);
-    return iso.substring(0, iso.length - 1) + subMilliseconds(value) + 'Z';
+    return iso.substring(0, iso.length - 1) + subMilliseconds(shape.iso) + 'Z';
 }
 
 // `createdAt` is the fallback when `orderDate` is absent or empty, mirroring

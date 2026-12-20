@@ -204,10 +204,14 @@ export function request(ctx) {
 
     // The GSI sort key depends only on orderDate and orderId, so a joined Order
     // keeps it in step when orderDate changes (or fills it on a pre-GSI row).
+    // An independent row written before the GSI existed may carry a stored NULL
+    // unitCampaignId, which DynamoDB now rejects on update; remove it instead.
     if (order && typeof order.unitCampaignId === 'string' && order.unitCampaignId !== '') {
         const effectiveOrderDate = input.orderDate !== undefined ? input.orderDate : (order.orderDate || order.createdAt);
         updates.push('orderSortKey = :orderSortKey');
         exprValues[':orderSortKey'] = buildOrderSortKey(effectiveOrderDate, order.createdAt, order.orderId);
+    } else if (order && Object.hasOwn(order, 'unitCampaignId') && order.unitCampaignId === null) {
+        updates.push('REMOVE unitCampaignId');
     }
 
     updates.push('updatedAt = :updatedAt');
