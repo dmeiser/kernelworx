@@ -42,4 +42,71 @@ describe('get_campaign_strong_for_order_fn response', () => {
             /INVALID_INPUT: Campaign has no catalog assigned/
         );
     });
+
+    it('accepts a matching profileId with or without the PROFILE# prefix', () => {
+        const stash = { profileId: 'p1' };
+        const campaign = response({
+            args: { input: { profileId: 'p1', fulfillmentMode: 'CONSUME_SCOUT_CUSTODY' } },
+            stash,
+            result: { profileId: 'PROFILE#p1', campaignId: 'CAMPAIGN#c1', catalogId: 'CATALOG#c' }
+        });
+        assert.strictEqual(campaign.profileId, 'PROFILE#p1');
+        assert.strictEqual(stash.campaignId, 'CAMPAIGN#c1');
+    });
+
+    it('rejects a custody sale whose input.profileId does not match the strongly read campaign', () => {
+        // SEC-2: must fail here, before get_membership_guard_for_order or
+        // validate_payment_method_appsync can read the unrelated profile's
+        // custody rows or probe its owner's payment methods.
+        const stash = { profileId: 'PROFILE#unrelated', profileOwner: 'ACCOUNT#unrelated-owner' };
+        assert.throws(
+            () => response({
+                args: {
+                    input: {
+                        profileId: 'unrelated',
+                        campaignId: 'c1',
+                        fulfillmentMode: 'CONSUME_SCOUT_CUSTODY',
+                        paymentMethod: 'Venmo'
+                    }
+                },
+                stash,
+                result: { profileId: 'PROFILE#p1', campaignId: 'CAMPAIGN#c1', catalogId: 'CATALOG#c' }
+            }),
+            /UNAUTHORIZED: Campaign does not belong to the specified profile/
+        );
+        assert.strictEqual(stash.campaignId, undefined);
+    });
+
+    it('rejects a mismatched stash.profileId when input.profileId is absent', () => {
+        const stash = { profileId: 'PROFILE#unrelated' };
+        assert.throws(
+            () => response({
+                stash,
+                result: { profileId: 'PROFILE#p1', campaignId: 'CAMPAIGN#c1', catalogId: 'CATALOG#c' }
+            }),
+            /UNAUTHORIZED: Campaign does not belong to the specified profile/
+        );
+    });
+
+    it('rejects a campaign missing profileId when a requested profileId is present', () => {
+        const stash = { profileId: 'PROFILE#p1' };
+        assert.throws(
+            () => response({
+                stash,
+                result: { campaignId: 'CAMPAIGN#c1', catalogId: 'CATALOG#c' }
+            }),
+            /INVALID_INPUT: Campaign profile association missing/
+        );
+    });
+
+    it('checks profile ownership before catalog assignment so a mismatch leaks nothing', () => {
+        assert.throws(
+            () => response({
+                args: { input: { profileId: 'PROFILE#unrelated' } },
+                stash: {},
+                result: { profileId: 'PROFILE#p1', campaignId: 'CAMPAIGN#c1' }
+            }),
+            /UNAUTHORIZED: Campaign does not belong to the specified profile/
+        );
+    });
 });
