@@ -3,6 +3,7 @@ import { validatePhone, validateAddress } from './lib/validation.js';
 import { enrichLineItems } from './lib/line_items.js';
 import { fulfillmentVersionGuard, currentFulfillmentVersion, nextFulfillmentVersion } from './lib/fulfillment_version.js';
 import { normalizeIdOrPrefix } from './lib/ids.js';
+import { buildOrderSortKey } from './lib/order_sort_key.js';
 
 // The order lifecycle slice: the seller's "payment confirmed" transition.
 // Deliberately narrow, and the only lifecycle write this resolver honors:
@@ -84,6 +85,7 @@ export function request(ctx) {
     const catalog = ctx.stash.catalog;
 
     const updates = [];
+    const removes = [];
     const exprValues = {};
     const exprNames = {};
 
@@ -201,10 +203,22 @@ export function request(ctx) {
         return;
     }
 
+    // The GSI sort key depends only on orderDate and orderId, so a joined Order
+    // keeps it in step when orderDate changes (or fills it on a pre-GSI row).
+    // An independent row written before the GSI existed may carry a stored NULL
+    // unitCampaignId, which DynamoDB now rejects on update; remove it instead.
+    if (order && typeof order.unitCampaignId === 'string' && order.unitCampaignId !== '') {
+        const effectiveOrderDate = input.orderDate !== undefined ? input.orderDate : (order.orderDate || order.createdAt);
+        updates.push('orderSortKey = :orderSortKey');
+        exprValues[':orderSortKey'] = buildOrderSortKey(effectiveOrderDate, order.createdAt, order.orderId);
+    } else if (order && Object.hasOwn(order, 'unitCampaignId') && order.unitCampaignId === null) {
+        removes.push('unitCampaignId');
+    }
+
     updates.push('updatedAt = :updatedAt');
     exprValues[':updatedAt'] = util.time.nowISO8601();
 
-    if (updates.length === 0) {
+    if (updates.length === 0 && removes.length === 0) {
         return order;
     }
 
@@ -229,7 +243,8 @@ export function request(ctx) {
     exprValues[':nextFulfillmentVersion'] = nextFulfillmentVersion(observedVersion);
     const versionGuard = fulfillmentVersionGuard(observedVersion);
 
-    const updateExpression = 'SET ' + updates.join(', ');
+    const updateExpression =
+        'SET ' + updates.join(', ') + (removes.length > 0 ? ' REMOVE ' + removes.join(', ') : '');
 
     const update = {
         expression: updateExpression,

@@ -448,3 +448,26 @@ describe('update_order_fn version guard: the edit advances the version it pinned
     assert.throws(() => request(ctx), /INVALID_INPUT: lineItemId LINE#1 appears more than once in this update/);
   });
 });
+
+describe('update_order_fn reporting GSI maintenance', () => {
+  it('emits a separate REMOVE clause after SET when a legacy independent row stored NULL unitCampaignId', () => {
+    const ctx = {
+      stash: {
+        order: {
+          campaignId: 'CAMPAIGN#c1',
+          orderId: 'ORDER#c1#legacy-null',
+          unitCampaignId: null,
+          fulfillmentVersion: 0,
+          createdAt: '2026-01-01T00:00:00Z',
+        },
+      },
+      args: { input: { customerName: 'Updated Customer' } },
+    };
+    const result = request(ctx);
+    assert.strictEqual(
+      result.update.expression,
+      'SET customerName = :customerName, updatedAt = :updatedAt, fulfillmentVersion = :nextFulfillmentVersion REMOVE unitCampaignId'
+    );
+    assert.strictEqual(result.update.expression.includes(', REMOVE'), false);
+  });
+});

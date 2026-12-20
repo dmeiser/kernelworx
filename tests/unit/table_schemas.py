@@ -197,6 +197,8 @@ def create_orders_table_schema() -> dict[str, Any]:
     Key structure: PK=campaignId, SK=orderId
     GSIs:
     - orderId-index: direct order lookup
+    - unitCampaignId-orderSortKey-index: reporting-only Unit Campaign order-line
+      read in normalized (orderDate instant, orderId) order (data model rule 7)
     """
     return {
         "TableName": "kernelworx-orders-v2-ue1-dev",
@@ -207,12 +209,22 @@ def create_orders_table_schema() -> dict[str, Any]:
         "AttributeDefinitions": [
             {"AttributeName": "campaignId", "AttributeType": "S"},
             {"AttributeName": "orderId", "AttributeType": "S"},
+            {"AttributeName": "unitCampaignId", "AttributeType": "S"},
+            {"AttributeName": "orderSortKey", "AttributeType": "S"},
         ],
         "GlobalSecondaryIndexes": [
             {
                 "IndexName": "orderId-index",
                 "KeySchema": [
                     {"AttributeName": "orderId", "KeyType": "HASH"},
+                ],
+                "Projection": {"ProjectionType": "ALL"},
+            },
+            {
+                "IndexName": "unitCampaignId-orderSortKey-index",
+                "KeySchema": [
+                    {"AttributeName": "unitCampaignId", "KeyType": "HASH"},
+                    {"AttributeName": "orderSortKey", "KeyType": "RANGE"},
                 ],
                 "Projection": {"ProjectionType": "ALL"},
             },

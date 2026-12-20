@@ -1,6 +1,7 @@
 import { util } from '@aws-appsync/utils';
 import { enrichLineItems } from './lib/line_items.js';
 import { buildOrderKey } from './lib/order_keys.js';
+import { buildOrderSortKey } from './lib/order_sort_key.js';
 import { composePublicOrderReceipt, PUBLIC_ORDER_CAP, isConditionFailure } from './lib/public_order.js';
 import { orderOrigin, membershipGuardCurrencyCheck, cancelledTransactIndexes } from './lib/order_origin.js';
 
@@ -161,8 +162,13 @@ export function request(ctx) {
     // removal retains. The fields are storage-only: no public read selects them
     // (public API-key surface guard).
     const origin = orderOrigin(stash.membershipGuard);
-    orderItem.unitId = origin.unitId;
-    orderItem.unitCampaignId = origin.unitCampaignId;
+    // Omit the origin pair on independent Orders rather than storing NULL:
+    // DynamoDB rejects a NULL value for the GSI hash key on write.
+    if (origin.unitCampaignId !== null && origin.unitCampaignId !== '') {
+        orderItem.unitId = origin.unitId;
+        orderItem.unitCampaignId = origin.unitCampaignId;
+        orderItem.orderSortKey = buildOrderSortKey(orderItem.orderDate, now, orderId);
+    }
 
     if (mapped.customerEmail) {
         orderItem.customerEmail = mapped.customerEmail;

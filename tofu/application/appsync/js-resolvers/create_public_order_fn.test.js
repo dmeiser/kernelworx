@@ -214,8 +214,8 @@ describe('create_public_order response', () => {
         const order = request({ stash: makeStash() });
         assert.strictEqual(written(joined).unitId, 'UNIT#crew-529');
         assert.strictEqual(written(joined).unitCampaignId, 'uc-crew-529-spring-2027');
-        assert.strictEqual(written(order).unitId, null);
-        assert.strictEqual(written(order).unitCampaignId, null);
+        assert.strictEqual(written(order).unitId, undefined);
+        assert.strictEqual(written(order).unitCampaignId, undefined);
     });
 
     it('does not credit an old Unit after the Scout left the campaign', () => {
@@ -228,8 +228,8 @@ describe('create_public_order response', () => {
                 campaign: { campaignId: 'CAMPAIGN#c1', unitId: 'UNIT#crew-529', unitCampaignId: 'uc-crew-529-spring-2027' },
             }),
         });
-        assert.strictEqual(written(stale).unitId, null);
-        assert.strictEqual(written(stale).unitCampaignId, null);
+        assert.strictEqual(written(stale).unitId, undefined);
+        assert.strictEqual(written(stale).unitCampaignId, undefined);
     });
 
     it('follows a move to the Unit named by the guard, not the campaign row it left', () => {
