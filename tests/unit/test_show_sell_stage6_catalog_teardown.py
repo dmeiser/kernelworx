@@ -41,7 +41,7 @@ def test_delete_catalog_after_sweep_retries_only_the_in_use_window(monkeypatch: 
         sec._delete_catalog_after_sweep("token", "CATALOG#c1")
 
 
-def test_stage6_teardowns_sweep_the_unit_campaign_before_deleting_the_catalog() -> None:
+def test_stage6_teardown_sweeps_the_unit_campaign_before_deleting_the_catalog() -> None:
     for teardown in (sec.limits_teardown, sec.preflight_teardown):
         source = inspect.getsource(teardown)
         assert source.index("stage2.fixture_sweep(") < source.index("_delete_catalog_after_sweep("), (
