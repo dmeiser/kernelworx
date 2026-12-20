@@ -16,7 +16,6 @@ try:  # pragma: no cover
     from utils.logging import get_logger
     from utils.payment_methods import delete_all_user_qr_codes
     from utils.unit_deletion import (
-        assert_account_not_final_unit_admin,
         assert_profile_deletable,
         delete_unjoined_campaign_rows,
         reconcile_account_unit_grants,
@@ -29,7 +28,6 @@ except ModuleNotFoundError:  # pragma: no cover
     from ..utils.logging import get_logger
     from ..utils.payment_methods import delete_all_user_qr_codes
     from ..utils.unit_deletion import (
-        assert_account_not_final_unit_admin,
         assert_profile_deletable,
         delete_unjoined_campaign_rows,
         reconcile_account_unit_grants,
@@ -232,7 +230,9 @@ def delete_all_user_data(account_id: str, logger: Any = None) -> None:
     # Scout profile is refused whole, while a co-admin's grants are atomically
     # revoked with their adminCount decrement (ARCH-4).
     profiles = get_user_profiles(ensure_account_id(account_id))
-    assert_account_not_final_unit_admin(account_id)
+    # reconcile_account_unit_grants performs the authoritative final-admin
+    # preflight before its first write, so a separate check here would only
+    # repeat the consistent scan.
     for profile in profiles:
         if profile.get("profileId"):
             assert_profile_deletable(profile["profileId"], _campaigns_for_profile(profile["profileId"]))

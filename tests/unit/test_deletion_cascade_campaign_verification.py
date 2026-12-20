@@ -23,6 +23,7 @@ def _run(query_pages: List[Dict[str, Any]], log: MagicMock) -> Any:
         patch("src.utils.unit_deletion.tables") as mock_unit_tables,
         patch("src.utils.unit_campaign_models.tables") as mock_uc_tables,
         patch("src.utils.show_and_sell_models.tables") as mock_ss_tables,
+        patch("src.utils.show_and_sell_finalization_models.tables") as mock_finalization_tables,
         patch("src.handlers.campaign_operations.tables") as mock_campaign_tables,
     ):
         mock_tables.campaigns.query.side_effect = query_pages
@@ -31,6 +32,8 @@ def _run(query_pages: List[Dict[str, Any]], log: MagicMock) -> Any:
         mock_unit_tables.unit_campaigns.scan.return_value = {"Items": []}
         mock_unit_tables.inventory.query.return_value = {"Items": []}
         mock_unit_tables.show_and_sells.scan.return_value = {"Items": []}
+        mock_finalization_tables.show_and_sells.query.return_value = {"Items": []}
+        mock_finalization_tables.show_and_sells.scan.return_value = {"Items": []}
         mock_uc_tables.unit_campaigns.get_item.return_value = {}
         mock_uc_tables.unit_campaigns.query.return_value = {"Items": []}
         mock_uc_tables.unit_campaigns.scan.return_value = {"Items": []}
@@ -139,7 +142,6 @@ def test_profiles_without_profile_id_skip_preflight() -> None:
 
     with (
         patch.object(deletion_cascade, "get_user_profiles", return_value=[{"sellerName": "no-id"}]),
-        patch.object(deletion_cascade, "assert_account_not_final_unit_admin"),
         patch.object(deletion_cascade, "assert_profile_deletable") as mock_guard,
         patch.object(deletion_cascade, "reconcile_account_unit_grants"),
         patch.object(deletion_cascade, "delete_user_orders"),

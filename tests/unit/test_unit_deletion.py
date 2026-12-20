@@ -354,6 +354,24 @@ def test_profile_deletion_refuses_finalized_credit(unit_tables: Any) -> None:
     assert "finalized Show & Sell credit" in result["message"]
 
 
+@pytest.mark.parametrize("dependency", ["custody", "credit"])
+def test_profile_deletion_checks_custody_and_credit_on_legacy_campaigns(unit_tables: Any, dependency: str) -> None:
+    """Custody and credit checks run even when no roster membership rows exist."""
+    _seed_profile()
+    _seed_campaign()
+    if dependency == "custody":
+        _seed_custody(2)
+    else:
+        _seed_credit()
+
+    result = delete_profile_handler({"identity": {"sub": OWNER_SUB}, "arguments": {"profileId": PROFILE_ID}}, None)
+
+    assert result["__isError"] is True
+    assert result["errorCode"] == ErrorCode.CONFLICT
+    expected = "holds 2 unit(s)" if dependency == "custody" else "finalized Show & Sell credit"
+    assert expected in result["message"]
+
+
 def test_profile_deletion_refuses_removed_membership_to_preserve_roster_names(unit_tables: Any) -> None:
     """REMOVED roster history must keep resolving the Scout and Campaign names after a refused delete."""
     _seed_unit([OWNER_SUB, OTHER_ADMIN_SUB])

@@ -99,8 +99,19 @@ async function fetchMyUnitsPage(client: ReturnType<typeof useApolloClient>, curs
   return data?.myUnits ?? null;
 }
 
-function nextUnitsCursor(page: UnitsPage | null): string | undefined {
-  return page?.pageInfo.hasNextPage ? (page.pageInfo.endCursor ?? undefined) : undefined;
+function nextUnitsCursor(page: UnitsPage, sentCursor?: string): string | undefined {
+  const info = page.pageInfo;
+  if (!info || info.hasNextPage === false) {
+    return undefined;
+  }
+  const next = info.endCursor;
+  if (!next) {
+    throw new Error('connection myUnits reports a next page with no cursor');
+  }
+  if (next === sentCursor) {
+    throw new Error('connection myUnits cursor did not advance');
+  }
+  return next;
 }
 
 function isSoleAdminUnit(unit: GqlUnit): boolean {
@@ -112,8 +123,11 @@ async function fetchSoleAdminUnits(client: ReturnType<typeof useApolloClient>): 
   let cursor: string | undefined;
   do {
     const page = await fetchMyUnitsPage(client, cursor);
-    soleAdminUnits.push(...(page?.items ?? []).filter(isSoleAdminUnit));
-    cursor = nextUnitsCursor(page);
+    if (!page) {
+      throw new Error('connection query returned no myUnits payload');
+    }
+    soleAdminUnits.push(...(page.items ?? []).filter(isSoleAdminUnit));
+    cursor = nextUnitsCursor(page, cursor);
   } while (cursor);
   return soleAdminUnits;
 }
@@ -121,7 +135,7 @@ async function fetchSoleAdminUnits(client: ReturnType<typeof useApolloClient>): 
 function soleAdminError(units: GqlUnit[]): Error {
   const names = units.map(unitDisplayName).join(', ');
   return new Error(
-    `You are the last Unit admin of ${names}. Add another Unit admin before deleting your account; no profiles were deleted.`,
+    `You are the last Unit admin of ${names}. Add another Unit admin before deleting your account; no further profiles were deleted.`,
   );
 }
 
@@ -233,8 +247,10 @@ export function useAccountDeletion(options?: UseAccountDeletionOptions): UseAcco
 
   const deleteProfilesAfterPreflight = useCallback(
     async (targetProfiles: ProfileDeletionItem[]) => {
+      // Enter a busy step synchronously so a slow preflight cannot be
+      // double-submitted or dismissed/reset while it is still in flight.
+      setStep('deleting-profiles');
       if (await checkNoSoleAdminUnits()) {
-        setStep('deleting-profiles');
         await runProfileDeletionLoop(targetProfiles, 0);
       }
     },

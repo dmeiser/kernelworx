@@ -335,9 +335,10 @@ def assert_profile_deletable(profile_id: str, campaigns: Sequence[Mapping[str, A
     unit_campaign_ids = _assert_no_unit_dependencies(profile_id, campaigns)
     if not unit_campaign_ids and not campaigns:
         return
+    # Run commitments, custody, and credit unconditionally: a REMOVED roster
+    # row on a known campaign already refused above, so custody or credit on
+    # another campaign discovered by profileId must still be checked here.
     _assert_no_active_commitments(profile_id)
-    if not unit_campaign_ids:
-        return
     _assert_no_outstanding_custody(profile_id, unit_campaign_ids)
     _assert_no_credit_history(campaigns)
 

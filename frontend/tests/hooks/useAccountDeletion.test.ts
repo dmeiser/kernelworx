@@ -208,7 +208,7 @@ describe('useAccountDeletion — Unit final-admin preflight', () => {
 
     expect(result.current.step).toBe('error');
     expect(result.current.error).toContain('Pack UNIT#u1');
-    expect(result.current.error).toContain('no profiles were deleted');
+    expect(result.current.error).toContain('no further profiles were deleted');
     expect(result.current.error).not.toContain('UNIT#u2');
     expect(mockClient.mutate).not.toHaveBeenCalled();
     expect(result.current.profiles[0].status).toBe('pending');
@@ -332,6 +332,78 @@ describe('useAccountDeletion — Unit final-admin preflight', () => {
       await result.current.startDeletion();
     });
     expect(result.current.error).toBe('Failed to check Unit admin status');
+    expect(mockClient.mutate).not.toHaveBeenCalled();
+  });
+
+  test.each([
+    ['missing myUnits payload', { data: {} }, 'no myUnits payload'],
+    [
+      'next page without a cursor',
+      { data: { myUnits: { items: [], pageInfo: { hasNextPage: true, endCursor: null } } } },
+      'next page with no cursor',
+    ],
+    [
+      'non-advancing cursor',
+      { data: { myUnits: { items: [], pageInfo: { hasNextPage: true, endCursor: 'cursor-1' } } } },
+      'cursor did not advance',
+    ],
+  ])('fails closed on broken myUnits pagination: %s', async (_label, response, expected) => {
+    vi.mocked(fetchAllMyProfiles).mockResolvedValue([
+      { profileId: 'PROFILE#a', sellerName: 'Scout Alex' },
+    ] as never);
+    if (_label === 'non-advancing cursor') {
+      mockClient.query
+        .mockResolvedValueOnce(response)
+        .mockResolvedValueOnce({
+          data: { myUnits: { items: [], pageInfo: { hasNextPage: true, endCursor: 'cursor-1' } } },
+        });
+    } else {
+      mockClient.query.mockResolvedValueOnce(response);
+    }
+
+    const { result } = setup();
+    await act(async () => {
+      await result.current.startDeletion();
+    });
+
+    expect(result.current.step).toBe('error');
+    expect(result.current.error).toContain(expected);
+    expect(mockClient.mutate).not.toHaveBeenCalled();
+  });
+
+  test('enters a busy step while the sole-admin preflight is in flight', async () => {
+    vi.mocked(fetchAllMyProfiles).mockResolvedValue([
+      { profileId: 'PROFILE#a', sellerName: 'Scout Alex' },
+    ] as never);
+    let resolveUnits!: (value: unknown) => void;
+    mockClient.query.mockImplementation(
+      () =>
+        new Promise((resolve) => {
+          resolveUnits = resolve;
+        }),
+    );
+
+    const { result } = setup();
+    let pending!: Promise<void>;
+    act(() => {
+      pending = result.current.startDeletion();
+    });
+    await waitFor(() => expect(result.current.step).toBe('deleting-profiles'));
+    expect(result.current.isProcessing).toBe(true);
+
+    await act(async () => {
+      resolveUnits({
+        data: {
+          myUnits: {
+            items: [unit('UNIT#u1', 1)],
+            pageInfo: { hasNextPage: false, endCursor: null },
+          },
+        },
+      });
+      await pending;
+    });
+    expect(result.current.step).toBe('error');
+    expect(result.current.isProcessing).toBe(false);
     expect(mockClient.mutate).not.toHaveBeenCalled();
   });
 });

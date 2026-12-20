@@ -3171,11 +3171,16 @@ class TestAdminDeleteUserCampaigns:
             patch("src.handlers.deletion_cascade.tables") as mock_tables,
             patch("src.utils.dynamodb.get_dynamodb_resource") as mock_dynamo_resource,
             patch("src.utils.unit_deletion.tables") as mock_unit_tables,
+            patch("src.utils.unit_deletion._assert_no_active_commitments"),
+            patch("src.utils.unit_deletion._discover_custody_campaigns", return_value=set()),
+            patch("src.utils.unit_deletion._campaign_has_credit", return_value=False),
         ):
             mock_dynamo_resource.return_value.batch_get_item.return_value = {"Responses": {}}
             mock_unit_tables.units.scan.return_value = {"Items": []}
             mock_unit_tables.unit_campaigns.scan.return_value = {"Items": []}
             mock_unit_tables.inventory.query.return_value = {"Items": []}
+            mock_unit_tables.show_and_sells.query.return_value = {"Items": []}
+            mock_unit_tables.show_and_sells.scan.return_value = {"Items": []}
             mock_tables.profiles.query.return_value = {
                 "Items": [
                     {"profileId": "profile-1", "ownerAccountId": db_account_id},
@@ -3227,10 +3232,15 @@ class TestAdminDeleteUserCampaigns:
         with (
             patch("src.handlers.deletion_cascade.tables") as mock_tables,
             patch("src.utils.unit_deletion.tables") as mock_unit_tables,
+            patch("src.utils.unit_deletion._assert_no_active_commitments"),
+            patch("src.utils.unit_deletion._discover_custody_campaigns", return_value=set()),
+            patch("src.utils.unit_deletion._campaign_has_credit", return_value=False),
         ):
             mock_unit_tables.units.scan.return_value = {"Items": []}
             mock_unit_tables.unit_campaigns.scan.return_value = {"Items": []}
             mock_unit_tables.inventory.query.return_value = {"Items": []}
+            mock_unit_tables.show_and_sells.query.return_value = {"Items": []}
+            mock_unit_tables.show_and_sells.scan.return_value = {"Items": []}
             mock_tables.profiles.query.return_value = {
                 "Items": [{"profileId": "profile-1", "ownerAccountId": db_account_id}]
             }

@@ -189,6 +189,24 @@ resource "aws_iam_role_policy" "lambda_admin_dynamodb" {
   policy = data.aws_iam_policy_document.lambda_dynamodb.json
 }
 
+# Self-service account deletion and admin purge revoke a deleted co-admin's
+# Unit grants through a DynamoDB transaction (DeleteItem grant + UpdateItem
+# adminCount/version). TransactWriteItems is table-scoped to `units` only
+# rather than added to the shared all-tables lambda_dynamodb document.
+data "aws_iam_policy_document" "lambda_admin_units_transactions" {
+  statement {
+    effect    = "Allow"
+    actions   = ["dynamodb:TransactWriteItems"]
+    resources = [var.dynamodb_table_arns["units"]]
+  }
+}
+
+resource "aws_iam_role_policy" "lambda_admin_units_transactions" {
+  name   = "units-transactions"
+  role   = aws_iam_role.lambda_admin_execution.id
+  policy = data.aws_iam_policy_document.lambda_admin_units_transactions.json
+}
+
 resource "aws_iam_role_policy" "lambda_admin_s3" {
   name   = "s3-access"
   role   = aws_iam_role.lambda_admin_execution.id
