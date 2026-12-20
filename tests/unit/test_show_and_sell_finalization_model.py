@@ -30,6 +30,7 @@ import pytest
 
 from src.utils import show_and_sell_finalization_models as fm
 from src.utils.errors import AppError, ErrorCode
+from src.utils.show_and_sell_sale_models import MAX_MONEY_CENTS
 
 EVENT = "SSE#fin-model"
 UNIT_CAMPAIGN = "uc-fin-model"
@@ -147,6 +148,27 @@ def test_version_number_and_signed_cents_boundaries() -> None:
         fm.normalize_signed_cents(10**12, "manualAdjustmentCents")
     with pytest.raises(AppError):
         fm.normalize_signed_cents(-(10**12), "manualAdjustmentCents")
+
+
+def test_money_normalizers_accept_annual_totals_above_the_quantity_ceiling() -> None:
+    """A $25,000 pool and its signed cash adjustment sit well inside MAX_MONEY_CENTS."""
+    assert fm.normalize_signed_cents(2_500_000, "manualAdjustmentCents") == 2_500_000
+    assert fm.normalize_signed_cents(-2_500_000, "manualAdjustmentCents") == -2_500_000
+    assert fm.normalize_signed_cents(MAX_MONEY_CENTS, "manualAdjustmentCents") == MAX_MONEY_CENTS
+    assert fm.normalize_signed_cents(-MAX_MONEY_CENTS, "manualAdjustmentCents") == -MAX_MONEY_CENTS
+    with pytest.raises(AppError, match="between -100000000 and 100000000"):
+        fm.normalize_signed_cents(MAX_MONEY_CENTS + 1, "manualAdjustmentCents")
+    with pytest.raises(AppError, match="between -100000000 and 100000000"):
+        fm.normalize_signed_cents(-(MAX_MONEY_CENTS + 1), "manualAdjustmentCents")
+
+    row = _finalization_row(whole_pool_cents=2_500_000)
+    assert row["wholePoolCents"] == 2_500_000
+    shares = fm.base_shares(
+        whole_pool_cents=2_500_000,
+        split_method="EQUAL",
+        eligible_work=[(PROFILE_A, 60), (PROFILE_B, 30)],
+    )
+    assert shares == {PROFILE_A: 1_250_000, PROFILE_B: 1_250_000}
 
 
 # --- key layout (§6.4) ---------------------------------------------------------------
