@@ -9386,6 +9386,15 @@ export type GqlGetCampaignAccessQuery = {
   getCampaign?: { __typename?: 'Campaign'; campaignId: string } | null | undefined;
 };
 
+export type GqlGetProfileAccessQueryVariables = Exact<{
+  profileId: Scalars['ID']['input'];
+}>;
+
+export type GqlGetProfileAccessQuery = {
+  __typename?: 'Query';
+  getProfile?: { __typename?: 'SellerProfile'; profileId: string } | null | undefined;
+};
+
 export type GqlPublicGetOrderOfferQueryVariables = Exact<{
   campaignId: Scalars['ID']['input'];
   token: Scalars['String']['input'];

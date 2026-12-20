@@ -28,6 +28,15 @@ export const GET_CAMPAIGN_ACCESS = gql`
   }
 `;
 
+/** The minimal Scout probe: `getProfile` runs the same strongly consistent share check and answers null on denial. */
+export const GET_PROFILE_ACCESS = gql`
+  query GetProfileAccess($profileId: ID!) {
+    getProfile(profileId: $profileId) {
+      profileId
+    }
+  }
+`;
+
 /** The minimum campaign identity a recheck needs to name a revoked owner. */
 export type RecheckCampaign = Pick<LegacyCampaignRow, 'campaignId' | 'profileId'>;
 
@@ -57,4 +66,31 @@ export async function assertLegacyCampaignsReadable(
     { signal },
   );
   if (revoked.length > 0) throw new LegacyAccessRevokedError([...new Set(revoked)]);
+}
+
+/**
+ * Verify every attempted Scout through `getProfile` before publishing the unit
+ * report — including a revoked Scout whose campaign read answered an empty page.
+ */
+export async function assertLegacyScoutsReadable(
+  client: ApolloClient,
+  profileIds: readonly string[],
+  signal?: AbortSignal,
+): Promise<void> {
+  const revoked = await mapBounded(
+    [...new Set(profileIds)],
+    async (profileId) => ((await isProfileReadable(client, profileId, signal)) ? [] : [profileId]),
+    { signal },
+  );
+  if (revoked.length > 0) throw new LegacyAccessRevokedError([...new Set(revoked)]);
+}
+
+async function isProfileReadable(client: ApolloClient, profileId: string, signal?: AbortSignal): Promise<boolean> {
+  const result = await client.query<{ getProfile: { profileId: string } | null }>({
+    query: GET_PROFILE_ACCESS,
+    variables: { profileId },
+    fetchPolicy: 'no-cache',
+    context: abortContext(signal),
+  });
+  return Boolean(result.data?.getProfile?.profileId);
 }

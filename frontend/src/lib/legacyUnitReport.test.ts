@@ -42,10 +42,17 @@ function nextTokenFor(total: number, pageIndex: number): string | null {
   return pageIndex + 1 < total ? `token-${pageIndex + 1}` : null;
 }
 
+function campaignRowsFor(profileId: string, deniedProfileIds?: readonly string[]) {
+  if (deniedProfileIds?.includes(profileId)) return [];
+  return [...(legacyCampaignsByProfile[profileId] ?? []), ...(legacyUnauthorizedCampaigns[profileId] ?? [])];
+}
+
 /** A fake Apollo client over the fixture records, recording which profiles were read. */
 function fixtureClient(overrides: {
   shares?: typeof legacyShareRows;
   onOrderPage?: (campaignId: string) => void;
+  onCampaignPage?: (profileId: string) => void;
+  deniedProfileIds?: readonly string[];
 } = {}) {
   const asked: { operation: string; profileId?: string; campaignId?: string }[] = [];
   const handlers: Record<string, (v: Record<string, unknown>) => unknown> = {
@@ -54,8 +61,8 @@ function fixtureClient(overrides: {
     ListCampaignsByProfile: (v) => {
       const profileId = String(v.profileId);
       asked.push({ operation: 'ListCampaignsByProfile', profileId });
-      const rows = [...(legacyCampaignsByProfile[profileId] ?? []), ...(legacyUnauthorizedCampaigns[profileId] ?? [])];
-      return { listCampaignsByProfile: { campaigns: rows, nextToken: null } };
+      overrides.onCampaignPage?.(profileId);
+      return { listCampaignsByProfile: { campaigns: campaignRowsFor(profileId, overrides.deniedProfileIds), nextToken: null } };
     },
     ListOrdersByCampaign: (v) => {
       const campaignId = String(v.campaignId);
@@ -69,6 +76,11 @@ function fixtureClient(overrides: {
         Object.values(legacyCampaignsByProfile)
           .flat()
           .find((campaign) => campaign.campaignId === v.campaignId) ?? null,
+    }),
+    GetProfileAccess: (v) => ({
+      getProfile: overrides.deniedProfileIds?.includes(String(v.profileId))
+        ? null
+        : { profileId: String(v.profileId) },
     }),
   };
   const client = {
@@ -130,6 +142,32 @@ describe('loadLegacyUnitReport', () => {
     // filter); her Troop 7 campaign is not.
     const erin = summary.sellers.find((seller) => seller.profileId === 'PROFILE#erin');
     expect(erin?.orders.map((order) => order.campaignId)).toEqual(['CAMPAIGN#erin-fall']);
+  });
+
+  it('fails closed when a Scout is revoked mid-walk and her campaign read answers an empty page beside another Scout\'s valid rows', async () => {
+    let revoked = false;
+    const { client } = fixtureClient({
+      onOrderPage: (campaignId) => {
+        if (campaignId === 'CAMPAIGN#ada-fall') revoked = true;
+      },
+      onCampaignPage: (profileId) => {
+        if (profileId === 'PROFILE#beth' && !revoked) return;
+      },
+    });
+    const midWalkDenied = (name: string, profileId: unknown, isRevoked: boolean) => {
+      if (!isRevoked || profileId !== 'PROFILE#beth') return undefined;
+      if (name === 'ListCampaignsByProfile') return { data: { listCampaignsByProfile: { campaigns: [], nextToken: null } } };
+      if (name === 'GetProfileAccess') return { data: { getProfile: null } };
+      return undefined;
+    };
+    const originalQuery = (client as { query: (r: unknown) => Promise<unknown> }).query.bind(client);
+    const midWalkRevokedClient = {
+      query: async (request: { query: Parameters<typeof operationNameOf>[0]; variables: Record<string, unknown> }) =>
+        // Beth's share is revoked while Ada's orders load; listMyShares lags behind,
+        // and Beth's campaign read answers the deployed empty-page denial shape.
+        midWalkDenied(operationNameOf(request.query), request.variables?.profileId, revoked) ?? originalQuery(request),
+    } as never;
+    await expect(loadLegacyUnitReport(midWalkRevokedClient, legacyScope)).rejects.toBeInstanceOf(LegacyAccessRevokedError);
   });
 
   it('fails closed through getCampaign even when the eventually consistent listMyShares index still lists the share', async () => {

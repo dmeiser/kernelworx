@@ -17,6 +17,7 @@ import { MemoryRouter, Routes, Route } from 'react-router-dom';
 import { ApolloClient, ApolloLink, InMemoryCache, Observable } from '@apollo/client';
 import { ApolloProvider } from '@apollo/client/react';
 import { CampaignReportsPage } from '../src/pages/CampaignReportsPage';
+import { LIST_MY_SHARED_CAMPAIGNS } from '../src/lib/graphql';
 import { parseWorkbookRows } from './reportFixtures/artifactReaders';
 
 const MALICIOUS_SELLER_NAME = '=HYPERLINK("http://evil.example","Scout Alpha")';
@@ -72,7 +73,7 @@ const PROFILES = [
   },
 ];
 
-const scopedCampaign = (profileId: string, id: string) => ({
+const scopedCampaign = (profileId: string, id: string, overrides: Record<string, unknown> = {}) => ({
   __typename: 'Campaign' as const,
   campaignId: id,
   profileId,
@@ -84,6 +85,7 @@ const scopedCampaign = (profileId: string, id: string) => ({
   campaignYear: 2025,
   catalogId: 'catalog-1',
   isActive: true,
+  ...overrides,
 });
 
 const line = (id: string, name: string, quantity: number, price: number) => ({
@@ -117,32 +119,40 @@ interface FixtureOptions {
   ordersByCampaign?: Record<string, unknown[]>;
   campaigns?: Record<string, { campaignId: string }[]>;
   failOrders?: boolean;
+  deferCampaigns?: Record<string, Promise<void>>;
+  shouldDeferCampaigns?: () => boolean;
 }
 
 /** A real ApolloClient over an ApolloLink that answers from the fixture records. */
 function browserClient(options: FixtureOptions = {}, asked: string[] = []): ApolloClient {
-  const answers: Record<string, () => Record<string, unknown>> = {
+  const answers: Record<string, (v: Record<string, unknown>) => Record<string, unknown>> = {
     ListMySharedCampaigns: () => ({ listMySharedCampaigns: options.sharedCampaigns ?? [TEST_CAMPAIGN] }),
     ListMyProfiles: () => ({ listMyProfiles: { profiles: options.profiles ?? PROFILES, nextToken: null } }),
     ListMyShares: () => ({ listMyShares: [] }),
-    ListCampaignsByProfile: () => ({
-      listCampaignsByProfile: { campaigns: options.campaigns?.[String(operationVariables.profileId)] ?? [], nextToken: null },
+    ListCampaignsByProfile: (v) => ({
+      listCampaignsByProfile: { campaigns: options.campaigns?.[String(v.profileId)] ?? [], nextToken: null },
     }),
-    ListOrdersByCampaign: () => ({
-      listOrdersByCampaign: { orders: options.ordersByCampaign?.[String(operationVariables.campaignId)] ?? [], nextToken: null },
+    GetProfileAccess: (v) => ({
+      getProfile: { profileId: String(v.profileId) },
     }),
-    GetCampaignAccess: () => ({
+    ListOrdersByCampaign: (v) => ({
+      listOrdersByCampaign: { orders: options.ordersByCampaign?.[String(v.campaignId)] ?? [], nextToken: null },
+    }),
+    GetCampaignAccess: (v) => ({
       getCampaign:
         Object.values(options.campaigns ?? {})
           .flat()
-          .find((campaign) => campaign.campaignId === operationVariables.campaignId) ?? null,
+          .find((campaign) => campaign.campaignId === v.campaignId) ?? null,
     }),
   };
-  let operationVariables: Record<string, unknown> = {};
+  const deferMap = options.deferCampaigns ?? {};
+  const shouldDefer = options.shouldDeferCampaigns ?? (() => true);
+  const deferredWait = (name: string, profileId: unknown): Promise<void> =>
+    name === 'ListCampaignsByProfile' && shouldDefer() ? (deferMap[String(profileId)] ?? Promise.resolve()) : Promise.resolve();
   const link = new ApolloLink((operation) => {
     const name = String(operation.operationName);
+    const variables = operation.variables;
     asked.push(name);
-    operationVariables = operation.variables;
     if (name === 'ListOrdersByCampaign' && options.failOrders) {
       return new Observable((observer) => {
         observer.error(Object.assign(new Error('Backend failed to generate report'), { extensions: { code: 'INTERNAL_SERVER_ERROR' } }));
@@ -150,8 +160,10 @@ function browserClient(options: FixtureOptions = {}, asked: string[] = []): Apol
     }
     const answer = answers[name] ?? (() => ({}));
     return new Observable((observer) => {
-      observer.next({ data: answer() });
-      observer.complete();
+      void deferredWait(name, variables.profileId).then(() => {
+        observer.next({ data: answer(variables) });
+        observer.complete();
+      });
     });
   });
   return new ApolloClient({ link, cache: new InMemoryCache() });
@@ -299,12 +311,33 @@ describe('CampaignReportsPage browser reports and workbook sanitization', () => 
     expect(screen.getByText('Unit Overview')).toBeInTheDocument();
   });
 
-  test('hides the previous campaign report while a newly selected campaign is still loading', async () => {
+  test('hides the previous campaign report while a newly selected campaign request is pending, then renders the new unit', async () => {
     const user = userEvent.setup();
+    let releasePack = () => {};
+    const packGate = new Promise<void>((resolve) => { releasePack = resolve; });
+    let deferPack = false;
     const client = browserClient({
       sharedCampaigns: [TEST_CAMPAIGN, SECOND_CAMPAIGN],
-      campaigns: { 'PROFILE#profile-a': [scopedCampaign('PROFILE#profile-a', 'CAMPAIGN#a-fall')], 'PROFILE#profile-b': [scopedCampaign('PROFILE#profile-b', 'CAMPAIGN#b-fall')] },
-      ordersByCampaign: defaultOrders,
+      campaigns: {
+        'PROFILE#profile-a': [scopedCampaign('PROFILE#profile-a', 'CAMPAIGN#a-fall')],
+        'PROFILE#profile-b': [
+          scopedCampaign('PROFILE#profile-b', 'CAMPAIGN#b-fall'),
+          scopedCampaign('PROFILE#profile-b', 'CAMPAIGN#b-spring', {
+            unitType: 'Pack',
+            unitNumber: 202,
+            campaignName: 'Spring Fundraiser',
+            catalogId: 'catalog-2',
+          }),
+        ],
+      },
+      ordersByCampaign: {
+        ...defaultOrders,
+        'CAMPAIGN#b-spring': [order('ORDER#order-3', 'PROFILE#profile-b', 'CAMPAIGN#b-spring', 'Pack Customer', 55, [
+          line('prod-1', 'Caramel Corn', 5, 11),
+        ])],
+      },
+      deferCampaigns: { 'PROFILE#profile-b': packGate },
+      shouldDeferCampaigns: () => deferPack,
     });
     renderPage(client);
 
@@ -314,12 +347,113 @@ describe('CampaignReportsPage browser reports and workbook sanitization', () => 
     await generate(user);
     expect(screen.getByText('$120.00 Total Sales')).toBeInTheDocument();
 
+    deferPack = true;
     await user.click(screen.getByRole('combobox'));
     await user.click(await screen.findByRole('option', { name: /Pack 202 - Spring Fundraiser 2025/i }));
-    // Pack 202 has no campaigns in the fixture, so the old unit's totals and
-    // export buttons must disappear immediately rather than sit under Pack 202.
+    // Pack 202's ListCampaignsByProfile is still pending: the old unit's totals
+    // and export controls must be gone while the new request is in flight.
+    await waitFor(() => expect(screen.getByRole('button', { name: /Generating/i })).toBeDisabled());
     expect(screen.queryByText('$120.00 Total Sales')).not.toBeInTheDocument();
-    expect(await screen.findByText(/No sales data found for this unit in 2025/i)).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /Export to Excel/i })).not.toBeInTheDocument();
+    expect(screen.queryByText(/No sales data found/i)).not.toBeInTheDocument();
+
+    releasePack();
+    expect(await screen.findByText('$55.00 Total Sales')).toBeInTheDocument();
+    expect(screen.queryByText('$120.00 Total Sales')).not.toBeInTheDocument();
+    expect(screen.queryByText(/No sales data found/i)).not.toBeInTheDocument();
+  });
+
+  test('clears the selection during a pending load and discards the late report', async () => {
+    const user = userEvent.setup();
+    let releasePack = () => {};
+    const packGate = new Promise<void>((resolve) => { releasePack = resolve; });
+    let deferPack = false;
+    const client = browserClient({
+      sharedCampaigns: [TEST_CAMPAIGN, SECOND_CAMPAIGN],
+      campaigns: {
+        'PROFILE#profile-a': [scopedCampaign('PROFILE#profile-a', 'CAMPAIGN#a-fall')],
+        'PROFILE#profile-b': [
+          scopedCampaign('PROFILE#profile-b', 'CAMPAIGN#b-fall'),
+          scopedCampaign('PROFILE#profile-b', 'CAMPAIGN#b-spring', {
+            unitType: 'Pack',
+            unitNumber: 202,
+            campaignName: 'Spring Fundraiser',
+            catalogId: 'catalog-2',
+          }),
+        ],
+      },
+      ordersByCampaign: {
+        ...defaultOrders,
+        'CAMPAIGN#b-spring': [order('ORDER#order-3', 'PROFILE#profile-b', 'CAMPAIGN#b-spring', 'Pack Customer', 55, [
+          line('prod-1', 'Caramel Corn', 5, 11),
+        ])],
+      },
+      deferCampaigns: { 'PROFILE#profile-b': packGate },
+      shouldDeferCampaigns: () => deferPack,
+    });
+    renderPage(client);
+
+    await screen.findByText('Select Shared Campaign');
+    await user.click(await screen.findByRole('combobox'));
+    await user.click(await screen.findByRole('option', { name: /Troop 101 - Fall Fundraiser 2025/i }));
+    await generate(user);
+    deferPack = true;
+    await user.click(screen.getByRole('combobox'));
+    await user.click(await screen.findByRole('option', { name: /Pack 202 - Spring Fundraiser 2025/i }));
+    await waitFor(() => expect(screen.getByRole('button', { name: /Generating/i })).toBeDisabled());
+
+    // Clearing the shared selection mid-load returns the page to idle; the late
+    // Pack 202 response must not publish a report for a deselected campaign.
+    client.writeQuery({ query: LIST_MY_SHARED_CAMPAIGNS, data: { listMySharedCampaigns: [] } });
+    expect(await screen.findByText(/You don't have any active shared campaigns yet/i)).toBeInTheDocument();
+    releasePack();
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(screen.queryByText('Unit Overview')).not.toBeInTheDocument();
+    expect(screen.queryByText('$120.00 Total Sales')).not.toBeInTheDocument();
+    expect(screen.queryByText('$55.00 Total Sales')).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /Export to Excel/i })).not.toBeInTheDocument();
+  });
+
+  test('renders the legacy Unit Overview tiles and Top Sellers columns with exact formatted values', async () => {
+    const user = userEvent.setup();
+    renderPage(browserClient({
+      campaigns: { 'PROFILE#profile-a': [scopedCampaign('PROFILE#profile-a', 'CAMPAIGN#a-fall')], 'PROFILE#profile-b': [scopedCampaign('PROFILE#profile-b', 'CAMPAIGN#b-fall')] },
+      ordersByCampaign: defaultOrders,
+    }));
+
+    await screen.findByText('Select Shared Campaign');
+    await user.click(await screen.findByRole('combobox'));
+    await user.click(await screen.findByRole('option', { name: /Troop 101 - Fall Fundraiser 2025/i }));
+    await generate(user);
+    await user.click(screen.getByRole('button', { name: /Unit Summary/i }));
+
+    // Independent browser expectations: tile labels, Top Sellers columns and formatted
+    // cells (Scout Alpha 8 items / $80.00, Scout Beta 4 items / $40.00).
+    expect(screen.getByText('Unit Overview')).toBeInTheDocument();
+    const expectedTiles: [string, string][] = [
+      ['Total Sellers', '2'],
+      ['Total Orders', '2'],
+      ['Total Items', '12'],
+      ['Total Sales', '$120.00'],
+      ['Avg per Seller', '$60.00'],
+    ];
+    for (const [label, value] of expectedTiles) {
+      const heading = screen.getByText(label);
+      expect(heading).toBeInTheDocument();
+      expect(heading.nextElementSibling).toHaveTextContent(value);
+    }
+
+    const topSellers = screen.getByText('Top Sellers').parentElement as HTMLElement;
+    expect(Array.from(topSellers.querySelectorAll('thead th')).map((th) => th.textContent)).toEqual([
+      'Rank', 'Seller', 'Items', 'Sales', '% of Total',
+    ]);
+    const rows = Array.from(topSellers.querySelectorAll('tbody tr')).map((tr) =>
+      Array.from(tr.querySelectorAll('td')).map((td) => td.textContent),
+    );
+    expect(rows).toEqual([
+      ['1', MALICIOUS_SELLER_NAME, '8', '$80.00', '66.7%'],
+      ['2', SAFE_SELLER_NAME, '4', '$40.00', '33.3%'],
+    ]);
   });
 
   test('shows the info alert when the unit has no sellers with sales', async () => {

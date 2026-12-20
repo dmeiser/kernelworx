@@ -176,10 +176,7 @@ export function legacySellerReportTable(summary: LegacyUnitSummary): LegacyRepor
 
 /** Bind cells to manifest columns by name, so reordering moves values with their headers. */
 function cellsForColumns<T extends string>(columns: readonly T[], values: Record<T, LegacyCell>): LegacyCell[] {
-  return columns.map((label) => {
-    if (!Object.hasOwn(values, label)) throw new Error(`Legacy report manifest column "${label}" has no bound cell.`);
-    return values[label];
-  });
+  return columns.map((label) => values[label]);
 }
 
 /** The trailing cells for a Seller Report row, in the manifest's trailing column order. */
@@ -312,7 +309,7 @@ function orderDetailsRow(row: LegacyOrderRowView, productNames: readonly string[
   return [
     ...cellsForColumns(ORDER_DETAILS_LEADING, { Scout: row.sellerName, Customer: row.customerName }),
     ...productNames.map((name) => row.quantities[name] ?? 0),
-    ...LEGACY_ORDER_DETAILS_MANIFEST.trailingColumns.map(() => legacyDollars(row.totalCents)),
+    ...cellsForColumns(LEGACY_ORDER_DETAILS_MANIFEST.trailingColumns, { Total: legacyDollars(row.totalCents) }),
   ];
 }
 
@@ -339,7 +336,7 @@ function orderDetailsTotals(rows: readonly LegacyOrderRowView[], productNames: r
   return [
     ...cellsForColumns(ORDER_DETAILS_LEADING, { Scout: 'Total', Customer: '' }),
     ...productNames.map((name) => totals[name]),
-    ...LEGACY_ORDER_DETAILS_MANIFEST.trailingColumns.map(() => legacyDollars(salesCents)),
+    ...cellsForColumns(LEGACY_ORDER_DETAILS_MANIFEST.trailingColumns, { Total: legacyDollars(salesCents) }),
   ];
 }
 
