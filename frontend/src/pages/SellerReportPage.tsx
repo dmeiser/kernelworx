@@ -78,7 +78,7 @@ function sellerReads(unitCampaignId: string): ReportRead[] {
       query: LIST_UNIT_CAMPAIGN_ORDER_LINES,
       field: 'unitCampaignOrderLines',
       variables: { unitCampaignId },
-      identity: orderLineIdentity('line:'),
+      createIdentity: () => orderLineIdentity('line:'),
     }),
     reportRead<GqlScoutSalesAllocation>({
       label: 'Show & Sell credit',

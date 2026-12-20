@@ -36,6 +36,8 @@ export interface ReportReadSpec<T> {
   variables?: Record<string, unknown>;
   /** Row identity for the loader's duplicate check — the fact row's natural key and its walk position. */
   identity?: (row: T, position: number) => string;
+  /** Builds a fresh identity for one walk, for an identity that remembers rows across pages. */
+  createIdentity?: () => (row: T, position: number) => string;
   /** How a row names its source record and version; omit for a read with no current-state record. */
   versions?: VersionSource<T>;
   /** The scope every row must answer for; a row outside it ends the walk. */
@@ -94,6 +96,7 @@ export interface ReportRead {
   field: string;
   variables?: Record<string, unknown>;
   identity?: (row: never, position: number) => string;
+  createIdentity?: () => (row: never, position: number) => string;
   versions?: VersionSource<never>;
   scope?: ReportScopeRule<never>;
 }
@@ -134,7 +137,7 @@ async function walkOne<T extends RowScope>(
       limit: options.limit,
       signal: options.signal,
       scope: read.scope,
-      identity: read.identity,
+      identity: read.createIdentity?.() ?? read.identity,
       onProgress: (progress) => options.onProgress?.(read.label, progress),
     },
   );

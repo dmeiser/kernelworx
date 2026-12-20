@@ -126,7 +126,7 @@ function inventoryReads(unitCampaignId: string, productId: string): ReportRead[]
       query: LIST_UNIT_CAMPAIGN_ORDER_LINES,
       field: 'unitCampaignOrderLines',
       variables: byProduct,
-      identity: orderLineIdentity(''),
+      createIdentity: () => orderLineIdentity(''),
     }),
   ];
 }

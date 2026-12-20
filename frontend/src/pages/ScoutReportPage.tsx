@@ -448,7 +448,7 @@ function readsFor(scopes: readonly ScoutScope[], unitCampaignId: string | null):
         query: LIST_SCOUT_CAMPAIGN_ORDER_LINES,
         field: 'scoutCampaignOrderLines',
         variables: { ...variables, productId: undefined, fulfilled: undefined },
-        identity: orderLineIdentity('line:'),
+        createIdentity: () => orderLineIdentity('line:'),
       }),
       reportRead<GqlParticipantSalesCredit>({
         label: `Credit — ${scope.campaignId}`,

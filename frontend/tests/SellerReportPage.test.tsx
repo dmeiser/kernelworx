@@ -17,6 +17,7 @@
 
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { configure, render, screen, waitFor, within } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
 import { MockedProvider } from '@apollo/client/testing/react';
 import { MemoryRouter, Route, Routes } from 'react-router-dom';
 import { SellerReportPage } from '../src/pages/SellerReportPage';
@@ -397,12 +398,21 @@ describe('SellerReportPage', () => {
     renderSellers([
       gateMock(),
       ...sellerReadMocks({ orderLines: [pageOneA, pageOneB], secondPage: [movedA], cursor: 'lines-2' }),
+      // Retrying reuses the memoized read specs: the fresh walk sees ORD-B (Mar 1)
+      // then ORD-A at its edited date (Feb 1), and reports both at their new order.
+      ...sellerReadMocks({ orderLines: [pageOneB, movedA], secondPage: [], cursor: null }),
     ]);
 
     const waiting = await screen.findByTestId('report-waiting');
     await waitFor(() => expect(within(waiting).getByText(/ORD-A changed its date while the report was loading/)).toBeInTheDocument());
     expect(screen.queryByTestId('sellers-table')).toBeNull();
     expect(screen.getByTestId('report-csv')).toBeDisabled();
+
+    await userEvent.click(screen.getByTestId('report-retry'));
+    expect(await screen.findByTestId('sellers-table')).toBeInTheDocument();
+    expect(screen.getByTestId('sellers-total-individualSalesCents')).toHaveTextContent('$50.00');
+    expect(screen.getAllByTestId(/^lines-row-\d+$/)).toHaveLength(2);
+    expect(screen.getByTestId('report-csv')).toBeEnabled();
   }, 60000);
 
   it('refuses to report on a campaign that is not the caller’s, without redirecting', async () => {

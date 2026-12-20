@@ -185,6 +185,27 @@ describe('walkReportReads', () => {
     );
   });
 
+  it('builds a fresh stateful identity per walk, so a memoized read can be retried after a refusal', async () => {
+    const linesOf = (date: string) => [{ unitCampaignId: CAMPAIGN, orderId: 'ORD-A', lineItemId: null, productId: 'PROD#cheese', orderDate: date }];
+    const spec = reportRead<{ unitCampaignId: string; orderId: string; lineItemId: string | null; productId: string; orderDate: string }>({
+      label: 'lines',
+      query: BALANCES,
+      field: 'conn',
+      variables: { unitCampaignId: CAMPAIGN, read: 'balances' },
+      createIdentity: () => orderLineIdentity('line:'),
+    });
+    const moved = new Map<DocumentNode, Readonly<Record<string, unknown>>>([
+      [BALANCES, { first: page([...linesOf('2026-03-05T18:30:00Z'), ...linesOf('2026-03-01T18:30:00Z').map((r) => ({ ...r, orderId: 'ORD-B' }))], 'p2'), p2: page(linesOf('2026-02-01T18:30:00Z')) }],
+    ]);
+    await expect(walkReportReads(clientOf(moved), [spec], { scope: { unitCampaignId: CAMPAIGN } })).rejects.toThrow(/changed its date/);
+
+    const settled = new Map<DocumentNode, Readonly<Record<string, unknown>>>([
+      [BALANCES, { first: page(linesOf('2026-02-01T18:30:00Z')) }],
+    ]);
+    const walk = await walkReportReads(clientOf(settled), [spec], { scope: { unitCampaignId: CAMPAIGN } });
+    expect(walk.reads[0].rows).toHaveLength(1);
+  });
+
   it('stops, and says so, when a page fails instead of reporting a short dataset', async () => {
     const pages = new Map<DocumentNode, Readonly<Record<string, unknown>>>([
       [
