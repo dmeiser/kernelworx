@@ -1,10 +1,11 @@
 from __future__ import annotations
 
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Mapping, Optional
 
 import pytest
 from botocore.exceptions import ClientError
 
+from src.handlers import inventory_operations
 from src.handlers.inventory_operations import (
     FULFILL_LINE_FIELD,
     ORDER_DATE_ATTRIBUTE,
@@ -426,6 +427,52 @@ def test_inv_m_06_08_a_retry_with_the_same_key_replays_and_writes_nothing_twice(
     assert "idempotencyKey" in changed["message"] or "fingerprint" in changed["message"]
 
 
+def _replay_stale_order_read(monkeypatch: pytest.MonkeyPatch, stale_order: Dict[str, Any]) -> None:
+    live_reload = inventory_operations._reload_order
+    served = False
+
+    def reload_stale_once(key: Mapping[str, str]) -> Optional[Dict[str, Any]]:
+        nonlocal served
+        if not served:
+            served = True
+            return dict(stale_order)
+        return live_reload(key)
+
+    monkeypatch.setattr(inventory_operations, "_reload_order", reload_stale_once)
+
+
+def test_func_5_a_fulfillment_from_a_stale_snapshot_cannot_commit_against_a_newer_version(
+    world: Dict[str, Any],
+    inventory_table: Any,
+    orders_table: Any,
+    order_fulfillments_table: Any,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _ok(_receipt(quantity=10))
+    stale_read = _stored_order(orders_table)
+    _ok(_fulfill(quantity=2, version=0, key="race-first"))
+
+    _replay_stale_order_read(monkeypatch, stale_read)
+    refused = assert_is_error(_fulfill(quantity=3, version=1, key="race-second"), "CONFLICT")
+
+    assert refused["errorCode"] == "CONFLICT"
+    stored = _stored_order(orders_table)
+    assert int(stored["fulfillmentVersion"]) == 1
+    assert int(_stored_line(orders_table)["fulfilledQuantity"]) == 2
+    assert len(_fulfillment_rows(order_fulfillments_table)) == 1
+    fulfill_movements = [row for row in _movement_rows(inventory_table) if row["movementType"] == "INDIVIDUAL_FULFILL"]
+    assert len(fulfill_movements) == 1
+    assert _balance_row(inventory_table)["kernelPhysicalQty"] == 8
+    markers = [row for row in order_fulfillments_table.scan()["Items"] if str(row["pk"]).startswith("IDEM#")]
+    assert len(markers) == 1, "a refused fulfillment must not leave a marker behind"
+
+    retried = _ok(_fulfill(quantity=2, version=1, key="race-second"))
+    assert retried["order"]["fulfillmentVersion"] == 2
+    assert int(_stored_line(orders_table)["fulfilledQuantity"]) == 4
+    assert _balance_row(inventory_table)["kernelPhysicalQty"] == 6
+    assert len(_fulfillment_rows(order_fulfillments_table)) == 2
+
+
 def test_inv_m_06_09_kernel_stock_is_limited_to_the_stock_no_event_has_claimed(
     world: Dict[str, Any], inventory_table: Any, order_fulfillments_table: Any
 ) -> None:
@@ -588,6 +635,41 @@ def test_inv_m_07_01_reversing_a_kernel_fulfillment_restores_stock_and_demand_on
     assert movements[0]["orderId"] == ORDER_ID
     assert movements[0]["inventoryVersion"] == 3
     assert reversal["inventoryMovementId"] == movements[0]["movementId"]
+
+
+def test_func_5_a_reversal_from_a_stale_snapshot_cannot_commit_against_a_newer_version(
+    world: Dict[str, Any],
+    inventory_table: Any,
+    orders_table: Any,
+    order_fulfillments_table: Any,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _ok(_receipt(quantity=10))
+    first_id = str(_ok(_fulfill(quantity=2, version=0, key="reverse-race-first"))["fulfillment"]["fulfillmentId"])
+    stale_read = _stored_order(orders_table)
+    _ok(_fulfill(quantity=2, version=1, key="reverse-race-second"))
+
+    _replay_stale_order_read(monkeypatch, stale_read)
+    refused = assert_is_error(_reverse(fulfillment_id=first_id, version=2, key="reverse-race-undo"), "CONFLICT")
+
+    assert refused["errorCode"] == "CONFLICT"
+    stored = _stored_order(orders_table)
+    assert int(stored["fulfillmentVersion"]) == 2
+    assert int(_stored_line(orders_table)["fulfilledQuantity"]) == 4
+    assert _balance_row(inventory_table)["kernelPhysicalQty"] == 6
+    rows = _fulfillment_rows(order_fulfillments_table)
+    assert [row["recordType"] for row in rows] == ["FULFILL", "FULFILL"]
+    assert [row for row in _movement_rows(inventory_table) if row["movementType"] == "REVERSAL"] == []
+
+    retried = _ok(_reverse(fulfillment_id=first_id, version=2, key="reverse-race-undo"))
+    assert retried["order"]["fulfillmentVersion"] == 3
+    assert int(_stored_line(orders_table)["fulfilledQuantity"]) == 2
+    assert _balance_row(inventory_table)["kernelPhysicalQty"] == 8
+    assert [row["recordType"] for row in _fulfillment_rows(order_fulfillments_table)] == [
+        "FULFILL",
+        "FULFILL",
+        "REVERSAL",
+    ]
 
 
 def test_inv_m_07_02_reversing_an_external_fulfillment_restores_demand_only(

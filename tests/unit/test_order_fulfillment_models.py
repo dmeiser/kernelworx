@@ -281,6 +281,24 @@ def test_the_version_condition_carries_the_pre_wave_3_disjunction_and_the_order_
     }
 
 
+def test_the_order_update_action_refuses_a_version_its_snapshot_does_not_carry() -> None:
+    legacy_row = {
+        "campaignId": CAMPAIGN,
+        "orderId": ORDER,
+        "unitCampaignId": UNIT_CAMPAIGN,
+        "orderDate": "2026-10-01T12:00:00+00:00",
+        "lineItems": [{"lineItemId": LINE_FIRST, "quantity": 5}],
+    }
+    moved = ofm.apply_line_fulfillment(legacy_row, LINE_FIRST, 2)
+
+    with pytest.raises(AppError) as caught:
+        ofm.order_fulfillment_update_action(order=legacy_row, line_items=moved, expected_version=1, occurred_at=NOW)
+    assert caught.value.error_code == ErrorCode.CONFLICT
+
+    _, update = ofm.order_fulfillment_update_action(order=legacy_row, line_items=moved, expected_version=0, occurred_at=NOW)
+    assert update["ExpressionAttributeValues"][":nextFulfillmentVersion"] == {"N": "1"}
+
+
 def test_the_line_wire_encoder_keeps_every_type_the_js_write_path_stored() -> None:
     assert ofm.wire_line_item_value(Decimal("3.50")) == {"N": "3.50"}
     assert ofm.wire_line_item_value(4) == {"N": "4"}
