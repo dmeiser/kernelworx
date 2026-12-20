@@ -706,7 +706,7 @@ const SaleEntryFormView: React.FC<{
             {loading ? 'Saving…' : 'Enter the sale'}
           </Button>
           <Tooltip
-            title="If a save is interrupted, you can retry safely without recording the sale twice. If someone else changed this event while you were editing, we’ll reload the latest details so you can review them before trying again."
+            title="If a save is interrupted, keep this form open and submit the same details again to retry safely without recording the sale twice. If someone else changed this event while you were editing, we’ll reload the latest event details so you can review them before trying again."
             describeChild
           >
             <IconButton size="small" aria-label="Why the sale is saved this way" data-testid="sale-entry-help">

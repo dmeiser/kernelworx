@@ -2150,8 +2150,8 @@ describe('the save help tooltips', () => {
 
     await user.hover(screen.getByTestId('sale-entry-help'));
     const tooltip = await screen.findByRole('tooltip');
-    expect(tooltip).toHaveTextContent(/retry safely/i);
-    expect(tooltip).toHaveTextContent(/without recording the sale twice/i);
+    expect(tooltip).toHaveTextContent(/keep this form open and submit the same details again/i);
+    expect(tooltip).toHaveTextContent(/retry safely without recording the sale twice/i);
     expect(tooltip).toHaveTextContent(/someone else changed this event/i);
     expect(tooltip).toHaveTextContent(/review them before trying again/i);
     expect(tooltip.textContent ?? '').not.toMatch(jargon);
@@ -2167,10 +2167,10 @@ describe('the save help tooltips', () => {
     await user.hover(screen.getByTestId('sale-correction-help'));
 
     const tooltip = await screen.findByRole('tooltip');
-    expect(tooltip).toHaveTextContent(/retry safely/i);
-    expect(tooltip).toHaveTextContent(/without recording the correction twice/i);
+    expect(tooltip).toHaveTextContent(/keep this form open and submit the same details again/i);
+    expect(tooltip).toHaveTextContent(/retry safely without recording the correction twice/i);
     expect(tooltip).toHaveTextContent(/someone else changed this event or sale/i);
-    expect(tooltip).toHaveTextContent(/review them before trying again/i);
+    expect(tooltip).toHaveTextContent(/reload the page, reopen the sale, and review the latest details/i);
     expect(tooltip.textContent ?? '').not.toMatch(jargon);
   });
 });
