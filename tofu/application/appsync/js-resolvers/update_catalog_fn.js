@@ -42,7 +42,10 @@ export function request(ctx) {
         }
 
         let productId;
-        if (typeof product.productId === 'string' && product.productId.trim().length > 0) {
+        if (product.productId !== undefined && product.productId !== null) {
+            if (!isNonBlankString(product.productId)) {
+                util.error('Valid productId is required', 'INVALID_INPUT');
+            }
             if (!Object.hasOwn(existingIds, product.productId)) {
                 util.error('Unknown productId for this catalog', 'INVALID_INPUT');
             }
@@ -68,6 +71,23 @@ export function request(ctx) {
     });
 
     const isPublic = input.isPublic === true;
+    const conditions = [
+        'attribute_exists(catalogId)',
+        'ownerAccountId = :ownerId',
+        '(attribute_not_exists(isDeleted) OR isDeleted = :notDeleted)',
+        'products = :expectedProducts',
+    ];
+    const conditionValues = {
+        ':ownerId': normalizeIdOrPrefix(ctx.identity.sub, 'ACCOUNT#'),
+        ':notDeleted': false,
+        ':expectedProducts': existingProducts,
+    };
+    const storedUpdatedAt = ctx.stash ? ctx.stash.existingCatalogUpdatedAt : null;
+    if (typeof storedUpdatedAt === 'string' && storedUpdatedAt.length > 0) {
+        conditions.push('updatedAt = :expectedUpdatedAt');
+        conditionValues[':expectedUpdatedAt'] = storedUpdatedAt;
+    }
+
     return {
         operation: 'UpdateItem',
         key: util.dynamodb.toMapValues({
@@ -84,18 +104,16 @@ export function request(ctx) {
             }),
         },
         condition: {
-            expression: 'attribute_exists(catalogId) AND ownerAccountId = :ownerId',
-            expressionValues: util.dynamodb.toMapValues({
-                ':ownerId': normalizeIdOrPrefix(ctx.identity.sub, 'ACCOUNT#'),
-            }),
+            expression: conditions.join(' AND '),
+            expressionValues: util.dynamodb.toMapValues(conditionValues),
         },
     };
 }
 
 export function response(ctx) {
     if (ctx.error) {
-        if (ctx.error.type && ctx.error.type.startsWith('DynamoDB:')) {
-            util.error('Catalog not found or access denied', 'FORBIDDEN');
+        if (ctx.error.type === 'DynamoDB:ConditionalCheckFailedException') {
+            util.error('Catalog was modified or deleted; reload and try again', 'CONFLICT');
         }
         util.error(ctx.error.message, ctx.error.type);
     }

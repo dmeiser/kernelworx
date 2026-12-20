@@ -83,6 +83,7 @@ function renderUpdate(
     ownerAccountId: 'ACCOUNT#user-sub-123',
     isDeleted: false,
     products: storedProducts,
+    updatedAt: '2026-12-19T00:00:00.000Z',
   };
   getCatalogForUpdate.response(ctx);
   return updateCatalog.request(ctx);
@@ -156,11 +157,48 @@ describe('catalog request VTL templates — emitted DynamoDB request', () => {
           expect(products[0].productId).toBe('PRODUCT#keep-me');
           expect(products[1].productId).toMatch(/^PRODUCT#/);
           expect(request.condition.expression).toBe(
-            'attribute_exists(catalogId) AND ownerAccountId = :ownerId'
+            'attribute_exists(catalogId) AND ownerAccountId = :ownerId AND (attribute_not_exists(isDeleted) OR isDeleted = :notDeleted) AND products = :expectedProducts AND updatedAt = :expectedUpdatedAt'
           );
           expect(request.condition.expressionValues[':ownerId']).toBe(
             'ACCOUNT#user-sub-123'
           );
+          expect(request.condition.expressionValues[':notDeleted']).toBe(false);
+          expect(request.condition.expressionValues[':expectedProducts']).toEqual([EXISTING_PRODUCT]);
+          expect(request.condition.expressionValues[':expectedUpdatedAt']).toBe('2026-12-19T00:00:00.000Z');
+        });
+
+        test('rejects blank or whitespace productIds instead of regenerating identity', () => {
+          for (const blankId of ['', '   ']) {
+            const input = validInput();
+            input.products = [{ productId: blankId, productName: 'Existing', price: 3, sortOrder: 0 }];
+            expectInvalidInput(
+              () => render(input),
+              'Valid productId is required'
+            );
+          }
+        });
+
+        test('response maps only conditional-check failures to CONFLICT and preserves other DynamoDB errors', () => {
+          let conditionalError: any;
+          try {
+            updateCatalog.response({
+              error: { type: 'DynamoDB:ConditionalCheckFailedException', message: 'The conditional request failed' },
+            } as any);
+          } catch (error) {
+            conditionalError = error;
+          }
+          expect(conditionalError?.errorType).toBe('CONFLICT');
+
+          let throttledError: any;
+          try {
+            updateCatalog.response({
+              error: { type: 'DynamoDB:ThrottlingException', message: 'Request rate exceeded' },
+            } as any);
+          } catch (error) {
+            throttledError = error;
+          }
+          expect(throttledError?.errorType).toBe('DynamoDB:ThrottlingException');
+          expect(throttledError?.message).toBe('Request rate exceeded');
         });
 
         test('rejects an unknown productId before writing', () => {
