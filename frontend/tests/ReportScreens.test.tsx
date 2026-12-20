@@ -256,6 +256,19 @@ describe('InventoryReportPage', () => {
     expect(screen.getByTestId('report-csv')).toBeEnabled();
   }, 60000);
 
+  it('loads two legacy lines for the same product on one Order and sums both in demand', async () => {
+    const legacy = [
+      { ...orderLine('ORD-legacy', 'PROD#cheese', 6, 2), lineItemId: null },
+      { ...orderLine('ORD-legacy', 'PROD#cheese', 3, 1), lineItemId: null },
+    ];
+    renderInventory([...contextMocks(), ...inventoryReadMocks({ orderLine: legacy })]);
+
+    const table = await screen.findByTestId('inventory-table');
+    // Unfulfilled individual demand is (6 - 2) + (3 - 1) = 6 units.
+    expect(within(table).getByTestId('inventory-total-orderDemandQty')).toHaveTextContent('6');
+    expect(within(table).getByTestId('inventory-cell-orderDemandQty-0')).toHaveTextContent('6');
+  }, 60000);
+
   it('refuses an Order line that names no Unit Campaign, rather than inventing one', async () => {
     // `unitCampaignOrderLines` filters the Orders it flattens by their captured origin, so
     // a line written before that capture (API-FIX-05) is never in this read's answer — the

@@ -39,7 +39,7 @@ import {
   LIST_SCOUT_CAMPAIGN_PENDING_ALLOCATIONS,
   MY_SCOUT_CUSTODY,
 } from '../lib/graphql';
-import { reportRead, type ReportRead, type ReportWalkResult } from '../lib/reportScreen';
+import { orderLineIdentity, reportRead, type ReportRead, type ReportWalkResult } from '../lib/reportScreen';
 import { discoverScopes, SCOUT_IDENTITY_PAGE_SIZE, type ScoutScope } from '../lib/scoutScopes';
 import {
   assembleScoutReport,
@@ -448,7 +448,7 @@ function readsFor(scopes: readonly ScoutScope[], unitCampaignId: string | null):
         query: LIST_SCOUT_CAMPAIGN_ORDER_LINES,
         field: 'scoutCampaignOrderLines',
         variables: { ...variables, productId: undefined, fulfilled: undefined },
-        identity: (row) => `line:${row.orderId}:${row.lineItemId ?? row.productId}`,
+        createIdentity: () => orderLineIdentity('line:'),
       }),
       reportRead<GqlParticipantSalesCredit>({
         label: `Credit — ${scope.campaignId}`,

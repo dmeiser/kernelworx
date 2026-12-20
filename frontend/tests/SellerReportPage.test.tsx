@@ -17,6 +17,7 @@
 
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { configure, render, screen, waitFor, within } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
 import { MockedProvider } from '@apollo/client/testing/react';
 import { MemoryRouter, Route, Routes } from 'react-router-dom';
 import { SellerReportPage } from '../src/pages/SellerReportPage';
@@ -369,6 +370,49 @@ describe('SellerReportPage', () => {
     await screen.findByTestId('sellers-table');
     expect(screen.getByTestId('report-deduplication')).toHaveTextContent('1 Order line(s) carry no stable line id');
     expect(screen.getByTestId('sellers-cell-orderLineCount-0')).toHaveTextContent('1');
+  }, 60000);
+
+  it('loads two legacy lines for the same product on one Order and reports both', async () => {
+    // A pre-Wave-3 Order may hold two lines for one product with no lineItemId on
+    // either; the loader's walk position keeps them distinct instead of refusing
+    // the report as a duplicate row.
+    const first = { ...orderLine('ORD-legacy', DEVON, CAMPAIGN_DEVON, 3000), lineItemId: null };
+    const second = { ...orderLine('ORD-legacy', DEVON, CAMPAIGN_DEVON, 2000), lineItemId: null };
+    renderSellers([gateMock(), ...sellerReadMocks({ orderLines: [first, second], secondPage: [], cursor: null })]);
+
+    const table = await screen.findByTestId('sellers-table');
+    expect(within(table).getByTestId('sellers-cell-orderLineCount-0')).toHaveTextContent('2');
+    expect(within(table).getByTestId('sellers-cell-individualSalesCents-0')).toHaveTextContent('$50.00');
+    expect(within(table).getByTestId('sellers-cell-totalApprovedSalesCents-0')).toHaveTextContent('$62.00');
+    expect(screen.getAllByTestId(/^lines-row-\d+$/)).toHaveLength(2);
+    expect(screen.getByTestId('report-deduplication')).toHaveTextContent('2 Order line(s) carry no stable line id');
+  }, 60000);
+
+  it('refuses the walk when a date-only edit moves an already-read legacy Order behind the cursor', async () => {
+    // Page 1 reads legacy ORD-A (Mar 5) and ORD-B (Mar 1). Between pages an authorized
+    // date-only edit moves ORD-A to Feb 1, so the keyset cursor behind ORD-B answers
+    // ORD-A again. The walk must refuse rather than count ORD-A twice.
+    const pageOneA = { ...orderLine('ORD-A', DEVON, CAMPAIGN_DEVON, 3000), lineItemId: null, orderDate: '2026-03-05T18:30:00Z' };
+    const pageOneB = { ...orderLine('ORD-B', IVO, CAMPAIGN_IVO, 2000), orderDate: '2026-03-01T18:30:00Z' };
+    const movedA = { ...pageOneA, orderDate: '2026-02-01T18:30:00Z' };
+    renderSellers([
+      gateMock(),
+      ...sellerReadMocks({ orderLines: [pageOneA, pageOneB], secondPage: [movedA], cursor: 'lines-2' }),
+      // Retrying reuses the memoized read specs: the fresh walk sees ORD-B (Mar 1)
+      // then ORD-A at its edited date (Feb 1), and reports both at their new order.
+      ...sellerReadMocks({ orderLines: [pageOneB, movedA], secondPage: [], cursor: null }),
+    ]);
+
+    const waiting = await screen.findByTestId('report-waiting');
+    await waitFor(() => expect(within(waiting).getByText(/ORD-A changed its date while the report was loading/)).toBeInTheDocument());
+    expect(screen.queryByTestId('sellers-table')).toBeNull();
+    expect(screen.getByTestId('report-csv')).toBeDisabled();
+
+    await userEvent.click(screen.getByTestId('report-retry'));
+    expect(await screen.findByTestId('sellers-table')).toBeInTheDocument();
+    expect(screen.getByTestId('sellers-total-individualSalesCents')).toHaveTextContent('$50.00');
+    expect(screen.getAllByTestId(/^lines-row-\d+$/)).toHaveLength(2);
+    expect(screen.getByTestId('report-csv')).toBeEnabled();
   }, 60000);
 
   it('refuses to report on a campaign that is not the caller’s, without redirecting', async () => {

@@ -310,6 +310,29 @@ describe('loadReportDataset keeps one scope and one copy of each row', () => {
 
     expect(dataset.rows).toHaveLength(2);
   });
+
+  it('uses the walk position to tell two identity-less lines of one product apart, across pages and resume', async () => {
+    const legacy = [
+      { orderId: 'order-1', lineItemId: '', scope: 'uc-1' },
+      { orderId: 'order-1', lineItemId: '', scope: 'uc-1' },
+      { orderId: 'order-1', lineItemId: '', scope: 'uc-1' },
+    ];
+    const positionIdentity = (r: Row, position: number) => (r.lineItemId ? `${r.orderId}|${r.lineItemId}` : `${r.orderId}|legacy:${position}`);
+    const { fetch, asked } = scripted([[legacy[0], legacy[1]], [legacy[2]]]);
+
+    const dataset = await loadReportDataset(fetch, { identity: positionIdentity });
+    expect(dataset.rows).toHaveLength(3);
+    expect(asked).toEqual([null, 'cursor-1']);
+
+    // Resuming from a stopped walk re-keys the held rows at the same positions.
+    const second = scripted([[legacy[0], legacy[1]], [legacy[2]]]);
+    const resumed = await loadReportDataset(second.fetch, {
+      identity: positionIdentity,
+      resume: { cursor: 'cursor-1', pages: 1, rows: legacy.slice(0, 2) },
+    });
+    expect(resumed.rows).toHaveLength(3);
+    expect(second.asked).toEqual(['cursor-1']);
+  });
 });
 
 describe('loadReportDataset survives a transient page and stops on a refusal', () => {

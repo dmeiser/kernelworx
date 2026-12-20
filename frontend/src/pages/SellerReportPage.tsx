@@ -32,7 +32,7 @@ import {
   LIST_UNIT_CAMPAIGN_ROSTER,
 } from '../lib/graphql';
 import { loadReportDataset, mapBounded, reportPageFetcher } from '../lib/reportLoader';
-import { reportRead, type ReportRead, type ReportWalkResult } from '../lib/reportScreen';
+import { orderLineIdentity, reportRead, type ReportRead, type ReportWalkResult } from '../lib/reportScreen';
 import type { VersionSource } from '../lib/reportValidation';
 import {
   assembleSellerReport,
@@ -78,7 +78,7 @@ function sellerReads(unitCampaignId: string): ReportRead[] {
       query: LIST_UNIT_CAMPAIGN_ORDER_LINES,
       field: 'unitCampaignOrderLines',
       variables: { unitCampaignId },
-      identity: (row) => `line:${row.orderId}:${row.lineItemId ?? row.productId}`,
+      createIdentity: () => orderLineIdentity('line:'),
     }),
     reportRead<GqlScoutSalesAllocation>({
       label: 'Show & Sell credit',
