@@ -553,7 +553,33 @@ function salesTable(sales: readonly AnySaleFact[]): ReportTable {
   };
 }
 
-function allocationTable(allocations: readonly EventAllocationSummaryFact[]): ReportTable {
+interface AllocationRow {
+  productId: string;
+  allocatedQty: number;
+  soldQty: number;
+  releasedQty: number;
+  remainingQty: number;
+}
+
+/**
+ * A version's allocation rows as its return lines froze them (RPT-01, FIN-02).
+ *
+ * The version froze no separate allocation collection: each `ReturnReconciliationLine`
+ * carries `allocatedQty` and `expectedQty = allocatedQty - soldQty`, and the approval
+ * released exactly that remainder (`remainingQty = 0`), with any count discrepancy
+ * recorded on the return line itself rather than left assigned to the event.
+ */
+function historicalAllocationRows(lines: readonly FinalizationReturnFact[]): AllocationRow[] {
+  return lines.map((line) => ({
+    productId: line.productId,
+    allocatedQty: line.allocatedQty,
+    soldQty: line.allocatedQty - line.expectedQty,
+    releasedQty: line.expectedQty,
+    remainingQty: 0,
+  }));
+}
+
+function allocationTable(allocations: readonly AllocationRow[]): ReportTable {
   const rows = allocations.map((row) => ({
     productId: row.productId,
     allocatedQty: row.allocatedQty,
@@ -801,7 +827,7 @@ export function assembleHistoricalShowAndSellReport(
       approvedCreditCents: approvedCreditCents(shares),
     },
     sales: salesTable(input.saleSnapshots),
-    allocations: allocationTable([]),
+    allocations: allocationTable(historicalAllocationRows(input.returnLines)),
     participation: participationTable(participation),
     shares: shareTable(shares),
     payments: paymentTable(input.saleSnapshots),
@@ -903,7 +929,7 @@ export const HISTORICAL_SUMMARY_COLUMNS: readonly ReportColumn[] = [
   { key: 'versionNumber', label: 'Version', kind: 'qty' },
   { key: 'sourceEventVersion', label: 'Event version finalized', kind: 'qty' },
   { key: 'state', label: 'Version state', kind: 'text' },
-  { key: 'calculatedExpectedCents', label: 'Expected cash', kind: 'cents' },
+  { key: 'expectedCashCents', label: 'Expected cash', kind: 'cents' },
   { key: 'manualAdjustmentCents', label: 'Cash adjustment', kind: 'cents' },
   { key: 'manualAdjustmentReason', label: 'Adjustment reason', kind: 'text' },
   { key: 'adjustedExpectedCents', label: 'Adjusted expected cash', kind: 'cents' },
