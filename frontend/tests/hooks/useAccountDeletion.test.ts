@@ -264,7 +264,7 @@ describe('useAccountDeletion — Unit final-admin preflight', () => {
     });
 
     expect(result.current.step).toBe('error');
-    expect(result.current.error).toBe('Unit lookup unavailable');
+    expect(result.current.error).toBe('Failed to check Unit admin status');
     expect(mockClient.mutate).not.toHaveBeenCalled();
   });
 
@@ -325,7 +325,7 @@ describe('useAccountDeletion — Unit final-admin preflight', () => {
     await act(async () => {
       await result.current.startDeletion();
     });
-    expect(result.current.error).toBe('GraphQL denied');
+    expect(result.current.error).toBe('Failed to check Unit admin status');
 
     mockClient.query.mockRejectedValueOnce('offline');
     await act(async () => {
@@ -336,26 +336,41 @@ describe('useAccountDeletion — Unit final-admin preflight', () => {
   });
 
   test.each([
-    ['missing myUnits payload', { data: {} }, 'no myUnits payload'],
+    ['missing myUnits payload', { data: {} }],
+    [
+      'missing pageInfo',
+      { data: { myUnits: { items: [] } } },
+    ],
     [
       'next page without a cursor',
       { data: { myUnits: { items: [], pageInfo: { hasNextPage: true, endCursor: null } } } },
-      'next page with no cursor',
     ],
     [
       'non-advancing cursor',
       { data: { myUnits: { items: [], pageInfo: { hasNextPage: true, endCursor: 'cursor-1' } } } },
-      'cursor did not advance',
     ],
-  ])('fails closed on broken myUnits pagination: %s', async (_label, response, expected) => {
+    [
+      'multi-step cursor cycle',
+      { data: { myUnits: { items: [], pageInfo: { hasNextPage: true, endCursor: 'cursor-a' } } } },
+    ],
+  ])('fails closed on broken myUnits pagination: %s', async (label, response) => {
     vi.mocked(fetchAllMyProfiles).mockResolvedValue([
       { profileId: 'PROFILE#a', sellerName: 'Scout Alex' },
     ] as never);
-    if (_label === 'non-advancing cursor') {
+    if (label === 'non-advancing cursor') {
       mockClient.query
         .mockResolvedValueOnce(response)
         .mockResolvedValueOnce({
           data: { myUnits: { items: [], pageInfo: { hasNextPage: true, endCursor: 'cursor-1' } } },
+        });
+    } else if (label === 'multi-step cursor cycle') {
+      mockClient.query
+        .mockResolvedValueOnce(response)
+        .mockResolvedValueOnce({
+          data: { myUnits: { items: [], pageInfo: { hasNextPage: true, endCursor: 'cursor-b' } } },
+        })
+        .mockResolvedValueOnce({
+          data: { myUnits: { items: [], pageInfo: { hasNextPage: true, endCursor: 'cursor-a' } } },
         });
     } else {
       mockClient.query.mockResolvedValueOnce(response);
@@ -367,8 +382,36 @@ describe('useAccountDeletion — Unit final-admin preflight', () => {
     });
 
     expect(result.current.step).toBe('error');
-    expect(result.current.error).toContain(expected);
+    expect(result.current.error).toBe('Failed to check Unit admin status');
     expect(mockClient.mutate).not.toHaveBeenCalled();
+  });
+
+  test('deduplicates and caps sole-admin Unit names in the refusal message', async () => {
+    vi.mocked(fetchAllMyProfiles).mockResolvedValue([
+      { profileId: 'PROFILE#a', sellerName: 'Scout Alex' },
+    ] as never);
+    mockClient.query.mockResolvedValueOnce({
+      data: {
+        myUnits: {
+          items: [
+            unit('UNIT#u1', 1),
+            unit('UNIT#u1', 1),
+            unit('UNIT#u2', 1),
+            unit('UNIT#u3', 1),
+            unit('UNIT#u4', 1),
+          ],
+          pageInfo: { hasNextPage: false, endCursor: null },
+        },
+      },
+    });
+
+    const { result } = setup();
+    await act(async () => {
+      await result.current.startDeletion();
+    });
+
+    expect(result.current.error).toContain('Pack UNIT#u1, Pack UNIT#u2, Pack UNIT#u3, and 1 more');
+    expect(result.current.error).not.toContain('Pack UNIT#u4');
   });
 
   test('enters a busy step while the sole-admin preflight is in flight', async () => {

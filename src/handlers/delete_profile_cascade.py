@@ -21,6 +21,7 @@ try:  # pragma: no cover
         assert_profile_deletable,
         claim_unjoined_campaign_rows,
         delete_unjoined_campaign_rows,
+        release_unjoined_campaign_rows,
     )
 except ModuleNotFoundError:  # pragma: no cover
     from ..utils.appsync_types import get_caller_id
@@ -34,6 +35,7 @@ except ModuleNotFoundError:  # pragma: no cover
         assert_profile_deletable,
         claim_unjoined_campaign_rows,
         delete_unjoined_campaign_rows,
+        release_unjoined_campaign_rows,
     )
 
 if TYPE_CHECKING:  # pragma: no cover
@@ -149,6 +151,46 @@ def _delete_profile(owner_account_id: str, profile_id: str) -> None:
         raise AppError(ErrorCode.INTERNAL_ERROR, "Failed to delete profile metadata")
 
 
+def _run_profile_cascade_body(
+    owner_account_id: str,
+    db_profile_id: str,
+    campaigns: List[Dict[str, Any]],
+    shares: List[Dict[str, Any]],
+    invites: List[Dict[str, Any]],
+) -> None:
+    order_keys = _collect_order_keys(campaigns)
+
+    fulfillments_deleted = 0
+    orders_deleted = 0
+    for key in order_keys:
+        order_deleted, fulfillment_records = delete_order_and_fulfillments(
+            str(key["campaignId"]), str(key["orderId"]), logger=logger
+        )
+        fulfillments_deleted += fulfillment_records
+        if order_deleted:
+            orders_deleted += 1
+    if order_keys:
+        _verify_order_keys_deleted(order_keys)
+
+    reports_deleted = _delete_s3_reports(db_profile_id)
+    campaigns_deleted = _delete_campaigns(db_profile_id, campaigns)
+    for campaign in campaigns:
+        campaign_id = campaign.get("campaignId")
+        if campaign_id:
+            _verify_campaign_deleted(db_profile_id, str(campaign_id))
+
+    shares_deleted = _delete_shares(db_profile_id, shares)
+    invites_deleted = _delete_invites(invites)
+    _delete_profile(owner_account_id, db_profile_id)
+
+    logger.info(
+        f"Cascade delete complete for profile {db_profile_id}: "
+        f"fulfillments={fulfillments_deleted}, orders={orders_deleted}, campaigns={campaigns_deleted}, "
+        f"shares={shares_deleted}, invites={invites_deleted}, "
+        f"reports={reports_deleted}"
+    )
+
+
 @with_error_handling(error_message="Failed to delete profile")
 def lambda_handler(event: Dict[str, Any], context: Any) -> bool:
     profile_id = event.get("arguments", {}).get("profileId")
@@ -198,39 +240,9 @@ def lambda_handler(event: Dict[str, Any], context: Any) -> bool:
     assert_profile_deletable(db_profile_id, campaigns)
     claim_unjoined_campaign_rows(db_profile_id, campaigns)
 
-    order_keys = _collect_order_keys(campaigns)
-
-    fulfillments_deleted = 0
-    orders_deleted = 0
-    for key in order_keys:
-        order_deleted, fulfillment_records = delete_order_and_fulfillments(
-            str(key["campaignId"]), str(key["orderId"]), logger=logger
-        )
-        fulfillments_deleted += fulfillment_records
-        if order_deleted:
-            orders_deleted += 1
-    if order_keys:
-        _verify_order_keys_deleted(order_keys)
-
-    reports_deleted = _delete_s3_reports(db_profile_id)
-    # Conditional on no concurrent Unit join: a join that landed after the
-    # preflight sets unitId/unitCampaignId on the Scout Campaign row and is
-    # refused here rather than leaving an orphaned roster guard.
-    campaigns_deleted = _delete_campaigns(db_profile_id, campaigns)
-    for campaign in campaigns:
-        campaign_id = campaign.get("campaignId")
-        if campaign_id:
-            _verify_campaign_deleted(db_profile_id, str(campaign_id))
-
-    shares_deleted = _delete_shares(db_profile_id, shares)
-    invites_deleted = _delete_invites(invites)
-
-    _delete_profile(owner_account_id, db_profile_id)
-
-    logger.info(
-        f"Cascade delete complete for profile {db_profile_id}: "
-        f"fulfillments={fulfillments_deleted}, orders={orders_deleted}, campaigns={campaigns_deleted}, "
-        f"shares={shares_deleted}, invites={invites_deleted}, "
-        f"reports={reports_deleted}"
-    )
+    try:
+        _run_profile_cascade_body(owner_account_id, db_profile_id, campaigns, shares, invites)
+    except Exception:
+        release_unjoined_campaign_rows(db_profile_id, campaigns)
+        raise
     return True

@@ -19,7 +19,7 @@ try:  # pragma: no cover
     from utils.ids import ensure_account_id, ensure_profile_id
     from utils.logging import get_logger, mask_email
     from utils.payment_methods import delete_all_user_qr_codes
-    from utils.unit_deletion import reconcile_account_unit_grants
+    from utils.unit_deletion import assert_account_not_final_unit_admin, reconcile_account_unit_grants
 except ModuleNotFoundError:  # pragma: no cover
     from ..utils.appsync_types import get_caller_id
     from ..utils.boto import get_cognito_client
@@ -30,7 +30,7 @@ except ModuleNotFoundError:  # pragma: no cover
     from ..utils.ids import ensure_account_id, ensure_profile_id
     from ..utils.logging import get_logger, mask_email
     from ..utils.payment_methods import delete_all_user_qr_codes
-    from ..utils.unit_deletion import reconcile_account_unit_grants
+    from ..utils.unit_deletion import assert_account_not_final_unit_admin, reconcile_account_unit_grants
 
 if TYPE_CHECKING:  # pragma: no cover
     from ..utils.handlers import lambda_handler as with_error_handling
@@ -114,6 +114,7 @@ def _sweep_purge_residue(profiles_for_sweep: list[Dict[str, Any]], account_id: s
     delete_inbound_shares(account_id, logger)
     delete_user_s3_reports(profiles_for_sweep, logger)
     delete_all_user_qr_codes(account_id, logger)
+    reconcile_account_unit_grants(account_id, logger)
 
 
 def _account_exists_in_dynamodb(account_id: str, logger: Any, actor_sub: str = "") -> bool:
@@ -161,10 +162,9 @@ def admin_purge_user_account(event: Dict[str, Any], context: Any) -> bool:
     # the account stays intact.
     _assert_profiles_deleted(account_id, profile_ids, logger, actor_sub)
 
-    # Reconcile Unit grants and enforce the final-admin invariant before the
-    # account or its Cognito user is removed, so no grant points at a deleted
-    # identity and no Unit is orphaned (ARCH-4).
-    reconcile_account_unit_grants(account_id, logger)
+    # Read-only final-admin preflight before the sweep; grant revocation runs
+    # at the end of the sweep so a transient S3/Dynamo failure leaves grants intact.
+    assert_account_not_final_unit_admin(account_id)
 
     profiles_for_sweep = [{"profileId": profile_id} for profile_id in profile_ids]
     run_deletion_steps(

@@ -458,6 +458,7 @@ describe('DeleteAccountSection & AccountDeletionDialog', () => {
           createDeleteProfileMock('PROFILE#scout-2'),
           failingAccountMock,
           createMyUnitsMock(),
+          createMyUnitsMock(),
           createDeleteAccountMock(),
         ]}
       >
@@ -728,6 +729,7 @@ describe('DeleteAccountSection & AccountDeletionDialog', () => {
           createDeleteProfileMock('PROFILE#scout-1'),
           createDeleteProfileMock('PROFILE#scout-2'),
           failingAccountMock,
+          createMyUnitsMock(),
           createMyUnitsMock(),
           createDeleteAccountMock(),
         ]}

@@ -2906,6 +2906,8 @@ class TestAdminDeleteUserOrders:
             patch("src.utils.unit_deletion._campaign_has_credit", return_value=False),
             patch("src.utils.unit_deletion._assert_no_active_commitments"),
             patch("src.utils.unit_deletion._discover_custody_campaigns", return_value=set()),
+            patch("src.handlers.deletion_cascade.claim_unjoined_campaign_rows", return_value=0),
+            patch("src.handlers.deletion_cascade.release_unjoined_campaign_rows"),
         ):
             yield
 

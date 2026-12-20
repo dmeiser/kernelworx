@@ -341,29 +341,30 @@ def assert_profile_deletable(profile_id: str, campaigns: Sequence[Mapping[str, A
     _assert_no_credit_history(campaigns)
 
 
-def claim_unjoined_campaign_rows(profile_id: str, campaigns: Sequence[Mapping[str, Any]]) -> int:
-    """Conditionally mark unjoined Scout Campaigns as pending deletion before destructive work.
+def release_unjoined_campaign_rows(profile_id: str, campaigns: Sequence[Mapping[str, Any]]) -> None:
+    """Best-effort rollback of ``deletionPending`` claims after an aborted cascade.
 
-    Sets ``deletionPending = true`` only while ``unitId`` and ``unitCampaignId``
-    are absent. A join that already committed trips this condition (CONFLICT)
-    before any Order, S3 report, or Unit grant is removed; a join that arrives
-    afterward fails ``campaign_latest_link_action``'s ``attribute_not_exists``
-    check on ``deletionPending`` and cancels. The row stays in the table so a
-    mid-cascade retry still discovers its Orders; ``delete_unjoined_campaign_rows``
-    removes it after Orders and S3 reports succeed.
+    Only removes the marker from rows that still exist, still carry
+    ``deletionPending = true``, and have not been linked to a Unit Campaign.
+    Errors are logged rather than raised so the original cascade exception
+    always propagates to the caller.
     """
-    keys = [
-        {"profileId": profile_id, "campaignId": str(campaign["campaignId"])}
-        for campaign in campaigns
-        if campaign.get("campaignId")
-    ]
-    for key in keys:
+    log = get_logger(__name__)
+    for campaign in campaigns:
+        campaign_id = campaign.get("campaignId")
+        if not campaign_id:
+            continue
+        key = {"profileId": profile_id, "campaignId": str(campaign_id)}
         try:
             tables.campaigns.update_item(
                 Key=key,
-                UpdateExpression="SET #deletionPending = :pending",
-                ConditionExpression="attribute_not_exists(#unitId) AND attribute_not_exists(#unitCampaignId)",
+                UpdateExpression="REMOVE #deletionPending",
+                ConditionExpression=(
+                    "attribute_exists(#campaignId) AND #deletionPending = :pending "
+                    "AND attribute_not_exists(#unitId) AND attribute_not_exists(#unitCampaignId)"
+                ),
                 ExpressionAttributeNames={
+                    "#campaignId": "campaignId",
                     "#deletionPending": "deletionPending",
                     "#unitId": "unitId",
                     "#unitCampaignId": "unitCampaignId",
@@ -371,18 +372,76 @@ def claim_unjoined_campaign_rows(profile_id: str, campaigns: Sequence[Mapping[st
                 ExpressionAttributeValues={":pending": True},
             )
         except ClientError as exc:
-            if exc.response.get("Error", {}).get("Code") == "ConditionalCheckFailedException":
-                raise AppError(
-                    ErrorCode.CONFLICT,
-                    f"Cannot delete this profile: Scout Campaign {key['campaignId']} joined a Unit Campaign "
-                    "while deletion was in progress. Remove the membership first.",
-                ) from exc
-            if is_transient_client_error(exc):
-                raise AppError(
-                    ErrorCode.RESOURCE_BUSY, "Temporarily unable to claim campaigns for deletion. Please retry."
-                ) from exc
-            raise
-    return len(keys)
+            if exc.response.get("Error", {}).get("Code") != "ConditionalCheckFailedException":
+                log.warning(
+                    "Failed to release deletionPending claim on Scout Campaign",
+                    profile_id=profile_id,
+                    campaign_id=key["campaignId"],
+                    error=str(exc),
+                )
+
+
+def _campaign_exists_consistent(key: Dict[str, str]) -> bool:
+    """Return True when the Scout Campaign row still exists on a consistent read."""
+    response = tables.campaigns.get_item(Key=key, ProjectionExpression="campaignId", ConsistentRead=True)
+    return "Item" in response
+
+
+def claim_unjoined_campaign_rows(profile_id: str, campaigns: Sequence[Mapping[str, Any]]) -> int:
+    """Conditionally mark unjoined Scout Campaigns as pending deletion before destructive work.
+
+    Sets ``deletionPending = true`` only while the row exists and ``unitId`` /
+    ``unitCampaignId`` are absent. A join that already committed trips this
+    condition (CONFLICT) before any Order, S3 report, or Unit grant is removed;
+    a join that arrives afterward fails ``campaign_latest_link_action``'s
+    ``attribute_not_exists`` check on ``deletionPending`` and cancels. Already-
+    deleted rows are skipped instead of resurrected as stubs. If a later row
+    fails, earlier claims are rolled back before raising.
+    """
+    keys = [
+        {"profileId": profile_id, "campaignId": str(campaign["campaignId"])}
+        for campaign in campaigns
+        if campaign.get("campaignId")
+    ]
+    claimed: List[Dict[str, str]] = []
+    try:
+        for key in keys:
+            try:
+                tables.campaigns.update_item(
+                    Key=key,
+                    UpdateExpression="SET #deletionPending = :pending",
+                    ConditionExpression=(
+                        "attribute_exists(#campaignId) "
+                        "AND attribute_not_exists(#unitId) AND attribute_not_exists(#unitCampaignId)"
+                    ),
+                    ExpressionAttributeNames={
+                        "#campaignId": "campaignId",
+                        "#deletionPending": "deletionPending",
+                        "#unitId": "unitId",
+                        "#unitCampaignId": "unitCampaignId",
+                    },
+                    ExpressionAttributeValues={":pending": True},
+                )
+                claimed.append(key)
+            except ClientError as exc:
+                if exc.response.get("Error", {}).get("Code") == "ConditionalCheckFailedException":
+                    if not _campaign_exists_consistent(key):
+                        continue
+                    raise AppError(
+                        ErrorCode.CONFLICT,
+                        f"Cannot delete this profile: Scout Campaign {key['campaignId']} joined a Unit Campaign "
+                        "while deletion was in progress. Remove the membership first.",
+                    ) from exc
+                if is_transient_client_error(exc):
+                    raise AppError(
+                        ErrorCode.RESOURCE_BUSY, "Temporarily unable to claim campaigns for deletion. Please retry."
+                    ) from exc
+                raise
+    except Exception:
+        if claimed:
+            release_unjoined_campaign_rows(profile_id, claimed)
+        raise
+    return len(claimed)
 
 
 def delete_unjoined_campaign_rows(profile_id: str, campaigns: Sequence[Mapping[str, Any]]) -> int:

@@ -63,7 +63,7 @@ locals {
   role_suffix         = "-${var.region_abbrev}-${var.environment}"
   dynamodb_table_arns = values(var.dynamodb_table_arns)
   dynamodb_index_arns = [for arn in values(var.dynamodb_table_arns) : "${arn}/index/*"]
-  lambda_invoke_arns = flatten([for arn in values(var.lambda_function_arns) : [arn, "${arn}:*"]])
+  lambda_invoke_arns  = flatten([for arn in values(var.lambda_function_arns) : [arn, "${arn}:*"]])
 }
 
 data "aws_iam_policy_document" "lambda_assume_role" {
@@ -983,8 +983,8 @@ data "aws_iam_policy_document" "lambda_public_orders_ses" {
   count = var.ses_order_emails_enabled ? 1 : 0
 
   statement {
-    effect  = "Allow"
-    actions = ["ses:SendTemplatedEmail"]
+    effect    = "Allow"
+    actions   = ["ses:SendTemplatedEmail"]
     resources = concat([var.ses_order_identity_arn], var.ses_order_template_arns)
   }
 }
@@ -1047,8 +1047,8 @@ data "aws_iam_policy_document" "appsync_lambda" {
   count = length(local.lambda_invoke_arns) > 0 ? 1 : 0
 
   statement {
-    effect  = "Allow"
-    actions = ["lambda:InvokeFunction"]
+    effect    = "Allow"
+    actions   = ["lambda:InvokeFunction"]
     resources = local.lambda_invoke_arns
   }
 }

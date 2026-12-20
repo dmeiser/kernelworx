@@ -904,3 +904,75 @@ def test_join_during_account_deletion_preserves_orders_campaign_and_co_admin_gra
     assert "Item" in units.get_item(Key=unit_models.grant_key(UNIT_ID, OWNER_SUB))
     assert int(units.get_item(Key=unit_models.unit_metadata_key(UNIT_ID))["Item"]["adminCount"]) == 2
     assert "Item" in _table("kernelworx-accounts-ue1-dev").get_item(Key={"accountId": f"ACCOUNT#{OWNER_SUB}"})
+
+
+def test_claim_skips_missing_row_and_rolls_back_partial_claims(unit_tables: Any) -> None:
+    """Missing rows are not resurrected as stubs; a later conflict rolls back earlier claims."""
+    from src.utils.unit_deletion import claim_unjoined_campaign_rows, release_unjoined_campaign_rows
+
+    _seed_profile()
+    _seed_campaign(campaign_id="CAMPAIGN#a")
+    _seed_campaign(campaign_id="CAMPAIGN#b")
+    campaigns = _table("kernelworx-campaigns-v2-ue1-dev")
+    campaigns.update_item(
+        Key={"profileId": PROFILE_ID, "campaignId": "CAMPAIGN#b"},
+        UpdateExpression="SET unitId = :u, unitCampaignId = :uc",
+        ExpressionAttributeValues={":u": UNIT_ID, ":uc": UNIT_CAMPAIGN_ID},
+    )
+
+    assert claim_unjoined_campaign_rows(PROFILE_ID, [{"campaignId": "CAMPAIGN#gone"}]) == 0
+    assert "Item" not in campaigns.get_item(Key={"profileId": PROFILE_ID, "campaignId": "CAMPAIGN#gone"})
+
+    with pytest.raises(AppError) as exc_info:
+        claim_unjoined_campaign_rows(PROFILE_ID, [{"campaignId": "CAMPAIGN#a"}, {"campaignId": "CAMPAIGN#b"}])
+    assert exc_info.value.error_code == ErrorCode.CONFLICT
+    item_a = campaigns.get_item(Key={"profileId": PROFILE_ID, "campaignId": "CAMPAIGN#a"})["Item"]
+    assert "deletionPending" not in item_a
+
+    # release_unjoined_campaign_rows ignores id-less rows, ConditionalCheckFailed, and logs other ClientErrors.
+    release_unjoined_campaign_rows(PROFILE_ID, [{"campaignName": "no-id"}, {"campaignId": "CAMPAIGN#a"}])
+    unexpected = ClientError({"Error": {"Code": "InternalServerError", "Message": "boom"}}, "UpdateItem")
+    with patch("src.utils.unit_deletion.tables.campaigns.update_item", side_effect=unexpected):
+        release_unjoined_campaign_rows(PROFILE_ID, [{"campaignId": "CAMPAIGN#a"}])
+
+
+def test_admin_purge_sweep_failure_preserves_co_admin_grant(unit_tables: Any, monkeypatch: Any) -> None:
+    """A sweep failure during admin purge must leave the co-admin Unit grant untouched."""
+    monkeypatch.setenv("USER_POOL_ID", "pool-559")
+    _seed_account(OWNER_SUB)
+    _seed_unit([OWNER_SUB, OTHER_ADMIN_SUB])
+
+    with (
+        patch("src.handlers.admin_account_purge.get_cognito_client", return_value=_mock_cognito()),
+        patch(
+            "src.handlers.admin_account_purge.delete_all_user_qr_codes",
+            side_effect=RuntimeError("S3 failed"),
+        ),
+    ):
+        result = admin_purge_user_account(_admin_event(OWNER_SUB, profile_ids=[]), None)
+
+    assert result["__isError"] is True
+    units = _table("kernelworx-units-ue1-dev")
+    assert "Item" in units.get_item(Key=unit_models.grant_key(UNIT_ID, OWNER_SUB))
+    assert int(units.get_item(Key=unit_models.unit_metadata_key(UNIT_ID))["Item"]["adminCount"]) == 2
+
+
+def test_standalone_delete_user_orders_claims_and_releases_campaign(
+    unit_tables: Any, order_fulfillments_table: Any
+) -> None:
+    """Standalone delete_user_orders claims unjoined campaigns before deleting orders and releases afterward."""
+    from src.handlers.deletion_cascade import delete_user_orders
+
+    _seed_profile()
+    _seed_campaign()
+    orders = _table("kernelworx-orders-v2-ue1-dev")
+    orders.put_item(
+        Item={"campaignId": CAMPAIGN_ID, "orderId": "ORDER#standalone-1", "profileId": PROFILE_ID, "orderTotal": 100}
+    )
+
+    assert delete_user_orders([{"profileId": PROFILE_ID}], MagicMock()) == 1
+    assert "Item" not in orders.get_item(Key={"campaignId": CAMPAIGN_ID, "orderId": "ORDER#standalone-1"})
+    stored = _table("kernelworx-campaigns-v2-ue1-dev").get_item(
+        Key={"profileId": PROFILE_ID, "campaignId": CAMPAIGN_ID}
+    )["Item"]
+    assert "deletionPending" not in stored
