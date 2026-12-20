@@ -208,16 +208,10 @@ export function request(ctx) {
         util.error('Order must have at least one line item', 'INVALID_INPUT');
     }
 
-    if (!catalog) {
-        util.error('Catalog could not be loaded for this campaign', 'INVALID_INPUT');
-    }
-
     const origin = orderOrigin(ctx.stash.membershipGuard);
     if (mode === MODE_CONSUME_SCOUT_CUSTODY) {
         authorizeCustodySale(ctx.stash, origin, actorAccountId);
     }
-
-    const { enrichedLineItems, totalAmountCents } = enrichLineItems(input.lineItems, catalog);
 
     const fingerprint = requestFingerprint({
         mode: mode,
@@ -229,7 +223,7 @@ export function request(ctx) {
         orderDate: input.orderDate,
         paymentMethod: input.paymentMethod,
         notes: input.notes,
-        lineItems: enrichedLineItems
+        lineItems: input.lineItems
     });
 
     if (idempotencyKey !== null) {
@@ -238,6 +232,12 @@ export function request(ctx) {
             return runtime.earlyReturn(replayed);
         }
     }
+
+    if (!catalog) {
+        util.error('Catalog could not be loaded for this campaign', 'INVALID_INPUT');
+    }
+
+    const { enrichedLineItems, totalAmountCents } = enrichLineItems(input.lineItems, catalog);
 
     const totalAmount = totalAmountCents / 100;
 
