@@ -42,6 +42,7 @@ import {
   unfulfilledQuantity,
 } from '../lib/inventory';
 import type { ParticipantFulfillmentRow, UnitOrderRow } from '../lib/inventory';
+import { dateToISO, formatDisplayDate } from '../lib/date-utils';
 import { UNIT_PAGE_SIZE, createWriteIntent } from '../lib/units';
 import { ConfirmDialog } from './ConfirmDialog';
 import { ErrorAlert } from './ErrorAlert';
@@ -421,8 +422,15 @@ function orderVersionLabel(order: UnitOrderRow): string {
 }
 
 function formatOrderDate(orderDate: string): string {
-  const parsed = new Date(orderDate);
-  return Number.isNaN(parsed.getTime()) ? orderDate : parsed.toLocaleDateString();
+  return formatDisplayDate(orderDate) || orderDate;
+}
+
+function localToday(): string {
+  const now = new Date();
+  const year = now.getFullYear();
+  const month = String(now.getMonth() + 1).padStart(2, '0');
+  const day = String(now.getDate()).padStart(2, '0');
+  return `${year}-${month}-${day}`;
 }
 
 function useFulfillmentWrites(refreshOrders: () => Promise<void>) {
@@ -522,7 +530,7 @@ const SaleDialog: React.FC<{
 }> = ({ campaign, products, names, writes, onClose }) => {
   const [state, setState] = useState<SaleFormState>({
     customerName: '',
-    orderDate: new Date().toISOString().slice(0, 10),
+    orderDate: localToday(),
     paymentMethod: '',
     productId: '',
     quantity: '',
@@ -553,7 +561,7 @@ const SaleDialog: React.FC<{
     }
     await writes.sale(campaign, {
       customerName: state.customerName.trim(),
-      orderDate: new Date(`${state.orderDate}T00:00:00Z`).toISOString(),
+      orderDate: dateToISO(state.orderDate.trim()),
       paymentMethod: state.paymentMethod.trim(),
       lineItems: state.lineItems,
     });

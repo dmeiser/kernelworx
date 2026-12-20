@@ -1172,4 +1172,47 @@ describe('OrderFulfillmentPanel', () => {
 
     expect(screen.queryByTestId(`order-block-${ORDER}`)).not.toBeInTheDocument();
   });
+
+  it('displays a UTC-midnight orderDate as the selected calendar date in a UTC-8 timezone', async () => {
+    const previousTz = process.env.TZ;
+    process.env.TZ = 'America/Los_Angeles';
+    try {
+      const user = userEvent.setup();
+      renderPanel([CATALOG_QUERY, ROSTER_QUERY, ordersQuery([orderFixture({ orderDate: '2026-02-06T00:00:00.000Z' })])]);
+
+      await openOrders(user);
+      const heading = await screen.findByTestId(`order-customer-${ORDER}`);
+      expect(heading).toHaveTextContent('Nina Ngo · 2/6/2026');
+      expect(heading).not.toHaveTextContent('2/5/2026');
+    } finally {
+      if (previousTz === undefined) {
+        delete process.env.TZ;
+      } else {
+        process.env.TZ = previousTz;
+      }
+    }
+  });
+
+  it('defaults the new sale order date to the browser-local calendar date in a UTC-8 evening', async () => {
+    const previousTz = process.env.TZ;
+    process.env.TZ = 'America/Los_Angeles';
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(new Date('2026-02-07T02:30:00.000Z'));
+    try {
+      const user = userEvent.setup();
+      renderPanel([CATALOG_QUERY, ROSTER_QUERY, ordersQuery([])]);
+
+      await chooseCampaign(user);
+      await user.click(screen.getByTestId('record-custody-sale'));
+      const dateInput = (await screen.findByTestId('sale-date')).querySelector('input') as HTMLInputElement;
+      expect(dateInput.value).toBe('2026-02-06');
+    } finally {
+      vi.useRealTimers();
+      if (previousTz === undefined) {
+        delete process.env.TZ;
+      } else {
+        process.env.TZ = previousTz;
+      }
+    }
+  });
 });
