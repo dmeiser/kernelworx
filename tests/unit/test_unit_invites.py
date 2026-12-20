@@ -160,6 +160,67 @@ def test_only_current_admins_may_create_invites(units_table: Any) -> None:
     assert _marker_rows(units_table) == []
 
 
+def test_concurrent_grant_revocation_aborts_invite_creation(units_table: Any, monkeypatch: Any) -> None:
+    from src.handlers import unit_operations
+    from src.utils import mutations
+
+    _seed_unit(units_table, PACK_ID, admins=[AVERY, BLAKE])
+    real_client = unit_operations.get_dynamodb_client()
+    grant_revoked = False
+
+    class RacingRevoke:
+        def get_item(self, **kwargs: Any) -> Dict[str, Any]:
+            return real_client.get_item(**kwargs)
+
+        def update_item(self, **kwargs: Any) -> Dict[str, Any]:
+            return real_client.update_item(**kwargs)
+
+        def transact_write_items(self, **kwargs: Any) -> Dict[str, Any]:
+            nonlocal grant_revoked
+            if not grant_revoked:
+                grant_revoked = True
+                real_client.delete_item(
+                    TableName=units_table.name,
+                    Key={"pk": {"S": f"UNIT#{PACK_ID}"}, "sk": {"S": f"GRANT#{BLAKE}"}},
+                )
+            return real_client.transact_write_items(**kwargs)
+
+    writer = RacingRevoke()
+    monkeypatch.setattr(unit_operations, "get_dynamodb_client", lambda: writer)
+    monkeypatch.setattr(mutations, "_get_client", lambda: writer)
+    assert_is_error(_invite_call(CREATE_INVITE_FIELD, BLAKE, key="raced-create"), ErrorCode.NOT_FOUND)
+    assert grant_revoked is True
+    assert _invite_pks(units_table) == []
+    assert _marker_rows(units_table) == []
+
+
+def test_a_busy_invite_creation_transaction_stays_retryable(units_table: Any, monkeypatch: Any) -> None:
+    from botocore.exceptions import ClientError
+
+    from src.handlers import unit_operations
+    from src.utils import mutations
+
+    _seed_unit(units_table, PACK_ID, admins=[AVERY])
+    real_client = unit_operations.get_dynamodb_client()
+
+    class BusyWriter:
+        def get_item(self, **kwargs: Any) -> Dict[str, Any]:
+            return real_client.get_item(**kwargs)
+
+        def transact_write_items(self, **kwargs: Any) -> Dict[str, Any]:
+            raise ClientError(
+                {"Error": {"Code": "TransactionInProgressException", "Message": "busy"}},
+                "TransactWriteItems",
+            )
+
+    writer = BusyWriter()
+    monkeypatch.setattr(unit_operations, "get_dynamodb_client", lambda: writer)
+    monkeypatch.setattr(mutations, "_get_client", lambda: writer)
+    assert_is_error(_invite_call(CREATE_INVITE_FIELD, AVERY, key="busy-create"), ErrorCode.RESOURCE_BUSY)
+    assert _invite_pks(units_table) == []
+    assert _marker_rows(units_table) == []
+
+
 def test_twentieth_invite_is_accepted_and_the_twenty_first_conflicts(units_table: Any) -> None:
     _seed_unit(units_table, PACK_ID, admins=[AVERY])
     for index in range(MAX_ACTIVE_UNIT_INVITES):
