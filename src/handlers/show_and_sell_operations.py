@@ -341,7 +341,7 @@ def _create_show_and_sell(event: Dict[str, Any], caller_id: str) -> Dict[str, An
     runner.stage_marker(plan, keys, fingerprint=fingerprint, result_id=event_id)
     plan.add(*show_and_sell_models.put_show_and_sell_action(item))
     build_result = _once(lambda: _event_detail(item))
-    runner.execute(
+    outcome = runner.execute(
         keys,
         plan,
         operation=CREATE_SHOW_AND_SELL_FIELD,
@@ -350,6 +350,8 @@ def _create_show_and_sell(event: Dict[str, Any], caller_id: str) -> Dict[str, An
         load_result=_load_event_answer,
         result_payload=build_result,
     )
+    if outcome.replayed:
+        return dict(outcome.result)
     created = build_result()
     log.info(
         "Show & Sell created",
@@ -464,7 +466,7 @@ def _update_show_and_sell(event: Dict[str, Any], caller_id: str) -> Dict[str, An
         )
     )
     build_result = _once(lambda: _load_event_answer(event_id))
-    runner.execute(
+    outcome = runner.execute(
         keys,
         plan,
         operation=UPDATE_SHOW_AND_SELL_FIELD,
@@ -473,6 +475,8 @@ def _update_show_and_sell(event: Dict[str, Any], caller_id: str) -> Dict[str, An
         load_result=_load_event_answer,
         result_payload=build_result,
     )
+    if outcome.replayed:
+        return dict(outcome.result)
     updated = build_result()
     log.info(
         "Show & Sell updated",
@@ -649,7 +653,7 @@ def _cancel_show_and_sell(event: Dict[str, Any], caller_id: str) -> Dict[str, An
         idempotency_key=key,
     )
     build_result = _once(lambda: _cancellation_answer(event_id))
-    runner.execute(
+    outcome = runner.execute(
         keys,
         plan,
         operation=CANCEL_SHOW_AND_SELL_FIELD,
@@ -658,6 +662,8 @@ def _cancel_show_and_sell(event: Dict[str, Any], caller_id: str) -> Dict[str, An
         load_result=_cancellation_answer,
         result_payload=build_result,
     )
+    if outcome.replayed:
+        return dict(outcome.result)
     cancelled = build_result()
     log.info(
         "Show & Sell cancelled",
@@ -1013,7 +1019,7 @@ def _assign_show_and_sell_inventory(event: Dict[str, Any], caller_id: str) -> Di
         )
 
     build_result = _once(lambda: _load_assignment_answer(event_id))
-    runner.execute(
+    outcome = runner.execute(
         keys,
         plan,
         operation=ASSIGN_SHOW_AND_SELL_INVENTORY_FIELD,
@@ -1022,6 +1028,8 @@ def _assign_show_and_sell_inventory(event: Dict[str, Any], caller_id: str) -> Di
         load_result=_load_assignment_answer,
         result_payload=build_result,
     )
+    if outcome.replayed:
+        return dict(outcome.result)
     answer = build_result()
     log.info(
         "Show & Sell inventory assigned",
@@ -1384,7 +1392,7 @@ def _upsert_show_and_sell_slot(event: Dict[str, Any], caller_id: str) -> Dict[st
     )
 
     build_result = _once(lambda: _load_slot_answer(event_id, slot_id))
-    runner.execute(
+    outcome = runner.execute(
         keys,
         plan,
         operation=UPSERT_SLOT_FIELD,
@@ -1393,6 +1401,8 @@ def _upsert_show_and_sell_slot(event: Dict[str, Any], caller_id: str) -> Dict[st
         load_result=lambda stored: _load_slot_answer(event_id, stored),
         result_payload=build_result,
     )
+    if outcome.replayed:
+        return dict(outcome.result)
     answer = build_result()
     log.info(
         "Show & Sell slot upserted",
@@ -1468,7 +1478,7 @@ def _delete_show_and_sell_slot(event: Dict[str, Any], caller_id: str) -> bool:
             updated_at=now_iso,
         )
     )
-    runner.execute(
+    outcome = runner.execute(
         keys,
         plan,
         operation=DELETE_SLOT_FIELD,
@@ -1477,6 +1487,8 @@ def _delete_show_and_sell_slot(event: Dict[str, Any], caller_id: str) -> bool:
         load_result=lambda stored: True,
         result_payload=lambda: True,
     )
+    if outcome.replayed:
+        return bool(outcome.result)
     log.info("Show & Sell slot deleted", show_and_sell_id=event_id, slot_id=slot_id, caller_id=caller_id)
     return True
 
@@ -1763,7 +1775,7 @@ def _signup_scout_for_show_and_sell_slot(event: Dict[str, Any], caller_id: str) 
     )
 
     build_result = _once(lambda: _load_signup_answer(event_id, slot_id, profile_id))
-    runner.execute(
+    outcome = runner.execute(
         keys,
         plan,
         operation=SIGNUP_SCOUT_FIELD,
@@ -1772,6 +1784,8 @@ def _signup_scout_for_show_and_sell_slot(event: Dict[str, Any], caller_id: str) 
         load_result=lambda stored: _load_signup_answer(event_id, slot_id, profile_id),
         result_payload=build_result,
     )
+    if outcome.replayed:
+        return dict(outcome.result)
     answer = build_result()
     log.info(
         "Show & Sell signup created",
@@ -1882,7 +1896,7 @@ def _cancel_show_and_sell_signup(event: Dict[str, Any], caller_id: str) -> Dict[
     )
 
     build_result = _once(lambda: _load_signup_answer(event_id, slot_id, profile_id))
-    runner.execute(
+    outcome = runner.execute(
         keys,
         plan,
         operation=CANCEL_SIGNUP_FIELD,
@@ -1891,6 +1905,8 @@ def _cancel_show_and_sell_signup(event: Dict[str, Any], caller_id: str) -> Dict[
         load_result=lambda stored: _load_signup_answer(event_id, slot_id, profile_id),
         result_payload=build_result,
     )
+    if outcome.replayed:
+        return dict(outcome.result)
     answer = build_result()
     log.info(
         "Show & Sell signup cancelled",
@@ -2079,7 +2095,7 @@ def _confirm_show_and_sell_work(event: Dict[str, Any], caller_id: str) -> Dict[s
     answer_event_row = dict(event_row)
     answer_event_row[show_and_sell_models.VERSION_ATTRIBUTE] = expected_event_version + 1
     build_result = _once(lambda: _work_answer(event_id, rows, answer_event_row))
-    runner.execute(
+    outcome = runner.execute(
         keys,
         plan,
         operation=CONFIRM_WORK_FIELD,
@@ -2088,6 +2104,8 @@ def _confirm_show_and_sell_work(event: Dict[str, Any], caller_id: str) -> Dict[s
         load_result=lambda stored: _work_answer(event_id, rows, answer_event_row),
         result_payload=build_result,
     )
+    if outcome.replayed:
+        return dict(outcome.result)
     answer = build_result()
     log.info(
         "Show & Sell work confirmed",
@@ -2422,7 +2440,7 @@ def _update_rounding_draft(event: Dict[str, Any], caller_id: str) -> Dict[str, A
         )
     )
     build_result = _once(lambda: _rounding_draft_answer(event_id))
-    runner.execute(
+    outcome = runner.execute(
         keys,
         plan,
         operation=UPDATE_ROUNDING_DRAFT_FIELD,
@@ -2431,6 +2449,8 @@ def _update_rounding_draft(event: Dict[str, Any], caller_id: str) -> Dict[str, A
         load_result=_rounding_draft_answer,
         result_payload=build_result,
     )
+    if outcome.replayed:
+        return dict(outcome.result)
     updated = build_result()
     log.info(
         "Show & Sell rounding draft updated",
@@ -3817,7 +3837,7 @@ def _finalize_show_and_sell(event: Dict[str, Any], caller_id: str) -> Dict[str, 
     }
     build_result = _once(lambda: _finalization_answer(event_id, finalization_id, committed=committed))
 
-    committed_result = runner.execute(
+    outcome = runner.execute(
         keys,
         plan,
         operation=FINALIZE_SHOW_AND_SELL_FIELD,
@@ -3826,8 +3846,8 @@ def _finalize_show_and_sell(event: Dict[str, Any], caller_id: str) -> Dict[str, 
         load_result=_load_finalization_answer,
         result_payload=build_result,
     )
-    if not isinstance(committed_result, str):
-        return _enrich_replayed_answer(dict(committed_result))
+    if outcome.replayed:
+        return _enrich_replayed_answer(dict(outcome.result))
     answer = build_result()
     log.info(
         "Show & Sell finalized",
@@ -3985,7 +4005,7 @@ def _reopen_show_and_sell(event: Dict[str, Any], caller_id: str) -> Dict[str, An
             updated_at=now_iso,
         )
     )
-    committed_result = runner.execute(
+    outcome = runner.execute(
         keys,
         plan,
         operation=REOPEN_SHOW_AND_SELL_FIELD,
@@ -3994,8 +4014,8 @@ def _reopen_show_and_sell(event: Dict[str, Any], caller_id: str) -> Dict[str, An
         load_result=_load_reopen_answer,
         result_payload=build_result,
     )
-    if not isinstance(committed_result, str):
-        return _enrich_replayed_answer(dict(committed_result))
+    if outcome.replayed:
+        return _enrich_replayed_answer(dict(outcome.result))
     answer = build_result()
     get_logger(__name__).info(
         "Show & Sell reopened",
@@ -4954,7 +4974,7 @@ def _create_show_and_sell_sale(event: Dict[str, Any], caller_id: str) -> Dict[st
     )
 
     build_result = _once(lambda: _load_sale_answer(f"{event_id}:{sale_id}"))
-    runner.execute(
+    outcome = runner.execute(
         keys,
         plan,
         operation=CREATE_SALE_FIELD,
@@ -4963,6 +4983,8 @@ def _create_show_and_sell_sale(event: Dict[str, Any], caller_id: str) -> Dict[st
         load_result=_load_sale_answer,
         result_payload=build_result,
     )
+    if outcome.replayed:
+        return dict(outcome.result)
     answer = build_result()
     get_logger(__name__).info(
         "Show & Sell sale created",
@@ -5085,7 +5107,7 @@ def _correct_show_and_sell_sale(event: Dict[str, Any], caller_id: str) -> Dict[s
     )
 
     build_result = _once(lambda: _load_sale_answer(f"{event_id}:{sale_id}"))
-    runner.execute(
+    outcome = runner.execute(
         keys,
         plan,
         operation=CORRECT_SALE_FIELD,
@@ -5094,6 +5116,8 @@ def _correct_show_and_sell_sale(event: Dict[str, Any], caller_id: str) -> Dict[s
         load_result=_load_sale_answer,
         result_payload=build_result,
     )
+    if outcome.replayed:
+        return dict(outcome.result)
     answer = build_result()
     get_logger(__name__).info(
         "Show & Sell sale corrected",
@@ -5192,7 +5216,7 @@ def _void_show_and_sell_sale(event: Dict[str, Any], caller_id: str) -> Dict[str,
     )
 
     build_result = _once(lambda: _load_sale_answer(f"{event_id}:{sale_id}"))
-    runner.execute(
+    outcome = runner.execute(
         keys,
         plan,
         operation=VOID_SALE_FIELD,
@@ -5201,6 +5225,8 @@ def _void_show_and_sell_sale(event: Dict[str, Any], caller_id: str) -> Dict[str,
         load_result=_load_sale_answer,
         result_payload=build_result,
     )
+    if outcome.replayed:
+        return dict(outcome.result)
     answer = build_result()
     get_logger(__name__).info(
         "Show & Sell sale voided",
@@ -5420,7 +5446,7 @@ def _set_we_owe_reservation(event: Dict[str, Any], caller_id: str) -> Dict[str, 
     _stage_reservation_writes(plan, row, target, sections, caller_id, key, now_iso)
 
     build_result = _once(lambda: _reservation_answer(f"{event_id}:{we_owe_id}"))
-    runner.execute(
+    outcome = runner.execute(
         keys,
         plan,
         operation=SET_WE_OWE_RESERVATION_FIELD,
@@ -5429,6 +5455,8 @@ def _set_we_owe_reservation(event: Dict[str, Any], caller_id: str) -> Dict[str, 
         load_result=_reservation_answer,
         result_payload=build_result,
     )
+    if outcome.replayed:
+        return dict(outcome.result)
     answer = build_result()
     get_logger(__name__).info(
         "We Owe reservation set",
@@ -5553,7 +5581,7 @@ def _fulfill_we_owe(event: Dict[str, Any], caller_id: str) -> Dict[str, Any]:
     _stage_fulfillment_writes(plan, row, plan_target, sections, caller_id, key, now_iso)
 
     build_result = _once(lambda: _fulfill_answer(result_id))
-    runner.execute(
+    outcome = runner.execute(
         keys,
         plan,
         operation=FULFILL_WE_OWE_FIELD,
@@ -5562,6 +5590,8 @@ def _fulfill_we_owe(event: Dict[str, Any], caller_id: str) -> Dict[str, Any]:
         load_result=_fulfill_answer,
         result_payload=build_result,
     )
+    if outcome.replayed:
+        return dict(outcome.result)
     answer = build_result()
     get_logger(__name__).info(
         "We Owe obligation fulfilled",

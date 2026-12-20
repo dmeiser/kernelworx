@@ -1061,3 +1061,16 @@ def test_the_read_sees_the_allocation_a_mutation_just_committed(world: Dict[str,
     assert [(item["showAndSellId"], item["allocatedQty"], item["version"]) for item in page["items"]] == [
         (MORNING, 3, 1)
     ]
+
+
+def test_replayed_assign_execute_returns_committed_result(world: Dict[str, Any], monkeypatch: Any) -> None:
+    from src.utils.mutations import IdempotentMutationRunner, MutationOutcome
+
+    _two_events(world)
+    sentinel = {"allocations": [], "warnings": []}
+    monkeypatch.setattr(
+        IdempotentMutationRunner,
+        "execute",
+        lambda *args, **kwargs: MutationOutcome(replayed=True, result=sentinel),
+    )
+    assert _ok(_assign(items=[_target(3)], key="assign-replay")) == sentinel

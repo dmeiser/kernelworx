@@ -21,6 +21,7 @@ from src.utils.mutations import (
     MARKER_TTL_SECONDS,
     MAX_TRANSACTION_ACTIONS,
     IdempotentMutationRunner,
+    MutationOutcome,
     WritePlan,
     build_marker_item,
     classify_transaction_error,
@@ -343,7 +344,7 @@ class TestExecute:
             fingerprint = normalized_fingerprint(_payload())
             plan = _staged_plan(client, keys, fingerprint, extra=[_unit_put("u-1")])
             first = runner.execute(keys, plan, operation="createUnit", fingerprint=fingerprint, result_id="UNIT#u-1")
-            assert first == "UNIT#u-1"
+            assert first == MutationOutcome(replayed=False, result_id="UNIT#u-1")
             assert client.scan(TableName=UNITS_TABLE)["Count"] == 2
 
             replay_calls: list[str] = []
@@ -361,7 +362,7 @@ class TestExecute:
                 result_id="UNIT#u-1",
                 load_result=load,
             )
-            assert second == "replayed:UNIT#u-1"
+            assert second == MutationOutcome(replayed=True, result="replayed:UNIT#u-1")
             assert replay_calls == ["UNIT#u-1"]
             assert client.scan(TableName=UNITS_TABLE)["Count"] == 2
 
@@ -409,7 +410,7 @@ class TestExecute:
                 result_id="UNIT#u-1",
                 load_result=loader,
             )
-            assert replayed == {"unitId": "UNIT#u-1", "version": 1}
+            assert replayed == MutationOutcome(replayed=True, result={"unitId": "UNIT#u-1", "version": 1})
             assert client.scan(TableName=UNITS_TABLE)["Count"] == 2
 
     def test_a_result_that_cannot_be_serialized_completes_and_replays_from_the_loader(self) -> None:
@@ -419,7 +420,7 @@ class TestExecute:
             keys = _keys()
             fingerprint = normalized_fingerprint(_payload())
             plan = _staged_plan(client, keys, fingerprint, extra=[_unit_put("u-1")])
-            result_id = runner.execute(
+            outcome = runner.execute(
                 keys,
                 plan,
                 operation="createUnit",
@@ -427,7 +428,7 @@ class TestExecute:
                 result_id="UNIT#u-1",
                 result_payload=lambda: {"cannot": {1, 2}},
             )
-            assert result_id == "UNIT#u-1"
+            assert outcome == MutationOutcome(replayed=False, result_id="UNIT#u-1")
             stored = _get(client, keys)
             assert stored is not None
             assert stored["status"] == {"S": MARKER_STATUS_COMPLETED}
@@ -442,7 +443,7 @@ class TestExecute:
                 result_id="UNIT#u-1",
                 load_result=lambda stored_id: f"replayed:{stored_id}",
             )
-            assert replayed == "replayed:UNIT#u-1"
+            assert replayed == MutationOutcome(replayed=True, result="replayed:UNIT#u-1")
 
     def test_same_key_different_fingerprint_is_invalid_input_and_writes_nothing(self) -> None:
         with mock_aws():
@@ -581,7 +582,52 @@ class TestExecute:
                 result_id="UNIT#u-1",
                 load_result=lambda r: f"replayed:{r}",
             )
-            assert retry == "replayed:UNIT#u-1"
+            assert retry == MutationOutcome(replayed=True, result="replayed:UNIT#u-1")
+            assert client.scan(TableName=UNITS_TABLE)["Count"] == 2
+
+    def test_concurrent_race_replays_committed_result_when_winner_becomes_visible(self) -> None:
+
+        class RaceThenVisibleClient:
+            def __init__(self, inner: Any) -> None:
+                self._inner = inner
+                self._reads = 0
+
+            def get_item(self, **kwargs: Any) -> dict[str, Any]:
+                self._reads += 1
+                if self._reads == 1:
+                    return {}
+                return cast("dict[str, Any]", self._inner.get_item(**kwargs))
+
+            def transact_write_items(self, **kwargs: Any) -> dict[str, Any]:
+                return cast("dict[str, Any]", self._inner.transact_write_items(**kwargs))
+
+            def __getattr__(self, name: str) -> Any:
+                return getattr(self._inner, name)
+
+        with mock_aws():
+            client = _client()
+            winner = IdempotentMutationRunner(client)
+            keys = _keys()
+            fingerprint = normalized_fingerprint(_payload())
+            winner.execute(
+                keys,
+                _staged_plan(client, keys, fingerprint, extra=[_unit_put("u-winner")]),
+                operation="createUnit",
+                fingerprint=fingerprint,
+                result_id="UNIT#u-winner",
+                result_payload=lambda: {"unitId": "UNIT#u-winner"},
+            )
+
+            loser = IdempotentMutationRunner(RaceThenVisibleClient(client))
+            outcome = loser.execute(
+                keys,
+                _staged_plan(client, keys, fingerprint, extra=[_unit_put("u-loser")]),
+                operation="createUnit",
+                fingerprint=fingerprint,
+                result_id="UNIT#u-loser",
+                load_result=lambda r: {"unitId": r},
+            )
+            assert outcome == MutationOutcome(replayed=True, result={"unitId": "UNIT#u-winner"})
             assert client.scan(TableName=UNITS_TABLE)["Count"] == 2
 
     def test_in_flight_marker_with_a_result_reference_still_replays(self) -> None:

@@ -621,3 +621,22 @@ def test_a_replayed_update_with_nothing_to_load_reports_an_internal_fault(units_
 
     monkeypatch.setattr(unit_models, "read_unit", lambda unit_id: None)
     assert_is_error(_update(units_table, AVERY, PACK_ID, 1, city="Boulder", key="u-noload"), ErrorCode.INTERNAL_ERROR)
+
+
+def test_replayed_execute_returns_committed_result(units_table: Any, monkeypatch: Any) -> None:
+    from src.utils.mutations import IdempotentMutationRunner, MutationOutcome
+
+    _seed_unit(units_table, PACK_ID, admins=[AVERY])
+    sentinel = {"unitId": "UNIT#committed", "version": 99}
+    monkeypatch.setattr(
+        IdempotentMutationRunner,
+        "execute",
+        lambda *args, **kwargs: MutationOutcome(replayed=True, result=sentinel),
+    )
+    assert _create(units_table, AVERY, duplicateConfirmed=True) == sentinel
+    assert _update(units_table, AVERY, PACK_ID, 1, city="Boulder", key="u-replay") == sentinel
+    _seed_unit(units_table, "UNIT#two-admins", admins=[AVERY, "22222222-2222-4222-8222-222222222222"])
+    assert (
+        _revoke(units_table, AVERY, "UNIT#two-admins", "22222222-2222-4222-8222-222222222222", expected_version=1, key="r-replay")
+        == sentinel
+    )

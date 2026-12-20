@@ -1202,3 +1202,37 @@ def test_non_slot_conflict_during_invite_creation_is_not_swallowed(
     monkeypatch.setattr(unit_operations.IdempotentMutationRunner, "execute", non_slot_conflict)
     error = assert_is_error(_invite_call(CREATE_INVITE_FIELD, AVERY, key="non-slot-conflict"), ErrorCode.CONFLICT)
     assert error["message"] == "marker conflict"
+
+def test_replayed_invite_execute_returns_committed_result(units_table: Any, monkeypatch: Any) -> None:
+    from src.utils.mutations import IdempotentMutationRunner, MutationOutcome
+
+    _seed_unit(units_table, PACK_ID, admins=[AVERY])
+    _seed_invite(units_table, "ABCDEFGHJKLMNPQR", PACK_ID, created_by="Avery")
+    sentinel = {"inviteCode": "COMMITTED", "unitId": PACK_ID}
+    monkeypatch.setattr(
+        IdempotentMutationRunner,
+        "execute",
+        lambda *args, **kwargs: MutationOutcome(replayed=True, result=sentinel),
+    )
+    assert (
+        _call(CREATE_INVITE_FIELD, AVERY, input={"unitId": PACK_ID, "idempotency": {"idempotencyKey": "inv-c-replay"}})
+        == sentinel
+    )
+    assert _redeem(BLAKE, "ABCDEFGHJKLMNPQR", "inv-r-replay") == sentinel
+    monkeypatch.setattr(
+        IdempotentMutationRunner,
+        "execute",
+        lambda *args, **kwargs: MutationOutcome(replayed=True, result=True),
+    )
+    assert (
+        _call(
+            REVOKE_INVITE_FIELD,
+            AVERY,
+            input={
+                "unitId": PACK_ID,
+                "inviteCode": "ABCDEFGHJKLMNPQR",
+                "idempotency": {"idempotencyKey": "inv-v-replay"},
+            },
+        )
+        is True
+    )

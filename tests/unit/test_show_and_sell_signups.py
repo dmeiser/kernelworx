@@ -1330,3 +1330,20 @@ def test_calendar_data_for_a_signup_that_never_happened_is_not_found(world: Dict
     _seed_signup(world["show_and_sells"], status=ssm.SIGNUP_CANCELLED, version=2)
     answer = _ok(_calendar("Avery"))
     assert answer["showAndSellId"] == EVENT, "a released place still describes the hours it held"
+
+
+def test_replayed_signup_execute_returns_committed_result(world: Dict[str, Any], monkeypatch: Any) -> None:
+    from src.utils.mutations import IdempotentMutationRunner, MutationOutcome
+
+    _seed_signup(world["show_and_sells"])
+    _seed_membership(world["unit_campaigns"], persona="Emery", status="ACTIVE")
+    sentinel = {"signupVersion": 99}
+    monkeypatch.setattr(
+        IdempotentMutationRunner,
+        "execute",
+        lambda *args, **kwargs: MutationOutcome(replayed=True, result=sentinel),
+    )
+    assert _ok(_signup("Avery", persona="Emery", key="su-c-replay")) == sentinel
+    assert _ok(_cancel("Devon", key="su-x-replay")) == sentinel
+    _seed_event(world["show_and_sells"], start_at=_shift(-10), end_at=_shift(-6), status=ssm.STATUS_ENDED)
+    assert _ok(_confirm("Avery", key="su-w-replay")) == sentinel
