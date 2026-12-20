@@ -178,7 +178,7 @@ describe('catalog request VTL templates — emitted DynamoDB request', () => {
           }
         });
 
-        test('response maps only conditional-check failures to CONFLICT and preserves other DynamoDB errors', () => {
+        test('response maps conditional-check failures to CONFLICT and masks other DynamoDB errors as INTERNAL_ERROR', () => {
           let conditionalError: any;
           try {
             updateCatalog.response({
@@ -212,9 +212,10 @@ describe('catalog request VTL templates — emitted DynamoDB request', () => {
           };
           getCatalogForUpdate.response(ctx);
           const request = updateCatalog.request(ctx);
-          expect(request.condition.expression).toContain('attribute_not_exists(products)');
+          expect(request.condition.expression).toContain('(attribute_not_exists(products) OR attribute_type(products, :nullType))');
           expect(request.condition.expression).not.toContain('products = :expectedProducts');
           expect(request.condition.expressionValues[':expectedProducts']).toBeUndefined();
+          expect(request.condition.expressionValues[':nullType']).toBe('NULL');
         });
 
         test('rejects an unknown productId before writing', () => {

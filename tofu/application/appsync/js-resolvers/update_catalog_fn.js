@@ -84,7 +84,8 @@ export function request(ctx) {
         conditions.push('products = :expectedProducts');
         conditionValues[':expectedProducts'] = existingProducts;
     } else {
-        conditions.push('attribute_not_exists(products)');
+        conditions.push('(attribute_not_exists(products) OR attribute_type(products, :nullType))');
+        conditionValues[':nullType'] = 'NULL';
     }
     const storedUpdatedAt = ctx.stash ? ctx.stash.existingCatalogUpdatedAt : null;
     if (typeof storedUpdatedAt === 'string' && storedUpdatedAt.length > 0) {

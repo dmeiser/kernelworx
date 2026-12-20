@@ -26,8 +26,9 @@ export function response(ctx) {
     if (!catalog || catalog.isDeleted === true || catalog.ownerAccountId !== callerAccountId) {
         util.error('Catalog not found or access denied', 'FORBIDDEN');
     }
-    ctx.stash.existingCatalogProducts = catalog.products || [];
-    ctx.stash.existingCatalogProductsExisted = Array.isArray(catalog.products);
+    const hasProductList = Array.isArray(catalog.products);
+    ctx.stash.existingCatalogProducts = hasProductList ? catalog.products : [];
+    ctx.stash.existingCatalogProductsExisted = hasProductList;
     ctx.stash.existingCatalogUpdatedAt = catalog.updatedAt || null;
     return catalog;
 }
