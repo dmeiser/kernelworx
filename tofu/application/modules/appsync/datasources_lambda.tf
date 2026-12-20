@@ -39,6 +39,50 @@ resource "aws_appsync_datasource" "unit_operations" {
   }
 }
 
+resource "aws_appsync_datasource" "unit_campaign_operations" {
+  api_id           = aws_appsync_graphql_api.main.id
+  name             = "UnitCampaignOperationsDS"
+  type             = "AWS_LAMBDA"
+  service_role_arn = var.appsync_service_role_arn
+
+  lambda_config {
+    function_arn = var.lambda_function_arns["unit-campaign-operations"]
+  }
+}
+
+resource "aws_appsync_datasource" "inventory_operations" {
+  api_id           = aws_appsync_graphql_api.main.id
+  name             = "InventoryOperationsDS"
+  type             = "AWS_LAMBDA"
+  service_role_arn = var.appsync_service_role_arn
+
+  lambda_config {
+    function_arn = var.lambda_function_arns["inventory-operations"]
+  }
+}
+
+resource "aws_appsync_datasource" "show_and_sell_operations" {
+  api_id           = aws_appsync_graphql_api.main.id
+  name             = "ShowAndSellOperationsDS"
+  type             = "AWS_LAMBDA"
+  service_role_arn = var.appsync_service_role_arn
+
+  lambda_config {
+    function_arn = var.lambda_function_arns["show-and-sell-operations"]
+  }
+}
+
+resource "aws_appsync_datasource" "participant_data" {
+  api_id           = aws_appsync_graphql_api.main.id
+  name             = "ParticipantDataDS"
+  type             = "AWS_LAMBDA"
+  service_role_arn = var.appsync_service_role_arn
+
+  lambda_config {
+    function_arn = var.lambda_function_arns["participant-data"]
+  }
+}
+
 resource "aws_appsync_datasource" "delete_campaign_orders" {
   api_id           = aws_appsync_graphql_api.main.id
   name             = "DeleteCampaignOrdersDS"

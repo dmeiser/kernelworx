@@ -44,16 +44,17 @@ from typing import Any, Dict, List
 
 import pytest
 
-from src.handlers.unit_operations import (
-    CORRECT_SALE_FIELD,
+from src.handlers.inventory_operations import (
     RECORD_RECEIPT_FIELD,
+)
+from src.handlers.show_and_sell_operations import (
+    CORRECT_SALE_FIELD,
     VOID_SALE_FIELD,
-    handle_unit_operation,
 )
 from src.utils import inventory_models as inv
 from src.utils import show_and_sell_models as ssm
 from src.utils import show_and_sell_sale_models as sm
-from tests.unit.show_sell_fixtures import account_id, assert_is_error, unit_operation_event
+from tests.unit.show_sell_fixtures import account_id, assert_is_error, dispatch_unit_event, unit_operation_event
 from tests.unit.show_sell_stage4_fixtures import (
     ADMIN,
     BUTTER,
@@ -126,7 +127,7 @@ def _ok(payload: Any) -> Dict[str, Any]:
 
 def _turn(mutation: Dict[str, Any]) -> Any:
     """One ``correctShowAndSellSale`` turn, answered raw so refusals can be inspected."""
-    return handle_unit_operation(unit_operation_event(CORRECT_SALE_FIELD, ADMIN, input=mutation), None)
+    return dispatch_unit_event(unit_operation_event(CORRECT_SALE_FIELD, ADMIN, input=mutation), None)
 
 
 def _correct(
@@ -170,7 +171,7 @@ def _refused_correction(
 def _receive_more(world: Dict[str, Any], product_id: str, quantity: int, key: str) -> None:
     """A second ``recordInventoryReceipt`` turn — reservation headroom the base lane does not have."""
     _ok(
-        handle_unit_operation(
+        dispatch_unit_event(
             unit_operation_event(
                 RECORD_RECEIPT_FIELD,
                 ADMIN,
@@ -615,7 +616,7 @@ def test_two_corrections_leave_a_chain_of_whole_previous_revisions(
 def _void(
     world: Dict[str, Any], *, key: str, revision: int, reason: str = "the buyer left", version: int | None = None
 ) -> Any:
-    return handle_unit_operation(
+    return dispatch_unit_event(
         unit_operation_event(
             VOID_SALE_FIELD,
             ADMIN,

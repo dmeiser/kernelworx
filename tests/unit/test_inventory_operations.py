@@ -19,20 +19,23 @@ from typing import Any, Dict, List, Optional
 
 import pytest
 
-from src.handlers.unit_operations import (
+from src.handlers.inventory_operations import (
     ADJUST_COUNCIL_FIELD,
     ADJUST_INVENTORY_FIELD,
     INVENTORY_MOVEMENTS_FIELD,
     INVENTORY_POSITIONS_FIELD,
     ISSUE_STOCK_FIELD,
-    JOIN_UNIT_CAMPAIGN_FIELD,
-    MY_SCOUT_CUSTODY_FIELD,
-    MY_SCOUT_CUSTODY_SCOPES_FIELD,
     RECORD_RECEIPT_FIELD,
-    REMOVE_MEMBERSHIP_FIELD,
     RETURN_STOCK_FIELD,
     SCOUT_CUSTODY_FIELD,
-    handle_unit_operation,
+)
+from src.handlers.participant_data import (
+    MY_SCOUT_CUSTODY_FIELD,
+    MY_SCOUT_CUSTODY_SCOPES_FIELD,
+)
+from src.handlers.unit_campaign_operations import (
+    JOIN_UNIT_CAMPAIGN_FIELD,
+    REMOVE_MEMBERSHIP_FIELD,
 )
 from src.utils import inventory_models as inv
 from src.utils.dynamodb import get_dynamodb_client
@@ -42,6 +45,7 @@ from tests.unit.show_sell_fixtures import (
     PROFILES,
     account_id,
     assert_is_error,
+    dispatch_unit_event,
     seed_show_sell_fixtures,
     unit_operation_event,
 )
@@ -78,7 +82,7 @@ def _call(
     arguments: Optional[Dict[str, Any]] = None,
 ) -> Any:
     """One resolver turn through the deployed entry point."""
-    return handle_unit_operation(unit_operation_event(field, caller, input=mutation, arguments=arguments), None)
+    return dispatch_unit_event(unit_operation_event(field, caller, input=mutation, arguments=arguments), None)
 
 
 def _ok(payload: Any) -> Dict[str, Any]:
@@ -1645,7 +1649,9 @@ def _my_custody_scopes(caller: Optional[str], *, profile_id: str) -> Any:
 def test_inv_q_05_06_custody_scopes_name_only_the_addressed_scout(world: Dict[str, Any], inventory_table: Any) -> None:
     """Custody scope discovery returns every campaign the Scout holds stock in, and no other Scout's."""
     _seed_custody(inventory_table, profile_id=DEVON_PROFILE, product_id=PRODUCT, with_scout_qty=4)
-    _seed_custody(inventory_table, campaign=OTHER_CAMPAIGN, profile_id=DEVON_PROFILE, product_id=PRODUCT, with_scout_qty=2)
+    _seed_custody(
+        inventory_table, campaign=OTHER_CAMPAIGN, profile_id=DEVON_PROFILE, product_id=PRODUCT, with_scout_qty=2
+    )
     _seed_custody(inventory_table, profile_id=_profile("Blake"), with_scout_qty=7)
 
     scopes = _ok(_my_custody_scopes("Devon", profile_id=DEVON_PROFILE))
@@ -1682,7 +1688,12 @@ def test_inv_q_05_07_custody_scopes_survive_remove_and_rejoin_with_no_orders(
         _call(
             RECORD_RECEIPT_FIELD,
             "Avery",
-            mutation={"unitCampaignId": OTHER_CAMPAIGN, "productId": PRODUCT, "quantity": 6, **_idem("scope-receipt-b")},
+            mutation={
+                "unitCampaignId": OTHER_CAMPAIGN,
+                "productId": PRODUCT,
+                "quantity": 6,
+                **_idem("scope-receipt-b"),
+            },
         )
     )
     _ok(
@@ -1735,9 +1746,7 @@ def test_inv_q_05_07_custody_scopes_survive_remove_and_rejoin_with_no_orders(
     )
 
     # The Scout Campaign's latest link now names B alone, and no financial rows exist.
-    campaign_row = next(
-        row for row in campaigns_table.scan()["Items"] if row["campaignId"] == _scout_campaign("Devon")
-    )
+    campaign_row = next(row for row in campaigns_table.scan()["Items"] if row["campaignId"] == _scout_campaign("Devon"))
     assert campaign_row["unitCampaignId"] == OTHER_CAMPAIGN
     assert [scope["unitCampaignId"] for scope in _ok(_my_custody_scopes("Devon", profile_id=DEVON_PROFILE))] == sorted(
         [CAMPAIGN, OTHER_CAMPAIGN]
@@ -1762,7 +1771,7 @@ def test_inv_q_05_08_custody_scopes_require_profile_read_access(
     for identity in (None, {}, {"apiKeyId": "0f8e7c1a", "sourceIp": ["198.51.100.7"], "user": False}):
         event = unit_operation_event(MY_SCOUT_CUSTODY_SCOPES_FIELD, None, arguments={"profileId": DEVON_PROFILE})
         event["identity"] = identity
-        assert_is_error(handle_unit_operation(event, None), "UNAUTHORIZED")
+        assert_is_error(dispatch_unit_event(event, None), "UNAUTHORIZED")
 
     share = next(row for row in world["shares"] if row["profileId"] == _profile("Avery"))
     shares_table.delete_item(Key={"profileId": share["profileId"], "targetAccountId": share["targetAccountId"]})

@@ -10,7 +10,7 @@ the pure split arithmetic, and the deployed resolver path that a Unit Admin actu
 | equal split | every eligible confirmed participant carries weight one, whatever slots they worked |
 | ``$100.00 / 3`` | the round-down leaves exactly one cent, approval is refused while it is unplaced, and the Kernel's own placement lands ``$33.33 / $33.34 / $33.33`` summing to the pool (SS-SM-08 fixture B, SPLIT-10) |
 
-The resolver legs run through ``handle_unit_operation`` against moto, on the Wave 6.4 lane
+The resolver legs run through ``dispatch_unit_event`` against moto, on the Wave 6.4 lane
 (``show_sell_stage5_fixtures``), with the sales written by ``createShowAndSellSale`` so the
 pool is a price the catalog carries rather than a number this file asserts. The lane's
 catalog prices are overridden where the oracle names dollars a ``$25.00`` box cannot make.
@@ -30,15 +30,15 @@ from typing import Any, Dict, List, Tuple
 
 import pytest
 
-from src.handlers.unit_operations import (
+from src.handlers.show_and_sell_operations import (
     FINALIZE_SHOW_AND_SELL_FIELD,
     SHOW_AND_SELL_FINALIZATION_PREVIEW_FIELD,
-    handle_unit_operation,
 )
 from src.utils import show_and_sell_finalization_models as fm
 from src.utils import show_and_sell_models as ssm
 from tests.unit.show_sell_fixtures import (
     PROFILES,
+    dispatch_unit_event,
     seed_show_sell_fixtures,
     unit_campaign_membership_item,
     unit_operation_event,
@@ -176,7 +176,7 @@ def _join(world: Dict[str, Any], lane: FinalizationLane, scout: str) -> None:
 
 
 def _preview(event_id: str) -> Dict[str, Any]:
-    answer = handle_unit_operation(
+    answer = dispatch_unit_event(
         unit_operation_event(SHOW_AND_SELL_FINALIZATION_PREVIEW_FIELD, ADMIN, arguments={"showAndSellId": event_id}),
         None,
     )
@@ -326,7 +326,7 @@ def test_the_hundred_dollar_event_refuses_approval_until_the_cent_is_placed(orac
     assert [int(row["baseAmountCents"]) for row in preview["baseAllocations"]] == [3333, 3333, 3333], preview
     assert [str(issue["code"]) for issue in preview["issues"]] == ["ROUNDING_CENTS_UNASSIGNED"], preview
 
-    blocked = handle_unit_operation(
+    blocked = dispatch_unit_event(
         unit_operation_event(
             FINALIZE_SHOW_AND_SELL_FIELD,
             ADMIN,

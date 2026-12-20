@@ -33,12 +33,11 @@ from typing import Any, Callable, Dict, List, Optional, Tuple
 import botocore.client
 import pytest
 
-from src.handlers.unit_operations import (
+from src.handlers.inventory_operations import (
     ADJUST_COUNCIL_FIELD,
     ADJUST_INVENTORY_FIELD,
     ISSUE_STOCK_FIELD,
     RECORD_RECEIPT_FIELD,
-    handle_unit_operation,
 )
 from src.utils import inventory_models as inv
 from src.utils import order_fulfillment_models as ful
@@ -49,6 +48,7 @@ from tests.unit.show_sell_fixtures import (
     PROFILES,
     account_id,
     assert_is_error,
+    dispatch_unit_event,
     order_line_item,
     seed_show_sell_fixtures,
     sold_order_item,
@@ -164,7 +164,7 @@ def stock(inventory_table: Any, world: Dict[str, Any]) -> Dict[str, Any]:
 
 
 def _call(field: str, mutation: Dict[str, Any], *, caller: Optional[str] = ACTOR) -> Any:
-    return handle_unit_operation(unit_operation_event(field, caller, input=mutation), None)
+    return dispatch_unit_event(unit_operation_event(field, caller, input=mutation), None)
 
 
 def _idem(key: str) -> Dict[str, Any]:

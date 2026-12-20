@@ -29,7 +29,7 @@ from typing import Any, Callable, Dict, List, Optional, Tuple
 
 import pytest
 
-from src.handlers.unit_operations import (
+from src.handlers.inventory_operations import (
     ADJUST_COUNCIL_FIELD,
     ADJUST_INVENTORY_FIELD,
     FULFILL_LINE_FIELD,
@@ -37,7 +37,6 @@ from src.handlers.unit_operations import (
     RECORD_RECEIPT_FIELD,
     RETURN_STOCK_FIELD,
     REVERSE_FULFILLMENT_FIELD,
-    handle_unit_operation,
 )
 from src.utils import inventory_models as inv
 from tests.unit.show_sell_fixtures import (
@@ -45,6 +44,7 @@ from tests.unit.show_sell_fixtures import (
     PACK_3149_FALL,
     PROFILES,
     assert_is_error,
+    dispatch_unit_event,
     order_line_item,
     seed_show_sell_fixtures,
     sold_order_item,
@@ -78,7 +78,7 @@ def _call(
     arguments: Optional[Dict[str, Any]] = None,
 ) -> Any:
     """One resolver turn through the deployed entry point."""
-    return handle_unit_operation(unit_operation_event(field, caller, input=mutation, arguments=arguments), None)
+    return dispatch_unit_event(unit_operation_event(field, caller, input=mutation, arguments=arguments), None)
 
 
 def _idem(key: str) -> Dict[str, Any]:

@@ -1160,7 +1160,7 @@ resource "aws_appsync_resolver" "create_unit_campaign" {
   api_id      = aws_appsync_graphql_api.main.id
   type        = "Mutation"
   field       = "createUnitCampaign"
-  data_source = aws_appsync_datasource.unit_operations.name
+  data_source = aws_appsync_datasource.unit_campaign_operations.name
 
   runtime {
     name            = "APPSYNC_JS"
@@ -1174,7 +1174,7 @@ resource "aws_appsync_resolver" "update_unit_campaign" {
   api_id      = aws_appsync_graphql_api.main.id
   type        = "Mutation"
   field       = "updateUnitCampaign"
-  data_source = aws_appsync_datasource.unit_operations.name
+  data_source = aws_appsync_datasource.unit_campaign_operations.name
 
   runtime {
     name            = "APPSYNC_JS"
@@ -1188,7 +1188,7 @@ resource "aws_appsync_resolver" "join_unit_campaign" {
   api_id      = aws_appsync_graphql_api.main.id
   type        = "Mutation"
   field       = "joinUnitCampaign"
-  data_source = aws_appsync_datasource.unit_operations.name
+  data_source = aws_appsync_datasource.unit_campaign_operations.name
 
   runtime {
     name            = "APPSYNC_JS"
@@ -1202,7 +1202,7 @@ resource "aws_appsync_resolver" "remove_unit_campaign_membership" {
   api_id      = aws_appsync_graphql_api.main.id
   type        = "Mutation"
   field       = "removeUnitCampaignMembership"
-  data_source = aws_appsync_datasource.unit_operations.name
+  data_source = aws_appsync_datasource.unit_campaign_operations.name
 
   runtime {
     name            = "APPSYNC_JS"
@@ -1219,7 +1219,7 @@ resource "aws_appsync_resolver" "record_inventory_receipt" {
   api_id      = aws_appsync_graphql_api.main.id
   type        = "Mutation"
   field       = "recordInventoryReceipt"
-  data_source = aws_appsync_datasource.unit_operations.name
+  data_source = aws_appsync_datasource.inventory_operations.name
 
   runtime {
     name            = "APPSYNC_JS"
@@ -1233,7 +1233,7 @@ resource "aws_appsync_resolver" "adjust_inventory" {
   api_id      = aws_appsync_graphql_api.main.id
   type        = "Mutation"
   field       = "adjustInventory"
-  data_source = aws_appsync_datasource.unit_operations.name
+  data_source = aws_appsync_datasource.inventory_operations.name
 
   runtime {
     name            = "APPSYNC_JS"
@@ -1247,7 +1247,7 @@ resource "aws_appsync_resolver" "adjust_council_on_order" {
   api_id      = aws_appsync_graphql_api.main.id
   type        = "Mutation"
   field       = "adjustCouncilOnOrder"
-  data_source = aws_appsync_datasource.unit_operations.name
+  data_source = aws_appsync_datasource.inventory_operations.name
 
   runtime {
     name            = "APPSYNC_JS"
@@ -1265,7 +1265,7 @@ resource "aws_appsync_resolver" "issue_stock_to_scout" {
   api_id      = aws_appsync_graphql_api.main.id
   type        = "Mutation"
   field       = "issueStockToScout"
-  data_source = aws_appsync_datasource.unit_operations.name
+  data_source = aws_appsync_datasource.inventory_operations.name
 
   runtime {
     name            = "APPSYNC_JS"
@@ -1279,7 +1279,7 @@ resource "aws_appsync_resolver" "return_stock_from_scout" {
   api_id      = aws_appsync_graphql_api.main.id
   type        = "Mutation"
   field       = "returnStockFromScout"
-  data_source = aws_appsync_datasource.unit_operations.name
+  data_source = aws_appsync_datasource.inventory_operations.name
 
   runtime {
     name            = "APPSYNC_JS"
@@ -1300,7 +1300,7 @@ resource "aws_appsync_resolver" "fulfill_individual_order_line" {
   api_id      = aws_appsync_graphql_api.main.id
   type        = "Mutation"
   field       = "fulfillIndividualOrderLine"
-  data_source = aws_appsync_datasource.unit_operations.name
+  data_source = aws_appsync_datasource.inventory_operations.name
 
   runtime {
     name            = "APPSYNC_JS"
@@ -1314,7 +1314,7 @@ resource "aws_appsync_resolver" "reverse_individual_order_fulfillment" {
   api_id      = aws_appsync_graphql_api.main.id
   type        = "Mutation"
   field       = "reverseIndividualOrderFulfillment"
-  data_source = aws_appsync_datasource.unit_operations.name
+  data_source = aws_appsync_datasource.inventory_operations.name
 
   runtime {
     name            = "APPSYNC_JS"
@@ -1336,7 +1336,7 @@ resource "aws_appsync_resolver" "create_show_and_sell" {
   api_id      = aws_appsync_graphql_api.main.id
   type        = "Mutation"
   field       = "createShowAndSell"
-  data_source = aws_appsync_datasource.unit_operations.name
+  data_source = aws_appsync_datasource.show_and_sell_operations.name
 
   runtime {
     name            = "APPSYNC_JS"
@@ -1350,7 +1350,7 @@ resource "aws_appsync_resolver" "update_show_and_sell" {
   api_id      = aws_appsync_graphql_api.main.id
   type        = "Mutation"
   field       = "updateShowAndSell"
-  data_source = aws_appsync_datasource.unit_operations.name
+  data_source = aws_appsync_datasource.show_and_sell_operations.name
 
   runtime {
     name            = "APPSYNC_JS"
@@ -1364,7 +1364,7 @@ resource "aws_appsync_resolver" "update_show_and_sell_rounding_draft" {
   api_id      = aws_appsync_graphql_api.main.id
   type        = "Mutation"
   field       = "updateShowAndSellRoundingDraft"
-  data_source = aws_appsync_datasource.unit_operations.name
+  data_source = aws_appsync_datasource.show_and_sell_operations.name
 
   runtime {
     name            = "APPSYNC_JS"
@@ -1378,7 +1378,7 @@ resource "aws_appsync_resolver" "finalize_show_and_sell" {
   api_id      = aws_appsync_graphql_api.main.id
   type        = "Mutation"
   field       = "finalizeShowAndSell"
-  data_source = aws_appsync_datasource.unit_operations.name
+  data_source = aws_appsync_datasource.show_and_sell_operations.name
 
   runtime {
     name            = "APPSYNC_JS"
@@ -1392,7 +1392,7 @@ resource "aws_appsync_resolver" "reopen_show_and_sell" {
   api_id      = aws_appsync_graphql_api.main.id
   type        = "Mutation"
   field       = "reopenShowAndSell"
-  data_source = aws_appsync_datasource.unit_operations.name
+  data_source = aws_appsync_datasource.show_and_sell_operations.name
 
   runtime {
     name            = "APPSYNC_JS"
@@ -1406,7 +1406,7 @@ resource "aws_appsync_resolver" "cancel_show_and_sell" {
   api_id      = aws_appsync_graphql_api.main.id
   type        = "Mutation"
   field       = "cancelShowAndSell"
-  data_source = aws_appsync_datasource.unit_operations.name
+  data_source = aws_appsync_datasource.show_and_sell_operations.name
 
   runtime {
     name            = "APPSYNC_JS"
@@ -1420,7 +1420,7 @@ resource "aws_appsync_resolver" "assign_show_and_sell_inventory" {
   api_id      = aws_appsync_graphql_api.main.id
   type        = "Mutation"
   field       = "assignShowAndSellInventory"
-  data_source = aws_appsync_datasource.unit_operations.name
+  data_source = aws_appsync_datasource.show_and_sell_operations.name
 
   runtime {
     name            = "APPSYNC_JS"
@@ -1434,7 +1434,7 @@ resource "aws_appsync_resolver" "upsert_show_and_sell_slot" {
   api_id      = aws_appsync_graphql_api.main.id
   type        = "Mutation"
   field       = "upsertShowAndSellSlot"
-  data_source = aws_appsync_datasource.unit_operations.name
+  data_source = aws_appsync_datasource.show_and_sell_operations.name
 
   runtime {
     name            = "APPSYNC_JS"
@@ -1448,7 +1448,7 @@ resource "aws_appsync_resolver" "delete_show_and_sell_slot" {
   api_id      = aws_appsync_graphql_api.main.id
   type        = "Mutation"
   field       = "deleteShowAndSellSlot"
-  data_source = aws_appsync_datasource.unit_operations.name
+  data_source = aws_appsync_datasource.show_and_sell_operations.name
 
   runtime {
     name            = "APPSYNC_JS"
@@ -1462,7 +1462,7 @@ resource "aws_appsync_resolver" "signup_scout_for_show_and_sell_slot" {
   api_id      = aws_appsync_graphql_api.main.id
   type        = "Mutation"
   field       = "signupScoutForShowAndSellSlot"
-  data_source = aws_appsync_datasource.unit_operations.name
+  data_source = aws_appsync_datasource.show_and_sell_operations.name
 
   runtime {
     name            = "APPSYNC_JS"
@@ -1476,7 +1476,7 @@ resource "aws_appsync_resolver" "cancel_show_and_sell_signup" {
   api_id      = aws_appsync_graphql_api.main.id
   type        = "Mutation"
   field       = "cancelShowAndSellSignup"
-  data_source = aws_appsync_datasource.unit_operations.name
+  data_source = aws_appsync_datasource.show_and_sell_operations.name
 
   runtime {
     name            = "APPSYNC_JS"
@@ -1490,7 +1490,7 @@ resource "aws_appsync_resolver" "confirm_show_and_sell_work" {
   api_id      = aws_appsync_graphql_api.main.id
   type        = "Mutation"
   field       = "confirmShowAndSellWork"
-  data_source = aws_appsync_datasource.unit_operations.name
+  data_source = aws_appsync_datasource.show_and_sell_operations.name
 
   runtime {
     name            = "APPSYNC_JS"
@@ -1508,7 +1508,7 @@ resource "aws_appsync_resolver" "create_show_and_sell_sale" {
   api_id      = aws_appsync_graphql_api.main.id
   type        = "Mutation"
   field       = "createShowAndSellSale"
-  data_source = aws_appsync_datasource.unit_operations.name
+  data_source = aws_appsync_datasource.show_and_sell_operations.name
 
   runtime {
     name            = "APPSYNC_JS"
@@ -1522,7 +1522,7 @@ resource "aws_appsync_resolver" "correct_show_and_sell_sale" {
   api_id      = aws_appsync_graphql_api.main.id
   type        = "Mutation"
   field       = "correctShowAndSellSale"
-  data_source = aws_appsync_datasource.unit_operations.name
+  data_source = aws_appsync_datasource.show_and_sell_operations.name
 
   runtime {
     name            = "APPSYNC_JS"
@@ -1536,7 +1536,7 @@ resource "aws_appsync_resolver" "void_show_and_sell_sale" {
   api_id      = aws_appsync_graphql_api.main.id
   type        = "Mutation"
   field       = "voidShowAndSellSale"
-  data_source = aws_appsync_datasource.unit_operations.name
+  data_source = aws_appsync_datasource.show_and_sell_operations.name
 
   runtime {
     name            = "APPSYNC_JS"
@@ -1553,7 +1553,7 @@ resource "aws_appsync_resolver" "set_we_owe_reservation" {
   api_id      = aws_appsync_graphql_api.main.id
   type        = "Mutation"
   field       = "setWeOweReservation"
-  data_source = aws_appsync_datasource.unit_operations.name
+  data_source = aws_appsync_datasource.show_and_sell_operations.name
 
   runtime {
     name            = "APPSYNC_JS"
@@ -1567,7 +1567,7 @@ resource "aws_appsync_resolver" "fulfill_we_owe" {
   api_id      = aws_appsync_graphql_api.main.id
   type        = "Mutation"
   field       = "fulfillWeOwe"
-  data_source = aws_appsync_datasource.unit_operations.name
+  data_source = aws_appsync_datasource.show_and_sell_operations.name
 
   runtime {
     name            = "APPSYNC_JS"

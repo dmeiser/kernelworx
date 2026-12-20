@@ -1015,6 +1015,31 @@ def unit_operation_event(
     }
 
 
+def dispatch_unit_event(event: Dict[str, Any], context: Any = None) -> Any:
+    """Invoke the domain Lambda handler that owns ``event['info']['fieldName']``.
+
+    AppSync binds each Unit-tenant field to its domain Lambda's data source
+    (WORK-575); this helper mirrors that fan-out for multi-domain fixtures.
+    """
+    from src.handlers.inventory_operations import _INVENTORY_RESOLVERS, handle_inventory_operation
+    from src.handlers.participant_data import _PARTICIPANT_DATA_RESOLVERS, handle_participant_data
+    from src.handlers.show_and_sell_operations import _SHOW_AND_SELL_RESOLVERS, handle_show_and_sell_operation
+    from src.handlers.unit_campaign_operations import _UNIT_CAMPAIGN_RESOLVERS, handle_unit_campaign_operation
+    from src.handlers.unit_operations import _RESOLVERS, handle_unit_operation
+
+    field = str((event.get("info") or {}).get("fieldName", ""))
+    for router, handler in (
+        (_RESOLVERS, handle_unit_operation),
+        (_UNIT_CAMPAIGN_RESOLVERS, handle_unit_campaign_operation),
+        (_INVENTORY_RESOLVERS, handle_inventory_operation),
+        (_SHOW_AND_SELL_RESOLVERS, handle_show_and_sell_operation),
+        (_PARTICIPANT_DATA_RESOLVERS, handle_participant_data),
+    ):
+        if field in router:
+            return handler(event, context)
+    raise AssertionError(f"No domain handler owns GraphQL field {field!r}")
+
+
 def assert_is_error(payload: Any, code: str) -> Dict[str, Any]:
     """Assert the #329 structured error payload carries ``code``; return it."""
     assert isinstance(payload, dict), f"expected error payload, got {payload!r}"

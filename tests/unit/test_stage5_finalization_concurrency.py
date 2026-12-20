@@ -37,7 +37,6 @@ from typing import Any, Dict, List, Optional, Tuple
 
 import pytest
 
-from src.handlers.unit_operations import handle_unit_operation
 from src.utils import inventory_models as inv
 from src.utils import show_and_sell_finalization_models as fm
 from src.utils import show_and_sell_models as ssm
@@ -46,6 +45,7 @@ from src.utils.dynamodb import tables
 from tests.unit.show_sell_fixtures import (
     PROFILES,
     account_id,
+    dispatch_unit_event,
     seed_show_sell_fixtures,
     unit_operation_event,
 )
@@ -116,7 +116,7 @@ def race_world(
 
 def _turn(field: str, mutation: Dict[str, Any], caller: str = "Avery") -> Any:
     """One raw resolver turn: no assertions, because a refused turn is the result here."""
-    return handle_unit_operation(unit_operation_event(field, caller, input=mutation), None)
+    return dispatch_unit_event(unit_operation_event(field, caller, input=mutation), None)
 
 
 def _lane(race_world: Dict[str, Any], label: str) -> FinalizationLane:
@@ -173,7 +173,7 @@ def _preview(event_id: str, caller: str = "Avery") -> Any:
     A preview is what a browser builds an approval screen from, so "what may a reader see while
     a version is approved, and what may it see once the reopen lands" is a race-visible fact.
     """
-    return handle_unit_operation(
+    return dispatch_unit_event(
         unit_operation_event("showAndSellFinalizationPreview", caller, arguments={"showAndSellId": event_id}), None
     )
 
@@ -699,13 +699,13 @@ def _projection(lane: FinalizationLane, event_id: str, finalization_id: str) -> 
     of them. Read together, in one instant, they either agree on one state or they show money no
     approval approved, which is the only thing a reader of this feature can be hurt by.
     """
-    detail = handle_unit_operation(
+    detail = dispatch_unit_event(
         unit_operation_event(
             "showAndSellFinalization", "Avery", arguments={"showAndSellId": event_id, "finalizationId": finalization_id}
         ),
         None,
     )
-    children = handle_unit_operation(
+    children = dispatch_unit_event(
         unit_operation_event(
             "showAndSellFinalizationCredits",
             "Avery",
@@ -713,13 +713,13 @@ def _projection(lane: FinalizationLane, event_id: str, finalization_id: str) -> 
         ),
         None,
     )["items"]
-    raw = handle_unit_operation(
+    raw = dispatch_unit_event(
         unit_operation_event(
             "unitCampaignCreditAllocations", "Avery", arguments={"unitCampaignId": lane.lane_campaign}
         ),
         None,
     )["items"]
-    own = handle_unit_operation(
+    own = dispatch_unit_event(
         unit_operation_event(
             "scoutCampaignCreditAllocations",
             SCOUT_A,
@@ -727,7 +727,7 @@ def _projection(lane: FinalizationLane, event_id: str, finalization_id: str) -> 
         ),
         None,
     )["items"]
-    pending = handle_unit_operation(
+    pending = dispatch_unit_event(
         unit_operation_event(
             "scoutCampaignPendingAllocations",
             SCOUT_A,
@@ -900,7 +900,7 @@ def _read_marker(verb: str, kwargs: Dict[str, Any]) -> str:
 
 def _credits_page(event_id: str, finalization_id: str) -> List[Dict[str, Any]]:
     """``showAndSellFinalizationCredits``' items for one version."""
-    return handle_unit_operation(
+    return dispatch_unit_event(
         unit_operation_event(
             "showAndSellFinalizationCredits",
             "Avery",

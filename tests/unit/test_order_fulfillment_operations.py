@@ -2,7 +2,7 @@
 
 Resolver-level tests for §2.4.3, §2.4.4 and §2.4.5 (``INV-M-06``, ``INV-M-07``,
 ``INV-Q-03``, ``AUTH-U``, ``PAGE-01``). Every case goes through
-``handle_unit_operation`` against moto, so it exercises the real originating-Unit
+``dispatch_unit_event`` against moto, so it exercises the real originating-Unit
 authorization, the real idempotency marker, the real conditional ``TransactWriteItems``
 over three tables, and the real payload the browser would receive — the layer where
 "this line is fulfilled by two and the Kernel holds two fewer" is either true or not.
@@ -25,14 +25,13 @@ from typing import Any, Dict, List, Optional
 import pytest
 from botocore.exceptions import ClientError
 
-from src.handlers.unit_operations import (
+from src.handlers.inventory_operations import (
     FULFILL_LINE_FIELD,
     ORDER_DATE_ATTRIBUTE,
     ORDER_FULFILLMENTS_FIELD,
     RECORD_RECEIPT_FIELD,
     REVERSE_FULFILLMENT_FIELD,
     UNIT_SCOUT_ORDERS_FIELD,
-    handle_unit_operation,
 )
 from src.utils import order_fulfillment_models as ful
 from src.utils.dynamodb import get_dynamodb_client
@@ -44,6 +43,7 @@ from tests.unit.show_sell_fixtures import (
     PROFILES,
     account_id,
     assert_is_error,
+    dispatch_unit_event,
     order_line_item,
     seed_show_sell_fixtures,
     sold_order_item,
@@ -75,7 +75,7 @@ def _call(
     arguments: Optional[Dict[str, Any]] = None,
 ) -> Any:
     """One resolver turn through the deployed entry point."""
-    return handle_unit_operation(unit_operation_event(field, caller, input=mutation, arguments=arguments), None)
+    return dispatch_unit_event(unit_operation_event(field, caller, input=mutation, arguments=arguments), None)
 
 
 def _ok(payload: Any) -> Dict[str, Any]:
@@ -1298,7 +1298,9 @@ def test_the_fulfillment_condition_refuses_a_deleted_order_rather_than_recreatin
         get_dynamodb_client().transact_write_items(TransactItems=[{"Update": update_params}])
 
     assert caught.value.response["Error"]["Code"] in ("TransactionCanceledException", "ConditionalCheckFailedException")
-    assert orders_table.get_item(Key=_order_key()).get("Item") is None, "a failed condition must not recreate the Order row"
+    assert orders_table.get_item(Key=_order_key()).get("Item") is None, (
+        "a failed condition must not recreate the Order row"
+    )
     assert _fulfillment_rows(order_fulfillments_table) == []
     balance = _balance_row(inventory_table)
     assert balance is not None and int(balance["kernelPhysicalQty"]) == 10, "the receipt stands; nothing else moved"

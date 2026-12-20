@@ -32,12 +32,13 @@ from typing import Any, Dict, List, Optional
 
 import pytest
 
-from src.handlers.unit_operations import (
-    SCOUT_CAMPAIGN_CREDIT_ALLOCATIONS_FIELD,
+from src.handlers.inventory_operations import (
     SCOUT_CAMPAIGN_ORDER_LINES_FIELD,
-    SCOUT_CAMPAIGN_PENDING_ALLOCATIONS_FIELD,
     UNIT_CAMPAIGN_ORDER_LINES_FIELD,
-    handle_unit_operation,
+)
+from src.handlers.participant_data import (
+    SCOUT_CAMPAIGN_CREDIT_ALLOCATIONS_FIELD,
+    SCOUT_CAMPAIGN_PENDING_ALLOCATIONS_FIELD,
 )
 from tests.unit.show_sell_fixtures import (
     CREW_529,
@@ -48,6 +49,7 @@ from tests.unit.show_sell_fixtures import (
     PROFILES,
     account_id,
     assert_is_error,
+    dispatch_unit_event,
     order_line_item,
     seed_show_sell_fixtures,
     sold_order_item,
@@ -275,7 +277,7 @@ def _read(
         args["unitCampaignId"] = unit_campaign_id
     if campaign_id is not None:
         args["campaignId"] = campaign_id
-    return handle_unit_operation(unit_operation_event(field, caller, arguments=args), None)
+    return dispatch_unit_event(unit_operation_event(field, caller, arguments=args), None)
 
 
 def _admin(caller: Optional[str] = "Avery", *, unit_campaign_id: str = PACK_3149_FALL, **kwargs: Any) -> Any:

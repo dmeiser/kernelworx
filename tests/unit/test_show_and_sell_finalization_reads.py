@@ -22,7 +22,7 @@ from typing import Any, Dict, List, Optional
 
 import pytest
 
-from src.handlers.unit_operations import (
+from src.handlers.show_and_sell_operations import (
     FINALIZATION_CREDITS_FIELD,
     FINALIZATION_RETURN_LINES_FIELD,
     FINALIZATION_SALE_SNAPSHOTS_FIELD,

@@ -1,7 +1,7 @@
 """Wave 5.2 — pooled sale entry, correction and voiding (§4.2.2, §4.3.1, §4.3.2).
 
 Resolver-level cases for ``SALE-M-01``, ``SALE-M-02`` and ``SALE-M-03``, plus the ``AUTH-U``,
-``VER-01`` and ``IDEM`` halves of each. Everything runs through ``handle_unit_operation``
+``VER-01`` and ``IDEM`` halves of each. Everything runs through ``dispatch_unit_event``
 against moto, so what is proved is the transaction: the sale row, its obligation rows, the
 allocation and balance writes, the audit movements, the event's cumulative ``productIds``
 and the idempotency marker either commit together or not at all — and a correction's
@@ -23,12 +23,11 @@ from typing import Any, Dict, List, Optional, Sequence
 
 import pytest
 
-from src.handlers.unit_operations import (
+from src.handlers.show_and_sell_operations import (
     CONFIRM_WORK_FIELD,
     CORRECT_SALE_FIELD,
     CREATE_SALE_FIELD,
     VOID_SALE_FIELD,
-    handle_unit_operation,
 )
 from src.utils import allocation_models as am
 from src.utils import inventory_models as inv
@@ -41,6 +40,7 @@ from tests.unit.show_sell_fixtures import (
     account_id,
     assert_is_error,
     catalog_item,
+    dispatch_unit_event,
     seed_show_sell_fixtures,
     unit_operation_event,
 )
@@ -94,7 +94,7 @@ def _call(
     mutation: Optional[Dict[str, Any]] = None,
     arguments: Optional[Dict[str, Any]] = None,
 ) -> Any:
-    return handle_unit_operation(unit_operation_event(field, caller, input=mutation, arguments=arguments), None)
+    return dispatch_unit_event(unit_operation_event(field, caller, input=mutation, arguments=arguments), None)
 
 
 def _ok(payload: Any) -> Dict[str, Any]:

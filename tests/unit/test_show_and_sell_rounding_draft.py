@@ -21,7 +21,9 @@ from typing import Any, Dict, List
 
 import pytest
 
-from src.handlers.unit_operations import UPDATE_ROUNDING_DRAFT_FIELD
+from src.handlers.show_and_sell_operations import (
+    UPDATE_ROUNDING_DRAFT_FIELD,
+)
 from src.utils import show_and_sell_finalization_models as fm
 from src.utils import show_and_sell_models as ssm
 from tests.unit.show_sell_fixtures import (

@@ -151,11 +151,62 @@ locals {
       timeout     = 60
       memory_size = 512
     }
-    # Wave 2 Unit tenant: one function serves all 19 Stage 1 Unit/Unit Campaign
-    # operations (queries need the same grant lookup as the mutations, so the
-    # routing lives in the handler and tenant isolation stays in one place).
+    # Unit tenant (WORK-575): Units, grants, invites, settings, payment
+    # methods, and QR operations under the scoped Unit role.
     "unit-operations" = {
       handler     = "handlers.unit_operations.handle_unit_operation"
+      timeout     = 30
+      memory_size = 256
+      extra_env = {
+        UNITS_TABLE_NAME          = var.table_names.units
+        UNIT_CAMPAIGNS_TABLE_NAME = var.table_names.unit_campaigns
+        INVENTORY_TABLE_NAME      = var.table_names.inventory
+        SHOW_AND_SELLS_TABLE_NAME = var.table_names.show_and_sells
+      }
+    }
+    # Unit Campaigns, join previews, roster, and catalog under the scoped
+    # Unit Campaign role (which alone holds the §8.2 legacy campaign link write).
+    "unit-campaign-operations" = {
+      handler     = "handlers.unit_campaign_operations.handle_unit_campaign_operation"
+      timeout     = 30
+      memory_size = 256
+      extra_env = {
+        UNITS_TABLE_NAME          = var.table_names.units
+        UNIT_CAMPAIGNS_TABLE_NAME = var.table_names.unit_campaigns
+        INVENTORY_TABLE_NAME      = var.table_names.inventory
+        SHOW_AND_SELLS_TABLE_NAME = var.table_names.show_and_sells
+      }
+    }
+    # Inventory balances, movements, Scout custody, and individual Order
+    # fulfillment/reversal under the scoped inventory role.
+    "inventory-operations" = {
+      handler     = "handlers.inventory_operations.handle_inventory_operation"
+      timeout     = 30
+      memory_size = 256
+      extra_env = {
+        UNITS_TABLE_NAME          = var.table_names.units
+        UNIT_CAMPAIGNS_TABLE_NAME = var.table_names.unit_campaigns
+        INVENTORY_TABLE_NAME      = var.table_names.inventory
+        SHOW_AND_SELLS_TABLE_NAME = var.table_names.show_and_sells
+      }
+    }
+    # Show & Sell events, allocations, slots/signups, sales, We Owe, and
+    # finalization/reopening under the scoped Show & Sell role.
+    "show-and-sell-operations" = {
+      handler     = "handlers.show_and_sell_operations.handle_show_and_sell_operation"
+      timeout     = 30
+      memory_size = 256
+      extra_env = {
+        UNITS_TABLE_NAME          = var.table_names.units
+        UNIT_CAMPAIGNS_TABLE_NAME = var.table_names.unit_campaigns
+        INVENTORY_TABLE_NAME      = var.table_names.inventory
+        SHOW_AND_SELLS_TABLE_NAME = var.table_names.show_and_sells
+      }
+    }
+    # Participant-safe opportunities, commitments, custody, credit/pending, and
+    # calendar data under a strictly read-only participant-data role.
+    "participant-data" = {
+      handler     = "handlers.participant_data.handle_participant_data"
       timeout     = 30
       memory_size = 256
       extra_env = {

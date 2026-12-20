@@ -11,7 +11,7 @@ mismatch is visible rather than argued about later.
 
 **What goes through the product and what is arranged (FIX-AC-04).** Every event, stock,
 assignment, work confirmation, sale, reservation and fulfillment below is driven through
-``handle_unit_operation`` — the deployed resolver is the thing being evidenced. Two rows
+``dispatch_unit_event`` — the deployed resolver is the thing being evidenced. Two rows
 are arranged from production builders because the state window excludes the normal path:
 the past event's slots and signups (``require_slots_writable`` and
 ``require_signup_window`` accept ``SCHEDULED`` only, so a past event cannot use those
@@ -35,19 +35,22 @@ from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 from typing import Any, Dict, Iterable, List, Mapping, Optional, Sequence, Tuple
 
-from src.handlers.unit_operations import (
+from src.handlers.inventory_operations import (
+    RECORD_RECEIPT_FIELD,
+)
+from src.handlers.show_and_sell_operations import (
     ASSIGN_SHOW_AND_SELL_INVENTORY_FIELD,
-    CONFIRM_PAYMENT_QR_FIELD,
     CONFIRM_WORK_FIELD,
-    CREATE_PAYMENT_METHOD_FIELD,
     CREATE_SALE_FIELD,
     CREATE_SHOW_AND_SELL_FIELD,
     FULFILL_WE_OWE_FIELD,
-    RECORD_RECEIPT_FIELD,
-    REQUEST_PAYMENT_QR_FIELD,
     SET_WE_OWE_RESERVATION_FIELD,
     UPDATE_SHOW_AND_SELL_FIELD,
-    handle_unit_operation,
+)
+from src.handlers.unit_operations import (
+    CONFIRM_PAYMENT_QR_FIELD,
+    CREATE_PAYMENT_METHOD_FIELD,
+    REQUEST_PAYMENT_QR_FIELD,
 )
 from src.utils import inventory_models as inv
 from src.utils import show_and_sell_models as ssm
@@ -60,6 +63,7 @@ from tests.unit.show_sell_fixtures import (
     account_id,
     assert_is_error,
     catalog_item,
+    dispatch_unit_event,
     grant_item,
     join_code_pointer_item,
     unit_campaign_item,
@@ -325,7 +329,7 @@ def _call(
     arguments: Optional[Dict[str, Any]] = None,
 ) -> Any:
     """One resolver turn through the deployed entry point."""
-    return handle_unit_operation(unit_operation_event(field, caller, input=mutation, arguments=arguments), None)
+    return dispatch_unit_event(unit_operation_event(field, caller, input=mutation, arguments=arguments), None)
 
 
 def _idem(lane: SalesLane, label: str) -> Dict[str, Any]:
@@ -416,7 +420,11 @@ def attempt_sale(
         "showAndSellId": event_id,
         "saleAt": lane.moment(30),
         "lineItems": [
-            {"productId": str(line["productId"]), "immediateQty": int(line["immediateQty"]), "weOweQty": int(line["weOweQty"])}
+            {
+                "productId": str(line["productId"]),
+                "immediateQty": int(line["immediateQty"]),
+                "weOweQty": int(line["weOweQty"]),
+            }
             for line in lines
         ],
         "paymentMethodCode": method,
@@ -681,9 +689,7 @@ def setup_ss_sm_07(
 
     obligation_id = _quinn_obligation_id(event_id, quinn)
     reservation = reserve_we_owe(obligation_id, lane=lane)
-    kernel_fulfillment = fulfill_we_owe(
-        obligation_id, sm.WE_OWE_SOURCE_KERNEL, lane=lane, key="we-owe-fulfill-kernel"
-    )
+    kernel_fulfillment = fulfill_we_owe(obligation_id, sm.WE_OWE_SOURCE_KERNEL, lane=lane, key="we-owe-fulfill-kernel")
     council_fulfillment = fulfill_we_owe(
         obligation_id, sm.WE_OWE_SOURCE_EXTERNAL, lane=lane, key="we-owe-fulfill-council"
     )

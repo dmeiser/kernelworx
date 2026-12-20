@@ -17,7 +17,7 @@ one is built once, here, and the numbers are stated once too.
 
 **What goes through the product and what is arranged (FIX-AC-04).** Events, stock
 receipts, assignments, sales, work confirmations, rounding drafts, approvals and reopens
-all run through ``handle_unit_operation`` — the deployed resolvers are what these fixtures
+all run through ``dispatch_unit_event`` — the deployed resolvers are what these fixtures
 evidence. Slots and signups are written from the production builders, because the slot and
 signup mutations accept ``SCHEDULED`` only and every scenario finalizes a past event; that
 is the same exception ``show_sell_stage4_fixtures`` documents. No finalization, snapshot,
@@ -48,18 +48,19 @@ from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple
 
-from src.handlers.unit_operations import (
+from src.handlers.inventory_operations import (
+    RECORD_RECEIPT_FIELD,
+)
+from src.handlers.show_and_sell_operations import (
     ASSIGN_SHOW_AND_SELL_INVENTORY_FIELD,
     CONFIRM_WORK_FIELD,
     CREATE_SALE_FIELD,
     CREATE_SHOW_AND_SELL_FIELD,
     FINALIZE_SHOW_AND_SELL_FIELD,
     FULFILL_WE_OWE_FIELD,
-    RECORD_RECEIPT_FIELD,
     REOPEN_SHOW_AND_SELL_FIELD,
     UPDATE_ROUNDING_DRAFT_FIELD,
     VOID_SALE_FIELD,
-    handle_unit_operation,
 )
 from src.utils import inventory_models as inv
 from src.utils import show_and_sell_finalization_models as fm
@@ -70,6 +71,7 @@ from tests.unit.show_sell_fixtures import (
     PROFILES,
     account_id,
     catalog_item,
+    dispatch_unit_event,
     grant_item,
     join_code_pointer_item,
     unit_campaign_item,
@@ -284,7 +286,7 @@ def _call(
     mutation: Optional[Dict[str, Any]] = None,
     arguments: Optional[Dict[str, Any]] = None,
 ) -> Any:
-    return handle_unit_operation(unit_operation_event(field, caller, input=mutation, arguments=arguments), None)
+    return dispatch_unit_event(unit_operation_event(field, caller, input=mutation, arguments=arguments), None)
 
 
 def _ok(payload: Any) -> Dict[str, Any]:
@@ -1081,7 +1083,9 @@ def ledger(inventory_table: Any, unit_campaign_id: str) -> List[Tuple[str, str, 
 
 def adjustments(inventory_table: Any, unit_campaign_id: str) -> List[Tuple[str, int, int, int]]:
     """The rows only a re-approval can write, and no others."""
-    return [entry[1:] for entry in ledger(inventory_table, unit_campaign_id) if entry[0] == inv.EVENT_RE_FINALIZE_ADJUST]
+    return [
+        entry[1:] for entry in ledger(inventory_table, unit_campaign_id) if entry[0] == inv.EVENT_RE_FINALIZE_ADJUST
+    ]
 
 
 def balance_row(inventory_table: Any, unit_campaign_id: str, product_id: str) -> Dict[str, int]:

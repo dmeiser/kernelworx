@@ -36,15 +36,14 @@ from typing import Any, Dict, List, Mapping
 
 import pytest
 
-from src.handlers.unit_operations import (
+from src.handlers.show_and_sell_operations import (
     FULFILL_WE_OWE_FIELD,
     SET_WE_OWE_RESERVATION_FIELD,
-    handle_unit_operation,
 )
 from src.utils import inventory_models as inv
 from src.utils import show_and_sell_models as ssm
 from src.utils import show_and_sell_sale_models as sm
-from tests.unit.show_sell_fixtures import assert_is_error, unit_operation_event
+from tests.unit.show_sell_fixtures import assert_is_error, dispatch_unit_event, unit_operation_event
 from tests.unit.show_sell_stage4_fixtures import (
     ADMIN,
     BUTTER,
@@ -112,7 +111,7 @@ def _ok(payload: Any) -> Dict[str, Any]:
 
 def _turn(field: str, mutation: Dict[str, Any]) -> Any:
     """One resolver turn, answered raw so a refusal can be inspected instead of asserted away."""
-    return handle_unit_operation(unit_operation_event(field, ADMIN, input=mutation), None)
+    return dispatch_unit_event(unit_operation_event(field, ADMIN, input=mutation), None)
 
 
 def _reserve(we_owe_id: str, target: int) -> Any:

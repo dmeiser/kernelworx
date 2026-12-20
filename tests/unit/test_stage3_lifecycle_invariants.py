@@ -35,7 +35,7 @@ from typing import Any, Dict, Optional
 
 import pytest
 
-from src.handlers.unit_operations import (
+from src.handlers.show_and_sell_operations import (
     ASSIGN_SHOW_AND_SELL_INVENTORY_FIELD,
     CANCEL_SHOW_AND_SELL_FIELD,
     CREATE_SHOW_AND_SELL_FIELD,
@@ -45,7 +45,6 @@ from src.handlers.unit_operations import (
     SIGNUP_SCOUT_FIELD,
     UPDATE_SHOW_AND_SELL_FIELD,
     UPSERT_SLOT_FIELD,
-    handle_unit_operation,
 )
 from src.utils import inventory_models as inv
 from src.utils import show_and_sell_models as ssm
@@ -55,6 +54,7 @@ from tests.unit.show_sell_fixtures import (
     PROFILES,
     account_id,
     assert_is_error,
+    dispatch_unit_event,
     seed_show_sell_fixtures,
     unit_operation_event,
 )
@@ -90,7 +90,7 @@ def _call(
     mutation: Optional[Dict[str, Any]] = None,
     arguments: Optional[Dict[str, Any]] = None,
 ) -> Any:
-    return handle_unit_operation(unit_operation_event(field, caller, input=mutation, arguments=arguments), None)
+    return dispatch_unit_event(unit_operation_event(field, caller, input=mutation, arguments=arguments), None)
 
 
 def _ok(payload: Any) -> Dict[str, Any]:
@@ -155,9 +155,7 @@ def _row_multiset(world: Dict[str, Any]) -> Counter:
     """Every row of both Stage 3 tables as one multiset of serialized rows."""
     rows: Counter = Counter()
     for table in (world["show_and_sells"], world["inventory"]):
-        rows.update(
-            json.dumps(item, sort_keys=True, default=str) for item in table.scan()["Items"]
-        )
+        rows.update(json.dumps(item, sort_keys=True, default=str) for item in table.scan()["Items"])
     return rows
 
 

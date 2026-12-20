@@ -34,7 +34,7 @@ from typing import Any, Dict, List
 
 import pytest
 
-from src.handlers.unit_operations import (
+from src.handlers.unit_campaign_operations import (
     CREATE_UNIT_CAMPAIGN_FIELD,
     JOIN_PREVIEW_FIELD,
     JOIN_UNIT_CAMPAIGN_FIELD,
@@ -44,7 +44,7 @@ from src.handlers.unit_operations import (
     UNIT_CAMPAIGN_ROSTER_FIELD,
     UNIT_CAMPAIGNS_FIELD,
     UPDATE_UNIT_CAMPAIGN_FIELD,
-    handle_unit_operation,
+    handle_unit_campaign_operation,
 )
 from src.utils import unit_campaign_models as ucm
 from src.utils import unit_models
@@ -111,7 +111,7 @@ def _call(
     arguments: Dict[str, Any] | None = None,
 ) -> Any:
     """One resolver turn through the Lambda entrypoint (errors arrive as payloads)."""
-    return handle_unit_operation(unit_operation_event(field, caller, input=input, arguments=arguments), None)
+    return handle_unit_campaign_operation(unit_operation_event(field, caller, input=input, arguments=arguments), None)
 
 
 def _idem(key: str = "op-1") -> Dict[str, Any]:
@@ -695,9 +695,7 @@ def test_join_needs_a_known_campaign_and_a_usable_code(seeded: Dict[str, Any]) -
     assert_is_error(_join("Blake", "short", _CAMPAIGN_OF["Blake"]), ErrorCode.INVALID_INPUT)
 
 
-def test_join_refuses_a_scout_campaign_on_a_different_catalog(
-    seeded: Dict[str, Any], campaigns_table: Any
-) -> None:
+def test_join_refuses_a_scout_campaign_on_a_different_catalog(seeded: Dict[str, Any], campaigns_table: Any) -> None:
     """ARCH-3: joining never mixes a Scout's pricing catalog with Unit stock."""
     assert _read_campaign(CREW_529_SPRING)["catalogId"] != _scout_campaign("Blake")["catalogId"]
     payload = assert_is_error(_join("Blake", SPRING_CODE, _CAMPAIGN_OF["Blake"]), ErrorCode.INVALID_INPUT)
@@ -757,9 +755,7 @@ def test_rejoining_the_same_roster_is_a_conflict(seeded: Dict[str, Any]) -> None
     assert _read_membership(PACK_3149_FALL, "Devon")["version"] == 1
 
 
-def test_a_removed_scout_may_join_a_different_unit_campaign(
-    seeded: Dict[str, Any], unit_campaigns_table: Any
-) -> None:
+def test_a_removed_scout_may_join_a_different_unit_campaign(seeded: Dict[str, Any], unit_campaigns_table: Any) -> None:
     """Removal frees the slot; the old roster keeps its removed history."""
     _set_campaign_catalog(unit_campaigns_table, CREW_529_SPRING, DEFAULT_CATALOG)
     result = _join("Emery", SPRING_CODE, _CAMPAIGN_OF["Emery"])

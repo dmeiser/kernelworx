@@ -38,7 +38,7 @@ import botocore.client
 import pytest
 from botocore.exceptions import ClientError
 
-from src.handlers.unit_operations import (
+from src.handlers.show_and_sell_operations import (
     CREATE_SALE_FIELD,
     FULFILL_WE_OWE_FIELD,
     SET_WE_OWE_RESERVATION_FIELD,

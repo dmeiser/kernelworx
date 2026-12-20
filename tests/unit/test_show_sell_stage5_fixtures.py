@@ -14,11 +14,13 @@ from typing import Any, Dict, Iterator, List, Tuple
 
 import pytest
 
-from src.handlers.unit_operations import RECORD_RECEIPT_FIELD, handle_unit_operation
+from src.handlers.inventory_operations import (
+    RECORD_RECEIPT_FIELD,
+)
 from src.utils import show_and_sell_finalization_models as fm
 from src.utils import show_and_sell_models as ssm
 from src.utils import show_and_sell_sale_models as sm
-from tests.unit.show_sell_fixtures import PROFILES, seed_show_sell_fixtures, unit_operation_event
+from tests.unit.show_sell_fixtures import PROFILES, dispatch_unit_event, seed_show_sell_fixtures, unit_operation_event
 from tests.unit.show_sell_stage5_fixtures import (
     ADMIN,
     SCOUT_A,
@@ -268,7 +270,7 @@ def test_cleanup_removes_every_row_the_lane_wrote_and_leaves_another_lane(lane_w
     out = rounding_garage(lane)
     event_id = out["event"]
 
-    handle_unit_operation(
+    dispatch_unit_event(
         unit_operation_event(
             RECORD_RECEIPT_FIELD,
             ADMIN,

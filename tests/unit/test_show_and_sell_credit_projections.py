@@ -29,14 +29,15 @@ from typing import Any, Dict, List, Optional
 
 import pytest
 
-from src.handlers import unit_operations as uo
-from src.handlers.unit_operations import (
-    FINALIZE_SHOW_AND_SELL_FIELD,
-    REOPEN_SHOW_AND_SELL_FIELD,
+from src.handlers import show_and_sell_operations as uo
+from src.handlers.participant_data import (
     SCOUT_CAMPAIGN_CREDIT_ALLOCATIONS_FIELD,
     SCOUT_CAMPAIGN_PENDING_ALLOCATIONS_FIELD,
+)
+from src.handlers.show_and_sell_operations import (
+    FINALIZE_SHOW_AND_SELL_FIELD,
+    REOPEN_SHOW_AND_SELL_FIELD,
     UNIT_CAMPAIGN_CREDIT_ALLOCATIONS_FIELD,
-    handle_unit_operation,
 )
 from src.utils import show_and_sell_finalization_models as fm
 from src.utils import show_and_sell_models as ssm
@@ -46,6 +47,7 @@ from tests.unit.show_sell_fixtures import (
     PROFILES,
     account_id,
     assert_is_error,
+    dispatch_unit_event,
     membership_guard_item,
     seed_show_sell_fixtures,
     unit_campaign_membership_item,
@@ -165,7 +167,7 @@ def world(
 
 
 def _query(field: str, caller: Any = "Avery", **arguments: Any) -> Any:
-    return handle_unit_operation(unit_operation_event(field, caller, arguments=arguments), None)
+    return dispatch_unit_event(unit_operation_event(field, caller, arguments=arguments), None)
 
 
 def _admin_rows(caller: Any = "Avery", **arguments: Any) -> List[Dict[str, Any]]:
@@ -684,11 +686,26 @@ def test_a_participant_credit_page_that_cannot_be_honoured_fails_the_walk(world:
     cursor = first["pageInfo"]["endCursor"]
     assert first["pageInfo"]["hasNextPage"] is True
     assert cursor is not None
-    assert len(_ok(_query(SCOUT_CAMPAIGN_CREDIT_ALLOCATIONS_FIELD, "Devon", campaignId=DEVON_CAMPAIGN, page={"limit": 1, "cursor": cursor}))["items"]) == 1
+    assert (
+        len(
+            _ok(
+                _query(
+                    SCOUT_CAMPAIGN_CREDIT_ALLOCATIONS_FIELD,
+                    "Devon",
+                    campaignId=DEVON_CAMPAIGN,
+                    page={"limit": 1, "cursor": cursor},
+                )
+            )["items"]
+        )
+        == 1
+    )
 
     for broken in ("not-a-cursor", f"p{cursor}", cursor[: len(cursor) // 2], "p-1"):
         refused = _query(
-            SCOUT_CAMPAIGN_CREDIT_ALLOCATIONS_FIELD, "Devon", campaignId=DEVON_CAMPAIGN, page={"limit": 1, "cursor": broken}
+            SCOUT_CAMPAIGN_CREDIT_ALLOCATIONS_FIELD,
+            "Devon",
+            campaignId=DEVON_CAMPAIGN,
+            page={"limit": 1, "cursor": broken},
         )
         assert_is_error(refused, "INVALID_INPUT")
         assert "items" not in refused
