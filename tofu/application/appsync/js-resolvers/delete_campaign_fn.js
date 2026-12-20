@@ -13,7 +13,14 @@ export function request(ctx) {
     
     return {
         operation: 'DeleteItem',
-        key: util.dynamodb.toMapValues({ profileId: campaign.profileId, campaignId: campaign.campaignId })
+        key: util.dynamodb.toMapValues({ profileId: campaign.profileId, campaignId: campaign.campaignId }),
+        condition: {
+            expression: '#deletionPending = :deletionPending',
+            expressionNames: {
+                '#deletionPending': 'deletionPending'
+            },
+            expressionValues: util.dynamodb.toMapValues({ ':deletionPending': true })
+        }
     };
 }
 

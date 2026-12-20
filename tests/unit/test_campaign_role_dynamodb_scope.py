@@ -1,5 +1,6 @@
+import re
 from decimal import Decimal
-from typing import Any, Dict, List, Tuple
+from typing import Any, Dict, List, Set, Tuple
 
 import botocore.client
 import pytest
@@ -8,6 +9,9 @@ from src.handlers.campaign_operations import delete_campaign_orders
 from src.handlers.campaign_reporting import get_unit_report
 from src.utils import unit_campaign_models
 from src.utils.ids import build_unit_campaign_key as _build_unit_campaign_key
+from tests.unit.test_edge_security import TF_APP, block, load_hcl
+
+IAM_MODULE = TF_APP / "modules" / "iam" / "main.tf"
 
 PROFILE_TABLE = "kernelworx-profiles-v2-ue1-dev"
 CAMPAIGNS_TABLE = "kernelworx-campaigns-v2-ue1-dev"
@@ -18,25 +22,81 @@ UNIT_CAMPAIGNS_TABLE = "kernelworx-unit-campaigns-ue1-dev"
 INVENTORY_TABLE = "kernelworx-inventory-ue1-dev"
 SHOW_AND_SELLS_TABLE = "kernelworx-show-and-sells-ue1-dev"
 
-DOMAIN_TABLES = {
-    PROFILE_TABLE,
-    CAMPAIGNS_TABLE,
-    ORDERS_TABLE,
-    SHARES_TABLE,
-    ORDER_FULFILLMENTS_TABLE,
-    UNIT_CAMPAIGNS_TABLE,
-    INVENTORY_TABLE,
-    SHOW_AND_SELLS_TABLE,
+_TABLE_KEY_TO_NAME = {
+    "profiles": PROFILE_TABLE,
+    "campaigns": CAMPAIGNS_TABLE,
+    "orders": ORDERS_TABLE,
+    "order_fulfillments": ORDER_FULFILLMENTS_TABLE,
+    "shares": SHARES_TABLE,
+    "unit_campaigns": UNIT_CAMPAIGNS_TABLE,
+    "inventory": INVENTORY_TABLE,
+    "show_and_sells": SHOW_AND_SELLS_TABLE,
 }
 
-ALLOWED_ACTIONS = {"GetItem", "Query", "BatchGetItem", "DeleteItem", "TransactWriteItems"}
+_TRANSACT_ITEM_ACTIONS = {
+    "Put": "PutItem",
+    "Update": "UpdateItem",
+    "Delete": "DeleteItem",
+    "ConditionCheck": "ConditionCheckItem",
+}
+
+_ARN_KEYS = re.compile(r'dynamodb_table_arns\["([a-z_]+)"\]')
+_ACTION_NAMES = re.compile(r'"dynamodb:([A-Za-z]+)"')
+
+
+def _campaign_role_grants() -> Dict[str, Set[str]]:
+    """Parse data.aws_iam_policy_document.lambda_campaign_dynamodb grants from HCL."""
+    doc = load_hcl(IAM_MODULE)
+    campaign_keys: List[str] = []
+    for local_block in doc.get("locals", []):
+        body = block(local_block)
+        if "campaign_table_keys" in body:
+            campaign_keys = [str(k).strip('"') for k in body["campaign_table_keys"]]
+            break
+    assert campaign_keys, "local.campaign_table_keys not found in IAM module"
+
+    statements: List[Dict[str, Any]] = []
+    for entry in doc.get("data", []):
+        bodies = entry.get("aws_iam_policy_document")
+        if isinstance(bodies, dict) and "lambda_campaign_dynamodb" in bodies:
+            statements = [block(s) for s in bodies["lambda_campaign_dynamodb"]["statement"]]
+            break
+    assert statements, "data.aws_iam_policy_document.lambda_campaign_dynamodb not found"
+
+    grants: Dict[str, Set[str]] = {}
+    for statement in statements:
+        raw_actions = statement.get("actions")
+        if isinstance(raw_actions, list):
+            actions = {str(a).split(":")[-1] for a in raw_actions}
+        else:
+            actions = set(_ACTION_NAMES.findall(str(raw_actions).replace("\\", "")))
+        resources_text = str(statement.get("resources", "")).replace("\\", "")
+        keys = set(_ARN_KEYS.findall(resources_text))
+        if "campaign_table_arns" in resources_text:
+            keys.update(campaign_keys)
+        for key in keys:
+            table_name = _TABLE_KEY_TO_NAME[key]
+            grants.setdefault(table_name, set()).update(actions)
+    return grants
+
+
+DOMAIN_TABLES = set(_TABLE_KEY_TO_NAME.values())
+
+ALLOWED_ACTIONS = {
+    "GetItem",
+    "Query",
+    "BatchGetItem",
+    "DeleteItem",
+    "UpdateItem",
+    "ConditionCheckItem",
+    "TransactWriteItems",
+}
 
 
 @pytest.fixture(autouse=True)
-def unit_domain_tables(
-    unit_campaigns_table: Any, inventory_table: Any, show_and_sells_table: Any
-) -> None:
+def unit_domain_tables(unit_campaigns_table: Any, inventory_table: Any, show_and_sells_table: Any) -> None:
     """Provision the Unit-domain tables for the §7.2 deleteCampaign preflight."""
+
 
 OWNER_SUB = "owner-sub-001"
 FRIEND_SUB = "friend-sub-002"
@@ -61,11 +121,15 @@ class DynamoDbCallRecorder:
                         tables.append(params["TableName"])
                     if isinstance(params.get("RequestItems"), dict):
                         tables.extend(params["RequestItems"].keys())
-                    for item in params.get("TransactItems", []) or []:
-                        if isinstance(item, dict):
-                            for op in ("Put", "Delete", "Update", "ConditionCheck"):
-                                if isinstance(item.get(op), dict) and isinstance(item[op].get("TableName"), str):
-                                    tables.append(item[op]["TableName"])
+                    if isinstance(params.get("TransactItems"), list):
+                        for transact_item in params["TransactItems"]:
+                            if isinstance(transact_item, dict):
+                                for action_kind, action_body in transact_item.items():
+                                    if isinstance(action_body, dict) and isinstance(action_body.get("TableName"), str):
+                                        target = action_body["TableName"]
+                                        tables.append(target)
+                                        if action_kind in _TRANSACT_ITEM_ACTIONS:
+                                            calls.append((_TRANSACT_ITEM_ACTIONS[action_kind], target))
                 for table in tables:
                     calls.append((operation_name, table))
             return original(self, operation_name, params)
@@ -85,16 +149,17 @@ def assert_within_campaign_role_scope(calls: List[Tuple[str, str]]) -> None:
     assert operations <= ALLOWED_ACTIONS, f"unexpected DynamoDB actions: {operations - ALLOWED_ACTIONS}"
     assert tables <= DOMAIN_TABLES, f"handler touched tables outside the campaign role scope: {tables - DOMAIN_TABLES}"
     transact_tables = {table for op, table in calls if op == "TransactWriteItems"}
-    assert transact_tables <= {ORDERS_TABLE, ORDER_FULFILLMENTS_TABLE}, (
-        f"TransactWriteItems outside orders/order-fulfillments tables: {transact_tables}"
+    assert transact_tables <= {ORDERS_TABLE, ORDER_FULFILLMENTS_TABLE, UNIT_CAMPAIGNS_TABLE, CAMPAIGNS_TABLE}, (
+        f"TransactWriteItems outside orders/order-fulfillments/unit_campaigns/campaigns: {transact_tables}"
     )
     delete_item_tables = {table for op, table in calls if op == "DeleteItem"}
-    assert delete_item_tables <= {ORDERS_TABLE}, (
-        f"DeleteItem outside the orders table (the fulfillmentVersion-pinned parent delete): {delete_item_tables}"
+    assert delete_item_tables <= {ORDERS_TABLE, ORDER_FULFILLMENTS_TABLE, UNIT_CAMPAIGNS_TABLE}, (
+        f"DeleteItem outside orders/order-fulfillments/unit_campaigns: {delete_item_tables}"
     )
-    transact_tables = {table for op, table in calls if op == "TransactWriteItems"}
-    assert transact_tables <= {UNIT_CAMPAIGNS_TABLE}, (
-        f"TransactWriteItems outside unit_campaigns (the §7.2 inert membership/guard cleanup): {transact_tables}"
+    grants = _campaign_role_grants()
+    missing = sorted({(op, table) for op, table in calls if op not in grants.get(table, set())})
+    assert not missing, "lambda_campaign_dynamodb does not grant these DynamoDB (action, table) pairs: " + ", ".join(
+        f"dynamodb:{op} on {table}" for op, table in missing
     )
 
 

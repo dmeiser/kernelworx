@@ -1021,7 +1021,7 @@ def build_total_row(
 
 
 def load_campaign_total(unit_campaign_id: str, campaign_id: str) -> Optional[Dict[str, Any]]:
-    item = tables.unit_campaigns.get_item(Key=total_key(unit_campaign_id, campaign_id))
+    item = tables.unit_campaigns.get_item(Key=total_key(unit_campaign_id, campaign_id), ConsistentRead=True)
     row = item.get("Item")
     return dict(row) if row else None
 

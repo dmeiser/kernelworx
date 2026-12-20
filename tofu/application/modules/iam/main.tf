@@ -256,14 +256,28 @@ data "aws_iam_policy_document" "lambda_campaign_dynamodb" {
     ]
   }
 
-  # §7.2 (FUNC-2): when a Scout Campaign has no remaining Unit-domain dependents,
-  # its inert (REMOVED) membership and released membership guard are removed in
-  # one conditional transaction before any Order or the Campaign itself is
-  # deleted. Scoped to unit_campaigns only.
+  # §7.2 (FUNC-2): claim deletionPending on the Campaign row and remove any
+  # inert (REMOVED) membership + released guard in one conditional transaction
+  # before any Order or the Campaign itself is deleted. DynamoDB evaluates the
+  # underlying item-level action (DeleteItem/ConditionCheckItem/UpdateItem) for
+  # every TransactItems entry.
   statement {
-    effect    = "Allow"
-    actions   = ["dynamodb:TransactWriteItems"]
+    effect = "Allow"
+    actions = [
+      "dynamodb:DeleteItem",
+      "dynamodb:ConditionCheckItem",
+      "dynamodb:TransactWriteItems",
+    ]
     resources = [var.dynamodb_table_arns["unit_campaigns"]]
+  }
+
+  statement {
+    effect = "Allow"
+    actions = [
+      "dynamodb:UpdateItem",
+      "dynamodb:TransactWriteItems",
+    ]
+    resources = [var.dynamodb_table_arns["campaigns"]]
   }
 }
 

@@ -687,13 +687,17 @@ def campaign_latest_link_action(
                 "#unitCampaignId": "unitCampaignId",
                 "#campaignId": "campaignId",
                 "#catalogId": "catalogId",
+                "#deletionPending": "deletionPending",
             },
             "ExpressionAttributeValues": {
                 ":unitId": wire_value(unit_id),
                 ":unitCampaignId": wire_value(unit_campaign_id),
                 ":expectedCatalogId": wire_value(expected_catalog_id),
             },
-            "ConditionExpression": "attribute_exists(#campaignId) AND #catalogId = :expectedCatalogId",
+            "ConditionExpression": (
+                "attribute_exists(#campaignId) AND #catalogId = :expectedCatalogId "
+                "AND attribute_not_exists(#deletionPending)"
+            ),
             "ReturnValuesOnConditionCheckFailure": "ALL_OLD",
         },
     )

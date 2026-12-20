@@ -1889,6 +1889,207 @@ class TestDeleteCampaignOrdersUnitPreflight:
             is None
         )
 
+    def test_stale_legacy_link_does_not_affect_other_campaign_of_same_profile(
+        self,
+        profiles_table: Any,
+        campaigns_table: Any,
+        orders_table: Any,
+        order_fulfillments_table: Any,
+        unit_campaigns_table: Any,
+        lambda_context: Any,
+    ) -> None:
+        """Finding 2: another Scout Campaign of the same profile on legacy_unit_campaign_id is untouched."""
+        for status in (unit_campaign_models.MEMBERSHIP_STATUS_REMOVED, unit_campaign_models.MEMBERSHIP_STATUS_ACTIVE):
+            campaign_a = f"CAMPAIGN#stale-{status.lower()}"
+            campaign_b = f"CAMPAIGN#other-{status.lower()}"
+            unit_campaign_id = f"uc-shared-{status.lower()}"
+            self._seed_campaign(profiles_table, campaigns_table, orders_table, campaign_id=campaign_a)
+            campaigns_table.update_item(
+                Key={"profileId": self._PROFILE_ID, "campaignId": campaign_a},
+                UpdateExpression="SET unitCampaignId = :unit_campaign_id",
+                ExpressionAttributeValues={":unit_campaign_id": unit_campaign_id},
+            )
+            unit_campaigns_table.put_item(
+                Item=unit_campaign_models.build_membership_item(
+                    unit_campaign_id=unit_campaign_id,
+                    unit_id="unit-1",
+                    campaign_id=campaign_b,
+                    profile_id=self._PROFILE_ID,
+                    joined_by_account_id="ACCOUNT#admin-1",
+                    now_iso=self._NOW,
+                    status=status,
+                )
+            )
+            # Make campaign_a's order row exist for this campaign_id
+            orders_table.put_item(
+                Item={"campaignId": campaign_a, "orderId": "ORDER#preflight-1", "customerName": "Buyer", "totalAmount": 10}
+            )
+
+            result = delete_campaign_orders(self._event(campaign_a, self._OWNER_SUB), lambda_context)
+
+            assert result == {"deletedCount": 1}
+            surviving = unit_campaigns_table.get_item(
+                Key=unit_campaign_models.membership_key(unit_campaign_id, self._PROFILE_ID)
+            ).get("Item")
+            assert surviving is not None
+            assert surviving["campaignId"] == campaign_b
+            assert surviving["status"] == status
+
+    def test_unit_linked_order_refuses_delete_when_custody_is_zero(
+        self,
+        profiles_table: Any,
+        campaigns_table: Any,
+        orders_table: Any,
+        order_fulfillments_table: Any,
+        unit_campaigns_table: Any,
+        inventory_table: Any,
+        lambda_context: Any,
+    ) -> None:
+        """Finding 3: custody-sale Order with unitCampaignId blocks delete even with withScoutQty == 0."""
+        self._seed_campaign(profiles_table, campaigns_table, orders_table)
+        self._seed_join(unit_campaigns_table, status=unit_campaign_models.MEMBERSHIP_STATUS_REMOVED)
+        inventory_table.put_item(
+            Item=inventory_models.build_scout_custody_balance_item(
+                unit_campaign_id=self._UNIT_CAMPAIGN_ID,
+                product_id="PRODUCT#popcorn",
+                profile_id=self._PROFILE_ID,
+                campaign_id=self._CAMPAIGN_ID,
+                with_scout_qty=0,
+                now_iso=self._NOW,
+            )
+        )
+        orders_table.put_item(
+            Item={
+                "campaignId": self._CAMPAIGN_ID,
+                "orderId": "ORDER#preflight-1",
+                "customerName": "Buyer",
+                "totalAmount": 10,
+                "unitCampaignId": self._UNIT_CAMPAIGN_ID,
+            }
+        )
+
+        result = delete_campaign_orders(self._event(self._CAMPAIGN_ID, self._OWNER_SUB), lambda_context)
+
+        assert result["__isError"] is True
+        assert result["errorCode"] == ErrorCode.CONFLICT
+        self._assert_nothing_deleted(orders_table, campaigns_table, unit_campaigns_table)
+
+    def test_unit_linked_order_fulfillment_refuses_delete(
+        self,
+        profiles_table: Any,
+        campaigns_table: Any,
+        orders_table: Any,
+        order_fulfillments_table: Any,
+        unit_campaigns_table: Any,
+        lambda_context: Any,
+    ) -> None:
+        """Finding 3: Unit-fulfilled Order (OrderFulfillment with unitCampaignId) blocks delete."""
+        self._seed_campaign(profiles_table, campaigns_table, orders_table)
+        self._seed_join(unit_campaigns_table, status=unit_campaign_models.MEMBERSHIP_STATUS_REMOVED)
+        order_fulfillments_table.put_item(
+            Item={
+                "pk": "ORDER#preflight-1",
+                "sk": "FULFILLMENT#2026-10-02T00:00:00+00:00#ful-unit-1",
+                "entityType": "OrderFulfillment",
+                "orderId": "ORDER#preflight-1",
+                "campaignId": self._CAMPAIGN_ID,
+                "unitCampaignId": self._UNIT_CAMPAIGN_ID,
+                "fulfillmentId": "ful-unit-1",
+                "quantity": 1,
+                "createdAt": self._NOW,
+            }
+        )
+
+        result = delete_campaign_orders(self._event(self._CAMPAIGN_ID, self._OWNER_SUB), lambda_context)
+
+        assert result["__isError"] is True
+        assert result["errorCode"] == ErrorCode.CONFLICT
+        self._assert_nothing_deleted(orders_table, campaigns_table, unit_campaigns_table)
+
+    def test_deletion_pending_claim_blocks_concurrent_join_and_first_join_race(
+        self,
+        profiles_table: Any,
+        campaigns_table: Any,
+        orders_table: Any,
+        order_fulfillments_table: Any,
+        unit_campaigns_table: Any,
+        lambda_context: Any,
+    ) -> None:
+        """Finding 4: deletionPending blocks joinUnitCampaign; concurrent first join aborts claim."""
+        from botocore.exceptions import ClientError
+
+        self._seed_campaign(profiles_table, campaigns_table, orders_table)
+        campaigns_table.update_item(
+            Key={"profileId": self._PROFILE_ID, "campaignId": self._CAMPAIGN_ID},
+            UpdateExpression="SET catalogId = :catalog_id",
+            ExpressionAttributeValues={":catalog_id": "CATALOG#cat-1"},
+        )
+
+        result = delete_campaign_orders(self._event(self._CAMPAIGN_ID, self._OWNER_SUB), lambda_context)
+        assert result == {"deletedCount": 1}
+
+        claimed = campaigns_table.get_item(
+            Key={"profileId": self._PROFILE_ID, "campaignId": self._CAMPAIGN_ID}
+        ).get("Item")
+        assert claimed is not None and claimed["deletionPending"] is True
+
+        # A concurrent joinUnitCampaign running after preflight fails campaign_latest_link_action.
+        _, link_action = unit_campaign_models.campaign_latest_link_action(
+            profile_id=self._PROFILE_ID,
+            campaign_id=self._CAMPAIGN_ID,
+            unit_id="unit-1",
+            unit_campaign_id=self._UNIT_CAMPAIGN_ID,
+            expected_catalog_id="CATALOG#cat-1",
+        )
+        with pytest.raises(ClientError) as exc_info:
+            get_dynamodb_client().transact_write_items(TransactItems=[{"Update": link_action}])
+        assert exc_info.value.response["Error"]["Code"] == "TransactionCanceledException"
+
+        # A never-joined campaign where a guard appears between preflight read and claim aborts with CONFLICT.
+        race_campaign = "CAMPAIGN#first-join-race"
+        self._seed_campaign(profiles_table, campaigns_table, orders_table, campaign_id=race_campaign)
+        real_client = get_dynamodb_client()
+        original_transact = real_client.transact_write_items
+
+        def insert_guard_then_transact(**kwargs: Any) -> Any:
+            unit_campaigns_table.put_item(
+                Item=unit_campaign_models.build_membership_guard_item(
+                    campaign_id=race_campaign,
+                    profile_id=self._PROFILE_ID,
+                    active_unit_campaign_id=self._UNIT_CAMPAIGN_ID,
+                    unit_id="unit-1",
+                    membership_version=1,
+                    now_iso=self._NOW,
+                )
+            )
+            return original_transact(**kwargs)
+
+        with patch(
+            "src.handlers.campaign_operations.get_dynamodb_client",
+            return_value=MagicMock(transact_write_items=MagicMock(side_effect=insert_guard_then_transact)),
+        ):
+            race_result = delete_campaign_orders(self._event(race_campaign, self._OWNER_SUB), lambda_context)
+
+        assert race_result["__isError"] is True
+        assert race_result["errorCode"] == ErrorCode.CONFLICT
+        assert (
+            orders_table.get_item(Key={"campaignId": race_campaign, "orderId": "ORDER#preflight-1"}).get("Item")
+            is not None
+        )
+
+    def test_consistent_campaign_missing_returns_not_found(
+        self,
+        profiles_table: Any,
+        campaigns_table: Any,
+        lambda_context: Any,
+    ) -> None:
+        self._seed_campaign(profiles_table, campaigns_table, MagicMock())
+        with patch("src.handlers.campaign_operations._get_campaign_consistent", return_value=None):
+            result = delete_campaign_orders(self._event(self._CAMPAIGN_ID, self._OWNER_SUB), lambda_context)
+
+        assert result["__isError"] is True
+        assert result["errorCode"] == ErrorCode.NOT_FOUND
+
     def test_event_signup_without_credit_refuses_delete(
         self,
         profiles_table: Any,
