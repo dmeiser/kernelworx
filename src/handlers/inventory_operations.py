@@ -1050,14 +1050,7 @@ def _fulfill_line(event: Dict[str, Any], caller_id: str) -> Dict[str, Any]:
     if replayed is not None:
         return replayed
 
-    violation = order_fulfillment_models.line_quantity_violations(order, line_item_id, quantity)
-    if violation is not None:
-        raise AppError(ErrorCode.INVALID_INPUT, violation)
-    line = order_fulfillment_models.find_order_line(order, line_item_id)
-    product_id = line.get(order_fulfillment_models.PRODUCT_ID_ATTRIBUTE)
-    if not product_id:
-        raise AppError(ErrorCode.INVALID_INPUT, "that line item carries no productId to fulfill")
-    product_id = str(product_id)
+    product_id = _require_fulfillable_product(order, line_item_id, quantity)
     moves_kernel_stock = source == order_fulfillment_models.SOURCE_KERNEL_STOCK
     unit_campaign_id = _require_fulfillment_scope(order) if moves_kernel_stock else ""
 
@@ -1150,6 +1143,17 @@ def _fulfill_line(event: Dict[str, Any], caller_id: str) -> Dict[str, Any]:
         caller_id=caller_id,
     )
     return build_result()
+
+
+def _require_fulfillable_product(order: Mapping[str, Any], line_item_id: str, quantity: int) -> str:
+    violation = order_fulfillment_models.line_quantity_violations(order, line_item_id, quantity)
+    if violation is not None:
+        raise AppError(ErrorCode.INVALID_INPUT, violation)
+    line = order_fulfillment_models.find_order_line(order, line_item_id)
+    product_id = line.get(order_fulfillment_models.PRODUCT_ID_ATTRIBUTE)
+    if not product_id:
+        raise AppError(ErrorCode.INVALID_INPUT, "that line item carries no productId to fulfill")
+    return str(product_id)
 
 
 def _stage_reversal_stock_effect(

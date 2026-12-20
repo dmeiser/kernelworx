@@ -540,16 +540,7 @@ class IdempotentMutationRunner:
         handled, replayed = self.replay_or_reject(keys, fingerprint, operation=operation, load_result=load_result)
         if handled:
             return MutationOutcome(replayed=True, result=replayed)
-        items = plan.transact_items()
-        if not items:
-            raise AppError(ErrorCode.INVALID_INPUT, "A mutation must stage at least one write action")
-        if plan.action_count > MAX_TRANSACTION_ACTIONS:
-            raise WritePlan.too_large_error(plan.action_count)
-        if not _is_marker_put(items[0], keys):
-            raise AppError(
-                ErrorCode.INVALID_INPUT,
-                "the write plan must stage this mutation's conditional idempotency marker Put as its first action",
-            )
+        items = _validated_execute_items(plan, keys)
         try:
             self._get_client().transact_write_items(TransactItems=cast(Any, items))
         except (ClientError, BotoCoreError) as exc:
@@ -632,6 +623,20 @@ class IdempotentMutationRunner:
             )
         except (ClientError, BotoCoreError) as exc:
             raise classify_transaction_error(exc, operation="completeIdempotencyMarker") from exc
+
+
+def _validated_execute_items(plan: WritePlan, keys: MarkerKeys) -> list[dict[str, Any]]:
+    items = plan.transact_items()
+    if not items:
+        raise AppError(ErrorCode.INVALID_INPUT, "A mutation must stage at least one write action")
+    if plan.action_count > MAX_TRANSACTION_ACTIONS:
+        raise WritePlan.too_large_error(plan.action_count)
+    if not _is_marker_put(items[0], keys):
+        raise AppError(
+            ErrorCode.INVALID_INPUT,
+            "the write plan must stage this mutation's conditional idempotency marker Put as its first action",
+        )
+    return items
 
 
 def _marker_completion_expression(result_payload: Optional[str]) -> str:

@@ -1830,14 +1830,9 @@ def _cancel_show_and_sell_signup(event: Dict[str, Any], caller_id: str) -> Dict[
     if replayed is not None:
         return replayed
 
-    _require_read_version(signup_row, expected_signup_version, noun="signup")
-    show_and_sell_models.require_signup_cancellable(event_row, admin=is_admin)
-    if str(signup_row.get(show_and_sell_models.STATUS_ATTRIBUTE) or "") == show_and_sell_models.SIGNUP_CANCELLED:
-        raise AppError(
-            ErrorCode.CONFLICT,
-            "This signup is already cancelled; a cancelled place stays history.",
-            details={"subcode": "SIGNUP_STATE", "slotId": slot_id, "profileId": profile_id},
-        )
+    _require_cancellable_signup(
+        event_row, signup_row, slot_id=slot_id, profile_id=profile_id, expected_version=expected_signup_version, is_admin=is_admin
+    )
 
     now_iso = utc_now_iso()
     signup_version = show_and_sell_models.normalize_required_version(
@@ -1918,6 +1913,25 @@ def _cancel_show_and_sell_signup(event: Dict[str, Any], caller_id: str) -> Dict[
         signup_version=answer["signupVersion"],
     )
     return answer
+
+
+def _require_cancellable_signup(
+    event_row: Mapping[str, Any],
+    signup_row: Mapping[str, Any],
+    *,
+    slot_id: str,
+    profile_id: str,
+    expected_version: int,
+    is_admin: bool,
+) -> None:
+    _require_read_version(signup_row, expected_version, noun="signup")
+    show_and_sell_models.require_signup_cancellable(event_row, admin=is_admin)
+    if str(signup_row.get(show_and_sell_models.STATUS_ATTRIBUTE) or "") == show_and_sell_models.SIGNUP_CANCELLED:
+        raise AppError(
+            ErrorCode.CONFLICT,
+            "This signup is already cancelled; a cancelled place stays history.",
+            details={"subcode": "SIGNUP_STATE", "slotId": slot_id, "profileId": profile_id},
+        )
 
 
 def _work_rows(payload: Mapping[str, Any]) -> List[Dict[str, Any]]:
@@ -4922,7 +4936,7 @@ def _create_show_and_sell_sale(event: Dict[str, Any], caller_id: str) -> Dict[st
         product_ids,
         sale_delta=1,
         pool_delta_cents=int(sale_row[show_and_sell_sale_models.TOTAL_CENTS_ATTRIBUTE]),
-        obligation_delta=sum(1 for line in line_items if int(line[show_and_sell_sale_models.WE_OWE_QTY_ATTRIBUTE]) > 0),
+        obligation_delta=_obligation_line_count(line_items),
     )
 
     plan = WritePlan()
@@ -4995,6 +5009,10 @@ def _create_show_and_sell_sale(event: Dict[str, Any], caller_id: str) -> Dict[st
         obligations=len(answer["obligations"]),
     )
     return answer
+
+
+def _obligation_line_count(line_items: Sequence[Mapping[str, Any]]) -> int:
+    return sum(1 for line in line_items if int(line[show_and_sell_sale_models.WE_OWE_QTY_ATTRIBUTE]) > 0)
 
 
 def _correct_show_and_sell_sale(event: Dict[str, Any], caller_id: str) -> Dict[str, Any]:

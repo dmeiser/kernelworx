@@ -755,14 +755,8 @@ def _redeem_invite(event: Dict[str, Any], caller_id: str) -> Dict[str, Any]:
     if replayed is not None:
         return replayed
 
-    invite = unit_models.read_invite(invite_code)
-    if invite is None:
-        _record_failed_redemption(caller_id)
-        raise AppError(ErrorCode.NOT_FOUND, "Invite not found")
+    invite = _load_redeemable_invite(invite_code, caller_id)
     unit_id = str(invite["unitId"])
-    if unit_models.read_unit(unit_id) is None:
-        _record_failed_redemption(caller_id)
-        raise AppError(ErrorCode.NOT_FOUND, "Invite not found")
 
     _enforce_redemption_window(caller_id)
 
@@ -807,6 +801,13 @@ def _stage_invite_delete(plan: WritePlan, invite: Mapping[str, Any]) -> None:
     slot_delete = _delete_invite_slot_action(invite)
     if slot_delete is not None:
         plan.add("Delete", slot_delete)
+
+def _load_redeemable_invite(invite_code: str, caller_id: str) -> Dict[str, Any]:
+    invite = unit_models.read_invite(invite_code)
+    if invite is None or unit_models.read_unit(str(invite["unitId"])) is None:
+        _record_failed_redemption(caller_id)
+        raise AppError(ErrorCode.NOT_FOUND, "Invite not found")
+    return dict(invite)
 
 
 def _delete_invite_action(invite: Mapping[str, Any]) -> Dict[str, Any]:

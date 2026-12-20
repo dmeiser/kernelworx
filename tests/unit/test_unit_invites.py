@@ -1207,7 +1207,8 @@ def test_replayed_invite_execute_returns_committed_result(units_table: Any, monk
     from src.utils.mutations import IdempotentMutationRunner, MutationOutcome
 
     _seed_unit(units_table, PACK_ID, admins=[AVERY])
-    _seed_invite(units_table, "ABCDEFGHJKLMNPQR", PACK_ID, created_by="Avery")
+    code = "2345" * 4
+    _seed_invite(units_table, code, PACK_ID, created_by="Avery")
     sentinel = {"inviteCode": "COMMITTED", "unitId": PACK_ID}
     monkeypatch.setattr(
         IdempotentMutationRunner,
@@ -1218,7 +1219,7 @@ def test_replayed_invite_execute_returns_committed_result(units_table: Any, monk
         _call(CREATE_INVITE_FIELD, AVERY, input={"unitId": PACK_ID, "idempotency": {"idempotencyKey": "inv-c-replay"}})
         == sentinel
     )
-    assert _redeem(BLAKE, "ABCDEFGHJKLMNPQR", "inv-r-replay") == sentinel
+    assert _redeem(BLAKE, code, "inv-r-replay") == sentinel
     monkeypatch.setattr(
         IdempotentMutationRunner,
         "execute",
@@ -1230,7 +1231,7 @@ def test_replayed_invite_execute_returns_committed_result(units_table: Any, monk
             AVERY,
             input={
                 "unitId": PACK_ID,
-                "inviteCode": "ABCDEFGHJKLMNPQR",
+                "inviteCode": code,
                 "idempotency": {"idempotencyKey": "inv-v-replay"},
             },
         )
