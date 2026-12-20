@@ -11,8 +11,9 @@
  * from one stock source, either partial or whole.
  *
  * A closed obligation is history: it offers no actions, and the close reason
- * says why it closed. A reservation that is released is the same write as one
- * that is added — the difference is the number.
+ * says why it closed. Its correction path is the original sale, not a rewrite
+ * of this row (OWE-08): while the event runs, the sale is corrected directly;
+ * a finalized event is reopened first, then the original sale is corrected.
  */
 
 import React, { useEffect, useMemo, useRef, useState } from 'react';
@@ -55,6 +56,7 @@ import type {
   GqlSetWeOweReservationInput,
   GqlSetWeOweReservationMutation,
   GqlShowAndSellAdminFieldsFragment,
+  GqlShowAndSellStatus,
   GqlWeOweFulfillmentSource,
   GqlWeOweObligationFieldsFragment,
   GqlWeOweStatus,
@@ -189,6 +191,7 @@ export const WeOwePanel: React.FC<{
           <ObligationCard
             key={obligation.weOweId}
             obligation={obligation}
+            eventStatus={event.status}
             timezone={timezone}
             onChanged={onChanged}
             onRefetch={async () => {
@@ -257,10 +260,11 @@ const EmptyNotice: React.FC<{ filter: StatusFilter }> = ({ filter }) => (
 /** The whole obligation, as the server reads it back. */
 const ObligationCard: React.FC<{
   obligation: Obligation;
+  eventStatus: GqlShowAndSellStatus;
   timezone: string;
   onChanged: () => Promise<unknown>;
   onRefetch: () => Promise<unknown>;
-}> = ({ obligation, timezone, onChanged, onRefetch }) => {
+}> = ({ obligation, eventStatus, timezone, onChanged, onRefetch }) => {
   const intent = useRef(createWriteIntent());
   const [target, setTarget] = useState<string>(String(obligation.reservedQty));
   const [fulfillQty, setFulfillQty] = useState<string>('');
@@ -355,6 +359,7 @@ const ObligationCard: React.FC<{
   return (
     <ObligationView
       obligation={obligation}
+      eventStatus={eventStatus}
       timezone={timezone}
       isOpen={isOpen}
       sources={sources}
@@ -381,6 +386,7 @@ const ObligationCard: React.FC<{
 /** The whole card: the header, the numbers, and the actions the obligation still offers. */
 const ObligationView: React.FC<{
   obligation: Obligation;
+  eventStatus: GqlShowAndSellStatus;
   timezone: string;
   isOpen: boolean;
   sources: readonly GqlWeOweFulfillmentSource[];
@@ -402,6 +408,7 @@ const ObligationView: React.FC<{
   onSaveFulfillment: () => void;
 }> = ({
   obligation,
+  eventStatus,
   timezone,
   isOpen,
   sources,
@@ -448,7 +455,7 @@ const ObligationView: React.FC<{
           onSaveFulfillment={onSaveFulfillment}
         />
       ) : (
-        <ClosedObligation obligation={obligation} />
+        <ClosedObligation obligation={obligation} eventStatus={eventStatus} />
       )}
     </CardContent>
   </Card>
@@ -487,15 +494,20 @@ const ObligationMeta: React.FC<{ obligation: Obligation; timezone: string }> = (
   </Typography>
 );
 
-/** What a closed obligation says: the history it is, and the one thing it is not. */
-const ClosedObligation: React.FC<{ obligation: Obligation }> = ({ obligation }) => (
+/** What a closed obligation says: the history it is, and the sale correction that fixes it (OWE-08). */
+const ClosedObligation: React.FC<{ obligation: Obligation; eventStatus: GqlShowAndSellStatus }> = ({
+  obligation,
+  eventStatus,
+}) => (
   <Typography
     variant="caption"
     color="text.secondary"
     data-testid={`we-owe-closed-${obligation.weOweId}`}
     sx={{ mt: 1, display: 'block' }}
   >
-    Closed — the obligation is history. A mistake is corrected by a later fulfillment, never by rewriting this one.
+    Closed — the obligation is history. {eventStatus === 'FINALIZED'
+      ? 'To correct it, first reopen the finalized event, then correct the original sale — or enter a replacement sale if that sale was voided.'
+      : 'Correct an active original sale, or enter a replacement sale if the original was voided.'}
   </Typography>
 );
 

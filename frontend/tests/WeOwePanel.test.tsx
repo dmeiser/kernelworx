@@ -255,6 +255,74 @@ describe('the obligation rows', () => {
 
     expect(await screen.findByTestId('we-owe-empty')).toHaveTextContent('No closed obligations');
   });
+
+  it('guides a closed obligation to correcting the original sale, reopening first when finalized', async () => {
+    const closed = obligationFixture({
+      weOweId: 'WEOWE#closed',
+      status: 'CLOSED',
+      closeReason: 'FULFILLED',
+      originalQty: 2,
+      fulfilledQty: 2,
+      remainingQty: 0,
+    });
+
+    const readMock = { request: { query: LIST_WE_OWE_OBLIGATIONS, variables: ALL_VARIABLES }, result: { data: connection([closed]) } };
+    const { unmount } = render(
+      <MockedProvider mocks={[readMock] as never}>
+        <WeOwePanel event={eventFixture({ status: 'FINALIZED' })} timezone={ZONE} onChanged={vi.fn(async () => undefined)} />
+      </MockedProvider>,
+    );
+    const finalizedNote = await screen.findByTestId('we-owe-closed-WEOWE#closed');
+    expect(finalizedNote).toHaveTextContent('reopen');
+    expect(finalizedNote).toHaveTextContent('original sale');
+    expect(finalizedNote).toHaveTextContent('replacement sale');
+    expect(finalizedNote).not.toHaveTextContent('later fulfillment');
+    unmount();
+
+    render(
+      <MockedProvider mocks={[readMock] as never}>
+        <WeOwePanel event={eventFixture({ status: 'REOPENED' })} timezone={ZONE} onChanged={vi.fn(async () => undefined)} />
+      </MockedProvider>,
+    );
+    const reopenedNote = await screen.findByTestId('we-owe-closed-WEOWE#closed');
+    expect(reopenedNote).toHaveTextContent('original sale');
+    expect(reopenedNote).not.toHaveTextContent('reopen');
+    expect(reopenedNote).not.toHaveTextContent('later fulfillment');
+  });
+
+  it('guides a voided sale’s closed obligation to a replacement sale rather than correcting the voided row', async () => {
+    const cancelled = obligationFixture({
+      weOweId: 'WEOWE#voided',
+      status: 'CLOSED',
+      closeReason: 'CANCELLED',
+      originalQty: 2,
+      cancelledQty: 2,
+      remainingQty: 0,
+    });
+
+    const readMock = { request: { query: LIST_WE_OWE_OBLIGATIONS, variables: ALL_VARIABLES }, result: { data: connection([cancelled]) } };
+    const { unmount } = render(
+      <MockedProvider mocks={[readMock] as never}>
+        <WeOwePanel event={eventFixture({ status: 'ACTIVE' })} timezone={ZONE} onChanged={vi.fn(async () => undefined)} />
+      </MockedProvider>,
+    );
+    const activeNote = await screen.findByTestId('we-owe-closed-WEOWE#voided');
+    expect(activeNote).toHaveTextContent('active original sale');
+    expect(activeNote).toHaveTextContent('replacement sale');
+    expect(activeNote).toHaveTextContent('voided');
+    expect(activeNote).not.toHaveTextContent('reopen');
+    unmount();
+
+    render(
+      <MockedProvider mocks={[readMock] as never}>
+        <WeOwePanel event={eventFixture({ status: 'FINALIZED' })} timezone={ZONE} onChanged={vi.fn(async () => undefined)} />
+      </MockedProvider>,
+    );
+    const finalizedNote = await screen.findByTestId('we-owe-closed-WEOWE#voided');
+    expect(finalizedNote).toHaveTextContent('reopen');
+    expect(finalizedNote).toHaveTextContent('replacement sale');
+    expect(finalizedNote).toHaveTextContent('voided');
+  });
 });
 
 describe('reservation', () => {
