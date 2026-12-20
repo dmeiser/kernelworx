@@ -47,12 +47,21 @@ function Probe() {
     [],
   );
   const rest = useCompleteConnection(query.data?.unitCampaignRoster, read);
+  const second = rest.items[1];
   return (
     <div>
       <span data-testid="rest-count">{rest.items.length}</span>
       <span data-testid="rest-failed">{String(rest.failedRest)}</span>
+      <span data-testid="rest-second-name">{second ? (second as { scoutName?: string }).scoutName ?? '' : ''}</span>
       <button type="button" data-testid="rest-retry" onClick={rest.retry}>
         Try again
+      </button>
+      <button
+        type="button"
+        data-testid="rest-refresh"
+        onClick={() => void rest.refresh(() => query.refetch()).catch(() => undefined)}
+      >
+        Refresh
       </button>
     </div>
   );
@@ -96,5 +105,66 @@ describe('useCompleteConnection', () => {
 
     await waitFor(() => expect(screen.getByTestId('rest-count').textContent).toBe('2'));
     expect(screen.getByTestId('rest-failed').textContent).toBe('false');
+  });
+
+  it('re-drains continuation pages on refresh even when the first page is unchanged', async () => {
+    renderProbe([
+      firstPageMock(),
+      {
+        request: { query: LIST_UNIT_CAMPAIGN_ROSTER, variables: REST_PAGE },
+        result: {
+          data: {
+            unitCampaignRoster: connection([membershipFixture({ profileId: 'PROFILE#two', scoutName: 'Before' })], null, false),
+          },
+        },
+      },
+      firstPageMock(),
+      {
+        request: { query: LIST_UNIT_CAMPAIGN_ROSTER, variables: REST_PAGE },
+        result: {
+          data: {
+            unitCampaignRoster: connection([membershipFixture({ profileId: 'PROFILE#two', scoutName: 'After' })], null, false),
+          },
+        },
+      },
+    ]);
+
+    await waitFor(() => expect(screen.getByTestId('rest-second-name').textContent).toBe('Before'));
+
+    act(() => screen.getByTestId('rest-refresh').click());
+
+    await waitFor(() => expect(screen.getByTestId('rest-second-name').textContent).toBe('After'));
+  });
+
+  it('still re-drains continuation pages when the first-page refetch rejects', async () => {
+    renderProbe([
+      firstPageMock(),
+      {
+        request: { query: LIST_UNIT_CAMPAIGN_ROSTER, variables: REST_PAGE },
+        result: {
+          data: {
+            unitCampaignRoster: connection([membershipFixture({ profileId: 'PROFILE#two', scoutName: 'Initial' })], null, false),
+          },
+        },
+      },
+      {
+        request: { query: LIST_UNIT_CAMPAIGN_ROSTER, variables: FIRST_PAGE },
+        error: new GraphQLError('first page temporarily failed'),
+      },
+      {
+        request: { query: LIST_UNIT_CAMPAIGN_ROSTER, variables: REST_PAGE },
+        result: {
+          data: {
+            unitCampaignRoster: connection([membershipFixture({ profileId: 'PROFILE#two', scoutName: 'Refreshed' })], null, false),
+          },
+        },
+      },
+    ]);
+
+    await waitFor(() => expect(screen.getByTestId('rest-second-name').textContent).toBe('Initial'));
+
+    act(() => screen.getByTestId('rest-refresh').click());
+
+    await waitFor(() => expect(screen.getByTestId('rest-second-name').textContent).toBe('Refreshed'));
   });
 });
