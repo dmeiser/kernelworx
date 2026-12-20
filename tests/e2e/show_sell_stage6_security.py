@@ -7087,7 +7087,7 @@ def _delete_catalog_after_sweep(token: str, catalog_id: str) -> str:
             api.gql(token, LIMITS_DOCUMENTS["deleteCatalog"], {"catalogId": catalog_id})
             return "deleted"
         except api.GraphQLError as exc:
-            in_use = "CatalogInUse" in str(exc) or "Cannot delete catalog" in str(exc)
+            in_use = "CatalogInUse" in exc.codes
             if not in_use or time.monotonic() >= deadline:
                 raise
             time.sleep(1.0)

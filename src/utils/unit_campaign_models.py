@@ -746,6 +746,7 @@ def _guard_catalog(catalog_id: Any) -> Action:
                 ":one": {"N": "1"},
                 ":notDeleted": {"BOOL": False},
             },
+            "ReturnValuesOnConditionCheckFailure": "ALL_OLD",
         },
     )
 

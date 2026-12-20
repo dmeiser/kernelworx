@@ -26,12 +26,26 @@ def test_delete_catalog_after_sweep_retries_only_the_in_use_window(monkeypatch: 
         nonlocal calls
         calls += 1
         if calls < 3:
-            raise api.GraphQLError("CatalogInUse: Cannot delete catalog: 1 Unit Campaign(s) are referencing it.", ["CatalogInUse"], {})
+            # The code rides in exc.codes, not in str(exc) (AppSync puts it in errorType).
+            raise api.GraphQLError("Cannot delete catalog: 1 Unit Campaign(s) are referencing it.", ["CatalogInUse"], {})
         return {"deleteCatalog": True}
 
     monkeypatch.setattr(sec.api, "gql", flaky_gql)
     assert sec._delete_catalog_after_sweep("token", "CATALOG#c1") == "deleted"
     assert calls == 3
+
+    # A codeless legacy/shared-campaign refusal carries the same message text but is never retried.
+    legacy_refusal_calls = 0
+
+    def legacy_refusal(_token: str, _doc: str, _vars: dict[str, Any]) -> dict[str, Any]:
+        nonlocal legacy_refusal_calls
+        legacy_refusal_calls += 1
+        raise api.GraphQLError("Cannot delete catalog: 1 or more legacy campaigns are referencing it.", [""], {})
+
+    monkeypatch.setattr(sec.api, "gql", legacy_refusal)
+    with pytest.raises(api.GraphQLError, match="legacy campaigns"):
+        sec._delete_catalog_after_sweep("token", "CATALOG#c1")
+    assert legacy_refusal_calls == 1
 
     def hard_failure(_token: str, _doc: str, _vars: dict[str, Any]) -> dict[str, Any]:
         raise api.GraphQLError("FORBIDDEN: not the owner", ["FORBIDDEN"], {})

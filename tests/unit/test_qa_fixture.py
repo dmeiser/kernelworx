@@ -966,6 +966,88 @@ def test_the_lane_grant_and_its_own_membership_are_removed(mod: ModuleType) -> N
     assert (("pk", f"UNIT_CAMPAIGN#{_LANE_UC}"), ("sk", f"MEMBERSHIP#PROFILE#{_LANE_PROFILE}")) in deleted
 
 
+class CatalogClaimDynamo(StubDynamo):
+    """A StubDynamo that also serves the catalog row a Unit Campaign METADATA row claims."""
+
+    def __init__(self, tables: Dict[str, List[Dict[str, Any]]], catalog: Dict[str, Any]) -> None:
+        super().__init__(tables)
+        self.catalog = catalog
+        self.transactions: List[List[Dict[str, Any]]] = []
+        self.fail_claim = False
+
+    def get_item(self, *, TableName: str, Key: Dict[str, Any], ConsistentRead: bool) -> Dict[str, Any]:
+        assert TableName == "kernelworx-catalogs-ue1-dev"
+        assert Key == {"catalogId": {"S": "CATALOG#lane"}} and ConsistentRead is True
+        if self.fail_claim:
+            raise DeleteRejected("AccessDeniedException")
+        return {"Item": self.catalog}
+
+    def transact_write_items(self, *, TransactItems: List[Dict[str, Any]]) -> None:
+        if self.fail_claim:
+            raise DeleteRejected("AccessDeniedException")
+        self.transactions.append(TransactItems)
+        metadata = TransactItems[0]["Delete"]
+        self.delete_item(TableName=metadata["TableName"], Key=metadata["Key"])
+
+
+def _campaign_metadata_row() -> Dict[str, Any]:
+    return _item(
+        pk=f"UNIT_CAMPAIGN#{_LANE_UC}",
+        sk="METADATA",
+        catalogId="CATALOG#lane",
+        createdByAccountId=f"ACCOUNT#{_ADMIN_SUB}",
+    )
+
+
+def test_sweep_releases_the_catalog_claim_with_the_campaign_delete(mod: ModuleType) -> None:
+    """A counted campaign releases its catalog counter in the same transaction as its delete."""
+    d = CatalogClaimDynamo(
+        {"kernelworx-unit-campaigns-ue1-dev": [_campaign_metadata_row()]},
+        {"catalogId": {"S": "CATALOG#lane"}, "unitCampaignCount": {"N": "1"}},
+    )
+    tokens, problems = mod.parse_lane_tokens([f"unit-campaign={_LANE_UC}"])
+    assert not problems
+
+    assert mod.sweep_lane_rows(d, {_ADMIN_SUB}, tokens, io.StringIO()) == 0
+    assert len(d.transactions) == 1
+    delete = d.transactions[0][0]["Delete"]
+    update = d.transactions[0][1]["Update"]
+    assert delete["TableName"] == "kernelworx-unit-campaigns-ue1-dev"
+    assert update["UpdateExpression"] == "SET unitCampaignCount = unitCampaignCount - :one"
+    assert update["ConditionExpression"] == "unitCampaignCount > :zero"
+    assert d.catalog is not None  # catalog rows are never deleted by a sweep
+
+
+def test_sweep_deletes_a_pre_counter_campaign_without_touching_a_counter(mod: ModuleType) -> None:
+    """A campaign created before the counter existed deletes directly, with no transaction."""
+    d = CatalogClaimDynamo(
+        {"kernelworx-unit-campaigns-ue1-dev": [_campaign_metadata_row()]},
+        {"catalogId": {"S": "CATALOG#lane"}},
+    )
+    tokens, problems = mod.parse_lane_tokens([f"unit-campaign={_LANE_UC}"])
+    assert not problems
+
+    assert mod.sweep_lane_rows(d, {_ADMIN_SUB}, tokens, io.StringIO()) == 0
+    assert d.transactions == []
+    assert len(d.deleted) == 1
+
+
+def test_sweep_fails_closed_when_the_catalog_claim_cannot_be_released(mod: ModuleType) -> None:
+    """A denied catalog read or transaction fails the sweep instead of orphaning the counter."""
+    d = CatalogClaimDynamo(
+        {"kernelworx-unit-campaigns-ue1-dev": [_campaign_metadata_row()]},
+        {"catalogId": {"S": "CATALOG#lane"}, "unitCampaignCount": {"N": "1"}},
+    )
+    d.fail_claim = True
+    tokens, problems = mod.parse_lane_tokens([f"unit-campaign={_LANE_UC}"])
+    assert not problems
+    out = io.StringIO()
+
+    assert mod.sweep_lane_rows(d, {_ADMIN_SUB}, tokens, out) == 1
+    assert "FAILED row   unit-campaigns" in out.getvalue()
+    assert len(d.tables["kernelworx-unit-campaigns-ue1-dev"]) == 1
+
+
 def _scoped_total(unit_campaign: str, campaign: str, *, cents: str, sk: str = "SHOW_AND_SELL_TOTAL") -> Dict[str, Any]:
     """One §5.18 Show & Sell credit total, in the key ``total_key`` actually builds.
 
