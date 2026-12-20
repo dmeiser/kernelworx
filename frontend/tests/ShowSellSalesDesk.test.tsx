@@ -1508,6 +1508,121 @@ describe('the sale list after review', () => {
     expect(await screen.findByText('The rest of this list could not be loaded, so some rows are not shown.')).toBeVisible();
     expect(screen.queryByTestId('sale-row-SALE#2')).toBeNull();
   });
+
+  it('shows an error state instead of an empty list when showAndSellSales fails, and recovers on retry', async () => {
+    const user = userEvent.setup();
+    render(
+      <MockedProvider
+        mocks={[
+          { request: { query: GET_UNIT_CAMPAIGN_CATALOG, variables: CATALOG_VARIABLES }, result: CATALOG_RESULT },
+          { request: { query: LIST_UNIT_PAYMENT_METHODS, variables: METHODS_VARIABLES }, result: METHODS_RESULT },
+          {
+            request: { query: LIST_SHOW_AND_SELL_SALES, variables: SALES_VARIABLES },
+            error: new GraphQLError('Sales query failed'),
+          },
+          salesMock([saleFixture({ saleId: 'SALE#recovered', buyerName: 'Recovered Buyer' })]),
+          obligationsMock(),
+        ] as never}
+      >
+        <SalesDesk event={eventFixture()} timezone={ZONE} onChanged={vi.fn(async () => undefined)} />
+      </MockedProvider>,
+    );
+
+    const errorAlert = await screen.findByTestId('sale-list-error');
+    expect(errorAlert).toHaveTextContent('Sales query failed');
+    expect(screen.queryByTestId('sale-list-empty')).toBeNull();
+
+    await user.click(screen.getByTestId('sale-list-retry'));
+
+    expect(await screen.findByTestId('sale-row-SALE#recovered')).toHaveTextContent('Recovered Buyer');
+    expect(screen.queryByTestId('sale-list-error')).toBeNull();
+  });
+
+  it('keeps the sales error visible when a retry also fails', async () => {
+    const user = userEvent.setup();
+    render(
+      <MockedProvider
+        mocks={[
+          { request: { query: GET_UNIT_CAMPAIGN_CATALOG, variables: CATALOG_VARIABLES }, result: CATALOG_RESULT },
+          { request: { query: LIST_UNIT_PAYMENT_METHODS, variables: METHODS_VARIABLES }, result: METHODS_RESULT },
+          {
+            request: { query: LIST_SHOW_AND_SELL_SALES, variables: SALES_VARIABLES },
+            error: new GraphQLError('Sales unavailable'),
+          },
+          {
+            request: { query: LIST_SHOW_AND_SELL_SALES, variables: SALES_VARIABLES },
+            error: new GraphQLError('Sales still unavailable'),
+          },
+          obligationsMock(),
+        ] as never}
+      >
+        <SalesDesk event={eventFixture()} timezone={ZONE} onChanged={vi.fn(async () => undefined)} />
+      </MockedProvider>,
+    );
+
+    expect(await screen.findByTestId('sale-list-error')).toHaveTextContent('Sales unavailable');
+    await user.click(screen.getByTestId('sale-list-retry'));
+
+    await waitFor(() => expect(screen.getByTestId('sale-list-error')).toHaveTextContent('Sales still unavailable'));
+    expect(screen.queryByTestId('sale-list-empty')).toBeNull();
+  });
+
+  it('shows an error state when weOweObligations fails on the sale desk, and recovers on retry', async () => {
+    const user = userEvent.setup();
+    render(
+      <MockedProvider
+        mocks={[
+          { request: { query: GET_UNIT_CAMPAIGN_CATALOG, variables: CATALOG_VARIABLES }, result: CATALOG_RESULT },
+          { request: { query: LIST_UNIT_PAYMENT_METHODS, variables: METHODS_VARIABLES }, result: METHODS_RESULT },
+          salesMock([saleFixture()]),
+          {
+            request: { query: LIST_WE_OWE_OBLIGATIONS, variables: OBLIGATIONS_VARIABLES },
+            error: new GraphQLError('Obligations query failed'),
+          },
+          obligationsMock([obligationFixture()]),
+        ] as never}
+      >
+        <SalesDesk event={eventFixture()} timezone={ZONE} onChanged={vi.fn(async () => undefined)} />
+      </MockedProvider>,
+    );
+
+    const errorAlert = await screen.findByTestId('sale-obligations-error');
+    expect(errorAlert).toHaveTextContent('Obligations query failed');
+
+    await user.click(screen.getByTestId('sale-obligations-retry'));
+
+    await waitFor(() => expect(screen.queryByTestId('sale-obligations-error')).toBeNull());
+  });
+
+  it('keeps the obligations error visible when a retry on the sale desk also fails', async () => {
+    const user = userEvent.setup();
+    render(
+      <MockedProvider
+        mocks={[
+          { request: { query: GET_UNIT_CAMPAIGN_CATALOG, variables: CATALOG_VARIABLES }, result: CATALOG_RESULT },
+          { request: { query: LIST_UNIT_PAYMENT_METHODS, variables: METHODS_VARIABLES }, result: METHODS_RESULT },
+          salesMock([saleFixture()]),
+          {
+            request: { query: LIST_WE_OWE_OBLIGATIONS, variables: OBLIGATIONS_VARIABLES },
+            error: new GraphQLError('Obligations unavailable'),
+          },
+          {
+            request: { query: LIST_WE_OWE_OBLIGATIONS, variables: OBLIGATIONS_VARIABLES },
+            error: new GraphQLError('Obligations still unavailable'),
+          },
+        ] as never}
+      >
+        <SalesDesk event={eventFixture()} timezone={ZONE} onChanged={vi.fn(async () => undefined)} />
+      </MockedProvider>,
+    );
+
+    expect(await screen.findByTestId('sale-obligations-error')).toHaveTextContent('Obligations unavailable');
+    await user.click(screen.getByTestId('sale-obligations-retry'));
+
+    await waitFor(() =>
+      expect(screen.getByTestId('sale-obligations-error')).toHaveTextContent('Obligations still unavailable'),
+    );
+  });
 });
 
 describe('one obligation, from the desk that writes it to the board that closes it', () => {

@@ -149,6 +149,10 @@ export const WeOwePanel: React.FC<{
 
   const openCount = useMemo(() => all.items.filter((obligation) => obligation.status === 'OPEN').length, [all.items]);
   const closedCount = all.items.length - openCount;
+  const retryQuery = () => {
+    void query.refetch().catch(() => undefined);
+    all.retry();
+  };
 
   return (
     <Box sx={{ pt: 2 }}>
@@ -158,7 +162,13 @@ export const WeOwePanel: React.FC<{
         delivery from one stock source.
       </Alert>
       <FilterBar openCount={openCount} closedCount={closedCount} filter={filter} onFilterChange={setFilter} />
-      <BoardNotice loading={query.loading} hasData={Boolean(query.data)} rowCount={all.items.length} filter={filter} />
+      <BoardNotice
+        loading={query.loading && !query.data}
+        error={query.error ? describeShowAndSellFailure(query.error, 'Could not load We Owe obligations for this event.') : null}
+        rowCount={all.items.length}
+        filter={filter}
+        onRetry={retryQuery}
+      />
       <Stack spacing={2}>
         {all.items.map((obligation) => (
           <ObligationCard
@@ -207,17 +217,32 @@ const FilterBar: React.FC<{
   </Stack>
 );
 
-const BoardNotice: React.FC<{ loading: boolean; hasData: boolean; rowCount: number; filter: StatusFilter }> = ({
-  loading,
-  hasData,
-  rowCount,
-  filter,
-}) => (
-  <>
-    {loading && !hasData ? <LoadingState minHeight="120px" /> : null}
-    {rowCount === 0 && !loading ? <EmptyNotice filter={filter} /> : null}
-  </>
-);
+const BoardNotice: React.FC<{
+  loading: boolean;
+  error: string | null;
+  rowCount: number;
+  filter: StatusFilter;
+  onRetry: () => void;
+}> = ({ loading, error, rowCount, filter, onRetry }) => {
+  if (loading) return <LoadingState minHeight="120px" />;
+  if (error) {
+    return (
+      <Alert
+        severity="error"
+        data-testid="we-owe-query-error"
+        sx={{ mb: 2 }}
+        action={
+          <Button color="inherit" size="small" onClick={onRetry} data-testid="we-owe-retry">
+            Retry
+          </Button>
+        }
+      >
+        {error}
+      </Alert>
+    );
+  }
+  return rowCount === 0 ? <EmptyNotice filter={filter} /> : null;
+};
 
 const EmptyNotice: React.FC<{ filter: StatusFilter }> = ({ filter }) => (
   <Alert severity="info" data-testid="we-owe-empty" sx={{ mb: 2 }}>

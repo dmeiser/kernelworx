@@ -160,6 +160,10 @@ function emptyForm(event: Event, timezone: string): FormState {
   };
 }
 
+function describeQueryError(error: unknown, fallback: string): string | null {
+  return error ? describeShowAndSellFailure(error, fallback) : null;
+}
+
 export const SalesDesk: React.FC<{
   event: Event;
   timezone: string;
@@ -229,6 +233,16 @@ export const SalesDesk: React.FC<{
     intent.current = createWriteIntent();
   };
 
+  const retrySales = () => {
+    void sales.refetch().catch(() => undefined);
+    allSales.retry();
+  };
+
+  const retryObligations = () => {
+    void obligations.refetch().catch(() => undefined);
+    allObligations.retry();
+  };
+
   const refetchDesk = async () => {
     await sales.refetch();
     await obligations.refetch();
@@ -276,6 +290,9 @@ export const SalesDesk: React.FC<{
     await submitSale(body);
   };
 
+  const salesError = describeQueryError(sales.error, 'Could not load sales for this event.');
+  const obligationsError = describeQueryError(obligations.error, 'Could not load We Owe obligations for this event.');
+
   return (
     <Box sx={{ pt: 2 }}>
       <Alert severity="info" sx={{ mb: 2 }} data-testid="sale-desk-note">
@@ -287,7 +304,9 @@ export const SalesDesk: React.FC<{
         sales={allSales.items}
         timezone={timezone}
         loading={sales.loading && !sales.data}
+        error={salesError}
         editable={editable}
+        onRetry={retrySales}
         onCorrect={(sale) => {
           openCreate();
           setCorrectionSale(sale);
@@ -298,6 +317,12 @@ export const SalesDesk: React.FC<{
         }}
       />
       <ConnectionRestNotice loading={allSales.loadingRest} failed={allSales.failedRest} />
+      <QueryRetryAlert
+        message={obligationsError}
+        testId="sale-obligations-error"
+        retryTestId="sale-obligations-retry"
+        onRetry={retryObligations}
+      />
       {error !== null ? <ErrorNote message={error} data-testid="sale-desk-error" /> : null}
       <OverageNotices notices={notices} />
       <Divider sx={{ my: 2 }} />
@@ -431,16 +456,45 @@ const SalesNotices: React.FC<{ event: Event; editable: boolean; draftOnly: boole
   </>
 );
 
+const QueryRetryAlert: React.FC<{
+  message: string | null;
+  testId: string;
+  retryTestId: string;
+  onRetry: () => void;
+}> = ({ message, testId, retryTestId, onRetry }) => {
+  if (!message) return null;
+  return (
+    <Alert
+      severity="error"
+      data-testid={testId}
+      sx={{ mb: 2 }}
+      action={
+        <Button color="inherit" size="small" onClick={onRetry} data-testid={retryTestId}>
+          Retry
+        </Button>
+      }
+    >
+      {message}
+    </Alert>
+  );
+};
+
 const SaleList: React.FC<{
   sales: readonly Sale[];
   timezone: string;
   loading: boolean;
+  error: string | null;
   editable: boolean;
+  onRetry: () => void;
   onCorrect: (sale: Sale) => void;
   onVoid: (sale: Sale) => void;
-}> = ({ sales, timezone, loading, editable, onCorrect, onVoid }) => {
+}> = ({ sales, timezone, loading, error, editable, onRetry, onCorrect, onVoid }) => {
   if (loading && sales.length === 0) return <LoadingState minHeight="120px" />;
+  const errorBanner = (
+    <QueryRetryAlert message={error} testId="sale-list-error" retryTestId="sale-list-retry" onRetry={onRetry} />
+  );
   if (sales.length === 0) {
+    if (error) return errorBanner;
     return (
       <Alert severity="info" data-testid="sale-list-empty" sx={{ mb: 2 }}>
         No sales yet. Enter one below — every sale of this event is listed here.
@@ -448,40 +502,43 @@ const SaleList: React.FC<{
     );
   }
   return (
-    <Box sx={{ overflowX: 'auto' }}>
-      <Table size="small" aria-label="Sales at this event">
-        <TableHead>
-          <TableRow>
-            <TableCell>When</TableCell>
-            <TableCell>Lines</TableCell>
-            <TableCell>Total</TableCell>
-            <TableCell>Method</TableCell>
-            <TableCell>Expected cash</TableCell>
-            <TableCell>Buyer</TableCell>
-            <TableCell>Status</TableCell>
-            <TableCell aria-label="Actions" />
-          </TableRow>
-        </TableHead>
-        <TableBody>
-          {sales.map((sale) => (
-            <TableRow key={sale.saleId} data-testid={`sale-row-${sale.saleId}`}>
-              <TableCell>{formatInstant(sale.saleAt, timezone)}</TableCell>
-              <TableCell>{sale.lineItems.length}</TableCell>
-              <TableCell>{formatCents(sale.totalCents)}</TableCell>
-              <TableCell>{sale.paymentMethodSnapshot.displayName}</TableCell>
-              <TableCell data-testid={`sale-expected-cash-${sale.saleId}`}>
-                {formatCents(sale.expectedCashCents)}
-              </TableCell>
-              <TableCell>{sale.buyerName ?? '—'}</TableCell>
-              <TableCell>{sale.status}</TableCell>
-              <TableCell>
-                <SaleActions sale={sale} editable={editable} onCorrect={onCorrect} onVoid={onVoid} />
-              </TableCell>
+    <>
+      {errorBanner}
+      <Box sx={{ overflowX: 'auto' }}>
+        <Table size="small" aria-label="Sales at this event">
+          <TableHead>
+            <TableRow>
+              <TableCell>When</TableCell>
+              <TableCell>Lines</TableCell>
+              <TableCell>Total</TableCell>
+              <TableCell>Method</TableCell>
+              <TableCell>Expected cash</TableCell>
+              <TableCell>Buyer</TableCell>
+              <TableCell>Status</TableCell>
+              <TableCell aria-label="Actions" />
             </TableRow>
-          ))}
-        </TableBody>
-      </Table>
-    </Box>
+          </TableHead>
+          <TableBody>
+            {sales.map((sale) => (
+              <TableRow key={sale.saleId} data-testid={`sale-row-${sale.saleId}`}>
+                <TableCell>{formatInstant(sale.saleAt, timezone)}</TableCell>
+                <TableCell>{sale.lineItems.length}</TableCell>
+                <TableCell>{formatCents(sale.totalCents)}</TableCell>
+                <TableCell>{sale.paymentMethodSnapshot.displayName}</TableCell>
+                <TableCell data-testid={`sale-expected-cash-${sale.saleId}`}>
+                  {formatCents(sale.expectedCashCents)}
+                </TableCell>
+                <TableCell>{sale.buyerName ?? '—'}</TableCell>
+                <TableCell>{sale.status}</TableCell>
+                <TableCell>
+                  <SaleActions sale={sale} editable={editable} onCorrect={onCorrect} onVoid={onVoid} />
+                </TableCell>
+              </TableRow>
+            ))}
+          </TableBody>
+        </Table>
+      </Box>
+    </>
   );
 };
 

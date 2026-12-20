@@ -231,6 +231,61 @@ describe('the obligation rows', () => {
     expect(await screen.findByTestId('we-owe-empty')).toHaveTextContent('No closed obligations');
   });
 
+  it('shows an error state instead of an empty board when weOweObligations fails, and recovers on retry', async () => {
+    const user = userEvent.setup();
+    render(
+      <MockedProvider
+        mocks={[
+          {
+            request: { query: LIST_WE_OWE_OBLIGATIONS, variables: ALL_VARIABLES },
+            error: new GraphQLError('We Owe query failed'),
+          },
+          {
+            request: { query: LIST_WE_OWE_OBLIGATIONS, variables: ALL_VARIABLES },
+            result: { data: connection([obligationFixture({ weOweId: 'WEOWE#recovered' })]) },
+          },
+        ] as never}
+      >
+        <WeOwePanel event={eventFixture()} timezone={ZONE} onChanged={vi.fn(async () => undefined)} />
+      </MockedProvider>,
+    );
+
+    const errorAlert = await screen.findByTestId('we-owe-query-error');
+    expect(errorAlert).toHaveTextContent('We Owe query failed');
+    expect(screen.queryByTestId('we-owe-empty')).toBeNull();
+
+    await user.click(screen.getByTestId('we-owe-retry'));
+
+    expect(await screen.findByTestId('we-owe-card-WEOWE#recovered')).toBeVisible();
+    expect(screen.queryByTestId('we-owe-query-error')).toBeNull();
+  });
+
+  it('keeps the We Owe error visible when a retry also fails', async () => {
+    const user = userEvent.setup();
+    render(
+      <MockedProvider
+        mocks={[
+          {
+            request: { query: LIST_WE_OWE_OBLIGATIONS, variables: ALL_VARIABLES },
+            error: new GraphQLError('We Owe unavailable'),
+          },
+          {
+            request: { query: LIST_WE_OWE_OBLIGATIONS, variables: ALL_VARIABLES },
+            error: new GraphQLError('We Owe still unavailable'),
+          },
+        ] as never}
+      >
+        <WeOwePanel event={eventFixture()} timezone={ZONE} onChanged={vi.fn(async () => undefined)} />
+      </MockedProvider>,
+    );
+
+    expect(await screen.findByTestId('we-owe-query-error')).toHaveTextContent('We Owe unavailable');
+    await user.click(screen.getByTestId('we-owe-retry'));
+
+    await waitFor(() => expect(screen.getByTestId('we-owe-query-error')).toHaveTextContent('We Owe still unavailable'));
+    expect(screen.queryByTestId('we-owe-empty')).toBeNull();
+  });
+
   it('guides a closed obligation to correcting the original sale, reopening first when finalized', async () => {
     const closed = obligationFixture({
       weOweId: 'WEOWE#closed',
