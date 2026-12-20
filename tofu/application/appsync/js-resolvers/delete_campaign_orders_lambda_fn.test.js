@@ -54,6 +54,28 @@ describe('delete_campaign_orders_lambda_fn response', () => {
     assert.strictEqual(ctx.stash.deletedOrdersCount, undefined);
   });
 
+  it('aborts the pipeline with CONFLICT when Unit Campaign dependencies block deletion', () => {
+    const ctx = {
+      stash: {},
+      result: {
+        __isError: true,
+        errorCode: 'CONFLICT',
+        message: 'Cannot delete this Campaign: Scout Campaign is joined to Unit Campaign uc-1.',
+      },
+      error: null,
+    };
+
+    assert.throws(
+      () => response(ctx),
+      (err) => {
+        assert.strictEqual(err.message, 'CONFLICT: Cannot delete this Campaign: Scout Campaign is joined to Unit Campaign uc-1.');
+        assert.deepStrictEqual(err.errorInfo, { errorCode: 'CONFLICT' });
+        return true;
+      }
+    );
+    assert.strictEqual(ctx.stash.deletedOrdersCount, undefined);
+  });
+
   it('returns the Lambda result and stashes the deleted count', () => {
     const ctx = {
       stash: {},

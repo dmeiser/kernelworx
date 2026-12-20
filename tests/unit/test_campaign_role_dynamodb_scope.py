@@ -6,6 +6,7 @@ import pytest
 
 from src.handlers.campaign_operations import delete_campaign_orders
 from src.handlers.campaign_reporting import get_unit_report
+from src.utils import unit_campaign_models
 from src.utils.ids import build_unit_campaign_key as _build_unit_campaign_key
 
 PROFILE_TABLE = "kernelworx-profiles-v2-ue1-dev"
@@ -13,10 +14,29 @@ CAMPAIGNS_TABLE = "kernelworx-campaigns-v2-ue1-dev"
 ORDERS_TABLE = "kernelworx-orders-v2-ue1-dev"
 ORDER_FULFILLMENTS_TABLE = "kernelworx-order-fulfillments-ue1-dev"
 SHARES_TABLE = "kernelworx-shares-ue1-dev"
+UNIT_CAMPAIGNS_TABLE = "kernelworx-unit-campaigns-ue1-dev"
+INVENTORY_TABLE = "kernelworx-inventory-ue1-dev"
+SHOW_AND_SELLS_TABLE = "kernelworx-show-and-sells-ue1-dev"
 
-DOMAIN_TABLES = {PROFILE_TABLE, CAMPAIGNS_TABLE, ORDERS_TABLE, SHARES_TABLE, ORDER_FULFILLMENTS_TABLE}
+DOMAIN_TABLES = {
+    PROFILE_TABLE,
+    CAMPAIGNS_TABLE,
+    ORDERS_TABLE,
+    SHARES_TABLE,
+    ORDER_FULFILLMENTS_TABLE,
+    UNIT_CAMPAIGNS_TABLE,
+    INVENTORY_TABLE,
+    SHOW_AND_SELLS_TABLE,
+}
 
 ALLOWED_ACTIONS = {"GetItem", "Query", "BatchGetItem", "DeleteItem", "TransactWriteItems"}
+
+
+@pytest.fixture(autouse=True)
+def unit_domain_tables(
+    unit_campaigns_table: Any, inventory_table: Any, show_and_sells_table: Any
+) -> None:
+    """Provision the Unit-domain tables for the §7.2 deleteCampaign preflight."""
 
 OWNER_SUB = "owner-sub-001"
 FRIEND_SUB = "friend-sub-002"
@@ -71,6 +91,10 @@ def assert_within_campaign_role_scope(calls: List[Tuple[str, str]]) -> None:
     delete_item_tables = {table for op, table in calls if op == "DeleteItem"}
     assert delete_item_tables <= {ORDERS_TABLE}, (
         f"DeleteItem outside the orders table (the fulfillmentVersion-pinned parent delete): {delete_item_tables}"
+    )
+    transact_tables = {table for op, table in calls if op == "TransactWriteItems"}
+    assert transact_tables <= {UNIT_CAMPAIGNS_TABLE}, (
+        f"TransactWriteItems outside unit_campaigns (the §7.2 inert membership/guard cleanup): {transact_tables}"
     )
 
 
@@ -165,6 +189,51 @@ class TestDeleteCampaignOrdersScope:
         )
         assert sweep >= 0, "the campaign delete never read the fulfillment history it was about to orphan"
         assert sweep < tx_delete, "the campaign deleted its Order before reading its fulfillment history"
+
+    def test_inert_membership_cleanup_delete(
+        self,
+        profiles_table: Any,
+        campaigns_table: Any,
+        orders_table: Any,
+        order_fulfillments_table: Any,
+        unit_campaigns_table: Any,
+        lambda_context: Any,
+        dynamodb_calls: DynamoDbCallRecorder,
+    ) -> None:
+        seed_campaign_with_orders(profiles_table, campaigns_table, orders_table, order_count=1)
+        unit_campaigns_table.put_item(
+            Item=unit_campaign_models.build_membership_item(
+                unit_campaign_id="uc-scope",
+                unit_id="unit-1",
+                campaign_id=CAMPAIGN_ID,
+                profile_id=PROFILE_ID,
+                joined_by_account_id="ACCOUNT#admin-1",
+                now_iso="2026-10-01T12:00:00+00:00",
+                status=unit_campaign_models.MEMBERSHIP_STATUS_REMOVED,
+            )
+        )
+        unit_campaigns_table.put_item(
+            Item=unit_campaign_models.build_membership_guard_item(
+                campaign_id=CAMPAIGN_ID,
+                profile_id=PROFILE_ID,
+                active_unit_campaign_id=None,
+                membership_version=1,
+                now_iso="2026-10-01T12:00:00+00:00",
+            )
+        )
+        dynamodb_calls.attach()
+
+        result = delete_campaign_orders(
+            {"arguments": {"campaignId": CAMPAIGN_ID}, "identity": {"sub": OWNER_SUB}}, lambda_context
+        )
+
+        assert result == {"deletedCount": 1}
+        assert ("TransactWriteItems", UNIT_CAMPAIGNS_TABLE) in dynamodb_calls.calls
+        assert_within_campaign_role_scope(dynamodb_calls.calls)
+        assert (
+            unit_campaigns_table.get_item(Key=unit_campaign_models.membership_key("uc-scope", PROFILE_ID)).get("Item")
+            is None
+        )
 
     def test_shared_writer_delete(
         self,

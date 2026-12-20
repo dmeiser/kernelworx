@@ -17,9 +17,18 @@ from src.handlers.campaign_operations import (
     delete_orders_for_campaign,
     fulfillment_keys_for_orders,
 )
+from src.utils import inventory_models, show_and_sell_finalization_models, show_and_sell_models, unit_campaign_models
+from src.utils.dynamodb import get_dynamodb_client
 from src.utils.errors import AppError, ErrorCode
 from src.utils.order_fulfillment_models import fulfillment_version_condition
 from tests.unit.fixtures import batch_delete_table, unprocessed_batches
+
+
+@pytest.fixture(autouse=True)
+def unit_domain_tables(
+    unit_campaigns_table: Any, inventory_table: Any, show_and_sells_table: Any
+) -> None:
+    """Provision the Unit-domain tables for the §7.2 deleteCampaign preflight."""
 
 
 class TestDeleteCampaignOrders:
@@ -1355,3 +1364,609 @@ class TestFulfillmentKeysForOrders:
             keys = fulfillment_keys_for_orders(["ORDER#1"])
 
         assert keys == [{"pk": "ORDER#1", "sk": "FULFILLMENT#a"}]
+
+
+class TestDeleteCampaignOrdersUnitPreflight:
+    """FUNC-2 / §7.2: deleteCampaign preflights Unit Campaign dependencies before any delete."""
+
+    _OWNER_SUB = "owner-sub-001"
+    _PROFILE_ID = "PROFILE#profile-preflight"
+    _CAMPAIGN_ID = "CAMPAIGN#campaign-preflight"
+    _UNIT_CAMPAIGN_ID = "unit-campaign-preflight"
+    _NOW = "2026-10-01T12:00:00+00:00"
+
+    @staticmethod
+    def _event(campaign_id: str, caller_sub: str) -> Dict[str, Any]:
+        return {
+            "arguments": {"campaignId": campaign_id},
+            "identity": {"sub": caller_sub},
+        }
+
+    def _seed_campaign(
+        self,
+        profiles_table: Any,
+        campaigns_table: Any,
+        orders_table: Any,
+        campaign_id: str = _CAMPAIGN_ID,
+    ) -> None:
+        profiles_table.put_item(
+            Item={"ownerAccountId": f"ACCOUNT#{self._OWNER_SUB}", "profileId": self._PROFILE_ID, "sellerName": "Scout"}
+        )
+        campaigns_table.put_item(
+            Item={
+                "profileId": self._PROFILE_ID,
+                "campaignId": campaign_id,
+                "campaignName": "Fall",
+                "campaignYear": 2026,
+            }
+        )
+        orders_table.put_item(
+            Item={"campaignId": campaign_id, "orderId": "ORDER#preflight-1", "customerName": "Buyer", "totalAmount": 10}
+        )
+
+    def _seed_join(
+        self,
+        unit_campaigns_table: Any,
+        *,
+        campaign_id: str = _CAMPAIGN_ID,
+        profile_id: str = _PROFILE_ID,
+        status: str = unit_campaign_models.MEMBERSHIP_STATUS_ACTIVE,
+    ) -> None:
+        if unit_campaigns_table.get_item(Key=unit_campaign_models.unit_campaign_metadata_key(self._UNIT_CAMPAIGN_ID)).get("Item") is None:
+            unit_campaigns_table.put_item(
+                Item=unit_campaign_models.build_unit_campaign_item(
+                    unit_campaign_id=self._UNIT_CAMPAIGN_ID,
+                    unit_id="unit-1",
+                    campaign_name="Pack Fall",
+                    campaign_year=2026,
+                    catalog_id="CATALOG#cat-1",
+                    join_code="ABCDEFGHJKMNPQRS",
+                    created_by_account_id="ACCOUNT#admin-1",
+                    now_iso=self._NOW,
+                )
+            )
+        membership = unit_campaign_models.build_membership_item(
+            unit_campaign_id=self._UNIT_CAMPAIGN_ID,
+            unit_id="unit-1",
+            campaign_id=campaign_id,
+            profile_id=profile_id,
+            joined_by_account_id="ACCOUNT#admin-1",
+            now_iso=self._NOW,
+            status=unit_campaign_models.MEMBERSHIP_STATUS_ACTIVE,
+        )
+        if status == unit_campaign_models.MEMBERSHIP_STATUS_REMOVED:
+            membership.update({"status": status, "version": 2, "removedAt": self._NOW, "removedByAccountId": "ACCOUNT#admin-1"})
+        unit_campaigns_table.put_item(Item=membership)
+        unit_campaigns_table.put_item(
+            Item=unit_campaign_models.build_membership_guard_item(
+                campaign_id=campaign_id,
+                profile_id=profile_id,
+                active_unit_campaign_id=(self._UNIT_CAMPAIGN_ID if status == "ACTIVE" else None),
+                unit_id=("unit-1" if status == "ACTIVE" else None),
+                membership_version=int(membership["version"]),
+                now_iso=self._NOW,
+            )
+        )
+
+    def _assert_nothing_deleted(
+        self, orders_table: Any, campaigns_table: Any, unit_campaigns_table: Any, campaign_id: str = _CAMPAIGN_ID
+    ) -> None:
+        assert orders_table.get_item(Key={"campaignId": campaign_id, "orderId": "ORDER#preflight-1"}).get("Item")
+        assert campaigns_table.get_item(Key={"profileId": self._PROFILE_ID, "campaignId": campaign_id}).get("Item")
+        assert unit_campaigns_table.get_item(Key=unit_campaign_models.membership_key(self._UNIT_CAMPAIGN_ID, self._PROFILE_ID)).get("Item")
+
+    def test_active_membership_refuses_delete_with_conflict(
+        self,
+        profiles_table: Any,
+        campaigns_table: Any,
+        orders_table: Any,
+        order_fulfillments_table: Any,
+        unit_campaigns_table: Any,
+        inventory_table: Any,
+        show_and_sells_table: Any,
+        lambda_context: Any,
+    ) -> None:
+        self._seed_campaign(profiles_table, campaigns_table, orders_table)
+        self._seed_join(unit_campaigns_table)
+
+        result = delete_campaign_orders(self._event(self._CAMPAIGN_ID, self._OWNER_SUB), lambda_context)
+
+        assert result["__isError"] is True
+        assert result["errorCode"] == ErrorCode.CONFLICT
+        self._assert_nothing_deleted(orders_table, campaigns_table, unit_campaigns_table)
+
+    def test_inert_membership_with_outstanding_custody_refuses_delete(
+        self,
+        profiles_table: Any,
+        campaigns_table: Any,
+        orders_table: Any,
+        order_fulfillments_table: Any,
+        unit_campaigns_table: Any,
+        inventory_table: Any,
+        show_and_sells_table: Any,
+        lambda_context: Any,
+    ) -> None:
+        self._seed_campaign(profiles_table, campaigns_table, orders_table)
+        self._seed_join(unit_campaigns_table, status=unit_campaign_models.MEMBERSHIP_STATUS_REMOVED)
+        inventory_table.put_item(
+            Item=inventory_models.build_scout_custody_balance_item(
+                unit_campaign_id=self._UNIT_CAMPAIGN_ID,
+                product_id="PRODUCT#popcorn",
+                profile_id=self._PROFILE_ID,
+                campaign_id=self._CAMPAIGN_ID,
+                with_scout_qty=4,
+                now_iso=self._NOW,
+            )
+        )
+
+        result = delete_campaign_orders(self._event(self._CAMPAIGN_ID, self._OWNER_SUB), lambda_context)
+
+        assert result["__isError"] is True
+        assert result["errorCode"] == ErrorCode.CONFLICT
+        self._assert_nothing_deleted(orders_table, campaigns_table, unit_campaigns_table)
+
+    def test_inert_membership_with_signup_commitment_and_credit_refuses_delete(
+        self,
+        profiles_table: Any,
+        campaigns_table: Any,
+        orders_table: Any,
+        order_fulfillments_table: Any,
+        unit_campaigns_table: Any,
+        inventory_table: Any,
+        show_and_sells_table: Any,
+        lambda_context: Any,
+    ) -> None:
+        self._seed_campaign(profiles_table, campaigns_table, orders_table)
+        self._seed_join(unit_campaigns_table, status=unit_campaign_models.MEMBERSHIP_STATUS_REMOVED)
+        event_id = "show-sell-1"
+        show_and_sells_table.put_item(
+            Item=show_and_sell_models.build_show_and_sell_item(
+                show_and_sell_id=event_id,
+                unit_id="unit-1",
+                unit_campaign_id=self._UNIT_CAMPAIGN_ID,
+                location_name="Storefront",
+                start_at="2026-10-10T09:00:00Z",
+                end_at="2026-10-10T11:00:00Z",
+                created_by_account_id="ACCOUNT#admin-1",
+                now_iso=self._NOW,
+            )
+        )
+        show_and_sells_table.put_item(
+            Item=show_and_sell_models.build_show_and_sell_signup_item(
+                event={"showAndSellId": event_id, "unitCampaignId": self._UNIT_CAMPAIGN_ID},
+                slot_id="slot-1",
+                profile_id=self._PROFILE_ID,
+                campaign_id=self._CAMPAIGN_ID,
+                signed_up_by_account_id=f"ACCOUNT#{self._OWNER_SUB}",
+                now_iso=self._NOW,
+            )
+        )
+        show_and_sells_table.put_item(
+            Item=show_and_sell_finalization_models.build_credit_row(
+                finalization={
+                    "finalizationId": "fin-1",
+                    "showAndSellId": event_id,
+                    "unitCampaignId": self._UNIT_CAMPAIGN_ID,
+                },
+                campaign_id=self._CAMPAIGN_ID,
+                profile_id=self._PROFILE_ID,
+                actual_minutes=60,
+                base_amount_cents=2500,
+                rounding_credit_cents=0,
+                created_at=self._NOW,
+                updated_at=self._NOW,
+            )
+        )
+
+        result = delete_campaign_orders(self._event(self._CAMPAIGN_ID, self._OWNER_SUB), lambda_context)
+
+        assert result["__isError"] is True
+        assert result["errorCode"] == ErrorCode.CONFLICT
+        self._assert_nothing_deleted(orders_table, campaigns_table, unit_campaigns_table)
+
+    def test_inert_membership_only_cleans_membership_and_guard_before_delete(
+        self,
+        profiles_table: Any,
+        campaigns_table: Any,
+        orders_table: Any,
+        order_fulfillments_table: Any,
+        unit_campaigns_table: Any,
+        inventory_table: Any,
+        show_and_sells_table: Any,
+        lambda_context: Any,
+    ) -> None:
+        self._seed_campaign(profiles_table, campaigns_table, orders_table)
+        self._seed_join(unit_campaigns_table, status=unit_campaign_models.MEMBERSHIP_STATUS_REMOVED)
+        other_campaign = "CAMPAIGN#other-scout"
+        other_profile = "PROFILE#other-scout"
+        self._seed_join(unit_campaigns_table, campaign_id=other_campaign, profile_id=other_profile)
+
+        result = delete_campaign_orders(self._event(self._CAMPAIGN_ID, self._OWNER_SUB), lambda_context)
+
+        assert result == {"deletedCount": 1}
+        assert orders_table.get_item(Key={"campaignId": self._CAMPAIGN_ID, "orderId": "ORDER#preflight-1"}).get("Item") is None
+        assert (
+            unit_campaigns_table.get_item(
+                Key=unit_campaign_models.membership_key(self._UNIT_CAMPAIGN_ID, self._PROFILE_ID)
+            ).get("Item")
+            is None
+        )
+        assert unit_campaigns_table.get_item(Key=unit_campaign_models.guard_key(self._CAMPAIGN_ID)).get("Item") is None
+        # Non-target membership/guard and the Unit Campaign metadata survive untouched.
+        assert (
+            unit_campaigns_table.get_item(Key=unit_campaign_models.membership_key(self._UNIT_CAMPAIGN_ID, other_profile)).get("Item")
+            is not None
+        )
+        assert unit_campaigns_table.get_item(Key=unit_campaign_models.guard_key(other_campaign)).get("Item") is not None
+        assert unit_campaigns_table.get_item(Key=unit_campaign_models.unit_campaign_metadata_key(self._UNIT_CAMPAIGN_ID)).get("Item") is not None
+
+    def test_concurrent_rejoin_during_inert_cleanup_aborts_before_order_delete(
+        self,
+        profiles_table: Any,
+        campaigns_table: Any,
+        orders_table: Any,
+        order_fulfillments_table: Any,
+        unit_campaigns_table: Any,
+        inventory_table: Any,
+        show_and_sells_table: Any,
+        lambda_context: Any,
+    ) -> None:
+        self._seed_campaign(profiles_table, campaigns_table, orders_table)
+        self._seed_join(unit_campaigns_table, status=unit_campaign_models.MEMBERSHIP_STATUS_REMOVED)
+
+        real_client = get_dynamodb_client()
+        original_transact = real_client.transact_write_items
+
+        def reactivate_then_transact(**kwargs: Any) -> Any:
+            # A rejoin commits after the preflight read and before the cleanup transaction.
+            unit_campaigns_table.update_item(
+                Key=unit_campaign_models.membership_key(self._UNIT_CAMPAIGN_ID, self._PROFILE_ID),
+                UpdateExpression="SET #status = :active, #version = :version",
+                ExpressionAttributeNames={"#status": "status", "#version": "version"},
+                ExpressionAttributeValues={":active": "ACTIVE", ":version": 3},
+            )
+            return original_transact(**kwargs)
+
+        with patch(
+            "src.handlers.campaign_operations.get_dynamodb_client",
+            return_value=MagicMock(transact_write_items=MagicMock(side_effect=reactivate_then_transact)),
+        ):
+            result = delete_campaign_orders(self._event(self._CAMPAIGN_ID, self._OWNER_SUB), lambda_context)
+
+        assert result["__isError"] is True
+        assert result["errorCode"] == ErrorCode.CONFLICT
+        self._assert_nothing_deleted(orders_table, campaigns_table, unit_campaigns_table)
+
+    def test_active_membership_without_guard_refuses_delete(
+        self,
+        profiles_table: Any,
+        campaigns_table: Any,
+        orders_table: Any,
+        order_fulfillments_table: Any,
+        unit_campaigns_table: Any,
+        lambda_context: Any,
+    ) -> None:
+        self._seed_campaign(profiles_table, campaigns_table, orders_table)
+        self._seed_join(unit_campaigns_table, status=unit_campaign_models.MEMBERSHIP_STATUS_ACTIVE)
+        unit_campaigns_table.delete_item(Key=unit_campaign_models.guard_key(self._CAMPAIGN_ID))
+
+        result = delete_campaign_orders(self._event(self._CAMPAIGN_ID, self._OWNER_SUB), lambda_context)
+
+        assert result["__isError"] is True
+        assert result["errorCode"] == ErrorCode.CONFLICT
+        self._assert_nothing_deleted(orders_table, campaigns_table, unit_campaigns_table)
+
+    def test_legacy_unit_campaign_link_discovers_membership_when_gsi_lags(
+        self,
+        profiles_table: Any,
+        campaigns_table: Any,
+        orders_table: Any,
+        order_fulfillments_table: Any,
+        unit_campaigns_table: Any,
+        lambda_context: Any,
+    ) -> None:
+        self._seed_campaign(profiles_table, campaigns_table, orders_table)
+        campaigns_table.update_item(
+            Key={"profileId": self._PROFILE_ID, "campaignId": self._CAMPAIGN_ID},
+            UpdateExpression="SET unitCampaignId = :ucid",
+            ExpressionAttributeValues={":ucid": self._UNIT_CAMPAIGN_ID},
+        )
+        self._seed_join(unit_campaigns_table, status=unit_campaign_models.MEMBERSHIP_STATUS_ACTIVE)
+        unit_campaigns_table.delete_item(Key=unit_campaign_models.guard_key(self._CAMPAIGN_ID))
+
+        with patch(
+            "src.handlers.campaign_operations.unit_campaign_models.list_memberships_for_campaign",
+            return_value=[],
+        ):
+            result = delete_campaign_orders(self._event(self._CAMPAIGN_ID, self._OWNER_SUB), lambda_context)
+
+        assert result["__isError"] is True
+        assert result["errorCode"] == ErrorCode.CONFLICT
+        self._assert_nothing_deleted(orders_table, campaigns_table, unit_campaigns_table)
+
+    def test_membership_dedup_and_missing_base_row_are_handled(
+        self,
+        profiles_table: Any,
+        campaigns_table: Any,
+        orders_table: Any,
+        order_fulfillments_table: Any,
+        unit_campaigns_table: Any,
+        lambda_context: Any,
+    ) -> None:
+        self._seed_campaign(profiles_table, campaigns_table, orders_table)
+        stale_candidates = [
+            {"unitCampaignId": self._UNIT_CAMPAIGN_ID, "profileId": self._PROFILE_ID},
+            {"unitCampaignId": self._UNIT_CAMPAIGN_ID, "profileId": self._PROFILE_ID},
+        ]
+        with patch(
+            "src.handlers.campaign_operations.unit_campaign_models.list_memberships_for_campaign",
+            return_value=stale_candidates,
+        ):
+            result = delete_campaign_orders(self._event(self._CAMPAIGN_ID, self._OWNER_SUB), lambda_context)
+
+        assert result == {"deletedCount": 1}
+
+    def test_commitment_projection_refuses_delete(
+        self,
+        profiles_table: Any,
+        campaigns_table: Any,
+        orders_table: Any,
+        order_fulfillments_table: Any,
+        unit_campaigns_table: Any,
+        lambda_context: Any,
+    ) -> None:
+        self._seed_campaign(profiles_table, campaigns_table, orders_table)
+        self._seed_join(unit_campaigns_table, status=unit_campaign_models.MEMBERSHIP_STATUS_REMOVED)
+        unit_campaigns_table.put_item(
+            Item=show_and_sell_models.build_scout_commitment_item(
+                profile_id=self._PROFILE_ID,
+                unit_campaign_id=self._UNIT_CAMPAIGN_ID,
+                show_and_sell_id="show-sell-1",
+                slot_id="slot-1",
+                start_at="2026-10-10T09:00:00Z",
+                end_at="2026-10-10T11:00:00Z",
+                now_iso=self._NOW,
+                version=1,
+            )
+        )
+
+        result = delete_campaign_orders(self._event(self._CAMPAIGN_ID, self._OWNER_SUB), lambda_context)
+
+        assert result["__isError"] is True
+        assert result["errorCode"] == ErrorCode.CONFLICT
+        self._assert_nothing_deleted(orders_table, campaigns_table, unit_campaigns_table)
+
+    def test_event_work_snapshot_refuses_delete(
+        self,
+        profiles_table: Any,
+        campaigns_table: Any,
+        orders_table: Any,
+        order_fulfillments_table: Any,
+        unit_campaigns_table: Any,
+        show_and_sells_table: Any,
+        lambda_context: Any,
+    ) -> None:
+        self._seed_campaign(profiles_table, campaigns_table, orders_table)
+        self._seed_join(unit_campaigns_table, status=unit_campaign_models.MEMBERSHIP_STATUS_REMOVED)
+        event_id = "show-sell-work"
+        show_and_sells_table.put_item(
+            Item=show_and_sell_models.build_show_and_sell_item(
+                show_and_sell_id=event_id,
+                unit_id="unit-1",
+                unit_campaign_id=self._UNIT_CAMPAIGN_ID,
+                location_name="Storefront",
+                start_at="2026-10-10T09:00:00Z",
+                end_at="2026-10-10T11:00:00Z",
+                created_by_account_id="ACCOUNT#admin-1",
+                now_iso=self._NOW,
+            )
+        )
+        show_and_sells_table.put_item(
+            Item=show_and_sell_finalization_models.build_finalization_row(
+                show_and_sell_id=event_id,
+                unit_campaign_id=self._UNIT_CAMPAIGN_ID,
+                finalization_id="fin-work",
+                version_number=1,
+                whole_pool_cents=1000,
+                split_method="EQUAL",
+                cash=show_and_sell_finalization_models.cash_reconciliation(
+                    calculated_expected_cents=1000,
+                    actual_cash_cents=1000,
+                ),
+                approved_by_account_id="ACCOUNT#admin-1",
+                approved_at=self._NOW,
+                source_event_version=1,
+            )
+        )
+        show_and_sells_table.put_item(
+            Item=show_and_sell_finalization_models.build_work_snapshot_row(
+                finalization_id="fin-work",
+                show_and_sell_id=event_id,
+                slot_id="slot-1",
+                profile_id=self._PROFILE_ID,
+                campaign_id=self._CAMPAIGN_ID,
+                actual_minutes=60,
+                source_signup_version=1,
+            )
+        )
+
+        result = delete_campaign_orders(self._event(self._CAMPAIGN_ID, self._OWNER_SUB), lambda_context)
+
+        assert result["__isError"] is True
+        assert result["errorCode"] == ErrorCode.CONFLICT
+        self._assert_nothing_deleted(orders_table, campaigns_table, unit_campaigns_table)
+
+    def test_unrelated_legacy_link_commitment_signup_and_work_do_not_block(
+        self,
+        profiles_table: Any,
+        campaigns_table: Any,
+        orders_table: Any,
+        order_fulfillments_table: Any,
+        unit_campaigns_table: Any,
+        show_and_sells_table: Any,
+        lambda_context: Any,
+    ) -> None:
+        self._seed_campaign(profiles_table, campaigns_table, orders_table)
+        campaigns_table.update_item(
+            Key={"profileId": self._PROFILE_ID, "campaignId": self._CAMPAIGN_ID},
+            UpdateExpression="SET unitCampaignId = :ucid",
+            ExpressionAttributeValues={":ucid": "unit-campaign-missing"},
+        )
+        self._seed_join(unit_campaigns_table, status=unit_campaign_models.MEMBERSHIP_STATUS_REMOVED)
+        # Commitment on a different Unit Campaign should not block.
+        unit_campaigns_table.put_item(
+            Item=show_and_sell_models.build_scout_commitment_item(
+                profile_id=self._PROFILE_ID,
+                unit_campaign_id="unit-campaign-other",
+                show_and_sell_id="show-sell-other",
+                slot_id="slot-other",
+                start_at="2026-10-12T09:00:00Z",
+                end_at="2026-10-12T11:00:00Z",
+                now_iso=self._NOW,
+                version=1,
+            )
+        )
+        # Event on this Unit Campaign with signup/work belonging to a different Scout Campaign.
+        event_id = "show-sell-unrelated"
+        show_and_sells_table.put_item(
+            Item=show_and_sell_models.build_show_and_sell_item(
+                show_and_sell_id=event_id,
+                unit_id="unit-1",
+                unit_campaign_id=self._UNIT_CAMPAIGN_ID,
+                location_name="Storefront",
+                start_at="2026-10-10T09:00:00Z",
+                end_at="2026-10-10T11:00:00Z",
+                created_by_account_id="ACCOUNT#admin-1",
+                now_iso=self._NOW,
+            )
+        )
+        show_and_sells_table.put_item(
+            Item=show_and_sell_models.build_show_and_sell_signup_item(
+                event={"showAndSellId": event_id, "unitCampaignId": self._UNIT_CAMPAIGN_ID},
+                slot_id="slot-1",
+                profile_id="PROFILE#other-scout",
+                campaign_id="CAMPAIGN#other-scout",
+                signed_up_by_account_id=f"ACCOUNT#{self._OWNER_SUB}",
+                now_iso=self._NOW,
+            )
+        )
+        show_and_sells_table.put_item(
+            Item=show_and_sell_finalization_models.build_finalization_row(
+                show_and_sell_id=event_id,
+                unit_campaign_id=self._UNIT_CAMPAIGN_ID,
+                finalization_id="fin-other",
+                version_number=1,
+                whole_pool_cents=1000,
+                split_method="EQUAL",
+                cash=show_and_sell_finalization_models.cash_reconciliation(
+                    calculated_expected_cents=1000,
+                    actual_cash_cents=1000,
+                ),
+                approved_by_account_id="ACCOUNT#admin-1",
+                approved_at=self._NOW,
+                source_event_version=1,
+            )
+        )
+        show_and_sells_table.put_item(
+            Item=show_and_sell_finalization_models.build_work_snapshot_row(
+                finalization_id="fin-other",
+                show_and_sell_id=event_id,
+                slot_id="slot-1",
+                profile_id="PROFILE#other-scout",
+                campaign_id="CAMPAIGN#other-scout",
+                actual_minutes=60,
+                source_signup_version=1,
+            )
+        )
+
+        result = delete_campaign_orders(self._event(self._CAMPAIGN_ID, self._OWNER_SUB), lambda_context)
+
+        assert result == {"deletedCount": 1}
+        assert (
+            unit_campaigns_table.get_item(
+                Key=unit_campaign_models.membership_key(self._UNIT_CAMPAIGN_ID, self._PROFILE_ID)
+            ).get("Item")
+            is None
+        )
+
+    def test_event_signup_without_credit_refuses_delete(
+        self,
+        profiles_table: Any,
+        campaigns_table: Any,
+        orders_table: Any,
+        order_fulfillments_table: Any,
+        unit_campaigns_table: Any,
+        show_and_sells_table: Any,
+        lambda_context: Any,
+    ) -> None:
+        self._seed_campaign(profiles_table, campaigns_table, orders_table)
+        self._seed_join(unit_campaigns_table, status=unit_campaign_models.MEMBERSHIP_STATUS_REMOVED)
+        event_id = "show-sell-signup"
+        show_and_sells_table.put_item(
+            Item=show_and_sell_models.build_show_and_sell_item(
+                show_and_sell_id=event_id,
+                unit_id="unit-1",
+                unit_campaign_id=self._UNIT_CAMPAIGN_ID,
+                location_name="Storefront",
+                start_at="2026-10-10T09:00:00Z",
+                end_at="2026-10-10T11:00:00Z",
+                created_by_account_id="ACCOUNT#admin-1",
+                now_iso=self._NOW,
+            )
+        )
+        show_and_sells_table.put_item(
+            Item=show_and_sell_models.build_show_and_sell_signup_item(
+                event={"showAndSellId": event_id, "unitCampaignId": self._UNIT_CAMPAIGN_ID},
+                slot_id="slot-1",
+                profile_id=self._PROFILE_ID,
+                campaign_id=self._CAMPAIGN_ID,
+                signed_up_by_account_id=f"ACCOUNT#{self._OWNER_SUB}",
+                now_iso=self._NOW,
+            )
+        )
+
+        result = delete_campaign_orders(self._event(self._CAMPAIGN_ID, self._OWNER_SUB), lambda_context)
+
+        assert result["__isError"] is True
+        assert result["errorCode"] == ErrorCode.CONFLICT
+        self._assert_nothing_deleted(orders_table, campaigns_table, unit_campaigns_table)
+
+    def test_zero_custody_allows_inert_cleanup_and_total_refuses_delete(
+        self,
+        profiles_table: Any,
+        campaigns_table: Any,
+        orders_table: Any,
+        order_fulfillments_table: Any,
+        unit_campaigns_table: Any,
+        inventory_table: Any,
+        lambda_context: Any,
+    ) -> None:
+        self._seed_campaign(profiles_table, campaigns_table, orders_table)
+        self._seed_join(unit_campaigns_table, status=unit_campaign_models.MEMBERSHIP_STATUS_REMOVED)
+        inventory_table.put_item(
+            Item=inventory_models.build_scout_custody_balance_item(
+                unit_campaign_id=self._UNIT_CAMPAIGN_ID,
+                product_id="PRODUCT#popcorn",
+                profile_id=self._PROFILE_ID,
+                campaign_id=self._CAMPAIGN_ID,
+                with_scout_qty=0,
+                now_iso=self._NOW,
+            )
+        )
+        unit_campaigns_table.put_item(
+            Item=show_and_sell_finalization_models.build_total_row(
+                campaign_id=self._CAMPAIGN_ID,
+                profile_id=self._PROFILE_ID,
+                unit_campaign_id=self._UNIT_CAMPAIGN_ID,
+                approved_amount_cents=1500,
+                version=1,
+                updated_at=self._NOW,
+            )
+        )
+
+        result = delete_campaign_orders(self._event(self._CAMPAIGN_ID, self._OWNER_SUB), lambda_context)
+
+        assert result["__isError"] is True
+        assert result["errorCode"] == ErrorCode.CONFLICT
+        self._assert_nothing_deleted(orders_table, campaigns_table, unit_campaigns_table)
+
