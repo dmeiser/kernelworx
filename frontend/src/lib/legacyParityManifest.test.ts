@@ -36,7 +36,7 @@ import {
   legacySellerReportTable,
   writeLegacyWorkbook,
 } from './legacyReportTables';
-import { campaignOrderCsvText, campaignOrderTable, campaignOrderWorkbookBytes } from './campaignOrderReport';
+import { campaignOrderCsvText, campaignOrderScreenQuantity, campaignOrderTable, campaignOrderWorkbookBytes } from './campaignOrderReport';
 import { parseCsvRecord, parseWorkbookRows } from '../../tests/reportFixtures/artifactReaders';
 import {
   legacyAnswer,
@@ -220,6 +220,15 @@ describe('campaign CSV and XLSX parity', () => {
     expect(rows).toEqual(legacyCampaignXlsxRows);
     // Money is a number in every row of the file, never a formatted string.
     for (const row of rows.slice(1)) expect(typeof row.at(-1)).toBe('number');
+  });
+
+  it('writes the manifest empty-phone placeholder and screen zero dash on the assembled view', () => {
+    const table = campaignOrderTable(loadedCampaignOrders, reportsCampaignUrlId);
+    const noPhone = table.views.find((view) => view.orderId === 'ORDER#reports-2');
+    expect(LEGACY_CAMPAIGN_EXPORT_MANIFEST.screenEmptyPhone).toBe('—');
+    expect(noPhone?.screenPhone).toBe(LEGACY_CAMPAIGN_EXPORT_MANIFEST.screenEmptyPhone);
+    expect(campaignOrderScreenQuantity(0)).toBe(LEGACY_CAMPAIGN_EXPORT_MANIFEST.screenZeroQuantity);
+    expect(LEGACY_CAMPAIGN_EXPORT_MANIFEST.screenZeroQuantity).toBe('-');
   });
 
   it('keeps the empty campaign state: header only and no data rows', () => {

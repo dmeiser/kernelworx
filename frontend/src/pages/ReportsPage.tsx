@@ -109,7 +109,7 @@ const loadFailureMessage = (error: unknown): string =>
  * changing, stops the pages that have not been asked for yet rather than letting a
  * stale answer overwrite the new one.
  */
-const useCampaignOrders = (dbCampaignId: string | null): OrderLoadState => {
+const useCampaignOrders = (dbCampaignId: string | null, profileId: string): OrderLoadState => {
   const client = useApolloClient();
   const [state, setState] = useState<OrderLoadState>(loadingState);
 
@@ -120,17 +120,22 @@ const useCampaignOrders = (dbCampaignId: string | null): OrderLoadState => {
     }
     const controller = new AbortController();
     setState(loadingState);
-    void walkCampaignOrders(client, dbCampaignId, controller.signal).then((next) => {
+    void walkCampaignOrders(client, dbCampaignId, profileId, controller.signal).then((next) => {
       if (!controller.signal.aborted) setState(next);
     });
     return () => controller.abort();
-  }, [client, dbCampaignId]);
+  }, [client, dbCampaignId, profileId]);
 
   return state;
 };
 
 /** Walk the campaign's Orders connection, and normalize each row the report reads. */
-async function walkCampaignOrders(client: ApolloClient, campaignId: string, signal: AbortSignal): Promise<OrderLoadState> {
+async function walkCampaignOrders(
+  client: ApolloClient,
+  campaignId: string,
+  profileId: string,
+  signal: AbortSignal,
+): Promise<OrderLoadState> {
   try {
     const dataset = await loadReportDataset<LegacyOrderRow>(legacyOrderFetcher(client, campaignId, signal), {
       signal,
@@ -139,7 +144,7 @@ async function walkCampaignOrders(client: ApolloClient, campaignId: string, sign
     // A revoked share makes the deployed order resolver answer an empty terminal
     // page, so confirm access through getCampaign's consistent share check before
     // publishing the rows.
-    await assertLegacyCampaignsReadable(client, [{ campaignId, profileId: campaignId }], signal);
+    await assertLegacyCampaignsReadable(client, [{ campaignId, profileId: profileId || campaignId }], signal);
     return { loading: false, error: null, orders: dataset.rows.map(normalizeLegacyOrder) };
   } catch (error) {
     return { loading: false, error: loadFailureMessage(error), orders: [] };
@@ -332,13 +337,13 @@ const OrderTableCard: React.FC<{
 };
 
 export const ReportsPage: React.FC = () => {
-  const { campaignId: encodedCampaignId } = useParams<{ campaignId: string }>();
+  const { profileId, campaignId: encodedCampaignId } = useParams<{ profileId?: string; campaignId: string }>();
   const campaignId = decodeUrlParam(encodedCampaignId);
   const dbCampaignId = ensureCampaignId(campaignId);
   const theme = useTheme();
   const isMobile = useMediaQuery(theme.breakpoints.down('md'));
 
-  const { loading: ordersLoading, error: ordersError, orders } = useCampaignOrders(dbCampaignId);
+  const { loading: ordersLoading, error: ordersError, orders } = useCampaignOrders(dbCampaignId, profileId ?? '');
   // One assembly for the table, the CSV and the workbook, so the three cannot disagree.
   const table = useMemo(() => campaignOrderTable(orders, campaignId), [orders, campaignId]);
 

@@ -14,10 +14,8 @@
  * rows in the order the rules below name.
  */
 
-/** How each report surface writes a quantity of zero. */
+/** How each surface with per-surface zero cells writes a quantity of zero. */
 export const LEGACY_ZERO_CELLS = {
-  sellerWorkbook: 0,
-  sellerScreen: 0,
   orderWorkbook: '',
   orderScreen: '-',
   campaignWorkbook: '',
@@ -27,14 +25,12 @@ export const LEGACY_ZERO_CELLS = {
 /** What the campaign screen prints when an order has no phone number. */
 export const LEGACY_CAMPAIGN_SCREEN_EMPTY_PHONE = '—';
 
-/** The Seller Report's contract: one row per seller, highest sales first. */
+/** The Seller Report's contract: one row per seller, highest sales first; unsold products print 0 on both surfaces. */
 export const LEGACY_SELLER_REPORT_MANIFEST = {
   surface: 'seller-report',
   workbookFirstColumn: 'Scout Name',
   screenFirstColumn: 'Scout',
   trailingColumns: ['Total Items', 'Total Sales'],
-  workbookZeroQuantity: LEGACY_ZERO_CELLS.sellerWorkbook,
-  screenZeroQuantity: LEGACY_ZERO_CELLS.sellerScreen,
   sheetName: 'Seller Report',
   fileSuffix: 'Seller_Report',
   currency: 'dollars-at-row-boundary',

@@ -72,8 +72,8 @@ export interface LegacyReportTable {
   totalsRow: LegacyCell[];
   /** Which columns hold sold quantities: a zero there is written differently per surface. */
   quantityColumns: readonly number[];
-  /** How this report writes a zero quantity on each surface, from its manifest. */
-  zeroCells: Record<LegacyReportSurface, LegacyCell>;
+  /** How this report writes a zero quantity on each surface, when its manifest differs by surface. */
+  zeroCells?: Record<LegacyReportSurface, LegacyCell>;
 }
 
 /** One surface's rendering: the header and cells that surface prints. */
@@ -137,11 +137,20 @@ export function legacyRenderedTable(table: LegacyReportTable, surface: LegacyRep
 function cellForSurface(
   cell: LegacyCell,
   surface: LegacyReportSurface,
-  zeroCells: Record<LegacyReportSurface, LegacyCell>,
+  zeroCells: Record<LegacyReportSurface, LegacyCell> | undefined,
   isQuantity: boolean,
 ): LegacyCell {
-  if (isQuantity && isUnsoldQuantity(cell, surface)) return zeroCells[surface];
+  if (isQuantity && zeroCells) return quantityCellForSurface(cell, surface, zeroCells);
   // Only the workbook neutralizes: React escapes what it renders.
+  return surface === 'workbook' && typeof cell === 'string' ? String(sanitizeReportValue(cell)) : cell;
+}
+
+function quantityCellForSurface(
+  cell: LegacyCell,
+  surface: LegacyReportSurface,
+  zeroCells: Record<LegacyReportSurface, LegacyCell>,
+): LegacyCell {
+  if (isUnsoldQuantity(cell, surface)) return zeroCells[surface];
   return surface === 'workbook' && typeof cell === 'string' ? String(sanitizeReportValue(cell)) : cell;
 }
 
@@ -164,14 +173,15 @@ export function legacySellerReportTable(summary: LegacyUnitSummary): LegacyRepor
     screenHeader: labels(LEGACY_SELLER_REPORT_MANIFEST.screenFirstColumn),
     rows,
     totalsRow: sellerTotalsRow(summary, productNames),
-    // Both shipped renderings print an unsold product as 0 here; the manifest's
-    // zero cells are what the trailing totals use.
+    // Both shipped renderings print an unsold product as 0 here, so there is
+    // no per-surface zero replacement.
     quantityColumns: [],
-    zeroCells: {
-      workbook: LEGACY_SELLER_REPORT_MANIFEST.workbookZeroQuantity,
-      screen: LEGACY_SELLER_REPORT_MANIFEST.screenZeroQuantity,
-    },
   };
+}
+
+/** The trailing cells for a Seller Report row, in the manifest's trailing column order. */
+function sellerTrailingCells(totalItems: number, salesCents: number): LegacyCell[] {
+  return [totalItems, legacyDollars(salesCents)];
 }
 
 /** One seller's row: name, per-product quantities, then the manifest's trailing columns. */
@@ -180,9 +190,7 @@ function sellerReportRow(seller: LegacyUnitSummary['sellers'][number], productNa
   return [
     seller.sellerName,
     ...productNames.map((name) => totals[name]),
-    ...LEGACY_SELLER_REPORT_MANIFEST.trailingColumns.map((label) =>
-      label === 'Total Items' ? totalItems : legacyDollars(seller.totalSalesCents),
-    ),
+    ...sellerTrailingCells(totalItems, seller.totalSalesCents),
   ];
 }
 
@@ -192,9 +200,7 @@ function sellerTotalsRow(summary: LegacyUnitSummary, productNames: readonly stri
   return [
     'Total',
     ...productNames.map((name) => totals[name]),
-    ...LEGACY_SELLER_REPORT_MANIFEST.trailingColumns.map((label) =>
-      label === 'Total Items' ? totalItems : legacyDollars(summary.totalSalesCents),
-    ),
+    ...sellerTrailingCells(totalItems, summary.totalSalesCents),
   ];
 }
 
@@ -298,7 +304,8 @@ export function legacyOrderDetailsTable(summary: LegacyUnitSummary, filter: Lega
 /** One order's row: the quantities as numbers, and the surface writes the zeros. */
 function orderDetailsRow(row: LegacyOrderRowView, productNames: readonly string[]): LegacyCell[] {
   return [
-    ...ORDER_DETAILS_LEADING.map((label) => (label === 'Scout' ? row.sellerName : row.customerName)),
+    row.sellerName,
+    row.customerName,
     ...productNames.map((name) => row.quantities[name] ?? 0),
     ...LEGACY_ORDER_DETAILS_MANIFEST.trailingColumns.map(() => legacyDollars(row.totalCents)),
   ];
@@ -344,7 +351,7 @@ export function legacyOrderTableItemCount(summary: LegacyUnitSummary): number {
  * Stage 7 writer does it, so the parser stays out of the bundle of every page that
  * never exports.
  */
-export async function writeLegacyWorkbook(facts: LegacyReportTable): Promise<Uint8Array> {
+export async function writeLegacyWorkbook(facts: LegacyReportTable): Promise<Uint8Array<ArrayBuffer>> {
   const table = legacyRenderedTable(facts, 'workbook');
   const XLSX = await import('xlsx');
   const workbook = XLSX.utils.book_new();

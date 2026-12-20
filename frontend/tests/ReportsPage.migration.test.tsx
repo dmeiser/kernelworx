@@ -49,7 +49,7 @@ function pagingClient(asked: Asked[]): unknown {
     query: async (request: { query: Parameters<typeof operationOf>[0]; variables: Record<string, unknown> }) => {
       const name = operationOf(request.query);
       asked.push({ operation: name, variables: request.variables });
-      if (name === 'GetCampaign') return campaignAccessAnswer();
+      if (name === 'GetCampaignAccess') return campaignAccessAnswer();
       return { data: { listOrdersByCampaign: fixturePageAt(request.variables.nextToken) } };
     },
   };
@@ -67,7 +67,7 @@ function failingClient(asked: Asked[]): unknown {
     query: async (request: { query: Parameters<typeof operationOf>[0]; variables: Record<string, unknown> }) => {
       const name = operationOf(request.query);
       asked.push({ operation: name, variables: request.variables });
-      if (name === 'GetCampaign') return campaignAccessAnswer();
+      if (name === 'GetCampaignAccess') return campaignAccessAnswer();
       if (request.variables.nextToken === undefined) {
         return { data: { listOrdersByCampaign: { orders: reportsOrdersByPage[0], nextToken: 'token-0' } } };
       }
@@ -82,7 +82,7 @@ function emptyClient(asked: Asked[]): unknown {
     query: async (request: { query: Parameters<typeof operationOf>[0]; variables: Record<string, unknown> }) => {
       const name = operationOf(request.query);
       asked.push({ operation: name, variables: request.variables });
-      if (name === 'GetCampaign') return campaignAccessAnswer();
+      if (name === 'GetCampaignAccess') return campaignAccessAnswer();
       return { data: { listOrdersByCampaign: { orders: [], nextToken: null } } };
     },
   };
@@ -126,7 +126,7 @@ describe('WEB-MIG-02: ReportsPage reads every order page and writes the same fil
     expect(await headerLabels()).toEqual(['Name', 'Phone', 'Address', 'Butter Corn', 'Café Caramel', 'Kettle Corn', 'Sampler Mix', 'Total']);
     // Page one, then the cursor page one handed out: the table is the campaign, not a page.
     expect(asked.filter((read) => read.operation === 'ListOrdersByCampaign').map((read) => read.variables.nextToken ?? null)).toEqual([null, 'token-1']);
-    expect([...new Set(asked.map((read) => read.operation))]).toEqual(['ListOrdersByCampaign', 'GetCampaign']);
+    expect([...new Set(asked.map((read) => read.operation))]).toEqual(['ListOrdersByCampaign', 'GetCampaignAccess']);
   });
 
   it('prints a dash for an unsold product and a missing phone, and money as money', async () => {
@@ -150,7 +150,7 @@ describe('WEB-MIG-02: ReportsPage reads every order page and writes the same fil
     expect(await screen.findByText('No orders found for this campaign.')).toBeInTheDocument();
     expect(screen.queryByRole('button', { name: 'CSV' })).not.toBeInTheDocument();
     expect(screen.queryByRole('button', { name: 'XLSX' })).not.toBeInTheDocument();
-    expect(asked.map((read) => read.operation)).toEqual(['ListOrdersByCampaign', 'GetCampaign']);
+    expect(asked.map((read) => read.operation)).toEqual(['ListOrdersByCampaign', 'GetCampaignAccess']);
   });
 
   it('fails closed when a share is revoked mid-walk and the deployed resolver answers an empty terminal page', async () => {
@@ -159,7 +159,7 @@ describe('WEB-MIG-02: ReportsPage reads every order page and writes the same fil
       query: async (request: { query: Parameters<typeof operationOf>[0]; variables: Record<string, unknown> }) => {
         const name = operationOf(request.query);
         asked.push({ operation: name, variables: request.variables });
-        if (name === 'GetCampaign') return { data: { getCampaign: null } };
+        if (name === 'GetCampaignAccess') return { data: { getCampaign: null } };
         if (request.variables.nextToken === undefined) {
           return { data: { listOrdersByCampaign: { orders: reportsOrdersByPage[0], nextToken: 'token-0' } } };
         }
@@ -184,7 +184,7 @@ describe('WEB-MIG-02: ReportsPage reads every order page and writes the same fil
     await userEvent.click(screen.getByRole('button', { name: 'XLSX' }));
     await waitFor(() => expect(names).toEqual([`campaign-${reportsCampaignUrlId}.csv`, `campaign-${reportsCampaignUrlId}.xlsx`]));
     // The page asked for rows and nothing else: no campaign report, no report URL.
-    expect([...new Set(asked.map((read) => read.operation))]).toEqual(['ListOrdersByCampaign', 'GetCampaign']);
+    expect([...new Set(asked.map((read) => read.operation))]).toEqual(['ListOrdersByCampaign', 'GetCampaignAccess']);
   });
 });
 

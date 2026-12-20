@@ -64,7 +64,7 @@ function fixtureClient(overrides: {
       overrides.onOrderPage?.(campaignId);
       return { listOrdersByCampaign: orderPageAt(campaignId, v.nextToken) };
     },
-    GetCampaign: (v) => ({
+    GetCampaignAccess: (v) => ({
       getCampaign:
         Object.values(legacyCampaignsByProfile)
           .flat()
@@ -137,7 +137,7 @@ describe('loadLegacyUnitReport', () => {
     const originalQuery = (client as { query: (r: unknown) => Promise<unknown> }).query.bind(client);
     const laggingIndexClient = {
       query: async (request: { query: Parameters<typeof operationNameOf>[0]; variables: Record<string, unknown> }) => {
-        if (operationNameOf(request.query) === 'GetCampaign') return { data: { getCampaign: null } };
+        if (operationNameOf(request.query) === 'GetCampaignAccess') return { data: { getCampaign: null } };
         return originalQuery(request);
       },
     } as never;

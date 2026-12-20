@@ -131,7 +131,7 @@ function browserClient(options: FixtureOptions = {}, asked: string[] = []): Apol
     ListOrdersByCampaign: () => ({
       listOrdersByCampaign: { orders: options.ordersByCampaign?.[String(operationVariables.campaignId)] ?? [], nextToken: null },
     }),
-    GetCampaign: () => ({
+    GetCampaignAccess: () => ({
       getCampaign:
         Object.values(options.campaigns ?? {})
           .flat()

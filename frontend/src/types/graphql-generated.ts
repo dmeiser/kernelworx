@@ -9377,6 +9377,15 @@ export type GqlReopenShowAndSellMutation = {
   };
 };
 
+export type GqlGetCampaignAccessQueryVariables = Exact<{
+  campaignId: Scalars['ID']['input'];
+}>;
+
+export type GqlGetCampaignAccessQuery = {
+  __typename?: 'Query';
+  getCampaign?: { __typename?: 'Campaign'; campaignId: string } | null | undefined;
+};
+
 export type GqlPublicGetOrderOfferQueryVariables = Exact<{
   campaignId: Scalars['ID']['input'];
   token: Scalars['String']['input'];

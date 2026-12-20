@@ -10,24 +10,33 @@
  * `getCampaign` runs the existing strongly consistent share `GetItem`
  * (`check_profile_read_auth_fn.js`) and answers `getCampaign: null` when access is
  * gone. Re-reading every campaign the report is about to publish through that
- * field — with `no-cache`, so Apollo cannot answer from a pre-revoke cache — turns
- * a revoked or failed recheck into a failed load rather than a published prefix.
+ * field — selecting only `campaignId`, with `no-cache`, so Apollo cannot answer
+ * from a pre-revoke cache — turns a revoked or failed recheck into a failed load
+ * rather than a published prefix.
  */
 
-import type { ApolloClient } from '@apollo/client';
-import { GET_CAMPAIGN } from './graphql';
+import { gql, type ApolloClient } from '@apollo/client';
+import { abortContext, mapBounded } from './reportLoader';
 import { LegacyAccessRevokedError, type LegacyCampaignRow } from './legacyReportLoader';
-import { mapBounded } from './reportLoader';
+
+/** The minimal access probe: the same `getCampaign` authorization, without the catalog payload. */
+export const GET_CAMPAIGN_ACCESS = gql`
+  query GetCampaignAccess($campaignId: ID!) {
+    getCampaign(campaignId: $campaignId) {
+      campaignId
+    }
+  }
+`;
 
 /** The minimum campaign identity a recheck needs to name a revoked owner. */
 export type RecheckCampaign = Pick<LegacyCampaignRow, 'campaignId' | 'profileId'>;
 
 async function isCampaignReadable(client: ApolloClient, campaignId: string, signal?: AbortSignal): Promise<boolean> {
   const result = await client.query<{ getCampaign: { campaignId: string } | null }>({
-    query: GET_CAMPAIGN,
+    query: GET_CAMPAIGN_ACCESS,
     variables: { campaignId },
     fetchPolicy: 'no-cache',
-    context: signal ? { fetchOptions: { signal } } : undefined,
+    context: abortContext(signal),
   });
   return Boolean(result.data?.getCampaign?.campaignId);
 }
@@ -47,6 +56,5 @@ export async function assertLegacyCampaignsReadable(
     async (campaignId) => ((await isCampaignReadable(client, campaignId, signal)) ? [] : [byId.get(campaignId) ?? campaignId]),
     { signal },
   );
-  const revokedOwners = revoked.filter((owner): owner is string => owner !== null);
-  if (revokedOwners.length > 0) throw new LegacyAccessRevokedError(revokedOwners);
+  if (revoked.length > 0) throw new LegacyAccessRevokedError([...new Set(revoked)]);
 }

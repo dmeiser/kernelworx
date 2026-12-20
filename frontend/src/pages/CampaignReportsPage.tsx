@@ -38,6 +38,7 @@ import { legacyDollars } from '../lib/legacyUnitSummary';
 import { writeLegacyWorkbook } from '../lib/legacyReportTables';
 import {
   loadLegacyUnitReport,
+  legacyScopeOfCampaign,
   type LegacyUnitReport,
 } from '../lib/legacyUnitReport';
 import type { GqlSharedCampaign, GqlLineItem } from '../types';
@@ -759,22 +760,11 @@ type LoadedReportState = { scopeKey: string; report?: LegacyUnitReport };
 
 type LegacyUnitReportScope = Parameters<typeof loadLegacyUnitReport>[1];
 
-const scopeFromKey = (scopeKey: string): LegacyUnitReportScope | undefined => {
-  if (!scopeKey) return undefined;
-  const [unitType, unitNumber, city, state, campaignName, campaignYear, catalogId] = JSON.parse(scopeKey) as [
-    string,
-    number,
-    string,
-    string,
-    string,
-    number,
-    string,
-  ];
-  return { unitType, unitNumber, city, state, campaignName, campaignYear, catalogId };
-};
+const scopeFromKey = (scopeKey: string): LegacyUnitReportScope | undefined =>
+  scopeKey ? (JSON.parse(scopeKey) as LegacyUnitReportScope) : undefined;
 
 /** Run one scope's browser load and publish only if it was not superseded or aborted. */
-const runUnitReportLoad = (
+const runUnitReportLoad = async (
   client: ReturnType<typeof useApolloClient>,
   scope: LegacyUnitReportScope,
   scopeKey: string,
@@ -782,33 +772,32 @@ const runUnitReportLoad = (
   setLoadedState: (state: LoadedReportState) => void,
   setLoading: (loading: boolean) => void,
   setError: (error: Error | null) => void,
-): Promise<void> =>
-  loadLegacyUnitReport(client, scope, { signal: controller.signal })
-    .then((next) => {
-      if (!controller.signal.aborted) setLoadedState({ scopeKey, report: next });
-    })
-    .catch((cause: unknown) => {
-      if (controller.signal.aborted) return;
-      setLoadedState({ scopeKey });
-      setError(cause instanceof Error ? cause : new Error('Failed to load the report.'));
-    })
-    .finally(() => {
-      if (!controller.signal.aborted) setLoading(false);
-    });
+): Promise<void> => {
+  try {
+    const next = await loadLegacyUnitReport(client, scope, { signal: controller.signal });
+    if (!controller.signal.aborted) setLoadedState({ scopeKey, report: next });
+  } catch (cause) {
+    failUnitReportLoad(cause, controller.signal, scopeKey, setLoadedState, setError);
+  } finally {
+    if (!controller.signal.aborted) setLoading(false);
+  }
+};
+
+const failUnitReportLoad = (
+  cause: unknown,
+  signal: AbortSignal,
+  scopeKey: string,
+  setLoadedState: (state: LoadedReportState) => void,
+  setError: (error: Error | null) => void,
+): void => {
+  if (signal.aborted) return;
+  setLoadedState({ scopeKey });
+  setError(cause instanceof Error ? cause : new Error('Failed to load the report.'));
+};
 
 const useUnitReport = (selectedCampaign: GqlSharedCampaign | undefined, canGenerateReport: boolean) => {
   const client = useApolloClient();
-  const scopeKey = selectedCampaign
-    ? JSON.stringify([
-        selectedCampaign.unitType,
-        selectedCampaign.unitNumber,
-        selectedCampaign.city,
-        selectedCampaign.state,
-        selectedCampaign.campaignName,
-        selectedCampaign.campaignYear,
-        selectedCampaign.catalogId,
-      ])
-    : '';
+  const scopeKey = selectedCampaign ? JSON.stringify(legacyScopeOfCampaign(selectedCampaign)) : '';
   const scope = useMemo(() => scopeFromKey(scopeKey), [scopeKey]);
   // Tag the result with the scope it was assembled for: a campaign switch hides
   // the previous unit's report (and export buttons) while the new scope loads,
@@ -864,8 +853,7 @@ const createGenerateHandler = (canGenerate: boolean, refetch: () => void) => {
 /** Write one assembled legacy workbook to the browser as a download. */
 const downloadLegacyTable = async (table: Parameters<typeof writeLegacyWorkbook>[0]) => {
   const bytes = await writeLegacyWorkbook(table);
-  const buffer = (bytes.buffer as ArrayBuffer).slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength);
-  downloadBlob(new Blob([buffer], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' }), table.fileName);
+  downloadBlob(new Blob([bytes], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' }), table.fileName);
 };
 
 // Helper: Create export seller report handler

@@ -88,13 +88,13 @@ export async function loadLegacyUnitReport(
       : undefined;
     return () => onProgress;
   };
-  const discoveryProgress = trackPhase();
+  const discoveryProgress = trackPhase()();
   const discovery = await discoverLegacyScouts(legacyDiscoveryReads(client, { signal }), { signal, onProgress: discoveryProgress });
   const revalidateAccess = async (profileIds: readonly string[], checkSignal?: AbortSignal) => {
     const rereadSignal = checkSignal ?? signal;
+    // Internal validation only: keep its re-walk out of the dataset's progress total.
     const reread = await discoverLegacyScouts(legacyDiscoveryReads(client, { signal: rereadSignal }), {
       signal: rereadSignal,
-      onProgress: trackPhase()(),
     });
     const readable = new Set(reread.scouts.filter((scout) => scout.canRead).map((scout) => scout.profileId));
     return new Set(profileIds.filter((profileId) => readable.has(profileId)));
