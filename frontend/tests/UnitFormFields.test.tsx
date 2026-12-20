@@ -19,13 +19,15 @@ import { emptyUnitForm } from '../src/lib/unitForm';
 import { UNIT_PAGE_SIZE } from '../src/lib/units';
 import { CREATE_UNIT, MY_UNITS, UPDATE_UNIT } from '../src/lib/graphql';
 import { unitFixture } from './helpers/unitFixtures';
-import { typeInto } from './helpers/unitUi';
+import { clearAndType, typeInto } from './helpers/unitUi';
 
 async function openUnitTypeOptions(user: ReturnType<typeof userEvent.setup>) {
   const field = await screen.findByTestId('unit-type');
   await user.click(field.querySelector('.MuiSelect-select') as HTMLElement);
   return screen.findAllByRole('option');
 }
+
+const selectableTypes = UNIT_TYPES.filter((option) => option.value !== '');
 
 describe('UnitFormFields unit-type vocabulary', () => {
   it('renders the shared UNIT_TYPES options and selects Ship, Post, and Club', async () => {
@@ -34,8 +36,8 @@ describe('UnitFormFields unit-type vocabulary', () => {
     render(<UnitFormFields values={emptyUnitForm()} onChange={onChange} />);
 
     const options = await openUnitTypeOptions(user);
-    expect(options.map((option) => option.textContent)).toEqual(UNIT_TYPES.map((option) => option.label));
-    expect(options.map((option) => option.getAttribute('data-value'))).toEqual(UNIT_TYPES.map((option) => option.value));
+    expect(options.map((option) => option.textContent)).toEqual(selectableTypes.map((option) => option.label));
+    expect(options.map((option) => option.getAttribute('data-value'))).toEqual(selectableTypes.map((option) => option.value));
 
     for (const label of ['Ship', 'Post', 'Club']) {
       expect(screen.getByRole('option', { name: label })).toBeInTheDocument();
@@ -102,7 +104,7 @@ describe('UnitFormFields unit-type vocabulary', () => {
 
     await user.click(await screen.findByTestId('create-unit'));
     const options = await openUnitTypeOptions(user);
-    expect(options.map((option) => option.textContent)).toEqual(UNIT_TYPES.map((option) => option.label));
+    expect(options.map((option) => option.textContent)).toEqual(selectableTypes.map((option) => option.label));
     await user.click(screen.getByRole('option', { name: 'Ship' }));
     await typeInto('unit-number', '3149', user);
     await typeInto('unit-city', 'Springfield', user);
@@ -142,8 +144,49 @@ describe('UnitFormFields unit-type vocabulary', () => {
     );
 
     const options = await openUnitTypeOptions(user);
-    expect(options.map((option) => option.textContent)).toEqual(UNIT_TYPES.map((option) => option.label));
+    expect(options.map((option) => option.textContent)).toEqual(selectableTypes.map((option) => option.label));
     await user.click(screen.getByRole('option', { name: 'Post' }));
+    await user.click(screen.getByTestId('save-unit'));
+
+    expect(await screen.findByText('Settings saved.')).toBeInTheDocument();
+    expect(onSaved).toHaveBeenCalled();
+  });
+
+  it('keeps a stored legacy unit type visible in settings and preserves it on an unrelated save', async () => {
+    const user = userEvent.setup();
+    vi.stubGlobal('crypto', { randomUUID: () => 'work-574-legacy-key' });
+    const unit = unitFixture({ unitType: 'Ships' });
+    const onSaved = vi.fn();
+    render(
+      <MockedProvider
+        mocks={[
+          {
+            request: {
+              query: UPDATE_UNIT,
+              variables: {
+                input: {
+                  unitId: unit.unitId,
+                  city: 'Shelbyville',
+                  duplicateConfirmed: false,
+                  version: { expectedVersion: unit.version },
+                  idempotency: { idempotencyKey: 'work-574-legacy-key' },
+                },
+              },
+            },
+            result: { data: { updateUnit: unitFixture({ unitType: 'Ships', city: 'Shelbyville', version: 4 }) } },
+          },
+        ]}
+      >
+        <UnitSettingsPanel unit={unit} onSaved={onSaved} />
+      </MockedProvider>,
+    );
+
+    expect(screen.getByTestId('unit-type').querySelector('.MuiSelect-select')).toHaveTextContent('Ships');
+    const options = await openUnitTypeOptions(user);
+    expect(options.map((option) => option.textContent)).toEqual([...selectableTypes.map((option) => option.label), 'Ships']);
+    await user.keyboard('{Escape}');
+
+    await clearAndType('unit-city', 'Shelbyville', user);
     await user.click(screen.getByTestId('save-unit'));
 
     expect(await screen.findByText('Settings saved.')).toBeInTheDocument();
