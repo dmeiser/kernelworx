@@ -922,4 +922,208 @@ describe('ShowSellOpportunitiesPage', () => {
     expect(screen.queryByTestId('signup-notice')).toBeNull();
     expect(screen.getByTestId('slot-conflict-SLOT#booth')).toBeInTheDocument();
   });
+
+  it('FUNC-7: drains unitCampaignOpportunities beyond page 1 so events past 50 are visible and bookable', async () => {
+    const user = userEvent.setup();
+    const pageTwoEvent = opportunityFixture({
+      showAndSellId: SSE_GROVE,
+      locationName: 'Grove Stand Page 2',
+      slots: [opportunitySlot('SLOT#grove-1', { label: 'Late Booth', capacity: 1, openCapacity: 1 })],
+    });
+    renderPage([
+      profilesQuery([profileFixture()]),
+      sharesQuery([]),
+      joinsQuery(AVERY, [campaignJoin()]),
+      commitmentsQuery(AVERY, []),
+      {
+        request: {
+          query: LIST_UNIT_CAMPAIGN_OPPORTUNITIES,
+          variables: { unitCampaignId: UC(), includePast: false, page: { limit: SHOW_AND_SELL_PAGE_SIZE } },
+        },
+        result: {
+          data: {
+            unitCampaignOpportunities: {
+              __typename: 'ShowAndSellOpportunityConnection',
+              items: [opportunityFixture()],
+              pageInfo: { __typename: 'PageInfo', endCursor: 'opp-cursor-2', hasNextPage: true },
+            },
+          },
+        },
+      },
+      {
+        request: {
+          query: LIST_UNIT_CAMPAIGN_OPPORTUNITIES,
+          variables: {
+            unitCampaignId: UC(),
+            includePast: false,
+            page: { limit: SHOW_AND_SELL_PAGE_SIZE, cursor: 'opp-cursor-2' },
+          },
+        },
+        result: {
+          data: {
+            unitCampaignOpportunities: {
+              __typename: 'ShowAndSellOpportunityConnection',
+              items: [pageTwoEvent],
+              pageInfo: { __typename: 'PageInfo', endCursor: null, hasNextPage: false },
+            },
+          },
+        },
+      },
+      scoutViewQuery(SSE_GROVE, AVERY, pageTwoEvent),
+      {
+        request: {
+          query: SIGNUP_SCOUT_FOR_SHOW_AND_SELL_SLOT,
+          variables: {
+            input: {
+              showAndSellId: SSE_GROVE,
+              slotId: 'SLOT#grove-1',
+              campaignId: CAMP_AVERY,
+              profileId: AVERY,
+              idempotency: { idempotencyKey: 'test-idem-1' },
+            },
+          },
+        },
+        result: {
+          data: {
+            signupScoutForShowAndSellSlot: participantSignup('SLOT#grove-1', {
+              showAndSellId: SSE_GROVE,
+              signupVersion: 1,
+            }),
+          },
+        },
+      },
+    ]);
+
+    expect(await screen.findByTestId(`opportunity-${SSE}`)).toBeInTheDocument();
+    expect(await screen.findByTestId(`opportunity-${SSE_GROVE}`)).toBeInTheDocument();
+    expect(screen.getByTestId(`opportunity-location-${SSE_GROVE}`)).toHaveTextContent('Grove Stand Page 2');
+
+    await scoutViewReady(SSE_GROVE);
+    await user.click(await enabledTake('SLOT#grove-1'));
+    expect(
+      await screen.findByText('You have a place in this slot. Download the calendar invite if you want it on your calendar.'),
+    ).toBeInTheDocument();
+  });
+
+  it('FUNC-7: surfaces a failed unitCampaignOpportunities continuation page as an error', async () => {
+    renderPage([
+      profilesQuery([profileFixture()]),
+      sharesQuery([]),
+      joinsQuery(AVERY, [campaignJoin()]),
+      commitmentsQuery(AVERY, []),
+      {
+        request: {
+          query: LIST_UNIT_CAMPAIGN_OPPORTUNITIES,
+          variables: { unitCampaignId: UC(), includePast: false, page: { limit: SHOW_AND_SELL_PAGE_SIZE } },
+        },
+        result: {
+          data: {
+            unitCampaignOpportunities: {
+              __typename: 'ShowAndSellOpportunityConnection',
+              items: [opportunityFixture()],
+              pageInfo: { __typename: 'PageInfo', endCursor: 'opp-cursor-2', hasNextPage: true },
+            },
+          },
+        },
+      },
+      {
+        request: {
+          query: LIST_UNIT_CAMPAIGN_OPPORTUNITIES,
+          variables: {
+            unitCampaignId: UC(),
+            includePast: false,
+            page: { limit: SHOW_AND_SELL_PAGE_SIZE, cursor: 'opp-cursor-2' },
+          },
+        },
+        error: new GraphQLError('continuation failed', { extensions: { code: 'INTERNAL_ERROR' } }),
+      },
+    ]);
+
+    expect(await screen.findByTestId(`opportunity-${SSE}`)).toBeInTheDocument();
+    expect(
+      await screen.findByText('The rest of this list could not be loaded, so some rows are not shown.'),
+    ).toBeInTheDocument();
+  });
+
+  it('FUNC-7: drains listCampaignsByProfile beyond page 1 so a join on page 2 enables booking', async () => {
+    const user = userEvent.setup();
+    renderPage([
+      profilesQuery([profileFixture()]),
+      sharesQuery([]),
+      {
+        request: { query: LIST_SCOUT_CAMPAIGN_JOINS, variables: { profileId: AVERY } },
+        result: {
+          data: {
+            listCampaignsByProfile: {
+              __typename: 'CampaignConnection',
+              campaigns: [campaignJoin({ campaignId: 'CAMP#other-1', unitCampaignId: `${UC()}-other` })],
+              nextToken: 'join-tok-2',
+            },
+          },
+        },
+      },
+      {
+        request: {
+          query: LIST_SCOUT_CAMPAIGN_JOINS,
+          variables: { profileId: AVERY, limit: SHOW_AND_SELL_PAGE_SIZE, nextToken: 'join-tok-2' },
+        },
+        result: {
+          data: {
+            listCampaignsByProfile: {
+              __typename: 'CampaignConnection',
+              campaigns: [campaignJoin({ campaignId: 'CAMP#page-2' })],
+              nextToken: null,
+            },
+          },
+        },
+      },
+      commitmentsQuery(AVERY, []),
+      opportunitiesQuery([
+        opportunityFixture({ slots: [opportunitySlot('SLOT#first', { label: 'First Sales', capacity: 1, openCapacity: 1 })] }),
+      ]),
+      signupMock('SLOT#first', 'CAMP#page-2', AVERY, participantSignup('SLOT#first', { signupVersion: 1 })),
+    ]);
+
+    await scoutViewReady(SSE);
+    await user.click(await enabledTake('SLOT#first'));
+    expect(
+      await screen.findByText('You have a place in this slot. Download the calendar invite if you want it on your calendar.'),
+    ).toBeInTheDocument();
+    expect(screen.queryByTestId('not-on-roster')).not.toBeInTheDocument();
+  });
+
+  it('FUNC-7: surfaces a failed listCampaignsByProfile continuation page as an error instead of not-on-roster', async () => {
+    renderPage([
+      profilesQuery([profileFixture()]),
+      sharesQuery([]),
+      {
+        request: { query: LIST_SCOUT_CAMPAIGN_JOINS, variables: { profileId: AVERY } },
+        result: {
+          data: {
+            listCampaignsByProfile: {
+              __typename: 'CampaignConnection',
+              campaigns: [campaignJoin({ campaignId: 'CAMP#other-1', unitCampaignId: `${UC()}-other` })],
+              nextToken: 'join-tok-2',
+            },
+          },
+        },
+      },
+      {
+        request: {
+          query: LIST_SCOUT_CAMPAIGN_JOINS,
+          variables: { profileId: AVERY, limit: SHOW_AND_SELL_PAGE_SIZE, nextToken: 'join-tok-2' },
+        },
+        error: new GraphQLError('join continuation failed', { extensions: { code: 'INTERNAL_ERROR' } }),
+      },
+      commitmentsQuery(AVERY, []),
+      opportunitiesQuery([
+        opportunityFixture({ slots: [opportunitySlot('SLOT#first', { label: 'First Sales', capacity: 1, openCapacity: 1 })] }),
+      ]),
+    ]);
+
+    expect(
+      await screen.findByText('Could not load all campaigns for this Scout, so signup eligibility could not be checked.'),
+    ).toBeInTheDocument();
+    expect(screen.queryByTestId('not-on-roster')).not.toBeInTheDocument();
+  });
 });
