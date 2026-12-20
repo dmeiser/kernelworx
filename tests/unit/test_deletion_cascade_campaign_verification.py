@@ -18,9 +18,20 @@ def _malformed_campaign() -> Dict[str, Any]:
 
 
 def _run(query_pages: List[Dict[str, Any]], log: MagicMock) -> Any:
-    with patch("src.handlers.deletion_cascade.tables") as mock_tables:
+    with (
+        patch("src.handlers.deletion_cascade.tables") as mock_tables,
+        patch("src.utils.unit_deletion.tables") as mock_unit_tables,
+        patch("src.utils.unit_campaign_models.tables") as mock_uc_tables,
+        patch("src.utils.show_and_sell_models.tables") as mock_ss_tables,
+        patch("src.handlers.campaign_operations.tables") as mock_campaign_tables,
+    ):
         mock_tables.campaigns.query.side_effect = query_pages
         mock_tables.campaigns.meta.client.batch_write_item.return_value = {"UnprocessedItems": {}}
+        mock_unit_tables.unit_campaigns.query.return_value = {"Items": []}
+        mock_uc_tables.unit_campaigns.get_item.return_value = {}
+        mock_uc_tables.unit_campaigns.query.return_value = {"Items": []}
+        mock_ss_tables.unit_campaigns.query.return_value = {"Items": []}
+        mock_campaign_tables.order_fulfillments.query.return_value = {"Items": []}
         result = delete_user_campaigns([{"profileId": PROFILE_ID}], log)
         return result, mock_tables
 
