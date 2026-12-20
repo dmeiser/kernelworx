@@ -1058,7 +1058,10 @@ def apply_down(
     for label, key, key_doc, _reason in rows:
         table = TABLES[label][0]
         try:
-            d.delete_item(TableName=table, Key={k: {"S": v} for k, v in key_doc.items()})
+            if label == "unit-campaigns" and key_doc.get("sk") == "METADATA":
+                _delete_unit_campaign_metadata(d, key_doc)
+            else:
+                d.delete_item(TableName=table, Key={k: {"S": v} for k, v in key_doc.items()})
             print(f"  deleted row  {label:<14} {key}", file=out)
         except Exception as exc:  # noqa: BLE001 - report and keep sweeping; never abort mid-table
             row_failures += 1
@@ -1097,16 +1100,15 @@ def apply_down(
 
 def _scan_lane_rows(
     d: Any, label: str, table: str, tokens: dict[str, set[str]], subs: set[str]
-) -> list[tuple[dict[str, str], str, str, str]]:
-    """Every row in one table a lane token names: its key, decision, rule, and catalog id.
+) -> list[tuple[dict[str, str], str, str]]:
+    """Every row in one table a lane token names, with its decision and the rule that decided it.
 
     The scan does not filter on attribution first: a row the lane owns but that names no fixture
     identity (a balance, a custody row, a join-code pointer) is exactly what a lane leaves behind,
-    and the residue report has to show it whether or not the delete took it.  A Unit Campaign
-    ``METADATA`` row also carries the ``catalogId`` whose claim the delete must release.
+    and the residue report has to show it whether or not the delete took it.
     """
     key_names = SWEEP_TABLES[label][1]
-    hits: list[tuple[dict[str, str], str, str, str]] = []
+    hits: list[tuple[dict[str, str], str, str]] = []
     scan_kw: dict[str, Any] = {"TableName": table, "ConsistentRead": False}
     while True:
         page = d.scan(**scan_kw)
@@ -1116,30 +1118,34 @@ def _scan_lane_rows(
                 continue
             decision, reason = found
             flat = _strings(item)
-            catalog_id = flat.get("catalogId", "") if label == "unit-campaigns" and flat.get("sk") == "METADATA" else ""
-            hits.append(({k: flat.get(k, "") for k in key_names}, decision, reason, catalog_id))
+            hits.append(({k: flat.get(k, "") for k in key_names}, decision, reason))
         if "LastEvaluatedKey" not in page:
             return hits
         scan_kw["ExclusiveStartKey"] = page["LastEvaluatedKey"]
 
 
-def _delete_unit_campaign_metadata(d: Any, key_doc: dict[str, str], catalog_id: str) -> None:
-    """Delete a lane's Unit Campaign metadata row and release its catalog claim atomically.
+def _delete_unit_campaign_metadata(d: Any, key_doc: dict[str, str]) -> None:
+    """Delete a Unit Campaign metadata row, releasing its own catalog claim atomically.
 
-    ``createUnitCampaign`` increments ``unitCampaignCount`` on the catalog row in the
-    same transaction that writes the campaign, and ``deleteCatalog`` refuses while
-    that count is positive. Removing the metadata row and decrementing the counter
-    in one transaction lets the catalog delete once its last campaign is swept. A
-    campaign written before the counter existed has no positive count on its catalog
-    and deletes directly, without creating or driving down a counter.
+    ``createUnitCampaign`` stamps ``catalogClaimed`` on the campaign and increments
+    ``unitCampaignCount`` on the catalog in one transaction, and ``deleteCatalog``
+    refuses while that count is positive. Only a row carrying ``catalogClaimed``
+    contributed to the counter: a campaign written before the marker existed deletes
+    directly even when a newer campaign on the same catalog holds a positive count.
     """
+    table = SWEEP_TABLES["unit-campaigns"][0]
+    key = {k: {"S": v} for k, v in key_doc.items()}
+    item = d.get_item(TableName=table, Key=key, ConsistentRead=True).get("Item") or {}
+    catalog_id = (item.get("catalogId") or {}).get("S", "")
+    claimed = (item.get("catalogClaimed") or {}).get("BOOL") is True
+    if not catalog_id or not claimed:
+        d.delete_item(TableName=table, Key=key)
+        return
     catalog = (
         d.get_item(TableName=CATALOGS_TABLE, Key={"catalogId": {"S": catalog_id}}, ConsistentRead=True).get("Item")
         or {}
     )
     raw_count = (catalog.get("unitCampaignCount") or {}).get("N")
-    table = SWEEP_TABLES["unit-campaigns"][0]
-    key = {k: {"S": v} for k, v in key_doc.items()}
     if raw_count is None or int(raw_count) <= 0:
         d.delete_item(TableName=table, Key=key)
         return
@@ -1205,7 +1211,7 @@ def sweep_lane_rows(d: Any, subs: Iterable[str], tokens: dict[str, set[str]], ou
         )
         return 1
 
-    plan: list[tuple[str, str, dict[str, str], str, str]] = []
+    plan: list[tuple[str, str, dict[str, str], str]] = []
     kept: list[str] = []
     unknown: list[str] = []
     history: list[str] = []
@@ -1220,10 +1226,10 @@ def sweep_lane_rows(d: Any, subs: Iterable[str], tokens: dict[str, set[str]], ou
             denied.append(f"{table}: {_denied_action(exc)}")
             continue
         scanned.append(f"reach {table:<34} scanned, {len(found)} row(s) named by these tokens")
-        for key_vals, decision, reason, catalog_id in found:
+        for key_vals, decision, reason in found:
             key = _mask_secret("/".join(key_vals.values()))
             if decision == "delete":
-                plan.append((label, key, dict(key_vals), reason, catalog_id))
+                plan.append((label, key, dict(key_vals), reason))
             elif decision == "unknown":
                 unknown.append(f"UNKNOWN  {label:<18} {key}  [{reason}]")
             elif decision == "history":
@@ -1240,7 +1246,7 @@ def sweep_lane_rows(d: Any, subs: Iterable[str], tokens: dict[str, set[str]], ou
         print(f"  {line}", file=out)
     for line in blocked:
         print(f"  {line}", file=out)
-    for label, key, _key_doc, reason, _catalog_id in plan:
+    for label, key, _key_doc, reason in plan:
         print(f"  row    {label:<18} {key}  [{reason}]", file=out)
     for line in unknown:
         print(f"  {line}", file=out)
@@ -1252,11 +1258,11 @@ def sweep_lane_rows(d: Any, subs: Iterable[str], tokens: dict[str, set[str]], ou
         print("  row    (no row names these lane tokens in a shape a rule deletes)", file=out)
 
     failures = 0
-    for label, key, key_doc, _reason, catalog_id in plan:
+    for label, key, key_doc, _reason in plan:
         table = SWEEP_TABLES[label][0]
         try:
-            if label == "unit-campaigns" and key_doc.get("sk") == "METADATA" and catalog_id:
-                _delete_unit_campaign_metadata(d, key_doc, catalog_id)
+            if label == "unit-campaigns" and key_doc.get("sk") == "METADATA":
+                _delete_unit_campaign_metadata(d, key_doc)
             else:
                 d.delete_item(TableName=table, Key={k: {"S": v} for k, v in key_doc.items()})
             print(f"  deleted row  {label:<18} {key}", file=out)
@@ -1276,7 +1282,7 @@ def sweep_lane_rows(d: Any, subs: Iterable[str], tokens: dict[str, set[str]], ou
             failures += 1
             print(f"  FAILED scan  {table}  {type(exc).__name__}", file=out)
             continue
-        for key_vals, decision, reason, _catalog_id in still:
+        for key_vals, decision, reason in still:
             key = _mask_secret("/".join(key_vals.values()))
             if decision == "delete":
                 failures += 1

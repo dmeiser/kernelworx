@@ -180,6 +180,13 @@ class StubDynamo:
     def scan(self, *, TableName: str, **_: Any) -> Dict[str, Any]:
         return {"Items": list(self.tables.get(TableName, []))}
 
+    def get_item(self, *, TableName: str, Key: Dict[str, Any], **_: Any) -> Dict[str, Any]:
+        key = {k: v["S"] for k, v in Key.items()}
+        for item in self.tables.get(TableName, []):
+            if {k: item[k]["S"] for k in key} == key:
+                return {"Item": item}
+        return {}
+
     def delete_item(self, *, TableName: str, Key: Dict[str, Any]) -> None:
         key = {k: v["S"] for k, v in Key.items()}
         for bad in self.fail_keys.get(TableName, []):
@@ -976,11 +983,13 @@ class CatalogClaimDynamo(StubDynamo):
         self.fail_claim = False
 
     def get_item(self, *, TableName: str, Key: Dict[str, Any], ConsistentRead: bool) -> Dict[str, Any]:
-        assert TableName == "kernelworx-catalogs-ue1-dev"
-        assert Key == {"catalogId": {"S": "CATALOG#lane"}} and ConsistentRead is True
-        if self.fail_claim:
-            raise DeleteRejected("AccessDeniedException")
-        return {"Item": self.catalog}
+        assert ConsistentRead is True
+        if TableName == "kernelworx-catalogs-ue1-dev":
+            assert Key == {"catalogId": {"S": "CATALOG#lane"}}
+            if self.fail_claim:
+                raise DeleteRejected("AccessDeniedException")
+            return {"Item": self.catalog}
+        return super().get_item(TableName=TableName, Key=Key)
 
     def transact_write_items(self, *, TransactItems: List[Dict[str, Any]]) -> None:
         if self.fail_claim:
@@ -990,13 +999,16 @@ class CatalogClaimDynamo(StubDynamo):
         self.delete_item(TableName=metadata["TableName"], Key=metadata["Key"])
 
 
-def _campaign_metadata_row() -> Dict[str, Any]:
-    return _item(
+def _campaign_metadata_row(*, claimed: bool = True) -> Dict[str, Any]:
+    row = _item(
         pk=f"UNIT_CAMPAIGN#{_LANE_UC}",
         sk="METADATA",
         catalogId="CATALOG#lane",
         createdByAccountId=f"ACCOUNT#{_ADMIN_SUB}",
     )
+    if claimed:
+        row["catalogClaimed"] = {"BOOL": True}
+    return row
 
 
 def test_sweep_releases_the_catalog_claim_with_the_campaign_delete(mod: ModuleType) -> None:

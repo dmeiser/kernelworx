@@ -761,8 +761,12 @@ def create_campaign_actions(campaign: Dict[str, Any], pointer: Dict[str, Any]) -
     run first is only an optimization that avoids a wasted transaction; it is not what
     makes the code unique (§5.5).
     """
+    # Stamp catalogClaimed in the same transaction that increments the catalog
+    # counter, so teardown can tell a counted campaign apart from one written
+    # before the counter existed even when both share a catalog.
+    claimed_campaign = {**campaign, "catalogClaimed": True}
     return [
-        _put(campaign, condition=_ABSENT),
+        _put(claimed_campaign, condition=_ABSENT),
         _put(pointer, condition=_ABSENT),
         _guard_catalog(campaign["catalogId"]),
     ]
