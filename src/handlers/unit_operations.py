@@ -3273,10 +3273,17 @@ def _my_scout_custody_scopes(event: Dict[str, Any], caller_id: str) -> List[Dict
     the custody row, and a later join updates ``Campaign.unitCampaignId`` to the new
     campaign. Profile READ/Owner/WRITE is checked before the index read because the
     cross-campaign scope list spans every Unit the Scout sold for, and no Unit
-    tenant is named in the request.
+    tenant is named in the request. An existing profile the caller cannot read and a
+    missing profile both answer ``NOT_FOUND``, so the query is not an existence
+    oracle across tenants (SEC-03).
     """
     profile_id = inventory_models.normalize_inventory_id(_query_argument(event, "profileId"), "profileId")
-    require_profile_access(caller_id, profile_id, "READ")
+    try:
+        require_profile_access(caller_id, profile_id, "READ")
+    except AppError as refused:
+        if refused.error_code != ErrorCode.FORBIDDEN:
+            raise
+        raise AppError(ErrorCode.NOT_FOUND, f"Profile {profile_id} not found") from refused
     return [
         {
             "unitCampaignId": str(row["unitCampaignId"]),

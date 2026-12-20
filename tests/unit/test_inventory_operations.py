@@ -1749,13 +1749,16 @@ def test_inv_q_05_07_custody_scopes_survive_remove_and_rejoin_with_no_orders(
 def test_inv_q_05_08_custody_scopes_require_profile_read_access(
     world: Dict[str, Any], inventory_table: Any, shares_table: Any
 ) -> None:
-    """Owner and share holders read the scopes; a stranger, a revoked share, and anonymous callers do not."""
+    """Owner and share holders read scopes; unreadable, missing, revoked, and anonymous callers get NOT_FOUND."""
     _seed_custody(inventory_table, profile_id=_profile("Avery"), with_scout_qty=2)
     assert _ok(_my_custody_scopes("Avery", profile_id=_profile("Avery")))[0]["unitCampaignId"] == CAMPAIGN
     assert _ok(_my_custody_scopes("Riley", profile_id=_profile("Avery")))[0]["unitCampaignId"] == CAMPAIGN
     assert _ok(_my_custody_scopes("Taylor", profile_id=DEVON_PROFILE)) == []
 
-    assert_is_error(_my_custody_scopes("Riley", profile_id=DEVON_PROFILE), "FORBIDDEN")
+    # SEC-03: a stranger's answer for an existing Scout matches a missing profile.
+    unreadable = assert_is_error(_my_custody_scopes("Riley", profile_id=DEVON_PROFILE), "NOT_FOUND")
+    missing = assert_is_error(_my_custody_scopes("Devon", profile_id="PROFILE#prof-missing"), "NOT_FOUND")
+    assert set(unreadable) == set(missing) == {"__isError", "errorCode", "message"}
     for identity in (None, {}, {"apiKeyId": "0f8e7c1a", "sourceIp": ["198.51.100.7"], "user": False}):
         event = unit_operation_event(MY_SCOUT_CUSTODY_SCOPES_FIELD, None, arguments={"profileId": DEVON_PROFILE})
         event["identity"] = identity
@@ -1763,7 +1766,7 @@ def test_inv_q_05_08_custody_scopes_require_profile_read_access(
 
     share = next(row for row in world["shares"] if row["profileId"] == _profile("Avery"))
     shares_table.delete_item(Key={"profileId": share["profileId"], "targetAccountId": share["targetAccountId"]})
-    assert_is_error(_my_custody_scopes("Riley", profile_id=_profile("Avery")), "FORBIDDEN")
+    assert_is_error(_my_custody_scopes("Riley", profile_id=_profile("Avery")), "NOT_FOUND")
 
 
 # --- the identity and empty-custody edges, and a marker that lost its payload ----
