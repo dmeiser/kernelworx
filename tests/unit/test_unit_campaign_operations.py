@@ -703,6 +703,32 @@ def test_a_join_replay_answers_the_join_not_the_removal_that_followed(
     assert ucm.guard_active_unit_campaign_id(ucm.read_membership_guard(_CAMPAIGN_OF["Blake"])) is None
 
 
+def test_a_revoked_collaborator_cannot_replay_a_completed_join(
+    seeded: Dict[str, Any], shares_table: Any, unit_campaigns_table: Any
+) -> None:
+    """Current Profile WRITE authorization runs before the replay short-circuit.
+
+    Taylor joins Devon's Campaign through a WRITE share. Once that share is
+    revoked, retrying the same completed join key must answer FORBIDDEN rather
+    than replay the stored ACTIVE membership payload.
+    """
+    _remove("Avery", PACK_3149_FALL, _CAMPAIGN_OF["Devon"], 1, 1)
+    _set_campaign_catalog(unit_campaigns_table, CREW_529_SPRING, DEFAULT_CATALOG)
+    joined = _join("Taylor", SPRING_CODE, _CAMPAIGN_OF["Devon"], key="join-devon-taylor")
+    assert joined["status"] == "ACTIVE"
+    assert joined["joinedByAccountId"] == TAYLOR
+
+    shares_table.delete_item(Key={"profileId": _PROFILE_OF["Devon"], "targetAccountId": f"ACCOUNT#{TAYLOR}"})
+
+    refused = assert_is_error(
+        _join("Taylor", SPRING_CODE, _CAMPAIGN_OF["Devon"], key="join-devon-taylor"), ErrorCode.FORBIDDEN
+    )
+    assert "WRITE" in refused["message"]
+    # The refused retry neither re-joins the Scout nor returns the stored membership.
+    assert _read_membership(CREW_529_SPRING, "Devon")["version"] == 1
+    assert _scout_campaign("Devon")["unitCampaignId"] == CREW_529_SPRING
+
+
 def test_a_roster_entry_for_another_scout_campaign_conflicts(seeded: Dict[str, Any], unit_campaigns_table: Any) -> None:
     unit_campaigns_table.put_item(
         Item=unit_campaign_membership_item(
