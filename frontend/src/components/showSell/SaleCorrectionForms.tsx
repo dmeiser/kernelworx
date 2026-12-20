@@ -231,7 +231,7 @@ function formStateOf(sale: Sale): CorrectionFormState {
   };
 }
 
-export const SaleCorrectionPanel: React.FC<{
+type SaleCorrectionPanelProps = {
   sale: Sale;
   event: Event;
   timezone: string;
@@ -241,7 +241,23 @@ export const SaleCorrectionPanel: React.FC<{
   onChanged: () => Promise<unknown>;
   onRefetch: () => Promise<unknown>;
   onClose: () => void;
-}> = ({ sale, event, timezone, products, options, obligations, onChanged, onRefetch, onClose }) => {
+};
+
+export const SaleCorrectionPanel: React.FC<SaleCorrectionPanelProps> = (props) => (
+  <SaleCorrectionPanelForm key={`${props.sale.saleId}:${props.sale.revision}`} {...props} />
+);
+
+const SaleCorrectionPanelForm: React.FC<SaleCorrectionPanelProps> = ({
+  sale,
+  event,
+  timezone,
+  products,
+  options,
+  obligations,
+  onChanged,
+  onRefetch,
+  onClose,
+}) => {
   const intent = useRef(createWriteIntent());
   const [initial] = useState(() => formStateOf(sale));
   const [rows, setRows] = useState<LineRowDraft[]>(initial.rows);
@@ -677,14 +693,27 @@ const CorrectionOutcomes: React.FC<{ error: string | null; notices: string[]; pr
   </>
 );
 
-export const SaleVoidPanel: React.FC<{
+type SaleVoidPanelProps = {
   sale: Sale;
   event: Event;
   timezone: string;
   onChanged: () => Promise<unknown>;
   onRefetch: () => Promise<unknown>;
   onClose: () => void;
-}> = ({ sale, event, timezone, onChanged, onRefetch, onClose }) => {
+};
+
+export const SaleVoidPanel: React.FC<SaleVoidPanelProps> = (props) => (
+  <SaleVoidPanelForm key={`${props.sale.saleId}:${props.sale.revision}`} {...props} />
+);
+
+const SaleVoidPanelForm: React.FC<SaleVoidPanelProps> = ({
+  sale,
+  event,
+  timezone,
+  onChanged,
+  onRefetch,
+  onClose,
+}) => {
   const intent = useRef(createWriteIntent());
   const [reason, setReason] = useState<string>('');
   const [error, setError] = useState<string | null>(null);

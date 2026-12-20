@@ -16,6 +16,7 @@ import {
   VOID_SHOW_AND_SELL_SALE,
 } from '../src/lib/graphql';
 import { SalesDesk } from '../src/components/showSell/SalesDesk';
+import { SaleCorrectionPanel, SaleVoidPanel } from '../src/components/showSell/SaleCorrectionForms';
 import { WeOwePanel } from '../src/components/showSell/WeOwePanel';
 import { SHOW_AND_SELL_PAGE_SIZE } from '../src/lib/showSell';
 import { OTHER_DETAILS_MAX_CHARS, SALE_REASON_MAX_CHARS } from '../src/lib/saleDesk';
@@ -1993,5 +1994,152 @@ describe('the save help tooltips', () => {
     expect(tooltip).toHaveTextContent(/someone else changed this event or sale/i);
     expect(tooltip).toHaveTextContent(/reload the page, reopen the sale, and review the latest details/i);
     expect(tooltip.textContent ?? '').not.toMatch(jargon);
+  });
+});
+
+describe('switching sales and revisions resets correction and void forms', () => {
+  it('resets the correction form when switching from sale A to sale B', async () => {
+    const user = userEvent.setup();
+    const saleA = saleFixture({ saleId: 'SALE#1', buyerName: 'Avery', buyerEmail: 'avery@example.com', revision: 2 });
+    const saleB = saleFixture({
+      saleId: 'SALE#2',
+      buyerName: 'Jordan',
+      buyerPhone: '555-0102',
+      buyerEmail: 'jordan@example.com',
+      revision: 5,
+    });
+    renderDesk({ sales: [saleA, saleB] });
+    await screen.findByTestId('sale-row-SALE#1');
+    await screen.findByTestId('sale-row-SALE#2');
+
+    await user.click(screen.getByTestId('correct-sale-SALE#1'));
+    await screen.findByTestId('sale-correction-form');
+    expect(screen.getByTestId('correction-buyer-name')).toHaveValue('Avery');
+
+    await clearAndType('correction-buyer-name', 'Stale Buyer', user);
+    await typeInto('correction-reason', 'Stale reason from sale A', user);
+
+    await user.click(screen.getByTestId('correct-sale-SALE#2'));
+    await waitFor(() => {
+      expect(screen.getByTestId('correction-buyer-name')).toHaveValue('Jordan');
+    });
+    expect(screen.getByTestId('correction-buyer-phone')).toHaveValue('555-0102');
+    expect(screen.getByTestId('correction-buyer-email')).toHaveValue('jordan@example.com');
+    expect(screen.getByTestId('correction-reason')).toHaveValue('');
+    expect(screen.getByTestId('sale-correction-summary')).toHaveTextContent('revision 5');
+  });
+
+  it('resets the void form when switching from sale A to sale B', async () => {
+    const user = userEvent.setup();
+    const saleA = saleFixture({ saleId: 'SALE#1', revision: 2 });
+    const saleB = saleFixture({ saleId: 'SALE#2', revision: 5 });
+    renderDesk({ sales: [saleA, saleB] });
+    await screen.findByTestId('sale-row-SALE#1');
+    await screen.findByTestId('sale-row-SALE#2');
+
+    await user.click(screen.getByTestId('void-sale-SALE#1'));
+    await screen.findByTestId('sale-void-form');
+    await typeInto('void-reason', 'Stale void reason from sale A', user);
+
+    await user.click(screen.getByTestId('void-sale-SALE#2'));
+    await waitFor(() => {
+      expect(screen.getByTestId('void-reason')).toHaveValue('');
+    });
+    expect(screen.getByTestId('sale-void-summary')).toHaveTextContent('revision 5');
+  });
+
+  it('resets the correction panel when the same sale updates to a new revision', async () => {
+    const user = userEvent.setup();
+    const event = eventFixture();
+    const products = CATALOG_RESULT.data.unitCampaignCatalog.products.map((product) => ({
+      ...product,
+      __typename: 'Product' as const,
+    }));
+    const options = [{ value: 'CASH', label: 'Cash', isBuiltIn: true, isOther: false }];
+    const noop = async () => undefined;
+    const rev2 = saleFixture({ saleId: 'SALE#1', buyerName: 'Avery', revision: 2 });
+    const rev3 = saleFixture({ saleId: 'SALE#1', buyerName: 'Updated Avery', revision: 3 });
+
+    const { rerender } = render(
+      <MockedProvider mocks={[]}>
+        <SaleCorrectionPanel
+          sale={rev2}
+          event={event}
+          timezone={ZONE}
+          products={products}
+          options={options}
+          obligations={[]}
+          onChanged={noop}
+          onRefetch={noop}
+          onClose={() => undefined}
+        />
+      </MockedProvider>,
+    );
+
+    await clearAndType('correction-buyer-name', 'Stale Buyer', user);
+    await typeInto('correction-reason', 'Stale reason', user);
+
+    rerender(
+      <MockedProvider mocks={[]}>
+        <SaleCorrectionPanel
+          sale={rev3}
+          event={event}
+          timezone={ZONE}
+          products={products}
+          options={options}
+          obligations={[]}
+          onChanged={noop}
+          onRefetch={noop}
+          onClose={() => undefined}
+        />
+      </MockedProvider>,
+    );
+
+    await waitFor(() => {
+      expect(screen.getByTestId('correction-buyer-name')).toHaveValue('Updated Avery');
+    });
+    expect(screen.getByTestId('correction-reason')).toHaveValue('');
+    expect(screen.getByTestId('sale-correction-summary')).toHaveTextContent('revision 3');
+  });
+
+  it('resets the void panel when the same sale updates to a new revision', async () => {
+    const user = userEvent.setup();
+    const event = eventFixture();
+    const noop = async () => undefined;
+    const rev2 = saleFixture({ saleId: 'SALE#1', revision: 2 });
+    const rev3 = saleFixture({ saleId: 'SALE#1', revision: 3 });
+
+    const { rerender } = render(
+      <MockedProvider mocks={[]}>
+        <SaleVoidPanel
+          sale={rev2}
+          event={event}
+          timezone={ZONE}
+          onChanged={noop}
+          onRefetch={noop}
+          onClose={() => undefined}
+        />
+      </MockedProvider>,
+    );
+
+    await typeInto('void-reason', 'Stale void reason', user);
+
+    rerender(
+      <MockedProvider mocks={[]}>
+        <SaleVoidPanel
+          sale={rev3}
+          event={event}
+          timezone={ZONE}
+          onChanged={noop}
+          onRefetch={noop}
+          onClose={() => undefined}
+        />
+      </MockedProvider>,
+    );
+
+    await waitFor(() => {
+      expect(screen.getByTestId('void-reason')).toHaveValue('');
+    });
+    expect(screen.getByTestId('sale-void-summary')).toHaveTextContent('revision 3');
   });
 });
