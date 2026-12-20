@@ -52,6 +52,19 @@ resource "aws_appsync_function" "check_shared_campaign_usage" {
   code = file("${local.js_resolvers_dir}/check_shared_campaign_usage_fn.js")
 }
 
+resource "aws_appsync_function" "check_unit_campaign_usage" {
+  api_id      = aws_appsync_graphql_api.main.id
+  data_source = aws_appsync_datasource.unit_campaigns.name
+  name        = "CheckUnitCampaignUsageFn${local.env_suffix}"
+
+  runtime {
+    name            = "APPSYNC_JS"
+    runtime_version = "1.0.0"
+  }
+
+  code = file("${local.js_resolvers_dir}/check_unit_campaign_usage_fn.js")
+}
+
 resource "aws_appsync_function" "delete_catalog_fn" {
   api_id      = aws_appsync_graphql_api.main.id
   data_source = aws_appsync_datasource.catalogs.name

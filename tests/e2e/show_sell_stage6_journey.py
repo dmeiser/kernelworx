@@ -2874,9 +2874,6 @@ class Journey:
         # and it takes the Unit off the tenant's screen: the row remains, the record says so, and the
         # sweeper's missing scans on four tables are reported rather than papered over.
         rows.append(stage2.cleanup_row("UNIT-UNLINK-01", self._unlink_units()))
-        # The catalog is the one row this walk creates that the sweeper deliberately preserves
-        # ("catalogs are preserved" on account deletion).  The product's own soft-delete is the path.
-        rows.append(stage2.run_cleanup_step("CATALOG-TEARDOWN-01", self._delete_catalog))
         tokens = [] if self.keep else self._sweep_tokens()
         findings: dict[str, Any] = {}
         if tokens:
@@ -2921,6 +2918,10 @@ class Journey:
                     f"exit={code} verdict={verdict} left={findings['counts']['left']} blocked={findings['counts']['blocked']} lines={len(lines)}",
                 )
             )
+        # The catalog is the one row this walk creates that the sweeper deliberately preserves
+        # ("catalogs are preserved" on account deletion).  The product's own soft-delete is the path,
+        # run after the sweep so the walk's Unit Campaign no longer blocks it.
+        rows.append(stage2.run_cleanup_step("CATALOG-TEARDOWN-01", self._delete_catalog))
         after = self._canary()
         lane_after = self._canary_lane_state(canary_unit)
         rows += self._canary_findings(before, canary_unit, lane_before, lane_after)
@@ -2967,11 +2968,21 @@ class Journey:
         catalog_id = self._ids.get("catalog") or ""
         if not catalog_id:
             raise stage2.CleanupBlocked("no catalog id was bound; the row cannot be named for removal")
-        answered = api.gql(
-            self.sessions.token("alex"),
-            "mutation StageSixDeleteCatalog($id: ID!) { deleteCatalog(catalogId: $id) }",
-            {"id": catalog_id},
-        )
+        answered: Mapping[str, Any] = {}
+        deadline = time.monotonic() + 30.0
+        while True:
+            try:
+                answered = api.gql(
+                    self.sessions.token("alex"),
+                    "mutation StageSixDeleteCatalog($id: ID!) { deleteCatalog(catalogId: $id) }",
+                    {"id": catalog_id},
+                )
+                break
+            except api.GraphQLError as exc:
+                in_use = "CatalogInUse" in exc.codes
+                if not in_use or time.monotonic() >= deadline:
+                    raise
+                time.sleep(1.0)
         if answered.get("deleteCatalog") is not True:
             raise JourneyError(
                 f"deleteCatalog({catalog_id}) answered {answered.get('deleteCatalog')!r}; the catalog this "

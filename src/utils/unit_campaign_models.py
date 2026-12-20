@@ -724,19 +724,51 @@ def _delete(key: Dict[str, str], *, condition: str) -> Action:
     )
 
 
-def create_campaign_actions(campaign: Dict[str, Any], pointer: Dict[str, Any]) -> List[Action]:
-    """Write the campaign row and its join-code pointer as one atomic pair (§5.5).
+def _guard_catalog(catalog_id: Any) -> Action:
+    """Claim the catalog for one new Unit Campaign, refusing a soft-deleted one.
 
-    Both inserts are conditional, so a retry of the same create cannot double the
+    Pairs with the conditional soft delete in ``delete_catalog_fn.js``: delete
+    requires ``unitCampaignCount`` to be zero or absent, while this update
+    increments that same attribute. DynamoDB serializes writes to the catalog
+    item, so a create that commits first blocks the delete even before the
+    ``catalogId-index`` GSI has propagated, and a delete that commits first
+    fails this condition instead of gaining a new campaign reference.
+    """
+    return (
+        "Update",
+        {
+            "TableName": tables.catalogs.table_name,
+            "Key": wire_key({"catalogId": str(catalog_id)}),
+            "UpdateExpression": "SET unitCampaignCount = if_not_exists(unitCampaignCount, :zero) + :one",
+            "ConditionExpression": "attribute_exists(catalogId) AND (attribute_not_exists(isDeleted) OR isDeleted = :notDeleted)",
+            "ExpressionAttributeValues": {
+                ":zero": {"N": "0"},
+                ":one": {"N": "1"},
+                ":notDeleted": {"BOOL": False},
+            },
+            "ReturnValuesOnConditionCheckFailure": "ALL_OLD",
+        },
+    )
+
+
+def create_campaign_actions(campaign: Dict[str, Any], pointer: Dict[str, Any]) -> List[Action]:
+    """Write the campaign row, its join-code pointer, and the catalog guard atomically (§5.5).
+
+    The two inserts are conditional, so a retry of the same create cannot double the
     campaign or its pointer, and because the pointer is keyed by the code alone, a
     second create that drew the same code fails this pair's own condition rather than
     quietly reserving the code twice. The :func:`join_code_taken` read that callers
     run first is only an optimization that avoids a wasted transaction; it is not what
     makes the code unique (§5.5).
     """
+    # Stamp catalogClaimed in the same transaction that increments the catalog
+    # counter, so teardown can tell a counted campaign apart from one written
+    # before the counter existed even when both share a catalog.
+    claimed_campaign = {**campaign, "catalogClaimed": True}
     return [
-        _put(campaign, condition=_ABSENT),
+        _put(claimed_campaign, condition=_ABSENT),
         _put(pointer, condition=_ABSENT),
+        _guard_catalog(campaign["catalogId"]),
     ]
 
 

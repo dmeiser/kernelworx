@@ -230,12 +230,15 @@ def assert_within_role_scope(calls: List[Tuple[str, str]]) -> None:
 
 
 def assert_only_the_join_link_writes_a_legacy_table(calls: List[Tuple[str, str]]) -> None:
-    """The §8.2 joined-scope link is the only legacy row Stage 1 writes."""
+    """Only the §8.2 join link and the catalog-usage delete guard write legacy rows."""
     legacy_writes = {
         (action, table) for action, table in calls if action in WRITE_ACTIONS and _table_key(table) in LEGACY_TABLE_KEYS
     }
-    link = ("UpdateItem", _physical_table("campaigns"))
-    assert legacy_writes <= {link}, f"unexpected legacy writes: {sorted(legacy_writes - {link})}"
+    allowed = {
+        ("UpdateItem", _physical_table("campaigns")),
+        ("UpdateItem", _physical_table("catalogs")),
+    }
+    assert legacy_writes <= allowed, f"unexpected legacy writes: {sorted(legacy_writes - allowed)}"
 
 
 def _call(
@@ -331,6 +334,32 @@ def test_join_writes_the_legacy_campaign_link_the_role_must_grant(
     assert ("TransactWriteItems", _physical_table("campaigns")) in dynamodb_calls.calls, (
         "the link rides the same transaction as the membership and the guard"
     )
+    assert_only_the_join_link_writes_a_legacy_table(dynamodb_calls.calls)
+    assert_within_role_scope(dynamodb_calls.calls)
+
+
+def test_create_unit_campaign_commits_the_catalog_usage_guard_the_role_must_grant(
+    seeded: Dict[str, Any], dynamodb_calls: DynamoDbCallRecorder
+) -> None:
+    """ARCH-9: createUnitCampaign increments unitCampaignCount on the catalog in its transaction."""
+    dynamodb_calls.attach()
+
+    _ok(
+        _call(
+            CREATE_UNIT_CAMPAIGN_FIELD,
+            "Avery",
+            mutation={
+                "unitId": PACK_3149,
+                "campaignName": "Pack 3149 Winter Show & Sell",
+                "campaignYear": 2027,
+                "catalogId": DEFAULT_CATALOG,
+                **_idem("create-catalog-guard"),
+            },
+        )
+    )
+
+    assert ("UpdateItem", _physical_table("catalogs")) in dynamodb_calls.calls
+    assert ("TransactWriteItems", _physical_table("catalogs")) in dynamodb_calls.calls
     assert_only_the_join_link_writes_a_legacy_table(dynamodb_calls.calls)
     assert_within_role_scope(dynamodb_calls.calls)
 

@@ -16,8 +16,13 @@ evaluates. §1.4.3's Order-origin capture is exercised in the JS resolver tests
 
 from __future__ import annotations
 
+import importlib.util
+import io
+from pathlib import Path
+from types import ModuleType
 from typing import Any, Dict, List
 
+import boto3
 import pytest
 from botocore.exceptions import ClientError
 
@@ -28,6 +33,7 @@ from src.utils.errors import AppError, ErrorCode
 from tests.unit.show_sell_fixtures import (
     account_id,
     campaign_item,
+    catalog_item,
     join_code_pointer_item,
     membership_guard_item,
     unit_campaign_item,
@@ -473,8 +479,9 @@ def test_catalog_and_identity_fields_cannot_be_changed() -> None:
 # --- Campaign/pointer lifecycle in one transaction (§1.4.1) ----------------------
 
 
-def test_campaign_and_join_code_pointer_commit_together(unit_campaigns_table: Any) -> None:
+def test_campaign_and_join_code_pointer_commit_together(unit_campaigns_table: Any, catalogs_table: Any) -> None:
     """A campaign is never reachable by a code that does not resolve to it."""
+    catalogs_table.put_item(Item=catalog_item("CATALOG#fixture-default", "Fixture Default Catalog"))
     campaign = ucm.build_unit_campaign_item(
         unit_campaign_id=PACK_ID,
         unit_id="unit-pack-3149-aurora",
@@ -490,6 +497,282 @@ def test_campaign_and_join_code_pointer_commit_together(unit_campaigns_table: An
 
     assert ucm.read_unit_campaign(PACK_ID) is not None
     assert ucm.resolve_join_code(str(campaign["joinCode"])) is not None
+
+
+def test_create_campaign_increments_the_catalog_usage_guard_counter(
+    unit_campaigns_table: Any, catalogs_table: Any
+) -> None:
+    """A committed Unit Campaign leaves a count on its catalog row that blocks soft deletion.
+
+    The catalog delete guard reads the eventually consistent ``catalogId-index`` first,
+    then conditions its soft delete on this counter being zero or absent. Whichever of
+    the two writes commits first wins on the catalog item itself, so a campaign whose
+    index entry has not propagated yet still blocks the delete.
+    """
+    catalogs_table.put_item(Item=catalog_item("CATALOG#fixture-default", "Fixture Default Catalog"))
+    campaign = ucm.build_unit_campaign_item(
+        unit_campaign_id=PACK_ID,
+        unit_id="unit-pack-3149-aurora",
+        campaign_name="Pack 3149 Fall Show & Sell",
+        campaign_year=2026,
+        catalog_id="CATALOG#fixture-default",
+        join_code=ucm.new_join_code(),
+        created_by_account_id=AVERY,
+        now_iso=NOW,
+    )
+    pointer = ucm.build_join_code_pointer_item(join_code=campaign["joinCode"], unit_campaign_id=PACK_ID, now_iso=NOW)
+    _transact(ucm.create_campaign_actions(campaign, pointer))
+
+    catalog = catalogs_table.get_item(Key={"catalogId": "CATALOG#fixture-default"})["Item"]
+    assert catalog["unitCampaignCount"] == 1
+    assert ucm.read_unit_campaign(PACK_ID)["catalogClaimed"] is True
+
+    with pytest.raises(ClientError) as blocked:
+        catalogs_table.update_item(
+            Key={"catalogId": "CATALOG#fixture-default"},
+            UpdateExpression="SET isDeleted = :yes",
+            ConditionExpression="attribute_not_exists(unitCampaignCount) OR unitCampaignCount = :zero",
+            ExpressionAttributeValues={":yes": True, ":zero": 0},
+        )
+    assert blocked.value.response["Error"]["Code"] == "ConditionalCheckFailedException"
+    assert "isDeleted" not in catalogs_table.get_item(Key={"catalogId": "CATALOG#fixture-default"})["Item"]
+
+
+def _load_qa_fixture() -> ModuleType:
+    spec = importlib.util.spec_from_file_location("qa_fixture", Path("scripts") / "qa_fixture.py")
+    assert spec and spec.loader
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def _delete_guarded_catalog(catalogs_table: Any, catalog_id: str) -> None:
+    catalogs_table.update_item(
+        Key={"catalogId": catalog_id},
+        UpdateExpression="SET isDeleted = :yes",
+        ConditionExpression="attribute_not_exists(unitCampaignCount) OR unitCampaignCount = :zero",
+        ExpressionAttributeValues={":yes": True, ":zero": 0},
+    )
+
+
+def test_fixture_sweep_releases_counted_but_unmarked_legacy_rows(
+    unit_campaigns_table: Any, catalogs_table: Any
+) -> None:
+    """A campaign created after the counter went live but before catalogClaimed decrements correctly.
+
+    The counter shipped in the previous PR; this PR adds catalogClaimed. A Unit Campaign
+    created in that window incremented unitCampaignCount but lacks the marker. Sweeping
+    that row must decrement the count (since it contributed), not leave it stuck.
+    """
+    dynamodb = boto3.client("dynamodb", region_name="us-east-1")
+    for table_name, hash_key, range_key in (
+        ("kernelworx-orders-ue1-dev", "campaignId", "orderId"),
+        ("kernelworx-inventory-ue1-dev", "pk", "sk"),
+        ("kernelworx-order-fulfillments-ue1-dev", "pk", "sk"),
+        ("kernelworx-show-and-sells-ue1-dev", "pk", "sk"),
+    ): 
+        try:
+            dynamodb.create_table(
+                TableName=table_name,
+                KeySchema=[
+                    {"AttributeName": hash_key, "KeyType": "HASH"},
+                    {"AttributeName": range_key, "KeyType": "RANGE"},
+                ],
+                AttributeDefinitions=[
+                    {"AttributeName": hash_key, "AttributeType": "S"},
+                    {"AttributeName": range_key, "AttributeType": "S"},
+                ],
+                BillingMode="PAY_PER_REQUEST",
+            )
+        except Exception:
+            pass
+    qa_fixture = _load_qa_fixture()
+    catalog_id = "CATALOG#fixture-default"
+    legacy_uc = "11111111-1111-4111-8111-111111111111"
+    catalogs_table.put_item(Item=catalog_item(catalog_id, "Catalog"))
+    # Seed the legacy row: counted but unmarked (no catalogClaimed)
+    unit_campaigns_table.put_item(
+        Item=ucm.build_unit_campaign_item(
+            unit_campaign_id=legacy_uc,
+            unit_id="unit-pack-3149-aurora",
+            campaign_name="Legacy Pack 3149",
+            campaign_year=2026,
+            catalog_id=catalog_id,
+            join_code=ucm.new_join_code(),
+            created_by_account_id=AVERY,
+            now_iso=NOW,
+        )
+    )
+    # Simulate the counter increment (catalogCount = 1)
+    catalogs_table.update_item(
+        Key={"catalogId": catalog_id},
+        UpdateExpression="SET unitCampaignCount = if_not_exists(unitCampaignCount, :zero) + :one",
+        ConditionExpression="attribute_exists(catalogId) AND (attribute_not_exists(isDeleted) OR isDeleted = :notDeleted)",
+        ExpressionAttributeValues={":zero": 0, ":one": 1, ":notDeleted": False},
+    )
+    assert catalogs_table.get_item(Key={"catalogId": catalog_id})["Item"]["unitCampaignCount"] == 1
+    legacy_tokens, problems = qa_fixture.parse_lane_tokens([f"unit-campaign={legacy_uc}"])
+    assert not problems
+    assert qa_fixture.sweep_lane_rows(dynamodb, {AVERY.removeprefix('ACCOUNT#')}, legacy_tokens, io.StringIO()) == 0
+    assert ucm.read_unit_campaign(legacy_uc) is None
+    assert catalogs_table.get_item(Key={"catalogId": catalog_id})["Item"]["unitCampaignCount"] == 0
+    _delete_guarded_catalog(catalogs_table, catalog_id)
+    assert catalogs_table.get_item(Key={"catalogId": catalog_id})["Item"]["isDeleted"] is True
+
+
+def test_fixture_sweep_releases_only_the_claimed_campaigns_counter(
+    unit_campaigns_table: Any, catalogs_table: Any
+) -> None:
+    """Sweeping an old pre-counter campaign must not spend a newer campaign's claim.
+
+    A pre-counter campaign and a counted campaign share ``CATALOG#fixture-default``.
+    Sweeping the old campaign must leave ``unitCampaignCount == 1`` and the catalog
+    undeletable; sweeping the counted campaign releases the claim and unblocks delete.
+    """
+    dynamodb = boto3.client("dynamodb", region_name="us-east-1")
+    for table_name, hash_key, range_key in (
+        ("kernelworx-orders-ue1-dev", "campaignId", "orderId"),
+        ("kernelworx-inventory-ue1-dev", "pk", "sk"),
+        ("kernelworx-order-fulfillments-ue1-dev", "pk", "sk"),
+        ("kernelworx-show-and-sells-ue1-dev", "pk", "sk"),
+    ):
+        try:
+            dynamodb.create_table(
+                TableName=table_name,
+                KeySchema=[
+                    {"AttributeName": hash_key, "KeyType": "HASH"},
+                    {"AttributeName": range_key, "KeyType": "RANGE"},
+                ],
+                AttributeDefinitions=[
+                    {"AttributeName": hash_key, "AttributeType": "S"},
+                    {"AttributeName": range_key, "AttributeType": "S"},
+                ],
+                BillingMode="PAY_PER_REQUEST",
+            )
+        except Exception:
+            pass
+    qa_fixture = _load_qa_fixture()
+    catalog_id = "CATALOG#fixture-default"
+    old_uc = "33333333-3333-4333-8333-333333333333"
+    counted_uc = "11111111-1111-4111-8111-111111111111"
+    catalogs_table.put_item(Item=catalog_item(catalog_id, "Catalog"))
+
+    # Pre-counter campaign written before catalogClaimed / unitCampaignCount existed.
+    unit_campaigns_table.put_item(
+        Item=ucm.build_unit_campaign_item(
+            unit_campaign_id=old_uc,
+            unit_id="unit-pack-3149-aurora",
+            campaign_name="Old Pack 3149",
+            campaign_year=2026,
+            catalog_id=catalog_id,
+            join_code=ucm.new_join_code(),
+            created_by_account_id=AVERY,
+            now_iso=NOW,
+        )
+    )
+    counted = ucm.build_unit_campaign_item(
+        unit_campaign_id=counted_uc,
+        unit_id="unit-pack-3149-aurora",
+        campaign_name="Counted Pack 3149",
+        campaign_year=2026,
+        catalog_id=catalog_id,
+        join_code=ucm.new_join_code(),
+        created_by_account_id=AVERY,
+        now_iso=NOW,
+    )
+    _transact(
+        ucm.create_campaign_actions(
+            counted,
+            ucm.build_join_code_pointer_item(
+                join_code=counted["joinCode"], unit_campaign_id=counted_uc, now_iso=NOW
+            ),
+        )
+    )
+    assert catalogs_table.get_item(Key={"catalogId": catalog_id})["Item"]["unitCampaignCount"] == 1
+
+    # Sweeping the pre-counter campaign must not spend the counted campaign's claim.
+    old_tokens, problems = qa_fixture.parse_lane_tokens([f"unit-campaign={old_uc}"])
+    assert not problems
+    assert qa_fixture.sweep_lane_rows(dynamodb, {AVERY.removeprefix('ACCOUNT#')}, old_tokens, io.StringIO()) == 0
+    assert ucm.read_unit_campaign(old_uc) is None
+    assert catalogs_table.get_item(Key={"catalogId": catalog_id})["Item"]["unitCampaignCount"] == 1
+    with pytest.raises(ClientError) as blocked:
+        _delete_guarded_catalog(catalogs_table, catalog_id)
+    assert blocked.value.response["Error"]["Code"] == "ConditionalCheckFailedException"
+
+    # Sweeping the counted campaign releases the final claim.
+    counted_tokens, problems = qa_fixture.parse_lane_tokens([f"unit-campaign={counted_uc}"])
+    assert not problems
+    assert qa_fixture.sweep_lane_rows(dynamodb, {AVERY.removeprefix('ACCOUNT#')}, counted_tokens, io.StringIO()) == 0
+    assert ucm.read_unit_campaign(counted_uc) is None
+    assert catalogs_table.get_item(Key={"catalogId": catalog_id})["Item"]["unitCampaignCount"] == 0
+    _delete_guarded_catalog(catalogs_table, catalog_id)
+    assert catalogs_table.get_item(Key={"catalogId": catalog_id})["Item"]["isDeleted"] is True
+
+
+def test_fixture_down_releases_the_final_catalog_claim(
+    unit_campaigns_table: Any, catalogs_table: Any
+) -> None:
+    """``qa_fixture.py down`` releases a counted campaign's catalog claim before deleting users."""
+    dynamodb = boto3.client("dynamodb", region_name="us-east-1")
+    qa_fixture = _load_qa_fixture()
+    catalog_id = "CATALOG#fixture-default"
+    unit_campaign_id = "11111111-1111-4111-8111-111111111111"
+    catalogs_table.put_item(Item=catalog_item(catalog_id, "Catalog"))
+    campaign = ucm.build_unit_campaign_item(
+        unit_campaign_id=unit_campaign_id,
+        unit_id="unit-pack-3149-aurora",
+        campaign_name="Pack 3149 Fall",
+        campaign_year=2026,
+        catalog_id=catalog_id,
+        join_code=ucm.new_join_code(),
+        created_by_account_id=AVERY,
+        now_iso=NOW,
+    )
+    _transact(
+        ucm.create_campaign_actions(
+            campaign,
+            ucm.build_join_code_pointer_item(
+                join_code=campaign["joinCode"], unit_campaign_id=unit_campaign_id, now_iso=NOW
+            ),
+        )
+    )
+
+    from tests.unit.test_qa_fixture import StubCognito, _fixture_users
+
+    users = _fixture_users(qa_fixture)
+    users[0]["sub"] = AVERY
+    cognito = StubCognito(users=users)
+    out = io.StringIO()
+    assert (
+        qa_fixture.apply_down(cognito, dynamodb, True, out, secrets_file="does-not-exist.json") == 0
+    ), out.getvalue()
+    assert ucm.read_unit_campaign(unit_campaign_id) is None
+    assert catalogs_table.get_item(Key={"catalogId": catalog_id})["Item"]["unitCampaignCount"] == 0
+
+
+def test_create_campaign_refuses_a_catalog_soft_deleted_before_the_transaction(
+    unit_campaigns_table: Any, catalogs_table: Any
+) -> None:
+    """The reverse race: a catalog deleted after the pre-transaction read cannot gain a campaign."""
+    catalogs_table.put_item(Item=catalog_item("CATALOG#fixture-default", "Fixture Default Catalog", is_deleted=True))
+    campaign = ucm.build_unit_campaign_item(
+        unit_campaign_id=PACK_ID,
+        unit_id="unit-pack-3149-aurora",
+        campaign_name="Pack 3149 Fall Show & Sell",
+        campaign_year=2026,
+        catalog_id="CATALOG#fixture-default",
+        join_code=ucm.new_join_code(),
+        created_by_account_id=AVERY,
+        now_iso=NOW,
+    )
+    pointer = ucm.build_join_code_pointer_item(join_code=campaign["joinCode"], unit_campaign_id=PACK_ID, now_iso=NOW)
+
+    with pytest.raises(ClientError) as cancelled:
+        _transact(ucm.create_campaign_actions(campaign, pointer))
+    assert "ConditionalCheckFailed" in _cancellation_codes(cancelled.value)
+    assert ucm.read_unit_campaign(PACK_ID) is None
+    assert ucm.resolve_join_code(str(campaign["joinCode"])) is None
 
 
 def test_join_code_collision_is_visible_before_the_write(unit_campaigns_table: Any) -> None:
@@ -515,13 +798,14 @@ def test_join_code_collision_is_visible_before_the_write(unit_campaigns_table: A
     assert [p["unitCampaignId"] for p in ucm.find_join_code_pointers(str(first["joinCode"]))] == [PACK_ID]
 
 
-def test_replaying_a_campaign_create_cannot_rewrite_it(unit_campaigns_table: Any) -> None:
+def test_replaying_a_campaign_create_cannot_rewrite_it(unit_campaigns_table: Any, catalogs_table: Any) -> None:
     """The campaign/pointer pair is a conditional insert, so a retry cancels.
 
     This is the half of §5.5 the conditional write can enforce on its own: one
     create may not become two campaigns, and a replay leaves the first rows
     exactly as they were.
     """
+    catalogs_table.put_item(Item=catalog_item("CATALOG#fixture-default", "Fixture Default Catalog"))
     _seed_campaign(unit_campaigns_table)
     second = ucm.build_unit_campaign_item(
         unit_campaign_id=CREW_ID,

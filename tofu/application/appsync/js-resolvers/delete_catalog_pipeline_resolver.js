@@ -3,7 +3,7 @@ import { util } from '@aws-appsync/utils';
 /**
  * Pipeline resolver for deleteCatalog mutation.
  * WRITE ACCESS: Only the owner can delete (enforced in upstream GetCatalogForDelete function).
- * Orchestrates: GetCatalogForDelete -> CheckCatalogUsage -> CheckSharedCampaignUsage -> DeleteCatalog
+ * Orchestrates: GetCatalogForDelete -> CheckCatalogUsage -> CheckSharedCampaignUsage -> CheckUnitCampaignUsage -> DeleteCatalog
  */
 export function request(ctx) {
     return {};
