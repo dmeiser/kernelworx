@@ -627,7 +627,7 @@ def _parse_wall_clock(hhmm: str) -> tuple[int, int]:
 # ---------------------------------------------------------------------------
 
 #: Refusal name → what the server answers.  ``sentence`` is a literal fragment of the raising
-#: source (``src/handlers/unit_operations.py`` or ``src/utils/show_and_sell_models.py``), so the
+#: source (``src/handlers/show_and_sell_operations.py`` or ``src/utils/show_and_sell_models.py``), so the
 #: unit suite can prove the sentence is the handler's, not an invention; f-string seams keep the
 #: static text where the task's acceptance ids name the fact (e.g. ``f"This slot is full: {active}…"``
 #: pins the literal prefix).
@@ -636,31 +636,31 @@ STAGE_THREE_REFUSAL_ANSWERS: Mapping[str, Mapping[str, str]] = {
         "code": "CONFLICT",
         "subcode": "SIGNUP_DUPLICATE",
         "sentence": "This Scout already holds a place in this slot.",
-        "source": "src/handlers/unit_operations.py",
+        "source": "src/handlers/show_and_sell_operations.py",
     },
     "capacity-full": {
         "code": "CONFLICT",
         "subcode": "SLOT_CAPACITY",
         "sentence": "This slot is full: ",
-        "source": "src/handlers/unit_operations.py",
+        "source": "src/handlers/show_and_sell_operations.py",
     },
     "cross-campaign-overlap": {
         "code": "CONFLICT",
         "subcode": "COMMITMENT_OVERLAP",
         "sentence": "This Scout is already committed to another Show & Sell at these hours",
-        "source": "src/handlers/unit_operations.py",
+        "source": "src/handlers/show_and_sell_operations.py",
     },
     "stale-event-version": {
         "code": "CONFLICT",
         "subcode": "VERSION_MISMATCH",
         "sentence": "changed since you read it.",
-        "source": "src/handlers/unit_operations.py",
+        "source": "src/handlers/show_and_sell_operations.py",
     },
     "slot-limit": {
         "code": "CONFLICT",
         "subcode": "SLOT_LIMIT",
         "sentence": "one event may hold at most ",
-        "source": "src/handlers/unit_operations.py",
+        "source": "src/handlers/show_and_sell_operations.py",
     },
     "capacity-range": {
         "code": "INVALID_INPUT",
@@ -672,19 +672,19 @@ STAGE_THREE_REFUSAL_ANSWERS: Mapping[str, Mapping[str, str]] = {
         "code": "INVALID_INPUT",
         "subcode": "WORK_OVER_DURATION",
         "sentence": "is longer than this slot runs (",
-        "source": "src/handlers/unit_operations.py",
+        "source": "src/handlers/show_and_sell_operations.py",
     },
     "work-batch-cap": {
         "code": "INVALID_INPUT",
         "subcode": "",
         "sentence": "may be confirmed at once.",
-        "source": "src/handlers/unit_operations.py",
+        "source": "src/handlers/show_and_sell_operations.py",
     },
     "work-row-duplicated": {
         "code": "INVALID_INPUT",
         "subcode": "",
         "sentence": "confirm each Scout's slot once.",
-        "source": "src/handlers/unit_operations.py",
+        "source": "src/handlers/show_and_sell_operations.py",
     },
     "slot-board-closed": {
         "code": "CONFLICT",
@@ -720,7 +720,7 @@ STAGE_THREE_REFUSAL_ANSWERS: Mapping[str, Mapping[str, str]] = {
         "code": "CONFLICT",
         "subcode": "SLOT_HAS_SIGNUPS",
         "sentence": "This slot has ",
-        "source": "src/handlers/unit_operations.py",
+        "source": "src/handlers/show_and_sell_operations.py",
     },
     "concurrent-over-assignment": {
         "code": "CONFLICT",
@@ -744,31 +744,31 @@ STAGE_THREE_REFUSAL_ANSWERS: Mapping[str, Mapping[str, str]] = {
         "code": "INVALID_INPUT",
         "subcode": "",
         "sentence": "",
-        "source": "src/handlers/unit_operations.py",
+        "source": "src/handlers/show_and_sell_operations.py",
     },
     "signup-not-found": {
         "code": "NOT_FOUND",
         "subcode": "",
         "sentence": "Show & Sell signup not found",
-        "source": "src/handlers/unit_operations.py",
+        "source": "src/handlers/show_and_sell_operations.py",
     },
     "removed-member-signup": {
         "code": "CONFLICT",
         "subcode": "MEMBERSHIP_REMOVED",
         "sentence": "This Scout's roster entry is REMOVED; rejoin before taking a place in a slot",
-        "source": "src/handlers/unit_operations.py",
+        "source": "src/handlers/show_and_sell_operations.py",
     },
     "unjoined-scout-signup": {
         "code": "NOT_FOUND",
         "subcode": "",
         "sentence": "This Scout is not on this event's Unit Campaign roster",
-        "source": "src/handlers/unit_operations.py",
+        "source": "src/handlers/show_and_sell_operations.py",
     },
     "cross-campaign-roster": {
         "code": "CONFLICT",
         "subcode": "MEMBERSHIP_CAMPAIGN",
         "sentence": "This Scout's roster entry belongs to a different Scout Campaign",
-        "source": "src/handlers/unit_operations.py",
+        "source": "src/handlers/show_and_sell_operations.py",
     },
 }
 

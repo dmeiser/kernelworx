@@ -311,15 +311,6 @@ class TestIAMWiring:
             f"{env}: IAM module must receive module.dynamodb.table_arns so the new tables are granted"
         )
 
-    def test_no_new_lambda_execution_role_before_handlers_exist(self) -> None:
-        # Wave 1 ships no resolvers/handlers, so no new per-domain Lambda role
-        # is legitimate yet: a grant for code that does not exist is not least
-        # privilege. The only dynamodb principals gaining the new tables are the
-        # map-wired AppSync service role and the admin role.
-        iam = IAM_TF.read_text()
-        for forbidden in ("show-sell-exec", "show_sell_exec", "units-exec", "inventory-exec"):
-            assert forbidden not in iam
-
 
 EXPECTED_APPSYNC_ACTIONS = [
     "dynamodb:GetItem",

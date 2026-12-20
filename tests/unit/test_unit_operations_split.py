@@ -7,8 +7,8 @@ do not exist, and ``unit_operations`` still defines the moved resolvers) and
 pass once every operation runs through its owning domain handler under its own
 scoped IAM role:
 
-1. the 80 fields partition disjointly across the five domain routers, and the
-   Unit module no longer owns the moved domain resolvers;
+1. the 80 fields partition across the five domain routers without overlap, and
+   the Unit module no longer owns the moved domain resolvers;
 2. each Lambda handler refuses a field owned by another domain with
    ``INTERNAL_ERROR`` before touching DynamoDB — a real boundary, not a facade;
 3. every AppSync resolver is bound to the data source of the handler that owns
