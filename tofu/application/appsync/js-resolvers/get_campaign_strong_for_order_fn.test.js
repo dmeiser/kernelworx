@@ -30,8 +30,6 @@ describe('get_campaign_strong_for_order_fn response', () => {
     });
 
     it('treats a projection the base table no longer holds as a deleted campaign', () => {
-        // The GSI can still show an item that was just deleted; the order must not
-        // be written against it.
         assert.throws(() => response({ stash: {}, result: null }), /NOT_FOUND: Campaign not found/);
     });
 

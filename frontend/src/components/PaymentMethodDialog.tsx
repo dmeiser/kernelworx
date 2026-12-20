@@ -1,17 +1,3 @@
-/**
- * PaymentMethodDialog - Shared dialog for creating or editing a custom payment method
- *
- * Single form/dialog implementation parameterized by mode. The public
- * CreatePaymentMethodDialog and EditPaymentMethodDialog components are thin
- * wrappers over this dialog.
- *
- * Features:
- * - Name input with validation
- * - Reserved name checking (cash, check)
- * - Duplicate name prevention
- * - Loading state during submission
- */
-
 import React, { useState, useEffect } from 'react';
 import {
   Dialog,
@@ -49,7 +35,6 @@ export const PaymentMethodDialog: React.FC<PaymentMethodDialogProps> = ({
   const [name, setName] = useState('');
   const [error, setError] = useState<string | null>(null);
 
-  // Reset state when dialog opens/closes (or currentName changes in edit mode)
   useEffect(() => {
     if (open) {
       setName(isEdit ? currentName : '');
@@ -58,7 +43,6 @@ export const PaymentMethodDialog: React.FC<PaymentMethodDialogProps> = ({
   }, [open, isEdit, currentName]);
 
   const validateName = (value: string): string | null => {
-    // Use shared validation from paymentMethodValidation.ts
     const result = validatePaymentMethodName(value, existingNames, isEdit ? currentName : undefined);
     return result.error;
   };
@@ -74,7 +58,7 @@ export const PaymentMethodDialog: React.FC<PaymentMethodDialogProps> = ({
       await onSubmit(name.trim());
       onClose();
     } catch {
-      // Error handling is done in parent component
+      // intentionally ignored
     }
   };
 
@@ -82,7 +66,6 @@ export const PaymentMethodDialog: React.FC<PaymentMethodDialogProps> = ({
     const newValue = e.target.value;
     setName(newValue);
 
-    // Clear error when user types
     if (error) {
       setError(null);
     }

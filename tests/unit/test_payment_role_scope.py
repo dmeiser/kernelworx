@@ -1,29 +1,3 @@
-"""Behavioral scope check for the #353 scoped payment execution role.
-
-The payment-domain Lambda functions (``request-qr-upload``,
-``confirm-qr-upload``, ``generate-qr-code-presigned-url``, and
-``delete-qr-code``) run under the scoped per-domain role added in #353 (chunk 3
-of the #326 IAM role split, reusing the wiring pattern #351 established). That
-role grants DynamoDB GetItem/Query on exactly the tables the handlers touch
-(accounts, profiles, shares — the last two only via the shared
-``utils.auth.check_profile_access`` collaborator path), UpdateItem on the
-accounts table only (payment methods live in the account record's
-``preferences.paymentMethods`` attribute), and S3 PutObject / GetObject
-(HeadObject) / DeleteObject scoped to the ``payment-qr-codes/*`` prefix of the
-exports bucket. PutObject is required even though the upload runs browser-side:
-S3 authorizes a pre-signed request against the signing role's policy at request
-time, so the role backing ``request_qr_upload`` must hold PutObject on the QR
-prefix or the browser POST fails with 403. See
-``tofu/application/modules/iam/main.tf``.
-
-These tests invoke the real handlers against moto DynamoDB/S3 while recording
-every DynamoDB and S3 API call at the botocore layer, then assert the recorded
-calls stay within what the scoped role permits. If a future change makes these
-handlers touch another table (for example ``orders`` or ``catalogs``) or issue
-a write anywhere else, this test fails — the exact signal needed to re-scope
-the domain role.
-"""
-
 import os
 from typing import Any, List, Optional, Tuple
 
@@ -39,22 +13,12 @@ PROFILES_TABLE = "kernelworx-profiles-v2-ue1-dev"
 SHARES_TABLE = "kernelworx-shares-ue1-dev"
 EXPORTS_BUCKET = "kernelworx-exports-ue1-dev"
 
-# Tables the #353 payment role grants read access to.
 DOMAIN_TABLES = {ACCOUNTS_TABLE, PROFILES_TABLE, SHARES_TABLE}
 
-# Tables the #353 role grants UpdateItem on (accounts preferences rewrites).
 UPDATE_TABLES = {ACCOUNTS_TABLE}
 
-# DynamoDB actions the #353 payment role grants. No BatchGetItem: the shared
-# auth helper's single-profile path (check_profile_access) uses only
-# GetItem/Query, unlike the batch paths other domains rely on.
 ALLOWED_DYNAMODB_ACTIONS = {"GetItem", "Query", "UpdateItem"}
 
-# S3 API operations the #353 role permits, and the only object prefix the role
-# allows. HeadObject and the ranged GetObject (#559's magic-number check on the
-# uploaded QR bytes) are authorized by the s3:GetObject IAM action; PutObject is
-# also granted (for pre-signed POST uploads) but no handler issues it directly,
-# so it is never recorded here.
 ALLOWED_S3_OPERATIONS = {"HeadObject", "GetObject", "DeleteObject"}
 ALLOWED_S3_PREFIX = "payment-qr-codes/"
 
@@ -65,23 +29,10 @@ METHOD_NAME = "Venmo"
 OLD_QR_KEY = f"{ALLOWED_S3_PREFIX}{OWNER_SUB}/old-qr.png"
 NEW_QR_KEY = f"{ALLOWED_S3_PREFIX}{OWNER_SUB}/new-qr.png"
 
-# QR objects must carry the magic numbers of their key's extension (#559).
 PNG_BYTES = b"\x89PNG\r\n\x1a\n" + b"qr-image-bytes"
 
 
 class ApiCallRecorder:
-    """Records DynamoDB and S3 API calls once ``attach()`` is invoked.
-
-    Hooks botocore's ``BaseClient._make_api_call`` so resource-style
-    (Table.get_item/update_item) and client-style calls are captured with
-    their real operation names. Seeding performed before ``attach()`` is not
-    recorded. Pre-signed URL generation never reaches this layer (it is pure
-    client-side signing), so no PutObject call is recorded for
-    ``request_qr_upload`` — but the role still grants s3:PutObject on the QR
-    prefix, because S3 authorizes the browser's pre-signed POST against the
-    signing role's policy at request time.
-    """
-
     def __init__(self, monkeypatch: pytest.MonkeyPatch) -> None:
         self.dynamodb_calls: List[Tuple[str, str]] = []
         self.s3_calls: List[Tuple[str, str]] = []
@@ -113,20 +64,17 @@ class ApiCallRecorder:
 
 @pytest.fixture
 def api_calls(monkeypatch: pytest.MonkeyPatch) -> ApiCallRecorder:
-    """Provide an API call recorder; call ``attach()`` after seeding data."""
     return ApiCallRecorder(monkeypatch)
 
 
 @pytest.fixture
 def accounts_table(dynamodb_table: Any) -> Any:
-    """Get the accounts DynamoDB table (depends on dynamodb_table for the mock context)."""
     dynamodb = boto3.resource("dynamodb", region_name="us-east-1")
     return dynamodb.Table(ACCOUNTS_TABLE)
 
 
 @pytest.fixture
 def exports_bucket(dynamodb_table: Any) -> None:
-    """Create the exports bucket in moto inside the same mock context as the tables."""
 
     def _create() -> Any:
         s3 = boto3.client("s3", region_name="us-east-1")
@@ -137,7 +85,6 @@ def exports_bucket(dynamodb_table: Any) -> None:
 
 
 def assert_within_payment_role_scope(recorder: ApiCallRecorder, expect_dynamodb: bool = True) -> None:
-    """Assert recorded calls stay within the #353 scoped payment role policy."""
     if expect_dynamodb:
         assert recorder.dynamodb_calls, "expected the handler to issue DynamoDB calls"
     operations = {op for op, _ in recorder.dynamodb_calls}
@@ -159,7 +106,6 @@ def seed_account_with_payment_method(
     method_name: str = METHOD_NAME,
     qr_code_url: Optional[str] = None,
 ) -> None:
-    """Seed an account record holding one custom payment method."""
     accounts_table.put_item(
         Item={
             "accountId": f"ACCOUNT#{owner_sub}",
@@ -170,7 +116,6 @@ def seed_account_with_payment_method(
 
 
 def seed_profile(profiles_table: Any, owner_sub: str = OWNER_SUB, profile_id: str = PROFILE_ID) -> None:
-    """Seed an owner profile."""
     profiles_table.put_item(
         Item={
             "ownerAccountId": f"ACCOUNT#{owner_sub}",
@@ -181,7 +126,6 @@ def seed_profile(profiles_table: Any, owner_sub: str = OWNER_SUB, profile_id: st
 
 
 def seed_share(shares_table: Any, target_sub: str, permissions: List[str]) -> None:
-    """Grant target_sub a share on the seeded profile."""
     shares_table.put_item(
         Item={
             "profileId": PROFILE_ID,
@@ -193,8 +137,6 @@ def seed_share(shares_table: Any, target_sub: str, permissions: List[str]) -> No
 
 
 class TestRequestQrUploadScope:
-    """request-qr-upload reads the account record and only signs client-side."""
-
     def test_request_upload(
         self,
         accounts_table: Any,
@@ -214,7 +156,6 @@ class TestRequestQrUploadScope:
         assert result["s3Key"].startswith(f"{ALLOWED_S3_PREFIX}{OWNER_SUB}/")
         assert result["uploadUrl"]
         assert result["fields"]
-        # Only the accounts read; the pre-signed POST itself makes no S3 API call.
         assert {table for _, table in api_calls.dynamodb_calls} == {ACCOUNTS_TABLE}
         assert all(op == "GetItem" for op, _ in api_calls.dynamodb_calls)
         assert api_calls.s3_calls == []
@@ -222,8 +163,6 @@ class TestRequestQrUploadScope:
 
 
 class TestConfirmQrUploadScope:
-    """confirm-qr-upload HEADs the new object, deletes the replaced one, updates accounts."""
-
     def test_confirm_replaces_existing_qr(
         self,
         accounts_table: Any,
@@ -246,8 +185,6 @@ class TestConfirmQrUploadScope:
         )
 
         assert result == {"name": METHOD_NAME, "qrCodeUrl": NEW_QR_KEY}
-        # HeadObject + ranged GetObject on the new key, DeleteObject on the
-        # replaced key.
         assert ("HeadObject", NEW_QR_KEY) in api_calls.s3_calls
         assert ("GetObject", NEW_QR_KEY) in api_calls.s3_calls
         assert ("DeleteObject", OLD_QR_KEY) in api_calls.s3_calls
@@ -256,8 +193,6 @@ class TestConfirmQrUploadScope:
 
 
 class TestDeleteQrCodeScope:
-    """delete-qr-code deletes the stored object and clears the key on accounts."""
-
     def test_delete_qr(
         self,
         accounts_table: Any,
@@ -282,8 +217,6 @@ class TestDeleteQrCodeScope:
 
 
 class TestGenerateQrCodePresignedUrlScope:
-    """generate-qr-code-presigned-url signs only; collaborator path reads profiles/shares."""
-
     def test_owner_single_key_is_pure_signing(
         self,
         accounts_table: Any,
@@ -305,7 +238,6 @@ class TestGenerateQrCodePresignedUrlScope:
         )
 
         assert result is not None
-        # Owner short-circuit: no DynamoDB auth reads and no S3 API calls.
         assert api_calls.dynamodb_calls == []
         assert api_calls.s3_calls == []
         assert_within_payment_role_scope(api_calls, expect_dynamodb=False)
@@ -362,7 +294,6 @@ class TestGenerateQrCodePresignedUrlScope:
         )
 
         assert result is not None
-        # check_profile_access: owner miss + share hit on profiles/shares only.
         assert {table for _, table in api_calls.dynamodb_calls} <= {PROFILES_TABLE, SHARES_TABLE}
         assert ("GetItem", SHARES_TABLE) in api_calls.dynamodb_calls
         assert api_calls.s3_calls == []
@@ -391,7 +322,6 @@ class TestGenerateQrCodePresignedUrlScope:
         )
 
         assert result is not None
-        # _find_existing_qr_s3_key HEADs candidate slug keys until one exists.
         assert ("HeadObject", slug_key) in api_calls.s3_calls
         assert api_calls.dynamodb_calls == []
         assert_within_payment_role_scope(api_calls, expect_dynamodb=False)

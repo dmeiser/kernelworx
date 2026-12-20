@@ -1,33 +1,17 @@
-/**
- * Centralized test resource tracker
- * 
- * Tracks all resources created during tests and ensures they're deleted in proper order.
- * Use this to avoid test data pollution and ensure clean state between test runs.
- * 
- * Usage:
- * 1. Call trackResource() whenever you create a resource (profile, campaign, order, etc.)
- * 2. Call cleanupAllTrackedResources() in afterAll hook
- * 3. Resources are deleted in reverse order of creation (newest first)
- * 4. Parent resources (profiles) are deleted last (after children)
- */
 
 import { ApolloClient, gql } from '@apollo/client';
 import { cleanupTestData } from './testData';
 
 interface TrackedResource {
   type: 'profile' | 'campaign' | 'order' | 'catalog' | 'share' | 'invite';
-  id: string; // shareId for shares, targetAccountId stored separately
-  parentId?: string; // profileId for campaigns/orders/shares/invites, null for profiles/catalogs
-  client?: ApolloClient; // Client with permissions to delete this resource
-  targetAccountId?: string; // Only for shares - needed for revokeShare mutation
+  id: string;
+  parentId?: string;
+  client?: ApolloClient;
+  targetAccountId?: string;
 }
 
-// Global registry of tracked resources (per test file)
 const resourceRegistry: Map<string, TrackedResource[]> = new Map();
 
-/**
- * Get or create resource list for a test suite
- */
 function getResourceList(suiteId: string): TrackedResource[] {
   if (!resourceRegistry.has(suiteId)) {
     resourceRegistry.set(suiteId, []);
@@ -35,11 +19,6 @@ function getResourceList(suiteId: string): TrackedResource[] {
   return resourceRegistry.get(suiteId)!;
 }
 
-/**
- * Track a newly created resource
- * 
- * For shares: id should be shareId, targetAccountId should be provided as 5th param
- */
 export function trackResource(
   suiteId: string,
   type: TrackedResource['type'],
@@ -56,10 +35,6 @@ export function trackResource(
   console.log(`📝 Tracked ${type}: ${id}${details}`);
 }
 
-/**
- * Clean up all tracked resources for a test suite
- * Deletes in proper order: children first, then parents
- */
 export async function cleanupAllTrackedResources(suiteId: string): Promise<void> {
   const resources = getResourceList(suiteId);
   
@@ -70,7 +45,6 @@ export async function cleanupAllTrackedResources(suiteId: string): Promise<void>
 
   console.log(`🧹 Cleaning up ${resources.length} tracked resources...`);
 
-  // Group resources by parent
   const profiles = new Set<string>();
   const catalogs = new Set<string>();
   const childResources: TrackedResource[] = [];
@@ -85,8 +59,6 @@ export async function cleanupAllTrackedResources(suiteId: string): Promise<void>
     }
   }
 
-  // Delete child resources first (orders, campaigns, shares, invites)
-  // Delete in reverse order (newest first)
   for (let i = childResources.length - 1; i >= 0; i--) {
     const resource = childResources[i];
     try {
@@ -97,7 +69,6 @@ export async function cleanupAllTrackedResources(suiteId: string): Promise<void>
     }
   }
 
-  // Delete catalogs (no children)
   for (const catalogId of catalogs) {
     try {
       await deleteCatalog(catalogId, suiteId);
@@ -107,7 +78,6 @@ export async function cleanupAllTrackedResources(suiteId: string): Promise<void>
     }
   }
 
-  // Delete profiles last (after all their children are gone)
   for (const profileId of profiles) {
     try {
       await deleteProfile(profileId, suiteId);
@@ -117,14 +87,10 @@ export async function cleanupAllTrackedResources(suiteId: string): Promise<void>
     }
   }
 
-  // Clear the registry for this suite
   resourceRegistry.delete(suiteId);
   console.log('✅ All tracked resources cleaned up');
 }
 
-/**
- * Delete a single resource using GraphQL mutations
- */
 async function deleteResource(resource: TrackedResource): Promise<void> {
   if (!resource.client) {
     throw new Error(`No client available to delete ${resource.type} ${resource.id}`);
@@ -188,9 +154,6 @@ async function deleteResource(resource: TrackedResource): Promise<void> {
   }
 }
 
-/**
- * Delete a profile using GraphQL
- */
 async function deleteProfile(profileId: string, suiteId: string): Promise<void> {
   const resources = getResourceList(suiteId);
   const profileResource = resources.find(r => r.type === 'profile' && r.id === profileId);
@@ -203,9 +166,6 @@ async function deleteProfile(profileId: string, suiteId: string): Promise<void> 
   await deleteResource(profileResource);
 }
 
-/**
- * Delete a catalog using GraphQL
- */
 async function deleteCatalog(catalogId: string, suiteId: string): Promise<void> {
   const resources = getResourceList(suiteId);
   const catalogResource = resources.find(r => r.type === 'catalog' && r.id === catalogId);
@@ -218,7 +178,6 @@ async function deleteCatalog(catalogId: string, suiteId: string): Promise<void> 
   await deleteResource(catalogResource);
 }
 
-// GraphQL Mutations for cleanup
 const DELETE_PROFILE = gql`
   mutation DeleteSellerProfile($profileId: ID!) {
     deleteSellerProfile(profileId: $profileId)
@@ -249,9 +208,6 @@ const REVOKE_SHARE = gql`
   }
 `;
 
-/**
- * Get count of tracked resources (for debugging)
- */
 export function getTrackedResourceCount(suiteId: string): number {
   return getResourceList(suiteId).length;
 }

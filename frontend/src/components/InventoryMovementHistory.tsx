@@ -1,20 +1,3 @@
-/**
- * The inventory movement audit trail, with the filters the server answers
- * (Show & Sell §2.6.1, spec §5.8, `INV-Q-02`, `PAGE-01`).
- *
- * A movement is append-only: nothing here edits or deletes a row, and a
- * correction is a new movement linked to the one it fixes. So the screen's job is
- * to make the trail readable — which quantity moved, by whom, at what business
- * moment, and why — and to let an admin narrow it to one product, one movement
- * type, one Scout, or one window of time.
- *
- * The filters are applied on request rather than on every keystroke. A cursor is
- * bound to the filter set that issued it (the server refuses a cursor from a
- * different request), so a filter that changed mid-drain would strand the walk
- * halfway through a list, and a list the screen knows is short must not be
- * presented as complete.
- */
-
 import React, { useEffect, useRef, useState } from 'react';
 import { useQuery } from '@apollo/client/react';
 import {
@@ -55,7 +38,6 @@ import type {
 
 type CatalogProduct = { productId: string; productName: string };
 
-/** The filter form and the filter set the current request actually carries. */
 interface MovementFilters {
   productId: string;
   movementType: string;
@@ -68,7 +50,6 @@ const EMPTY_FILTERS: MovementFilters = { productId: '', movementType: '', profil
 
 const MOVEMENT_TYPES = Object.keys(MOVEMENT_TYPE_LABELS) as GqlInventoryMovementType[];
 
-/** The query variables the applied filters name — absent, not null, when unset. */
 function filterVariables(unitCampaignId: string, filters: MovementFilters) {
   const dateRange = parseDateRange(filters.from, filters.to).dateRange;
   return {
@@ -84,7 +65,6 @@ function filterVariables(unitCampaignId: string, filters: MovementFilters) {
 export const InventoryMovementHistory: React.FC<{
   unitCampaignId: string;
   products: readonly CatalogProduct[];
-  /** Bumped by the screen whenever it records a movement, so the trail re-reads. */
   refreshToken: number;
 }> = ({ unitCampaignId, products, refreshToken }) => {
   const [draft, setDraft] = useState<MovementFilters>(EMPTY_FILTERS);
@@ -135,17 +115,6 @@ export const InventoryMovementHistory: React.FC<{
   );
 };
 
-/**
- * Re-read the trail when the screen records a movement.
- *
- * The trail's own query answers from the cache, so a receipt written on the stock board
- * above would leave this list at its mount-time answer: the admin would see the same
- * `N movements` with no trace of the one they just made, until changing a filter forced a
- * new request. The token is that force, and nothing else — it re-runs the request the
- * screen already made, with the filters the admin applied still applied, because a cursor
- * belongs to the filter set that issued it. Token 0 is the mount, which the query itself
- * already answers.
- */
 function useTrailRefresh(movements: { refetch: () => unknown }, refreshToken: number): void {
   const seen = useRef(0);
   useEffect(() => {
@@ -273,7 +242,6 @@ const MovementRow: React.FC<{ movement: GqlInventoryMovementFieldsFragment; name
   </TableRow>
 );
 
-/** The business moment, to the minute: the audit answers to the minute, not the day. */
 function formatMoment(occurredAt: string): string {
   const parsed = new Date(occurredAt);
   if (Number.isNaN(parsed.getTime())) return occurredAt;

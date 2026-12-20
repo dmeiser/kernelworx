@@ -4,8 +4,6 @@ export function request(ctx) {
     const inviteCode = ctx.stash.inviteCode;
     const profileId = ctx.stash.profileId;
 
-    // Delete from invites table using inviteCode as PK,
-    // guarded by a condition that the invite belongs to the verified profile.
     return {
         operation: 'DeleteItem',
         key: util.dynamodb.toMapValues({

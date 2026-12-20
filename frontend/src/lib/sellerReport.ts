@@ -1,28 +1,3 @@
-/**
- * Unit seller report assembly (checklist §7.2.5; spec RPT-02, SPLIT-07, SPLIT-08).
- *
- * A seller row is the roster identity it belongs to — one Unit Campaign, one
- * Scout Campaign, one Scout — because that triple is the key the roster itself
- * uses and the key the money rows carry. Two Scout Campaigns for one Scout are
- * therefore two rows, and the same Scout in two Unit Campaigns never merges:
- * each row's sales come from the Order line's own immutable origin
- * (`unitCampaignOrderLines` answers the origin captured at sale time), and a line
- * naming no origin, or an origin other than the campaign being reported on, is
- * refused rather than attributed — inflating a seller with another Unit's sale is
- * the one error a seller report cannot survive.
- *
- * The combined figure is exactly SPLIT-08: individual Campaign sales plus the
- * approved allocations of finalized events. A suspended allocation (its event was
- * reopened) and a superseded one (a re-finalization replaced it) are reported and
- * audited but never counted in the total, and a pending share — which comes from
- * the finalization preview, never from the approved history — is always its own
- * column.
- *
- * Rows are deduplicated by their own stable identity, not by their seller, so the
- * same Order line answered twice counts once, while two rows for one Scout under
- * different origins stay two rows.
- */
-
 import {
   centsTotal,
   columnLabel,
@@ -38,14 +13,11 @@ import {
   type ReportTotal,
 } from './reportModel';
 
-/** One raw Order line from `unitCampaignOrderLines`, with the origin it was taken under. */
 export interface SellerOrderLineFact {
   orderId: string;
-  /** A line written before stable line ids carries none, so it names no identity of its own. */
   lineItemId?: string | null;
   campaignId: string;
   profileId: string;
-  /** The Unit Campaign this sale's origin was captured at — the row's own, never the caller's. */
   unitCampaignId?: string | null;
   productId: string;
   productName: string;
@@ -55,7 +27,6 @@ export interface SellerOrderLineFact {
   orderDate: string;
 }
 
-/** One approved, suspended, or superseded Show & Sell credit row. */
 export interface SellerCreditFact {
   allocationId: string;
   finalizationId: string;
@@ -71,7 +42,6 @@ export interface SellerCreditFact {
   status: string;
 }
 
-/** One pending share, as the finalization preview computes it (SPLIT-06). */
 export interface SellerPendingFact {
   showAndSellId: string;
   unitCampaignId: string;
@@ -80,16 +50,6 @@ export interface SellerPendingFact {
   pendingAmountCents: number;
 }
 
-/**
- * One roster membership as it stands now.
- *
- * A membership is one record per (Unit Campaign, Scout), and a rejoin **reactivates
- * that same record**: it keeps the original `joinedAt` and removes `removedAt`
- * outright (`reactivate_membership_action`). The interval a Scout spent out of the
- * troop is therefore not retained, and no report can say which roster state a past
- * sale was taken under, or which name they went by then. This carries the state and
- * the names the roster holds now, and the report says no more than that.
- */
 export interface RosterFact {
   unitCampaignId: string;
   campaignId: string;
@@ -101,7 +61,6 @@ export interface RosterFact {
   removedAt?: string | null;
 }
 
-/** What the Unit seller assembler reads. */
 export interface SellerReportInput {
   unitCampaignId: string;
   orderLines: readonly SellerOrderLineFact[];
@@ -110,7 +69,6 @@ export interface SellerReportInput {
   roster: readonly RosterFact[];
 }
 
-/** One seller: the roster identity, its money by state, and the SPLIT-08 total. */
 export interface SellerRow extends ReportRowData {
   profileId: string;
   campaignId: string;
@@ -128,7 +86,6 @@ export interface SellerRow extends ReportRowData {
   totalApprovedSalesCents: number;
 }
 
-/** One Order line as the report prints it, with the name the roster holds for its Scout. */
 export interface SellerLineRow extends ReportRowData {
   lineKey: string;
   orderId: string;
@@ -142,16 +99,13 @@ export interface SellerLineRow extends ReportRowData {
   orderDate: string;
 }
 
-/** How many rows the identity check removed, and how many it could not judge. */
 export interface DeduplicationReport {
   duplicateOrderLines: number;
   duplicateCreditRows: number;
   duplicatePendingRows: number;
-  /** Lines carrying no stable identity: counted, never folded. */
   unidentifiedOrderLines: number;
 }
 
-/** The assembled Unit seller report. */
 export interface SellerReportResult {
   header: ReportHeader;
   sellers: ReportTable;
@@ -159,7 +113,6 @@ export interface SellerReportResult {
   deduplication: DeduplicationReport;
 }
 
-/** A row whose origin cannot be established, or belongs to another Unit Campaign. */
 export class SellerScopeError extends Error {
   readonly subject: string;
   constructor(subject: string, message: string) {
@@ -169,7 +122,6 @@ export class SellerScopeError extends Error {
   }
 }
 
-/** A row the seller report cannot state an answer for: one identity, two answers. */
 export class SellerDatasetError extends Error {
   readonly subject: string;
   constructor(subject: string, message: string) {
@@ -205,58 +157,29 @@ export const SELLER_LINE_COLUMNS: readonly ReportColumn[] = [
   { key: 'orderDate', label: 'Ordered', kind: 'instant' },
 ];
 
-/**
- * The identity of one Order line.
- *
- * A line with a `lineItemId` is named by it — the same identity a fulfillment
- * already uses — and can be recognized when a second read answers it again. A line
- * written before stable line ids carries no identity at all, so it gets a display
- * key only, and is deliberately never folded: without a stable key there is no way
- * to tell a replayed row from two real lines of the same product on the same
- * Order, and guessing either way would move a seller's money. The report says how
- * many lines that covers.
- */
 export function orderLineKey(line: SellerOrderLineFact, occurrence: number): string {
   if (line.lineItemId) return `line:${line.orderId}:${line.lineItemId}`;
   return `legacy:${line.orderId}:${line.productId}:${String(occurrence)}`;
 }
 
-/** True when a line names an identity of its own, which is the only kind that may be folded. */
 function hasStableIdentity(line: SellerOrderLineFact): boolean {
   return line.lineItemId !== null && line.lineItemId !== undefined && line.lineItemId !== '';
 }
 
-/** True when a row's own origin is the Unit Campaign this report answers for. */
 function assertOrigin(unitCampaignId: string | null | undefined, expected: string, subject: string): void {
   const message = scopeMismatchMessage(unitCampaignId, expected, subject);
   if (message !== null) throw new SellerScopeError(subject, message);
 }
 
-/** The roster identity a fact belongs to. */
 function identityOf(profileId: string, campaignId: string): string {
   return `${profileId}:${campaignId}`;
 }
 
-/**
- * The membership that speaks for this identity now.
- *
- * The roster keeps one row per (Unit Campaign, Scout), so a removed-and-rejoined
- * Scout is still one row — which is what keeps one seller from splitting into two.
- * A read that answered more than one row for one identity is asked for the newest
- * join, the only row that can still be in force.
- */
 export function currentMembership(rows: readonly RosterFact[]): RosterFact | undefined {
   if (rows.length === 0) return undefined;
   return rows.reduce((latest, row) => (row.joinedAt >= latest.joinedAt ? row : latest));
 }
 
-/**
- * The roster state the report may print.
- *
- * It is the state the roster row holds now, because the roster retains no interval
- * to read a past instant from. A Scout with no roster row at all is unknown, which
- * a report states rather than guesses at.
- */
 export function rosterStateOf(rows: readonly RosterFact[]): string {
   const row = currentMembership(rows);
   return row === undefined ? 'UNKNOWN' : row.status;
@@ -283,7 +206,6 @@ function nameAt(rows: readonly RosterFact[], fallback: string, pick: (row: Roste
   return current === undefined ? fallback : pick(current);
 }
 
-/** Assign each Order line its identity, counting repeats of a legacy line within one Order. */
 function keyOrderLines(lines: readonly SellerOrderLineFact[]): { row: SellerOrderLineFact; key: string }[] {
   const occurrences = new Map<string, number>();
   return lines.map((line) => {
@@ -294,15 +216,6 @@ function keyOrderLines(lines: readonly SellerOrderLineFact[]): { row: SellerOrde
   });
 }
 
-/**
- * Refuse a credit read that crossed a write.
- *
- * One `allocationId` is one allocation, so a second read of it is the same answer
- * and folds. The same id answered twice with two states — `APPROVED` from before
- * a reopen, `SUSPENDED` from after it — is not a duplicate: it is two pictures of
- * one allocation, and folding them keeps whichever row arrived first and moves the
- * seller's total with the read order. The report refuses and says so.
- */
 function assertOneCreditAnswer(credits: readonly SellerCreditFact[]): void {
   const answers = new Map<string, SellerCreditFact>();
   for (const credit of credits) {
@@ -317,7 +230,6 @@ function assertOneCreditAnswer(credits: readonly SellerCreditFact[]): void {
   }
 }
 
-/** The fields that state what one allocation is worth and in what state it stands. */
 const CREDIT_ANSWER_FIELDS: readonly (keyof SellerCreditFact)[] = [
   'status',
   'finalizationId',
@@ -325,12 +237,10 @@ const CREDIT_ANSWER_FIELDS: readonly (keyof SellerCreditFact)[] = [
   'amountCents',
 ];
 
-/** Two rows for one allocation id agree when every field that answers it agrees. */
 function sameAnswer(a: SellerCreditFact, b: SellerCreditFact): boolean {
   return CREDIT_ANSWER_FIELDS.every((field) => a[field] === b[field]);
 }
 
-/** The fields that disagree, each named with both answers, so the refusal is diagnosable. */
 function differingFields(a: SellerCreditFact, b: SellerCreditFact): string[] {
   return CREDIT_ANSWER_FIELDS.filter((field) => a[field] !== b[field]).map(
     (field) => `${String(field)} (${String(a[field])} against ${String(b[field])})`,
@@ -450,7 +360,6 @@ function compareLines(a: SellerLineRow, b: SellerLineRow): number {
   );
 }
 
-/** Assemble the Unit seller report: one row per roster identity, and its Order lines. */
 export function assembleSellerReport(
   input: SellerReportInput,
   header: Omit<ReportHeader, 'report' | 'scope'>,

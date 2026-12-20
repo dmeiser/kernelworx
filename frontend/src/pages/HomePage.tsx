@@ -1,12 +1,3 @@
-/**
- * HomePage - Private landing page for authenticated users
- *
- * Features:
- * - Welcome message with user's display name
- * - News & Updates section (placeholder for future announcements)
- * - Quick-action tiles to common destinations
- */
-
 import React from 'react';
 import { useNavigate } from 'react-router-dom';
 import { Box, Typography, Grid, Card, CardActionArea, CardContent, Stack } from '@mui/material';
@@ -69,7 +60,6 @@ export const HomePage: React.FC = () => {
         subtitle="Here's what's happening with your popcorn sale."
       />
 
-      {/* News & Updates */}
       <Card sx={{ p: { xs: 2, sm: 3 }, mb: { xs: 3, sm: 4 }, borderRadius: 2 }}>
         <Typography variant="h5" component="h2" gutterBottom>
           News & Updates
@@ -80,7 +70,6 @@ export const HomePage: React.FC = () => {
         </Typography>
       </Card>
 
-      {/* Quick Actions */}
       <Typography variant="h5" component="h2" gutterBottom>
         Quick Actions
       </Typography>

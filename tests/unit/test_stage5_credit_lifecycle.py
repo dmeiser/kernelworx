@@ -1,40 +1,24 @@
-"""Wave 6.5 (§5.5.2) — the credit lifecycle counted in cents.
-
-§5.4.2-§5.4.4 proved the three credit *reads* move with the lifecycle
-(``test_show_and_sell_credit_projections``). This file counts the money the reads report,
-on the Wave 6.4 lane, through ``handle_unit_operation``:
-
-- **pending never changes an approved total** — an approved event's scoped
-  ``ScoutCampaignShowAndSellTotal`` stays byte-for-byte where the approval left it while a
-  second, unapproved event in the same Unit Campaign previews and answers pending shares;
-- **finalization adds credit once** — two finalized events move one Scout's total by the
-  sum of the two credits, once each, and the projection reconciles against its own
-  APPROVED detail (DM-AC-08);
-- **reopen suspends it immediately** — the same turn gives the scoped total back in full,
-  flips every credit row of that version to SUSPENDED, clears ``approvedFinalizationId``
-  while ``latestFinalizationId`` is kept, and the pending read answers again;
-- **re-finalization replaces it only through a new approved version** — SS-SM-09's
-  ``$100/3`` oracle: the cent moves from Blake to Avery, version 1's rows are SUPERSEDED
-  rather than rewritten, and the total carries exactly one copy of the new amounts.
-
-Each leg also reconciles the total against its detail, because a total that merely *looks*
-right after a transition is the failure the checklist calls a torn projection.
-"""
-
 from __future__ import annotations
 
 from typing import Any, Dict, List, Optional
 
 import pytest
 
-from src.handlers.unit_operations import (
+from src.handlers.participant_data import (
     SCOUT_CAMPAIGN_PENDING_ALLOCATIONS_FIELD,
+)
+from src.handlers.show_and_sell_operations import (
     UNIT_CAMPAIGN_CREDIT_ALLOCATIONS_FIELD,
-    handle_unit_operation,
 )
 from src.utils import show_and_sell_finalization_models as fm
 from src.utils import show_and_sell_models as ssm
-from tests.unit.show_sell_fixtures import PROFILES, account_id, seed_show_sell_fixtures, unit_operation_event
+from tests.unit.show_sell_fixtures import (
+    PROFILES,
+    account_id,
+    dispatch_unit_event,
+    seed_show_sell_fixtures,
+    unit_operation_event,
+)
 from tests.unit.show_sell_stage5_fixtures import (
     ADMIN,
     SCOUT_A,
@@ -95,7 +79,7 @@ def _lane(world: Dict[str, Any]) -> FinalizationLane:
 
 
 def _call(field: str, arguments: Dict[str, Any], caller: str = ADMIN) -> Any:
-    return handle_unit_operation(unit_operation_event(field, caller, arguments=arguments), None)
+    return dispatch_unit_event(unit_operation_event(field, caller, arguments=arguments), None)
 
 
 def _ok(payload: Any) -> Dict[str, Any]:
@@ -104,11 +88,6 @@ def _ok(payload: Any) -> Dict[str, Any]:
 
 
 def _ended_event(lane: FinalizationLane, world: Dict[str, Any], *, label: str, boxes: int, scouts: List[str]) -> str:
-    """One already-ended event with ``boxes`` sold for cash and each Scout confirmed.
-
-    ``$25.00`` boxes are on purpose: four boxes are ``$100.00`` and two are ``$50.00``, so
-    every expected cent in this file is a number the file states rather than derives.
-    """
     event_id = create_past_event(lane, label=label)
     receive_stock(lane, product_a=boxes)
     assign(event_id, {lane.product_a: boxes}, lane=lane, label=f"{label}-assign")
@@ -129,7 +108,6 @@ def _total_cents(lane: FinalizationLane, scout: str) -> Optional[int]:
 
 
 def _total_snapshot(lane: FinalizationLane, scouts: List[str]) -> Dict[str, Any]:
-    """The scoped totals exactly as stored — amount *and* version, so a quiet move shows up."""
     snapshot: Dict[str, Any] = {}
     for scout in scouts:
         row = campaign_total(lane.lane_campaign, str(PROFILES[scout]["campaignId"]))
@@ -140,7 +118,6 @@ def _total_snapshot(lane: FinalizationLane, scouts: List[str]) -> Dict[str, Any]
 
 
 def _reconcile(lane: FinalizationLane, scout: str) -> None:
-    """DM-AC-08 at this card's own surface: the projection equals its APPROVED detail."""
     total = campaign_total(lane.lane_campaign, str(PROFILES[scout]["campaignId"]))
     assert total is not None, f"{scout} has no scoped total row to reconcile"
     rows = [
@@ -152,7 +129,6 @@ def _reconcile(lane: FinalizationLane, scout: str) -> None:
 
 
 def _pending_shares(lane: FinalizationLane, scout: str) -> Dict[str, int]:
-    """The Scout's pending picture, read the way the participant screen reads it."""
     page = _ok(
         _call(
             SCOUT_CAMPAIGN_PENDING_ALLOCATIONS_FIELD,
@@ -180,13 +156,9 @@ def _stored_credit_states(event_id: str) -> Dict[str, str]:
     return states
 
 
-# --- pending never changes an approved total ------------------------------------
-
-
 def test_a_second_pending_event_leaves_the_approved_total_exactly_where_it_was(
     credit_world: Dict[str, Any],
 ) -> None:
-    """SPLIT-06 counted in cents: pending shares are computed, never added to a total."""
     lane = _lane(credit_world)
     approved_event = _ended_event(lane, credit_world, label="approved", boxes=4, scouts=list(PAIR))
     answer = approve(
@@ -207,7 +179,6 @@ def test_a_second_pending_event_leaves_the_approved_total_exactly_where_it_was(
     for scout in PAIR:
         assert _pending_shares(lane, scout)[str(PROFILES[scout]["profileId"])] == 2_500
 
-    # Nothing about the approved picture moved: same amount, same version, same rows.
     assert _total_snapshot(lane, list(PAIR)) == settled, _total_snapshot(lane, list(PAIR))
     assert [(row["showAndSellId"], row["amountCents"]) for row in _approved_rows(lane)] == [
         (approved_event, 5_000),
@@ -220,7 +191,6 @@ def test_a_second_pending_event_leaves_the_approved_total_exactly_where_it_was(
 def test_two_finalized_events_move_one_scout_s_total_by_their_sum_once_each(
     credit_world: Dict[str, Any],
 ) -> None:
-    """§5.18: each approval applies its credit exactly once, and the total is their sum."""
     lane = _lane(credit_world)
     first = _ended_event(lane, credit_world, label="first", boxes=4, scouts=list(PAIR))
     approve(
@@ -248,13 +218,9 @@ def test_two_finalized_events_move_one_scout_s_total_by_their_sum_once_each(
         _reconcile(lane, scout)
 
 
-# --- reopen suspends it immediately --------------------------------------------
-
-
 def test_a_reopen_gives_the_scoped_total_back_in_full_and_suspends_every_row_of_that_version(
     credit_world: Dict[str, Any],
 ) -> None:
-    """SS-SM-09 steps 1-2: suspended in the same turn, total emptied, history kept, stock untouched."""
     lane = _lane(credit_world)
     event_id = _ended_event(lane, credit_world, label="suspend", boxes=4, scouts=list(PAIR))
     approved = approve(
@@ -272,7 +238,6 @@ def test_a_reopen_gives_the_scoped_total_back_in_full_and_suspends_every_row_of_
     reopened = reopen(event_id, lane=lane, label="suspend-reopen", reason="a box came back after the approval")
     assert reopened["finalization"][fm.STATUS_ATTRIBUTE] == fm.FINALIZATION_STATUS_SUSPENDED
 
-    # The projection gives back exactly what it was given — to zero, not below it.
     assert [(_total_cents(lane, scout),) for scout in PAIR] == [(0,), (0,)]
     assert _total_snapshot(lane, list(PAIR)) == {SCOUT_A: (0, 2), SCOUT_B: (0, 2)}
     assert _stored_credit_states(event_id) == {
@@ -285,23 +250,17 @@ def test_a_reopen_gives_the_scoped_total_back_in_full_and_suspends_every_row_of_
     assert ssm.APPROVED_FINALIZATION_ID_ATTRIBUTE not in event_row, event_row
     assert str(event_row[ssm.LATEST_FINALIZATION_ID_ATTRIBUTE]) == finalization_id, event_row
 
-    # The Scout's pending answer comes back at the same cents the approval retired.
     for scout in PAIR:
         assert _pending_shares(lane, scout)[str(PROFILES[scout]["profileId"])] == 5_000
         _reconcile(lane, scout)
 
-    # Reopening a version moves money, not boxes.
     assert movement_counts(credit_world["inventory"], lane.lane_campaign) == movements
     assert campaign_balances(lane.lane_campaign) == balances
-
-
-# --- re-finalization replaces credit only through a new approved version --------
 
 
 def test_the_reopen_moves_the_odd_cent_and_the_new_version_is_the_only_credit(
     credit_world: Dict[str, Any],
 ) -> None:
-    """SS-SM-09 whole scenario: ``$100/3`` re-approved with the cent on another Scout."""
     lane = _lane(credit_world)
     event_id = _ended_event(lane, credit_world, label="garage", boxes=4, scouts=list(TRIO))
     draft_rounding(event_id, {SCOUT_B: 1}, lane=lane, label="garage-draft-one")
@@ -330,7 +289,6 @@ def test_the_reopen_moves_the_odd_cent_and_the_new_version_is_the_only_credit(
     )
     assert int(second["finalization"][fm.VERSION_NUMBER_ATTRIBUTE]) == 2
 
-    # The replacement is exact: one copy of the new amounts, never a sum of both versions.
     assert [(_total_cents(lane, scout),) for scout in TRIO] == [(3_334,), (3_333,), (3_333,)]
     assert sum(_total_cents(lane, scout) or 0 for scout in TRIO) == 10_000
     for scout in TRIO:
@@ -341,7 +299,6 @@ def test_the_reopen_moves_the_odd_cent_and_the_new_version_is_the_only_credit(
         **{f"v2/{PROFILES[scout]['profileId']}": fm.ALLOCATION_STATUS_APPROVED for scout in TRIO},
     }
 
-    # SS-SM-09 step 4: both versions stay readable, each naming who approved it and when.
     versions = sorted(fm.finalization_rows(event_id), key=lambda row: int(row[fm.VERSION_NUMBER_ATTRIBUTE]))
     assert [(int(v[fm.VERSION_NUMBER_ATTRIBUTE]), str(v[fm.STATUS_ATTRIBUTE])) for v in versions] == [
         (1, fm.FINALIZATION_STATUS_SUPERSEDED),
@@ -354,7 +311,6 @@ def test_the_reopen_moves_the_odd_cent_and_the_new_version_is_the_only_credit(
         versions[1]
     )
 
-    # The cent is visible on the version that placed it, in both directions.
     def rounding_by_scout(version: Dict[str, Any]) -> Dict[str, int]:
         return {
             str(row[fm.PROFILE_ID_ATTRIBUTE]): int(row[fm.ROUNDING_CREDIT_CENTS_ATTRIBUTE])
@@ -368,7 +324,6 @@ def test_the_reopen_moves_the_odd_cent_and_the_new_version_is_the_only_credit(
 
 
 def test_a_finalized_event_answers_no_pending_picture_at_all(credit_world: Dict[str, Any]) -> None:
-    """The approved event offers no pending row beside its approved credit (SPLIT-06)."""
     lane = _lane(credit_world)
     event_id = _ended_event(lane, credit_world, label="finalized", boxes=4, scouts=list(PAIR))
     approve(
@@ -389,11 +344,9 @@ def test_a_finalized_event_answers_no_pending_picture_at_all(credit_world: Dict[
 def test_a_lane_of_credit_lifecycle_cleans_up_without_touching_another_lane(
     credit_world: Dict[str, Any],
 ) -> None:
-    """Acceptance #5 for this order: the rows this file writes are the rows it removes."""
     lane = _lane(credit_world)
     other = FinalizationLane.new("credit-lifecycle")
     seed_finalization_lane(credit_world["units"], credit_world["unit_campaigns"], credit_world["catalogs"], lane=other)
-    # A row in the other lane this file must leave standing.
     receive_stock(other, product_a=3)
 
     event_id = _ended_event(lane, credit_world, label="sweep", boxes=4, scouts=list(PAIR))
@@ -426,6 +379,5 @@ def test_a_lane_of_credit_lifecycle_cleans_up_without_touching_another_lane(
     assert campaign_total(lane.lane_campaign, str(PROFILES[SCOUT_A]["campaignId"])) is None
     assert fm.finalization_rows(event_id) == []
     assert fm.unit_campaign_credit_rows(lane.lane_campaign) == []
-    # The neighbour lane is untouched, row for row.
     assert campaign_balances(other.lane_campaign)[other.product_a]["kernelPhysicalQty"] == 3
     assert fm.unit_campaign_credit_rows(other.lane_campaign) == []

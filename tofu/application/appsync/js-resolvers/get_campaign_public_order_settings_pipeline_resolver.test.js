@@ -2,10 +2,6 @@ import { describe, it } from 'node:test';
 import assert from 'node:assert';
 import { request, response } from './get_campaign_public_order_settings_pipeline_resolver.js';
 
-// KW-PUBLIC-ORDERS-CAMPAIGN-CORE-1: the settings query root. It composes the
-// PublicOrderSettings output off the consistent campaign item the last step
-// stashed, shadowing the locator's eventually-consistent GSI copy.
-
 function ctxFor(consistentCampaign, locatorCampaign) {
     return {
         stash: {

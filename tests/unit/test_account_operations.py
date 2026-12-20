@@ -1,8 +1,3 @@
-"""Unit tests for account operations Lambda handler.
-
-Updated for multi-table design (accounts table).
-"""
-
 import os
 from datetime import datetime, timezone
 from decimal import Decimal
@@ -17,8 +12,6 @@ from src.utils.errors import AppError, ErrorCode
 
 
 class TestDeleteMyAccount:
-    """Tests for delete_my_account handler - comprehensive cascade deletion tests."""
-
     def test_delete_account_deletes_everything(
         self,
         dynamodb_table: Any,
@@ -29,7 +22,6 @@ class TestDeleteMyAccount:
         monkeypatch: Any,
         s3_bucket: Any,
     ) -> None:
-        """Test that deleting account deletes user data (profiles, campaigns, orders, shares) while preserving catalogs."""
         from src.handlers.account_operations import delete_my_account
 
         monkeypatch.setenv("ACCOUNTS_TABLE_NAME", "kernelworx-accounts-ue1-dev")
@@ -51,11 +43,9 @@ class TestDeleteMyAccount:
         order_id = "ORDER#test-order-123"
         invite_code = "INVITE#test-invite-123"
 
-        # 0. Put payment QR code in S3
         qr_key = f"payment-qr-codes/{sample_account_id}/venmo.png"
         s3_bucket.put_object(Bucket=os.environ["EXPORTS_BUCKET"], Key=qr_key, Body=b"fake-qr-code")
 
-        # 0b. Put report objects in S3 (both prefixed and unprefixed)
         clean_profile_id = profile_id.replace("PROFILE#", "")
         s3_bucket.put_object(
             Bucket=os.environ["EXPORTS_BUCKET"],
@@ -68,7 +58,6 @@ class TestDeleteMyAccount:
             Body=b"fake-report",
         )
 
-        # 1. Create account
         accounts_table.put_item(
             Item={
                 "accountId": account_id_key,
@@ -78,7 +67,6 @@ class TestDeleteMyAccount:
             }
         )
 
-        # 2. Create profile (owned by test account)
         profiles_table.put_item(
             Item={
                 "ownerAccountId": account_id_key,
@@ -88,7 +76,6 @@ class TestDeleteMyAccount:
             }
         )
 
-        # 3. Create campaign (linked to profile)
         campaigns_table.put_item(
             Item={
                 "profileId": profile_id,
@@ -99,7 +86,6 @@ class TestDeleteMyAccount:
             }
         )
 
-        # 4. Create CATALOG (owned by test account) - THIS IS CRITICAL
         catalogs_table.put_item(
             Item={
                 "catalogId": catalog_id,
@@ -111,7 +97,6 @@ class TestDeleteMyAccount:
             }
         )
 
-        # 5. Create order (linked to campaign)
         orders_table.put_item(
             Item={
                 "campaignId": campaign_id,
@@ -123,7 +108,6 @@ class TestDeleteMyAccount:
             }
         )
 
-        # 6. Create share (profile shared with another user)
         shares_table.put_item(
             Item={
                 "profileId": profile_id,
@@ -133,7 +117,6 @@ class TestDeleteMyAccount:
             }
         )
 
-        # 7. Create invite for the owned profile
         invites_table.put_item(
             Item={
                 "inviteCode": invite_code,
@@ -142,7 +125,6 @@ class TestDeleteMyAccount:
             }
         )
 
-        # 8. Create inbound share where the deleted account is the target
         shares_table.put_item(
             Item={
                 "profileId": "PROFILE#shared-with-me",
@@ -152,7 +134,6 @@ class TestDeleteMyAccount:
             }
         )
 
-        # Verify all data exists before deletion
         assert accounts_table.get_item(Key={"accountId": account_id_key}).get("Item") is not None
         assert (
             profiles_table.get_item(Key={"ownerAccountId": account_id_key, "profileId": profile_id}).get("Item")
@@ -175,7 +156,6 @@ class TestDeleteMyAccount:
             is not None
         )
 
-        # Mock Cognito client
         orig_boto_client = boto3.client
         with patch("boto3.client") as mock_boto_client:
             mock_cognito = MagicMock()
@@ -184,49 +164,39 @@ class TestDeleteMyAccount:
             )
             mock_cognito.list_users.return_value = {"Users": [{"Username": "testuser@example.com"}]}
 
-            # Execute delete
             event = {
                 **appsync_event,
                 "identity": {
                     "sub": sample_account_id,
-                    "claims": {"cognito:groups": ["ADMIN"]},  # Add admin claim for the pseudo event
+                    "claims": {"cognito:groups": ["ADMIN"]},
                 },
             }
 
             result = delete_my_account(event, lambda_context)
             assert result is True
 
-        # Verify EVERYTHING is deleted
-        # 1. Account record should be gone
         assert accounts_table.get_item(Key={"accountId": account_id_key}).get("Item") is None
 
-        # 2. Profile should be gone
         assert (
             profiles_table.get_item(Key={"ownerAccountId": account_id_key, "profileId": profile_id}).get("Item") is None
         )
 
-        # 3. Campaign should be gone
         assert campaigns_table.get_item(Key={"profileId": profile_id, "campaignId": campaign_id}).get("Item") is None
 
-        # 4. CATALOG should be preserved (never deleted or soft-deleted)
         catalog_item = catalogs_table.get_item(Key={"catalogId": catalog_id}).get("Item")
         assert catalog_item is not None, "Catalog should still exist"
         assert catalog_item.get("isDeleted") is not True, "Catalog must not be deleted or marked as deleted"
 
-        # 5. Order should be gone
         assert orders_table.get_item(Key={"campaignId": campaign_id, "orderId": order_id}).get("Item") is None
 
-        # 6. Outbound share should be gone (check all shares for the profile - should be empty)
         shares_response = shares_table.query(
             KeyConditionExpression="profileId = :pid",
             ExpressionAttributeValues={":pid": profile_id},
         )
         assert len(shares_response.get("Items", [])) == 0, "All shares should be deleted"
 
-        # 7. Invite for the owned profile should be gone
         assert invites_table.get_item(Key={"inviteCode": invite_code}).get("Item") is None
 
-        # 8. Inbound share where the deleted account was the target should be gone
         inbound_shares_response = shares_table.query(
             IndexName="targetAccountId-index",
             KeyConditionExpression="targetAccountId = :tid",
@@ -234,18 +204,15 @@ class TestDeleteMyAccount:
         )
         assert len(inbound_shares_response.get("Items", [])) == 0, "Inbound shares should be deleted"
 
-        # 9. Verify Cognito deletion was called
         mock_cognito.admin_delete_user.assert_called_once_with(
             UserPoolId="us-east-1_test123", Username="testuser@example.com"
         )
 
-        # 10. Verify S3 QR code was deleted
         s3_objects = s3_bucket.list_objects_v2(
             Bucket=os.environ["EXPORTS_BUCKET"], Prefix=f"payment-qr-codes/{sample_account_id}/"
         )
         assert "Contents" not in s3_objects or len(s3_objects["Contents"]) == 0
 
-        # 11. Verify S3 reports were deleted for both prefixed and unprefixed keys
         s3_reports_prefixed = s3_bucket.list_objects_v2(
             Bucket=os.environ["EXPORTS_BUCKET"], Prefix=f"reports/{profile_id}/"
         )
@@ -265,7 +232,6 @@ class TestDeleteMyAccount:
         lambda_context: Any,
         monkeypatch: Any,
     ) -> None:
-        """Test that a user cannot delete another user's account by impersonation."""
         from src.handlers.account_operations import delete_my_account
 
         monkeypatch.setenv("ACCOUNTS_TABLE_NAME", "kernelworx-accounts-ue1-dev")
@@ -277,7 +243,6 @@ class TestDeleteMyAccount:
         account_id_key_1 = f"ACCOUNT#{sample_account_id}"
         account_id_key_2 = f"ACCOUNT#{another_account_id}"
 
-        # Create both accounts
         accounts_table.put_item(
             Item={
                 "accountId": account_id_key_1,
@@ -296,13 +261,11 @@ class TestDeleteMyAccount:
             }
         )
 
-        # Mock Cognito
         with patch("boto3.client") as mock_boto_client:
             mock_cognito = MagicMock()
             mock_boto_client.return_value = mock_cognito
             mock_cognito.list_users.return_value = {"Users": [{"Username": "user1@example.com"}]}
 
-            # Try to delete as user1 (should succeed for their own account)
             event = {
                 **appsync_event,
                 "identity": {"sub": sample_account_id},
@@ -311,10 +274,8 @@ class TestDeleteMyAccount:
             result = delete_my_account(event, lambda_context)
             assert result is True
 
-            # Verify user1's account is deleted
             assert accounts_table.get_item(Key={"accountId": account_id_key_1}).get("Item") is None
 
-            # Verify user2's account still exists (was not deleted)
             user2_item = accounts_table.get_item(Key={"accountId": account_id_key_2}).get("Item")
             assert user2_item is not None
             assert user2_item["email"] == "user2@example.com"
@@ -329,7 +290,6 @@ class TestDeleteMyAccount:
         monkeypatch: Any,
         s3_bucket: Any,
     ) -> None:
-        """Test deleting account with multiple profiles/campaigns/orders."""
         from src.handlers.account_operations import delete_my_account
 
         monkeypatch.setenv("ACCOUNTS_TABLE_NAME", "kernelworx-accounts-ue1-dev")
@@ -344,7 +304,6 @@ class TestDeleteMyAccount:
 
         account_id_key = f"ACCOUNT#{sample_account_id}"
 
-        # Create account
         accounts_table.put_item(
             Item={
                 "accountId": account_id_key,
@@ -354,14 +313,12 @@ class TestDeleteMyAccount:
             }
         )
 
-        # Create 3 profiles with campaigns and orders
         for i in range(3):
             profile_id = f"PROFILE#profile-{i}"
             campaign_id = f"CAMPAIGN#campaign-{i}"
             catalog_id = f"CATALOG#catalog-{i}"
             order_id = f"ORDER#order-{i}"
 
-            # Profile
             profiles_table.put_item(
                 Item={
                     "ownerAccountId": account_id_key,
@@ -371,7 +328,6 @@ class TestDeleteMyAccount:
                 }
             )
 
-            # Campaign
             campaigns_table.put_item(
                 Item={
                     "profileId": profile_id,
@@ -382,7 +338,6 @@ class TestDeleteMyAccount:
                 }
             )
 
-            # Catalog
             catalogs_table.put_item(
                 Item={
                     "catalogId": catalog_id,
@@ -393,7 +348,6 @@ class TestDeleteMyAccount:
                 }
             )
 
-            # Order
             orders_table.put_item(
                 Item={
                     "campaignId": campaign_id,
@@ -405,14 +359,12 @@ class TestDeleteMyAccount:
                 }
             )
 
-            # S3 Report
             s3_bucket.put_object(
                 Bucket=os.environ["EXPORTS_BUCKET"],
                 Key=f"reports/{profile_id}/export.xlsx",
                 Body=b"fake-report",
             )
 
-        # Verify all items exist
         profiles_response = profiles_table.scan(
             FilterExpression="ownerAccountId = :owner", ExpressionAttributeValues={":owner": account_id_key}
         )
@@ -429,7 +381,6 @@ class TestDeleteMyAccount:
         )
         assert len(catalogs_response["Items"]) == 3
 
-        # Mock Cognito and delete
         orig_boto_client = boto3.client
         with patch("boto3.client") as mock_boto_client:
             mock_cognito = MagicMock()
@@ -446,7 +397,6 @@ class TestDeleteMyAccount:
             result = delete_my_account(event, lambda_context)
             assert result is True
 
-        # Verify everything is gone
         profiles_response = profiles_table.scan()
         assert len(profiles_response["Items"]) == 0
 
@@ -456,13 +406,11 @@ class TestDeleteMyAccount:
         orders_response = orders_table.scan()
         assert len(orders_response["Items"]) == 0
 
-        # Catalogs are preserved and should not be deleted
         catalogs_response = catalogs_table.scan()
         assert len(catalogs_response["Items"]) == 3
         for catalog in catalogs_response["Items"]:
             assert catalog.get("isDeleted") is not True
 
-        # S3 reports should be deleted for all profiles
         for i in range(3):
             s3_reports = s3_bucket.list_objects_v2(
                 Bucket=os.environ["EXPORTS_BUCKET"], Prefix=f"reports/PROFILE#profile-{i}/"
@@ -477,7 +425,6 @@ class TestDeleteMyAccount:
         lambda_context: Any,
         monkeypatch: Any,
     ) -> None:
-        """Test deleting account with no associated data (clean account)."""
         from src.handlers.account_operations import delete_my_account
 
         monkeypatch.setenv("ACCOUNTS_TABLE_NAME", "kernelworx-accounts-ue1-dev")
@@ -488,7 +435,6 @@ class TestDeleteMyAccount:
 
         account_id_key = f"ACCOUNT#{sample_account_id}"
 
-        # Create account only
         accounts_table.put_item(
             Item={
                 "accountId": account_id_key,
@@ -498,7 +444,6 @@ class TestDeleteMyAccount:
             }
         )
 
-        # Mock Cognito
         with patch("boto3.client") as mock_boto_client:
             mock_cognito = MagicMock()
             mock_boto_client.return_value = mock_cognito
@@ -512,10 +457,8 @@ class TestDeleteMyAccount:
             result = delete_my_account(event, lambda_context)
             assert result is True
 
-        # Verify account is deleted
         assert accounts_table.get_item(Key={"accountId": account_id_key}).get("Item") is None
 
-        # Verify Cognito deletion was called
         mock_cognito.admin_delete_user.assert_called_once()
 
     def test_delete_account_cognito_user_not_found(
@@ -526,7 +469,6 @@ class TestDeleteMyAccount:
         lambda_context: Any,
         monkeypatch: Any,
     ) -> None:
-        """Test deletion succeeds even if user not found in Cognito."""
         from src.handlers.account_operations import delete_my_account
 
         monkeypatch.setenv("ACCOUNTS_TABLE_NAME", "kernelworx-accounts-ue1-dev")
@@ -546,12 +488,10 @@ class TestDeleteMyAccount:
             }
         )
 
-        # Mock Cognito - user not found
         with patch("boto3.client") as mock_boto_client:
             mock_cognito = MagicMock()
             mock_boto_client.return_value = mock_cognito
 
-            # Simulate user not found in list_users
             mock_cognito.list_users.return_value = {"Users": []}
 
             event = {
@@ -559,18 +499,15 @@ class TestDeleteMyAccount:
                 "identity": {"sub": sample_account_id},
             }
 
-            # Should not raise error - just log warning
             result = delete_my_account(event, lambda_context)
             assert result is True
 
-        # Account should still be deleted from DynamoDB
         assert accounts_table.get_item(Key={"accountId": account_id_key}).get("Item") is None
 
     def test_delete_account_missing_identity(
         self,
         lambda_context: Any,
     ) -> None:
-        """Test deletion fails with UNAUTHORIZED if caller identity is missing entirely."""
         from src.handlers.account_operations import delete_my_account
 
         result = delete_my_account({}, lambda_context)
@@ -583,7 +520,6 @@ class TestDeleteMyAccount:
         self,
         lambda_context: Any,
     ) -> None:
-        """Test deletion fails with UNAUTHORIZED if identity is None."""
         from src.handlers.account_operations import delete_my_account
 
         result = delete_my_account({"identity": None}, lambda_context)
@@ -596,7 +532,6 @@ class TestDeleteMyAccount:
         self,
         lambda_context: Any,
     ) -> None:
-        """Test deletion fails with UNAUTHORIZED if identity lacks sub claim."""
         from src.handlers.account_operations import delete_my_account
 
         result = delete_my_account({"identity": {"username": "test-user"}}, lambda_context)
@@ -609,7 +544,6 @@ class TestDeleteMyAccount:
         self,
         lambda_context: Any,
     ) -> None:
-        """Test deletion fails with UNAUTHORIZED if identity sub claim is empty."""
         from src.handlers.account_operations import delete_my_account
 
         result = delete_my_account({"identity": {"sub": ""}}, lambda_context)
@@ -626,10 +560,8 @@ class TestDeleteMyAccount:
         lambda_context: Any,
         monkeypatch: Any,
     ) -> None:
-        """Test deletion fails if USER_POOL_ID is not configured."""
         from src.handlers.account_operations import delete_my_account
 
-        # Don't set USER_POOL_ID
         monkeypatch.setenv("ACCOUNTS_TABLE_NAME", "kernelworx-accounts-ue1-dev")
         monkeypatch.delenv("USER_POOL_ID", raising=False)
 
@@ -653,7 +585,6 @@ class TestDeleteMyAccount:
         monkeypatch: Any,
         capsys: Any,
     ) -> None:
-        """Test deletion handles Cognito client errors."""
         from botocore.exceptions import ClientError
 
         from src.handlers.account_operations import delete_my_account
@@ -675,12 +606,10 @@ class TestDeleteMyAccount:
             }
         )
 
-        # Mock Cognito - raise error
         with patch("boto3.client") as mock_boto_client:
             mock_cognito = MagicMock()
             mock_boto_client.return_value = mock_cognito
 
-            # Simulate Cognito error (not UserNotFoundException)
             error_response = {"Error": {"Code": "AccessDenied", "Message": "Access Denied"}}
             mock_cognito.list_users.side_effect = ClientError(error_response, "ListUsers")
 
@@ -702,7 +631,6 @@ class TestDeleteMyAccount:
             assert "Cognito lookup failed before deletion" in captured
             assert "AccessDenied" in captured
             assert "ListUsers" in captured
-        # Account should NOT be deleted from DynamoDB if pre-check fails
         assert accounts_table.get_item(Key={"accountId": account_id_key}).get("Item") is not None
 
     def test_delete_account_cognito_admin_delete_error(
@@ -714,7 +642,6 @@ class TestDeleteMyAccount:
         monkeypatch: Any,
         capsys: Any,
     ) -> None:
-        """A non-transient Cognito admin_delete_user failure surfaces INTERNAL_ERROR naming the partial state."""
         from botocore.exceptions import ClientError
 
         from src.handlers.account_operations import delete_my_account
@@ -736,12 +663,10 @@ class TestDeleteMyAccount:
             }
         )
 
-        # Mock Cognito - list_users succeeds, admin_delete_user fails
         with patch("boto3.client") as mock_boto_client:
             mock_cognito = MagicMock()
             mock_boto_client.return_value = mock_cognito
 
-            # list_users returns a user
             mock_cognito.list_users.return_value = {
                 "Users": [
                     {
@@ -751,7 +676,6 @@ class TestDeleteMyAccount:
                 ]
             }
 
-            # admin_delete_user raises non-UserNotFoundException error
             error_response = {"Error": {"Code": "InternalError", "Message": "Internal error"}}
             mock_cognito.admin_delete_user.side_effect = ClientError(error_response, "AdminDeleteUser")
 
@@ -760,13 +684,10 @@ class TestDeleteMyAccount:
                 "identity": {"sub": sample_account_id},
             }
 
-            # The AppError is converted to an error payload by the decorator.
             result = delete_my_account(event, lambda_context)
 
             assert result["__isError"] is True
             assert result["errorCode"] == ErrorCode.INTERNAL_ERROR
-            # The message must not promise a retry the code does not support,
-            # and must not claim more than the code knows.
             assert "retry" not in result["message"]
             assert "complete the deletion manually in Cognito" in result["message"]
             assert "InternalError" not in result["message"]
@@ -776,11 +697,8 @@ class TestDeleteMyAccount:
             assert "Account data swept but the Cognito delete did not report success" in captured
             assert '"account_id": "user-123-456"' in captured
             assert '"aws_error_code": "InternalError"' in captured
-            # The failure is logged exactly once on this path.
             assert captured.count("the Cognito delete did not report success") == 1
 
-        # The sweep ran to completion before the Cognito failure: user data is
-        # gone while the Cognito user survives for the retry to remove.
         assert accounts_table.get_item(Key={"accountId": account_id_key}).get("Item") is None
 
     def test_delete_account_cognito_network_fault_keeps_the_partial_state_narration(
@@ -792,7 +710,6 @@ class TestDeleteMyAccount:
         monkeypatch: Any,
         capsys: Any,
     ) -> None:
-        """A non-ClientError network fault gets the same narration and typed error."""
         from src.handlers.account_operations import delete_my_account
 
         monkeypatch.setenv("ACCOUNTS_TABLE_NAME", "kernelworx-accounts-ue1-dev")
@@ -828,7 +745,6 @@ class TestDeleteMyAccount:
         monkeypatch: Any,
         capsys: Any,
     ) -> None:
-        """A data-sweep failure is logged with the account identity and leaves Cognito untouched."""
         from botocore.exceptions import ClientError
 
         from src.handlers.account_operations import delete_my_account
@@ -859,15 +775,12 @@ class TestDeleteMyAccount:
             result = delete_my_account(event, lambda_context)
 
             assert result["__isError"] is True
-            # Message and code agree: a throttled sweep is the retryable case,
-            # the same classification the sweep's own batch deletes get.
             assert result["errorCode"] == ErrorCode.RESOURCE_BUSY
             assert "Retry to complete the deletion" in result["message"]
 
             captured = capsys.readouterr().out
             assert "Data sweep failed before the Cognito delete" in captured
             assert '"account_id": "user-123-456"' in captured
-            # The Cognito delete never ran: the sweep failed first.
             mock_cognito.admin_delete_user.assert_not_called()
 
     def test_delete_account_non_transient_sweep_failure_is_permanent(
@@ -879,7 +792,6 @@ class TestDeleteMyAccount:
         monkeypatch: Any,
         capsys: Any,
     ) -> None:
-        """A non-retryable sweep failure stays INTERNAL_ERROR and does not promise a retry."""
         from botocore.exceptions import ClientError
 
         from src.handlers.account_operations import delete_my_account
@@ -922,7 +834,6 @@ class TestDeleteMyAccount:
         lambda_context: Any,
         monkeypatch: Any,
     ) -> None:
-        """A lookup transient code that survives every retry is retryable RESOURCE_BUSY (#291)."""
         from botocore.exceptions import ClientError
 
         from src.handlers.account_operations import delete_my_account
@@ -944,8 +855,6 @@ class TestDeleteMyAccount:
                 result = delete_my_account(event, lambda_context)
 
                 assert result["__isError"] is True
-                # Message and code agree: the exhausted transient retry still
-                # surfaces as retryable, with only the retry promising one.
                 assert result["errorCode"] == ErrorCode.RESOURCE_BUSY
                 assert result["message"] == "Failed to delete account. Retry to complete the deletion."
                 assert mock_sleep.call_count == 2
@@ -959,12 +868,6 @@ class TestDeleteMyAccount:
         lambda_context: Any,
         monkeypatch: Any,
     ) -> None:
-        """A BotoCoreError during the lookup is retryable, not a generic INTERNAL_ERROR.
-
-        The lookup precedes the sweep, so a transport fault here has deleted
-        nothing and a retry converges; without this the fault escapes to the
-        decorator's generic path, which promises no retry.
-        """
         from botocore.exceptions import BotoCoreError
 
         from src.handlers.account_operations import delete_my_account
@@ -985,7 +888,6 @@ class TestDeleteMyAccount:
         assert result["__isError"] is True
         assert result["errorCode"] == ErrorCode.RESOURCE_BUSY
         assert "Retry" in result["message"]
-        # The lookup failed, so the Cognito delete was never attempted.
         mock_cognito.admin_delete_user.assert_not_called()
 
     def test_delete_account_cognito_failure_then_retry_completes(
@@ -996,13 +898,6 @@ class TestDeleteMyAccount:
         lambda_context: Any,
         monkeypatch: Any,
     ) -> None:
-        """A Cognito failure after a successful sweep is a partial delete; a retry completes it.
-
-        First attempt: user data is swept, the Cognito delete fails, and the
-        caller gets the honest partial-state error. Second attempt: the sweep
-        no-ops over the already-deleted rows and the Cognito delete succeeds,
-        so the deletion completes cleanly.
-        """
         from botocore.exceptions import ClientError
 
         from src.handlers.account_operations import delete_my_account
@@ -1042,7 +937,6 @@ class TestDeleteMyAccount:
 
             assert first["__isError"] is True
             assert first["errorCode"] == ErrorCode.INTERNAL_ERROR
-            # InternalError is permanent, so the message must not promise a retry.
             assert first["message"] == (
                 "Account data was deleted but the Cognito user could not be confirmed deleted; "
                 "complete the deletion manually in Cognito"
@@ -1053,7 +947,6 @@ class TestDeleteMyAccount:
             assert second is True
             assert mock_cognito.admin_delete_user.call_count == 2
 
-        # The retry completed the deletion: the account record is gone.
         assert accounts_table.get_item(Key={"accountId": account_id_key}).get("Item") is None
 
     def test_delete_account_unexpected_exception(
@@ -1064,18 +957,15 @@ class TestDeleteMyAccount:
         lambda_context: Any,
         monkeypatch: Any,
     ) -> None:
-        """Test deletion handles unexpected exceptions (covers lines 213-215)."""
         from src.handlers.account_operations import delete_my_account
 
         monkeypatch.setenv("ACCOUNTS_TABLE_NAME", "kernelworx-accounts-ue1-dev")
         monkeypatch.setenv("USER_POOL_ID", "us-east-1_test123")
 
-        # Mock Cognito
         with patch("boto3.client") as mock_boto_client:
             mock_cognito = MagicMock()
             mock_boto_client.return_value = mock_cognito
 
-            # Mock an unexpected exception type (not ClientError)
             mock_cognito.list_users.side_effect = RuntimeError("Unexpected error")
 
             event = {
@@ -1083,7 +973,6 @@ class TestDeleteMyAccount:
                 "identity": {"sub": sample_account_id},
             }
 
-            # Should catch and wrap as an INTERNAL_ERROR payload (lines 213-215)
             result = delete_my_account(event, lambda_context)
 
             assert result["__isError"] is True
@@ -1098,7 +987,6 @@ class TestDeleteMyAccount:
         lambda_context: Any,
         monkeypatch: Any,
     ) -> None:
-        """Test deletion handles UserNotFoundException gracefully (covers line 171 inverse branch)."""
         from botocore.exceptions import ClientError
 
         from src.handlers.account_operations import delete_my_account
@@ -1120,12 +1008,10 @@ class TestDeleteMyAccount:
             }
         )
 
-        # Mock Cognito - list_users succeeds, admin_delete_user fails with UserNotFoundException
         with patch("boto3.client") as mock_boto_client:
             mock_cognito = MagicMock()
             mock_boto_client.return_value = mock_cognito
 
-            # list_users returns a user
             mock_cognito.list_users.return_value = {
                 "Users": [
                     {
@@ -1135,7 +1021,6 @@ class TestDeleteMyAccount:
                 ]
             }
 
-            # admin_delete_user raises UserNotFoundException - should be swallowed (NOT re-raised)
             error_response = {"Error": {"Code": "UserNotFoundException", "Message": "User not found"}}
             mock_cognito.admin_delete_user.side_effect = ClientError(error_response, "AdminDeleteUser")
 
@@ -1144,7 +1029,6 @@ class TestDeleteMyAccount:
                 "identity": {"sub": sample_account_id},
             }
 
-            # Should succeed even though Cognito user wasn't found (already deleted)
             result = delete_my_account(event, lambda_context)
 
             assert result is True
@@ -1157,7 +1041,6 @@ class TestDeleteMyAccount:
         lambda_context: Any,
         monkeypatch: Any,
     ) -> None:
-        """Test transient Cognito errors are retried and succeed on subsequent attempt."""
         from botocore.exceptions import ClientError
 
         from src.handlers.account_operations import delete_my_account
@@ -1186,7 +1069,6 @@ class TestDeleteMyAccount:
                 "Users": [{"Username": "test-user", "Attributes": [{"Name": "sub", "Value": sample_account_id}]}]
             }
 
-            # First attempt fails with TooManyRequestsException, second succeeds
             throttle_error = ClientError(
                 {"Error": {"Code": "TooManyRequestsException", "Message": "Throttled"}}, "AdminDeleteUser"
             )
@@ -1211,7 +1093,6 @@ class TestDeleteMyAccount:
         lambda_context: Any,
         monkeypatch: Any,
     ) -> None:
-        """A throttled Cognito delete that exhausts every retry is retryable RESOURCE_BUSY (#291)."""
         from botocore.exceptions import ClientError
 
         from src.handlers.account_operations import delete_my_account
@@ -1240,7 +1121,6 @@ class TestDeleteMyAccount:
                 "Users": [{"Username": "test-user", "Attributes": [{"Name": "sub", "Value": sample_account_id}]}]
             }
 
-            # All attempts fail with TooManyRequestsException
             throttle_error = ClientError(
                 {"Error": {"Code": "TooManyRequestsException", "Message": "Throttled"}}, "AdminDeleteUser"
             )
@@ -1255,8 +1135,6 @@ class TestDeleteMyAccount:
                 result = delete_my_account(event, lambda_context)
 
                 assert result["__isError"] is True
-                # Message and code agree: throttling after retry exhaustion is
-                # the retryable case, and only it promises a retry.
                 assert result["errorCode"] == ErrorCode.RESOURCE_BUSY
                 assert "retry to complete the deletion" in result["message"]
                 assert "TooManyRequestsException" not in result["message"]
@@ -1272,7 +1150,6 @@ class TestDeleteMyAccount:
         lambda_context: Any,
         monkeypatch: Any,
     ) -> None:
-        """Test transient Cognito errors during user lookup are retried and succeed."""
         from botocore.exceptions import ClientError
 
         from src.handlers.account_operations import delete_my_account
@@ -1322,13 +1199,11 @@ class TestDeleteMyAccount:
         sample_account_id: str,
         monkeypatch: Any,
     ) -> None:
-        """Test delete_user_s3_reports handles profiles missing profileId attribute."""
         from src.handlers.deletion_cascade import delete_user_s3_reports
 
         monkeypatch.setenv("ACCOUNTS_TABLE_NAME", "kernelworx-accounts-ue1-dev")
         account_id_key = f"ACCOUNT#{sample_account_id}"
 
-        # A profile item missing profileId (or with None/empty) must be skipped.
         mock_logger = MagicMock()
         count = delete_user_s3_reports([{"ownerAccountId": account_id_key}], mock_logger)
         assert count == 0
@@ -1339,7 +1214,6 @@ class TestDeleteMyAccount:
         sample_account_id: str,
         monkeypatch: Any,
     ) -> None:
-        """Test delete_user_s3_reports returns 0 when EXPORTS_BUCKET is not set."""
         from src.handlers.deletion_cascade import delete_user_s3_reports
 
         monkeypatch.delenv("EXPORTS_BUCKET", raising=False)
@@ -1358,7 +1232,6 @@ class TestDeleteMyAccount:
         lambda_context: Any,
         monkeypatch: Any,
     ) -> None:
-        """Test delete_my_account fails when S3 report deletion raises AppError."""
         from src.handlers.account_operations import delete_my_account
         from src.utils.errors import AppError
 
@@ -1413,7 +1286,6 @@ class TestDeleteMyAccount:
         sample_account_id: str,
         monkeypatch: Any,
     ) -> None:
-        """Test delete_user_s3_reports deletes versions and markers across prefixes."""
         from src.handlers.deletion_cascade import delete_user_s3_reports
 
         monkeypatch.setenv("EXPORTS_BUCKET", "test-reports-bucket")
@@ -1440,8 +1312,6 @@ class TestDeleteMyAccount:
 
 
 class TestCognitoFilterValidation:
-    """Tests for Cognito filter metacharacter validation on the self-service delete path (#124, #441)."""
-
     @pytest.mark.parametrize(
         "bad_sub", ['sub"quote', "sub\\backslash", "sub space"], ids=["quote", "backslash", "space"]
     )
@@ -1452,7 +1322,6 @@ class TestCognitoFilterValidation:
         lambda_context: Any,
         monkeypatch: Any,
     ) -> None:
-        """A sub containing Cognito filter metacharacters is rejected before the ListUsers call."""
         from src.handlers.account_operations import delete_my_account
 
         monkeypatch.setenv("USER_POOL_ID", "us-east-1_test123")
@@ -1476,7 +1345,6 @@ class TestCognitoFilterValidation:
         lambda_context: Any,
         monkeypatch: Any,
     ) -> None:
-        """A sub longer than 256 chars is rejected by the validator before the ListUsers call (#124)."""
         from src.handlers.account_operations import delete_my_account
 
         monkeypatch.setenv("USER_POOL_ID", "us-east-1_test123")
@@ -1499,7 +1367,6 @@ class TestCognitoFilterValidation:
         ids=["quote", "backslash", "space", "oversized"],
     )
     def test_lookup_rejects_metachars_before_cognito(self, bad_sub: str) -> None:
-        """_lookup_cognito_user_with_retry validates account_id before interpolating it into the filter."""
         from src.handlers.account_operations import _lookup_cognito_user_with_retry
 
         cognito = MagicMock()
@@ -1510,7 +1377,6 @@ class TestCognitoFilterValidation:
         cognito.list_users.assert_not_called()
 
     def test_lookup_normal_sub_builds_filter(self, sample_account_id: str) -> None:
-        """A safe sub reaches Cognito and is interpolated into the ListUsers filter."""
         from src.handlers.account_operations import _lookup_cognito_user_with_retry
 
         cognito = MagicMock()
@@ -1525,10 +1391,7 @@ class TestCognitoFilterValidation:
 
 
 class TestDeleteAllUserData:
-    """Tests for delete_all_user_data (deletion_cascade)."""
-
     def test_delete_all_user_data_prefixed(self, dynamodb_table: Any, s3_bucket: Any) -> None:
-        """delete_all_user_data normalizes ACCOUNT#-prefixed account ID."""
         from src.handlers.deletion_cascade import delete_all_user_data
 
         dynamodb = boto3.resource("dynamodb", region_name="us-east-1")
@@ -1546,7 +1409,6 @@ class TestDeleteAllUserData:
         assert "Item" not in response
 
     def test_delete_all_user_data_client_error(self, dynamodb_table: Any, s3_bucket: Any) -> None:
-        """delete_all_user_data propagates ClientError on account delete."""
         from botocore.exceptions import ClientError
 
         from src.handlers.deletion_cascade import delete_all_user_data

@@ -1,13 +1,5 @@
 import { util } from '@aws-appsync/utils';
 
-/**
- * Checks whether the catalog is referenced by any shared campaigns.
- *
- * Mirrors the CheckCatalogUsage constraint: a catalog that is still linked to
- * shared campaigns cannot be deleted, because the shared link would outlive the
- * catalog and could be used to create campaigns that are no longer tied to the
- * intended catalog.
- */
 import { normalizeIdOrPrefix } from './lib/ids.js';
 
 export function request(ctx) {
@@ -23,7 +15,7 @@ export function request(ctx) {
                 ':catalogId': dbCatalogId
             })
         },
-        limit: 5  // Only need a few to confirm usage
+        limit: 5
     };
 }
 
@@ -39,5 +31,5 @@ export function response(ctx) {
         util.error(message, 'CatalogInUse');
     }
 
-    return ctx.prev.result;  // Pass through catalog from previous step
+    return ctx.prev.result;
 }

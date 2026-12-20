@@ -1,20 +1,5 @@
-/**
- * The Scout-profile chooser on the join screen (Show & Sell §1.6.3).
- *
- * A profile with no current campaign is listed and disabled rather than hidden: the
- * account holder can then see why it cannot join (no campaign to attach) instead of
- * wondering whether the profile exists at all. Authorization stays on the server —
- * this list is only the profiles the caller already owns or holds WRITE on, and the
- * join re-checks that relationship.
- */
-
 import React from 'react';
 import { MenuItem, TextField } from '@mui/material';
-/**
- * What the picker needs, which both an owned profile and a shared one carries. A
- * profile shared with WRITE is joinable by someone who does not own it, so the two
- * sources are not the same type and are not forced to be.
- */
 export interface JoinableProfile {
   profileId: string;
   sellerName: string;

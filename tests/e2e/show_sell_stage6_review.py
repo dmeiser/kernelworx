@@ -1,37 +1,3 @@
-"""The scripted product review (checklist §6.4.2) over the six Stage 6 lanes.
-
-The Stage 6 scripts are the lanes themselves: the golden-path journey (WORK-189, merged at
-``dfd5e6d2`` / PR #991) and the five security-and-limits lanes of this card
-(``tests/e2e/show_sell_stage6_security.py``: auth, authp, race, idemp, limits, preflight).
-This module is the *review* pass over their records: it walks the seven review areas the order
-names — golden paths, accessibility warnings, sales/We Owe, exact credit, reopen, Council Needs,
-and limits — and answers each one from the lane records that actually ran against the deployed
-dev stack, not from status columns. A lane record that is missing here is reported as missing;
-blocked fixtures are not skipped or counted as passes. Lane health gates the verdict: a record
-with a failing row, a disturbed standing-fixture census, or a cleanup verdict other than
-``observed`` stops the review even when it contributes no named row to an area.
-
-The second half of the order is the classification duty: *every* mismatch the six walks observed
-between an oracle and the product's answer sits in ``mismatchLedger``, and the order names exactly
-two classes, so those are the only classes the ledger accepts — implementation defect or explicit
-requirements decision — and the review refuses to close on any other. A defect candidate observed
-twice but not reproduced since is still classified as a defect (with its reproduction state stated
-in the entry), never parked. What is *not* a mismatch between an oracle and the product — the QA
-identity's denied table scans, the residue that denial implies, the boundary of where the
-checklist's accessibility assertions actually live — is recorded in ``operationalNotes`` instead
-of being smuggled into the ledger under an invented class. An oracle that was re-tuned along the
-way is named with why: an oracle may be corrected to what the specification actually says (the
-preflight split oracle is exactly that), but a defective answer never becomes the oracle.
-
-Run it over the evidence a lane pass wrote::
-
-    uv run python -m tests.e2e.show_sell_stage6_review --evidence test-results/stage6-security
-
-Exit is 0 only when every lane record is healthy, every gated review area is answered by a
-passing lane row (or stands on the explicitly named external record of a sibling card), and every
-ledger entry carries one of the order's two classes.
-"""
-
 from __future__ import annotations
 
 import argparse
@@ -42,9 +8,6 @@ from typing import Any
 
 from tests.e2e.show_sell_stage6_journey import STEPS as JOURNEY_STEPS
 
-#: Amendment B: the nine tables the QA sweep identity cannot Scan (docs/QA_FIXTURE_RUNBOOK.md).
-#: The lane record's deniedTables must cover every name here; a unit test pins this set against
-#: the lane module's copy so the two cannot drift.
 IAM_DENIED_TABLES = frozenset(
     {
         "user-campaigns",
@@ -61,9 +24,6 @@ IAM_DENIED_TABLES = frozenset(
 
 LANE_RECORDS = ("auth", "authp", "race", "idemp", "limits", "preflight")
 
-#: The gaps the lane records enumerate as NOT_RUN, each with the ruling that attributes it. A notRun
-#: item outside this list is a gap nobody decided on, which stops the review; a listed one must be
-#: reported with its attribution, never averaged away.
 APPROVED_GAPS: dict[str, str] = {
     "AUTH-U-03 Global-ADMIN shape (no fixture identity holds a global application ADMIN)": (
         "ruled on the card 2026-12-08 (Amendment A): no lane may mint a grant inside the dev pool; "
@@ -92,10 +52,6 @@ APPROVED_GAPS: dict[str, str] = {
     ),
 }
 
-#: Fields whose rows must be PRESENT in a lane record for the review to pass. The wave-4/5
-#: authorization surface was a named deferral only until the fixtures existed; they exist, so a
-#: record that silently skipped the surface now stops the review (the code-review send-back's
-#: first finding: the gap list accepted deferral entries while the cases were still absent).
 WAVE_45_FIELDS = (
     "createShowAndSellSale",
     "correctShowAndSellSale",
@@ -113,16 +69,10 @@ WAVE_45_FIELDS = (
 )
 
 REQUIRED_EVIDENCE: dict[str, tuple[tuple[str, str], ...]] = {
-    # (field, actor) pairs, not bare field names: the wave-4/5 surface only counts when the
-    # authorized answer AND the actor-specific denial are both on the record. A field name
-    # appearing under any actor is not evidence that the refusal was the actor's.
     "auth": tuple(
         [(field, "alex") for field in WAVE_45_FIELDS]
         + [(field, "riley") for field in WAVE_45_FIELDS]
         + [(field, "casey") for field in WAVE_45_FIELDS]
-        # the cross-Unit half of the wave-4/5 surface: these three fields run their denial
-        # against another tenant's live ids too, and a grant check that only works inside the
-        # own Unit is exactly what the cross pair would miss
         + [
             (field, "cross")
             for field in (
@@ -156,23 +106,15 @@ REQUIRED_EVIDENCE: dict[str, tuple[tuple[str, str], ...]] = {
 }
 
 
-#: Minimum scenario rows per lane, by acceptance prefix: an area-less synthetic record at zero rows
-#: is exactly what the review must refuse, so the expected scenario classes are gated per lane.
 EXPECTED_ROWS: dict[str, dict[str, int]] = {
     "auth": {"AUTH-U": 40, "AUTH-C": 15},
-    "authp": {
-        "AUTH-P": 20
-    },  # the producer stamps acceptance AUTH-P-01; the round-nine review caught the old key matching nothing
+    "authp": {"AUTH-P": 20},
     "race": {"R": 8},
     "idemp": {"": 12},
     "limits": {"": 10},
     "preflight": {"": 4},
 }
 
-#: The seven areas the order names, and the lane rows that answer each. A row is named by the
-#: scenario string the lane recorded, so the review re-reads the same words the run wrote. A
-#: ``coverageNote`` area carries a named boundary instead of a gate: it never claims a pass the
-#: Stage 6 lanes did not run, and it never fails the review on a sibling card's absent artifact.
 AREAS: dict[str, dict[str, Any]] = {
     "golden paths": {
         "journey": "ladder",
@@ -189,10 +131,6 @@ AREAS: dict[str, dict[str, Any]] = {
         "full walk at the Stage 6.1 Deploy Dev run (WORK-189 card record, in_review)",
     },
     "accessibility warnings": {
-        # gated, not a coverage note: the journey's finalization.guidance records are the browser
-        # witness that the shipped guidance warnings (issues/notes/cash guidance) render and are
-        # announced through accessible live regions - the walk raises when a rendered warning is
-        # unannounced or the issues panel drops its aria-live promise.
         "journey": "finalization.guidance",
         "local": [],
         "journeyGated": True,
@@ -269,34 +207,31 @@ AREAS: dict[str, dict[str, Any]] = {
     },
 }
 
-#: Every mismatch the six walks saw between an oracle and the product, in the order's two classes
-#: and no others: a defect stays a defect (with its reproduction state named), and a decision is
-#: named as the decision the specification actually makes.
 LEDGER: list[dict[str, str]] = [
     {
-        "observed": "createShowAndSellSale refuses a line subtotal or a sale total above 1,000,000 cents "
-        "('subtotalCents must be at most 1000000', 'totalCents must be at most 1000000') before any write.",
+        "observed": "createShowAndSellSale refuses a line subtotal or a sale total above 100,000,000 cents "
+        "('subtotalCents must be at most 100000000', 'totalCents must be at most 100000000') before any write.",
         "classification": "explicit requirements decision",
-        "why": "the cent ceilings are pinned input validation (the SDL's money contract); the largest-computed "
-        "fixture was sized to sit under all of them (617,000 + 382,900 = 999,900 cents) rather than the oracle "
-        "being dropped. Limits-lane rows record both the accepted boundary and the refusal, and the widest "
-        "16-product sale shapes that compute to exactly 500,000 cents each and stand ACTIVE into an approval "
-        "whose pool is exactly the 1,000,000-cent bound.",
+        "why": "the cent ceilings are pinned input validation (MAX_MONEY_CENTS, the SDL's money contract); "
+        "the largest-computed fixture sits under them (617,000 + 382,900 = 999,900 cents). Limits-lane rows "
+        "take both the single-line immediate-only shape and the TWO-line mixed immediate+We Owe shape "
+        "(60,000,000 + 40,000,000 cents) AT the exact 100,000,000-cent bound, and refuse one item past "
+        "on subtotalCents (single line) and on totalCents (two lines each inside the per-line cap) pre-write "
+        "with stock, sales, obligations and the event version read back unmoved; the widest 16-product sale "
+        "shapes compute to 500,000 cents each and stand ACTIVE into a $10,000 (1,000,000-cent) pool approval.",
     },
     {
-        "observed": "finalizeShowAndSell refuses a board whose ACTIVE sale pool exceeds 1,000,000 cents "
-        "('wholePoolCents must be at most 1000000') even when every individual sale is legal; the bound is the "
-        "quantity-normalizer ceiling (inventory_models.MAX_QUANTITY), not a money-specific one - the SDL's own "
-        "MoneyCents contract caps cent fields at 100,000,000.",
-        "classification": "implementation defect",
-        "why": "recorded as a defect against the current contract, per the Maintainer's ruling on the previous "
-        "round: no owner or specification decision supports a 1,000,000-cent pool bound (the specification's "
-        "§limits list does not enumerate it and the SDL's money type allows 100x that), and it is reached "
-        "through the quantity normalizer rather than a deliberate money bound. The lane's oracle was not "
-        "widened: the maximal fixture approves inside it (999,900-cent ACTIVE pool), the width board takes the "
-        "bound exactly (1,000,000, both shape sales ACTIVE) and is accepted, and the refusal past it is asserted "
-        "pre-write with the event status and version read back unmoved; recovery is the product's own "
-        "voidShowAndSellSale. Reported to the card that owns the finalization money contract.",
+        "observed": "finalizeShowAndSell refuses a board whose ACTIVE sale pool exceeds 100,000,000 cents "
+        "('wholePoolCents must be at most 100000000') even when every individual sale is legal, while a "
+        "$25,000 (2,500,000-cent) mixed-payment event and a $10,000 (1,000,000-cent) width-board pool preview "
+        "and finalize normally.",
+        "classification": "explicit requirements decision",
+        "why": "WORK-555 fixed the earlier implementation defect in which normalize_money_cents delegated "
+        "to inventory_models.normalize_quantity and capped aggregate money at MAX_QUANTITY (1,000,000 cents). "
+        "Money normalization now enforces MAX_MONEY_CENTS (100,000,000 cents) directly. The limits lane "
+        "asserts the server-computed pool refusal at 400,997,900 cents pre-write with the event status and "
+        "version unmoved, voids the four probe sales, adds one 99,000,100-cent CHECK sale so approval and "
+        "credit are proven at exactly 100,000,000 cents, and leaves the width board approving at $10,000.",
     },
     {
         "observed": "the over-allocation CONFLICT reads '1 Kernels are committed to overlapping events at "
@@ -351,8 +286,6 @@ LEDGER: list[dict[str, str]] = [
     },
 ]
 
-#: Not mismatches between an oracle and the product, so not ledger entries: constraints of the test
-#: environment and boundaries of where the checklist asserts a given behaviour. Recorded, not classified.
 OPERATIONAL_NOTES: list[dict[str, str]] = [
     {
         "note": "RETRACTION (round nine): an earlier ledger entry claimed a money-refused sale "
@@ -412,8 +345,6 @@ def _load(evidence: Path, journey_path: Path) -> dict[str, dict[str, Any]]:
 
 
 def _journey_steps(record: dict[str, Any] | None) -> list[str]:
-    # Steps are recorded under their leaf names ('oracles.fourBox', 'needs.ladder'); the STEPS
-    # contract names the parents, so a step answers its parent as well as its own name.
     names: list[str] = []
     for step in (record or {}).get("steps") or []:
         name = str(step.get("step") or "")
@@ -426,12 +357,9 @@ def _journey_steps(record: dict[str, Any] | None) -> list[str]:
 
 
 def _passing_scenario_rows(record: dict[str, Any]) -> dict[str, dict[str, Any]]:
-    # Rows carry a stable rowId when the producer assigned one (the AREAS keys name "id:..." for
-    # the rows whose prose has churned under review pressure); the field text stays a fallback
-    # key for rows that have never been renamed.
     out: dict[str, dict[str, Any]] = {}
     for row in record["rows"]:
-        if row.get("pass") is not True:  # a non-boolean pass is a producer bug, never a pass
+        if row.get("pass") is not True:
             continue
         out[str(row["field"])] = row
         if row.get("rowId"):
@@ -451,7 +379,7 @@ def main(argv: list[str] | None = None) -> int:
     missing_lanes = [lane for lane in LANE_RECORDS if lane not in records]
 
     problems: list[str] = missing_lanes[:]
-    journey_accessibility_witness = False  # the accessibility gate answers only to a certified walk witness
+    journey_accessibility_witness = False
     if "journey" not in records:
         problems.append("journey: no WORK-189 journey record (the golden-path/needs/finalization artifact is required)")
     else:
@@ -460,8 +388,6 @@ def main(argv: list[str] | None = None) -> int:
         missing_steps = [step for step in JOURNEY_STEPS if step not in walk_steps]
         if missing_steps:
             problems.append(f"journey: the walk record is missing steps {missing_steps}")
-        # disturbed is a dict of diff lists (round-nine law: a truthy container is not a verdict) -
-        # the walk disturbed the fixture only when one of the lists actually names a row.
         disturbed = (walk_record.get("canary") or {}).get("disturbed") or {}
         disturbed_rows = {k: v for k, v in disturbed.items() if v} if isinstance(disturbed, dict) else disturbed
         if disturbed_rows:
@@ -469,12 +395,7 @@ def main(argv: list[str] | None = None) -> int:
         walk_failures = [row for row in walk_record.get("cleanupRows") or [] if str(row.get("result")) == "failed"]
         if walk_failures:
             problems.append(f"journey: {len(walk_failures)} teardown row(s) refused a removable row")
-        # accessibility is gated on a RENDERED, ANNOUNCED warning, not on the guidance step's
-        # presence: the walk must have forced a known finalization warning onto the panel and
-        # recorded that every rendered warning sat inside an aria-live region.
         guidance = [st for st in walk_record.get("steps") or [] if str(st.get("step")) == "finalization.guidance"]
-        # the walk record nests what the browser answered under "observed" - the phase marker
-        # and the warning counts all live there, exactly as the manifest reads them
         forced = [st for st in guidance if str((st.get("observed") or st).get("phase") or "") == "forced-warning"]
         if not forced:
             problems.append(
@@ -501,8 +422,6 @@ def main(argv: list[str] | None = None) -> int:
     for lane, rec in records.items():
         if lane == "journey":
             continue
-        # notRun items are consumed, not ignored: every one must be a gap somebody ruled, with its
-        # attribution reported. An unlisted gap - or a gap reported as a pass - stops the review.
         for item in rec.get("notRun") or []:
             if str(item) not in APPROVED_GAPS:
                 problems.append(f"{lane}: notRun item nobody has ruled: {str(item)[:90]}")
@@ -527,11 +446,9 @@ def main(argv: list[str] | None = None) -> int:
                 problems.append(
                     f"{lane}: expected scenario class {prefix!r} at {got} rows, under the minimum {minimum}"
                 )
-    # Lane health gates the verdict itself: an area-less lane at 0/N, a disturbed canary, or a
-    # non-observed cleanup stops the review even when no named area row comes from that lane.
     for lane, rec in records.items():
         if lane == "journey":
-            continue  # the walk record is gated on its own shape above, not on lane rows
+            continue
         failed_rows = [row for row in rec["rows"] if row.get("pass") is not True]
         if failed_rows:
             problems.append(f"{lane}: {len(failed_rows)} row(s) in its record did not pass")
@@ -542,21 +459,12 @@ def main(argv: list[str] | None = None) -> int:
         cleanup = rec.get("cleanup") or {}
         if cleanup.get("verdict") not in (None, "observed"):
             problems.append(f"{lane}: cleanup verdict {cleanup.get('verdict')!r}")
-        # lane-scoped, post-teardown read-back: the census answers what must close BEFORE the
-        # teardown; this answers that nothing of this run still answers AFTER it. A record
-        # without it, or with a record still responding, stops the aggregate.
         if cleanup:
             read_back = rec.get("postTeardown") or {}
-            # cleared-unverified: every read answered gone, but the guard dies with the Unit and
-            # the direct Sweep is blocked, so the record says unverified instead of claiming more
-            # Amendment B: an unverified verdict passes only with its enumeration present -
-            # the denied-table list and the retained-by-design list. Omission is a failure.
             denied_entries = read_back.get("deniedTables") or []
             if read_back.get("verdict") == "cleared-unverified" and (
                 not read_back.get("retainedByDesign")
                 or not IAM_DENIED_TABLES <= {str(entry.get("table")) for entry in denied_entries}
-                # a table the attempt demonstrably wrote must carry its keys: an inventory
-                # naming a written table with no prefixes is not an inventory
                 or any(entry.get("written") and not entry.get("keyPrefixes") for entry in denied_entries)
             ):
                 problems.append(
@@ -600,12 +508,6 @@ def main(argv: list[str] | None = None) -> int:
                 "localRows": checks,
                 "externalRecord": spec["external"],
                 "coverageNote": coverage_note,
-                # answered/gated are set per area below. A journey-gated area is answered ONLY
-                # by the walk's browser witness - the external note describes the surface but
-                # never stands in for that gate, and no lane row answers a browser behaviour.
-                # Otherwise: a local passing row answers an area, or the named external record
-                # of a sibling card stands for it. Coverage-note areas carry a boundary, not a
-                # gate.
                 "answered": False,
                 "gated": False,
             }
@@ -640,16 +542,12 @@ def main(argv: list[str] | None = None) -> int:
                     if lane == "journey"
                     else sum(1 for r in rec["rows"] if r.get("pass") is not True)
                 ),
-                # the journey canary's disturbed field is a dict of diff lists - always present,
-                # only meaningful when one of the lists names a row (round-nine truthiness law).
                 "canaryDisturbed": (
                     any(bool(v) for v in ((rec.get("canary") or {}).get("disturbed") or {}).values())
                     if lane == "journey"
                     else rec.get("canaryDisturbed")
                 ),
                 "cleanupVerdict": (rec.get("cleanup") or {}).get("verdict"),
-                # the post-teardown state travels WITH its limits: a reader of this summary sees
-                # the verdict and the enumeration, never a bare PASS over an unverified teardown
                 "postTeardown": {
                     "verdict": (rec.get("postTeardown") or {}).get("verdict"),
                     "unverified": (rec.get("postTeardown") or {}).get("unverified") or [],
@@ -704,8 +602,6 @@ def main(argv: list[str] | None = None) -> int:
     for note in OPERATIONAL_NOTES:
         lines.append(f"- {note['note']}")
     lines.append("")
-    # Amendment B: the linked artifact itself must show what an unverified teardown left
-    # unverified and which rows stand by design - never a bare PASS over either.
     lines.append("## post-teardown state per lane (Amendment B)")
     for lane, meta in review["laneRecords"].items():
         pt = meta.get("postTeardown") or {}

@@ -1,32 +1,3 @@
-"""Leaf 4.6.7 — the write plans Stage 4 issues, measured at the wire.
-
-§4.2.2 and §8.10 describe a sale's plan; this file measures it. Every case records the
-DynamoDB calls the deployed resolver makes, with ``TransactWriteItems`` unpacked into the
-actions it really is, and asserts the shape of the transaction rather than a payload count:
-
-- a 1-, 2-, 5- and 15-line sale each stages exactly one transaction, and its action count
-  is exactly the measured skeleton plus the measured per-product and per-obligation terms;
-- the largest sale the campaign's finalization budget allows commits, and one product more
-  is refused with the budget arithmetic in the message and **zero** recorded DynamoDB
-  writes — the plan is rejected while it is being computed, before any write is staged;
-- a refused oversized attempt leaves no idempotency marker, so an identical retry gets the
-  same verdict from the same arithmetic instead of replaying something that never happened;
-- an order larger than one request splits into two sales that are each atomic on their own:
-  the second one's failure leaves the first exactly as it committed;
-- no sale's plan reaches another sale's rows, and no plan reaches a table Stage 4 does not
-  own (accounts, profiles, shares, campaigns, orders, preferences).
-
-Measured at this head, for a sale of ``P`` products that write stock and ``W`` obligations:
-one marker Put, one sale Put, one aggregate update, three actions per sold product (balance
-update, allocation update, movement Put) and one Put per We Owe obligation — so
-``3 + 3P + W`` actions in one transaction, and one further write after it commits: the
-marker's completion update. Those numbers are the constants below, and each case re-measures
-them rather than assuming them.
-
-The scenario is the four-box table from the Wave 5.2 sale tests — one campaign, one running
-event, stock assigned to that event — widened to as many catalog products as a case needs.
-"""
-
 from __future__ import annotations
 
 import importlib
@@ -58,31 +29,16 @@ from tests.unit.test_show_and_sell_sales import (
 )
 from tests.unit.test_stage2_stock_only_writes import WRITE_ACTIONS
 
-#: What one product a sale actually moves adds to its transaction: the balance update, the
-#: allocation update, and the SALE movement that documents both.
 ACTIONS_PER_SOLD_PRODUCT = 3
 
-#: What one We Owe line adds: its obligation row. An obligation moves no stock when the sale
-#: is entered, so it has no balance, allocation or movement action.
 ACTIONS_PER_OBLIGATION = 1
 
-#: The actions every sale stages regardless of its lines: the idempotency marker Put, the
-#: sale row Put, and the event aggregate's guarded update.
 SALE_PLAN_BASE = 3
 
-#: The one write a committed sale makes outside its transaction: completing its marker.
-#: Everything else happening outside a transaction would be the partial-effect class.
 MARKER_COMPLETION_WRITES = 1
 
 
 class PlanRecorder:
-    """Every Stage 4 write the resolver issues, split into transactions and solo writes.
-
-    Hooked at the botocore layer, so a write hiding inside ``TransactWriteItems`` is
-    recorded as the actions it is, and a plan rejected while it is computed records nothing
-    at all — which is the half of §8.10 this leaf asks for.
-    """
-
     def __init__(self, monkeypatch: pytest.MonkeyPatch) -> None:
         self._transactions: List[List[Tuple[str, str, str, str]]] = []
         self._solo: List[Tuple[str, str, str, str]] = []
@@ -119,7 +75,6 @@ class PlanRecorder:
 
     @property
     def solo(self) -> List[Tuple[str, str, str, str]]:
-        """Writes issued outside any transaction, in the order they were issued."""
         return self._solo
 
     def actions(self, index: int = -1) -> List[Tuple[str, str, str, str]]:
@@ -129,18 +84,15 @@ class PlanRecorder:
         return len(self._transactions[index])
 
     def rows(self, index: int = -1) -> List[Tuple[str, str]]:
-        """The (partition, sort) addresses one transaction writes or guards."""
         return [(action[2], action[3]) for action in self.actions(index)]
 
     def tables(self) -> List[str]:
-        """Every table any recorded write touched, transactions and solo writes together."""
         return sorted({action[1] for tx in self._transactions for action in tx} | {action[1] for action in self._solo})
 
     def kinds(self, index: int = -1) -> List[str]:
         return [action[0] for action in self.actions(index)]
 
     def only_marker_completion(self) -> None:
-        """Assert the solo writes are exactly the committed sale's marker completion."""
         assert len(self._solo) == MARKER_COMPLETION_WRITES, self._solo
         for operation, table, partition, sort in self._solo:
             assert operation == "UpdateItem", self._solo
@@ -149,17 +101,14 @@ class PlanRecorder:
 
 
 def _wire(value: str) -> str:
-    """How one key value of a recorded action reads: the DynamoDB wire form, as text."""
     return str({"S": value})
 
 
 def _prefix(value: str) -> str:
-    """The start of that same wire form, for matching a key prefix rather than a whole key."""
     return "{'S': '" + value
 
 
 def _row_address(body: Dict[str, Any]) -> Tuple[str, str]:
-    """The (partition, sort) address of a transaction action's target row, in wire form."""
     key = body.get("Key")
     if not isinstance(key, dict):
         key = body.get("Item")
@@ -179,7 +128,6 @@ def world(
     inventory_table: Any,
     show_and_sells_table: Any,
 ) -> Dict[str, Any]:
-    """The Stage 1 persona world plus the tables Stage 4 sales write."""
     seed_show_sell_fixtures(
         units_table,
         unit_campaigns_table=unit_campaigns_table,
@@ -199,14 +147,12 @@ def world(
 
 @pytest.fixture
 def plan(monkeypatch: pytest.MonkeyPatch) -> PlanRecorder:
-    """The recorder, attached before the mutation under measurement."""
     recorder = PlanRecorder(monkeypatch)
     recorder.attach()
     return recorder
 
 
 def _shelf(world: Dict[str, Any], products: Sequence[str]) -> None:
-    """Stock and event assignment for every product a case is about to sell."""
     for product_id in products:
         _seed_stock(world, product_id=product_id)
 
@@ -231,14 +177,10 @@ def _movement_rows(inventory_table: Any) -> List[Dict[str, Any]]:
     return [row for row in inventory_table.scan()["Items"] if row.get("entityType") == inv.MOVEMENT_ENTITY_TYPE]
 
 
-# --- The plan, measured ----------------------------------------------------------
-
-
 @pytest.mark.parametrize("line_count", [1, 2, 5, 15])
 def test_a_sale_of_every_named_size_stages_one_transaction(
     world: Dict[str, Any], plan: PlanRecorder, line_count: int
 ) -> None:
-    """4.6.7: 1-, 2-, 5- and 15-line sales, each in exactly one transaction."""
     products = _offer_products(world["catalogs"], line_count)
     _seed_event(world["show_and_sells"], ACTIVE_EVENT)
     _shelf(world, products)
@@ -263,7 +205,6 @@ def test_a_sale_of_every_named_size_stages_one_transaction(
 def test_each_obligation_adds_exactly_one_action_and_no_stock_action(
     world: Dict[str, Any], plan: PlanRecorder, owed_count: int
 ) -> None:
-    """4.6.7: an owed line costs its obligation row and no stock action at all."""
     products = _offer_products(world["catalogs"], owed_count)
     _seed_event(world["show_and_sells"], ACTIVE_EVENT)
     _shelf(world, products)
@@ -287,7 +228,6 @@ def test_each_obligation_adds_exactly_one_action_and_no_stock_action(
 def test_a_mixed_sale_stages_stock_actions_once_per_sold_product_and_one_obligation_each(
     world: Dict[str, Any], plan: PlanRecorder
 ) -> None:
-    """4.6.7: one line with both halves writes one movement, not two, plus one obligation."""
     products = _offer_products(world["catalogs"], 2)
     _seed_event(world["show_and_sells"], ACTIVE_EVENT)
     _shelf(world, products)
@@ -313,7 +253,6 @@ def test_a_mixed_sale_stages_stock_actions_once_per_sold_product_and_one_obligat
 
 
 def test_no_sale_plan_reaches_a_table_stage_four_does_not_own(world: Dict[str, Any], plan: PlanRecorder) -> None:
-    """4.6.7: the write set is the event and inventory tables, and nothing else."""
     products = _offer_products(world["catalogs"], 3)
     _seed_event(world["show_and_sells"], ACTIVE_EVENT)
     _shelf(world, products)
@@ -328,7 +267,6 @@ def test_no_sale_plan_reaches_a_table_stage_four_does_not_own(world: Dict[str, A
 def test_two_sales_do_not_share_a_row_except_the_aggregate_they_both_guard(
     world: Dict[str, Any], plan: PlanRecorder
 ) -> None:
-    """4.6.7: the second sale's plan never reaches the first sale's rows — no coordinator."""
     products = _offer_products(world["catalogs"], 4)
     _seed_event(world["show_and_sells"], ACTIVE_EVENT)
     _shelf(world, products)
@@ -347,13 +285,9 @@ def test_two_sales_do_not_share_a_row_except_the_aggregate_they_both_guard(
     assert second["sale"]["saleId"] != first["sale"]["saleId"]
 
 
-# --- The ceiling, and failing before any write -----------------------------------
-
-
 def test_the_largest_sale_the_budget_allows_lands_and_one_product_more_writes_nothing(
     world: Dict[str, Any], plan: PlanRecorder
 ) -> None:
-    """4.6.7: the largest transaction-safe sale commits; the next product stages nothing."""
     products = _offer_products(world["catalogs"], 22)
     _seed_event(world["show_and_sells"], ACTIVE_EVENT)
     _shelf(world, products)
@@ -387,7 +321,6 @@ def test_the_largest_sale_the_budget_allows_lands_and_one_product_more_writes_no
 def test_an_oversized_request_fails_before_the_marker_so_its_retry_is_not_a_replay(
     world: Dict[str, Any], plan: PlanRecorder
 ) -> None:
-    """4.6.7: an over-budget sale writes nothing, marker included, so a retry re-decides."""
     products = _offer_products(world["catalogs"], 22)
     _seed_event(world["show_and_sells"], ACTIVE_EVENT)
     _shelf(world, products)
@@ -415,7 +348,6 @@ def test_an_oversized_request_fails_before_the_marker_so_its_retry_is_not_a_repl
 def test_the_ceiling_that_binds_is_the_finalization_budget_not_the_transaction_cap(
     world: Dict[str, Any], plan: PlanRecorder
 ) -> None:
-    """4.6.7: the largest sale is 21 products because of §8.10's estimate, not the 90-action cap."""
     products = _offer_products(world["catalogs"], 21)
     _seed_event(world["show_and_sells"], ACTIVE_EVENT)
     _shelf(world, products)
@@ -436,7 +368,6 @@ def test_the_ceiling_that_binds_is_the_finalization_budget_not_the_transaction_c
 def test_a_sale_whose_new_we_owe_rows_cross_the_budget_is_refused_before_any_write(
     world: Dict[str, Any], plan: PlanRecorder
 ) -> None:
-    """§8.10: the pending write's obligations are part of the estimate it must fit."""
     products = _offer_products(world["catalogs"], 19)
     _seed_event(world["show_and_sells"], ACTIVE_EVENT, product_ids=products)
     _shelf(world, products)
@@ -452,9 +383,6 @@ def test_a_sale_whose_new_we_owe_rows_cross_the_budget_is_refused_before_any_wri
             )
         )
 
-    # 19 products ×4 + 5 sales + 5 obligations + the version row a reopen retires = 90;
-    # the sixth sale adds one sale and one obligation, taking the same estimate to 92. The
-    # filter is the obligation term.
     plan.reset()
     refused = assert_is_error(
         _create(
@@ -472,11 +400,7 @@ def test_a_sale_whose_new_we_owe_rows_cross_the_budget_is_refused_before_any_wri
     assert len(_obligation_rows(world["show_and_sells"])) == 5
 
 
-# --- Splitting an order that is too large for one request ------------------------
-
-
 def test_a_large_order_splits_into_two_sales_that_are_each_atomic(world: Dict[str, Any], plan: PlanRecorder) -> None:
-    """4.6.7: a larger order is two independent sales, each atomic on its own."""
     products = _offer_products(world["catalogs"], 20)
     _seed_event(world["show_and_sells"], ACTIVE_EVENT)
     _shelf(world, products)
@@ -497,7 +421,6 @@ def test_a_large_order_splits_into_two_sales_that_are_each_atomic(world: Dict[st
     assert len(_obligation_rows(world["show_and_sells"])) == 3
     assert len(_movement_rows(world["inventory"])) == 20, "the obligation sale moved no extra stock"
 
-    # A third attempt that fails on its own terms leaves both committed sales exactly as they are.
     plan.reset()
     assert_is_error(_create(lines=_lines(products[:1]), version=2, key="split-part-3"), "CONFLICT")
     assert plan.transactions == []
@@ -509,7 +432,6 @@ def test_a_large_order_splits_into_two_sales_that_are_each_atomic(world: Dict[st
 
 
 def test_a_sale_refused_by_its_version_pin_writes_no_row_anywhere(world: Dict[str, Any], plan: PlanRecorder) -> None:
-    """4.6.7: a losing request never stages — the handler re-reads and refuses first."""
     products = _offer_products(world["catalogs"], 5)
     _seed_event(world["show_and_sells"], ACTIVE_EVENT)
     _shelf(world, products)
@@ -532,7 +454,6 @@ def test_a_sale_refused_by_its_version_pin_writes_no_row_anywhere(world: Dict[st
 
 
 def test_a_replayed_sale_writes_nothing_at_all(world: Dict[str, Any], plan: PlanRecorder) -> None:
-    """4.6.7: the marker's answer to a replay is the committed sale, with zero writes."""
     products = _offer_products(world["catalogs"], 2)
     _seed_event(world["show_and_sells"], ACTIVE_EVENT)
     _shelf(world, products)
@@ -552,7 +473,6 @@ def test_a_replayed_sale_writes_nothing_at_all(world: Dict[str, Any], plan: Plan
 def test_a_sale_written_by_another_unit_admin_is_the_only_other_row_in_its_partition(
     world: Dict[str, Any], plan: PlanRecorder
 ) -> None:
-    """4.6.7: two writers of one event still write one sale each, never one another's."""
     products = _offer_products(world["catalogs"], 4)
     world["units"].put_item(Item=grant_item(PACK_3149, "Devon", created_by="Avery"))
     _seed_event(world["show_and_sells"], ACTIVE_EVENT)

@@ -1,9 +1,7 @@
-# OpenTofu Prod Environment Configuration
 
 terraform {
   required_version = ">= 1.8.0"
 
-  # State encryption configuration
   encryption {
     key_provider "pbkdf2" "main" {
       passphrase = var.encryption_passphrase
@@ -61,7 +59,6 @@ provider "aws" {
   }
 }
 
-# Variables
 variable "encryption_passphrase" {
   type        = string
   sensitive   = true
@@ -112,17 +109,14 @@ variable "github_token" {
 }
 
 variable "alert_email" {
-  type        = string
-  # INTERIM ops alias (known): no checked-in or CI-supplied tfvars path exists
-  # for prod env vars, so this default stands. TODO: move to a team alias.
+  type = string
   default     = "dave@repeatersolutions.com"
   description = "Ops address the CloudWatch alarms notify (same address the bootstrap cost budgets notify). The SNS email subscription needs a one-time confirmation."
 }
 
-# Local computed values
 locals {
   name_prefix  = "kernelworx"
-  site_domain  = var.domain # Production uses apex domain
+  site_domain  = var.domain
   api_domain   = "api.${var.domain}"
   login_domain = "login.${var.domain}"
   zone_domain  = var.domain
@@ -139,7 +133,6 @@ locals {
   ]
 }
 
-# Module instantiations
 module "dynamodb" {
   source = "../../modules/dynamodb"
 
@@ -171,23 +164,11 @@ module "iam" {
 
   cloudfront_distribution_arn = module.cloudfront.distribution_arn
 
-  # KW-PROD-MAIL-ENABLE: the public-orders confirmation mailer sends from the
-  # prod-owned identity. Same shape as dev (see environments/dev/main.tf), but
-  # the identity is the apex kernelworx.app zone itself and the sender is
-  # orders@kernelworx.app. The apex zone is looked up, never owned: the module
-  # only creates its three Easy DKIM CNAMEs (additive new names) — the zone's
-  # existing records (live MX/SPF, site records) are never read or modified,
-  # and the SPF update was made by hand outside this stack.
   ses_order_emails_enabled = true
   ses_order_identity_arn   = module.ses.identity_arn
   ses_order_template_arns  = module.ses.template_arns
 }
 
-# SES sending identity for application transactional mail in prod
-# (KW-PROD-MAIL-ENABLE). No subject_prefix: prod subjects carry no environment
-# marker (the module default "" is correct; dev passes "[DEV] "). The account
-# stays in the SES sandbox until the production-access request lands as the
-# named pre-launch gate (docs/PUBLIC_ORDERS_PRELAUNCH.md).
 module "ses" {
   source = "../../modules/ses"
 
@@ -222,18 +203,13 @@ module "cognito" {
   callback_urls                = local.cognito_callback_urls
   logout_urls                  = local.cognito_logout_urls
 
-  # #121: attach the Cognito admin policy to the isolated admin role. The
-  # monolithic shared execution role was retired in #355, so there is no
-  # fallback role to attach it to.
   lambda_admin_execution_role_arn = module.iam.lambda_admin_execution_role_arn
-  # Cognito trigger Lambdas (restored from CDK configuration)
   enable_lambda_triggers          = true
   pre_signup_lambda_arn           = module.lambda.trigger_function_arns["pre-signup"]
   post_auth_lambda_arn            = module.lambda.trigger_function_arns["post-auth"]
   post_confirmation_lambda_arn    = module.lambda.trigger_function_arns["post-auth"]
   pre_token_generation_lambda_arn = module.lambda.trigger_function_arns["pre-token-generation"]
 
-  # WebAuthn / passkey sign-in
   enable_webauthn            = true
   web_authn_relying_party_id = var.domain
 }
@@ -244,40 +220,24 @@ module "lambda" {
   environment   = var.environment
   region_abbrev = var.region_abbrev
   name_prefix   = local.name_prefix
-  # #121: admin-operations, delete-account, and pre-signup use the isolated
-  # admin role that carries the Cognito admin policy.
   lambda_admin_role_arn = module.iam.lambda_admin_execution_role_arn
-  # #326 per-domain role split (completed by #355): every non-admin function
-  # maps to a scoped domain role below. The monolithic shared role is retired,
-  # so a function missing from this map fails the plan.
   lambda_domain_role_arns = {
     "delete-campaign-orders" = module.iam.lambda_campaign_execution_role_arn
     "unit-reporting"         = module.iam.lambda_campaign_execution_role_arn
-    # #352 (chunk 2 of #326): profile/sharing-domain handlers use the scoped
-    # profile-sharing execution role.
     "transfer-ownership"     = module.iam.lambda_profile_sharing_execution_role_arn
     "delete-profile-cascade" = module.iam.lambda_profile_sharing_execution_role_arn
-    # #353 (chunk 3 of #326): payment-domain handlers use the scoped payment
-    # execution role.
     "request-qr-upload"              = module.iam.lambda_payment_execution_role_arn
     "confirm-qr-upload"              = module.iam.lambda_payment_execution_role_arn
     "generate-qr-code-presigned-url" = module.iam.lambda_payment_execution_role_arn
     "delete-qr-code"                 = module.iam.lambda_payment_execution_role_arn
-    # #354 (chunk 4 of #326): account/reporting-domain handlers use the scoped
-    # account-reporting execution role. delete-account stays on the admin role
-    # (#121, which takes precedence in the lambda module's role resolution).
-    "list-catalogs-in-use"        = module.iam.lambda_account_reporting_execution_role_arn
-    # #355 (chunk 5 of #326, final): the Cognito post-auth account-bootstrap
-    # trigger uses its own scoped role (accounts table only). The monolithic
-    # shared role is retired.
+    "list-catalogs-in-use" = module.iam.lambda_account_reporting_execution_role_arn
     "post-auth" = module.iam.lambda_post_auth_execution_role_arn
-    # #679 (public-orders offer slice): the public buyer order offer + receipt
-    # Lambda uses its own scoped role (the anonymous-facing read path).
     "public-orders" = module.iam.lambda_public_orders_execution_role_arn
-    # Wave 2 Unit tenant: the unit-operations Lambda (the 19 Stage 1 Unit/Unit
-    # Campaign operations) uses its own scoped role: the two Unit aggregate
-    # tables read-write, the legacy tables it authorizes against read-only.
-    "unit-operations" = module.iam.lambda_unit_tenant_execution_role_arn
+    "unit-operations"          = module.iam.lambda_unit_tenant_execution_role_arn
+    "unit-campaign-operations" = module.iam.lambda_unit_campaign_execution_role_arn
+    "inventory-operations"     = module.iam.lambda_inventory_execution_role_arn
+    "show-and-sell-operations" = module.iam.lambda_show_and_sell_execution_role_arn
+    "participant-data"         = module.iam.lambda_participant_data_execution_role_arn
   }
   exports_bucket_name = module.s3.exports_bucket_name
 
@@ -300,8 +260,6 @@ module "lambda" {
 
   user_pool_id = module.cognito.user_pool_id
 
-  # KW-PROD-MAIL-ENABLE: order-confirmation mailer env from the prod SES
-  # module (apex identity kernelworx.app, sender orders@kernelworx.app).
   ses_order_from_address         = module.ses.from_address
   ses_order_template_name        = module.ses.order_template_name
   ses_order_seller_template_name = module.ses.order_seller_template_name
@@ -325,12 +283,6 @@ module "appsync" {
   lambda_function_arns = module.lambda.function_arns
 }
 
-# Operational alarms for the public-orders surface (spec §9, slice 10). Prod
-# carries the full set: the AppSync 4xx/throttle alarm, the SES reputation
-# alarms (account-level reputation, so prod only — Q3), and the scheduled
-# public-orders API-key expiry reminder (the spec's ExpiredAPIKeys alarm; see
-# docs/PUBLIC_API_KEY_RUNBOOK.md for why it is a scheduled reminder rather than
-# a metric alarm).
 module "alarms" {
   source = "../../modules/alarms"
 
@@ -353,20 +305,12 @@ module "cloudfront" {
   static_bucket_arn             = module.s3.static_bucket_arn
   static_bucket_regional_domain = module.s3.static_bucket_regional_domain
 
-  # #165: one CLOUDFRONT-scope WAF on the distribution (the only WAF).
   web_acl_id = module.waf.web_acl_arn
 
-  # Same-origin API and auth proxy through the distribution. The AppSync
-  # origin is the default endpoint hostname: the served TLS cert matches it,
-  # unlike the custom-domain name.
   api_origin_domain  = replace(replace(module.appsync.api_url, "https://", ""), "/graphql", "")
   auth_origin_domain = local.login_domain
 }
 
-# The only WAF in the design: CLOUDFRONT scope, attached to the site
-# distribution. Rate rule blocks at 2000 req/300s per IP (GitHub Actions CI
-# ranges skip only the rate rule via a deploy-time IP set); the AWS managed
-# core rule set blocks (#429; dev stays on the module's Count default).
 module "waf" {
   source = "../../modules/waf"
 
@@ -387,7 +331,6 @@ module "route53" {
   site_validation_records   = module.certificates.site_validation_records
 }
 
-# Certificate validations - wait for DNS records to propagate and certificates to validate
 resource "aws_acm_certificate_validation" "api" {
   certificate_arn         = module.certificates.api_certificate_arn
   validation_record_fqdns = [for rec in module.route53.cert_validation_records : rec.fqdn if can(regex("api\\.", rec.name))]
@@ -403,7 +346,6 @@ resource "aws_acm_certificate_validation" "site" {
   validation_record_fqdns = [for rec in module.route53.cert_validation_records : rec.fqdn if !can(regex("(api|login)\\.", rec.name))]
 }
 
-# Outputs
 output "cognito_user_pool_id" {
   description = "ID of the Cognito User Pool for authentication"
   value       = module.cognito.user_pool_id
@@ -424,13 +366,6 @@ output "appsync_api_url" {
   value       = module.appsync.api_url
 }
 
-# The public-orders API key (#679 rev 7). Read by
-# scripts/generate_integration_env.py to write the TEST_APPSYNC_API_KEY and
-# VITE_APPSYNC_API_KEY managed keys, and by the deploy build to bake
-# VITE_APPSYNC_API_KEY into the frontend bundle. Not a secret: it is shipped in
-# the public bundle and only reaches the @aws_api_key fields, each of which
-# also requires the per-campaign share token, a GraphQL argument checked
-# inside the resolver (NOT_FOUND when absent).
 output "appsync_api_key" {
   description = "AppSync API key for the public-orders (@aws_api_key) fields"
   value       = module.appsync.api_key

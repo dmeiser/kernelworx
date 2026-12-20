@@ -1,9 +1,3 @@
-/**
- * UnitInfoSection - Reusable unit information form section
- *
- * Used in campaign creation and campaign settings for optional scout unit info.
- */
-
 import React from 'react';
 import {
   Accordion,

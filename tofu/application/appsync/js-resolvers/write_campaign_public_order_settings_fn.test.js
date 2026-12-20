@@ -2,11 +2,6 @@ import { describe, it } from 'node:test';
 import assert from 'node:assert';
 import { request, response } from './write_campaign_public_order_settings_fn.js';
 
-// KW-PUBLIC-ORDERS-CAMPAIGN-CORE-1: the write pipeline's CampaignsDS step. One
-// conditioned UpdateItem writes the whole publicOrders map onto the campaign
-// item, merged over the stored blob, so a disable flips only `enabled` and the
-// share token survives for URL stability.
-
 function ctxFor(input, storedPublicOrders) {
     return {
         stash: {
@@ -61,7 +56,6 @@ describe('write_campaign_public_order_settings_fn request', () => {
             result.condition.expression,
             'attribute_exists(campaignId) AND attribute_not_exists(publicOrders.#token)'
         );
-        // TOKEN is a DynamoDB reserved word: the path must be escaped.
         assert.deepStrictEqual(result.condition.expressionNames, { '#token': 'token' });
     });
 

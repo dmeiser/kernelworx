@@ -1,26 +1,3 @@
-/**
- * One Show & Sell event's report (checklist §7.4.2, EVT-R-01, SPLIT-01…08, §5.16).
- *
- * The screen answers two different questions, and the reader picks which one:
- *
- * - **The operational picture.** Live sales, live signups, live allocations, and the
- *   share a finalization *preview* would compute — approved by nothing. This is what
- *   an admin reads while the event is still running.
- * - **One finalization version.** The frozen rows of a version the admin already
- *   approved: its sale snapshots, its minutes, its return reconciliation, its credit.
- *   Those rows are why a version's numbers cannot change under a reader, and a later
- *   correction or void of a live sale does not reach them.
- *
- * Mixing the two is the failure this screen is built to prevent. A report that read
- * live sales beside a version's credit rows would print totals no approval ever
- * stood behind, and a re-finalization would silently rewrite what the reader was
- * told was final. So a version's report reads only that version's four collections,
- * and the assembler refuses any row frozen at a different version.
- *
- * Both reports walk every page of every collection before a figure appears, and both
- * write the same tables the screen shows to CSV, spreadsheet, and print.
- */
-
 import React, { useCallback, useMemo, useState } from 'react';
 import { useParams } from 'react-router-dom';
 import { useApolloClient, useQuery } from '@apollo/client/react';
@@ -81,16 +58,8 @@ import type {
   GqlListShowAndSellFinalizationsQuery,
 } from '../types/graphql-generated';
 
-/** The selector's value for the operational report rather than a frozen version. */
 const CURRENT = 'current';
 
-/**
- * The events whose pending picture the server will not compute.
- *
- * A finalized event's credit is approved and stands in its own version; a cancelled
- * event has no pool to split. Reading a preview from either would invent a pending
- * figure the server deliberately refuses, so the screen does not ask.
- */
 const NO_PENDING_PICTURE: readonly string[] = ['FINALIZED', 'CANCELLED'];
 
 function eventFact(event: GqlShowAndSellAdmin): ShowAndSellEventFact {
@@ -180,14 +149,6 @@ function finalizationFact(record: GqlShowAndSellFinalization): FinalizationFact 
   };
 }
 
-/**
- * The connections of each report, named by what they answer for.
- *
- * The four frozen collections are all addressed by event *and* version, so their
- * cursors cannot walk into another version; the live reads are addressed by event
- * alone. An identity for each row lets a page that answered the same row twice be
- * refused rather than counted twice.
- */
 function readsFor(unitCampaignId: string, showAndSellId: string, finalizationId: string | null): ReportRead[] {
   if (finalizationId === null) {
     return [
@@ -256,10 +217,8 @@ function readsFor(unitCampaignId: string, showAndSellId: string, finalizationId:
   ];
 }
 
-/** How many finalization versions one page answers; the history is walked past it. */
 const FINALIZATION_PAGE_SIZE = 50;
 
-/** One read of a single record, stopped by the same signal the walk carries. */
 async function readRecord<T>(
   client: ReturnType<typeof useApolloClient>,
   query: DocumentNode,
@@ -278,7 +237,6 @@ async function readRecord<T>(
   return ((answer.data as Record<string, unknown> | undefined)?.[field] as T | undefined) ?? null;
 }
 
-/** The Kernel's rounding draft, as the preview carries it — or nothing, when the server refuses a preview. */
 async function roundingDrafts(
   client: ReturnType<typeof useApolloClient>,
   showAndSellId: string,
@@ -314,14 +272,6 @@ export const ShowSellReportPage: React.FC = () => {
   );
 };
 
-/**
- * The event behind the URL, read before the walk starts.
- *
- * Its status decides whether a pending picture exists at all, and a Show & Sell the
- * caller cannot read answers an error, not an empty report. An event that belongs to
- * another campaign in this URL is refused: the walk would report one campaign's event
- * under another campaign's name.
- */
 const EventGate: React.FC<{ unitId: string; unitCampaignId: string; showAndSellId: string; campaignName: string }> = ({
   unitId,
   unitCampaignId,
@@ -345,7 +295,6 @@ const EventGate: React.FC<{ unitId: string; unitCampaignId: string; showAndSellI
   );
 };
 
-/** What the event read answered, and what to make of it. */
 interface EventGateBodyProps {
   loading: boolean;
   error: Error | undefined;
@@ -368,12 +317,9 @@ const EventGateBody: React.FC<EventGateBodyProps> = ({
   if (loading) return <EventLoading />;
   const refusal = eventRefusal(error, event, unitCampaignId, showAndSellId);
   if (event === null || refusal !== null) return <ErrorAlert message={refusal ?? 'This event is not readable.'} />;
-  // Keyed by the event, so navigating from one event's report to another's starts a new
-  // body instead of carrying the previous event's version selection into it.
   return <ShowSellReportBody key={event.showAndSellId} unitId={unitId} campaignName={campaignName} event={event} />;
 };
 
-/** The event is loading: a report of an unknown event would be a report of nothing. */
 const EventLoading: React.FC = () => (
   <Box sx={{ maxWidth: 480, mx: 'auto' }} data-testid="report-event-loading">
     <Typography gutterBottom>Loading the event…</Typography>
@@ -381,14 +327,6 @@ const EventLoading: React.FC = () => (
   </Box>
 );
 
-/**
- * Why this event cannot be reported on, in the reader's terms, or nothing when it can.
- *
- * Three different answers, and they must not be blurred: the server refused, nothing
- * answers this address, and the event belongs to a different campaign than the URL
- * claims. The third is the one worth its own sentence — reporting another campaign's
- * event inside this campaign's page would attach the wrong grants to the figures.
- */
 function eventRefusal(
   error: Error | undefined,
   event: GqlShowAndSellAdmin | null,
@@ -403,7 +341,6 @@ function eventRefusal(
   return null;
 }
 
-/** The report itself, once the event it describes is known to be the caller's. */
 const ShowSellReportBody: React.FC<{ unitId: string; campaignName: string; event: GqlShowAndSellAdmin }> = ({
   unitId,
   campaignName,
@@ -414,16 +351,10 @@ const ShowSellReportBody: React.FC<{ unitId: string; campaignName: string; event
   const finalizationId = finalizationOf(selection);
   const showAndSellId = event.showAndSellId;
 
-  // What the version select knows about the history it lists: not yet answered, or
-  // answered short. The first page failing is as incomplete as the pages after it, and a
-  // select showing only "Current operational facts" cannot tell the two apart on its own.
   const versionsQuery = useQuery<GqlListShowAndSellFinalizationsQuery>(LIST_SHOW_AND_SELL_FINALIZATIONS, {
     variables: { showAndSellId, page: { limit: FINALIZATION_PAGE_SIZE } },
     fetchPolicy: 'no-cache',
   });
-  // An event can have more finalization versions than one page, and the select is the
-  // reader's only way to ask for one: the walk continues past the first page rather than
-  // offering a truncated history as if it were the whole one.
   const versionPages = useCompleteConnection<GqlShowAndSellFinalizationSummary>(
     versionsQuery.data?.showAndSellFinalizations,
     {
@@ -438,9 +369,6 @@ const ShowSellReportBody: React.FC<{ unitId: string; campaignName: string; event
     loadingRest: versionPages.loadingRest,
     failedRest: versionPages.failedRest,
   });
-  // The picker's own way back, because `onRetry` on the screen re-walks the report reads
-  // and never touches this list: a short history would stay short until the reader
-  // reloaded the whole page.
   const retryVersions = () => {
     void versionsQuery.refetch().catch(() => undefined);
     versionPages.retry();
@@ -486,7 +414,10 @@ const ShowSellReportBody: React.FC<{ unitId: string; campaignName: string; event
     <ReportScreenView<ShowAndSellReportResult>
       title={`Show & Sell — ${event.locationName}`}
       subtitle={`${campaignName} — ${selection === CURRENT ? 'the operational picture, from live records' : 'one approved finalization version, from its frozen rows'}`}
-      backTo={{ to: `${SHOW_SELL_BASE}/units/${unitId}/campaigns/${event.unitCampaignId}`, label: 'Campaign' }}
+      backTo={{
+        to: `${SHOW_SELL_BASE}/units/${unitId}/campaigns/${event.unitCampaignId}?tab=show-sell`,
+        label: 'Campaign',
+      }}
       offered={['csv', 'xlsx', 'print']}
       filters={
         <VersionPicker
@@ -513,7 +444,6 @@ const ShowSellReportBody: React.FC<{ unitId: string; campaignName: string; event
   );
 };
 
-/** The frozen report for one version: its record, then its four collections. */
 async function assembleHistorical(
   finalizationId: string,
   saleRows: readonly unknown[],
@@ -581,27 +511,16 @@ function creditFact(row: GqlScoutSalesAllocation): FinalizationCreditFact {
   };
 }
 
-/** Whether the version list is still loading, and whether it is short of the whole history. */
 function versionStateOf(
   query: { loading: boolean; data?: GqlListShowAndSellFinalizationsQuery; error?: Error },
   rest: { loadingRest: boolean; failedRest: boolean },
 ): { loading: boolean; incomplete: boolean } {
   return {
-    // Either half can still be open: the first page, or the pages behind it. A select
-    // that shows the first page while the drain runs offers a short history as if it
-    // were the whole one, which is the thing this hook exists to prevent.
     loading: (query.loading && query.data === undefined) || rest.loadingRest,
     incomplete: rest.failedRest || query.error !== undefined,
   };
 }
 
-/**
- * Which report the reader is asking for: the live picture, or one approved version.
- *
- * The version list is a connection the screen drained. When the drain failed, the list
- * says so inside the picker rather than offering the prefix as the whole history — a
- * version that exists but cannot be named is a report the reader cannot ask for.
- */
 const VersionPicker: React.FC<{
   selection: string;
   versions: readonly GqlShowAndSellFinalizationSummary[];
@@ -624,24 +543,17 @@ const VersionPicker: React.FC<{
           {`Version ${String(version.versionNumber)} — ${version.status}, approved ${version.approvedAt}`}
         </MenuItem>
       ))}
-      {/* A select that has not answered yet must not read as a history of none, and one
-          that has answered its first page must not say the whole list is loading. */}
       {loading && (
         <MenuItem value="__loading__" disabled data-testid="report-finalizations-loading">
           {loadingLabel(versions.length)}
         </MenuItem>
       )}
-      {/* Either half can be missing: the first page itself, or the pages after it. Both
-          say so in the control the list would have appeared in, because that is where the
-          reader is looking for a version that is not there. */}
       {incomplete && (
         <MenuItem value="__unavailable__" disabled data-testid="report-finalizations-incomplete">
           {incompleteLabel(versions.length)}
         </MenuItem>
       )}
     </Select>
-    {/* The report's retry re-walks the report reads; this list is a separate read, and a
-        reader who is told a version is missing needs the way to ask for it again. */}
     {incomplete && (
       <Button size="small" variant="outlined" onClick={onRetry} data-testid="report-finalizations-retry">
         Load the version history again
@@ -650,7 +562,6 @@ const VersionPicker: React.FC<{
   </Stack>
 );
 
-/** What the list says while it is still open, and what it says when it came back short. */
 function loadingLabel(count: number): string {
   return count === 0 ? 'Loading version history…' : 'Loading more versions…';
 }
@@ -659,34 +570,18 @@ function incompleteLabel(count: number): string {
   return count === 0 ? 'The version history could not be loaded' : 'More versions could not be loaded';
 }
 
-/** Which version the reader chose: nothing means the live picture. */
 function finalizationOf(selection: string): string | null {
   return selection === CURRENT ? null : selection;
 }
 
-/**
- * What the walk proves its rows inside of.
- *
- * The live rows all name this event and this campaign. A version's frozen rows name only
- * the version — that is what a frozen row is — and the binding that matters is stronger
- * than a scope key: the assembler refuses any row not frozen at the version asked for.
- */
 function walkScopeOf(finalizationId: string | null, unitCampaignId: string, showAndSellId: string): ReportScope {
   return finalizationId === null ? { unitCampaignId, showAndSellId } : {};
 }
 
-/** What the header's filter line says about the selection. */
 function filterLabel(finalizationId: string | null): string {
   return finalizationId === null ? 'current operational facts' : `finalization ${finalizationId} only`;
 }
 
-/**
- * Every table this report has, in the order the screen shows and prints them.
- *
- * The summary is a table too, so the pool, the expected cash, and the allocated
- * credit reach the CSV, the workbook, and the printed sheet rather than living only
- * on the screen someone was looking at.
- */
 function screenSections(report: ShowAndSellReportResult): readonly ReportScreenSection[] {
   const sections: ReportScreenSection[] = [
     { testId: 'summary', caption: 'Event summary', table: summaryTable(report) },
@@ -701,12 +596,10 @@ function screenSections(report: ShowAndSellReportResult): readonly ReportScreenS
   return sections;
 }
 
-/** The summary row as a two-column table: field, value. */
 function summaryTable(report: ShowAndSellReportResult): ReportTable {
   return summaryTableOf(report.header, report.summary, report.header.report === 'show-and-sell-historical');
 }
 
-/** The line that tells a reader which world the figures came from. */
 const ReportNote: React.FC<{
   event: GqlShowAndSellAdmin;
   finalizationId: string | null;
@@ -717,7 +610,6 @@ const ReportNote: React.FC<{
   </Typography>
 );
 
-/** Which world the figures came from, in one sentence. */
 function modeNote(event: GqlShowAndSellAdmin, finalizationId: string | null, report: ShowAndSellReportResult): string {
   if (finalizationId !== null) {
     return `Assembled only from the rows frozen at version ${String(report.summary.versionNumber ?? '')} (${report.summary.state}). Live corrections and voids are not part of this report.`;

@@ -1,22 +1,3 @@
-"""Guard: no frontend/public path may be shadowed by the CloudFront auth behaviors.
-
-The #665 Free-tier collapse made ``/l*`` one of the ordered cache behaviors
-proxying to the Cognito origin (``local.auth_path_patterns`` in
-``tofu/application/modules/cloudfront/main.tf``). Any request whose path
-matches one of those patterns never reaches the S3 origin: on 2026-10-06 the
-root static assets ``/logo.svg`` and ``/logo-rotating.svg`` matched ``/l*``,
-Cognito answered 404, and the distribution's 403/404 custom error response
-served ``index.html`` as a 200 - the logo was silently broken on dev and prod
-while every gate stayed green (issue #689, proven 2026-10-10). The assets were
-renamed ``kernelworx-logo*.svg`` (KW-LOGO-PATHFIX-1).
-
-This test is the regression net for the whole class: it reads the real
-``auth_path_patterns`` local from the tofu module and asserts that no file or
-directory shipped from ``frontend/public/`` has a URL path matching any of
-those patterns. It fails if either side drifts - a new auth pattern, or a new
-public asset under a shadowed segment.
-"""
-
 from __future__ import annotations
 
 import fnmatch
@@ -41,7 +22,6 @@ def _load_auth_path_patterns() -> list[str]:
 
 
 def _public_url_paths() -> list[str]:
-    """Every URL path the static bucket can serve, from frontend/public."""
     paths = []
     for entry in sorted(FRONTEND_PUBLIC.rglob("*")):
         rel = entry.relative_to(FRONTEND_PUBLIC).as_posix()
@@ -65,8 +45,6 @@ def test_no_frontend_public_path_matches_an_auth_pattern() -> None:
 
 
 def test_renamed_brand_assets_are_off_the_wildcard() -> None:
-    """The #689 fix itself: both brand assets exist under their new names and
-    the old shadowed names are gone."""
     patterns = _load_auth_path_patterns()
     for name in ("kernelworx-logo.svg", "kernelworx-logo-rotating.svg"):
         path = f"/{name}"

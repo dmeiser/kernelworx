@@ -1,14 +1,3 @@
-/**
- * Comprehensive SignupPage component tests covering:
- * - Form validation and input handling
- * - Registration with/without optional fields
- * - Step transitions (CONFIRM_SIGN_UP, DONE)
- * - Email verification and auto-sign-in flows
- * - Optional fields mutation error resilience
- * - Auth session fallback when auto-sign-in fails
- * - Resend verification code handling
- * - Navigation links and cleanup on unmount
- */
 
 import { describe, test, expect, vi, beforeEach, afterEach } from 'vitest';
 import { render, screen, waitFor, fireEvent, act } from '@testing-library/react';
@@ -714,7 +703,6 @@ describe('SignupPage', () => {
     test('resets existing redirect timer when scheduling another redirect', async () => {
       renderPage();
 
-      // Trigger first scheduled redirect via DONE step
       await submitSignupForm(
         {},
         {
@@ -727,26 +715,21 @@ describe('SignupPage', () => {
         expect(screen.getByRole('button', { name: 'Create Account' })).toBeInTheDocument();
       });
 
-      // Advance partially
       act(() => {
         vi.advanceTimersByTime(1000);
       });
 
-      // Submit again to trigger a second scheduleRedirect
       fillSignupForm();
       submitForm('Create Account');
       await waitFor(() => {
         expect(screen.getByRole('button', { name: 'Create Account' })).toBeInTheDocument();
       });
 
-      // Advance 1000ms (total 2000ms from start, but only 1000ms from 2nd trigger)
       act(() => {
         vi.advanceTimersByTime(1000);
       });
-      // Should not have navigated yet because timer was reset to 1500ms
       expect(mockNavigate).not.toHaveBeenCalled();
 
-      // Advance remaining 500ms
       act(() => {
         vi.advanceTimersByTime(500);
       });

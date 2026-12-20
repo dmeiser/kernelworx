@@ -1,16 +1,3 @@
-/**
- * PaymentMethodsPage - Manage custom payment methods with optional QR codes
- *
- * Features:
- * - List all payment methods (alphabetically sorted)
- * - Create new custom payment methods
- * - Edit/rename payment methods
- * - Upload/delete QR codes for payment methods
- * - Delete payment methods
- *
- * Authorization: Owner only can create/update/delete. Cash and Check are global and read-only.
- */
-
 import React, { useState, useRef, useEffect } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { useQuery, useMutation } from '@apollo/client/react';
@@ -51,11 +38,8 @@ interface RequestQRUploadData {
   requestPaymentMethodQRCodeUpload: S3UploadInfo;
 }
 
-// Import shared validation constants and functions
 import { isReservedName } from '../lib/paymentMethodValidation';
 
-// Presentational subcomponent: the payment-method dialog tree. Kept out of the
-// page component so its render tree stays a plain pass-through.
 interface PaymentMethodDialogsProps {
   createOpen: boolean;
   createIsLoading: boolean;
@@ -106,46 +90,43 @@ const PaymentMethodDialogs: React.FC<PaymentMethodDialogsProps> = ({
 
   return (
     <>
-    <CreatePaymentMethodDialog
-      open={createOpen}
-      onClose={onCloseCreate}
-      onCreate={onCreate}
-      existingNames={existingNames}
-      isLoading={createIsLoading}
-    />
+      <CreatePaymentMethodDialog
+        open={createOpen}
+        onClose={onCloseCreate}
+        onCreate={onCreate}
+        existingNames={existingNames}
+        isLoading={createIsLoading}
+      />
 
-    <EditPaymentMethodDialog
-      open={editOpen}
-      onClose={onCloseEdit}
-      onUpdate={onUpdate}
-      currentName={currentName}
-      existingNames={existingNames}
-      isLoading={editIsLoading}
-    />
+      <EditPaymentMethodDialog
+        open={editOpen}
+        onClose={onCloseEdit}
+        onUpdate={onUpdate}
+        currentName={currentName}
+        existingNames={existingNames}
+        isLoading={editIsLoading}
+      />
 
-    <DeletePaymentMethodDialog
-      open={deleteOpen}
-      onClose={onCloseDelete}
-      onDelete={onDelete}
-      methodName={currentName}
-      isLoading={deleteIsLoading}
-    />
+      <DeletePaymentMethodDialog
+        open={deleteOpen}
+        onClose={onCloseDelete}
+        onDelete={onDelete}
+        methodName={currentName}
+        isLoading={deleteIsLoading}
+      />
 
-    <QRUploadDialog
-      open={qrOpen}
-      onClose={onCloseQr}
-      onUpload={onUpload}
-      methodName={currentName}
-      isLoading={qrIsLoading}
-      uploadError={qrError}
-    />
-  </>
+      <QRUploadDialog
+        open={qrOpen}
+        onClose={onCloseQr}
+        onUpload={onUpload}
+        methodName={currentName}
+        isLoading={qrIsLoading}
+        uploadError={qrError}
+      />
+    </>
   );
 };
 
-// Presentational subcomponent: the payment-methods list. Owns the derivation
-// from the raw query data (optional chaining, sorting, empty-state check) so the
-// page component's render tree stays a flat pass-through.
 interface PaymentMethodsListProps {
   data: { myPaymentMethods: PaymentMethod[] } | undefined;
   selectedMethod: PaymentMethod | null;
@@ -202,7 +183,6 @@ const PaymentMethodsList: React.FC<PaymentMethodsListProps> = ({
   );
 };
 
-// Message alerts component
 interface MessageAlertsProps {
   successMessage: string | null;
   error: string | null;
@@ -228,14 +208,12 @@ const MessageAlerts: React.FC<MessageAlertsProps> = ({ successMessage, error, on
 export const PaymentMethodsPage: React.FC = () => {
   const navigate = useNavigate();
 
-  // Dialog states
   const [createDialogOpen, setCreateDialogOpen] = useState(false);
   const [editDialogOpen, setEditDialogOpen] = useState(false);
   const [deleteDialogOpen, setDeleteDialogOpen] = useState(false);
   const [qrUploadDialogOpen, setQrUploadDialogOpen] = useState(false);
   const [selectedMethod, setSelectedMethod] = useState<PaymentMethod | null>(null);
 
-  // Error/success states
   const [error, setError] = useState<string | null>(null);
   const [successMessage, setSuccessMessage] = useState<string | null>(null);
 
@@ -247,14 +225,12 @@ export const PaymentMethodsPage: React.FC = () => {
     };
   }, []);
 
-  // Helper to show success message with auto-dismiss
   const showSuccess = (message: string) => {
     setSuccessMessage(message);
     if (successTimeoutRef.current) clearTimeout(successTimeoutRef.current);
     successTimeoutRef.current = setTimeout(() => setSuccessMessage(null), 3000);
   };
 
-  // Query payment methods
   const {
     data,
     loading,
@@ -264,10 +240,8 @@ export const PaymentMethodsPage: React.FC = () => {
     fetchPolicy: 'network-only',
   });
 
-  // Mutation error handler
   const handleMutationError = (err: Error) => setError(err.message);
 
-  // Mutations
   const [createPaymentMethod, { loading: creating }] = useMutation(CREATE_PAYMENT_METHOD, {
     onCompleted: () => {
       showSuccess('Payment method created successfully');
@@ -297,7 +271,6 @@ export const PaymentMethodsPage: React.FC = () => {
     onError: handleMutationError,
   });
 
-  // QR code upload/delete states
   const [uploadingQR, setUploadingQR] = useState(false);
   const [qrUploadError, setQrUploadError] = useState<string | null>(null);
   const [requestQRUpload] = useMutation<RequestQRUploadData>(REQUEST_PAYMENT_METHOD_QR_UPLOAD);
@@ -310,7 +283,6 @@ export const PaymentMethodsPage: React.FC = () => {
     onError: handleMutationError,
   });
 
-  // Handlers
   const handleCreate = async (name: string) => {
     setError(null);
     await createPaymentMethod({ variables: { name } });
@@ -350,7 +322,6 @@ export const PaymentMethodsPage: React.FC = () => {
     setQrUploadError(null);
   };
 
-  // Helper to parse S3 fields and upload file
   const uploadToS3 = async (uploadUrl: string, fields: string, file: File): Promise<void> => {
     const parsedFields = typeof fields === 'string' ? JSON.parse(fields) : fields;
     const formData = new FormData();
@@ -374,7 +345,6 @@ export const PaymentMethodsPage: React.FC = () => {
     setUploadingQR(true);
 
     try {
-      // Request pre-signed upload URL
       const { data: uploadData } = await requestQRUpload({
         variables: { paymentMethodName: selectedMethod.name },
       });
@@ -387,10 +357,8 @@ export const PaymentMethodsPage: React.FC = () => {
 
       const { uploadUrl, fields, s3Key } = uploadData.requestPaymentMethodQRCodeUpload;
 
-      // Upload to S3
       await uploadToS3(uploadUrl, fields, file);
 
-      // Confirm upload
       await confirmQRUpload({
         variables: {
           paymentMethodName: selectedMethod.name,
@@ -405,7 +373,7 @@ export const PaymentMethodsPage: React.FC = () => {
     } catch (err) {
       const message = err instanceof Error ? err.message : 'Failed to upload QR code';
       setQrUploadError(message);
-      throw err; // Re-throw to let dialog handle error state
+      throw err;
     } finally {
       setUploadingQR(false);
     }
@@ -421,7 +389,6 @@ export const PaymentMethodsPage: React.FC = () => {
     }
   };
 
-  // Dialog close handlers
   const closeCreateDialog = () => setCreateDialogOpen(false);
   const closeEditDialog = () => {
     setEditDialogOpen(false);
@@ -437,11 +404,8 @@ export const PaymentMethodsPage: React.FC = () => {
     setQrUploadError(null);
   };
 
-  // Track which method is having its QR deleted
   const [deletingQRMethod, setDeletingQRMethod] = useState<string | null>(null);
 
-  // Dialogs need the selected method's name; the existing-names list for
-  // validation is derived inside PaymentMethodDialogs where it is consumed.
   const selectedName = selectedMethod ? selectedMethod.name : '';
 
   if (loading) {
@@ -454,7 +418,6 @@ export const PaymentMethodsPage: React.FC = () => {
 
   return (
     <Box>
-      {/* Header */}
       <PageHeader
         title="Payment Methods"
         subtitle="Cash and Check are always available. Create custom methods and add QR codes for apps like Venmo or PayPal."
@@ -479,7 +442,6 @@ export const PaymentMethodsPage: React.FC = () => {
         }
       />
 
-      {/* Success/Error Messages */}
       <MessageAlerts
         successMessage={successMessage}
         error={error}
@@ -487,7 +449,6 @@ export const PaymentMethodsPage: React.FC = () => {
         onDismissError={() => setError(null)}
       />
 
-      {/* Payment Methods List */}
       <PaymentMethodsList
         data={data}
         selectedMethod={selectedMethod}

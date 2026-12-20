@@ -1,6 +1,3 @@
-/**
- * CreateProfileDialog component tests
- */
 
 import { describe, test, expect, vi } from 'vitest';
 import { render, screen, waitFor, fireEvent } from '@testing-library/react';
@@ -88,7 +85,7 @@ describe('CreateProfileDialog', () => {
   test('shows loading state during submission', async () => {
     const user = userEvent.setup();
      
-    const onSubmit = vi.fn((_name: string) => new Promise<void>(() => {})); // Never resolves
+    const onSubmit = vi.fn((_name: string) => new Promise<void>(() => {}));
 
     render(<CreateProfileDialog open={true} onClose={vi.fn()} onSubmit={onSubmit} />);
 
@@ -106,7 +103,7 @@ describe('CreateProfileDialog', () => {
   test('disables input and buttons during submission', async () => {
     const user = userEvent.setup();
      
-    const onSubmit = vi.fn((_name: string) => new Promise<void>(() => {})); // Never resolves
+    const onSubmit = vi.fn((_name: string) => new Promise<void>(() => {}));
 
     render(<CreateProfileDialog open={true} onClose={vi.fn()} onSubmit={onSubmit} />);
 
@@ -217,7 +214,6 @@ describe('CreateProfileDialog', () => {
       expect(screen.getByRole('button', { name: /Creating.../i })).toBeInTheDocument();
     });
 
-    // Trigger the Dialog onClose handler via Escape key while the Cancel button is disabled
     const dialog = screen.getByRole('dialog');
     fireEvent.keyDown(dialog, { key: 'Escape' });
 

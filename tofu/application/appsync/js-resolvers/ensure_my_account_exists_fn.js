@@ -9,7 +9,6 @@ function claim(ctx, name) {
 export function request(ctx) {
     const accountId = normalizeIdOrPrefix(ctx.identity.sub, 'ACCOUNT#');
 
-    // No-op when already found; response() will return ctx.prev.result.
     if (ctx.prev.result) {
         return {
             operation: 'GetItem',

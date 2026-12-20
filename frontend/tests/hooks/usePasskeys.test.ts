@@ -1,6 +1,3 @@
-/**
- * Tests for usePasskeys hook
- */
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { renderHook, act } from '@testing-library/react';
 import * as amplifyAuth from 'aws-amplify/auth';
@@ -18,7 +15,6 @@ vi.mock('../../src/lib/passkeyMfa', () => {
   const staticMessage = 'Passkey was registered, but passkey sign-in could not be enabled.';
   return {
     enablePasskeyMfa: vi.fn(),
-    // Mirrors the real helper: static guidance + Cognito service message.
     passkeyMfaFailureMessage: vi.fn((error: unknown) => {
       const detail = error instanceof Error ? error.message : '';
       return detail ? `${staticMessage} ${detail}` : staticMessage;
@@ -86,12 +82,8 @@ describe('usePasskeys', () => {
     });
 
     expect(amplifyAuth.associateWebAuthnCredential).toHaveBeenCalledTimes(1);
-    // Per-user "User verification with passkey" MFA must be enabled the
-    // same way the Cognito console toggle does (SetUserMFAPreference)
     expect(enablePasskeyMfa).toHaveBeenCalledTimes(1);
-    // Crucial two-path MFA assertion: updateMFAPreference is NEVER called to disable TOTP
     expect(amplifyAuth.updateMFAPreference).not.toHaveBeenCalled();
-    // No confirmation dialog needed
     expect(result.current.pendingConfirmation).toBeNull();
     expect(result.current.passkeySuccess).toBe(true);
     expect(amplifyAuth.listWebAuthnCredentials).toHaveBeenCalled();
@@ -121,12 +113,10 @@ describe('usePasskeys', () => {
     expect(amplifyAuth.associateWebAuthnCredential).toHaveBeenCalledTimes(1);
     expect(enablePasskeyMfa).toHaveBeenCalledTimes(1);
     expect(result.current.passkeySuccess).toBe(false);
-    // The Cognito service message is surfaced alongside the static guidance
     expect(passkeyMfaFailureMessage).toHaveBeenCalledWith(expect.any(Error));
     expect(result.current.passkeyError).toBe(
       'Passkey was registered, but passkey sign-in could not be enabled. WebAuthn MFA not enabled on pool',
     );
-    // The registered credential is still listed for the user to see
     expect(amplifyAuth.listWebAuthnCredentials).toHaveBeenCalled();
   });
 
@@ -231,8 +221,6 @@ describe('usePasskeys error-message variants', () => {
   it('skips the delete API call when the confirmation has no credentialId', async () => {
     const { result } = renderHook(() => usePasskeys());
 
-    // handleDeletePasskey accepts an id; passing undefined exercises the
-    // defensive branch in confirmPasskeyAction.
     act(() => {
       result.current.handleDeletePasskey(undefined as unknown as string);
     });

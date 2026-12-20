@@ -1,18 +1,4 @@
-/**
- * Browser reporting loader tests (checklist §7.1.1).
- *
- * The cases are the ones the reporting architecture says a paginated read can
- * fall into: a cursor left unfollowed, a page that claims more than it can say,
- * a page that fails or is forbidden, a row that belongs to another scope, a row
- * that arrives twice, and a walk the operator cancels halfway through. The
- * loader's promise is the same in every one of them — no dataset is handed back
- * unless the whole walk happened.
- */
-
 import { ApolloClient, InMemoryCache, createHttpLink } from '@apollo/client';
-// Built with `parse`, not the `gql` template: codegen scans `gql` documents in src/, and
-// a test-only operation has no business in the generated types. The document is still a
-// real executable one, which is what the HttpLink case below needs.
 import { parse } from 'graphql';
 import { describe, it, expect, vi } from 'vitest';
 import {
@@ -39,11 +25,6 @@ function row(order: number, line: number, scope: string | null = 'uc-1'): Row {
   return { orderId: `order-${order}`, lineItemId: `line-${order}-${line}`, scope };
 }
 
-/**
- * Pages in the order the server answers them, keyed by the cursor the request
- * carries — which is what makes a resumed walk read the page it never got
- * instead of re-reading the one it already has.
- */
 function scripted<T>(pages: T[][]): { fetch: ReportPageFetcher<T>; asked: (string | null)[] } {
   const asked: (string | null)[] = [];
   const fetch: ReportPageFetcher<T> = async (cursor) => {
@@ -58,7 +39,6 @@ function scripted<T>(pages: T[][]): { fetch: ReportPageFetcher<T>; asked: (strin
   return { fetch, asked };
 }
 
-/** A connection whose pagination the test decides page by page. */
 function shaped<T>(pages: { items: T[]; pageInfo: ReportConnection<T>['pageInfo'] }[]): {
   fetch: ReportPageFetcher<T>;
   asked: (string | null)[];
@@ -230,13 +210,9 @@ describe('loadReportDataset refuses a truncated walk', () => {
     const failure = await failureOf(() => loadReportDataset(fetch));
 
     expect(failure.failure).toBe('no-cursor');
-    // A page that cannot say where it ended was never accepted, so nothing carries
-    // forward from it: a resume starts over rather than re-reading rows the
-    // duplicate check would then refuse.
     expect(failure.pages).toBe(0);
     expect(failure.rows).toHaveLength(0);
     expect(failure.cursor).toBeNull();
-    // An empty resume cursor means the same thing to the loader: start over.
     expect(failure.retryPoint().cursor).toBe('');
   });
 
@@ -309,6 +285,29 @@ describe('loadReportDataset keeps one scope and one copy of each row', () => {
     const dataset = await loadReportDataset(fetch, { identity });
 
     expect(dataset.rows).toHaveLength(2);
+  });
+
+  it('uses the walk position to tell two identity-less lines of one product apart, across pages and resume', async () => {
+    const legacy = [
+      { orderId: 'order-1', lineItemId: '', scope: 'uc-1' },
+      { orderId: 'order-1', lineItemId: '', scope: 'uc-1' },
+      { orderId: 'order-1', lineItemId: '', scope: 'uc-1' },
+    ];
+    const positionIdentity = (r: Row, position: number) =>
+      r.lineItemId ? `${r.orderId}|${r.lineItemId}` : `${r.orderId}|legacy:${position}`;
+    const { fetch, asked } = scripted([[legacy[0], legacy[1]], [legacy[2]]]);
+
+    const dataset = await loadReportDataset(fetch, { identity: positionIdentity });
+    expect(dataset.rows).toHaveLength(3);
+    expect(asked).toEqual([null, 'cursor-1']);
+
+    const second = scripted([[legacy[0], legacy[1]], [legacy[2]]]);
+    const resumed = await loadReportDataset(second.fetch, {
+      identity: positionIdentity,
+      resume: { cursor: 'cursor-1', pages: 1, rows: legacy.slice(0, 2) },
+    });
+    expect(resumed.rows).toHaveLength(3);
+    expect(second.asked).toEqual(['cursor-1']);
   });
 });
 
@@ -426,7 +425,6 @@ describe('loadReportDataset cancels and resumes', () => {
 
     const second = scripted(pages);
     const dataset = await loadReportDataset(second.fetch, { identity, resume: stopped.retryPoint() });
-    // the resumed walk starts at the cursor the stopped load stopped on
 
     expect(dataset.rows.map((r) => r.lineItemId)).toEqual(['line-1-1', 'line-2-1', 'line-3-1']);
     expect(dataset.pages).toBe(3);
@@ -538,10 +536,6 @@ describe('reportPageFetcher reads one GraphQL connection', () => {
   });
 
   it('cancels the HTTP request through a real HttpLink, not just the mocked client', async () => {
-    // Apollo's HttpLink does not read `context.signal` -- it reads
-    // `context.fetchOptions.signal`, which is what a Walk passes. The mocked-client
-    // cases above cannot see that, so this one drives the real link against a
-    // fetch the test controls, and aborts it mid-flight.
     let observedSignal: AbortSignal | null | undefined;
     let abortObserved = false;
     const fetch = (_url: RequestInfo | URL, init?: RequestInit): Promise<Response> =>
@@ -576,8 +570,6 @@ describe('reportPageFetcher reads one GraphQL connection', () => {
     controller.abort();
 
     expect((await failure).failure).toBe('aborted');
-    // HttpLink may wrap the signal it was handed in its own controller, but the
-    // walk's abort must still reach the fetch: that is what `context.signal` never did.
     expect(observedSignal).toBeInstanceOf(AbortSignal);
     expect(abortObserved).toBe(true);
   });
@@ -640,8 +632,6 @@ describe('reportPageFetcher reads one GraphQL connection', () => {
 
 describe('mapBounded fans a report out without losing its order', () => {
   it('keeps the results in the order the items went in, however they finish', async () => {
-    // The assembler's row order is what the screen prints and what the file carries, so
-    // a fan-out that returns answers in finish order would shuffle the report.
     const finished: number[] = [];
     const results = await mapBounded(
       [30, 10, 20],
@@ -654,15 +644,10 @@ describe('mapBounded fans a report out without losing its order', () => {
     );
 
     expect(results).toEqual([30, 10, 20]);
-    // The answers themselves came back in a different order — that is what the first
-    // assertion is protecting.
     expect(finished).toEqual([10, 20, 30]);
   });
 
   it('keeps at most the bounded number of reads open at once', async () => {
-    // Hundreds of obligations, one history read each: one at a time is an O(n) chain that
-    // a cancel queues behind, and all at once is hundreds of requests. The bound is the
-    // middle, and a test that never watches the high-water mark would not know it held.
     let open = 0;
     let highWater = 0;
     await mapBounded(
@@ -703,18 +688,12 @@ describe('mapBounded fans a report out without losing its order', () => {
   });
 
   it('still runs when the bound is smaller than one', async () => {
-    // Zero lanes means no worker is ever started, and an empty answer is indistinguishable
-    // from a report that had no rows to fan out over. A bound under one is a mistake in the
-    // caller, and the fan-out answers rather than silently doing nothing.
     const results = await mapBounded([1, 2, 3], async (index) => [index], { concurrency: 0 });
 
     expect(results).toEqual([1, 2, 3]);
   });
 
   it('stops the other lanes the moment one follow-up was refused', async () => {
-    // One refused read ends the report, so the lanes still running are asking for rows
-    // the caller has already thrown away — a reader waiting on, and not asking for,
-    // requests whose answers cannot be used.
     let started = 0;
     const failure = await mapBounded(
       Array.from({ length: 12 }, (_unused, index) => index),

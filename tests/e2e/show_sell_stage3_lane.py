@@ -1,83 +1,3 @@
-"""One Stage 3 acceptance lane, driven end to end on the deployed stack, with its cleanup record.
-
-Checklist leaf §3.7.7 asks for "lane-scoped cleanup verification", and WORK-168's Amendment C says what
-that means on shared ``dev``: everything a supported path can remove is removed and re-read absent, and
-everything no supported path removes is enumerated, attributed and left.  This module is the pass that
-produces that record.  It is a lane, not a unit test: every number it reports is read back from the
-deployed stack through the product's own queries, and every deletion goes through a supported path —
-the product's mutations for what the product can delete, and ``scripts/qa_fixture.py sweep`` for what it
-cannot.
-
-Run it against the stack the fixture identities live on::
-
-    uv run python -m tests.e2e.show_sell_stage3_lane --out ../lane-records
-
-It needs the environment the acceptance journeys need — ``TEST_QA_SHOW_SELL_BASE_URL`` (or
-``E2E_BASE_URL``), ``TEST_USER_POOL_CLIENT_ID`` and the four ``TEST_QA_SHOW_SELL_*`` identity pairs that
-``scripts/qa_fixture.py up`` writes.  Beyond those it uses the ambient AWS identity only the way the
-sanctioned sweeper does — ``Scan``, a keyed ``Query``, and a strongly consistent ``GetItem`` of one exact key,
-on the tables ``kernelworx-qa-ue1-dev`` can already open, with every refused read named in the record rather
-than counted as empty — to count the residue a sweep report never names.  It never writes to a table: every
-deletion is a product mutation or a ``scripts/qa_fixture.py sweep`` call, and the guard pass names below
-makes no delete call at all.
-
-What the lane does, in order:
-
-1. Builds two lanes, not one: the lane under test and an **independent canary lane** with its own Unit,
-   Unit Campaign, Scout Campaign and roster join.  A canary inside the lane proves nothing — the sweep is
-   free to define its own rows out of the set, and an earlier lane named its canary ``<data_id>-can`` and
-   its own sweep took the canary down.
-2. Writes Stage 3 rows on the lane under test: one event, one inventory assignment, two slots, one Scout
-   signup in a slot.
-3. Takes the **residue census**
-   (:func:`tests.e2e.utils.show_sell_stage3_support.stage_three_residue_census`) *before* any teardown,
-   because the sweep deletes the Unit and Unit Campaign rows every one of those reads is keyed on, and
-   afterwards ``NOT_FOUND`` proves the Campaign is gone and says nothing at all about the append-only
-   movement rows that share its partition key.
-4. Reads its own retained class back through the product: event status, allocation rows, slot rows,
-   signup rows.
-5. Tears the lane down in a ``finally`` — the run that fails halfway is the run that still cleans up —
-   reporting one verdict per step, then runs the sanctioned sweeper over the typed lane tokens, naming
-   each roster membership's Scout Campaign exactly (the active-join guard rule needs that id: one profile
-   holds a guard per Campaign, so a ``profile`` token cannot say which Campaign is joined, and an unnamed
-   guard comes back ``UNKNOWN`` and fails the sweep closed).  What is torn down and swept is whatever ids
-   this run captured, not whether the lane reached its Stage 3 writes: a run refused after ``createUnit``
-   still owes its Unit row and its marker to the sweep.
-6. Gives back an ACTIVE ``ScoutCommitment`` an earlier attempt of **this lane id, or of a lane id named on
-   the command line** left standing, and only one written on that lane's own event location
-   (:func:`event_location`).  The card-wide prefix is not the gate: every lane this card runs signs in as
-   the same four fixture identities, so a prefix match would let one checkout cancel the place another
-   checkout is holding, and a cancelled signup cannot be re-created in its slot.  This pass runs inside the
-   canary's protection window, after the canary exists and is snapshotted, with the canary's own event
-   location excluded from it.
-7. Re-reads the canary and fails if that sweep disturbed it, then takes the canary down with its own
-   tokens so the record also shows the sweeper removing a lane it is pointed at.  Its removal has to be
-   *read* absent, and read twice: a Campaign read that refuses is decided by the identity's own Unit list,
-   and that list only counts because it answered the Unit before the sweep ran.
-8. Counts the residue that survives all of it, per physical table, by read: Amendment C requires the
-   retained class with counts and key shapes, and a sweep report cannot supply that count for a key shape
-   no rule describes — such a row is neither deleted nor reported, so a record quoting only sweep lines
-   would read as if nothing were left.
-9. Exits on :func:`lane_failures`, never on the absence of a traceback: a blocked step fails under
-   ``SS_STRICT_CLEANUP=1``, a canary that was never compared or never read back fails, and a run that was
-   interrupted exits 130 because it has no verdict to report.
-
-``--verify-guards`` runs one more thing on its own, and it is read-only by design: the membership-guard
-disposition (:func:`verify_guard_residue`).  A ``campaign=`` token handed to the sweeper deletes scoped rows
-on several tables on the strength of one id, and a guard row carries no lane id, so a pass that mutated
-could take another lane's live join on a name match.  This pass therefore only reads: a strongly consistent
-``GetItem`` of each exact key proves absence, and every key that is answered gets a state and a reason —
-ownership settled by the sweeper's own fixture allowlist before any name match, and liveness decided by the
-two rows the product itself reads.  Where the read that would settle the question is not granted to this
-identity, the record names the table and the action instead of guessing.
-
-The lane stops with words rather than a false pass when the stack cannot carry it: an API that answers no
-Stage 3 endpoint raises with ``MISSING_ENDPOINT_NOTE``, and a catalog with no product to assign says so.
-The exit status is :func:`lane_failures`, which applies the shared cleanup gate — so ``SS_STRICT_CLEANUP=1``
-turns an environment-blocked step red, the one-step reversal Amendment C promises — plus the canary's
-identity and its affirmative read-back.
-"""
-
 from __future__ import annotations
 
 import argparse
@@ -97,28 +17,15 @@ from tests.e2e.utils import show_sell_graphql as api
 from tests.e2e.utils import show_sell_stage2_support as stage2
 from tests.e2e.utils import show_sell_stage3_support as stage3
 
-#: The lane's Unit: the shape every Show & Sell lane uses, so the sweeper's Unit rules apply to it.
 UNIT_TYPE = "Pack"
 UNIT_CITY = "Denver"
 UNIT_STATE = "CO"
 CAMPAIGN_YEAR = 2026
 
-#: The one map the census transport resolves read names against — the support module's merged
-#: Stage 2 + Stage 3 documents, named at the lane so the pins below can tie this transport to it by
-#: identity.  ``showAndSells`` joins the swept tables with the Stage 4 sweep rules and no Stage 2
-#: document mints it, so resolving anywhere else raises ``KeyError('showAndSells')`` into the probe's
-#: exception guard and answers ``""`` for that table — the regression round 1 caught, now pinned.
 CENSUS_DOCUMENTS = stage3.STAGE_THREE_CENSUS_DOCUMENTS
 
 
 def census_transport(admin: str) -> Callable[[str, Mapping[str, Any]], Mapping[str, Any]]:
-    """Build the lane's census transport — the only transport the lane record carries.
-
-    One census read, sent as the product answers it, with the whole body returned.  Read names
-    resolve through :data:`CENSUS_DOCUMENTS`; a name resolving in neither shipped half raises here
-    rather than being swallowed into an unproven table.  Module-level so the pins can drive this
-    exact transport, not a copy of its lookup.
-    """
 
     def transport(document: str, variables: Mapping[str, Any]) -> Mapping[str, Any]:
         return api.gql_raw(admin, CENSUS_DOCUMENTS[document], dict(variables))
@@ -126,41 +33,16 @@ def census_transport(admin: str) -> Callable[[str, Mapping[str, Any]], Mapping[s
     return transport
 
 
-#: Products the lane prefers when the Unit Campaign's catalog carries them.  Never invented: the id comes
-#: from that catalog, and these names only decide which product the lane picks, so two runs of the record
-#: read the same way.
 PREFERRED_PRODUCTS = ("Caramel Corn", "Cheese Popcorn")
 
-#: How far ahead of the clock the lane sits.  Cancellation is legal only before ``startAt``
-#: (``src/utils/show_and_sell_models.py``: an event under way is finished by finalizing it), so a lane
-#: that wants its own teardown to finish through the product starts in the future.  A lane that needs an
-#: ``ACTIVE`` event — the work-confirmation probe — is a different lane, and it keeps its started event by
-#: design: that is the retained class Amendment C enumerates rather than removes.
 LEAD_DAYS = 3
 
-#: Kernels the lane puts on its own shelf before it allocates any.  ``assignShowAndSellInventory`` is
-#: checked against sellable stock at every instant the plan overlaps
-#: (``src/utils/allocation_models.py``: "PRODUCT#… cannot be assigned this way: N Kernels are committed to
-#: overlapping events…, against 0 sellable"), so a lane that allocates from an empty Unit Campaign is
-#: refused before it writes anything, and the stock has to arrive through the shipped receipt path.
-#: Six per product covers this lane's two Kernels per product with room for the overage warning to be the
-#: only thing a reader could misread.
 STOCK_PER_PRODUCT = 6
 
-#: A uuid in any of the spellings this stack stores it in, masked out of a key the record reports.
 _UUID = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
 
-#: The name every event this module writes carries.  It is a label, not the recovery gate: every lane this
-#: card runs signs in as the same four fixture identities, so "this Scout holds it" is not attribution and
-#: "this event's name starts with the card's prefix" is not either — it names every lane this card has ever
-#: started, including one running on another checkout right now.  The gate is the exact location
-#: :func:`event_location` mints for a lane id this run was told about, because a cancelled signup can never
-#: be re-created in the same slot (``src/handlers/unit_operations.py``: "a cancelled signup stays history.
-#: Choose another slot."), so a row cancelled on a guess is a row nobody can put back.
 LANE_EVENT_PREFIX = "Stage 3 lane w168"
 
-#: The Stage 1 setup calls this lane needs.  Stage 1 ships no acceptance-support document map, so the lane
-#: carries its own four and keeps each narrow: it selects only the fields it then reads.
 SETUP_DOCUMENTS: dict[str, str] = {
     "createUnit": """
 mutation Stage3LaneCreateUnit($input: CreateUnitInput!) {
@@ -200,16 +82,10 @@ mutation Stage3LaneJoinUnitCampaign($input: JoinUnitCampaignInput!) {
 """.strip(),
 }
 
-#: One cleanup row, in the vocabulary the checklist quotes.
 Row = dict[str, str]
 
 
 def lane_names(data_id: str, *, unit_number: int) -> dict[str, str]:
-    """The name set for one lane id: its Unit, Unit Campaign and Scout Campaign names.
-
-    A canary's id must not contain the lane's id as a substring — see the module docstring.  The caller
-    keeps the two ids disjoint; this only spells the names.
-    """
     return {
         "dataId": data_id,
         "unitDisplayName": f"Stage 3 Lane {data_id}",
@@ -220,33 +96,14 @@ def lane_names(data_id: str, *, unit_number: int) -> dict[str, str]:
 
 
 def event_location(data_id: str) -> str:
-    """The exact ``locationName`` the event of one lane id carries.
-
-    One function writes it and one gate reads it, which is the whole difference between "an event this card
-    wrote" and "an event *this run* is allowed to cancel a place on".  The location is not a key the product
-    matches on, so it stays stable for a lane id: :func:`write_stage_three_rows` sends it once, and
-    :func:`recover_standing_commitments` compares it exactly rather than by prefix.
-    """
     return f"{LANE_EVENT_PREFIX}{data_id.removeprefix('w168')}"
 
 
 def authorized_lane_ids(current: str, prior: Sequence[str]) -> tuple[str, ...]:
-    """The lane ids this run may write against: itself, plus the earlier attempts named for it.
-
-    A prior lane is named on the command line (``--sweep-prior``) precisely so a later run can take that
-    lane's rows back.  Nothing else is authorized: another card's lane, or this card's lane that is mid-flight
-    somewhere else, is not residue this run owns.
-    """
     return tuple(dict.fromkeys([value for value in (current, *prior) if value]))
 
 
 def cancellable_locations(current: str, prior: Sequence[str], protected: Sequence[str] = ()) -> dict[str, str]:
-    """Exact event location -> lane id, for the only lanes this run may cancel a signup on.
-
-    ``protected`` names a lane whose location is removed even if it is also authorized.  The canary is the
-    case: it is a lane of this card, its rows are this run's, and its Unit Campaign is still the one thing the
-    record must be able to read unchanged on both sides of the sweep.
-    """
     locations = {event_location(lane_id): lane_id for lane_id in authorized_lane_ids(current, prior)}
     for lane_id in protected:
         locations.pop(event_location(lane_id), None)
@@ -254,46 +111,29 @@ def cancellable_locations(current: str, prior: Sequence[str], protected: Sequenc
 
 
 def new_data_id(prefix: str = "w168lane") -> str:
-    """A lane id the sweeper's ``data-id`` shape accepts, unique to the attempt.
-
-    Both halves of the id are load-bearing.  An idempotency key is scoped by the lane id, so a lane that
-    reuses an id reuses those keys, and a second attempt that sends different content under one key is
-    refused with "This idempotencyKey was already used with different request content"; and the digits are
-    also the Unit number, which the product matches on type + number + city + state and validates as a
-    positive 32-bit integer — a month-to-second stamp is inside that range, a year-prefixed one is not.
-    """
     stamp = dt.datetime.now(dt.timezone.utc).strftime("%m%d%H%M%S")  # noqa: DTZ005 - a label, not a claim about the clock
     return f"{prefix}-{stamp}-{secrets.token_hex(2)}"
 
 
 def sign_in(persona: str) -> str:
-    """An ID token for one fixture persona, through the same public auth a browser user takes."""
     identities = api.qa_identities()
     return api.sign_in(identities[persona]["email"], identities[persona]["password"], api.client_id(), api.region())
 
 
 def _one(body: Mapping[str, Any]) -> Any:
-    """The single answer one GraphQL operation returned, by construction of these documents."""
     return next(iter(body.values()), None)
 
 
 def _items(body: Mapping[str, Any]) -> list[dict[str, Any]]:
-    """The ``items`` of a paged answer, whatever field carried it."""
     payload = _one(body)
     return [dict(row) for row in (payload or {}).get("items") or []]
 
 
 def _key(idempotency_key: str) -> dict[str, str]:
-    """The ``IdempotencyInput`` the SDL declares: one key, nothing else."""
     return {"idempotencyKey": idempotency_key}
 
 
 def _bare(value: Any) -> str:
-    """One id in the spelling a sweep token wants.
-
-    The API answers ``PROFILE#<uuid>`` and ``CAMPAIGN#<uuid>``, while ``scripts/qa_fixture.py`` matches a
-    token against the stored key field and refuses anything that is not the bare id of that kind.
-    """
     head, sep, rest = str(value or "").partition("#")
     return rest if sep else head
 
@@ -306,17 +146,6 @@ def build_lane(
     progress: dict[str, Any],
     profile: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
-    """Create one lane's Unit, Unit Campaign, Scout Campaign and roster join, reading back what it made.
-
-    Every id the lane later names to the sweeper is an id it was *answered*, never one it guessed at, and
-    each one is recorded in the caller's dict the moment it is answered: the run that is refused at the join
-    step still knows the Unit, Unit Campaign and Scout Campaign it created, which is what lets its sweep
-    name those rows instead of leaving them unattributed for the next lane to trip over.
-
-    A duplicate Unit is not papered over with ``duplicateConfirmed``.  The lane's Unit number comes from its
-    own clock, so an exact type + number + city + state match means this lane is not unique on a shared
-    stack, and taking the second intent silently would put two lanes' rows on one Unit.
-    """
     data_id = str(names["dataId"])
     progress["dataId"] = data_id
     unit = _one(
@@ -420,12 +249,6 @@ def build_lane(
 
 
 def stage3_steps(written: Mapping[str, Any]) -> list[tuple[str, str]]:
-    """The Stage 3 (and Stage 2 stock) writes one lane actually sent, as ``(operation, step)`` pairs.
-
-    This is derived from what the lane recorded, never from a count: the teardown and the sweep tokens are
-    both built from this list, so an idempotency marker is only ever named by a lane that actually sent the
-    write that minted it, and a run that was refused halfway names only the markers it really wrote.
-    """
     slots = [str(slot["slotId"]) for slot in written.get("slots") or []]
     pairs: list[tuple[str, str]] = []
     if written.get("showAndSellId"):
@@ -448,13 +271,6 @@ def stage3_steps(written: Mapping[str, Any]) -> list[tuple[str, str]]:
 def write_stage_three_rows(
     admin: str, scout: str, lane: Mapping[str, Any], products: Sequence[str], progress: dict[str, Any]
 ) -> dict[str, Any]:
-    """The Stage 3 writes this lane owns: one event, one assignment, two slots, one signup.
-
-    Each write uses the shipped builder for that field, so the marker rows the sweeper later names are the
-    markers these writes actually produced.  Progress is recorded in the caller's dict as each write lands,
-    because the run that is refused halfway still has to cancel the event it did manage to create: a lane
-    that loses the event id on the way to its own teardown leaves a row no supported path can take back.
-    """
     data_id = str(lane["dataId"])
     progress.setdefault("slots", [])
     progress.setdefault("assignedProducts", [])
@@ -565,12 +381,6 @@ def _event_version(admin: str, event_id: str) -> int:
 
 
 def lane_reads(admin: str, unit_campaign_id: str) -> dict[str, Any]:
-    """What the product answers for one Unit Campaign right now: stock, allocations, events, signups.
-
-    These are the counts the record enumerates as residue, read through the same documents the acceptance
-    assertions use, so a number in the record is a number the API gave rather than one the lane remembers
-    writing.
-    """
     positions = _items(
         api.gql(admin, stage2.STAGE_TWO_DOCUMENTS["inventoryPositions"], {"unitCampaignId": unit_campaign_id})
     )
@@ -640,14 +450,6 @@ def lane_reads(admin: str, unit_campaign_id: str) -> dict[str, Any]:
 
 
 def canary_snapshot(admin: str, canary: Mapping[str, Any]) -> dict[str, Any]:
-    """The canary lane's rows, exactly as the API answered them, for a byte-for-byte before/after compare.
-
-    Two things keep that compare worth reading.  The join code is masked on the way in — the same masking the
-    residue census applies to a join-code partition key — because the snapshot goes into the lane record, and
-    a record quoted into a PR would otherwise publish a live code.  And a snapshot that answers no Unit, no
-    Unit Campaign or no roster row is refused rather than returned: an empty snapshot compares equal to an
-    empty one, which would report the canary untouched on the strength of having read nothing.
-    """
     snapshot = {
         "unit": _one(api.gql(admin, SETUP_DOCUMENTS["unitMetadata"], {"unitId": canary["unitId"]})),
         "unitCampaigns": _items(
@@ -670,13 +472,6 @@ def canary_snapshot(admin: str, canary: Mapping[str, Any]) -> dict[str, Any]:
 
 
 def teardown(admin: str, scout: str, lane: Mapping[str, Any], written: Mapping[str, Any]) -> list[Row]:
-    """Take the lane's own rows back through the product, one verdict per step.
-
-    Signup, then slots, then the event: a slot cannot go while it holds a signup (the server refuses with
-    "This slot has N active signup(s)") and the event is what releases the allocation.  Every step is
-    wrapped by :func:`tests.e2e.utils.show_sell_stage3_support.run_cleanup_step`, so a refusal is a
-    ``failed`` row and an impossible step is a ``blocked`` row naming why — never a removal.
-    """
     rows: list[Row] = []
     event_id = str(written.get("showAndSellId") or "")
     data_id = str(lane["dataId"])
@@ -724,13 +519,6 @@ def teardown(admin: str, scout: str, lane: Mapping[str, Any], written: Mapping[s
 
 
 def _delete_scout_campaign(scout: str, campaign_id: str) -> bool:
-    """``deleteCampaign`` is the shipped path for a Scout Campaign row, so the lane uses it on its own.
-
-    The mutation deletes the Campaign and its Orders; it does not touch the active-join guard, which is why
-    the sweep still names that row by its exact Campaign id afterwards.  A Campaign that is already gone is
-    reported rather than raised, because this path runs again for a lane an earlier attempt left behind, and
-    a second delete of an absent row is the wanted state, not a failure.
-    """
     try:
         api.gql(scout, stage2.STAGE_TWO_SUPPORT_DOCUMENTS["deleteCampaign"], {"campaignId": campaign_id})
     except api.GraphQLError as exc:
@@ -744,7 +532,6 @@ def _delete_scout_campaign(scout: str, campaign_id: str) -> bool:
 
 
 def _remove_scout_campaign(scout: str, lane: Mapping[str, Any]) -> str:
-    """One teardown step's wording for :func:`_delete_scout_campaign`."""
     campaign_id = str(lane["scoutCampaignId"])
     if not _delete_scout_campaign(scout, campaign_id):
         return f"{campaign_id} answers NOT_FOUND — this lane's Scout Campaign row is already gone"
@@ -755,14 +542,6 @@ def _remove_scout_campaign(scout: str, lane: Mapping[str, Any]) -> str:
 
 
 def _remove_join(admin: str, data_id: str, lane: Mapping[str, Any]) -> str:
-    """The shipped removal path for a roster row: ``removeUnitCampaignMembership``, then read it back.
-
-    The product's own step is the supported path, and it is what the checklist's cleanup criterion means
-    by "removed": the roster row goes to ``REMOVED`` and the active-join guard's ``activeUnitCampaignId``
-    is cleared.  Neither row disappears — ``guard_release_action`` leaves the guard row, and the membership
-    row is history — so the sweeper takes the guard by its exact Campaign id and the membership row is
-    enumerated as a retained row rather than claimed removed.
-    """
     roster = _items(
         api.gql(admin, stage2.STAGE_TWO_SUPPORT_DOCUMENTS["roster"], {"unitCampaignId": lane["unitCampaignId"]})
     )
@@ -797,13 +576,6 @@ def _remove_join(admin: str, data_id: str, lane: Mapping[str, Any]) -> str:
 
 
 def _standing_commitments(scout: str) -> list[dict[str, Any]]:
-    """Every ``ScoutCommitment`` the fixture Scout holds, including cancelled ones, read from her own list.
-
-    This is the read that finds a commitment a lane orphaned: the signup's projection is keyed by the Scout's
-    own ``profileId``, so it answers even after the sweeper took the Unit and Unit Campaign rows every other
-    Stage 3 read is keyed on — while the Unit-based board read (``showAndSellSignups``) answers
-    ``Unit not found`` for that same row.
-    """
     rows: list[dict[str, Any]] = []
     for profile in api.my_profiles(scout):
         body = api.gql(
@@ -816,21 +588,10 @@ def _standing_commitments(scout: str) -> list[dict[str, Any]]:
 
 
 def _active_commitments(scout: str) -> list[dict[str, Any]]:
-    """The ``ScoutCommitment`` rows still answering ``ACTIVE`` — the set that makes a profile unavailable.
-
-    The overlap guard is per profile, so this is the read that decides which profile a lane may sign its
-    Scout up on without touching anyone else's place, and the read-back that says whether a recovery pass
-    actually cleared the orphans it was authorized to clear.
-    """
     return [row for row in _standing_commitments(scout) if str(row.get("status") or "") == "ACTIVE"]
 
 
 def _event_detail(admin: str, event_id: str) -> Mapping[str, Any]:
-    """One event aggregate as the product answers it.
-
-    This is the read every recovery decision is taken from — status, slots, and the ``locationName`` that
-    attributes an event to one lane id — so an event whose read is refused is reported, never assumed.
-    """
     return _one(api.gql(admin, stage3.STAGE_THREE_DOCUMENTS["showAndSell"], {"showAndSellId": event_id})) or {}
 
 
@@ -844,30 +605,13 @@ def _cancel_signup(
     step: str = "cancel-signup",
     version: int | None = None,
 ) -> str:
-    """Cancel one signup through the shipped mutation, then read the release back.
-
-    The cancellation is sent with the Scout's token; the row's version comes from the Kernel's board read
-    when that read still answers, and from the Scout's own commitment projection when it does not.  Both
-    halves are measured, not stylistic: on ``dev`` at ``da90fad6`` ``showAndSellSignups`` is refused to a
-    joined Scout with ``Unit not found``, while ``cancelShowAndSellSignup`` deliberately asks nothing about
-    the roster (``src/handlers/unit_operations.py``: a Scout removed from membership still has a place to
-    give back, and a caller who is not the Unit's Kernel is authorized by profile access alone), so the Scout
-    is the entitled canceller while the Kernel is the only one of the two who can read the board.  A version
-    is not optional — ``_require_read_version`` refuses a number that disagrees with the row — so a lane
-    whose Unit is gone takes its number from ``myScoutCommitments``, which the product keeps in step with the
-    signup for exactly this reason.  The read-back uses the same Scout-side read either way.
-    """
     board_error = ""
     try:
         board = _items(api.gql(admin, stage3.STAGE_THREE_DOCUMENTS["showAndSellSignups"], {"showAndSellId": event_id}))
     except api.GraphQLError as exc:
-        # The board is keyed on rows the sweeper deletes, so an orphaned signup has no board read left.
         board, board_error = [], f"{exc.args[0] if exc.args else exc}"
     row = next((item for item in board if str(item.get("slotId")) == slot_id), None)
     if row is not None:
-        # ``ShowAndSellSignup.version`` is the field the cancellation conditions on (SDL 1996-1997); the
-        # ScoutCommitment projection calls the same number ``signupVersion``, and reading the wrong name
-        # silently sends a stale number and earns a CONFLICT.
         version, source = int(row.get("version") or row.get("signupVersion") or 1), "the Kernel's signup board"
     elif version is not None:
         source = f"the Scout's own ScoutCommitment projection, the board read having answered {board_error!r}"
@@ -890,16 +634,7 @@ def _cancel_signup(
             )
         )
     except api.GraphQLError as exc:
-        # A cancelled place stays history and the shipped mutation says the sentence itself:
-        # "this signup is already cancelled; a cancelled place stays history". A lane that
-        # released the place during the run - an authorized cancellation witness, say - must
-        # not earn a failed teardown row for asking twice. The write is still attempted (a
-        # board row answering CANCELLED has never licensed skipping it - the cleanup gate
-        # unit says so), and the refusal that repeats the release is read as the release.
         if "CONFLICT" not in (exc.codes or []) or "already cancelled" not in str(exc).lower():
-            # the shipped release is one specific refusal (CONFLICT + the signup-state
-            # sentence); anything else - a wrapped internal error that happens to carry
-            # the words, a different resolver's message - stays a failed cleanup row
             raise
         return "already cancelled: the place was released during the lane and stays history"
     if row is not None:
@@ -974,30 +709,12 @@ def _cancel_event(admin: str, data_id: str, event_id: str, reason: str) -> str:
 def sweep_tokens(
     lane: Mapping[str, Any], written: Mapping[str, Any] | None, extra_steps: Sequence[str] = ()
 ) -> list[str]:
-    """The typed lane tokens for one finished lane: every id it was answered, by kind.
-
-    ``scripts/qa_fixture.py sweep`` compares a token only to the field its kind names, and refuses a value
-    that does not match that field's stored shape, so each id is handed over bare: the API answers
-    ``CAMPAIGN#<uuid>`` for a Scout Campaign and ``UNIT#<uuid>`` is only ever a key prefix in DynamoDB.
-    The Scout Campaign id is what resolves the active-join guard — the guard row carries the Campaign, and
-    one profile holds a guard per Campaign, so naming the profile cannot say which Campaign is joined, and
-    an unnamed guard comes back ``UNKNOWN`` and fails the sweep closed.
-
-    No ``profile`` token is sent, and that is deliberate.  The four fixture identities are shared by every
-    lane on this stack, so a ``profile`` token selects every Campaign that Scout has ever joined: it would
-    turn another lane's guard into ``UNKNOWN`` (which fails this sweep closed) and it buys nothing, because
-    the only row a profile token could take for this lane is the roster membership, and the product's own
-    removal path soft-removes that while the sweeper's rule deletes it only with a profile token.
-    """
     data_id = str(lane["dataId"])
     tokens = [
         f"{kind}={_bare(lane[field])}"
         for kind, field in (("unit", "unitId"), ("unit-campaign", "unitCampaignId"), ("campaign", "scoutCampaignId"))
         if lane.get(field)
     ]
-    # A setup marker is named only for a write whose answer the lane holds, because the marker and the id
-    # are written by the same mutation: a token for a write that never landed would be a claim with no row.
-    # ``createCampaign`` is Stage 1 and takes no ``IdempotencyInput``, so it mints no marker at all.
     for operation, step, field in (
         ("createUnit", "unit", "unitId"),
         ("createUnitCampaign", "campaign", "unitCampaignId"),
@@ -1014,7 +731,6 @@ def sweep_tokens(
 
 
 def classify_sweep(lines: Sequence[str]) -> dict[str, list[str]]:
-    """Split a sweeper report into the classes :func:`tests.e2e.utils.show_sell_stage2_support.sweep_verdict` judges."""
     classes: dict[str, list[str]] = {"left": [], "failed": [], "unknown": [], "history": [], "kept": [], "blocked": []}
     for line in lines:
         text = line.strip()
@@ -1034,14 +750,6 @@ def classify_sweep(lines: Sequence[str]) -> dict[str, list[str]]:
 
 @functools.lru_cache(maxsize=1)
 def _fixture_tool() -> Any:
-    """``scripts/qa_fixture.py`` as a module, for its table map, its region and its scan client.
-
-    Imported rather than re-implemented: a residue census keyed by *physical* table name is only comparable
-    with the sweep's own report when both read the same ``SWEEP_TABLES`` map, and re-declaring the six names
-    is how a census drifts onto a table the sweeper never opens.  Nothing here writes: the only DynamoDB
-    calls this module makes are ``Scan`` and a keyed ``Query``, on the tables the fixture identity can already
-    read, and every deletion stays a product mutation or a ``qa_fixture.py sweep`` call.
-    """
     path = Path(__file__).resolve().parents[2] / "scripts" / "qa_fixture.py"
     spec = importlib.util.spec_from_file_location("qa_fixture_lane_tool", path)
     if spec is None or spec.loader is None:
@@ -1052,35 +760,12 @@ def _fixture_tool() -> Any:
 
 
 def _key_shape(pk: str, sk: str) -> str:
-    """One row's key in reporting shape: prefixes kept, ids masked, join codes never reproduced."""
     if pk.startswith("JOIN_CODE#"):
         pk = "JOIN_CODE/****************"
     return f"{_UUID.sub('<id>', pk)}/{_UUID.sub('<id>', sk)}"
 
 
 def residue_census(lane_ids: Sequence[str], own_ids: Sequence[str]) -> tuple[list[Row], dict[str, Any]]:
-    """Count, read-only, every row a readable swept table still answers for this card's lane ids.
-
-    Amendment C requires the retained class "enumerated with counts, key shapes and the reason no shipped
-    path removes it".  A sweep report cannot supply that count for this class: ``_lane_rule`` in
-    ``scripts/qa_fixture.py`` answers "not this sweep's business" (``None``) for a key shape it does not
-    describe, so a row outside the rule table is neither deleted, nor ``kept``, nor ``UNKNOWN`` — it is
-    simply never named, and a record that quoted only sweep lines would read as if nothing were left.
-    ``kernelworx-units-ue1-dev`` holds exactly that shape: ``createUnit`` mints its idempotency marker under
-    pk ``IDEM#<actor>#createUnit#BOOTSTRAP``, and the ``units`` rule describes only ``UNIT#<id>/METADATA``
-    and ``UNIT#<id>/GRANT#<sub>``, so a lane that had its Unit row taken back still leaves its marker behind,
-    unreported.  The application offers no mutation that deletes an idempotency marker either.
-
-    So the census is a read, and a deliberately narrow one: the same fixture identity the sweeper already
-    uses (``kernelworx-qa-ue1-dev``), ``Scan`` only, and only the three tables that identity can already
-    open — the three it cannot open stay answered by the product-read census, which is the whole point of
-    Amendment C's second part.  A row is counted when one of this card's lane ids appears in it, which is
-    attribution by construction rather than inference: those ids are this module's naming templates.
-
-    ``own_ids`` is the gate inside the census.  This run's own Unit, Unit Campaign and Scout Campaign ids
-    must come back with zero rows: a row this run wrote and no path removed is a failure, while an older
-    lane's marker is residue the record enumerates.
-    """
     tool = _fixture_tool()
     client = tool.ddb()
     wanted = [value for value in lane_ids if value]
@@ -1129,12 +814,6 @@ def residue_census(lane_ids: Sequence[str], own_ids: Sequence[str]) -> tuple[lis
 def _scan_for_ids(
     client: Any, table: str, wanted: Sequence[str], tool: Any
 ) -> tuple[dict[str, int], list[tuple[str, str]], int]:
-    """Scan one table once and bucket the rows naming any of ``wanted`` by key shape.
-
-    Each hit comes back twice: the masked key shape the record reports, and the raw key the caller matches
-    its own ids against.  The raw form never reaches the record, because a join-code partition key is a live
-    fixture code and a record read into a PR would publish it.
-    """
     shapes: dict[str, int] = {}
     hits: list[tuple[str, str]] = []
     scanned = 0
@@ -1156,13 +835,6 @@ def _scan_for_ids(
 
 
 def sweep_row(tokens: Sequence[str], census: Mapping[str, str]) -> tuple[Row, dict[str, Any]]:
-    """Run the sanctioned sweeper and turn its report into one cleanup row plus the raw detail.
-
-    A ``BLOCKED`` table is accepted residue only where the record names the product read that counted this
-    lane's rows in its place — the census taken before the teardown.  Without that answer the table is
-    ``unproven`` and the step stays non-clean, which is the difference between "we could not read it" and
-    "we proved what is in it".
-    """
     exit_code, _blocked, lines = stage2.fixture_sweep(tokens)
     classes = classify_sweep(lines)
     unproven = [line for line in classes["blocked"] if not stage3.is_census_statement(census.get(_table_of(line), ""))]
@@ -1187,26 +859,18 @@ def sweep_row(tokens: Sequence[str], census: Mapping[str, str]) -> tuple[Row, di
 
 
 def _table_of(blocked_line: str) -> str:
-    """The physical table one ``BLOCKED`` line names."""
     _word, _space, rest = blocked_line.partition(" ")
     table, _colon, _reason = rest.partition(":")
     return table.strip()
 
 
 def _shared_catalog(admin: str) -> tuple[str, list[str]]:
-    """The dev stack's shared catalog and the product ids it offers."""
     body = api.gql(admin, stage2.STAGE_TWO_SUPPORT_DOCUMENTS["managedCatalogs"], {})
     rows = [dict(row) for row in (_one(body) or [])]
     chosen = next((row for row in rows if str(row.get("catalogType")) == "ADMIN_MANAGED"), {})
     return str(chosen.get("catalogId") or ""), [str(row.get("productId")) for row in chosen.get("products") or []]
 
 
-#: The idempotency keys this lane can ever mint, as ``(operation, step)`` pairs.  A key is deterministic in
-#: the lane id (``stage3-<DATA_ID>-<op>[-step]``, see
-#: :func:`tests.e2e.utils.show_sell_stage3_support.idempotency_key_for`), so a later run can name the markers
-#: an earlier attempt of the same lane left even when that attempt wrote no record.  A token that matches no
-#: row deletes nothing, and the sweeper still deletes a marker only when a fixture identity authored it, so
-#: naming the full set is safe where guessing at one id would not be.
 LANE_MARKER_KEYS: tuple[tuple[str, str], ...] = (
     ("createUnit", "unit"),
     ("createUnitCampaign", "campaign"),
@@ -1227,12 +891,6 @@ LANE_MARKER_KEYS: tuple[tuple[str, str], ...] = (
 
 
 def _lane_units(admin: str) -> list[dict[str, Any]]:
-    """Every Unit this identity can see, paging the connection to its end.
-
-    ``show_sell_graphql.my_units`` asks for one page of 50, which is enough for a fresh tenant and not enough
-    for the shared fixture admin after a dozen lanes.  A prior lane whose Unit is never read would be reported
-    as gone, so the page has to be walked.
-    """
     units: list[dict[str, Any]] = []
     cursor: str | None = None
     while True:
@@ -1258,20 +916,6 @@ query Stage3LaneUnits($limit: Int, $cursor: String) {
 
 
 def prior_lane(admin: str, scout: str, data_id: str) -> dict[str, Any]:
-    """One earlier lane's ids, read back through the product from its ``DATA_ID`` alone.
-
-    A lane that died halfway leaves its Unit, Unit Campaign, roster join and Scout Campaign behind, and its
-    own record may never have been written — the only thing that survives is the ``DATA_ID`` its rows are
-    named with.  This recovers the ids by the names :func:`lane_names` mints, so a later run of this lane
-    can hand the sweeper the exact tokens for rows it did not write in this process.  Nothing here guesses
-    at an id: a name that answers nothing is reported as gone.
-
-    The roster read supplies the Scout Campaign ids while a join still stands, and those are what the
-    active-join guard rule needs named exactly — a guard is deleted only with its own Campaign id, never by
-    profile.  A lane whose Unit row is already gone has no roster read left, so the Scout's own
-    ``listCampaignsByProfile`` is the read that recovers its Campaign: the naming template is this lane's, so
-    a match is attribution, not a guess.
-    """
     scout_campaigns = _lane_scout_campaigns(scout, data_id)
     unit = next(
         (row for row in _lane_units(admin) if str(row.get("displayName") or "") == f"Stage 3 Lane {data_id}"),
@@ -1305,7 +949,6 @@ def prior_lane(admin: str, scout: str, data_id: str) -> dict[str, Any]:
 
 
 def _lane_scout_campaigns(scout: str, data_id: str) -> list[str]:
-    """The Scout Campaign ids one lane id names, read from the Scout's own campaign list."""
     return [
         _bare(row.get("campaignId"))
         for profile in api.my_profiles(scout)
@@ -1329,22 +972,6 @@ def _lane_scout_campaigns(scout: str, data_id: str) -> list[str]:
 def _recover_standing_events(
     admin: str, scout: str, data_id: str, unit_campaign_ids: Sequence[str]
 ) -> tuple[list[Row], list[str]]:
-    """Take back the Show & Sell rows one named earlier attempt left, through the shipped mutations.
-
-    The sweeper never opens the Show & Sell table, so an event an earlier attempt wrote would survive every
-    lane token — and while its signup row stays ``ACTIVE``, its ``ScoutCommitment`` projection stays ACTIVE
-    too, which is what refuses the next lane's signup with "This Scout is already committed to another Show &
-    Sell at these hours".  So a prior lane is torn down through the product first: signup, then slots, then
-    the event, in the order the server's own guards require.
-
-    The scope is exact on purpose.  ``data_id`` is a lane the operator named on the command line, and the only
-    events this writes against are the ones whose ``locationName`` answers :func:`event_location` of that id —
-    every id in the write set comes from that read, so an event merely sharing a Unit Campaign with a prior
-    lane, or an event of another card, is enumerated and left rather than cancelled: a cancelled signup cannot
-    be re-created in its slot.  Cancellation is legal only before ``startAt``, so an event that is already past
-    that line is enumerated as retained rather than forced through a path the product refuses.  A signup whose
-    row names a profile outside the fixture pool is left alone: it is not this lane's to cancel.
-    """
     rows: list[Row] = []
     steps: list[str] = []
     fixture = {_bare(profile["profileId"]) for profile in api.my_profiles(scout)}
@@ -1434,31 +1061,6 @@ def recover_standing_commitments(
     prior: Sequence[str] = (),
     protected: Sequence[str] = (),
 ) -> tuple[list[Row], list[str], list[dict[str, Any]]]:
-    """Give back the ACTIVE ``ScoutCommitment`` rows this run is authorized to clear, before it signs up.
-
-    The order is not a preference, it is the product's guard: while a signup row is ``ACTIVE`` its
-    ``ScoutCommitment`` projection is ACTIVE too, and ``signupScoutForShowAndSellSlot`` refuses the next lane
-    with "This Scout is already committed to another Show & Sell at these hours".  A lane whose Unit row the
-    sweeper already took cannot be reached through its Unit Campaign — ``showAndSells`` and
-    ``showAndSellSignups`` are keyed on rows that no longer exist — so the read that finds the orphan is the
-    Scout's own ``myScoutCommitments``, and the write that clears it is ``cancelShowAndSellSignup``, which
-    authorizes a non-Kernel caller by profile access alone and asks nothing about the Unit or the roster.
-    Both are shipped paths: nothing here reaches for the table.
-
-    The gate is authorization, and it is exact.  Every lane on this stack signs in as the same four fixture
-    identities, and two lanes of this card can be in flight at once on different checkouts, so an ACTIVE
-    commitment is never automatically this run's to cancel and neither is one whose event merely starts with
-    this card's prefix.  Each commitment is read through ``showAndSell`` and cancelled only when its
-    ``locationName`` is exactly :func:`event_location` of this lane's id or of an id named with
-    ``--sweep-prior``; :func:`cancellable_locations` also drops the ``protected`` ids — the canary — so the
-    lane this record exists to protect cannot be written against either.  Anything else is enumerated and
-    left: a cancelled signup can never be created again in the same slot
-    (``src/handlers/unit_operations.py``: "a cancelled signup stays history. Choose another slot."), so
-    cancelling another run's place is not a cleanup, it is a row nobody can put back.
-
-    Cancellation markers this pass mints carry *this* lane's id, so they go back to the sweeper as this
-    lane's own tokens.
-    """
     rows: list[Row] = []
     steps: list[str] = []
     locations = cancellable_locations(data_id, prior, protected)
@@ -1551,12 +1153,6 @@ def recover_standing_commitments(
 
 
 def _lane_profile(scout: str, busy: Sequence[Mapping[str, Any]]) -> Mapping[str, Any]:
-    """The profile this lane signs its Scout up on: the first one holding no ACTIVE commitment.
-
-    The overlap guard is per profile, and other cards' lanes run against the same fixture identity on other
-    profiles of that identity.  Moving this lane to a free profile is the whole answer to that collision: the
-    other run's place is not this lane's to cancel, and a cancelled signup cannot be re-created in its slot.
-    """
     taken = {str(row.get("profileId")) for row in busy}
     profiles = api.my_profiles(scout)
     return next((row for row in profiles if str(row["profileId"]) not in taken), profiles[0])
@@ -1568,13 +1164,6 @@ def sweep_prior(
     data_ids: Sequence[str],
     transport: Callable[[str, Mapping[str, Any]], Mapping[str, Any]],
 ) -> list[Row]:
-    """Take back what an earlier attempt of this lane left, through the same sanctioned sweeper.
-
-    Each prior lane is censused before it is swept, for the same reason the lane under test is: after the
-    sweeper deletes the Unit and Unit Campaign rows, the product reads that stand in for the three unreadable
-    tables answer ``NOT_FOUND`` and count nothing.  Its Show & Sell rows go through the product first, because
-    no sweeper rule reaches the Show & Sell table at all.
-    """
     rows: list[Row] = []
     for data_id in data_ids:
         found = prior_lane(admin, scout, data_id)
@@ -1589,10 +1178,6 @@ def sweep_prior(
             continue
         recovery, steps = _recover_standing_events(admin, scout, data_id, found.get("unitCampaignIds") or [])
         rows += recovery
-        # A Scout Campaign row lives in the ``campaigns`` table, which the sweeper never opens, so the
-        # shipped mutation is the only supported path for it.  Taking it through the product also means the
-        # sweep's ``campaign`` token names a Campaign whose guard row is the last thing of this lane's still
-        # standing, which is the case the guard rule was written for.
         removed = [
             campaign for campaign in found.get("scoutCampaignIds") or [] if _delete_scout_campaign(scout, campaign)
         ]
@@ -1616,21 +1201,6 @@ def sweep_prior(
 
 
 def show_and_sell_residue(admin: str, lane: Mapping[str, Any], written: Mapping[str, Any]) -> dict[str, Any]:
-    """What this lane leaves on the Show & Sell table, read in the window where that read still answers.
-
-    Amendment C requires the retained class enumerated with counts and key shapes, and this is the one table
-    the residue census cannot answer: ``scripts/qa_fixture.py`` never opens ``show_and_sells`` (its
-    ``SWEEP_TABLES`` map stops at the six lane tables), so no sweep line will ever name a row here.  The read
-    has to run before the sweep the same way the three blocked tables' census does, because the sweep deletes
-    the Unit and the Unit Admin's grant, and a Kernel-scoped read of an event whose Unit is gone answers
-    nothing at all.
-
-    The key shapes are the model's own (``src/utils/show_and_sell_models.py``): the event aggregate at
-    ``SHOW_AND_SELL#<showAndSellId>/METADATA``, a signup at ``SHOW_AND_SELL#<showAndSellId>/SIGNUP#<slotId>#<profileId>``
-    and a slot at ``SHOW_AND_SELL#<showAndSellId>/SLOT#<slotId>``.  Slots are reported as the teardown
-    removed them, so the residue is the event row and the signup row, and this function counts them rather
-    than asserting them.
-    """
     table = stage3.show_and_sells_table()
     event_id = str(written.get("showAndSellId") or "")
     if not event_id:
@@ -1667,13 +1237,6 @@ def show_and_sell_residue(admin: str, lane: Mapping[str, Any], written: Mapping[
 
 
 def retained_commitment_rows(scout: str, event_ids: Sequence[str]) -> tuple[list[Row], int]:
-    """The signup projections of this lane's events that still answer once every sweep has run.
-
-    This is the post-teardown half of the same count.  ``myScoutCommitments`` is keyed on the Scout's own
-    profile, so it answers after the sweeper took the Unit and Unit Campaign rows every Kernel-side read
-    needs — which is what makes it the read that proves the signup row is still standing instead of merely
-    assumed to be.
-    """
     named = {str(value) for value in event_ids if value}
     rows: list[Row] = []
     if not named:
@@ -1695,9 +1258,6 @@ def retained_commitment_rows(scout: str, event_ids: Sequence[str]) -> tuple[list
 GUARD_SORT_KEY = "MEMBERSHIP_GUARD"
 METADATA_SORT_KEY = "METADATA"
 
-#: The one disposition a guard key can end with, and every one of them is a read rather than a guess.  This
-#: pass removes nothing, so the only thing it can decide is what the table answers for that key and whose row
-#: it is when a row is there.
 GUARD_ABSENT = "verified-absent"
 GUARD_LIVE_JOIN = "live-join"
 GUARD_LIVE_SCOUT_CAMPAIGN = "live-scout-campaign"
@@ -1708,30 +1268,12 @@ GUARD_UNPROVEN = "unproven-dead"
 GUARD_OWNER_UNPROVEN = "unproven-owner"
 GUARD_UNREADABLE = "unreadable"
 
-#: A key this card's run named cannot pass on these four answers: residue this card owns that still stands, a
-#: row nobody can prove dead, a standing row whose owner nobody can confirm, and a read that was refused
-#: outright.  ``other-tenant`` is not on this list because it is now a proven answer: the base-table read that
-#: names the owner succeeded and that owner is not fixture data, which disposes of the key independently of
-#: anything this card did.
 GUARD_NAMED_FAILURES = (GUARD_CARD_RESIDUE, GUARD_UNPROVEN, GUARD_OWNER_UNPROVEN, GUARD_UNREADABLE)
 
-#: The name templates this card's own runs write into the records they create.  A membership-guard row
-#: carries no lane id, so an already-orphaned guard is attributed through the product's own Profile row for
-#: the guarded Scout: that row's ``sellerName`` names the run that made it ("Avery w168qa"), and these are
-#: the labels this card's runners mint.  ``--claim-label`` extends the set for a run whose template is not
-#: listed here, and the label that matched is recorded with every key the pass names.  A label is never
-#: sufficient on its own: :func:`guard_disposition` asks who owns the Profile first.
 CARD_CLAIM_LABELS: tuple[str, ...] = ("w168qa", "w168qb", "w168lane", "w168can", "w168probe")
 
 
 def _table_named(tool: Any, label: str) -> str:
-    """The dev physical name of one of this stack's tables, derived from the sweeper's own map.
-
-    ``scripts/qa_fixture.py`` is the only place the lane reads physical names from, and
-    ``tofu/application/modules/dynamodb/main.tf`` builds every one of them the same way
-    (``${var.name_prefix}-<table>${local.table_suffix}``); re-declaring a name here is how a read drifts onto
-    a table that does not exist, so the suffix comes off a name the sweeper already publishes.
-    """
     unit_table = tool.SWEEP_TABLES["units"][0]
     name = unit_table.replace("-units-", f"-{label}-")
     if name == unit_table:
@@ -1740,12 +1282,6 @@ def _table_named(tool: Any, label: str) -> str:
 
 
 def _refusal(table: str, exc: BaseException) -> str:
-    """A read this identity was not allowed to make, in the shape a record and a reviewer can both use.
-
-    A raw botocore message is two sentences of ARN; what the record has to carry is the table, the action and
-    the fact that it is an authorization answer rather than an empty result.  "No rows" and "no permission"
-    are different findings, and collapsing them is how a blocked table comes to look clean.
-    """
     text = " ".join(str(exc).split())
     called = re.search(r"when calling the (\w+) operation", text)
     perform = re.search(r"not authorized to perform: ([\w:]+)", text)
@@ -1755,14 +1291,6 @@ def _refusal(table: str, exc: BaseException) -> str:
 
 
 def _read_item(client: Any, tool: Any, table: str, key: Mapping[str, str]) -> tuple[dict[str, str], str]:
-    """One item by its exact key, strongly consistent: the whole of what this pass asks of DynamoDB.
-
-    ``GetItem`` with ``ConsistentRead`` is the only write-adjacent shape that cannot reach a row the caller
-    did not name — a ``Query`` or ``Scan`` on a prefix, or the sweeper's token-matched delete, can.  The pair
-    ``(item, error)`` keeps the two answers that look identical apart: an empty item with no error means the
-    table says that key is not answered, and an empty item with an error means this identity was not allowed
-    to know.  Every guard read in this module goes through here.
-    """
     try:
         page = client.get_item(
             TableName=table,
@@ -1776,16 +1304,6 @@ def _read_item(client: Any, tool: Any, table: str, key: Mapping[str, str]) -> tu
 
 
 def _guard_population(client: Any, tool: Any, table: str) -> list[str]:
-    """Every membership-guard row on the Unit Campaign table, as the bare Scout Campaign id it guards.
-
-    The population, not a hand-written list: the three guards this card's first cleanup report left
-    ``UNKNOWN`` were found because a ``profile=`` token happened to reach them, and the same profile token
-    cannot say which Scout Campaign is joined (``scripts/qa_fixture.py``: "one profile holds a guard per
-    Campaign").  Reading the shape out of the table is what makes the disposition complete — and it finds the
-    guards no report ever named.  This is a read of a table ``kernelworx-qa-ue1-dev`` is granted
-    ``dynamodb:Scan`` on; the five keys the card has to answer for are still verified one at a time by
-    :func:`_read_item`, and this scan only enumerates what is left standing around them.
-    """
     found: list[str] = []
     scan_kw: dict[str, Any] = {
         "TableName": table,
@@ -1805,7 +1323,6 @@ def _guard_population(client: Any, tool: Any, table: str) -> list[str]:
 
 
 def _unproven_profile(why: str) -> dict[str, Any]:
-    """The Profile lookup's answer when nothing on it can name an owner."""
     return {
         "profileRow": {},
         "profileLocated": 0,
@@ -1816,23 +1333,6 @@ def _unproven_profile(why: str) -> dict[str, Any]:
 
 
 def _profile_row(client: Any, tool: Any, table: str, profile_key: str) -> dict[str, Any]:
-    """The Profile row one exact ``profileId`` belongs to, located the way the product locates it.
-
-    ``profiles`` is keyed ``ownerAccountId``/``profileId``, so a profile id on its own is only reachable
-    through ``profileId-index`` — the same index ``unit_campaign_models.seller_display_name`` uses to answer
-    this one question — and an index is eventually consistent, so the row is read again from the base table by
-    the pair the index names.  Both reads are keyed by the id the guard itself carries: this never enumerates
-    the table.
-
-    What comes back is the lookup's evidence, not just a row, because the projection alone cannot answer who
-    owns a Profile: ``src/handlers/public_orders_offer.py`` returns its profile only when
-    ``_consistent_profile`` — a strongly consistent ``GetItem`` of ``{ownerAccountId, profileId}`` — answers an
-    item, and reports the offer unavailable when the index projects a row the base table no longer answers.
-    That same rule is what ``profileConfirmed`` records here: an owner counts only when the base-table read
-    confirms it, so a transferred or deleted Profile whose index entry has not caught up can never be the
-    evidence an attribution rests on.  The four ways no owner is provable are kept apart by
-    ``profileUnprovenWhy``, and a refused read is kept apart from all four by ``profileError``.
-    """
     evidence = _unproven_profile("")
     try:
         page = client.query(
@@ -1882,14 +1382,6 @@ def _profile_row(client: Any, tool: Any, table: str, profile_key: str) -> dict[s
 
 
 def _fixture_allowlist(tool: Any) -> dict[str, str]:
-    """``sub`` -> address for the identities ``scripts/qa_fixture.py`` treats as its own, and nobody else's.
-
-    This is the sweeper's own narrowing, line for line: it takes the four configured fixture addresses from
-    ``emails()`` and keeps only the ``sub`` each one has on the pool (``qa_fixture.py``, the ``sweep``
-    branch).  Reading the user pool instead would be wrong in the dangerous direction — the dev pool answers
-    26 users on this identity while the fixture allowlist names 4, so every ordinary dev account would read
-    as "fixture data" and a Profile owned by a real tenant would qualify for a lane's cleanup.
-    """
     have = tool.pool_users(tool.cip())
     identities: dict[str, str] = {}
     for address in tool.emails().values():
@@ -1910,22 +1402,6 @@ def guard_facts(
     identities: Mapping[str, str],
     labels: Sequence[str],
 ) -> dict[str, Any]:
-    """What one guard key answers right now, each read by its exact key and none of them a write.
-
-    Four aggregates decide everything that follows, and each is the product's own read:
-
-    * the guard row itself, by ``{pk, sk}`` on the Unit Campaign table, strongly consistent;
-    * the Unit Campaign the guard declares ``ACTIVE``, by its ``METADATA`` row — the same row a sale's
-      origin reads before it trusts a join;
-    * the Scout Campaign, on ``campaigns`` by ``{profileId, campaignId}``, which is the base-row key
-      ``unit_campaign_models.campaign_latest_link_action`` writes and ``roster_display`` batch-reads.  The
-      ``METADATA`` row the earlier revision of this pass looked for beside the guard is not a Scout Campaign:
-      that table holds Unit Campaign aggregates, and no Scout Campaign partition there carries one, so that
-      test was true of every guard on the table and pruned nothing;
-    * the Profile row the guard names, which is the only thing on the row that says who made it — and only when
-      the strongly consistent base-table read confirms it, because an ``profileId-index`` projection can keep
-      naming an owner a transfer or a delete has already taken away.
-    """
     key = {"pk": f"SCOUT_CAMPAIGN#CAMPAIGN#{campaign_id}", "sk": GUARD_SORT_KEY}
     guard, guard_error = _read_item(client, tool, table, key)
     profile_key = guard.get("profileId", "")
@@ -1978,39 +1454,6 @@ def guard_facts(
 
 
 def guard_disposition(fact: Mapping[str, Any]) -> tuple[str, str]:
-    """What this card may say about one guard key, and in which order the facts have to be asked.
-
-    Ownership is settled before anything is attributed to this card, and the fixture allowlist is what
-    settles it: a Scout whose Profile belongs to an account the sanctioned sweeper does not recognize is a
-    real tenant's row whatever its ``sellerName`` happens to contain, so the label test runs *after* it and
-    can never be the only reason a row is called this card's.  Nothing here decides a delete, so a state that
-    cannot be proved is reported as unproven instead of being taken on the strength of a substring.  Ownership
-    counts only when the base-table read confirms it, for the reason the product gives at
-    ``src/handlers/public_orders_offer.py:_consistent_profile`` — an eventually consistent index projection
-    cannot show who owns a Profile right now — so "not this card's" is never inferred from an owner nobody can
-    name.
-
-    * :data:`GUARD_UNREADABLE` — the read of the key itself was refused, so the key has no answer.
-    * :data:`GUARD_ABSENT` — a strongly consistent ``GetItem`` of the exact key answers no item, which is the
-      read-back the disposition asks for.
-    * :data:`GUARD_OWNER_UNPROVEN` — no confirmed owner for the Profile this guard names: the Profile read was
-      refused, the index answers no row, the row the index names no longer answers the base table, several base
-      rows answer one ``profileId``, or the guard carries no ``profileId`` at all.  Nothing may be attributed to
-      such a row in either direction.
-    * :data:`GUARD_OTHER_TENANT` — a Profile the base table confirms, owned by an account that is not a fixture
-      identity.
-    * :data:`GUARD_LIVE_JOIN` — the guard declares an ACTIVE join whose Unit Campaign still answers its
-      metadata row: a live membership, and deleting the row behind it would leave an ``ACTIVE`` roster row
-      with nothing enforcing it.
-    * :data:`GUARD_NOT_THIS_CARD` — a fixture Scout's row whose confirmed Profile names another run's label, or
-      no label at all.
-    * :data:`GUARD_LIVE_SCOUT_CAMPAIGN` — the Scout Campaign stands on the product's own base-row read, so the
-      guard is the lock of a live Campaign, not residue.
-    * :data:`GUARD_UNPROVEN` — every other read says dead, and the one read that would prove it is denied to
-      this identity, so the row cannot be certified dead by anyone holding these credentials.
-    * :data:`GUARD_CARD_RESIDUE` — fixture-owned, this card's label, no live join and no Scout Campaign:
-      this card's own residue, which it must dispose of through the sanctioned sweeper rather than here.
-    """
     if fact["guardError"]:
         return GUARD_UNREADABLE, f"the read of {fact['guardKey']} was refused — {fact['guardError']}"
     if not fact["guardPresent"]:
@@ -2068,26 +1511,6 @@ def guard_disposition(fact: Mapping[str, Any]) -> tuple[str, str]:
 def verify_guard_residue(
     campaign_ids: Sequence[str] = (), labels: Sequence[str] = CARD_CLAIM_LABELS
 ) -> tuple[list[Row], dict[str, Any]]:
-    """Say, key by key, what every membership-guard row on the table is — and remove none of them.
-
-    The card's first cleanup report left three guard rows ``UNKNOWN``: the sweep reached them with a
-    ``profile=`` token, and a profile token cannot say which of a Scout's Scout Campaigns is joined, so the
-    sweeper refused to attribute them and failed closed.  This pass is the keyed answer to that, and it is
-    read-only on purpose.  Pointing the sweeper at a ``campaign=`` id deletes scoped rows on three tables and
-    the guard on a fourth, on the strength of the id alone, and a guard row carries no lane id — so a pass
-    that mutated could take another lane's live join on a name match, and nothing it deleted would come back.
-    What it does instead:
-
-    * reads the guard population, so the residue is enumerated rather than recalled from a report;
-    * for every key, and for each id named on the command line, does a strongly consistent ``GetItem`` of
-      that exact key — the five ids this card owes are proven absent by a read, not by a sweep line;
-    * for a key that is answered, decides ownership from the fixture allowlist before any label match, and only
-      off a Profile row the base table confirms — a refused Profile read, a missing Profile, or an index
-      projection whose base row is gone settles nothing and is reported as unproven;
-    * reports every key's state with the reason, and fails a named key that is still this card's residue, whose
-      owner cannot be confirmed, whose deadness cannot be proved, or whose read was refused, rather than passing
-      it on the strength of an owner nobody can name.
-    """
     tool = _fixture_tool()
     client = tool.ddb()
     table = _table_named(tool, "unit-campaigns")
@@ -2199,14 +1622,6 @@ def verify_guard_residue(
 def verify_guards(
     out_dir: Path, campaign_ids: Sequence[str] = (), labels: Sequence[str] = CARD_CLAIM_LABELS
 ) -> dict[str, Any]:
-    """Run the read-only guard verification on its own, and write a record that carries it.
-
-    A separate mode rather than a step of the lane, because this pass creates nothing and tears nothing down:
-    it answers a question about rows earlier attempts of this card left behind, and re-running the whole lane
-    to answer it would write more residue.  The record is written from a ``finally`` for the same reason the
-    lane writes its own: a pass that was refused partway still has to say which keys it touched and which
-    reads it was not allowed to make.
-    """
     lane_id = new_data_id("w168guards")
     record: dict[str, Any] = {
         "dataId": lane_id,
@@ -2233,12 +1648,6 @@ def verify_guards(
 
 
 def write_record(out_dir: Path, lane_id: str, record: dict[str, Any], cleanup: list[Row]) -> Path:
-    """Put the lane record on disk exactly as far as the run got.
-
-    The record is the deliverable, so it is written from a ``finally`` rather than only on the success path:
-    a run that was interrupted, refused at setup, or lost its sweep still leaves the census, the cleanup rows
-    and the ids it captured, which is what the next run of this lane needs to name those rows to the sweeper.
-    """
     record["cleanup"] = cleanup
     record["finishedAt"] = dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds")
     out_dir.mkdir(parents=True, exist_ok=True)
@@ -2248,7 +1657,6 @@ def write_record(out_dir: Path, lane_id: str, record: dict[str, Any], cleanup: l
 
 
 def run(out_dir: Path, data_id: str = "", prior: Sequence[str] = ()) -> dict[str, Any]:
-    """Run the lane, write the record where asked, and return it."""
     api.publish_base_url()
     admin, scout = sign_in("admin"), sign_in("scout")
     schema = api.gql(
@@ -2291,24 +1699,14 @@ def run(out_dir: Path, data_id: str = "", prior: Sequence[str] = ()) -> dict[str
 
     transport = census_transport(admin)
 
-    # The canary is built and snapshotted before anything is given back, so the recovery pass below sits
-    # inside the window the canary exists to watch: a cancellation that reached a row it should not have
-    # reaches the canary's own before/after compare instead of being filed as a cleanup.  Its profile is
-    # picked from the commitments that are already ACTIVE, so the canary does not land on a busy profile
-    # either.
     try:
         profile = _lane_profile(scout, _active_commitments(scout))
         if prior:
-            # An earlier attempt of a named lane goes first: its rows are the residue this card owns, and its
-            # Show & Sell rows can only be taken through the product while its Unit Campaign still answers.
             record["priorSweep"] = sweep_prior(admin, scout, prior, transport)
             cleanup += record["priorSweep"]
         try:
             build_lane(admin, scout, lane_names(canary_id, unit_number=digits + 1), catalog_id, canary, profile)
             canary_before = canary_snapshot(admin, canary)
-            # A commitment an earlier attempt of an authorized lane left ACTIVE refuses this lane's signup before
-            # the lane writes anything, so it is given back now, through the Scout's own projection rather than any
-            # table read, and only for the lane ids this run was told about.
             recovery, recovery_steps, busy_commitments = recover_standing_commitments(
                 admin, scout, lane_id, prior, [canary_id]
             )
@@ -2319,15 +1717,10 @@ def run(out_dir: Path, data_id: str = "", prior: Sequence[str] = ()) -> dict[str
             build_lane(admin, scout, lane_names(lane_id, unit_number=digits), catalog_id, lane, profile)
             write_stage_three_rows(admin, scout, lane, chosen[:2], written)
             record["readWithLaneStanding"] = lane_reads(admin, lane["unitCampaignId"])
-            # Counted in the same pre-teardown window as the blocked-table census: once the sweep takes the
-            # Unit and the Kernel's grant, no Kernel-side read of this lane's event answers anything at all.
             record["showAndSellResidue"] = show_and_sell_residue(admin, lane, written)
             record["residueCensus"] = stage3.stage_three_residue_census(
                 transport, [lane["unitCampaignId"]], [lane["scoutCampaignId"]]
             )
-            # The canary is swept too, and a blocked table is only accepted where a read stands in for the
-            # scan: the lane's census says nothing about the canary's Unit Campaign, so the canary takes its
-            # own.  It wrote no Stage 3 row, and a census that answers zero rows is still an answer.
             record["canaryResidueCensus"] = stage3.stage_three_residue_census(
                 transport, [canary["unitCampaignId"]], [canary["scoutCampaignId"]]
             )
@@ -2335,27 +1728,17 @@ def run(out_dir: Path, data_id: str = "", prior: Sequence[str] = ()) -> dict[str
             record["error"] = f"{type(exc).__name__}: {exc}"
             record["errorTrace"] = traceback.format_exc().splitlines()[-8:]
         except BaseException as exc:  # noqa: BLE001 - an interrupted run still owes its record what it knew
-            # Re-raised, because this is the one exception the lane must not swallow.  Recorded, because the
-            # teardown and sweep that follow it produce a record that otherwise reads like a finished run.
             record["error"] = (
                 f"{type(exc).__name__}: {exc} — this run was interrupted; its teardown, sweeps and record still ran"
             )
             record["errorTrace"] = traceback.format_exc().splitlines()[-8:]
             raise
         finally:
-            # ``finally``, not a follow-on statement: the run that is interrupted or refused halfway still owes
-            # every row it captured to a teardown and a sweep, and what it captured is decided by the ids it
-            # recorded, not by whether it reached its Stage 3 writes.
             record["canary"]["lane"] = canary
             record["lane"] = lane
             record["writes"] = written
             run_cleanup_steps(admin, scout, lane, written, canary, canary_before, recovery_steps, record, cleanup)
     finally:
-        # The retained class is counted last, after every teardown and sweep this run can run, and it is
-        # counted by read: what is left is enumerated with its counts and key shapes instead of being reported
-        # as cleaned.  And the record is written in a ``finally``: the run that was interrupted or refused
-        # halfway still owes the evidence of what it left, so a record only ever missing its tail is a record
-        # a reader can still act on.
         try:
             retained_rows, record["retainedResidue"] = residue_census(
                 [lane_id, canary_id, *prior],
@@ -2376,16 +1759,6 @@ def run(out_dir: Path, data_id: str = "", prior: Sequence[str] = ()) -> dict[str
 
 
 def _canary_compare(admin: str, canary: Mapping[str, Any]) -> tuple[dict[str, Any], str]:
-    """One side of the canary compare, returned with the reason it could not be read rather than raised.
-
-    A partial canary is refused rather than read.  ``canary_snapshot`` needs the Unit, the Unit Campaign and
-    the roster row of a *whole* lane, so a canary whose setup stopped at ``createUnit`` would answer a
-    ``KeyError`` where a reason belongs, and a compare against half a lane would prove something that never
-    happened.  ``GraphQLError`` is a ``RuntimeError``, and a shared stack throttles and refuses as a matter of
-    course, so both it and the assertion that refuses a vacuous snapshot are collected here: an evidence read
-    that cannot run is a fact the record reports, and it is never a reason to skip the teardown and the sweep
-    that are the whole point of the step.
-    """
     parts = {name: bool(canary.get(name)) for name in ("unitId", "unitCampaignId", "scoutCampaignId")}
     if not all(parts.values()):
         return {}, (
@@ -2400,13 +1773,6 @@ def _canary_compare(admin: str, canary: Mapping[str, Any]) -> tuple[dict[str, An
 
 
 def _cleanup_pass(label: str, step: Callable[[], Sequence[Row]], cleanup: list[Row]) -> bool:
-    """Run one teardown or sweep pass, and keep going when it raises.
-
-    These are the passes that give rows back, so no later pass may depend on an earlier one succeeding: a lane
-    whose product teardown is refused still owes its rows to the sweeper, and a canary whose sweep is refused
-    still owes its Unit to the read-back that would have proved it gone.  A pass that raises is recorded as a
-    ``failed`` row of its own, which is what the shared cleanup gate and the exit status both read.
-    """
     try:
         result = step()
     except Exception as exc:  # noqa: BLE001 - a refused pass is reported as one, and the rest still runs
@@ -2433,35 +1799,10 @@ def run_cleanup_steps(
     record: dict[str, Any],
     cleanup: list[Row],
 ) -> None:
-    """The teardown, both sweeps and the canary read-back, for every id this run actually captured.
-
-    Nothing here waits for the lane to have finished.  Each id was recorded the moment the product answered
-    it, so a run refused after ``createUnit`` still hands that Unit and its ``createUnit`` marker to the
-    sweep, and a run whose join was refused still takes its Scout Campaign back through ``deleteCampaign``.
-    The gate is therefore the token list: ``sweep_tokens`` builds it from the ids that exist, and a lane that
-    captured nothing produces no sweep, because a token for a row that was never written is a claim with no
-    row behind it.  ``teardown`` walks only the resources it is handed, so the same call serves a finished
-    lane and an abandoned one.
-
-    The canary's removal has to be *read* absent.  ``_gone`` reports a failed read as a failed read-back
-    rather than as absence, and its Unit-list half only counts once the same read is shown to have answered
-    that Unit before the sweep ran: a removal nobody read back, and a silence the reader never proved it
-    could hear, are not cleanups.
-
-    Every step here is isolated from every other one, because the steps do different jobs.  A census or
-    compare read that refuses, or a canary that never became a whole lane, is a failed proof and nothing more:
-    it never cancels the teardown or the sweep that follow it, which are the steps that take rows back.  A
-    lane abandoned at ``createUnit`` therefore still leaves its Unit, its marker and its canary's Unit on a
-    sweep rather than in the shared stack.
-    """
     lane_tokens = sweep_tokens(lane, written, recovery_steps) if lane.get("dataId") else []
     canary_tokens = sweep_tokens(canary, None) if canary.get("dataId") else []
     try:
         if canary.get("dataId") and not canary_before:
-            # A snapshot this run never got to take is taken here rather than skipped: the compare still
-            # brackets the canary's teardown and its own sweep, and what it no longer covers is said so in the
-            # record.  A snapshot that refuses, or that has no whole lane in front of it, is recorded and the
-            # identical check below then fails — and the sweep still runs.
             record["canary"]["snapshotTakenLate"] = True
             snapshot, refused = _canary_compare(admin, canary)
             if refused:
@@ -2500,8 +1841,6 @@ def run_cleanup_steps(
         if canary_tokens:
             snapshot_after, refused = _canary_compare(admin, canary)
             if refused:
-                # A canary this record cannot read is a failed read-back, not an untouched lane: the compare
-                # is what proves this lane's sweep left an independent lane alone, and it did not run.
                 record["canary"]["snapshotError"] = f"the after-sweep read refused: {refused}"
                 cleanup.append(
                     stage3.cleanup_row(
@@ -2510,9 +1849,6 @@ def run_cleanup_steps(
                 )
             record["canary"]["before"] = canary_before
             record["canary"]["after"] = snapshot_after
-            # ``and canary_before and snapshot_after`` is what keeps the compare from being vacuous: two
-            # snapshots that both read nothing are equal, and that equality would be reported as a canary
-            # left untouched.
             record["canary"]["identical"] = (
                 bool(canary_before)
                 and bool(snapshot_after)
@@ -2521,10 +1857,6 @@ def run_cleanup_steps(
             _cleanup_pass(
                 "§3.7.7 product teardown of the canary lane", lambda: teardown(admin, scout, canary, {}), cleanup
             )
-            # The control has to be taken while the row is still there: the sweep that works deletes the Unit,
-            # and a Unit list that never named the row cannot be evidence that it later stopped naming it.  A
-            # control read that fails is recorded as failing rather than skipped, because the read-back below
-            # has to say which kind of silence it is reporting — and the canary's sweep runs either way.
             try:
                 answered_before = _unit_answers(admin, str(canary["unitId"]))
                 control_error = ""
@@ -2559,10 +1891,6 @@ def run_cleanup_steps(
             )
         if lane.get("unitCampaignId"):
             record["readAfterTeardown"] = _safe_reads(admin, lane["unitCampaignId"])
-        # The Show & Sell rows are the one part of the retained class the sweeper can neither take nor
-        # report, so they are read back here: the counts come from the pre-teardown read, and their standing
-        # after the sweep comes from a read the sweep cannot stale out.  A projection read that fails says that
-        # the standing is unproven; it does not reach past itself into the census that follows.
         event_id = str(written.get("showAndSellId") or "")
         try:
             rows, standing = retained_commitment_rows(scout, [event_id])
@@ -2601,7 +1929,6 @@ def _shared_products(admin: str) -> list[dict[str, Any]]:
 
 
 def _safe_reads(admin: str, unit_campaign_id: str) -> dict[str, Any]:
-    """The post-teardown read, reported as the API answered it rather than raised."""
     try:
         return lane_reads(admin, unit_campaign_id)
     except api.GraphQLError as exc:
@@ -2609,12 +1936,6 @@ def _safe_reads(admin: str, unit_campaign_id: str) -> dict[str, Any]:
 
 
 def _unit_answers(admin: str, unit_id: str) -> bool:
-    """Whether this identity's own Unit list answers one Unit id — the read a sweep can stale out.
-
-    ``myUnits`` is the read that found the canary's Unit while it stood (the same read
-    :func:`prior_lane` walks for an earlier attempt), which is what makes its silence afterwards a fact about
-    the row rather than about the caller.
-    """
     return any(str(row.get("unitId")) == str(unit_id) for row in _lane_units(admin))
 
 
@@ -2625,19 +1946,6 @@ def _gone(
     answered_before: bool = False,
     control_error: str = "",
 ) -> dict[str, Any]:
-    """Whether the canary's rows are gone, and the reads that say so.
-
-    Two reads, because neither one settles it alone.  A sweep that works deletes the Unit row, and afterwards
-    ``unitCampaigns`` answers ``Unit not found`` — a refusal, not an empty list — while a Unit that is still
-    there can also answer no Campaigns.  So the Campaign read decides only when it answers rows; otherwise
-    the Unit list decides, and it decides only against its own earlier answer: a list that never named this
-    Unit proves nothing when it goes on not naming it.  Reporting absence on a single error, or on a read that
-    could not have seen the row, would let the record claim the one thing it exists to prove — a lane swept
-    clean while an independent lane stood untouched — on the strength of not having looked.
-
-    ``control_error`` names the case where the control read itself was refused rather than never taken, which
-    is the difference between a silence that proves nothing and a proof this run was not allowed to make.
-    """
     reads: dict[str, str] = {}
     campaign_error = ""
     try:
@@ -2682,14 +1990,6 @@ def _gone(
 
 
 def lane_failures(record: Mapping[str, Any]) -> list[str]:
-    """Every reason this record does not pass its own gate, as data the exit status and the tests read.
-
-    This is the lane's whole verdict in one place: the shared cleanup gate decides the cleanup rows, so
-    ``SS_STRICT_CLEANUP=1`` turns an environment-blocked step into a failure the same way it does in the
-    Stage 2 lane — the one-step reversal Amendment C promises, wired to the exit status and not only to the
-    printed summary.  A canary that changed, or whose removal was never affirmatively read back, costs the
-    run the same way: a removal nobody read back is not a cleanup.
-    """
     failures: list[str] = []
     try:
         stage3.assert_stage_three_cleanup_clean(list(record.get("cleanup") or []))
@@ -2703,7 +2003,6 @@ def lane_failures(record: Mapping[str, Any]) -> list[str]:
                 + (f": {canary['snapshotError']}" if canary.get("snapshotError") else "")
             )
         elif not canary.get("after"):
-            # The compare needs both sides, and a missing right-hand side is not a canary that stayed put.
             failures.append(
                 "the canary was never re-read after this lane's sweep, so the compare that proves the sweep "
                 "left it alone never ran" + (f": {canary['snapshotError']}" if canary.get("snapshotError") else "")
@@ -2739,7 +2038,6 @@ def lane_failures(record: Mapping[str, Any]) -> list[str]:
 
 
 def main(argv: Sequence[str] | None = None) -> int:
-    """Run the lane and print its verdict."""
     parser = argparse.ArgumentParser(
         prog="tests.e2e.show_sell_stage3_lane", description="Run one Stage 3 lane and write its cleanup record."
     )
@@ -2826,15 +2124,6 @@ def main(argv: Sequence[str] | None = None) -> int:
 
 
 def cli(argv: Sequence[str] | None = None) -> int:
-    """The module's exit status, including for a run that was cut short.
-
-    ``run`` re-raises a ``KeyboardInterrupt`` on purpose, because the alternative is a record that reads like
-    a finished run.  Suppressing it here instead used to make that honest re-raise leave through the back
-    door: the interrupt skipped ``main``'s call to :func:`lane_failures`, and the command fell off the end
-    with exit status 0.  The one outcome this runner must never produce is a green exit for a run it did not
-    finish.  By the time an interrupt reaches this frame the teardown, both sweeps and the record have run;
-    what is missing is the verdict, so the exit status is what says so.
-    """
     try:
         return main(argv)
     except KeyboardInterrupt:

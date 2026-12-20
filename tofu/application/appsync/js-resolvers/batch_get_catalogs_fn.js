@@ -1,39 +1,15 @@
 import { util, runtime } from '@aws-appsync/utils';
 import { extractUniqueCatalogIds, attachCatalogs } from './lib/batch_catalogs.js';
 
-// Loaded via Terraform templatefile() (functions_catalogs.tf): a dollar-brace
-// sequence here is Terraform-interpolated, not JS. In a template/string literal
-// that aborts every plan/apply with "Invalid expression"; ordinary comments are
-// stripped by the esbuild bundle, but are banned too as defense-in-depth.
-// Enforced by tests/unit/check_templatefile_escaping.test.ts (#570).
 const tableName = '${table_name}';
 
-// DynamoDB caps BatchGetItem at 100 keys per request.
 const BATCH_GET_LIMIT = 100;
 
-/**
- * Batch-fetch every catalog referenced by a page of campaigns in a single
- * BatchGetItem, then attach each campaign's `catalog` from the batch result.
- *
- * Replaces the per-campaign Campaign.catalog GetItem field resolver (N+1
- * reads in list queries — see #332). Runs as the last step of the
- * listCampaignsByProfile pipeline, after #362's cursor pagination: the
- * previous function returns a CampaignConnection ({ campaigns, nextToken }),
- * so this function batches one page at a time and preserves nextToken.
- * Deleted-catalog contract matches the removed campaign_catalog_response.vtl
- * field resolver: the raw item is returned, soft-deleted catalogs included.
- * (The SharedCampaign variant — which mapped soft-deleted catalogs to null —
- * is batch_get_shared_campaign_catalogs_fn.js; those queries return plain
- * arrays.)
- */
 export function request(ctx) {
-    // #362: prev.result is a CampaignConnection, not a bare array.
     const connection = ctx.prev.result || null;
     const campaigns = connection && Array.isArray(connection.campaigns) ? connection.campaigns : [];
     const catalogIds = extractUniqueCatalogIds(campaigns);
 
-    // No catalogs to fetch: skip the DynamoDB call entirely. The pipeline
-    // resolver response passes the connection through unchanged.
     if (catalogIds.length === 0) {
         return runtime.earlyReturn(connection);
     }

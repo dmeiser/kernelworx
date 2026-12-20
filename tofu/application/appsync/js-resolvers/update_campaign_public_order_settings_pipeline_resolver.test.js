@@ -2,10 +2,6 @@ import { describe, it } from 'node:test';
 import assert from 'node:assert';
 import { request, response } from './update_campaign_public_order_settings_pipeline_resolver.js';
 
-// KW-PUBLIC-ORDERS-CAMPAIGN-CORE-1: the settings mutation root. It composes the
-// saved settings off the item the write step just returned, so the settings view
-// repaints (including a minted or rotated token) without a GSI round trip.
-
 describe('update_campaign_public_order_settings_pipeline_resolver', () => {
     it('composes the saved settings off the written campaign item', () => {
         const ctx = {

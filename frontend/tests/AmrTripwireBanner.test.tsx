@@ -1,12 +1,3 @@
-/**
- * AmrTripwireBanner component tests
- *
- * Tests the admin-only AMR tripwire banner behavior:
- * - admin + amr present -> banner renders
- * - admin without amr -> no banner
- * - non-admin with amr -> no banner
- * - dismissal per-session & reappearance on next sign-in
- */
 
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { render, screen, waitFor } from '@testing-library/react';
@@ -78,7 +69,6 @@ describe('AmrTripwireBanner', () => {
 
       render(<AmrTripwireBanner />);
 
-      // Wait for session check to complete
       await waitFor(() => {
         expect(amplifyAuth.fetchAuthSession).toHaveBeenCalled();
       });
@@ -160,7 +150,6 @@ describe('AmrTripwireBanner', () => {
     it('can be dismissed for current session and reappears on next sign-in', async () => {
       const user = userEvent.setup();
 
-      // Session 1: initial sign-in
       mockSession({
         'cognito:groups': ['ADMIN'],
         amr: ['mfa'],
@@ -173,7 +162,6 @@ describe('AmrTripwireBanner', () => {
         expect(screen.getByTestId('amr-tripwire-banner')).toBeInTheDocument();
       });
 
-      // Dismiss banner by clicking the close button
       const closeButton = screen.getByRole('button', { name: /close/i });
       await user.click(closeButton);
 
@@ -181,7 +169,6 @@ describe('AmrTripwireBanner', () => {
 
       unmount();
 
-      // Same session re-render: banner stays dismissed
       const { unmount: unmount2 } = render(<AmrTripwireBanner />);
 
       await waitFor(() => {
@@ -192,7 +179,6 @@ describe('AmrTripwireBanner', () => {
 
       unmount2();
 
-      // Session 2: next sign-in (different auth_time)
       mockSession({
         'cognito:groups': ['ADMIN'],
         amr: ['mfa'],

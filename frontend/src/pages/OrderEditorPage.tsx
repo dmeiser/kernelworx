@@ -1,7 +1,3 @@
-/**
- * OrderEditorPage - Page for creating or editing an order
- */
-
 import React, { useEffect, useRef, useState } from 'react';
 import { useParams, useNavigate } from 'react-router-dom';
 import { useQuery, useMutation } from '@apollo/client/react';
@@ -52,15 +48,10 @@ import { formatCurrency, formatPhoneNumber } from '../lib/api-utils';
 import { useOrderForm, type OrderFormState, type LineItemInput } from '../hooks/useOrderForm';
 import type { GqlProduct, GqlCatalog, GqlAddress, GqlLineItem } from '../types';
 
-// Payment method interface for dynamic payment methods
 interface PaymentMethodOption {
   name: string;
   qrCodeUrl: string | null;
 }
-
-// ============================================================================
-// Types (page-specific types not in the generated GraphQL types)
-// ============================================================================
 
 interface CampaignData {
   campaignId: string;
@@ -83,20 +74,12 @@ interface OrderData {
   lineItems: GqlLineItem[];
 }
 
-// ============================================================================
-// Helper Functions
-// ============================================================================
-
 function calculateTotal(lineItems: LineItemInput[], products: GqlProduct[]): number {
   return lineItems.reduce((sum, item) => {
     const product = products.find((p) => p.productId === item.productId);
     return sum + (product?.price || 0) * item.quantity;
   }, 0);
 }
-
-// ============================================================================
-// Validation
-// ============================================================================
 
 interface ValidationResult {
   isValid: boolean;
@@ -130,10 +113,6 @@ function validateOrderForm(customerName: string, lineItems: LineItemInput[]): Va
 
 const PHONE_ERROR_MESSAGE = 'Phone number must be a valid 10-digit US number';
 
-/**
- * Check whether a phone number looks like a valid US phone.
- * Accepts 10 digits or 11 digits starting with 1, ignoring formatting chars.
- */
 function isValidPhoneNumber(phone: string): boolean {
   if (!phone.trim()) {
     return true;
@@ -142,20 +121,12 @@ function isValidPhoneNumber(phone: string): boolean {
   return digits.length === 10 || (digits.length === 11 && digits.startsWith('1'));
 }
 
-/**
- * Gets the default payment method name.
- * Prefers "Cash" if available, otherwise uses the first method.
- */
 // eslint-disable-next-line react-refresh/only-export-components -- exported for unit tests
 export function getDefaultPaymentMethodName(paymentMethods: PaymentMethodOption[]): string {
   const cashMethod = paymentMethods.find((m) => m.name === 'Cash');
   if (cashMethod) return 'Cash';
   return paymentMethods[0]?.name ?? '';
 }
-
-// ============================================================================
-// Input Builders
-// ============================================================================
 
 interface AddressInput {
   street: string | null;
@@ -198,7 +169,7 @@ function buildCreateOrderInput(
     customerAddress: buildAddressInput(formState),
     orderDate: new Date().toISOString(),
     paymentMethod: formState.paymentMethod,
-    lineItems: validLineItems,
+    lineItems: validLineItems.map(({ productId, quantity }) => ({ productId, quantity })),
     notes: formState.notes.trim() || null,
   };
 }
@@ -215,14 +186,14 @@ function buildUpdateOrderInput(formState: OrderFormState, dbOrderId: string | nu
     customerPhone: formState.customerPhone.trim() || null,
     customerAddress: buildAddressInput(formState),
     paymentMethod: formState.paymentMethod,
-    lineItems: validLineItems,
+    lineItems: validLineItems.map(({ productId, quantity, lineItemId }) => ({
+      productId,
+      quantity,
+      ...(lineItemId ? { lineItemId } : {}),
+    })),
     notes: formState.notes.trim() || null,
   };
 }
-
-// ============================================================================
-// Sub-Components
-// ============================================================================
 
 interface OrderBreadcrumbsProps {
   profileId: string;
@@ -452,10 +423,6 @@ const LineItemsTable: React.FC<LineItemsTableProps> = ({
   );
 };
 
-// ============================================================================
-// QR Preview Modal
-// ============================================================================
-
 interface QRPreviewModalProps {
   open: boolean;
   onClose: () => void;
@@ -474,10 +441,6 @@ const QRPreviewModal: React.FC<QRPreviewModalProps> = ({ open, onClose, qrCodeUr
     </DialogActions>
   </Dialog>
 );
-
-// ============================================================================
-// Payment Notes Form
-// ============================================================================
 
 function renderPaymentMethodOptions(
   paymentMethods: PaymentMethodOption[],
@@ -504,7 +467,6 @@ function renderPaymentMethodOptions(
   ));
 }
 
-// QR button with modal for payment method form
 interface QRButtonWithModalProps {
   selectedMethod: PaymentMethodOption | null;
   canViewQR: boolean;
@@ -571,8 +533,6 @@ const PaymentNotesForm: React.FC<PaymentNotesFormProps> = ({
   canViewQR,
 }) => {
   const selectedMethod = paymentMethods.find((m) => m.name === paymentMethod) ?? null;
-  // Only disable based on mutation loading, NOT query loading
-  // If payment methods query fails, user should still be able to interact with the form
   const isFormDisabled = loading;
 
   return (
@@ -672,10 +632,6 @@ function getSubmitLabel(isEditing: boolean, loading: boolean): string {
   return isEditing ? 'Update Order' : 'Create Order';
 }
 
-// ============================================================================
-// URL Parsing Helper
-// ============================================================================
-
 interface ParsedOrderParams {
   profileId: string;
   campaignId: string;
@@ -704,10 +660,6 @@ function parseOrderParams(params: { profileId?: string; campaignId?: string; ord
     ordersUrl: `/scouts/${toUrlId(profileId)}/campaigns/${toUrlId(campaignId)}/orders`,
   };
 }
-
-// ============================================================================
-// Submit Handler
-// ============================================================================
 
 interface SubmitOrderParams {
   formState: OrderFormState;
@@ -745,7 +697,6 @@ async function submitOrder({
   } catch (err: unknown) {
     const error = err as { message?: string };
     formState.setError(error.message || 'Failed to save order');
-    // Note: loading state is now handled by mutation onError callback
   }
 }
 
@@ -765,12 +716,6 @@ async function executeOrderMutation(
   }
 }
 
-// ============================================================================
-// Main Component
-// ============================================================================
-// Data Fetching Hook
-// ============================================================================
-
 interface UseOrderDataResult {
   products: GqlProduct[];
   hasWritePermission: boolean;
@@ -779,6 +724,8 @@ interface UseOrderDataResult {
   paymentMethodsLoading: boolean;
   orderLoading: boolean;
   orderData: OrderData | undefined;
+  orderError: Error | undefined;
+  retryOrder: () => Promise<unknown>;
 }
 
 function extractProducts(campaignData: { getCampaign: CampaignData } | undefined): GqlProduct[] {
@@ -817,11 +764,17 @@ function useOrderData(urlParams: ParsedOrderParams): UseOrderDataResult {
     skip: !urlParams.dbProfileId,
   });
 
-  const { data: orderData, loading: orderLoading } = useQuery<{
+  const {
+    data: orderData,
+    loading: orderLoading,
+    error: orderError,
+    refetch: retryOrder,
+  } = useQuery<{
     getOrder: OrderData;
   }>(GET_ORDER, {
     variables: { orderId: urlParams.dbOrderId },
     skip: !urlParams.dbOrderId,
+    fetchPolicy: 'network-only',
   });
 
   const { data: paymentMethodsData, loading: paymentMethodsLoading } = useQuery<{
@@ -839,12 +792,10 @@ function useOrderData(urlParams: ParsedOrderParams): UseOrderDataResult {
     paymentMethodsLoading,
     orderLoading,
     orderData: orderData?.getOrder,
+    orderError,
+    retryOrder,
   };
 }
-
-// ============================================================================
-// Loading and Error States
-// ============================================================================
 
 interface PermissionErrorProps {
   hasPermission: boolean;
@@ -857,9 +808,41 @@ export const PermissionError: React.FC<PermissionErrorProps> = ({ hasPermission 
   return <Alert severity="error">You don't have permission to edit orders</Alert>;
 };
 
-// ============================================================================
-// Main Component
-// ============================================================================
+interface OrderLoadErrorProps {
+  error: Error | undefined;
+  onRetry: () => void;
+}
+
+const OrderLoadError: React.FC<OrderLoadErrorProps> = ({ error, onRetry }) => (
+  <Stack spacing={2} alignItems="flex-start" sx={{ mb: 3 }}>
+    <Alert severity="error" sx={{ width: '100%' }}>
+      {error?.message || 'Failed to load order. Please try again.'}
+    </Alert>
+    <Button variant="outlined" onClick={onRetry}>
+      Retry
+    </Button>
+  </Stack>
+);
+
+type OrderEditorGate = 'loading' | 'load-error' | 'forbidden' | 'ready';
+
+function resolveOrderGate(
+  isEditing: boolean,
+  orderLoading: boolean,
+  orderData: OrderData | undefined,
+  hasWritePermission: boolean,
+): OrderEditorGate {
+  if (orderLoading) {
+    return 'loading';
+  }
+  if (isEditing && !orderData) {
+    return 'load-error';
+  }
+  if (!hasWritePermission) {
+    return 'forbidden';
+  }
+  return 'ready';
+}
 
 export const OrderEditorPage: React.FC = () => {
   const params = useParams<{
@@ -878,6 +861,8 @@ export const OrderEditorPage: React.FC = () => {
     paymentMethodsLoading,
     orderLoading,
     orderData,
+    orderError,
+    retryOrder,
   } = useOrderData(urlParams);
 
   const [createOrder] = useMutation(CREATE_ORDER, {
@@ -902,11 +887,8 @@ export const OrderEditorPage: React.FC = () => {
   const { loadFromOrder, setPaymentMethod } = formState;
   const loadedOrderIdRef = useRef<string | undefined>(undefined);
 
-  // Only load order data into the form when the order ID changes. Apollo can re-emit the same
-  // order with a new object identity (for example, after a cache write), and reloading would
-  // overwrite any in-progress edits the user has made.
   useEffect(() => {
-    if (!orderData) {
+    if (!orderData || orderLoading) {
       return;
     }
     if (loadedOrderIdRef.current === orderData.orderId) {
@@ -914,22 +896,19 @@ export const OrderEditorPage: React.FC = () => {
     }
     loadedOrderIdRef.current = orderData.orderId;
     loadFromOrder(orderData);
-  }, [orderData, loadFromOrder]);
+  }, [orderData, orderLoading, loadFromOrder]);
 
-  // Set default payment method when payment methods load for a new order.
-  // Uses a functional update so a stale closure value cannot clobber a payment method
-  // that was already set from a loaded order or by the user.
   useEffect(() => {
     if (paymentMethods.length === 0 || orderData) return;
     setPaymentMethod((current) => current || getDefaultPaymentMethodName(paymentMethods));
   }, [paymentMethods, orderData, setPaymentMethod]);
 
-  const handleCancel = () => navigate(urlParams.ordersUrl);
+  const handleCancel = () => {
+    void navigate(urlParams.ordersUrl);
+  };
 
   const handleSubmit = () => {
-    // Validate payment method exists before submitting
     const methodExists = paymentMethods.some((m) => m.name === formState.paymentMethod);
-    // Submit button is disabled when payment method is invalid; defensive guard
     /* v8 ignore start */
     if (!methodExists) {
       formState.setError('Please select a valid payment method');
@@ -947,11 +926,27 @@ export const OrderEditorPage: React.FC = () => {
     });
   };
 
-  if (orderLoading) {
+  const gate = resolveOrderGate(urlParams.isEditing, orderLoading, orderData, hasWritePermission);
+
+  if (gate === 'loading') {
     return <LoadingState minHeight="200px" />;
   }
 
-  if (!hasWritePermission) {
+  if (gate === 'load-error') {
+    return (
+      <Box>
+        <OrderHeader isEditing={urlParams.isEditing} onCancel={handleCancel} />
+        <OrderLoadError
+          error={orderError}
+          onRetry={() => {
+            void retryOrder();
+          }}
+        />
+      </Box>
+    );
+  }
+
+  if (gate === 'forbidden') {
     return <PermissionError hasPermission={false} />;
   }
 
@@ -975,10 +970,6 @@ export const OrderEditorPage: React.FC = () => {
     />
   );
 };
-
-// ============================================================================
-// Order Editor Content
-// ============================================================================
 
 interface OrderEditorContentProps {
   urlParams: ParsedOrderParams;

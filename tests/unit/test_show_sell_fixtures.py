@@ -1,13 +1,3 @@
-"""Leaf 1.7.4: lane-safe personas and cross-lane non-deletion (FIX-AC-01..06).
-
-The fixture module (``tests/unit/show_sell_fixtures.py``) provisions six
-personas with concrete cross-lane data: accounts, profiles, campaigns, units,
-grants, and invites in the key shapes the data model defines (§5.1-5.3,
-§6.1). These tests consume the personas and prove the cross-lane
-non-deletion guarantee: the test-only Unit cascade removes all and only one
-lane's fixture data and never touches another lane's.
-"""
-
 from __future__ import annotations
 
 from typing import Any
@@ -34,7 +24,6 @@ def _full_seed(units_table: Any, profiles_table: Any, campaigns_table: Any, shar
 
 
 def _keys(table: Any) -> set:
-    """Identity keys of every row, per table shape, for unchanged-set assertions."""
     resp = table.scan()
     keys = set()
     for item in resp.get("Items", []):
@@ -51,7 +40,6 @@ def _keys(table: Any) -> set:
 
 class TestFixAc01PersonaProvisioning:
     def test_fix_ac_01_six_personas_with_accounts_roles_and_profiles(self) -> None:
-        """Every persona has a deterministic account identity, a role, and no global-admin status."""
         personas = all_personas()
         assert set(personas) == {"Blake", "Taylor", "Riley", "Avery", "Devon", "Emery"}
         expected_roles = {
@@ -64,9 +52,8 @@ class TestFixAc01PersonaProvisioning:
         }
         for name, persona in personas.items():
             assert persona["role"] == expected_roles[name]
-            assert persona["accountId"].count("-") == 4  # deterministic Cognito-sub shape
+            assert persona["accountId"].count("-") == 4
             assert "@fixtures.kernelworx.test" in persona["email"]
-            # Lane users are never global application ADMINs.
             assert "global" not in persona["role"]
         assert len({p["accountId"] for p in personas.values()}) == 6
 
@@ -75,7 +62,6 @@ class TestFixAc02ScoutCampaigns:
     def test_fix_ac_02_named_scouts_campaigns_and_shares_seed(
         self, units_table: Any, profiles_table: Any, campaigns_table: Any, shares_table: Any
     ) -> None:
-        """Profiles and Scout Campaigns exist for every persona; shares carry the right levels."""
         manifest = _full_seed(units_table, profiles_table, campaigns_table, shares_table)
         assert {p["sellerName"] for p in manifest["profiles"]} == {
             f"{name} Scout Fixture" for name in ("Avery", "Blake", "Devon", "Emery", "Riley", "Taylor")
@@ -92,7 +78,6 @@ class TestFixAcCrossLaneNonDeletion:
     def test_fix_ac_03_pack_cascade_leaves_other_lanes_untouched(
         self, units_table: Any, profiles_table: Any, campaigns_table: Any, shares_table: Any
     ) -> None:
-        """Cascading Pack 3149 removes only its items; Crew 529, Troop 7150, personas survive."""
         _full_seed(units_table, profiles_table, campaigns_table, shares_table)
         before = snapshot_units(units_table)
         profiles_before = _keys(profiles_table)
@@ -103,8 +88,7 @@ class TestFixAcCrossLaneNonDeletion:
         after = snapshot_units(units_table)
         removed = set(before) - set(after)
         assert all(k.startswith(f"UNIT#{PACK_3149}") or k.startswith("INVITE#PKT3149") for k in removed)
-        assert removed  # the cascade actually removed Pack 3149 data
-        # Every other lane's rows are byte-identical.
+        assert removed
         for key, item in before.items():
             if key in after:
                 assert after[key] == item, key
@@ -124,13 +108,11 @@ class TestFixAcCrossLaneNonDeletion:
         assert any(k.startswith(f"UNIT#{PACK_3149}") for k in after)
         assert any(k.startswith(f"UNIT#{TROOP_7150}") for k in after)
         assert _keys(campaigns_table) == campaigns_before
-        # Avery's Pack 3149 grant row survives her own Crew 529 cleanup.
         assert f"UNIT#{PACK_3149}|GRANT#{fx.account_id('Avery')}" in after
 
     def test_fix_ac_05_troop_cascade_preserves_rileys_read_share_on_avery(
         self, units_table: Any, profiles_table: Any, campaigns_table: Any, shares_table: Any
     ) -> None:
-        """Riley's Unit cleanup never reaches Avery's profile or Riley's share on it."""
         _full_seed(units_table, profiles_table, campaigns_table, shares_table)
         shares_before = _keys(shares_table)
         cascade_delete_unit(units_table, TROOP_7150)
@@ -146,7 +128,6 @@ class TestFixAcCrossLaneNonDeletion:
     def test_fix_ac_06_full_fixture_teardown_removes_only_fixture_items(
         self, units_table: Any, profiles_table: Any, campaigns_table: Any, shares_table: Any
     ) -> None:
-        """Cascading every fixture Unit empties the units table and touches no other table."""
         _full_seed(units_table, profiles_table, campaigns_table, shares_table)
         profiles_before = _keys(profiles_table)
         campaigns_before = _keys(campaigns_table)

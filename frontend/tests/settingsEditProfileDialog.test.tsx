@@ -1,6 +1,3 @@
-/**
- * Tests for the settings-page EditProfileDialog component.
- */
 
 import { describe, it, expect, vi } from 'vitest';
 import { render, screen, fireEvent } from '@testing-library/react';

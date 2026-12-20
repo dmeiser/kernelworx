@@ -1,15 +1,3 @@
-/**
- * Printable sales and payment/help sheet tests (checklist §7.3.3; PRINT-01,
- * PRINT-02, PRINT-03).
- *
- * Every structural assertion parses the generated document with the browser's
- * own parser, so what is checked is the page a Kernel prints: the identification
- * they read at the top of the sheet, the catalog they price a sale from, the
- * blank rows they write into, the payment names and Other area, the We Owe
- * statement, and what an escaping mistake or an unreadable layout would look
- * like.
- */
-
 import { describe, it, expect, vi, afterEach } from 'vitest';
 import {
   buildPaymentHelpHtml,
@@ -74,7 +62,6 @@ function parse(html: string): Document {
   return new DOMParser().parseFromString(html, 'text/html');
 }
 
-/** The rows of the blank sale grid, excluding its header row. */
 function saleRows(document: Document): Element[] {
   const table = [...document.querySelectorAll('table')].find(
     (element) => element.querySelector('caption')?.textContent === 'Sales (print one row per sale)',
@@ -153,7 +140,10 @@ describe('We Owe indicator, payment names, and the Other area (PRINT-01)', () =>
   it('prints the We Owe column and what to do with it when the event offers We Owe', () => {
     const document = parse(salesSheet());
     expect(saleRows(document)[0].children).toHaveLength(9);
-    expect(document.body.textContent).toContain('We Owe is offered at this event.');
+    expect(document.body.textContent).toContain(
+      'We Owe is offered at this event. Mark the We Owe box on a sale line for the quantity the Unit will deliver to the buyer later.',
+    );
+    expect(document.body.textContent).not.toContain('the buyer will deliver later');
   });
 
   it('drops the column and says the event does not offer it when We Owe is off', () => {
@@ -169,8 +159,6 @@ describe('We Owe indicator, payment names, and the Other area (PRINT-01)', () =>
 
   it('prints the Other area and the split-payment guidance the app gives on screen', () => {
     const document = parse(salesSheet());
-    // A write-in area is a box a pen fills in, so it is block-level: `height` on an
-    // inline `<span>` is ignored and the area collapses to a single rule.
     expect(document.querySelectorAll('div.rules').length).toBeGreaterThanOrEqual(3);
     expect(document.querySelectorAll('span.rules')).toHaveLength(0);
     const footer = [...document.querySelectorAll('div.rules')];
@@ -310,28 +298,20 @@ describe('native print', () => {
   });
 
   it('prints only once the frame has reported its document loaded', async () => {
-    // The QR codes on a payment sheet are images, and images arrive after the
-    // document does. A print fired on the write's own tick is a page with the code
-    // missing, which is the one thing on the sheet a buyer acts on.
     let imagesAtPrint = 0;
     const printed = await framesFor(
       () => printDocument(paymentSheet()),
       { load: 'held' },
       (frame) => {
-        // What the frame holds at the moment print is called is what the paper carries.
         imagesAtPrint = frame.contentDocument?.querySelectorAll('img').length ?? 0;
       },
     );
     expect(printed.prints).toHaveLength(1);
-    // Registered before the write, delivered before the print: the print cannot be
-    // fired at a document whose images are still on their way.
     expect(printed.order).toEqual(['register:load', 'load', 'print']);
     expect(imagesAtPrint).toBe(1);
   });
 
   it('prints anyway when the frame never reports a load, and still removes the frame', async () => {
-    // A browser that never fires the event must not strand the print: the wait is
-    // bounded, and the sheet goes out when the bound expires.
     vi.useFakeTimers();
     const stub = stubFrames({ load: 'never' });
     const pending = printDocument(paymentSheet());
@@ -345,11 +325,6 @@ describe('native print', () => {
   });
 
   it('attaches the load listener after open(), which discards the listeners it finds', async () => {
-    // `Document.open()` removes the event listeners registered on the document's window.
-    // A listener attached before it — where an obvious reading of "wait for load" puts it
-    // — is gone before the document that would fire it exists, so the print would wait for
-    // the two-second bound instead of following the load. This ordering is what the
-    // assertion below pins: it fails if the listener is registered before `open()`.
     const printed = await framesFor(() => printDocument(paymentSheet()), {
       load: 'immediate',
       openClearsListeners: true,
@@ -382,9 +357,6 @@ describe('native print', () => {
   });
 
   it('honors a cancel that lands while the frame is loading, and opens no dialog', async () => {
-    // The reader pressed Stop. A cancel checked only beside the print could relabel a
-    // sheet they had already been shown; the frame load is the last moment one can still
-    // be prevented, so the print checks the signal there.
     const abort = new AbortController();
     const printed = await framesFor(async () => {
       const pending = printDocument(salesSheet(), { signal: abort.signal });
@@ -405,14 +377,11 @@ describe('native print', () => {
   });
 });
 
-/** How long `printDocument` waits for a frame's document before printing anyway. */
 const PRINT_LOAD_BOUND_MS = 2000;
 
-/** What one stubbed frame recorded. */
 interface FrameStub {
   print?: () => void;
   load?: 'immediate' | 'held' | 'never';
-  /** Model `Document.open()`, which discards the listeners its window already carries. */
   openClearsListeners?: boolean;
   withoutFrame?: boolean;
 }
@@ -425,24 +394,11 @@ interface FrameStubState {
   restore: () => void;
 }
 
-/**
- * Replace `createElement('iframe')` with a frame whose content window is a stub.
- *
- * `load: 'held'` keeps the load event pending until the write has finished, which is
- * the order a real frame delivers it in; `load: 'never'` is the browser that never
- * fires it at all.
- */
 function stubFrames(options: FrameStub, atPrint?: (frame: HTMLIFrameElement) => void): FrameStubState {
-  // One object, mutated in place: a test reads it after the print resolved, so the
-  // values have to be the same object's, not a copy taken when it was built.
   const state: FrameStubState = { frames: [], prints: [], written: [], order: [], restore: () => undefined };
-  // Live list, fired by whatever microtask releases it: clearing it models a window
-  // whose listeners were discarded, so a listener attached before that point never runs.
   const pending: (() => void)[] = [];
   const deliver = () => pending.splice(0, pending.length).forEach((fire) => fire());
   const realCreate = Document.prototype.createElement;
-  // Typed on what the teardown uses: the two spies below wrap different signatures, so
-  // inferring the array's element type from the first one rejects the second.
   const spies: Array<{ mockRestore: () => void }> = [
     vi.spyOn(Document.prototype, 'createElement').mockImplementation(function (
       this: Document,
@@ -474,16 +430,11 @@ function stubFrames(options: FrameStub, atPrint?: (frame: HTMLIFrameElement) => 
       Object.defineProperty(frame, 'contentWindow', { value: stub, configurable: true });
       if (options.withoutFrame) Object.defineProperty(frame, 'contentDocument', { value: null, configurable: true });
       state.frames.push(frame);
-      // The write and close happen synchronously inside the print call, so a held load is
-      // released once the document is there — one microtask later than a real browser.
       if (options.load === 'held') queueMicrotask(deliver);
       return frame;
     }),
   ];
   if (options.openClearsListeners) {
-    // Model what `Document.open()` does to a window's listeners: it discards them. The
-    // frame's document only exists once the frame is in the page, so the wrapper is
-    // installed the first time the code under test reads it.
     const seen = new Set<Document>();
     const readContentDocument = Object.getOwnPropertyDescriptor(HTMLIFrameElement.prototype, 'contentDocument')?.get;
     spies.push(
@@ -513,14 +464,6 @@ function stubFrames(options: FrameStub, atPrint?: (frame: HTMLIFrameElement) => 
   return state;
 }
 
-/**
- * Create iframes whose content window is a stub, run the print, and report what
- * happened.
- *
- * `load: 'held'` keeps the load event pending until the write has finished, which is
- * the order a real frame delivers it in; `load: 'never'` is the browser that never
- * fires it. The stub records whether the print happened after a load was delivered.
- */
 async function framesFor(
   run: () => Promise<void>,
   options: FrameStub = {},
@@ -540,9 +483,6 @@ async function framesFor(
 
 describe('the payment/help sheet (PRINT-02)', () => {
   it('refuses a QR value that is not embedded bytes, because a remote image is a network request', () => {
-    // The sheet is printed where there may be no signal, and it carries the picture it
-    // fetched while there was one. A `src` that is a URL would make the printed page
-    // reach out for it — and would print nothing at all once the link expired.
     const document = parse(
       paymentSheet([
         {

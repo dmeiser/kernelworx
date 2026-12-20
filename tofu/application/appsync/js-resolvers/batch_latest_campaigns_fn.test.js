@@ -2,8 +2,6 @@ import { describe, it } from 'node:test';
 import assert from 'node:assert';
 import { request, response } from './batch_latest_campaigns_fn.js';
 
-// The source is templatefile()'d at deploy time; in tests the placeholder
-// stays literal, so BatchGetItem results are keyed by it.
 const TABLE = '${campaigns_table_name}';
 
 function profile(overrides) {

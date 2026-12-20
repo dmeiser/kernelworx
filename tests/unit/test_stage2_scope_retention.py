@@ -1,29 +1,3 @@
-"""``ORD-API-02-04`` — the Campaign joins another Unit Campaign, the sale stays where it was sold.
-
-The acceptance line is one sentence: *"After the Campaign joins another Unit Campaign, the old
-Order, fulfillment, and Council demand retain the original scope."* Its fixture is ``API-FIX-05``
-("arrange order origins in one Unit Campaign, move the Campaign's latest membership to another, and
-verify old Orders retain their original scope"), and until now the only place that sentence
-appeared in executable code was a comment in two JS resolver tests that never performed a rejoin.
-
-This module performs the rejoin through the deployed resolvers — ``removeUnitCampaignMembership``
-then ``joinUnitCampaign`` — and then asks the Stage 2 reads whose tenancy is a row's own origin what
-they answer. Both Unit Campaigns here belong to **one Unit**, so no case turns on which admin is
-asking: the only thing that could move a sale is scope.
-
-What each test is really about:
-
-* the join pair itself writes roster rows and no money- or stock-shaped row — the history is not
-  carried over by being rewritten, which no assertion about reads can prove;
-* the reads that scope themselves by the addressed campaign (``unitScoutCampaignOrders``,
-  ``scoutCustodyBalances``, ``inventoryPositions``) keep answering the original campaign and stay
-  empty on the new one;
-* the fulfillment reads and writes scope themselves by the **Order's** immutable ``unitId``/
-  ``unitCampaignId``, so the original campaign still owes the demand *and* is the one whose stock
-  pays for it (``INV-M-06``, ``_require_fulfillment_scope``);
-* a caller with no grant on that Unit is answered as if nothing exists, and changes nothing.
-"""
-
 from __future__ import annotations
 
 import json
@@ -31,15 +5,16 @@ from typing import Any, Dict, List, Optional
 
 import pytest
 
-from src.handlers.unit_operations import (
+from src.handlers.inventory_operations import (
     FULFILL_LINE_FIELD,
     INVENTORY_POSITIONS_FIELD,
-    JOIN_UNIT_CAMPAIGN_FIELD,
     ORDER_FULFILLMENTS_FIELD,
-    REMOVE_MEMBERSHIP_FIELD,
     SCOUT_CUSTODY_FIELD,
     UNIT_SCOUT_ORDERS_FIELD,
-    handle_unit_operation,
+)
+from src.handlers.unit_campaign_operations import (
+    JOIN_UNIT_CAMPAIGN_FIELD,
+    REMOVE_MEMBERSHIP_FIELD,
 )
 from src.utils import inventory_models as inv
 from src.utils import order_fulfillment_models as ful
@@ -52,15 +27,13 @@ from tests.unit.show_sell_fixtures import (
     PROFILES,
     account_id,
     assert_is_error,
+    dispatch_unit_event,
     order_line_item,
     seed_show_sell_fixtures,
     sold_order_item,
     unit_operation_event,
 )
 
-#: The two Unit Campaigns on one Unit. The Scout Campaign is removed from ``FROM_CAMPAIGN`` and
-#: joins ``TO_CAMPAIGN``; the fixture campaign starts inactive, so the world re-opens it the way
-#: ``updateUnitCampaign`` does (§1.5.2 permits ``isActive`` on its own).
 FROM_CAMPAIGN = PACK_3149_FALL
 TO_CAMPAIGN = PACK_3149_OLD
 TO_CAMPAIGN_JOIN_CODE = "JOINPK3149OLD001"
@@ -87,8 +60,7 @@ def _call(
     mutation: Optional[Dict[str, Any]] = None,
     arguments: Optional[Dict[str, Any]] = None,
 ) -> Any:
-    """One resolver turn through the deployed entry point (errors arrive as payloads)."""
-    return handle_unit_operation(unit_operation_event(field, caller, input=mutation, arguments=arguments), None)
+    return dispatch_unit_event(unit_operation_event(field, caller, input=mutation, arguments=arguments), None)
 
 
 def _ok(payload: Any) -> Any:
@@ -101,15 +73,7 @@ def _idem(key: str) -> Dict[str, Any]:
     return {"idempotency": {"idempotencyKey": key}}
 
 
-# ---------------------------------------------------------------------------
-# The four Stage 2 reads whose tenancy is a row's origin, and the one write that
-# follows it. Each is a named call, so a test says what it asks rather than
-# rebuilding a request each time.
-# ---------------------------------------------------------------------------
-
-
 def _orders(unit_campaign_id: str, *, caller: str = ADMIN) -> List[Dict[str, Any]]:
-    """``unitScoutCampaignOrders`` for this Scout Campaign under one addressed Unit Campaign."""
     page = _ok(
         _call(
             UNIT_SCOUT_ORDERS_FIELD,
@@ -121,7 +85,6 @@ def _orders(unit_campaign_id: str, *, caller: str = ADMIN) -> List[Dict[str, Any
 
 
 def _fulfillments(order_id: str, *, caller: str = ADMIN) -> List[Dict[str, Any]]:
-    """``orderFulfillments`` — the administrative projection, audit fields included."""
     page = _ok(_call(ORDER_FULFILLMENTS_FIELD, caller, arguments={"orderId": order_id, "page": {"limit": 20}}))
     return list(page["items"])
 
@@ -132,7 +95,9 @@ def _positions(unit_campaign_id: str, *, caller: str = ADMIN) -> List[Dict[str, 
 
 
 def _custody(unit_campaign_id: str, *, caller: str = ADMIN) -> List[Dict[str, Any]]:
-    page = _ok(_call(SCOUT_CUSTODY_FIELD, caller, arguments={"unitCampaignId": unit_campaign_id, "page": {"limit": 20}}))
+    page = _ok(
+        _call(SCOUT_CUSTODY_FIELD, caller, arguments={"unitCampaignId": unit_campaign_id, "page": {"limit": 20}})
+    )
     return list(page["items"])
 
 
@@ -144,7 +109,6 @@ def _fulfill(
     key: str,
     caller: str = ADMIN,
 ) -> Dict[str, Any]:
-    """``fulfillIndividualOrderLine`` from unassigned Kernel stock (``INV-M-06-01``)."""
     answer = _ok(
         _call(
             FULFILL_LINE_FIELD,
@@ -164,14 +128,8 @@ def _fulfill(
 
 
 def _fulfilled_of(order: Dict[str, Any]) -> int:
-    """The line's fulfilled quantity, read out of whatever Order projection answered."""
     line = next(item for item in order["lineItems"] if item.get("lineItemId") == LINE)
     return int(line.get(ful.FULFILLED_QUANTITY_ATTRIBUTE) or 0)
-
-
-# ---------------------------------------------------------------------------
-# Fingerprints: whole tables, so a quiet re-stamp cannot hide inside a read.
-# ---------------------------------------------------------------------------
 
 
 def _rows(table: Any) -> List[Dict[str, Any]]:
@@ -189,12 +147,6 @@ def _rows(table: Any) -> List[Dict[str, Any]]:
 
 
 def _sale_state(orders_table: Any, fulfillments_table: Any, inventory_table: Any) -> List[str]:
-    """Every Order, fulfillment and inventory row — idempotency markers included, one sorted list.
-
-    Whole-table rather than one row on purpose: a join that quietly re-stamped a sale's
-    ``unitCampaignId``, or added a movement to carry it across, changes this list even when every
-    read still looks right.
-    """
     rows: List[str] = []
     for table in (orders_table, fulfillments_table, inventory_table):
         rows.extend(json.dumps(row, sort_keys=True, default=str) for row in _rows(table))
@@ -202,7 +154,6 @@ def _sale_state(orders_table: Any, fulfillments_table: Any, inventory_table: Any
 
 
 def _demand(orders_table: Any, unit_campaign_ids: List[str]) -> Dict[str, int]:
-    """One product's Council demand — ordered, fulfilled, unfulfilled — across named origins."""
     ordered = fulfilled = 0
     for order in _rows(orders_table):
         if str(order.get(ful.UNIT_CAMPAIGN_ID_ATTRIBUTE) or "") not in unit_campaign_ids:
@@ -215,13 +166,7 @@ def _demand(orders_table: Any, unit_campaign_ids: List[str]) -> Dict[str, int]:
     return {"orderedQty": ordered, "fulfilledQty": fulfilled, "unfulfilledQty": ordered - fulfilled}
 
 
-# ---------------------------------------------------------------------------
-# The move, performed by the resolvers that own it.
-# ---------------------------------------------------------------------------
-
-
 def _reopen(unit_campaigns_table: Any, unit_campaign_id: str) -> None:
-    """Make the fixture campaign joinable — the state ``updateUnitCampaign`` puts it in."""
     unit_campaigns_table.update_item(
         Key=ucm.unit_campaign_metadata_key(unit_campaign_id),
         UpdateExpression="SET #active = :yes",
@@ -231,7 +176,6 @@ def _reopen(unit_campaigns_table: Any, unit_campaign_id: str) -> None:
 
 
 def _rejoin() -> Dict[str, Any]:
-    """Out of one Unit Campaign, into another, both by API (``API-FIX-05``)."""
     removed = _ok(
         _call(
             REMOVE_MEMBERSHIP_FIELD,
@@ -256,12 +200,6 @@ def _rejoin() -> Dict[str, Any]:
     return {"removed": removed, "joined": joined}
 
 
-# ---------------------------------------------------------------------------
-# The arranged world: a shelf in one Unit Campaign, a sale taken there, and a
-# fulfillment of that sale drawn from that shelf.
-# ---------------------------------------------------------------------------
-
-
 @pytest.fixture
 def lane(
     units_table: Any,
@@ -274,13 +212,6 @@ def lane(
     orders_table: Any,
     order_fulfillments_table: Any,
 ) -> Dict[str, Any]:
-    """A sale whose whole world lives in ``FROM_CAMPAIGN``.
-
-    The Order arrives the way the ``createOrder`` pipeline stores it, with the scope captured at
-    sale time. The fulfillment arrives through the deployed fulfillment resolver, so its scope is
-    written by production code rather than stamped here — which is what makes the post-move
-    assertion about it worth reading.
-    """
     seed_show_sell_fixtures(
         units_table,
         unit_campaigns_table=unit_campaigns_table,
@@ -330,13 +261,7 @@ def lane(
     }
 
 
-# ---------------------------------------------------------------------------
-# The control, then the move, then the four reads.
-# ---------------------------------------------------------------------------
-
-
 def test_the_sale_answers_its_own_campaign_before_the_move(lane: Dict[str, Any]) -> None:
-    """The control: every read below is answered *before* the join, so a silence afterwards is the join's."""
     orders = _orders(FROM_CAMPAIGN)
     assert [order["orderId"] for order in orders] == [lane["order_id"]]
     assert _fulfilled_of(orders[0]) == FIRST_FULFILLED_QTY
@@ -360,11 +285,6 @@ def test_the_sale_answers_its_own_campaign_before_the_move(lane: Dict[str, Any])
 
 
 def test_the_move_writes_the_roster_and_no_sale(lane: Dict[str, Any]) -> None:
-    """Removal plus rejoin move the membership, the guard, and the Campaign's latest link — nothing else.
-
-    This is the half that assertions about reads cannot prove: that the move did not carry the
-    history over by rewriting it (``API-FIX-05``, ``ROSTER-04``).
-    """
     before = _sale_state(lane["orders_table"], lane["fulfillments_table"], lane["inventory_table"])
 
     _rejoin()
@@ -382,12 +302,6 @@ def test_the_move_writes_the_roster_and_no_sale(lane: Dict[str, Any]) -> None:
 
 
 def test_the_old_campaign_still_owes_the_sale_after_the_move(lane: Dict[str, Any]) -> None:
-    """Order, fulfillment, and Council demand all keep answering for ``FROM_CAMPAIGN``.
-
-    Tenancy on these reads is the row's own immutable origin, never the scope the Campaign holds
-    today — which is why the campaign it joined answers empty instead of inheriting a sale it
-    never made.
-    """
     _rejoin()
 
     orders = _orders(FROM_CAMPAIGN)
@@ -412,13 +326,6 @@ def test_the_old_campaign_still_owes_the_sale_after_the_move(lane: Dict[str, Any
 
 
 def test_the_old_campaign_is_still_the_one_whose_stock_pays(lane: Dict[str, Any]) -> None:
-    """A fulfillment of the old sale, placed after the move, draws on the old campaign's shelf.
-
-    ``INV-M-06`` never asks which campaign the Scout belongs to now: it takes the balance beside the
-    Order's own ``unitCampaignId``. A sale that followed the membership would be paid for out of
-    stock that was never received for it, and the original shelf would keep a decrement it owes
-    nothing for.
-    """
     _rejoin()
 
     second = _fulfill(lane["order_id"], quantity=1, expected_version=1, key="scope-fulfill-second")
@@ -428,7 +335,9 @@ def test_the_old_campaign_is_still_the_one_whose_stock_pays(lane: Dict[str, Any]
     assert _positions(TO_CAMPAIGN) == [], "the move created no shelf for a sale it does not own"
 
     new_record = next(
-        record for record in _fulfillments(lane["order_id"]) if record["fulfillmentId"] == second["fulfillment"]["fulfillmentId"]
+        record
+        for record in _fulfillments(lane["order_id"])
+        if record["fulfillmentId"] == second["fulfillment"]["fulfillmentId"]
     )
     assert new_record["unitCampaignId"] == FROM_CAMPAIGN, "a new fulfillment names the sale's origin, not today's scope"
     assert new_record["source"] == ful.SOURCE_KERNEL_STOCK
@@ -437,10 +346,11 @@ def test_the_old_campaign_is_still_the_one_whose_stock_pays(lane: Dict[str, Any]
 
 
 def test_custody_and_balances_do_not_travel_with_the_membership(lane: Dict[str, Any]) -> None:
-    """``ROSTER-04``: joining another Unit Campaign moves no custody, no stock, and no history."""
     _rejoin()
 
-    assert [(row["profileId"], row["withScoutQty"]) for row in _custody(FROM_CAMPAIGN)] == [(SCOUT_PROFILE, CUSTODY_AT_T0)]
+    assert [(row["profileId"], row["withScoutQty"]) for row in _custody(FROM_CAMPAIGN)] == [
+        (SCOUT_PROFILE, CUSTODY_AT_T0)
+    ]
     assert _custody(TO_CAMPAIGN) == []
     assert _positions(TO_CAMPAIGN) == []
 
@@ -450,11 +360,6 @@ def test_custody_and_balances_do_not_travel_with_the_membership(lane: Dict[str, 
 
 
 def test_a_caller_outside_the_unit_is_refused_and_changes_nothing(lane: Dict[str, Any]) -> None:
-    """The move does not widen a door: afterwards, an unrelated admin is still answered nothing.
-
-    Both reads carry the arguments the real admin succeeds with, so the refusal has the caller as
-    its only cause — and the whole-lane fingerprint proves the refusal staged no write.
-    """
     _rejoin()
     before = _sale_state(lane["orders_table"], lane["fulfillments_table"], lane["inventory_table"])
 

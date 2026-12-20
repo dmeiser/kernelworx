@@ -15,8 +15,6 @@ const RESOLVERS_DIR = join(
   "js-resolvers",
 );
 
-// Passthrough functions that use None data source legitimately return {} from request()
-// These just process data already in ctx.stash without making DynamoDB calls
 const PASSTHROUGH_FUNCTIONS = new Set([
   "check_payment_methods_access_fn.js",
   "check_source_catalog_fn.js",
@@ -34,10 +32,8 @@ describe("AppSync resolver functions should not return empty object from request
   const files = readdirSync(RESOLVERS_DIR).filter((f) => f.endsWith(".js"));
 
   for (const file of files) {
-    // Only check files that are function implementations (naming convention: *_fn.js)
     if (!file.endsWith("_fn.js")) continue;
 
-    // Skip known passthrough functions (use None data source)
     if (PASSTHROUGH_FUNCTIONS.has(file)) continue;
 
     test(`${file} should not return {} from request()`, () => {

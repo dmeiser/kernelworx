@@ -1,12 +1,3 @@
-/**
- * The Scout-side join screen (§1.6.3) — Avery–Devon join and Emery-independent.
- *
- * Avery hands Devon a join code; Devon enrols his own Scout profile against it. What
- * the code buys is exactly the projection the server answers: Unit name, campaign
- * name and year, catalog name, open or closed. The roster, the inventory, and every
- * other Scout stay unanswerable — so a join writes one Scout's campaign and cannot
- * be walked to discover anyone else's.
- */
 
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { render, screen, within } from '@testing-library/react';
@@ -88,8 +79,6 @@ function sharedProfileFixture(overrides: Record<string, unknown> = {}) {
 }
 
 function renderPage(mocks: unknown[]) {
-  // The page reads shares alongside owned profiles; a test that does not care about
-  // them still has to answer the read, or the picker's list is only half a list.
   const withShares = [...mocks, sharesQuery([])] as never[];
   render(
     <MockedProvider mocks={withShares}>
@@ -107,7 +96,6 @@ describe('UnitCampaignJoinPage', () => {
 
     const preview = await screen.findByTestId('join-preview');
     expect(within(preview).getByText('Pack 3149 (Springfield, IL) · 2026 · Popcorn 2026')).toBeInTheDocument();
-    // Nothing about the campaign's people is reachable from a code.
     expect(preview.textContent).not.toContain('PROFILE#');
     expect(preview.textContent).not.toContain('ACCOUNT#');
   });
@@ -141,9 +129,6 @@ describe('UnitCampaignJoinPage', () => {
   });
 
   it('enrols one Scout campaign and makes no claim about any other Scout', async () => {
-    // Emery's profile is listed because Devon's account holds write access on it.
-    // Devon joins with his own, and the only campaign this screen can name is the one
-    // behind the profile he chose — Emery's membership is not part of this write.
     const joined = membershipFixture({ status: 'ACTIVE' });
     const mocks = [
       profilesQuery([devon, emery]),
@@ -163,16 +148,12 @@ describe('UnitCampaignJoinPage', () => {
     const user = userEvent.setup();
 
     await enterCode(user);
-    // Menu items exist only while the picker is open: Emery's profile is offered
-    // (Devon's account holds access to it) and Devon's is the one chosen.
     const picker = await screen.findByTestId('join-profile');
     await user.click(picker.querySelector('.MuiSelect-select') as HTMLElement);
     expect(await screen.findByTestId('join-profile-option-PROFILE#emery')).toBeEnabled();
     await user.click(await screen.findByRole('option', { name: 'Devon Scout · Devon 2026' }));
     await user.click(await screen.findByTestId('submit-join'));
 
-    // The write matched, so the success below is only reachable if exactly Devon's
-    // campaign was named.
     expect(await screen.findByTestId('join-success')).toBeInTheDocument();
     expect(screen.queryByTestId('roster-row-PROFILE#emery')).not.toBeInTheDocument();
     expect(screen.queryByText(/Emery/)).not.toBeInTheDocument();
@@ -195,7 +176,6 @@ describe('UnitCampaignJoinPage', () => {
     expect(await screen.findByText('That code does not match an open campaign.')).toBeInTheDocument();
     expect(screen.queryByTestId('join-preview')).not.toBeInTheDocument();
   });
-
 
   it('asks for a code before anything is sent', async () => {
     renderPage([profilesQuery([devon])]);
@@ -276,7 +256,6 @@ describe('UnitCampaignJoinPage', () => {
     expect(await screen.findByTestId('join-success')).toHaveTextContent('Your membership in Fall Popcorn is REMOVED.');
   });
 
-
   it('says so when the account has no Scout profile to enrol', async () => {
     renderPage([profilesQuery([]), joinInfoQuery]);
     const user = userEvent.setup();
@@ -313,7 +292,6 @@ describe('UnitCampaignJoinPage', () => {
 
     expect(await screen.findByTestId('join-success')).toHaveTextContent('Joined Fall Popcorn.');
   });
-
 
   it('a lookup that fails without a reason still says what the caller can do', async () => {
     renderPage([
@@ -363,6 +341,124 @@ describe('UnitCampaignJoinPage', () => {
     await user.click(screen.getByTestId('join-profile-option-PROFILE#shared-write'));
     await user.click(await screen.findByTestId('submit-join'));
 
+    expect(await screen.findByTestId('join-success')).toBeInTheDocument();
+  });
+
+  it('mints a fresh idempotency key when enrolling a sibling with the same code after a successful join', async () => {
+    const mocks = [
+      profilesQuery([devon, emery]),
+      sharesQuery([]),
+      joinInfoQuery,
+      {
+        request: {
+          query: JOIN_UNIT_CAMPAIGN,
+          variables: {
+            input: { joinCode: JOIN_CODE, campaignId: 'CAMPAIGN#devon', idempotency: { idempotencyKey: 'test-idem-1' } },
+          },
+        },
+        result: { data: { joinUnitCampaign: membershipFixture({ status: 'ACTIVE' }) } },
+      },
+      profilesQuery([devon, emery]),
+      sharesQuery([]),
+      {
+        request: {
+          query: JOIN_UNIT_CAMPAIGN,
+          variables: {
+            input: { joinCode: JOIN_CODE, campaignId: 'CAMPAIGN#emery', idempotency: { idempotencyKey: 'test-idem-2' } },
+          },
+        },
+        result: { data: { joinUnitCampaign: membershipFixture({ status: 'ACTIVE' }) } },
+      },
+      profilesQuery([devon, emery]),
+      sharesQuery([]),
+    ];
+    renderPage(mocks);
+    const user = userEvent.setup();
+
+    await enterCode(user);
+    await chooseOption('join-profile', 'Devon Scout · Devon 2026', user);
+    await user.click(await screen.findByTestId('submit-join'));
+    expect(await screen.findByTestId('join-success')).toBeInTheDocument();
+
+    await user.click(await screen.findByTestId('lookup-join-code'));
+    await chooseOption('join-profile', 'Emery Scout · Emery 2026', user);
+    await user.click(await screen.findByTestId('submit-join'));
+
+    expect(await screen.findByTestId('join-success')).toHaveTextContent(
+      'Joined Fall Popcorn. Your Unit admin can now add you to events.',
+    );
+  });
+
+  it('reuses the idempotency key when retrying a failed join with the same code and campaign', async () => {
+    const mocks = [
+      profilesQuery([devon]),
+      joinInfoQuery,
+      {
+        request: {
+          query: JOIN_UNIT_CAMPAIGN,
+          variables: {
+            input: { joinCode: JOIN_CODE, campaignId: 'CAMPAIGN#devon', idempotency: { idempotencyKey: 'test-idem-1' } },
+          },
+        },
+        error: new Error('Network error'),
+      },
+      {
+        request: {
+          query: JOIN_UNIT_CAMPAIGN,
+          variables: {
+            input: { joinCode: JOIN_CODE, campaignId: 'CAMPAIGN#devon', idempotency: { idempotencyKey: 'test-idem-1' } },
+          },
+        },
+        result: { data: { joinUnitCampaign: membershipFixture({ status: 'ACTIVE' }) } },
+      },
+      profilesQuery([devon]),
+    ];
+    renderPage(mocks);
+    const user = userEvent.setup();
+
+    await enterCode(user);
+    await chooseOption('join-profile', 'Devon Scout · Devon 2026', user);
+    await user.click(await screen.findByTestId('submit-join'));
+    expect(await screen.findByText('Network error')).toBeInTheDocument();
+
+    await user.click(await screen.findByTestId('submit-join'));
+    expect(await screen.findByTestId('join-success')).toBeInTheDocument();
+  });
+
+  it('mints a fresh idempotency key when switching campaigns after a failed join', async () => {
+    const mocks = [
+      profilesQuery([devon, emery]),
+      joinInfoQuery,
+      {
+        request: {
+          query: JOIN_UNIT_CAMPAIGN,
+          variables: {
+            input: { joinCode: JOIN_CODE, campaignId: 'CAMPAIGN#devon', idempotency: { idempotencyKey: 'test-idem-1' } },
+          },
+        },
+        error: new Error('Network error'),
+      },
+      {
+        request: {
+          query: JOIN_UNIT_CAMPAIGN,
+          variables: {
+            input: { joinCode: JOIN_CODE, campaignId: 'CAMPAIGN#emery', idempotency: { idempotencyKey: 'test-idem-2' } },
+          },
+        },
+        result: { data: { joinUnitCampaign: membershipFixture({ status: 'ACTIVE' }) } },
+      },
+      profilesQuery([devon, emery]),
+    ];
+    renderPage(mocks);
+    const user = userEvent.setup();
+
+    await enterCode(user);
+    await chooseOption('join-profile', 'Devon Scout · Devon 2026', user);
+    await user.click(await screen.findByTestId('submit-join'));
+    expect(await screen.findByText('Network error')).toBeInTheDocument();
+
+    await chooseOption('join-profile', 'Emery Scout · Emery 2026', user);
+    await user.click(await screen.findByTestId('submit-join'));
     expect(await screen.findByTestId('join-success')).toBeInTheDocument();
   });
 });

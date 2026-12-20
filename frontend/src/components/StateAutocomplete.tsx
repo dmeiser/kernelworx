@@ -1,8 +1,3 @@
-/**
- * StateAutocomplete - Reusable autocomplete component for US state selection
- * Provides type-ahead functionality with all 50 US states plus DC
- */
-
 import React from 'react';
 import { Autocomplete, TextField } from '@mui/material';
 import type { SxProps, Theme } from '@mui/material';

@@ -1,11 +1,3 @@
-/**
- * AmrTripwireBanner - Tripwire banner alerting admins if a native 'amr' claim appears in their token.
- *
- * Cognito on this infrastructure does not emit an 'amr' claim today.
- * If AWS begins emitting one, the injected boolean mfa claim can be retired.
- * This banner is rendered only for admin users whose ID token contains an 'amr' claim.
- */
-
 import React, { useState, useEffect } from 'react';
 import { Alert } from '@mui/material';
 import { fetchAuthSession } from 'aws-amplify/auth';
@@ -30,7 +22,7 @@ export const AmrTripwireBanner: React.FC = () => {
         setDismissKey(activeKey);
         setVisible(true);
       } catch {
-        // If session fetch fails, do not show banner
+        // intentionally ignored
       }
     };
 
@@ -51,14 +43,9 @@ export const AmrTripwireBanner: React.FC = () => {
   }
 
   return (
-    <Alert
-      severity="error"
-      variant="filled"
-      onClose={handleDismiss}
-      sx={{ mb: 3 }}
-      data-testid="amr-tripwire-banner"
-    >
-      Cognito token behavior changed: a native amr claim appeared in your token. Report this to operations — the MFA claim injection may be retireable.
+    <Alert severity="error" variant="filled" onClose={handleDismiss} sx={{ mb: 3 }} data-testid="amr-tripwire-banner">
+      Cognito token behavior changed: a native amr claim appeared in your token. Report this to operations — the MFA
+      claim injection may be retireable.
     </Alert>
   );
 };

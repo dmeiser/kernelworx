@@ -2,8 +2,6 @@ import os
 import time
 from typing import TYPE_CHECKING, Any, Dict, List
 
-# Sibling handler modules use a same-package relative import, which resolves both
-# in the Lambda zip (package `handlers`) and in unit tests (package `src.handlers`).
 from .campaign_operations import (
     _verify_campaign_deleted,
     _verify_order_keys_deleted,
@@ -11,7 +9,6 @@ from .campaign_operations import (
     delete_order_and_fulfillments,
 )
 
-# Handle both Lambda (absolute) and unit test (relative) imports
 try:  # pragma: no cover
     from utils.appsync_types import get_caller_id
     from utils.boto import get_s3_client
@@ -37,9 +34,6 @@ else:  # pragma: no cover
     except ModuleNotFoundError:
         from ..utils.pagination import query_all_items
 
-# The decorator stays typed for mypy via the relative import below; at runtime
-# the absolute import resolves in the Lambda zip (package `utils`) and the
-# relative fallback resolves in unit tests (package `src.handlers`).
 if TYPE_CHECKING:  # pragma: no cover
     from ..utils.handlers import lambda_handler as with_error_handling
 else:  # pragma: no cover
@@ -58,16 +52,6 @@ s3_client: Any = None
 
 
 def _get_profile_owner_id(profile_id: str, owner_account_id: str) -> str:
-    """Verify the expected owner owns the profile via a strongly consistent base-table read.
-
-    Reads the base table (keyed by ownerAccountId + profileId) with
-    ConsistentRead=True — the same pattern the account-deletion cascade uses
-    (PR #272) — instead of the eventually consistent ``profileId-index`` GSI.
-    A profile whose ownership was just transferred is therefore found
-    immediately, rather than failing with a spurious NOT_FOUND until the GSI
-    propagates. Raises NOT_FOUND when the profile is absent, which also covers
-    non-owner callers without revealing the profile's existence.
-    """
     for attempt in range(1, _PROFILE_LOOKUP_RETRIES + 1):
         response = tables.profiles.get_item(
             Key={"ownerAccountId": owner_account_id, "profileId": profile_id},
@@ -82,7 +66,6 @@ def _get_profile_owner_id(profile_id: str, owner_account_id: str) -> str:
 
 
 def _collect_order_keys(campaigns: List[Dict[str, Any]]) -> List[Dict[str, str]]:
-    """Collect all order keys for all campaigns."""
     order_keys: List[Dict[str, str]] = []
     for campaign in campaigns:
         campaign_id = campaign.get("campaignId")
@@ -108,7 +91,6 @@ def _collect_order_keys(campaigns: List[Dict[str, Any]]) -> List[Dict[str, str]]
 
 
 def _delete_campaigns(profile_id: str, campaigns: List[Dict[str, Any]]) -> int:
-    """Delete all campaigns for a profile."""
     keys = [
         {"profileId": profile_id, "campaignId": str(campaign["campaignId"])}
         for campaign in campaigns
@@ -118,7 +100,6 @@ def _delete_campaigns(profile_id: str, campaigns: List[Dict[str, Any]]) -> int:
 
 
 def _delete_shares(profile_id: str, shares: List[Dict[str, Any]]) -> int:
-    """Delete all shares for a profile."""
     keys = [
         {"profileId": profile_id, "targetAccountId": str(share["targetAccountId"])}
         for share in shares
@@ -128,17 +109,11 @@ def _delete_shares(profile_id: str, shares: List[Dict[str, Any]]) -> int:
 
 
 def _delete_invites(invites: List[Dict[str, Any]]) -> int:
-    """Delete all invites for a profile."""
     keys = [{"inviteCode": str(invite["inviteCode"])} for invite in invites if invite.get("inviteCode")]
     return batch_delete_keys(tables.invites, keys, ["inviteCode"], logger=logger)
 
 
 def _delete_s3_reports(profile_id: str) -> int:
-    """Delete all S3 report objects and versions for this profile.
-
-    Raises:
-        AppError: If S3 report deletion fails (after bounded retries for transient errors).
-    """
     bucket_name = os.environ.get("EXPORTS_BUCKET")
     if not bucket_name:
         return 0
@@ -161,7 +136,6 @@ def _delete_s3_reports(profile_id: str) -> int:
 
 
 def _delete_profile(owner_account_id: str, profile_id: str) -> None:
-    """Delete the profile metadata record."""
     try:
         tables.profiles.delete_item(Key={"ownerAccountId": owner_account_id, "profileId": profile_id})
     except Exception as e:
@@ -171,43 +145,18 @@ def _delete_profile(owner_account_id: str, profile_id: str) -> None:
 
 @with_error_handling(error_message="Failed to delete profile")
 def lambda_handler(event: Dict[str, Any], context: Any) -> bool:
-    """Cascade-delete a profile and all related data.
-
-    Verifies with strongly consistent reads that deleted orders and campaigns
-    are gone from their tables before returning.
-
-    Args:
-        event: Lambda event from AppSync. Contains:
-            - arguments: { profileId: str }
-        context: Lambda context
-
-    Returns:
-        True on success
-
-    Raises:
-        AppError: If profileId is missing, the profile is not found, the
-            caller is not the owner, or deletion fails
-    """
     profile_id = event.get("arguments", {}).get("profileId")
     if not profile_id:
-        # INVALID_INPUT (an AppError) so the message propagates unchanged
-        # through the with_error_handling decorator.
         raise AppError(ErrorCode.INVALID_INPUT, "profileId is required")
 
     db_profile_id = ensure_profile_id(profile_id)
-    # ensure_profile_id only returns None for falsy input, which is guarded above
     assert db_profile_id is not None
 
     caller_account_id = get_caller_id(event)
     if not caller_account_id:
         raise AppError(ErrorCode.UNAUTHORIZED, "Authentication required")
 
-    # Individual profile deletion is owner-only, so the caller's account ID is
-    # the expected owner. Verifying ownership with a strongly consistent
-    # base-table read keyed by that owner (PR #272 pattern) avoids the
-    # eventually consistent profileId-index GSI race after ownership transfers.
     db_caller_id = ensure_account_id(caller_account_id)
-    # ensure_account_id only returns None for falsy input, which is guarded above
     assert db_caller_id is not None
     owner_account_id = _get_profile_owner_id(db_profile_id, db_caller_id)
 
@@ -238,16 +187,6 @@ def lambda_handler(event: Dict[str, Any], context: Any) -> bool:
 
     order_keys = _collect_order_keys(campaigns)
 
-    # ARCH-1: one Order at a time, and each one's history goes with it in the same
-    # step -- `delete_order_and_fulfillments` sweeps the Order's whole fulfillment
-    # partition and then deletes the Order conditioned on the fulfillmentVersion that
-    # read saw. Deleting every Order in one batch and sweeping afterwards cannot be
-    # retried: a fulfillment that lands in the window is orphaned the moment the Orders
-    # are gone, and a cleanup failure then leaves records no later run can find, because
-    # the cascade enumerates work by reading Orders. Pinning each parent delete keeps
-    # the parent row as the record of unfinished cleanup -- a fulfilled Order fails its
-    # delete here, so this cascade stops before touching the campaigns, the shares, or
-    # the profile, and the next run sees the same Order and takes it.
     fulfillments_deleted = 0
     orders_deleted = 0
     for key in order_keys:

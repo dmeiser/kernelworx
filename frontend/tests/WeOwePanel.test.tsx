@@ -1,27 +1,3 @@
-/**
- * The We Owe board: reservation as a target, fulfillment from one source (§4.5.1).
- *
- * What each assertion pins, and why it matters:
- *
- * - The numbers on a card are the server's own arithmetic read back from the row
- *   (original / fulfilled / reserved / uncovered / remaining), never a browser
- *   re-computation, and a closed obligation is history with its reason.
- * - Reservation is a target, not an increment: the write carries the number the
- *   admin typed, and a lower number is the same write — a release. A target above
- *   what the obligation still owes is refused in the browser, so no write exists
- *   to spend its idempotency key.
- * - Fulfillment is bounded by the source (OWE-07): KERNEL_STOCK may only reach
- *   what is reserved, EXTERNAL_COUNCIL only what is uncovered. A covered portion
- *   has to be released first, and the screen refuses the overage rather than
- *   letting the server answer with a movement the Unit did not intend.
- * - Both writes carry the obligation's own version and one idempotency key, and a
- *   CONFLICT re-reads the board so the next attempt is aimed at fresh versions.
- * - The status filter is a query argument, not a browser filter: the CLOSED view
- *   asks the server for CLOSED rows.
- * - The board is cards, not a wide table, so on a phone every figure and control of
- *   an obligation is on the screen with nothing to scroll sideways to reach, and both
- *   writes are reachable and savable with Tab and Enter alone.
- */
 
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { render, screen, waitFor } from '@testing-library/react';
@@ -238,7 +214,6 @@ describe('the obligation rows', () => {
     expect(meta).toHaveTextContent('remaining 3');
     expect(screen.getByTestId('we-owe-status-WEOWE#1')).toHaveTextContent('Open');
 
-    // A closed row is history: it names why it closed and offers no actions.
     expect(screen.getByTestId('we-owe-status-WEOWE#2')).toHaveTextContent('Closed · Fulfilled');
     expect(screen.getByTestId('we-owe-closed-WEOWE#2')).toHaveTextContent('history');
     expect(screen.queryByTestId('we-owe-save-reservation-WEOWE#2')).not.toBeInTheDocument();
@@ -254,6 +229,129 @@ describe('the obligation rows', () => {
     await chooseOption('we-owe-status-filter', 'Closed', user);
 
     expect(await screen.findByTestId('we-owe-empty')).toHaveTextContent('No closed obligations');
+  });
+
+  it('shows an error state instead of an empty board when weOweObligations fails, and recovers on retry', async () => {
+    const user = userEvent.setup();
+    render(
+      <MockedProvider
+        mocks={[
+          {
+            request: { query: LIST_WE_OWE_OBLIGATIONS, variables: ALL_VARIABLES },
+            error: new GraphQLError('We Owe query failed'),
+          },
+          {
+            request: { query: LIST_WE_OWE_OBLIGATIONS, variables: ALL_VARIABLES },
+            result: { data: connection([obligationFixture({ weOweId: 'WEOWE#recovered' })]) },
+          },
+        ] as never}
+      >
+        <WeOwePanel event={eventFixture()} timezone={ZONE} onChanged={vi.fn(async () => undefined)} />
+      </MockedProvider>,
+    );
+
+    const errorAlert = await screen.findByTestId('we-owe-query-error');
+    expect(errorAlert).toHaveTextContent('We Owe query failed');
+    expect(screen.queryByTestId('we-owe-empty')).toBeNull();
+
+    await user.click(screen.getByTestId('we-owe-retry'));
+
+    expect(await screen.findByTestId('we-owe-card-WEOWE#recovered')).toBeVisible();
+    expect(screen.queryByTestId('we-owe-query-error')).toBeNull();
+  });
+
+  it('keeps the We Owe error visible when a retry also fails', async () => {
+    const user = userEvent.setup();
+    render(
+      <MockedProvider
+        mocks={[
+          {
+            request: { query: LIST_WE_OWE_OBLIGATIONS, variables: ALL_VARIABLES },
+            error: new GraphQLError('We Owe unavailable'),
+          },
+          {
+            request: { query: LIST_WE_OWE_OBLIGATIONS, variables: ALL_VARIABLES },
+            error: new GraphQLError('We Owe still unavailable'),
+          },
+        ] as never}
+      >
+        <WeOwePanel event={eventFixture()} timezone={ZONE} onChanged={vi.fn(async () => undefined)} />
+      </MockedProvider>,
+    );
+
+    expect(await screen.findByTestId('we-owe-query-error')).toHaveTextContent('We Owe unavailable');
+    await user.click(screen.getByTestId('we-owe-retry'));
+
+    await waitFor(() => expect(screen.getByTestId('we-owe-query-error')).toHaveTextContent('We Owe still unavailable'));
+    expect(screen.queryByTestId('we-owe-empty')).toBeNull();
+  });
+
+  it('guides a closed obligation to correcting the original sale, reopening first when finalized', async () => {
+    const closed = obligationFixture({
+      weOweId: 'WEOWE#closed',
+      status: 'CLOSED',
+      closeReason: 'FULFILLED',
+      originalQty: 2,
+      fulfilledQty: 2,
+      remainingQty: 0,
+    });
+
+    const readMock = { request: { query: LIST_WE_OWE_OBLIGATIONS, variables: ALL_VARIABLES }, result: { data: connection([closed]) } };
+    const { unmount } = render(
+      <MockedProvider mocks={[readMock] as never}>
+        <WeOwePanel event={eventFixture({ status: 'FINALIZED' })} timezone={ZONE} onChanged={vi.fn(async () => undefined)} />
+      </MockedProvider>,
+    );
+    const finalizedNote = await screen.findByTestId('we-owe-closed-WEOWE#closed');
+    expect(finalizedNote).toHaveTextContent('reopen');
+    expect(finalizedNote).toHaveTextContent('original sale');
+    expect(finalizedNote).toHaveTextContent('replacement sale');
+    expect(finalizedNote).not.toHaveTextContent('later fulfillment');
+    unmount();
+
+    render(
+      <MockedProvider mocks={[readMock] as never}>
+        <WeOwePanel event={eventFixture({ status: 'REOPENED' })} timezone={ZONE} onChanged={vi.fn(async () => undefined)} />
+      </MockedProvider>,
+    );
+    const reopenedNote = await screen.findByTestId('we-owe-closed-WEOWE#closed');
+    expect(reopenedNote).toHaveTextContent('original sale');
+    expect(reopenedNote).not.toHaveTextContent('reopen');
+    expect(reopenedNote).not.toHaveTextContent('later fulfillment');
+  });
+
+  it('guides a voided sale’s closed obligation to a replacement sale rather than correcting the voided row', async () => {
+    const cancelled = obligationFixture({
+      weOweId: 'WEOWE#voided',
+      status: 'CLOSED',
+      closeReason: 'CANCELLED',
+      originalQty: 2,
+      cancelledQty: 2,
+      remainingQty: 0,
+    });
+
+    const readMock = { request: { query: LIST_WE_OWE_OBLIGATIONS, variables: ALL_VARIABLES }, result: { data: connection([cancelled]) } };
+    const { unmount } = render(
+      <MockedProvider mocks={[readMock] as never}>
+        <WeOwePanel event={eventFixture({ status: 'ACTIVE' })} timezone={ZONE} onChanged={vi.fn(async () => undefined)} />
+      </MockedProvider>,
+    );
+    const activeNote = await screen.findByTestId('we-owe-closed-WEOWE#voided');
+    expect(activeNote).toHaveTextContent('active original sale');
+    expect(activeNote).toHaveTextContent('replacement sale');
+    expect(activeNote).toHaveTextContent('voided');
+    expect(activeNote).not.toHaveTextContent('reopen');
+    unmount();
+
+    render(
+      <MockedProvider mocks={[readMock] as never}>
+        <WeOwePanel event={eventFixture({ status: 'FINALIZED' })} timezone={ZONE} onChanged={vi.fn(async () => undefined)} />
+      </MockedProvider>,
+    );
+    const finalizedNote = await screen.findByTestId('we-owe-closed-WEOWE#voided');
+    expect(finalizedNote).toHaveTextContent('reopen');
+    expect(finalizedNote).toHaveTextContent('replacement sale');
+    expect(finalizedNote).toHaveTextContent('voided');
   });
 });
 
@@ -275,7 +373,6 @@ describe('reservation', () => {
 
     await screen.findByTestId('we-owe-card-WEOWE#1');
     const button = screen.getByTestId('we-owe-save-reservation-WEOWE#1');
-    // No change, no write: the button is dead until a number is typed.
     expect(button).toBeDisabled();
 
     await clearAndType('we-owe-reserve-target-WEOWE#1', '3', user);
@@ -320,8 +417,6 @@ describe('reservation', () => {
     await waitFor(() => expect(onChanged).toHaveBeenCalled());
   });
 
-  // One Kernel is still one Kernel, and a row the server never dated stays undated:
-  // the hint the admin acts on has to read the way the number is.
   it('says the release and the hold in the singular, and leaves an undated row undated', async () => {
     const user = userEvent.setup();
     renderPanel([
@@ -407,7 +502,6 @@ describe('fulfillment', () => {
     ]);
 
     await screen.findByTestId('we-owe-card-WEOWE#1');
-    // Kernel stock is the source a reserved obligation starts on.
     expect(screen.getByTestId('we-owe-source-WEOWE#1')).toHaveTextContent('Kernel stock (reserved)');
 
     await typeInto('we-owe-fulfill-qty-WEOWE#1', '2', user);
@@ -575,7 +669,6 @@ describe('the source rule after review', () => {
     ]);
 
     await screen.findByTestId('we-owe-card-WEOWE#1');
-    // Only Council is offered here, so the card starts on it and the Kernel bound never applies.
     expect(screen.getByTestId('we-owe-source-WEOWE#1')).toHaveTextContent('External Council (uncovered)');
 
     await typeInto('we-owe-fulfill-qty-WEOWE#1', '1', user);
@@ -589,27 +682,13 @@ describe('the source rule after review', () => {
   });
 });
 
-// ---------------------------------------------------------------------------------------------
-// §4.5.1: the board on a phone, and with the keyboard alone
-// ---------------------------------------------------------------------------------------------
-
 describe('§4.5.1: the board on a 390-pixel viewport', () => {
-  /*
-   * Reservation and fulfillment happen on the floor, where the Kernel holding the
-   * obligation is the one standing at the shelf with a phone. A board that only works
-   * on a desktop is a promise the Unit cannot keep where it is kept. Unlike the sales
-   * list, these obligations are cards stacked in one column, so a phone does not cut a
-   * figure off — the tests here prove the absence of anything to scroll sideways to,
-   * and that a Kernel who does not use a pointer reaches both writes with Tab.
-   */
 
   it('shows every figure and control of an obligation with nothing to scroll sideways to', async () => {
     await withViewport(390, async () => {
       renderPanel([obligationFixture({ reservedQty: 2, uncoveredQty: 2 })]);
       await screen.findByTestId('we-owe-card-WEOWE#1');
 
-      // The shape that would make a figure fall off the edge: a wide table, or a card
-      // parked inside a horizontal scroller of its own.
       expect(screen.queryByRole('table')).toBeNull();
       expect(scrollContainerOf(screen.getByTestId('we-owe-card-WEOWE#1'))).toBeNull();
 
@@ -677,8 +756,6 @@ describe('§4.5.1: the board on a 390-pixel viewport', () => {
       await screen.findByTestId('we-owe-card-WEOWE#1');
 
       await typeInto('we-owe-fulfill-qty-WEOWE#1', '2', user);
-      // The source picker sits between the quantity and the write, and Tab walks past it
-      // without the picker being opened — the card started on the only legal source.
       await focusByTab(screen.getByTestId('we-owe-fulfill-WEOWE#1'), user);
       await user.keyboard('{Enter}');
 

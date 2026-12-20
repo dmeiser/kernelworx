@@ -1,6 +1,3 @@
-/**
- * ForgotPasswordPage component tests
- */
 
 import { describe, test, expect, vi, beforeEach, afterEach } from 'vitest';
 import { render, screen, waitFor, fireEvent, act } from '@testing-library/react';

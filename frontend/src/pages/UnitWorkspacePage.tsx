@@ -1,12 +1,4 @@
-/**
- * One Unit's workspace: settings, access, and campaigns (Show & Sell §1.6.1–1.6.3).
- *
- * `unit` answers NOT_FOUND — not FORBIDDEN — for a Unit the caller has no grant on,
- * so this screen cannot tell an admin that someone else's Unit exists. The copy says
- * that plainly rather than implying a retry would help.
- */
-
-import React, { useState } from 'react';
+import React from 'react';
 import { useQuery } from '@apollo/client/react';
 import { useNavigate, useParams } from 'react-router-dom';
 import { Box, Tab, Tabs } from '@mui/material';
@@ -20,10 +12,12 @@ import { UnitCampaignsPanel } from '../components/UnitCampaignsPanel';
 import { UnitPaymentMethodsPanel } from '../components/UnitPaymentMethodsPanel';
 import { UnitSettingsPanel } from '../components/UnitSettingsPanel';
 import { useAuth } from '../contexts/AuthContext';
+import { useUrlTab } from '../hooks/useUrlTab';
 import { SHOW_SELL_BASE, unitDisplayName } from '../lib/units';
 import type { GqlGetUnitQuery, GqlUnit } from '../types/graphql-generated';
 
-type WorkspaceTab = 'settings' | 'access' | 'payments' | 'campaigns';
+const WORKSPACE_TABS = ['settings', 'access', 'payments', 'campaigns'] as const;
+type WorkspaceTab = (typeof WORKSPACE_TABS)[number];
 
 function readUnit(data: GqlGetUnitQuery | undefined): GqlUnit | null {
   return data?.unit ?? null;
@@ -31,7 +25,7 @@ function readUnit(data: GqlGetUnitQuery | undefined): GqlUnit | null {
 
 export const UnitWorkspacePage: React.FC = () => {
   const { unitId = '' } = useParams();
-  const [tab, setTab] = useState<WorkspaceTab>('settings');
+  const [tab, setTab] = useUrlTab(WORKSPACE_TABS, 'settings');
   const unitQuery = useQuery<GqlGetUnitQuery>(GET_UNIT, { variables: { unitId } });
 
   if (unitQuery.loading && !unitQuery.data) return <LoadingState />;
@@ -45,12 +39,6 @@ export const UnitWorkspacePage: React.FC = () => {
   );
 };
 
-/**
- * A Unit the caller cannot see and a Unit that is gone answer identically, which is
- * the point: confirming existence across tenants is what a per-Unit authorization
- * rule exists to prevent. The failed-load case says the same words on purpose —
- * "not yours" and "no longer here" must not be distinguishable.
- */
 const UnitWorkspaceBody: React.FC<{
   unit: GqlUnit | null;
   tab: WorkspaceTab;
@@ -97,6 +85,9 @@ const UnitWorkspaceTabs: React.FC<{ tab: WorkspaceTab; onChange: (tab: Workspace
       onChange={(_event, value: WorkspaceTab) => onChange(value)}
       aria-label="Unit sections"
       data-testid="unit-tabs"
+      variant="scrollable"
+      scrollButtons="auto"
+      allowScrollButtonsMobile
     >
       <Tab label="Settings" value="settings" data-testid="tab-settings" />
       <Tab label="Access" value="access" data-testid="tab-access" />
@@ -115,12 +106,6 @@ const UnitWorkspacePanel: React.FC<{
   return panelFor(tab, unit, account?.accountId ?? '', onUnitChanged);
 };
 
-/**
- * Which panel a tab shows, in one branch list rather than four inline ternaries.
- *
- * A section is one line here, and the settings panel is the fall-through because it is
- * the tab the page opens on.
- */
 function panelFor(
   tab: WorkspaceTab,
   unit: GqlUnit,

@@ -1,6 +1,3 @@
-/**
- * Custom hook for campaign creation submission
- */
 import { useCallback } from 'react';
 import { useMutation } from '@apollo/client/react';
 import { useNavigate } from 'react-router-dom';

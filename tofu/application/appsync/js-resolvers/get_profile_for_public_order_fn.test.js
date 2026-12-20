@@ -36,8 +36,6 @@ describe('get_profile_for_public_order response', () => {
         const res = response({ result: { items: [{ ownerAccountId: 'ACCOUNT#o1', sellerName: 'Stale GSI Name' }] }, stash });
         assert.deepStrictEqual(res, { located: true });
         assert.strictEqual(stash.ownerAccountId, 'ACCOUNT#o1');
-        // The GSI projection is eventually consistent: the seller display name
-        // must NOT be trusted from it (SEC-4). Step 2 re-reads it strongly.
         assert.strictEqual('sellerName' in stash, false);
     });
 

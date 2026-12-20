@@ -1,22 +1,3 @@
-"""Wiring contract for the #329 structured-error passthrough on admin resolvers.
-
-The `lambda_handler` decorator (src/utils/handlers.py) no longer raises;
-decorated handlers return a structured `__isError` payload instead. AppSync
-only surfaces that payload as a GraphQL error if the resolver's JS code
-detects it (lambda_passthrough_resolver.js). These tests parse the OpenTofu
-configuration into a semantic model (via python-hcl2) and assert the meaning
-of the wiring contract:
-
-- Every UNIT resolver on the admin_operations Lambda datasource carries the
-  passthrough JS code and an APPSYNC_JS runtime, and none are converted to
-  PIPELINE resolvers.
-- No resolver on any other datasource carries that code: it forwards an
-  admin-shaped payload (`identity.claims`, `info.fieldName`, `requestId`), so
-  other datasources must not reuse it. Decorator-wrapped handlers on other
-  Lambda datasources use `lambda_unit_resolver.js` instead (see
-  test_lambda_unit_resolver_wiring.py).
-"""
-
 from __future__ import annotations
 
 from pathlib import Path
@@ -52,7 +33,6 @@ EXPECTED_ADMIN_FIELDS = {
 
 
 def _norm(value):
-    """Decode a python-hcl2 scalar: strip its quote wrapper and ${...} interpolation."""
     if isinstance(value, str):
         if value.startswith('"') and value.endswith('"'):
             value = value[1:-1]
@@ -62,7 +42,6 @@ def _norm(value):
 
 
 def _all_resolvers():
-    """Yield (name, attrs) for every aws_appsync_resolver in the module."""
     resolvers = []
     for path in RESOLVER_FILES:
         with path.open() as handle:

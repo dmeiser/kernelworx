@@ -1,7 +1,6 @@
 import { util } from '@aws-appsync/utils';
 
 export function request(ctx) {
-    // No-op request (using None data source)
     return {};
 }
 
@@ -10,17 +9,14 @@ export function response(ctx) {
         util.error(ctx.error.message, ctx.error.type);
     }
     
-    // If campaign not found, return null
     if (ctx.stash.campaignNotFound) {
         return null;
     }
     
-    // If not authorized, return null (query permissions model - don't error)
     if (!ctx.stash.authorized) {
         return null;
     }
     
-    // Authorized - return the campaign with field mapping
     const campaign = ctx.stash.campaign;
     return campaign;
 }

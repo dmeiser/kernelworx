@@ -1,11 +1,3 @@
-/**
- * We Owe assembly tests (checklist §7.2.3).
- *
- * Named cases: partial reservation, both fulfillment sources, zero-remaining and
- * zero-reserved closure, and historical-sale invariance of the snapshotted value
- * and product name.
- */
-
 import { describe, it, expect } from 'vitest';
 import { ReportScopeError } from './reportModel';
 import {
@@ -87,14 +79,22 @@ describe('both fulfillment sources stay separate (§7.2.3)', () => {
       input({
         obligations: [
           obligation({ fulfilledQty: 5, reservedQty: 0 }),
-          obligation({ weOweId: 'owe-2', originalQty: 4, fulfilledQty: 4, productNameSnapshot: 'Butter', productId: 'p-but', buyerName: 'Nora' }),
+          obligation({
+            weOweId: 'owe-2',
+            originalQty: 4,
+            fulfilledQty: 4,
+            productNameSnapshot: 'Butter',
+            productId: 'p-but',
+            buyerName: 'Nora',
+          }),
         ],
         fulfillments,
       }),
       HEADER,
     ).table.rows;
-    // Sorted product then buyer: Butter before Chocolate.
-    expect(rows.map((row) => [row.weOweId, row.kernelFulfilledQty, row.externalFulfilledQty, row.remainingQty, row.status])).toEqual([
+    expect(
+      rows.map((row) => [row.weOweId, row.kernelFulfilledQty, row.externalFulfilledQty, row.remainingQty, row.status]),
+    ).toEqual([
       ['owe-2', 0, 4, 0, 'CLOSED'],
       ['owe-1', 3, 2, 0, 'CLOSED'],
     ]);
@@ -116,7 +116,7 @@ describe('both fulfillment sources stay separate (§7.2.3)', () => {
     expect(totalFor('kernelFulfilledQty')).toBe(2);
     expect(totalFor('externalFulfilledQty')).toBe(2);
     expect(totalFor('fulfilledQty')).toBe(4);
-    expect(totalFor('valueCents')).toBe(30000);
+    expect(totalFor('valueCents')).toBe(18000);
   });
 });
 
@@ -163,7 +163,7 @@ describe('OPEN/CLOSED derived from the quantities (§7.2.3)', () => {
 });
 
 describe('historical invariance and grouping (§7.2.3)', () => {
-  it('keeps a closed obligation on an older sale at its snapshot name and value', () => {
+  it('keeps a closed obligation on an older sale at its snapshot name, and owes nothing', () => {
     const historical = obligation({
       weOweId: 'owe-old',
       showAndSellId: 'ev-old',
@@ -177,7 +177,12 @@ describe('historical invariance and grouping (§7.2.3)', () => {
       input({
         obligations: [
           historical,
-          obligation({ weOweId: 'owe-new', valueCentsSnapshot: 99900, productNameSnapshot: 'Butter', productId: 'p-but' }),
+          obligation({
+            weOweId: 'owe-new',
+            valueCentsSnapshot: 99900,
+            productNameSnapshot: 'Butter',
+            productId: 'p-but',
+          }),
         ],
         fulfillments: [{ fulfillmentId: 'f-9', weOweId: 'owe-new', quantity: 1, source: 'KERNEL_STOCK' }],
       }),
@@ -185,7 +190,7 @@ describe('historical invariance and grouping (§7.2.3)', () => {
     ).table.rows.find((row) => row.weOweId === 'owe-old');
     expect(first).toEqual(second);
     expect(first?.productName).toBe('Chocolate (2025 price)');
-    expect(first?.valueCents).toBe(18400);
+    expect(first?.valueCents).toBe(0);
   });
 
   it('groups one line per event, product, and buyer and rolls up per product', () => {
@@ -194,7 +199,13 @@ describe('historical invariance and grouping (§7.2.3)', () => {
         obligations: [
           obligation({ weOweId: 'owe-1', buyerName: 'Quinn', reservedQty: 1 }),
           obligation({ weOweId: 'owe-2', buyerName: 'Sam', reservedQty: 4 }),
-          obligation({ weOweId: 'owe-3', buyerName: 'Quinn', productId: 'p-but', productNameSnapshot: 'Butter', reservedQty: 2 }),
+          obligation({
+            weOweId: 'owe-3',
+            buyerName: 'Quinn',
+            productId: 'p-but',
+            productNameSnapshot: 'Butter',
+            reservedQty: 2,
+          }),
         ],
       }),
       HEADER,
@@ -237,19 +248,28 @@ describe('historical invariance and grouping (§7.2.3)', () => {
 
 describe('row scope and the per-product roll-up (review round 2)', () => {
   it('refuses an obligation that belongs to another Unit Campaign', () => {
-    // The header stamps one Unit Campaign, and every total is a sum over the rows.
-    expect(() => assembleWeOweReport(input({ obligations: [obligation({ unitCampaignId: 'uc-2' })] }), HEADER)).toThrow(ReportScopeError);
-    expect(() => assembleWeOweReport(input({ obligations: [obligation({ unitCampaignId: 'uc-2' })] }), HEADER)).toThrow(/We Owe line owe-1 belongs to Unit Campaign uc-2, not uc-1/);
+    expect(() => assembleWeOweReport(input({ obligations: [obligation({ unitCampaignId: 'uc-2' })] }), HEADER)).toThrow(
+      ReportScopeError,
+    );
+    expect(() => assembleWeOweReport(input({ obligations: [obligation({ unitCampaignId: 'uc-2' })] }), HEADER)).toThrow(
+      /We Owe line owe-1 belongs to Unit Campaign uc-2, not uc-1/,
+    );
   });
 
   it('rolls up what open lines still owe, and counts a closed line at nothing', () => {
-    // A closed line's quantities are zero but its snapshot value is the whole sale
-    // line: summing it would price a Unit's remaining debt at a delivery it made.
     const report = assembleWeOweReport(
       input({
         obligations: [
           obligation({ weOweId: 'owe-open', reservedQty: 2 }),
-          obligation({ weOweId: 'owe-closed', originalQty: 8, fulfilledQty: 8, cancelledQty: 0, reservedQty: 0, valueCentsSnapshot: 24000, closeReason: 'FULFILLED' }),
+          obligation({
+            weOweId: 'owe-closed',
+            originalQty: 8,
+            fulfilledQty: 8,
+            cancelledQty: 0,
+            reservedQty: 0,
+            valueCentsSnapshot: 24000,
+            closeReason: 'FULFILLED',
+          }),
         ],
       }),
       HEADER,
@@ -282,8 +302,38 @@ describe('row scope and the per-product roll-up (review round 2)', () => {
 
 describe('the money rule over the roll-up (third verdict)', () => {
   it('refuses a fractional value instead of summing it into a printed total', () => {
-    // valueCents is a cents column: the roll-up adds it under the same contract the
-    // lines and the money totals use, so a float from upstream fails here.
-    expect(() => assembleWeOweReport(input({ obligations: [obligation({ valueCentsSnapshot: 1000.5 })] }), HEADER)).toThrow(/must be whole cents/);
+    expect(() =>
+      assembleWeOweReport(input({ obligations: [obligation({ valueCentsSnapshot: 1000.5 })] }), HEADER),
+    ).toThrow(/must be whole cents/);
+  });
+});
+
+describe('outstanding value scales the snapshot to what is still owed (FUNC-8)', () => {
+  it('reports three $5 items with two still owed at $10.00, not $15.00', () => {
+    const report = assembleWeOweReport(
+      input({ obligations: [obligation({ originalQty: 3, fulfilledQty: 1, valueCentsSnapshot: 1500 })] }),
+      HEADER,
+    );
+    const row = report.table.rows[0];
+    expect(row.remainingQty).toBe(2);
+    expect(row.valueCents).toBe(1000);
+    expect(report.table.totals.find((total) => total.key === 'valueCents')?.value).toBe(1000);
+    expect(report.productTotals.rows[0].valueCents).toBe(1000);
+    expect(report.productTotals.totals.find((total) => total.key === 'valueCents')?.value).toBe(1000);
+  });
+
+  it('prices a correction that cancelled quantity out of what is owed, not just fulfilled', () => {
+    const row = assembleWeOweReport(
+      input({ obligations: [obligation({ originalQty: 4, cancelledQty: 2, valueCentsSnapshot: 2000 })] }),
+      HEADER,
+    ).table.rows[0];
+    expect(row.remainingQty).toBe(2);
+    expect(row.valueCents).toBe(1000);
+  });
+
+  it('refuses a stored snapshot that cannot price its original quantity at whole cents', () => {
+    expect(() =>
+      assembleWeOweReport(input({ obligations: [obligation({ originalQty: 3, valueCentsSnapshot: 1000 })] }), HEADER),
+    ).toThrow(/must be whole cents/);
   });
 });

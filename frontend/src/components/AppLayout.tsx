@@ -173,10 +173,6 @@ const DrawerContent: React.FC<{
         <ListItemText primary="Accept Invite" />
       </ListItemButton>
 
-      {/* Show & Sell is open to every signed-in account (the wave-7 reveal): what
-          decides whether a screen has anything to show is the Unit grant the
-          resolver checks, not a group claim in the token. An account with no
-          grant sees the screen's own error/empty state. */}
       <Divider sx={sectionDividerSx} />
       <ListItemButton
         onClick={() => onNavigate(`${SHOW_SELL_BASE}/units`)}
@@ -259,7 +255,6 @@ export const AppLayout: React.FC<{ children?: React.ReactNode }> = ({ children }
   const theme = useTheme();
   const isDesktop = useMediaQuery(theme.breakpoints.up('md'));
 
-  // Check if user has any shared campaigns
   const { data: campaignsData } = useQuery<{
     listMySharedCampaigns: { sharedCampaignCode: string; isActive: boolean }[];
   }>(LIST_MY_SHARED_CAMPAIGNS, {

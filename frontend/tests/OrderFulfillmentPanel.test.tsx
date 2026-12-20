@@ -1,19 +1,3 @@
-/**
- * Individual Order custody consumption and fulfillment (Show & Sell §2.6.3, `SS-SM-04`).
- *
- * The rules this suite holds the screen to are the ones the server also enforces, and
- * each has a failure mode a screen can introduce on its own:
- *
- * - a door-to-door sale is never refused for wanting stock, so the shortfall has to be
- *   *visible* on the line rather than lost;
- * - every fulfillment and reversal carries the `fulfillmentVersion` this screen just
- *   read, and the line it names by `lineItemId`, because two admins looking at one Order
- *   must not both fill the same last Kernel;
- * - at most one reversal exists per fulfillment, and the screen reads that off the
- *   history so a second Reverse is never offered;
- * - the Scout's own view is a different document, with no actor account and no inventory
- *   movement id in it, so the audit fields cannot reach it by accident.
- */
 
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { waitFor } from '@testing-library/react';
@@ -78,7 +62,6 @@ const CATALOG_QUERY = {
 
 const ROSTER_QUERY = rosterFixture();
 
-/** A joined Scout. */
 function rosterFixture(...rows: Record<string, unknown>[]) {
   return {
     request: { query: LIST_UNIT_CAMPAIGN_ROSTER, variables: { unitCampaignId: UC, page: { limit: UNIT_PAGE_SIZE } } },
@@ -94,14 +77,6 @@ function rosterFixture(...rows: Record<string, unknown>[]) {
   };
 }
 
-/**
- * A joined Scout.
- *
- * `scoutCampaignCatalogId` matches the Unit Campaign's catalog because that is the
- * configuration a door-to-door sale can actually be recorded in: the Order is priced in
- * the Scout Campaign's catalog and the stock it consumes is keyed to this campaign's, and
- * a product id belongs to one catalog.
- */
 function rosterRow(overrides: Record<string, unknown> = {}) {
   return {
     __typename: 'UnitCampaignMembership',
@@ -123,7 +98,6 @@ function rosterRow(overrides: Record<string, unknown> = {}) {
   };
 }
 
-/** Caramel, 3 ordered, 1 already consumed from custody: the `SS-SM-04` line. */
 function lineFixture(overrides: Record<string, unknown> = {}) {
   return {
     __typename: 'LineItem',
@@ -158,13 +132,6 @@ function orderFixture(overrides: Record<string, unknown> = {}) {
   };
 }
 
-/**
- * One page of the Unit-Admin Order read (§2.6.3).
- *
- * The request names the Unit Campaign whose admin is asking, which is the scope the read
- * authorizes on: the legacy `listOrdersByCampaign` answers Profile owners and READ shares,
- * and this screen's caller is neither.
- */
 function ordersQuery(items: unknown[], endCursor: string | null = null, cursor: string | null = null, delay?: number) {
   return {
     request: {
@@ -240,24 +207,20 @@ function renderPanel(mocks: unknown[]) {
   );
 }
 
-/** Picks the Scout Campaign, which is what starts the Order read. */
 async function chooseCampaign(user: ReturnType<typeof userEvent.setup>) {
   await chooseOption('fulfillment-campaign', /Avery Scout/, user);
 }
 
-/** Chooses the Scout Campaign and waits for its Orders to be on screen. */
 async function openOrders(user: ReturnType<typeof userEvent.setup>) {
   await chooseCampaign(user);
   await screen.findByTestId(`order-block-${ORDER}`);
 }
 
-/** Opens one line's Fulfill dialog. */
 async function openFulfill(user: ReturnType<typeof userEvent.setup>, lineId = LINE) {
   await user.click(screen.getByTestId(`fulfill-${ORDER}-${lineId}`));
   await screen.findByTestId('fulfill-owed-note');
 }
 
-/** Opens the Order's fulfillment history. */
 async function openHistory(user: ReturnType<typeof userEvent.setup>) {
   await user.click(await screen.findByTestId(`order-history-${ORDER}`));
   await screen.findByTestId('audit-note');
@@ -285,8 +248,6 @@ describe('OrderFulfillmentPanel', () => {
     await openOrders(user);
     expect(await screen.findByTestId(`line-fulfilled-${LINE}`)).toHaveTextContent('1');
     expect(screen.getByTestId(`line-owed-${LINE}`)).toHaveTextContent('2');
-    // The second Order only exists past the first page: stopping early would hide a
-    // line that still owes two Kernels.
     const second = await screen.findByTestId('order-block-ORDER#door-2');
     expect(within(second).getByTestId('line-owed-LINE#caramel-2')).toHaveTextContent('3');
     expect(within(second).getByTestId('line-fulfilled-LINE#caramel-2')).toHaveTextContent('0');
@@ -327,8 +288,6 @@ describe('OrderFulfillmentPanel', () => {
 
     const option = await findOption('fulfillment-campaign', /Avery Scout/, user);
     expect(option).toHaveTextContent('Fall 2026 Campaign');
-    // The id is the fallback for a roster row whose profile cannot be read, never the
-    // label when the name is known: two `PROFILE#…` lines cannot be told apart.
     expect(option.textContent).not.toContain(AVERY);
   });
 
@@ -346,9 +305,6 @@ describe('OrderFulfillmentPanel', () => {
     renderPanel([CATALOG_QUERY, rosterFixture(rosterRow({ scoutCampaignCatalogId: 'CATALOG#other' }))]);
 
     await chooseCampaign(user);
-    // The Order would be priced in the Scout Campaign's catalog while the With Scout rows
-    // it would consume belong to this campaign's, and no product id crosses that line, so
-    // the write could only be refused. See API contract §10.4.
     expect(screen.getByTestId('record-custody-sale')).toBeDisabled();
     expect(screen.getByTestId('catalog-mismatch-note')).toHaveTextContent('different catalog');
   });
@@ -358,10 +314,81 @@ describe('OrderFulfillmentPanel', () => {
     renderPanel([CATALOG_QUERY, rosterFixture(rosterRow({ scoutCampaignCatalogId: null }))]);
 
     await chooseCampaign(user);
-    // An unreadable Campaign row is not evidence of a mismatch, and the server still
-    // decides the write. The screens only refuse what they can see is impossible.
     expect(screen.getByTestId('record-custody-sale')).toBeEnabled();
     expect(screen.queryByTestId('catalog-mismatch-note')).not.toBeInTheDocument();
+  });
+
+  it('mints a new idempotency key for a second identical sale and reuses it across a failed retry', async () => {
+    const user = userEvent.setup();
+    const body = (idempotencyKey: string) => ({
+      profileId: AVERY,
+      campaignId: CAMP,
+      customerName: 'Nina Ngo',
+      orderDate: '2026-02-06T00:00:00.000Z',
+      paymentMethod: 'Cash',
+      lineItems: [{ productId: CARAMEL, quantity: 3 }],
+      fulfillmentMode: 'CONSUME_SCOUT_CUSTODY',
+      idempotencyKey,
+    });
+    const secondOrder = 'ORDER#door-2';
+    const secondLine = 'LINE#caramel-2';
+    const fillSale = async () => {
+      await user.click(screen.getByTestId('record-custody-sale'));
+      await typeInto('sale-customer', 'Nina Ngo', user);
+      await clearAndType('sale-date', SALE_DATE, user);
+      await typeInto('sale-payment', 'Cash', user);
+      await chooseOption('sale-product', 'Caramel Corn', user);
+      await clearAndType('sale-quantity', '3', user);
+      await user.click(screen.getByTestId('sale-add-line'));
+      await user.click(screen.getByTestId('form-dialog-confirm'));
+    };
+    renderPanel([
+      CATALOG_QUERY,
+      ROSTER_QUERY,
+      ordersQuery([]),
+      { request: { query: RECORD_CUSTODY_SALE, variables: { input: body('test-idem-1') } }, result: { data: { createOrder: orderFixture() } } },
+      ordersQuery([orderFixture()]),
+      {
+        request: { query: RECORD_CUSTODY_SALE, variables: { input: body('test-idem-2') } },
+        error: new GraphQLError('Network error on sale.'),
+      },
+      ordersQuery([orderFixture()]),
+      {
+        request: { query: RECORD_CUSTODY_SALE, variables: { input: body('test-idem-2') } },
+        result: {
+          data: {
+            createOrder: orderFixture({
+              orderId: secondOrder,
+              fulfillmentVersion: 1,
+              lineItems: [lineFixture({ lineItemId: secondLine, fulfilledQuantity: 3 })],
+            }),
+          },
+        },
+      },
+      ordersQuery([
+        orderFixture(),
+        orderFixture({
+          orderId: secondOrder,
+          fulfillmentVersion: 1,
+          lineItems: [lineFixture({ lineItemId: secondLine, fulfilledQuantity: 3 })],
+        }),
+      ]),
+    ]);
+
+    await chooseCampaign(user);
+    expect(await screen.findByTestId('no-orders-note')).toBeInTheDocument();
+
+    await fillSale();
+    await waitFor(() => expect(screen.getByTestId(`order-block-${ORDER}`)).toBeInTheDocument(), { timeout: 3000 });
+    await waitFor(() => expect(screen.queryByTestId('form-dialog-confirm')).not.toBeInTheDocument());
+
+    await fillSale();
+    expect(await screen.findByText(/could not be recorded|Network error on sale/)).toBeInTheDocument();
+
+    await user.click(screen.getByTestId('form-dialog-confirm'));
+    await waitFor(() => expect(screen.getByTestId(`order-block-${secondOrder}`)).toBeInTheDocument(), { timeout: 3000 });
+    await waitFor(() => expect(screen.queryByTestId('form-dialog-confirm')).not.toBeInTheDocument());
+    expect(screen.getByTestId(`order-block-${ORDER}`)).toBeInTheDocument();
   });
 
   it('SS-SM-04: a door-to-door sale consumes the held stock it can and leaves the rest owed on the line', async () => {
@@ -382,15 +409,12 @@ describe('OrderFulfillmentPanel', () => {
               paymentMethod: 'Cash',
               lineItems: [{ productId: CARAMEL, quantity: 3 }],
               fulfillmentMode: 'CONSUME_SCOUT_CUSTODY',
-              // `createOrder` carries its key flat on the input, not in an IdempotencyInput.
               idempotencyKey: 'test-idem-1',
             },
           },
         },
         result: { data: { createOrder: orderFixture() } },
       },
-      // One Kernel was consumed from custody and the sale still landed: the other two
-      // are owed, and that is the state the screen has to show.
       ordersQuery([orderFixture()]),
     ]);
 
@@ -414,7 +438,6 @@ describe('OrderFulfillmentPanel', () => {
 
   it('refuses a sale it could not write, before sending it', async () => {
     const user = userEvent.setup();
-    // No sale mock: nothing in this test may reach the Order API.
     renderPanel([CATALOG_QUERY, ROSTER_QUERY, ordersQuery([])]);
 
     await chooseCampaign(user);
@@ -440,12 +463,10 @@ describe('OrderFulfillmentPanel', () => {
     await user.click(screen.getByTestId('form-dialog-confirm'));
     expect(await screen.findByText('Add at least one product line.')).toBeInTheDocument();
 
-    // A line the dialog cannot price is refused where it was typed.
     await clearAndType('sale-quantity', '2.5', user);
     await user.click(screen.getByTestId('sale-add-line'));
     expect(await screen.findByText('Enter a whole number.')).toBeInTheDocument();
 
-    // A quantity with no product to price it for is the other half of the same rule.
     await clearAndType('sale-quantity', '2', user);
     await user.click(screen.getByTestId('sale-add-line'));
     expect(await screen.findByText('Choose a product to add.')).toBeInTheDocument();
@@ -455,6 +476,16 @@ describe('OrderFulfillmentPanel', () => {
     await user.click(screen.getByTestId('sale-add-line'));
     expect(await screen.findByText('Enter a quantity above zero.')).toBeInTheDocument();
     expect(screen.queryAllByTestId(/^sale-line-/)).toHaveLength(0);
+  });
+
+  it('describes the fulfillment limit in product units rather than the Kernel role', async () => {
+    const user = userEvent.setup();
+    renderPanel([CATALOG_QUERY, ROSTER_QUERY, ordersQuery([orderFixture()])]);
+
+    await openOrders(user);
+    await openFulfill(user);
+    expect(screen.getByTestId('fulfill-quantity')).toHaveTextContent('At most 2 units.');
+    expect(screen.getByTestId('fulfill-quantity')).not.toHaveTextContent(/whole kernels/i);
   });
 
   it('fulfilling a line names that line and carries the fulfillment version this screen read', async () => {
@@ -529,8 +560,6 @@ describe('OrderFulfillmentPanel', () => {
               orderId: ORDER,
               lineItemId: LINE,
               quantity: 1,
-              // The Council supply is outside the Kernel's stock, so it moves no
-              // Kernel balance and the server needs no custody row to allow it.
               source: 'EXTERNAL_COUNCIL',
               expectedFulfillmentVersion: 3,
               idempotency: { idempotencyKey: 'test-idem-1' },
@@ -559,8 +588,6 @@ describe('OrderFulfillmentPanel', () => {
     await openOrders(user);
     await openFulfill(user);
     await chooseOption('fulfill-source', fulfillmentSourceLabel('EXTERNAL_COUNCIL'), user);
-    // The source decides the stock consequence, and the screen states it before the
-    // write is offered.
     expect(await screen.findByTestId('fulfill-source-note')).toHaveTextContent('records no balance movement');
     await clearAndType('fulfill-quantity', '1', user);
     await user.click(screen.getByTestId('form-dialog-confirm'));
@@ -594,15 +621,12 @@ describe('OrderFulfillmentPanel', () => {
     expect(await screen.findByText('Enter a whole number.')).toBeInTheDocument();
     await user.click(screen.getByRole('button', { name: 'Cancel' }));
 
-    // The same rule on a line that owes one Kernel, said in the singular.
     await user.click(screen.getByTestId('fulfill-ORDER#door-2-LINE#butter-1'));
     await clearAndType('fulfill-quantity', '2', user);
     await user.click(screen.getByTestId('form-dialog-confirm'));
     expect(await screen.findByText('Only 1 Kernel is left to fulfill on this line.')).toBeInTheDocument();
     await user.click(screen.getByRole('button', { name: 'Cancel' }));
 
-    // The sale consumed custody already; this dialog can only fill from the Kernel or
-    // straight from the Council.
     await openFulfill(user);
     const sourceField = await screen.findByTestId('fulfill-source');
     await user.click(sourceField.querySelector('.MuiSelect-select') as HTMLElement);
@@ -632,8 +656,6 @@ describe('OrderFulfillmentPanel', () => {
         },
         error: new GraphQLError('The fulfillment version has moved.', { extensions: { code: 'CONFLICT' } }),
       },
-      // Another admin already filled one Kernel: the screen re-reads rather than
-      // leaving the button armed with the version that was just refused.
       ordersQuery([orderFixture({ fulfillmentVersion: 4, lineItems: [lineFixture({ fulfilledQuantity: 2 })] })]),
       {
         request: {
@@ -769,8 +791,6 @@ describe('OrderFulfillmentPanel', () => {
           },
         },
       },
-      // The history the admin is looking at is the one that has to show the new
-      // record, and the fulfillment it is linked to.
       adminHistoryQuery([fulfillmentFixture(), kernelFulfillment, custodyReversal]),
       ordersQuery([orderFixture({ fulfillmentVersion: 4, lineItems: [lineFixture({ fulfilledQuantity: 0 })] })]),
       {
@@ -780,8 +800,6 @@ describe('OrderFulfillmentPanel', () => {
             input: {
               orderId: ORDER,
               fulfillmentId: 'FUL#kernel-1',
-              // The first reversal incremented the Order and the list was re-read, so the
-              // dialog arms the number that read brought back — not the one it opened with.
               expectedFulfillmentVersion: 4,
               idempotency: { idempotencyKey: 'test-idem-2' },
             },
@@ -807,8 +825,6 @@ describe('OrderFulfillmentPanel', () => {
     await user.click(await screen.findByTestId('reverse-FUL#custody-1'));
 
     const custodyConfirm = screen.getByRole('dialog', { name: 'Reverse this fulfillment' });
-    // The copy names the source the stock goes back to, which is the source the
-    // fulfillment took — and no other.
     expect(within(custodyConfirm).getByTestId('reversal-copy')).toHaveTextContent(
       `Reversing returns 1 Kernel to ${fulfillmentSourceLabel('SCOUT_CUSTODY')}`,
     );
@@ -821,13 +837,10 @@ describe('OrderFulfillmentPanel', () => {
       "Scout's custody · Kernel stock moved",
     );
 
-    // The dialog keeps describing the Order as the re-read answered it: v4 is the number
-    // the next reversal has to carry, and the screen says so out loud.
     await waitFor(() =>
       expect(screen.getByTestId(`order-version-${ORDER}`)).toHaveTextContent('fulfillment record v4'),
     );
 
-    // The Kernel fulfillment reverses back into Kernel stock, in its own words.
     await user.click(await screen.findByTestId('reverse-FUL#kernel-1'));
     const kernelConfirm = screen.getByRole('dialog', { name: 'Reverse this fulfillment' });
     expect(within(kernelConfirm).getByTestId('reversal-copy')).toHaveTextContent(
@@ -840,16 +853,6 @@ describe('OrderFulfillmentPanel', () => {
     );
   });
 
-  /**
-   * The read that follows a write belongs to the write, and reversal waits for it.
-   *
-   * A reversal answers with the fulfillment version it produced, and the next reversal has
-   * to carry that number. If the screen armed the second reversal while the Order read it
-   * starts was still in flight, the Order being described would still be the retired one
-   * and the write would be refused for a version the server already spent. So the control
-   * is withheld while that read runs, and the number it arms when it returns is the number
-   * the first reversal produced.
-   */
   it('withholds the second reversal until the read that follows the first one has landed', async () => {
     const user = userEvent.setup();
     const kernelFulfillment = fulfillmentFixture({
@@ -908,8 +911,6 @@ describe('OrderFulfillmentPanel', () => {
       adminHistoryQuery([fulfillmentFixture(), kernelFulfillment]),
       reversal('FUL#custody-1', 3, 'test-idem-1', 4, custodyReversal),
       adminHistoryQuery([fulfillmentFixture(), kernelFulfillment, custodyReversal]),
-      // The Orders read the write starts is deliberately slow: this is the window the
-      // screen has to close, with the write spent and the version on screen still retired.
       ordersQuery([reversedOrder(4)], null, null, 1200),
       reversal('FUL#kernel-1', 4, 'test-idem-2', 5, kernelReversal),
       adminHistoryQuery([fulfillmentFixture(), kernelFulfillment, custodyReversal, kernelReversal]),
@@ -922,15 +923,11 @@ describe('OrderFulfillmentPanel', () => {
     const first = screen.getByRole('dialog', { name: 'Reverse this fulfillment' });
     await user.click(within(first).getByRole('button', { name: 'Reverse' }));
 
-    // The write has landed and its own read has not. The Kernel line's reversal is real and
-    // unspent, and still the screen offers no way to arm it against the version it opened with.
     expect(await screen.findByTestId('reversal-state-FUL#kernel-1', undefined, { timeout: 2000 })).toHaveTextContent(
       'Reading the Order again before the next reversal',
     );
     expect(screen.queryByTestId('reverse-FUL#kernel-1')).toBeNull();
 
-    // The read answers with v4 — the number the first reversal produced — and only now can
-    // the second reversal be sent, carrying that number and no other.
     await waitFor(
       () => expect(screen.getByTestId(`order-version-${ORDER}`)).toHaveTextContent('fulfillment record v4'),
       {
@@ -969,9 +966,6 @@ describe('OrderFulfillmentPanel', () => {
           createdAt: '2026-02-07T15:00:00Z',
         }),
       ]),
-      // There is no second fulfillment read to mock. The Scout's preview is built from the
-      // audit rows above, with the two administrative fields removed, which is the same
-      // rule the server applies when it answers Order.fulfillments (§10.2).
     ]);
 
     await openOrders(user);
@@ -992,7 +986,6 @@ describe('OrderFulfillmentPanel', () => {
     expect(within(view).getByTestId('participant-row-FUL#kernel-1')).toHaveTextContent(
       'Fulfilled · Caramel Corn · 2 · Kernel stock',
     );
-    // The Scout sees the reversal too — it is her history — and nothing else.
     expect(within(view).getByTestId('participant-row-REV#custody-1')).toHaveTextContent(
       "Reversal · Caramel Corn · 1 · Scout's custody",
     );
@@ -1037,8 +1030,6 @@ describe('OrderFulfillmentPanel', () => {
     await user.click(screen.getByRole('button', { name: 'Done' }));
 
     await user.click(await screen.findByTestId('order-history-ORDER#legacy-9'));
-    // An external Council supply never moved Kernel stock, and the audit says so
-    // instead of leaving a movement id out and looking broken.
     expect(await screen.findByTestId('fulfillment-actor-FUL#ext-1')).toHaveTextContent('ACCOUNT#avery · no movement');
     expect(screen.getByTestId('fulfillment-source-FUL#ext-1')).toHaveTextContent(
       'Direct from Council · No Kernel stock changed',
@@ -1058,9 +1049,6 @@ describe('OrderFulfillmentPanel', () => {
     await openHistory(user);
     await user.click(screen.getByTestId('participant-view-toggle'));
 
-    // FUNC-1: the participant projection hangs off the Order's own reader, which this
-    // caller is not authorized to call. The preview is derived from the audit rows, so it
-    // appears without a second read — and a record the audit does not have cannot appear.
     expect(await screen.findByTestId('participant-row-FUL#custody-1')).toBeInTheDocument();
     expect(screen.queryByText("The Scout's own view of these records could not be loaded.")).not.toBeInTheDocument();
   });
@@ -1160,7 +1148,6 @@ describe('OrderFulfillmentPanel', () => {
           [
             CATALOG_QUERY,
             ROSTER_QUERY,
-            // The read is still in flight when the admin leaves the tab.
             { ...ordersQuery([orderFixture()]), delay: 60 },
           ] as never[]
         }

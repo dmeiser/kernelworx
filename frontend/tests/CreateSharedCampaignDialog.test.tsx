@@ -41,19 +41,14 @@ vi.mock('@mui/material', async () => {
   return { ...actual, Select, MenuItem };
 });
 
-// ESM-safe module-level mocks for Apollo hooks
-
 let useQueryImpl = (_q: any) => ({ data: undefined, loading: false });
-// Map of named mutation impls so mutate functions read the latest impl at call time (reduces race)
 const mutationImpls = new Map<string, any>();
 
-// Helper: Extract operation definition from mutation
 const findOperationDef = (m: any): any => {
   const defs = m?.definitions || [];
   return defs.find((d: any) => d?.kind === 'OperationDefinition');
 };
 
-// Helper: Extract operation names from definitions
 const extractOpNames = (m: any): string[] => {
   const defs = m?.definitions || [];
   return defs.map((d: any) => d?.name?.value).filter(Boolean);
@@ -88,7 +83,6 @@ vi.mock('@apollo/client/react', async () => {
 
 import { CreateSharedCampaignDialog } from '../src/components/CreateSharedCampaignDialog';
 
-// Fixtures
 const publicCatalogsFixture = [
   { catalogId: 'pub-1', catalogName: 'Public One', catalogType: 'PUBLIC' },
   { catalogId: 'pub-2', catalogName: 'Public Two', catalogType: 'PUBLIC' },
@@ -100,22 +94,18 @@ const getQueryOpNames = (query: any): string[] => {
   return defs.map((d: any) => d?.name?.value).filter(Boolean);
 };
 
-// Response types for query mocking
 type QueryOverrides = { publicLoading?: boolean; myLoading?: boolean; publicData?: any; myData?: any };
 
-// Helper: Create response for ListManagedCatalogs
 const createPublicCatalogsResponse = (overrides?: QueryOverrides) => ({
   data: overrides?.publicData ?? { listManagedCatalogs: publicCatalogsFixture },
   loading: !!overrides?.publicLoading,
 });
 
-// Helper: Create response for ListMyCatalogs
 const createMyCatalogsResponse = (overrides?: QueryOverrides) => ({
   data: overrides?.myData ?? { listMyCatalogs: myCatalogsFixture },
   loading: !!overrides?.myLoading,
 });
 
-// Default empty response
 const defaultQueryResponse = { data: undefined, loading: false };
 
 const createQueryResponse = (opNames: string[], overrides?: QueryOverrides) => {
@@ -134,8 +124,6 @@ const setupQueryMock = (overrides?: {
 };
 
 const setupMutationMock = (impl: any) => {
-  // Register impl under the operation name so mutate() can find it at call time
-  // Also register as default so operation name mismatches still resolve to the test impl
   const wrapped = (opts: any) => Promise.resolve(impl(opts));
   mutationImpls.set('CreateSharedCampaign', wrapped);
   mutationImpls.set('default', wrapped);
@@ -181,7 +169,6 @@ describe('CreateSharedCampaignDialog', () => {
   });
 
   afterEach(() => {
-    // Restore mocks and reset module-level mock implementations to safe defaults
     vi.restoreAllMocks();
 
     useQueryImpl = (_q: any) => ({ data: undefined, loading: false });
@@ -195,7 +182,6 @@ describe('CreateSharedCampaignDialog', () => {
     expect(screen.getByRole('dialog')).toBeInTheDocument();
     expect(screen.getByRole('heading', { name: /Create Shared Campaign/i })).toBeInTheDocument();
 
-    // Campaign name and unit inputs present
     expect(screen.getByLabelText(/Campaign Name/i)).toBeInTheDocument();
     expect(screen.getByLabelText(/Unit Number/i)).toBeInTheDocument();
   });
@@ -213,7 +199,6 @@ describe('CreateSharedCampaignDialog', () => {
 
     const select = getCatalogSelect();
     expect(select).toBeTruthy();
-    // FormControl passes disabled to the mock select - check aria-disabled or disabled attribute
     const formControl = select?.closest('.MuiFormControl-root') as HTMLElement | null;
     expect(formControl).toHaveAttribute('aria-disabled', 'true');
   });
@@ -232,7 +217,6 @@ describe('CreateSharedCampaignDialog', () => {
   });
 
   it('deduplicates public catalogs that are also in my catalogs', async () => {
-    // public has pub-1, my has pub-1 and my-1 -> filteredPublicCatalogs should exclude pub-1
     setupQueryMock({
       publicData: { listManagedCatalogs: [{ catalogId: 'pub-1', catalogName: 'Public One' }] },
       myData: {
@@ -251,11 +235,8 @@ describe('CreateSharedCampaignDialog', () => {
 
     await user.click(select!);
 
-    // Public header should not be present because filteredPublicCatalogs is empty
     expect(screen.queryByText(/Public Catalogs/i)).not.toBeInTheDocument();
-    // My Catalogs header should be present
     expect(screen.getByText(/My Catalogs/i)).toBeInTheDocument();
-    // And my catalog is present
     expect(screen.getByText('My Catalog')).toBeInTheDocument();
   });
 
@@ -264,7 +245,6 @@ describe('CreateSharedCampaignDialog', () => {
 
     const createBtn = screen.getByRole('button', { name: /Create Shared Campaign/i });
 
-    // Create button should be disabled when required fields are empty and no error shown yet
     expect(createBtn).toBeDisabled();
     expect(screen.queryByText(/Please fill in all required fields/i)).not.toBeInTheDocument();
   });
@@ -373,12 +353,9 @@ describe('CreateSharedCampaignDialog', () => {
 
     const long = 'A'.repeat(310);
     const messageField = screen.getByLabelText(/Message to Scouts/i);
-    // Use a single change event to avoid long typing time
     fireEvent.change(messageField, { target: { value: long } });
 
-    // helper should show >300 and TextField error true
     expect(screen.getByText(/310\/300/)).toBeInTheDocument();
-    // MUI maps input error via aria-invalid attribute on the input
     expect(messageField).toHaveAttribute('aria-invalid', 'true');
 
     const createBtn = screen.getByRole('button', { name: /Create Shared Campaign/i });
@@ -391,7 +368,6 @@ describe('CreateSharedCampaignDialog', () => {
     const endDateField = screen.getByLabelText(/End Date/i);
     expect(endDateField).toBeInTheDocument();
 
-    // Change the end date value
     fireEvent.change(endDateField, { target: { value: '2025-12-31' } });
     expect(endDateField).toHaveValue('2025-12-31');
   });
@@ -402,7 +378,6 @@ describe('CreateSharedCampaignDialog', () => {
     const descriptionField = screen.getByLabelText(/Description/i);
     expect(descriptionField).toBeInTheDocument();
 
-    // Type into description field
     fireEvent.change(descriptionField, { target: { value: 'Internal notes here' } });
     expect(descriptionField).toHaveValue('Internal notes here');
   });
@@ -413,7 +388,6 @@ describe('CreateSharedCampaignDialog', () => {
     const yearField = screen.getByLabelText(/Campaign Year/i);
     expect(yearField).toBeInTheDocument();
 
-    // Change the campaign year
     fireEvent.change(yearField, { target: { value: '2026' } });
     expect(yearField).toHaveValue(2026);
   });
@@ -433,7 +407,6 @@ describe('CreateSharedCampaignDialog', () => {
     const startDateField = screen.getByLabelText(/Start Date/i);
     expect(startDateField).toBeInTheDocument();
 
-    // Change the start date value
     fireEvent.change(startDateField, { target: { value: '2025-01-01' } });
     expect(startDateField).toHaveValue('2025-01-01');
   });

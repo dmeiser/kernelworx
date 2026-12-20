@@ -1,25 +1,3 @@
-/**
- * Show & Sell reporting assembly (checklist §7.2.4; spec §8, §9, §11, RPT-01).
- *
- * Two reports share one set of formulas here:
- *
- * - the **current operational** report, assembled from live event, allocation,
- *   sale, signup, and obligation facts. Its Scout shares are pending — computed
- *   from the current picture and stored nowhere (SPLIT-06);
- * - the **historical** report, assembled from one finalization version's four
- *   frozen collections: the sales, the per-slot work, the return reconciliation,
- *   and the Scout credit as that approval recorded them. A historical number is
- *   never re-derived from live rows, which is what lets a reopened and
- *   re-finalized event still print the version it names.
- *
- * The pool and the shares come from the same pure functions in both cases: one
- * whole-event pool from active sales including open We Owe sales (SPLIT-02,
- * OWE-03), EQUAL or TIME_WORKED base shares rounded down to whole cents with the
- * residue reported as unassigned, and the Kernel's own cent assignments applied
- * on top (SPLIT-10). Expected cash is classified by the snapshotted payment
- * method code alone, and **Other** is never parsed for cash content (CASH-01).
- */
-
 import {
   assembleReport,
   assertSameOrigin,
@@ -35,7 +13,6 @@ import {
   type ReportTable,
 } from './reportModel';
 
-/** One sale line as the sale record or the frozen snapshot recorded it. */
 export interface SaleLineFact {
   lineItemId: string;
   productId: string;
@@ -43,21 +20,15 @@ export interface SaleLineFact {
   unitPriceCentsSnapshot: number;
   immediateQty: number;
   weOweQty: number;
-  /** `(immediateQty + weOweQty) * unitPriceCentsSnapshot`, computed by the server. */
   subtotalCents: number;
 }
 
-/** How one sale was paid, snapshotted at entry (PAY-06). Exactly one method per sale. */
 export interface SalePaymentSnapshotFact {
-  /** `CASH`, `CHECK`, `OTHER`, or `CUSTOM:<id>`; the only thing that decides expected cash. */
   methodCode: string;
-  /** The method's name as this Unit named it at entry; a later rename does not reach the sale. */
   displayName: string;
-  /** Required exactly for `OTHER`: what the unusual payment actually was (PAY-07). */
   otherDetails?: string | null;
 }
 
-/** One sale at its current revision (§5.14). */
 export interface CurrentSaleFact {
   saleId: string;
   showAndSellId: string;
@@ -65,19 +36,10 @@ export interface CurrentSaleFact {
   buyerName?: string | null;
   paymentMethodSnapshot: SalePaymentSnapshotFact;
   totalCents: number;
-  /** `ACTIVE` or `VOIDED`; a void is history the pool no longer counts. */
   status: string;
   lineItems: readonly SaleLineFact[];
 }
 
-/**
- * One sale as a finalization version froze it (§5.16).
- *
- * The snapshot names no event and no state, because the version it came from is
- * both: it reproduces the sale as the approval saw it, and later corrections or
- * voids of the live sale do not reach it. Reading it as though it carried a live
- * `status` would make a historical report ask a question the frozen record never answers.
- */
 export interface FrozenSaleSnapshotFact {
   finalizationId: string;
   saleId: string;
@@ -88,10 +50,8 @@ export interface FrozenSaleSnapshotFact {
   lineItems: readonly SaleLineFact[];
 }
 
-/** Either kind of sale, for the formulas that read only what both carry. */
 export type AnySaleFact = CurrentSaleFact | FrozenSaleSnapshotFact;
 
-/** One signup: the work an event recorded, and whether it is confirmed. */
 export interface SignupFact {
   showAndSellId: string;
   slotId: string;
@@ -102,7 +62,6 @@ export interface SignupFact {
   confirmedByAccountId?: string | null;
 }
 
-/** One event inventory allocation. */
 export interface EventAllocationSummaryFact {
   productId: string;
   showAndSellId: string;
@@ -113,7 +72,6 @@ export interface EventAllocationSummaryFact {
   remainingQty: number;
 }
 
-/** The event as its Unit Admin reads it. */
 export interface ShowAndSellEventFact {
   showAndSellId: string;
   unitCampaignId: string;
@@ -127,7 +85,6 @@ export interface ShowAndSellEventFact {
   version: number;
 }
 
-/** The finalization version one historical report describes. */
 export interface FinalizationFact {
   finalizationId: string;
   showAndSellId: string;
@@ -141,7 +98,6 @@ export interface FinalizationFact {
   cash: {
     calculatedExpectedCents: number;
     manualAdjustmentCents: number;
-    /** Required exactly when the adjustment is nonzero (CASH-02). */
     manualAdjustmentReason?: string | null;
     adjustedExpectedCents: number;
     actualCashCents: number;
@@ -150,7 +106,6 @@ export interface FinalizationFact {
   };
 }
 
-/** One frozen Scout credit row of a finalization version. */
 export interface FinalizationCreditFact {
   allocationId: string;
   finalizationId: string;
@@ -162,7 +117,6 @@ export interface FinalizationCreditFact {
   status: string;
 }
 
-/** One frozen per-slot work row of a finalization version. */
 export interface FinalizationWorkFact {
   finalizationId: string;
   slotId: string;
@@ -170,7 +124,6 @@ export interface FinalizationWorkFact {
   actualMinutes: number;
 }
 
-/** One frozen return reconciliation line of a finalization version. */
 export interface FinalizationReturnFact {
   finalizationId: string;
   productId: string;
@@ -182,29 +135,19 @@ export interface FinalizationReturnFact {
   reason?: string | null;
 }
 
-/** One Kernel rounding-draft assignment, as the finalization preview carries it (SPLIT-10). */
 export interface RoundingDraftFact {
   profileId: string;
-  /** Cents the draft has assigned to this participant; zero until a draft says otherwise. */
   roundingCreditCents: number;
 }
 
-/** What a current report reads. */
 export interface CurrentShowAndSellInput {
   event: ShowAndSellEventFact;
   sales: readonly CurrentSaleFact[];
   signups: readonly SignupFact[];
   allocations: readonly EventAllocationSummaryFact[];
-  /**
-   * The Kernel's rounding draft for the event, from the same preview that answers
-   * `FinalizationBaseAllocation.roundingCreditCents`. Without it the pending share
-   * is the base alone, and the report disagrees with the preview the moment a
-   * residue cent is assigned.
-   */
   roundingCredits?: readonly RoundingDraftFact[];
 }
 
-/** What a historical report reads: one version and its four collections. */
 export interface HistoricalShowAndSellInput {
   event: ShowAndSellEventFact;
   finalization: FinalizationFact;
@@ -214,7 +157,6 @@ export interface HistoricalShowAndSellInput {
   creditRows: readonly FinalizationCreditFact[];
 }
 
-/** One Scout's share: the rounded base, the Kernel's cents, and the total. */
 export interface SplitShareRow extends ReportRowData {
   profileId: string;
   actualMinutes: number;
@@ -224,7 +166,6 @@ export interface SplitShareRow extends ReportRowData {
   status: string;
 }
 
-/** The split answer: every share, and the cents no share has taken. */
 export interface SplitResult {
   wholePoolCents: number;
   shares: SplitShareRow[];
@@ -232,7 +173,6 @@ export interface SplitResult {
   error: string | null;
 }
 
-/** A report with more than one table; every table obeys the shared §7.2.1 contract. */
 export interface ShowAndSellReportResult {
   header: ReportHeader;
   summary: ReportRowData;
@@ -299,7 +239,6 @@ export const RETURN_COLUMNS: readonly ReportColumn[] = [
   { key: 'reason', label: 'Reconciliation reason', kind: 'text' },
 ];
 
-/** A split that cannot be printed: the draft is impossible, or the facts are not this event's. */
 export class ShowAndSellAssemblyError extends Error {
   readonly subject: string;
   constructor(subject: string, message: string) {
@@ -309,29 +248,14 @@ export class ShowAndSellAssemblyError extends Error {
   }
 }
 
-/** True for a live sale the event's pool counts: a voided sale is history, not revenue. */
 export function isCountedSale(sale: CurrentSaleFact): boolean {
   return sale.status !== 'VOID' && sale.status !== 'VOIDED';
 }
 
-/**
- * Whether a sale belongs in a figure being recomputed.
- *
- * A live sale is counted unless it was voided. A frozen snapshot carries no state
- * at all, because the version that froze it already decided what it counted — so
- * every snapshot of a version is part of that version's answer.
- */
 function isPoolSale(sale: AnySaleFact): boolean {
   return 'status' in sale ? isCountedSale(sale) : true;
 }
 
-/**
- * The whole-event sales pool (SPLIT-02, OWE-03).
- *
- * One pool per event: slot totals never make separate pools, and a We Owe sale's
- * total is already inside it, because the credit is approved at finalization even
- * while the delivery stays open.
- */
 export function wholeEventPoolCents(sales: readonly CurrentSaleFact[]): number {
   return sumCents(
     sales.filter(isCountedSale).map((sale) => sale.totalCents),
@@ -339,13 +263,6 @@ export function wholeEventPoolCents(sales: readonly CurrentSaleFact[]): number {
   );
 }
 
-/**
- * The work a split may divide the pool by: confirmed, active signups.
- *
- * An unconfirmed signup is not eligible work (FIN-01 step 2), and a cancelled one
- * is history the audit keeps but the split ignores. Minutes of the same Scout
- * across slots add together, which is what TIME_WORKED means (SPLIT-04).
- */
 export function confirmedMinutesByScout(signups: readonly SignupFact[]): Map<string, number> {
   const minutes = new Map<string, number>();
   for (const signup of signups) {
@@ -355,15 +272,6 @@ export function confirmedMinutesByScout(signups: readonly SignupFact[]): Map<str
   return minutes;
 }
 
-/**
- * The split itself: base shares rounded down, plus the Kernel's cents (SPLIT-10).
- *
- * Shares are floor-rounded so they never exceed the pool; the residue is reported
- * as unassigned cents rather than handed to a rounding winner. The Kernel's
- * assignments are applied on top, and an assignment that names a Scout with no
- * eligible work, or that exceeds the residue, is refused with a named error —
- * the event cannot be finalized while a cent is unassigned or over-assigned.
- */
 export function splitShares(
   wholePoolCents: number,
   minutesByScout: ReadonlyMap<string, number>,
@@ -392,7 +300,6 @@ function minutesOf(scouts: readonly (readonly [string, number])[]): number {
   return scouts.reduce((total, [, minutes]) => total + minutes, 0);
 }
 
-/** One Scout's floor-rounded base share, under the event's split method. */
 function baseShare(
   profileId: string,
   minutes: number,
@@ -415,7 +322,6 @@ function baseShare(
   };
 }
 
-/** The two ways a rounding answer is wrong: a cent to a Scout who did not work, or more cents than the residue. */
 function roundingError(
   residue: number,
   scouts: readonly (readonly [string, number])[],
@@ -424,7 +330,6 @@ function roundingError(
   return negativeRoundingError(roundingCredits) ?? unassignedRoundingError(residue, scouts, roundingCredits);
 }
 
-/** A draft entry below zero is not a rounding answer; the raw contract names cents, never a debit. */
 function negativeRoundingError(roundingCredits: ReadonlyMap<string, number>): string | null {
   for (const [profileId, cents] of roundingCredits) {
     if (cents < 0)
@@ -440,8 +345,6 @@ function unassignedRoundingError(
 ): string | null {
   const eligible = new Set(scouts.map(([profileId]) => profileId));
   for (const [profileId, cents] of roundingCredits) {
-    // A preview lists every participant, and one who holds zero cents was assigned
-    // nothing — that is not a cent given to a Scout who did not work.
     if (cents > 0 && !eligible.has(profileId))
       return `Scout ${profileId} has no confirmed work at this event, so no cent may be assigned to them.`;
   }
@@ -451,7 +354,6 @@ function unassignedRoundingError(
   return null;
 }
 
-/** The draft cents as one answer per Scout; the draft is a complete answer, so an absent Scout holds zero. */
 function roundingMap(credits: readonly RoundingDraftFact[]): Map<string, number> {
   const byScout = new Map<string, number>();
   for (const credit of credits) {
@@ -467,7 +369,6 @@ function applyRoundingCredits(shares: SplitShareRow[], roundingCredits: Readonly
   }
 }
 
-/** Expected cash from the snapshotted method code alone; **Other** is never parsed (CASH-01). */
 export function expectedCashCents(sales: readonly CurrentSaleFact[]): number {
   return sumCents(
     sales
@@ -477,7 +378,6 @@ export function expectedCashCents(sales: readonly CurrentSaleFact[]): number {
   );
 }
 
-/** Sales per snapshotted payment method (PAY-07). */
 function paymentTable(sales: readonly AnySaleFact[]): ReportTable {
   const byMethod = new Map<string, { totalCents: number; saleCount: number }>();
   for (const sale of sales.filter(isPoolSale)) {
@@ -518,18 +418,6 @@ function saleRow(sale: AnySaleFact, line: SaleLineFact): ReportRowData {
   };
 }
 
-/**
- * One row per sale line, for the sales the event's pool counts.
- *
- * The sale total is printed beside it as the sale's money snapshot, but the total
- * the table adds up is the line subtotal: a sale of three products appears on three
- * rows, and adding the sale total to each of them would count that sale three times.
- * A voided sale is excluded here exactly as it is excluded from the pool, the
- * expected-cash figure, and the payment table — the current report's sale totals
- * have to add up to the pool the summary states, and the summary counts no void.
- * `OTHER` keeps its detail column because PAY-07 requires the explanation to stay
- * available, and the payment name is the one the Unit used at entry.
- */
 function salesTable(sales: readonly AnySaleFact[]): ReportTable {
   const rows: ReportRowData[] = [];
   for (const sale of sales.filter(isPoolSale)) {
@@ -553,7 +441,25 @@ function salesTable(sales: readonly AnySaleFact[]): ReportTable {
   };
 }
 
-function allocationTable(allocations: readonly EventAllocationSummaryFact[]): ReportTable {
+interface AllocationRow {
+  productId: string;
+  allocatedQty: number;
+  soldQty: number;
+  releasedQty: number;
+  remainingQty: number;
+}
+
+function historicalAllocationRows(lines: readonly FinalizationReturnFact[]): AllocationRow[] {
+  return lines.map((line) => ({
+    productId: line.productId,
+    allocatedQty: line.allocatedQty,
+    soldQty: line.allocatedQty - line.expectedQty,
+    releasedQty: line.expectedQty,
+    remainingQty: 0,
+  }));
+}
+
+function allocationTable(allocations: readonly AllocationRow[]): ReportTable {
   const rows = allocations.map((row) => ({
     productId: row.productId,
     allocatedQty: row.allocatedQty,
@@ -571,14 +477,6 @@ function allocationTable(allocations: readonly EventAllocationSummaryFact[]): Re
   };
 }
 
-/**
- * The participation table.
- *
- * The minutes total counts only the rows that count toward the split, so the
- * "Confirmed minutes" a reader adds up is the denominator TIME_WORKED actually
- * divided by — cancelled and unconfirmed signups stay on the page as history, at
- * zero contributed minutes in the total.
- */
 function participationTable(rows: readonly ReportRowData[]): ReportTable {
   const sorted = stableSortRows(
     [...rows],
@@ -630,7 +528,6 @@ function returnsTable(lines: readonly FinalizationReturnFact[]): ReportTable {
   };
 }
 
-/** Refuse a fact that belongs to another event than the one this report names. */
 function assertCurrentScope(input: CurrentShowAndSellInput): void {
   const event = input.event.showAndSellId;
   for (const sale of input.sales)
@@ -646,14 +543,6 @@ function assertCurrentScope(input: CurrentShowAndSellInput): void {
     );
 }
 
-/**
- * The split, or a refusal — never an empty table.
- *
- * `splitShares` answers an impossible draft (a cent to a Scout who did not work,
- * more cents than the residue, a negative entry) with an error rather than a
- * number. Printed as data, that answer would look like a split that paid nobody:
- * zero shares and the whole pool unassigned. The event's report refuses instead.
- */
 function splitOrRefuse(
   input: CurrentShowAndSellInput,
   poolCents: number,
@@ -668,7 +557,6 @@ function splitOrRefuse(
   return split;
 }
 
-/** The current operational report: live facts, pending shares, previewed cash. */
 export function assembleCurrentShowAndSellReport(
   input: CurrentShowAndSellInput,
   header: Omit<ReportHeader, 'report' | 'scope'>,
@@ -681,8 +569,6 @@ export function assembleCurrentShowAndSellReport(
     profileId: signup.profileId,
     slotId: signup.slotId,
     actualMinutes: Math.max(0, signup.actualMinutes),
-    // The split divides the pool by confirmed minutes, so a confirmed signup that
-    // worked no minutes shares nothing; the page says so on the same row.
     eligible:
       signup.status === 'ACTIVE' && Boolean(signup.confirmedByAccountId) && Math.max(0, signup.actualMinutes) > 0,
   }));
@@ -713,7 +599,6 @@ export function assembleCurrentShowAndSellReport(
   };
 }
 
-/** The frozen collections must all be the version this report names. */
 function frozenRowsOf(
   input: HistoricalShowAndSellInput,
 ): { subject: string; rows: readonly { finalizationId: string }[] }[] {
@@ -725,14 +610,6 @@ function frozenRowsOf(
   ];
 }
 
-/**
- * Refuse a historical dataset that crossed a re-finalization.
- *
- * A version's four frozen collections are what make its numbers unchangeable, and
- * the loader assembles them by separate reads. One row from the previous version
- * beside this version's rows would print a mixture that names one version, which
- * is exactly the promise this module exists to keep.
- */
 function assertHistoricalScope(input: HistoricalShowAndSellInput): void {
   const version = input.finalization.finalizationId;
   assertSameOrigin(
@@ -752,7 +629,6 @@ function assertHistoricalScope(input: HistoricalShowAndSellInput): void {
   }
 }
 
-/** The historical report for one finalization version and its four collections. */
 export function assembleHistoricalShowAndSellReport(
   input: HistoricalShowAndSellInput,
   header: Omit<ReportHeader, 'report' | 'scope'>,
@@ -801,7 +677,7 @@ export function assembleHistoricalShowAndSellReport(
       approvedCreditCents: approvedCreditCents(shares),
     },
     sales: salesTable(input.saleSnapshots),
-    allocations: allocationTable([]),
+    allocations: allocationTable(historicalAllocationRows(input.returnLines)),
     participation: participationTable(participation),
     shares: shareTable(shares),
     payments: paymentTable(input.saleSnapshots),
@@ -809,15 +685,6 @@ export function assembleHistoricalShowAndSellReport(
   };
 }
 
-/**
- * The one-line summary of an event's money.
- *
- * `splitMethod` is named separately from the event on purpose. The event record is
- * editable while an event is `REOPENED` — its draft edits change nothing that was
- * approved until it is finalized again — so a historical report that printed the
- * live method would let a draft edit rewrite a version that already stands. The
- * version froze the method it split under, and that is the answer a version prints.
- */
 function summaryRow(
   event: ShowAndSellEventFact,
   poolCents: number,
@@ -847,15 +714,6 @@ function summaryRow(
   };
 }
 
-/**
- * The cents a version's approved credit actually stands at (SPLIT-07, REOPEN-03).
- *
- * This is a summary figure, not a table total: a totals list is keyed by column,
- * and the share table's `amountCents` total already names all of that version's
- * shares, approved or suspended. Putting the approved figure under the same key
- * would let one overwrite the other depending on reader order, and a reader that
- * iterates keys instead of columns would print it twice.
- */
 function approvedCreditCents(shares: readonly SplitShareRow[]): number {
   return sumCents(
     shares.filter((share) => share.status === 'APPROVED').map((share) => share.amountCents),
@@ -863,16 +721,6 @@ function approvedCreditCents(shares: readonly SplitShareRow[]): number {
   );
 }
 
-/**
- * The event's one-line money summary, as a table (checklist §7.4.2).
- *
- * The summary is where the pool, the expected cash, and the allocated credit live.
- * Rendered only on the screen, those figures would be absent from the CSV, the
- * workbook, and the printed sheet — and a reader reconciling a downloaded report
- * against a cash count would find no pool line at all. Column sets differ by
- * report: an operational summary has no cash reconciliation to print, and a version's
- * summary has adjustments and a discrepancy that a live event has not settled.
- */
 const SUMMARY_IDENTITY_COLUMNS: readonly ReportColumn[] = [
   { key: 'showAndSellId', label: 'Event', kind: 'id' },
   { key: 'unitCampaignId', label: 'Unit Campaign', kind: 'id' },
@@ -903,7 +751,7 @@ export const HISTORICAL_SUMMARY_COLUMNS: readonly ReportColumn[] = [
   { key: 'versionNumber', label: 'Version', kind: 'qty' },
   { key: 'sourceEventVersion', label: 'Event version finalized', kind: 'qty' },
   { key: 'state', label: 'Version state', kind: 'text' },
-  { key: 'calculatedExpectedCents', label: 'Expected cash', kind: 'cents' },
+  { key: 'expectedCashCents', label: 'Expected cash', kind: 'cents' },
   { key: 'manualAdjustmentCents', label: 'Cash adjustment', kind: 'cents' },
   { key: 'manualAdjustmentReason', label: 'Adjustment reason', kind: 'text' },
   { key: 'adjustedExpectedCents', label: 'Adjusted expected cash', kind: 'cents' },
@@ -913,7 +761,6 @@ export const HISTORICAL_SUMMARY_COLUMNS: readonly ReportColumn[] = [
   { key: 'approvedCreditCents', label: 'Approved credit', kind: 'cents' },
 ];
 
-/** The summary row wrapped as a one-row table, so every writer carries it. */
 export function summaryTableOf(header: ReportHeader, summary: ReportRowData, historical: boolean): ReportTable {
   return assembleReport(header, {
     columns: historical ? HISTORICAL_SUMMARY_COLUMNS : CURRENT_SUMMARY_COLUMNS,

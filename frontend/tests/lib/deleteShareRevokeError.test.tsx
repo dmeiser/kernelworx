@@ -1,12 +1,3 @@
-/**
- * End-to-end contract for the share-revocation permission failure (#571).
- *
- * The deleteShare pipeline function (delete_share_fn.js) turns a failed
- * DynamoDB owner condition into a util.error() call. This test runs that real
- * resolver code, converts the error it throws into the GraphQL error payload
- * AppSync returns to the client, pushes it through the real Apollo error link
- * and asserts on the text the user actually reads in the toast.
- */
 import { describe, it, expect } from 'vitest';
 import { render, screen, act } from '@testing-library/react';
 import { GraphQLError } from 'graphql';
@@ -16,12 +7,6 @@ const { response } = await import('../../../tofu/application/appsync/js-resolver
 const { handleApolloError } = await import('../../src/lib/apollo');
 const { Toast } = await import('../../src/components/Toast');
 
-/**
- * AppSync returns util.error(message, type) as a GraphQL error whose
- * `message` is the resolver message and whose `extensions.errorType` is the
- * error type. The runtime mock encodes both in the thrown Error's text as
- * `${type}: ${message}`.
- */
 const appsyncGraphQLError = (error: unknown): GraphQLError => {
   const text = (error as Error).message;
   const separator = text.indexOf(': ');
@@ -51,8 +36,6 @@ const renderedToastText = async (error: GraphQLError): Promise<string> => {
     handleApolloError({
       operation: { operationName: 'DeleteShare' } as never,
       error: new CombinedGraphQLErrors({ errors: [error] }) as never,
-      // The error link contract requires forward; this handler only reports the
-      // error, so reaching for it would be a bug worth surfacing loudly.
       forward: () => {
         throw new Error('handleApolloError must not forward a failed operation');
       },

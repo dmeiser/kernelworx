@@ -1,18 +1,3 @@
-"""Leaf 1.2 — Unit mutations: createUnit, updateUnit, revokeUnitAccessGrant.
-
-The tests the leaf names, driven through the handler entrypoint with the Stage 1
-fixture event builder:
-
-- ``UNIT-M-01`` — creator becomes the initial admin, the exact-metadata gate
-  needs ``duplicateConfirmed``, equal numbers in different cities need no
-  workaround, and the bootstrap ``IDEM`` contract holds (identical retry replays,
-  changed fingerprint is rejected, the bootstrap marker is preserved).
-- ``updateUnit`` — removed-admin denial, stale version, duplicate re-check,
-  idempotent retry.
-- ``revokeUnitAccessGrant`` — final-grant ``CONFLICT``, add/revoke race,
-  immediate access loss, idempotent retry, zero partial write on failure.
-"""
-
 from __future__ import annotations
 
 from typing import Any, Dict, List
@@ -55,7 +40,6 @@ def _markers(units_table: Any) -> List[Dict[str, Any]]:
 def _seed_unit(
     units_table: Any, unit_id: str, *, admins: List[str], city: str = "Aurora", admin_count: int | None = None
 ) -> None:
-    """Write a Unit plus one grant per listed admin, consistent with adminCount."""
     units_table.put_item(
         Item=unit_item(
             unit_id,
@@ -84,11 +68,7 @@ def _create(units_table: Any, caller: Any, **overrides: Any) -> Dict[str, Any]:
     )
 
 
-# --- createUnit (UNIT-M-01) ------------------------------------------------------
-
-
 def test_create_unit_makes_the_caller_the_initial_admin(units_table: Any) -> None:
-    """UNIT-M-01-01: stable unitId, adminCount 1, and the creator's grant."""
     payload = _create(units_table, AVERY)
 
     unit = payload["unit"]
@@ -120,7 +100,6 @@ def test_create_unit_makes_the_caller_the_initial_admin(units_table: Any) -> Non
 
 
 def test_create_unit_writes_one_grant_and_a_completed_bootstrap_marker(units_table: Any) -> None:
-    """The marker rides in the same transaction and is answerable for a retry."""
     payload = _create(units_table, AVERY)
     marker = _markers(units_table)[0]
 
@@ -138,7 +117,6 @@ def _epoch_now() -> int:
 
 
 def test_duplicate_metadata_requires_confirmation_then_creates_a_distinct_unit(units_table: Any) -> None:
-    """UNIT-M-01-02: the gate warns, and confirming creates a separate Unit."""
     first = _create(units_table, AVERY)["unit"]
 
     denied = handle_unit_operation(unit_operation_event(CREATE_UNIT_FIELD, CASEY, input=_create_input()), None)
@@ -149,7 +127,6 @@ def test_duplicate_metadata_requires_confirmation_then_creates_a_distinct_unit(u
     confirmed = _create(units_table, CASEY, duplicateConfirmed=True, idempotencyKey="create-2")["unit"]
     assert confirmed["unitId"] != first["unitId"]
     assert confirmed["metadataKey"] == first["metadataKey"] == "pack#3149#aurora#co"
-    # No merge and no shared administration: each caller owns only their own Unit.
     cross_denied = handle_unit_operation(
         unit_operation_event(
             UPDATE_UNIT_FIELD,
@@ -167,7 +144,6 @@ def test_duplicate_metadata_requires_confirmation_then_creates_a_distinct_unit(u
 
 
 def test_equal_numbers_in_different_cities_need_no_workaround(units_table: Any) -> None:
-    """UNIT-M-01-03: the city discriminates, so no confirmation is demanded."""
     first = _create(units_table, AVERY)["unit"]
     second = _create(units_table, CASEY, city="Boulder", idempotencyKey="create-2")["unit"]
 
@@ -176,11 +152,7 @@ def test_equal_numbers_in_different_cities_need_no_workaround(units_table: Any) 
     assert second["displayName"] == "Pack 3149 - Boulder, CO"
 
 
-# --- idempotency (bootstrap scope) ----------------------------------------------
-
-
 def test_identical_create_retry_replays_the_original_result(units_table: Any) -> None:
-    """IDEM-01 at the bootstrap scope: one Unit, one grant, original payload."""
     first = _create(units_table, AVERY)
     retry = _create(units_table, AVERY)
 
@@ -193,7 +165,6 @@ def test_identical_create_retry_replays_the_original_result(units_table: Any) ->
 
 
 def test_create_retry_with_changed_content_is_rejected(units_table: Any) -> None:
-    """IDEM-02: same key, different normalized content, nothing written."""
     first = _create(units_table, AVERY)
     changed = handle_unit_operation(
         unit_operation_event(CREATE_UNIT_FIELD, AVERY, input=_create_input(city="Boulder")), None
@@ -206,7 +177,6 @@ def test_create_retry_with_changed_content_is_rejected(units_table: Any) -> None
 
 
 def test_the_same_key_from_a_different_caller_creates_its_own_unit(units_table: Any) -> None:
-    """The marker is scoped to actor + operation + resource scope."""
     first = _create(units_table, AVERY)
     second = _create(units_table, CASEY, city="Boulder")
 
@@ -221,9 +191,6 @@ def test_a_blank_idempotency_key_is_rejected(units_table: Any) -> None:
     )
     assert_is_error(denied, ErrorCode.INVALID_INPUT)
     assert _rows(units_table) == []
-
-
-# --- input and authentication shape --------------------------------------------
 
 
 def test_unauthenticated_caller_is_denied_with_no_write(units_table: Any) -> None:
@@ -264,9 +231,6 @@ def test_an_unsupported_field_name_is_an_internal_fault(units_table: Any) -> Non
     assert_is_error(handle_unit_operation(event, None), ErrorCode.INTERNAL_ERROR)
 
 
-# --- updateUnit (UNIT-M-02) ------------------------------------------------------
-
-
 def _update(
     units_table: Any, caller: Any, unit_id: str, expected_version: int, *, key: str = "update-1", **fields: Any
 ) -> Dict[str, Any]:
@@ -280,7 +244,6 @@ def _update(
 
 
 def test_unit_admin_updates_metadata_and_settings(units_table: Any) -> None:
-    """UNIT-M-02-01: identity and adminCount are untouched; version advances."""
     _seed_unit(units_table, PACK_ID, admins=[AVERY, CASEY])
 
     payload = _update(units_table, AVERY, PACK_ID, 1, city="Boulder", splitDefault="TIME_WORKED")
@@ -291,12 +254,11 @@ def test_unit_admin_updates_metadata_and_settings(units_table: Any) -> None:
     assert payload["city"] == "Boulder"
     assert payload["metadataKey"] == "pack#3149#boulder#co"
     assert payload["splitDefault"] == "TIME_WORKED"
-    assert payload["displayName"] == "Pack 3149 - Aurora, CO"  # stored name is not renamed implicitly
+    assert payload["displayName"] == "Pack 3149 - Aurora, CO"
     assert payload["createdAt"] == payload["updatedAt"] or payload["updatedAt"] >= payload["createdAt"]
 
 
 def test_removed_admin_cannot_update_and_nothing_changes(units_table: Any) -> None:
-    """UNIT-M-02-02: revocation takes the update path away immediately."""
     _seed_unit(units_table, PACK_ID, admins=[AVERY, CASEY])
     units_table.delete_item(Key={"pk": f"UNIT#{PACK_ID}", "sk": f"GRANT#{CASEY}"})
 
@@ -308,7 +270,6 @@ def test_removed_admin_cannot_update_and_nothing_changes(units_table: Any) -> No
 
 
 def test_a_global_admin_in_another_unit_is_denied(units_table: Any) -> None:
-    """Cross-Unit denial on the update path, with no disclosure of the Unit."""
     _seed_unit(units_table, PACK_ID, admins=[AVERY])
     _seed_unit(units_table, CREW_ID, admins=[RILEY])
 
@@ -320,7 +281,6 @@ def test_a_global_admin_in_another_unit_is_denied(units_table: Any) -> None:
 
 
 def test_stale_expected_version_conflicts(units_table: Any) -> None:
-    """VER-01: the loser of a version race gets CONFLICT and zero writes."""
     _seed_unit(units_table, PACK_ID, admins=[AVERY, CASEY])
     _update(units_table, AVERY, PACK_ID, 1, city="Boulder")
 
@@ -328,12 +288,10 @@ def test_stale_expected_version_conflicts(units_table: Any) -> None:
     assert_is_error(stale, ErrorCode.CONFLICT)
     stored = [row for row in _rows(units_table) if row["sk"] == "METADATA"][0]
     assert stored["city"] == "Boulder" and stored["version"] == 2
-    # Only the winner kept a marker; the loser's transaction is cancelled whole.
     assert [marker["pk"] for marker in _markers(units_table)] == [f"IDEM#{AVERY}#updateUnit#{PACK_ID}"]
 
 
 def test_metadata_change_reruns_the_duplicate_gate(units_table: Any) -> None:
-    """A geography change into an existing fingerprint needs confirmation again."""
     _seed_unit(units_table, PACK_ID, admins=[AVERY])
     _seed_unit(units_table, BOULDER_ID, admins=[CASEY], city="Boulder")
 
@@ -348,7 +306,6 @@ def test_metadata_change_reruns_the_duplicate_gate(units_table: Any) -> None:
 
 
 def test_update_retry_replays_and_bumps_the_version_once(units_table: Any) -> None:
-    """An idempotent retry may not re-apply the version increment."""
     _seed_unit(units_table, PACK_ID, admins=[AVERY])
 
     first = _update(units_table, AVERY, PACK_ID, 1, city="Boulder")
@@ -371,7 +328,6 @@ def test_update_retry_with_changed_content_is_rejected(units_table: Any) -> None
 
 
 def test_update_input_guards_are_typed(units_table: Any) -> None:
-    """Missing unitId, unknown Unit, no writable field, and a bad version shape."""
     _seed_unit(units_table, PACK_ID, admins=[AVERY])
 
     cases = [
@@ -425,9 +381,6 @@ def test_invalid_settings_on_update_leave_the_unit_untouched(units_table: Any) -
     assert stored["timezone"] == "America/Denver" and stored["version"] == 1
 
 
-# --- revokeUnitAccessGrant (UNIT-M-06) -------------------------------------------
-
-
 def _revoke(
     units_table: Any, caller: Any, unit_id: str, target: str, expected_version: int, key: str = "revoke-1"
 ) -> Dict[str, Any]:
@@ -441,7 +394,6 @@ def _revoke(
 
 
 def test_revoking_a_grant_deletes_it_and_decrements_the_count(units_table: Any) -> None:
-    """UNIT-M-06-01: one grant removed, adminCount authoritative, access lost now."""
     _seed_unit(units_table, PACK_ID, admins=[AVERY, CASEY])
 
     payload = _revoke(units_table, AVERY, PACK_ID, CASEY, 1)
@@ -457,7 +409,6 @@ def test_revoking_a_grant_deletes_it_and_decrements_the_count(units_table: Any) 
 
 
 def test_revoking_the_final_grant_conflicts(units_table: Any) -> None:
-    """UNIT-M-06-02: the sole admin cannot remove the last grant through the API."""
     _seed_unit(units_table, PACK_ID, admins=[AVERY])
 
     denied = _revoke(units_table, AVERY, PACK_ID, AVERY, 1)
@@ -469,7 +420,6 @@ def test_revoking_the_final_grant_conflicts(units_table: Any) -> None:
 
 
 def test_a_stale_revoke_loses_the_race_with_no_partial_write(units_table: Any) -> None:
-    """Add/revoke racing: the loser's transaction is cancelled whole."""
     _seed_unit(units_table, PACK_ID, admins=[AVERY, CASEY, MORGAN])
 
     first = _revoke(units_table, AVERY, PACK_ID, CASEY, 1, key="revoke-a")
@@ -485,7 +435,6 @@ def test_a_stale_revoke_loses_the_race_with_no_partial_write(units_table: Any) -
 
 
 def test_revoke_replay_returns_the_original_result_once(units_table: Any) -> None:
-    """An identical retry cannot decrement adminCount twice."""
     _seed_unit(units_table, PACK_ID, admins=[AVERY, CASEY])
 
     first = _revoke(units_table, AVERY, PACK_ID, CASEY, 1)
@@ -497,7 +446,6 @@ def test_revoke_replay_returns_the_original_result_once(units_table: Any) -> Non
 
 
 def test_revoke_denials_leave_everything_in_place(units_table: Any) -> None:
-    """Unknown grant, non-admin caller, and a malformed version shape."""
     _seed_unit(units_table, PACK_ID, admins=[AVERY, CASEY])
     _seed_unit(units_table, CREW_ID, admins=[RILEY])
 
@@ -529,7 +477,6 @@ def test_revoke_denials_leave_everything_in_place(units_table: Any) -> None:
 
 
 def test_settings_only_update_skips_the_geography_work(units_table: Any) -> None:
-    """A settings change recomputes nothing geography-shaped."""
     _seed_unit(units_table, PACK_ID, admins=[AVERY])
 
     payload = _update(
@@ -550,12 +497,6 @@ def test_settings_only_update_skips_the_geography_work(units_table: Any) -> None
 
 
 def test_a_non_integer_expected_version_is_rejected(units_table: Any) -> None:
-    """A version guard that is not a number cannot be guessed into one.
-
-    The tolerant spelling matches ``appsync_types.require_int``: a value that
-    converts cleanly to an integer is the guard the caller meant; a boolean, a
-    float, or a non-numeric string is not.
-    """
     _seed_unit(units_table, PACK_ID, admins=[AVERY])
     for bad in (True, "abc", 1.5, None, {"nested": 1}):
         payload = handle_unit_operation(
@@ -577,12 +518,6 @@ def test_a_non_integer_expected_version_is_rejected(units_table: Any) -> None:
 
 
 def test_a_replay_answers_from_the_marker_not_from_the_rows_it_consumed(units_table: Any, monkeypatch: Any) -> None:
-    """A retry returns the result its first attempt was authorized to produce.
-
-    Re-reading the created rows would answer the same request twice with two
-    different answers -- or with an internal fault once a later write has moved or
-    removed them -- which is not what an idempotent retry promises.
-    """
     from src.utils import unit_models
 
     created = _create(units_table, AVERY)
@@ -591,22 +526,14 @@ def test_a_replay_answers_from_the_marker_not_from_the_rows_it_consumed(units_ta
     replay = _create(units_table, AVERY)
     assert replay == created
 
-    # The replay wrote nothing: still one Unit, one METADATA row.
     assert len([row for row in _rows(units_table) if row["sk"] == "METADATA"]) == 1
 
 
 def test_a_replay_with_an_unreadable_payload_fails_closed(units_table: Any) -> None:
-    """A marker whose stored result cannot be read is an internal fault.
-
-    Answering it by re-running the mutation would apply a committed write twice,
-    which is the failure the marker exists to prevent.
-    """
     from src.utils.dynamodb import get_dynamodb_client, tables
 
     _create(units_table, AVERY)
     marker = _markers(units_table)[0]
-    # Written through the wire-form client: the resource layer would store the
-    # {"S": ...} map as a nested attribute instead of a string.
     get_dynamodb_client().update_item(
         TableName=tables.units.table_name,
         Key={"pk": {"S": marker["pk"]}, "sk": {"S": marker["sk"]}},
@@ -619,12 +546,10 @@ def test_a_replay_with_an_unreadable_payload_fails_closed(units_table: Any) -> N
 
 
 def test_a_replayed_update_reports_its_own_write_not_the_one_after_it(units_table: Any) -> None:
-    """An intervening update must not rewrite what a retry reports."""
     _seed_unit(units_table, PACK_ID, admins=[AVERY, CASEY])
     updated = _update(units_table, AVERY, PACK_ID, 1, city="Boulder", key="u-replay")
     assert updated["version"] == 2
 
-    # CASEY moves the same Unit afterwards. AVERY's retry is not about that write.
     later = _update(units_table, CASEY, PACK_ID, 2, city="Denver", key="u-intervening")
     assert later["version"] == 3
 
@@ -637,13 +562,6 @@ def test_a_replayed_update_reports_its_own_write_not_the_one_after_it(units_tabl
 
 
 def test_a_revoked_admin_cannot_replay_an_older_update(units_table: Any) -> None:
-    """Current authorization runs before the replay short-circuit.
-
-    The marker belongs to the caller, but it is not a credential: a caller whose
-    admin grant was removed since the original attempt is denied the same way any
-    other request from them is, rather than being handed the answer an earlier
-    attempt produced.
-    """
     _seed_unit(units_table, PACK_ID, admins=[AVERY, CASEY])
     updated = _update(units_table, AVERY, PACK_ID, 1, city="Boulder", key="u-revoked")
     assert updated["version"] == 2
@@ -656,17 +574,7 @@ def test_a_revoked_admin_cannot_replay_an_older_update(units_table: Any) -> None
     assert current["city"] == "Boulder", "a denied replay must not write"
 
 
-# --- the loader fallback: a marker whose result payload was never stored -----
-
-
 def _strip_marker_payload(units_table: Any) -> None:
-    """Remove the stored result from the Unit's completed idempotency marker.
-
-    That is the shape of a marker whose payload never landed: the process died
-    between the commit and the flip, or the result could not be serialized. The
-    retry is then answered from the rows the mutation wrote, which is why the
-    loaders are still wired.
-    """
     from src.utils.dynamodb import get_dynamodb_client, tables
 
     marker = _markers(units_table)[0]
@@ -678,7 +586,6 @@ def _strip_marker_payload(units_table: Any) -> None:
 
 
 def test_a_replay_with_no_stored_payload_is_answered_from_the_rows(units_table: Any) -> None:
-    """The loader is a fallback, not a fault: a completed retry still replays."""
     created = _create(units_table, AVERY)
     _strip_marker_payload(units_table)
 
@@ -687,13 +594,6 @@ def test_a_replay_with_no_stored_payload_is_answered_from_the_rows(units_table: 
 
 
 def test_a_replay_whose_created_unit_row_is_gone_reports_an_internal_fault(units_table: Any) -> None:
-    """A committed create whose row cannot be re-read is never answered as absent.
-
-    The caller is not naming a Unit it has no claim on; the handler is being
-    asked what its own committed write produced, and it cannot say. That is
-    INTERNAL_ERROR -- and the write is not re-run, which would duplicate a
-    committed mutation.
-    """
     created = _create(units_table, AVERY)
     unit_id = str(created["unit"]["unitId"])
     _strip_marker_payload(units_table)
@@ -704,7 +604,6 @@ def test_a_replay_whose_created_unit_row_is_gone_reports_an_internal_fault(units
 
 
 def test_a_replay_whose_creator_grant_is_gone_reports_an_internal_fault(units_table: Any) -> None:
-    """Half a payload is not a payload: the grant half is read as strictly as the Unit."""
     created = _create(units_table, AVERY)
     unit_id = str(created["unit"]["unitId"])
     _strip_marker_payload(units_table)
@@ -714,7 +613,6 @@ def test_a_replay_whose_creator_grant_is_gone_reports_an_internal_fault(units_ta
 
 
 def test_a_replayed_update_with_nothing_to_load_reports_an_internal_fault(units_table: Any, monkeypatch: Any) -> None:
-    """The update's loader reports the same class of fault as the create's."""
     from src.utils import unit_models
 
     _seed_unit(units_table, PACK_ID, admins=[AVERY])

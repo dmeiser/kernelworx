@@ -1,7 +1,3 @@
-/**
- * CatalogsPage - Manage product catalogs (public and user-owned)
- */
-
 import React, { useState, useMemo } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { useQuery, useMutation } from '@apollo/client/react';
@@ -45,7 +41,6 @@ import {
 import { formatDisplayDate } from '../lib/date-utils';
 import type { GqlCatalog, GqlProductInput } from '../types';
 
-// Helper: Build "My Catalogs" list - includes owned catalogs + used managed catalogs
 const buildMyCatalogs = (
   myOwnedCatalogs: GqlCatalog[],
   publicCatalogs: GqlCatalog[],
@@ -53,7 +48,6 @@ const buildMyCatalogs = (
 ): GqlCatalog[] => {
   const activeOwned = myOwnedCatalogs.filter((c) => c.isDeleted !== true);
 
-  // Add managed catalogs that are in use but not owned
   const ownedIds = new Set(activeOwned.map((c) => c.catalogId));
   const usedPublicNotOwned = publicCatalogs.filter(
     (catalog) =>
@@ -66,7 +60,6 @@ const buildMyCatalogs = (
   return [...activeOwned, ...usedPublicNotOwned];
 };
 
-// Sub-component: Empty catalog state
 interface EmptyCatalogStateProps {
   isMyTab: boolean;
 }
@@ -79,7 +72,6 @@ const EmptyCatalogState: React.FC<EmptyCatalogStateProps> = ({ isMyTab }) => (
   </Paper>
 );
 
-// Sub-component: GqlCatalog type chips
 interface CatalogTypeChipsProps {
   inUse: boolean;
 }
@@ -90,7 +82,6 @@ const CatalogTypeChips: React.FC<CatalogTypeChipsProps> = ({ inUse }) => (
   </Stack>
 );
 
-// Sub-component: GqlCatalog action buttons
 interface CatalogActionsProps {
   catalog: GqlCatalog;
   isOwned: boolean;
@@ -133,7 +124,6 @@ const CatalogActions: React.FC<CatalogActionsProps> = ({ catalog, isOwned, onEdi
   );
 };
 
-// Sub-component: GqlCatalog table row
 interface CatalogRowProps {
   catalog: GqlCatalog;
   showActions: boolean;
@@ -164,7 +154,6 @@ const CatalogRow: React.FC<CatalogRowProps> = ({ catalog, showActions, inUse, is
   </TableRow>
 );
 
-// Sub-component: GqlCatalog table
 interface CatalogTableProps {
   catalogs: GqlCatalog[];
   showActionsColumn: boolean;
@@ -219,14 +208,12 @@ const CatalogTable: React.FC<CatalogTableProps> = ({
   );
 };
 
-// Custom hook: Fetch catalogs in use by campaigns (single query via backend)
 function useCatalogsInUse(): Set<string> {
   const { data } = useQuery<{ listCatalogsInUse: string[] }>(LIST_CATALOGS_IN_USE);
 
   return useMemo(() => new Set(data?.listCatalogsInUse || []), [data]);
 }
 
-// Custom hook: GqlCatalog mutations
 interface CatalogMutations {
   createCatalog: ReturnType<typeof useMutation>[0];
   updateCatalog: ReturnType<typeof useMutation>[0];
@@ -247,8 +234,6 @@ function useCatalogMutations(refetchAll: () => void): CatalogMutations {
   return { createCatalog, updateCatalog, deleteCatalog };
 }
 
-// Helper: Extract catalogs from query data
-// Only include truly managed (admin-maintained) catalogs in the Managed tab
 function extractCatalogs(data: { listManagedCatalogs: GqlCatalog[] } | undefined): GqlCatalog[] {
   const catalogs = data?.listManagedCatalogs || [];
   return catalogs.filter((c) => c.catalogType === 'ADMIN_MANAGED');
@@ -258,17 +243,14 @@ function extractMyCatalogs(data: { listMyCatalogs: GqlCatalog[] } | undefined): 
   return data?.listMyCatalogs || [];
 }
 
-// Helper: Combine loading states
 function computeLoadingState(publicLoading: boolean, myLoading: boolean): boolean {
   return publicLoading || myLoading;
 }
 
-// Helper: Extract first error message
 function extractErrorMessage(publicError: Error | undefined, myError: Error | undefined): string | undefined {
   return publicError?.message || myError?.message;
 }
 
-// Custom hook: Fetch public and user catalogs
 interface CatalogQueries {
   publicCatalogs: GqlCatalog[];
   myOwnedCatalogs: GqlCatalog[];
@@ -306,7 +288,6 @@ function useCatalogQueries(): CatalogQueries {
   };
 }
 
-// Data returned by useCatalogsPageData
 interface CatalogsPageData {
   publicCatalogs: GqlCatalog[];
   myCatalogs: GqlCatalog[];
@@ -317,7 +298,6 @@ interface CatalogsPageData {
   mutations: CatalogMutations;
 }
 
-// Custom hook: All data fetching for CatalogsPage
 function useCatalogsPageData(): CatalogsPageData {
   const { publicCatalogs, myOwnedCatalogs, isLoading, errorMessage, refetchAll } = useCatalogQueries();
 
@@ -337,7 +317,6 @@ function useCatalogsPageData(): CatalogsPageData {
   };
 }
 
-// Sub-component: Main content (tabs + table)
 interface CatalogsContentProps {
   currentTab: number;
   onTabChange: (tab: number) => void;
@@ -428,7 +407,6 @@ export const CatalogsPage: React.FC = () => {
   };
 
   const handleViewCatalog = (catalogId: string) => {
-    // Strip CATALOG# prefix for URL - will be re-added in preview page
     const catalogUuid = catalogId.replace(/^CATALOG#/, '');
     void navigate(`/catalogs/${catalogUuid}/preview`);
   };
@@ -488,7 +466,6 @@ export const CatalogsPage: React.FC = () => {
   );
 };
 
-// Helper: Save (create or update) a catalog
 async function saveCatalog(
   catalogData: {
     catalogName: string;
@@ -507,7 +484,6 @@ async function saveCatalog(
   }
 }
 
-// Sub-component: Info alert explaining catalog types
 const CatalogsInfoAlert: React.FC = () => (
   <Alert severity="info" sx={{ mb: 3 }}>
     <Typography variant="body2">
@@ -518,7 +494,6 @@ const CatalogsInfoAlert: React.FC = () => (
   </Alert>
 );
 
-// Sub-component: Tabs for switching between My Catalogs and Managed Catalogs
 interface CatalogsTabsProps {
   currentTab: number;
   onTabChange: (newTab: number) => void;

@@ -1,12 +1,3 @@
-"""Failure and fallback paths in the Lambda handlers and their shared helpers.
-
-Pins how handlers and helpers react when a dependency fails or a lookup misses:
-errors are re-raised, translated into a typed ``AppError``, or returned as an
-``__isError`` payload instead of being swallowed, S3 key lookups fall back to the
-UUID-based object, and the transfer-ownership transaction rejects concurrent
-source/destination races.
-"""
-
 import importlib
 import sys
 from typing import Any
@@ -19,13 +10,6 @@ from tests.unit.table_schemas import TABLE_NAMES, create_all_tables, get_all_tab
 
 
 def _transfer_test_tables() -> Any:
-    """Create the moto tables the transfer-ownership handler binds to.
-
-    Schema ownership stays in ``tests/unit/table_schemas.py``: this creates the
-    shared tables under their canonical names, which are the same names
-    ``conftest.py`` exports through ``PROFILES_TABLE_NAME`` /
-    ``SHARES_TABLE_NAME``, so the handler resolves to exactly these tables.
-    """
     dynamodb = boto3.resource("dynamodb", region_name="us-east-1")
     create_all_tables(dynamodb)
     return dynamodb
@@ -36,7 +20,6 @@ def test_pre_signup_handle_signup_exception():
 
     from src.handlers import pre_signup
 
-    # Unexpected errors are re-raised to prevent duplicate account creation.
     with pytest.raises(Exception, match="unexpected"):
         pre_signup._handle_signup_exception(Exception("unexpected"), "user@example.com")
 
@@ -63,12 +46,10 @@ def test_payment_methods_delete_qr_uuid_fallback(monkeypatch):
 
     monkeypatch.setenv("EXPORTS_BUCKET", "test-exports-bucket")
     mock_s3 = MagicMock()
-    # First 3 calls (slug-based) raise NoSuchKey, next 3 (UUID) succeed
     no_such_key = ClientError({"Error": {"Code": "NoSuchKey", "Message": "Not found"}}, "DeleteObject")
     mock_s3.delete_object.side_effect = [no_such_key, no_such_key, no_such_key, None, None, None]
     monkeypatch.setattr(payment_methods, "get_s3_client", lambda _override=None: mock_s3)
 
-    # UUID fallback success path
     payment_methods.delete_qr_from_s3("ACCOUNT#test", "test-method")
     assert mock_s3.delete_object.call_count == 6
 
@@ -84,12 +65,9 @@ def test_payment_methods_delete_qr_uuid_fallback_error(monkeypatch):
     mock_s3 = MagicMock()
     no_such_key = ClientError({"Error": {"Code": "NoSuchKey", "Message": "Not found"}}, "DeleteObject")
     access_denied = ClientError({"Error": {"Code": "AccessDenied", "Message": "Access denied"}}, "DeleteObject")
-    # Slug deletes: NoSuchKey, NoSuchKey, NoSuchKey
-    # UUID deletes: NoSuchKey, AccessDenied
     mock_s3.delete_object.side_effect = [no_such_key, no_such_key, no_such_key, no_such_key, access_denied]
     monkeypatch.setattr(payment_methods, "get_s3_client", lambda _override=None: mock_s3)
 
-    # UUID fallback with non-NoSuchKey error surfaces a typed AppError
     from src.utils.errors import AppError, ErrorCode
 
     with pytest.raises(AppError) as exc_info:
@@ -102,7 +80,6 @@ def test_payment_methods_delete_qr_uuid_fallback_error(monkeypatch):
 def test_transfer_profile_ownership_success():
     dynamodb = _transfer_test_tables()
 
-    # Reload handler so it binds to the moto tables via the current env vars.
     from src.utils.dynamodb import reset_dynamodb_resource
 
     reset_dynamodb_resource()
@@ -114,7 +91,6 @@ def test_transfer_profile_ownership_success():
     profiles_table = dynamodb.Table(TABLE_NAMES["profiles"])
     shares_table = dynamodb.Table(TABLE_NAMES["shares"])
 
-    # Seed data
     profiles_table.put_item(
         Item={
             "ownerAccountId": "ACCOUNT#owner123",
@@ -134,7 +110,6 @@ def test_transfer_profile_ownership_success():
     updated_profile = transfer_module.lambda_handler(event, None)
 
     assert updated_profile["ownerAccountId"] == "ACCOUNT#new456"
-    # Share removed
     assert "Item" not in shares_table.get_item(Key={"profileId": "PROFILE#abc", "targetAccountId": "ACCOUNT#new456"})
 
 
@@ -157,11 +132,9 @@ def test_transfer_profile_ownership_error_paths():
         "arguments": {"input": {"profileId": "PROFILE#abc", "newOwnerAccountId": "new456"}},
     }
 
-    # Missing share returns an error payload
     result = transfer_module.lambda_handler(event_base, None)
     assert result["__isError"] is True
 
-    # Seed share but wrong caller triggers AppError
     shares_table.put_item(Item={"profileId": "PROFILE#abc", "targetAccountId": "ACCOUNT#new456"})
     event_bad_owner = {
         "identity": {"sub": "someoneelse"},
@@ -170,7 +143,6 @@ def test_transfer_profile_ownership_error_paths():
     result = transfer_module.lambda_handler(event_bad_owner, None)
     assert result["__isError"] is True
 
-    # Missing profile triggers AppError
     event_missing_profile = {
         "identity": {"sub": "owner123"},
         "arguments": {"input": {"profileId": "PROFILE#missing", "newOwnerAccountId": "new456"}},
@@ -181,7 +153,6 @@ def test_transfer_profile_ownership_error_paths():
 
 @mock_aws
 def test_transfer_profile_ownership_admin_transfer():
-    """Test admin can transfer profile without share requirement."""
     dynamodb = _transfer_test_tables()
 
     module_name = "src.handlers.transfer_profile_ownership"
@@ -191,7 +162,6 @@ def test_transfer_profile_ownership_admin_transfer():
 
     profiles_table = dynamodb.Table(TABLE_NAMES["profiles"])
 
-    # Seed profile
     profiles_table.put_item(
         Item={
             "ownerAccountId": "ACCOUNT#owner123",
@@ -199,9 +169,7 @@ def test_transfer_profile_ownership_admin_transfer():
             "sellerName": "Scout",
         }
     )
-    # Note: NO share created - admin doesn't need one
 
-    # Admin transfer event
     event = {
         "identity": {
             "sub": "admin-user",
@@ -217,11 +185,6 @@ def test_transfer_profile_ownership_admin_transfer():
 
 @mock_aws
 def test_transfer_profile_ownership_share_delete_fails():
-    """An unexpected (non-DynamoDB) failure repairing shares is not swallowed.
-
-    Only client errors are translated into the retryable RESOURCE_BUSY path; a bug
-    raises and surfaces as INTERNAL_ERROR, so the two are distinguishable (#549).
-    """
     from unittest.mock import MagicMock
 
     dynamodb = _transfer_test_tables()
@@ -234,7 +197,6 @@ def test_transfer_profile_ownership_share_delete_fails():
     profiles_table = dynamodb.Table(TABLE_NAMES["profiles"])
     shares_table = dynamodb.Table(TABLE_NAMES["shares"])
 
-    # Seed profile and share
     profiles_table.put_item(
         Item={
             "ownerAccountId": "ACCOUNT#owner123",
@@ -251,14 +213,10 @@ def test_transfer_profile_ownership_share_delete_fails():
         "arguments": {"input": {"profileId": "PROFILE#abc", "newOwnerAccountId": "new456"}},
     }
 
-    # Create a mock for shares table that wraps the real table
-    # but makes update_item raise an exception (only delete_item is post-commit
-    # and best-effort; a repair failure must surface)
     mock_shares = MagicMock(wraps=shares_table)
-    mock_shares.get_item = shares_table.get_item  # Keep real get_item for validation
+    mock_shares.get_item = shares_table.get_item
     mock_shares.update_item.side_effect = RuntimeError("Simulated failure")
 
-    # Use the _table_overrides mechanism from dynamodb module
     from src.utils import dynamodb as db_module
 
     db_module._table_overrides["shares"] = mock_shares
@@ -268,13 +226,11 @@ def test_transfer_profile_ownership_share_delete_fails():
         assert result["__isError"] is True
         assert result["errorCode"] == "INTERNAL_ERROR"
     finally:
-        # Clean up override
         db_module._table_overrides.pop("shares", None)
 
 
 @mock_aws
 def test_transfer_profile_ownership_source_deleted_race():
-    """Transfer must fail if the source profile is deleted between read and transaction."""
     _transfer_test_tables()
 
     module_name = "src.handlers.transfer_profile_ownership"
@@ -287,14 +243,12 @@ def test_transfer_profile_ownership_source_deleted_race():
         "profileId": "PROFILE#abc",
         "sellerName": "Scout",
     }
-    # Do NOT seed the source row; the Delete condition should fail.
     with pytest.raises(Exception):
         transfer_module._transfer_ownership(profile, "PROFILE#abc", "ACCOUNT#new456")
 
 
 @mock_aws
 def test_transfer_profile_ownership_destination_exists_race():
-    """Transfer must fail if a profile already exists at the destination key."""
     dynamodb = _transfer_test_tables()
 
     module_name = "src.handlers.transfer_profile_ownership"
@@ -309,7 +263,6 @@ def test_transfer_profile_ownership_destination_exists_race():
         "sellerName": "Scout",
     }
     profiles_table.put_item(Item=profile)
-    # Seed an item at the destination key so the Put condition fails.
     profiles_table.put_item(
         Item={
             "ownerAccountId": "ACCOUNT#new456",
@@ -323,15 +276,6 @@ def test_transfer_profile_ownership_destination_exists_race():
 
 
 def test_transfer_tests_derive_tables_from_shared_schema_owner(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Every transfer test must build its moto tables via table_schemas.create_all_tables.
-
-    Regression guard for the hand-rolled ``dynamodb.create_table`` copies this
-    module used to repeat: a private copy would create tables the rest of the
-    suite's shared schema owner knows nothing about, so the transfer tests would
-    silently drift from ``tests/unit/table_schemas.py``. The tests are discovered
-    rather than listed, so adding or removing one neither breaks this guard nor
-    leaves a new transfer test unchecked.
-    """
     created: list[Any] = []
     real_create_all_tables = create_all_tables
 
@@ -357,12 +301,6 @@ def test_transfer_tests_derive_tables_from_shared_schema_owner(monkeypatch: pyte
 
 @mock_aws
 def test_shared_tables_expose_canonical_schema_and_bind_the_handler() -> None:
-    """The shared schema owner is what the handler actually reads and writes.
-
-    Asserts the tables that exist are exactly the shared schema set, and that a
-    profile seeded in the shared profiles table is the row the transfer handler
-    mutates - a private table copy would satisfy neither.
-    """
     dynamodb = _transfer_test_tables()
     client = boto3.client("dynamodb", region_name="us-east-1")
 

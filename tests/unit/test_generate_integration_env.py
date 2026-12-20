@@ -1,5 +1,3 @@
-"""Tests for scripts/generate_integration_env.py (tofu-outputs -> env file generator)."""
-
 from __future__ import annotations
 
 import importlib.util
@@ -15,8 +13,6 @@ import pytest
 
 SCRIPT_REL = Path("scripts") / "generate_integration_env.py"
 
-# A plausible `tofu output -json` document for the dev stack (same shape as
-# `tofu output -json`; values never touch real infrastructure).
 DEFAULT_OUTPUTS: dict[str, dict[str, str]] = {
     "appsync_api_url": {
         "value": "https://test-api.appsync-api.us-east-1.amazonaws.com/graphql",
@@ -87,7 +83,6 @@ class TestGeneration:
         assert values["TEST_USER_POOL_CLIENT_ID"] == "0123456789abcdef0123456789ab"
         assert values["TEST_REGION"] == "us-east-1"
         assert values["E2E_BASE_URL"] == "https://test.kernelworx.app"
-        # Unmanaged template content (secrets placeholder, user credentials) survives.
         content = target.read_text()
         assert "TF_VAR_encryption_passphrase=your-encryption-passphrase-here" in content
         assert "TEST_OWNER_EMAIL=owner@example.com" in content
@@ -111,7 +106,6 @@ class TestGeneration:
         assert values["TEST_USER_POOL_ID"] == "us-east-1_TestPool"
         assert values["TEST_APPSYNC_ENDPOINT"] == DEFAULT_OUTPUTS["appsync_api_url"]["value"]
         assert values["CUSTOM_VAR"] == "keep"
-        # No duplicated managed keys: each managed key appears exactly once.
         assert sum(1 for line in lines if line.startswith("TEST_USER_POOL_ID=")) == 1
         assert sum(1 for line in lines if line.startswith("TEST_APPSYNC_ENDPOINT=")) == 1
 
@@ -238,19 +232,15 @@ class TestCheckMode:
         assert target.read_text() == before
 
     def test_structural_check_passes_on_committed_root_sample(self, script_path: Path, repo_root: Path) -> None:
-        """The committed .env.example must cover every structurally-checked key."""
         result = run_script(script_path, "--check", "--out", ".env.example", cwd=repo_root)
         assert result.returncode == 0, result.stderr
 
     def test_structural_check_passes_on_committed_frontend_sample(self, script_path: Path, repo_root: Path) -> None:
-        """The committed frontend/.env.example must cover every frontend key."""
         result = run_script(script_path, "--check", "--frontend-out", "frontend/.env.example", cwd=repo_root)
         assert result.returncode == 0, result.stderr
 
 
 class TestLiveTofuPath:
-    """Drive the script's `tofu output -json` path with a mock tofu binary."""
-
     def _install_mock_tofu(self, tmp_path: Path, env: dict[str, str]) -> Path:
         bin_dir = tmp_path / "bin"
         bin_dir.mkdir()
@@ -347,8 +337,6 @@ class TestLiveTofuPath:
 
 
 class TestWiring:
-    """The generator must cover every infra key the integration test setup requires."""
-
     @staticmethod
     def _load_module(script_path: Path) -> Any:
         spec = importlib.util.spec_from_file_location("generate_integration_env", script_path)
@@ -363,7 +351,6 @@ class TestWiring:
         match = re.search(r"requiredEnvVars\s*=\s*\[([^\]]*)\]", setup_ts, re.DOTALL)
         assert match, "requiredEnvVars list not found in tests/integration/setup.ts"
         required = re.findall(r"'([A-Z_]+)'", match.group(1))
-        # User credentials are created by scripts/create-test-users.sh, not by tofu.
         user_provided = {
             "TEST_OWNER_EMAIL",
             "TEST_OWNER_PASSWORD",
@@ -390,5 +377,4 @@ class TestWiring:
         )
 
     def test_replaced_script_is_gone(self, repo_root: Path) -> None:
-        """scripts/update-integration-env.sh was superseded by the generator."""
         assert not (repo_root / "scripts" / "update-integration-env.sh").exists()

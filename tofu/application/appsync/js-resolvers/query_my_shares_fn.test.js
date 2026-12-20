@@ -50,7 +50,6 @@ describe('query_my_shares_fn response', () => {
 
         assert.deepStrictEqual(result, { count: 2 });
         assert.deepStrictEqual(stash.sharedProfileIds, ['PROFILE#p1', 'PROFILE#p2']);
-        // First share per profileId wins
         assert.deepStrictEqual(stash.sharesByProfile['PROFILE#p1'], {
             profileId: 'PROFILE#p1',
             ownerAccountId: 'ACCOUNT#owner-1',
@@ -85,7 +84,6 @@ describe('query_my_shares_fn response', () => {
 
         assert.deepStrictEqual(result, { count: 2 });
         assert.deepStrictEqual(stash.sharedProfileIds, ['PROFILE#p4', 'PROFILE#p5']);
-        // Original permissions array passes through untouched (case preserved)
         assert.deepStrictEqual(stash.sharesByProfile['PROFILE#p4'].permissions, ['read']);
     });
 

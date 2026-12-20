@@ -1,30 +1,3 @@
-"""Stage 4 sales fixtures: one deterministic lane for ``SS-SM-07``.
-
-Checklist leaf 4.5.3. The smoke plan (``SHOW_AND_SELL_SMOKE_TEST_PLAN.md`` §5, scenario
-``SS-SM-07``) is the source of every name, price, quantity, payment note and cash figure
-here: ``Venmo <DATA_ID>`` with a PNG QR, a past ``Church on Elm <DATA_ID>`` in
-``Sales Desk <DATA_ID>``, 3 Chocolate and 1 Butter received with 2 Chocolate and 1 Butter
-assigned, three sales totalling ``$120``, a reservation, a two-source fulfillment, and the
-``$25`` / ``+$10`` / ``$34`` / ``-$1`` cash trail. Those numbers are stated once, in this
-module, so a scenario that disagrees with the plan disagrees with the fixture and the
-mismatch is visible rather than argued about later.
-
-**What goes through the product and what is arranged (FIX-AC-04).** Every event, stock,
-assignment, work confirmation, sale, reservation and fulfillment below is driven through
-``handle_unit_operation`` — the deployed resolver is the thing being evidenced. Two rows
-are arranged from production builders because the state window excludes the normal path:
-the past event's slots and signups (``require_slots_writable`` and
-``require_signup_window`` accept ``SCHEDULED`` only, so a past event cannot use those
-mutations), and the Unit's own metadata, campaigns and catalog (Stage 1 seed material).
-No allocation, obligation, sale, movement or marker row is hand-built.
-
-**Lane cleanup.** :func:`clean_sales_lane` deletes this lane's event partitions, idempotency
-markers, Unit payment rows, QR objects and inventory rows in dependency order. Its canary
-is a second Unit Campaign on the same Unit with its own marker: the sweep addresses only
-the sales campaign and the event ids discovered from it, so the canary is proof that the
-delete was scoped rather than account-wide.
-"""
-
 from __future__ import annotations
 
 import hashlib
@@ -35,19 +8,22 @@ from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 from typing import Any, Dict, Iterable, List, Mapping, Optional, Sequence, Tuple
 
-from src.handlers.unit_operations import (
+from src.handlers.inventory_operations import (
+    RECORD_RECEIPT_FIELD,
+)
+from src.handlers.show_and_sell_operations import (
     ASSIGN_SHOW_AND_SELL_INVENTORY_FIELD,
-    CONFIRM_PAYMENT_QR_FIELD,
     CONFIRM_WORK_FIELD,
-    CREATE_PAYMENT_METHOD_FIELD,
     CREATE_SALE_FIELD,
     CREATE_SHOW_AND_SELL_FIELD,
     FULFILL_WE_OWE_FIELD,
-    RECORD_RECEIPT_FIELD,
-    REQUEST_PAYMENT_QR_FIELD,
     SET_WE_OWE_RESERVATION_FIELD,
     UPDATE_SHOW_AND_SELL_FIELD,
-    handle_unit_operation,
+)
+from src.handlers.unit_operations import (
+    CONFIRM_PAYMENT_QR_FIELD,
+    CREATE_PAYMENT_METHOD_FIELD,
+    REQUEST_PAYMENT_QR_FIELD,
 )
 from src.utils import inventory_models as inv
 from src.utils import show_and_sell_models as ssm
@@ -60,6 +36,7 @@ from tests.unit.show_sell_fixtures import (
     account_id,
     assert_is_error,
     catalog_item,
+    dispatch_unit_event,
     grant_item,
     join_code_pointer_item,
     unit_campaign_item,
@@ -70,18 +47,14 @@ from tests.unit.show_sell_fixtures import (
 
 _IDEMPOTENCY_KEY_LIMIT = 128
 
-#: The bytes the browser says it uploaded, and the digest its upload key declares.
 PNG_BYTES = b"\x89PNG\r\n\x1a\n" + b"\x00" * 64
 
-#: The smoke plan's actors mapped onto the personas this repository already seeds.
 ADMIN = "Avery"
 SECOND_ADMIN = "Devon"
 RECORDER = "Taylor"
 
-#: The line input the browser presents for We Owe on the first sale line (§4.5.2).
 SALE_LINE_WE_OWE_TEST_ID = "sale-line-weowe-0"
 
-#: The cash reconciliation evidence the plan fixes, in exact integer cents.
 CASH_ADJUSTMENT_REASON = "Cash portion of Sam Split Other payment"
 CASH_ADJUSTMENT_CENTS = 1_000
 ACTUAL_CASH_CENTS = 3_400
@@ -89,25 +62,15 @@ CASH_EXPLANATION = "$1 short at closeout"
 
 
 def _new_run_id() -> str:
-    """``RUN_ID`` as the plan spells it: UTC epoch seconds plus a short uuid4 tail."""
     return f"{int(datetime.now(timezone.utc).timestamp())}-{uuid.uuid4().hex[:6]}"
 
 
 def _new_attempt_id() -> str:
-    """``ATTEMPT_ID``: fresh for every attempt, including every retry of a failed one."""
     return uuid.uuid4().hex[:6]
 
 
 @dataclass(frozen=True)
 class SalesLane:
-    """One SS-SM-07 attempt's identity, and everything derived from it.
-
-    The Unit, campaigns, catalog, products, event, slots, payment method and every
-    idempotency key carry ``data_id``. Two attempts therefore cannot replay each other's
-    mutations or delete each other's rows; :data:`DEFAULT_LANE` keeps the plan's numbers
-    reproducible for the fidelity tests.
-    """
-
     data_id: str
     t0: datetime
     run_id: str = ""
@@ -125,7 +88,6 @@ class SalesLane:
         attempt_id: Optional[str] = None,
         t0: Optional[datetime] = None,
     ) -> "SalesLane":
-        """A lane for one fresh attempt: nothing in it collides with an earlier attempt."""
         run = run_id or _new_run_id()
         attempt = attempt_id or _new_attempt_id()
         return cls(
@@ -137,11 +99,8 @@ class SalesLane:
             attempt_id=attempt,
         )
 
-    # --- ids ------------------------------------------------------------------
-
     @property
     def pack(self) -> str:
-        """This lane's own Pack 3149 (never the shared Stage 1 Unit)."""
         return f"unit-{self.data_id}-pack-3149"
 
     @property
@@ -158,7 +117,6 @@ class SalesLane:
 
     @property
     def products(self) -> Dict[str, Tuple[str, Decimal]]:
-        """``productId -> (productName, price)`` — the smoke plan's two products."""
         return {
             self.chocolate: (f"Chocolate Popcorn {self.data_id}", Decimal("25.00")),
             self.butter: (f"Butter Popcorn {self.data_id}", Decimal("20.00")),
@@ -166,12 +124,10 @@ class SalesLane:
 
     @property
     def sales_campaign(self) -> str:
-        """``Sales Desk <DATA_ID>``, the lane's written-to Unit Campaign."""
         return f"uc-{self.data_id}-sales-desk"
 
     @property
     def canary_campaign(self) -> str:
-        """``Split Math <DATA_ID>``: same Unit, never written to; the cleanup survivor."""
         return f"uc-{self.data_id}-split-math"
 
     @property
@@ -191,26 +147,19 @@ class SalesLane:
 
     @property
     def slot_id(self) -> str:
-        """The one past slot whose confirmed work feeds the EQUAL pool."""
         return f"slot-{self.data_id}-church-1"
 
     @property
     def attempt_key(self) -> str:
-        """The short tail every id inside a shared partition carries."""
         return self.attempt_id or self.data_id
 
-    # --- time and keys --------------------------------------------------------
-
     def moment(self, step: int) -> str:
-        """``t0`` plus ``step`` minutes, in the ``+00:00`` spelling DynamoDB sorts."""
         return (self.t0 + timedelta(minutes=step)).isoformat()
 
     def key(self, label: str) -> str:
-        """An idempotency key belonging to this attempt and to this one write."""
         return f"{self.data_id}-{label}"[:_IDEMPOTENCY_KEY_LIMIT]
 
 
-#: The reproducible lane the plan-fidelity tests assert against.
 DEFAULT_LANE = SalesLane(data_id="sales3149", t0=datetime(2026, 11, 7, 8, 0, tzinfo=timezone.utc))
 DATA_ID = DEFAULT_LANE.data_id
 SALES_PACK = DEFAULT_LANE.pack
@@ -222,15 +171,10 @@ SALES_PRODUCTS: Dict[str, Tuple[str, Decimal]] = DEFAULT_LANE.products
 CHURCH_ON_ELM = DEFAULT_LANE.location_name
 VENMO = DEFAULT_LANE.payment_method_name
 
-#: The zero-based sale-line input the browser exposes for a We Owe quantity.
 WE_OWE_LINE_TEST_ID = SALE_LINE_WE_OWE_TEST_ID
 
 
-# --- Seed material --------------------------------------------------------------
-
-
 def sales_unit_metadata_item(lane: SalesLane = DEFAULT_LANE) -> Dict[str, Any]:
-    """The lane's Unit row: EQUAL split, two Unit Admins, no other tenant's data."""
     return unit_item(
         lane.pack,
         "Pack",
@@ -245,7 +189,6 @@ def sales_unit_metadata_item(lane: SalesLane = DEFAULT_LANE) -> Dict[str, Any]:
 
 
 def sales_catalog_item(lane: SalesLane = DEFAULT_LANE) -> Dict[str, Any]:
-    """The two-product catalog, with the plan's prices stated once."""
     products = [
         {
             "productId": product_id,
@@ -260,7 +203,6 @@ def sales_catalog_item(lane: SalesLane = DEFAULT_LANE) -> Dict[str, Any]:
 
 
 def _join_code(campaign_id: str, lane: SalesLane) -> str:
-    """The exactly-16-character code each campaign carries (§6.6)."""
     return f"{campaign_id[-8:]}{lane.data_id[-8:]}"
 
 
@@ -271,7 +213,6 @@ def seed_sales_lane(
     *,
     lane: SalesLane = DEFAULT_LANE,
 ) -> Dict[str, List[Dict[str, Any]]]:
-    """Write this lane's Unit, two Unit Campaigns, rosters and catalog."""
     written: Dict[str, List[Dict[str, Any]]] = {"units": [], "unit_campaigns": [], "catalogs": []}
     metadata = sales_unit_metadata_item(lane)
     units_table.put_item(Item=metadata)
@@ -314,9 +255,6 @@ def seed_sales_lane(
     return written
 
 
-# --- Resolver turns -------------------------------------------------------------
-
-
 def _call(
     field: str,
     caller: Optional[str],
@@ -324,8 +262,7 @@ def _call(
     mutation: Optional[Dict[str, Any]] = None,
     arguments: Optional[Dict[str, Any]] = None,
 ) -> Any:
-    """One resolver turn through the deployed entry point."""
-    return handle_unit_operation(unit_operation_event(field, caller, input=mutation, arguments=arguments), None)
+    return dispatch_unit_event(unit_operation_event(field, caller, input=mutation, arguments=arguments), None)
 
 
 def _idem(lane: SalesLane, label: str) -> Dict[str, Any]:
@@ -337,13 +274,11 @@ def _version(expected: int) -> Dict[str, Any]:
 
 
 def event_version(event_id: str) -> int:
-    """The event's current version, as a screen that just opened it would hold it."""
     row = ssm.load_show_and_sell_or_not_found(event_id)
     return int(row[ssm.VERSION_ATTRIBUTE])
 
 
 def create_church_on_elm(lane: SalesLane = DEFAULT_LANE, *, caller: str = ADMIN) -> str:
-    """``createShowAndSell`` for the lane's past event; returns its generated id."""
     mutation: Dict[str, Any] = {
         "unitCampaignId": lane.sales_campaign,
         "locationName": lane.location_name,
@@ -361,7 +296,6 @@ def _ok(payload: Any) -> Dict[str, Any]:
 
 
 def enable_we_owe(event_id: str, lane: SalesLane = DEFAULT_LANE, *, caller: str = ADMIN) -> Dict[str, Any]:
-    """``updateShowAndSell`` flipping ``weOweEnabled`` from its disabled start."""
     mutation = {
         "showAndSellId": event_id,
         "weOweEnabled": True,
@@ -372,7 +306,6 @@ def enable_we_owe(event_id: str, lane: SalesLane = DEFAULT_LANE, *, caller: str 
 
 
 def record_stock(lane: SalesLane = DEFAULT_LANE, *, caller: str = ADMIN) -> Dict[str, str]:
-    """3 Chocolate and 1 Butter received into the lane's campaign."""
     ids: Dict[str, str] = {}
     for label, product_id, quantity in (("chocolate", lane.chocolate, 3), ("butter", lane.butter, 1)):
         mutation = {
@@ -387,7 +320,6 @@ def record_stock(lane: SalesLane = DEFAULT_LANE, *, caller: str = ADMIN) -> Dict
 
 
 def assign_stock(event_id: str, lane: SalesLane = DEFAULT_LANE, *, caller: str = ADMIN) -> Dict[str, Any]:
-    """``assignShowAndSellInventory``: 2 Chocolate and 1 Butter on the ENDED event."""
     mutation = {
         "showAndSellId": event_id,
         "items": [
@@ -411,12 +343,15 @@ def attempt_sale(
     method: str = "CASH",
     other_details: Optional[str] = None,
 ) -> Any:
-    """One ``createShowAndSellSale`` turn, with the caller's event version pinned."""
     payload: Dict[str, Any] = {
         "showAndSellId": event_id,
         "saleAt": lane.moment(30),
         "lineItems": [
-            {"productId": str(line["productId"]), "immediateQty": int(line["immediateQty"]), "weOweQty": int(line["weOweQty"])}
+            {
+                "productId": str(line["productId"]),
+                "immediateQty": int(line["immediateQty"]),
+                "weOweQty": int(line["weOweQty"]),
+            }
             for line in lines
         ],
         "paymentMethodCode": method,
@@ -431,25 +366,16 @@ def attempt_sale(
 
 
 def blocked_sales(event_id: str, lane: SalesLane = DEFAULT_LANE) -> Dict[str, Any]:
-    """Step 1's authorization denial and step 2's stock denial, with no partial effects.
-
-    Morgan's attempt uses a sale that would otherwise succeed, so the refusal is about
-    the caller and not about the numbers. Alex's attempt asks for 3 immediate Chocolate
-    against an allocation of 2 while We Owe is off, so the refusal is about stock.
-    """
     three_chocolate = [{"productId": lane.chocolate, "immediateQty": 1, "weOweQty": 0}]
     denied = assert_is_error(
         attempt_sale(
             event_id,
             lane=lane,
-            caller=RECORDER,  # Morgan's Stage 2 persona: a signed-in non-admin
+            caller=RECORDER,
             key="sale-morgan-denied",
             buyer=None,
             lines=three_chocolate,
         ),
-        # AUTH-U-05: a caller with no Unit grant is answered exactly like a caller
-        # who named a Unit that does not exist, so the denial cannot confirm the
-        # Unit exists — Morgan's "denied" reads as NOT_FOUND, not FORBIDDEN.
         "NOT_FOUND",
     )
     short = assert_is_error(
@@ -461,8 +387,6 @@ def blocked_sales(event_id: str, lane: SalesLane = DEFAULT_LANE) -> Dict[str, An
             buyer="Nora Cash",
             lines=[{"productId": lane.chocolate, "immediateQty": 3, "weOweQty": 0}],
         ),
-        # The stock refusal surfaces as CONFLICT; its message carries the
-        # allocation arithmetic ("3 asked for, but this event holds 2 to sell").
         "CONFLICT",
     )
     return {"morganDenied": denied, "stockRefused": short}
@@ -471,12 +395,6 @@ def blocked_sales(event_id: str, lane: SalesLane = DEFAULT_LANE) -> Dict[str, An
 def arrange_payment_method(
     *, lane: SalesLane = DEFAULT_LANE, caller: str = ADMIN, s3_client: Any = None
 ) -> Dict[str, str]:
-    """``Venmo <DATA_ID>`` with a real request/POST/confirm QR lifecycle.
-
-    The upload target the resolver mints is written into S3 with the exact bytes whose
-    SHA-256 it names, then confirmed; the attachment the row ends up referencing is a
-    different key, as §4.1.2 requires.
-    """
     created = _ok(
         _call(
             CREATE_PAYMENT_METHOD_FIELD,
@@ -532,12 +450,6 @@ def arrange_work(
     show_and_sells_table: Any = None,
     caller: str = ADMIN,
 ) -> Dict[str, Any]:
-    """One past slot and two signups written from production builders, work confirmed.
-
-    The slot and signup mutations are ``SCHEDULED``-only, so a past event cannot reach
-    them; the rows are written with the same builders those mutations use, and the
-    confirmation — the part this scenario evidences — goes through its resolver.
-    """
     table = show_and_sells_table or tables.show_and_sells
     event_row = ssm.load_show_and_sell_or_not_found(event_id)
     slot = ssm.build_show_and_sell_slot_item(
@@ -592,7 +504,6 @@ def reserve_we_owe(
     caller: str = ADMIN,
     target: int = 1,
 ) -> Dict[str, Any]:
-    """``setWeOweReservation`` with the obligation version read at the screen."""
     mutation = {
         "weOweId": we_owe_id,
         "targetReservedQty": target,
@@ -611,7 +522,6 @@ def fulfill_we_owe(
     key: str,
     quantity: int = 1,
 ) -> Dict[str, Any]:
-    """``fulfillWeOwe`` from one source, pinning the obligation version each time."""
     mutation = {
         "weOweId": we_owe_id,
         "quantity": quantity,
@@ -632,12 +542,6 @@ def setup_ss_sm_07(
     lane: SalesLane = DEFAULT_LANE,
     s3_client: Any = None,
 ) -> Dict[str, Any]:
-    """The whole SS-SM-07 fixture, from seed to closed obligation, without finalizing.
-
-    Every mutation runs in the plan's order: seed, create, receive, assign, attempt the two
-    refusals, enable We Owe, enter three sales, attach the QR, confirm work, reserve one
-    unassigned Chocolate, then fulfill the obligation from stock and from Council supply.
-    """
     seed_sales_lane(units_table, unit_campaigns_table, catalogs_table, lane=lane)
     event_id = create_church_on_elm(lane)
     record_stock(lane)
@@ -681,9 +585,7 @@ def setup_ss_sm_07(
 
     obligation_id = _quinn_obligation_id(event_id, quinn)
     reservation = reserve_we_owe(obligation_id, lane=lane)
-    kernel_fulfillment = fulfill_we_owe(
-        obligation_id, sm.WE_OWE_SOURCE_KERNEL, lane=lane, key="we-owe-fulfill-kernel"
-    )
+    kernel_fulfillment = fulfill_we_owe(obligation_id, sm.WE_OWE_SOURCE_KERNEL, lane=lane, key="we-owe-fulfill-kernel")
     council_fulfillment = fulfill_we_owe(
         obligation_id, sm.WE_OWE_SOURCE_EXTERNAL, lane=lane, key="we-owe-fulfill-council"
     )
@@ -699,11 +601,7 @@ def setup_ss_sm_07(
     }
 
 
-# --- Readers and evidence -------------------------------------------------------
-
-
 def _paged(table: Any, **kwargs: Any) -> List[Dict[str, Any]]:
-    """Every item a Query or Scan answers, following ``LastEvaluatedKey`` to the end."""
     items: List[Dict[str, Any]] = []
     while True:
         page = table.query(**kwargs) if "KeyConditionExpression" in kwargs else table.scan(**kwargs)
@@ -715,7 +613,6 @@ def _paged(table: Any, **kwargs: Any) -> List[Dict[str, Any]]:
 
 
 def discover_event_ids(show_and_sells_table: Any, unit_campaign_id: str) -> List[str]:
-    """The lane's event ids, discovered from the rows rather than remembered by setup."""
     rows = _paged(
         show_and_sells_table,
         FilterExpression="#campaign = :campaign AND #type = :type",
@@ -734,7 +631,6 @@ def _of_type(rows: Iterable[Dict[str, Any]], entity_type: str) -> List[Dict[str,
 
 
 def product_rows(inventory_table: Any, unit_campaign_id: str, product_id: str) -> List[Dict[str, Any]]:
-    """Every inventory row of one product in one Unit Campaign."""
     return _paged(
         inventory_table,
         KeyConditionExpression="pk = :pk AND begins_with(sk, :prefix)",
@@ -746,7 +642,6 @@ def product_rows(inventory_table: Any, unit_campaign_id: str, product_id: str) -
 
 
 def stock_picture(inventory_table: Any, unit_campaign_id: str, product_id: str) -> Dict[str, Any]:
-    """One product's stored rows plus every §7 quantity derived by production code."""
     rows = product_rows(inventory_table, unit_campaign_id, product_id)
     balance = next(iter(_of_type(rows, inv.BALANCE_ENTITY_TYPE)), None)
     allocations = _of_type(rows, inv.ALLOCATION_ENTITY_TYPE)
@@ -761,14 +656,6 @@ def stock_picture(inventory_table: Any, unit_campaign_id: str, product_id: str) 
 
 
 def movement_trail_violations(inventory_table: Any, unit_campaign_id: str, product_id: str) -> List[str]:
-    """Reconcile every movement delta to its balance, including ``assignedDelta``.
-
-    Stage 2 deliberately leaves the assigned column out because its ``EVENT_ASSIGN``
-    writer did not exist then. Stage 4's lane is written entirely by production
-    mutations, so the column has a history to explain: the sum of ``assignedDelta`` has
-    to equal the open allocations' ``remainingQty``, exactly as the physical and custody
-    columns do.
-    """
     rows = product_rows(inventory_table, unit_campaign_id, product_id)
     movements = _of_type(rows, inv.MOVEMENT_ENTITY_TYPE)
     violations: List[str] = []
@@ -799,7 +686,6 @@ def sales_evidence(
     *,
     lane: SalesLane = DEFAULT_LANE,
 ) -> Dict[str, Any]:
-    """The plan's numbers, read back from stored rows and derived by production code."""
     event_row = ssm.load_show_and_sell_or_not_found(event_id)
     event = ssm.event_admin_payload(event_row)
     sales = [sm.sale_payload(row) for row in sm.event_sale_rows(event_id)]
@@ -850,16 +736,11 @@ def sales_evidence(
     }
 
 
-# --- Lane cleanup (§7.1) --------------------------------------------------------
-
-
 def _marker_needle(value: str) -> str:
-    """The form of an id inside an idempotency marker's partition key."""
     return value.replace("#", "%23")
 
 
 def _delete_markers(table: Any, needles: Sequence[str]) -> int:
-    """Delete every ``IDEM#`` marker naming one of this lane's scopes."""
     deleted = 0
     for needle in needles:
         for row in _paged(
@@ -889,7 +770,6 @@ def _payment_rows(units_table: Any, lane: SalesLane) -> List[Dict[str, Any]]:
 
 
 def _delete_s3_objects(s3_client: Any, lane: SalesLane, payment_method_ids: Iterable[str]) -> int:
-    """Delete both halves of every QR this lane's payment methods uploaded."""
     deleted = 0
     bucket = os.environ["EXPORTS_BUCKET"]
     for payment_method_id in payment_method_ids:
@@ -917,19 +797,6 @@ def clean_sales_lane(
     *,
     s3_client: Any = None,
 ) -> Dict[str, int]:
-    """Remove one lane's Stage 4 records in §7.1 dependency order; report the counts.
-
-    The sweeps follow the plan's numbering: §7.1 item 2 and 4 are the fulfillment,
-    obligation, sale, work, signup, slot and event rows, and all of them live in one
-    event partition, so that partition goes first, with the lane's ``IDEM#`` markers
-    immediately after (item 4's writes are what made them). Item 5 is the inventory
-    partition: allocations, custody, the movement trail and the balance. Item 8 is the
-    Unit's named payment method, its capacity counter and the QR objects the row
-    references; the payment rows are read before they are deleted because the QR prefix
-    is keyed on the payment method id. Every read is paged, every address is derived from
-    this lane, and nothing here reaches an account-wide range, so another lane's data and
-    this lane's own canary campaign and marker survive the sweep.
-    """
     client = s3_client or get_s3_client()
     event_ids = discover_event_ids(show_and_sells_table, lane.sales_campaign)
     removed = {"events": 0, "eventRows": 0, "markers": 0, "paymentMethods": 0, "qrObjects": 0, "inventory": 0}
@@ -960,9 +827,6 @@ def clean_sales_lane(
     if units_table.get_item(Key=capacity_key).get("Item") is not None:
         units_table.delete_item(Key=capacity_key)
         removed["paymentMethods"] += 1
-    # The method's own create/QR markers are scoped to the Unit, so they live in the
-    # units table and name this lane's unitId. The lane's Unit-grant and Unit-creation
-    # markers are not (their scope is the actor and ``BOOTSTRAP``), so they survive.
     removed["markers"] += _delete_markers(units_table, [lane.pack])
 
     removed["qrObjects"] += _delete_s3_objects(client, lane, payment_method_ids)

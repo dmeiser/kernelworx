@@ -67,7 +67,6 @@ describe('update_order_fn request', () => {
     assert.strictEqual(lineItems[0].subtotal, 5.97);
     assert.strictEqual(lineItems[1].subtotal, 0.1);
     assert.strictEqual(lineItems[2].subtotal, 0.2);
-    // 5.97 + 0.10 + 0.20 = 6.27 exactly
     assert.strictEqual(result.update.expressionValues[':totalAmount'], 6.27);
   });
 
@@ -219,7 +218,6 @@ describe('update_order_fn request', () => {
   });
 });
 
-// The order lifecycle slice: the seller's "payment confirmed" transition.
 describe('update_order_fn status transition', () => {
   const publicOrder = {
     campaignId: 'CAMPAIGN#c1',
@@ -242,9 +240,6 @@ describe('update_order_fn status transition', () => {
     assert.match(result.update.expression, /#status = :status/);
     assert.match(result.update.expression, /updatedAt = :updatedAt/);
     assert.strictEqual(result.update.expressionValues[':status'], 'CONFIRMED');
-    // `status` is a DynamoDB reserved word: the attribute must be addressed
-    // through the expression-attribute-name map, never bare in the expression
-    // (a bare SET status = ... fails at runtime with "reserved keyword").
     assert.deepStrictEqual(result.update.expressionNames, {
         '#status': 'status',
         '#confirmedBy': 'confirmedBy',
@@ -254,11 +249,8 @@ describe('update_order_fn status transition', () => {
         !/(^|[^#:])\bstatus\b/.test(result.update.expression),
         `no bare status attribute in: ${result.update.expression}`,
     );
-    // The write is a SET of status only: it must never touch the capability or
-    // the provenance attributes.
     assert.doesNotMatch(result.update.expression, /receiptToken/);
     assert.doesNotMatch(result.update.expression, /orderSource/);
-    // SEC-13: confirmedBy and confirmedAt must be set for CONFIRMED transitions
     assert.match(result.update.expression, /#confirmedBy = :confirmedBy/);
     assert.match(result.update.expression, /#confirmedAt = :confirmedAt/);
     assert.ok(typeof result.update.expressionValues[':confirmedBy'] === 'string' && result.update.expressionValues[':confirmedBy'].startsWith('ACCOUNT#'));
@@ -308,16 +300,11 @@ describe('update_order_fn status transition', () => {
         `an ordinary edit must never write ${attribute}`,
       );
     }
-    // SEC-13: confirmedBy and confirmedAt must NOT be set for non-status edits
     assert.doesNotMatch(result.update.expression, /confirmedBy/);
     assert.doesNotMatch(result.update.expression, /confirmedAt/);
   });
 
   it('performs no identity check of its own (authorization lives in the pipeline)', () => {
-    // The updateOrder pipeline runs verify_profile_write_access + _step2 and
-    // check_share_permissions before this function (pinned by
-    // tests/unit/test_appsync_pipeline_functions.py). This write step must not
-    // grow a second, divergent authorization path.
     const ctx = { stash: { order: publicOrder, catalog: null }, args: { input: { status: 'CONFIRMED' } }, identity: { sub: 'user-123' } };
 
     const result = request(ctx);
@@ -390,7 +377,6 @@ describe('update_order_fn version guard: the edit advances the version it pinned
     const result = request(editAt(7));
     assert.strictEqual(result.condition.expressionValues[':expectedFulfillmentVersion'], 7);
     assert.strictEqual(result.condition.expressionValues[':expectedFulfillmentVersion'], 7);
-    // A non-zero version has no `attribute_not_exists` escape: the row must say 7.
     assert.doesNotMatch(result.condition.expression, /attribute_not_exists/);
     assert.strictEqual(result.update.expressionValues[':nextFulfillmentVersion'], 8);
   });
@@ -410,10 +396,6 @@ describe('update_order_fn version guard: the edit advances the version it pinned
   });
 
   it('gives an edit and a fulfillment the same serialization point, in either race order', () => {
-    // Both writers pin the version they read and stamp the next one, so whichever lands
-    // first makes the other's condition fail. The edit half is this resolver; the
-    // fulfillment half is `fulfillment_version_condition` on the Python side, and
-    // lib/fulfillment_version.test.js pins the shared spelling.
     const result = request(editAt(2));
     assert.strictEqual(result.update.expressionValues[':nextFulfillmentVersion'], 3);
     assert.strictEqual(result.condition.expression, '#fulfillmentVersion = :expectedFulfillmentVersion AND attribute_exists(#orderId)');
@@ -424,8 +406,6 @@ describe('update_order_fn version guard: the edit advances the version it pinned
   });
 
   it('refuses an update in which two rows name the same stored line', () => {
-    // Through the mutation, not just the helper: the duplicate would otherwise reach the
-    // row with one line's fulfilled quantity on two lines.
     const ctx = {
       stash: {
         order: {
@@ -446,5 +426,28 @@ describe('update_order_fn version guard: the edit advances the version it pinned
       }
     };
     assert.throws(() => request(ctx), /INVALID_INPUT: lineItemId LINE#1 appears more than once in this update/);
+  });
+});
+
+describe('update_order_fn reporting GSI maintenance', () => {
+  it('emits a separate REMOVE clause after SET when a legacy independent row stored NULL unitCampaignId', () => {
+    const ctx = {
+      stash: {
+        order: {
+          campaignId: 'CAMPAIGN#c1',
+          orderId: 'ORDER#c1#legacy-null',
+          unitCampaignId: null,
+          fulfillmentVersion: 0,
+          createdAt: '2026-01-01T00:00:00Z',
+        },
+      },
+      args: { input: { customerName: 'Updated Customer' } },
+    };
+    const result = request(ctx);
+    assert.strictEqual(
+      result.update.expression,
+      'SET customerName = :customerName, updatedAt = :updatedAt, fulfillmentVersion = :nextFulfillmentVersion REMOVE unitCampaignId'
+    );
+    assert.strictEqual(result.update.expression.includes(', REMOVE'), false);
   });
 });

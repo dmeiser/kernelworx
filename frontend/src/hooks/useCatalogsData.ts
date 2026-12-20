@@ -1,6 +1,3 @@
-/**
- * Custom hook for managing catalog queries and filtering
- */
 import { useMemo } from 'react';
 import { useQuery } from '@apollo/client/react';
 import { LIST_MANAGED_CATALOGS, LIST_MY_CATALOGS } from '../lib/graphql';

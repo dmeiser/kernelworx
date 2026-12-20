@@ -1,7 +1,3 @@
-/**
- * Setup file for integration tests.
- * Loads environment variables and validates required config.
- */
 
 import dotenv from 'dotenv';
 import path from 'path';
@@ -15,17 +11,13 @@ import {
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
-// Load .env from project root
 dotenv.config({ path: path.resolve(__dirname, '../../.env') });
 
-// Run async setup in beforeAll hook
 beforeAll(async () => {
-  // Dynamically resolve infrastructure values (with fallback to explicit env vars)
   const appSyncEndpoint = await resolveAppSyncEndpoint();
   const userPoolClientId = await resolveUserPoolClientId();
   const userPoolId = await resolveUserPoolId();
 
-  // Inject resolved values back into process.env for test code to use
   if (appSyncEndpoint) {
     process.env.TEST_APPSYNC_ENDPOINT = appSyncEndpoint;
   }
@@ -36,7 +28,6 @@ beforeAll(async () => {
     process.env.TEST_USER_POOL_ID = userPoolId;
   }
 
-  // Validate required environment variables (after dynamic resolution)
   const requiredEnvVars = [
     'TEST_USER_POOL_ID',
     'TEST_USER_POOL_CLIENT_ID',
@@ -67,4 +58,4 @@ beforeAll(async () => {
   console.log('✅ Integration test environment configured');
   console.log(`   AppSync: ${process.env.TEST_APPSYNC_ENDPOINT}`);
   console.log(`   User Pool: ${process.env.TEST_USER_POOL_ID}`);
-}, 180000); // 180 seconds timeout for AWS API lookups
+}, 180000);

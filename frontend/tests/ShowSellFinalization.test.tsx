@@ -1,27 +1,3 @@
-/**
- * The finalization screen: the pending picture, the Kernel's answer, and the versions
- * already produced (§5.4.1, on §5.1-§5.2 and §5.17).
- *
- * What each assertion pins, and why it matters:
- *
- * - The pending picture is the server's preview, read on entry and printed without
- *   being softened: pool, leftover cents, expected cash, and the blockers by their
- *   own words.
- * - `$100.00 / 3` is shown blocked, and it stops being blocked exactly when the one
- *   leftover cent has a Scout (SPLIT-10). The draft is its own write, aimed at the
- *   event's current version, with one idempotency key.
- * - An incomplete answer is refused in the browser: an uncounted product, a fractional
- *   box, a cash difference with no explanation. A refusal means no write exists, so no
- *   idempotency key is spent and the other fields survive.
- * - A `CONFLICT` is named as a stale read, not as a generic failure, and the screen
- *   offers no approval until the picture is re-read.
- * - Reopen asks for the reason before it asks for confirmation, and the confirmation
- *   repeats the reason it is about to keep forever.
- * - The history lists every version with its state, and opening one shows what that
- *   approval recorded, including the reason a suspended version carries.
- * - The four labels — pending, approved, suspended, superseded — are the only words
- *   the screen uses for those states.
- */
 
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { render, screen, waitFor } from '@testing-library/react';
@@ -65,10 +41,8 @@ const DETAIL_VARIABLES = { showAndSellId: SSE, finalizationId: VERSION_DETAIL_ID
 let keySequence = 0;
 let sent: Record<string, Record<string, unknown>[]>;
 
-/** What the preview read answers now — a saved draft changes it, as it does on the server. */
 let live: GqlFinalizationPreviewFieldsFragment;
 
-/** A preview that never moves, for a case with no write in front of it. */
 function frozen(preview: GqlFinalizationPreviewFieldsFragment): () => GqlFinalizationPreviewFieldsFragment {
   return () => preview;
 }
@@ -82,7 +56,6 @@ beforeEach(() => {
   vi.stubGlobal('crypto', { randomUUID: () => `test-idem-${++keySequence}` });
 });
 
-/** $100.00 across three Scouts who each worked 120 minutes: $33.33 each, one cent left over. */
 function shareOf(profileId: string, roundingCreditCents = 0): GqlFinalizationBaseAllocationFieldsFragment {
   return {
     __typename: 'FinalizationBaseAllocation',
@@ -203,13 +176,6 @@ function detailOf(
   };
 }
 
-/**
- * The preview read.
- *
- * It answers from a live value rather than a fixed one, because the picture really
- * does change when a draft is saved: a mock frozen at the first answer would prove
- * the screen ignores its own write.
- */
 function previewMock(read: () => GqlFinalizationPreviewFieldsFragment) {
   return {
     request: { query: GET_SHOW_AND_SELL_FINALIZATION_PREVIEW, variables: PREVIEW_VARIABLES },
@@ -239,7 +205,6 @@ function detailMock(version: GqlShowAndSellFinalizationFieldsFragment) {
   };
 }
 
-/** The draft write, and the picture it produced: the saved cents come back on reload. */
 function saveDraftMock(cents: number, after: GqlFinalizationPreviewFieldsFragment, expectedKey = 'test-idem-1') {
   return {
     request: {
@@ -255,8 +220,6 @@ function saveDraftMock(cents: number, after: GqlFinalizationPreviewFieldsFragmen
     },
     result: (variables: Record<string, unknown>) => {
       sent.rounding.push(variables);
-      // The writer commits exactly expectedVersion + 1, so the picture this write answers
-      // with — and the read that follows it — are at version 8, not the 7 it conditioned on.
       const written = { ...after, eventVersion: 8 };
       live = written;
       return { data: { updateShowAndSellRoundingDraft: written } };
@@ -269,13 +232,10 @@ interface ExpectedApproval {
   cash: unknown;
   roundingAssignments: unknown[];
   key: string;
-  /** The event version the approval is aimed at; the draft write this screen made moves it. */
   atVersion?: number;
 }
 
 function finalizeMock(expected: ExpectedApproval, version?: GqlShowAndSellFinalizationFieldsFragment) {
-  // Built once per case: the expected body is the assertion, and a write that does
-  // not match it is a failed test rather than an unmatched mock.
   return {
     request: {
       query: FINALIZE_SHOW_AND_SELL,
@@ -366,7 +326,6 @@ function renderPanel(mocks: unknown[], event: GqlShowAndSellAdminFieldsFragment 
   return onChanged;
 }
 
-/** The two reads every render needs, plus whatever writes the case exercises. */
 function mocksFor(
   read: () => GqlFinalizationPreviewFieldsFragment,
   versions: GqlShowAndSellFinalizationSummaryFieldsFragment[],
@@ -404,7 +363,7 @@ describe('the pending picture', () => {
     );
   });
 
-  it('explains the residue to a keyboard user without a hover', async () => {
+  it('explains the residue for equal and time-based splits to a keyboard user without a hover', async () => {
     const user = userEvent.setup();
     renderPanel(mocksFor(frozen(previewOf()), []));
     await screen.findByTestId('finalization-preview');
@@ -414,9 +373,10 @@ describe('the pending picture', () => {
     await user.keyboard('{Enter}');
 
     expect(toggle).toHaveAttribute('aria-expanded', 'true');
-    expect(screen.getByTestId('rounding-help-text').textContent).toContain(
-      '$100.00 across three Scouts is $33.33 each with one cent unplaced',
-    );
+    const help = screen.getByTestId('rounding-help-text').textContent ?? '';
+    expect(help).toContain('split equally or by confirmed minutes');
+    expect(help).toContain('$100.00 across three equal Scouts is $33.33 each with one cent unplaced');
+    expect(help).not.toContain('divided by the confirmed minutes');
   });
 });
 
@@ -609,9 +569,6 @@ describe('a picture that moved under the screen', () => {
 
 describe('the version the screen writes against', () => {
   it('approves against the version the displayed picture was computed for', async () => {
-    // The event row and the preview are two reads. Binding the write to the event's own
-    // version would let the screen print one picture and approve a newer row beside it;
-    // the write names the version the picture was computed against.
     const user = userEvent.setup();
     const atNine = { ...CLEAN, eventVersion: 9 };
     const expected = {
@@ -643,8 +600,6 @@ describe('the version the screen writes against', () => {
     const user = userEvent.setup();
     const conflict = new GraphQLError('version condition failed', { extensions: { code: 'CONFLICT' } });
     const atEight = previewOf({ eventVersion: 8, unassignedCents: 2 });
-    // The refusal re-reads the picture, so this case hands the read a second answer: the
-    // event moved to version 8 and a second cent appeared while the screen held version 7.
     renderPanel(
       [
         previewMock(frozen(previewOf())),
@@ -662,9 +617,6 @@ describe('the version the screen writes against', () => {
 
     expect((await screen.findByTestId('finalization-stale-note')).textContent).toContain('have been cleared');
 
-    // The re-read picture is on the screen now — two cents to place instead of one — and
-    // the box holds no answer: the cent this screen typed is gone, because it was an
-    // answer to figures that no longer exist.
     await waitFor(() => expect(screen.getByTestId('rounding-remaining').textContent).toContain('2 cents to place'));
     expect((screen.getByTestId(`rounding-cents-${BRIDGE}`) as HTMLInputElement).value).toBe('0');
 
@@ -683,8 +635,6 @@ describe('the version the screen writes against', () => {
   });
 
   it('names an oversized write as the event being too big, and keeps the answer typed', async () => {
-    // The same CONFLICT, the opposite answer: re-reading does not shrink the event, and a
-    // notice that blamed the figures would send the Kernel to fix numbers that are right.
     const user = userEvent.setup();
     const tooLarge = new GraphQLError(
       'This request is too large for one atomic write. Split it into smaller independent requests.',
@@ -707,17 +657,11 @@ describe('the version the screen writes against', () => {
   });
 
   it('clears the answers when a refresh brings a version this screen did not write', async () => {
-    // The draft write succeeded, so the answers it carried still stand under the picture it
-    // returned. The read that follows it comes back at version 8 — an edit made by somebody
-    // else while the cent was being placed — and those answers may not be carried onto it:
-    // the approval would then send returns, cents and counted cash nobody has seen.
     const user = userEvent.setup();
     renderPanel([
       previewMock(frozen(previewOf())),
       historyMock([]),
       draftSaved(7, 'test-idem-1'),
-      // The write moved the event 7 → 8; the read that follows comes back at 9, an edit
-      // made while the cent was being placed, not one this screen produced.
       previewMock(frozen(previewOf({ eventVersion: 9, unassignedCents: 2 }))),
     ] as unknown as never[]);
     await screen.findByTestId('finalization-preview');
@@ -735,14 +679,11 @@ describe('the version the screen writes against', () => {
   });
 
   it('keeps the answers through a refresh that repeats the version this screen is answering', async () => {
-    // The same version read twice is not a move: only a different version is, and clearing
-    // here would throw away the cent the Kernel just placed.
     const user = userEvent.setup();
     renderPanel([
       previewMock(frozen(previewOf())),
       historyMock([]),
       draftSaved(7, 'test-idem-1'),
-      // The read after the write repeats the version the write produced: the cent stays.
       previewMock(frozen(previewOf({ eventVersion: 8 }))),
     ] as unknown as never[]);
     await screen.findByTestId('finalization-preview');
@@ -759,10 +700,6 @@ describe('the version the screen writes against', () => {
   });
 
   it('clears the answers when the save response itself carries an edit it did not make', async () => {
-    // The write conditioned on version 7 and the event moved twice before the response was
-    // built: the writer commits one version, then re-reads the live row, so a response at
-    // version 9 has somebody else's edit inside it. Treating that as this screen's own
-    // version would keep answers that were never shown against it.
     const user = userEvent.setup();
     renderPanel([
       previewMock(frozen(previewOf())),
@@ -784,9 +721,6 @@ describe('the version the screen writes against', () => {
   });
 
   it('shows the server’s own sentence when a write fails for a third reason', async () => {
-    // Neither of the two CONFLICTs: an internal refusal says nothing about the figures
-    // or the version this screen holds, so the sentence the server sent is shown as it
-    // arrived and the typed answer stays where it was.
     const user = userEvent.setup();
     const internal = new GraphQLError('The table exceeded its item limit.', { extensions: { code: 'INTERNAL' } });
     renderPanel(mocksFor(frozen(previewOf()), [], [draftFailure(7, 'test-idem-1', internal)]));
@@ -804,9 +738,6 @@ describe('the version the screen writes against', () => {
 
 describe('a reopened event counts every product of the new version', () => {
   it('asks for a count for a product that joined while the event was open again', async () => {
-    // The first approval released this event's allocations, so a preview drawn from OPEN
-    // allocation rows would name no products at all. The form asks for a count for each
-    // product the re-approval will demand one for — including one that joined while open.
     const user = userEvent.setup();
     const joined = 'PROD#cider';
     const preview = previewOf({
@@ -938,9 +869,6 @@ describe('the screen stays mounted through the write', () => {
   });
 
   it('keeps the history as it stands when the reopen is refused', async () => {
-    // Nothing moved: the version the reopen was aimed at is still the current approval,
-    // so the history this screen already printed is the truth, and the only change is
-    // the notice that the event had moved.
     const user = userEvent.setup();
     const conflict = new GraphQLError('version condition failed', { extensions: { code: 'CONFLICT' } });
     renderPanel(
@@ -963,9 +891,6 @@ describe('the screen stays mounted through the write', () => {
   });
 
   it('names the version that vanished between the list and the detail read, once the read has answered', async () => {
-    // The resolver answers a missing version with null, so the card has to say what that
-    // means rather than print an empty version — and the assertion has to wait for the
-    // detail read, not catch the moment before it resolves.
     const user = userEvent.setup();
     renderPanel([
       previewMock(frozen(previewOf())),
@@ -1027,8 +952,6 @@ describe('the screen stays mounted through the write', () => {
   });
 });
 
-/** The same approval the frozen picture answers, but against a named event version. */
-/** A reopen the server refused. */
 function reopenFailure(reason: string, error: GraphQLError) {
   return {
     request: {
@@ -1046,7 +969,6 @@ function reopenFailure(reason: string, error: GraphQLError) {
   };
 }
 
-/** A detail read the transport refused. */
 function detailFailureMock() {
   return {
     request: { query: GET_SHOW_AND_SELL_FINALIZATION, variables: DETAIL_VARIABLES },
@@ -1054,7 +976,6 @@ function detailFailureMock() {
   };
 }
 
-/** A detail read that answers with nothing, because the version row is no longer there. */
 function detailVanishedMock() {
   return {
     request: { query: GET_SHOW_AND_SELL_FINALIZATION, variables: DETAIL_VARIABLES },
@@ -1062,7 +983,6 @@ function detailVanishedMock() {
   };
 }
 
-/** A finalized event, for the reads a finished event offers. */
 function finalizedEvent() {
   return eventOf({ status: 'FINALIZED' });
 }
@@ -1130,9 +1050,6 @@ function draftSaved(conditionedOn: number, key: string, cents = 1, respondedAt?:
     },
     result: (variables: Record<string, unknown>) => {
       sent.rounding.push(variables);
-      // The writer conditions on `conditionedOn` and commits exactly one version later. The
-      // response is built by re-reading the live event, so `respondedAt` above that step is
-      // an edit that landed between the commit and the read.
       const writtenAt = respondedAt ?? conditionedOn + 1;
       return { data: { updateShowAndSellRoundingDraft: { ...CLEAN, eventVersion: writtenAt } } };
     },
@@ -1143,11 +1060,16 @@ describe('reopening a finalized event', () => {
   const finalized = eventOf({ status: 'FINALIZED' });
   const versions = [summaryOf(2, 'APPROVED', { previousFinalizationId: 'FIN#v1' }), summaryOf(1, 'SUPERSEDED')];
 
+  it('says reopening suspends approved credit rather than clearing it', async () => {
+    renderPanel(mocksFor(frozen(previewOf()), versions), finalized);
+    await screen.findByTestId('history-row-2');
+
+    const card = screen.getByTestId('reopen-card').textContent ?? '';
+    expect(card).toContain('Approved credit is suspended');
+    expect(card).not.toContain('Approved credit is cleared');
+  });
+
   it('refuses to set aside a version with no reason on it', async () => {
-    // The confirmation repeats a reason the Kernel typed; the box can still be emptied
-    // between opening the confirmation and answering it. A version suspended for an
-    // empty reason carries no account of why its credit stopped counting, so the write
-    // is refused and the confirmation closes rather than sitting there unanswered.
     const user = userEvent.setup();
     renderPanel([historyMock([summaryOf(1, 'APPROVED')])] as unknown as never[], finalized);
     await screen.findByTestId('history-state-1');
@@ -1342,7 +1264,6 @@ describe('a phone at the sales desk', () => {
 describe('the split oracles, printed as the Kernel computed them', () => {
   const DEVON = 'PROFILE#devon';
 
-  /** One participant's row of the split, at the minutes and cents the server answered. */
   function worked(profileId: string, actualMinutes: number, baseAmountCents: number): GqlFinalizationBaseAllocationFieldsFragment {
     return {
       __typename: 'FinalizationBaseAllocation',

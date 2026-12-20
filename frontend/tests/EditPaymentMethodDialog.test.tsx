@@ -1,6 +1,3 @@
-/**
- * Tests for EditPaymentMethodDialog component
- */
 
 import { describe, test, expect, vi, beforeEach } from 'vitest';
 import { render, screen, waitFor } from '@testing-library/react';
@@ -171,7 +168,6 @@ describe('EditPaymentMethodDialog', () => {
   test('resets state when dialog reopens', async () => {
     const { rerender } = render(<EditPaymentMethodDialog {...defaultProps} />);
 
-    // Close and reopen with different currentName
     rerender(<EditPaymentMethodDialog {...defaultProps} open={false} />);
     rerender(<EditPaymentMethodDialog {...defaultProps} open={true} currentName="PayPal" />);
 

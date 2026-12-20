@@ -23,11 +23,6 @@ import {
     saleMarkerAction
 } from './custody_sale.js';
 
-// §2.4.2 — the arithmetic and the row shapes of a door-to-door sale, pinned with no AWS in
-// the room. The pipeline wiring is pinned in create_order_fn.test.js; what lives here is
-// the part that must not drift: how much of a line a sale may consume, what a consumed
-// line's rows look like, and what the guard conditions say.
-
 describe('parseFulfillmentMode', () => {
     it('reads an absent mode as NONE, which is every order written before Wave 3', () => {
         assert.strictEqual(parseFulfillmentMode({}), MODE_NONE);
@@ -41,8 +36,6 @@ describe('parseFulfillmentMode', () => {
     });
 
     it('refuses a mode that is not one of the two, rather than reading it as NONE', () => {
-        // A typo that silently became NONE would create an unfulfilled order out of a sale
-        // the Scout believes drew on her custody.
         assert.throws(() => parseFulfillmentMode({ fulfillmentMode: 'CONSUME_KERNEL' }), /INVALID_INPUT: Unknown fulfillmentMode: CONSUME_KERNEL/);
     });
 });
@@ -76,7 +69,6 @@ describe('markerKeysFor', () => {
     });
 
     it('escapes the delimiter inside a segment so two requests cannot share a marker', () => {
-        // actor 'a#b' + operation 'c' must not collide with actor 'a' + operation 'b#c'.
         assert.notStrictEqual(markerKeysFor('a#b', 'c', 'k').pk, markerKeysFor('a', 'b#c', 'k').pk);
         assert.strictEqual(markerKeysFor('a#b', 'c', 'k').pk, 'IDEM#a%23b#createOrder#c');
     });
@@ -104,8 +96,6 @@ describe('requestFingerprint and replayDecision', () => {
     });
 
     it('covers the fields an Order carries, not just its lines', () => {
-        // A key reused with a different payment method, date, phone, address or note is a
-        // different request, and answering it with the first Order would be a lie (API §3.1).
         const one = requestFingerprint(values());
         for (const change of [
             { paymentMethod: 'Card' },
@@ -164,8 +154,6 @@ describe('key grammar', () => {
     });
 
     it('canonicalizes the moment that sits inside a sort key', () => {
-        // 'Z' sorts after '+00:00' for the same instant, so one writer's spelling would
-        // order a sale's history away from the fulfillment that corrected it.
         assert.strictEqual(canonicalMoment('2026-11-17T08:00:00Z'), '2026-11-17T08:00:00+00:00');
         assert.strictEqual(canonicalMoment('2026-11-17T08:00:00+00:00'), '2026-11-17T08:00:00+00:00');
         assert.strictEqual(canonicalMoment('2026-11-17T03:00:00-05:00'), '2026-11-17T03:00:00-05:00');
@@ -186,8 +174,6 @@ describe('custodyReadKeys', () => {
     });
 
     it('reads no custody when the campaign has no Unit Campaign to hold it', () => {
-        // An independent campaign, or one never joined, has no scoped custody row; a key
-        // spelled from a null link would be a read for a scope this sale does not have.
         assert.deepStrictEqual(custodyReadKeys(null, 'PROFILE#a', [{ productId: 'P1' }]), []);
         assert.deepStrictEqual(custodyReadKeys('', 'PROFILE#a', [{ productId: 'P1' }]), []);
     });
@@ -222,8 +208,6 @@ describe('planLineConsumption', () => {
         const enriched = lines();
         planLineConsumption(enriched, rows);
         assert.strictEqual(enriched[0].fulfilledQuantity, 3);
-        // The remainder stays unfulfilled and is Council demand: §2.4.3 fulfills it from
-        // Kernel stock, or §2.4.4 reverses it. It is never silently marked sold.
         assert.strictEqual(enriched[0].quantity, 4);
     });
 
@@ -236,8 +220,6 @@ describe('planLineConsumption', () => {
     });
 
     it('draws two lines of one product on one shared availability', () => {
-        // Two lines of the same product are two chances to spend the same three Kernels;
-        // the second line sees what the first left.
         const enriched = [
             { lineItemId: 'l1', productId: 'P1', quantity: 2, fulfilledQuantity: 0 },
             { lineItemId: 'l2', productId: 'P1', quantity: 2, fulfilledQuantity: 0 }
@@ -247,8 +229,6 @@ describe('planLineConsumption', () => {
             { lineItemId: 'l1', productId: 'P1', quantity: 2 },
             { lineItemId: 'l2', productId: 'P1', quantity: 1 }
         ]);
-        // One decrement for one row, pinned at the version that was read, so the
-        // transaction never carries two operations on one item.
         assert.deepStrictEqual(plan.custody, [{ productId: 'P1', expectedVersion: 7, delta: -3 }]);
     });
 
@@ -302,13 +282,9 @@ describe('saleFulfillmentAction', () => {
         assert.strictEqual(item.entityType, 'OrderFulfillment');
         assert.strictEqual(item.recordType, 'FULFILL');
         assert.strictEqual(item.source, 'SCOUT_CUSTODY');
-        // A positive quantity on a FULFILL record: the direction is the record type, never
-        // a signed number, so a reader cannot mis-add the history.
         assert.strictEqual(item.quantity, 3);
         assert.strictEqual(item.inventoryMovementId, 'm1');
         assert.strictEqual(item.actorAccountId, 'sub-1');
-        // The Order's immutable originating scope, copied: a later roster join must not
-        // move this sale's demand into another Unit (ORD-API-02-04).
         assert.strictEqual(item.unitId, 'unit-1');
         assert.strictEqual(item.unitCampaignId, 'uc-1');
         assert.strictEqual(item.fulfillmentVersion, undefined);
@@ -336,8 +312,6 @@ describe('saleMovementAction', () => {
         const item = action.attributeValues;
         assert.strictEqual(item.movementType, 'INDIVIDUAL_FULFILL');
         assert.strictEqual(item.withScoutDelta, -3);
-        // The Kernel balance already moved when the Unit issued these Kernels to the
-        // Scout; a zero here is the record saying it moved again for no reason.
         assert.strictEqual(item.kernelPhysicalDelta, 0);
         assert.strictEqual(item.soldPossessionDelta, 0);
         assert.strictEqual(item.assignedDelta, 0);
@@ -346,7 +320,6 @@ describe('saleMovementAction', () => {
         assert.strictEqual(item.orderId, 'ORDER#c1#o1');
         assert.strictEqual(item.fulfillmentId, 'f1');
         assert.strictEqual(item.idempotencyKey, 'sale-7');
-        // No aggregate balance version exists for a custody-only move.
         assert.strictEqual(item.inventoryVersion, undefined);
     });
 });

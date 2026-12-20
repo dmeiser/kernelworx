@@ -1,17 +1,3 @@
-"""The board-clock wait survives a token expiry, and the refresh reaches the caller's map.
-
-``tests/e2e/show_sell_stage6_security.py`` waits on a board's own clock while Cognito expires the
-access token on its own clock. Two rules are pinned here:
-
-1. **Propagation.** The re-minted identity lands in the CALLER's ``tokens`` map the moment it is
-   minted, not only in the module's ``_TOKENS`` handle: the snapshots, the teardown and the
-   post-teardown read-back all read that map LATER, and a refresh that stops at ``_TOKENS``
-   leaves the teardown running on the token Cognito just rejected (round-23 blocking finding).
-2. **A bound on sign-ins.** A refreshed identity that is STILL answered "Token has expired" is a
-   fixture problem, not something to hammer Cognito over for the whole horizon - the wait raises
-   a named error after a bounded number of re-mints.
-"""
-
 from __future__ import annotations
 
 import pytest
@@ -26,7 +12,6 @@ def _isolate(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 def test_an_expired_token_is_refreshed_into_the_callers_token_map(monkeypatch: pytest.MonkeyPatch) -> None:
-    """The wait returns the fresh token AND writes it into the caller's map the moment it is minted."""
     _isolate(monkeypatch)
     sign_ins = 0
 
@@ -53,7 +38,6 @@ def test_an_expired_token_is_refreshed_into_the_callers_token_map(monkeypatch: p
 
 
 def test_a_rejected_refresh_raises_after_a_bounded_number_of_sign_ins(monkeypatch: pytest.MonkeyPatch) -> None:
-    """A persona whose fresh identity is still rejected is a named fixture failure, not a login loop."""
     _isolate(monkeypatch)
     sign_ins = 0
 
@@ -76,12 +60,6 @@ def test_a_rejected_refresh_raises_after_a_bounded_number_of_sign_ins(monkeypatc
 
 
 def test_the_denied_table_sets_in_lane_and_aggregate_do_not_drift() -> None:
-    """Amendment B coverage is only real if both copies of the nine-table list agree.
-
-    The lane enumerates its denied-table inventory from its own constant and the scripted
-    review validates coverage against its copy; if one gains or loses a table the gate
-    silently changes meaning. Pin the two sets equal.
-    """
     from tests.e2e import show_sell_stage6_review as review_mod
 
     assert sec.IAM_DENIED_TABLES == review_mod.IAM_DENIED_TABLES
@@ -101,11 +79,9 @@ def _amendment_ctx() -> dict[str, object]:
 
 
 def test_the_denied_inventory_names_written_tables_with_stored_keys() -> None:
-    """A written table without keys - or a double-prefixed key - fails the Amendment B point."""
     denied, _retained = sec.amendment_b_inventories(_amendment_ctx(), ["evt-1", "evt-2"])
     by_table = {entry["table"]: entry for entry in denied}
     assert set(by_table) == set(sec.IAM_DENIED_TABLES)
-    # written tables carry their stored keys
     assert by_table["inventory"]["written"] and by_table["inventory"]["keyPrefixes"] == ["UNIT_CAMPAIGN#uc-1"]
     assert by_table["order-fulfillments"]["written"]
     assert by_table["order-fulfillments"]["keyPrefixes"] == ["ORDER#camp-1#suffix"], (
@@ -120,9 +96,6 @@ def test_the_denied_inventory_names_written_tables_with_stored_keys() -> None:
 
 
 def test_the_retained_inventory_only_names_rows_the_sweep_actually_keeps() -> None:
-    """The sweep sends NO profile= token, so EVERY soft-removed membership row stands as
-    audit - main join included - keyed in the unit-campaigns table. No marker rows (those go
-    to _rule_marker), no cross-product memberships."""
     _denied, retained = sec.amendment_b_inventories(_amendment_ctx(), ["evt-1"])
     assert len(retained) == 3
     joined = "\n".join(retained)
@@ -136,12 +109,7 @@ def test_the_retained_inventory_only_names_rows_the_sweep_actually_keeps() -> No
 
 
 def test_a_written_table_losing_its_keys_trips_the_gate(tmp_path=None) -> None:
-    """written is declared from write evidence, NOT from the prefixes it must carry: drop the
-    evidence for a table the attempt wrote and the consumers' gate must fire."""
     ctx = _amendment_ctx()
-    # a fulfillment ran (order.fulfillmentId present) but the order id is gone from the ctx:
-    # the table is still declared written, the inventory carries no keys - exactly the
-    # false-clean shape the gate exists to reject
     ctx["order"] = {"orderId": None, "fulfillmentId": "FULFILL#x"}
     denied, _retained = sec.amendment_b_inventories(ctx, ["evt-1"])
     gate = any(entry.get("written") and not entry.get("keyPrefixes") for entry in denied)
@@ -149,9 +117,6 @@ def test_a_written_table_losing_its_keys_trips_the_gate(tmp_path=None) -> None:
 
 
 def test_the_limits_and_preflight_partitions_are_enumerated() -> None:
-    """Fixtures beyond the main ladder (limits/preflight Unit Campaigns, the second limits
-    Scout Campaign, the outsider's Unit Campaign) are written tables too - their partitions
-    must appear in the denied inventory."""
     ctx = _amendment_ctx()
     ctx["limitsUnitCampaignId"] = "uc-2"
     ctx["preflightUnitCampaignId"] = "uc-3"
@@ -166,16 +131,12 @@ def test_the_limits_and_preflight_partitions_are_enumerated() -> None:
         "UNIT_CAMPAIGN#uc-3",
     ], "the outsider's Unit Campaign holds no stock rows this attempt wrote - it is not enumerated there"
     assert "CAMPAIGN#c-limits2" in by_table["user-campaigns"]["keyPrefixes"]
-    # the limits lane soft-removes two memberships on uc-2; both roster rows stand, keyed there
     joined = "\n".join(retained)
     assert "UNIT_CAMPAIGN#uc-2/MEMBERSHIP#PROFILE#p-blake" in joined
     assert "UNIT_CAMPAIGN#uc-2/MEMBERSHIP#PROFILE#p-morgan" in joined
 
 
 def test_we_owe_rows_are_audited_into_the_show_and_sells_partition_not_the_table() -> None:
-    """We Owe obligations/fulfillments are WE_OWE# SORT KEYS inside the SHOW_AND_SELL
-    partition of show-and-sells (show_and_sell_sale_models.py:463) - the we-owe table is
-    NOT written by these lanes and must not carry fabricated keys or written evidence."""
     ctx = _amendment_ctx()
     ctx["waveReal"] = {"weOweId": "550e8400-e29b-41d4-a716-446655440000"}
     denied, _retained = sec.amendment_b_inventories(ctx, ["evt-1"])

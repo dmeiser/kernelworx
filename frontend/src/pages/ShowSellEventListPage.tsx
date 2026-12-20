@@ -1,23 +1,3 @@
-/**
- * The Show & Sell events of one Unit Campaign: list, create, edit, cancel, and
- * recreate (§3.5.1).
- *
- * The list is the admin's answer to "what does this campaign have on, and where
- * does it stand". Two things it is careful not to do:
- *
- * - **It does not offer a reschedule.** An event's interval is immutable (SSE-07),
- *   so the row that wants a new time gets *Cancel* and *Create another*, and the
- *   replacement is a new event with a new id — never a copy that drags stock or
- *   Scouts along with it.
- * - **It does not offer to cancel a started event.** Cancellation is a pre-start
- *   act (SSE-05, SSE-06); an event that is running or has ended is finished by
- *   finalizing it, and the row says so instead of presenting a button the server
- *   would refuse.
- *
- * Times are rendered in the Unit's own zone, because the Kernel and the Scouts
- * standing at the store read them in that zone, not the browser's.
- */
-
 import React, { useState } from 'react';
 import { useQuery } from '@apollo/client/react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
@@ -38,7 +18,7 @@ import {
   Typography,
 } from '@mui/material';
 import AddIcon from '@mui/icons-material/Add';
-import { GET_UNIT, GET_UNIT_CAMPAIGN, LIST_SHOW_AND_SELLS } from '../lib/graphql';
+import { GET_UNIT, LIST_SHOW_AND_SELLS } from '../lib/graphql';
 import {
   SHOW_AND_SELL_PAGE_SIZE,
   durationLabel,
@@ -55,6 +35,7 @@ import { ErrorAlert } from '../components/ErrorAlert';
 import { LoadingState } from '../components/LoadingState';
 import { PageHeader } from '../components/PageHeader';
 import { QueryGate } from '../components/QueryGate';
+import { ReportAccessGate } from '../components/ReportAccessGate';
 import { useCompleteConnection } from '../hooks/useCompleteConnection';
 import {
   EventActionDialogs,
@@ -63,16 +44,16 @@ import {
   type PendingEventAction,
 } from '../components/showSell/EventDialogs';
 import type {
-  GqlGetUnitCampaignQuery,
   GqlGetUnitQuery,
   GqlListShowAndSellsQuery,
   GqlShowAndSellAdminFieldsFragment,
   GqlShowAndSellStatus,
+  GqlUnitCampaignAdmin,
 } from '../types/graphql-generated';
 
 type Event = GqlShowAndSellAdminFieldsFragment;
 type Unit = NonNullable<GqlGetUnitQuery['unit']>;
-type UnitCampaign = NonNullable<GqlGetUnitCampaignQuery['unitCampaign']>;
+type UnitCampaign = GqlUnitCampaignAdmin;
 
 const LIST_VARIABLES = (unitCampaignId: string, status: GqlShowAndSellStatus | '') => ({
   unitCampaignId,
@@ -81,28 +62,10 @@ const LIST_VARIABLES = (unitCampaignId: string, status: GqlShowAndSellStatus | '
   page: { limit: SHOW_AND_SELL_PAGE_SIZE },
 });
 
-/** The Unit behind the route, or null when it is not the caller's to see. */
 function unitOf(data?: GqlGetUnitQuery): Unit | null {
   return data?.unit ?? null;
 }
 
-function campaignOf(data?: GqlGetUnitCampaignQuery): UnitCampaign | null {
-  return data?.unitCampaign ?? null;
-}
-
-/** The name in the page title: the campaign's own, or its id when the read failed. */
-function campaignNameOf(campaign: UnitCampaign | null, unitCampaignId: string): string {
-  if (campaign === null) return unitCampaignId;
-  return campaign.campaignName;
-}
-
-/**
- * The route shell: read the Unit, decide whether this page can be shown at all.
- *
- * Everything below this point assumes a Unit the caller owns. Keeping that gate in
- * its own component is what leaves the list itself free to read one fact per line.
- */
-/** The two ids the route carries, empty when the route is somehow missing one. */
 function useRouteIds(): { unitId: string; unitCampaignId: string } {
   const params = useParams();
   return { unitId: params.unitId ?? '', unitCampaignId: params.unitCampaignId ?? '' };
@@ -110,24 +73,28 @@ function useRouteIds(): { unitId: string; unitCampaignId: string } {
 
 export const ShowSellEventListPage: React.FC = () => {
   const { unitId, unitCampaignId } = useRouteIds();
-  const unitQuery = useQuery<GqlGetUnitQuery>(GET_UNIT, { variables: { unitId } });
+  return (
+    <ReportAccessGate unitCampaignId={unitCampaignId} unitId={unitId}>
+      {(campaign) => <EventListUnitGate campaign={campaign} />}
+    </ReportAccessGate>
+  );
+};
+
+const EventListUnitGate: React.FC<{ campaign: UnitCampaign }> = ({ campaign }) => {
+  const unitQuery = useQuery<GqlGetUnitQuery>(GET_UNIT, { variables: { unitId: campaign.unitId } });
   const unit = unitOf(unitQuery.data);
   if (unitQuery.loading && !unitQuery.data) return <LoadingState />;
   if (unit === null) return <ErrorAlert message="This Unit is not yours, or it no longer exists." />;
-  return <EventListBody unit={unit} unitId={unitId} unitCampaignId={unitCampaignId} />;
+  return <EventListBody unit={unit} campaign={campaign} />;
 };
 
-const EventListBody: React.FC<{ unit: Unit; unitId: string; unitCampaignId: string }> = ({
-  unit,
-  unitId,
-  unitCampaignId,
-}) => {
+const EventListBody: React.FC<{ unit: Unit; campaign: UnitCampaign }> = ({ unit, campaign }) => {
   const navigate = useNavigate();
   const [status, setStatus] = useState<GqlShowAndSellStatus | ''>('');
   const [pending, setPending] = useState<PendingEventAction>(null);
   const [cancelled, setCancelled] = useState<CancelSummary | null>(null);
+  const { unitId, unitCampaignId, campaignName } = campaign;
 
-  const campaignQuery = useQuery<GqlGetUnitCampaignQuery>(GET_UNIT_CAMPAIGN, { variables: { unitCampaignId } });
   const eventsQuery = useQuery<GqlListShowAndSellsQuery>(LIST_SHOW_AND_SELLS, {
     variables: LIST_VARIABLES(unitCampaignId, status),
   });
@@ -143,7 +110,7 @@ const EventListBody: React.FC<{ unit: Unit; unitId: string; unitCampaignId: stri
     unitCampaignId,
     timezone: unit.timezone,
     splitDefault: unit.splitDefault,
-    campaignName: campaignNameOf(campaignOf(campaignQuery.data), unitCampaignId),
+    campaignName,
   };
   const eventsPath = `${SHOW_SELL_BASE}/units/${unitId}/campaigns/${unitCampaignId}/show-sell`;
 
@@ -198,7 +165,6 @@ const EventListBody: React.FC<{ unit: Unit; unitId: string; unitCampaignId: stri
   );
 };
 
-/** What this page is for, and the one place a Scout's view of the same campaign is. */
 const LandingCard: React.FC<{ unitCampaignId: string }> = ({ unitCampaignId }) => (
   <Card variant="outlined" sx={{ mb: 3 }}>
     <CardContent data-testid="show-sell-landing" component={Stack} spacing={1}>
@@ -217,7 +183,6 @@ const LandingCard: React.FC<{ unitCampaignId: string }> = ({ unitCampaignId }) =
   </Card>
 );
 
-/** The state filter. An empty value is "all", which is what the read sends when it omits `status`. */
 const EventFilterTabs: React.FC<{
   status: GqlShowAndSellStatus | '';
   onChange: (value: GqlShowAndSellStatus | '') => void;
@@ -241,12 +206,6 @@ const EventFilterTabs: React.FC<{
   </Box>
 );
 
-/**
- * The row's own standing, in one chip and one sentence.
- *
- * The countdown is a display aid for the admin deciding whether to cancel; the
- * server decides whether the event can still be cancelled from the stored interval, not from this number.
- */
 const EventStanding: React.FC<{ event: Event }> = ({ event }) => {
   const until = minutesUntil(event.startAt);
   return (
@@ -347,7 +306,6 @@ const EventRow: React.FC<{
   </TableRow>
 );
 
-/** Where the event is and when it runs — the two things that identify it in a list. */
 const EventWhere: React.FC<{ event: Event; timezone: string; eventsPath: string }> = ({
   event,
   timezone,
@@ -378,12 +336,10 @@ const EventAddress: React.FC<{ event: Event }> = ({ event }) => {
   );
 };
 
-/** How many products the event still holds stock for (a released allocation is history, not stock). */
 function openAllocationCount(event: Event): number {
   return event.allocations.filter((allocation) => allocation.status === 'OPEN').length;
 }
 
-/** Cancel, or the reason the row does not offer it. */
 const EventCancelAction: React.FC<{ event: Event; onCancel: (event: Event) => void }> = ({ event, onCancel }) => {
   if (!isCancellable(event.status)) return <StartedEventNotice event={event} />;
   return (
@@ -398,13 +354,6 @@ const EventCancelAction: React.FC<{ event: Event; onCancel: (event: Event) => vo
   );
 };
 
-/**
- * Why a started event has no Cancel button.
- *
- * A Unit Admin who cannot find the button looks for a reason, so the row gives it:
- * an event that has started is finished by finalizing it, and cancelling is not a
- * way to undo a start (SSE-06).
- */
 const StartedEventNotice: React.FC<{ event: Event }> = ({ event }) => (
   <Typography
     variant="caption"
@@ -418,13 +367,6 @@ const StartedEventNotice: React.FC<{ event: Event }> = ({ event }) => (
   </Typography>
 );
 
-/**
- * What the cancellation did, in the counts the server answered.
- *
- * The numbers are the payload's own — allocations released and signups cancelled —
- * so the admin can see that the whole workflow ran rather than the event row
- * alone flipping state.
- */
 const EventCancelledNotice: React.FC<{ summary: CancelSummary | null; onDismiss: () => void }> = ({
   summary,
   onDismiss,
@@ -450,7 +392,6 @@ const EventCancelledNotice: React.FC<{ summary: CancelSummary | null; onDismiss:
   );
 };
 
-/** The counts in words, with the plural matched to the number the server answered. */
 function cancelledSentence(summary: CancelSummary): string {
   const allocations = summary.released === 1 ? 'allocation' : 'allocations';
   const signups = summary.signups === 1 ? 'signup' : 'signups';

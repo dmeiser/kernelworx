@@ -1,8 +1,3 @@
-/**
- * Tests for AppLayout component
- *
- * Covers rendering, responsive navigation, and mobile drawer behavior.
- */
 
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { render, screen, waitFor } from '@testing-library/react';

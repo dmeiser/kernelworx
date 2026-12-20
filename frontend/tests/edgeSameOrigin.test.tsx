@@ -1,18 +1,3 @@
-/**
- * Tests for the same-origin edge architecture (#165/#166).
- *
- * Behavioral coverage of the frontend side of the single-distribution design:
- * - Apollo must call `/graphql` same-origin when VITE_APPSYNC_ENDPOINT is unset
- *   (dev/prod), and the absolute endpoint when it is set (ephemeral / vite dev).
- * - Amplify's OAuth domain must fall back to the site host when
- *   VITE_COGNITO_DOMAIN is unset, and honor it when set.
- * - AuthContext's manual logout fallback must build the logout URL against the
- *   same-origin auth proxy (site host) rather than a dedicated login domain.
- *
- * Each case exercises the real module through its public interface; env vars
- * are switched per case and modules are re-imported so the import-time
- * configuration is rebuilt under each environment.
- */
 
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { gql } from '@apollo/client';
@@ -21,15 +6,12 @@ const SITE_URL = 'https://dev.kernelworx.app/';
 const LOGIN_DOMAIN = 'login.dev.kernelworx.app';
 const DIRECT_APPSYNC = 'https://abc123.appsync-api.us-east-1.amazonaws.com/graphql';
 
-// Capture Amplify.configure calls so we can assert the resolved OAuth domain.
 const configureMock = vi.fn();
 vi.mock('aws-amplify', async (importOriginal) => {
   const actual = await importOriginal<typeof import('aws-amplify')>();
   return { ...actual, Amplify: { ...actual.Amplify, configure: configureMock } };
 });
 
-// The auth link must obtain a token before any request is sent, and the
-// logout flow must be drivable from tests.
 vi.mock('aws-amplify/auth', async (importOriginal) => {
   const actual = await importOriginal<typeof import('aws-amplify/auth')>();
   return {
@@ -71,7 +53,6 @@ function mockFetchWithGraphQLResponse() {
 beforeEach(() => {
   vi.resetModules();
   configureMock.mockClear();
-  // Same-origin baseline: no absolute endpoints configured (dev/prod mode).
   delete (import.meta.env as Record<string, unknown>).VITE_APPSYNC_ENDPOINT;
   delete (import.meta.env as Record<string, unknown>).VITE_COGNITO_DOMAIN;
   vi.stubEnv('VITE_APPSYNC_ENDPOINT', undefined as unknown as string);
@@ -100,7 +81,6 @@ describe('Apollo endpoint resolution (#165 same-origin)', () => {
     const [url, init] = fetchMock.mock.calls[0] as unknown as [string, RequestInit];
     expect(url).toBe('/graphql');
     expect(url).not.toContain('amazonaws.com');
-    // Auth must still flow through the CloudFront /graphql behavior.
     const headers = new Headers(init.headers);
     expect(headers.get('Authorization')).toBe('Bearer mock-id-token');
     expect(headers.get('Content-Type')).toBe('application/json');
@@ -151,8 +131,7 @@ describe('Manual logout fallback URL (AuthContext)', () => {
   it('routes the fallback logout to the Cognito custom domain', async () => {
     const setHref = vi.fn();
     const originalLocation = window.location;
-    // Replace location with a stub so we can observe the navigation target
-    // (jsdom does not implement cross-document navigation).
+    // jsdom does not implement cross-document navigation.
     const locationStub = { hostname: 'dev.kernelworx.app', host: 'dev.kernelworx.app' };
     Object.defineProperty(locationStub, 'href', {
       configurable: true,
@@ -179,7 +158,6 @@ describe('Manual logout fallback URL (AuthContext)', () => {
 
       expect(setHref).toHaveBeenCalledTimes(1);
       const target = new URL(setHref.mock.calls[0][0] as string);
-      // Logout targets Cognito's custom domain to clear cookies on the auth domain
       expect(target.host).toBe(LOGIN_DOMAIN);
       expect(target.pathname).toBe('/logout');
       expect(target.searchParams.get('logout_uri')).toBe(SITE_URL);

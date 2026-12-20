@@ -1,11 +1,3 @@
-"""The Stage 6 walk's offline rules: the id it publishes, the keys it sends, the teardown it owes.
-
-``tests/e2e/show_sell_stage6_journey.py`` drives a live stack, so most of it can only be proven on dev.
-What can be proven here is the part that decides whether a live run is trustworthy: the origin the probes
-are aimed at, the idempotency keys a retry cannot collide with, the wall clock typed into a
-``datetime-local`` field, and the tokens a stopped run is still allowed to name to the sweeper.
-"""
-
 from __future__ import annotations
 
 import datetime as dt
@@ -35,22 +27,17 @@ def _journey(tmp_path: Path) -> Any:
 
 
 def test_the_idempotency_key_is_the_slices_own_shape(tmp_path: Path) -> None:
-    """``stage6-<lane>-<op>[-<step>]``: Stage 6's prefix, so a marker is never read as another lane's."""
     walk = _journey(tmp_path)
     assert walk.key("createEvent", "morning") == f"stage6-{walk.plan['lane']}-createEvent-morning"
     assert walk.key("createUnitCampaign") == f"stage6-{walk.plan['lane']}-createUnitCampaign"
 
 
 def test_a_datetimes_local_value_carries_the_units_wall_clock_not_the_runners(tmp_path: Path) -> None:
-    """The dialog takes a wall clock; typing the runner's UTC instant would move every event by a day."""
-    assert (
-        journey._datetime_local("2026-12-10T07:40:17Z") == "2026-12-10T00:40"
-    )  # 07:40Z is 00:40 on the same day in Denver (MST)
+    assert journey._datetime_local("2026-12-10T07:40:17Z") == "2026-12-10T00:40"
     assert journey._datetime_local("2026-06-10T07:40:17Z") == "2026-06-10T01:40"  # noqa: SLF001
 
 
 def test_the_probe_and_the_browser_are_aimed_at_one_origin(monkeypatch: Any, tmp_path: Path) -> None:
-    """The GraphQL helper appends ``/graphql`` itself: publishing the API URL would double it."""
     monkeypatch.delenv("TEST_QA_SHOW_SELL_BASE_URL", raising=False)
     monkeypatch.setattr(
         journey,
@@ -68,12 +55,6 @@ def test_the_probe_and_the_browser_are_aimed_at_one_origin(monkeypatch: Any, tmp
 
 
 def test_a_stopped_walk_names_only_the_rows_it_was_answered(tmp_path: Path) -> None:
-    """The fallback token set is what keeps a half-finished run from sweeping a guess.
-
-    ``cleanup_manifest`` refuses to emit a token for a ref no build was answered — correct for a whole
-    walk, wrong for a debugging run that never reached the sales.  The walk substitutes the ids it really
-    bound, and never invents the rest.
-    """
     walk = _journey(tmp_path)
     walk.bind("unit", "UNIT-ONE")
     walk.bind("unit-campaign", "UC-ONE")
@@ -88,7 +69,6 @@ def test_a_stopped_walk_names_only_the_rows_it_was_answered(tmp_path: Path) -> N
 
 
 def test_the_step_order_is_the_order_the_card_walks(tmp_path: Path) -> None:
-    """Every step name has a method, so ``--upto`` cannot name a step the lane would silently skip."""
     walk = _journey(tmp_path)
     for step in journey.STEPS:
         if step in ("sale", "finalization"):
@@ -97,7 +77,6 @@ def test_the_step_order_is_the_order_the_card_walks(tmp_path: Path) -> None:
 
 
 def test_a_stop_is_recorded_before_it_is_raised(tmp_path: Path, monkeypatch: Any) -> None:
-    """The evidence survives the failure: a stopped walk still writes its record and tears down."""
     walk = _journey(tmp_path)
     monkeypatch.setattr(walk, "step_unit", lambda: walk.record("unit"))
     monkeypatch.setattr(walk, "step_campaign", lambda: (_ for _ in ()).throw(journey.JourneyError("stopped here")))
@@ -114,8 +93,6 @@ def test_a_stop_is_recorded_before_it_is_raised(tmp_path: Path, monkeypatch: Any
 
 
 class TestPagedReads:
-    """A read that stops at page one does not fail — it answers fewer rows, and the oracle agrees."""
-
     def test_a_paged_read_follows_its_own_cursor_to_the_end(self, monkeypatch: pytest.MonkeyPatch) -> None:
         calls: list[dict[str, object]] = []
 
@@ -141,14 +118,11 @@ class TestPagedReads:
         assert calls[1]["cursor"] == "c2"
 
     def test_the_movement_document_selects_the_cursor_it_pages_by(self) -> None:
-        # A document that answers items but no pageInfo makes a paging loop stop after page one, silently.
         assert "pageInfo" in journey._MOVEMENT_ROWS
         assert "endCursor" in journey._MOVEMENT_ROWS and "hasNextPage" in journey._MOVEMENT_ROWS
 
 
 class TestBlockedTableAttribution:
-    """Each table the sweep could not open is enumerated by the read that answers it — or not at all."""
-
     LINES = [
         "BLOCKED table kernelworx-order-fulfillments-ue1-dev: Access denied performing Scan",
         "BLOCKED table kernelworx-orders-ue1-dev: Access denied performing Scan",
@@ -177,14 +151,11 @@ class TestBlockedTableAttribution:
         statement = census["kernelworx-order-fulfillments-ue1-dev"]
         assert statement.startswith("unproven:")
         assert "GraphQLError: no access" in statement
-        # naming the failed read is worth recording, but it proves nothing about the table
         assert not journey._enumerated_statement(statement)
         assert journey._enumerated_statement(census["kernelworx-orders-ue1-dev"])
 
 
 class TestCanaryVerdict:
-    """A fresh pool has to be able to finish: the provisioned lane decides, the ambient pool does not."""
-
     LANE = {"unitId": "UNIT#1", "displayName": "Canary", "unitNumber": "7151", "city": "x", "state": "CO"}
 
     def test_an_empty_ambient_pool_is_recorded_and_the_run_carries_on(self) -> None:
@@ -212,8 +183,6 @@ class TestCanaryVerdict:
 
 
 class TestCanaryScopeSeparation:
-    """The lane sweep may not touch the canary it is about to be compared against."""
-
     MARKER = "stage6-attempt-createUnit-7151"
 
     def test_the_lane_tokens_hold_no_canary_marker(self, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -237,7 +206,6 @@ class TestCanaryScopeSeparation:
         monkeypatch.setattr(slice6, "canary_marker_key", lambda plan, clock: self.MARKER)
 
         def fake_manifest(plan: object, manifest: object, keys: object, reserved: object = ()) -> dict[str, object]:
-            # Behaves like the real builder on this axis: a token whose key is reserved does not ship.
             fake_manifest.seen = list(keys), list(reserved)  # type: ignore[attr-defined]
             held = {f"idem={key}" for key in reserved}
             return {"sweepTokens": [token for token in lane_tokens if token not in held]}
@@ -246,13 +214,11 @@ class TestCanaryScopeSeparation:
         tokens = journey.Journey._sweep_tokens(Lane())
         seen_keys, seen_reserved = fake_manifest.seen  # type: ignore[attr-defined]
         assert seen_reserved == [self.MARKER]
-        assert self.MARKER in seen_keys  # the marker is still owed by the attempt
-        assert f"idem={self.MARKER}" not in tokens  # and it is the second sweep that pays it
+        assert self.MARKER in seen_keys
+        assert f"idem={self.MARKER}" not in tokens
 
 
 class TestCanaryLaneSweep:
-    """Survival is one claim; the lane still has to leave no fixture behind, and the read-back settles it."""
-
     class _Lane:
         plan = {"canaryUnit": {"ref": "unit.canary", "creator": "riley", "number": "7151"}}
         clock = None  # type: ignore[assignment]
@@ -269,7 +235,6 @@ class TestCanaryLaneSweep:
     def test_a_unit_that_vanishes_while_a_grant_delete_fails_is_not_observed(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        """The read-back alone is not a verdict: ``myUnits`` drops a Unit whose metadata row is gone."""
 
         def fake_sweep(tokens: list[str]) -> tuple[int, list[str], list[str]]:
             return 1, [], ["FAILED delete grant GRANT#account#x on Unit#UNIT#1", "LEFT Unit grant row survived"]
@@ -288,7 +253,6 @@ class TestCanaryLaneSweep:
     def test_scan_denied_tables_alone_still_leave_the_canary_row_observed(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        """The four tables the fixture identity cannot read stay accepted, as they are in the lane sweep."""
 
         def fake_sweep(tokens: list[str]) -> tuple[int, list[str], list[str]]:
             blocked = [
@@ -339,8 +303,6 @@ class TestCanaryLaneSweep:
 
 
 class TestCanaryLane:
-    """The isolation claim needs a row this attempt wrote, not whatever a shared stack happens to hold."""
-
     PLAN = {"canaryUnit": {"ref": "unit.canary", "creator": "riley", "displayName": "Canary Troop 7151 ss6-x"}}
 
     class _Stub:
@@ -408,13 +370,6 @@ class TestCanaryLane:
 
 
 class TestRunManifestBinding:
-    """What the walk accepts as proof of the deployment it is about to drive.
-
-    The manifest is the only document that ties a run to the env files it drives, so the binder's
-    refusals are the contract: an accepted manifest that skipped the env step, failed its smoke
-    request, or names no deployment would let a green walk mean nothing about any stack.
-    """
-
     SHA = "1aaba6d3159f42f34f5a479f9375c3ee2d918881"
 
     def _manifest(self, tmp_path: Path, **changes: Any) -> Path:
@@ -431,9 +386,6 @@ class TestRunManifestBinding:
             },
             "smoke": {"ok": True, "app": {"status": 200}, "graphql": {"status": 401}},
         }
-        # The env files are written once, by whoever supplies them: regenerating them here would put the
-        # default pool back in a file a test just deliberately wrote with a different one, and the binder
-        # would then be comparing a document to contents that no longer exist.
         if "envFiles" not in changes:
             document["envFiles"] = self._env_files(tmp_path)
         document.update(changes)
@@ -443,9 +395,6 @@ class TestRunManifestBinding:
 
     @staticmethod
     def _env_files(tmp_path: Path, pool: str = "pool-captured", client: str = "client-one") -> dict[str, Any]:
-        """Both env files the run writes, on disk, with the values the manifest captured."""
-        # The key spellings scripts/generate_integration_env.py actually writes for each file: the API
-        # lane's file and the deployed app's file name the same two values differently.
         integration = tmp_path / ".env.integration"
         integration.write_text(
             "TEST_APPSYNC_ENDPOINT=https://api.dev.kernelworx.app/graphql\n"
@@ -487,7 +436,6 @@ class TestRunManifestBinding:
 
     @staticmethod
     def _live(**changes: Any) -> dict[str, Any]:
-        """What the deployment at the app URL answers when the walk asks it who it is."""
         values: dict[str, Any] = {"cognito_user_pool_id": "pool-captured", "cognito_client_id": "client-one"}
         values.update(changes)
         return values
@@ -529,8 +477,6 @@ class TestRunManifestBinding:
             journey.bind_run_manifest(path, "https://dev.kernelworx.app", self._deployment(), self._live())
 
     def test_a_generated_file_the_check_step_never_verified_is_refused(self, tmp_path: Path) -> None:
-        # Two files are verified, but one of them is not a file the run generated: the real frontend
-        # file, with a stale pool in it, went unchecked.
         files = self._env_files(tmp_path)
         stand_in = tmp_path / ".env.other"
         stand_in.write_text(
@@ -551,8 +497,6 @@ class TestRunManifestBinding:
             journey.bind_run_manifest(path, "https://dev.kernelworx.app", self._deployment(), self._live())
 
     def test_a_capture_from_another_user_pool_is_refused(self, tmp_path: Path) -> None:
-        # Both env files agree with the capture, so every file-level check passes; the walk still drives
-        # the pool the served app names, which is a different stack.
         path = self._manifest(tmp_path)
         with pytest.raises(journey.JourneyError, match="captured user pool pool-captured, but the deployment"):
             journey.bind_run_manifest(
@@ -586,8 +530,6 @@ class TestRunManifestBinding:
             journey.bind_run_manifest(path, "https://dev.kernelworx.app", self._deployment(), self._live())
 
     def test_env_files_that_disagree_with_the_capture_are_still_refused(self, tmp_path: Path) -> None:
-        # The live comparison does not replace the file comparison: a file pointing at a third stack fails
-        # even when the manifest and the deployment agree with each other.
         path = self._manifest(tmp_path)
         (tmp_path / ".env.frontend").write_text(
             "VITE_APPSYNC_REGION=us-east-1\n"

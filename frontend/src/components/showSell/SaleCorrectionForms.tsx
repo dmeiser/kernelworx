@@ -1,18 +1,3 @@
-/**
- * The correction and void forms for one sale (§4.5.1, on §4.3.1 / §4.3.2).
- *
- * Both are whole-sale acts that need the sale's own rows read against the event's
- * current version: a correction replaces every line and archives the whole prior
- * revision, and a void takes the whole sale down, releasing the stock it consumed
- * and closing every obligation it created. Neither is a delta, so neither is
- * entered line by line — the admin edits the whole row set and saves it once.
- *
- * A correction may also omit a line. Omitting is the way to void one line: its
- * We Owe obligation closes as cancelled and any reservation it held is released,
- * all in one transaction. The panel refuses the batch outright when any one line
- * cannot be sent, and says which lines will be voided before the admin commits.
- */
-
 import React, { useMemo, useRef, useState } from 'react';
 import { useMutation } from '@apollo/client/react';
 import {
@@ -66,7 +51,6 @@ type ArchivedRevision = MutationPayload['priorRevision'];
 
 const REASON_MAX_CHARS = 500;
 
-/** The stored lines as the plan reads them, keyed by stable id. */
 function existingOf(sale: Sale): ExistingLine[] {
   return sale.lineItems.map((line) => ({
     lineItemId: line.lineItemId,
@@ -77,7 +61,6 @@ function existingOf(sale: Sale): ExistingLine[] {
   }));
 }
 
-/** The rows as the plan reads them; supplemental rows carry no id. */
 function draftsOf(rows: readonly LineRowDraft[]): CorrectionLineDraft[] {
   return rows.map((row) => ({
     lineItemId: row.lineItemId ?? undefined,
@@ -87,13 +70,11 @@ function draftsOf(rows: readonly LineRowDraft[]): CorrectionLineDraft[] {
   }));
 }
 
-/** The lines a correction omits: the originals the admin removed, with their owed quantity. */
 function omittedOf(existing: readonly ExistingLine[], rows: readonly LineRowDraft[]): ExistingLine[] {
   const keptIds = new Set(rows.filter((row) => row.lineItemId != null).map((row) => row.lineItemId));
   return existing.filter((line) => !keptIds.has(line.lineItemId));
 }
 
-/** The method choices, plus the sale's own method when the Unit no longer offers it. */
 function methodOptionsOf(
   options: readonly PaymentMethodOption[],
   stored: PaymentMethodSnapshot,
@@ -111,14 +92,12 @@ function methodOptionsOf(
 
 type PaymentMethodSnapshot = Sale['paymentMethodSnapshot'];
 
-/** The sentence for a missing or over-long reason, in the act's own words. */
 function reasonErrorOf(reasonTrimmed: string, act: string): string | null {
   if (reasonTrimmed === '') return `Say why the sale is being ${act}.`;
   if (reasonTrimmed.length > REASON_MAX_CHARS) return `The reason may not exceed ${REASON_MAX_CHARS} characters.`;
   return null;
 }
 
-/** The We Owe sentence for the corrected lines: an owing line needs the buyer named. */
 function buyerErrorOf(plan: CorrectionPlan, buyerName: string, weOweEnabled: boolean): string | null {
   return weOweLineError(
     plan.lines.map((line) => ({
@@ -132,10 +111,7 @@ function buyerErrorOf(plan: CorrectionPlan, buyerName: string, weOweEnabled: boo
   );
 }
 
-/** The note the method choice allows: only Other carries one, and when it does it is required. */
 function otherDetailsErrorOf(otherSelected: boolean, otherDetails: string): string | null {
-  // Switching away from Other drops the note, so a non-empty note here can only
-  // come from a race between the draft and the write; the field is not offered.
   if (!otherSelected) return null;
   if (otherDetails === '') return 'Say what makes this payment an Other one.';
   if (otherDetails.length > OTHER_DETAILS_MAX_CHARS)
@@ -143,7 +119,6 @@ function otherDetailsErrorOf(otherSelected: boolean, otherDetails: string): stri
   return null;
 }
 
-/** The first sentence for a correction that cannot be sent, in the order the panel reads it. */
 function correctionFormError(
   plan: CorrectionPlan,
   reasonError: string | null,
@@ -153,7 +128,6 @@ function correctionFormError(
   return plan.error ?? reasonError ?? buyerError ?? otherDetailsError;
 }
 
-/** What the saved correction archived: the revision the server kept, and why it was kept. */
 function priorRevisionNoteOf(archived: ArchivedRevision): string {
   if (!archived) return 'Correction saved.';
   return `Revision ${archived.revision} archived${archived.reason ? ` — ${archived.reason}` : ''}.`;
@@ -179,7 +153,6 @@ interface CorrectionFields {
   intent: WriteIntent;
 }
 
-/** The buyer and payment fields the sale holds, so the body can say only what actually moved. */
 function storedBuyerOf(sale: Sale) {
   return {
     name: sale.buyerName ?? '',
@@ -189,7 +162,6 @@ function storedBuyerOf(sale: Sale) {
   };
 }
 
-/** One line of the replacement set: the stable id when the line kept it, then the product and quantities. */
 function lineItemsOf(plan: CorrectionPlan): Record<string, unknown>[] {
   return plan.lines.map((line) => ({
     ...(line.lineItemId != null ? { lineItemId: line.lineItemId } : {}),
@@ -199,7 +171,6 @@ function lineItemsOf(plan: CorrectionPlan): Record<string, unknown>[] {
   }));
 }
 
-/** The buyer fields that actually moved — an unchanged one is not a change the server has to re-snapshot. */
 function changedBuyerFields(fields: CorrectionFields): Record<string, unknown> {
   const changed: Record<string, unknown> = {};
   if (fields.buyerName !== fields.storedBuyerName) changed.buyerName = fields.buyerName;
@@ -208,7 +179,6 @@ function changedBuyerFields(fields: CorrectionFields): Record<string, unknown> {
   return changed;
 }
 
-/** The payment fields that actually moved: a new method, or the note only Other may carry. */
 function changedPaymentFields(fields: CorrectionFields): Record<string, unknown> {
   const { method, changedMethod, otherSelected, otherDetails, storedOtherDetails } = fields;
   if (changedMethod) {
@@ -220,11 +190,6 @@ function changedPaymentFields(fields: CorrectionFields): Record<string, unknown>
   return {};
 }
 
-/**
- * The correction body: the whole replacement line set, the sale's own revision and
- * the event's version as its conditions, and only the buyer and payment fields that
- * actually moved — an unchanged field is not a change the server has to re-snapshot.
- */
 function correctionBodyOf(fields: CorrectionFields): Record<string, unknown> {
   const { sale, event, reason, plan } = fields;
   const payload: Record<string, unknown> = {
@@ -240,7 +205,6 @@ function correctionBodyOf(fields: CorrectionFields): Record<string, unknown> {
   return { ...payload, idempotency: { idempotencyKey: fields.intent.keyFor(payload) } };
 }
 
-/** The draft read-out: what the typed rows add up to, and what the correction leaves out. */
 function draftSummaryOf(draftKernels: number, lineCount: number, omittedCount: number): string {
   const lines = lineCount === 1 ? 'line' : 'lines';
   if (omittedCount === 0) return `Draft: ${draftKernels} Kernels across ${lineCount} ${lines}`;
@@ -256,7 +220,6 @@ interface CorrectionFormState {
   buyerEmail: string;
 }
 
-/** The panel opens with the sale as it stands, so the admin corrects what they are shown. */
 function formStateOf(sale: Sale): CorrectionFormState {
   return {
     rows: linesOf(sale),
@@ -268,7 +231,7 @@ function formStateOf(sale: Sale): CorrectionFormState {
   };
 }
 
-export const SaleCorrectionPanel: React.FC<{
+type SaleCorrectionPanelProps = {
   sale: Sale;
   event: Event;
   timezone: string;
@@ -278,7 +241,23 @@ export const SaleCorrectionPanel: React.FC<{
   onChanged: () => Promise<unknown>;
   onRefetch: () => Promise<unknown>;
   onClose: () => void;
-}> = ({ sale, event, timezone, products, options, obligations, onChanged, onRefetch, onClose }) => {
+};
+
+export const SaleCorrectionPanel: React.FC<SaleCorrectionPanelProps> = (props) => (
+  <SaleCorrectionPanelForm key={`${props.sale.saleId}:${props.sale.revision}`} {...props} />
+);
+
+const SaleCorrectionPanelForm: React.FC<SaleCorrectionPanelProps> = ({
+  sale,
+  event,
+  timezone,
+  products,
+  options,
+  obligations,
+  onChanged,
+  onRefetch,
+  onClose,
+}) => {
   const intent = useRef(createWriteIntent());
   const [initial] = useState(() => formStateOf(sale));
   const [rows, setRows] = useState<LineRowDraft[]>(initial.rows);
@@ -373,7 +352,6 @@ export const SaleCorrectionPanel: React.FC<{
     try {
       const result = await correctSale({ variables: { input: body } });
       applyPayload(result.data?.correctShowAndSellSale);
-      // The intent is spent: a later, deliberately identical correction is a new write.
       intent.current = createWriteIntent();
       await refreshQuery(onChanged);
       await refreshQuery(onRefetch);
@@ -420,7 +398,6 @@ export const SaleCorrectionPanel: React.FC<{
   );
 };
 
-/** The whole correction form: the sale as it stands, the rows being replaced, and the save. */
 const CorrectionFormView: React.FC<{
   sale: Sale;
   event: Event;
@@ -554,7 +531,7 @@ const CorrectionFormView: React.FC<{
           {priorRevisionNote !== null ? 'Done' : 'Cancel'}
         </Button>
         <Tooltip
-          title="The correction is written against this event’s current version and the sale’s current revision."
+          title="If a save is interrupted, keep this form open and submit the same details again to retry safely without recording the correction twice. If someone else changed this event or sale in the meantime, reload the page, reopen the sale, and review the latest details before trying again."
           describeChild
         >
           <IconButton size="small" aria-label="Why the correction is saved this way" data-testid="sale-correction-help">
@@ -566,7 +543,6 @@ const CorrectionFormView: React.FC<{
   </Card>
 );
 
-/** The sale the correction is aimed at, as the panel reads it back. */
 const CorrectionSaleSummary: React.FC<{ sale: Sale; timezone: string }> = ({ sale, timezone }) => (
   <Typography color="text.secondary" data-testid="sale-correction-summary" sx={{ mb: 2 }}>
     {formatInstant(sale.saleAt, timezone)} · {formatCents(sale.totalCents)} · {sale.paymentMethodSnapshot.displayName} ·
@@ -574,7 +550,6 @@ const CorrectionSaleSummary: React.FC<{ sale: Sale; timezone: string }> = ({ sal
   </Typography>
 );
 
-/** What leaving these lines out will do, said before the admin commits. */
 const OmittedLinesNotice: React.FC<{ omitted: readonly ExistingLine[] }> = ({ omitted }) => (
   <Alert severity="warning" sx={{ mb: 2 }} data-testid="correction-omission-warning">
     Leaving out{' '}
@@ -584,7 +559,6 @@ const OmittedLinesNotice: React.FC<{ omitted: readonly ExistingLine[] }> = ({ om
   </Alert>
 );
 
-/** The method the sale keeps, with the note only Other may carry. */
 const CorrectionPaymentFields: React.FC<{
   methodOptions: readonly PaymentMethodOption[];
   method: string;
@@ -604,7 +578,6 @@ const CorrectionPaymentFields: React.FC<{
         onChange={(change) => {
           const value = change.target.value;
           setMethod(value);
-          // The note only belongs to an Other payment: switching away drops it.
           if (!isOtherMethodOption(methodOptions, value)) setOtherDetails('');
         }}
         disabled={loading}
@@ -696,7 +669,6 @@ const CorrectionBuyerFields: React.FC<{
   </Stack>
 );
 
-/** What the last save said: the sentence it refused with, the warnings it kept, the revision it archived. */
 const CorrectionOutcomes: React.FC<{ error: string | null; notices: string[]; priorRevisionNote: string | null }> = ({
   error,
   notices,
@@ -721,14 +693,27 @@ const CorrectionOutcomes: React.FC<{ error: string | null; notices: string[]; pr
   </>
 );
 
-export const SaleVoidPanel: React.FC<{
+type SaleVoidPanelProps = {
   sale: Sale;
   event: Event;
   timezone: string;
   onChanged: () => Promise<unknown>;
   onRefetch: () => Promise<unknown>;
   onClose: () => void;
-}> = ({ sale, event, timezone, onChanged, onRefetch, onClose }) => {
+};
+
+export const SaleVoidPanel: React.FC<SaleVoidPanelProps> = (props) => (
+  <SaleVoidPanelForm key={`${props.sale.saleId}:${props.sale.revision}`} {...props} />
+);
+
+const SaleVoidPanelForm: React.FC<SaleVoidPanelProps> = ({
+  sale,
+  event,
+  timezone,
+  onChanged,
+  onRefetch,
+  onClose,
+}) => {
   const intent = useRef(createWriteIntent());
   const [reason, setReason] = useState<string>('');
   const [error, setError] = useState<string | null>(null);
@@ -759,7 +744,6 @@ export const SaleVoidPanel: React.FC<{
     };
     try {
       await voidSale({ variables: { input: body } });
-      // The intent is spent: a later, deliberately identical void is a new write.
       intent.current = createWriteIntent();
       await refreshQuery(onChanged);
       await refreshQuery(onRefetch);

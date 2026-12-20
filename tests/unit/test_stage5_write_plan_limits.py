@@ -1,30 +1,3 @@
-"""Wave 6.5 (§5.5.6) — the 90-action budget, and what a failed approval leaves behind.
-
-Two claims, both measured on the transaction the deployed resolvers actually stage.
-
-**The budget is real and it is counted on wire actions.** ``MAX_TRANSACTION_ACTIONS`` is 90 —
-the deliberate headroom below DynamoDB's 100-item transact cap — and every finalization goes
-through ``WritePlan``, which refuses a plan as it is built, not after. The widest event this
-stage can admit (19 allocated products, two confirmed Scouts, two cash sales) stages a real
-first-approval plan of 87 actions: one marker, one event row, one finalization row, four
-actions per product, one snapshot per sale and per confirmed signup, and a credit plus a
-Scout-total projection per Scout. The preflight prices the same event at exactly 90 — the plan
-plus the three writes a reopen forces the next approval to add — so the guard is not
-optimistic and the ceiling is not fictional: an event admitted at the budget has already been
-charged for the approval that closes its next reopen.
-
-**Refusals and failures cost nothing.** A source mutation that would leave an event
-un-finalizable refuses with the same verdict as an oversized plan (``CONFLICT`` /
-``OPERATION_TOO_LARGE``) and writes nothing; the plan counter is a backstop that fires even
-when the preflight is disabled; an exception anywhere in plan building means DynamoDB was never
-called; and nine service verdicts at the commit boundary — a failed condition, a per-item
-throttle, a per-item conflict, a top-level conflict, a throttle, an oversize validation, the
-idempotency-marker race, a service fault and a transport fault — each leave the lane exactly as
-it was: no cash record, no credit, no snapshot, no stock movement, no balance write, no
-obligation touch, no campaign total, no later-event write, and no marker, so the same key
-re-runs and lands once.
-"""
-
 from __future__ import annotations
 
 from typing import Any, Dict, List, Optional, Tuple
@@ -33,14 +6,18 @@ import botocore.client
 import pytest
 from botocore.exceptions import ClientError, EndpointConnectionError
 
-from src.handlers.unit_operations import handle_unit_operation
 from src.utils import allocation_models as am
 from src.utils import inventory_models as inv
 from src.utils import show_and_sell_finalization_models as fm
 from src.utils import show_and_sell_models as ssm
 from src.utils import show_and_sell_sale_models as sm
 from src.utils.mutations import MAX_TRANSACTION_ACTIONS, WritePlan
-from tests.unit.show_sell_fixtures import catalog_item, seed_show_sell_fixtures, unit_operation_event
+from tests.unit.show_sell_fixtures import (
+    catalog_item,
+    dispatch_unit_event,
+    seed_show_sell_fixtures,
+    unit_operation_event,
+)
 from tests.unit.show_sell_stage5_fixtures import (
     ADMIN,
     SCOUT_A,
@@ -64,11 +41,8 @@ from tests.unit.show_sell_stage5_fixtures import (
 )
 from tests.unit.test_stage4_race_matrix import OneReadTwoPlans
 
-#: Wide enough that the widest admitted shape (19 products) and the shape the preflight
-#: refuses (20 products) both come out of one catalog.
 CATALOG_PRODUCTS = 22
 
-#: The widest event this module admits: 19 allocated products, two confirmed Scouts, two sales.
 WIDE_PRODUCTS = 19
 WIDE_SCOUTS = 2
 WIDE_SALES = 2
@@ -83,20 +57,10 @@ def _client_error(code: str, message: str, reasons: List[Dict[str, Any]] | None 
     return ClientError(response, "TransactWriteItems")
 
 
-#: The unpatched botocore call, captured once so fault intercepts delegate to the service
-#: itself instead of to the previous attempt's intercept.
 _REAL_MAKE_API_CALL = botocore.client.BaseClient._make_api_call
 
 
 class WireFaults:
-    """Answer this lane's ``TransactWriteItems`` with a chosen service verdict.
-
-    The fault rides the wire, not the resolver: whatever plan the finalization staged — marker,
-    credits, snapshots, stock, totals and a later event's rows together — is what fails, which
-    is the only way to prove the failure left none of them behind. ``calls`` is the point of
-    order for the failures that never reach the service at all.
-    """
-
     def __init__(self, monkeypatch: pytest.MonkeyPatch, error: Optional[BaseException] = None) -> None:
         self.calls = 0
         original = _REAL_MAKE_API_CALL
@@ -141,15 +105,11 @@ def budget_world(
     }
 
 
-# --- Lanes, turns, audits ---------------------------------------------------------
-
-
 def _turn(field: str, mutation: Dict[str, Any], caller: str = ADMIN) -> Any:
-    return handle_unit_operation(unit_operation_event(field, caller, input=mutation), None)
+    return dispatch_unit_event(unit_operation_event(field, caller, input=mutation), None)
 
 
 def _wide_lane(budget_world: Dict[str, Any], label: str) -> FinalizationLane:
-    """A lane whose catalog carries more than the widest event this module prices."""
     lane = FinalizationLane.new(label)
     seed_finalization_lane(budget_world["units"], budget_world["unit_campaigns"], budget_world["catalogs"], lane=lane)
     budget_world["catalogs"].put_item(
@@ -177,7 +137,6 @@ def _product_id(lane: FinalizationLane, index: int) -> str:
 
 
 def _receive(budget_world: Dict[str, Any], lane: FinalizationLane, index: int, quantity: int = 1) -> None:
-    """Put boxes into the lane's Unit Campaign, one product at a time."""
     answer = _turn(
         "recordInventoryReceipt",
         {
@@ -191,7 +150,6 @@ def _receive(budget_world: Dict[str, Any], lane: FinalizationLane, index: int, q
 
 
 def _wide_event(budget_world: Dict[str, Any], label: str, *, products: int, sales: int) -> Dict[str, Any]:
-    """One ended event: ``products`` boxes allocated one per product, ``sales`` of them sold."""
     lane = _wide_lane(budget_world, label)
     event_id = create_past_event(lane, label=label)
     arrange_confirmed_work(event_id, {SCOUT_A: 60, SCOUT_B: 60}, lane=lane, label=label)
@@ -211,12 +169,6 @@ def _wide_event(budget_world: Dict[str, Any], label: str, *, products: int, sale
 
 
 def _approval_mutation(budget_world: Dict[str, Any], shape: Dict[str, Any], key: str) -> Dict[str, Any]:
-    """The approval this event's own read answers — same body on every attempt.
-
-    Every product is answered at its expected return, so an attempt that fails for a transport
-    or budget reason is not also a stock variance, and the retry re-sends exactly what the first
-    attempt sent.
-    """
     lane: FinalizationLane = shape["lane"]
     event_id = shape["event"]
     return {
@@ -233,7 +185,6 @@ def _approval_mutation(budget_world: Dict[str, Any], shape: Dict[str, Any], key:
 
 
 def _row_kind(key: str) -> str:
-    """Which kind of row a staged wire action writes, by its sort key."""
     if key.startswith("IDEM#"):
         return "marker"
     if key == "METADATA":
@@ -260,13 +211,6 @@ def _row_kind(key: str) -> str:
 
 
 def _composition(plan: List[Dict[str, Any]]) -> Dict[str, int]:
-    """What a staged plan is made of, counted off the wire actions themselves.
-
-    The budget is a count of ``TransactWriteItems`` actions, so the composition comes from the
-    staged items — never from the lengths of the caller's input lists. The widest event's plan
-    asserts this dict exactly, and its counts sum to the plan's length, so an action this map
-    does not name cannot slip past the budget claim.
-    """
     counts: Dict[str, int] = {}
     for entry in plan:
         for action, body in entry.items():
@@ -322,10 +266,6 @@ def _obligations(budget_world: Dict[str, Any], event_id: str) -> List[Tuple[str,
 
 
 def _finalization_rows(budget_world: Dict[str, Any]) -> List[str]:
-    """The approval's own record: status, pool, and the cash reconciliation it froze.
-
-    Only the version row itself — its three kinds of child row are counted under snapshots.
-    """
     return sorted(
         (
             f"{row['sk']}|{row.get(fm.STATUS_ATTRIBUTE)}|{row.get(fm.WHOLE_POOL_CENTS_ATTRIBUTE)}"
@@ -345,11 +285,6 @@ def _markers(budget_world: Dict[str, Any]) -> List[str]:
 
 
 def _lane_audit(budget_world: Dict[str, Any], lane: FinalizationLane, event_ids: List[str]) -> Dict[str, Any]:
-    """Every row kind an approval can write, as one comparable value.
-
-    Cash rides inside the finalization row; the audit names the finalization rows, their
-    status and their pool, so a plan that half-committed could not hide a cash record.
-    """
     return {
         "finalizationRows": _finalization_rows(budget_world),
         "credits": sorted(
@@ -384,22 +319,9 @@ def _event_state(event_id: str) -> Dict[str, Any]:
     }
 
 
-# --- The budget, counted on the real plan ----------------------------------------
-
-
 def test_the_widest_admitted_event_approves_in_one_transaction_under_the_budget(
     budget_world: Dict[str, Any], monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """19 products, two Scouts, two sales: 87 real actions, priced by the preflight at 90.
-
-    The composition is counted off the staged items — one marker, one event row, one
-    finalization row, four actions per allocated product (release, balance, return line,
-    movement), one snapshot per sale and per confirmed signup, and a credit plus a Scout-total
-    projection per Scout — and the plan then commits as one transaction against the service.
-    The preflight's 90 is this plan plus exactly the three writes a reopen forces the next
-    approval to add: the guard charges an event for the approval that closes its next reopen,
-    which is why nothing here is left stranded.
-    """
     shape = _wide_event(budget_world, "budget-wide", products=WIDE_PRODUCTS, sales=WIDE_SALES)
     lane, event_id = shape["lane"], shape["event"]
 
@@ -446,13 +368,6 @@ def test_the_widest_admitted_event_approves_in_one_transaction_under_the_budget(
 def test_the_budgets_headroom_is_the_reopen_an_event_is_always_one_mutation_away_from(
     budget_world: Dict[str, Any], monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """The extra 3 actions are not arithmetic padding: they are the supersede writes a re-approval carries.
-
-    Reopening the widest admitted event and approving it again stages a plan that retires the
-    suspended version and every credit it published — the finalization row and the credit rows
-    appear twice — and stays inside the same 90 the preflight charged. An event admitted at
-    exactly the budget could not otherwise afford the approval that closes its own reopen.
-    """
     shape = _wide_event(budget_world, "budget-reopen", products=WIDE_PRODUCTS, sales=WIDE_SALES)
     lane, event_id = shape["lane"], shape["event"]
     approved = approve(
@@ -498,21 +413,9 @@ def test_the_budgets_headroom_is_the_reopen_an_event_is_always_one_mutation_away
     reconcile_ledger(budget_world["inventory"], lane.lane_campaign)
 
 
-# --- Preflight refusals write nothing -------------------------------------------
-
-
 def test_a_source_mutation_that_would_strand_the_event_refuses_and_writes_nothing(
     budget_world: Dict[str, Any],
 ) -> None:
-    """The 20th product needs 94 actions and a 3rd sale needs 91: both are refused before a write.
-
-    This is §8.10's admission rule seen from the mutation that grows the event — assignment and
-    sale entry price the same finalization the approval will later stage. The verdict is the
-    plan-size verdict (``CONFLICT`` / ``OPERATION_TOO_LARGE``, with the counts named), and the
-    audit says the refusal cost nothing: the allocation set, the ledger, the balances, the
-    obligations, the event rows and the markers are all exactly what they were, so the event is
-    still finalizable and the refused key is still free.
-    """
     shape = _wide_event(budget_world, "budget-refuse", products=WIDE_PRODUCTS, sales=WIDE_SALES)
     lane, event_id = shape["lane"], shape["event"]
 
@@ -526,7 +429,6 @@ def test_a_source_mutation_that_would_strand_the_event_refuses_and_writes_nothin
         },
     )
 
-    # Stock for a 20th product is legal; only admitting it to the event would strand it.
     before = _lane_audit(budget_world, lane, [event_id])
 
     refused_assign = _turn(
@@ -540,8 +442,6 @@ def test_a_source_mutation_that_would_strand_the_event_refuses_and_writes_nothin
     )
     assert isinstance(refused_assign, dict) and refused_assign.get("__isError"), refused_assign
     assert refused_assign["errorCode"] == "CONFLICT", refused_assign
-    # The wire payload is ``errorCode`` + ``message``; the preflight's message names both counts,
-    # so the refusal says what the approval would have needed and what one transaction allows.
     assert (
         f"would need {_estimate(WIDE_PRODUCTS + 1)} actions to finalize, over the {MAX_TRANSACTION_ACTIONS}"
         in refused_assign["message"]
@@ -574,14 +474,6 @@ def test_a_source_mutation_that_would_strand_the_event_refuses_and_writes_nothin
 def test_the_plan_counter_refuses_an_oversized_approval_even_with_the_preflight_disabled(
     budget_world: Dict[str, Any], monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Two independent guards: disable the preflight and the write plan still refuses at 91.
-
-    The 20-product approval would stage 91 actions. With
-    :func:`allocation_models.require_finalization_feasible` replaced by a no-op — a fault
-    injected into the guard, not a product path — the refusal comes from ``WritePlan`` counting
-    real actions as they are staged, before a single DynamoDB call. The verdict and its details
-    are the caller's contract either way, and nothing was written: the service was never asked.
-    """
     shape = _wide_event(budget_world, "budget-backstop", products=WIDE_PRODUCTS, sales=WIDE_SALES)
     lane, event_id = shape["lane"], shape["event"]
 
@@ -601,8 +493,6 @@ def test_the_plan_counter_refuses_an_oversized_approval_even_with_the_preflight_
     shape["products"].append(_product_id(lane, WIDE_PRODUCTS + 1))
     before = _lane_audit(budget_world, lane, [event_id])
 
-    # Count the actions the plan really staged: the budget is a count of wire actions, and the
-    # 91st is where WritePlan stops the plan.
     adds = {"n": 0}
     original_add = WritePlan.add
 
@@ -629,14 +519,6 @@ def test_the_plan_counter_refuses_an_oversized_approval_even_with_the_preflight_
 def test_an_exception_halfway_through_plan_building_leaves_the_lane_untouched(
     budget_world: Dict[str, Any], monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """A plan is complete before it runs, so a crash while staging it cannot half-write anything.
-
-    ``WritePlan`` stages every action and the runner submits the list once, which is what makes
-    atomicity a property of the code and not of DynamoDB's luck. Fault injected: the 12th staged
-    action raises. The turn dies before the service is called, and every row kind the approval
-    would have written — cash, credits, snapshots, stock, obligations, totals, the later event —
-    is exactly as it was.
-    """
     shape = _wide_event(budget_world, "budget-crash", products=4, sales=2)
     lane, event_id = shape["lane"], shape["event"]
     before = _lane_audit(budget_world, lane, [event_id])
@@ -665,25 +547,9 @@ def test_an_exception_halfway_through_plan_building_leaves_the_lane_untouched(
     reconcile_ledger(budget_world["inventory"], lane.lane_campaign)
 
 
-# --- Injected service failures ---------------------------------------------------
-
-
 def test_every_service_failure_at_the_commit_boundary_leaves_zero_partial_writes(
     budget_world: Dict[str, Any], monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Nine verdicts, nine unchanged audits, one commit at the end — on the same idempotency key.
-
-    The event is deliberately shaped so the plan carries every kind of row §5.5.6 names: cash on
-    the finalization record, credits, sale and work snapshots, stock movements and balances,
-    We Owe obligations to condition-check, campaign totals, and a later event's allocation and
-    metadata rows for the automatic reduction. Each service verdict — a failed condition, a
-    per-item throttle, a per-item transaction conflict, a top-level conflict, a top-level
-    throttle, an oversize validation, the marker race, a service fault and a transport fault —
-    cancels the whole transaction, and after each one the audit is byte-identical: no cash, no
-    credit, no snapshot, no movement, no balance write, no obligation change, no total, no
-    later-event row, and no marker. Because no marker landed, the same key is not a phantom
-    answer: it re-runs, and the tenth attempt is the one that commits.
-    """
     lane = FinalizationLane.new("budget-failures")
     seed_finalization_lane(budget_world["units"], budget_world["unit_campaigns"], budget_world["catalogs"], lane=lane)
     morning = create_past_event(lane, label="morning", start_step=-300, end_step=-240, we_owe=True)
@@ -714,8 +580,6 @@ def test_every_service_failure_at_the_commit_boundary_leaves_zero_partial_writes
         "status": {"S": "IN_FLIGHT"},
     }
 
-    # The wire payload is ``errorCode`` + ``message`` (the JS passthrough drops the structured
-    # details), so what a Kernel sees is asserted here: the code, and the remedy its message names.
     verdicts: List[Tuple[Exception, str, Optional[str]]] = [
         (
             _client_error(
@@ -764,7 +628,7 @@ def test_every_service_failure_at_the_commit_boundary_leaves_zero_partial_writes
             assert message_fragment in answer["message"], (index, answer)
         assert _lane_audit(budget_world, lane, [morning, afternoon]) == before, f"attempt {index} left partial writes"
 
-    WireFaults(monkeypatch)  # the wire answers normally again; the idempotency key is still unused
+    WireFaults(monkeypatch)
     committed = _turn("finalizeShowAndSell", mutation)
     assert isinstance(committed, dict) and not committed.get("__isError"), committed
     state = _event_state(morning)
@@ -775,7 +639,7 @@ def test_every_service_failure_at_the_commit_boundary_leaves_zero_partial_writes
         "credits"
     ]
     assert len(after["campaignTotals"]) == 2, after["campaignTotals"]
-    assert len(after["snapshots"]) == 5, after["snapshots"]  # two sales, two work rows, one return line
+    assert len(after["snapshots"]) == 5, after["snapshots"]
     assert after["obligations"] == before["obligations"], (
         "the condition checks read the obligation; they do not move it"
     )

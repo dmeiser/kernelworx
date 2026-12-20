@@ -1,10 +1,3 @@
-/**
- * Landing page - Public marketing page for KernelWorx
- *
- * Built from the brand landing system in docs/branding/system/artifacts/landing.html,
- * populated with KernelWorx product content.
- */
-
 import React from 'react';
 import { useNavigate, Link as RouterLink } from 'react-router-dom';
 import {
@@ -207,7 +200,6 @@ export const LandingPage: React.FC = () => {
       <LandingHeader />
 
       <Box component="main">
-        {/* Hero */}
         <Container
           maxWidth="lg"
           sx={{
@@ -266,14 +258,12 @@ export const LandingPage: React.FC = () => {
           </Box>
         </Container>
 
-        {/* Trust */}
         <Container maxWidth="lg" sx={{ py: 2 }}>
           <Typography variant="body2" sx={{ textAlign: 'center', color: 'text.secondary' }}>
             Made by a Scout parent, for Scout parents.
           </Typography>
         </Container>
 
-        {/* Problem */}
         <Box sx={{ py: { xs: 8, md: 12 } }}>
           <Container maxWidth="lg">
             <SectionHead
@@ -327,7 +317,6 @@ export const LandingPage: React.FC = () => {
           </Container>
         </Box>
 
-        {/* Value pillars */}
         <Box
           sx={{
             py: { xs: 8, md: 12 },
@@ -369,7 +358,6 @@ export const LandingPage: React.FC = () => {
           </Container>
         </Box>
 
-        {/* How it works */}
         <Box id="how-it-works" sx={{ py: { xs: 8, md: 12 } }}>
           <Container maxWidth="lg">
             <SectionHead
@@ -449,7 +437,6 @@ export const LandingPage: React.FC = () => {
           </Container>
         </Box>
 
-        {/* Mid-page CTA */}
         <Container maxWidth="lg" sx={{ pb: { xs: 7, md: 10 } }}>
           <Box
             sx={{
@@ -479,7 +466,6 @@ export const LandingPage: React.FC = () => {
           </Box>
         </Container>
 
-        {/* Features */}
         <Box
           id="features"
           sx={{
@@ -531,7 +517,6 @@ export const LandingPage: React.FC = () => {
           </Container>
         </Box>
 
-        {/* Stats band */}
         <Box sx={{ bgcolor: brand.primary[9], py: { xs: 6, md: 8 } }}>
           <Container maxWidth="lg">
             <Grid container spacing={4}>
@@ -563,7 +548,6 @@ export const LandingPage: React.FC = () => {
           </Container>
         </Box>
 
-        {/* FAQ */}
         <Box
           id="faq"
           sx={{
@@ -592,7 +576,6 @@ export const LandingPage: React.FC = () => {
           </Container>
         </Box>
 
-        {/* Final CTA */}
         <Container maxWidth="lg" sx={{ py: { xs: 8, md: 12 } }}>
           <Box
             sx={{

@@ -1,7 +1,3 @@
-/**
- * Tests for MfaSection and PasskeySection components
- * Verifies two-path coexistence messaging and admin guardrail guidance.
- */
 import { describe, it, expect, vi } from 'vitest';
 import { render, screen, fireEvent, within } from '@testing-library/react';
 import { MfaSection } from '../../src/components/settings/MfaSection';
@@ -59,10 +55,8 @@ describe('MfaSection', () => {
     const mfaHook = createMockMfaHook();
     render(<MfaSection mfaHook={mfaHook} onSetupMFA={vi.fn()} />);
 
-    // Should indicate both are supported together
     expect(screen.getByText(/Both an authenticator app and passkeys are supported together/i)).toBeInTheDocument();
 
-    // Must NOT show old exclusivity text
     expect(screen.queryByText(/cannot be used together/i)).not.toBeInTheDocument();
     expect(screen.queryByText(/Enabling MFA will delete/i)).not.toBeInTheDocument();
   });
@@ -109,10 +103,8 @@ describe('PasskeySection', () => {
     const passkeyHook = createMockPasskeyHook();
     render(<PasskeySection passkeyHook={passkeyHook} onRegisterPasskey={vi.fn()} />);
 
-    // Should indicate both are supported together
     expect(screen.getAllByText(/Both an authenticator app and passkeys are supported together/i).length).toBeGreaterThan(0);
 
-    // Must NOT show old exclusivity text
     expect(screen.queryByText(/cannot be used together/i)).not.toBeInTheDocument();
     expect(screen.queryByText(/Registering a passkey will disable your current MFA setup/i)).not.toBeInTheDocument();
   });
@@ -279,8 +271,6 @@ describe('MfaSection states and interactions', () => {
     expect(within(dialog).getByText('Disable MFA?')).toBeInTheDocument();
     expect(within(dialog).getByText('Sure about it?')).toBeInTheDocument();
 
-    // Disabling is gated on re-authenticating with the password: the Disable
-    // button stays disabled until a password is entered.
     const passwordInput = within(dialog).getByLabelText(/Password/);
     const disableButton = within(dialog).getByRole('button', { name: 'Disable' });
     expect(disableButton).toBeDisabled();
@@ -308,8 +298,6 @@ describe('MfaSection states and interactions', () => {
       />,
     );
 
-    // Federated sessions get the sign-out affordance, not a password prompt
-    // that could never succeed (no native password to re-check).
     expect(screen.getByText(/Changing MFA requires signing in with your email and password/i)).toBeInTheDocument();
     expect(screen.queryByRole('dialog')).toBeNull();
     fireEvent.click(screen.getByRole('button', { name: 'Sign Out' }));
@@ -450,7 +438,6 @@ describe('PasskeySection states and interactions', () => {
   it('disables the setup button while MFA is loading (spinner replaces the label)', () => {
     render(<MfaSection mfaHook={createMockMfaHook({ mfaLoading: true })} onSetupMFA={vi.fn()} />);
 
-    // While loading the button label is a spinner, so the button is the only one rendered
     expect(screen.getByRole('button')).toBeDisabled();
   });
 
@@ -467,8 +454,6 @@ describe('PasskeySection states and interactions', () => {
       />,
     );
 
-    // While loading, Verify & Enable shows a spinner (no text label); both
-    // form actions must be disabled
     expect(screen.getByRole('button', { name: 'Cancel' })).toBeDisabled();
     const buttons = screen.getAllByRole('button');
     expect(buttons).toHaveLength(2);

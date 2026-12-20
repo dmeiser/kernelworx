@@ -1,11 +1,3 @@
-/**
- * CreateCampaignPage component - Page for creating a new sales campaign
- *
- * Supports two modes:
- * 1. Shared Campaign mode: Accessed via /c/:sharedCampaignCode - all fields locked except profile selection
- * 2. Manual mode: Accessed via /create-campaign - all fields editable with optional unit info
- */
-
 import React, { useEffect } from 'react';
 import { useParams } from 'react-router-dom';
 import {
@@ -39,10 +31,6 @@ import type { GqlSharedCampaign, GqlSellerProfile } from '../types';
 
 type Profile = Pick<GqlSellerProfile, 'profileId' | 'sellerName' | 'isOwner'>;
 
-// ============================================================================
-// Loading & Error States
-// ============================================================================
-
 const CampaignNotFoundError: React.FC<{ onBack: () => void }> = ({ onBack }) => (
   <Container maxWidth="md" sx={{ py: 3 }}>
     <Button startIcon={<BackIcon />} onClick={onBack} sx={{ mb: 2 }}>
@@ -66,10 +54,6 @@ const CampaignErrorState: React.FC<{ error: Error; onBack: () => void }> = ({ er
     </Alert>
   </Container>
 );
-
-// ============================================================================
-// Form Sections
-// ============================================================================
 
 interface ProfileSectionProps {
   profileId: string;
@@ -289,10 +273,6 @@ const ActionButtonsSection: React.FC<ActionButtonsSectionProps> = ({ onBack, onS
   </Stack>
 );
 
-// ============================================================================
-// Form Content Components
-// ============================================================================
-
 interface SharedCampaignFormProps {
   sharedCampaign: NonNullable<ReturnType<typeof useCreateCampaignPageSetup>['sharedCampaign']>;
   formState: ReturnType<typeof useCreateCampaignPageSetup>['formState'];
@@ -352,16 +332,11 @@ const ManualCampaignForm: React.FC<ManualCampaignFormProps> = ({ setup }) => (
   </>
 );
 
-// ============================================================================
-// Main Component
-// ============================================================================
-
 // eslint-disable-next-line complexity -- Multiple guard states with simple conditional returns
 export const CreateCampaignPage: React.FC = () => {
   const { sharedCampaignCode } = useParams<{ sharedCampaignCode: string }>();
   const setup = useCreateCampaignPageSetup(sharedCampaignCode);
 
-  // Cleanup aria-hidden on mount
   useEffect(() => {
     const root = document.getElementById('root');
     if (root && root.getAttribute('aria-hidden') === 'true') {
@@ -369,15 +344,12 @@ export const CreateCampaignPage: React.FC = () => {
     }
   }, []);
 
-  // Guard states
   const hasSharedCode = Boolean(setup.effectiveSharedCampaignCode);
   const sharedCampaignLoading = hasSharedCode && setup.sharedCampaignLoading;
   const sharedCampaignInactive = hasSharedCode && (!setup.sharedCampaign || !setup.sharedCampaign.isActive);
 
-  // Handle loading
   if (sharedCampaignLoading) return <LoadingState minHeight="50vh" />;
 
-  // Handle error
   if (setup.sharedCampaignError) {
     const error =
       setup.sharedCampaignError instanceof Error
@@ -393,7 +365,6 @@ export const CreateCampaignPage: React.FC = () => {
     );
   }
 
-  // Handle inactive campaign
   if (sharedCampaignInactive) {
     return (
       <CampaignNotFoundError
@@ -428,7 +399,6 @@ export const CreateCampaignPage: React.FC = () => {
 
       <Paper sx={{ p: { xs: 2, sm: 3 } }}>
         <Stack spacing={3}>
-          {/* Profile Selection - Always visible */}
           <ProfileSection
             profileId={setup.formState.profileId}
             onProfileChange={setup.formState.setProfileId}
@@ -439,15 +409,12 @@ export const CreateCampaignPage: React.FC = () => {
 
           <Divider />
 
-          {/* Shared Campaign Mode */}
           {setup.isSharedCampaignMode && setup.sharedCampaign && (
             <SharedCampaignForm sharedCampaign={setup.sharedCampaign} formState={setup.formState} />
           )}
 
-          {/* Manual Campaign Mode */}
           {!setup.isSharedCampaignMode && <ManualCampaignForm setup={setup} />}
 
-          {/* Date Range - Show for all modes */}
           <Divider />
 
           <DateRangeSection
@@ -461,7 +428,6 @@ export const CreateCampaignPage: React.FC = () => {
 
           <Divider />
 
-          {/* Action Buttons */}
           <ActionButtonsSection
             onBack={() => {
               void setup.navigate(-1);
@@ -473,7 +439,6 @@ export const CreateCampaignPage: React.FC = () => {
         </Stack>
       </Paper>
 
-      {/* Toast for feedback */}
       {setup.formState.toastMessage && (
         <Alert severity={setup.formState.toastMessage.severity} sx={{ mt: 2 }}>
           {setup.formState.toastMessage.message}

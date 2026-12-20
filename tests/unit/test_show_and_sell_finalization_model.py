@@ -1,27 +1,3 @@
-"""Wave 6.1 (§5.1.1) — the finalization model: exact cash, complete snapshots, credit arithmetic.
-
-The pure half of the Wave 6.1 surface. The resolver-level half — the preview read, the
-rounding-draft write, the history queries — arrives with §5.1.2–§5.1.4; what is proved
-here is the model itself, per the checklist's named model tests:
-
-- **exact cash equations** (CASH-01..04): the adjustment/adjusted/discrepancy chain is
-  derived, the two explanations are required at exactly the nonzero boundary, and a
-  stored record is re-checked against its own arithmetic;
-- **complete immutable inputs** (§5.16): a sale snapshot refuses a projection, a
-  voided sale, an incomplete line, and a subtotal that does not sum to the total, and
-  the deep copy survives a later rename of the source sale;
-- **credit arithmetic** (SPLIT-02..SPLIT-10): one whole-event pool, floor shares,
-  visible unassigned cents, Kernel-assigned rounding, and the exact-once pool
-  invariant at approval;
-- **projection scope** (§5.18): the total is keyed per Scout Campaign per Unit
-  Campaign, moves only with credits of its own scope, and never underflows;
-- **detail-to-total reconciliation** (DM-AC-08): the projection and its currently
-  approved allocation detail must agree, row for row.
-
-The later-state rows these tests seed (APPROVED, SUSPENDED, SUPERSEDED) are written
-through this model layer only — the resolvers that transition them are §5.2 and §5.3.
-"""
-
 from __future__ import annotations
 
 from typing import Any, Dict
@@ -30,6 +6,7 @@ import pytest
 
 from src.utils import show_and_sell_finalization_models as fm
 from src.utils.errors import AppError, ErrorCode
+from src.utils.show_and_sell_sale_models import MAX_MONEY_CENTS
 
 EVENT = "SSE#fin-model"
 UNIT_CAMPAIGN = "uc-fin-model"
@@ -108,15 +85,10 @@ def _sale_row(**overrides: Any) -> Dict[str, Any]:
     return sale
 
 
-# --- identity and vocabulary --------------------------------------------------------
-
-
 def test_finalization_id_is_bare_and_stable() -> None:
     fresh = fm.new_finalization_id()
     assert fm.normalize_finalization_id(fresh) == fresh
     assert fm.new_allocation_id() != fm.new_allocation_id()
-    # A finalization id always has child markers after it, so no '#' at all — stricter
-    # than the sale id, which is always last in its key.
     with pytest.raises(AppError) as exc:
         fm.normalize_finalization_id("FINALIZATION#oops")
     assert exc.value.error_code == ErrorCode.INVALID_INPUT
@@ -149,7 +121,24 @@ def test_version_number_and_signed_cents_boundaries() -> None:
         fm.normalize_signed_cents(-(10**12), "manualAdjustmentCents")
 
 
-# --- key layout (§6.4) ---------------------------------------------------------------
+def test_money_normalizers_accept_annual_totals_above_the_quantity_ceiling() -> None:
+    assert fm.normalize_signed_cents(2_500_000, "manualAdjustmentCents") == 2_500_000
+    assert fm.normalize_signed_cents(-2_500_000, "manualAdjustmentCents") == -2_500_000
+    assert fm.normalize_signed_cents(MAX_MONEY_CENTS, "manualAdjustmentCents") == MAX_MONEY_CENTS
+    assert fm.normalize_signed_cents(-MAX_MONEY_CENTS, "manualAdjustmentCents") == -MAX_MONEY_CENTS
+    with pytest.raises(AppError, match="between -100000000 and 100000000"):
+        fm.normalize_signed_cents(MAX_MONEY_CENTS + 1, "manualAdjustmentCents")
+    with pytest.raises(AppError, match="between -100000000 and 100000000"):
+        fm.normalize_signed_cents(-(MAX_MONEY_CENTS + 1), "manualAdjustmentCents")
+
+    row = _finalization_row(whole_pool_cents=2_500_000)
+    assert row["wholePoolCents"] == 2_500_000
+    shares = fm.base_shares(
+        whole_pool_cents=2_500_000,
+        split_method="EQUAL",
+        eligible_work=[(PROFILE_A, 60), (PROFILE_B, 30)],
+    )
+    assert shares == {PROFILE_A: 1_250_000, PROFILE_B: 1_250_000}
 
 
 def test_keys_place_every_child_under_one_partition() -> None:
@@ -167,17 +156,12 @@ def test_keys_place_every_child_under_one_partition() -> None:
 
 def test_total_key_is_unit_campaign_then_scout_campaign() -> None:
     key = fm.total_key(UNIT_CAMPAIGN, CAMPAIGN)
-    # §6.2: the composite partition key is what makes §5.18's scope physical — there is
-    # no key under which a cross-Unit-Campaign total could even be written.
     assert key == {
         "pk": f"UNIT_CAMPAIGN#{UNIT_CAMPAIGN}#SCOUT_CAMPAIGN#{CAMPAIGN}",
         "sk": "SHOW_AND_SELL_TOTAL",
     }
     with pytest.raises(AppError):
         fm.total_key("", CAMPAIGN)
-
-
-# --- cash reconciliation (CASH-01..04) ----------------------------------------------
 
 
 def test_cash_chain_is_computed_not_supplied() -> None:
@@ -251,9 +235,6 @@ def test_stored_cash_map_is_rechecked_against_its_own_arithmetic() -> None:
         fm.validate_cash_reconciliation({k: v for k, v in good.items() if k != fm.ACTUAL_CASH_CENTS_ATTRIBUTE})
 
 
-# --- return reconciliation line (FIN-02..FIN-04) -------------------------------------
-
-
 def test_expected_return_is_assigned_minus_recorded_sales() -> None:
     assert fm.expected_return_qty(5, 3) == 2
     assert fm.expected_return_qty(4, 4) == 0
@@ -290,13 +271,6 @@ def test_return_line_derives_variance_and_net_effect() -> None:
 
 
 def test_a_recount_that_undoes_a_recorded_variance_is_a_linked_adjustment() -> None:
-    """FIN-03 read against the retired version's baseline (§5.3): the reversal IS the adjustment.
-
-    The re-count's own variance is zero — that is what makes it a correction — but it
-    moves stock back across the line the prior version drew. Classified against this
-    version alone the move would be an unexplained stock change or an unexplained
-    adjustment, so the baseline variance is the variance the adjustment answers to.
-    """
     reversal = fm.build_return_line_row(
         show_and_sell_id=EVENT,
         finalization_id=FID,
@@ -312,8 +286,6 @@ def test_a_recount_that_undoes_a_recorded_variance_is_a_linked_adjustment() -> N
     assert reversal[fm.RECONCILIATION_MOVEMENT_ID_ATTRIBUTE] == "mov-fin-4"
     assert reversal[fm.REASON_ATTRIBUTE] == "the recount found the box on the table"
 
-    # The same baseline makes an unlinked, non-informational line a refusal: a version
-    # that says it moved the count has to say which adjustment did it.
     with pytest.raises(AppError) as exc:
         fm.build_return_line_row(
             show_and_sell_id=EVENT,
@@ -327,7 +299,6 @@ def test_a_recount_that_undoes_a_recorded_variance_is_a_linked_adjustment() -> N
         )
     assert _subcode(exc.value) == fm.RETURN_VARIANCE_UNADJUSTED
 
-    # And with no variance on either side, the link stays refused: nothing moved to explain.
     with pytest.raises(AppError) as exc:
         fm.build_return_line_row(
             show_and_sell_id=EVENT,
@@ -354,9 +325,6 @@ def test_first_version_variance_needs_its_adjustment_link() -> None:
             actual_qty=8,
         )
     assert _subcode(exc.value) == fm.RETURN_VARIANCE_UNADJUSTED
-    # A re-finalization version (informational variance, §5.3) still needs a reason
-    # whenever it links a stock-only adjustment, and an adjustment with no variance to
-    # adjust is refused outright.
     informational = fm.build_return_line_row(
         show_and_sell_id=EVENT,
         finalization_id=FID,
@@ -392,17 +360,12 @@ def test_first_version_variance_needs_its_adjustment_link() -> None:
     assert exc.value.error_code == ErrorCode.INVALID_INPUT
 
 
-# --- immutable sale-input snapshot (§5.16) -------------------------------------------
-
-
 def test_sale_snapshot_is_the_complete_sale_deep_copied() -> None:
     sale = _sale_row()
     snapshot = fm.build_sale_snapshot_row(FID, sale, show_and_sell_id=EVENT)
     assert snapshot["sk"] == f"FINALIZATION#{FID}#SALE#sale-fin-1"
     assert snapshot[fm.LINE_ITEMS_ATTRIBUTE] == sale["lineItems"]
     assert snapshot[fm.PAYMENT_SNAPSHOT_ATTRIBUTE] == sale["paymentMethodSnapshot"]
-    # PAY-06 one level up: a later rename of the source sale — or of the catalog behind
-    # it — cannot reach a version that already happened.
     sale["lineItems"][0]["productNameSnapshot"] = "Renamed Caramels"
     sale["paymentMethodSnapshot"]["displayName"] = "Renamed Cash"
     assert snapshot[fm.LINE_ITEMS_ATTRIBUTE][0]["productNameSnapshot"] == "Caramel Cremes"
@@ -424,8 +387,6 @@ def test_sale_snapshot_refuses_incomplete_projection_or_voided_source() -> None:
     with pytest.raises(AppError) as exc:
         fm.build_sale_snapshot_row(FID, _sale_row(lineItems=[short_line]), show_and_sell_id=EVENT)
     assert exc.value.details is not None and "subtotalCents" in exc.value.details["missing"]
-    # A snapshot whose parts do not sum to its whole is a second, disagreeing answer
-    # about the pool.
     lying = _sale_row(totalCents=2400)
     with pytest.raises(AppError) as exc:
         fm.build_sale_snapshot_row(FID, lying, show_and_sell_id=EVENT)
@@ -433,7 +394,6 @@ def test_sale_snapshot_refuses_incomplete_projection_or_voided_source() -> None:
 
 
 def test_sale_snapshot_requires_the_enterer_and_a_complete_payment_snapshot() -> None:
-    """§5.16's completeness is also who entered the sale and the PAY-06 payment facts."""
     sale = _sale_row()
     del sale["enteredByAccountId"]
     with pytest.raises(AppError) as exc:
@@ -442,17 +402,14 @@ def test_sale_snapshot_requires_the_enterer_and_a_complete_payment_snapshot() ->
     assert exc.value.details is not None and "enteredByAccountId" in exc.value.details["missing"]
 
     for snapshot in (
-        {"methodCode": "CASH"},  # no displayName
-        {"displayName": "Cash"},  # no methodCode
-        {"methodCode": "", "displayName": "Cash"},  # a blank code is no code
+        {"methodCode": "CASH"},
+        {"displayName": "Cash"},
+        {"methodCode": "", "displayName": "Cash"},
         "not-a-mapping",
     ):
         with pytest.raises(AppError) as exc:
             fm.build_sale_snapshot_row(FID, _sale_row(paymentMethodSnapshot=snapshot), show_and_sell_id=EVENT)
         assert _subcode(exc.value) == fm.SNAPSHOT_INPUT_INCOMPLETE, snapshot
-
-
-# --- immutable work-input snapshot (§5.16) -------------------------------------------
 
 
 def test_work_snapshot_carries_exactly_the_five_inputs() -> None:
@@ -468,8 +425,6 @@ def test_work_snapshot_carries_exactly_the_five_inputs() -> None:
     assert row["sk"] == f"FINALIZATION#{FID}#WORK#{SLOT}#{PROFILE_A}"
     assert set(row) == fm.WORK_SNAPSHOT_ROW_ATTRIBUTES
     assert row[fm.ACTUAL_MINUTES_ATTRIBUTE] == 150
-    # A snapshot exists only for confirmed work; zero would be an un-confirmed signup
-    # taking a share of the pool.
     with pytest.raises(AppError):
         fm.build_work_snapshot_row(
             finalization_id=FID,
@@ -490,9 +445,6 @@ def test_work_snapshot_carries_exactly_the_five_inputs() -> None:
             actual_minutes=150,
             source_signup_version=0,
         )
-
-
-# --- the finalization version row (§5.16) ---------------------------------------------
 
 
 def test_finalization_row_is_born_approved_and_shaped() -> None:
@@ -518,7 +470,7 @@ def test_suspend_transform_requires_approval_and_a_reason() -> None:
     )
     assert suspended[fm.STATUS_ATTRIBUTE] == "SUSPENDED"
     assert suspended[fm.SUSPENSION_REASON_ATTRIBUTE] == "cash count was wrong"
-    assert _finalization_row()[fm.STATUS_ATTRIBUTE] == "APPROVED"  # transform, not mutation
+    assert _finalization_row()[fm.STATUS_ATTRIBUTE] == "APPROVED"
     with pytest.raises(AppError) as exc:
         fm.mark_finalization_suspended(
             suspended, suspended_by_account_id=ACCOUNT, suspended_at=NOW, suspension_reason="again"
@@ -531,7 +483,6 @@ def test_suspend_transform_requires_approval_and_a_reason() -> None:
 
 
 def test_lifecycle_transition_actions_pin_the_state_they_retire() -> None:
-    """§5.3's writes carry the model's state guard into DynamoDB, not just the builder."""
     suspended = fm.mark_finalization_suspended(
         _finalization_row(),
         suspended_by_account_id=ACCOUNT,
@@ -555,12 +506,6 @@ def test_lifecycle_transition_actions_pin_the_state_they_retire() -> None:
 
 
 def test_supersede_retires_only_a_suspended_version_and_keeps_the_reopen_audit() -> None:
-    """§8.7/§9.1: the road to SUPERSEDED runs through SUSPENDED — a FINALIZED event is
-    reopened (which suspends the standing version with its actor, time and reason)
-    before a re-finalization retires it. Superseding an APPROVED or an already
-    SUPERSEDED version is the state-machine violation, and the retired row keeps the
-    reopen's audit forever.
-    """
     suspended = fm.mark_finalization_suspended(
         _finalization_row(), suspended_by_account_id=ACCOUNT, suspended_at=NOW, suspension_reason="cash count was wrong"
     )
@@ -578,9 +523,6 @@ def test_supersede_retires_only_a_suspended_version_and_keeps_the_reopen_audit()
 
 
 def test_a_hand_written_row_missing_a_declared_attribute_is_refused() -> None:
-    # The row-shape guard is the §5.10 discipline: a stored row that does not carry
-    # every attribute the model declares is refused on the way back out, rather than
-    # quietly propagated into a report that reads its gap as a null.
     malformed = _finalization_row()
     del malformed[fm.SOURCE_EVENT_VERSION_ATTRIBUTE]
     with pytest.raises(AppError) as exc:
@@ -591,17 +533,12 @@ def test_a_hand_written_row_missing_a_declared_attribute_is_refused() -> None:
     assert exc.value.details["missing"] == [fm.SOURCE_EVENT_VERSION_ATTRIBUTE]
 
 
-# --- credit arithmetic (SPLIT-02..SPLIT-10) -------------------------------------------
-
-
 def test_pool_is_one_whole_event_sum_over_active_sales() -> None:
     sales = [
         _sale_row(saleId="s1", totalCents=30_000),
-        _sale_row(saleId="s2", totalCents=10_000),  # slot two of the same event
+        _sale_row(saleId="s2", totalCents=10_000),
         _sale_row(saleId="s3", totalCents=5_00, status="VOIDED"),
     ]
-    # SPLIT-02's example: $300 morning + $100 afternoon is one $400 pool, and a voided
-    # sale is not part of it. A We Owe sale's total already carries the owed line.
     assert fm.whole_pool_cents(sales) == 40_000
     assert fm.whole_pool_cents([]) == 0
 
@@ -612,13 +549,11 @@ def test_equal_split_rounds_down_and_leaves_cents_visible() -> None:
         split_method="EQUAL",
         eligible_work=[(PROFILE_A, 60), (PROFILE_B, 60), (PROFILE_C, 60)],
     )
-    # AC-55 / SPLIT-10: $100 three ways starts at $33.33 each, one cent unassigned.
     assert shares == {PROFILE_A: 3333, PROFILE_B: 3333, PROFILE_C: 3333}
     assert fm.unassigned_cents(10_000, shares) == 1
 
 
 def test_time_worked_split_weights_by_confirmed_minutes() -> None:
-    # $60 with 240 + 120 confirmed minutes: $40 and $20 exactly.
     shares = fm.base_shares(
         whole_pool_cents=6_000,
         split_method="TIME_WORKED",
@@ -626,7 +561,6 @@ def test_time_worked_split_weights_by_confirmed_minutes() -> None:
     )
     assert shares == {PROFILE_A: 4_000, PROFILE_B: 2_000}
     assert fm.unassigned_cents(6_000, shares) == 0
-    # EQUAL ignores minutes entirely (SPLIT-03); TIME_WORKED refuses zero minutes.
     equal = fm.base_shares(whole_pool_cents=1_000, split_method="EQUAL", eligible_work=[(PROFILE_A, 0)])
     assert equal == {PROFILE_A: 1_000}
     with pytest.raises(AppError) as exc:
@@ -703,7 +637,6 @@ def test_approved_allocations_equal_the_pool_exactly_once() -> None:
         for profile, rounding in ((PROFILE_A, 1), (PROFILE_B, 0), (PROFILE_C, 0))
     ]
     fm.validate_credit_set(finalization, credits)
-    # A short sum — the cent never assigned — is exactly as much a refusal (SPLIT-09).
     with pytest.raises(AppError) as exc:
         fm.validate_credit_set(finalization, credits[:2])
     assert _subcode(exc.value) == fm.CREDIT_POOL_MISMATCH
@@ -717,9 +650,6 @@ def test_approved_allocations_equal_the_pool_exactly_once() -> None:
     with pytest.raises(AppError) as exc:
         fm.validate_credit_set(finalization, [credits[0], credits[1], suspended])
     assert _subcode(exc.value) == fm.CREDIT_POOL_MISMATCH
-
-
-# --- the Unit-Campaign-scoped total (§5.18, DM-AC-08) ---------------------------------
 
 
 def _credit_row(**overrides: Any) -> Dict[str, Any]:
@@ -767,14 +697,12 @@ def test_total_moves_only_with_credits_of_its_own_scope(unit_campaigns_table: An
     twice = fm.apply_approved_credit(created, credit=credit, updated_at=NOW)
     assert twice[fm.APPROVED_AMOUNT_CENTS_ATTRIBUTE] == 6_668
     assert twice[fm.VERSION_ATTRIBUTE] == 2
-    # §5.18: "never shared across Unit Campaigns" — enforced at the arithmetic.
     other = dict(created)
     other[fm.UNIT_CAMPAIGN_ID_ATTRIBUTE] = OTHER_UNIT_CAMPAIGN
     other["pk"] = fm.total_key(OTHER_UNIT_CAMPAIGN, CAMPAIGN)["pk"]
     with pytest.raises(AppError) as exc:
         fm.apply_approved_credit(other, credit=credit, updated_at=NOW)
     assert _subcode(exc.value) == fm.TOTAL_SCOPE_MISMATCH
-    # The projection is a real row in the unit_campaigns table, readable by its key.
     unit_campaigns_table.put_item(Item=created)
     loaded = fm.load_campaign_total(UNIT_CAMPAIGN, CAMPAIGN)
     assert loaded is not None
@@ -801,33 +729,22 @@ def test_detail_to_total_reconciliation_proves_the_pair(unit_campaigns_table: An
     )
     second = _credit_row(finalization=other_finalization, base_amount_cents=3_000, rounding_credit_cents=0)
     credits = [_credit_row(), second]
-    # 3334 + 3000 approved detail vs the running total.
     total = fm.apply_approved_credit(total, credit=second, updated_at=NOW)
     fm.reconcile_total_with_credits(total, credits)
     with pytest.raises(AppError) as exc:
         fm.reconcile_total_with_credits(total, credits[:1])
     assert _subcode(exc.value) == fm.DETAIL_TOTAL_MISMATCH
-    # A row from another scope is refused, not silently excluded — a reconciliation
-    # that quietly ignores rows proves nothing.
     foreign = _credit_row()
     foreign[fm.UNIT_CAMPAIGN_ID_ATTRIBUTE] = OTHER_UNIT_CAMPAIGN
     with pytest.raises(AppError) as exc:
         fm.reconcile_total_with_credits(total, credits + [foreign])
     assert _subcode(exc.value) == fm.TOTAL_SCOPE_MISMATCH
-    # Inactive rows from another scope are simply not part of this reconciliation —
-    # and one in the middle, so the sweep continues past the skipped row.
     foreign_suspended = dict(foreign)
     foreign_suspended[fm.STATUS_ATTRIBUTE] = "SUSPENDED"
     fm.reconcile_total_with_credits(total, credits[:1] + [foreign_suspended] + credits[1:])
-    # A suspended credit in this very scope is excluded too — the projection carries
-    # currently approved detail only, and the reopened version's replacement is the
-    # separate row that §5.3.3 publishes.
     own_suspended = dict(credits[0])
     own_suspended[fm.STATUS_ATTRIBUTE] = "SUSPENDED"
     fm.reconcile_total_with_credits(total, credits + [own_suspended])
-
-
-# --- partition reads (§6.4) -----------------------------------------------------------
 
 
 def test_reads_answer_versions_children_and_credits_separately(show_and_sells_table: Any) -> None:
@@ -861,7 +778,7 @@ def test_reads_answer_versions_children_and_credits_separately(show_and_sells_ta
     show_and_sells_table.put_item(Item=suspended)
 
     versions = fm.finalization_rows(EVENT)
-    assert len(versions) == 2  # children excluded; both lifecycle states are versions
+    assert len(versions) == 2
     assert {v[fm.STATUS_ATTRIBUTE] for v in versions} == {"APPROVED", "SUSPENDED"}
     assert fm.finalization_rows("SSE#no-events-here") == []
 

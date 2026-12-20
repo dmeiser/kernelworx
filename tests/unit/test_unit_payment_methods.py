@@ -1,29 +1,3 @@
-"""Leaf 4.1.1 — Unit payment-method persistence and resolvers.
-
-The tests the leaf names — duplicate/reserved-name, 50/51, stale-version,
-``AUTH-U``, and snapshot coverage — driven through the handler entrypoint with
-the Stage 1 fixture event builder:
-
-- ``PAY-M-01-02`` — Cash/Check/Other and their case variants are refused without
-  creating a method; a duplicate normalized name is refused, and the conditional
-  Put (not the read before it) settles the race.
-- ``PAY-M-01-03`` — the 51st active custom method is refused; deactivating one
-  frees exactly one slot, never more than 50 active.
-- ``PAY-M-02-*`` — rename moves the key while ``paymentMethodId``, creation
-  audit, active state, and QR reference stay stable; a stale ``expectedVersion``
-  writes nothing; built-in ids cannot be renamed.
-- ``PAY-M-03-*`` — deactivation is a soft flip preserving everything else;
-  ``includeInactive`` separates the new-sale list from the history list.
-- ``AUTH-U`` — a revoked admin, a non-admin, and a cross-Unit id are all
-  answered ``NOT_FOUND`` with no writes; a session-less caller is ``UNAUTHORIZED``.
-- ``VER-01``/``IDEM`` — stale versions ``CONFLICT``, an identical retry replays
-  the original result with no second effect, and a same-key different-content
-  retry is refused.
-- the write window — the 50-active ceiling is settled by the counter's condition
-  and a reusable name key by its ``paymentMethodId``, both inside the
-  transaction, and a twin that commits first is replayed rather than re-applied.
-"""
-
 from __future__ import annotations
 
 from typing import Any, Callable, Dict, List
@@ -35,7 +9,6 @@ from src.handlers.unit_operations import (
     DEACTIVATE_PAYMENT_METHOD_FIELD,
     UNIT_PAYMENT_METHODS_FIELD,
     UPDATE_PAYMENT_METHOD_FIELD,
-    handle_unit_operation,
 )
 from src.utils import unit_payment_models
 from src.utils.errors import AppError, ErrorCode
@@ -44,6 +17,7 @@ from src.utils.unit_payment_models import MAX_ACTIVE_PAYMENT_METHODS, PAYMENT_CA
 from tests.unit.show_sell_fixtures import (
     account_id,
     assert_is_error,
+    dispatch_unit_event,
     grant_item,
     unit_item,
     unit_operation_event,
@@ -63,7 +37,6 @@ QR_KEY = "payment-qr-codes/unit/legacy.png"
 
 
 def _seed(units_table: Any, unit_id: str, admins: List[str], *, label: str = "Pack", number: int = 3149) -> None:
-    """Write a Unit plus one grant per listed admin."""
     units_table.put_item(
         Item=unit_item(unit_id, label, number, "Aurora", "CO", created_by=AVERY, admin_count=len(admins))
     )
@@ -72,23 +45,20 @@ def _seed(units_table: Any, unit_id: str, admins: List[str], *, label: str = "Pa
 
 
 def _payment_rows(units_table: Any, pk: str = PACK_PK) -> List[Dict[str, Any]]:
-    """This Unit's stored payment rows, in key order."""
     return [row for row in units_table.scan()["Items"] if row["pk"] == pk and str(row["sk"]).startswith("PAYMENT#")]
 
 
 def _markers(units_table: Any) -> List[Dict[str, Any]]:
-    """Idempotency markers written on the Units table."""
     return [row for row in units_table.scan()["Items"] if str(row["pk"]).startswith("IDEM#")]
 
 
 def _markers_for(units_table: Any, operation: str) -> List[Dict[str, Any]]:
-    """The markers one operation type wrote, whatever else the test seeded."""
     return [row for row in _markers(units_table) if f"#{operation}#" in str(row["pk"])]
 
 
 def _create(units_table: Any, caller: Any, *, unit_id: str = PACK_ID, key: str = "create-1", **input: Any) -> Any:
     payload = {"unitId": unit_id, **input, "idempotency": {"idempotencyKey": key}}
-    return handle_unit_operation(unit_operation_event(CREATE_PAYMENT_METHOD_FIELD, caller, input=payload), None)
+    return dispatch_unit_event(unit_operation_event(CREATE_PAYMENT_METHOD_FIELD, caller, input=payload), None)
 
 
 def _rename(
@@ -106,7 +76,7 @@ def _rename(
         "version": {"expectedVersion": version},
         "idempotency": {"idempotencyKey": key},
     }
-    return handle_unit_operation(unit_operation_event(UPDATE_PAYMENT_METHOD_FIELD, caller, input=payload), None)
+    return dispatch_unit_event(unit_operation_event(UPDATE_PAYMENT_METHOD_FIELD, caller, input=payload), None)
 
 
 def _deactivate(
@@ -124,18 +94,17 @@ def _deactivate(
         "version": {"expectedVersion": version},
         "idempotency": {"idempotencyKey": key},
     }
-    return handle_unit_operation(unit_operation_event(DEACTIVATE_PAYMENT_METHOD_FIELD, caller, input=payload), None)
+    return dispatch_unit_event(unit_operation_event(DEACTIVATE_PAYMENT_METHOD_FIELD, caller, input=payload), None)
 
 
 def _list(units_table: Any, caller: Any, *, unit_id: str = PACK_ID, include_inactive: Any = None) -> Any:
     arguments: Dict[str, Any] = {"unitId": unit_id}
     if include_inactive is not None:
         arguments["includeInactive"] = include_inactive
-    return handle_unit_operation(unit_operation_event(UNIT_PAYMENT_METHODS_FIELD, caller, arguments=arguments), None)
+    return dispatch_unit_event(unit_operation_event(UNIT_PAYMENT_METHODS_FIELD, caller, arguments=arguments), None)
 
 
 def _seed_wise_with_qr(units_table: Any) -> Dict[str, Any]:
-    """A custom method that already carries a QR reference, for rename/deactivate."""
     _seed(units_table, PACK_ID, [AVERY])
     created = _create(units_table, AVERY, displayName="Wise")
     units_table.update_item(
@@ -147,11 +116,7 @@ def _seed_wise_with_qr(units_table: Any) -> Dict[str, Any]:
     return created
 
 
-# --- unitPaymentMethods read -----------------------------------------------------
-
-
 def test_read_answers_builtins_then_this_units_customs(units_table: Any) -> None:
-    """The list is the three computed built-ins first, then customs by name."""
     _seed(units_table, PACK_ID, [AVERY])
     _create(units_table, AVERY, key="create-2", displayName="apple pay")
     _create(units_table, AVERY, key="create-3", displayName="Wise")
@@ -174,7 +139,6 @@ def test_read_answers_builtins_then_this_units_customs(units_table: Any) -> None
 
 
 def test_read_hides_inactive_without_include_inactive(units_table: Any) -> None:
-    """PAY-M-03-01 — the new-sale list hides it, the history list names it."""
     _seed(units_table, PACK_ID, [AVERY])
     created = _create(units_table, AVERY, displayName="Wise")
     _deactivate(units_table, AVERY, paymentMethodId=created["paymentMethodId"], version=1)
@@ -189,7 +153,6 @@ def test_read_hides_inactive_without_include_inactive(units_table: Any) -> None:
 
 
 def test_read_requires_a_unit_admin(units_table: Any) -> None:
-    """AUTH-U-01 — a non-admin's read is NOT_FOUND, a session-less caller is not."""
     _seed(units_table, PACK_ID, [AVERY])
     _create(units_table, AVERY, displayName="Wise")
 
@@ -199,11 +162,7 @@ def test_read_requires_a_unit_admin(units_table: Any) -> None:
     assert_is_error(_list(units_table, None), ErrorCode.UNAUTHORIZED)
 
 
-# --- createUnitPaymentMethod (PAY-M-01) ------------------------------------------
-
-
 def test_create_writes_one_payment_row_shared_by_the_units_admins(units_table: Any) -> None:
-    """PAY-M-01-01 — a second admin creates it and every admin reads it."""
     _seed(units_table, PACK_ID, [AVERY, DEVON])
     created = _create(units_table, DEVON, displayName="  Wise  ")
 
@@ -226,7 +185,6 @@ def test_create_writes_one_payment_row_shared_by_the_units_admins(units_table: A
 
 
 def test_create_refuses_reserved_names_without_writing(units_table: Any) -> None:
-    """PAY-M-01-02 — the built-in names in any casing or padding are refused."""
     _seed(units_table, PACK_ID, [AVERY])
     for index, name in enumerate(("Cash", "CASH", "cHeCk", " Other ", "other")):
         assert_is_error(
@@ -237,7 +195,6 @@ def test_create_refuses_reserved_names_without_writing(units_table: Any) -> None
 
 
 def test_create_refuses_a_duplicate_normalized_name(units_table: Any) -> None:
-    """PAY-M-01-02 — casing and padding variants collide on the normalized name."""
     _seed(units_table, PACK_ID, [AVERY])
     _create(units_table, AVERY, displayName="Wise")
     denied = assert_is_error(_create(units_table, AVERY, key="create-2", displayName=" WISE "), ErrorCode.CONFLICT)
@@ -246,7 +203,6 @@ def test_create_refuses_a_duplicate_normalized_name(units_table: Any) -> None:
 
 
 def test_create_refuses_the_51st_active_method(units_table: Any) -> None:
-    """PAY-M-01-03 — 50 active customs are accepted, the 51st is refused."""
     _seed(units_table, PACK_ID, [AVERY])
     for index in range(MAX_ACTIVE_PAYMENT_METHODS):
         assert _create(units_table, AVERY, key=f"create-{index}", displayName=f"Method {index}")["isActive"] is True
@@ -260,7 +216,6 @@ def test_create_refuses_the_51st_active_method(units_table: Any) -> None:
 
 
 def test_deactivation_frees_exactly_one_active_slot(units_table: Any) -> None:
-    """PAY-M-01-03 — one deactivation accepts one new method, never more than 50."""
     _seed(units_table, PACK_ID, [AVERY])
     created = [
         _create(units_table, AVERY, key=f"create-{index}", displayName=f"Method {index}")
@@ -277,7 +232,6 @@ def test_deactivation_frees_exactly_one_active_slot(units_table: Any) -> None:
 
 
 def test_create_requires_a_display_name_shape(units_table: Any) -> None:
-    """API contract §3.4 — 1-100 trimmed characters, so blank and oversize fail."""
     _seed(units_table, PACK_ID, [AVERY])
     assert_is_error(_create(units_table, AVERY, displayName="   "), ErrorCode.INVALID_INPUT)
     assert_is_error(_create(units_table, AVERY, key="create-2", displayName="x" * 101), ErrorCode.INVALID_INPUT)
@@ -285,7 +239,6 @@ def test_create_requires_a_display_name_shape(units_table: Any) -> None:
 
 
 def test_create_requires_a_unit_admin(units_table: Any) -> None:
-    """AUTH-U-03/04 — a non-admin cannot create, and an unknown Unit is NOT_FOUND."""
     _seed(units_table, TROOP_ID, [DEVON], label="Troop", number=7150)
     assert_is_error(_create(units_table, RILEY, displayName="Wise"), ErrorCode.NOT_FOUND)
     assert_is_error(_create(units_table, None, displayName="Wise"), ErrorCode.UNAUTHORIZED)
@@ -293,7 +246,6 @@ def test_create_requires_a_unit_admin(units_table: Any) -> None:
 
 
 def test_mutations_on_an_unknown_unit_are_not_found(units_table: Any) -> None:
-    """AUTH-U-01 — naming a Unit that does not exist refuses before domain logic."""
     assert_is_error(_create(units_table, AVERY, unit_id="unit-none", displayName="Wise"), ErrorCode.NOT_FOUND)
     assert_is_error(
         _rename(units_table, AVERY, unit_id="unit-none", paymentMethodId="x", displayName="y"), ErrorCode.NOT_FOUND
@@ -302,11 +254,7 @@ def test_mutations_on_an_unknown_unit_are_not_found(units_table: Any) -> None:
     assert units_table.scan()["Items"] == []
 
 
-# --- updateUnitPaymentMethod (PAY-M-02) -------------------------------------------
-
-
 def test_rename_moves_the_key_and_keeps_the_method_stable(units_table: Any) -> None:
-    """PAY-M-02-01 — id, creation audit, active state, and QR survive the move."""
     created = _seed_wise_with_qr(units_table)
     renamed = _rename(units_table, AVERY, paymentMethodId=created["paymentMethodId"], displayName="Wise Mobile")
 
@@ -327,7 +275,6 @@ def test_rename_moves_the_key_and_keeps_the_method_stable(units_table: Any) -> N
 
 
 def test_rename_within_one_normalized_name_updates_in_place(units_table: Any) -> None:
-    """A casing-only rename keeps the key where it is: one conditional Update."""
     _seed(units_table, PACK_ID, [AVERY])
     created = _create(units_table, AVERY, displayName="Wise")
     renamed = _rename(units_table, AVERY, paymentMethodId=created["paymentMethodId"], displayName="WISE")
@@ -339,7 +286,6 @@ def test_rename_within_one_normalized_name_updates_in_place(units_table: Any) ->
 
 
 def test_rename_with_a_stale_version_conflicts_and_writes_nothing(units_table: Any) -> None:
-    """VER-01 on rename — the version guard rides the Delete of the old key."""
     created = _seed_wise_with_qr(units_table)
     denied = assert_is_error(
         _rename(
@@ -358,7 +304,6 @@ def test_rename_with_a_stale_version_conflicts_and_writes_nothing(units_table: A
 
 
 def test_rename_honours_the_reserved_and_duplicate_rules(units_table: Any) -> None:
-    """PAY-M-02-02 — the create rules apply to a rename as well."""
     _seed(units_table, PACK_ID, [AVERY])
     first = _create(units_table, AVERY, displayName="Wise")
     _create(units_table, AVERY, key="create-2", displayName="Pay wave")
@@ -375,7 +320,6 @@ def test_rename_honours_the_reserved_and_duplicate_rules(units_table: Any) -> No
 
 
 def test_rename_refuses_builtin_unknown_and_foreign_ids(units_table: Any) -> None:
-    """Built-ins are computed and not mutable; unknown/cross-Unit ids are NOT_FOUND."""
     _seed(units_table, PACK_ID, [AVERY])
     _seed(units_table, TROOP_ID, [AVERY], label="Troop", number=7150)
     troop_method = _create(units_table, AVERY, unit_id=TROOP_ID, displayName="Wise")
@@ -401,17 +345,7 @@ def test_rename_refuses_builtin_unknown_and_foreign_ids(units_table: Any) -> Non
     assert _payment_rows(units_table) == []
 
 
-# --- deactivateUnitPaymentMethod (PAY-M-03) ---------------------------------------
-
-
 def test_a_second_admin_who_edits_a_method_is_the_one_who_edited_it(units_table: Any) -> None:
-    """The rename audit names the editor; the creator is only ever the creator.
-
-    Two admins, one method: Devon creates it, Avery renames it, Devon retires it.
-    Each revision has to say who wrote it, because the account that can be held to
-    an edit is the one that made it — and the method that was created may by then
-    belong to someone else's Unit grant entirely.
-    """
     _seed(units_table, PACK_ID, [DEVON, AVERY])
     created = _create(units_table, DEVON, displayName="Wise")
     payment_method_id = created["paymentMethodId"]
@@ -436,7 +370,6 @@ def test_a_second_admin_who_edits_a_method_is_the_one_who_edited_it(units_table:
 
 
 def test_deactivation_is_a_soft_flip_preserving_everything_else(units_table: Any) -> None:
-    """PAY-M-03-01 — the row, id, QR reference, and audit all stay readable."""
     created = _seed_wise_with_qr(units_table)
     deactivated = _deactivate(units_table, AVERY, paymentMethodId=created["paymentMethodId"], version=1)
 
@@ -454,7 +387,6 @@ def test_deactivation_is_a_soft_flip_preserving_everything_else(units_table: Any
 
 
 def test_deactivation_with_a_stale_version_or_bad_id_refuses(units_table: Any) -> None:
-    """VER-01 plus the built-in and unknown-id refusals on deactivation."""
     created = _seed_wise_with_qr(units_table)
     assert_is_error(
         _deactivate(units_table, AVERY, version=7, paymentMethodId=created["paymentMethodId"]), ErrorCode.CONFLICT
@@ -467,7 +399,6 @@ def test_deactivation_with_a_stale_version_or_bad_id_refuses(units_table: Any) -
 
 
 def test_an_identical_deactivation_retry_replays_the_original_result(units_table: Any) -> None:
-    """IDEM on deactivate — the retry answers the first result, version stays 2."""
     created = _seed_wise_with_qr(units_table)
     payment_method_id = created["paymentMethodId"]
     first = _deactivate(units_table, AVERY, paymentMethodId=payment_method_id, version=1)
@@ -478,23 +409,17 @@ def test_an_identical_deactivation_retry_replays_the_original_result(units_table
     assert retry["version"] == 2
     row = _payment_rows(units_table)[0]
     assert (row["version"], row["isActive"]) == (2, False)
-    # One marker for the create, one for the deactivate: the retry added none.
     assert len(_markers(units_table)) == 2
 
 
 def test_deactivation_requires_a_unit_admin(units_table: Any) -> None:
-    """AUTH-U-02 — a caller with no grant cannot deactivate."""
     _seed(units_table, PACK_ID, [AVERY])
     created = _create(units_table, AVERY, displayName="Wise")
     assert_is_error(_deactivate(units_table, RILEY, paymentMethodId=created["paymentMethodId"]), ErrorCode.NOT_FOUND)
     assert _payment_rows(units_table)[0]["isActive"] is True
 
 
-# --- IDEM and AUTH-U across the mutations -----------------------------------------
-
-
 def test_an_identical_retry_replays_the_original_result(units_table: Any) -> None:
-    """IDEM — the retry answers the created method with one row and one marker."""
     _seed(units_table, PACK_ID, [AVERY])
     first = _create(units_table, AVERY, displayName="Wise")
     retry = _create(units_table, AVERY, displayName="Wise")
@@ -505,12 +430,6 @@ def test_an_identical_retry_replays_the_original_result(units_table: Any) -> Non
 
 
 def test_a_replayed_rename_answers_the_snapshot_it_produced(units_table: Any) -> None:
-    """The replayed rename answers the first attempt's snapshot, not the row.
-
-    The method is renamed twice, so the row has moved past the first rename's
-    version; replaying the first rename must answer that first snapshot rather
-    than the current row or a CONFLICT against the version it no longer holds.
-    """
     _seed(units_table, PACK_ID, [AVERY])
     created = _create(units_table, AVERY, displayName="Wise")
     assert created["paymentMethodId"]
@@ -526,7 +445,6 @@ def test_a_replayed_rename_answers_the_snapshot_it_produced(units_table: Any) ->
 
 
 def test_a_reused_key_with_different_content_is_refused(units_table: Any) -> None:
-    """IDEM — one key carries one request: a second name never writes or replays."""
     _seed(units_table, PACK_ID, [AVERY])
     _create(units_table, AVERY, displayName="Wise")
     assert_is_error(_create(units_table, AVERY, displayName="Pay wave"), ErrorCode.INVALID_INPUT)
@@ -534,7 +452,6 @@ def test_a_reused_key_with_different_content_is_refused(units_table: Any) -> Non
 
 
 def test_a_revoked_admin_and_a_cross_unit_id_are_denied_without_writes(units_table: Any) -> None:
-    """AUTH-U-02/03/05 — a revoked grant and another Unit's method are both refused."""
     _seed(units_table, PACK_ID, [AVERY, DEVON])
     _seed(units_table, TROOP_ID, [DEVON], label="Troop", number=7150)
     created = _create(units_table, DEVON, unit_id=TROOP_ID, displayName="Wise")
@@ -559,18 +476,13 @@ def test_a_revoked_admin_and_a_cross_unit_id_are_denied_without_writes(units_tab
     assert _payment_rows(units_table) == []
 
 
-# --- what decides when two writes race --------------------------------------------
-
-
 def _capacity_counter(units_table: Any, pk: str = PACK_PK) -> int:
-    """The Unit's stored active-method counter."""
     rows = [row for row in units_table.scan()["Items"] if row["pk"] == pk and row["sk"] == PAYMENT_CAPACITY_SK]
     assert len(rows) == 1, f"expected one {PAYMENT_CAPACITY_SK} row, got {rows!r}"
     return int(rows[0]["activeCount"])
 
 
 def _plant_active_methods(units_table: Any, count: int) -> None:
-    """Seed a Unit with `count` active customs and a counter that already agrees."""
     for index in range(count):
         units_table.put_item(
             Item=build_payment_item(
@@ -592,15 +504,6 @@ def _plant_active_methods(units_table: Any, count: int) -> None:
 
 
 def _twin_commits_in_the_write_window(monkeypatch: pytest.MonkeyPatch, twin: Callable[[], Any]) -> None:
-    """Let an identical concurrent request commit inside one handler's own write window.
-
-    A real twin arrives on a second connection at an unknowable moment, so the
-    interleaving is forced at the one place both halves of every mutation pass
-    through: the idempotency-marker read. The first read is the handler's replay
-    check, the second is inside ``execute``. A twin that lands between them is
-    what the marker condition, the ``paymentMethodId`` condition, and the counter
-    condition exist for, and it cannot be produced any other way in one thread.
-    """
     real_load = IdempotentMutationRunner.load_marker
     state = {"calls": 0, "done": False}
 
@@ -616,12 +519,6 @@ def _twin_commits_in_the_write_window(monkeypatch: pytest.MonkeyPatch, twin: Cal
 
 
 def test_two_creates_competing_for_the_last_slot_settle_on_the_counter(units_table: Any, monkeypatch: Any) -> None:
-    """PAY-M-01-03 — the collection count is advice; the counter's condition decides.
-
-    Both competitors read 49 active methods, so the read in front of the write
-    cannot be what keeps the Unit at 50: only a counter moved inside the
-    transaction, with the ceiling in its condition, refuses the second one whole.
-    """
     _seed(units_table, PACK_ID, [AVERY])
     _plant_active_methods(units_table, MAX_ACTIVE_PAYMENT_METHODS - 1)
 
@@ -638,7 +535,6 @@ def test_two_creates_competing_for_the_last_slot_settle_on_the_counter(units_tab
 
 
 def test_deactivating_an_inactive_method_frees_no_second_slot(units_table: Any) -> None:
-    """PAY-M-01-03 — one method gives back one slot, and repeating the flip gives none."""
     _seed(units_table, PACK_ID, [AVERY])
     created = _create(units_table, AVERY, displayName="Wise")
     payment_method_id = created["paymentMethodId"]
@@ -657,13 +553,6 @@ def test_deactivating_an_inactive_method_frees_no_second_slot(units_table: Any) 
 def test_a_name_reused_while_a_write_is_in_flight_refuses_the_stale_write(
     units_table: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """The sort key is reusable; ``paymentMethodId`` is what says which method was read.
-
-    The rename reads Wise at version 1, then two other writes move it off that
-    name key and put a different method on it — at version 1 again, so a version
-    condition alone would let the stale write land on the new method. It refuses,
-    and both live rows are exactly as the other writes left them.
-    """
     _seed(units_table, PACK_ID, [AVERY, DEVON])
     wise_id = _create(units_table, AVERY, displayName="Wise")["paymentMethodId"]
 
@@ -695,13 +584,6 @@ def test_a_name_reused_while_a_write_is_in_flight_refuses_the_stale_write(
 def test_a_twin_that_commits_first_answers_the_caller_its_result(
     units_table: Any, monkeypatch: pytest.MonkeyPatch, operation: str, field: str
 ) -> None:
-    """A mutation whose twin already committed replays instead of writing again.
-
-    The handler minted its own id and built its own plan before the twin landed,
-    so answering from those would name a row that was never written. Every branch
-    here takes the stored answer, which is also the only answer whose marker the
-    table actually holds.
-    """
 
     def attempt() -> Any:
         if operation == "create":
@@ -724,17 +606,6 @@ def test_a_twin_that_commits_first_answers_the_caller_its_result(
 
 
 def _winner_commits_before_the_domains_own_read(monkeypatch: pytest.MonkeyPatch, winner: Callable[[], Any]) -> Any:
-    """Let an identical concurrent request commit after this attempt's replay check.
-
-    :func:`_twin_commits_in_the_write_window` lands the twin inside ``execute``, which
-    is the late half of the window. This is the early half, and the one a domain rule
-    makes dangerous: the twin commits right after the replay check's marker read, so
-    every read this attempt makes afterwards sees the winner's state — the name is
-    taken, the 50 slots are full, the method is already inactive — and the attempt is
-    about to refuse a caller whose own ``idempotencyKey`` already succeeded. The hook
-    is the marker read again, because it is the one call between the two halves that
-    every mutation makes, and the winner runs nested inside it.
-    """
     real_load = IdempotentMutationRunner.load_marker
     state = {"calls": 0, "done": False, "answered": None}
 
@@ -755,13 +626,6 @@ def _winner_commits_before_the_domains_own_read(monkeypatch: pytest.MonkeyPatch,
 def test_a_create_whose_twin_won_the_name_first_answers_the_caller_its_method(
     units_table: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """A duplicate-name refusal is wrong when the duplicate is the caller's own write.
-
-    The attempt read no ``PAYMENT#wise`` row, then its twin — same caller, same
-    ``idempotencyKey``, same input — committed one. ``createUnitPaymentMethod`` has
-    already produced this caller's method, so a CONFLICT would send them to retry a
-    name their own request took, forever.
-    """
     _seed(units_table, PACK_ID, [AVERY])
     key = "create-wise"
 
@@ -781,12 +645,6 @@ def test_a_create_whose_twin_won_the_name_first_answers_the_caller_its_method(
 def test_a_create_that_finds_the_slots_full_after_its_own_win_is_not_refused(
     units_table: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """The cap reads the collection before the write, so the ceiling can be its twin's work.
-
-    49 methods, two identical attempts, one method left to add: the loser's count
-    reads 50 because its own key already added the 50th. ``PAYMENT_METHOD_LIMIT_REACHED``
-    would tell an admin to deactivate a method they never created.
-    """
     _seed(units_table, PACK_ID, [AVERY])
     _plant_active_methods(units_table, MAX_ACTIVE_PAYMENT_METHODS - 1)
     key = "create-last-again"
@@ -806,12 +664,6 @@ def test_a_create_that_finds_the_slots_full_after_its_own_win_is_not_refused(
 def test_a_deactivation_the_method_already_answered_is_replayed_not_refused(
     units_table: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """``already inactive`` is the honest answer for a fresh attempt, not a retried one.
-
-    The twin's deactivation flipped the flag and freed the slot, so the attempt that
-    follows reads an inactive row: refusing there would report a failed mutation,
-    double-free nothing, and leave the caller unable to confirm the retirement landed.
-    """
     _seed(units_table, PACK_ID, [AVERY])
     wise_id = _create(units_table, AVERY, displayName="Wise")["paymentMethodId"]
     key = "deactivate-wise"
@@ -829,19 +681,9 @@ def test_a_deactivation_the_method_already_answered_is_replayed_not_refused(
     assert _payment_rows(units_table)[0]["version"] == 2
 
 
-# --- the stored-row builder this suite seeds --------------------------------------
-
-
 def test_a_rename_whose_twin_already_moved_the_name_answers_that_rename(
     units_table: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """A taken name is the caller's own rename when the twin was the same request.
-
-    The attempt read ``PAYMENT#wise`` and no ``PAYMENT#pay wave``, then its twin —
-    same caller, same ``idempotencyKey``, same new name — committed that rename. The
-    name it was told is now held by the very row it asked for, so ``CONFLICT`` would
-    send the admin to pick a different name for a change that already happened.
-    """
     _seed(units_table, PACK_ID, [AVERY])
     wise_id = _create(units_table, AVERY, displayName="Wise")["paymentMethodId"]
     key = "rename-wise"
@@ -861,14 +703,6 @@ def test_a_rename_whose_twin_already_moved_the_name_answers_that_rename(
 
 
 def test_a_retry_whose_winner_stored_no_answer_is_rebuilt_from_the_row(units_table: Any) -> None:
-    """A completed marker with no answer is a read, not a fault.
-
-    A twin can die between its commit and the moment its response would have been
-    written on the marker. The row that commit wrote is the record of what happened
-    and the marker is only a cache of it, so the retry is answered by re-reading —
-    and it is the same loader every other replay of this mutation uses, which is why
-    a refusal path and a replay path cannot disagree about what the write produced.
-    """
     from src.utils.dynamodb import get_dynamodb_client, tables
 
     _seed(units_table, PACK_ID, [AVERY])
@@ -885,12 +719,6 @@ def test_a_retry_whose_winner_stored_no_answer_is_rebuilt_from_the_row(units_tab
 
 
 def test_build_payment_item_carries_the_stored_contract() -> None:
-    """The seed path's shape is the module's own builder's shape.
-
-    Guards the seeding the QR leaf (4.1.2) reuses: the builder keeps a QR
-    reference, numbers an initial revision as version 1, and refuses a version
-    below 1 rather than writing an unreachable revision.
-    """
     item = build_payment_item(
         payment_method_id="pm-3149-card",
         unit_id=PACK_ID,

@@ -1,20 +1,3 @@
-/**
- * The We Owe board: every obligation this event created, and what the Unit
- * still owes and holds against it (§4.5.1, on §4.4 and §5.15).
- *
- * An obligation is the whole story of one line: what was entered, what the buyer
- * already holds, what the Unit reserved and what it still has to cover. The
- * panel is raw rows, never a projection — the buyer is a name and the numbers
- * are the server's own arithmetic, read back from the row after every write
- * (§4.5.2). The two actions are whole-obligation acts: reservation is a target
- * (a lower target releases the excess), and fulfillment is one recorded delivery
- * from one stock source, either partial or whole.
- *
- * A closed obligation is history: it offers no actions, and the close reason
- * says why it closed. A reservation that is released is the same write as one
- * that is added — the difference is the number.
- */
-
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { useMutation, useQuery } from '@apollo/client/react';
 import {
@@ -55,6 +38,7 @@ import type {
   GqlSetWeOweReservationInput,
   GqlSetWeOweReservationMutation,
   GqlShowAndSellAdminFieldsFragment,
+  GqlShowAndSellStatus,
   GqlWeOweFulfillmentSource,
   GqlWeOweObligationFieldsFragment,
   GqlWeOweStatus,
@@ -64,7 +48,6 @@ type Event = GqlShowAndSellAdminFieldsFragment;
 type Obligation = GqlWeOweObligationFieldsFragment;
 type StatusFilter = 'ALL' | 'OPEN' | 'CLOSED';
 
-/** The filters the board offers, and the query argument each one names. */
 const FILTER_OPTIONS: { value: StatusFilter; label: string; status?: GqlWeOweStatus }[] = [
   { value: 'ALL', label: 'All' },
   { value: 'OPEN', label: 'Open', status: 'OPEN' },
@@ -80,14 +63,12 @@ function variablesOf(event: Event, status: GqlWeOweStatus | undefined) {
   };
 }
 
-/** The first source a draft may start from, read from the two numbers that decide it. */
 function initialSourceOf(reservedQty: number, uncoveredQty: number): GqlWeOweFulfillmentSource {
   if (reservedQty > 0) return 'KERNEL_STOCK';
   if (uncoveredQty > 0) return 'EXTERNAL_COUNCIL';
   return 'KERNEL_STOCK';
 }
 
-/** The source the draft will send: the picked one while it is still on offer, else the first the obligation offers. */
 function draftSourceOf(
   sources: readonly GqlWeOweFulfillmentSource[],
   source: GqlWeOweFulfillmentSource,
@@ -95,24 +76,20 @@ function draftSourceOf(
   return sources.includes(source) ? source : (sources[0] ?? 'KERNEL_STOCK');
 }
 
-/** The sentence for the reservation button, in the words the screen already uses. */
 function reservationButtonLabel(reservingNow: boolean, isRelease: boolean): string {
   if (reservingNow) return 'Saving…';
   if (isRelease) return 'Release the excess';
   return 'Reserve';
 }
 
-/** The target the hint describes, once it is a real and valid change; null when no hint is worth showing. */
 function hintTargetOf(targetChanged: boolean, error: string | null, plannedTarget: number | null): number | null {
   return targetChanged && error === null ? plannedTarget : null;
 }
 
-/** The fulfillment sentence the screen shows: a typed quantity, never the empty-field state. */
 function fulfillmentNoteOf(fulfillQty: string, fulfillmentOutcome: FulfillmentPlan): string | null {
   return fulfillQty.trim() !== '' ? fulfillmentOutcome.error : null;
 }
 
-/** The first refusal the browser can make, in the order the card reads it. */
 function planErrorOf(
   reservationError: string | null,
   fulfillmentError: string | null,
@@ -121,7 +98,6 @@ function planErrorOf(
   return reservationError ?? fulfillmentError ?? serverError;
 }
 
-/** The reservation write: the target, aimed at the obligation's current version. */
 function reservationBodyOf(obligation: Obligation, planned: number, intent: WriteIntent): GqlSetWeOweReservationInput {
   return {
     weOweId: obligation.weOweId,
@@ -137,7 +113,6 @@ function reservationBodyOf(obligation: Obligation, planned: number, intent: Writ
   };
 }
 
-/** The fulfillment write: one recorded delivery from one source, aimed at the obligation's current version. */
 function fulfillmentBodyOf(
   obligation: Obligation,
   quantity: number,
@@ -174,6 +149,10 @@ export const WeOwePanel: React.FC<{
 
   const openCount = useMemo(() => all.items.filter((obligation) => obligation.status === 'OPEN').length, [all.items]);
   const closedCount = all.items.length - openCount;
+  const retryQuery = () => {
+    void query.refetch().catch(() => undefined);
+    all.retry();
+  };
 
   return (
     <Box sx={{ pt: 2 }}>
@@ -183,12 +162,19 @@ export const WeOwePanel: React.FC<{
         delivery from one stock source.
       </Alert>
       <FilterBar openCount={openCount} closedCount={closedCount} filter={filter} onFilterChange={setFilter} />
-      <BoardNotice loading={query.loading} hasData={Boolean(query.data)} rowCount={all.items.length} filter={filter} />
+      <BoardNotice
+        loading={query.loading && !query.data}
+        error={query.error ? describeShowAndSellFailure(query.error, 'Could not load We Owe obligations for this event.') : null}
+        rowCount={all.items.length}
+        filter={filter}
+        onRetry={retryQuery}
+      />
       <Stack spacing={2}>
         {all.items.map((obligation) => (
           <ObligationCard
             key={obligation.weOweId}
             obligation={obligation}
+            eventStatus={event.status}
             timezone={timezone}
             onChanged={onChanged}
             onRefetch={async () => {
@@ -202,7 +188,6 @@ export const WeOwePanel: React.FC<{
   );
 };
 
-/** The counts and the status filter, in the one row that sets what the list shows. */
 const FilterBar: React.FC<{
   openCount: number;
   closedCount: number;
@@ -232,20 +217,33 @@ const FilterBar: React.FC<{
   </Stack>
 );
 
-/** What the board says when it has no rows: the spinner on the first read, the empty sentence after it. */
-const BoardNotice: React.FC<{ loading: boolean; hasData: boolean; rowCount: number; filter: StatusFilter }> = ({
-  loading,
-  hasData,
-  rowCount,
-  filter,
-}) => (
-  <>
-    {loading && !hasData ? <LoadingState minHeight="120px" /> : null}
-    {rowCount === 0 && !loading ? <EmptyNotice filter={filter} /> : null}
-  </>
-);
+const BoardNotice: React.FC<{
+  loading: boolean;
+  error: string | null;
+  rowCount: number;
+  filter: StatusFilter;
+  onRetry: () => void;
+}> = ({ loading, error, rowCount, filter, onRetry }) => {
+  if (loading) return <LoadingState minHeight="120px" />;
+  if (error) {
+    return (
+      <Alert
+        severity="error"
+        data-testid="we-owe-query-error"
+        sx={{ mb: 2 }}
+        action={
+          <Button color="inherit" size="small" onClick={onRetry} data-testid="we-owe-retry">
+            Retry
+          </Button>
+        }
+      >
+        {error}
+      </Alert>
+    );
+  }
+  return rowCount === 0 ? <EmptyNotice filter={filter} /> : null;
+};
 
-/** The empty board, in the filter's own words. */
 const EmptyNotice: React.FC<{ filter: StatusFilter }> = ({ filter }) => (
   <Alert severity="info" data-testid="we-owe-empty" sx={{ mb: 2 }}>
     {filter === 'ALL'
@@ -254,13 +252,13 @@ const EmptyNotice: React.FC<{ filter: StatusFilter }> = ({ filter }) => (
   </Alert>
 );
 
-/** The whole obligation, as the server reads it back. */
 const ObligationCard: React.FC<{
   obligation: Obligation;
+  eventStatus: GqlShowAndSellStatus;
   timezone: string;
   onChanged: () => Promise<unknown>;
   onRefetch: () => Promise<unknown>;
-}> = ({ obligation, timezone, onChanged, onRefetch }) => {
+}> = ({ obligation, eventStatus, timezone, onChanged, onRefetch }) => {
   const intent = useRef(createWriteIntent());
   const [target, setTarget] = useState<string>(String(obligation.reservedQty));
   const [fulfillQty, setFulfillQty] = useState<string>('');
@@ -272,8 +270,6 @@ const ObligationCard: React.FC<{
   const [reservation, { loading: reserving }] = useMutation<GqlSetWeOweReservationMutation>(SET_WE_OWE_RESERVATION);
   const [fulfill, { loading: fulfilling }] = useMutation<GqlFulfillWeOweMutation>(FULFILL_WE_OWE);
 
-  // The rows come from the server after every write; the drafts are reset when the
-  // obligation's own version moves, so a save never shows the pre-write numbers.
   useEffect(() => {
     setTarget(String(obligation.reservedQty));
     setFulfillQty('');
@@ -311,7 +307,6 @@ const ObligationCard: React.FC<{
     setServerError(null);
     try {
       await reservation({ variables: { input: reservationBodyOf(obligation, planned, intent.current) } });
-      // The intent is spent: a later, deliberately identical reservation is a new write.
       intent.current = createWriteIntent();
       await refreshQuery(onChanged);
       await refreshQuery(onRefetch);
@@ -337,7 +332,6 @@ const ObligationCard: React.FC<{
       await fulfill({
         variables: { input: fulfillmentBodyOf(obligation, fulfillmentOutcome.quantity, fulfillSource, intent.current) },
       });
-      // The intent is spent: a later, deliberately identical fulfillment is a new write.
       intent.current = createWriteIntent();
       await refreshQuery(onChanged);
       await refreshQuery(onRefetch);
@@ -355,6 +349,7 @@ const ObligationCard: React.FC<{
   return (
     <ObligationView
       obligation={obligation}
+      eventStatus={eventStatus}
       timezone={timezone}
       isOpen={isOpen}
       sources={sources}
@@ -378,9 +373,9 @@ const ObligationCard: React.FC<{
   );
 };
 
-/** The whole card: the header, the numbers, and the actions the obligation still offers. */
 const ObligationView: React.FC<{
   obligation: Obligation;
+  eventStatus: GqlShowAndSellStatus;
   timezone: string;
   isOpen: boolean;
   sources: readonly GqlWeOweFulfillmentSource[];
@@ -402,6 +397,7 @@ const ObligationView: React.FC<{
   onSaveFulfillment: () => void;
 }> = ({
   obligation,
+  eventStatus,
   timezone,
   isOpen,
   sources,
@@ -448,13 +444,12 @@ const ObligationView: React.FC<{
           onSaveFulfillment={onSaveFulfillment}
         />
       ) : (
-        <ClosedObligation obligation={obligation} />
+        <ClosedObligation obligation={obligation} eventStatus={eventStatus} />
       )}
     </CardContent>
   </Card>
 );
 
-/** What the obligation is, in the words the card shows. */
 const ObligationHeader: React.FC<{ obligation: Obligation }> = ({ obligation }) => (
   <Stack direction="row" spacing={2} alignItems="baseline" flexWrap="wrap" useFlexGap>
     <Typography variant="subtitle2" data-testid={`we-owe-product-${obligation.weOweId}`}>
@@ -473,7 +468,6 @@ const ObligationHeader: React.FC<{ obligation: Obligation }> = ({ obligation }) 
   </Stack>
 );
 
-/** The arithmetic behind the card: what was owed, held, and still uncovered. */
 const ObligationMeta: React.FC<{ obligation: Obligation; timezone: string }> = ({ obligation, timezone }) => (
   <Typography
     variant="caption"
@@ -487,19 +481,23 @@ const ObligationMeta: React.FC<{ obligation: Obligation; timezone: string }> = (
   </Typography>
 );
 
-/** What a closed obligation says: the history it is, and the one thing it is not. */
-const ClosedObligation: React.FC<{ obligation: Obligation }> = ({ obligation }) => (
+const ClosedObligation: React.FC<{ obligation: Obligation; eventStatus: GqlShowAndSellStatus }> = ({
+  obligation,
+  eventStatus,
+}) => (
   <Typography
     variant="caption"
     color="text.secondary"
     data-testid={`we-owe-closed-${obligation.weOweId}`}
     sx={{ mt: 1, display: 'block' }}
   >
-    Closed — the obligation is history. A mistake is corrected by a later fulfillment, never by rewriting this one.
+    Closed — the obligation is history.{' '}
+    {eventStatus === 'FINALIZED'
+      ? 'To correct it, first reopen the finalized event, then correct the original sale — or enter a replacement sale if that sale was voided.'
+      : 'Correct an active original sale, or enter a replacement sale if the original was voided.'}
   </Typography>
 );
 
-/** The release hint: what the target will do to the stock, in one sentence. */
 const ReleaseHint: React.FC<{ obligation: Obligation; plannedTarget: number; isRelease: boolean }> = ({
   obligation,
   plannedTarget,
@@ -512,7 +510,6 @@ const ReleaseHint: React.FC<{ obligation: Obligation; plannedTarget: number; isR
   </Typography>
 );
 
-/** The note under the fulfillment row when the obligation offers no source at all. */
 const NoSourceNote: React.FC<{ obligation: Obligation }> = ({ obligation }) => (
   <Typography
     variant="caption"
@@ -524,7 +521,6 @@ const NoSourceNote: React.FC<{ obligation: Obligation }> = ({ obligation }) => (
   </Typography>
 );
 
-/** The reservation row: the target, the save, and what the target will do. */
 const ReservationRow: React.FC<{
   obligation: Obligation;
   target: string;
@@ -581,7 +577,6 @@ const ReservationRow: React.FC<{
   );
 };
 
-/** The fulfillment row: the quantity, the source, and the save. */
 const FulfillmentRow: React.FC<{
   obligation: Obligation;
   sources: readonly GqlWeOweFulfillmentSource[];
@@ -649,7 +644,6 @@ const FulfillmentRow: React.FC<{
   </Stack>
 );
 
-/** The actions the obligation still offers: reservation, fulfillment, the note, and the help. */
 const OpenObligation: React.FC<{
   obligation: Obligation;
   sources: readonly GqlWeOweFulfillmentSource[];

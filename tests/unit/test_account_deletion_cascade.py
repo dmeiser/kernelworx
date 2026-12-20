@@ -1,18 +1,3 @@
-"""Behavioral checks for the shared account-deletion cascade (#554).
-
-The cascade used to re-paginate the whole profiles table once per sub-cascade
-(six sweeps for one account deletion) because the sub-cascades lived in
-``admin_operations`` and the orchestrator in ``account_operations``, a cycle
-that forced the profile list to be fetched inside each helper. The cascade
-internals now live in ``deletion_cascade``, which queries the profiles table
-once and hands the list to every sub-cascade.
-
-These tests drive the real cascade against moto DynamoDB/S3 while recording
-every DynamoDB call at the botocore layer, so they assert both halves of the
-contract: the profile list is swept exactly once, and the cascade still
-deletes every record it used to.
-"""
-
 import os
 import subprocess
 import sys
@@ -36,13 +21,6 @@ OWNER_ACCOUNT_KEY = f"ACCOUNT#{OWNER_SUB}"
 
 
 class DynamoDbCallRecorder:
-    """Records (operation, table) for every DynamoDB call once ``attach()`` runs.
-
-    Hooks botocore's ``BaseClient._make_api_call`` so resource-style calls
-    (``Table.query``, ``batch_writer``) are captured with their real operation
-    names. Seeding performed before ``attach()`` is not recorded.
-    """
-
     def __init__(self, monkeypatch: pytest.MonkeyPatch) -> None:
         self.calls: List[Tuple[str, str]] = []
         self._monkeypatch = monkeypatch
@@ -66,13 +44,11 @@ class DynamoDbCallRecorder:
         self._monkeypatch.setattr(botocore.client.BaseClient, "_make_api_call", recording_call)
 
     def count(self, operation: str, table: str) -> int:
-        """Number of recorded calls of ``operation`` against ``table``."""
         return sum(1 for op, recorded_table in self.calls if op == operation and recorded_table == table)
 
 
 @pytest.fixture
 def recorder(monkeypatch: pytest.MonkeyPatch) -> DynamoDbCallRecorder:
-    """Provide a DynamoDB call recorder; call ``attach()`` after seeding data."""
     return DynamoDbCallRecorder(monkeypatch)
 
 
@@ -81,7 +57,6 @@ def _table(name: str) -> Any:
 
 
 def _seed_user_data() -> None:
-    """Seed an owner with two profiles plus one order, share, and invite each."""
     _table(ACCOUNTS_TABLE).put_item(Item={"accountId": OWNER_ACCOUNT_KEY, "email": "owner@example.com"})
     _table(CATALOGS_TABLE).put_item(
         Item={"catalogId": "CATALOG#owner-catalog", "ownerAccountId": OWNER_ACCOUNT_KEY, "products": []}
@@ -113,7 +88,6 @@ def _seed_user_data() -> None:
                 "customerName": f"Buyer {index}",
             }
         )
-        # An outbound share from the owner and an inbound share to the owner.
         _table(SHARES_TABLE).put_item(
             Item={
                 "profileId": profile_id,
@@ -140,7 +114,6 @@ def _seed_user_data() -> None:
 
 
 def _seed_s3_data() -> None:
-    """Seed the exports bucket with a report object and a payment QR code."""
     s3 = boto3.client("s3", region_name="us-east-1")
     bucket = os.environ["EXPORTS_BUCKET"]
     s3.create_bucket(Bucket=bucket)
@@ -158,12 +131,9 @@ def _assert_everything_deleted() -> None:
 
 
 class TestDeleteAllUserDataProfileSweep:
-    """The cascade must sweep the profiles table once, not once per sub-cascade."""
-
     def test_delete_all_user_data_queries_profiles_once(
         self, dynamodb_table: Any, order_fulfillments_table: Any, recorder: DynamoDbCallRecorder
     ) -> None:
-        """Two profiles with orders, shares, and invites still delete, from one profiles Query."""
         from src.handlers.deletion_cascade import delete_all_user_data
 
         _seed_user_data()
@@ -181,7 +151,6 @@ class TestDeleteAllUserDataProfileSweep:
     def test_delete_all_user_data_preserves_catalogs(
         self, dynamodb_table: Any, order_fulfillments_table: Any, recorder: DynamoDbCallRecorder
     ) -> None:
-        """Catalogs are preserved per product design and are not swept or deleted."""
         from src.handlers.deletion_cascade import delete_all_user_data
 
         _seed_user_data()
@@ -196,7 +165,6 @@ class TestDeleteAllUserDataProfileSweep:
     def test_delete_all_user_data_removes_s3_reports_and_qr_codes(
         self, dynamodb_table: Any, order_fulfillments_table: Any, recorder: DynamoDbCallRecorder
     ) -> None:
-        """S3 report objects and payment QR codes are purged for every owned profile."""
         from src.handlers.deletion_cascade import delete_all_user_data
 
         _seed_user_data()
@@ -210,15 +178,8 @@ class TestDeleteAllUserDataProfileSweep:
 
 
 class TestCascadeModuleGraph:
-    """The cascade is a leaf of the handler import graph, not a cycle participant."""
-
     @pytest.mark.parametrize("entry_module", ["src.handlers.deletion_cascade", "src.handlers.admin_operations"])
     def test_modules_import_standalone_in_a_fresh_interpreter(self, entry_module: str) -> None:
-        """Each module imports cleanly when it is the first handler module loaded.
-
-        A cycle would surface here as an ``ImportError`` for a name that is not
-        yet defined while the partially initialized module is being executed.
-        """
         script = f"import {entry_module} as m; print(m.__name__)"
         result = subprocess.run(
             [sys.executable, "-c", script],
@@ -232,7 +193,6 @@ class TestCascadeModuleGraph:
         assert result.stdout.strip() == entry_module
 
     def test_deletion_cascade_does_not_import_admin_operations(self) -> None:
-        """The cascade must be importable without pulling in the admin handler module."""
         script = "import sys, src.handlers.deletion_cascade; print('admin_operations' in sys.modules)"
         result = subprocess.run(
             [sys.executable, "-c", script],

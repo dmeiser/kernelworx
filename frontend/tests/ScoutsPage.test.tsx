@@ -5,12 +5,10 @@ import { MockedProvider } from '@apollo/client/testing/react';
 import { InMemoryCache } from '@apollo/client';
 import { LIST_MY_PROFILES, LIST_MY_SHARES, GET_MY_ACCOUNT, UPDATE_MY_PREFERENCES } from '../src/lib/graphql';
 
-// Mock AuthContext (authenticated)
 vi.mock('../src/contexts/AuthContext', () => ({
   useAuth: () => ({ isAuthenticated: true, loading: false, account: { accountId: 'test-account-id' } }),
 }));
 
-// Mock navigate
 const mockNavigate = vi.fn();
 vi.mock('react-router-dom', async () => {
   const actual = await vi.importActual('react-router-dom');
@@ -29,7 +27,6 @@ const createCache = () =>
     },
   });
 
-// Base mocks for ScoutsPage
 const baseMocks = [
   {
     request: { query: GET_MY_ACCOUNT },
@@ -186,7 +183,6 @@ describe('ScoutsPage', () => {
     await waitFor(() => expect(screen.getByText('Create Scout')).toBeInTheDocument(), { timeout: 5000 });
     fireEvent.click(screen.getByText('Create Scout'));
 
-    // Dialog should open with Create Profile title
     await waitFor(() => expect(screen.getByRole('dialog')).toBeInTheDocument());
   }, 10000);
 
@@ -208,14 +204,10 @@ describe('ScoutsPage', () => {
       </MockedProvider>,
     );
 
-    // Wait for page to load
     await waitFor(() => expect(screen.getByText('Show read-only')).toBeInTheDocument(), { timeout: 5000 });
 
-    // Find and click the switch (MUI Switch uses input with role="checkbox")
     const switchControl = screen.getByRole('checkbox', { hidden: true });
     fireEvent.click(switchControl);
 
-    // The switch should toggle (mutation will be called)
-    // We just verify the click happened without error
   }, 10000);
 });

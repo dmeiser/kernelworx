@@ -1,23 +1,7 @@
-"""Pipeline function-list contract for AppSync PIPELINE resolvers.
-
-AppSync does not document duplicate function IDs in a resolver's
-``pipeline_config.functions`` list as supported: the console refuses to add a
-function that is already in a pipeline, so the service likely rejects such
-configs at UpdateResolver time. #438's two-phase profile-write authorization
-originally listed ``verify_profile_write_access`` twice in six write-mutation
-pipelines; the second slot now uses a dedicated
-``verify_profile_write_access_step2`` aws_appsync_function resource.
-
-These tests parse the OpenTofu configuration into a semantic model (via
-python-hcl2, the pattern established by test_edge_security.py and
-test_monolithic_role_retirement.py) and assert the meaning of the contract:
-every PIPELINE resolver's functions list references each
-aws_appsync_function at most once.
-"""
-
 from __future__ import annotations
 
-from tests.unit.test_edge_security import TF_APP, load_hcl
+from tests.unit.test_edge_security import TF_APP, block, load_hcl
+from tests.unit.test_order_origin_wiring import _function_attrs
 
 APPSYNC_DIR = TF_APP / "modules" / "appsync"
 
@@ -81,9 +65,6 @@ def test_two_phase_write_check_uses_distinct_functions() -> None:
                     functions.update(instances)
     assert "verify_profile_write_access" in functions
     assert "verify_profile_write_access_step2" in functions
-    # #547: the pre-#438 single-step owner verifier is retired; the two
-    # profile-share/invite queries now run the shared two-phase pair like the
-    # write mutations do.
     assert "verify_profile_write_or_owner" not in functions
     step1 = "${aws_appsync_function.verify_profile_write_access.function_id}"
     step2 = "${aws_appsync_function.verify_profile_write_access_step2.function_id}"
@@ -101,9 +82,6 @@ def test_two_phase_write_check_uses_distinct_functions() -> None:
         assert pipeline.index(step1) < pipeline.index(step2), (
             f"{mutation} must run the ownership read before the share-path lookup"
         )
-    # #547: the profile-scoped read queries must decide ownership the same way -
-    # the strongly consistent base-table GetItem (step 1) before the GSI locator
-    # (step 2). Never the retired single-step GSI verifier.
     query_resolvers = _resolver_pipelines("resolvers_queries.tf")
     for query in ("list_shares_by_profile", "list_invites_by_profile"):
         pipeline = query_resolvers[query]
@@ -115,12 +93,6 @@ def test_two_phase_write_check_uses_distinct_functions() -> None:
 
 
 def test_two_phase_read_owner_check_uses_distinct_functions() -> None:
-    # #508: the profile-scoped READ pipelines decided ownership off the
-    # eventually-consistent profileId-index GSI alone, so after an ownership
-    # transfer the former owner kept passing the gate (reading the new owner's
-    # campaigns/orders) and the new owner was refused with profileNotFound until
-    # the index caught up. They now mirror the write path: the strongly
-    # consistent base-table GetItem (step 1) before the GSI locator (step 2).
     functions: set[str] = set()
     for path in sorted(APPSYNC_DIR.glob("functions_*.tf")):
         doc = load_hcl(path)
@@ -132,7 +104,6 @@ def test_two_phase_read_owner_check_uses_distinct_functions() -> None:
     assert "verify_profile_read_access_step2" in functions
     step1 = "${aws_appsync_function.verify_profile_read_access.function_id}"
     step2 = "${aws_appsync_function.verify_profile_read_access_step2.function_id}"
-    # Every pipeline that used to authorize ownership from the GSI read.
     read_queries = (
         "get_campaign",
         "list_campaigns_by_profile",
@@ -148,8 +119,6 @@ def test_two_phase_read_owner_check_uses_distinct_functions() -> None:
             "decision comes from the strongly consistent base-table GetItem"
         )
         assert pipeline.index(step1) < pipeline.index(step2), f"{query} must decide ownership before the GSI locator"
-        # The share check reads the profile the locator produced, so it must run
-        # after both phases.
         share_check = "${aws_appsync_function.check_share_read_permissions.function_id}"
         assert pipeline.index(step2) < pipeline.index(share_check), (
             f"{query} must run the share check after the GSI locator"
@@ -157,20 +126,6 @@ def test_two_phase_read_owner_check_uses_distinct_functions() -> None:
 
 
 def test_order_write_pipelines_sync_campaign_totals() -> None:
-    """#746: every order-write path keeps the denormalized
-    Campaign.totalOrders / Campaign.totalRevenue counters in sync.
-
-    The authenticated pipelines (createOrder, updateOrder, deleteOrder) run
-    the sync_campaign_totals step AFTER the write step, which stashes the
-    delta on ctx.stash.totalsDelta. publicCreateOrder cannot use that step:
-    its resolver already carries 10 functions, AppSync's hard cap (the
-    ephemeral apply fails with "A resolver can only be composed of 10
-    functions"), so its totals update rides INSIDE create_public_order's
-    TransactWriteItems instead - pinned by
-    create_public_order_fn.test.js. If a pipeline loses its sync step, list
-    views fall back to per-campaign COUNT/SUM queries - the 2*N pattern #746
-    removed.
-    """
     sync = "${aws_appsync_function.sync_campaign_totals.function_id}"
     write_step_by_pipeline = {
         "create_order": "${aws_appsync_function.create_order.function_id}",
@@ -185,36 +140,81 @@ def test_order_write_pipelines_sync_campaign_totals() -> None:
             f"{pipeline_name} must run sync_campaign_totals AFTER the order write "
             "(the delta is stashed by the write step)"
         )
-    # publicCreateOrder is at AppSync's 10-function resolver cap; its totals
-    # update must stay inside the write transaction, not a pipeline step.
+    # publicCreateOrder is at AppSync's 10-function cap; totals stay inside its transaction (ADR-0008).
     public_pipeline = resolvers["public_create_order"]
     assert sync not in public_pipeline, (
         "public_create_order is at AppSync's 10-function cap; the totals update must "
         "ride create_public_order's TransactWriteItems (see create_public_order_fn.js)"
     )
-    # The delete pipeline verifies propagation after the delete; the counter
-    # sync sits between the write and the verification, which reads the stash.
     delete_pipeline = resolvers["delete_order"]
     verify = "${aws_appsync_function.verify_order_delete_propagation.function_id}"
     assert delete_pipeline.index(sync) < delete_pipeline.index(verify)
 
 
-def test_custody_sale_authorization_precedes_payment_validation() -> None:
-    """SEC-1: a custody sale's authorization is settled before any payment-method verdict.
+def test_update_campaign_guards_joined_catalog_change() -> None:
+    resolvers = _resolver_pipelines("resolvers_mutations.tf")
+    pipeline = resolvers["update_campaign"]
+    catalog_access = "${aws_appsync_function.verify_update_catalog_access.function_id}"
+    joined_guard = "${aws_appsync_function.check_joined_campaign_catalog.function_id}"
+    write = "${aws_appsync_function.update_campaign.function_id}"
 
-    `check_share_permissions` defers its FORBIDDEN for
-    `createOrder(fulfillmentMode = CONSUME_SCOUT_CUSTODY)` so a Unit Admin with no share
-    on the Profile can still be authorized (§2.4.2). That deferral is only safe while the
-    composite answer arrives before any step that can report a fact about someone else's
-    account: `validate_payment_method` reads the Profile owner's stored methods and answers
-    "Payment method 'X' does not exist for this account", so running it first turns the
-    refusal into a yes/no oracle over another account's payment methods. The membership
-    guard step is where the composite is answered (it holds the share verdict and the
-    Unit grant row), so payment validation must sit behind it.
+    assert pipeline.count(joined_guard) == 1
+    assert pipeline.index(catalog_access) < pipeline.index(joined_guard) < pipeline.index(write)
+    assert len(pipeline) <= 10, f"updateCampaign carries {len(pipeline)} functions"
 
-    This is a pipeline-order property, which no resolver unit test can see: the JS tests
-    prove the denial exists, only this test proves it arrives early enough.
+    doc = load_hcl(APPSYNC_DIR / "functions_campaigns.tf")
+    guard_attrs = next(
+        attrs
+        for resource in doc.get("resource", [])
+        for res_type, instances in resource.items()
+        if res_type == "aws_appsync_function"
+        for name, attrs in instances.items()
+        if name == "check_joined_campaign_catalog"
+    )
+    assert guard_attrs.get("data_source") == "${aws_appsync_datasource.unit_campaigns.name}"
+    assert "check_joined_campaign_catalog_fn.js" in guard_attrs.get("code", "")
+
+    write_attrs = next(
+        attrs
+        for resource in doc.get("resource", [])
+        for res_type, instances in resource.items()
+        if res_type == "aws_appsync_function"
+        for name, attrs in instances.items()
+        if name == "update_campaign"
+    )
+    write_code = write_attrs.get("code", "")
+    assert "templatefile(" in write_code and "update_campaign_fn.js" in write_code
+    assert "campaigns_table_name = var.dynamodb_table_names.campaigns" in write_code
+    assert "unit_campaigns_table_name = var.dynamodb_table_names.unit_campaigns" in write_code
+
+
+def test_update_order_resolves_joined_catalog_from_originating_unit_campaign() -> None:
+    """FUNC-6: editing a joined Order's line items prices against the Order's
+    immutable originating Unit Campaign catalog, not the Scout Campaign's current one.
+
+    The Scout Campaign catalog lookup runs first (independent Orders keep its
+    catalogId); the originating Unit Campaign step must sit between it and the
+    catalog fetch on the UnitCampaignsDS datasource, without pushing the
+    pipeline past AppSync's 10-function cap.
     """
+    resolvers = _resolver_pipelines("resolvers_mutations.tf")
+    pipeline = resolvers["update_order"]
+    scout_catalog = "${aws_appsync_function.get_catalog_for_update_order.function_id}"
+    originating = "${aws_appsync_function.get_unit_campaign_catalog_for_update_order.function_id}"
+    fetch_catalog = "${aws_appsync_function.fetch_catalog_for_update.function_id}"
+    write = "${aws_appsync_function.update_order.function_id}"
+
+    assert pipeline.count(originating) == 1
+    assert pipeline.index(scout_catalog) < pipeline.index(originating) < pipeline.index(fetch_catalog) < pipeline.index(write)
+    assert len(pipeline) <= 10, f"updateOrder carries {len(pipeline)} functions"
+
+    functions = _function_attrs("functions_orders.tf")
+    attrs = functions["get_unit_campaign_catalog_for_update_order"]
+    assert "aws_appsync_datasource.unit_campaigns" in str(attrs["data_source"])
+    assert "get_unit_campaign_catalog_for_update_order_fn.js" in attrs["code"]
+
+
+def test_custody_sale_authorization_precedes_payment_validation() -> None:
     resolvers = _resolver_pipelines("resolvers_mutations.tf")
     pipeline = resolvers["create_order"]
     share = "${aws_appsync_function.check_share_permissions.function_id}"
@@ -231,19 +231,10 @@ def test_custody_sale_authorization_precedes_payment_validation() -> None:
         "profile owner's payment methods (SEC-1 payment-method enumeration oracle)"
     )
     assert pipeline.index(guard) < pipeline.index(write)
-    # AppSync's hard cap on a pipeline resolver: 10 functions. The reordering is not
-    # allowed to answer SEC-1 by adding an eleventh step.
     assert len(pipeline) <= 10, f"createOrder carries {len(pipeline)} functions"
 
 
 def test_delete_order_pipeline_sweeps_fulfillment_children_first() -> None:
-    """ARCH-1: `deleteOrder` reads the Order's fulfillment children before it writes.
-
-    The children-first rule of SHOW_AND_SELL_EXISTING_APPLICATION_IMPACT.md §7.1 is a
-    pipeline property: `delete_order` can only take the children it was given, so the read
-    step has to run first, and the totals sync and the propagation check have to run after
-    the write (both read what the write stashed).
-    """
     resolvers = _resolver_pipelines("resolvers_mutations.tf")
     pipeline = resolvers["delete_order"]
     lookup = "${aws_appsync_function.lookup_order_for_delete.function_id}"
@@ -260,6 +251,41 @@ def test_delete_order_pipeline_sweeps_fulfillment_children_first() -> None:
     )
     assert pipeline.index(write) < pipeline.index(verify)
     assert len(pipeline) <= 10, f"deleteOrder carries {len(pipeline)} functions"
+
+
+def test_delete_catalog_checks_unit_campaign_usage_before_soft_delete() -> None:
+    resolvers = _resolver_pipelines("resolvers_mutations.tf")
+    pipeline = resolvers["delete_catalog"]
+    unit_check = "${aws_appsync_function.check_unit_campaign_usage.function_id}"
+    write = "${aws_appsync_function.delete_catalog_fn.function_id}"
+
+    assert pipeline.count(unit_check) == 1
+    assert pipeline.index(unit_check) < pipeline.index(write), (
+        "deleteCatalog must check Unit Campaign usage before soft-deleting the catalog"
+    )
+    assert len(pipeline) <= 10, f"deleteCatalog carries {len(pipeline)} functions"
+
+    functions = {
+        name: block(attrs)
+        for path in APPSYNC_DIR.glob("functions_*.tf")
+        for resource in load_hcl(path).get("resource", [])
+        for rtype, instances in resource.items()
+        if rtype == "aws_appsync_function"
+        for name, attrs in instances.items()
+    }
+    check_fn = functions["check_unit_campaign_usage"]
+    assert check_fn["data_source"] == "${aws_appsync_datasource.unit_campaigns.name}"
+    assert "check_unit_campaign_usage_fn.js" in check_fn["code"]
+
+    tables = {
+        name: block(attrs)
+        for resource in load_hcl(APPSYNC_DIR.parent / "dynamodb" / "main.tf").get("resource", [])
+        for rtype, instances in resource.items()
+        if rtype == "aws_dynamodb_table"
+        for name, attrs in instances.items()
+    }
+    indexes = {block(gsi)["name"] for gsi in tables["unit_campaigns"].get("global_secondary_index", [])}
+    assert "catalogId-index" in indexes
 
 
 def test_two_phase_fetch_profile_check_uses_distinct_functions() -> None:

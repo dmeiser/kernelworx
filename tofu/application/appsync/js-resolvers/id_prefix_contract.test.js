@@ -1,17 +1,3 @@
-/**
- * Behavior-preservation contract for the #534 tree-wide ID-prefix sweep.
- *
- * Every resolver here used to hand-roll its `value.startsWith('PREFIX#') ?
- * value : 'PREFIX#' + value` ternary (or its template-literal twin). Each now
- * routes through lib/ids.js. These tests re-run the same resolvers with
- * already-prefixed, unprefixed, and foreign-prefixed ids and pin the emitted
- * DynamoDB request (or response), proving the conversion did not change what
- * a previously-working caller observes.
- *
- * The one intentional behavior change in the whole sweep - the
- * verify_profile_owner_for_share path no longer double-prefixes an
- * already-prefixed sub - is pinned in lib/verify_profile_owner_cases.js.
- */
 import { describe, it } from 'node:test';
 import assert from 'node:assert';
 
@@ -35,8 +21,6 @@ describe('guarded-normalization resolvers behave identically for every id shape'
 
         assert.strictEqual(keyOf('CATALOG#cat-1'), 'CATALOG#cat-1');
         assert.strictEqual(keyOf('cat-1'), 'CATALOG#cat-1');
-        // A foreign prefix is treated as part of the id, not stripped -
-        // identical to the old hand-rolled ternary.
         assert.strictEqual(keyOf('PROFILE#cat-1'), 'CATALOG#PROFILE#cat-1');
     });
 
@@ -101,12 +85,6 @@ describe('unconditional-normalization resolvers behave identically', () => {
     });
 
     it('verify_profile_read_access_fn keys its step 1 GetItem byte-identically for a bare sub', () => {
-        // #508 rewrote this resolver to decide ownership from a strongly
-        // consistent base-table GetItem, and #534 routed its two prefix
-        // constructions through lib/ids.js. The GetItem key is the whole
-        // authorization signal, so the composite key must stay byte-for-byte
-        // what the pre-#534 hand-rolled ternaries emitted - a bare Cognito
-        // `sub` must still yield exactly 'ACCOUNT#<sub>'.
         const keyOf = (sub, profileId) =>
             verifyProfileReadAccessRequest({
                 identity: { sub },
@@ -122,7 +100,6 @@ describe('unconditional-normalization resolvers behave identically', () => {
             ownerAccountId: 'ACCOUNT#user-123',
             profileId: 'PROFILE#prof-1',
         });
-        // A foreign prefix is part of the id, exactly as the old ternary treated it.
         assert.strictEqual(keyOf('PROFILE#user-123', 'prof-1').ownerAccountId, 'ACCOUNT#PROFILE#user-123');
     });
 
@@ -143,9 +120,8 @@ describe('unconditional-normalization resolvers behave identically', () => {
                     campaign: { profileId: 'PROFILE#prof-1' },
                     catalog: { products: [{ productId: 'PROD#1', productName: 'Popcorn', price: 1.99 }] },
                 },
-            }).attributeValues.orderId;
+            }).transactItems[0].attributeValues.orderId;
 
-        // util.autoId() is mocked to a constant; only the prefix handling differs.
         const prefixed = orderIdOf('CAMPAIGN#camp-1');
         const unprefixed = orderIdOf('camp-1');
         assert.strictEqual(prefixed, unprefixed);
@@ -155,9 +131,6 @@ describe('unconditional-normalization resolvers behave identically', () => {
 
 describe('update_campaign_fn catalogId null handling', () => {
     it('rejects an explicit null catalogId instead of persisting NULL (#659)', () => {
-        // #659 (the base this sweep rebases onto) made Campaign.catalogId
-        // ID! non-nullable: an explicit null must surface as INVALID_INPUT,
-        // never as a NULL attribute, which would break every subsequent read.
         assert.throws(
             () => updateCampaignRequest({
                 args: { input: { catalogId: null } },
@@ -173,7 +146,8 @@ describe('update_campaign_fn catalogId null handling', () => {
             stash: { campaign: { profileId: 'PROFILE#prof-1', campaignId: 'CAMPAIGN#camp-1' } },
         });
 
-        assert.strictEqual(request.update.expressionValues[':catalogId'], 'CATALOG#cat-1');
+        assert.strictEqual(request.operation, 'TransactWriteItems');
+        assert.strictEqual(request.transactItems[0].update.expressionValues[':catalogId'], 'CATALOG#cat-1');
     });
 });
 

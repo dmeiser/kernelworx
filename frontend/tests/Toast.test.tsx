@@ -1,8 +1,3 @@
-/**
- * Tests for Toast component
- *
- * Tests toast notifications from GraphQL error events
- */
 
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { render, screen, waitFor } from '@testing-library/react';
@@ -17,14 +12,12 @@ describe('Toast', () => {
 
   it('renders without errors', () => {
     render(<Toast />);
-    // Toast starts hidden
     expect(screen.queryByRole('alert')).not.toBeInTheDocument();
   });
 
   it('displays error message when graphql-error event is dispatched', async () => {
     render(<Toast />);
 
-    // Dispatch a graphql-error event
     const errorEvent = new CustomEvent('graphql-error', {
       detail: {
         errorCode: 'UNAUTHORIZED',
@@ -36,7 +29,6 @@ describe('Toast', () => {
       window.dispatchEvent(errorEvent);
     });
 
-    // Wait for toast to appear
     await waitFor(() => {
       expect(screen.getByRole('alert')).toBeInTheDocument();
     });
@@ -47,7 +39,6 @@ describe('Toast', () => {
   it('displays default error message when no message provided', async () => {
     render(<Toast />);
 
-    // Dispatch event with no message
     const errorEvent = new CustomEvent('graphql-error', {
       detail: {
         errorCode: 'UNKNOWN',
@@ -81,7 +72,6 @@ describe('Toast', () => {
     await waitFor(() => {
       const alert = screen.getByRole('alert');
       expect(alert).toBeInTheDocument();
-      // MUI Alert with severity="error" has class MuiAlert-standardError
       expect(alert.className).toContain('MuiAlert-standardError');
     });
   });
@@ -104,14 +94,12 @@ describe('Toast', () => {
       expect(screen.getByRole('alert')).toBeInTheDocument();
     });
 
-    // Find and click the close button on the Alert
     const closeButtons = screen.getAllByRole('button');
     const alertCloseButton = closeButtons.find((btn) => btn.className && btn.className.includes('MuiAlert-action'));
 
     if (alertCloseButton) {
       await userEvent.click(alertCloseButton);
 
-      // Toast should be closed after clicking
       await waitFor(() => {
         expect(screen.queryByText('Test error message')).not.toBeInTheDocument();
       });

@@ -2,28 +2,31 @@ import { describe, it, expect } from 'vitest';
 import { readFileSync, readdirSync, statSync } from 'node:fs';
 import { join, dirname, resolve, relative } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import * as esbuild from 'esbuild';
+import { renderArtifact } from '../../scripts/build-resolvers.mjs';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const ROOT_DIR = join(__dirname, '..', '..');
 const APPSYNC_MODULE_DIR = join(ROOT_DIR, 'tofu', 'application', 'modules', 'appsync');
 
-/**
- * Constructs the APPSYNC_JS 1.0.0 runtime refuses to load. A resolver or pipeline
- * function that uses one is rejected at `CreateFunction`/`UpdateFunction` with
- * `BadRequestException: The code contains one or more errors.` — the deploy fails,
- * Node unit tests pass, and nothing else in the toolchain notices.
- *
- * Every entry is either named by the supported-features reference
- * (https://docs.aws.amazon.com/appsync/latest/devguide/supported-features.html)
- * or found by a deploy that failed. `String(...)` is the second kind: deploy run
- * 43759285075 rejected exactly the four bundles that called it and accepted the
- * 167 that did not.
- */
 interface Banned {
     name: string;
     pattern: RegExp;
     instead: string;
 }
+
+const NUMBER_METHODS: Banned = {
+    name: 'Number methods outside isFinite/isNaN',
+    pattern: /Number\.(?!isFinite\b|isNaN\b)[A-Za-z]/,
+    instead: 'Number.isFinite or Number.isNaN',
+};
+
+const UNSUPPORTED_METHODS: Banned = {
+    name: 'unsupported String/Number methods outside the APPSYNC_JS runtime list',
+    pattern:
+        /(^|[^A-Za-z0-9_$.])(parseInt|parseFloat)\s*\(|\.(charCodeAt|codePointAt|fromCharCode|fromCodePoint|substr|padStart|padEnd|repeat|trimLeft|trimRight|localeCompare|toLocaleLowerCase|toLocaleUpperCase|toLocaleString|normalize|toFixed|toExponential|toPrecision)\s*\(/,
+    instead: 'charAt(0) + indexOf over the digit alphabet, or substring/slice/trim',
+};
 
 const BANNED: Banned[] = [
     {
@@ -31,12 +34,9 @@ const BANNED: Banned[] = [
         pattern: /(^|[^A-Za-z0-9_$.])(String|Number|Boolean|BigInt|Symbol)\s*\(/,
         instead: 'a `value + \'\'` concatenation, or a `typeof` check plus the value itself',
     },
-    {
-        // Only Number.isFinite and Number.isNaN are in the supported set.
-        name: 'Number methods outside isFinite/isNaN',
-        pattern: /Number\.(?!isFinite\b|isNaN\b)[A-Za-z]/,
-        instead: 'Number.isFinite or Number.isNaN',
-    },
+    NUMBER_METHODS,
+    // Deploy 50662669079 failed UpdateFunction on charCodeAt in order_sort_key.js (ADR-0007).
+    UNSUPPORTED_METHODS,
     {
         name: 'Function.prototype call/apply/bind, and hasOwnProperty',
         pattern: /\.(call|apply|bind|hasOwnProperty)\s*\(|(^|[^A-Za-z0-9_$.])Function\s*\(/,
@@ -84,25 +84,12 @@ const BANNED: Banned[] = [
     },
 ];
 
-/**
- * The `in` operator is unsupported; `for (const key in obj)` is supported, so a
- * line that opens a for-in is the only place the keyword may appear.
- */
 const IN_OPERATOR = /[A-Za-z0-9_$)\]]\s+in\s+[A-Za-z0-9_$'"`[(.]/;
 
-/** A `/` can only open a regex literal after one of these. */
 const REGEX_CAN_START = /[({[,=:!&|?;]$/;
 const REGEX_KEYWORD_BEFORE =
     /(?:^|[^A-Za-z0-9_$])(?:return|typeof|instanceof|case|do|else|in|of|new|void|delete|yield|await)$/;
 
-/**
- * A regular-expression literal on one line of code (comments and strings are
- * already gone). A `/` that follows a value — `total / count` — is division, so
- * only a `/` that opens a position where an expression is expected counts, and
- * its body is scanned with `\` escapes and `[...]` classes honoured. Written as a
- * scanner rather than one pattern because division and a regex literal differ by
- * what came before, not by anything the slash itself looks like.
- */
 function regexLiteralOn(line: string): string | null {
     for (let at = 0; at < line.length; at += 1) {
         if (line[at] !== '/') {
@@ -136,7 +123,6 @@ function regexLiteralOn(line: string): string | null {
     return null;
 }
 
-/** Every .tf file in the AppSync module, including ones added later. */
 function moduleTerraformFiles(dir: string): string[] {
     return readdirSync(dir)
         .filter((f) => f.endsWith('.tf'))
@@ -145,7 +131,6 @@ function moduleTerraformFiles(dir: string): string[] {
         .sort();
 }
 
-/** Drop HCL comment lines, so comment prose about file() is not counted. */
 function stripHclComments(content: string): string {
     return content
         .split('\n')
@@ -153,12 +138,6 @@ function stripHclComments(content: string): string {
         .join('\n');
 }
 
-/**
- * Where the module reads resolver code from. `variables.tf` points at the bundled
- * directory (`appsync/dist`) that `npm run build:resolvers` produces with
- * `bundle: true`, so the guard walks the `js-resolvers` sources that get inlined
- * into each bundle — dist is generated, gitignored, and may be stale.
- */
 function resolverSourceDir(): string {
     const variables = readFileSync(join(APPSYNC_MODULE_DIR, 'variables.tf'), 'utf8');
     const match = variables.match(/^\s*js_resolvers_dir\s*=\s*"\$\{path\.module\}\/(\S*?)"\s*$/m);
@@ -174,7 +153,6 @@ const SOURCE_DIR = resolverSourceDir();
 
 const CODE_SOURCE = /(?:templatefile|file)\(\s*"\$\{local\.js_resolvers_dir\}\/([^"]+?)"/g;
 
-/** How many JS resolver code sources the module's Terraform declares. */
 function declaredCodeSourceCount(): number {
     let callSites = 0;
     let hashInputs = 0;
@@ -186,12 +164,6 @@ function declaredCodeSourceCount(): number {
     return callSites - hashInputs;
 }
 
-/**
- * Entry files the module loads as APPSYNC_JS code, derived from the Terraform so
- * a new resolver or function is covered automatically. Both `file()` and
- * `templatefile()` call sites count: what reaches AppSync is the bundle either
- * way.
- */
 function resolverEntryFiles(): string[] {
     const entries = new Set<string>();
     for (const tfFile of moduleTerraformFiles(APPSYNC_MODULE_DIR)) {
@@ -206,13 +178,11 @@ function resolverEntryFiles(): string[] {
     return [...entries].sort();
 }
 
-/** Relative `./lib/foo.js` (and `../foo.js`) imports, which esbuild inlines. */
 function localImports(file: string): string[] {
     const specifiers = [...readFileSync(file, 'utf8').matchAll(/(?:from|import)\s+['"](\.[^'"]+)['"]/g)].map((m) => m[1]);
     return specifiers.map((spec) => resolve(dirname(file), spec));
 }
 
-/** The entry file plus every local module inlined into its bundle. */
 function bundledFiles(entry: string): string[] {
     const seen = new Set<string>();
     const queue = [entry];
@@ -227,13 +197,6 @@ function bundledFiles(entry: string): string[] {
     return [...seen];
 }
 
-/**
- * Comments, string bodies and template-literal bodies removed, line for line, so
- * the patterns above read the code AppSync actually parses. Comment prose is free
- * to NAME a forbidden construct — "never use String()" is how this trap gets
- * handed on — and a banned construct inside a string literal is not code.
- * Line numbers are preserved, and multi-line strings keep their newlines.
- */
 function stripNonCode(content: string): string[] {
     const lines: string[] = [];
     let current = '';
@@ -289,31 +252,46 @@ function stripNonCode(content: string): string[] {
     return lines;
 }
 
-function offenders(file: string): string[] {
+function lineExcerpt(line: string, at = 0, radius = 80): string {
+    const trimmed = line.trim();
+    if (trimmed.length <= radius * 2) {
+        return trimmed;
+    }
+    const start = Math.max(0, at - radius);
+    const end = Math.min(line.length, at + radius);
+    return `${start > 0 ? '...' : ''}${line.slice(start, end).trim()}${end < line.length ? '...' : ''}`;
+}
+
+function scanCode(label: string, content: string): string[] {
     const found: string[] = [];
-    stripNonCode(readFileSync(file, 'utf8')).forEach((line, index) => {
+    stripNonCode(content).forEach((line, index) => {
         const lineText = line.trimEnd();
         if (!lineText) {
             return;
         }
-        const where = `${relative(ROOT_DIR, file)}:${index + 1}`;
+        const where = `${label}:${index + 1}`;
         for (const banned of BANNED) {
-            if (banned.pattern.test(lineText)) {
-                found.push(`${where}: ${banned.name} — use ${banned.instead} (found: ${lineText.trim()})`);
+            const match = banned.pattern.exec(lineText);
+            if (match) {
+                found.push(`${where}: ${banned.name} — use ${banned.instead} (found: ${lineExcerpt(lineText, match.index)})`);
             }
         }
         if (IN_OPERATOR.test(lineText) && !/\bfor\s*\(/.test(lineText)) {
-            found.push(`${where}: the in operator — use Object.hasOwn(...) (found: ${lineText.trim()})`);
+            found.push(`${where}: the in operator — use Object.hasOwn(...) (found: ${lineExcerpt(lineText)})`);
         }
         const literal = regexLiteralOn(lineText);
         if (literal) {
             found.push(
                 `${where}: a regular-expression literal ${literal} — the runtime supports no regular expressions; use ` +
-                    `indexOf/substring/split/startsWith/endsWith (found: ${lineText.trim()})`,
+                    `indexOf/substring/split/startsWith/endsWith (found: ${lineExcerpt(lineText)})`,
             );
         }
     });
     return found;
+}
+
+function offenders(file: string): string[] {
+    return scanCode(relative(ROOT_DIR, file), readFileSync(file, 'utf8'));
 }
 
 describe('the guard itself (#570-class miss)', () => {
@@ -340,7 +318,6 @@ describe('the guard itself (#570-class miss)', () => {
     });
 
     it('reports the constructs that took down deploy run 43759285075', () => {
-        // The guard is only a fix for the class if it fails on the code that shipped.
         const lines = [
             'return String(guard.activeUnitCampaignId);',
             'const match = String((error && error.message) || "").match(/\\[([^\\]]*)\\]/);',
@@ -359,14 +336,47 @@ describe('the guard itself (#570-class miss)', () => {
         }
         expect(regexLiteralOn(lines[1])).not.toBeNull();
     });
+
+    it('flags the charCodeAt twoDigits shape from deploy run 50662669079', () => {
+        const flagged = [
+            'const high = value.charCodeAt(0) - 48;',
+            'const low = value.charCodeAt(1) - 48;',
+            'const code = value.codePointAt(0);',
+            'const stamp = value.substr(0, 10);',
+            'const padded = value.padStart(2, "0");',
+            'const mask = "0".repeat(6);',
+            'const whole = value.toFixed(2);',
+            'const n = parseInt(value, 10);',
+        ];
+        for (const line of flagged) {
+            const found = BANNED.filter((banned) => banned.pattern.test(line)).map((banned) => banned.name);
+            expect(found, line).toContain('unsupported String/Number methods outside the APPSYNC_JS runtime list');
+        }
+        const accepted = [
+            'return value.substring(0, 3);',
+            'if (parsedMs === null || isNaN(parsedMs)) {',
+            'const high = "0123456789".indexOf(value.charAt(0));',
+        ];
+        for (const line of accepted) {
+            const found = BANNED.filter((banned) => banned.pattern.test(line)).map((banned) => banned.name);
+            expect(found, line).toEqual([]);
+        }
+    });
+
+    it('scans a minified bundle line and excerpts only the offending window', () => {
+        const minified = `import{util}from"@aws-appsync/utils";${'a'.repeat(500)};const high=value.charCodeAt(0)-48;export{high};`;
+        const found = scanCode('bundle:minified.js', minified);
+        expect(found.length).toBeGreaterThan(0);
+        expect(found[0]).toContain('unsupported String/Number methods outside the APPSYNC_JS runtime list');
+        expect(found[0]).toContain('value.charCodeAt(0)-48');
+        expect(found[0].length).toBeLessThan(500);
+    });
 });
 
 describe('APPSYNC_JS resolver code avoids constructs the runtime rejects', () => {
     const entries = resolverEntryFiles();
 
     it('captures every JS resolver code source the module declares', () => {
-        // Guards against the guard going vacuous: a call site whose HCL shape this
-        // parser does not understand must fail here, not be skipped.
         const parsedCallSites = moduleTerraformFiles(APPSYNC_MODULE_DIR).reduce(
             (total, tfFile) => total + (stripHclComments(readFileSync(tfFile, 'utf8')).match(CODE_SOURCE) || []).length,
             0,
@@ -379,8 +389,6 @@ describe('APPSYNC_JS resolver code avoids constructs the runtime rejects', () =>
     });
 
     it('scans the lib/ modules esbuild inlines, not just the entry files', () => {
-        // The shape of the #570-class miss: an un-scanned lib/order_origin.js took
-        // the whole dev deploy down.
         const scanned = new Set(entries.flatMap(bundledFiles));
         const entryOnly = new Set(entries);
         let inlined = 0;
@@ -414,4 +422,40 @@ describe('APPSYNC_JS resolver code avoids constructs the runtime rejects', () =>
             ).toEqual([]);
         });
     }
+});
+
+describe('the rendered AppSync bundles avoid constructs the runtime rejects', () => {
+    it(
+        'scans every esbuild artifact the module submits, including the three order writers',
+        async () => {
+            const entries = resolverEntryFiles();
+            const names = entries.map((entry) => relative(SOURCE_DIR, entry));
+            for (const orderWriter of ['create_order_fn.js', 'update_order_fn.js', 'create_public_order_fn.js']) {
+                expect(names, `${orderWriter} must be declared in the AppSync module`).toContain(orderWriter);
+            }
+            const breaches: string[] = [];
+            for (const entry of entries) {
+                const { code } = await renderArtifact(esbuild, entry);
+                const label = `bundle:${relative(SOURCE_DIR, entry)}`;
+                stripNonCode(code).forEach((line, index) => {
+                    for (const rule of [UNSUPPORTED_METHODS, NUMBER_METHODS]) {
+                        const match = rule.pattern.exec(line);
+                        if (match) {
+                            breaches.push(
+                                `${label}:${index + 1}: ${rule.name} — use ${rule.instead} ` +
+                                    `(found: ${lineExcerpt(line, match.index)})`,
+                            );
+                        }
+                    }
+                });
+            }
+            expect(
+                breaches,
+                'APPSYNC_JS validates the rendered bundle at CreateFunction/UpdateFunction (deploy run 50662669079 ' +
+                    'failed on value.charCodeAt in the minified create_order_fn bundle). Offenders:\n' +
+                    breaches.join('\n'),
+            ).toEqual([]);
+        },
+        180000,
+    );
 });

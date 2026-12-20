@@ -1,27 +1,6 @@
-/** The figure this Unit asked to lead with; a Unit that never chose one leads with physical stock, as the server's default does. */
 function unitBasis(unit?: GqlUnit | null): 'PHYSICAL_STOCK' | 'AFTER_ASSIGNMENTS' {
   return unit?.councilNeedBasis ?? 'PHYSICAL_STOCK';
 }
-
-/**
- * The administrative inventory and Council Needs report (§7.4.1, RPT-01–RPT-08).
- *
- * One screen answers "what do we have, what do we still need, and who is holding
- * what". It is a report, not the Stock panel: five connections are walked to their
- * end and validated before a figure is drawn, and the tables the screen renders are
- * the assembler's own — the same rows the CSV, the workbook, and the print come out
- * of, so a screen total and a file total are one number by construction.
- *
- * What the screen deliberately does not do:
- *
- * - **No total computed twice.** The totals are read off the assembler's `totals`;
- *   the screen only formats them.
- * - **No report over a partial walk.** A failed page, an out-of-scope row, or a
- *   record that moved mid-walk stops the report and says so; the download controls
- *   stay shut until the walk passes (see `ReportControls`).
- * - **No re-deciding the Unit's Council Needs basis.** The Unit's preference names
- *   which figure leads; both are always printed (RPT-07).
- */
 
 import React, { useCallback, useMemo, useState } from 'react';
 import { useApolloClient, useQuery } from '@apollo/client/react';
@@ -51,7 +30,7 @@ import {
   type OrderLineDemandFact,
   type WeOweQuantityFact,
 } from '../lib/inventoryReport';
-import { reportRead, type ReportRead, type ReportWalkResult } from '../lib/reportScreen';
+import { orderLineIdentity, reportRead, type ReportRead, type ReportWalkResult } from '../lib/reportScreen';
 import { useReportScreen } from '../hooks/useReportScreen';
 import { useCompleteConnection } from '../hooks/useCompleteConnection';
 import { ReportScreenView, type ReportScreenSection } from '../components/ReportScreenView';
@@ -75,16 +54,8 @@ import type {
   GqlInventoryPosition,
 } from '../types/graphql-generated';
 
-/** Page size the roster read asks for; the server caps at 100. */
 const ROSTER_PAGE_SIZE = 100;
 
-/**
- * The five reads a Council Needs figure is made of.
- *
- * The product filter is applied to the reads that answer for it and to the order
- * lines by the server; the walk still has to reach the end of each connection, and
- * the report's filters line prints whatever was in force.
- */
 function inventoryReads(unitCampaignId: string, productId: string): ReportRead[] {
   const product = productId === '' ? undefined : productId;
   const byProduct = { unitCampaignId, productId: product };
@@ -126,28 +97,17 @@ function inventoryReads(unitCampaignId: string, productId: string): ReportRead[]
       query: LIST_UNIT_CAMPAIGN_ORDER_LINES,
       field: 'unitCampaignOrderLines',
       variables: byProduct,
-      identity: (row) => `${row.orderId}:${row.lineItemId ?? row.productId}`,
+      createIdentity: () => orderLineIdentity(''),
     }),
   ];
 }
 
-/**
- * The Unit Campaign an Order line names.
- *
- * The schema keeps the field nullable because rows written before the sale-origin
- * capture (API-FIX-05) carry no origin — but `unitCampaignOrderLines` filters the Orders
- * it flattens by that origin, so a line naming none is never in the answer. A row
- * arriving without one is a resolver or schema regression, and inventing an origin for
- * it would count a sale whose tenant cannot be named. The walk's scope guard refuses the
- * row (`unitCampaignId=missing`); this is the same refusal where the type asks for a
- * value.
- */
 function lineOrigin(row: GqlAdminOrderLineFact): string {
-  if (row.unitCampaignId == null) throw new Error(`An Order line (${row.orderId}) names no Unit Campaign, so this report cannot attribute it.`);
+  if (row.unitCampaignId == null)
+    throw new Error(`An Order line (${row.orderId}) names no Unit Campaign, so this report cannot attribute it.`);
   return row.unitCampaignId;
 }
 
-/** The five fact lists the assembler takes, in the order the reads were asked for. */
 function inventoryInput(
   walk: ReportWalkResult,
   unitCampaignId: string,
@@ -204,13 +164,6 @@ function inventoryInput(
   };
 }
 
-/**
- * The display names the report prints, read from the campaign's catalog and roster.
- *
- * `no-cache` on both: the products and the roster rows a report prints by name are part of
- * its scenario, and leaving them in the shared store after the screen closes is what the
- * cleanup gate refuses (§7.5.6).
- */
 function useCampaignNames(unitCampaignId: string, basis: 'PHYSICAL_STOCK' | 'AFTER_ASSIGNMENTS') {
   const catalogQuery = useQuery<GqlGetUnitCampaignCatalogQuery>(GET_UNIT_CAMPAIGN_CATALOG, {
     variables: { unitCampaignId },
@@ -228,12 +181,6 @@ function useCampaignNames(unitCampaignId: string, basis: 'PHYSICAL_STOCK' | 'AFT
     fetchPolicy: 'no-cache',
   });
   const products = useMemo(() => catalogQuery.data?.unitCampaignCatalog?.products ?? [], [catalogQuery.data]);
-  // The names are part of the report, not decoration beside it: the assembler puts
-  // them in the rows the CSV and the print are made of, so the walk waits for them.
-  // Waiting is not the same as giving up quietly, though. A catalog that failed, a
-  // first roster page that failed, or a roster the loader could not finish would all
-  // produce a report that prints fewer names and no filter options and reads like a
-  // smaller campaign, so the failure is reported instead of walked over.
   const blockers = [
     catalogQuery.loading,
     catalogQuery.error !== undefined,
@@ -258,9 +205,6 @@ function useCampaignNames(unitCampaignId: string, basis: 'PHYSICAL_STOCK' | 'AFT
     ready,
     namesFailure,
     retry: () => {
-      // Both halves: the first page (whose failure this reports) and the drain this hook
-      // owns. `refetch()` rejects when the retry fails again — the query's own error
-      // state already renders the failure, so the rejection has nowhere useful to go.
       void catalogQuery.refetch().catch(() => undefined);
       void rosterQuery.refetch().catch(() => undefined);
       roster.retry();
@@ -268,7 +212,6 @@ function useCampaignNames(unitCampaignId: string, basis: 'PHYSICAL_STOCK' | 'AFT
   };
 }
 
-/** Why the display names are unavailable, or nothing when they are. */
 function namesFailureOf(
   catalogError: Error | undefined,
   rosterError: Error | undefined,
@@ -283,7 +226,6 @@ function namesFailureOf(
   return null;
 }
 
-/** A Scout's name on the report, falling back to the Profile id when the roster names none. */
 function scoutLabel(row: GqlUnitCampaignMembership): string {
   const name = row.scoutName?.trim() ?? '';
   return name === '' ? row.profileId : name;
@@ -298,13 +240,6 @@ export const InventoryReportPage: React.FC = () => {
   );
 };
 
-/**
- * The Unit's Council Needs basis, settled before the report is walked.
- *
- * Which of the two needs figures leads is a fact the assembled report carries (RPT-07),
- * so it cannot be discovered after the walk: a report built on the wrong basis would
- * print the wrong lead figure in the CSV, the workbook, and the sheet alike.
- */
 const UnitBasisGate: React.FC<{
   unitId: string;
   unitCampaignId: string;
@@ -323,7 +258,6 @@ const UnitBasisGate: React.FC<{
   );
 };
 
-/** The report itself, once the campaign behind it is known to be the caller's. */
 const InventoryReportBody: React.FC<{
   unitId: string;
   unitCampaignId: string;
@@ -372,7 +306,7 @@ const InventoryReportBody: React.FC<{
     <ReportScreenView<InventoryReportResult>
       title="Inventory and Council Needs"
       subtitle={`${campaign.campaignName} — stock, allocations, custody, We Owe coverage, and what is still needed`}
-      backTo={{ to: `${SHOW_SELL_BASE}/units/${unitId}/campaigns/${unitCampaignId}`, label: 'Campaign' }}
+      backTo={{ to: `${SHOW_SELL_BASE}/units/${unitId}/campaigns/${unitCampaignId}?tab=reports`, label: 'Campaign' }}
       filters={<ProductFilter products={products} value={productId} onChange={setProductId} />}
       offered={['csv', 'xlsx', 'print']}
       note={<CouncilNeedBasisLine basis={leadingBasis(report, basis)} />}
@@ -388,7 +322,6 @@ const InventoryReportBody: React.FC<{
   );
 };
 
-/** The product filter, offered from the campaign's own catalog. */
 const ProductFilter: React.FC<{
   products: readonly { productId: string; productName: string }[];
   value: string;
@@ -410,7 +343,6 @@ const ProductFilter: React.FC<{
   </TextField>
 );
 
-/** Which figure leads: the assembled report names it, and until one exists the Unit's own preference speaks. */
 function leadingBasis(
   report: InventoryReportResult | undefined,
   unitBasis: 'PHYSICAL_STOCK' | 'AFTER_ASSIGNMENTS',
@@ -418,7 +350,6 @@ function leadingBasis(
   return report?.councilNeedBasis ?? unitBasis;
 }
 
-/** Which Council Needs figure this Unit asked to lead with; both are always in the table (RPT-07). */
 const CouncilNeedBasisLine: React.FC<{ basis: 'PHYSICAL_STOCK' | 'AFTER_ASSIGNMENTS' }> = ({ basis }) => (
   <Typography variant="body2" color="text.secondary" data-testid="report-council-need-basis">
     Leading figure: {basis === 'PHYSICAL_STOCK' ? 'physical-stock need' : 'after-assignments need'}. Both are printed in
@@ -426,7 +357,6 @@ const CouncilNeedBasisLine: React.FC<{ basis: 'PHYSICAL_STOCK' | 'AFTER_ASSIGNME
   </Typography>
 );
 
-/** The tables the report has: the product rows first, then who is holding what. */
 function screenSections(report: InventoryReportResult): readonly ReportScreenSection[] {
   return [
     { testId: 'inventory', caption: 'Inventory and Council Needs by product', table: report.table },

@@ -1,26 +1,3 @@
-"""Regression tests for #709: frontend/deploy.sh must not guess the app client
-and must not delete prior hashed assets.
-
-``frontend/deploy.sh`` resolves the Cognito App Client ID from OpenTofu outputs,
-and when those outputs are unavailable (uninitialized local ``.terraform`` state)
-falls back to an AWS CLI lookup. That fallback used to be
-``list-user-pool-clients --max-results 1 --query UserPoolClients[0].ClientId``,
-which returns the first client in pool order — a separately created,
-non-tofu-managed client that lacks the required auth flows — and bakes the wrong
-``VITE_COGNITO_USER_POOL_CLIENT_ID`` into the bundle (AGENTS.md, #336/#567). It
-must instead look the client up by name (``KernelWorx-Web``), matching
-``deploy-shared.yml``, and fail loudly when it cannot resolve it.
-
-The script also ran ``aws s3 sync dist ... --delete``, which deletes prior
-hashed JS/CSS chunks that clients holding a cached ``index.html`` may still
-request until the CloudFront invalidation completes (the same warning recorded in
-``deploy-shared.yml``).
-
-These tests run the real script against a mock ``aws`` so the assertions are
-behavioral: they observe which client-lookup query the script issues and whether
-the S3 sync carries ``--delete``.
-"""
-
 from __future__ import annotations
 
 import os
@@ -34,16 +11,11 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 DEPLOY_SCRIPT = REPO_ROOT / "frontend" / "deploy.sh"
 
 POOL_ID = "us-east-1_ExamplePool"
-# The tofu-managed KernelWorx-Web app client id (the correct answer).
 WEB_CLIENT_ID = "1a2b3c4d5e6f7a8b9c0d1e2f3a4"
-# The pool's first client in list order: separately created, not tofu-managed,
-# and the id the removed `--max-results 1` fallback would have picked.
 FIRST_CLIENT_ID = "9f8e7d6c5b4a3f2e1d0c9b8a7f6e5"
 
-# The mock records every aws invocation (null-separated args) and answers each
-# subcommand, so a test can assert which client-id resolution path the script
-# took and whether the S3 sync carried --delete.
-MOCK_AWS = """\
+MOCK_AWS = (
+    """\
 #!/bin/bash
 printf '%s\\0' "$@" >> "$MOCK_AWS_LOG"
 printf '\\0' >> "$MOCK_AWS_LOG"
@@ -80,12 +52,11 @@ case "$*" in
     echo "I0INVALIDATION0"
     ;;
 esac
-""".replace("__WEB_CLIENT_ID__", WEB_CLIENT_ID).replace(
-    "__FIRST_CLIENT_ID__", FIRST_CLIENT_ID
-).replace("__POOL_ID__", POOL_ID)
+""".replace("__WEB_CLIENT_ID__", WEB_CLIENT_ID)
+    .replace("__FIRST_CLIENT_ID__", FIRST_CLIENT_ID)
+    .replace("__POOL_ID__", POOL_ID)
+)
 
-# npm run build is invoked by the script; stub it so the test observes only the
-# configuration and upload decisions.
 MOCK_NPM = """\
 #!/bin/bash
 exit 0
@@ -94,12 +65,6 @@ exit 0
 
 @pytest.fixture
 def run_dir(tmp_path: Path) -> Path:
-    """A temp dir holding a copy of deploy.sh plus mock binaries.
-
-    The copy's parent has no ``tofu/application/environments`` tree, so every
-    ``tofu output`` lookup fails and the AWS CLI fallbacks engage — exactly the
-    uninitialized-state scenario the issue describes.
-    """
     scripts = tmp_path / "frontend"
     scripts.mkdir()
     shutil.copy2(DEPLOY_SCRIPT, scripts / "deploy.sh")
@@ -172,31 +137,17 @@ class TestAppClientResolution:
 
         for invocation in invocations(run_dir):
             joined = " ".join(invocation)
-            assert "UserPoolClients[0].ClientId" not in joined, (
-                f"the removed positional guess is back: {invocation}"
-            )
+            assert "UserPoolClients[0].ClientId" not in joined, f"the removed positional guess is back: {invocation}"
             if "list-user-pool-clients" in invocation:
-                assert "--max-results" not in invocation, (
-                    f"the removed --max-results guess is back: {invocation}"
-                )
+                assert "--max-results" not in invocation, f"the removed --max-results guess is back: {invocation}"
 
-    def test_unresolvable_web_client_fails_loudly_without_guessing(
-        self, run_dir: Path
-    ) -> None:
-        """No KernelWorx-Web client in the pool stops the deploy instead of
-        picking an arbitrary one.
-
-        The mock answers the removed ``UserPoolClients[0].ClientId`` query with a
-        usable-looking first-client id, so the script can only fail here by
-        declining to ask for it.
-        """
+    def test_unresolvable_web_client_fails_loudly_without_guessing(self, run_dir: Path) -> None:
         result = run_deploy(run_dir, WEB_CLIENT_PRESENT="0")
 
         output = result.stdout + result.stderr
         assert result.returncode != 0, output
         assert "KernelWorx-Web" in output
         assert POOL_ID in output
-        # Never reached the upload: the deploy stopped at validation.
         assert not s3_sync_calls(run_dir), "the deploy uploaded despite no client"
         for invocation in invocations(run_dir):
             assert "UserPoolClients[0].ClientId" not in " ".join(invocation)
@@ -209,6 +160,4 @@ class TestStaticAssetUpload:
         assert result.returncode == 0, result.stdout + result.stderr
         syncs = s3_sync_calls(run_dir)
         assert len(syncs) == 1, f"expected one s3 sync, got {syncs}"
-        assert "--delete" not in syncs[0], (
-            f"the destructive --delete is back: {syncs[0]}"
-        )
+        assert "--delete" not in syncs[0], f"the destructive --delete is back: {syncs[0]}"

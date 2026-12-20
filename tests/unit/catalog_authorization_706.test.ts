@@ -1,11 +1,5 @@
 import { vi, describe, test, expect, beforeEach } from 'vitest';
 
-// Regression tests for kernelworx issue #706: private catalog authorization
-// bypass (IDOR) and deletion DoS via createSharedCampaign, createCampaign,
-// and updateCampaign. The fix enforces the same visibility rule as
-// getCatalog (#509): a catalog may only be referenced when it is public,
-// ADMIN_MANAGED, or owned by the caller.
-
 const errors: Array<{ msg: string; type?: string }> = vi.hoisted(() => []);
 
 vi.mock('@aws-appsync/utils', () => {
@@ -52,8 +46,6 @@ function adminCatalog(overrides: Record<string, unknown> = {}) {
 function ownCatalog(overrides: Record<string, unknown> = {}) {
   return privateCatalog({ ownerAccountId: CALLER_ACCOUNT, ...overrides });
 }
-
-// ─── get_catalog_for_shared_campaign_fn (createSharedCampaign) ───────────────
 
 describe('get_catalog_for_shared_campaign_fn: #706 catalog visibility', () => {
   test('rejects a private catalog owned by another user (IDOR)', () => {
@@ -109,8 +101,6 @@ describe('get_catalog_for_shared_campaign_fn: #706 catalog visibility', () => {
     expect(() => getCatalogForSharedCampaign.response(ctx)).toThrow('NOT_FOUND');
   });
 });
-
-// ─── verify_shared_campaign_catalog_fn (createCampaign) ──────────────────────
 
 describe('verify_shared_campaign_catalog_fn: #706 shared campaign path', () => {
   test('rejects when the catalog is no longer accessible to the shared campaign creator', () => {
@@ -238,8 +228,6 @@ describe('verify_shared_campaign_catalog_fn: #706 direct path (no shared campaig
     expect(verifySharedCampaignCatalog.response(ctx)).toBeNull();
   });
 });
-
-// ─── verify_update_catalog_access_fn (updateCampaign) ────────────────────────
 
 describe('verify_update_catalog_access_fn: #706 updateCampaign catalog validation', () => {
   test('request fetches the catalog when input.catalogId is present', () => {

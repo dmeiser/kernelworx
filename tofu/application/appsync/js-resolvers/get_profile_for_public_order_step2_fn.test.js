@@ -24,8 +24,6 @@ describe('get_profile_for_public_order_step2 response', () => {
     });
 
     it('fails closed when the base row is gone (stale transfer-lag projection)', () => {
-        // The GSI still projected the old-owner row but the base table no
-        // longer holds it: ownership moved. No payment read, no email (SEC-4).
         assert.throws(
             () => response({ result: null, stash: { profileId: 'PROFILE#p1', ownerAccountId: 'ACCOUNT#old' } }),
             /NOT_FOUND: Order could not be placed/

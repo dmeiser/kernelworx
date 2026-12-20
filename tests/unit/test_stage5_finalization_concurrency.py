@@ -1,43 +1,9 @@
-"""Wave 6.5 (§5.5.5) — the races finalization has to lose whole.
-
-Stage 4 proved the shape of a lost race for sales (§4.6.4): two requests read one state, the
-winner's ``TransactWriteItems`` lands, and the loser's version pins are already false, so
-DynamoDB cancels its sale row, stock, movement and idempotency marker together. This module
-runs the same measurement on the money-out transaction, which is a much larger plan — the
-pair that matters is not "did the loser fail" but "did it fail *everywhere at once*", because
-an approval writes snapshots, credits, totals, return lines, stock movements and a later
-event's row in one commit.
-
-The pairs §5.5.5 names, each with the pin that actually catches it:
-
-- **an approval against a concurrent sale** — the sale bumps the event row, so three pins fail
-  at once (allocation, balance, event) and the frozen version never publishes;
-- **an approval against a confirmed minute** — the new work row is a row the approval never
-  read, so the event row is the only guard, and it is enough (§8.7: every source mutation
-  increments the event version). Convergence is measured in money: the re-read approval splits
-  three ways, not two;
-- **an approval against a stock receipt** — a receipt does NOT touch the event row, so this is
-  the pair the event pin cannot catch; the balance version is what cancels it;
-- **an approval against a later event's allocation** — the automatic reduction is computed
-  against the allocation the approval read; a change there cancels the reduction with it, and
-  the re-read reduces the allocation that actually exists;
-- **two reopens staged from one read** — the credit suspends and the campaign total advances
-  exactly once, and the event keeps one finalization row with its approved pointer cleared;
-- **identical and changed retries after a race** — the winner replays from its marker, a changed
-  body is refused by fingerprint, and the loser's key re-runs instead of replaying nothing.
-
-After every race the same four counts are taken: one approved version, no orphan
-snapshot/credit/total rows, the ledger holding exactly the winner's movements, and no marker for
-the cancelled attempt.
-"""
-
 from __future__ import annotations
 
 from typing import Any, Dict, List, Optional, Tuple
 
 import pytest
 
-from src.handlers.unit_operations import handle_unit_operation
 from src.utils import inventory_models as inv
 from src.utils import show_and_sell_finalization_models as fm
 from src.utils import show_and_sell_models as ssm
@@ -46,6 +12,7 @@ from src.utils.dynamodb import tables
 from tests.unit.show_sell_fixtures import (
     PROFILES,
     account_id,
+    dispatch_unit_event,
     seed_show_sell_fixtures,
     unit_operation_event,
 )
@@ -79,7 +46,6 @@ from tests.unit.test_stage4_race_matrix import (
     _one_lost_race,
 )
 
-#: The scout whose campaign the lane's credit total is written under.
 SCOUT_CAMPAIGN = str(PROFILES[SCOUT_A]["campaignId"])
 
 
@@ -111,12 +77,8 @@ def race_world(
     }
 
 
-# --- Turns and readers -------------------------------------------------------------
-
-
 def _turn(field: str, mutation: Dict[str, Any], caller: str = "Avery") -> Any:
-    """One raw resolver turn: no assertions, because a refused turn is the result here."""
-    return handle_unit_operation(unit_operation_event(field, caller, input=mutation), None)
+    return dispatch_unit_event(unit_operation_event(field, caller, input=mutation), None)
 
 
 def _lane(race_world: Dict[str, Any], label: str) -> FinalizationLane:
@@ -135,12 +97,6 @@ def _finalize_turn(
     expected_version: int,
     rounding: Optional[Dict[str, int]] = None,
 ) -> Dict[str, Any]:
-    """The ``finalizeShowAndSell`` mutation, built to a pinned version.
-
-    The pinned version is the point: a race is two turns built from one read, and re-sending a
-    loser verbatim — same key, same pinned version — is what distinguishes a re-run from a
-    replay.
-    """
     return {
         "showAndSellId": event_id,
         "returns": [{"productId": lane.product_a, "actualQty": actual_qty}],
@@ -168,22 +124,12 @@ def _sale_turn(
 
 
 def _preview(event_id: str, caller: str = "Avery") -> Any:
-    """The read side of finalization, answered as it came back.
-
-    A preview is what a browser builds an approval screen from, so "what may a reader see while
-    a version is approved, and what may it see once the reopen lands" is a race-visible fact.
-    """
-    return handle_unit_operation(
+    return dispatch_unit_event(
         unit_operation_event("showAndSellFinalizationPreview", caller, arguments={"showAndSellId": event_id}), None
     )
 
 
 def _markers(race_world: Dict[str, Any], operation: str) -> List[Dict[str, Any]]:
-    """This operation's idempotency markers in the lane's event table.
-
-    Filtered by operation because the winner and the seeding turns leave their own markers
-    behind; counting all of them would charge a race for rows it did not stage.
-    """
     rows = race_world["show_and_sells"].scan()["Items"]
     return sorted(
         (row for row in rows if str(row.get("pk", "")).startswith("IDEM#") and f"#{operation}#" in str(row["pk"])),
@@ -210,7 +156,6 @@ def _credit_rows(event_id: str) -> List[Dict[str, Any]]:
 def _sold_lane(
     race_world: Dict[str, Any], label: str, *, boxes: int, scouts: Dict[str, int], assigned: int = 4
 ) -> tuple[str, FinalizationLane]:
-    """One ended event with stock assigned, ``boxes`` sold for cash, and work confirmed."""
     lane = _lane(race_world, label)
     event_id = create_past_event(lane, label=label)
     arrange_confirmed_work(event_id, scouts, lane=lane, label=label)
@@ -220,20 +165,9 @@ def _sold_lane(
     return event_id, lane
 
 
-# --- An approval against a concurrent sale -----------------------------------------
-
-
 def test_a_sale_between_the_read_and_the_commit_cancels_the_approval_everywhere_at_once(
     race_world: Dict[str, Any], monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """The desk sells while the Kernel approves: no snapshot, credit, total or stock row lands.
-
-    The approval's plan froze a two-box pool, and the sale that won makes that picture wrong.
-    Three pins fail together — the allocation it was releasing, the balance it was moving, and
-    the event row it was publishing — which is what "no partial state" means at the wire: the
-    loser left no marker either, so re-sending its own request verbatim re-runs into the same
-    stale-version refusal instead of replaying an approval that never happened.
-    """
     event_id, lane = _sold_lane(race_world, "race-sale", boxes=1, scouts={SCOUT_A: 60, SCOUT_B: 60})
     read_version = event_version(event_id)
     cash = expected_cash(event_id)
@@ -312,13 +246,6 @@ def test_a_sale_between_the_read_and_the_commit_cancels_the_approval_everywhere_
 def test_an_approval_that_committed_first_refuses_the_sale_staged_before_it(
     race_world: Dict[str, Any], monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """The other order of the same pair: the frozen version stands and the late sale is refused.
-
-    The sale's own pins are what stop it — the allocation it meant to charge is no longer
-    ``OPEN``, the balance moved, and the event row published a version it never read — so the
-    version the Kernel approved keeps exactly the sales it froze, and the money-out books never
-    disagree with the browser's report.
-    """
     event_id, lane = _sold_lane(race_world, "race-sale2", boxes=1, scouts={SCOUT_A: 60, SCOUT_B: 60})
     read_version = event_version(event_id)
     cash = expected_cash(event_id)
@@ -359,19 +286,9 @@ def test_an_approval_that_committed_first_refuses_the_sale_staged_before_it(
     reconcile_ledger(race_world["inventory"], lane.lane_campaign)
 
 
-# --- An approval against a confirmed minute ---------------------------------------
-
-
 def test_a_minute_confirmed_between_the_read_and_the_commit_is_never_left_out_of_the_frozen_pool(
     race_world: Dict[str, Any], monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """A Scout's minute lands while the pool is being frozen: the event row is the guard, and the split re-converges.
-
-    The confirmation writes a work row the approval never read, so no per-row condition could
-    have caught it — the pin is on the event version, which every source mutation increments
-    (§8.7). The proof is in the money: the cancelled approval would have split ``$75.00`` two
-    ways, and the approval that re-reads splits it three ways.
-    """
     event_id, lane = _sold_lane(race_world, "race-work", boxes=3, scouts={SCOUT_A: 60, SCOUT_B: 60})
     read_version = event_version(event_id)
     cash = expected_cash(event_id)
@@ -415,7 +332,6 @@ def test_a_minute_confirmed_between_the_read_and_the_commit_is_never_left_out_of
     )
     loser = _one_lost_race(harness.race([confirmation, approval]))
 
-    # The only row the approval was refused on is the event's own metadata row.
     assert _failed_rows(approval, loser["reasons"]) == [ssm.event_metadata_key(event_id)["sk"]], _cancel_codes(
         loser["reasons"]
     )
@@ -443,18 +359,9 @@ def test_a_minute_confirmed_between_the_read_and_the_commit_is_never_left_out_of
     reconcile_ledger(race_world["inventory"], lane.lane_campaign)
 
 
-# --- An approval against a stock write -------------------------------------------
-
-
 def test_a_stock_receipt_between_the_read_and_the_commit_cancels_on_the_balance_row(
     race_world: Dict[str, Any], monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """The pair the event row cannot catch: a receipt never touches the event version.
-
-    The event is at the exact version the approval read — so the only thing that could stop the
-    approval from freezing a stock picture that had already moved is the balance row's own
-    version, and it does. The receipt lands; the approval lands nowhere.
-    """
     lane = _lane(race_world, "race-stock")
     event_id = create_past_event(lane, label="stock")
     arrange_confirmed_work(event_id, {SCOUT_A: 60}, lane=lane, label="stock")
@@ -518,20 +425,9 @@ def test_a_stock_receipt_between_the_read_and_the_commit_cancels_on_the_balance_
     assert return_line_numbers(event_id, published["finalization"]) == {"popcorn-a": (3, 2, 2, 0, -1)}
 
 
-# --- An approval against a later event's allocation ------------------------------
-
-
 def test_a_later_events_allocation_moving_mid_flight_cancels_the_reduction_with_it(
     race_world: Dict[str, Any], monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """The reduction is computed from the allocation the approval read; if that moved, it goes too.
-
-    Approving Morning reduces Afternoon's claim by earlier-event priority, which writes into
-    another event's rows. A change to that allocation between the read and the commit is the
-    one race where the approval's own event row says nothing has changed — so the later event's
-    allocation and metadata rows keep their own pins, and the re-read reduces the allocation
-    that actually exists rather than the one it remembered.
-    """
     lane = _lane(race_world, "race-later")
     morning = create_past_event(lane, label="morning", start_step=-300, end_step=-240)
     afternoon = create_past_event(lane, label="afternoon", start_step=-120, end_step=-60)
@@ -606,26 +502,9 @@ def test_a_later_events_allocation_moving_mid_flight_cancels_the_reduction_with_
     reconcile_ledger(race_world["inventory"], lane.lane_campaign)
 
 
-# --- A reopen against another reopen, and against the reads around it -----------
-
-
 def test_two_reopens_staged_from_one_read_suspend_the_credit_and_the_total_exactly_once(
     race_world: Dict[str, Any], monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Both Kernels press Reopen on the same screen: one wins, the credit suspends once.
-
-    A reopen rewrites the frozen version's status, its credit rows and the campaign total in one
-    transaction, so a second reopen built from the same read must not suspend one credit twice
-    or advance the total's version twice. It cannot: the loser is cancelled on every row it read
-    — the finalization row, the credit row, the total row and the event row — and afterwards the
-    event holds one finalization row, ``SUSPENDED``, with its approved pointer cleared and its
-    history pointer kept. There is no second approved version to find.
-
-    ``reopen versus reads`` is the same fact from the browser's side: while the version is
-    approved the preview refuses to compute a new answer ("read the finalization itself, or
-    reopen"), and once the reopen commits that same read answers with the pending picture. A
-    reader is never handed a mix of the two states.
-    """
     event_id, lane = _sold_lane(race_world, "race-reopen", boxes=2, scouts={SCOUT_A: 60})
     approved = approve(
         event_id, lane=lane, returns=[(lane.product_a, 2)], actual_cash_cents=expected_cash(event_id), label="ap"
@@ -692,20 +571,13 @@ def test_two_reopens_staged_from_one_read_suspend_the_credit_and_the_total_exact
 
 
 def _projection(lane: FinalizationLane, event_id: str, finalization_id: str) -> Dict[str, Any]:
-    """Every finalization and credit read a screen makes, taken as one snapshot.
-
-    A reopen rewrites four kinds of row in one transaction — the frozen version, the Scout credit
-    rows, the campaign total and the event — and each of these reads answers from a different one
-    of them. Read together, in one instant, they either agree on one state or they show money no
-    approval approved, which is the only thing a reader of this feature can be hurt by.
-    """
-    detail = handle_unit_operation(
+    detail = dispatch_unit_event(
         unit_operation_event(
             "showAndSellFinalization", "Avery", arguments={"showAndSellId": event_id, "finalizationId": finalization_id}
         ),
         None,
     )
-    children = handle_unit_operation(
+    children = dispatch_unit_event(
         unit_operation_event(
             "showAndSellFinalizationCredits",
             "Avery",
@@ -713,13 +585,13 @@ def _projection(lane: FinalizationLane, event_id: str, finalization_id: str) -> 
         ),
         None,
     )["items"]
-    raw = handle_unit_operation(
+    raw = dispatch_unit_event(
         unit_operation_event(
             "unitCampaignCreditAllocations", "Avery", arguments={"unitCampaignId": lane.lane_campaign}
         ),
         None,
     )["items"]
-    own = handle_unit_operation(
+    own = dispatch_unit_event(
         unit_operation_event(
             "scoutCampaignCreditAllocations",
             SCOUT_A,
@@ -727,7 +599,7 @@ def _projection(lane: FinalizationLane, event_id: str, finalization_id: str) -> 
         ),
         None,
     )["items"]
-    pending = handle_unit_operation(
+    pending = dispatch_unit_event(
         unit_operation_event(
             "scoutCampaignPendingAllocations",
             SCOUT_A,
@@ -760,12 +632,6 @@ def _projection(lane: FinalizationLane, event_id: str, finalization_id: str) -> 
 
 
 def _assert_one_whole_state(snapshot: Dict[str, Any], *, approved: bool, cents: int) -> None:
-    """Assert every read in the snapshot answers the same state, and name the mix if it does not.
-
-    ``approved`` picks which of the two whole states is legal here. The pairing is checked in both
-    directions on purpose: an event that still reads APPROVED over credit rows that already read
-    SUSPENDED is the same defect as credit rows still APPROVED under an event that reads REOPENED.
-    """
     version_state = fm.FINALIZATION_STATUS_APPROVED if approved else fm.ALLOCATION_STATUS_SUSPENDED
     row_state = fm.ALLOCATION_STATUS_APPROVED if approved else fm.ALLOCATION_STATUS_SUSPENDED
     assert snapshot["versions"] == [(version_state, 1)], snapshot["versions"]
@@ -785,17 +651,6 @@ def _assert_one_whole_state(snapshot: Dict[str, Any], *, approved: bool, cents: 
 def test_a_read_taken_between_the_reopen_commits_answers_one_whole_state(
     race_world: Dict[str, Any], monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """§5.5.5's reopen-versus-reads, taken in the one instant where a mixed answer is possible.
-
-    The pair above proves the loser cannot suspend anything twice. This one is about the reader:
-    after the winner committed and before the loser was refused, every finalization and credit
-    projection is read together — the stored versions, the version's own credit children, the raw
-    campaign rows, the Scout's own rows, its pending credit, the preview, the scoped total and the
-    event. Each of those answers comes off a different row the reopen rewrote, so a reopen that
-    committed some of its rows and not the others shows up here as a mix: an event reading REOPENED
-    over credit rows still APPROVED, or a scoped total that never subtracted a suspended credit.
-    Both reopen plans are staged from one read, and the read happens between the two commits.
-    """
     event_id, lane = _sold_lane(race_world, "race-reopen-read", boxes=2, scouts={SCOUT_A: 60, SCOUT_B: 60})
     approved = approve(
         event_id, lane=lane, returns=[(lane.product_a, 2)], actual_cash_cents=expected_cash(event_id), label="ap"
@@ -838,19 +693,7 @@ def test_a_read_taken_between_the_reopen_commits_answers_one_whole_state(
     reconcile_ledger(race_world["inventory"], lane.lane_campaign)
 
 
-# --- A write landing inside one endpoint read ------------------------------------
-
-
 class _ReadBarrier:
-    """Commit a real write between two DynamoDB reads of a single resolver call.
-
-    ``tables.show_and_sells`` is cached, so wrapping its two read verbs sees every read the
-    finalization endpoints make and nothing else. Each call is traced as ``(verb, key-marker)``; the
-    barrier stops that read after a named call index, runs the pause action against the same live
-    table, then lets the read continue. That is the only window a screen can be caught in: not
-    "before the write" and not "after the write", but half of its reads on each side of it.
-    """
-
     def __init__(self, monkeypatch: pytest.MonkeyPatch) -> None:
         self.calls: List[Tuple[str, str]] = []
         self.paused_at: Optional[int] = None
@@ -872,13 +715,11 @@ class _ReadBarrier:
         return call
 
     def read_unpaused(self, read: Any) -> Tuple[Any, List[Tuple[str, str]]]:
-        """Run one read with the barrier watching, and hand back the reads it performed."""
         del self.calls[:]
         answer = read()
         return answer, list(self.calls)
 
     def read_paused_after(self, read: Any, *, after_call: int, action: Any) -> Any:
-        """Run one read, committing ``action`` the instant its ``after_call``-th read is served."""
         del self.calls[:]
         self.paused_at, self.pause_action, self.pauses = after_call + 1, action, 0
         try:
@@ -891,7 +732,6 @@ class _ReadBarrier:
 
 
 def _read_marker(verb: str, kwargs: Dict[str, Any]) -> str:
-    """Name the row or key-prefix one wrapped read addressed, so a pause point can be pointed at."""
     if verb == "get_item":
         return str(kwargs["Key"]["sk"])
     values = kwargs.get("ExpressionAttributeValues") or {}
@@ -899,8 +739,7 @@ def _read_marker(verb: str, kwargs: Dict[str, Any]) -> str:
 
 
 def _credits_page(event_id: str, finalization_id: str) -> List[Dict[str, Any]]:
-    """``showAndSellFinalizationCredits``' items for one version."""
-    return handle_unit_operation(
+    return dispatch_unit_event(
         unit_operation_event(
             "showAndSellFinalizationCredits",
             "Avery",
@@ -911,7 +750,6 @@ def _credits_page(event_id: str, finalization_id: str) -> List[Dict[str, Any]]:
 
 
 def _reopen_body(event_id: str, lane: FinalizationLane, key: str) -> Dict[str, Any]:
-    """A reopen written from the event version that is live right now."""
     return {
         "showAndSellId": event_id,
         "reason": "the count was taken before the boxes were re-shelved",
@@ -923,22 +761,6 @@ def _reopen_body(event_id: str, lane: FinalizationLane, key: str) -> Dict[str, A
 def test_a_credit_page_read_across_a_reopen_commit_answers_one_whole_page(
     race_world: Dict[str, Any], monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """§5.5.5's reopen-versus-reads with the write inside one endpoint read, not between two.
-
-    ``showAndSellFinalizationCredits`` answers from three reads of the event table: the version row
-    as the page's gate, the version's ``CREDIT#`` children, then the version row again per row
-    because a credit row carries its ``finalizationId`` and never its version number
-    (``_credit_version_number``). A reopen rewrites all of those rows in one transaction, so it can
-    land between any two of them. The barrier pauses the page after a named read, commits a real
-    ``reopenShowAndSell`` there, and resumes.
-
-    The endpoint is allowed exactly two answers, and the pause point decides which: a page whose rows
-    were read before the commit is the whole pre-reopen page, and a page whose rows were read after
-    it is the whole suspended page. What this test exists to catch is the third answer — one Scout's
-    cents suspended and the other's not, or a row carrying the reopen's ``updatedAt`` under the
-    pre-reopen status, which is what a reopen that wrote its credit rows one at a time would hand a
-    money report.
-    """
     barrier = _ReadBarrier(monkeypatch)
 
     for pause_on, settled in (
@@ -994,20 +816,9 @@ def test_a_credit_page_read_across_a_reopen_commit_answers_one_whole_page(
         reconcile_ledger(race_world["inventory"], lane.lane_campaign)
 
 
-# --- Identical and changed retries across a race --------------------------------
-
-
 def test_after_the_race_the_winner_replays_a_changed_body_is_refused_and_the_loser_reruns(
     race_world: Dict[str, Any], monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """§5.5.5's retry pair, measured on a race rather than on a quiet lane.
-
-    The approval's marker rode inside its transaction, so an in-flight marker is proof the
-    business rows committed: an identical retry is answered from it and stages no write, and a
-    retry with a different answer is refused by fingerprint before anything is read. The
-    cancelled sale's marker was cancelled with it, so its key is not a phantom answer — it
-    re-runs, meets the version pin, and still writes nothing. One approved version throughout.
-    """
     event_id, lane = _sold_lane(race_world, "race-retry", boxes=1, scouts={SCOUT_A: 60, SCOUT_B: 60})
     read_version = event_version(event_id)
     cash = expected_cash(event_id)

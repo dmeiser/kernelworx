@@ -1,6 +1,3 @@
-/**
- * Tests for API client utilities.
- */
 import { describe, it, expect } from 'vitest';
 import type { GraphQLFormattedError } from 'graphql';
 import { CombinedGraphQLErrors } from '@apollo/client/errors';
@@ -22,13 +19,6 @@ import {
   parseInt,
 } from './api-utils';
 
-/**
- * The error Apollo Client v4 actually throws at runtime: `CombinedGraphQLErrors`
- * carries the GraphQL error list as `.errors`, not the v3 `.graphQLErrors`.
- * The code-under-test must recognize this shape or every error-code decision
- * degrades to "unknown" in the real app (the public receipt page then shows a
- * transient load failure for a dead link instead of the unavailable screen).
- */
 function createV4GraphQLError(extensions: Record<string, unknown>): CombinedGraphQLErrors {
   return new CombinedGraphQLErrors({
     data: null,
@@ -36,13 +26,6 @@ function createV4GraphQLError(extensions: Record<string, unknown>): CombinedGrap
   });
 }
 
-/**
- * The shape AppSync ACTUALLY returns for resolver-emitted errors (asserted
- * against the live stack by tests/integration/resolvers/publicOrders):
- * `util.error(message, type)` puts `errorType` on the error's top level, and
- * the Lambda passthrough/unit resolvers' 4th util.error argument comes back as
- * a top-level `errorInfo` object — neither lands in `extensions`.
- */
 function createV4AppSyncError(fields: {
   message: string;
   errorType?: string;
@@ -55,7 +38,6 @@ function createV4AppSyncError(fields: {
   });
 }
 
-// Helper to create mock Apollo errors
 function createApolloError(
   message: string,
   graphQLErrors: ReadonlyArray<GraphQLFormattedError> = [],
@@ -433,8 +415,6 @@ describe('isNotFoundError', () => {
   });
 
   it('should read the AppSync-native top-level errorType a JS resolver util.error emits', () => {
-    // Real AppSync shape: util.error(message, type) -> top-level errorType,
-    // no extensions at all. This is what a tampered public receipt token gets.
     const error = createV4AppSyncError({ message: 'Receipt not available', errorType: 'NOT_FOUND' });
     expect(getErrorCode(error)).toBe('NOT_FOUND');
     expect(isNotFoundError(error)).toBe(true);
@@ -442,7 +422,6 @@ describe('isNotFoundError', () => {
   });
 
   it('should read errorInfo.errorCode the Lambda passthrough/unit resolvers emit', () => {
-    // util.error(message, code, null, { errorCode }) -> top-level errorInfo.
     const error = createV4AppSyncError({
       message: 'Receipt not available',
       errorType: 'NOT_FOUND',
@@ -554,15 +533,12 @@ describe('isValidationError', () => {
 
 describe('formatDate', () => {
   it('should format date in short format by default', () => {
-    // Use a date with time to avoid timezone issues
     const result = formatDate('2025-01-15T12:00:00Z');
-    // Just check it contains a valid formatted date pattern
     expect(result).toMatch(/\w+ \d+, 2025/);
   });
 
   it('should format date in long format', () => {
     const result = formatDate('2025-01-15T12:00:00Z', 'long');
-    // Check for long format pattern
     expect(result).toMatch(/\w+, \w+ \d+, 2025/);
   });
 

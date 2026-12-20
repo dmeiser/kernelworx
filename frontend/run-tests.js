@@ -21,7 +21,6 @@ let exitCode = null;
 let lastOutputTime = Date.now();
 let outputEnded = false;
 
-// Track when we last received output
 child.stdout.on('data', (data) => {
   process.stdout.write(data);
   lastOutputTime = Date.now();
@@ -45,8 +44,7 @@ child.on('exit', (code, signal) => {
   process.exit(exitCode);
 });
 
-// Check every 5 seconds if output has stopped
-const OUTPUT_TIMEOUT_MS = 5 * 60 * 1000; // 5 minutes of no output
+const OUTPUT_TIMEOUT_MS = 5 * 60 * 1000;
 const checkInterval = setInterval(() => {
   const timeSinceLastOutput = Date.now() - lastOutputTime;
   
@@ -63,7 +61,6 @@ const checkInterval = setInterval(() => {
   }
 }, 5000);
 
-// Safety timeout - if tests don't complete in 10 minutes, force exit
 const TIMEOUT_MS = 10 * 60 * 1000;
 setTimeout(() => {
   if (!outputEnded) {

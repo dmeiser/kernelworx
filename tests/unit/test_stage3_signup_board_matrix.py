@@ -1,32 +1,3 @@
-"""Leaf 3.7.2 / 3.7.6 — the SS-SM-06 board walked end-to-end through the resolvers.
-
-§3.7.2 asks for arbitrary slot durations, capacity, duplicate signup, adjacent slots,
-cross-Unit-Campaign conflicts, and work unconfirmation tested together, and §3.7.6 asks for
-``SS-SM-06`` to be RUN, not re-asserted one guard at a time. The §3.3/§3.4 leaf suites proved
-each rule in isolation (SLOT-M-01/02, SIGN-M-01/02/03); this is the scenario runner: the
-smoke plan's own board — a 3.5-hour event with First Sales (90 min, capacity 1), Midday
-(120 min, adjacent), and Full Booth (180 min, overlapping both) — walked in the plan's step
-order through ``handle_unit_operation``, with the storage read back after every step.
-
-Two things the leaf tests could not see are visible here:
-
-* the cross-Unit-Campaign half of the conflict rule — the scout's other commitment lives in
-  ANOTHER Unit Campaign in another Unit, and the overlap guard must refuse on it while the
-  refusal names neither the other campaign nor the other event (the privacy rule of
-  INV-Q-06-03, asserted here at scenario scale); and
-* ``NOTIFY-01`` (SS-SM-06 step 10): a signup generates no automatic notification anywhere.
-  That is proven as a closed write-set: the signup commit adds exactly the signup row and
-  its idempotency marker to ``show_and_sells`` and the commitment projection and guard to
-  ``unit_campaigns``, moves exactly the slot counter and the event version, and leaves every
-  other table byte-identical. No notification row, mail record, or inbox entry is reachable,
-  because nothing else changed at all.
-
-The work-unconfirmation half rides a second, already-ended board, because confirmations are
-legal only on ACTIVE/ENDED/REOPENED events: 75 minutes confirmed, then 0 un-confirms the row
-and clears its audit, exactly as the plan's step 9 arithmetic (75 + 115 ≠ slot durations)
-demands.
-"""
-
 from __future__ import annotations
 
 import json
@@ -35,12 +6,11 @@ from typing import Any, Dict, Optional
 
 import pytest
 
-from src.handlers.unit_operations import (
+from src.handlers.show_and_sell_operations import (
     CANCEL_SIGNUP_FIELD,
     CONFIRM_WORK_FIELD,
     SIGNUP_SCOUT_FIELD,
     UPSERT_SLOT_FIELD,
-    handle_unit_operation,
 )
 from src.utils import show_and_sell_models as ssm
 from tests.unit.show_sell_fixtures import (
@@ -49,6 +19,7 @@ from tests.unit.show_sell_fixtures import (
     PACK_3149_FALL,
     PROFILES,
     assert_is_error,
+    dispatch_unit_event,
     seed_show_sell_fixtures,
     unit_campaign_membership_item,
     unit_operation_event,
@@ -70,15 +41,12 @@ def _at(start: str, hours: float) -> str:
     return (datetime.fromisoformat(start) + timedelta(hours=hours)).isoformat()
 
 
-#: The plan's board, seven days out.
 E_START, E_END = _shift(24 * 7), _shift(24 * 7 + 3.5)
 
-#: First Sales 90' at capacity 1; Midday 120' adjacent to it; Full Booth 180' overlapping both.
 FIRST_START, FIRST_END = E_START, _at(E_START, 1.5)
 MIDDAY_START, MIDDAY_END = FIRST_END, _at(E_START, 3.5)
 FULL_START, FULL_END = E_START, _at(E_START, 3)
 
-#: The past board ran and ended: start 24 h ago, end one hour ago. Slot "p-1" is 90' inside it.
 PAST_START, PAST_END = _shift(-24), _shift(-1)
 P_SLOT_START, P_SLOT_END = _at(PAST_START, 0.5), _at(PAST_START, 2)
 
@@ -91,9 +59,6 @@ def _scout_campaign(persona: str) -> str:
     return str(PROFILES[persona]["campaignId"])
 
 
-# --- Handler turns ---------------------------------------------------------------
-
-
 def _call(
     field: str,
     caller: Optional[str],
@@ -101,7 +66,7 @@ def _call(
     mutation: Optional[Dict[str, Any]] = None,
     arguments: Optional[Dict[str, Any]] = None,
 ) -> Any:
-    return handle_unit_operation(unit_operation_event(field, caller, input=mutation, arguments=arguments), None)
+    return dispatch_unit_event(unit_operation_event(field, caller, input=mutation, arguments=arguments), None)
 
 
 def _ok(payload: Any) -> Dict[str, Any]:
@@ -140,9 +105,6 @@ def _signup(
             **_idem(key),
         },
     )
-
-
-# --- Seeded rows -----------------------------------------------------------------
 
 
 def _seed_event(
@@ -219,7 +181,6 @@ def _event_version(world: Dict[str, Any], event_id: str = BOARD) -> int:
 
 
 def _table_map(table: Any) -> Dict[tuple, str]:
-    """Every row of a table keyed by its key attributes, serialized for comparison."""
     names = [key["AttributeName"] for key in table.key_schema]
     rows = {}
     for item in table.scan()["Items"]:
@@ -245,13 +206,6 @@ def world(
     inventory_table: Any,
     show_and_sells_table: Any,
 ) -> Dict[str, Any]:
-    """The SS-SM-06 board plus the roster facts the scenario names.
-
-    Taylor is joined to this Unit Campaign (the second Scout the capacity step needs);
-    Emery stays un-joined here (their membership fixture is REMOVED in another campaign),
-    and Taylor carries an ACTIVE commitment in ANOTHER Unit Campaign — the cross-campaign
-    conflict the step 5 walk reaches for.
-    """
     seed_show_sell_fixtures(
         units_table,
         unit_campaigns_table=unit_campaigns_table,
@@ -297,72 +251,112 @@ def world(
     return world_map
 
 
-# --- The scenario walk -----------------------------------------------------------
-
-
 def test_the_ss_sm_06_board_walks_capacity_duplicates_adjacency_and_conflicts(
     world: Dict[str, Any],
 ) -> None:
-    """SS-SM-06 steps 1-5 and 7 through the resolvers, with storage read back each step."""
-    # Steps 1/4 of §3.3's shape: the three arbitrary durations, inside the event, capacity 1.
-    first = _ok(_call(UPSERT_SLOT_FIELD, "Avery", mutation={
-        "showAndSellId": BOARD, "label": "First Sales", "startAt": FIRST_START, "endAt": FIRST_END,
-        "capacity": 1, **_version(_event_version(world)), **_idem("slot-first")}))
-    midday = _ok(_call(UPSERT_SLOT_FIELD, "Avery", mutation={
-        "showAndSellId": BOARD, "label": "Midday", "startAt": MIDDAY_START, "endAt": MIDDAY_END,
-        "capacity": 1, **_version(_event_version(world)), **_idem("slot-midday")}))
-    full = _ok(_call(UPSERT_SLOT_FIELD, "Avery", mutation={
-        "showAndSellId": BOARD, "label": "Full Booth", "startAt": FULL_START, "endAt": FULL_END,
-        "capacity": 1, **_version(_event_version(world)), **_idem("slot-full")}))
+    first = _ok(
+        _call(
+            UPSERT_SLOT_FIELD,
+            "Avery",
+            mutation={
+                "showAndSellId": BOARD,
+                "label": "First Sales",
+                "startAt": FIRST_START,
+                "endAt": FIRST_END,
+                "capacity": 1,
+                **_version(_event_version(world)),
+                **_idem("slot-first"),
+            },
+        )
+    )
+    midday = _ok(
+        _call(
+            UPSERT_SLOT_FIELD,
+            "Avery",
+            mutation={
+                "showAndSellId": BOARD,
+                "label": "Midday",
+                "startAt": MIDDAY_START,
+                "endAt": MIDDAY_END,
+                "capacity": 1,
+                **_version(_event_version(world)),
+                **_idem("slot-midday"),
+            },
+        )
+    )
+    full = _ok(
+        _call(
+            UPSERT_SLOT_FIELD,
+            "Avery",
+            mutation={
+                "showAndSellId": BOARD,
+                "label": "Full Booth",
+                "startAt": FULL_START,
+                "endAt": FULL_END,
+                "capacity": 1,
+                **_version(_event_version(world)),
+                **_idem("slot-full"),
+            },
+        )
+    )
     assert (first["slotId"], midday["slotId"], full["slotId"]) != ("", "", "")
     assert first["capacity"] == midday["capacity"] == full["capacity"] == 1
 
-    # Step 1: Avery(Devon) into First Sales.
     _ok(_signup("Avery", "Devon", first["slotId"], "sign-devon-first"))
     assert _stored_slot_count(world, first["slotId"]) == 1
 
-    # Duplicate: the same Scout, the same slot, a fresh idempotency key.
     _refusal(_signup("Avery", "Devon", first["slotId"], "sign-devon-again"), "CONFLICT")
     assert _stored_slot_count(world, first["slotId"]) == 1
 
-    # Step 3: capacity 1 is enforced against a different Scout, and nothing waits.
     _refusal(_signup("Avery", "Taylor", first["slotId"], "sign-taylor-first"), "CONFLICT")
     assert _stored_slot_count(world, first["slotId"]) == 1
     assert _stored_signup(world, "Taylor", first["slotId"]) is None
 
-    # Step 4: the adjacent Midday slot succeeds — an endpoint it only touches is not shared.
     _ok(_signup("Avery", "Devon", midday["slotId"], "sign-devon-midday"))
     assert _stored_slot_count(world, midday["slotId"]) == 1
 
-    # Step 5: Full Booth overlaps BOTH of Devon's commitments and is refused; nothing partial.
     message = _refusal(_signup("Avery", "Devon", full["slotId"], "sign-devon-full"), "CONFLICT")
     assert "another Show & Sell at these hours" in message
     assert _stored_signup(world, "Devon", full["slotId"]) is None
     assert _stored_slot_count(world, full["slotId"]) == 0
 
-    # Step 7: an un-joined Scout is absent, not forbidden.
     _refusal(_signup("Avery", "Emery", midday["slotId"], "sign-emery"), "NOT_FOUND")
     assert _stored_signup(world, "Emery", midday["slotId"]) is None
 
-    # A cancellation frees the place again (the plan's release rule), and the counter moves.
-    _ok(_call(CANCEL_SIGNUP_FIELD, "Avery", mutation={
-        "showAndSellId": BOARD, "slotId": midday["slotId"], "profileId": _profile("Devon"),
-        **_version(1), **_idem("cancel-devon-midday")}))
+    _ok(
+        _call(
+            CANCEL_SIGNUP_FIELD,
+            "Avery",
+            mutation={
+                "showAndSellId": BOARD,
+                "slotId": midday["slotId"],
+                "profileId": _profile("Devon"),
+                **_version(1),
+                **_idem("cancel-devon-midday"),
+            },
+        )
+    )
     assert _stored_slot_count(world, midday["slotId"]) == 0
 
 
 def test_a_commitment_in_another_unit_campaign_blocks_the_signup_and_stays_unnamed(
     world: Dict[str, Any],
 ) -> None:
-    """§3.7.2 cross-Unit-Campaign: the guard spans campaigns, the refusal names no tenant.
-
-    Taylor holds an ACTIVE commitment in another Unit Campaign of another Unit, overlapping
-    the Midday hours. The signup for Taylor into Midday is refused, and the sentence does not
-    disclose the other campaign or event (INV-Q-06-03).
-    """
-    midday_slot = _ok(_call(UPSERT_SLOT_FIELD, "Avery", mutation={
-        "showAndSellId": BOARD, "label": "Midday", "startAt": MIDDAY_START, "endAt": MIDDAY_END,
-        "capacity": 4, **_version(_event_version(world)), **_idem("slot-midday")}))
+    midday_slot = _ok(
+        _call(
+            UPSERT_SLOT_FIELD,
+            "Avery",
+            mutation={
+                "showAndSellId": BOARD,
+                "label": "Midday",
+                "startAt": MIDDAY_START,
+                "endAt": MIDDAY_END,
+                "capacity": 4,
+                **_version(_event_version(world)),
+                **_idem("slot-midday"),
+            },
+        )
+    )
     world["unit_campaigns"].put_item(
         Item=ssm.build_scout_commitment_item(
             profile_id=_profile("Taylor"),
@@ -381,24 +375,34 @@ def test_a_commitment_in_another_unit_campaign_blocks_the_signup_and_stays_unnam
 
 
 def test_work_is_confirmed_per_slot_and_zero_unconfirms_with_its_audit(world: Dict[str, Any]) -> None:
-    """SS-SM-06 step 9 + §3.7.2 unconfirmation: 75' then 0' clears the row, keeps the place.
-
-    Minutes need not equal the slot duration (75 in a 90-minute slot), the audit names the
-    confirming Kernel, and a later 0 un-confirms: the minutes drop, the work audit clears,
-    and the Scout's place itself survives.
-    """
-    confirmed = _ok(_call(CONFIRM_WORK_FIELD, "Avery", mutation={
-        "showAndSellId": PAST_BOARD,
-        "work": [{"slotId": "p-1", "profileId": _profile("Devon"), "actualMinutes": 75}],
-        **_version(_event_version(world, PAST_BOARD)), **_idem("confirm-75")}))
+    confirmed = _ok(
+        _call(
+            CONFIRM_WORK_FIELD,
+            "Avery",
+            mutation={
+                "showAndSellId": PAST_BOARD,
+                "work": [{"slotId": "p-1", "profileId": _profile("Devon"), "actualMinutes": 75}],
+                **_version(_event_version(world, PAST_BOARD)),
+                **_idem("confirm-75"),
+            },
+        )
+    )
     assert confirmed["work"][0]["actualMinutes"] == 75
     row = _stored_signup(world, "Devon", "p-1", PAST_BOARD)
     assert row is not None and row.get("confirmedByAccountId")
 
-    _ok(_call(CONFIRM_WORK_FIELD, "Avery", mutation={
-        "showAndSellId": PAST_BOARD,
-        "work": [{"slotId": "p-1", "profileId": _profile("Devon"), "actualMinutes": 0}],
-        **_version(_event_version(world, PAST_BOARD)), **_idem("confirm-zero")}))
+    _ok(
+        _call(
+            CONFIRM_WORK_FIELD,
+            "Avery",
+            mutation={
+                "showAndSellId": PAST_BOARD,
+                "work": [{"slotId": "p-1", "profileId": _profile("Devon"), "actualMinutes": 0}],
+                **_version(_event_version(world, PAST_BOARD)),
+                **_idem("confirm-zero"),
+            },
+        )
+    )
     cleared = _stored_signup(world, "Devon", "p-1", PAST_BOARD)
     assert cleared is not None
     assert int(cleared[ssm.ACTUAL_MINUTES_ATTRIBUTE]) == 0
@@ -410,26 +414,27 @@ def test_work_is_confirmed_per_slot_and_zero_unconfirms_with_its_audit(world: Di
 def test_a_signup_writes_only_its_documented_rows_and_generates_no_notification(
     world: Dict[str, Any],
 ) -> None:
-    """NOTIFY-01 / SS-SM-06 step 10: no automatic mail, inbox row, or side effect anywhere.
-
-    The oracle is the closed write-set: taking a place adds exactly the signup row and its
-    idempotency marker to ``show_and_sells``, and exactly the commitment projection and
-    Scout guard to ``unit_campaigns``; it moves exactly the slot counter and the event
-    version. Every other table is byte-identical, so no notification artifact exists to
-    find — the absence is proved by closure, not by keyword luck.
-    """
-    first = _ok(_call(UPSERT_SLOT_FIELD, "Avery", mutation={
-        "showAndSellId": BOARD, "label": "First Sales", "startAt": FIRST_START, "endAt": FIRST_END,
-        "capacity": 2, **_version(_event_version(world)), **_idem("slot-first")}))
+    first = _ok(
+        _call(
+            UPSERT_SLOT_FIELD,
+            "Avery",
+            mutation={
+                "showAndSellId": BOARD,
+                "label": "First Sales",
+                "startAt": FIRST_START,
+                "endAt": FIRST_END,
+                "capacity": 2,
+                **_version(_event_version(world)),
+                **_idem("slot-first"),
+            },
+        )
+    )
 
     before = _census(world)
     _ok(_signup("Avery", "Devon", first["slotId"], "sign-devon-first"))
     after = _census(world)
 
-    added = {
-        name: set(after[name]) - set(before[name])
-        for name in ALL_TABLES
-    }
+    added = {name: set(after[name]) - set(before[name]) for name in ALL_TABLES}
     changed = {
         name: {key for key in set(before[name]) & set(after[name]) if before[name][key] != after[name][key]}
         for name in ALL_TABLES
@@ -447,11 +452,7 @@ def test_a_signup_writes_only_its_documented_rows_and_generates_no_notification(
         assert not added[name] and not changed[name], f"the signup write reached the {name} table"
 
     words = ("notification", "notify", "email", "inbox", "message", "sms")
-    touched = [
-        after[name][key]
-        for name in ALL_TABLES
-        for key in added[name] | changed[name]
-    ]
+    touched = [after[name][key] for name in ALL_TABLES for key in added[name] | changed[name]]
     for row in touched:
         lowered = row.lower()
         assert not any(word in lowered for word in words), f"a touched row carries notification vocabulary: {row[:120]}"

@@ -1,12 +1,3 @@
-/**
- * Shared CSV writer tests (checklist §7.3.1).
- *
- * The named checks are injection neutralization, Unicode, separator handling,
- * the blank report, scoped file names, the total line, and object-URL cleanup.
- * Every assertion reads the bytes the writer produced — a spreadsheet would read
- * the same bytes — rather than the call that started the download.
- */
-
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { everyFieldQuoted, parseCsvText, splitBlocks } from '../../tests/csvReader';
 import { buildCsv, csvCell, csvFileName, downloadCsv } from './reportCsv';
@@ -84,7 +75,6 @@ describe('CSV injection neutralization (§7.3.1)', () => {
     );
     const table = splitBlocks(rows)[1];
     expect(table[1][1]).toBe('\'=HYPERLINK("http://evil","click")');
-    // The quotes inside the field survived doubling and re-parsing exactly once.
     expect(table[1][1]).toContain('"http://evil"');
   });
 
@@ -116,8 +106,6 @@ describe('CSV quoting (§7.3.1)', () => {
       .split(/\r\n(?=(?:[^"]*"[^"]*")*[^"]*$)/);
     const row = records.find((record) => record.includes('evening, home')) ?? '';
     expect(row).not.toBe('');
-    // Five quoted fields, six commas — counting separators calls this row unquoted,
-    // which is exactly the row the quoting exists for.
     expect((row.match(/,/g) ?? []).length).toBe(5);
     expect(everyFieldQuoted(row)).toBe(true);
   });
@@ -254,8 +242,6 @@ describe('CSV scoped file names (§7.3.1)', () => {
         generatedAt: '2026-12-16T04:00:00.000Z',
       }),
     );
-    // Six capped segments still assemble past what a filesystem accepts, and the
-    // browser then truncates whatever falls off the end — the date, or the extension.
     expect(name.length).toBeLessThanOrEqual(184);
     expect(name.endsWith('.csv')).toBe(true);
     expect(name).not.toMatch(/-\.csv$/);
@@ -325,14 +311,6 @@ describe('CSV download and object-URL cleanup (§7.3.1)', () => {
   });
 });
 
-/**
- * A report whose screen shows several tables writes every one of them (§7.4.2).
- *
- * The download exists so a reader can add the rows up themselves. A file that held
- * only the screen's leading table is a smaller dataset than the one the reader was
- * shown, and the difference surfaces only as someone's arithmetic disagreeing with
- * the screen — so the file names each table it carries.
- */
 describe('CSV of a report with several tables (§7.4.2)', () => {
   const custodyTable = assembleReport(header(), {
     columns: [

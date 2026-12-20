@@ -1,14 +1,11 @@
 #!/bin/bash
-# Setup script for local development with local.dev.appworx.app
 
 set -e
 
 echo "🚀 Setting up local development environment..."
 echo ""
 
-# Check if running on Linux/macOS
 if [[ "$OSTYPE" == "linux"* ]] || [[ "$OSTYPE" == "darwin"* ]]; then
-    # Check if hosts entry exists
     if grep -q "local.dev.appworx.app" /etc/hosts; then
         echo "✅ /etc/hosts already configured"
     else
@@ -23,10 +20,8 @@ else
     echo ""
 fi
 
-# Check if certificates exist and are valid
 CERT_VALID=false
 if [ -f ".cert/cert-local.pem" ] && [ -f ".cert/key-local.pem" ]; then
-    # Check if certificate contains the correct domain
     if openssl x509 -in .cert/cert-local.pem -text -noout | grep -q "local.dev.appworx.app"; then
         echo "✅ SSL certificates already exist and are valid"
         CERT_VALID=true
@@ -48,7 +43,6 @@ if [ "$CERT_VALID" = false ]; then
         -addext "subjectAltName=DNS:local.dev.appworx.app" 2>/dev/null
     echo "✅ SSL certificates generated"
     
-    # Verify the certificate was created correctly
     if openssl x509 -in .cert/cert-local.pem -text -noout | grep -q "local.dev.appworx.app"; then
         echo "✅ Certificate verification passed"
     else
@@ -56,7 +50,6 @@ if [ "$CERT_VALID" = false ]; then
     fi
 fi
 
-# Check if .env.local exists
 if [ -f ".env.local" ]; then
     echo "✅ .env.local already exists"
 else

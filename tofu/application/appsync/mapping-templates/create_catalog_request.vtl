@@ -1,14 +1,11 @@
-## Validate catalog name is a non-empty string
 #if(!$util.isString($ctx.args.input.catalogName) || $util.isNullOrBlank($ctx.args.input.catalogName))
     $util.error("Catalog name is required", "INVALID_INPUT")
 #end
-## Validate products array is not empty
 #if(!$util.isList($ctx.args.input.products) || $ctx.args.input.products.size() == 0)
     $util.error("Products array cannot be empty", "INVALID_INPUT")
 #end
 #set($catalogId = "CATALOG#$util.autoId()")
 #set($now = $util.time.nowISO8601())
-## Add productId to each product
 #set($productsWithIds = [])
 #foreach($product in $ctx.args.input.products)
     #if(!$util.isString($product.productName) || $util.isNullOrBlank($product.productName))
@@ -33,7 +30,6 @@
     #end
     $util.qr($productsWithIds.add($productWithId))
 #end
-## Convert isPublic boolean to string for GSI
 #if($ctx.args.input.isPublic)
     #set($isPublicStr = "true")
 #else

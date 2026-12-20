@@ -1,9 +1,3 @@
-/**
- * Unit helpers in `lib/units.ts` — the pieces the screens branch on.
- *
- * Two of these decide what a failure means to the person looking at it, so they are
- * tested as a contract rather than incidentally through a component.
- */
 
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { GraphQLError } from 'graphql';
@@ -86,13 +80,11 @@ describe('naming', () => {
     expect(bareAccountId('avery')).toBe('avery');
   });
 
-
   it('reads a refusal that carries no GraphQL error at all', () => {
     expect(isDuplicateUnitError(undefined)).toBe(false);
     expect(isStaleVersionError(null)).toBe(false);
     expect(isDuplicateUnitError({})).toBe(false);
   });
-
 
   it('settles a background refresh so a torn-down screen cannot reject unhandled', async () => {
     await expect(refreshQuery(() => Promise.reject(new Error('The operation was aborted.')))).resolves.toBeUndefined();
@@ -104,7 +96,6 @@ describe('naming', () => {
     expect(refreshed).toBe(true);
   });
 
-
   it('keys a write by its payload, so a retry replays and a new edit does not', () => {
     const intent = createWriteIntent();
     const first = { city: 'Fairfield', version: { expectedVersion: 3 } };
@@ -113,6 +104,19 @@ describe('naming', () => {
     expect(intent.keyFor({ city: 'Fairfield', version: { expectedVersion: 4 } })).not.toBe(intent.keyFor(first));
   });
 
+  it('spends a write intent on reset so an identical body sent again mints a new key', () => {
+    const intent = createWriteIntent();
+    const body = { unitCampaignId: 'UNITCAMP#pack-3149-fall', productId: 'PROD#caramel', quantity: 14 };
+    const first = intent.keyFor(body);
+
+    expect(intent.keyFor(body)).toBe(first);
+
+    intent.reset();
+
+    const second = intent.keyFor(body);
+    expect(second).not.toBe(first);
+    expect(intent.keyFor(body)).toBe(second);
+  });
 
   it('lists the profiles a Scout may join with: owned, plus WRITE shares once', () => {
     const owned = [{ profileId: 'PROFILE#devon' }];
@@ -127,11 +131,7 @@ describe('naming', () => {
     expect(joinableProfiles(undefined, undefined)).toEqual([]);
   });
 
-
   it('reads every continuation page with the policy its caller asked for, defaulting to network-only', async () => {
-    // The reporting screens hand `no-cache` so a report leaves no rows in the shared store
-    // (§7.5.6); a walk that applied the policy to its first page only, or ignored it and kept
-    // a hard-coded default, would put those rows back with nothing failing.
     const policies: unknown[] = [];
     const client = {
       query: async (options: { fetchPolicy?: unknown; variables: { page: { cursor: string } } }) => {
@@ -183,9 +183,6 @@ describe('naming', () => {
   });
 
   it('refuses every way a cursor walk can present a partial list as complete', async () => {
-    // PERF-1: a page that claims more but issues no cursor is a broken
-    // pagination contract. Stopping there would render the prefix as the whole
-    // list, so the drain throws instead.
     const cursorless = {
       query: async () => ({ data: { myUnits: { items: ['a'], pageInfo: { hasNextPage: true } } } }),
     };
@@ -193,8 +190,6 @@ describe('naming', () => {
       drainConnection(cursorless as never, { query: {} as never, field: 'myUnits', limit: 50 }, 'cursor-1'),
     ).rejects.toThrow('reports a next page with no cursor');
 
-    // A cursor that answers the same page again never advances the walk; it is
-    // a loop, not a slow server.
     const stuck = {
       query: async () => ({ data: { myUnits: { items: ['a'], pageInfo: { endCursor: 'cursor-1', hasNextPage: true } } } }),
     };
@@ -202,27 +197,21 @@ describe('naming', () => {
       drainConnection(stuck as never, { query: {} as never, field: 'myUnits', limit: 50 }, 'cursor-1'),
     ).rejects.toThrow('cursor did not advance');
 
-    // A connection that is not in the response at all is a refused read, not an
-    // empty list.
     const missing = { query: async () => ({ data: {} }) };
     await expect(
       drainConnection(missing as never, { query: {} as never, field: 'myUnits', limit: 50 }, 'cursor-1'),
     ).rejects.toThrow('returned no myUnits payload');
 
-    // A response with no data at all is refused for the same reason.
     const noData = { query: async () => ({}) };
     await expect(
       drainConnection(noData as never, { query: {} as never, field: 'myUnits', limit: 50 }, 'cursor-1'),
     ).rejects.toThrow('returned no myUnits payload');
 
-    // A page that carries no items contributes nothing rather than throwing.
     const noItems = { query: async () => ({ data: { myUnits: { pageInfo: { hasNextPage: false } } } }) };
     await expect(
       drainConnection(noItems as never, { query: {} as never, field: 'myUnits', limit: 50 }, 'cursor-1'),
     ).resolves.toEqual([]);
 
-    // A failed read is an error, not a short list: the caller has to be able to tell
-    // "there is no more" from "I could not find out".
     const failed = { query: async () => ({ error: new Error('offline') }) };
     await expect(
       drainConnection(failed as never, { query: {} as never, field: 'myUnits', limit: 50 }, 'cursor-1'),

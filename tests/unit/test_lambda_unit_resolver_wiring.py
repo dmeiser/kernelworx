@@ -1,26 +1,3 @@
-"""Wiring contract for #337 decorator rollout on direct Lambda unit resolvers.
-
-The `lambda_handler` decorator (src/utils/handlers.py) returns structured
-`__isError` payloads instead of raising, so every resolver that invokes a
-decorated handler must run JS code that detects the payload and calls
-`util.error(...)` — otherwise the error dict leaks into the field result and
-typed error codes never reach the client. The 10 direct Lambda UNIT resolvers
-on decorator-wrapped handlers run `lambda_unit_resolver.js` for this. These
-tests parse the OpenTofu configuration into a semantic model (via
-python-hcl2) and assert the meaning of the wiring contract:
-
-- Every UNIT resolver on a decorator-wrapped Lambda datasource carries
-  lambda_unit_resolver.js and an APPSYNC_JS runtime, and none are converted
-  to PIPELINE resolvers.
-- The field set on those datasources is exactly the expected set (no
-  resolver is left on the default VTL behavior, which cannot detect
-  `__isError`).
-- confirmPaymentMethodQRCodeUpload is NOT a unit resolver: since #330/#367 it
-  is a PIPELINE whose confirm_qr_upload function invokes the decorated
-  handler, so its `__isError` detection lives in confirm_qr_upload_fn.js
-  (covered by the js-resolver tests).
-"""
-
 from __future__ import annotations
 
 from pathlib import Path
@@ -36,12 +13,7 @@ RESOLVER_FILES = [
 ]
 UNIT_RESOLVER = "lambda_unit_resolver.js"
 
-# Datasources backed by decorator-wrapped Lambda handlers that are invoked
-# through direct UNIT resolvers (pipeline functions and field resolvers on
-# these handlers have their own JS code with __isError detection).
 EXPECTED_UNIT_FIELDS = {
-    # listMyShares migrated to a JS pipeline resolver (#334) and no longer
-    # invokes a Lambda; it is intentionally absent from this map.
     "aws_appsync_datasource.list_catalogs_in_use.name": {"listCatalogsInUse"},
     "aws_appsync_datasource.unit_reporting.name": {"getUnitReport"},
     "aws_appsync_datasource.delete_account.name": {"deleteMyAccount"},
@@ -53,9 +25,6 @@ EXPECTED_UNIT_FIELDS = {
 
 
 def test_confirm_upload_is_a_pipeline_not_a_unit_resolver():
-    """#330/#367: confirmPaymentMethodQRCodeUpload invokes the decorated
-    confirm-qr-upload handler through the confirm_qr_upload pipeline
-    function (which detects __isError), not a direct unit resolver."""
     confirm = next(
         (attrs for _, attrs in _all_resolvers() if _norm(attrs["field"]) == "confirmPaymentMethodQRCodeUpload"),
         None,
@@ -68,7 +37,6 @@ def test_confirm_upload_is_a_pipeline_not_a_unit_resolver():
 
 
 def _norm(value):
-    """Decode a python-hcl2 scalar: strip its quote wrapper and ${...} interpolation."""
     if isinstance(value, str):
         if value.startswith('"') and value.endswith('"'):
             value = value[1:-1]
@@ -78,7 +46,6 @@ def _norm(value):
 
 
 def _all_resolvers():
-    """Yield (name, attrs) for every aws_appsync_resolver in the module."""
     resolvers = []
     for path in RESOLVER_FILES:
         with path.open() as handle:

@@ -1,28 +1,3 @@
-"""Behavioral scope check for the #352 scoped profile/sharing execution role.
-
-The profile/sharing-domain Lambda functions (``transfer-ownership`` and
-``delete-profile-cascade``; ``list-my-shares`` was removed when listMyShares
-migrated to an AppSync JS pipeline in #334) run under the scoped
-per-domain role added in #352 (chunk 2 of the #326 IAM role split, reusing the
-wiring pattern #351 established). That role grants DynamoDB read actions
-(GetItem/Query/BatchGetItem) on exactly the tables the handlers touch
-(profiles, shares, invites, campaigns, orders), item-level writes on
-profiles/shares (including TransactWriteItems for the ownership transfer),
-BatchWriteItem deletes on the cascade tables, and a conditioned DeleteItem on the
-orders table -- each Order goes by a delete pinned to its ``fulfillmentVersion``,
-the retry mechanism of the ARCH-1 deletion lifecycle. It also grants S3
-ListBucketVersions/DeleteObject/DeleteObjectVersion scoped to the
-``reports/*`` prefix of the exports bucket for cascade report cleanup. See
-``tofu/application/modules/iam/main.tf``.
-
-These tests invoke the real handlers against moto DynamoDB/S3 while recording
-every DynamoDB and S3 API call at the botocore layer, then assert the recorded
-calls stay within what the scoped role permits. If a future change makes these
-handlers touch another table (for example ``accounts`` or ``catalogs`` via a
-shared helper) or issue a write anywhere else, this test fails — the exact
-signal needed to re-scope the domain role.
-"""
-
 import os
 from typing import Any, List, Tuple
 
@@ -41,21 +16,12 @@ ORDERS_TABLE = "kernelworx-orders-v2-ue1-dev"
 ORDER_FULFILLMENTS_TABLE = "kernelworx-order-fulfillments-ue1-dev"
 EXPORTS_BUCKET = "kernelworx-exports-ue1-dev"
 
-# Tables the #352 profile/sharing role grants read access to.
-# `order_fulfillments` joins the scope because the cascade now deletes each Campaign's
-# fulfillment history before the Orders that own it (ARCH-1, children-first).
 DOMAIN_TABLES = {PROFILES_TABLE, SHARES_TABLE, INVITES_TABLE, CAMPAIGNS_TABLE, ORDERS_TABLE, ORDER_FULFILLMENTS_TABLE}
 
-# Tables the #352 role grants BatchWriteItem on (cascade batch_writer deletes).
-# Orders are not among them: each Order goes by a conditioned DeleteItem pinned to its
-# fulfillmentVersion, which is the retry mechanism of the ARCH-1 lifecycle.
 BATCH_WRITE_TABLES = {SHARES_TABLE, INVITES_TABLE, CAMPAIGNS_TABLE, ORDER_FULFILLMENTS_TABLE}
 
-# Tables the #352 role grants item-level DeleteItem on. The orders entry is the
-# fulfillmentVersion-pinned parent delete of the cascade.
 DELETE_ITEM_TABLES = {PROFILES_TABLE, SHARES_TABLE, ORDERS_TABLE}
 
-# DynamoDB actions the #352 profile/sharing role grants.
 ALLOWED_DYNAMODB_ACTIONS = {
     "GetItem",
     "Query",
@@ -67,8 +33,6 @@ ALLOWED_DYNAMODB_ACTIONS = {
     "TransactWriteItems",
 }
 
-# S3 API operations the #352 role permits for report cleanup, and the only
-# object prefix the role allows.
 ALLOWED_S3_OPERATIONS = {"ListObjectVersions", "DeleteObjects"}
 ALLOWED_S3_PREFIX = "reports/"
 
@@ -81,14 +45,6 @@ CAMPAIGN_ID = "CAMPAIGN#campaign-123"
 
 
 class ApiCallRecorder:
-    """Records DynamoDB and S3 API calls once ``attach()`` is invoked.
-
-    Hooks botocore's ``BaseClient._make_api_call`` so both resource-style
-    (batch_writer, Table.query) and client-style (batch_get_item,
-    transact_write_items) calls are captured with their real operation names.
-    Seeding performed before ``attach()`` is not recorded.
-    """
-
     def __init__(self, monkeypatch: pytest.MonkeyPatch) -> None:
         self.dynamodb_calls: List[Tuple[str, str]] = []
         self.s3_calls: List[Tuple[str, str]] = []
@@ -107,7 +63,6 @@ class ApiCallRecorder:
                     tables.append(params["TableName"])
                 if isinstance(params.get("RequestItems"), dict):
                     tables.extend(params["RequestItems"].keys())
-                # TransactWriteItems nests table names inside TransactItems.
                 for item in params.get("TransactItems", []) or []:
                     if isinstance(item, dict):
                         for op in ("Put", "Delete", "Update", "ConditionCheck"):
@@ -116,8 +71,6 @@ class ApiCallRecorder:
                 for table in tables:
                     dynamodb_calls.append((operation_name, table))
             elif service == "s3" and isinstance(params, dict):
-                # ListObjectVersions carries Prefix; DeleteObjects carries the
-                # object keys in the request body.
                 subjects: List[str] = []
                 if isinstance(params.get("Prefix"), str):
                     subjects.append(params["Prefix"])
@@ -137,23 +90,16 @@ class ApiCallRecorder:
 
 @pytest.fixture
 def api_calls(monkeypatch: pytest.MonkeyPatch) -> ApiCallRecorder:
-    """Provide an API call recorder; call ``attach()`` after seeding data."""
     return ApiCallRecorder(monkeypatch)
 
 
 @pytest.fixture
 def exports_bucket(dynamodb_table: Any) -> None:
-    """Create the exports bucket in moto so cascade S3 cleanup runs against a real bucket.
-
-    Depends on dynamodb_table so the bucket is created inside the same active
-    mock_aws context as the DynamoDB tables.
-    """
     s3 = boto3.client("s3", region_name="us-east-1")
     s3.create_bucket(Bucket=os.environ["EXPORTS_BUCKET"])
 
 
 def assert_within_profile_sharing_role_scope(recorder: ApiCallRecorder) -> None:
-    """Assert recorded calls stay within the #352 scoped profile/sharing role policy."""
     assert recorder.dynamodb_calls, "expected the handler to issue DynamoDB calls"
     operations = {op for op, _ in recorder.dynamodb_calls}
     tables = {table for _, table in recorder.dynamodb_calls}
@@ -177,7 +123,6 @@ def assert_within_profile_sharing_role_scope(recorder: ApiCallRecorder) -> None:
 
 
 def seed_profile(profiles_table: Any, owner_sub: str = OWNER_SUB, profile_id: str = PROFILE_ID) -> None:
-    """Seed an owner profile with the fields the sharing handlers validate."""
     profiles_table.put_item(
         Item={
             "ownerAccountId": f"ACCOUNT#{owner_sub}",
@@ -190,7 +135,6 @@ def seed_profile(profiles_table: Any, owner_sub: str = OWNER_SUB, profile_id: st
 
 
 def seed_share(shares_table: Any, target_sub: str, permissions: List[str]) -> None:
-    """Grant target_sub a share on the seeded profile."""
     shares_table.put_item(
         Item={
             "profileId": PROFILE_ID,
@@ -203,7 +147,6 @@ def seed_share(shares_table: Any, target_sub: str, permissions: List[str]) -> No
 
 
 def seed_fulfillment_for_order(order_fulfillments_table: Any, order_id: str = "ORDER#1") -> None:
-    """Seed one fulfillment record of that Order, the way the fulfillment path writes it."""
     order_fulfillments_table.put_item(
         Item={
             "pk": order_id,
@@ -223,7 +166,6 @@ def seed_fulfillment_for_order(order_fulfillments_table: Any, order_id: str = "O
 
 
 def seed_campaign_with_order(campaigns_table: Any, orders_table: Any) -> None:
-    """Seed a campaign on the profile and one order for it."""
     campaigns_table.put_item(
         Item={
             "profileId": PROFILE_ID,
@@ -243,8 +185,6 @@ def seed_campaign_with_order(campaigns_table: Any, orders_table: Any) -> None:
 
 
 class TestTransferOwnershipScope:
-    """transfer-ownership (transactional profile rewrite + share updates) stays within scope."""
-
     def test_transfer_updates_shares(
         self,
         profiles_table: Any,
@@ -266,14 +206,11 @@ class TestTransferOwnershipScope:
         )
 
         assert result["ownerAccountId"] == f"ACCOUNT#{NEW_OWNER_SUB}"
-        # The ownership rewrite is a single transaction on the profiles table.
         assert ("TransactWriteItems", PROFILES_TABLE) in api_calls.dynamodb_calls
         assert_within_profile_sharing_role_scope(api_calls)
 
 
 class TestDeleteProfileCascadeScope:
-    """delete-profile-cascade (batch deletes + S3 report purge) stays within scope."""
-
     def test_cascade_delete_with_s3_report_cleanup(
         self,
         profiles_table: Any,
@@ -306,12 +243,9 @@ class TestDeleteProfileCascadeScope:
         )
 
         assert result is True
-        # BatchWriter deletes hit the three batched cascade tables. Orders are not among
-        # them: each one goes by a DeleteItem carrying its fulfillmentVersion condition.
         batch_write_tables = {table for op, table in api_calls.dynamodb_calls if op == "BatchWriteItem"}
         assert batch_write_tables == {SHARES_TABLE, INVITES_TABLE, CAMPAIGNS_TABLE}
         assert ("DeleteItem", ORDERS_TABLE) in api_calls.dynamodb_calls
-        # Report purge used the versioned-listing + delete path.
         assert ("ListObjectVersions", f"reports/{PROFILE_ID}/") in api_calls.s3_calls
         assert_within_profile_sharing_role_scope(api_calls)
         remaining = s3.list_objects_v2(Bucket=EXPORTS_BUCKET, Prefix=f"reports/{PROFILE_ID}/")
@@ -342,17 +276,9 @@ class TestDeleteProfileCascadeScope:
         assert result is True
         assert_within_profile_sharing_role_scope(api_calls)
 
-        # ARCH-1: the Order delete takes its fulfillment history with it. The record is
-        # append-only, keyed by the Order, and both the reversal path and the audit read
-        # re-load the Order to authorize themselves -- so an orphan is a record nobody can
-        # reverse, cannot reach, and whose inventory movement already moved stock.
         remaining = order_fulfillments_table.scan()
         assert remaining["Items"] == [], "the cascade left fulfillment history behind its Order"
 
-        # Children-first, in the recorded call order: the history sweep precedes the
-        # conditioned DeleteItem that removes the Order, so a failure partway through
-        # leaves an Order whose history is intact rather than one that lost part of its
-        # accounting -- and an Order that is still readable is what a retry needs.
         calls = api_calls.dynamodb_calls
         sweep = next(i for i, (op, table) in enumerate(calls) if table == ORDER_FULFILLMENTS_TABLE and op == "Query")
         order_delete = next(i for i, (op, table) in enumerate(calls) if table == ORDERS_TABLE and op == "DeleteItem")

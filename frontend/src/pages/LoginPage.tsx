@@ -1,13 +1,3 @@
-/**
- * Custom Login Page
- *
- * Provides branded login interface with:
- * - Email/password authentication
- * - Social login buttons (Google, Facebook)
- * - Password reset flow
- * - Link to signup page
- */
-
 import { useState, useEffect, useRef } from 'react';
 import {
   Box,
@@ -29,19 +19,16 @@ import { confirmSignIn, signIn, signInWithRedirect } from 'aws-amplify/auth';
 import type { SignInOutput } from 'aws-amplify/auth';
 import { getSafeRedirect, resolveRedirectFromState } from '../lib/redirect';
 
-// Get error message from unknown error
 function getErrorMessage(err: unknown, fallback: string): string {
   if (err instanceof Error) return err.message;
   if (err && typeof err === 'object' && 'message' in err) return String((err as { message: unknown }).message);
   return fallback;
 }
 
-// Check if step contains WebAuthn
 function isWebAuthnStep(step: string | undefined): boolean {
   return Boolean(step?.includes('WEBAUTHN'));
 }
 
-// Handle login result that is not signed in
 interface LoginStepResult {
   showMfa?: boolean;
   showPasskeyPrompt?: boolean;
@@ -49,7 +36,6 @@ interface LoginStepResult {
   needsFirstFactorSelection?: boolean;
 }
 
-// Dispatch table for known step actions
 const STEP_ACTIONS: Record<string, LoginStepResult> = {
   CONFIRM_SIGN_IN_WITH_TOTP_CODE: { showMfa: true },
   CONFIRM_SIGN_IN_WITH_SMS_CODE: { showMfa: true },
@@ -75,13 +61,11 @@ function getLoginStepAction(stepName: string | undefined): LoginStepResult {
   return { error: `Unexpected authentication step: ${stepName}` };
 }
 
-// Form props interface
 interface FormProps {
   loading: boolean;
   onSubmit: (e: React.FormEvent) => void;
 }
 
-// MFA Form Component
 interface MfaFormProps extends FormProps {
   mfaCode: string;
   setMfaCode: (code: string) => void;
@@ -129,7 +113,6 @@ const MfaForm: React.FC<MfaFormProps> = ({ loading, onSubmit, mfaCode, setMfaCod
   </form>
 );
 
-// Credentials Form Component
 interface CredentialsFormProps extends FormProps {
   email: string;
   setEmail: (email: string) => void;
@@ -203,7 +186,6 @@ const CredentialsForm: React.FC<CredentialsFormProps> = ({
   </form>
 );
 
-// Social Login Section
 interface SocialSectionProps {
   loading: boolean;
   onSocialLogin: (provider: 'Google' | 'Facebook') => void;
@@ -252,7 +234,6 @@ const SocialSection: React.FC<SocialSectionProps> = ({ loading, onSocialLogin, o
   </>
 );
 
-// Custom hook for login state and handlers
 // eslint-disable-next-line react-refresh/only-export-components
 export function useLoginState(
   loginWithPassword: (email: string, password: string) => Promise<unknown>,
@@ -432,7 +413,6 @@ export function useLoginState(
   };
 }
 
-// Error Alert Component
 interface ErrorAlertProps {
   error: string | null;
   onClose: () => void;
@@ -447,7 +427,6 @@ const ErrorAlert: React.FC<ErrorAlertProps> = ({ error, onClose }) => {
   );
 };
 
-// Passkey Prompt Component
 const PasskeyPrompt: React.FC<{ show: boolean }> = ({ show }) => {
   if (!show) return null;
   return (
@@ -457,7 +436,6 @@ const PasskeyPrompt: React.FC<{ show: boolean }> = ({ show }) => {
   );
 };
 
-// Login Form Container
 interface LoginFormContainerProps {
   state: ReturnType<typeof useLoginState>;
   onForgotPassword: () => void;
@@ -495,7 +473,6 @@ const LoginFormContainer: React.FC<LoginFormContainerProps> = ({ state, onForgot
   );
 };
 
-// Optional Social Section
 interface OptionalSocialSectionProps {
   showMfa: boolean;
   loading: boolean;
@@ -513,10 +490,7 @@ export const LoginPage: React.FC = () => {
   const location = useLocation();
   const { isAuthenticated, loginWithPassword } = useAuth();
 
-  const from = getSafeRedirect(
-    resolveRedirectFromState(location.state),
-    '/home',
-  );
+  const from = getSafeRedirect(resolveRedirectFromState(location.state), '/home');
 
   useEffect(() => {
     if (isAuthenticated) {

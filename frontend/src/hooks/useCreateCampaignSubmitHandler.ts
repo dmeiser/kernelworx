@@ -1,6 +1,3 @@
-/**
- * Custom hook that combines all submission logic
- */
 import { useCallback } from 'react';
 import { useCreateCampaignSubmit } from './useCreateCampaignSubmit';
 import { useCreateCampaignValidation } from './useCreateCampaignValidation';
@@ -74,7 +71,6 @@ export const useCreateCampaignSubmitHandler = (formState: FormState, isSharedCam
     [formState],
   );
 
-  /** The first validation failure, or null when the form may be submitted. */
   const firstValidationError = useCallback((): string | null => {
     for (const validate of [validateProfileSelection, validateUnitFields, validateCampaignYear]) {
       const result = validate();

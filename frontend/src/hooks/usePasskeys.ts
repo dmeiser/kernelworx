@@ -1,6 +1,3 @@
-/**
- * Custom hook for passkey (WebAuthn) functionality
- */
 import { useState, useCallback } from 'react';
 import {
   associateWebAuthnCredential,
@@ -55,15 +52,9 @@ const registerPasskey = async (
 
   try {
     await associateWebAuthnCredential();
-    // Registering the credential alone does not enable passkey sign-in;
-    // enable the per-user "User verification with passkey" MFA method
-    // (same end state as the Cognito console toggle). TOTP is untouched.
     try {
       await enablePasskeyMfa();
     } catch (err: unknown) {
-      // Surface Cognito's actual service message (e.g. "WebAuthn MFA
-      // requires enabling an additional MFA setting.") alongside the
-      // static guidance instead of hiding it.
       setPasskeyError(passkeyMfaFailureMessage(err));
       await loadPasskeys();
       return;
@@ -94,7 +85,7 @@ export const usePasskeys = (): UsePasskeysReturn => {
       const credentials = await listWebAuthnCredentials();
       setPasskeys(credentials.credentials);
     } catch {
-      // Ignore load passkeys failure
+      // intentionally ignored
     }
   }, []);
 
@@ -112,12 +103,7 @@ export const usePasskeys = (): UsePasskeysReturn => {
   };
 
   const handleRegisterPasskey = async () => {
-    await registerPasskey(
-      setPasskeyError,
-      setPasskeySuccess,
-      setPasskeyLoading,
-      loadPasskeys,
-    );
+    await registerPasskey(setPasskeyError, setPasskeySuccess, setPasskeyLoading, loadPasskeys);
   };
 
   const confirmPasskeyAction = async () => {

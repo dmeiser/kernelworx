@@ -1,12 +1,3 @@
-/**
- * Generic "this link is not usable" state for the public order pages.
- *
- * The server answers a bad token, a disabled profile, a stale campaign and a
- * deleted order with the identical NOT_FOUND, so the copy must stay equally
- * generic: it must not leak which of those it was, and it must not show any
- * seller data.
- */
-
 import { Alert, Box, Typography } from '@mui/material';
 
 export const PUBLIC_UNAVAILABLE_TITLE = 'This order link is not available.';

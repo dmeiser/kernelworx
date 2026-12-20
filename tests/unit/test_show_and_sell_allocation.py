@@ -1,19 +1,3 @@
-"""Wave 4.2 — event stock assignment and the raw allocation read (§3.2.3, §3.2.4).
-
-Resolver-level cases for `EVT-M-04`, `SS-API-01`, `DATA-Q-03`, `AUTH-U`, `PAGE-01`,
-`VER-01` and `IDEM`. Everything runs through ``handle_unit_operation`` against moto, so
-what is proved is the transaction, not the plan: the allocation row, its movement, the
-balance version, the event's cumulative ``productIds`` and the idempotency marker either
-commit together or not at all, and the denial the browser sees is the one the resolver
-actually raised. The pure half — the planner's arithmetic and the interval rule — is
-``tests/unit/test_show_and_sell_allocation_planner.py``.
-
-The scenario fixtures are ALLOC-04's own: four boxes of caramel, two events that overlap,
-and a morning/afternoon pair that does not. Event instants are measured from the real
-clock, because the resolvers derive ``SCHEDULED``/``ACTIVE``/``ENDED`` from
-``utc_now_iso()`` and a literal "future" goes stale the day the calendar crosses it.
-"""
-
 from __future__ import annotations
 
 from datetime import datetime, timedelta, timezone
@@ -22,11 +6,12 @@ from typing import Any, Dict, List, Optional, Sequence
 
 import pytest
 
-from src.handlers.unit_operations import (
+from src.handlers.inventory_operations import (
+    INVENTORY_POSITIONS_FIELD,
+)
+from src.handlers.show_and_sell_operations import (
     ASSIGN_SHOW_AND_SELL_INVENTORY_FIELD,
     EVENT_INVENTORY_ALLOCATIONS_FIELD,
-    INVENTORY_POSITIONS_FIELD,
-    handle_unit_operation,
 )
 from src.utils import allocation_models as am
 from src.utils import inventory_models as inv
@@ -38,6 +23,7 @@ from tests.unit.show_sell_fixtures import (
     PACK_3149_FALL,
     assert_is_error,
     catalog_item,
+    dispatch_unit_event,
     seed_show_sell_fixtures,
     unit_operation_event,
 )
@@ -47,15 +33,9 @@ OTHER_UNIT_CAMPAIGN = CREW_529_SPRING
 CATALOG_ID = "CATALOG#fixture-default"
 PRODUCT = f"{CATALOG_ID}#prod-1"
 OTHER_PRODUCT = f"{CATALOG_ID}#prod-2"
-#: A second product whose id continues this one. Product ids carry ``#`` inside them
-#: (§6.3), so ``PRODUCT#<extra>`` sits INSIDE the ``PRODUCT#`` sort-key range that a
-#: per-product read asks for, and only the row's own ``productId`` attribute tells the two
-#: products apart.
 NESTED_PRODUCT = f"{PRODUCT}#nested"
 MORNING = "SSE#morning"
 AFTERNOON = "SSE#afternoon"
-#: The three-interval chain: ``MIDDAY`` starts when ``MORNING`` ends, and ``BRIDGE``
-#: straddles the seam, so it overlaps both of them.
 MIDDAY = "SSE#midday"
 BRIDGE = "SSE#bridge"
 LOCATION = "Aurora armory lot"
@@ -65,19 +45,13 @@ def _shift(hours: float) -> str:
     return (datetime.now(timezone.utc) + timedelta(hours=hours)).isoformat()
 
 
-#: Both events are still ahead of the clock, so §3.5 allows an assignment, and they
-#: overlap by two hours — the four-box case (ALLOC-04).
 MORNING_START, MORNING_END = _shift(72), _shift(76)
 OVERLAP_START, OVERLAP_END = _shift(74), _shift(78)
-#: Adjacent, never overlapping: the end instant is the other's start (§5.11 half-open).
 ADJACENT_START, ADJACENT_END = MORNING_END, _shift(80)
 
 
 def _product(index: int) -> str:
     return f"{CATALOG_ID}#prod-{index}"
-
-
-# --- Handler turns ---------------------------------------------------------------
 
 
 def _call(
@@ -87,7 +61,7 @@ def _call(
     mutation: Optional[Dict[str, Any]] = None,
     arguments: Optional[Dict[str, Any]] = None,
 ) -> Any:
-    return handle_unit_operation(unit_operation_event(field, caller, input=mutation, arguments=arguments), None)
+    return dispatch_unit_event(unit_operation_event(field, caller, input=mutation, arguments=arguments), None)
 
 
 def _ok(payload: Any) -> Dict[str, Any]:
@@ -141,11 +115,7 @@ def _read_allocations(
     return _call(EVENT_INVENTORY_ALLOCATIONS_FIELD, caller, arguments=arguments)
 
 
-# --- Seeded rows -----------------------------------------------------------------
-
-
 def _offer_products(catalogs_table: Any, count: int) -> List[str]:
-    """Give the campaign's catalog ``count`` products, replacing the seeded one."""
     product_ids = [_product(index) for index in range(1, count + 1)]
     catalogs_table.put_item(
         Item=catalog_item(
@@ -248,9 +218,6 @@ def _seed_allocation(
     return item
 
 
-# --- Storage reads ---------------------------------------------------------------
-
-
 def _inventory_rows(inventory_table: Any) -> List[Dict[str, Any]]:
     return list(inventory_table.scan()["Items"])
 
@@ -282,7 +249,6 @@ def _marker_rows(show_and_sells_table: Any) -> List[Dict[str, Any]]:
 
 
 def _two_events(world: Dict[str, Any], *, second_start: str = OVERLAP_START, second_end: str = OVERLAP_END) -> None:
-    """The four-box fixture: two events, four boxes of caramel, nothing assigned yet."""
     _seed_event(world["show_and_sells"], MORNING)
     _seed_event(world["show_and_sells"], AFTERNOON, start_at=second_start, end_at=second_end)
     _seed_balance(world["inventory"], PRODUCT, physical=4)
@@ -299,7 +265,6 @@ def world(
     inventory_table: Any,
     show_and_sells_table: Any,
 ) -> Dict[str, Any]:
-    """The Stage 1 persona world plus the two tables this mutation writes."""
     seed_show_sell_fixtures(
         units_table,
         unit_campaigns_table=unit_campaigns_table,
@@ -315,13 +280,9 @@ def world(
     }
 
 
-# --- EVT-M-04-01: sequential warnings and concurrent refusal ---------------------
-
-
 def test_evt_m_04_01_assigning_to_a_first_event_writes_the_allocation_and_its_trail(
     world: Dict[str, Any],
 ) -> None:
-    """The happy path is still the audit path: one row, one movement, one version each."""
     _two_events(world)
 
     answer = _ok(_assign(items=[_target(3)]))
@@ -354,7 +315,6 @@ def test_evt_m_04_01_assigning_to_a_first_event_writes_the_allocation_and_its_tr
 def test_evt_m_04_01_a_non_overlapping_second_event_saves_with_the_overage_warning(
     world: Dict[str, Any],
 ) -> None:
-    """ALLOC-03, ALLOC-04, AC-10: three in the morning and three in the afternoon is allowed, and said."""
     _seed_event(world["show_and_sells"], MORNING)
     _seed_event(world["show_and_sells"], AFTERNOON, start_at=ADJACENT_START, end_at=ADJACENT_END)
     _seed_balance(world["inventory"], PRODUCT, physical=4)
@@ -377,7 +337,6 @@ def test_evt_m_04_01_a_non_overlapping_second_event_saves_with_the_overage_warni
 def test_evt_m_04_01_two_overlapping_events_cannot_each_hold_three_of_four_boxes(
     world: Dict[str, Any],
 ) -> None:
-    """ALLOC-02, ALLOC-04, AC-09: the four-box block, and the block writes nothing at all."""
     _two_events(world)
     _ok(_assign(event_id=MORNING, items=[_target(3)], key="assign-morning"))
 
@@ -399,7 +358,6 @@ def test_evt_m_04_01_two_overlapping_events_cannot_each_hold_three_of_four_boxes
 def test_evt_m_04_01_the_refusal_grows_when_the_stock_is_smaller_than_the_first_assignment(
     world: Dict[str, Any],
 ) -> None:
-    """A campaign holding less than one event already promised cannot be promised more."""
     _two_events(world)
     inventory_table = world["inventory"]
     inventory_table.delete_item(Key=inv.balance_key(CAMPAIGN, PRODUCT))
@@ -415,14 +373,6 @@ def test_evt_m_04_01_the_refusal_grows_when_the_stock_is_smaller_than_the_first_
 def test_evt_m_04_01_an_over_assigned_instant_does_not_license_one_at_another(
     world: Dict[str, Any],
 ) -> None:
-    """ALLOC-02 is an every-instant rule, so a fresh violation is refused where it lands.
-
-    The morning is committed to one Kernel of a product the campaign does not hold — a
-    state the Kernel has to be able to correct, and the campaign's worst instant. The
-    afternoon instant this request opens carries nothing today, so the campaign's peak does
-    not move at all and a campaign-wide ceiling would let the write land. It is refused at
-    the afternoon instant, and reducing the morning stays possible afterwards.
-    """
     inventory_table = world["inventory"]
     _seed_event(world["show_and_sells"], MORNING)
     _seed_event(world["show_and_sells"], AFTERNOON, start_at=ADJACENT_START, end_at=ADJACENT_END)
@@ -444,7 +394,6 @@ def test_evt_m_04_01_an_over_assigned_instant_does_not_license_one_at_another(
 def test_evt_m_04_01_a_released_allocation_frees_the_instant_for_another_event(
     world: Dict[str, Any],
 ) -> None:
-    """Reducing the morning to nothing makes the afternoon's three legal again (§3.2.3 remedy)."""
     _two_events(world)
     _ok(_assign(event_id=MORNING, items=[_target(3)], key="assign-morning"))
     assert_is_error(_assign(event_id=AFTERNOON, items=[_target(3)], key="no"), "CONFLICT")
@@ -461,14 +410,6 @@ def test_evt_m_04_01_a_released_allocation_frees_the_instant_for_another_event(
 def test_evt_m_04_01_three_events_on_one_product_refuse_only_where_the_intervals_overlap(
     world: Dict[str, Any],
 ) -> None:
-    """EVT-M-01, ALLOC-02-ALLOC-04 at three intervals: the rule counts instants, not event pairs.
-
-    Morning (72h-76h) and Midday (76h-80h) share no instant, so both may hold three of
-    four boxes and the second write answers the sequential-overage warning. A third event
-    straddles both, so every instant it owns would carry six boxes against four. The
-    refusal is the whole-transaction one: no allocation row, no movement, no idempotency
-    marker, and neither neighbour moves by one attribute.
-    """
     _seed_event(world["show_and_sells"], MORNING)
     _seed_event(world["show_and_sells"], MIDDAY, start_at=ADJACENT_START, end_at=ADJACENT_END)
     _seed_event(world["show_and_sells"], BRIDGE, start_at=OVERLAP_START, end_at=OVERLAP_END)
@@ -500,9 +441,6 @@ def test_evt_m_04_01_three_events_on_one_product_refuse_only_where_the_intervals
     assert (balance[inv.KERNEL_PHYSICAL_QTY], balance[inv.VERSION_ATTRIBUTE]) == (4, 3), (
         "the stock two accepted batches already moved stays where they left it"
     )
-
-
-# --- EVT-M-04-02: target zero, omitted products, manual adjustment ----------------
 
 
 def test_evt_m_04_02_a_target_of_zero_releases_only_that_product_s_remainder(
@@ -537,7 +475,6 @@ def test_evt_m_04_02_a_target_of_zero_releases_only_that_product_s_remainder(
 def test_evt_m_04_02_an_omitted_product_keeps_its_allocation_and_its_version(
     world: Dict[str, Any],
 ) -> None:
-    """§3.2.1: the batch is a set of targets, and a product outside it is not a zero."""
     _seed_event(world["show_and_sells"], MORNING, product_ids=[PRODUCT, OTHER_PRODUCT])
     _seed_balance(world["inventory"], PRODUCT, physical=6)
     _seed_balance(world["inventory"], OTHER_PRODUCT, physical=6)
@@ -551,7 +488,6 @@ def test_evt_m_04_02_an_omitted_product_keeps_its_allocation_and_its_version(
 
 
 def test_evt_m_04_02_a_reduced_allocation_can_be_assigned_again(world: Dict[str, Any]) -> None:
-    """ALLOC-05/06's "a Kernel may manually adjust the results" needs the row to stay open."""
     _two_events(world)
 
     _ok(_assign(items=[_target(4)], key="one"))
@@ -569,13 +505,6 @@ def test_evt_m_04_02_a_reduced_allocation_can_be_assigned_again(world: Dict[str,
 
 
 def test_restating_a_target_saves_without_another_allocation_write_or_movement(world: Dict[str, Any]) -> None:
-    """§3.2.1: a target the row already carries is not a change, so it writes no row fact.
-
-    The save still commits — its marker is what makes the retry safe, and the event version
-    is that save's receipt — but the allocation row keeps its quantity, its version, and its
-    single movement pair. Otherwise every re-opened editor session that pressed Save twice
-    would leave an audit trail of movements that moved nothing.
-    """
     _two_events(world)
     _ok(_assign(items=[_target(3)], key="one"))
 
@@ -593,12 +522,6 @@ def test_restating_a_target_saves_without_another_allocation_write_or_movement(w
 def test_a_target_below_what_the_event_sold_is_refused_without_touching_the_row(
     world: Dict[str, Any],
 ) -> None:
-    """§3.2.1 sold-stock protection: a sale at the event is history the target cannot undo.
-
-    A non-zero target below ``soldQty + releasedQty`` is refused outright. Zero is the one
-    target that is allowed past that floor, because it is not a quantity under the history
-    but the command that releases the remainder — see the zero cases below.
-    """
     _seed_event(world["show_and_sells"], MORNING, product_ids=[PRODUCT])
     _seed_balance(world["inventory"], PRODUCT, physical=6, sold=4)
     _seed_allocation(world["inventory"], MORNING, PRODUCT, allocated=6, sold=4)
@@ -615,13 +538,6 @@ def test_a_target_below_what_the_event_sold_is_refused_without_touching_the_row(
 def test_a_target_of_zero_after_a_sale_releases_the_remainder_and_keeps_the_sale(
     world: Dict[str, Any],
 ) -> None:
-    """§3.1, §6.2: zero removes the remaining allocation, and a sale is not in the way.
-
-    6 allocated, 4 sold at the event: the 4 sold are history the target cannot undo, and
-    the 2 still assigned are exactly what a zero releases. The row keeps its sold quantity
-    and lands on the floor with nothing remaining, so the sale, the position and the audit
-    trail go on agreeing about the same two Kernels.
-    """
     _seed_event(world["show_and_sells"], MORNING, product_ids=[PRODUCT])
     _seed_balance(world["inventory"], PRODUCT, physical=6, sold=4)
     _seed_allocation(world["inventory"], MORNING, PRODUCT, allocated=6, sold=4)
@@ -644,7 +560,6 @@ def test_a_target_of_zero_after_a_sale_releases_the_remainder_and_keeps_the_sale
 def test_a_target_of_zero_after_a_release_releases_only_what_is_still_assigned(
     world: Dict[str, Any],
 ) -> None:
-    """A row that already put part of its remainder back is still zero-able, once."""
     _seed_event(world["show_and_sells"], MORNING, product_ids=[PRODUCT])
     _seed_balance(world["inventory"], PRODUCT, physical=6)
     _seed_allocation(world["inventory"], MORNING, PRODUCT, allocated=6, sold=2, released=3)
@@ -661,16 +576,6 @@ def test_a_target_of_zero_after_a_release_releases_only_what_is_still_assigned(
 def test_assigning_a_product_never_touches_the_product_whose_id_shares_its_key_range(
     world: Dict[str, Any],
 ) -> None:
-    """§6.3: a product id contains ``#``, so a per-product key range is two products wide.
-
-    ``PRODUCT#nested`` lives inside the ``PRODUCT#`` range this mutation reads before it
-    plans a write, and only the rows' own ``productId`` attribute separates the two
-    products. Read as if the range were an identity, the neighbour's allocation for the
-    same event is planned as though it were the requested product's: the write moves the
-    neighbour's row while bumping the requested product's balance and auditing the
-    requested product, and the allocation, the position and the audit trail then disagree
-    about which product ever changed.
-    """
     inventory_table = world["inventory"]
     _seed_event(world["show_and_sells"], MORNING, product_ids=[NESTED_PRODUCT])
     _seed_balance(inventory_table, PRODUCT, physical=6)
@@ -698,7 +603,6 @@ def test_assigning_a_product_never_touches_the_product_whose_id_shares_its_key_r
 
 
 def test_a_released_allocation_is_not_re_opened_by_an_assignment(world: Dict[str, Any]) -> None:
-    """§9.2: only a cancellation or a finalization closes a row, and a closed row is not re-used."""
     _seed_event(world["show_and_sells"], MORNING, product_ids=[PRODUCT])
     _seed_balance(world["inventory"], PRODUCT, physical=6)
     _seed_allocation(world["inventory"], MORNING, PRODUCT, allocated=6, released=6, status=inv.ALLOCATION_RELEASED)
@@ -707,13 +611,9 @@ def test_a_released_allocation_is_not_re_opened_by_an_assignment(world: Dict[str
     assert _stored_allocation(world["inventory"], MORNING) is not None
 
 
-# --- EVT-M-04-03: the computed write plan and the 16th product -------------------
-
-
 def test_evt_m_04_03_a_sixteenth_product_is_allowed_and_the_plan_fits_the_budget(
     world: Dict[str, Any],
 ) -> None:
-    """§5.10 no event-wide cap; §8.10 the cap is the computed action count."""
     products = _offer_products(world["catalogs"], 16)
     _seed_event(world["show_and_sells"], MORNING)
     for product_id in products:
@@ -728,25 +628,13 @@ def test_evt_m_04_03_a_sixteenth_product_is_allowed_and_the_plan_fits_the_budget
     assert len(stored[ssm.PRODUCT_IDS_ATTRIBUTE]) == 16
     assert stored[ssm.VERSION_ATTRIBUTE] == 2
 
-    # The complete plan this commit ran: marker + event row + (allocation, movement,
-    # balance version) per product, well inside the 90-action budget.
     assert 2 + 3 * 16 <= MAX_TRANSACTION_ACTIONS
-    # And the finalization this assignment makes possible still fits its own budget:
-    # 3 baseline writes + 4 per touched product = 67 (§9).
     assert 3 + 4 * 16 == 67 <= MAX_TRANSACTION_ACTIONS
 
 
 def test_evt_m_04_03_a_sixteenth_product_assigned_in_a_second_batch_leaves_the_first_fifteen_alone(
     world: Dict[str, Any],
 ) -> None:
-    """§8.10 the ceiling is a computed action count, so products may arrive in separate batches.
-
-    Fifteen products in one batch is 47 actions and the sixteenth in its own batch is
-    five more. The second commit must add exactly its own allocation, movement, balance
-    version, event version and ``productIds`` entry, and leave all fifteen rows the first
-    batch wrote byte-identical — the drift a single oversized batch would hide, and the
-    reason a caller is never forced to stage every product at once.
-    """
     products = _offer_products(world["catalogs"], 16)
     _seed_event(world["show_and_sells"], MORNING)
     for product_id in products:
@@ -786,12 +674,6 @@ def test_evt_m_04_03_a_sixteenth_product_assigned_in_a_second_batch_leaves_the_f
 
 
 def test_21_allocated_products_are_the_most_the_event_can_still_finalize(world: Dict[str, Any]) -> None:
-    """§8.10, §9: the floor reaches 87 writes at 21 products, which is still inside 90.
-
-    The arithmetic is the documented estimate written out rather than a computation on the
-    implementation's constants, so a changed constant moves a failing line instead of
-    quietly moving the boundary a Kernel can put their event on.
-    """
     products = _offer_products(world["catalogs"], 21)
     _seed_event(world["show_and_sells"], MORNING)
     for product_id in products:
@@ -808,15 +690,6 @@ def test_21_allocated_products_are_the_most_the_event_can_still_finalize(world: 
 def test_evt_m_04_03_a_batch_the_event_could_no_longer_finalize_is_refused_first(
     world: Dict[str, Any],
 ) -> None:
-    """§8.10: 22 products would need 3 + 4*22 + 1 = 92 writes to finalize, over the budget.
-
-    The extra one is the version row: a reopened event's approval supersedes the version it
-    suspended, so the estimate reserves that write before the event is ever approved. The
-    preflight runs before a single action is staged, so the refusal leaves no allocation, no
-    movement, no marker and no moved version, and names what to reduce. The assignment's
-    own plan is only 68 actions here: what the event can still finalize is the binding
-    limit, not the size of this request.
-    """
     products = _offer_products(world["catalogs"], 22)
     _seed_event(world["show_and_sells"], MORNING)
     for product_id in products:
@@ -837,7 +710,6 @@ def test_evt_m_04_03_a_batch_the_event_could_no_longer_finalize_is_refused_first
 
 
 def test_an_assignment_refuses_a_product_the_campaign_does_not_sell(world: Dict[str, Any]) -> None:
-    """§2.2.1's catalog allowlist applies to an assignment as it does to a receipt."""
     _two_events(world)
 
     refused = _assign(items=[_target(1, f"{CATALOG_ID}#prod-40")])
@@ -850,7 +722,6 @@ def test_an_assignment_refuses_a_product_the_campaign_does_not_sell(world: Dict[
 def test_a_product_the_campaign_has_never_received_still_follows_the_stock_rule(
     world: Dict[str, Any],
 ) -> None:
-    """No balance row means nothing is sellable, so an assignment there is still ALLOC-02's question."""
     _seed_event(world["show_and_sells"], MORNING)
 
     assert_is_error(_assign(items=[_target(1)]), "CONFLICT")
@@ -861,13 +732,6 @@ def test_a_product_the_campaign_has_never_received_still_follows_the_stock_rule(
 def test_a_reduction_for_a_product_with_no_balance_row_writes_no_balance_and_names_no_version(
     world: Dict[str, Any],
 ) -> None:
-    """An allocation is a fact of its own: correcting one does not require a balance row.
-
-    A campaign can hold an assignment for a product whose balance row is gone — a teardown
-    that swept the receipt, a product the catalog dropped — and the assignment is still the
-    thing the Kernel has to fix. The write then carries no balance update, and its movement
-    names no ``inventoryVersion``, because no ``InventoryPosition`` moved.
-    """
     _seed_event(world["show_and_sells"], MORNING, product_ids=[PRODUCT])
     _seed_balance(world["inventory"], PRODUCT, physical=6)
     _ok(_assign(items=[_target(6)], key="six"))
@@ -893,7 +757,6 @@ def _stored_balance_or_none(inventory_table: Any, product_id: str = PRODUCT) -> 
 
 
 def _put_allocation_for(event_id: str) -> Any:
-    """One allocation row as a conditional Put, for the race fixture."""
     start_at, end_at = (MORNING_START, MORNING_END) if event_id == MORNING else (OVERLAP_START, OVERLAP_END)
     return ssm.put_allocation_action(
         inv.build_event_inventory_allocation_item(
@@ -908,19 +771,9 @@ def _put_allocation_for(event_id: str) -> Any:
     )
 
 
-# --- SS-API-01: two assignments of one product, planned from one read ------------
-
-
 def test_ss_api_01_two_assignments_planned_from_one_read_commit_one_at_a_time(
     world: Dict[str, Any],
 ) -> None:
-    """ALLOC-08: two Kernels that both read the same snapshot cannot both over-assign.
-
-    Both callers send the version they read before either wrote, which is what a real
-    concurrent save looks like. The application-level overlap check cannot see across the
-    two requests, so the pinned row version decides: exactly one allocation, one movement,
-    and one version bump for the whole race.
-    """
     _two_events(world)
 
     first = _ok(_assign(items=[_target(3)], version=1, key="morning-save"))
@@ -937,11 +790,7 @@ def test_ss_api_01_two_assignments_planned_from_one_read_commit_one_at_a_time(
     assert _stored_balance(world["inventory"])[inv.KERNEL_PHYSICAL_QTY] == 4, "physical stock never moves"
 
 
-# --- VER-01, IDEM, AUTH-U for the mutation --------------------------------------
-
-
 def test_ver_01_a_stale_event_version_is_refused_rather_than_applied(world: Dict[str, Any]) -> None:
-    """§3.5: the version the caller read is the version the write conditions on."""
     _two_events(world)
 
     _ok(_assign(items=[_target(2)], key="first"))
@@ -955,7 +804,6 @@ def test_ver_01_a_stale_event_version_is_refused_rather_than_applied(world: Dict
 
 
 def test_idem_a_retry_replays_the_original_answer_and_writes_nothing_more(world: Dict[str, Any]) -> None:
-    """§3.1 idempotency: the same key and fingerprint answer the original result, exactly once."""
     _two_events(world)
 
     first = _ok(_assign(items=[_target(3)], key="assign-1"))
@@ -969,7 +817,6 @@ def test_idem_a_retry_replays_the_original_answer_and_writes_nothing_more(world:
 
 
 def test_idem_the_same_key_with_different_targets_is_refused(world: Dict[str, Any]) -> None:
-    """§3.1: one key means one request. A different body under it is refused, never replayed."""
     _two_events(world)
     _ok(_assign(items=[_target(3)], key="assign-1"))
 
@@ -980,7 +827,6 @@ def test_idem_the_same_key_with_different_targets_is_refused(world: Dict[str, An
 
 
 def test_auth_u_only_an_admin_of_the_event_s_own_unit_may_assign_it(world: Dict[str, Any]) -> None:
-    """AUTH-U: tenancy comes from the event row, so another Unit's Admin is told not-found."""
     _two_events(world)
 
     for persona in ("Blake", "Devon", "Taylor", "Riley", "Emery"):
@@ -992,7 +838,6 @@ def test_auth_u_only_an_admin_of_the_event_s_own_unit_may_assign_it(world: Dict[
 
 
 def test_a_finalized_or_cancelled_event_is_not_assigned(world: Dict[str, Any]) -> None:
-    """§3.5's matrix: assignment is never allowed on FINALIZED or CANCELLED."""
     _seed_balance(world["inventory"], PRODUCT, physical=4)
     _seed_event(world["show_and_sells"], "SSE#finalized", status=ssm.STATUS_FINALIZED)
     _seed_event(world["show_and_sells"], "SSE#cancelled", status=ssm.STATUS_CANCELLED)
@@ -1003,7 +848,6 @@ def test_a_finalized_or_cancelled_event_is_not_assigned(world: Dict[str, Any]) -
 
 
 def test_an_ended_event_is_still_assigned(world: Dict[str, Any]) -> None:
-    """§3.5 allows assignment while ENDED: finalization has not decided what sold yet."""
     _seed_balance(world["inventory"], PRODUCT, physical=4)
     _seed_event(world["show_and_sells"], "SSE#ended", start_at=_shift(-48), end_at=_shift(-44))
 
@@ -1020,13 +864,9 @@ def test_an_empty_batch_and_a_missing_envelope_are_refused(world: Dict[str, Any]
     assert _allocations(world["inventory"]) == []
 
 
-# --- §3.2.3 REOPENED: draft inputs only -----------------------------------------
-
-
 def test_a_reopened_event_records_the_targets_as_drafts_and_moves_no_stock(
     world: Dict[str, Any],
 ) -> None:
-    """§3.2.3, §8.6: while REOPENED the save is an input, not a stock effect."""
     _seed_event(
         world["show_and_sells"],
         "SSE#reopened",
@@ -1067,7 +907,6 @@ def test_a_reopened_event_records_the_targets_as_drafts_and_moves_no_stock(
 def test_a_reopened_draft_for_a_product_that_is_not_stocked_stays_off_the_list(
     world: Dict[str, Any],
 ) -> None:
-    """§8.10: finalization requires an allocation for every listed product."""
     _seed_event(world["show_and_sells"], "SSE#reopened", status=ssm.STATUS_REOPENED)
 
     _ok(_assign(event_id="SSE#reopened", items=[_target(0)]))
@@ -1075,11 +914,7 @@ def test_a_reopened_draft_for_a_product_that_is_not_stocked_stays_off_the_list(
     assert _stored_event(world["show_and_sells"], "SSE#reopened")[ssm.PRODUCT_IDS_ATTRIBUTE] == []
 
 
-# --- §3.2.4 the raw allocation read (DATA-Q-03, PAGE-01, AUTH-U) ----------------
-
-
 def test_data_q_03_the_read_answers_rows_and_never_an_aggregate(world: Dict[str, Any]) -> None:
-    """§9, AC-36: the browser does the arithmetic, so the read carries the fields, not a total."""
     _seed_event(world["show_and_sells"], MORNING)
     _seed_event(world["show_and_sells"], AFTERNOON, start_at=ADJACENT_START, end_at=ADJACENT_END)
     _seed_balance(world["inventory"], PRODUCT, physical=4)
@@ -1122,13 +957,6 @@ def test_data_q_03_the_read_answers_rows_and_never_an_aggregate(world: Dict[str,
 
 
 def test_data_q_03_the_allocations_reconcile_to_the_movement_trail(world: Dict[str, Any]) -> None:
-    """§4.3, ALLOC-05/06: every change of assigned quantity is one movement, and the trail sums to the row.
-
-    The browser is allowed to add the page up; that promise is only worth anything if the
-    audit rows describe the same history the allocation row reports. Each save is one
-    movement carrying exactly the quantity that save moved, in the order the saves ran, and
-    the running total lands on the row the read returns.
-    """
     _seed_event(world["show_and_sells"], MORNING)
     _seed_balance(world["inventory"], PRODUCT, physical=6)
     _ok(_assign(items=[_target(5)], key="five"))
@@ -1181,7 +1009,6 @@ def test_the_read_filters_by_product_event_and_status(world: Dict[str, Any]) -> 
 
 
 def test_page_01_an_allocation_cursor_belongs_to_one_filtered_page(world: Dict[str, Any]) -> None:
-    """PAGE-01: the cursor is a positional claim inside one filtered result set."""
     _seed_event(world["show_and_sells"], MORNING)
     _seed_balance(world["inventory"], PRODUCT, physical=40)
     for index in range(4):
@@ -1204,13 +1031,6 @@ def test_page_01_an_allocation_cursor_belongs_to_one_filtered_page(world: Dict[s
 
 
 def test_a_page_the_read_cannot_honour_fails_rather_than_shortening_it(world: Dict[str, Any]) -> None:
-    """§7.4.4 failed-page: an impossible page is a refusal, never a shorter answer.
-
-    The browser loader hands a report to the assembler only when the walk reached its end,
-    so what a refused page must never do is answer an empty or truncated page: that ends
-    the walk successfully and publishes a Council Needs report quietly missing the events
-    behind the boundary. Every refusal here answers with no ``items`` key at all.
-    """
     _seed_event(world["show_and_sells"], MORNING)
     _seed_balance(world["inventory"], PRODUCT, physical=40)
     for index in range(4):
@@ -1226,7 +1046,6 @@ def test_a_page_the_read_cannot_honour_fails_rather_than_shortening_it(world: Di
     assert cursor is not None
     assert len(_ok(_read_allocations(page={"limit": 2, "cursor": cursor}))["items"]) == 2
 
-    # Mid-walk: a tampered or truncated token fails the same way the first page would.
     for tampered in (f"{cursor}x", cursor[:-4]):
         refused = _read_allocations(page={"limit": 2, "cursor": tampered})
         assert_is_error(refused, "INVALID_INPUT")
@@ -1234,7 +1053,6 @@ def test_a_page_the_read_cannot_honour_fails_rather_than_shortening_it(world: Di
 
 
 def test_the_read_sees_the_allocation_a_mutation_just_committed(world: Dict[str, Any]) -> None:
-    """DATA-Q-03's reconciliation depends on a consistent read, not an index that lags."""
     _two_events(world)
 
     _ok(_assign(items=[_target(3)], key="assign-1"))

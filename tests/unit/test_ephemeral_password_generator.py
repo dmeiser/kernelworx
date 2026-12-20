@@ -1,25 +1,3 @@
-"""Character-class invariant of the ephemeral test-user password generator.
-
-`scripts/create-ephemeral-test-users.sh` generates each test user's password
-once, before its retry loop, so a generator that can emit a Cognito-policy
-rejection (e.g. a base64 prefix whose surviving characters happen to contain
-no lowercase letter, with suffix `A1!`) fails deterministically: all five
-`admin-set-user-password` attempts repeat the same invalid password and the
-run dies on a misleading auth error. The generator therefore guarantees every
-required character class by construction; these tests generate many passwords
-through the real `generate_password()` function and assert the invariant on
-each one, so a future edit to the generator cannot silently reintroduce the
-bug.
-
-The contract these tests pin down, per password:
-
-- length is at least Cognito's minimum of 15;
-- it contains at least one lowercase letter;
-- it contains at least one uppercase letter;
-- it contains at least one digit;
-- it contains at least one symbol.
-"""
-
 from __future__ import annotations
 
 import re
@@ -37,13 +15,6 @@ SCRIPT = Path(__file__).resolve().parents[2] / "scripts" / "create-ephemeral-tes
 
 
 def generate_passwords(count: int) -> list[str]:
-    """Run the real generate_password() from the script `count` times.
-
-    The function definition is extracted from the script source (it sits
-    between `generate_password() {` and the closing `}`) and sourced, so the
-    code under test is exactly what ships; the rest of the script (which would
-    make Cognito calls at source time) is never executed.
-    """
     bash_program = (
         f"extracted=$(mktemp); "
         f"sed -n '/^generate_password()/,/^}}/p' '{SCRIPT}' > \"$extracted\" && "

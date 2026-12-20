@@ -1,6 +1,3 @@
-/**
- * CampaignCard component tests
- */
 
 import { describe, test, expect, vi, beforeEach } from 'vitest';
 import { render, screen } from '@testing-library/react';
@@ -8,7 +5,6 @@ import userEvent from '@testing-library/user-event';
 import { BrowserRouter } from 'react-router-dom';
 import { CampaignCard } from '../src/components/CampaignCard';
 
-// Mock navigate
 const mockNavigate = vi.fn();
 vi.mock('react-router-dom', async () => {
   const actual = await vi.importActual('react-router-dom');
@@ -52,7 +48,6 @@ describe('CampaignCard', () => {
       </BrowserRouter>,
     );
 
-    // CampaignCard displays "campaignName campaignYear" format
     expect(screen.getByText('Fall Sale 2025')).toBeInTheDocument();
   });
 

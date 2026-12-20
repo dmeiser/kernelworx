@@ -1,7 +1,3 @@
-/**
- * CampaignSummaryPage - High-level statistics and summary for a campaign
- */
-
 import React from 'react';
 import { useParams } from 'react-router-dom';
 import { useQuery } from '@apollo/client/react';
@@ -15,18 +11,14 @@ import { formatCurrency } from '../lib/api-utils';
 import type { GqlOrder } from '../types';
 import type { GqlPaymentMethod } from '../types/graphql-generated';
 
-// Helper to safely decode URL component
 const decodeUrlParam = (encoded: string | undefined): string => (encoded ? decodeURIComponent(encoded) : '');
 
-// Helper to get orders from query data
 const getOrders = (data: { listOrdersByCampaign: { orders: GqlOrder[] } } | undefined): GqlOrder[] =>
   data?.listOrdersByCampaign.orders || [];
 
-// Helper to get active payment method names (lowercase for comparison)
 const getActiveMethodNames = (methods: GqlPaymentMethod[]): Set<string> =>
   new Set(methods.map((m) => m.name.toLowerCase()));
 
-// Helper to calculate payment totals (dollar amounts) from orders
 interface PaymentTotal {
   amount: number;
   orderCount: number;
@@ -51,11 +43,9 @@ const calculatePaymentTotals = (orders: GqlOrder[], activeMethodNames: Set<strin
     {} as Record<string, PaymentTotal>,
   );
 
-// Helper to sort payment totals alphabetically
 const getSortedPaymentTotals = (totals: Record<string, PaymentTotal>): [string, PaymentTotal][] =>
   Object.entries(totals).sort((a, b) => a[0].toLowerCase().localeCompare(b[0].toLowerCase()));
 
-// Helper to calculate product breakdown from orders
 const calculateProductBreakdown = (orders: GqlOrder[]): Record<string, { quantity: number; revenue: number }> =>
   orders.reduce(
     (acc, order) => {
@@ -71,7 +61,6 @@ const calculateProductBreakdown = (orders: GqlOrder[]): Record<string, { quantit
     {} as Record<string, { quantity: number; revenue: number }>,
   );
 
-// Helper to get top products sorted by revenue
 const getTopProducts = (
   productBreakdown: Record<string, { quantity: number; revenue: number }>,
   limit: number,
@@ -79,8 +68,6 @@ const getTopProducts = (
   Object.entries(productBreakdown)
     .sort((a, b) => b[1].revenue - a[1].revenue)
     .slice(0, limit);
-
-// --- Sub-Components ---
 
 interface MetricCardProps {
   icon: React.ReactNode;
@@ -149,8 +136,6 @@ const TopProductItem: React.FC<TopProductItemProps> = ({ productName, stats }) =
   </Box>
 );
 
-// --- Custom Hook ---
-
 function useCampaignSummaryData(dbCampaignId: string | null, dbProfileId: string | null) {
   const {
     data: ordersData,
@@ -180,8 +165,6 @@ function useCampaignSummaryData(dbCampaignId: string | null, dbProfileId: string
   };
 }
 
-// --- Main Component ---
-
 export const CampaignSummaryPage: React.FC = () => {
   const { profileId: encodedProfileId, campaignId: encodedCampaignId } = useParams<{
     profileId: string;
@@ -194,12 +177,10 @@ export const CampaignSummaryPage: React.FC = () => {
 
   const { orders, activeMethodNames, loading, error } = useCampaignSummaryData(dbCampaignId, dbProfileId);
 
-  // Calculate statistics
   const totalOrders = orders.length;
   const totalRevenue = orders.reduce((sum, order) => sum + order.totalAmount, 0);
   const uniqueCustomers = new Set(orders.map((order) => order.customerName)).size;
 
-  // Compute breakdowns using helpers
   const paymentTotals = calculatePaymentTotals(orders, activeMethodNames);
   const sortedPaymentTotals = getSortedPaymentTotals(paymentTotals);
   const productBreakdown = calculateProductBreakdown(orders);
@@ -219,7 +200,6 @@ export const CampaignSummaryPage: React.FC = () => {
         Campaign Summary
       </Typography>
 
-      {/* Key Metrics */}
       <Grid container spacing={3} mb={4}>
         <Grid size={{ xs: 12, sm: 6, md: 3 }}>
           <MetricCard
@@ -246,7 +226,6 @@ export const CampaignSummaryPage: React.FC = () => {
         </Grid>
       </Grid>
 
-      {/* Payment Methods */}
       <Paper sx={{ p: 3, mb: 3 }}>
         <Typography variant="h6" gutterBottom>
           Payment Methods
@@ -267,7 +246,6 @@ export const CampaignSummaryPage: React.FC = () => {
         </Grid>
       </Paper>
 
-      {/* Top Products */}
       <Paper sx={{ p: 3 }}>
         <Typography variant="h6" gutterBottom>
           Top Products

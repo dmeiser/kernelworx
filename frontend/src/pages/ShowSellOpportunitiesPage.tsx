@@ -1,43 +1,3 @@
-/**
- * What a Scout is offered, and the places they hold (§3.5.3 participant surfaces).
- *
- * This page reads the participant projections only: `unitCampaignOpportunities`,
- * `myScoutCommitments`, and the signup/cancel writes that answer
- * `ParticipantSignup`. Nothing here can ask for an administrative type — no
- * allocation, no stock quantity, no sale, no buyer, no cash, no actor, no
- * finalization pointer (SEC-04) — and the slot the Scout sees carries
- * `openCapacity` the server computed, not a capacity the browser subtracted
- * (SEC-05).
- *
- * The list answers *which events are on offer*; it cannot answer *what the Scout
- * in the picker holds*, because one account may reach a campaign with several
- * Scouts and `unitCampaignOpportunities` gathers the signups of every roster
- * profile the caller can read. So each event card asks the per-Scout question it
- * needs — `showAndSellOpportunity(showAndSellId, profileId)` — and the Take, Give
- * back, and calendar controls are built from that answer alone. A row whose
- * per-Scout read has not arrived offers nothing yet, and one the server refused
- * (a Scout who is not on this roster) shows why rather than falling back to the
- * mixed list, where another Scout's place would otherwise decide this one's
- * buttons and address a write to the wrong profile.
- *
- * Four refusals are shown as facts about the Scout's standing rather than as
- * generic errors:
- *
- * - A Scout not on this campaign's roster gets a closed answer, not a list of
- *   things they cannot take (the same answer an unrelated Unit gives).
- * - A READ-only share cannot take a place, because signing up writes to the
- *   profile; the picker offers it for reading only.
- * - A full slot is full, stated in the row rather than after a click.
- * - An overlapping commitment is refused across every Unit Campaign (SLOT-04), and
- *   the page names the places that collide — the ones the Scout may not realize
- *   another campaign already holds.
- *
- * The calendar invite is generated in this tab from `showAndSellSignupCalendarData`
- * and handed straight to the download: no server file, URL, or email is involved,
- * and a downloaded invite is never updated when a place is later given back
- * (CAL-01, CAL-02).
- */
-
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { useApolloClient, useMutation, useQuery } from '@apollo/client/react';
 import { Link, useParams } from 'react-router-dom';
@@ -99,7 +59,6 @@ const OPPORTUNITY_VARIABLES = (unitCampaignId: string, includePast: boolean) => 
   page: { limit: SHOW_AND_SELL_PAGE_SIZE },
 });
 
-/** The Scout the screen speaks for: the picked one, or the first joinable profile. */
 function chosenOf(picked: string | null, options: readonly Profile[]): string {
   if (picked !== null) return picked;
   return options[0]?.profileId ?? '';
@@ -109,12 +68,6 @@ function opportunitiesOf(data?: GqlListUnitCampaignOpportunitiesQuery): Opportun
   return data?.unitCampaignOpportunities?.items ?? [];
 }
 
-/**
- * The Scout Campaign the roster keys this Scout to in this Unit Campaign.
- *
- * The signup names it, and the server refuses a pair that is not the roster's own,
- * so credit and Orders keep the scope the join created (§2.3.1's identity rule).
- */
 function scoutCampaignOf(data: GqlListScoutCampaignJoinsQuery | undefined, unitCampaignId: string): string | null {
   const joined = (data?.listCampaignsByProfile.campaigns ?? []).find(
     (campaign) => campaign.unitCampaignId === unitCampaignId && campaign.isActive,
@@ -122,17 +75,14 @@ function scoutCampaignOf(data: GqlListScoutCampaignJoinsQuery | undefined, unitC
   return joined?.campaignId ?? null;
 }
 
-/** The zone the offers are read in — the Unit's own, which the participant projection carries. */
 function timezoneOf(items: readonly Opportunity[]): string {
   return items[0]?.timezone ?? 'UTC';
 }
 
-/** Active commitments only: a cancelled one no longer blocks anything. */
 function activeCommitments(commitments: readonly Commitment[]): Commitment[] {
   return commitments.filter((commitment) => commitment.status === 'ACTIVE');
 }
 
-/** The places that could collide with this slot: the Scout's other active places. */
 function otherActivePlaces(commitments: readonly Commitment[], slotId: string): Commitment[] {
   return activeCommitments(commitments).filter((commitment) => commitment.slotId !== slotId);
 }
@@ -149,12 +99,6 @@ export const ShowSellOpportunitiesPage: React.FC = () => {
   return <ScoutWorkspace options={options} unitCampaignId={unitCampaignId} profiles={profiles} shares={shares} />;
 };
 
-/**
- * The workspace for one Scout: the offers, the places held, and the three writes.
- *
- * The Scout is picked on this screen because one account can own or hold write
- * access to several profiles, and every write has to name exactly one of them.
- */
 const ScoutWorkspace: React.FC<{
   options: readonly Profile[];
   unitCampaignId: string;
@@ -162,9 +106,6 @@ const ScoutWorkspace: React.FC<{
   shares: { data?: GqlListMySharesQuery };
 }> = ({ options, unitCampaignId, profiles, shares }) => {
   const client = useApolloClient();
-  // The first joinable Scout is the default a single-Scout account expects; an
-  // account managing two Scouts picks, and the pick decides which profile the
-  // write names.
   const [picked, setPicked] = useState<string | null>(null);
   const profileId = chosenOf(picked, options);
 
@@ -192,10 +133,6 @@ const ScoutWorkspace: React.FC<{
   const [pendingInvite, setPendingInvite] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
-  // Bumped whenever a write may have changed what the picked Scout holds, so every
-  // event card re-asks its per-Scout question. The offer list re-reads too, because
-  // `openCapacity` is the other half of the row, but the list alone can never answer
-  // this question: its signups belong to every readable roster profile.
   const [scoutViewToken, setScoutViewToken] = useState(0);
   const intent = React.useRef(createWriteIntent());
   const [signupScout, { loading: signingUp }] = useMutation(SIGNUP_SCOUT_FOR_SHOW_AND_SELL_SLOT);
@@ -216,8 +153,6 @@ const ScoutWorkspace: React.FC<{
       setPendingInvite(null);
     }
     await refreshQuery(opportunities.refetch);
-    // The place just taken is a commitment too: it is what the next row's overlap
-    // warning is computed against, and what the Places-you-hold panel lists.
     await refreshQuery(commitments.refetch);
     setScoutViewToken((token) => token + 1);
   };
@@ -264,8 +199,6 @@ const ScoutWorkspace: React.FC<{
       />
       <Box sx={{ mb: 3, display: 'flex', gap: 1.5, alignItems: 'center', flexWrap: 'wrap' }}>
         <ProfilePicker options={options} value={profileId} onPick={setPicked} />
-        {/* The report is about the Scout this page is already working as, so it names that
-            profile rather than asking again. */}
         <Button
           component={Link}
           to={`${SHOW_SELL_BASE}/campaigns/${unitCampaignId}/scout-report/${encodeURIComponent(profileId)}`}
@@ -307,7 +240,6 @@ const ScoutWorkspace: React.FC<{
   );
 };
 
-/** The invite fields for one place, read fresh every time: a cached read could describe a slot that moved. */
 async function readInvite(
   client: ApolloClient,
   showAndSellId: string,
@@ -324,7 +256,6 @@ async function readInvite(
   return invite;
 }
 
-/** The picker: which Scout, out of the profiles this account owns or holds WRITE on. */
 const ProfilePicker: React.FC<{
   options: readonly Profile[];
   value: string;
@@ -348,13 +279,6 @@ const ProfilePicker: React.FC<{
   </TextField>
 );
 
-/**
- * The closed answer for a Scout who is not on this campaign's roster.
- *
- * It is deliberately the same shape the screen gives a Scout from an unrelated
- * Unit: the offers are not listed with disabled buttons, because that would show
- * what is on offer somewhere the Scout has no standing.
- */
 const RosterNotice: React.FC<{ joined: boolean }> = ({ joined }) => {
   if (joined) return null;
   return (
@@ -365,7 +289,6 @@ const RosterNotice: React.FC<{ joined: boolean }> = ({ joined }) => {
   );
 };
 
-/** What the last write did, kept on the page so its effect is visible next to the row it changed. */
 const SignupNotice: React.FC<{ message: string | null }> = ({ message }) => {
   if (message === null) return null;
   return (
@@ -375,7 +298,6 @@ const SignupNotice: React.FC<{ message: string | null }> = ({ message }) => {
   );
 };
 
-/** The offers, or the reason there are none. */
 const OpportunityList: React.FC<{
   items: Opportunity[];
   profileId: string;
@@ -428,15 +350,6 @@ const OpportunityList: React.FC<{
   );
 };
 
-/**
- * A card per event: what it is, when it runs, and the slots with room left.
- *
- * The event's own facts come from the offer list; the Scout's places come from the
- * per-Scout read, because the list's `mySignups` covers every roster profile the
- * caller can read. Taking that shortcut is how one Scout's held place hides another
- * Scout's Take button, and how a Give back or a calendar invite ends up addressed to
- * a profile the reader was not looking at.
- */
 const OpportunityCard: React.FC<{
   event: Opportunity;
   profileId: string;
@@ -499,14 +412,6 @@ const OpportunityCard: React.FC<{
   );
 };
 
-/**
- * Re-ask the per-Scout question after a write.
- *
- * The card's own query answers from the cache, so a place taken or given back would
- * leave this row showing the buttons it had when the page loaded — a Take that is
- * really a duplicate, or a Give back for a place that is already gone. The token is
- * the force that re-runs the request the card already made; token 0 is the mount.
- */
 function useScoutViewRefresh(scoutView: { refetch: () => unknown }, token: number): void {
   const seen = useRef(0);
   useEffect(() => {
@@ -516,13 +421,6 @@ function useScoutViewRefresh(scoutView: { refetch: () => unknown }, token: numbe
   }, [scoutView, token]);
 }
 
-/**
- * Whether this card knows what the picked Scout holds.
- *
- * Two states, each said plainly: the read is in flight, or it answered nothing —
- * refused because this Scout has no standing on this event. Neither state falls back
- * to the offer list's signups, because those belong to other Scouts as well.
- */
 const ScoutViewNotice: React.FC<{ showAndSellId: string; view: Opportunity | null; loading: boolean }> = ({
   showAndSellId,
   view,
@@ -557,7 +455,6 @@ const OpportunityAddress: React.FC<{ event: Opportunity }> = ({ event }) => {
   );
 };
 
-/** An event with no slots is not an event with nothing to take: it is one nobody has opened yet. */
 const NoSlotsNote: React.FC<{ event: Opportunity }> = ({ event }) => {
   if (event.slots.length > 0) return null;
   return (
@@ -567,14 +464,6 @@ const NoSlotsNote: React.FC<{ event: Opportunity }> = ({ event }) => {
   );
 };
 
-/**
- * One slot on offer: when it runs, whether it has room, and what this Scout can do.
- *
- * The availability sentence is the server's arithmetic (`openCapacity`), and the
- * collision warning is computed from the Scout's own commitments — the ones held in
- * another campaign included, because the overlap rule runs across every campaign
- * (SLOT-04) while this list only shows one.
- */
 const SlotOfferRow: React.FC<{
   slot: OpportunitySlot;
   event: Opportunity;
@@ -637,15 +526,6 @@ const SlotOfferRow: React.FC<{
   );
 };
 
-/**
- * The controls for one slot, or none while this Scout's places are unknown.
- *
- * A Take button that does not know this Scout already holds the place offers a
- * duplicate write, and a Give back whose signup came from the shared offer list is a
- * write addressed to whichever profile the caller happens to have picked. So the
- * controls appear only once `showAndSellOpportunity` has answered for the picked
- * Scout — the same answer the row's held/cancelled sentence is read from.
- */
 function slotActions(args: {
   slot: OpportunitySlot;
   event: Opportunity;
@@ -683,7 +563,6 @@ function slotActions(args: {
   );
 }
 
-/** The invite offered straight after a place was taken, before the row re-reads. */
 const NewPlaceInvite: React.FC<{ requested: boolean; slotId: string; onInvite: (slotId: string) => void }> = ({
   requested,
   slotId,
@@ -702,7 +581,6 @@ const NewPlaceInvite: React.FC<{ requested: boolean; slotId: string; onInvite: (
   );
 };
 
-/** The overlap warning: the places this Scout already holds that this slot would collide with. */
 const SlotConflictNote: React.FC<{ slot: OpportunitySlot; collisions: readonly unknown[] }> = ({
   slot,
   collisions,
@@ -716,7 +594,6 @@ const SlotConflictNote: React.FC<{ slot: OpportunitySlot; collisions: readonly u
   );
 };
 
-/** Why the Take button is dead: full, closed, being written, or not this Scout's to write. */
 function takeBlocked(open: boolean, canSignup: boolean, signingUp: boolean): boolean {
   return !open || !canSignup || signingUp;
 }
@@ -765,7 +642,6 @@ const HeldPlaceActions: React.FC<{
   </Stack>
 );
 
-/** The places this Scout holds across every campaign, so an overlap can be seen. */
 const CommitmentPanel: React.FC<{
   commitments: Commitment[];
   timezone: string;
@@ -821,13 +697,6 @@ const CommitmentRow: React.FC<{
   </Stack>
 );
 
-/**
- * Whether the chosen profile may be written to.
- *
- * A READ share can see an offer and cannot take a place; the picker already hides
- * read-only profiles from the joinable set, and this is the same question asked of
- * the write, so the button and the entitlement cannot drift apart.
- */
 function canWrite(
   profileData: GqlListMyProfilesQuery | undefined,
   shareData: GqlListMySharesQuery | undefined,

@@ -1,12 +1,3 @@
-/**
- * DeletePaymentMethodDialog - Confirmation dialog for deleting a payment method
- *
- * Features:
- * - Clear warning message
- * - Requires confirmation before deletion
- * - Loading state during deletion
- */
-
 import React from 'react';
 import { Typography, Alert } from '@mui/material';
 import { ConfirmDialog } from './ConfirmDialog';

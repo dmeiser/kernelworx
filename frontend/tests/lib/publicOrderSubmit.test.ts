@@ -1,13 +1,3 @@
-/**
- * Tests for publicOrderSubmit.
- *
- * The success screen is the buyer's only record of an offline order, so the
- * summary must be the order they actually placed: the items they picked at the
- * prices the offer showed them, and the payment method they chose. These cases
- * pin the join against the offer's products, the drop of an id the offer no
- * longer carries, and the fact that the input builder takes no profile id at
- * all (the server derives everything from campaignId + token).
- */
 import { describe, it, expect } from 'vitest';
 import {
   buildPublicOrderInput,
@@ -78,8 +68,6 @@ describe('buildPublicOrderInput', () => {
   });
 
   it('accepts no profile id: the input is keyed only by campaign and token', () => {
-    // The vestigial profileId argument used to be threaded through the call
-    // site and silently dropped. Its arity is part of the contract now.
     expect(buildPublicOrderInput.length).toBe(1);
     const input = buildPublicOrderInput({ token: 'tok-1', campaignId: 'CAMPAIGN#c1', form: formState() });
     expect(input).not.toHaveProperty('profileId');
@@ -123,8 +111,6 @@ describe('buildSubmittedSummary', () => {
   });
 
   it('is never empty for a form that has items', () => {
-    // The regression this guards: lineItems was hardcoded to [], so every buyer
-    // saw an empty "What you submitted" table.
     expect(buildSubmittedSummary(formState(), offer).lineItems.length).toBeGreaterThan(0);
   });
 
@@ -135,7 +121,6 @@ describe('buildSubmittedSummary', () => {
   });
 
   it('uses the payment method the buyer selected, not the seller first method', () => {
-    // offer.paymentMethods[0] is Venmo; the buyer chose Cash.
     expect(buildSubmittedSummary(formState(), offer).paymentMethod).toBe('Cash');
   });
 

@@ -1,6 +1,3 @@
-/**
- * Remove payment method from preferences array.
- */
 import { buildPaymentMethodWrite, mapPaymentMethodWriteError } from './lib/prefs_optimistic_lock.js';
 
 export function request(ctx) {

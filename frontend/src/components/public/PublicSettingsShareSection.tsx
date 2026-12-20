@@ -1,13 +1,3 @@
-/**
- * Share section for public order settings.
- *
- * Shows the campaign's share link plus the QR code the seller hands out.
- * The link and QR use the BARE campaign id (`/o/<id>/<token>`) — a raw
- * `CAMPAIGN#` prefix would break the URL, since `#` truncates the path.
- * The share view stays retrievable any time while enabled: URL, QR,
- * copy-to-clipboard, and a fullscreen mode for holding the phone up to a
- * buyer.
- */
 import { useEffect, useState } from 'react';
 import { Box, Button, Dialog, DialogContent, DialogTitle, IconButton, Stack, Typography } from '@mui/material';
 import CloseIcon from '@mui/icons-material/Close';
@@ -22,7 +12,6 @@ interface PublicSettingsShareSectionProps {
 
 const FULLSCREEN_QR_SIZE = 320;
 
-/** The QR + link view shown while a share URL exists (also in fullscreen). */
 const ShareLinkView: React.FC<{ shareUrl: string; qrDataUrl: string | null; campaignName: string }> = ({
   shareUrl,
   qrDataUrl,
@@ -31,7 +20,6 @@ const ShareLinkView: React.FC<{ shareUrl: string; qrDataUrl: string | null; camp
   const [copyState, setCopyState] = useState<'idle' | 'copied' | 'failed'>('idle');
   const [fullscreenOpen, setFullscreenOpen] = useState(false);
 
-  // A new link invalidates the previous copy feedback.
   useEffect(() => {
     setCopyState('idle');
   }, [shareUrl]);

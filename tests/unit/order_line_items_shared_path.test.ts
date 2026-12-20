@@ -1,21 +1,20 @@
 import { vi, describe, test, expect, beforeEach } from 'vitest';
 
-// Proves both order pipelines compute line items and the total through the ONE
-// shared helper, lib/line_items.js (#535). The helper is replaced with a stub
-// returning sentinels, so if either resolver ever re-grows its own inline copy
-// of the price/total math (or ignores the helper's result) the emitted
-// lineItems/totalAmount stop matching the stub and these tests fail.
-//
-// This is deliberately NOT a source-text assertion: it exercises the real
-// resolvers and only the shared module is substituted.
-
 const calls = vi.hoisted(() => [] as Array<{ lineItems: any; catalog: any }>);
 
 vi.mock('@aws-appsync/utils', () => {
   return {
     util: {
       autoId: () => 'TESTID',
-      time: { nowISO8601: () => '2025-01-01T00:00:00.000Z' },
+      time: {
+        nowISO8601: () => '2025-01-01T00:00:00.000Z',
+        parseISO8601ToEpochMilliSeconds: (s: string) => {
+          const iso = !s.endsWith('Z') && !s.includes('+') && s.lastIndexOf('-') <= 10 ? `${s}Z` : s;
+          const ms = Date.parse(iso);
+          return Number.isNaN(ms) ? null : ms;
+        },
+        epochMilliSecondsToISO8601: (ms: number) => new Date(ms).toISOString()
+      },
       dynamodb: { toMapValues: (v: any) => v },
       error: (msg: string, type?: string) => {
         throw new Error(`${type}: ${msg}`);
@@ -84,8 +83,7 @@ describe('create_order_fn line-item enrichment', () => {
     expect(calls).toHaveLength(1);
     expect(calls[0].lineItems).toBe(LINE_ITEMS);
     expect(calls[0].catalog).toBe(CATALOG);
-    // The order item is the stub's output, not a locally recomputed total.
-    expect(req.attributeValues.lineItems).toEqual([
+    expect(req.transactItems[0].attributeValues.lineItems).toEqual([
       {
         productId: 'FROM_SHARED_HELPER',
         productName: 'Stub product',
@@ -94,7 +92,7 @@ describe('create_order_fn line-item enrichment', () => {
         subtotal: 7.77
       }
     ]);
-    expect(req.attributeValues.totalAmount).toBe(7.77);
+    expect(req.transactItems[0].attributeValues.totalAmount).toBe(7.77);
   });
 });
 

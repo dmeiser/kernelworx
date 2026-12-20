@@ -1,6 +1,3 @@
-/**
- * CampaignSettingsPage edge-case tests that require a stubbed useParams.
- */
 
 import { describe, it, expect, vi } from 'vitest';
 import { render, screen, waitFor } from '@testing-library/react';
@@ -80,7 +77,6 @@ describe('CampaignSettingsPage edge cases', () => {
 
     await user.click(screen.getByRole('button', { name: /delete permanently/i }));
 
-    // Dialog stays open because the delete handler returns early with no campaignId
     expect(screen.getByText('Delete Campaign?')).toBeInTheDocument();
   });
 });

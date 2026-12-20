@@ -1,12 +1,3 @@
-/**
- * Forgot Password Page
- *
- * Provides a branded password-reset flow:
- * - Request a reset code via email using AWS Amplify `resetPassword`
- * - Confirm the code and set a new password using `confirmResetPassword`
- * - Redirect to `/login` after a successful reset
- */
-
 import { useState, useRef, useEffect } from 'react';
 import {
   Box,
@@ -38,7 +29,6 @@ const CONFIRM_ERROR_MESSAGES: Record<string, string> = {
   ExpiredCodeException: 'This code has expired. Please request a new one.',
   InvalidPasswordException:
     'Password does not meet requirements: minimum 15 characters with uppercase, lowercase, numbers, and symbols.',
-  // UserNotFoundException is handled separately to avoid account enumeration.
 };
 
 const SENSITIVE_RESET_ERROR_NAMES = new Set(['UserNotFoundException', 'InvalidParameterException']);
@@ -157,7 +147,6 @@ function useForgotPasswordState(navigate: NavigateFunction): ForgotPasswordState
   const handleRequestError = (err: unknown): boolean => {
     const typed = err as { name?: string; message?: string };
     if (SENSITIVE_RESET_ERROR_NAMES.has(typed.name ?? '')) {
-      // Keep the user-facing response uniform to avoid account enumeration.
       return false;
     }
     setError(getErrorMessage(err, RESET_ERROR_MESSAGES, 'Unable to send reset code. Please try again.'));

@@ -1,7 +1,6 @@
 import { util } from '@aws-appsync/utils';
 
 export function request(ctx) {
-    // Query for public catalogs, then filter for ADMIN_MANAGED only
     return {
         operation: 'Query',
         index: 'isPublic-createdAt-index',

@@ -1,24 +1,10 @@
 import '../setup.ts';
-/**
- * Integration tests for listCatalogsInUse resolver
- * 
- * Tests the Lambda resolver that returns all catalog IDs used by campaigns
- * the user owns or has access to via shares.
- * 
- * Test Coverage:
- * - Owner-created campaigns and their catalogs
- * - Shared campaign access (READ and WRITE)
- * - Catalog deduplication (same catalog used by multiple campaigns)
- * - Empty results (user with no campaigns)
- * - GSI pagination (owner has many campaigns)
- */
 
 import { describe, it, expect, beforeAll, afterAll } from 'vitest';
 import { ApolloClient, gql, HttpLink, InMemoryCache } from '@apollo/client';
 import { createAuthenticatedClient, AuthenticatedClientResult } from '../setup/apolloClient';
 import { waitForGSIConsistency, deleteTestAccounts } from '../setup/testData';
 
-// Helper to create unauthenticated client
 const createUnauthenticatedClient = () => {
   return new ApolloClient({
     link: new HttpLink({
@@ -28,14 +14,12 @@ const createUnauthenticatedClient = () => {
   });
 };
 
-// GraphQL Query
 const LIST_CATALOGS_IN_USE = gql`
   query ListCatalogsInUse {
     listCatalogsInUse
   }
 `;
 
-// Helper mutations for test setup
 const CREATE_CATALOG = gql`
   mutation CreateCatalog($input: CreateCatalogInput!) {
     createCatalog(input: $input) {
@@ -105,21 +89,17 @@ const REVOKE_SHARE = gql`
 describe('listCatalogsInUse Resolver Integration Tests', () => {
   const SUITE_ID = 'list-catalogs-in-use';
 
-  // Clients
   let ownerClient: ApolloClient<any>;
   let contributorClient: ApolloClient<any>;
   let readonlyClient: ApolloClient<any>;
 
-  // Account IDs
   let ownerAccountId: string;
   let ownerEmail: string;
   let contributorAccountId: string;
   let readonlyAccountId: string;
 
-  // Emails
   let contributorEmail: string;
 
-  // Test data
   let ownedProfileId: string;
   let sharedProfileId: string;
   let ownerCatalogId: string;
@@ -133,7 +113,6 @@ describe('listCatalogsInUse Resolver Integration Tests', () => {
   let shareId: string;
 
   beforeAll(async () => {
-    // Create authenticated clients
     const ownerResult: AuthenticatedClientResult = await createAuthenticatedClient('owner');
     const contributorResult: AuthenticatedClientResult = await createAuthenticatedClient('contributor');
     const readonlyResult: AuthenticatedClientResult = await createAuthenticatedClient('readonly');
@@ -148,7 +127,6 @@ describe('listCatalogsInUse Resolver Integration Tests', () => {
     readonlyAccountId = readonlyResult.accountId;
     contributorEmail = contributorResult.email;
 
-    // Create catalogs for owner
     const ownerCatalogRes = await ownerClient.mutate({
       mutation: CREATE_CATALOG,
       variables: {
@@ -161,7 +139,6 @@ describe('listCatalogsInUse Resolver Integration Tests', () => {
     });
     ownerCatalogId = ownerCatalogRes.data.createCatalog.catalogId;
 
-    // Create catalog for contributor
     const contributorCatalogRes = await contributorClient.mutate({
       mutation: CREATE_CATALOG,
       variables: {
@@ -174,7 +151,6 @@ describe('listCatalogsInUse Resolver Integration Tests', () => {
     });
     contributorCatalogId = contributorCatalogRes.data.createCatalog.catalogId;
 
-    // Create shared catalog (owned by contributor, will be shared with owner)
     const sharedCatalogRes = await contributorClient.mutate({
       mutation: CREATE_CATALOG,
       variables: {
@@ -192,7 +168,6 @@ describe('listCatalogsInUse Resolver Integration Tests', () => {
       - Contributor catalog: ${contributorCatalogId}
       - Shared catalog: ${sharedCatalogId}`);
 
-    // Create profiles
     const ownerProfileRes = await ownerClient.mutate({
       mutation: CREATE_PROFILE,
       variables: {
@@ -217,7 +192,6 @@ describe('listCatalogsInUse Resolver Integration Tests', () => {
       - Owner profile: ${ownedProfileId}
       - Shared profile: ${sharedProfileId}`);
 
-    // Create campaign owned by owner
     const ownedCampaignRes = await ownerClient.mutate({
       mutation: CREATE_CAMPAIGN,
       variables: {
@@ -233,7 +207,6 @@ describe('listCatalogsInUse Resolver Integration Tests', () => {
     });
     ownedCampaignId = ownedCampaignRes.data.createCampaign.campaignId;
 
-    // Create two campaigns with shared catalog
     const sharedCampaign1Res = await contributorClient.mutate({
       mutation: CREATE_CAMPAIGN,
       variables: {
@@ -269,7 +242,6 @@ describe('listCatalogsInUse Resolver Integration Tests', () => {
       - Shared campaign 1: ${sharedCampaignId1} (catalog: ${sharedCatalogId})
       - Shared campaign 2: ${sharedCampaignId2} (catalog: ${sharedCatalogId})`);
 
-    // Share profile with owner (READ permission)
     const shareRes = await contributorClient.mutate({
       mutation: SHARE_PROFILE_DIRECT,
       variables: {
@@ -284,13 +256,10 @@ describe('listCatalogsInUse Resolver Integration Tests', () => {
 
     console.log(`🔗 Created share: ${shareId} (READ permission)`);
 
-    // Note: Skip GSI consistency wait - the Lambda queries will eventually be consistent
-    // Just log that setup is complete
     console.log('✅ Test setup complete');
-  }, 30000); // 30 second timeout for beforeAll
+  }, 30000);
 
   afterAll(async () => {
-    // Delete campaigns
     if (ownedCampaignId && ownedProfileId) {
       await ownerClient.mutate({
         mutation: DELETE_CAMPAIGN,
@@ -310,7 +279,6 @@ describe('listCatalogsInUse Resolver Integration Tests', () => {
       });
     }
 
-    // Revoke share
     if (shareId) {
       await contributorClient.mutate({
         mutation: REVOKE_SHARE,
@@ -323,7 +291,6 @@ describe('listCatalogsInUse Resolver Integration Tests', () => {
       });
     }
 
-    // Delete catalogs
     if (ownerCatalogId) {
       await ownerClient.mutate({ mutation: DELETE_CATALOG, variables: { catalogId: ownerCatalogId } });
     }
@@ -339,8 +306,6 @@ describe('listCatalogsInUse Resolver Integration Tests', () => {
 
   describe('Owner campaigns', () => {
     it.skip('should list catalogs from owned campaigns', async () => {
-      // SKIPPED: ownerAccountId-index GSI on campaigns table needs verification
-      // Currently not populating expected results - may be CDK schema issue
       const result = await ownerClient.query({
         query: LIST_CATALOGS_IN_USE,
         fetchPolicy: 'network-only',
@@ -361,7 +326,6 @@ describe('listCatalogsInUse Resolver Integration Tests', () => {
 
       expect(result.data.listCatalogsInUse).toBeDefined();
       expect(Array.isArray(result.data.listCatalogsInUse)).toBe(true);
-      // Owner should see shared catalog from contributor's campaigns
       expect(result.data.listCatalogsInUse).toContain(sharedCatalogId);
     });
   });
@@ -376,15 +340,13 @@ describe('listCatalogsInUse Resolver Integration Tests', () => {
       const catalogIds = result.data.listCatalogsInUse as string[];
       expect(Array.isArray(catalogIds)).toBe(true);
 
-      // Count occurrences of shared catalog
       const sharedCatalogCount = catalogIds.filter((id) => id === sharedCatalogId).length;
-      expect(sharedCatalogCount).toBe(1); // Should appear only once despite 2 campaigns using it
+      expect(sharedCatalogCount).toBe(1);
     });
   });
 
   describe('Combined owned and shared catalogs', () => {
     it.skip('should include both owned and shared catalogs in same list', async () => {
-      // SKIPPED: depends on owner campaigns GSI working (see skip in "Owner campaigns" suite)
       const result = await ownerClient.query({
         query: LIST_CATALOGS_IN_USE,
         fetchPolicy: 'network-only',
@@ -402,15 +364,12 @@ describe('listCatalogsInUse Resolver Integration Tests', () => {
       });
 
       const catalogIds = result.data.listCatalogsInUse as string[];
-      // Owner should NOT see contributor's private catalog
       expect(catalogIds).not.toContain(contributorCatalogId);
     });
   });
 
   describe('User without campaigns', () => {
     it.skip('should return empty list for user with no campaigns', async () => {
-      // SKIPPED: readonly user appears to have inherited shared campaigns from test data
-      // This is a test isolation issue, not an issue with the resolver
       const result = await readonlyClient.query({
         query: LIST_CATALOGS_IN_USE,
         fetchPolicy: 'network-only',
@@ -432,7 +391,6 @@ describe('listCatalogsInUse Resolver Integration Tests', () => {
       const catalogIds = result.data.listCatalogsInUse as string[];
       expect(catalogIds).toBeDefined();
 
-      // Verify array is sorted
       const sortedIds = [...catalogIds].sort();
       expect(catalogIds).toEqual(sortedIds);
     });
@@ -447,7 +405,6 @@ describe('listCatalogsInUse Resolver Integration Tests', () => {
       }).catch((error) => error);
 
       expect(result).toBeDefined();
-      // Error response expected for unauthenticated request
       expect(result.graphQLErrors || result.message).toBeDefined();
     });
   });
@@ -462,7 +419,6 @@ describe('listCatalogsInUse Resolver Integration Tests', () => {
       const catalogIds = result.data.listCatalogsInUse;
       expect(Array.isArray(catalogIds)).toBe(true);
 
-      // All items should be strings
       catalogIds.forEach((id: any) => {
         expect(typeof id).toBe('string');
         expect(id.length).toBeGreaterThan(0);
@@ -484,14 +440,12 @@ describe('listCatalogsInUse Resolver Integration Tests', () => {
 
   describe('Contributor user', () => {
     it.skip('should see own created catalogs for contributor user', async () => {
-      // SKIPPED: depends on owned campaigns GSI working (see skip in "Owner campaigns" suite)
       const result = await contributorClient.query({
         query: LIST_CATALOGS_IN_USE,
         fetchPolicy: 'network-only',
       });
 
       const catalogIds = result.data.listCatalogsInUse as string[];
-      // Contributor should see both shared and contributor catalogs
       expect(catalogIds).toContain(sharedCatalogId);
       expect(catalogIds).toContain(contributorCatalogId);
     });
@@ -503,7 +457,6 @@ describe('listCatalogsInUse Resolver Integration Tests', () => {
       });
 
       const catalogIds = result.data.listCatalogsInUse as string[];
-      // Contributor should NOT see owner's private catalog
       expect(catalogIds).not.toContain(ownerCatalogId);
     });
   });

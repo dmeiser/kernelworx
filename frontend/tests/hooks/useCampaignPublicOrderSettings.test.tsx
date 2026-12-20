@@ -1,11 +1,3 @@
-/**
- * Tests for useCampaignPublicOrderSettings.
- *
- * The hook owns the campaign-keyed public-order settings state machine:
- * initial mapping from the settings query, draft editing, and the four
- * mutations (save / rotate / disable / enable), each with its own input
- * shape. These tests drive it through a mocked Apollo client.
- */
 
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { renderHook, waitFor, act } from '@testing-library/react';
@@ -109,7 +101,6 @@ describe('useCampaignPublicOrderSettings', () => {
       campaignName: 'Spring Sale',
       campaignState: 'IL',
     });
-    // 'Cash' appears once even though it is also in the seller's methods.
     expect(result.current.availablePaymentMethods).toEqual(['Zelle', 'Cash', 'Check']);
     expect(result.current.saved).toBe(true);
     expect(result.current.dirty).toBe(false);
@@ -229,7 +220,6 @@ describe('useCampaignPublicOrderSettings', () => {
       expect(result.current.updating).toBe(false);
     });
     expect(result.current.settings?.allowedPaymentMethods).toEqual(['Cash', 'Check']);
-    // The response carried no acknowledgement, so the ack state follows it.
     expect(result.current.acknowledgementsAccepted).toBe(false);
     expect(result.current.saved).toBe(true);
     expect(result.current.dirty).toBe(false);
@@ -281,7 +271,6 @@ describe('useCampaignPublicOrderSettings', () => {
     await waitFor(() => {
       expect(result.current.updating).toBe(false);
     });
-    // Every null on the response lands on its default rather than leaking null.
     expect(result.current.settings?.token).toBeNull();
     expect(result.current.settings?.allowedPaymentMethods).toEqual([]);
     expect(result.current.settings?.acknowledgedAt).toBeNull();
@@ -491,7 +480,6 @@ describe('useCampaignPublicOrderSettings', () => {
     await waitFor(() => {
       expect(result.current.settings?.enabled).toBe(true);
     });
-    // The response carried an acknowledgement, so both checkbox states follow it.
     expect(result.current.acknowledgementsAccepted).toBe(true);
     expect(result.current.settings?.token).toBe('tok-new');
   });
@@ -535,7 +523,6 @@ describe('useCampaignPublicOrderSettings', () => {
       message: 'boom',
       error: expect.any(Error),
     });
-    // The stored view survives the failed mutation.
     expect(result.current.settings?.token).toBe('tok-1');
 
     act(() => {
@@ -601,7 +588,7 @@ describe('useCampaignPublicOrderSettings', () => {
   it('SEC-7: gates pre-checks on fetched.ackVersion === PUBLIC_ORDER_ACK_VERSION (starts unchecked when outdated)', async () => {
     const outdatedSettings = makeSettings({
       acknowledgedAt: '2024-01-01T00:00:00.000Z',
-      ackVersion: 0, // Outdated version (< PUBLIC_ORDER_ACK_VERSION)
+      ackVersion: 0,
     });
     const mocks = [campaignMock, settingsMock(outdatedSettings), paymentMethodsMock()];
     const { result } = renderHook(
@@ -613,7 +600,6 @@ describe('useCampaignPublicOrderSettings', () => {
       expect(result.current.settings).not.toBeNull();
     });
 
-    // Checkboxes must start unchecked when ackVersion is outdated, preventing auto-consent
     expect(result.current.paymentAckAccepted).toBe(false);
     expect(result.current.disclosureAckAccepted).toBe(false);
     expect(result.current.acknowledgementsAccepted).toBe(false);
@@ -676,15 +662,12 @@ describe('useCampaignPublicOrderSettings', () => {
       expect(result.current.settings).not.toBeNull();
     });
 
-    // Edit the draft
     act(() => {
       result.current.setField('allowedPaymentMethods', ['Cash', 'Check', 'Venmo']);
     });
     expect(result.current.dirty).toBe(true);
 
-    // Draft retains the user's edits
     expect(result.current.draft.allowedPaymentMethods).toEqual(['Cash', 'Check', 'Venmo']);
-    // Stored settings remain the original server state
     expect(result.current.settings?.allowedPaymentMethods).toEqual(['Cash']);
   });
 

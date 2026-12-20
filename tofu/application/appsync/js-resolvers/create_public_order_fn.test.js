@@ -45,21 +45,9 @@ describe('create_public_order request', () => {
         const stash = makeStash();
         const req = request({ stash });
         assert.strictEqual(req.operation, 'TransactWriteItems');
-        assert.strictEqual(req.transactItems.length, 2);
+        assert.strictEqual(req.transactItems.length, 3);
 
-        // ARCH-1: each transact item MUST carry its own operation field -
-        // AppSync rejects a TransactWriteItems item without one.
-        // First item: UpdateItem on the campaigns table carrying BOTH the cap
-        // ADD (folded in from the old increment_public_order_count step so the
-        // resolver fits the 10-function cap) and the #746
-        // totalOrders/totalRevenue counters. Its condition is the cap bound
-        // plus row existence; DynamoDB forbids two operations on one item in a
-        // transaction, so the two ADDs ride one expression. The cap counter
-        // drifts up by one on a cancelled transaction (accepted overcount);
-        // the totals apply only on commit.
-        // The source is templatefile()'d at deploy time; in tests the
-        // placeholder stays literal, which also pins the real-name injection:
-        // a hardcoded logical name here is what broke the deployed pipeline.
+        // Verifies totals update stays folded inside the transaction for the 10-function cap (ADR-0008).
         const totalsUpdate = req.transactItems[0];
         assert.strictEqual(totalsUpdate.operation, 'UpdateItem');
         assert.strictEqual(totalsUpdate.table, '${campaigns_table_name}');
@@ -77,16 +65,12 @@ describe('create_public_order request', () => {
             'attribute_exists(campaignId) AND (attribute_not_exists(#publicOrderCount) OR #publicOrderCount < :cap)'
         );
 
-        // Second item: PutItem on the orders table (placeholder stays literal
-        // in tests; see the ConditionCheck item above).
         const putItem = req.transactItems[1];
         assert.strictEqual(putItem.operation, 'PutItem');
         assert.strictEqual(putItem.table, '${orders_table_name}');
         assert.strictEqual(putItem.key.orderId, 'ORDER#c1#auto-generated-id');
         assert.strictEqual(putItem.key.campaignId, 'CAMPAIGN#c1');
 
-        // The exact row written is stashed for response()/the email step,
-        // because a TransactWriteItems result carries only item keys.
         assert.strictEqual(stash.orderItem.orderId, 'ORDER#c1#auto-generated-id');
         assert.strictEqual(stash.orderItem.receiptToken, 'auto-generated-id');
         const item = putItem.attributeValues;
@@ -97,11 +81,6 @@ describe('create_public_order request', () => {
         assert.strictEqual(item.sellerName, 'My Shop');
         assert.strictEqual(item.totalAmount, 10);
         assert.strictEqual(item.receiptToken, 'auto-generated-id');
-        // §5.19 line identity lands on public lines too: createOrder and
-        // publicCreateOrder share one money/identity owner (lib/line_items.js,
-        // #535), and a public line with an absent identity is a line nothing
-        // can later name. The buyer-facing receipt projection is untouched --
-        // it maps named fields, so an extra stored attribute cannot surface.
         assert.deepStrictEqual(item.lineItems, [
             {
                 productId: 'p1',
@@ -127,11 +106,6 @@ describe('create_public_order request', () => {
 
 describe('create_public_order response', () => {
     it('maps the campaigns-item cancellation to the limit error, cap and vanished row alike (ARCH-1 union)', () => {
-        // The cap bound and row existence ride ONE condition on the campaigns
-        // UpdateItem, so a first-item failure cannot tell them apart -- and the
-        // retired increment step answered that same union as the limit error.
-        // The CloudWatch marker is kept: the public-cap-rejected filter counts
-        // it, and cap answers stay invisible to the 4XX alarm.
         assert.throws(
             () =>
                 response({
@@ -145,9 +119,6 @@ describe('create_public_order response', () => {
     });
 
     it('maps a guard-pin cancellation to CONFLICT (FUNC-3: the join moved mid-flight)', () => {
-        // Reason index 2 is the guard ConditionCheck: removal, a move, or a
-        // rejoin between the strong read and the commit. Nothing was written;
-        // the retry re-reads the guard.
         assert.throws(
             () =>
                 response({
@@ -172,9 +143,6 @@ describe('create_public_order response', () => {
     });
 
     it('composes the receipt from the stashed written row (TransactWriteItems result carries only keys)', () => {
-        // A successful TransactWriteItems returns {keys: [...], cancellationReasons: null} -
-        // written attributes are NOT returned, so response() reuses the row
-        // request() stashed (atomicity makes the local copy exactly what stored).
         const ctx = {
             result: { keys: [{ profileId: 'PROFILE#p1', campaignId: 'CAMPAIGN#c1' }, { campaignId: 'CAMPAIGN#c1', orderId: 'ORDER#c1#auto-generated-id' }], cancellationReasons: null },
             stash: {
@@ -202,10 +170,6 @@ describe('create_public_order response', () => {
     const written = (req) => req.transactItems.find((item) => item.operation === 'PutItem').attributeValues;
 
     it('captures the joined scope at creation, and null for an independent campaign (§1.4.3)', () => {
-        // Unfulfilled public orders count toward the Unit they were sold in, so
-        // the scope is stamped at sale time -- from the membership guard, which is
-        // the current answer, and not from the campaign's latest-link pair that
-        // removal retains.
         const joined = request({
             stash: makeStash({
                 membershipGuard: { pk: 'SCOUT_CAMPAIGN#CAMPAIGN#c1', sk: 'MEMBERSHIP_GUARD', activeUnitCampaignId: 'uc-crew-529-spring-2027', unitId: 'UNIT#crew-529' },
@@ -214,22 +178,18 @@ describe('create_public_order response', () => {
         const order = request({ stash: makeStash() });
         assert.strictEqual(written(joined).unitId, 'UNIT#crew-529');
         assert.strictEqual(written(joined).unitCampaignId, 'uc-crew-529-spring-2027');
-        assert.strictEqual(written(order).unitId, null);
-        assert.strictEqual(written(order).unitCampaignId, null);
+        assert.strictEqual(written(order).unitId, undefined);
+        assert.strictEqual(written(order).unitCampaignId, undefined);
     });
 
     it('does not credit an old Unit after the Scout left the campaign', () => {
-        // A stale campaign row -- retained link, or a campaignId-index projection
-        // that has not caught up -- must not attribute this sale to a Unit the
-        // Scout no longer belongs to. The guard says "no join", and that is what
-        // the order records.
         const stale = request({
             stash: makeStash({
                 campaign: { campaignId: 'CAMPAIGN#c1', unitId: 'UNIT#crew-529', unitCampaignId: 'uc-crew-529-spring-2027' },
             }),
         });
-        assert.strictEqual(written(stale).unitId, null);
-        assert.strictEqual(written(stale).unitCampaignId, null);
+        assert.strictEqual(written(stale).unitId, undefined);
+        assert.strictEqual(written(stale).unitCampaignId, undefined);
     });
 
     it('follows a move to the Unit named by the guard, not the campaign row it left', () => {
@@ -258,9 +218,27 @@ describe('create_public_order response', () => {
         assert.deepStrictEqual(pin.condition.expressionValues, { ':joinedTo': 'uc-crew-529-spring-2027' });
     });
 
-    it('carries no guard pin for an independent campaign', () => {
+    it('pins an absent guard row as the LAST transact item for an independent campaign (ARCH-5)', () => {
         const req = request({ stash: makeStash() });
-        assert.strictEqual(req.transactItems.length, 2);
-        assert.ok(req.transactItems.every((item) => item.operation !== 'ConditionCheck'));
+        assert.strictEqual(req.transactItems.length, 3);
+        const pin = req.transactItems[2];
+        assert.strictEqual(pin.operation, 'ConditionCheck');
+        assert.strictEqual(pin.table, '${unit_campaigns_table_name}');
+        assert.deepStrictEqual(pin.key, { pk: 'SCOUT_CAMPAIGN#CAMPAIGN#c1', sk: 'MEMBERSHIP_GUARD' });
+        assert.strictEqual(pin.condition.expression, 'attribute_not_exists(#pk)');
+        assert.deepStrictEqual(pin.condition.expressionNames, { '#pk': 'pk' });
+    });
+
+    it('refuses an order whose absent-guard pin lost to a concurrent first join (ARCH-5)', () => {
+        assert.throws(
+            () =>
+                response({
+                    error: {
+                        type: 'DynamoDB:TransactionCanceledException',
+                        message: 'Transaction cancelled, reasons [None, None, ConditionalCheckFailedException]',
+                    },
+                }),
+            /CONFLICT: The campaign changed while this order was being placed/
+        );
     });
 });

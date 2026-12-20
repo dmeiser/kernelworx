@@ -1,22 +1,3 @@
-"""Contract test for the post-deploy static-asset drift assertion.
-
-On 2026-10-06 ``logo.svg`` / ``logo-rotating.svg`` broke on both dev and prod
-after deploys that verifiably uploaded them (dev run 37525653122, prod run
-37178810183). The 2026-10-10 root-cause proof (issue #689) showed the objects
-were never deleted: the #665 ``/l*`` ordered cache behavior (Cognito auth
-origin) shadows every root path starting with ``/l``, so CloudFront sent
-``/logo.svg`` to Cognito, got a 404, and served the SPA ``index.html``
-fallback - HTTP 200, ``text/html`` - while every other deploy gate stayed
-green. The assets were renamed to ``kernelworx-logo*.svg`` (KW-LOGO-PATHFIX-1)
-off the wildcard; the step still guards against the objects actually vanishing
-at the origin.
-
-The "Assert static brand assets are served" step in ``deploy-shared.yml`` turns
-that into a red deploy. These tests run the step's real script against a mock
-``curl`` so the assertions are behavioral: the step must pass only on a genuine
-SVG and fail on each drift shape.
-"""
-
 from __future__ import annotations
 
 import os
@@ -31,9 +12,6 @@ STEP_NAME = "Assert static brand assets are served"
 SITE_URL = "https://dev.kernelworx.app"
 ASSET_PATHS = ("/kernelworx-logo.svg", "/kernelworx-logo-rotating.svg", "/favicon.svg")
 
-# The mock stands in for curl: it honours -o/-D/-w and answers each path from
-# the scenario variables, so the test observes the step's decisions rather than
-# the network.
 MOCK_CURL = """\
 #!/bin/bash
 out=""
@@ -116,7 +94,6 @@ def test_healthy_deploy_passes(tmp_path: Path) -> None:
 
 
 def test_index_html_fallback_fails_loudly(tmp_path: Path) -> None:
-    """The exact 2026-10-06 shape: HTTP 200, text/html, the SPA document."""
     result = run_step(tmp_path, scenario="fallback", bad_path="/kernelworx-logo.svg")
 
     assert result.returncode != 0

@@ -4,7 +4,6 @@ import { ApolloClient, NormalizedCacheObject, gql, HttpLink, InMemoryCache } fro
 import { createAuthenticatedClient } from '../setup/apolloClient';
 import { deleteTestAccounts, TABLE_NAMES, waitForGSIConsistency } from '../setup/testData';
 
-// Helper to create unauthenticated client
 const createUnauthenticatedClient = () => {
   return new ApolloClient({
     link: new HttpLink({
@@ -14,19 +13,6 @@ const createUnauthenticatedClient = () => {
   });
 };
 
-/**
- * Integration tests for Campaign Operations (updateCampaign, deleteCampaign)
- * 
- * Test Data Setup:
- * - TEST_OWNER_EMAIL: Owner of profile/campaign (can update/delete campaigns)
- * - TEST_CONTRIBUTOR_EMAIL: Has WRITE access (can update/delete campaigns)
- * - TEST_READONLY_EMAIL: Has READ access (cannot modify campaigns)
- * 
- * Note: These tests create their own test data (profile, catalog, campaign)
- * and clean up after themselves.
- */
-
-// GraphQL Mutations for setup
 const CREATE_SELLER_PROFILE = gql`
   mutation CreateSellerProfile($input: CreateSellerProfileInput!) {
     createSellerProfile(input: $input) {
@@ -75,7 +61,6 @@ const SHARE_PROFILE_DIRECT = gql`
   }
 `;
 
-// GraphQL Mutations for tests
 const UPDATE_CAMPAIGN = gql`
   mutation UpdateCampaign($input: UpdateCampaignInput!) {
     updateCampaign(input: $input) {
@@ -109,16 +94,6 @@ const GET_CAMPAIGN = gql`
   }
 `;
 
-/**
- * Create a campaign and wait until it is visible through the campaignId-index
- * GSI (Bug #21 eventual consistency). updateCampaign, deleteCampaign,
- * getCampaign and createOrder all resolve the campaign through that
- * eventually-consistent GSI, so a call issued straight after createCampaign can
- * observe a stale "Campaign not found" - or, for deleteCampaign, silently skip
- * both the delete and its authorization - purely because the new row has not
- * projected yet. Polling getCampaign until the row shows up makes every
- * create-then-use hand-off in this file deterministic.
- */
 const createCampaignAndAwaitProjection = async (
   client: ApolloClient<NormalizedCacheObject>,
   input: Record<string, unknown>
@@ -169,7 +144,6 @@ describe('Campaign Operations Integration Tests', () => {
   let contributorClient: ApolloClient<NormalizedCacheObject>;
   let readonlyClient: ApolloClient<NormalizedCacheObject>;
 
-  // Test data IDs (created during setup)
   let testProfileId: string;
   let testCatalogId: string;
   let testCampaignId: string;
@@ -181,7 +155,6 @@ describe('Campaign Operations Integration Tests', () => {
   beforeAll(async () => {
     console.log('Creating test profile, catalog, and campaign...');
 
-    // Create authenticated clients
     const ownerResult = await createAuthenticatedClient('owner');
     ownerClient = ownerResult.client;
     ownerAccountId = ownerResult.accountId;
@@ -194,7 +167,6 @@ describe('Campaign Operations Integration Tests', () => {
     readonlyClient = readonlyResult.client;
     readonlyAccountId = readonlyResult.accountId;
 
-    // 1. Create test profile
     const { data: profileData } = await ownerClient.mutate({
       mutation: CREATE_SELLER_PROFILE,
       variables: {
@@ -205,7 +177,6 @@ describe('Campaign Operations Integration Tests', () => {
     });
     testProfileId = profileData.createSellerProfile.profileId;
 
-    // 2. Create catalog
     const { data: catalogData } = await ownerClient.mutate({
       mutation: CREATE_CATALOG,
       variables: {
@@ -226,7 +197,6 @@ describe('Campaign Operations Integration Tests', () => {
     testCatalogId = catalogData.createCatalog.catalogId;
     testProductId = catalogData.createCatalog.products[0].productId;
 
-    // 3. Create initial campaign
     const createdCampaign = await createCampaignAndAwaitProjection(ownerClient, {
       profileId: testProfileId,
       campaignName: 'Original Campaign Name',
@@ -237,7 +207,6 @@ describe('Campaign Operations Integration Tests', () => {
     });
     testCampaignId = createdCampaign.campaignId;
 
-    // 4. Share profile with contributor (WRITE)
     const { data: contributorShareData }: any = await ownerClient.mutate({
       mutation: SHARE_PROFILE_DIRECT,
       variables: {
@@ -249,7 +218,6 @@ describe('Campaign Operations Integration Tests', () => {
       },
     });
 
-    // 5. Share profile with readonly (READ)
     const { data: readonlyShareData }: any = await ownerClient.mutate({
       mutation: SHARE_PROFILE_DIRECT,
       variables: {
@@ -267,7 +235,6 @@ describe('Campaign Operations Integration Tests', () => {
   afterAll(async () => {
     console.log('Cleaning up campaign operations test data...');
     try {
-      // 1. Revoke shares
       if (contributorAccountId) {
         await ownerClient.mutate({
           mutation: REVOKE_SHARE,
@@ -281,17 +248,15 @@ describe('Campaign Operations Integration Tests', () => {
         });
       }
       
-      // 2. Delete campaign (may already be deleted by tests)
       if (testCampaignId) {
         try {
           await ownerClient.mutate({
             mutation: DELETE_CAMPAIGN,
             variables: { campaignId: testCampaignId },
           });
-        } catch (e) { /* may already be deleted */ }
+        } catch (e) {  }
       }
       
-      // 3. Delete catalog
       if (testCatalogId) {
         await ownerClient.mutate({
           mutation: DELETE_CATALOG,
@@ -299,7 +264,6 @@ describe('Campaign Operations Integration Tests', () => {
         });
       }
       
-      // 4. Delete profile
       if (testProfileId) {
         await ownerClient.mutate({
           mutation: DELETE_SELLER_PROFILE,
@@ -307,16 +271,13 @@ describe('Campaign Operations Integration Tests', () => {
         });
       }
       
-      // 5. Clean up account records
       console.log('Cleaning up account records...');
-      // await deleteTestAccounts([ownerAccountId, contributorAccountId, readonlyAccountId]);
       
       console.log('Campaign operations test data cleanup complete.');
     } catch (error) {
       console.log('Error in cleanup:', error);
     }
   }, 30000);
-
 
   describe('updateCampaign', () => {
     test('updates campaign name', async () => {
@@ -410,7 +371,6 @@ describe('Campaign Operations Integration Tests', () => {
     }, 10000);
 
     test('accepts or rejects endDate before startDate (validation check)', async () => {
-      // Arrange - Create a new campaign for this test
       const created = await createCampaignAndAwaitProjection(ownerClient, {
         profileId: testProfileId,
         campaignName: 'Date Validation Test Campaign',
@@ -422,11 +382,10 @@ describe('Campaign Operations Integration Tests', () => {
       const validationTestCampaignId = created.campaignId;
 
       try {
-        // Act - Try to update with endDate before startDate
         const invalidInput = {
           campaignId: validationTestCampaignId,
-          startDate: new Date('2030-12-01T00:00:00Z').toISOString(), // December
-          endDate: new Date('2030-01-01T23:59:59Z').toISOString(),   // January (before December)
+          startDate: new Date('2030-12-01T00:00:00Z').toISOString(),
+          endDate: new Date('2030-01-01T23:59:59Z').toISOString(),
         };
 
         const { data } = await ownerClient.mutate({
@@ -434,15 +393,11 @@ describe('Campaign Operations Integration Tests', () => {
           variables: { input: invalidInput },
         });
 
-        // If it succeeds, the system doesn't validate date order
-        // This is acceptable - the app may allow overlapping date ranges
         expect(data.updateCampaign.startDate).toBe(invalidInput.startDate);
         expect(data.updateCampaign.endDate).toBe(invalidInput.endDate);
       } catch (error: any) {
-        // If it rejects, the system validates that endDate must be after startDate
         expect(error.message).toMatch(/date|before|after|invalid|validation/i);
       } finally {
-        // Cleanup
         await ownerClient.mutate({
           mutation: DELETE_CAMPAIGN,
           variables: { campaignId: validationTestCampaignId },
@@ -451,7 +406,6 @@ describe('Campaign Operations Integration Tests', () => {
     }, 10000);
 
     test('can remove endDate (set open-ended campaign)', async () => {
-      // Arrange - Create a campaign with endDate
       const created = await createCampaignAndAwaitProjection(ownerClient, {
         profileId: testProfileId,
         campaignName: 'Campaign To Remove EndDate',
@@ -464,7 +418,6 @@ describe('Campaign Operations Integration Tests', () => {
       expect(created.endDate).toBeDefined();
 
       try {
-        // Act - Update to remove endDate (set to null to make it open-ended)
         const { data } = await ownerClient.mutate({
           mutation: UPDATE_CAMPAIGN,
           variables: {
@@ -475,13 +428,10 @@ describe('Campaign Operations Integration Tests', () => {
           },
         });
 
-        // Assert - Campaign should now have no endDate
         expect(data.updateCampaign.endDate).toBeNull();
       } catch (error: any) {
-        // If setting null is not allowed, verify it throws appropriate error
         expect(error.message).toBeDefined();
       } finally {
-        // Cleanup
         await ownerClient.mutate({
           mutation: DELETE_CAMPAIGN,
           variables: { campaignId: campaignToUpdate },
@@ -492,7 +442,6 @@ describe('Campaign Operations Integration Tests', () => {
 
   describe('deleteCampaign', () => {
     test('deletes existing campaign', async () => {
-      // Create a campaign to delete
       const created = await createCampaignAndAwaitProjection(ownerClient, {
         profileId: testProfileId,
         campaignName: 'Campaign to Delete',
@@ -504,7 +453,6 @@ describe('Campaign Operations Integration Tests', () => {
 
       const campaignIdToDelete = created.campaignId;
 
-      // Delete it
       const { data: deleteData } = await ownerClient.mutate({
         mutation: DELETE_CAMPAIGN,
         variables: { campaignId: campaignIdToDelete },
@@ -512,7 +460,6 @@ describe('Campaign Operations Integration Tests', () => {
 
       expect(deleteData.deleteCampaign).toBe(true);
 
-      // Verify it's deleted - getCampaign should return null (not throw error)
       const { data: verifyData } = await ownerClient.query({
         query: GET_CAMPAIGN,
         variables: { campaignId: campaignIdToDelete },
@@ -523,7 +470,6 @@ describe('Campaign Operations Integration Tests', () => {
     }, 10000);
 
     test('contributor with WRITE access can delete campaign', async () => {
-      // Create a campaign to delete
       const created = await createCampaignAndAwaitProjection(ownerClient, {
         profileId: testProfileId,
         campaignName: 'Campaign for Contributor to Delete',
@@ -535,7 +481,6 @@ describe('Campaign Operations Integration Tests', () => {
 
       const campaignIdToDelete = created.campaignId;
 
-      // Contributor deletes it
       const { data: deleteData } = await contributorClient.mutate({
         mutation: DELETE_CAMPAIGN,
         variables: { campaignId: campaignIdToDelete },
@@ -556,7 +501,6 @@ describe('Campaign Operations Integration Tests', () => {
     test('Data Integrity: Deleting campaign then creating new campaign with same name', async () => {
       const campaignName = 'Reusable Campaign Name';
       
-      // Create first campaign
       const created1 = await createCampaignAndAwaitProjection(ownerClient, {
         profileId: testProfileId,
         campaignName,
@@ -567,14 +511,12 @@ describe('Campaign Operations Integration Tests', () => {
       });
       const campaignId1 = created1.campaignId;
 
-      // Delete it
       const { data: deleteData } = await ownerClient.mutate({
         mutation: DELETE_CAMPAIGN,
         variables: { campaignId: campaignId1 },
       });
       expect(deleteData.deleteCampaign).toBe(true);
 
-      // Create new campaign with same name - should succeed
       const created2 = await createCampaignAndAwaitProjection(ownerClient, {
         profileId: testProfileId,
         campaignName,
@@ -586,22 +528,15 @@ describe('Campaign Operations Integration Tests', () => {
       const campaignId2 = created2.campaignId;
 
       expect(campaignId2).toBeDefined();
-      expect(campaignId2).not.toBe(campaignId1); // Should be different ID
+      expect(campaignId2).not.toBe(campaignId1);
       expect(created2.campaignName).toBe(campaignName);
 
-      // Cleanup
       await ownerClient.mutate({ mutation: DELETE_CAMPAIGN, variables: { campaignId: campaignId2 } });
     }, 15000);
   });
 
-  /**
-   * Authorization Tests - Bug #14
-   * 
-   * Status: FIXED - VerifyProfileWriteAccessFn added to updateCampaign/deleteCampaign pipelines
-   */
   describe('updateCampaign authorization', () => {
     test('readonly user cannot update campaign', async () => {
-      // First create a campaign as owner
       const createInput = {
         profileId: testProfileId,
         catalogId: testCatalogId,
@@ -614,7 +549,6 @@ describe('Campaign Operations Integration Tests', () => {
       const created = await createCampaignAndAwaitProjection(ownerClient, createInput);
       const campaignId = created.campaignId;
 
-      // Readonly tries to update
       await expect(
         readonlyClient.mutate({
           mutation: UPDATE_CAMPAIGN,
@@ -628,12 +562,10 @@ describe('Campaign Operations Integration Tests', () => {
         })
       ).rejects.toThrow(/forbidden|not authorized|unauthorized/i);
       
-      // Cleanup: Owner deletes the campaign
       await ownerClient.mutate({ mutation: DELETE_CAMPAIGN, variables: { campaignId } });
     }, 10000);
 
     test('unauthenticated user cannot update campaign', async () => {
-      // First create a campaign as owner
       const createInput = {
         profileId: testProfileId,
         catalogId: testCatalogId,
@@ -646,7 +578,6 @@ describe('Campaign Operations Integration Tests', () => {
       const created = await createCampaignAndAwaitProjection(ownerClient, createInput);
       const campaignId = created.campaignId;
 
-      // Unauthenticated client tries to update
       const unauthClient = createUnauthenticatedClient();
       await expect(
         unauthClient.mutate({
@@ -661,14 +592,12 @@ describe('Campaign Operations Integration Tests', () => {
         })
       ).rejects.toThrow();
 
-      // Cleanup: Owner deletes the campaign
       await ownerClient.mutate({ mutation: DELETE_CAMPAIGN, variables: { campaignId } });
     }, 10000);
   });
 
   describe('deleteCampaign authorization', () => {
     test('readonly user cannot delete campaign', async () => {
-      // First create a campaign as owner
       const createInput = {
         profileId: testProfileId,
         catalogId: testCatalogId,
@@ -681,7 +610,6 @@ describe('Campaign Operations Integration Tests', () => {
       const created = await createCampaignAndAwaitProjection(ownerClient, createInput);
       const campaignId = created.campaignId;
 
-      // Readonly tries to delete
       await expect(
         readonlyClient.mutate({
           mutation: DELETE_CAMPAIGN,
@@ -689,12 +617,10 @@ describe('Campaign Operations Integration Tests', () => {
         })
       ).rejects.toThrow(/forbidden|not authorized|unauthorized/i);
       
-      // Cleanup: Owner deletes the campaign
       await ownerClient.mutate({ mutation: DELETE_CAMPAIGN, variables: { campaignId } });
     }, 10000);
 
     test('unauthenticated user cannot delete campaign', async () => {
-      // First create a campaign as owner
       const createInput = {
         profileId: testProfileId,
         catalogId: testCatalogId,
@@ -707,7 +633,6 @@ describe('Campaign Operations Integration Tests', () => {
       const created = await createCampaignAndAwaitProjection(ownerClient, createInput);
       const campaignId = created.campaignId;
 
-      // Unauthenticated client tries to delete
       const unauthClient = createUnauthenticatedClient();
       await expect(
         unauthClient.mutate({
@@ -716,14 +641,12 @@ describe('Campaign Operations Integration Tests', () => {
         })
       ).rejects.toThrow();
 
-      // Cleanup: Owner deletes the campaign
       await ownerClient.mutate({ mutation: DELETE_CAMPAIGN, variables: { campaignId } });
     }, 10000);
   });
 
   describe('updateCampaign additional fields', () => {
     test('updates campaign with all updateable fields', async () => {
-      // Create campaign first
       const createInput = {
         profileId: testProfileId,
         catalogId: testCatalogId,
@@ -739,7 +662,6 @@ describe('Campaign Operations Integration Tests', () => {
       const newStartDate = new Date(Date.now() + 7 * 24 * 60 * 60 * 1000).toISOString();
       const newEndDate = new Date(Date.now() + 60 * 24 * 60 * 60 * 1000).toISOString();
 
-      // Update all available fields
       const { data: updateData } = await ownerClient.mutate({
         mutation: UPDATE_CAMPAIGN,
         variables: {
@@ -754,16 +676,13 @@ describe('Campaign Operations Integration Tests', () => {
       });
 
       expect(updateData.updateCampaign.campaignName).toBe('Fully Updated Campaign');
-      // Verify dates are updated (they should be different from the original)
       expect(updateData.updateCampaign.startDate).toBeDefined();
       expect(updateData.updateCampaign.endDate).toBeDefined();
       
-      // Cleanup
       await ownerClient.mutate({ mutation: DELETE_CAMPAIGN, variables: { campaignId } });
     }, 10000);
 
     it('Data Integrity: Deleting campaign cleans up associated orders', async () => {
-      // Arrange: Create a campaign and an order
       const createCampaignInput = {
         profileId: testProfileId,
         catalogId: testCatalogId,
@@ -775,7 +694,6 @@ describe('Campaign Operations Integration Tests', () => {
       const created = await createCampaignAndAwaitProjection(ownerClient, createCampaignInput);
       const campaignIdToDelete = created.campaignId;
 
-      // Create an order for this campaign
       const CREATE_ORDER = gql`
         mutation CreateOrder($input: CreateOrderInput!) {
           createOrder(input: $input) {
@@ -804,7 +722,6 @@ describe('Campaign Operations Integration Tests', () => {
       });
       const orderId = orderData.createOrder.orderId;
 
-      // Verify order exists via GraphQL
       const LIST_ORDERS = gql`
         query ListOrdersByCampaign($campaignId: ID!) {
           listOrdersByCampaign(campaignId: $campaignId) {
@@ -821,15 +738,12 @@ describe('Campaign Operations Integration Tests', () => {
       });
       expect(beforeDelete.listOrdersByCampaign.orders.map((o: any) => o.orderId)).toContain(orderId);
 
-      // Act: Delete the campaign
       const { data: deleteData } = await ownerClient.mutate({
         mutation: DELETE_CAMPAIGN,
         variables: { campaignId: campaignIdToDelete },
       });
       expect(deleteData.deleteCampaign).toBe(true);
 
-      // Assert: Orders should be cleaned up (no orphaned records)
-      // V2 schema: Query orderId-index GSI to check if order still exists
       const { DynamoDBClient, QueryCommand } = await import('@aws-sdk/client-dynamodb');
       const dynamoClient = new DynamoDBClient({ region: 'us-east-1' });
       
@@ -842,12 +756,10 @@ describe('Campaign Operations Integration Tests', () => {
         },
       }));
       
-      // Order should be deleted when campaign is deleted
       expect(result.Items?.length || 0).toBe(0);
     }, 15000);
 
     it('Updating campaign to reference non-existent catalog fails (foreign key validation)', async () => {
-      // Arrange: Create a campaign
       const created = await createCampaignAndAwaitProjection(ownerClient, {
         profileId: testProfileId,
         catalogId: testCatalogId,
@@ -857,9 +769,6 @@ describe('Campaign Operations Integration Tests', () => {
       });
       const campaignId = created.campaignId;
 
-      // Act & Assert: Try to update with non-existent catalog
-      // #706: the security fix validates that the target catalog exists and is
-      // accessible to the caller before allowing the reference change.
       await expect(
         ownerClient.mutate({
           mutation: UPDATE_CAMPAIGN,
@@ -872,13 +781,10 @@ describe('Campaign Operations Integration Tests', () => {
         })
       ).rejects.toThrow(/Catalog not found/);
 
-      // Cleanup
       await ownerClient.mutate({ mutation: DELETE_CAMPAIGN, variables: { campaignId } });
     }, 10000);
 
     it('Updating campaign that has existing orders preserves order data', async () => {
-      // Arrange: Create campaign and order (the helper waits for campaignId-index
-      // GSI propagation before the first use, Bug #21)
       const created = await createCampaignAndAwaitProjection(ownerClient, {
         profileId: testProfileId,
         catalogId: testCatalogId,
@@ -888,7 +794,6 @@ describe('Campaign Operations Integration Tests', () => {
       });
       const campaignId = created.campaignId;
 
-      // Create an order
       const CREATE_ORDER = gql`
         mutation CreateOrder($input: CreateOrderInput!) {
           createOrder(input: $input) {
@@ -913,7 +818,6 @@ describe('Campaign Operations Integration Tests', () => {
       });
       const orderId = orderData.createOrder.orderId;
 
-      // Act: Update the campaign
       const { data: updateData } = await ownerClient.mutate({
         mutation: UPDATE_CAMPAIGN,
         variables: {
@@ -927,7 +831,6 @@ describe('Campaign Operations Integration Tests', () => {
 
       expect(updateData.updateCampaign.campaignName).toBe('Updated Campaign Name With Orders');
 
-      // Assert: Order still exists with correct data
       const GET_ORDER = gql`
         query GetOrder($orderId: ID!) {
           getOrder(orderId: $orderId) {
@@ -946,7 +849,6 @@ describe('Campaign Operations Integration Tests', () => {
       expect(orderCheck.getOrder.customerName).toBe('Preserved Customer');
       expect(orderCheck.getOrder.campaignId).toBe(campaignId);
 
-      // Cleanup: Delete order first, then campaign
       const DELETE_ORDER = gql`
         mutation DeleteOrder($orderId: ID!) {
           deleteOrder(orderId: $orderId)
@@ -957,7 +859,6 @@ describe('Campaign Operations Integration Tests', () => {
     }, 15000);
 
     it('Concurrent campaign updates both succeed', async () => {
-      // Arrange: Create campaign
       const created = await createCampaignAndAwaitProjection(ownerClient, {
         profileId: testProfileId,
         catalogId: testCatalogId,
@@ -967,7 +868,6 @@ describe('Campaign Operations Integration Tests', () => {
       });
       const campaignId = created.campaignId;
 
-      // Act: Concurrent updates
       const [result1, result2] = await Promise.allSettled([
         ownerClient.mutate({
           mutation: UPDATE_CAMPAIGN,
@@ -990,16 +890,13 @@ describe('Campaign Operations Integration Tests', () => {
         }),
       ]);
 
-      // Assert: At least one should succeed
       const successes = [result1, result2].filter(r => r.status === 'fulfilled');
       expect(successes.length).toBeGreaterThanOrEqual(1);
 
-      // Cleanup
       await ownerClient.mutate({ mutation: DELETE_CAMPAIGN, variables: { campaignId } });
     }, 10000);
 
     it('Data Integrity: Concurrent campaign deletion and order creation (race condition)', async () => {
-      // Arrange: Create campaign
       const created = await createCampaignAndAwaitProjection(ownerClient, {
         profileId: testProfileId,
         catalogId: testCatalogId,
@@ -1018,7 +915,6 @@ describe('Campaign Operations Integration Tests', () => {
         }
       `;
 
-      // Act: Concurrent campaign deletion and order creation
       const [deleteResult, orderResult] = await Promise.allSettled([
         ownerClient.mutate({
           mutation: DELETE_CAMPAIGN,
@@ -1044,18 +940,13 @@ describe('Campaign Operations Integration Tests', () => {
         }),
       ]);
 
-      // Assert: Delete should succeed
       expect(deleteResult.status).toBe('fulfilled');
       if (deleteResult.status === 'fulfilled') {
         expect(deleteResult.value.data.deleteCampaign).toBe(true);
       }
       
-      // Order creation may succeed (if it happens before deletion)
-      // or fail (if deletion happens first and cleans up)
-      // Either result is acceptable for a race condition test
       expect(['fulfilled', 'rejected']).toContain(orderResult.status);
 
-      // Cleanup: If order was created and not cascade-deleted, delete it
       if (orderResult.status === 'fulfilled') {
         const orderId = (orderResult as PromiseFulfilledResult<any>).value.data.createOrder.orderId;
         const DELETE_ORDER = gql`
@@ -1065,7 +956,7 @@ describe('Campaign Operations Integration Tests', () => {
         `;
         try {
           await ownerClient.mutate({ mutation: DELETE_ORDER, variables: { orderId } });
-        } catch { /* order may have been cascade deleted */ }
+        } catch {  }
       }
     }, 15000);
   });

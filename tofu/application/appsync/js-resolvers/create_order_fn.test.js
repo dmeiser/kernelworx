@@ -31,21 +31,20 @@ describe('create_order_fn request', () => {
 
   it('calculates line item subtotal and totalAmount using integer cents without float drift', () => {
     const result = request(baseCtx);
-    assert.strictEqual(result.operation, 'PutItem');
-    const order = result.attributeValues;
+    assert.strictEqual(result.operation, 'TransactWriteItems');
+    const order = result.transactItems[0].attributeValues;
     assert.strictEqual(order.lineItems[0].subtotal, 5.97);
     assert.strictEqual(order.totalAmount, 5.97);
   });
 
   it('mints an order id the shared parser reads back as the same campaign (#534)', () => {
-    // The minter and the reader now share one grammar owner in
-    // lib/order_keys.js, so the key this resolver writes must parse back.
     const result = request(baseCtx);
-    assert.deepStrictEqual(parseOrderKey(result.key.orderId), {
+    const orderWrite = result.transactItems[0];
+    assert.deepStrictEqual(parseOrderKey(orderWrite.key.orderId), {
       campaignId: 'CAMPAIGN#c1',
       suffix: 'auto-generated-id',
     });
-    assert.strictEqual(result.attributeValues.orderId, result.key.orderId);
+    assert.strictEqual(orderWrite.attributeValues.orderId, orderWrite.key.orderId);
   });
 
   it('accurately sums multiple items without float drift (e.g. 0.10 + 0.20 = 0.30)', () => {
@@ -62,7 +61,7 @@ describe('create_order_fn request', () => {
       },
     };
     const result = request(ctx);
-    const order = result.attributeValues;
+    const order = result.transactItems[0].attributeValues;
     assert.strictEqual(order.lineItems[0].subtotal, 0.1);
     assert.strictEqual(order.lineItems[1].subtotal, 0.2);
     assert.strictEqual(order.totalAmount, 0.3);
@@ -127,18 +126,13 @@ describe('create_order_fn request', () => {
     });
   });
 
-  // The joined scope is captured at creation from the membership guard, which is
-  // the only read that answers "joined to what, right now". The Campaign row's own
-  // pair is a latest-link that removal retains, so it is never the source.
   const JOINED_STASH = {
     membershipGuard: { pk: 'SCOUT_CAMPAIGN#CAMPAIGN#c1', sk: 'MEMBERSHIP_GUARD', activeUnitCampaignId: 'uc-pack-3149-fall-2026', unitId: 'UNIT#pack-3149' },
   };
 
-  // The order row rides either shape: a lone PutItem when there is no guard
-  // row to pin, or the PutItem inside a transaction that carries the pin.
   function writtenRow(ctx) {
     const req = request(ctx);
-    return req.operation === 'PutItem' ? req.attributeValues : req.transactItems[0].attributeValues;
+    return req.transactItems[0].attributeValues;
   }
 
   it('captures the joined scope on the order row from the join guard (API-FIX-05)', () => {
@@ -149,9 +143,6 @@ describe('create_order_fn request', () => {
   });
 
   it('leaves an order written after removal attributed to no Unit', () => {
-    // Removal clears the guard pointer but deliberately keeps the campaign's link
-    // so joined history survives. Copying that link would put this sale in a Unit
-    // the Scout had already left.
     const ctx = {
       ...baseCtx,
       stash: {
@@ -160,8 +151,8 @@ describe('create_order_fn request', () => {
       },
     };
     const order = writtenRow(ctx);
-    assert.strictEqual(order.unitId, null);
-    assert.strictEqual(order.unitCampaignId, null);
+    assert.strictEqual(order.unitId, undefined);
+    assert.strictEqual(order.unitCampaignId, undefined);
   });
 
   it('attributes an order to the Unit the Scout moved to, not the one the campaign row still shows', () => {
@@ -191,21 +182,24 @@ describe('create_order_fn request', () => {
     assert.strictEqual(order.unitId, null);
   });
 
-  it('records an independent campaign as a null origin, not an absent field (ORD-API-01-02)', () => {
-    // Absent would let a later join look like the order's origin; a recorded null
-    // is the fact that this campaign was independent at the moment of sale.
-    const order = request(baseCtx).attributeValues;
-    assert.strictEqual(order.unitId, null);
-    assert.strictEqual(order.unitCampaignId, null);
+  it('records an independent campaign as an omitted origin, never a NULL GSI key (ORD-API-01-02)', () => {
+    const order = request(baseCtx).transactItems[0].attributeValues;
+    assert.strictEqual(Object.hasOwn(order, 'unitId'), false);
+    assert.strictEqual(Object.hasOwn(order, 'unitCampaignId'), false);
+    assert.strictEqual(Object.hasOwn(order, 'orderSortKey'), false);
   });
 
-  it('writes a plain PutItem when no guard row was read', () => {
-    // Nothing to pin: an independent campaign has no guard row, and a join that
-    // commits afterwards is later than this sale. The PutItem also keeps using
-    // the datasource's default table -- no injected table name involved.
+  it('pins an absent guard row in a transaction when no guard row was read (ARCH-5)', () => {
     const result = request(baseCtx);
-    assert.strictEqual(result.operation, 'PutItem');
-    assert.strictEqual(result.table, undefined);
+    assert.strictEqual(result.operation, 'TransactWriteItems');
+    assert.strictEqual(result.transactItems.length, 2);
+    assert.strictEqual(result.transactItems[0].operation, 'PutItem');
+    const pin = result.transactItems[1];
+    assert.strictEqual(pin.operation, 'ConditionCheck');
+    assert.strictEqual(pin.table, '${unit_campaigns_table_name}');
+    assert.deepStrictEqual(pin.key, { pk: 'SCOUT_CAMPAIGN#CAMPAIGN#c1', sk: 'MEMBERSHIP_GUARD' });
+    assert.strictEqual(pin.condition.expression, 'attribute_not_exists(#pk)');
+    assert.deepStrictEqual(pin.condition.expressionNames, { '#pk': 'pk' });
   });
 
   it('pins the guard in a transaction when a live join was read (FUNC-3)', () => {
@@ -213,8 +207,6 @@ describe('create_order_fn request', () => {
     const result = request({ ...baseCtx, stash });
     assert.strictEqual(result.operation, 'TransactWriteItems');
     assert.strictEqual(result.transactItems[0].operation, 'PutItem');
-    // Real table names, injected by templatefile(); a literal logical name here
-    // is what produced AccessDenied on table/Orders in a past deploy.
     assert.strictEqual(result.transactItems[0].table, '${orders_table_name}');
     const pin = result.transactItems[1];
     assert.strictEqual(pin.operation, 'ConditionCheck');
@@ -222,14 +214,10 @@ describe('create_order_fn request', () => {
     assert.deepStrictEqual(pin.key, { pk: 'SCOUT_CAMPAIGN#CAMPAIGN#c1', sk: 'MEMBERSHIP_GUARD' });
     assert.strictEqual(pin.condition.expression, 'activeUnitCampaignId = :joinedTo');
     assert.deepStrictEqual(pin.condition.expressionValues, { ':joinedTo': 'uc-pack-3149-fall-2026' });
-    // A cancelled transaction returns only keys, so the write stashes the row
-    // it composed and response() replays it.
     assert.deepStrictEqual(stash.orderItem.orderId, result.transactItems[0].key.orderId);
   });
 
   it('pins "still no live join" when the guard row exists without one (FUNC-3)', () => {
-    // Removal keeps the row and clears the pointer; a rejoin between the read
-    // and this commit must fail the pin, not stamp the old removal.
     const ctx = {
       ...baseCtx,
       stash: {
@@ -251,18 +239,45 @@ describe('create_order_fn response', () => {
   });
 
   it('replays the stashed row for a transaction write', () => {
-    // TransactWriteItems returns only the written keys, so the mutation's
-    // Order answer comes from the row request() composed and stashed.
     const order = { orderId: 'ORDER#1', campaignId: 'CAMPAIGN#c1' };
     const result = response({ stash: { orderItem: order }, result: { keys: [{ campaignId: 'CAMPAIGN#c1', orderId: 'ORDER#1' }] } });
     assert.deepStrictEqual(result, order);
   });
 
   it('maps a transaction cancellation to CONFLICT (FUNC-3: the join moved mid-flight)', () => {
-    // The guard pin is the only condition in this transaction, so a
-    // cancellation means the stamped scope would not have been current.
     assert.throws(
       () => response({ error: { type: 'DynamoDB:TransactionCanceledException', message: 'Transaction cancelled' } }),
+      /CONFLICT: The campaign changed while this order was being placed/
+    );
+  });
+
+  it('maps a first-join cancellation on the absent-guard pin to CONFLICT with nothing committed (ARCH-5)', () => {
+    const ctx = {
+      args: {
+        input: {
+          profileId: 'PROFILE#p1',
+          campaignId: 'CAMPAIGN#c1',
+          customerName: 'Alice',
+          orderDate: '2024-01-01T00:00:00Z',
+          lineItems: [{ productId: 'PROD#1', quantity: 1 }],
+        },
+      },
+      stash: {
+        campaign: { profileId: 'PROFILE#p1' },
+        catalog: { products: [{ productId: 'PROD#1', productName: 'Popcorn', price: 1.99 }] },
+      },
+    };
+    const written = request(ctx);
+    assert.strictEqual(written.operation, 'TransactWriteItems');
+    assert.throws(
+      () =>
+        response({
+          stash: ctx.stash,
+          error: {
+            type: 'DynamoDB:TransactionCanceledException',
+            message: 'Transaction cancelled, reasons [None, ConditionalCheckFailedException]',
+          },
+        }),
       /CONFLICT: The campaign changed while this order was being placed/
     );
   });
@@ -275,13 +290,7 @@ describe('create_order_fn response', () => {
   });
 });
 
-// §2.4.2 — `createOrder(fulfillmentMode = CONSUME_SCOUT_CUSTODY)`, the door-to-door sale.
-// The cases are the ones the acceptance list names (ORD-API-02-01..04): sufficient
-// custody, insufficient custody, zero custody, a race on the custody row, the same key
-// retried, and the originating scope surviving a later roster join.
 describe('create_order_fn request: CONSUME_SCOUT_CUSTODY (ORD-API-02)', () => {
-    // The resolvers are loaded through Terraform templatefile(), and under node the
-    // placeholders stay literal -- the same spelling create_public_order_fn.test.js uses.
     const INVENTORY_TABLE = '${inventory_table_name}';
     const FULFILLMENT_TABLE = '${order_fulfillments_table_name}';
     const ORDERS_TABLE = '${orders_table_name}';
@@ -320,8 +329,6 @@ describe('create_order_fn request: CONSUME_SCOUT_CUSTODY (ORD-API-02)', () => {
                 ]
             },
             custodySaleRead: { unitCampaignId: 'uc-pack-3149-fall-2026', profileId: 'PROFILE#p1', idempotencyKey: 'sale-1' },
-            // What the share step concluded. Every sale below travels the Profile path;
-            // the SEC-1 block below exercises the Unit Admin path.
             profileWriteAuthorized: true,
             custodyRows: opts.custodyRows || [],
             idempotencyMarker: opts.marker === undefined ? null : opts.marker
@@ -335,13 +342,10 @@ describe('create_order_fn request: CONSUME_SCOUT_CUSTODY (ORD-API-02)', () => {
         });
     }
 
-    // The marker is the transaction's first action (§8.2), so the Order row is found by
-    // the table it writes rather than by position.
     function orderRow(result) {
         return itemsByTable(result, ORDERS_TABLE)[0].attributeValues;
     }
 
-    // The fingerprint the resolver stores: mode + scope + every field the Order will carry.
     function fingerprintOf(ctx) {
         return requestFingerprint({
             mode: 'CONSUME_SCOUT_CUSTODY',
@@ -376,8 +380,6 @@ describe('create_order_fn request: CONSUME_SCOUT_CUSTODY (ORD-API-02)', () => {
         assert.strictEqual(result.operation, 'TransactWriteItems');
 
         const order = orderRow(result);
-        // The whole line is sold out of the Scout's trunk, so the line is fully fulfilled
-        // and nothing is left for a Kernel fulfillment to cover.
         assert.strictEqual(order.lineItems[0].fulfilledQuantity, 5);
         assert.strictEqual(order.fulfillmentVersion, 0);
 
@@ -402,8 +404,6 @@ describe('create_order_fn request: CONSUME_SCOUT_CUSTODY (ORD-API-02)', () => {
         assert.strictEqual(record.quantity, 5);
         assert.strictEqual(record.lineItemId, fulfillments[0].attributeValues.lineItemId);
         assert.strictEqual(record.actorAccountId, ACCOUNT);
-        // The Order's immutable originating scope, copied onto the record: a later join
-        // must not move this sale's demand into another Unit (ORD-API-02-04).
         assert.strictEqual(record.unitId, 'UNIT#pack-3149');
         assert.strictEqual(record.unitCampaignId, 'uc-pack-3149-fall-2026');
         assert.strictEqual(record.inventoryMovementId, 'auto-generated-id');
@@ -426,15 +426,10 @@ describe('create_order_fn request: CONSUME_SCOUT_CUSTODY (ORD-API-02)', () => {
         assert.strictEqual(markers[0].attributeValues.resultId, order.orderId);
         assert.strictEqual(markers[0].condition.expression, 'attribute_not_exists(#pk) AND attribute_not_exists(#sk)');
 
-        // Kernel stock is not touched at all: the balance row is never written, because
-        // those Kernels left it when the Unit issued them to the Scout.
         const balanceWrites = itemsByTable(result, INVENTORY_TABLE).filter(function (item) {
             return item.key && item.key.sk === 'PRODUCT#PROD#1#BALANCE';
         });
         assert.deepStrictEqual(balanceWrites, []);
-        // The campaign counter is part of this transaction (ARCH-2), so a retry of a
-        // committed sale cannot leave the counters behind, and the trailing totals step has
-        // nothing left to add.
         const counter = itemsByTable(result, CAMPAIGNS_TABLE);
         assert.strictEqual(counter.length, 1);
         assert.deepStrictEqual(counter[0].update.expressionValues[':revenue'], 9.95);
@@ -458,30 +453,22 @@ describe('create_order_fn request: CONSUME_SCOUT_CUSTODY (ORD-API-02)', () => {
         const ctx = saleCtx({ custodyRows: [] });
         const result = request(ctx);
         assert.strictEqual(result.operation, 'TransactWriteItems');
-        // marker + order + guard pin + campaign counter, and nothing on the inventory table.
         assert.strictEqual(result.transactItems.length, 4);
         assert.deepStrictEqual(itemsByTable(result, INVENTORY_TABLE), []);
         assert.strictEqual(orderRow(result).lineItems[0].fulfilledQuantity, 0);
-        // The marker still rides, so a retry of this same request is answered rather than
-        // run a second time, even though the sale consumed nothing.
         assert.strictEqual(itemsByTable(result, FULFILLMENT_TABLE).length, 1);
     });
 
     it('consumes no custody for an independent sale, even when the campaign row still names a Unit', () => {
-        // API contract §10.1: an independent individual Order has null campaign scope and
-        // does not consume custody. The retained link is not a scope to sell against.
         const ctx = saleCtx({ custodyRows: [{ productId: 'PROD#1', withScoutQty: 9, version: 1 }] });
         delete ctx.stash.membershipGuard;
         const result = request(ctx);
-        assert.strictEqual(orderRow(result).unitCampaignId, null);
+        assert.strictEqual(orderRow(result).unitCampaignId, undefined);
         assert.deepStrictEqual(itemsByTable(result, INVENTORY_TABLE), []);
         assert.strictEqual(orderRow(result).lineItems[0].fulfilledQuantity, 0);
     });
 
     it('refuses rather than guesses when the joined scope moved between the two strong reads', () => {
-        // The custody read is keyed by the campaign's link; the guard is the current answer.
-        // Consuming one Unit's custody for an Order stamped to another is the cross-tenant
-        // class AUTH-U exists to prevent, so nothing is written and the caller retries.
         const ctx = saleCtx({ custodyRows: [{ productId: 'PROD#1', withScoutQty: 9, version: 1 }] });
         ctx.stash.custodySaleRead.unitCampaignId = 'uc-crew-529-spring-2027';
         assert.throws(() => request(ctx), /CONFLICT: The campaign changed scope while this order was being placed; try again/);
@@ -499,18 +486,11 @@ describe('create_order_fn request: CONSUME_SCOUT_CUSTODY (ORD-API-02)', () => {
         };
         const answered = request(ctx);
         assert.deepStrictEqual(answered, stored);
-        // No totalsDelta means sync_campaign_totals_fn passes the answer through instead of
-        // counting the same order a second time.
         assert.strictEqual(ctx.stash.totalsDelta, undefined);
         assert.strictEqual(ctx.stash.orderItem, undefined);
     });
 
     it('follows the Campaign into a new Unit Campaign without moving the sale that came before (ORD-API-02-04)', () => {
-        // API-FIX-05 at the write boundary: one Scout Campaign sells in one Unit Campaign, joins
-        // another, and sells again. The first sale's rows are never re-stamped and never touched by
-        // the second transaction — §1.4.3 captures the scope once, and the read side of that promise
-        // (the old Order, its fulfillments, and the demand it owes still answering for the original
-        // campaign) is proven in tests/unit/test_stage2_scope_retention.py.
         const REJOINED_SCOPE = 'uc-pack-3149-spring-2025';
         const ORIGINAL_KEY = 'UNIT_CAMPAIGN#uc-pack-3149-fall-2026';
         const REJOINED_KEY = `UNIT_CAMPAIGN#${REJOINED_SCOPE}`;
@@ -519,9 +499,6 @@ describe('create_order_fn request: CONSUME_SCOUT_CUSTODY (ORD-API-02)', () => {
         const firstOrder = orderRow(first);
         assert.strictEqual(firstOrder.unitCampaignId, 'uc-pack-3149-fall-2026');
 
-        // The join moved the guard's pointer and the Campaign's latest link together (§1.5.4), and the
-        // custody read rides the new link. A guard naming the old campaign here would stamp the new
-        // sale into the campaign the Scout left, which is the case the refusal test above covers.
         const rejoined = saleCtx({
             input: { customerName: 'Second Buyer' },
             custodyRows: [{ productId: 'PROD#1', withScoutQty: 5, version: 2 }]
@@ -553,9 +530,6 @@ describe('create_order_fn request: CONSUME_SCOUT_CUSTODY (ORD-API-02)', () => {
             });
         assert.deepStrictEqual(custodyKeys, [REJOINED_KEY], 'custody is consumed where it is held, not where it was sold');
 
-        // The earlier sale is not part of this transaction at all: the only orders-table action is
-        // the PutItem for this sale, so no pre-existing Order row is re-stamped or rewritten, and no
-        // action is keyed into the Unit Campaign the Scout left.
         const orderWrites = itemsByTable(second, ORDERS_TABLE);
         assert.strictEqual(orderWrites.length, 1);
         assert.strictEqual(orderWrites[0].operation, 'PutItem');
@@ -621,9 +595,6 @@ describe('create_order_fn response: which conditional write cancelled', () => {
     });
 
     it('maps a cancelled campaign counter ADD to a retryable conflict naming the campaign', () => {
-        // ARCH-2: the counter rode this transaction, so a failed counter ADD cancels the
-        // sale too. Nothing committed, which is what lets a retry repeat the whole plan
-        // instead of returning a stored Order whose counter never moved.
         assert.throws(
             cancelled('[None, None, None, ConditionalCheckFailedException, None]', { marker: 2, custody: [4, 5], totals: 3 }),
             /CONFLICT: The campaign was removed while this order was being placed; try again/
@@ -635,7 +606,6 @@ describe('create_order_fn response: which conditional write cancelled', () => {
     });
 });
 
-// Table names are templatefile() placeholders, and these cases sit outside the block above.
 const CAMPAIGNS_TABLE = '${campaigns_table_name}';
 
 function itemsOnTable(result, table) {
@@ -681,13 +651,8 @@ describe('create_order_fn request: the campaign counter rides the sale transacti
         assert.strictEqual(counter[0].update.expression, 'ADD #totalOrders :count, #totalRevenue :revenue');
         assert.deepStrictEqual(counter[0].update.expressionValues[':count'], 1);
         assert.deepStrictEqual(counter[0].update.expressionValues[':revenue'], 2);
-        // attribute_exists(campaignId) is the same vanished-campaign no-op the trailing
-        // totals step uses; here it cancels the sale instead.
         assert.strictEqual(counter[0].condition.expression, 'attribute_exists(campaignId)');
-        // Nothing left for sync_campaign_totals_fn: a second ADD would count the sale twice.
         assert.strictEqual(ctx.stash.totalsDelta, undefined);
-        // And the write step knows which action it was, so a cancelled counter ADD is
-        // reported as the campaign moving out from under the sale rather than as a mystery.
         assert.ok(ctx.stash.orderWriteIndexes.totals >= 0);
     });
 
@@ -741,12 +706,6 @@ describe('create_order_fn request: the fingerprint covers every field the Order 
     });
 });
 
-// SEC-1 (§2.4.2): "Profile Owner/WRITE or Unit Admin". A door-to-door sale moves the
-// Unit's stock, so the Unit that lent the Scout that stock is a tenant of the write, and
-// its admin may record the sale without holding any share on the Profile. The check lives
-// in the write step because that is the first step holding both answers: the share step
-// hands down `profileWriteAuthorized`, and the guard step fetched the grant row into the
-// batch the sale already issues.
 describe('create_order_fn request: a sale is authorized by Profile WRITE or the Unit Admin', () => {
     const INVENTORY_TABLE = '${inventory_table_name}';
     const ORDERS_TABLE = '${orders_table_name}';
@@ -794,7 +753,6 @@ describe('create_order_fn request: a sale is authorized by Profile WRITE or the 
 
         const result = request(ctx);
 
-        // The custody really moves: the decrement is in the same transaction as the Order.
         const custody = itemsOnTable(result, INVENTORY_TABLE).filter(function (item) {
             return item.operation === 'UpdateItem';
         });
@@ -834,8 +792,6 @@ describe('create_order_fn request: a sale is authorized by Profile WRITE or the 
     });
 
     it('denies before replaying a completed marker, so a stored Order is not handed to a caller with no claim on it', () => {
-        // The replay path writes nothing, which is exactly why it needs the check: the
-        // marker holds somebody's Order, and reading it is already a disclosure.
         const ctx = adminCtx({ grant: null, marker: { status: 'COMPLETED', fingerprint: 'anything', resultPayload: { orderId: 'ORDER#x' } } });
 
         assert.throws(() => request(ctx), /FORBIDDEN/);

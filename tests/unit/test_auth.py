@@ -1,5 +1,3 @@
-"""Tests for authorization utilities."""
-
 from typing import Any, Dict
 
 import pytest
@@ -18,8 +16,6 @@ from src.utils.errors import AppError, ErrorCode
 
 
 class TestInternalIsProfileOwner:
-    """Tests for _is_profile_owner function with both ID spellings."""
-
     def test_owner_returns_true_unprefixed(
         self,
         dynamodb_table: Any,
@@ -27,7 +23,6 @@ class TestInternalIsProfileOwner:
         sample_account_id: str,
         sample_profile_id: str,
     ) -> None:
-        """Test strongly consistent owner check with unprefixed ID."""
         assert _is_profile_owner(tables.profiles, sample_account_id, sample_profile_id) is True
 
     def test_owner_returns_true_prefixed(
@@ -37,7 +32,6 @@ class TestInternalIsProfileOwner:
         sample_account_id: str,
         sample_profile_id: str,
     ) -> None:
-        """Test strongly consistent owner check with prefixed ID."""
         assert _is_profile_owner(tables.profiles, f"ACCOUNT#{sample_account_id}", sample_profile_id) is True
 
     def test_non_owner_returns_false_unprefixed(
@@ -47,7 +41,6 @@ class TestInternalIsProfileOwner:
         sample_profile_id: str,
         another_account_id: str,
     ) -> None:
-        """Test strongly consistent non-owner check with unprefixed ID."""
         assert _is_profile_owner(tables.profiles, another_account_id, sample_profile_id) is False
 
     def test_non_owner_returns_false_prefixed(
@@ -57,7 +50,6 @@ class TestInternalIsProfileOwner:
         sample_profile_id: str,
         another_account_id: str,
     ) -> None:
-        """Test strongly consistent non-owner check with prefixed ID."""
         assert _is_profile_owner(tables.profiles, f"ACCOUNT#{another_account_id}", sample_profile_id) is False
 
     def test_nonexistent_caller_returns_false_prefixed(
@@ -66,13 +58,10 @@ class TestInternalIsProfileOwner:
         sample_profile: Any,
         sample_profile_id: str,
     ) -> None:
-        """Test strongly consistent owner check with nonexistent prefixed caller ID."""
         assert _is_profile_owner(tables.profiles, "ACCOUNT#nonexistent-caller", sample_profile_id) is False
 
 
 class TestCheckProfileAccess:
-    """Tests for check_profile_access function."""
-
     def test_owner_has_read_access(
         self,
         dynamodb_table: Any,
@@ -80,7 +69,6 @@ class TestCheckProfileAccess:
         sample_account_id: str,
         sample_profile_id: str,
     ) -> None:
-        """Test that owner has READ access."""
         result = check_profile_access(sample_account_id, sample_profile_id, "READ")
 
         assert result is True
@@ -92,7 +80,6 @@ class TestCheckProfileAccess:
         sample_account_id: str,
         sample_profile_id: str,
     ) -> None:
-        """Test that owner has WRITE access."""
         result = check_profile_access(sample_account_id, sample_profile_id, "WRITE")
 
         assert result is True
@@ -104,7 +91,6 @@ class TestCheckProfileAccess:
         sample_account_id: str,
         sample_profile_id: str,
     ) -> None:
-        """Test that owner has READ access using prefixed account ID."""
         result = check_profile_access(f"ACCOUNT#{sample_account_id}", sample_profile_id, "READ")
 
         assert result is True
@@ -116,7 +102,6 @@ class TestCheckProfileAccess:
         sample_account_id: str,
         sample_profile_id: str,
     ) -> None:
-        """Test that owner has WRITE access using prefixed account ID."""
         result = check_profile_access(f"ACCOUNT#{sample_account_id}", sample_profile_id, "WRITE")
 
         assert result is True
@@ -129,9 +114,6 @@ class TestCheckProfileAccess:
         sample_profile_id: str,
         another_account_id: str,
     ) -> None:
-        """Test that user with READ share has read access."""
-        # Create share with READ permission (now in shares table)
-        # targetAccountId must have ACCOUNT# prefix to match auth.py lookup
         shares_table.put_item(
             Item={
                 "profileId": sample_profile_id,
@@ -152,9 +134,6 @@ class TestCheckProfileAccess:
         sample_profile_id: str,
         another_account_id: str,
     ) -> None:
-        """Test that user with only READ is denied WRITE access."""
-        # Create share with READ only (now in shares table)
-        # targetAccountId must have ACCOUNT# prefix to match auth.py lookup
         shares_table.put_item(
             Item={
                 "profileId": sample_profile_id,
@@ -175,7 +154,6 @@ class TestCheckProfileAccess:
         sample_profile_id: str,
         another_account_id: str,
     ) -> None:
-        """Test that user with READ share has read access using prefixed ID."""
         shares_table.put_item(
             Item={
                 "profileId": sample_profile_id,
@@ -196,7 +174,6 @@ class TestCheckProfileAccess:
         sample_profile_id: str,
         another_account_id: str,
     ) -> None:
-        """Test that user with only READ is denied WRITE access using prefixed ID."""
         shares_table.put_item(
             Item={
                 "profileId": sample_profile_id,
@@ -216,7 +193,6 @@ class TestCheckProfileAccess:
         sample_profile_id: str,
         another_account_id: str,
     ) -> None:
-        """Test that unauthorized non-owner with no share is denied under both spellings."""
         assert check_profile_access(another_account_id, sample_profile_id, "READ") is False
         assert check_profile_access(f"ACCOUNT#{another_account_id}", sample_profile_id, "READ") is False
         assert check_profile_access("ACCOUNT#nonexistent-caller", sample_profile_id, "READ") is False
@@ -226,7 +202,6 @@ class TestCheckProfileAccess:
         dynamodb_table: Any,
         sample_account_id: str,
     ) -> None:
-        """Test that nonexistent profile raises NOT_FOUND with prefixed caller ID."""
         with pytest.raises(AppError) as exc_info:
             check_profile_access(f"ACCOUNT#{sample_account_id}", "PROFILE#nonexistent", "READ")
 
@@ -240,9 +215,6 @@ class TestCheckProfileAccess:
         sample_profile_id: str,
         another_account_id: str,
     ) -> None:
-        """Test that user with only WRITE permission also has READ access."""
-        # Create share with WRITE only (no READ) - now in shares table
-        # targetAccountId must have ACCOUNT# prefix to match auth.py lookup
         shares_table.put_item(
             Item={
                 "profileId": sample_profile_id,
@@ -251,7 +223,6 @@ class TestCheckProfileAccess:
             }
         )
 
-        # User should have READ access because WRITE grants READ
         result = check_profile_access(another_account_id, sample_profile_id, "READ")
 
         assert result is True
@@ -264,9 +235,6 @@ class TestCheckProfileAccess:
         sample_profile_id: str,
         another_account_id: str,
     ) -> None:
-        """Test that user with WRITE share has write access."""
-        # Create share with WRITE permission (now in shares table)
-        # targetAccountId must have ACCOUNT# prefix to match auth.py lookup
         shares_table.put_item(
             Item={
                 "profileId": sample_profile_id,
@@ -287,9 +255,6 @@ class TestCheckProfileAccess:
         sample_profile_id: str,
         another_account_id: str,
     ) -> None:
-        """Test that permission checks are case-insensitive."""
-        # Create share with READ permission (now in shares table)
-        # targetAccountId must have ACCOUNT# prefix to match auth.py lookup
         shares_table.put_item(
             Item={
                 "profileId": sample_profile_id,
@@ -298,15 +263,12 @@ class TestCheckProfileAccess:
             }
         )
 
-        # Test lowercase "read"
         result = check_profile_access(another_account_id, sample_profile_id, "read")
         assert result is True
 
-        # Test mixed case "Read"
         result = check_profile_access(another_account_id, sample_profile_id, "Read")
         assert result is True
 
-        # Test uppercase "READ"
         result = check_profile_access(another_account_id, sample_profile_id, "READ")
         assert result is True
 
@@ -317,13 +279,11 @@ class TestCheckProfileAccess:
         sample_profile_id: str,
         another_account_id: str,
     ) -> None:
-        """Test that user without share is denied access."""
         result = check_profile_access(another_account_id, sample_profile_id, "READ")
 
         assert result is False
 
     def test_nonexistent_profile_raises_not_found(self, dynamodb_table: Any, sample_account_id: str) -> None:
-        """Test that nonexistent profile raises NOT_FOUND."""
         with pytest.raises(AppError) as exc_info:
             check_profile_access(sample_account_id, "PROFILE#nonexistent", "READ")
 
@@ -336,11 +296,8 @@ class TestCheckProfileAccess:
         sample_account_id: str,
         sample_profile_id: str,
     ) -> None:
-        """Test that check_profile_access accepts a raw (non-prefixed) profileId input."""
-        # Use the raw form of the sample_profile_id (remove PROFILE#)
         raw_profile_id = sample_profile_id.replace("PROFILE#", "")
 
-        # Caller is the owner, should return True even when given raw profile_id
         result = check_profile_access(sample_account_id, raw_profile_id, "READ")
         assert result is True
 
@@ -349,9 +306,6 @@ class TestCheckProfileAccess:
         dynamodb_table: Any,
         sample_account_id: str,
     ) -> None:
-        """Test that profile with different owner denies access (V2 schema edge case)."""
-        # In V2 schema, ownerAccountId is PK so it always exists
-        # Create profile owned by someone else
         profile_id = "PROFILE#other-owner-profile"
         other_owner = "other-owner-account"
         dynamodb_table.put_item(
@@ -375,14 +329,11 @@ class TestCheckProfileAccess:
         sample_profile_id: str,
         another_account_id: str,
     ) -> None:
-        """Test that user with dict-format permissions is recognized."""
-        # Create share with dict-format permissions (raw DynamoDB format) - now in shares table
-        # targetAccountId must have ACCOUNT# prefix to match auth.py lookup
         shares_table.put_item(
             Item={
                 "profileId": sample_profile_id,
                 "targetAccountId": f"ACCOUNT#{another_account_id}",
-                "permissions": [{"S": "READ"}],  # Dict format instead of list of strings
+                "permissions": [{"S": "READ"}],
             }
         )
 
@@ -398,14 +349,11 @@ class TestCheckProfileAccess:
         sample_profile_id: str,
         another_account_id: str,
     ) -> None:
-        """Test that user with non-list permissions is denied access."""
-        # Create share with non-list permissions (now in shares table)
-        # targetAccountId must have ACCOUNT# prefix to match auth.py lookup
         shares_table.put_item(
             Item={
                 "profileId": sample_profile_id,
                 "targetAccountId": f"ACCOUNT#{another_account_id}",
-                "permissions": {"READ": True},  # Dict instead of list
+                "permissions": {"READ": True},
             }
         )
 
@@ -421,14 +369,11 @@ class TestCheckProfileAccess:
         sample_profile_id: str,
         another_account_id: str,
     ) -> None:
-        """Test that user with mixed permission formats is recognized."""
-        # Create share with mixed permission formats (now in shares table)
-        # targetAccountId must have ACCOUNT# prefix to match auth.py lookup
         shares_table.put_item(
             Item={
                 "profileId": sample_profile_id,
                 "targetAccountId": f"ACCOUNT#{another_account_id}",
-                "permissions": ["WRITE", {"S": "READ"}],  # Mix of string and dict
+                "permissions": ["WRITE", {"S": "READ"}],
             }
         )
 
@@ -444,9 +389,6 @@ class TestCheckProfileAccess:
         sample_profile_id: str,
         another_account_id: str,
     ) -> None:
-        """Test that user with WRITE permission gets WRITE access."""
-        # Create share with WRITE permission only (now in shares table)
-        # targetAccountId must have ACCOUNT# prefix to match auth.py lookup
         shares_table.put_item(
             Item={
                 "profileId": sample_profile_id,
@@ -467,9 +409,6 @@ class TestCheckProfileAccess:
         sample_profile_id: str,
         another_account_id: str,
     ) -> None:
-        """Test that user with READ-only permission is denied WRITE."""
-        # Create share with READ permission only (now in shares table)
-        # targetAccountId must have ACCOUNT# prefix to match auth.py lookup
         shares_table.put_item(
             Item={
                 "profileId": sample_profile_id,
@@ -490,9 +429,6 @@ class TestCheckProfileAccess:
         sample_profile_id: str,
         another_account_id: str,
     ) -> None:
-        """Test that user with empty permissions list is denied access."""
-        # Create share with empty permissions (now in shares table)
-        # targetAccountId must have ACCOUNT# prefix to match auth.py lookup
         shares_table.put_item(
             Item={
                 "profileId": sample_profile_id,
@@ -513,14 +449,11 @@ class TestCheckProfileAccess:
         sample_profile_id: str,
         another_account_id: str,
     ) -> None:
-        """Test that user with dict permission without 'S' key is denied access."""
-        # Create share with dict permission that doesn't have "S" key (now in shares table)
-        # targetAccountId must have ACCOUNT# prefix to match auth.py lookup
         shares_table.put_item(
             Item={
                 "profileId": sample_profile_id,
                 "targetAccountId": f"ACCOUNT#{another_account_id}",
-                "permissions": [{"N": "123"}],  # Dict with N key instead of S
+                "permissions": [{"N": "123"}],
             }
         )
 
@@ -537,8 +470,6 @@ class TestCheckProfileAccess:
         sample_account_id: str,
         another_account_id: str,
     ) -> None:
-        """A share created by a former owner is denied after the profile is transferred."""
-        # Share from the original owner to another user, recording the owner.
         shares_table.put_item(
             Item={
                 "profileId": sample_profile_id,
@@ -547,7 +478,6 @@ class TestCheckProfileAccess:
                 "ownerAccountId": f"ACCOUNT#{sample_account_id}",
             }
         )
-        # Simulate ownership transfer: delete old record and create new owner record.
         dynamodb_table.delete_item(
             Key={"ownerAccountId": f"ACCOUNT#{sample_account_id}", "profileId": sample_profile_id}
         )
@@ -572,7 +502,6 @@ class TestCheckProfileAccess:
         sample_profile_id: str,
         another_account_id: str,
     ) -> None:
-        """Shares without ownerAccountId are accepted when the profile exists."""
         shares_table.put_item(
             Item={
                 "profileId": sample_profile_id,
@@ -591,7 +520,6 @@ class TestCheckProfileAccess:
         shares_table: Any,
         another_account_id: str,
     ) -> None:
-        """Backward-compatible shares on deleted profiles are treated as stale/revoked."""
         missing_profile_id = "PROFILE#missing-profile"
         shares_table.put_item(
             Item={
@@ -614,7 +542,6 @@ class TestCheckProfileAccess:
         sample_profile_id: str,
         monkeypatch: Any,
     ) -> None:
-        """Owner lookup must use a strongly consistent base-table read."""
         import src.utils.auth as auth_module
 
         original_get_item = auth_module.tables.profiles.get_item
@@ -642,7 +569,6 @@ class TestCheckProfileAccess:
         another_account_id: str,
         monkeypatch: Any,
     ) -> None:
-        """Share lookup and owner-validation lookup must be strongly consistent."""
         import src.utils.auth as auth_module
 
         original_profile_get_item = auth_module.tables.profiles.get_item
@@ -685,8 +611,6 @@ class TestCheckProfileAccess:
 
 
 class TestBatchCheckProfileAccess:
-    """Tests for batch_check_profile_access function."""
-
     def test_batch_owner_and_shared_access(
         self,
         dynamodb_table: Any,
@@ -696,8 +620,6 @@ class TestBatchCheckProfileAccess:
         sample_account_id: str,
         another_account_id: str,
     ) -> None:
-        """Batch check returns owned profile and shared profile in one call."""
-        # Create an extra profile owned by another_account_id and share it with sample_account_id
         shared_profile_id = "PROFILE#shared-profile"
         dynamodb_table.put_item(
             Item={
@@ -731,8 +653,6 @@ class TestBatchCheckProfileAccess:
         sample_profile_id: str,
         another_account_id: str,
     ) -> None:
-        """Batch check honors required_permission for shared profiles, and reports a shortfall."""
-        # sample_profile is owned by sample_account_id; another_account_id has READ share
         shares_table.put_item(
             Item={
                 "profileId": sample_profile_id,
@@ -744,8 +664,6 @@ class TestBatchCheckProfileAccess:
         read_result = batch_check_profile_access(another_account_id, [sample_profile_id], "READ")
         assert sample_profile_id in read_result
 
-        # A lesser share is not a missing profile: the caller is told it lacks WRITE
-        # rather than being handed a silently absent id (the symmetric case from #562).
         with pytest.raises(AppError) as exc_info:
             batch_check_profile_access(another_account_id, [sample_profile_id], "WRITE")
 
@@ -754,7 +672,6 @@ class TestBatchCheckProfileAccess:
         assert sample_profile_id in str(exc_info.value)
 
     def test_batch_empty_input(self, dynamodb_table: Any) -> None:
-        """Batch check with empty profile IDs returns empty set."""
         result = batch_check_profile_access("any-account", [])
 
         assert result == set()
@@ -766,7 +683,6 @@ class TestBatchCheckProfileAccess:
         sample_profile_id: str,
         sample_account_id: str,
     ) -> None:
-        """Batch check deduplicates repeated profile IDs."""
         result = batch_check_profile_access(
             sample_account_id,
             [sample_profile_id, sample_profile_id, sample_profile_id],
@@ -780,7 +696,6 @@ class TestBatchCheckProfileAccess:
         sample_account_id: str,
         monkeypatch: Any,
     ) -> None:
-        """BatchGetItem ownership requests are split at DynamoDB's 100-key limit."""
         profile_ids: list[str] = []
         for n in range(150):
             profile_id = f"PROFILE#owner-chunk-{n:03d}"
@@ -818,7 +733,6 @@ class TestBatchCheckProfileAccess:
         another_account_id: str,
         monkeypatch: Any,
     ) -> None:
-        """BatchGetItem share requests are split at DynamoDB's 100-key limit."""
         profile_ids: list[str] = []
         for n in range(150):
             profile_id = f"PROFILE#share-chunk-{n:03d}"
@@ -863,7 +777,6 @@ class TestBatchCheckProfileAccess:
         sample_account_id: str,
         monkeypatch: Any,
     ) -> None:
-        """Unprocessed ownership keys are retried and eventually resolved."""
         profile_ids: list[str] = []
         for n in range(5):
             profile_id = f"PROFILE#unproc-owner-{n}"
@@ -910,7 +823,6 @@ class TestBatchCheckProfileAccess:
         another_account_id: str,
         monkeypatch: Any,
     ) -> None:
-        """Unprocessed share keys are retried and eventually resolved."""
         profile_ids: list[str] = []
         for n in range(5):
             profile_id = f"PROFILE#unproc-share-{n}"
@@ -962,7 +874,6 @@ class TestBatchCheckProfileAccess:
         sample_account_id: str,
         monkeypatch: Any,
     ) -> None:
-        """Exhausted ownership retries raise a retryable error instead of silently denying (#557)."""
         profile_ids: list[str] = []
         for n in range(3):
             profile_id = f"PROFILE#unproc-owner-exhausted-{n}"
@@ -1001,7 +912,6 @@ class TestBatchCheckProfileAccess:
         another_account_id: str,
         monkeypatch: Any,
     ) -> None:
-        """Exhausted share retries raise a retryable error instead of silently denying (#557)."""
         profile_ids: list[str] = []
         for n in range(3):
             profile_id = f"PROFILE#unproc-share-exhausted-{n}"
@@ -1049,7 +959,6 @@ class TestBatchCheckProfileAccess:
         sample_account_id: str,
         monkeypatch: Any,
     ) -> None:
-        """Ownership items without a profileId are ignored rather than crashing."""
         profile_id = "PROFILE#missing-owned-id"
         dynamodb_table.put_item(
             Item={
@@ -1069,7 +978,7 @@ class TestBatchCheckProfileAccess:
                     "Responses": {
                         table_name: [
                             {"ownerAccountId": f"ACCOUNT#{sample_account_id}", "profileId": profile_id},
-                            {"ownerAccountId": f"ACCOUNT#{sample_account_id}"},  # missing profileId
+                            {"ownerAccountId": f"ACCOUNT#{sample_account_id}"},
                         ]
                     },
                     "UnprocessedKeys": {},
@@ -1091,7 +1000,6 @@ class TestBatchCheckProfileAccess:
         another_account_id: str,
         monkeypatch: Any,
     ) -> None:
-        """Share items without a profileId are ignored rather than crashing."""
         profile_id = "PROFILE#missing-share-id"
 
         resource = get_dynamodb_resource()
@@ -1107,7 +1015,6 @@ class TestBatchCheckProfileAccess:
                             {
                                 "targetAccountId": f"ACCOUNT#{sample_account_id}",
                                 "permissions": ["READ"],
-                                # missing profileId
                             }
                         ]
                     },
@@ -1131,13 +1038,6 @@ class TestBatchCheckProfileAccess:
         another_account_id: str,
         required_permission: str,
     ) -> None:
-        """A share that outlived the ownership transfer leaves the profile inaccessible.
-
-        Parametrized over the required permission because a stale share under a
-        WRITE request is a permission shortfall candidate: it must still be
-        dropped rather than raising FORBIDDEN, because the shortfall check runs
-        only on shares that still validate against their profile's current owner.
-        """
         profile_id = "PROFILE#batch-transfer-profile"
         original_owner = sample_account_id
         dynamodb_table.put_item(
@@ -1155,7 +1055,6 @@ class TestBatchCheckProfileAccess:
                 "ownerAccountId": f"ACCOUNT#{original_owner}",
             }
         )
-        # Simulate ownership transfer by deleting the old record and creating a new one.
         dynamodb_table.delete_item(Key={"ownerAccountId": f"ACCOUNT#{original_owner}", "profileId": profile_id})
         new_owner_id = "batch-new-owner"
         dynamodb_table.put_item(
@@ -1166,9 +1065,6 @@ class TestBatchCheckProfileAccess:
             }
         )
 
-        # The share grants READ, but it no longer matches the profile's owner, so it
-        # is not a permission shortfall against a live share: the profile is simply
-        # absent, exactly as it was before the transfer.
         assert batch_check_profile_access(another_account_id, [profile_id], required_permission) == set()
 
     def test_batch_uses_extra_profile_read_to_validate_shares(
@@ -1179,7 +1075,6 @@ class TestBatchCheckProfileAccess:
         another_account_id: str,
         monkeypatch: Any,
     ) -> None:
-        """When shares include ownerAccountId, batch auth validates with a third BatchGetItem."""
         profile_id = "PROFILE#validated-share-profile"
         dynamodb_table.put_item(
             Item={
@@ -1222,7 +1117,6 @@ class TestBatchCheckProfileAccess:
         another_account_id: str,
         monkeypatch: Any,
     ) -> None:
-        """Validation profile items without a profileId are ignored rather than crashing."""
         profile_id = "PROFILE#missing-validated-id"
         profiles_table_name = dynamodb_table.table_name
         shares_table.put_item(
@@ -1241,11 +1135,7 @@ class TestBatchCheckProfileAccess:
             for table_name in RequestItems:
                 if table_name == profiles_table_name:
                     return {
-                        "Responses": {
-                            table_name: [
-                                {"ownerAccountId": f"ACCOUNT#{another_account_id}"}  # missing profileId
-                            ]
-                        },
+                        "Responses": {table_name: [{"ownerAccountId": f"ACCOUNT#{another_account_id}"}]},
                         "UnprocessedKeys": {},
                     }
             return original_batch_get_item(RequestItems=RequestItems)
@@ -1263,7 +1153,6 @@ class TestBatchCheckProfileAccess:
         shares_table: Any,
         sample_account_id: str,
     ) -> None:
-        """Batch check rejects backward-compatible shares on deleted profiles."""
         missing_profile_id = "PROFILE#batch-missing-profile"
         shares_table.put_item(
             Item={
@@ -1285,7 +1174,6 @@ class TestBatchCheckProfileAccess:
         sample_profile_id: str,
         monkeypatch: Any,
     ) -> None:
-        """Batch owner lookups must request strongly consistent reads."""
         resource = get_dynamodb_resource()
         original_batch_get_item = resource.batch_get_item
         calls: list[Dict[str, Any]] = []
@@ -1315,7 +1203,6 @@ class TestBatchCheckProfileAccess:
         another_account_id: str,
         monkeypatch: Any,
     ) -> None:
-        """Batch share lookups and validation lookups must request strongly consistent reads."""
         profile_id = "PROFILE#consistent-read-share-profile"
         dynamodb_table.put_item(
             Item={
@@ -1365,11 +1252,6 @@ class TestBatchCheckProfileAccess:
         dynamodb_table: Any,
         sample_account_id: str,
     ) -> None:
-        """A nonexistent profile is absent from the result where the single check raises NOT_FOUND.
-
-        This is the deliberate difference from ``check_profile_access``: the batch
-        contract drops a profile that is gone instead of failing the whole request.
-        """
         missing_profile_id = "PROFILE#batch-dropped-profile"
 
         with pytest.raises(AppError) as exc_info:
@@ -1385,7 +1267,6 @@ class TestBatchCheckProfileAccess:
         sample_profile_id: str,
         sample_account_id: str,
     ) -> None:
-        """A deleted profile is dropped without hiding the profiles the caller can access."""
         result = batch_check_profile_access(sample_account_id, [sample_profile_id, "PROFILE#gone-profile"])
 
         assert result == {sample_profile_id}
@@ -1398,12 +1279,6 @@ class TestBatchCheckProfileAccess:
         sample_account_id: str,
         another_account_id: str,
     ) -> None:
-        """Another seller's profile is absent, leaving the caller's own profiles readable.
-
-        A profile that exists but is not shared with the caller is deliberately
-        not an error: the unit-reporting callers list a whole unit, and one seller
-        in it must not make the caller's own sellers unreadable.
-        """
         unshared_profile_id = "PROFILE#existing-not-shared"
         dynamodb_table.put_item(
             Item={
@@ -1424,7 +1299,6 @@ class TestBatchCheckProfileAccess:
         sample_account_id: str,
         another_account_id: str,
     ) -> None:
-        """A READ-only share is a permission shortfall, not a missing profile."""
         profile_id = "PROFILE#read-only-share"
         dynamodb_table.put_item(
             Item={
@@ -1456,7 +1330,6 @@ class TestBatchCheckProfileAccess:
         sample_account_id: str,
         monkeypatch: Any,
     ) -> None:
-        """No profileId-index lookups happen when every requested profile is accessible."""
         table = tables.profiles
         original_query = table.query
         queries: list[Dict[str, Any]] = []
@@ -1480,7 +1353,6 @@ class TestBatchCheckProfileAccess:
         sample_account_id: str,
         another_account_id: str,
     ) -> None:
-        """Test batch check with prefixed caller ID resolves owned profile and drops non-owned."""
         result = batch_check_profile_access(
             f"ACCOUNT#{sample_account_id}",
             [sample_profile_id, "PROFILE#nonexistent"],
@@ -1501,8 +1373,6 @@ class TestBatchCheckProfileAccess:
 
 
 class TestRequireProfileAccess:
-    """Tests for require_profile_access function."""
-
     def test_owner_allowed(
         self,
         dynamodb_table: Any,
@@ -1510,8 +1380,6 @@ class TestRequireProfileAccess:
         sample_account_id: str,
         sample_profile_id: str,
     ) -> None:
-        """Test that owner is allowed."""
-        # Should not raise
         require_profile_access(sample_account_id, sample_profile_id, "READ")
 
     def test_shared_user_allowed(
@@ -1522,9 +1390,6 @@ class TestRequireProfileAccess:
         sample_profile_id: str,
         another_account_id: str,
     ) -> None:
-        """Test that shared user is allowed."""
-        # Create share (now in shares table)
-        # targetAccountId must have ACCOUNT# prefix to match auth.py lookup
         shares_table.put_item(
             Item={
                 "profileId": sample_profile_id,
@@ -1533,7 +1398,6 @@ class TestRequireProfileAccess:
             }
         )
 
-        # Should not raise
         require_profile_access(another_account_id, sample_profile_id, "READ")
 
     def test_unauthorized_user_raises_forbidden(
@@ -1543,7 +1407,6 @@ class TestRequireProfileAccess:
         sample_profile_id: str,
         another_account_id: str,
     ) -> None:
-        """Test that unauthorized user raises FORBIDDEN."""
         with pytest.raises(AppError) as exc_info:
             require_profile_access(another_account_id, sample_profile_id, "READ")
 
@@ -1556,7 +1419,6 @@ class TestRequireProfileAccess:
         sample_account_id: str,
         sample_profile_id: str,
     ) -> None:
-        """Test that owner is allowed using prefixed account ID."""
         require_profile_access(f"ACCOUNT#{sample_account_id}", sample_profile_id, "READ")
         require_profile_access(f"ACCOUNT#{sample_account_id}", sample_profile_id, "WRITE")
 
@@ -1568,7 +1430,6 @@ class TestRequireProfileAccess:
         sample_profile_id: str,
         another_account_id: str,
     ) -> None:
-        """Test that shared user is allowed using prefixed account ID."""
         shares_table.put_item(
             Item={
                 "profileId": sample_profile_id,
@@ -1585,7 +1446,6 @@ class TestRequireProfileAccess:
         sample_profile_id: str,
         another_account_id: str,
     ) -> None:
-        """Test that unauthorized user raises FORBIDDEN with prefixed account ID."""
         with pytest.raises(AppError) as exc_info:
             require_profile_access(f"ACCOUNT#{another_account_id}", sample_profile_id, "READ")
 
@@ -1597,7 +1457,6 @@ class TestRequireProfileAccess:
         sample_profile: Any,
         sample_profile_id: str,
     ) -> None:
-        """Test that nonexistent caller raises FORBIDDEN with prefixed account ID."""
         with pytest.raises(AppError) as exc_info:
             require_profile_access("ACCOUNT#nonexistent-caller", sample_profile_id, "READ")
 
@@ -1605,10 +1464,7 @@ class TestRequireProfileAccess:
 
 
 class TestIsAdmin:
-    """Tests for is_admin function - checks JWT cognito:groups claim."""
-
     def test_admin_group_in_jwt_returns_true(self) -> None:
-        """Test that ADMIN group in JWT claims returns True."""
         event = {
             "identity": {
                 "claims": {
@@ -1623,11 +1479,10 @@ class TestIsAdmin:
         assert result is True
 
     def test_admin_group_as_string_returns_true(self) -> None:
-        """Test that ADMIN group as string (not list) returns True."""
         event = {
             "identity": {
                 "claims": {
-                    "cognito:groups": "ADMIN",  # String instead of list
+                    "cognito:groups": "ADMIN",
                     "sub": "test-user-123",
                 }
             }
@@ -1638,7 +1493,6 @@ class TestIsAdmin:
         assert result is True
 
     def test_no_admin_group_returns_false(self) -> None:
-        """Test that user without ADMIN group returns False."""
         event = {
             "identity": {
                 "claims": {
@@ -1653,7 +1507,6 @@ class TestIsAdmin:
         assert result is False
 
     def test_empty_groups_returns_false(self) -> None:
-        """Test that empty groups list returns False."""
         event = {
             "identity": {
                 "claims": {
@@ -1668,7 +1521,6 @@ class TestIsAdmin:
         assert result is False
 
     def test_missing_groups_claim_returns_false(self) -> None:
-        """Test that missing cognito:groups claim returns False."""
         event = {
             "identity": {
                 "claims": {
@@ -1682,7 +1534,6 @@ class TestIsAdmin:
         assert result is False
 
     def test_missing_identity_returns_false(self) -> None:
-        """Test that missing identity field returns False."""
         event: Dict[str, Any] = {}
 
         result = is_admin(event)
@@ -1690,21 +1541,18 @@ class TestIsAdmin:
         assert result is False
 
     def test_none_event_returns_false(self) -> None:
-        """Test that None event returns False (malformed event)."""
         result = is_admin(None)  # type: ignore[arg-type]
 
         assert result is False
 
     def test_non_dict_event_returns_false(self) -> None:
-        """Test that non-dict event returns False (malformed event)."""
         result = is_admin("not-an-event")  # type: ignore[arg-type]
 
         assert result is False
 
     def test_non_dict_identity_returns_false(self) -> None:
-        """Test that non-dict identity returns False (malformed event)."""
         event: Dict[str, Any] = {
-            "identity": "not-a-dict",  # Invalid type
+            "identity": "not-a-dict",
         }
 
         result = is_admin(event)
@@ -1712,10 +1560,9 @@ class TestIsAdmin:
         assert result is False
 
     def test_non_dict_claims_returns_false(self) -> None:
-        """Test that non-dict claims returns False (malformed event)."""
         event: Dict[str, Any] = {
             "identity": {
-                "claims": "not-a-dict",  # Invalid type
+                "claims": "not-a-dict",
             }
         }
 
@@ -1724,11 +1571,10 @@ class TestIsAdmin:
         assert result is False
 
     def test_groups_unexpected_type_returns_false(self) -> None:
-        """Test that non-str/non-list groups claim returns False."""
         event: Dict[str, Any] = {
             "identity": {
                 "claims": {
-                    "cognito:groups": 123,  # Invalid type
+                    "cognito:groups": 123,
                 }
             }
         }
@@ -1738,7 +1584,6 @@ class TestIsAdmin:
         assert result is False
 
     def test_unexpected_error_propagates(self) -> None:
-        """Test that genuinely unexpected errors are not swallowed."""
 
         class BrokenDict(dict):  # type: ignore[type-arg]
             def get(self, key: str, default: Any = None) -> Any:
@@ -1755,10 +1600,7 @@ class TestIsAdmin:
 
 
 class TestHasMfa:
-    """Tests for has_mfa function - honors only the injected mfa claim (#336)."""
-
     def test_mfa_claim_true_returns_true(self) -> None:
-        """Test that a true mfa claim returns True without amr."""
         event = {
             "identity": {
                 "claims": {
@@ -1773,7 +1615,6 @@ class TestHasMfa:
         assert result is True
 
     def test_mfa_claim_true_with_amr_returns_true(self) -> None:
-        """Test that a true mfa claim returns True alongside amr."""
         event = {
             "identity": {
                 "claims": {
@@ -1789,7 +1630,6 @@ class TestHasMfa:
         assert result is True
 
     def test_mfa_claim_true_with_pwd_amr_returns_true(self) -> None:
-        """Test that a true mfa claim returns True alongside pwd amr."""
         event = {
             "identity": {
                 "claims": {
@@ -1805,7 +1645,6 @@ class TestHasMfa:
         assert result is True
 
     def test_mfa_claim_true_with_webauthn_amr_returns_true(self) -> None:
-        """Test that a true mfa claim returns True alongside webauthn amr."""
         event = {
             "identity": {
                 "claims": {
@@ -1821,7 +1660,6 @@ class TestHasMfa:
         assert result is True
 
     def test_mfa_claim_false_returns_false(self) -> None:
-        """Test that a false mfa claim returns False."""
         event = {
             "identity": {
                 "claims": {
@@ -1836,7 +1674,6 @@ class TestHasMfa:
         assert result is False
 
     def test_mfa_claim_false_with_pwd_amr_rejected(self) -> None:
-        """Test that mfa:false is rejected even when amr contains 'pwd'."""
         event = {
             "identity": {
                 "claims": {
@@ -1852,7 +1689,6 @@ class TestHasMfa:
         assert result is False
 
     def test_mfa_claim_false_with_mfa_amr_rejected(self) -> None:
-        """Test that mfa:false is rejected even when amr contains 'mfa' (#336)."""
         event = {
             "identity": {
                 "claims": {
@@ -1868,7 +1704,6 @@ class TestHasMfa:
         assert result is False
 
     def test_mfa_claim_false_with_webauthn_amr_rejected(self) -> None:
-        """Test that mfa:false is rejected when amr contains 'webauthn'."""
         event = {
             "identity": {
                 "claims": {
@@ -1884,7 +1719,6 @@ class TestHasMfa:
         assert result is False
 
     def test_mfa_claim_false_with_federated_amr_rejected(self) -> None:
-        """Test that mfa:false is rejected when amr contains federated markers."""
         event = {
             "identity": {
                 "claims": {
@@ -1900,7 +1734,6 @@ class TestHasMfa:
         assert result is False
 
     def test_missing_mfa_claim_with_pwd_amr_rejected(self) -> None:
-        """Test that bare amr=['pwd'] without mfa claim returns False."""
         event = {
             "identity": {
                 "claims": {
@@ -1915,7 +1748,6 @@ class TestHasMfa:
         assert result is False
 
     def test_missing_mfa_claim_with_mfa_amr_rejected(self) -> None:
-        """Test that amr containing 'mfa' without injected mfa claim returns False."""
         event = {
             "identity": {
                 "claims": {
@@ -1930,7 +1762,6 @@ class TestHasMfa:
         assert result is False
 
     def test_missing_mfa_claim_with_webauthn_amr_rejected(self) -> None:
-        """Test that amr containing 'webauthn' without mfa claim returns False."""
         event = {
             "identity": {
                 "claims": {
@@ -1945,7 +1776,6 @@ class TestHasMfa:
         assert result is False
 
     def test_missing_mfa_claim_with_federated_amr_rejected(self) -> None:
-        """Test that amr containing federated markers without mfa claim returns False."""
         event = {
             "identity": {
                 "claims": {
@@ -1960,7 +1790,6 @@ class TestHasMfa:
         assert result is False
 
     def test_mfa_claim_string_true_returns_false(self) -> None:
-        """Test that a non-boolean truthy mfa claim returns False."""
         event = {
             "identity": {
                 "claims": {
@@ -1976,7 +1805,6 @@ class TestHasMfa:
         assert result is False
 
     def test_missing_mfa_claim_returns_false(self) -> None:
-        """Test that a token without mfa claim returns False."""
         event = {
             "identity": {
                 "claims": {
@@ -1991,7 +1819,6 @@ class TestHasMfa:
         assert result is False
 
     def test_missing_identity_returns_false(self) -> None:
-        """Test that missing identity field returns False."""
         event: Dict[str, Any] = {}
 
         result = has_mfa(event)
@@ -1999,21 +1826,18 @@ class TestHasMfa:
         assert result is False
 
     def test_none_event_returns_false(self) -> None:
-        """Test that None event returns False (malformed event)."""
         result = has_mfa(None)  # type: ignore[arg-type]
 
         assert result is False
 
     def test_non_dict_event_returns_false(self) -> None:
-        """Test that non-dict event returns False (malformed event)."""
         result = has_mfa("not-an-event")  # type: ignore[arg-type]
 
         assert result is False
 
     def test_non_dict_identity_returns_false(self) -> None:
-        """Test that non-dict identity returns False (malformed event)."""
         event: Dict[str, Any] = {
-            "identity": "not-a-dict",  # Invalid type
+            "identity": "not-a-dict",
         }
 
         result = has_mfa(event)
@@ -2021,10 +1845,9 @@ class TestHasMfa:
         assert result is False
 
     def test_non_dict_claims_returns_false(self) -> None:
-        """Test that non-dict claims returns False (malformed event)."""
         event: Dict[str, Any] = {
             "identity": {
-                "claims": "not-a-dict",  # Invalid type
+                "claims": "not-a-dict",
             }
         }
 
@@ -2034,10 +1857,7 @@ class TestHasMfa:
 
 
 class TestRequireAdminMfa:
-    """Tests for require_admin_mfa central gate (#336)."""
-
     def test_admin_with_injected_mfa_passes(self) -> None:
-        """Admin with injected mfa:True succeeds."""
         event = {
             "identity": {
                 "claims": {
@@ -2048,11 +1868,9 @@ class TestRequireAdminMfa:
             }
         }
 
-        # Should not raise
         require_admin_mfa(event)
 
     def test_admin_without_mfa_raises_forbidden(self) -> None:
-        """Admin without mfa claim raises FORBIDDEN 'MFA required'."""
         event = {
             "identity": {
                 "claims": {
@@ -2069,7 +1887,6 @@ class TestRequireAdminMfa:
         assert exc_info.value.message == "MFA required"
 
     def test_admin_with_mfa_false_and_amr_mfa_raises_forbidden(self) -> None:
-        """Admin with mfa:False is rejected even with amr=['mfa'] (#336)."""
         event = {
             "identity": {
                 "claims": {
@@ -2088,7 +1905,6 @@ class TestRequireAdminMfa:
         assert exc_info.value.message == "MFA required"
 
     def test_admin_with_amr_pwd_only_raises_forbidden(self) -> None:
-        """Admin with bare amr=['pwd'] raises FORBIDDEN 'MFA required'."""
         event = {
             "identity": {
                 "claims": {
@@ -2106,7 +1922,6 @@ class TestRequireAdminMfa:
         assert exc_info.value.message == "MFA required"
 
     def test_admin_with_amr_webauthn_only_raises_forbidden(self) -> None:
-        """Admin with bare amr=['webauthn'] raises FORBIDDEN 'MFA required'."""
         event = {
             "identity": {
                 "claims": {
@@ -2124,7 +1939,6 @@ class TestRequireAdminMfa:
         assert exc_info.value.message == "MFA required"
 
     def test_admin_with_federated_amr_and_mfa_false_raises_forbidden(self) -> None:
-        """Admin with social/federated amr and mfa:False raises FORBIDDEN 'MFA required'."""
         event = {
             "identity": {
                 "claims": {
@@ -2143,7 +1957,6 @@ class TestRequireAdminMfa:
         assert exc_info.value.message == "MFA required"
 
     def test_non_admin_raises_forbidden_admin_access_required(self) -> None:
-        """Non-admin caller is rejected with 'Admin access required' even with mfa:True."""
         event = {
             "identity": {
                 "claims": {
@@ -2162,8 +1975,6 @@ class TestRequireAdminMfa:
 
 
 class TestHasRequiredPermissionEdgeCases:
-    """Tests for _has_required_permission edge cases."""
-
     def test_invalid_permission_returns_false(
         self,
         dynamodb_table: Any,
@@ -2172,8 +1983,6 @@ class TestHasRequiredPermissionEdgeCases:
         sample_profile_id: str,
         another_account_id: str,
     ) -> None:
-        """Test that invalid permission string returns False."""
-        # Create share with READ permission
         shares_table.put_item(
             Item={
                 "profileId": sample_profile_id,
@@ -2182,7 +1991,6 @@ class TestHasRequiredPermissionEdgeCases:
             }
         )
 
-        # Test with invalid permission string - should return False via the default case
         result = check_profile_access(another_account_id, sample_profile_id, "INVALID_PERMISSION")
 
         assert result is False

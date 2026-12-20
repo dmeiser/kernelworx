@@ -1,19 +1,3 @@
-/**
- * The event list: what a campaign has on and where each event stands (Show & Sell
- * §3.5.1, EVT-M-01 through EVT-M-03 from the admin's side).
- *
- * Two rules decide the shape of this screen, and both are pinned here:
- *
- * - **The status on the row is the server's, never a countdown.** ACTIVE, ENDED and
- *   SCHEDULED are derived from the stored interval when the read answers, so the
- *   screen shows the label it was given and the countdown beside it is only a
- *   reading aid. A fixture whose stored row and derived status disagree proves
- *   which one is rendered.
- * - **Cancellation is a pre-start act** (SSE-05, SSE-06). A row that is running,
- *   ended or finalized carries no Cancel button and says why in its place; the row
- *   that was cancelled offers *Create another*, which opens a create, not a restore
- *   (§6.1).
- */
 
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { render, screen, waitFor, within } from '@testing-library/react';
@@ -89,7 +73,6 @@ const campaignMock = {
   },
 };
 
-/** An event row as the admin fragment answers it. */
 function eventFixture(overrides: Record<string, unknown> = {}) {
   return {
     __typename: 'ShowAndSellAdmin',
@@ -149,7 +132,6 @@ function eventFixture(overrides: Record<string, unknown> = {}) {
   } as never;
 }
 
-/** The list read with the page's own variables, carrying `events`. */
 const listMock = (events: unknown[], status?: string) => ({
   request: {
     query: LIST_SHOW_AND_SELLS,
@@ -191,8 +173,6 @@ describe('§3.5.1: the list reads as the server answered it', () => {
 
     const row = await screen.findByTestId('event-row-library');
     expect(within(row).getByText('Library on Main')).toBeTruthy();
-    // 15:00Z is 09:00 in America/Denver, which is the zone the Kernel and the Scouts
-    // stand in; the browser's zone never decides what this row says.
     expect(within(row).getByTestId('event-interval-library').textContent).toContain('9:00 AM');
     expect(within(row).getByTestId('event-slots-library').textContent).toBe('1');
     expect(within(row).getByTestId('event-stock-library').textContent).toBe('1 products');
@@ -200,15 +180,11 @@ describe('§3.5.1: the list reads as the server answered it', () => {
   });
 
   it('shows the derived status the read answered, not one the screen worked out', async () => {
-    // A stored row cannot say ACTIVE or ENDED — those are derived at read time — so
-    // the only status a correct row can show is the one in the payload.
     const running = eventFixture({ showAndSellId: 'store', status: 'ACTIVE' });
     renderPage([unitMock, campaignMock, listMock([running])]);
 
     const chip = await screen.findByTestId('event-status-store');
     expect(chip).toHaveTextContent('Running');
-    // The countdown is a reading aid for a scheduled event only; a running event has
-    // no start to count down to.
     expect(screen.queryByTestId('event-countdown-store')).toBeNull();
   });
 
@@ -313,8 +289,6 @@ describe('SSE-05, SSE-06: only a pre-start event can be cancelled', () => {
 
     await screen.findByTestId('cancel-event-library');
     await user.click(screen.getByTestId('cancel-event-library'));
-    // The row's Cancel opens the cancel dialog, whose consequence alert names what
-    // the write releases before anything is written.
     await screen.findByTestId('cancel-consequence');
 
     await typeInto('cancellation-reason-input', 'Store closed for the holiday', user);
@@ -327,8 +301,6 @@ describe('SSE-05, SSE-06: only a pre-start event can be cancelled', () => {
     await user.click(screen.getByTestId('dismiss-cancelled-summary'));
     await waitFor(() => expect(screen.queryByTestId('cancelled-summary')).toBeNull());
 
-    // The refreshed row is cancelled, so the only thing left to offer is a new event
-    // (§6.1) — there is no restore, and no cancel.
     await screen.findByTestId('recreate-event-library');
     expect(screen.queryByTestId('cancel-event-library')).toBeNull();
   });
@@ -374,7 +346,6 @@ describe('SSE-05, SSE-06: only a pre-start event can be cancelled', () => {
     await typeInto('cancellation-reason-input', 'Weather closure', user);
     await user.click(screen.getByTestId('submit-cancel-event'));
 
-    // The counts are the server's, and the sentence agrees with them in number.
     const summary = await screen.findByTestId('cancelled-summary-text');
     expect(summary.textContent).toContain('2 product allocations');
     expect(summary.textContent).toContain('1 Scout signup');
@@ -413,18 +384,41 @@ describe('the read the page is standing on', () => {
     expect(within(row).queryByTestId('event-address-library')).toBeNull();
   });
 
+  it('a mismatched URL unitId/unitCampaignId shows a scope error and offers no write controls', async () => {
+    renderPage([
+      {
+        request: { query: GET_UNIT_CAMPAIGN, variables: { unitCampaignId: UC } },
+        result: {
+          data: {
+            unitCampaign: {
+              ...campaignMock.result.data.unitCampaign,
+              unitId: 'pack-9999',
+            },
+          },
+        },
+      },
+      unitMock,
+      listMock([eventFixture()]),
+    ]);
+
+    await screen.findByText('This campaign is not part of that Unit, so there is nothing to report on for that pair.');
+    expect(screen.queryByTestId('new-show-and-sell')).toBeNull();
+    expect(screen.queryByTestId('show-sell-landing')).toBeNull();
+    expect(screen.queryByTestId('event-row-library')).toBeNull();
+  });
+
   it('reads nothing and answers a sentence when the route names no ids', async () => {
     renderPage(
       [
         {
-          request: { query: GET_UNIT, variables: { unitId: '' } },
-          error: new GraphQLError('no such unit', { extensions: { errorCode: 'NOT_FOUND' } }),
+          request: { query: GET_UNIT_CAMPAIGN, variables: { unitCampaignId: '' } },
+          result: { data: { unitCampaign: null } },
         },
       ],
       '/show-sell/show-sell',
     );
 
-    await screen.findByText('This Unit is not yours, or it no longer exists.');
+    await screen.findByText('This campaign is not yours, or it no longer exists.');
     expect(screen.queryByTestId('show-sell-landing')).toBeNull();
   });
 });

@@ -1,31 +1,3 @@
-/**
- * Inventory positions, receipt, stock-only adjustment, and Council on-order
- * (Show & Sell §2.6.1).
- *
- * Two rules shape this screen.
- *
- * **The balances are read, never added up here.** Sellable, assigned,
- * unassigned, overage, With Scout, and total unit-owned stock are derived
- * server-side from the balance row plus the open event allocations and the
- * custody rows (spec §7). Every column below is a field the server computed; the
- * screen has no arithmetic that could disagree with the audit trail it is
- * showing. The read names every catalog product, because a product with no
- * balance row yet answers as zeros at version 0 only when it is named: the
- * catalog, not the balance table, decides which rows exist.
- *
- * **A stock change is stock only.** `INV-03` and checklist §2.2.2: a receipt or
- * an adjustment creates no Order, sale, payment, trade record, fulfillment, or
- * Scout credit. The screen says so where the write is offered, because an admin
- * who treats a stock adjustment as a way to record money gets a number that can
- * never be reconciled against the cash. The reason field is required for the
- * same reason: an unexplained movement cannot be audited.
- *
- * **One intent, one idempotency key** (`createWriteIntent`, lib/units.ts): a
- * refused write leaves the dialog open with the same body, so pressing Confirm
- * again is the same intent and replays the original result rather than counting
- * the stock twice.
- */
-
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { useApolloClient, useMutation, useQuery } from '@apollo/client/react';
 import type { ApolloClient } from '@apollo/client';
@@ -72,7 +44,6 @@ import { InventoryMovementHistory } from './InventoryMovementHistory';
 type CatalogProduct = NonNullable<GqlGetUnitCampaignCatalogQuery['unitCampaignCatalog']>['products'][number];
 type ProductNames = ReadonlyMap<string, string>;
 
-/** Which stock write the admin has asked to make. */
 export type StockAction = 'receipt' | 'adjust' | 'on-order';
 
 interface StockActionState {
@@ -97,18 +68,10 @@ export const InventoryPanel: React.FC<InventoryPanelProps> = ({ unitCampaignId }
     () => new Map(products.map((product) => [product.productId, product.productName])),
     [products],
   );
-  // The catalog decides which rows exist, so its product ids go into the read: the
-  // server answers a catalog product with no balance row yet at zeros only when the
-  // read names it, and a board that listed only the balance rows would hide the product
-  // nothing has been received for.
   const productIds = useMemo(() => products.map((product) => product.productId), [products]);
   const board = usePositionBoard(client, unitCampaignId, productIds, catalog.data !== undefined);
   const rows = board.rows ?? [];
 
-  // A stock write moves two things the admin can see: the board's numbers and the
-  // movement row that records them. The board reloads through its own hook; the trail
-  // reloads on this token, because its query would otherwise keep answering the state
-  // from before the write and hide the movement that just happened.
   const [trailToken, setTrailToken] = useState(0);
   const writes = useStockWrites(unitCampaignId, board.reload, () => setTrailToken((previous) => previous + 1));
   const [pending, setPending] = useState<StockActionState | null>(null);
@@ -144,19 +107,10 @@ export const InventoryPanel: React.FC<InventoryPanelProps> = ({ unitCampaignId }
 };
 
 interface PositionBoardState {
-  /** null until the read has answered, so a failed read is never an empty board. */
   rows: InventoryPositionRow[] | null;
   failed: boolean;
 }
 
-/**
- * The whole position board: every catalog product, every page of the read.
- *
- * The read is capped at 15 named products per call — the server's own bound, because it
- * answers one balance read per name — so a wider catalog is read chunk by chunk, each
- * chunk walked to its end. A chunk that fails fails the board: half a stock board with no
- * warning is how stock goes missing.
- */
 function usePositionBoard(
   client: ApolloClient,
   unitCampaignId: string,
@@ -185,30 +139,25 @@ function usePositionBoard(
     };
   }, [client, unitCampaignId, productIds, catalogAnswered, attempt]);
 
-  // Asked for and not answered yet: the moment between the catalog landing and the read
-  // starting belongs here too, or the board would flash a failure it never got.
   const loading = catalogAnswered && productIds.length > 0 && state.rows === null && !state.failed;
   return { rows: state.rows, loading, reload: () => setAttempt((previous) => previous + 1) };
 }
 
-/** The three stock writes, each with the reads it must refresh afterwards. */
 function useStockWrites(unitCampaignId: string, refresh: () => unknown, refreshTrail: () => void) {
   const [recordReceipt] = useMutation(RECORD_INVENTORY_RECEIPT);
   const [adjustStock] = useMutation(ADJUST_INVENTORY);
   const [adjustOnOrder] = useMutation(ADJUST_COUNCIL_ON_ORDER);
-  // One key per write intent, derived from the body: the same body pressed twice
-  // is one write, and a body the admin changed is a different one.
-  const intent = useRef(createWriteIntent()).current;
+  const intent = useRef(createWriteIntent());
 
   const send = async (mutation: typeof recordReceipt, body: Record<string, unknown>, fallback: string) => {
     try {
-      await mutation({ variables: { input: { ...body, idempotency: { idempotencyKey: intent.keyFor(body) } } } });
+      await mutation({
+        variables: { input: { ...body, idempotency: { idempotencyKey: intent.current.keyFor(body) } } },
+      });
     } catch (failure) {
       throw new Error(describeInventoryFailure(failure, fallback), { cause: failure });
     }
-    // The movement row the write just appended belongs to the trail, not the board, so
-    // the trail is told to re-read rather than left answering its mount-time answer.
-    // A refusal reaches neither: it wrote nothing.
+    intent.current.reset();
     refreshTrail();
     await refreshWith(refresh);
   };
@@ -231,12 +180,11 @@ function useStockWrites(unitCampaignId: string, refresh: () => unknown, refreshT
   };
 }
 
-/** A refresh that fails after a write has landed surfaces through the query itself. */
 async function refreshWith(refresh: () => unknown): Promise<void> {
   try {
     await refresh();
   } catch {
-    // The query's own error state is where this belongs; the write already happened.
+    // intentionally ignored
   }
 }
 
@@ -348,7 +296,6 @@ const NoPositionsRow: React.FC = () => (
   </TableRow>
 );
 
-/** The copy each write offers, so the three dialogs differ only in what they ask for. */
 interface ActionWordings {
   title: string;
   confirm: string;
@@ -395,7 +342,6 @@ function actionWordings(action: StockAction): ActionWordings {
   };
 }
 
-/** The field errors a submission would send, or null when the body is sendable. */
 function validate(state: StockActionState, wordings: ActionWordings): string | null {
   if (!state.productId) return 'Choose a product.';
   const quantity = parseQuantity(state.quantity, { signed: wordings.signed, zeroAllowed: wordings.zeroAllowed });
@@ -496,7 +442,7 @@ const StockActionFields: React.FC<{
       onChange={(event) => onChange({ ...state, quantity: event.target.value, fieldError: null })}
       disabled={submitting}
       inputMode={wordings.signed ? 'text' : 'numeric'}
-      helperText="Whole Kernels only."
+      helperText="Whole units only."
       data-testid="stock-quantity"
     />
     {wordings.reasonRequired || state.action === 'on-order' ? (
@@ -505,13 +451,6 @@ const StockActionFields: React.FC<{
   </Stack>
 );
 
-/**
- * The reason line.
- *
- * Mandatory for a stock adjustment, optional for a Council on-order change: the
- * adjustment moves stock the audit trail must explain, while the on-order figure is an
- * expectation. Either way the field says which one it is asking for.
- */
 const ReasonField: React.FC<{
   wordings: ActionWordings;
   state: StockActionState;

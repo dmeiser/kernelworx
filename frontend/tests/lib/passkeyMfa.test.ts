@@ -1,12 +1,3 @@
-/**
- * Tests for the passkey MFA enablement helper (SetUserMFAPreference with
- * WebAuthnMfaSettings.Enabled — the per-user "User verification with
- * passkey" method the Cognito console toggle sets). Cognito rejects a
- * WebAuthn-only request ("WebAuthn MFA requires enabling an additional
- * MFA setting."), so the helper re-sends the user's currently enabled
- * MFA methods in the same request, and the failure path surfaces the
- * service message instead of hiding it.
- */
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import * as amplifyAuth from 'aws-amplify/auth';
 import {
@@ -60,7 +51,6 @@ describe('passkeyMfa', () => {
       'content-type': 'application/x-amz-json-1.1',
       'x-amz-target': 'AWSCognitoIdentityProviderService.SetUserMFAPreference',
     });
-    // No other MFA method enabled: the WebAuthn flag is sent alone.
     expect(JSON.parse(init.body as string)).toEqual({
       AccessToken: 'test-access-token',
       WebAuthnMfaSettings: { Enabled: true },
@@ -72,9 +62,6 @@ describe('passkeyMfa', () => {
     await enablePasskeyMfa();
 
     const [, init] = mockFetch.mock.calls[0] as [string, RequestInit];
-    // Exact shape: TOTP is re-sent Enabled=true alongside the WebAuthn
-    // flag (the combined-request rule Cognito enforces) and never
-    // disabled — no `Enabled: false` appears anywhere in the body.
     expect(JSON.parse(init.body as string)).toEqual({
       AccessToken: 'test-access-token',
       SoftwareTokenMfaSettings: { Enabled: true },
@@ -118,8 +105,6 @@ describe('passkeyMfa', () => {
 
     expect(caught).toBeInstanceOf(Error);
     expect((caught as Error).message).toBe('WebAuthn MFA requires enabling an additional MFA setting.');
-    // The user-visible failure keeps the static guidance AND the
-    // service's actual rule.
     expect(passkeyMfaFailureMessage(caught)).toBe(
       `${PASSKEY_MFA_ENABLE_FAILED_MESSAGE} WebAuthn MFA requires enabling an additional MFA setting.`,
     );

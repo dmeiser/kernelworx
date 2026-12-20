@@ -1,19 +1,3 @@
-/**
- * The Show & Sell report screen (checklist §7.4.2, EVT-R-01, SPLIT-06/07, §5.16).
- *
- * The named checks here are **historical selection** and **output reconciliation**:
- *
- * - The screen offers two answers about one event — the operational picture from live
- *   records, and one approved finalization version from the rows that version froze —
- *   and the reader chooses. Choosing must change which records are read, not merely
- *   which label is printed.
- * - Every figure on the screen is the assembler's, read back against the assembler run
- *   on the same fixtures.
- * - A version's report never counts a live sale, and a live report never counts a
- *   frozen one. A voided or corrected sale is the difference the checks point at.
- * - Shares carry their credit state: the operational report's are pending, and a
- *   version's approved total excludes the suspended rows printed beside them.
- */
 
 import { describe, it, expect, beforeEach, vi } from 'vitest';
 import { configure, render, screen, waitFor, within } from '@testing-library/react';
@@ -21,12 +5,14 @@ import userEvent from '@testing-library/user-event';
 import { MockedProvider } from '@apollo/client/testing/react';
 import { MemoryRouter, Route, Routes } from 'react-router-dom';
 import { ShowSellReportPage } from '../src/pages/ShowSellReportPage';
+import { UnitCampaignWorkspacePage } from '../src/pages/UnitCampaignWorkspacePage';
 import {
   GET_SHOW_AND_SELL,
   GET_SHOW_AND_SELL_FINALIZATION,
   GET_SHOW_AND_SELL_FINALIZATION_PREVIEW,
   GET_UNIT_CAMPAIGN,
   LIST_EVENT_INVENTORY_ALLOCATIONS,
+  LIST_UNIT_CAMPAIGN_ROSTER,
   LIST_FINALIZATION_CREDITS,
   LIST_FINALIZATION_RETURN_LINES,
   LIST_FINALIZATION_SALE_SNAPSHOTS,
@@ -43,8 +29,7 @@ import {
 } from '../src/lib/showSellReport';
 import { formatCell, type ReportTable } from '../src/lib/reportModel';
 import { REPORT_DEFAULT_PAGE_SIZE } from '../src/lib/reportLoader';
-import { campaignFixture } from './helpers/unitFixtures';
-
+import { campaignFixture, membershipFixture } from './helpers/unitFixtures';
 
 const UNIT_ID = 'UNIT-3149';
 const CAMPAIGN_ID = 'UNITCAMP-fall';
@@ -64,12 +49,6 @@ function connection(field: string, items: readonly unknown[], nextCursor: string
 function read(query: unknown, variables: Record<string, unknown>, data: unknown) {
   return { request: { query, variables }, result: { data } };
 }
-
-// ---------------------------------------------------------------------------
-// Fixtures. The GraphQL-shaped rows the server answers with, and the assembler's
-// input built beside them — independently wired, because a screen-to-assembler
-// check is worthless if both sides read the same object.
-// ---------------------------------------------------------------------------
 
 const DEVON = 'PROFILE#devon';
 const IVO = 'PROFILE#ivo';
@@ -170,7 +149,6 @@ const allocationRow = {
 const liveSales = [saleRow('SALE-1', 10000, 'ACTIVE', 1), saleRow('SALE-2', 5000, 'ACTIVE', 2)];
 const liveSignups = [signupRow(DEVON, 90, 'account#admin'), signupRow(IVO, 30, 'account#admin'), signupRow('PROFILE#idle', 60, null)];
 
-/** The live reads, with the sales connection split over two pages. */
 function liveReadMocks(event = eventRow) {
   return [
     read(GET_UNIT_CAMPAIGN, { unitCampaignId: CAMPAIGN_ID }, { unitCampaign: campaignFixture({ unitCampaignId: CAMPAIGN_ID, unitId: UNIT_ID }) }),
@@ -270,7 +248,6 @@ const creditRows = [
   { __typename: 'ScoutSalesAllocation', allocationId: 'ALLOC-2', finalizationId: 'FINAL#1', profileId: IVO, campaignId: 'CAMPAIGN#pack', actualMinutes: 30, baseAmountCents: 1200, roundingCreditCents: 0, amountCents: 1200, status: 'SUSPENDED' },
 ];
 
-/** Every read a version's report makes: the four collections, then the version record. */
 function historicalReadMocks(overrides: { saleRows?: readonly unknown[] } = {}) {
   return [
     read(LIST_FINALIZATION_SALE_SNAPSHOTS, { showAndSellId: EVENT_ID, finalizationId: 'FINAL#1', page: PAGE }, connection('showAndSellFinalizationSaleSnapshots', overrides.saleRows ?? [frozenSaleRow])),
@@ -287,13 +264,13 @@ function renderReport(mocks: unknown[], route = `/units/${UNIT_ID}/campaigns/${C
       <MemoryRouter initialEntries={[route]}>
         <Routes>
           <Route path="/units/:unitId/campaigns/:unitCampaignId/show-sell/:showAndSellId/report" element={<ShowSellReportPage />} />
+          <Route path="/show-sell/units/:unitId/campaigns/:unitCampaignId" element={<UnitCampaignWorkspacePage />} />
         </Routes>
       </MemoryRouter>
     </MockedProvider>,
   );
 }
 
-/** The same fixtures through the assembler, which is the other half of a parity check. */
 function currentAssemblerInput(): CurrentShowAndSellInput {
   return {
     event: {
@@ -358,7 +335,6 @@ function historicalAssemblerInput(): HistoricalShowAndSellInput {
   };
 }
 
-/** Every total and the leading cell of every row of a section, read back against the assembler. */
 async function expectParity(value: ReportTable, testId: string): Promise<void> {
   const node = await screen.findByTestId(`${testId}-table`);
   for (const total of value.totals) {
@@ -379,11 +355,29 @@ describe('ShowSellReportPage', () => {
     await expectParity(expected.shares, 'shares');
     await expectParity(expected.payments, 'payments');
 
-    // The pool is the live active sales; the voided sale is counted, never pooled.
     expect(screen.getByTestId('summary-cell-wholePoolCents-0')).toHaveTextContent('$150.00');
     expect(screen.getByTestId('summary-cell-voidedSaleCount-0')).toHaveTextContent('1');
     expect(screen.getByTestId('report-csv')).toBeEnabled();
   }, 60000);
+
+  it('returns to the campaign workspace’s Show & Sells tab from the Back link', async () => {
+    renderReport([
+      read(GET_UNIT_CAMPAIGN, { unitCampaignId: CAMPAIGN_ID }, { unitCampaign: campaignFixture({ unitCampaignId: CAMPAIGN_ID, unitId: UNIT_ID }) }),
+      read(GET_SHOW_AND_SELL, { showAndSellId: EVENT_ID }, { showAndSell: eventRow }),
+      read(
+        LIST_UNIT_CAMPAIGN_ROSTER,
+        { unitCampaignId: CAMPAIGN_ID, status: undefined, page: { limit: 100 } },
+        connection('unitCampaignRoster', [membershipFixture({ unitCampaignId: CAMPAIGN_ID, unitId: UNIT_ID })]),
+      ),
+    ]);
+    const user = userEvent.setup();
+
+    await user.click(await screen.findByRole('link', { name: 'Campaign' }));
+
+    expect(await screen.findByTestId('show-sell-entry')).toBeInTheDocument();
+    expect(screen.getByTestId('tab-show-sell')).toHaveAttribute('aria-selected', 'true');
+    expect(screen.getByTestId('tab-reports')).toHaveAttribute('aria-selected', 'false');
+  });
 
   it('labels the operational shares as pending, and says so in words', async () => {
     renderReport(liveReadMocks());
@@ -407,8 +401,6 @@ describe('ShowSellReportPage', () => {
     const returns = expected.returns;
     if (returns !== null) await expectParity(returns, 'returns');
 
-    // The live sales total $150.00 and was read moments ago; this report answers the
-    // version, which froze one sale of $80.00.
     expect(screen.getByTestId('sales-total-lineSubtotalCents')).toHaveTextContent('$80.00');
     expect(screen.getByTestId('summary-cell-wholePoolCents-0')).toHaveTextContent('$120.00');
     expect(screen.getByTestId('report-finalization-select')).toBeInTheDocument();
@@ -422,8 +414,6 @@ describe('ShowSellReportPage', () => {
     await user.click(screen.getByRole('combobox', { name: 'Which report to show' }));
     await user.click(await screen.findByText('Version 1 — APPROVED, approved 2026-03-08T15:00:00Z'));
 
-    // Both rows are printed, each with its own state; the summary's approved figure
-    // counts only the approved one (SPLIT-07).
     const shares = await screen.findByTestId('shares-table');
     expect(within(shares).getAllByText('APPROVED')).toHaveLength(1);
     expect(within(shares).getAllByText('SUSPENDED')).toHaveLength(1);
@@ -453,10 +443,6 @@ describe('ShowSellReportPage', () => {
   }, 60000);
 
   it('offers a finalization version past the first page of the event’s history', async () => {
-    // The version picker is the reader's only way to ask for a historical report, and an
-    // event's history is a connection: offering its first 50 rows as if they were the
-    // whole history leaves a version that exists but cannot be asked for, with nothing
-    // on the screen saying so.
     const base = liveReadMocks().filter((mock) => (mock as { request: { query: unknown } }).request.query !== LIST_SHOW_AND_SELL_FINALIZATIONS);
     const older = { __typename: 'ShowAndSellFinalizationSummary', finalizationId: 'FINAL#1', versionNumber: 1, status: 'APPROVED', approvedAt: '2026-03-08T15:00:00Z', previousFinalizationId: null };
     const newer = { __typename: 'ShowAndSellFinalizationSummary', finalizationId: 'FINAL#2', versionNumber: 2, status: 'APPROVED', approvedAt: '2026-03-09T15:00:00Z', previousFinalizationId: 'FINAL#1' };
@@ -469,7 +455,6 @@ describe('ShowSellReportPage', () => {
     await screen.findByTestId('report-finalization-select');
     await userEvent.setup().click(screen.getByRole('combobox', { name: 'Which report to show' }));
 
-    // The second page arrives after the first, which is the point of following the cursor.
     expect(await screen.findByText('Version 1 — APPROVED, approved 2026-03-08T15:00:00Z')).toBeInTheDocument();
     expect(await screen.findByText('Version 2 — APPROVED, approved 2026-03-09T15:00:00Z')).toBeInTheDocument();
 
@@ -477,8 +462,6 @@ describe('ShowSellReportPage', () => {
   }, 60000);
 
   it('says the version history could not be loaded, rather than offering only the live picture', async () => {
-    // A select holding just "Current operational facts" reads as an event that has never
-    // been finalized. The history read failed, and that is what the control says.
     const base = liveReadMocks().map((mock) =>
       mock.request.query === LIST_SHOW_AND_SELL_FINALIZATIONS
         ? { request: mock.request, error: new Error('The version history is not answering.') }
@@ -495,8 +478,6 @@ describe('ShowSellReportPage', () => {
   }, 60000);
 
   it('says the version history is loading, rather than offering one choice', async () => {
-    // Same shape as the failure: a select holding only "Current operational facts" reads
-    // as an event that has never been finalized, when the history read is simply open.
     const delayed = liveReadMocks().map((mock) =>
       mock.request.query === LIST_SHOW_AND_SELL_FINALIZATIONS ? { ...mock, delay: 800 } : mock,
     );
@@ -510,8 +491,6 @@ describe('ShowSellReportPage', () => {
   }, 60000);
 
   it('asks the version history again when it came back short', async () => {
-    // The screen's own retry re-walks the report reads; this list is a separate read, and
-    // a reader told a version is missing needs the way to ask for it again.
     const older = { __typename: 'ShowAndSellFinalizationSummary', finalizationId: 'FINAL#1', versionNumber: 1, status: 'APPROVED', approvedAt: '2026-03-08T15:00:00Z', previousFinalizationId: null };
     const newer = { __typename: 'ShowAndSellFinalizationSummary', finalizationId: 'FINAL#2', versionNumber: 2, status: 'APPROVED', approvedAt: '2026-03-09T15:00:00Z', previousFinalizationId: 'FINAL#1' };
     const base = liveReadMocks().filter((mock) => (mock as { request: { query: unknown } }).request.query !== LIST_SHOW_AND_SELL_FINALIZATIONS);
@@ -523,7 +502,6 @@ describe('ShowSellReportPage', () => {
         error: new Error('The version history dropped mid-list.'),
       },
       read(LIST_SHOW_AND_SELL_FINALIZATIONS, { showAndSellId: EVENT_ID, page: { limit: 50, cursor: 'final-2' } }, connection('showAndSellFinalizations', [newer])),
-      // The retry asks for both halves, so both need an answer waiting.
       read(LIST_SHOW_AND_SELL_FINALIZATIONS, { showAndSellId: EVENT_ID, page: { limit: 50 } }, connection('showAndSellFinalizations', [older], 'final-2')),
     ]);
 
@@ -551,8 +529,6 @@ describe('ShowSellReportPage', () => {
     await user.click(screen.getByRole('combobox', { name: 'Which report to show' }));
     await user.click(await screen.findByText('Version 1 — APPROVED, approved 2026-03-08T15:00:00Z'));
 
-    // The four collections exist without the version record, and a report of them
-    // without it would name a version that says nothing about them.
     const waiting = await screen.findByTestId('report-waiting');
     await waitFor(() => expect(within(waiting).getByText(/FINAL#1 does not exist on this event/)).toBeInTheDocument());
     expect(screen.getByTestId('report-csv')).toBeDisabled();
@@ -576,8 +552,6 @@ describe('ShowSellReportPage', () => {
     );
     renderReport(mocks);
 
-    // The base shares still split the pool exactly, and the Kernel's contribution is
-    // stated as nothing rather than left off the table.
     expect(await screen.findByTestId('shares-table')).toBeInTheDocument();
     expect(screen.getByTestId('shares-total-roundingCreditCents')).toHaveTextContent('$0.00');
   }, 60000);

@@ -1,27 +1,3 @@
-"""Leaf 2.8.4 — the Stage 2 race matrix: every race, and zero partial effects on every failure.
-
-§2.8.4 asks for the concurrency cases across the whole Stage 2 surface — issue, receipt,
-adjustment, fulfillment, custody return, duplicate reversal and idempotent retry — "and assert
-zero partial effects on every failure". The per-leaf suites (§2.2, §2.3, §2.4) proved each
-mutation's own happy path and its own guard; this is the card that proves the guards hold
-together, and that a failure writes nothing at all.
-
-"Nothing partial" is asserted as a row-level fact, not as a count on one table. Every Stage 2
-write reaches exactly three tables — ``inventory`` (balance, custody, allocation, movement, and
-the idempotency marker, which rides inside the same transaction), ``orders``, and
-``order_fulfillments`` — so each case fingerprints all three before and after. A cancelled
-transaction therefore has to leave all three byte-identical: no movement without a balance, no
-balance without a movement, no marker for a request that never committed, and no Order row
-touched by a stock write. The two races a deployment can genuinely interleave (the last Kernel,
-the last custody unit) are additionally run as two real ``TransactWriteItems`` staged from one
-read, so the verdict is DynamoDB's rather than the test's.
-
-How a race is forced: the handler re-reads before it stages, so a stale read is injected by
-patching the read the handler itself calls — the technique §2.2 and §2.3 already use — and the
-version pin or the ``attribute_not_exists`` guard inside the transaction decides the rest. No
-case here fabricates a ``TransactionCanceledException``: moto evaluates the real condition.
-"""
-
 from __future__ import annotations
 
 import json
@@ -29,7 +5,7 @@ from typing import Any, Callable, Dict, List, Optional, Tuple
 
 import pytest
 
-from src.handlers.unit_operations import (
+from src.handlers.inventory_operations import (
     ADJUST_COUNCIL_FIELD,
     ADJUST_INVENTORY_FIELD,
     FULFILL_LINE_FIELD,
@@ -37,7 +13,6 @@ from src.handlers.unit_operations import (
     RECORD_RECEIPT_FIELD,
     RETURN_STOCK_FIELD,
     REVERSE_FULFILLMENT_FIELD,
-    handle_unit_operation,
 )
 from src.utils import inventory_models as inv
 from tests.unit.show_sell_fixtures import (
@@ -45,6 +20,7 @@ from tests.unit.show_sell_fixtures import (
     PACK_3149_FALL,
     PROFILES,
     assert_is_error,
+    dispatch_unit_event,
     order_line_item,
     seed_show_sell_fixtures,
     sold_order_item,
@@ -65,11 +41,6 @@ NO_FULFILLMENT = "ff000000-0000-4000-8000-000000000000"
 MORNING = "2026-11-07T08:00:00+00:00"
 
 
-# ---------------------------------------------------------------------------
-# Driving the resolvers, and fingerprinting what they wrote.
-# ---------------------------------------------------------------------------
-
-
 def _call(
     field: str,
     caller: Optional[str],
@@ -77,8 +48,7 @@ def _call(
     mutation: Optional[Dict[str, Any]] = None,
     arguments: Optional[Dict[str, Any]] = None,
 ) -> Any:
-    """One resolver turn through the deployed entry point."""
-    return handle_unit_operation(unit_operation_event(field, caller, input=mutation, arguments=arguments), None)
+    return dispatch_unit_event(unit_operation_event(field, caller, input=mutation, arguments=arguments), None)
 
 
 def _idem(key: str) -> Dict[str, Any]:
@@ -185,7 +155,6 @@ def _reverse(order_id: str, fulfillment_id: str, *, version: int, key: str = "re
 
 
 def _rows(table: Any) -> List[Dict[str, Any]]:
-    """Every row of one table, following ``LastEvaluatedKey`` to the end."""
     items: List[Dict[str, Any]] = []
     token: Optional[Dict[str, Any]] = None
     while True:
@@ -200,12 +169,6 @@ def _rows(table: Any) -> List[Dict[str, Any]]:
 
 
 def _state(tables: Dict[str, Any]) -> List[str]:
-    """Every row of every Stage 2 table, as stable sorted text.
-
-    Two runs of this agree exactly when no Stage 2 row was created, changed or deleted —
-    including the idempotency markers, which sit on the same tables and are the rows most often
-    left behind by a write that failed after staging.
-    """
     rows: List[str] = []
     for table in tables.values():
         for row in _rows(table):
@@ -244,7 +207,6 @@ def _seed_balance(
 
 
 def _stale_copy(row: Dict[str, Any], **changes: Any) -> Dict[str, Any]:
-    """The row this request read, as it looked one version before the writer overtook it."""
     return dict(row, **changes)
 
 
@@ -260,7 +222,6 @@ def world(
     orders_table: Any,
     order_fulfillments_table: Any,
 ) -> Dict[str, Any]:
-    """The Stage 1 personas plus every table a Stage 2 write can reach."""
     return seed_show_sell_fixtures(
         units_table,
         unit_campaigns_table=unit_campaigns_table,
@@ -273,12 +234,10 @@ def world(
 
 @pytest.fixture
 def stage(inventory_table: Any, orders_table: Any, order_fulfillments_table: Any) -> Dict[str, Any]:
-    """The three Stage 2 tables as one bundle, so no case forgets to fingerprint one."""
     return {"inventory": inventory_table, "orders": orders_table, "fulfillments": order_fulfillments_table}
 
 
 def _seed_order(orders_table: Any, *, quantity: int = 4, suffix: str = "race-1") -> Dict[str, Any]:
-    """An individual Order originated by this Unit's campaign, unfulfilled."""
     order = sold_order_item(
         SCOUT,
         suffix=suffix,
@@ -290,13 +249,7 @@ def _seed_order(orders_table: Any, *, quantity: int = 4, suffix: str = "race-1")
     return order
 
 
-# ---------------------------------------------------------------------------
-# Every refusal leaves nothing behind, in any Stage 2 table.
-# ---------------------------------------------------------------------------
-
-
 def _mutation_input(key: str, **fields: Any) -> Dict[str, Any]:
-    """One mutation argument block with this case's own idempotency key."""
     return {"input": {"unitCampaignId": CAMPAIGN, **fields, **_idem(key)}}
 
 
@@ -418,7 +371,6 @@ def test_every_stage_two_refusal_writes_nothing_anywhere(
     arguments: Dict[str, Any],
     code: str,
 ) -> None:
-    """§2.8.4: a refusal is a refusal — no marker, no movement, no balance, no Order write."""
     _seed_balance(inventory_table, physical=10, reserved=2, on_order=1)
     before = _state(stage)
 
@@ -427,21 +379,9 @@ def test_every_stage_two_refusal_writes_nothing_anywhere(
     assert _state(stage) == before
 
 
-# ---------------------------------------------------------------------------
-# Receipt and on-order: the two balance writes that had no race case of their own.
-# ---------------------------------------------------------------------------
-
-
 def test_two_first_receipts_of_one_product_commit_once(
     world: Dict[str, Any], inventory_table: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Two receipts that both read "no balance yet" — the conditional Put decides, and once.
-
-    The product has never been received, so both callers plan a ``Put`` guarded by
-    ``attribute_not_exists``. One commits; the loser's whole plan — marker, balance and
-    movement — cancels, so the Unit never books one delivery twice and the trail never gains a
-    row the balance does not explain.
-    """
     monkeypatch.setattr(inv, "read_inventory_balance", lambda *_a, **_k: None)
     first = _ok(_receipt(quantity=4, key="receipt-a"))
     second = _receipt(quantity=6, key="receipt-b")
@@ -457,7 +397,6 @@ def test_two_first_receipts_of_one_product_commit_once(
 def test_a_receipt_planned_from_a_stale_balance_read_cancels_wholly(
     world: Dict[str, Any], inventory_table: Any, stage: Dict[str, Any], monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """A receipt staged against a version the row no longer carries writes nothing at all."""
     _seed_balance(inventory_table, physical=10, version=7)
     stale = _stale_copy(_typed(inventory_table, inv.BALANCE_ENTITY_TYPE)[0], version=6, kernelPhysicalQty=9)
     monkeypatch.setattr(inv, "read_inventory_balance", lambda *_a, **_k: stale)
@@ -471,7 +410,6 @@ def test_a_receipt_planned_from_a_stale_balance_read_cancels_wholly(
 def test_an_on_order_adjustment_planned_from_a_stale_read_cancels_wholly(
     world: Dict[str, Any], inventory_table: Any, stage: Dict[str, Any], monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """§2.2.3's write carries the same version pin as the physical one, and fails the same way."""
     _seed_balance(inventory_table, physical=10, on_order=4, version=3)
     stale = _stale_copy(_typed(inventory_table, inv.BALANCE_ENTITY_TYPE)[0], version=2, councilOnOrderQty=4)
     monkeypatch.setattr(inv, "read_inventory_balance", lambda *_a, **_k: stale)
@@ -482,21 +420,9 @@ def test_an_on_order_adjustment_planned_from_a_stale_read_cancels_wholly(
     assert _state(stage) == before
 
 
-# ---------------------------------------------------------------------------
-# Custody: a return whose read went stale, and the two last-unit races.
-# ---------------------------------------------------------------------------
-
-
 def test_a_return_planned_from_a_stale_custody_read_cancels_wholly(
     world: Dict[str, Any], inventory_table: Any, stage: Dict[str, Any], monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """§2.3.2's return re-reads custody, and a stale read loses the whole batch.
-
-    The over-return guard is a pre-check, so it can pass against a read another writer has
-    already overtaken. The version pin on the custody increment is what decides, and the batch
-    is one transaction: Kernel stock never rises for a custody row that no longer says what the
-    return assumed.
-    """
     _seed_balance(inventory_table, physical=4)
     _ok(_issue(quantity=3, key="issue-1"))
     held = _typed(inventory_table, inv.CUSTODY_ENTITY_TYPE)[0]
@@ -512,13 +438,6 @@ def test_a_return_planned_from_a_stale_custody_read_cancels_wholly(
 def test_the_race_for_the_last_kernel_moves_stock_custody_and_history_once(
     world: Dict[str, Any], inventory_table: Any
 ) -> None:
-    """Two issues of one Kernel, planned from one read: DynamoDB picks one, and only one.
-
-    Both plans come from the same snapshot, which is how a deployment interleaves them — the
-    pre-check passes for both callers against one read. The verdict asserted here is not only
-    that one transaction cancelled, but that the Kernel moved once, the custody moved once, and
-    exactly one movement row exists.
-    """
     _seed_balance(inventory_table, physical=1)
     verdicts = race_issue_last_kernel(inventory_table, campaign=CAMPAIGN, product_id=PRODUCT, scout=SCOUT, quantity=1)
 
@@ -533,7 +452,6 @@ def test_the_race_for_the_last_kernel_moves_stock_custody_and_history_once(
 
 
 def test_the_race_for_the_last_custody_unit_returns_it_once(world: Dict[str, Any], inventory_table: Any) -> None:
-    """The other side of the same race: With Scout cannot go negative, Kernel cannot gain twice."""
     _seed_balance(inventory_table, physical=2)
     _ok(_issue(quantity=1, key="issue-1"))
     verdicts = race_return_last_kernel(inventory_table, campaign=CAMPAIGN, product_id=PRODUCT, scout=SCOUT, quantity=1)
@@ -546,21 +464,9 @@ def test_the_race_for_the_last_custody_unit_returns_it_once(world: Dict[str, Any
     assert len(_typed(inventory_table, inv.MOVEMENT_ENTITY_TYPE)) == 2
 
 
-# ---------------------------------------------------------------------------
-# Fulfillment and reversal: both §2.4 writers, raced.
-# ---------------------------------------------------------------------------
-
-
 def test_two_fulfillments_that_both_read_an_unfulfilled_line_commit_once(
     world: Dict[str, Any], inventory_table: Any, orders_table: Any, stage: Dict[str, Any]
 ) -> None:
-    """Two admins of one Order, both reading ``fulfillmentVersion: 0``: one line, one movement.
-
-    This is the fulfillment race spelled the way the browser does it — each caller sends the
-    version it read, so the loser is refused by the Order-row condition rather than by a
-    re-read. The stock has to move exactly once: a Kernel spent twice on one line is stock the
-    Unit no longer holds reporting as stock it sold.
-    """
     _seed_balance(inventory_table, physical=6)
     order = _seed_order(orders_table, quantity=4)
     order_id = str(order["orderId"])
@@ -582,11 +488,6 @@ def test_two_fulfillments_that_both_read_an_unfulfilled_line_commit_once(
 def test_an_external_fulfillment_raced_with_a_kernel_one_moves_stock_once(
     world: Dict[str, Any], inventory_table: Any, orders_table: Any, stage: Dict[str, Any]
 ) -> None:
-    """An external-Council fulfillment cannot double-count what a Kernel fulfillment spent.
-
-    Both sources increment the same Order version, so the version guard serializes a Kernel
-    fulfillment against an external one, not just like against like.
-    """
     _seed_balance(inventory_table, physical=6)
     order = _seed_order(orders_table, quantity=4)
     order_id = str(order["orderId"])
@@ -603,13 +504,6 @@ def test_an_external_fulfillment_raced_with_a_kernel_one_moves_stock_once(
 def test_two_reversals_of_one_fulfillment_restore_stock_once(
     world: Dict[str, Any], inventory_table: Any, orders_table: Any, stage: Dict[str, Any]
 ) -> None:
-    """The duplicate-reversal race: the deterministic key means the second cannot land twice.
-
-    Both callers read the Order at version 1 and both name the same fulfillment, so the loser
-    is stopped by the reversal's deterministic sort key as well as by the Order version — the
-    row the second attempt would write already exists. Demand and stock are each restored once,
-    and the shelf never gains the same Kernel twice.
-    """
     _seed_balance(inventory_table, physical=6)
     order = _seed_order(orders_table, quantity=4)
     order_id = str(order["orderId"])
@@ -631,7 +525,6 @@ def test_two_reversals_of_one_fulfillment_restore_stock_once(
 def test_a_reversal_record_cannot_win_a_race_against_itself(
     world: Dict[str, Any], inventory_table: Any, orders_table: Any, stage: Dict[str, Any]
 ) -> None:
-    """Reversing a reversal is refused, so no pair of corrections can loop stock upward."""
     _seed_balance(inventory_table, physical=6)
     order = _seed_order(orders_table, quantity=4)
     order_id = str(order["orderId"])
@@ -646,12 +539,6 @@ def test_a_reversal_record_cannot_win_a_race_against_itself(
     assert _state(stage) == before
 
 
-# ---------------------------------------------------------------------------
-# Idempotent retry: a replay is an answer, not a second write.
-# ---------------------------------------------------------------------------
-
-
-#: Each Stage 2 mutation, and the pair of identical calls a double-submit makes.
 REPLAYS: Dict[str, Tuple[Callable[[], Any], int]] = {
     "receipt": (lambda: _receipt(quantity=4, key="k-receipt"), 1),
     "adjust": (lambda: _adjust(delta=-2, key="k-adjust"), 1),
@@ -665,13 +552,6 @@ REPLAYS: Dict[str, Tuple[Callable[[], Any], int]] = {
 def test_a_replayed_key_answers_without_writing_again(
     world: Dict[str, Any], inventory_table: Any, stage: Dict[str, Any], operation: str
 ) -> None:
-    """The idempotent-retry race: the second attempt is a read of the first's answer.
-
-    The per-leaf tests compare the returned payload; this compares the tables. A replay has to
-    leave the movement trail, the balances and the marker exactly as the first attempt left
-    them, because a retry that appends a second movement is an audit trail that no longer
-    explains the balance it is supposed to justify.
-    """
     call, movements_after = REPLAYS[operation]
     if operation != "receipt":
         _seed_balance(inventory_table, physical=10)
@@ -691,7 +571,6 @@ def test_a_replayed_key_answers_without_writing_again(
 def test_a_replayed_fulfillment_and_reversal_write_no_second_row(
     world: Dict[str, Any], inventory_table: Any, orders_table: Any, stage: Dict[str, Any]
 ) -> None:
-    """The §2.4 pair replays too: one fulfillment row, one reversal, one movement each."""
     _seed_balance(inventory_table, physical=6)
     order = _seed_order(orders_table, quantity=4)
     order_id = str(order["orderId"])
@@ -712,13 +591,6 @@ def test_a_replayed_fulfillment_and_reversal_write_no_second_row(
 def test_a_cancelled_attempt_leaves_no_marker_so_its_retry_is_a_real_write(
     world: Dict[str, Any], inventory_table: Any, stage: Dict[str, Any], monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """A loser's retry is a fresh request, because nothing of its attempt survived to replay.
-
-    This is the half of the idempotency contract the marker tests leave implicit: a cancelled
-    transaction wrote no marker, so the same key retried after the row settled must actually
-    perform the write rather than answer a phantom stored result — and it must perform it once,
-    with the winner's movement still the only one for that product until it does.
-    """
     _seed_balance(inventory_table, physical=10, version=7)
     stale = _stale_copy(_typed(inventory_table, inv.BALANCE_ENTITY_TYPE)[0], version=6, kernelPhysicalQty=9)
     monkeypatch.setattr(inv, "read_inventory_balance", lambda *_a, **_k: stale)

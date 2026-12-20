@@ -1,6 +1,3 @@
-/**
- * Hook that initializes all the queries for CreateCampaignPage
- */
 import { useCreateCampaignFormState } from './useCreateCampaignFormState';
 import { useSharedCampaignAndProfiles } from './useSharedCampaignAndProfiles';
 import { useCatalogsData } from './useCatalogsData';
@@ -14,7 +11,6 @@ export const useCreateCampaignPageSetup = (effectiveSharedCampaignCode: string |
   const navigate = useNavigate();
   const formState = useCreateCampaignFormState();
 
-  // Use custom hooks for shared campaign and profiles
   const {
     sharedCampaign,
     sharedCampaignLoading,
@@ -25,10 +21,8 @@ export const useCreateCampaignPageSetup = (effectiveSharedCampaignCode: string |
     isSharedCampaignMode,
   } = useSharedCampaignAndProfiles(effectiveSharedCampaignCode);
 
-  // Use custom hooks for catalogs
   const { filteredPublicCatalogs, filteredMyCatalogs, catalogsLoading } = useCatalogsData(isSharedCampaignMode);
 
-  // Profile effects
   useProfileEffects(
     formState.profileId,
     formState.setProfileId,
@@ -39,12 +33,10 @@ export const useCreateCampaignPageSetup = (effectiveSharedCampaignCode: string |
     navigate,
   );
 
-  // Profile refetch effect
   useProfileRefetch(() => {
     void refetchProfiles();
   });
 
-  // Shared campaign form initialization
   useSharedCampaignFormInit(
     sharedCampaign,
     formState.setCampaignName,
@@ -58,7 +50,6 @@ export const useCreateCampaignPageSetup = (effectiveSharedCampaignCode: string |
     formState.setState,
   );
 
-  // Submit handler
   const { handleSubmit, isFormValid } = useCreateCampaignSubmitHandler(formState, isSharedCampaignMode);
 
   return {

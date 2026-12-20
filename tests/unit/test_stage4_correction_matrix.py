@@ -1,59 +1,20 @@
-"""Leaf 4.6.5 — correction deltas, We Owe protection, and the revision chain, re-read after every turn.
-
-§4.6.5 asks for four things proven together on one sale: the pre-finalization correction
-applies **only the deltas** (§8.6.1 step 2), a correction can never take back a quantity
-the buyer already holds (``fulfilledQty <= correctedLineQty <= originalQty``), an added
-owed quantity arrives as its **own supplemental obligation** rather than a rewritten
-line, and a correction releases **only the excess reservation** — never the whole
-reservation, never none of it. On top of that the full previous revision survives every
-correction, so the chain from revision 1 to the live row can be walked back with no gap
-and no field lost.
-
-``test_show_and_sell_sales.py`` proves each rule against a minimal scenario of its own.
-What this module adds is the smoke lane's numbers with the stock picture, the ledger and
-the obligation re-read after each turn, so a delta applied to the wrong column, a release
-that let go of the whole reservation, or a supplemental line that quietly folded into the
-original obligation is caught at the turn where it happened:
-
-- the corrected line moves ``soldQty``/Kernel physical by exactly the difference, and the
-  line the correction left alone spends no movement and no balance version (§8.6.1's
-  "do not reverse and reapply unaffected lines");
-- a fulfilled We Owe line refuses a reduction below ``fulfilledQty`` naming the fulfilled
-  count, and refuses an upward rewrite naming the ceiling, each time writing nothing;
-- releasing excess reservation writes one ``WE_OWE_RELEASE`` of exactly
-  ``previousReserved - min(previousReserved, targetRemaining)`` and leaves the rest held;
-- the supplemental obligation is created in the same operation as the target writes, with
-  its own id, its own line identity, and the original obligation's ``originalQty`` and
-  version untouched;
-- and after two corrections the archived revisions are numbered 1 and 2, each carrying the
-  whole line/total/payment/buyer content the sale held at that moment;
-- and ``voidShowAndSellSale`` on the same lane reverses the whole sale — mirrored ledger pair,
-  obligation cancelled, allocation reopened — with the pre-void revision archived intact.
-
-**Why no reopened leg here.** §4.6.5's "reopened correction deltas" half needs
-``reopenShowAndSell``, which is checklist §5.3.1 — Wave 6, proven at §5.5.3 by card WORK-178.
-Every state
-this module drives is pre-first-finalization, so every correction is live and no write
-reports ``draftOnly``; the deferred leg is documented rather than faked by hand-painting a
-``REOPENED`` row, which would evidence a state no Stage 4 mutation can produce.
-"""
-
 from __future__ import annotations
 
 from typing import Any, Dict, List
 
 import pytest
 
-from src.handlers.unit_operations import (
-    CORRECT_SALE_FIELD,
+from src.handlers.inventory_operations import (
     RECORD_RECEIPT_FIELD,
+)
+from src.handlers.show_and_sell_operations import (
+    CORRECT_SALE_FIELD,
     VOID_SALE_FIELD,
-    handle_unit_operation,
 )
 from src.utils import inventory_models as inv
 from src.utils import show_and_sell_models as ssm
 from src.utils import show_and_sell_sale_models as sm
-from tests.unit.show_sell_fixtures import account_id, assert_is_error, unit_operation_event
+from tests.unit.show_sell_fixtures import account_id, assert_is_error, dispatch_unit_event, unit_operation_event
 from tests.unit.show_sell_stage4_fixtures import (
     ADMIN,
     BUTTER,
@@ -81,13 +42,6 @@ def lane(
     inventory_table: Any,
     show_and_sells_table: Any,
 ) -> Dict[str, Any]:
-    """``Church on Elm`` with We Owe on and Quinn's 1-immediate + 2-owed Chocolate sale entered.
-
-    The lane stops at Quinn: every §4.6.5 leg corrects *that* sale, and a fixture that
-    had already reserved or fulfilled would pre-decide which protection the first turn
-    could even see. ``eventId``/``saleId``/``weOweId``/``lineItemId`` come back from the
-    sale's own answer so a test addresses rows the resolver actually minted.
-    """
     seed_sales_lane(units_table, unit_campaigns_table, catalogs_table, lane=DEFAULT_LANE)
     event_id = create_church_on_elm(DEFAULT_LANE)
     record_stock(DEFAULT_LANE)
@@ -116,17 +70,13 @@ def lane(
     }
 
 
-# --- Turns and readers ------------------------------------------------------------
-
-
 def _ok(payload: Any) -> Dict[str, Any]:
     assert isinstance(payload, dict) and not payload.get("__isError"), f"expected success, got {payload!r}"
     return payload
 
 
 def _turn(mutation: Dict[str, Any]) -> Any:
-    """One ``correctShowAndSellSale`` turn, answered raw so refusals can be inspected."""
-    return handle_unit_operation(unit_operation_event(CORRECT_SALE_FIELD, ADMIN, input=mutation), None)
+    return dispatch_unit_event(unit_operation_event(CORRECT_SALE_FIELD, ADMIN, input=mutation), None)
 
 
 def _correct(
@@ -138,7 +88,6 @@ def _correct(
     reason: str = "two boxes came back",
     **extras: Any,
 ) -> Dict[str, Any]:
-    """A successful correction at the event and sale versions the desk currently holds."""
     payload: Dict[str, Any] = {
         "showAndSellId": str(world["eventId"]),
         "saleId": str(world["saleId"]),
@@ -168,9 +117,8 @@ def _refused_correction(
 
 
 def _receive_more(world: Dict[str, Any], product_id: str, quantity: int, key: str) -> None:
-    """A second ``recordInventoryReceipt`` turn — reservation headroom the base lane does not have."""
     _ok(
-        handle_unit_operation(
+        dispatch_unit_event(
             unit_operation_event(
                 RECORD_RECEIPT_FIELD,
                 ADMIN,
@@ -189,7 +137,7 @@ def _receive_more(world: Dict[str, Any], product_id: str, quantity: int, key: st
 def _quinn_lines(immediate: int, owed: int) -> List[Dict[str, Any]]:
     return [
         {
-            "lineItemId": None,  # replaced by the caller's fixture id in _correct_quinn
+            "lineItemId": None,
             "productId": CHOCOLATE,
             "immediateQty": immediate,
             "weOweQty": owed,
@@ -226,7 +174,6 @@ def _picture(world: Dict[str, Any], product_id: str) -> Dict[str, Any]:
 
 
 def _ledger(world: Dict[str, Any], product_id: str) -> Dict[str, Dict[str, int]]:
-    """``movementType -> {delta column: total}`` for one product, zero deltas dropped."""
     ledger: Dict[str, Dict[str, int]] = {}
     for row in product_rows(world["inventory"], DEFAULT_LANE.sales_campaign, product_id):
         if row.get("entityType") != inv.MOVEMENT_ENTITY_TYPE:
@@ -242,13 +189,9 @@ def _ledger(world: Dict[str, Any], product_id: str) -> Dict[str, Dict[str, int]]
     return ledger
 
 
-# --- Pre-finalization deltas -------------------------------------------------------
-
-
 def test_a_correction_moves_only_the_immediate_delta_and_archives_the_whole_previous_revision(
     lane: Dict[str, Any],
 ) -> None:
-    """SALE-M-02-01, §8.6.1: 1+2 becomes 2+1, one box more leaves the shelf, nothing else does."""
     before = _picture(lane, CHOCOLATE)
     obligation_before = _obligation(lane)
     event_before = ssm.load_show_and_sell_or_not_found(str(lane["eventId"]))
@@ -312,7 +255,6 @@ def test_a_correction_moves_only_the_immediate_delta_and_archives_the_whole_prev
 def test_a_line_the_correction_leaves_alone_spends_no_movement_and_no_balance_version(
     lane: Dict[str, Any],
 ) -> None:
-    """§8.6.1 step 2: an unaffected line does not get reversed and reapplied."""
     event_id = str(lane["eventId"])
     nora = _ok(
         attempt_sale(
@@ -338,7 +280,6 @@ def test_a_line_the_correction_leaves_alone_spends_no_movement_and_no_balance_ve
 def test_an_omitted_line_voids_its_quantity_and_closes_its_obligation_cancelled(
     lane: Dict[str, Any],
 ) -> None:
-    """SALE-M-03-01's line-level void: omitting the line is 0, and the box goes back."""
     before = _picture(lane, CHOCOLATE)
 
     answer = _correct(
@@ -377,13 +318,9 @@ def test_an_omitted_line_voids_its_quantity_and_closes_its_obligation_cancelled(
     assert answer["priorRevision"]["totalCents"] == 7500
 
 
-# --- Fulfilled-We Owe protection ----------------------------------------------------
-
-
 def test_a_correction_cannot_take_back_a_quantity_the_buyer_already_holds(
     lane: Dict[str, Any],
 ) -> None:
-    """§8.6.1's ``fulfilledQty <= correctedLineQty``: 1 fulfilled fences the whole line."""
     _ok(reserve_we_owe(str(lane["weOweId"]), target=1))
     _ok(fulfill_we_owe(str(lane["weOweId"]), sm.WE_OWE_SOURCE_KERNEL, key="kernel-fulfill"))
     obligation_before = _obligation(lane)
@@ -408,7 +345,6 @@ def _quinn_with_id(world: Dict[str, Any], immediate: int, owed: int) -> List[Dic
 def test_an_existing_line_cannot_be_corrected_upward_past_what_it_was_entered_with(
     lane: Dict[str, Any],
 ) -> None:
-    """§8.6.1's other fence: an increase is a supplemental line, said in the refusal."""
     refused = assert_is_error(
         _turn(
             {
@@ -429,13 +365,9 @@ def test_an_existing_line_cannot_be_corrected_upward_past_what_it_was_entered_wi
     assert _revision_rows(lane) == []
 
 
-# --- Release of only the excess reservation -----------------------------------------
-
-
 def test_a_corrected_quantity_releases_only_the_reservation_it_no_longer_needs(
     lane: Dict[str, Any],
 ) -> None:
-    """§8.6.1 step 3: reserved 2, corrected to owe 1, so exactly 1 goes back and 1 stays held."""
     _receive_more(lane, CHOCOLATE, 2, "receipt-chocolate-more")
     _ok(reserve_we_owe(str(lane["weOweId"]), target=2))
     held = _picture(lane, CHOCOLATE)
@@ -463,7 +395,6 @@ def test_a_corrected_quantity_releases_only_the_reservation_it_no_longer_needs(
 def test_a_reservation_survives_only_while_its_corrected_remaining_is_above_zero(
     lane: Dict[str, Any],
 ) -> None:
-    """§8.6.1's last line: zero corrected remaining means no reservation may survive."""
     _receive_more(lane, CHOCOLATE, 2, "receipt-chocolate-more")
     _ok(reserve_we_owe(str(lane["weOweId"]), target=2))
 
@@ -479,13 +410,9 @@ def test_a_reservation_survives_only_while_its_corrected_remaining_is_above_zero
     assert _ledger(lane, CHOCOLATE)["WE_OWE_RELEASE"] == {"soldPossessionDelta": -2}
 
 
-# --- Supplemental obligations --------------------------------------------------------
-
-
 def test_added_owed_quantity_arrives_as_its_own_obligation_not_a_rewritten_line(
     lane: Dict[str, Any],
 ) -> None:
-    """§8.6.1 step 3, SALE-M-02-03: a supplemental Butter line gets its own obligation."""
     obligation_before = _obligation(lane)
 
     answer = _correct(
@@ -532,13 +459,9 @@ def test_added_owed_quantity_arrives_as_its_own_obligation_not_a_rewritten_line(
     }, "an owed Butter box moves no stock"
 
 
-# --- The complete prior-revision chain ----------------------------------------------
-
-
 def test_two_corrections_leave_a_chain_of_whole_previous_revisions(
     lane: Dict[str, Any],
 ) -> None:
-    """§4.3.1/§8.6.1: every correction archives the whole row it replaced, numbered with no gap."""
     first = _correct_quinn(lane, key="correct-one", revision=1, immediate=2, owed=1, reason="one more box handed over")
     second = _correct(
         lane,
@@ -609,13 +532,10 @@ def test_two_corrections_leave_a_chain_of_whole_previous_revisions(
     )
 
 
-# --- Voiding the whole sale --------------------------------------------------------
-
-
 def _void(
     world: Dict[str, Any], *, key: str, revision: int, reason: str = "the buyer left", version: int | None = None
 ) -> Any:
-    return handle_unit_operation(
+    return dispatch_unit_event(
         unit_operation_event(
             VOID_SALE_FIELD,
             ADMIN,
@@ -637,13 +557,6 @@ def _void(
 def test_voiding_the_sale_returns_its_box_reopens_its_allocation_and_cancels_the_owed_quantity(
     lane: Dict[str, Any],
 ) -> None:
-    """``voidShowAndSellSale`` on the same lane: the whole sale reverses, the obligation closes cancelled.
-
-    The lane stops at Quinn — one immediate box, two owed, nothing reserved or fulfilled — the
-    cleanest base a void can have. The immediate leg reverses as a mirrored pair in the ledger, the
-    owed two never spent stock so they cancel on the obligation alone, and revision 1 is archived
-    whole, so the chain from the VOIDED row back to what the desk first entered stays walkable.
-    """
     held_event = event_version(str(lane["eventId"]))
     answer = _ok(_void(lane, key="void-quinn", revision=1, version=held_event))
     assert answer["draftOnly"] is False, "nothing has been finalized: this void is live, not a draft"

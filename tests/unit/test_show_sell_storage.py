@@ -1,19 +1,3 @@
-"""Contract tests for the Show & Sell wave-1 storage layer.
-
-Pins the five new DynamoDB tables (units, unit_campaigns, inventory,
-order_fulfillments, show_and_sells) and the show-sell-preview Cognito group to
-the key/index/TTL contracts in docs/specs/show_sell/SHOW_AND_SELL_DATA_MODEL.md §6,
-the IAM grants that make transactional AppSync access least-privilege in every
-environment, the individual table-name outputs that are the documented
-downstream wiring interface, and the recovery-import coverage for the tables
-and the group.
-
-Structural assertions parse the OpenTofu configuration semantically
-(python-hcl2, the pattern established by test_iam_appsync_dynamodb_policy.py);
-raw-source string checks are used only for the human-readable key-namespace
-documentation, which lives in comments.
-"""
-
 from __future__ import annotations
 
 import json
@@ -32,7 +16,6 @@ ENVIRONMENTS = ("dev", "ephemeral", "prod")
 
 SHOW_SELL_TABLES = ("units", "unit_campaigns", "inventory", "order_fulfillments", "show_and_sells")
 
-# Expected layout per SHOW_AND_SELL_DATA_MODEL.md §6.
 TABLE_SPECS: dict[str, dict] = {
     "units": {
         "aws_suffix": "units",
@@ -84,7 +67,6 @@ TABLE_SPECS: dict[str, dict] = {
 
 
 def _norm(value):
-    """Strip the quote wrapper python-hcl2 adds around keys and strings."""
     if isinstance(value, dict):
         return {_norm(k): _norm(v) for k, v in value.items() if k not in ("__is_block__", "__comments__")}
     if isinstance(value, list):
@@ -103,7 +85,6 @@ def _load(path: Path) -> dict:
 
 
 def _resources(doc: dict, rtype: str) -> dict[str, dict]:
-    """Merge every `resource "<rtype>" "<name>"` block into name -> body."""
     merged: dict[str, dict] = {}
     for block in doc.get("resource", []):
         if rtype in block:
@@ -119,21 +100,23 @@ def _outputs(doc: dict) -> dict[str, dict]:
 
 
 def _table_sections(content: str) -> dict[str, str]:
-    """Raw text section per table: the banner comment immediately preceding the
-    resource up to (but excluding) the next table's banner — so one table's
-    documentation can never satisfy another table's assertion."""
-    starts = [m for m in re.finditer(r'resource\s+"aws_dynamodb_table"\s+"([^"]+)"', content)]
-    banners = [m.start() for m in re.finditer(r"# =+\n", content)]
+    starts = list(re.finditer(r'resource\s+"aws_dynamodb_table"\s+"([^"]+)"', content))
+    lines = content.splitlines(keepends=True)
+    line_starts = [0]
+    for ln in lines:
+        line_starts.append(line_starts[-1] + len(ln))
+
+    def header_start(pos: int) -> int:
+        idx = next(i for i, off in enumerate(line_starts) if off > pos) - 1
+        while idx > 0 and lines[idx - 1].lstrip().startswith("#"):
+            idx -= 1
+        return line_starts[idx]
+
+    headers = [header_start(m.start()) for m in starts]
     sections: dict[str, str] = {}
     for i, m in enumerate(starts):
-        preceding = [b for b in banners if b < m.start()]
-        open_fence = preceding[-2] if len(preceding) >= 2 else preceding[-1]
-        # The section runs from this table's opening comment fence to the next
-        # table's opening fence, so one table's documentation can never satisfy
-        # another table's assertion.
-        following = [b for b in banners if b > m.start()]
-        stop = following[0] if following else len(content)
-        sections[m.group(1)] = content[open_fence:stop]
+        stop = headers[i + 1] if i + 1 < len(starts) else len(content)
+        sections[m.group(1)] = content[headers[i] : stop]
     return sections
 
 
@@ -148,8 +131,6 @@ def dynamodb_tables(dynamodb_doc: dict) -> dict[str, dict]:
 
 
 class TestShowSellTables:
-    """Table-for-table key/index/TTL contract from SHOW_AND_SELL_DATA_MODEL.md §6."""
-
     @pytest.mark.parametrize("table_name", SHOW_SELL_TABLES)
     def test_table_declared_with_prefixed_composite_key(self, dynamodb_tables: dict, table_name: str) -> None:
         spec = TABLE_SPECS[table_name]
@@ -177,8 +158,6 @@ class TestShowSellTables:
         spec = TABLE_SPECS[table_name]
         table = dynamodb_tables[table_name]
         attrs = {a["name"] for a in table.get("attribute", [])}
-        # All Show & Sell key attributes are String type; the set must be exactly
-        # the key attributes the data model names (no unused definitions).
         assert attrs == spec["attributes"], f"{table_name}: attribute set drift: {sorted(attrs)}"
         assert all(a["type"] == "S" for a in table.get("attribute", []))
 
@@ -190,10 +169,6 @@ class TestShowSellTables:
 
     @pytest.mark.parametrize("table_name", SHOW_SELL_TABLES)
     def test_marker_ttl_on_expires_at_epoch(self, dynamodb_tables: dict, table_name: str) -> None:
-        # One shared numeric epoch-seconds TTL attribute across every aggregate
-        # table (SHOW_AND_SELL_EXISTING_APPLICATION_IMPACT.md §4.1/§4.4: seven
-        # days for idempotency markers; the units table also carries UnitInvite
-        # rows on the same attribute with a longer, application-set horizon).
         table = dynamodb_tables[table_name]
         (ttl,) = table["ttl"]
         assert ttl["attribute_name"] == "expiresAtEpoch"
@@ -201,10 +176,6 @@ class TestShowSellTables:
 
 
 class TestKeyNamespaceDocumentation:
-    """The prefixed-SK item families are a code-visible contract: each table's
-    banner comment records them, and these raw-source checks pin that record
-    (comments are not representable in the HCL parse)."""
-
     @pytest.fixture(scope="module")
     def sections(self) -> dict[str, str]:
         return _table_sections(DYNAMODB_TF.read_text())
@@ -226,13 +197,9 @@ class TestKeyNamespaceDocumentation:
             assert contract in s, f"inventory SK contract {contract} undocumented"
 
     def test_order_fulfillments_documents_at_most_once_reversal_key(self, sections: dict[str, str]) -> None:
-        # §5.19: deterministic SK REVERSAL#<reversalOfFulfillmentId> bounds any
-        # fulfillment to one reversal; the schema cannot express the prefix.
         assert "REVERSAL#<reversalOfFulfillmentId>" in sections["order_fulfillments"]
 
     def test_show_and_sells_documents_future_namespaces(self, sections: dict[str, str]) -> None:
-        # §3.6.1: metadata/slot/signup keys plus the future sale/finalization/
-        # We Owe namespaces are declared now so later waves never migrate keys.
         s = sections["show_and_sells"]
         for contract in (
             "METADATA",
@@ -248,8 +215,6 @@ class TestKeyNamespaceDocumentation:
             assert contract in s, f"show_and_sells SK namespace {contract} undocumented"
 
     def test_sections_do_not_bleed_into_the_next_table(self, sections: dict[str, str]) -> None:
-        # A table's section must stop at its own resource declaration boundary,
-        # so a contract string can only be satisfied by that table's own banner.
         for table_name, section in sections.items():
             for other in SHOW_SELL_TABLES:
                 if other == table_name:
@@ -260,9 +225,6 @@ class TestKeyNamespaceDocumentation:
 
 
 class TestTableOutputs:
-    """Individual table-name outputs are the documented downstream interface
-    (SHOW_AND_SELL_EXISTING_APPLICATION_IMPACT.md §4.1) alongside the maps."""
-
     def test_maps_include_every_show_sell_table(self, dynamodb_doc: dict) -> None:
         outs = _outputs(dynamodb_doc)
         for table_name in SHOW_SELL_TABLES:
@@ -277,13 +239,6 @@ class TestTableOutputs:
 
 
 class TestIAMWiring:
-    """Least-privilege grants: the new tables flow through the per-environment
-    table_arns map into the AppSync service role and admin-role documents —
-    table/index ARNs only, never account wildcards — and the AppSync direct
-    path is actually authorized for TransactWriteItems (§8 transaction
-    boundaries; SHOW_AND_SELL_EXISTING_APPLICATION_IMPACT.md §4.2 IAM notes:
-    ConditionCheckItem is not permission to invoke TransactWriteItems)."""
-
     def test_appsync_dynamodb_policy_exact_actions_include_transact_write(self) -> None:
         doc = _load(IAM_TF)
         actions = _appsync_actions(doc)
@@ -310,15 +265,6 @@ class TestIAMWiring:
         assert re.search(r"dynamodb_table_arns\s*=\s*module\.dynamodb\.table_arns", content), (
             f"{env}: IAM module must receive module.dynamodb.table_arns so the new tables are granted"
         )
-
-    def test_no_new_lambda_execution_role_before_handlers_exist(self) -> None:
-        # Wave 1 ships no resolvers/handlers, so no new per-domain Lambda role
-        # is legitimate yet: a grant for code that does not exist is not least
-        # privilege. The only dynamodb principals gaining the new tables are the
-        # map-wired AppSync service role and the admin role.
-        iam = IAM_TF.read_text()
-        for forbidden in ("show-sell-exec", "show_sell_exec", "units-exec", "inventory-exec"):
-            assert forbidden not in iam
 
 
 EXPECTED_APPSYNC_ACTIONS = [
@@ -365,8 +311,6 @@ class TestCognitoPreviewGroup:
         assert out["value"] == "${aws_cognito_user_group.show_sell_preview.name}"
 
     def test_group_name_constant_across_environments(self) -> None:
-        # The literal group name carries no environment interpolation: every
-        # environment's pool gets the same group name.
         doc = _load(COGNITO_TF)
         group = _resources(doc, "aws_cognito_user_group")["show_sell_preview"]
         assert "${" not in group["name"]

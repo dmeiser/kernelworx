@@ -4,7 +4,6 @@ import { ApolloClient, gql, NormalizedCacheObject, HttpLink, InMemoryCache } fro
 import { createAuthenticatedClient } from '../setup/apolloClient';
 import { deleteTestAccounts, TABLE_NAMES, waitForGSIConsistency } from '../setup/testData';
 
-// Helper to create unauthenticated client
 const createUnauthenticatedClient = () => {
   return new ApolloClient({
     link: new HttpLink({
@@ -14,20 +13,6 @@ const createUnauthenticatedClient = () => {
   });
 };
 
-/**
- * Integration tests for Share Query Operations (listSharesByProfile, listInvitesByProfile)
- * 
- * Test Data Setup:
- * - TEST_OWNER_EMAIL: Owner of profile (can query shares and invites)
- * - TEST_CONTRIBUTOR_EMAIL: Has WRITE access (can query shares, not invites)
- * - TEST_READONLY_EMAIL: Has READ access (can query shares, not invites)
- * 
- * VTL Resolvers Under Test:
- * - listSharesByProfile: Queries main table (PK=profileId, SK begins_with "SHARE#")
- * - listInvitesByProfile: Queries main table (PK=profileId, SK begins_with "INVITE#")
- */
-
-// GraphQL mutations for setup
 const CREATE_SELLER_PROFILE = gql`
   mutation CreateSellerProfile($input: CreateSellerProfileInput!) {
     createSellerProfile(input: $input) {
@@ -75,7 +60,6 @@ const REDEEM_PROFILE_INVITE = gql`
   }
 `;
 
-// GraphQL queries under test
 const LIST_SHARES_BY_PROFILE = gql`
   query ListSharesByProfile($profileId: ID!) {
     listSharesByProfile(profileId: $profileId) {
@@ -126,21 +110,17 @@ describe('Share Query Operations Integration Tests', () => {
   let contributorClient: ApolloClient<NormalizedCacheObject>;
   let readonlyClient: ApolloClient<NormalizedCacheObject>;
   
-  // Account IDs for cleanup
   let ownerAccountId: string;
   let contributorAccountId: string;
   let readonlyAccountId: string;
 
-  // Test data IDs
   let testProfileId: string;
   let testShareId: string;
   let testInviteCode: string;
 
-  // Unshared profile for authorization testing
   let unsharedProfileId: string;
 
   beforeAll(async () => {
-    // Authenticate users
     const ownerAuth = await createAuthenticatedClient('owner');
     const contributorAuth = await createAuthenticatedClient('contributor');
     const readonlyAuth = await createAuthenticatedClient('readonly');
@@ -152,12 +132,10 @@ describe('Share Query Operations Integration Tests', () => {
     contributorAccountId = contributorAuth.accountId;
     readonlyAccountId = readonlyAuth.accountId;
 
-    // Clear Apollo caches to avoid state pollution from other tests
     await ownerClient.cache.reset();
     await contributorClient.cache.reset();
     await readonlyClient.cache.reset();
 
-    // Create test profile
     const { data: profileData }: any = await ownerClient.mutate({
       mutation: CREATE_SELLER_PROFILE,
       variables: {
@@ -168,7 +146,6 @@ describe('Share Query Operations Integration Tests', () => {
     });
     testProfileId = profileData.createSellerProfile.profileId;
 
-    // Share profile with contributor (WRITE)
     const { data: shareData }: any = await ownerClient.mutate({
       mutation: SHARE_PROFILE_DIRECT,
       variables: {
@@ -181,7 +158,6 @@ describe('Share Query Operations Integration Tests', () => {
     });
     testShareId = shareData.shareProfileDirect.shareId;
 
-    // Create profile invite
     const { data: inviteData }: any = await ownerClient.mutate({
       mutation: CREATE_PROFILE_INVITE,
       variables: {
@@ -193,7 +169,6 @@ describe('Share Query Operations Integration Tests', () => {
     });
     testInviteCode = inviteData.createProfileInvite.inviteCode;
 
-    // Create unshared profile for authorization testing
     const { data: unsharedProfileData }: any = await ownerClient.mutate({
       mutation: CREATE_SELLER_PROFILE,
       variables: {
@@ -213,7 +188,6 @@ describe('Share Query Operations Integration Tests', () => {
     const dynamoClient = new DynamoDBClient({ region: 'us-east-1' });
     
     try {
-      // 1. Delete all invites for testProfileId (V2: invites table with profileId-index GSI)
       const inviteResult = await dynamoClient.send(new QueryCommand({
         TableName: TABLE_NAMES.invites,
         IndexName: 'profileId-index',
@@ -231,7 +205,6 @@ describe('Share Query Operations Integration Tests', () => {
         }));
       }
       
-      // 2. Delete any remaining shares for testProfileId (V2: shares table with PK=profileId)
       const shareResult = await dynamoClient.send(new QueryCommand({
         TableName: TABLE_NAMES.shares,
         KeyConditionExpression: 'profileId = :pid',
@@ -248,14 +221,13 @@ describe('Share Query Operations Integration Tests', () => {
         }));
       }
       
-      // 3. Delete profiles via GraphQL (deletes METADATA record and ownership references)
       if (testProfileId) {
         try {
           await ownerClient.mutate({
             mutation: DELETE_PROFILE,
             variables: { profileId: testProfileId },
           });
-        } catch (e) { /* may already be deleted */ }
+        } catch (e) {  }
       }
       if (unsharedProfileId) {
         try {
@@ -263,7 +235,7 @@ describe('Share Query Operations Integration Tests', () => {
             mutation: DELETE_PROFILE,
             variables: { profileId: unsharedProfileId },
           });
-        } catch (e) { /* may already be deleted */ }
+        } catch (e) {  }
       }
       
       console.log('Share query test data cleanup complete.');
@@ -272,16 +244,7 @@ describe('Share Query Operations Integration Tests', () => {
     }
   }, 60000);
 
-
-  // ========================================
-  // 5.13.1: listSharesByProfile
-  // ========================================
-
   describe('5.13.1: listSharesByProfile', () => {
-    // The pipeline's ownership check reads the profileId-index GSI, which can lag
-    // or throttle in heavily loaded test environments (Bug #21), transiently
-    // yielding an empty share list for a profile that exists. Poll with the same
-    // retry pattern used in profileQueries.integration.test.ts.
     const listSharesWithRetry = async (checkFn: (shares: any[]) => boolean): Promise<any[]> =>
       waitForGSIConsistency(
         async () => {
@@ -293,8 +256,8 @@ describe('Share Query Operations Integration Tests', () => {
           return data.listSharesByProfile;
         },
         checkFn,
-        120, // maxAttempts (2 minutes of polling)
-        1000 // delayMs
+        120,
+        1000
       );
 
     test('Happy Path: Returns all shares for a profile', async () => {
@@ -347,8 +310,6 @@ describe('Share Query Operations Integration Tests', () => {
     });
 
     test('Authorization: Shared user with WRITE can list shares', async () => {
-      // FIXED BUG #27: listSharesByProfile now requires owner or WRITE permission
-      // WRITE user can list shares
       
       const { data }: any = await contributorClient.query({
         query: LIST_SHARES_BY_PROFILE,
@@ -361,8 +322,6 @@ describe('Share Query Operations Integration Tests', () => {
     });
 
     test('Authorization: Shared user with READ cannot list shares', async () => {
-      // FIXED BUG #28: listSharesByProfile requires owner or WRITE permission
-      // READ-only user gets empty array (not authorized)
       
       const { data }: any = await readonlyClient.query({
         query: LIST_SHARES_BY_PROFILE,
@@ -374,7 +333,6 @@ describe('Share Query Operations Integration Tests', () => {
     });
 
     test('Authorization: Non-shared user cannot list shares', async () => {
-      // FIXED: Non-shared user gets empty array (not authorized)
       const { data }: any = await contributorClient.query({
         query: LIST_SHARES_BY_PROFILE,
         variables: { profileId: unsharedProfileId },
@@ -385,7 +343,6 @@ describe('Share Query Operations Integration Tests', () => {
     });
 
     test('Authorization: Unauthenticated user cannot list shares', async () => {
-      // Unauthenticated user should be rejected
       const unauthClient = createUnauthenticatedClient();
       
       await expect(
@@ -408,7 +365,6 @@ describe('Share Query Operations Integration Tests', () => {
     });
 
     test('Data Integrity: Listing shares includes both READ and WRITE permissions', async () => {
-      // The testShareId share was created with ['READ', 'WRITE'] permissions
       const shares = await listSharesWithRetry((items: any[]) =>
         items.some((s: any) => s.shareId === testShareId)
       );
@@ -420,7 +376,6 @@ describe('Share Query Operations Integration Tests', () => {
     });
 
     test('Data Integrity: Listing shares after revocation (should not appear)', async () => {
-      // Create a new profile and share it for this test
       const { data: profileData }: any = await ownerClient.mutate({
         mutation: CREATE_SELLER_PROFILE,
         variables: {
@@ -431,7 +386,6 @@ describe('Share Query Operations Integration Tests', () => {
       });
       const tempProfileId = profileData.createSellerProfile.profileId;
 
-      // Create a share
       const { data: shareData }: any = await ownerClient.mutate({
         mutation: SHARE_PROFILE_DIRECT,
         variables: {
@@ -445,7 +399,6 @@ describe('Share Query Operations Integration Tests', () => {
       const tempShareId = shareData.shareProfileDirect.shareId;
       const tempTargetAccountId = shareData.shareProfileDirect.targetAccountId;
 
-      // Verify share exists in list
       const { data: beforeRevoke }: any = await ownerClient.query({
         query: LIST_SHARES_BY_PROFILE,
         variables: { profileId: tempProfileId },
@@ -453,13 +406,11 @@ describe('Share Query Operations Integration Tests', () => {
       });
       expect(beforeRevoke.listSharesByProfile.some((s: any) => s.shareId === tempShareId)).toBe(true);
 
-      // Revoke the share
       await ownerClient.mutate({
         mutation: REVOKE_SHARE,
         variables: { input: { profileId: tempProfileId, targetAccountId: tempTargetAccountId } },
       });
 
-      // Verify share no longer in list
       const { data: afterRevoke }: any = await ownerClient.query({
         query: LIST_SHARES_BY_PROFILE,
         variables: { profileId: tempProfileId },
@@ -467,17 +418,12 @@ describe('Share Query Operations Integration Tests', () => {
       });
       expect(afterRevoke.listSharesByProfile.some((s: any) => s.shareId === tempShareId)).toBe(false);
 
-      // Cleanup temp profile
       await ownerClient.mutate({
         mutation: DELETE_PROFILE,
         variables: { profileId: tempProfileId },
       });
     });
   });
-
-  // ========================================
-  // 5.13.2: listInvitesByProfile
-  // ========================================
 
   describe('5.13.2: listInvitesByProfile', () => {
     test('Happy Path: Returns all active invites for a profile', async () => {
@@ -543,8 +489,6 @@ describe('Share Query Operations Integration Tests', () => {
     });
 
     test('Authorization: Shared user cannot list invites (owner only)', async () => {
-      // FIXED BUG #29: listInvitesByProfile now requires owner-only authorization
-      // Shared user (even with WRITE) gets empty array
       
       const { data }: any = await contributorClient.query({
         query: LIST_INVITES_BY_PROFILE,
@@ -556,7 +500,6 @@ describe('Share Query Operations Integration Tests', () => {
     });
 
     test('Authorization: Non-shared user cannot list invites', async () => {
-      // FIXED BUG #29: Non-owner gets empty array
       const { data }: any = await contributorClient.query({
         query: LIST_INVITES_BY_PROFILE,
         variables: { profileId: unsharedProfileId },
@@ -567,7 +510,6 @@ describe('Share Query Operations Integration Tests', () => {
     });
 
     test('Authorization: Unauthenticated user cannot list invites', async () => {
-      // Unauthenticated user should be rejected
       const unauthClient = createUnauthenticatedClient();
       
       await expect(
@@ -590,16 +532,14 @@ describe('Share Query Operations Integration Tests', () => {
     });
 
     test('Data Integrity: Does not return expired invites', async () => {
-      // Create expired invite by directly inserting into invites table
       const { DynamoDBClient, PutItemCommand, DeleteItemCommand } = await import('@aws-sdk/client-dynamodb');
       const dynamoClient = new DynamoDBClient({ region: 'us-east-1' });
       
       const expiredInviteCode = 'EXPIRED999';
       const now = Math.floor(Date.now() / 1000);
-      const pastDate = now - (7 * 24 * 60 * 60); // Date 7 days ago
-      const futureTTL = now + (7 * 24 * 60 * 60); // TTL 7 days in future (so DynamoDB doesn't auto-delete)
+      const pastDate = now - (7 * 24 * 60 * 60);
+      const futureTTL = now + (7 * 24 * 60 * 60);
       
-      // Invites table schema: PK=inviteCode, expiresAt is epoch seconds
       const putCommand = new PutItemCommand({
         TableName: TABLE_NAMES.invites,
         Item: {
@@ -609,25 +549,22 @@ describe('Share Query Operations Integration Tests', () => {
           permissions: { L: [{ S: 'READ' }] },
           createdBy: { S: 'test-account-id' },
           createdAt: { S: new Date(pastDate * 1000).toISOString() },
-          expiresAt: { N: pastDate.toString() }, // Expired epoch timestamp
+          expiresAt: { N: pastDate.toString() },
           used: { BOOL: false },
         },
       });
       
       await dynamoClient.send(putCommand);
 
-      // Query should not return expired invite
       const { data }: any = await ownerClient.query({
         query: LIST_INVITES_BY_PROFILE,
         variables: { profileId: testProfileId },
         fetchPolicy: 'network-only',
       });
 
-      // Should not include the expired invite
       const inviteCodes = data.listInvitesByProfile.map((i: any) => i.inviteCode);
       expect(inviteCodes).not.toContain(expiredInviteCode);
       
-      // Clean up the expired invite we created
       await dynamoClient.send(new DeleteItemCommand({
         TableName: TABLE_NAMES.invites,
         Key: { inviteCode: { S: expiredInviteCode } },
@@ -635,7 +572,6 @@ describe('Share Query Operations Integration Tests', () => {
     });
 
     test('Data Integrity: Does not return used invites', async () => {
-      // Create invite
       const { data: inviteData }: any = await ownerClient.mutate({
         mutation: CREATE_PROFILE_INVITE,
         variables: {
@@ -648,16 +584,11 @@ describe('Share Query Operations Integration Tests', () => {
 
       const usedInviteCode = inviteData.createProfileInvite.inviteCode;
 
-      // Redeem the invite to mark it as used
       await readonlyClient.mutate({
         mutation: REDEEM_PROFILE_INVITE,
         variables: { input: { inviteCode: usedInviteCode } },
       });
 
-      // Query should not return the used invite. Redemption deletes the item
-      // from the invites table, but listInvitesByProfile reads the
-      // profileId-index GSI, which is only eventually consistent — poll until
-      // the deletion propagates (Bug #21 pattern).
       const validInvites = await waitForGSIConsistency(
         async () => {
           const { data }: any = await ownerClient.query({
@@ -668,24 +599,21 @@ describe('Share Query Operations Integration Tests', () => {
           return data.listInvitesByProfile;
         },
         (items: any[]) => !items.map((i: any) => i.inviteCode).includes(usedInviteCode),
-        120, // maxAttempts — GSI propagation can be very slow in reused, data-heavy ephemeral environments
-        1000 // delayMs
+        120,
+        1000
       );
 
-      // Should not include the used invite
       const inviteCodes = validInvites.map((i: any) => i.inviteCode);
       expect(inviteCodes).not.toContain(usedInviteCode);
     });
 
     test('Listing invites for profile with many invites', async () => {
-      // Create a new profile specifically for this test
       const { data: profileData }: any = await ownerClient.mutate({
         mutation: CREATE_SELLER_PROFILE,
         variables: { input: { sellerName: 'Many Invites Test Profile' } },
       });
       const profileId = profileData.createSellerProfile.profileId;
 
-      // Create 5 invites for this profile
       const createdInviteCodes: string[] = [];
       for (let i = 0; i < 5; i++) {
         const { data: inviteData }: any = await ownerClient.mutate({
@@ -700,21 +628,18 @@ describe('Share Query Operations Integration Tests', () => {
         createdInviteCodes.push(inviteData.createProfileInvite.inviteCode);
       }
 
-      // Query invites
       const { data }: any = await ownerClient.query({
         query: LIST_INVITES_BY_PROFILE,
         variables: { profileId },
         fetchPolicy: 'network-only',
       });
 
-      // Assert: All 5 invites should be returned
       expect(data.listInvitesByProfile.length).toBeGreaterThanOrEqual(5);
       const returnedInviteCodes = data.listInvitesByProfile.map((i: any) => i.inviteCode);
       for (const inviteCode of createdInviteCodes) {
         expect(returnedInviteCodes).toContain(inviteCode);
       }
 
-      // Cleanup - delete profile (which should cascade delete invites)
       await ownerClient.mutate({
         mutation: DELETE_PROFILE,
         variables: { profileId },
@@ -724,18 +649,13 @@ describe('Share Query Operations Integration Tests', () => {
 
   describe('listSharesByProfile additional tests', () => {
     test('Listing shares for profile with many shares', async () => {
-      // Note: We only have 3 test users (owner, contributor, readonly)
-      // So we can share with 2 of them at most from a new profile
-      // This test verifies the pattern works with available users
 
-      // Create a new profile specifically for this test
       const { data: profileData }: any = await ownerClient.mutate({
         mutation: CREATE_SELLER_PROFILE,
         variables: { input: { sellerName: 'Many Shares Test Profile' } },
       });
       const profileId = profileData.createSellerProfile.profileId;
 
-      // Share with contributor (WRITE)
       await ownerClient.mutate({
         mutation: SHARE_PROFILE_DIRECT,
         variables: {
@@ -747,7 +667,6 @@ describe('Share Query Operations Integration Tests', () => {
         },
       });
 
-      // Share with readonly (READ)
       await ownerClient.mutate({
         mutation: SHARE_PROFILE_DIRECT,
         variables: {
@@ -759,17 +678,14 @@ describe('Share Query Operations Integration Tests', () => {
         },
       });
 
-      // Query shares
       const { data }: any = await ownerClient.query({
         query: LIST_SHARES_BY_PROFILE,
         variables: { profileId },
         fetchPolicy: 'network-only',
       });
 
-      // Assert: Both shares should be present
       expect(data.listSharesByProfile.length).toBeGreaterThanOrEqual(2);
 
-      // Verify different permission levels
       const permissions = data.listSharesByProfile.map((s: any) => s.permissions);
       const hasReadOnly = permissions.some((p: string[]) => 
         p.includes('READ') && !p.includes('WRITE')
@@ -780,7 +696,6 @@ describe('Share Query Operations Integration Tests', () => {
       expect(hasReadOnly).toBe(true);
       expect(hasReadWrite).toBe(true);
 
-      // Cleanup
       await ownerClient.mutate({
         mutation: DELETE_PROFILE,
         variables: { profileId },
@@ -788,14 +703,12 @@ describe('Share Query Operations Integration Tests', () => {
     }, 15000);
 
     test('Performance: Listing shares ordered by createdAt', async () => {
-      // Create a new profile specifically for this test
       const { data: profileData }: any = await ownerClient.mutate({
         mutation: CREATE_SELLER_PROFILE,
         variables: { input: { sellerName: 'Shares Ordering Test Profile' } },
       });
       const profileId = profileData.createSellerProfile.profileId;
 
-      // Share with contributor first (should have earlier createdAt)
       await ownerClient.mutate({
         mutation: SHARE_PROFILE_DIRECT,
         variables: {
@@ -807,10 +720,8 @@ describe('Share Query Operations Integration Tests', () => {
         },
       });
 
-      // Small delay to ensure different timestamps
       await new Promise(resolve => setTimeout(resolve, 100));
 
-      // Share with readonly second (should have later createdAt)
       await ownerClient.mutate({
         mutation: SHARE_PROFILE_DIRECT,
         variables: {
@@ -822,7 +733,6 @@ describe('Share Query Operations Integration Tests', () => {
         },
       });
 
-      // Measure query performance
       const startTime = Date.now();
       const { data }: any = await ownerClient.query({
         query: LIST_SHARES_BY_PROFILE,
@@ -833,19 +743,15 @@ describe('Share Query Operations Integration Tests', () => {
 
       console.log(`📊 Performance: listSharesByProfile took ${queryTime}ms`);
 
-      // Assert: Query should complete in reasonable time (under 5 seconds)
       expect(queryTime).toBeLessThan(5000);
 
-      // Assert: Both shares should be present
       expect(data.listSharesByProfile.length).toBe(2);
 
-      // Verify shares have createdAt timestamps
       for (const share of data.listSharesByProfile) {
         expect(share.createdAt).toBeDefined();
         expect(typeof share.createdAt).toBe('string');
       }
 
-      // Cleanup
       await ownerClient.mutate({
         mutation: DELETE_PROFILE,
         variables: { profileId },

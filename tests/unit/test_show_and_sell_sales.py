@@ -1,20 +1,3 @@
-"""Wave 5.2 — pooled sale entry, correction and voiding (§4.2.2, §4.3.1, §4.3.2).
-
-Resolver-level cases for ``SALE-M-01``, ``SALE-M-02`` and ``SALE-M-03``, plus the ``AUTH-U``,
-``VER-01`` and ``IDEM`` halves of each. Everything runs through ``handle_unit_operation``
-against moto, so what is proved is the transaction: the sale row, its obligation rows, the
-allocation and balance writes, the audit movements, the event's cumulative ``productIds``
-and the idempotency marker either commit together or not at all — and a correction's
-archived revision is a real immutable child row, not a promise in a docstring. The pure
-half — the line arithmetic, the per-product stock planner and the §8.6.1 obligation
-equations — is ``tests/unit/test_show_and_sell_sale_model.py``.
-
-The scenario is one table at one event: four boxes of caramel assigned to it, priced at
-five dollars. Event instants are measured from the real clock, because the state matrix
-and ``saleAt`` are both read against ``utc_now_iso()`` and a literal "recent past" goes
-stale the day the calendar crosses it.
-"""
-
 from __future__ import annotations
 
 from datetime import datetime, timedelta, timezone
@@ -23,12 +6,11 @@ from typing import Any, Dict, List, Optional, Sequence
 
 import pytest
 
-from src.handlers.unit_operations import (
+from src.handlers.show_and_sell_operations import (
     CONFIRM_WORK_FIELD,
     CORRECT_SALE_FIELD,
     CREATE_SALE_FIELD,
     VOID_SALE_FIELD,
-    handle_unit_operation,
 )
 from src.utils import allocation_models as am
 from src.utils import inventory_models as inv
@@ -41,6 +23,7 @@ from tests.unit.show_sell_fixtures import (
     account_id,
     assert_is_error,
     catalog_item,
+    dispatch_unit_event,
     seed_show_sell_fixtures,
     unit_operation_event,
 )
@@ -51,17 +34,11 @@ CATALOG_ID = "CATALOG#fixture-default"
 PRODUCT = f"{CATALOG_ID}#prod-1"
 OTHER_PRODUCT = f"{CATALOG_ID}#prod-2"
 ACTIVE_EVENT = "SSE#table"
-#: A second event overlapping the first, used only to make the campaign's open
-#: allocations exceed its stock so the sale answer has to say so (ALLOC-03, AC-10).
 RIVAL_EVENT = "SSE#rival"
 LOCATION = "Aurora armory lot"
 PRICE_CENTS = 500
 WISE_METHOD_ID = "pm-wise-sale"
-#: The handler stores actor ids the way the identity claim spells them: the bare sub.
 AVERY = account_id("Avery")
-#: The finalization estimate's terms (§8.10, §9): three baseline writes plus four per
-#: allocated product plus one per active sale. The two budgets the sale writes are
-#: measured against these numbers.
 OVERHEAD = am.FINALIZATION_OVERHEAD_ACTIONS
 PER_PRODUCT = am.FINALIZATION_ACTIONS_PER_ALLOCATED_PRODUCT
 
@@ -70,21 +47,15 @@ def _shift(hours: float) -> str:
     return (datetime.now(timezone.utc) + timedelta(hours=hours)).isoformat()
 
 
-#: The event is running: its interval brackets the clock, so a sale entered now is inside it.
 ACTIVE_START, ACTIVE_END = _shift(-3), _shift(3)
 SALE_AT = _shift(-1)
-#: The ended event's interval is wholly behind the clock, which is still a live state (§4.2.2).
 ENDED_START, ENDED_END = _shift(-48), _shift(-44)
 ENDED_SALE_AT = _shift(-45)
-#: The future event is still SCHEDULED — the one state that refuses a sale (§4.2.2's matrix).
 FUTURE_START, FUTURE_END = _shift(24), _shift(28)
 
 
 def _product(index: int) -> str:
     return f"{CATALOG_ID}#prod-{index}"
-
-
-# --- Handler turns ---------------------------------------------------------------
 
 
 def _call(
@@ -94,7 +65,7 @@ def _call(
     mutation: Optional[Dict[str, Any]] = None,
     arguments: Optional[Dict[str, Any]] = None,
 ) -> Any:
-    return handle_unit_operation(unit_operation_event(field, caller, input=mutation, arguments=arguments), None)
+    return dispatch_unit_event(unit_operation_event(field, caller, input=mutation, arguments=arguments), None)
 
 
 def _ok(payload: Any) -> Dict[str, Any]:
@@ -189,11 +160,7 @@ def _void(
     return _call(VOID_SALE_FIELD, caller, mutation=payload)
 
 
-# --- Seeded rows -----------------------------------------------------------------
-
-
 def _offer_products(catalogs_table: Any, count: int) -> List[str]:
-    """Give the campaign's catalog ``count`` products at five dollars, replacing the seeded one."""
     product_ids = [_product(index) for index in range(1, count + 1)]
     catalogs_table.put_item(
         Item=catalog_item(
@@ -217,11 +184,6 @@ def _seed_event(
     show_and_sells_table: Any,
     event_id: str,
     *,
-    # A live event stores SCHEDULED: ACTIVE and ENDED are derived from the interval
-    # (SSE-04) and a row storing either one is rejected by the event invariant. The
-    # interval below brackets "now", so the seeded event reads ACTIVE — the row the
-    # deployed product actually creates, which is what makes these tests exercise the
-    # same decision path QA probes on dev.kernelworx.app.
     status: str = ssm.STATUS_SCHEDULED,
     start_at: str = ACTIVE_START,
     end_at: str = ACTIVE_END,
@@ -311,7 +273,6 @@ def _seed_stock(
     physical: int = 4,
     allocated: int = 4,
 ) -> None:
-    """The four-box table: the campaign holds four and this event is assigned four."""
     _seed_balance(world["inventory"], product_id, physical=physical)
     _seed_allocation(world["inventory"], event_id, product_id, allocated=allocated)
 
@@ -326,16 +287,6 @@ def _seed_we_owe_state(
     reserved: int = 0,
     line_index: int = 0,
 ) -> Dict[str, Any]:
-    """Move one obligation into a mid-life state Wave 4.4's writes will produce.
-
-    A sale only ever creates an OPEN obligation with nothing fulfilled or reserved, so the
-    fulfilled and reserved shapes the correction and void rules are written against — the
-    quantity the buyer already holds, the units a Scout is carrying — have to be seeded.
-    The arithmetic of both rows is kept true on the way in: a reservation Wave 4.4 would
-    have written moves the same number of units into ``soldInPossessionQty``, so the seed
-    adds them there too, and a test that seeded a broken pair would be refusing a broken
-    pair, not enforcing a rule.
-    """
     row = dict(sm.sale_obligations(event_id, sale_id)[line_index])
     product_id = str(row[inv.PRODUCT_ID_ATTRIBUTE])
     remaining = int(row[sm.ORIGINAL_QTY_ATTRIBUTE]) - fulfilled - int(row[sm.CANCELLED_QTY_ATTRIBUTE])
@@ -371,7 +322,6 @@ def _method(
     display_name: str = "Wise Transfer",
     is_active: bool = True,
 ) -> Dict[str, Any]:
-    """One custom payment method row, written the way ``createUnitPaymentMethod`` writes it."""
     item = upm.build_payment_item(
         payment_method_id=payment_method_id,
         unit_id=UNIT,
@@ -385,12 +335,6 @@ def _method(
 
 
 def _rename_method(units_table: Any, *, display_name: str = "Wise Business", is_active: bool = False) -> Dict[str, Any]:
-    """Rename and retire the seeded method the way ``updateUnitPaymentMethod`` does.
-
-    The method's sort key is its normalized name, so a rename is a new key with the same
-    ``paymentMethodId`` and the old key gone — which is exactly the drift a sale's payment
-    snapshot exists to survive (PAY-06).
-    """
     for row in list(units_table.scan()["Items"]):
         if str(row.get("paymentMethodId", "")) == WISE_METHOD_ID:
             units_table.delete_item(Key={"pk": str(row["pk"]), "sk": str(row["sk"])})
@@ -404,7 +348,6 @@ def _seed_signup(
     minutes: int = 0,
     profile_id: str = "PROFILE#sale-budget-scout",
 ) -> Dict[str, Any]:
-    """One ACTIVE signup row; minutes > 0 reads as confirmed work by §8.10's budget."""
     event = show_and_sells_table.get_item(Key=ssm.event_metadata_key(event_id)).get("Item")
     item = ssm.build_show_and_sell_signup_item(
         event=dict(event),
@@ -420,9 +363,6 @@ def _seed_signup(
     )
     show_and_sells_table.put_item(Item=item)
     return item
-
-
-# --- Storage reads ---------------------------------------------------------------
 
 
 def _rows(table: Any) -> List[Dict[str, Any]]:
@@ -479,7 +419,6 @@ def _stored_balance(inventory_table: Any, product_id: str = PRODUCT) -> Optional
 
 
 def _sold_inventory(inventory_table: Any, product_id: str = PRODUCT) -> Dict[str, Any]:
-    """One product's (physical, version, allocation sold, allocation remaining) after a write."""
     balance = _stored_balance(inventory_table, product_id)
     assert balance is not None
     return {
@@ -500,7 +439,6 @@ def world(
     inventory_table: Any,
     show_and_sells_table: Any,
 ) -> Dict[str, Any]:
-    """The Stage 1 persona world plus the two tables these three mutations write."""
     seed_show_sell_fixtures(
         units_table,
         unit_campaigns_table=unit_campaigns_table,
@@ -509,8 +447,6 @@ def world(
         campaigns_table=campaigns_table,
         shares_table=shares_table,
     )
-    # The seeded catalog offers one product of its own, at its own price; every scenario
-    # here sells two products at five dollars, so the campaign's catalog has to be rewritten.
     _offer_products(catalogs_table, 4)
     return {
         "show_and_sells": show_and_sells_table,
@@ -521,17 +457,12 @@ def world(
 
 
 def _sold_sale(world: Dict[str, Any], **kwargs: Any) -> Dict[str, Any]:
-    """Sell at this event and return the answer, asserting it landed."""
     return _ok(_create(**kwargs))
-
-
-# --- SALE-M-01-01: entering a sale, and who may enter one ------------------------
 
 
 def test_sale_m_01_01_one_sale_answers_sale_allocation_obligation_position_and_warning(
     world: Dict[str, Any],
 ) -> None:
-    """SALE-M-01-01, AC-19, AC-21, AC-10: the whole answer, and the whole trail behind it."""
     _seed_event(world["show_and_sells"], ACTIVE_EVENT)
     _seed_event(world["show_and_sells"], RIVAL_EVENT)
     _seed_stock(world)
@@ -602,12 +533,6 @@ def test_sale_m_01_01_one_sale_answers_sale_allocation_obligation_position_and_w
 
 
 def test_sale_m_01_01_an_ended_event_still_takes_sales(world: Dict[str, Any]) -> None:
-    """§4.2.2: ENDED is a live state — finalization has not decided what sold yet.
-
-    The stored row still says SCHEDULED (an ENDED row is a state the event model derives
-    and refuses to store); the interval is what makes it ended. This is the exact shape
-    QA's reproduction hits on the deployed product.
-    """
     _seed_event(world["show_and_sells"], ACTIVE_EVENT, start_at=ENDED_START, end_at=ENDED_END)
     _seed_stock(world)
 
@@ -618,7 +543,6 @@ def test_sale_m_01_01_an_ended_event_still_takes_sales(world: Dict[str, Any]) ->
 
 
 def test_sale_m_01_01_only_this_units_admins_enter_sales(world: Dict[str, Any]) -> None:
-    """AUTH-U: tenancy comes from the event row, so another Unit's Admin is told not-found."""
     _seed_event(world["show_and_sells"], ACTIVE_EVENT)
     _seed_stock(world)
 
@@ -634,19 +558,7 @@ def test_sale_m_01_01_only_this_units_admins_enter_sales(world: Dict[str, Any]) 
     assert _stored_event(world["show_and_sells"])[ssm.VERSION_ATTRIBUTE] == 1
 
 
-# --- SALE-M-01-02: state, interval, version and the write budget ------------------
-
-
 def test_every_event_this_file_seeds_is_a_row_the_deployed_product_writes(world: Dict[str, Any]) -> None:
-    """The suite is evidence only if it seeds rows the product can actually create.
-
-    QA's reproduction failed on the deployed build because every live event there stores
-    ``SCHEDULED`` while this file used to store ``ACTIVE`` — a clock state the event model
-    derives and whose invariant rejects a row that carries one — so a gate that read the
-    stored field looked right against a row the deployed product never writes. This pins
-    the three shapes the sale tests use to the model's own checks: no invariant violation,
-    and the state the read path reports is the one each test believes it is exercising.
-    """
     _seed_event(world["show_and_sells"], ACTIVE_EVENT)
     _seed_event(world["show_and_sells"], "SSE#guarded-ended", start_at=ENDED_START, end_at=ENDED_END)
     _seed_event(world["show_and_sells"], "SSE#guarded-reopened", status=ssm.STATUS_REOPENED)
@@ -663,13 +575,6 @@ def test_every_event_this_file_seeds_is_a_row_the_deployed_product_writes(world:
 
 
 def test_sale_m_01_02_scheduled_finalized_and_cancelled_events_refuse_sales(world: Dict[str, Any]) -> None:
-    """§4.2.2's matrix, and the refusal names the state so the admin knows the remedy.
-
-    ``SCHEDULED`` is refused by its interval, not by its stored field — a stored
-    ``SCHEDULED`` whose interval has begun reads ``ACTIVE`` and takes sales, which is the
-    state every other test in this file seeds. ``FINALIZED`` and ``CANCELLED`` are stored
-    workflow states and refuse whatever the clock says.
-    """
     cases = (
         (ssm.STATUS_SCHEDULED, FUTURE_START, FUTURE_END),
         (ssm.STATUS_FINALIZED, ACTIVE_START, ACTIVE_END),
@@ -693,7 +598,6 @@ def test_sale_m_01_02_scheduled_finalized_and_cancelled_events_refuse_sales(worl
 def test_sale_m_01_02_a_sale_outside_the_event_and_a_stale_event_version_write_nothing(
     world: Dict[str, Any],
 ) -> None:
-    """SALE-M-01-02, VER-01: the interval is the event's, and the version is the row's."""
     _seed_event(world["show_and_sells"], ACTIVE_EVENT)
     _seed_stock(world)
 
@@ -715,7 +619,6 @@ def test_sale_m_01_02_a_sale_outside_the_event_and_a_stale_event_version_write_n
 def test_sale_m_01_02_the_largest_transaction_safe_batch_lands_and_a_bigger_one_is_refused(
     world: Dict[str, Any],
 ) -> None:
-    """AC-42's ceiling: 21 products finalize in 89 actions; a 22nd asks 94 of the second sale."""
     products = _offer_products(world["catalogs"], 22)
     _seed_event(world["show_and_sells"], ACTIVE_EVENT)
     for product_id in products:
@@ -743,8 +646,6 @@ def test_sale_m_01_02_the_largest_transaction_safe_batch_lands_and_a_bigger_one_
 def test_sale_m_01_02_confirmed_work_shrinks_the_finalization_budget_a_sale_may_use(
     world: Dict[str, Any],
 ) -> None:
-    """§8.10: the preflight counts the event, not just this sale — confirmed work and the
-    Scouts who earned it are writes finalization has to make too."""
     products = _offer_products(world["catalogs"], 21)
     _seed_event(world["show_and_sells"], ACTIVE_EVENT)
     for product_id in products:
@@ -772,7 +673,6 @@ def test_sale_m_01_02_confirmed_work_shrinks_the_finalization_budget_a_sale_may_
 
 
 def test_work_confirmation_after_sales_is_budget_checked(world: Dict[str, Any]) -> None:
-    """§8.10: sales recorded first cannot let a later work confirmation strand the event."""
     from tests.unit.test_show_and_sell_signups import _seed_slot
 
     _offer_products(world["catalogs"], 1)
@@ -790,11 +690,6 @@ def test_work_confirmation_after_sales_is_budget_checked(world: Dict[str, Any]) 
     signup = _seed_signup(world["show_and_sells"], ACTIVE_EVENT, minutes=0)
     profile_id = str(signup[ssm.PROFILE_ID_ATTRIBUTE])
 
-    # Eighty-one sales of one product fit the sale preflight at 89 actions — each sale is
-    # one snapshot write, since §8.7 has the event's own version pin carry the source
-    # guard, plus the version row a reopen would later retire. Confirming the signed-up
-    # Scout afterwards must see those sales, not just the product count, and that one work
-    # row is what crosses the budget.
     for index in range(81):
         _ok(_create(lines=[_line(PRODUCT)], version=index + 1, key=f"sale-before-work-{index}"))
     stored_event = _stored_event(world["show_and_sells"])
@@ -820,7 +715,6 @@ def test_work_confirmation_after_sales_is_budget_checked(world: Dict[str, Any]) 
 def test_sale_m_01_02_a_line_batch_over_the_action_budget_is_refused_and_splits_into_two_sales(
     world: Dict[str, Any],
 ) -> None:
-    """§8.10: an oversized line batch fails before one write, and two smaller sales fit."""
     products = _offer_products(world["catalogs"], 20)
     _seed_event(world["show_and_sells"], ACTIVE_EVENT)
     for product_id in products:
@@ -853,13 +747,9 @@ def test_sale_m_01_02_a_line_batch_over_the_action_budget_is_refused_and_splits_
     assert len(_movements(world["inventory"])) == 20, "the owed-only sale consumed no stock"
 
 
-# --- SALE-M-01-03: the event's We Owe setting and mixed lines --------------------
-
-
 def test_sale_m_01_03_an_event_that_did_not_enable_we_owe_refuses_an_owed_quantity(
     world: Dict[str, Any],
 ) -> None:
-    """SALE-M-01-03: We Owe is the event's choice, and a sale does not make it again."""
     _seed_event(world["show_and_sells"], ACTIVE_EVENT, we_owe_enabled=False)
     _seed_stock(world)
 
@@ -877,7 +767,6 @@ def test_sale_m_01_03_an_event_that_did_not_enable_we_owe_refuses_an_owed_quanti
 def test_sale_m_01_03_mixed_lines_need_only_a_buyer_name_and_link_one_obligation_each(
     world: Dict[str, Any],
 ) -> None:
-    """SALE-M-01-03: an obligation has no Account, so a name is enough — and is required."""
     _seed_event(world["show_and_sells"], ACTIVE_EVENT)
     _seed_stock(world, physical=6)
     _seed_allocation(world["inventory"], ACTIVE_EVENT, OTHER_PRODUCT, allocated=4)
@@ -914,13 +803,9 @@ def test_sale_m_01_03_mixed_lines_need_only_a_buyer_name_and_link_one_obligation
     assert _stored_balance(world["inventory"], OTHER_PRODUCT)[inv.KERNEL_PHYSICAL_QTY] == 6
 
 
-# --- SALE-M-01-04: payment methods and server-derived snapshots ------------------
-
-
 def test_sale_m_01_04_other_needs_its_details_and_only_active_methods_of_this_unit_are_sold(
     world: Dict[str, Any],
 ) -> None:
-    """AC-20, AC-22, AUTH-U-05: the method vocabulary is the Unit's and Other explains itself."""
     _seed_event(world["show_and_sells"], ACTIVE_EVENT)
     _seed_stock(world)
     _method(world["units"])
@@ -952,7 +837,6 @@ def test_sale_m_01_04_other_needs_its_details_and_only_active_methods_of_this_un
 
 
 def test_sale_m_01_04_name_price_subtotal_and_total_come_from_the_catalog(world: Dict[str, Any]) -> None:
-    """SALE-M-01-04, AC-19: a caller that sends its own numbers is not trusted by the handler."""
     _seed_event(world["show_and_sells"], ACTIVE_EVENT)
     _seed_stock(world)
 
@@ -987,11 +871,7 @@ def test_sale_m_01_04_name_price_subtotal_and_total_come_from_the_catalog(world:
     assert len(_sale_rows(world["show_and_sells"])) == 1
 
 
-# --- SALE-M-01-05: a reopened event records a draft, and retries do not double ----
-
-
 def test_sale_m_01_05_a_reopened_sale_is_a_draft_that_moves_no_stock(world: Dict[str, Any]) -> None:
-    """§8.6, SALE-M-01-05: the entry is recorded, its stock effect belongs to re-finalization."""
     _seed_event(world["show_and_sells"], ACTIVE_EVENT, status=ssm.STATUS_REOPENED, product_ids=[OTHER_PRODUCT])
     _seed_stock(world)
     _seed_allocation(world["inventory"], ACTIVE_EVENT, OTHER_PRODUCT, allocated=4)
@@ -1018,7 +898,6 @@ def test_sale_m_01_05_a_reopened_sale_is_a_draft_that_moves_no_stock(world: Dict
 
 
 def test_sale_m_01_05_a_retry_cannot_create_two_sale_ids_or_double_the_stock(world: Dict[str, Any]) -> None:
-    """IDEM: the same key replays one answer, and a fresh key is a separate sale."""
     _seed_event(world["show_and_sells"], ACTIVE_EVENT)
     _seed_stock(world)
 
@@ -1042,13 +921,9 @@ def test_sale_m_01_05_a_retry_cannot_create_two_sale_ids_or_double_the_stock(wor
     assert_is_error(mismatched, "INVALID_INPUT"), "the same key with a different body is refused, not re-run"
 
 
-# --- SALE-M-02-01: correcting a line by its stable identity ----------------------
-
-
 def test_sale_m_02_01_a_correction_addresses_a_line_by_its_id_and_archives_the_prior_revision(
     world: Dict[str, Any],
 ) -> None:
-    """SALE-M-02-01, AC-23: the previous revision survives whole, and only deltas move."""
     _seed_event(world["show_and_sells"], ACTIVE_EVENT)
     _seed_stock(world, physical=6)
     created = _ok(
@@ -1117,7 +992,6 @@ def test_sale_m_02_01_a_correction_addresses_a_line_by_its_id_and_archives_the_p
 def test_sale_m_02_01_an_unaffected_product_writes_no_stock_and_a_misaddressed_line_is_not_found(
     world: Dict[str, Any],
 ) -> None:
-    """§8.6.1 step 2: a line whose immediate quantity did not move spends nothing."""
     _seed_event(world["show_and_sells"], ACTIVE_EVENT)
     _seed_stock(world)
     _seed_balance(world["inventory"], OTHER_PRODUCT, physical=4)
@@ -1159,7 +1033,6 @@ def test_sale_m_02_01_an_unaffected_product_writes_no_stock_and_a_misaddressed_l
 def test_sale_m_02_01_a_correction_releases_only_the_reservation_above_the_new_remainder(
     world: Dict[str, Any],
 ) -> None:
-    """§8.6.1 step 4: what no longer has anything owed under it is let go, in the same write."""
     _seed_event(world["show_and_sells"], ACTIVE_EVENT)
     _seed_stock(world, physical=6)
     created = _ok(_create(lines=[_line(PRODUCT, immediate=1, we_owe=3)], buyerName="Buyer Bee"))
@@ -1187,11 +1060,7 @@ def test_sale_m_02_01_a_correction_releases_only_the_reservation_above_the_new_r
     assert releases[0][inv.WE_OWE_ID_ATTRIBUTE] == kept[0]["weOweId"], "the trail names whose reservation it released"
 
 
-# --- SALE-M-02-02: a reopened correction defers its effects ----------------------
-
-
 def test_sale_m_02_02_a_reopened_correction_defers_effects_and_adds_zero_baselines(world: Dict[str, Any]) -> None:
-    """§8.6, SALE-M-02-02: new products join as zero baselines; the old content is immutable."""
     _seed_event(world["show_and_sells"], ACTIVE_EVENT, status=ssm.STATUS_REOPENED, product_ids=[PRODUCT])
     _seed_stock(world)
     _seed_balance(world["inventory"], OTHER_PRODUCT, physical=4)
@@ -1232,11 +1101,7 @@ def test_sale_m_02_02_a_reopened_correction_defers_effects_and_adds_zero_baselin
     assert revision[sm.TOTAL_CENTS_ATTRIBUTE] == original[sm.TOTAL_CENTS_ATTRIBUTE]
 
 
-# --- SALE-M-02-03: omitted lines, supplemental lines, and the ceilings -----------
-
-
 def test_sale_m_02_03_an_omitted_line_is_voided_and_a_new_line_adds_an_obligation(world: Dict[str, Any]) -> None:
-    """§8.6.1: an omitted line closes as cancelled; a supplemental line owes its own."""
     _seed_event(world["show_and_sells"], ACTIVE_EVENT)
     _seed_stock(world)
     _seed_balance(world["inventory"], OTHER_PRODUCT, physical=4)
@@ -1277,7 +1142,6 @@ def test_sale_m_02_03_an_omitted_line_is_voided_and_a_new_line_adds_an_obligatio
 def test_sale_m_02_03_reducing_below_fulfilled_we_owe_and_a_stale_version_write_nothing(
     world: Dict[str, Any],
 ) -> None:
-    """SALE-M-02-03: what the buyer already holds is not this correction's to take back."""
     _seed_event(world["show_and_sells"], ACTIVE_EVENT)
     _seed_stock(world)
     created = _ok(_create(lines=[_line(PRODUCT, immediate=1, we_owe=2)], buyerName="Buyer Bee"))
@@ -1310,18 +1174,7 @@ def test_sale_m_02_03_reducing_below_fulfilled_we_owe_and_a_stale_version_write_
     assert _revision_rows(world["show_and_sells"]) == []
 
 
-# --- SALE-M-02-04: an unchanged method may be retired, and the guards apply ------
-
-
 def test_sale_m_02_04_an_unchanged_correction_may_keep_a_retired_method(world: Dict[str, Any]) -> None:
-    """PAY-06, SALE-M-02-04: restating history is not choosing a payment method again.
-
-    The two halves sit one character apart in the input and worlds apart in the rule:
-    naming the method the sale already carried is a restatement, so a method the Unit has
-    since retired is still allowed, and the name it keeps is the one the sale recorded,
-    never the row's current one; naming any other method is a fresh choice, and a retired
-    method is not a choice a sale may be re-priced onto.
-    """
     _seed_event(world["show_and_sells"], ACTIVE_EVENT)
     _seed_stock(world)
     _method(world["units"])
@@ -1362,13 +1215,6 @@ def test_sale_m_02_04_an_unchanged_correction_may_keep_a_retired_method(world: D
 def test_sale_m_02_04_a_correction_that_changes_the_method_validates_it_as_a_fresh_choice(
     world: Dict[str, Any],
 ) -> None:
-    """A new method is not a restatement: it is a fresh choice, validated as such.
-
-    The restated path keeps the sale's recorded snapshot and carries no method-row
-    condition, because nothing about the method changed; a correction that names a
-    different method is the opposite case, and it must snapshot the new method's own
-    display name and refuse to commit a method the Unit has since retired.
-    """
     _seed_event(world["show_and_sells"], ACTIVE_EVENT)
     _seed_stock(world)
     _method(world["units"])
@@ -1402,7 +1248,6 @@ def test_sale_m_02_04_a_correction_that_changes_the_method_validates_it_as_a_fre
 def test_sale_m_02_04_a_correction_may_edit_the_other_note_without_choosing_the_method_again(
     world: Dict[str, Any],
 ) -> None:
-    """§4.3.1: the note rides the method it explains, and an omission keeps what is on file."""
     _seed_event(world["show_and_sells"], ACTIVE_EVENT)
     _seed_stock(world)
     created = _ok(
@@ -1438,7 +1283,6 @@ def test_sale_m_02_04_a_correction_may_edit_the_other_note_without_choosing_the_
 
 
 def test_sale_m_02_04_a_note_on_a_sale_that_is_not_other_is_refused_either_way(world: Dict[str, Any]) -> None:
-    """§4.3.3: otherDetails exists only for the Other method, said with or without the code."""
     _seed_event(world["show_and_sells"], ACTIVE_EVENT)
     _seed_stock(world)
     created = _ok(_create(paymentMethodCode="CASH", lines=[_line(PRODUCT, immediate=2)]))
@@ -1460,7 +1304,6 @@ def test_sale_m_02_04_a_note_on_a_sale_that_is_not_other_is_refused_either_way(w
 
 
 def test_sale_m_02_01_a_correction_cannot_move_a_line_to_another_product(world: Dict[str, Any]) -> None:
-    """§8.6.1: a line is its product's new quantity; a product change is an omission plus a supplemental."""
     _seed_event(world["show_and_sells"], ACTIVE_EVENT)
     _seed_stock(world)
     _seed_balance(world["inventory"], OTHER_PRODUCT, physical=4)
@@ -1484,7 +1327,6 @@ def test_sale_m_02_01_a_correction_cannot_move_a_line_to_another_product(world: 
 def test_sale_m_02_04_a_correction_is_guarded_by_tenancy_replay_and_the_buyer_rule(
     world: Dict[str, Any],
 ) -> None:
-    """AUTH-U, IDEM: the same guards as the create, on the sale's own revision."""
     _seed_event(world["show_and_sells"], ACTIVE_EVENT)
     _seed_stock(world)
     created = _ok(_create(lines=[_line(PRODUCT, immediate=2)], buyerPhone="303-555-0100"))
@@ -1518,13 +1360,9 @@ def test_sale_m_02_04_a_correction_is_guarded_by_tenancy_replay_and_the_buyer_ru
     assert _stored_sale(world["show_and_sells"], ACTIVE_EVENT, sale_id)[sm.REVISION_ATTRIBUTE] == 2
 
 
-# --- SALE-M-03-01: voiding a whole sale ----------------------------------------
-
-
 def test_sale_m_03_01_voiding_a_sale_hands_every_unit_back_and_closes_each_obligation(
     world: Dict[str, Any],
 ) -> None:
-    """SALE-M-03-01, AC-24: the stock, the obligations and the sales pool all reverse together."""
     _seed_event(world["show_and_sells"], ACTIVE_EVENT)
     _seed_stock(world, physical=6)
     _seed_balance(world["inventory"], OTHER_PRODUCT, physical=6)
@@ -1566,7 +1404,6 @@ def test_sale_m_03_01_voiding_a_sale_hands_every_unit_back_and_closes_each_oblig
 
 
 def test_sale_m_03_01_line_level_voiding_is_a_correction_that_omits_the_line(world: Dict[str, Any]) -> None:
-    """SALE-M-03-01: a whole-sale void is the only void, so one line goes by correction."""
     _seed_event(world["show_and_sells"], ACTIVE_EVENT)
     _seed_stock(world)
     _seed_balance(world["inventory"], OTHER_PRODUCT, physical=4)
@@ -1593,7 +1430,6 @@ def test_sale_m_03_01_line_level_voiding_is_a_correction_that_omits_the_line(wor
 
 
 def test_sale_m_03_01_a_void_of_a_draft_sale_marks_the_row_and_defers_the_stock(world: Dict[str, Any]) -> None:
-    """§4.3.2 read with §8.6: a REOPENED event may void, and the handback waits for re-finalization."""
     _seed_event(world["show_and_sells"], ACTIVE_EVENT, status=ssm.STATUS_REOPENED, product_ids=[PRODUCT])
     _seed_stock(world)
     created = _ok(_create(lines=[_line(PRODUCT, immediate=2, we_owe=1)], buyerName="Buyer Bee"))
@@ -1616,11 +1452,7 @@ def test_sale_m_03_01_a_void_of_a_draft_sale_marks_the_row_and_defers_the_stock(
     assert revision is not None, "the void archives the draft it replaced, as a correction would"
 
 
-# --- SALE-M-03-02: fulfilled We Owe is protected, and no reservation survives ----
-
-
 def test_sale_m_03_02_a_fulfilled_obligation_cannot_be_voided_as_unfulfilled(world: Dict[str, Any]) -> None:
-    """SALE-M-03-02: stock the Unit no longer has cannot be handed back by rewriting history."""
     _seed_event(world["show_and_sells"], ACTIVE_EVENT)
     _seed_stock(world)
     created = _ok(_create(lines=[_line(PRODUCT, immediate=1, we_owe=2)], buyerName="Buyer Bee"))
@@ -1638,7 +1470,6 @@ def test_sale_m_03_02_a_fulfilled_obligation_cannot_be_voided_as_unfulfilled(wor
 
 
 def test_sale_m_03_02_no_reservation_survives_a_void_that_takes_the_quantity_back(world: Dict[str, Any]) -> None:
-    """SALE-M-03-02: a corrected remainder of zero releases every unit a reservation was holding."""
     _seed_event(world["show_and_sells"], ACTIVE_EVENT)
     _seed_stock(world, physical=6)
     created = _ok(_create(lines=[_line(PRODUCT, immediate=1, we_owe=3)], buyerName="Buyer Bee"))
@@ -1663,11 +1494,7 @@ def test_sale_m_03_02_no_reservation_survives_a_void_that_takes_the_quantity_bac
     assert release[0][inv.INVENTORY_VERSION_ATTRIBUTE] == 4
 
 
-# --- SALE-M-03-03: the void's guards -------------------------------------------
-
-
 def test_sale_m_03_03_a_void_is_guarded_by_tenancy_stale_versions_and_replay(world: Dict[str, Any]) -> None:
-    """SALE-M-03-03: AUTH-U, VER-01 and IDEM on the whole-sale void."""
     _seed_event(world["show_and_sells"], ACTIVE_EVENT)
     _seed_stock(world)
     created = _ok(_create(lines=[_line(PRODUCT, immediate=2)]))
@@ -1676,8 +1503,6 @@ def test_sale_m_03_03_a_void_is_guarded_by_tenancy_stale_versions_and_replay(wor
     for persona in ("Blake", "Devon", "Taylor", "Riley", "Emery"):
         assert_is_error(_void(caller=persona, sale_id=sale_id, key=f"void-{persona}"), "NOT_FOUND")
     assert_is_error(_void(caller=None, sale_id=sale_id), "UNAUTHORIZED")
-    # The sale's own revision token is part of the address: with no token there is no
-    # revision to compare, so the request is refused rather than guessed at.
     line_id = created["sale"]["lineItems"][0][sm.LINE_ITEM_ID_ATTRIBUTE]
     no_sale_version = _call(
         CORRECT_SALE_FIELD,

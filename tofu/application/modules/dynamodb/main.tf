@@ -1,11 +1,3 @@
-# DynamoDB Tables Module
-# Schema matches actual existing AWS tables
-#
-# NOTE: server_side_encryption.enabled must be false to use the AWS-owned key.
-# enabled = true (or omitting kms_key_arn inside the block) defaults to the
-# AWS-managed key (alias/aws/dynamodb), which incurs per-request KMS charges.
-# DynamoDB encryption at rest is always on; enabled = false just selects the
-# no-additional-cost AWS-owned key.
 
 variable "environment" {
   description = "Deployment environment (e.g., dev, prod)"
@@ -49,26 +41,6 @@ locals {
   }
 }
 
-# ============================================================================
-# Accounts Table
-# PK: accountId
-# GSI: email-index (email)                      -- exact email lookup
-# GSI: emailSearchIndex (emailSearchKey, email)  -- email prefix search
-#
-# emailSearchIndex is a prefix-segment index: a constant HASH key plus `email`
-# as the RANGE key, which is what makes `begins_with(email, :prefix)` a legal
-# key condition (email-index is HASH-only, so a Query key condition there must
-# be an equality and cannot answer a partial email).
-#
-# The index is SPARSE: an account item is only searchable once it carries
-# `emailSearchKey`. Deployment order for this index is therefore:
-#   1. deploy the account write path (post_authentication sets `emailSearchKey`),
-#   2. run the backfill for pre-existing rows
-#      (scripts/backfill_email_search_key.py, then --verify to confirm zero
-#      remaining rows), and only then
-#   3. apply this table change.
-# Skipping step 2 makes existing accounts invisible to prefix search.
-# ============================================================================
 resource "aws_dynamodb_table" "accounts" {
   name                        = "${var.name_prefix}-accounts${local.table_suffix}"
   billing_mode                = "PAY_PER_REQUEST"
@@ -130,12 +102,6 @@ resource "aws_dynamodb_table" "accounts" {
   }
 }
 
-# ============================================================================
-# Catalogs Table
-# PK: catalogId
-# GSI: isPublic-createdAt-index (isPublicStr, createdAt)
-# GSI: ownerAccountId-index (ownerAccountId)
-# ============================================================================
 resource "aws_dynamodb_table" "catalogs" {
   name                        = "${var.name_prefix}-catalogs${local.table_suffix}"
   billing_mode                = "PAY_PER_REQUEST"
@@ -202,11 +168,6 @@ resource "aws_dynamodb_table" "catalogs" {
   }
 }
 
-# ============================================================================
-# Profiles Table
-# PK: ownerAccountId, SK: profileId
-# GSI: profileId-index (profileId)
-# ============================================================================
 resource "aws_dynamodb_table" "profiles" {
   name                        = "${var.name_prefix}-profiles${local.table_suffix}"
   billing_mode                = "PAY_PER_REQUEST"
@@ -274,11 +235,6 @@ resource "aws_dynamodb_table" "profiles" {
   }
 }
 
-# ============================================================================
-# Campaigns Table
-# PK: profileId, SK: campaignId
-# GSI: campaignId-index, catalogId-index, unitCampaignKey-index, profileId-createdAt-index
-# ============================================================================
 resource "aws_dynamodb_table" "campaigns" {
   name                        = "${var.name_prefix}-campaigns${local.table_suffix}"
   billing_mode                = "PAY_PER_REQUEST"
@@ -371,11 +327,6 @@ resource "aws_dynamodb_table" "campaigns" {
   }
 }
 
-# ============================================================================
-# Orders Table
-# PK: campaignId, SK: orderId
-# GSI: orderId-index
-# ============================================================================
 resource "aws_dynamodb_table" "orders" {
   name                        = "${var.name_prefix}-orders${local.table_suffix}"
   billing_mode                = "PAY_PER_REQUEST"
@@ -393,6 +344,16 @@ resource "aws_dynamodb_table" "orders" {
     type = "S"
   }
 
+  attribute {
+    name = "unitCampaignId"
+    type = "S"
+  }
+
+  attribute {
+    name = "orderSortKey"
+    type = "S"
+  }
+
   global_secondary_index {
     name            = "orderId-index"
     projection_type = "ALL"
@@ -400,6 +361,21 @@ resource "aws_dynamodb_table" "orders" {
     key_schema {
       attribute_name = "orderId"
       key_type       = "HASH"
+    }
+  }
+
+  global_secondary_index {
+    name            = "unitCampaignId-orderSortKey-index"
+    projection_type = "ALL"
+
+    key_schema {
+      attribute_name = "unitCampaignId"
+      key_type       = "HASH"
+    }
+
+    key_schema {
+      attribute_name = "orderSortKey"
+      key_type       = "RANGE"
     }
   }
 
@@ -418,11 +394,6 @@ resource "aws_dynamodb_table" "orders" {
   }
 }
 
-# ============================================================================
-# Shares Table
-# PK: profileId, SK: targetAccountId
-# GSI: targetAccountId-index (targetAccountId)
-# ============================================================================
 resource "aws_dynamodb_table" "shares" {
   name                        = "${var.name_prefix}-shares${local.table_suffix}"
   billing_mode                = "PAY_PER_REQUEST"
@@ -465,12 +436,6 @@ resource "aws_dynamodb_table" "shares" {
   }
 }
 
-# ============================================================================
-# Invites Table
-# PK: inviteCode
-# GSI: profileId-index (profileId)
-# TTL: expiresAt
-# ============================================================================
 resource "aws_dynamodb_table" "invites" {
   name                        = "${var.name_prefix}-invites${local.table_suffix}"
   billing_mode                = "PAY_PER_REQUEST"
@@ -517,13 +482,6 @@ resource "aws_dynamodb_table" "invites" {
   }
 }
 
-# ============================================================================
-# Shared Campaigns Table
-# PK: sharedCampaignCode
-# GSI: GSI1 (createdBy, createdAt)
-# GSI: GSI2 (unitCampaignKey)
-# GSI: catalogId-index (catalogId) - used to enforce catalog delete constraints
-# ============================================================================
 resource "aws_dynamodb_table" "shared_campaigns" {
   name                        = "${var.name_prefix}-shared-campaigns${local.table_suffix}"
   billing_mode                = "PAY_PER_REQUEST"
@@ -605,17 +563,6 @@ resource "aws_dynamodb_table" "shared_campaigns" {
   }
 }
 
-# ============================================================================
-# Public Order Throttles Table
-# PK: key ("<shareToken>#<windowStartEpoch>")
-# TTL: expiresAt (epoch seconds)
-#
-# Abuse guard for the anonymous publicCreateOrder write path (SEC-6): one small
-# item per (share token, 60s window), atomically ADDed by the pipeline's
-# throttle step. TTL is load-bearing only for storage reclamation - the window
-# in the key means an expired item is never read. No GSIs: reads are GetItem-
-# free (the throttle is a blind UpdateItem keyed by construction).
-# ============================================================================
 resource "aws_dynamodb_table" "public_order_throttles" {
   name                        = "${var.name_prefix}-public-order-throttles${local.table_suffix}"
   billing_mode                = "PAY_PER_REQUEST"
@@ -647,23 +594,12 @@ resource "aws_dynamodb_table" "public_order_throttles" {
   }
 }
 
-# ============================================================================
-# Units Table (Show & Sell wave 1 — docs/specs/show_sell/SHOW_AND_SELL_DATA_MODEL.md §6.1)
 # PK: pk   ("UNIT#<unitId>" | "INVITE#<inviteCode>")
 # SK: sk   ("METADATA" | "GRANT#<accountId>" | "PAYMENT#<normalizedName>" | "UNIT#<unitId>")
-# Item families (single table, prefixed keys):
 #   UNIT#<unitId>       / METADATA                  Unit
 #   UNIT#<unitId>       / GRANT#<accountId>         UnitAccessGrant
 #   UNIT#<unitId>       / PAYMENT#<normalizedName>  UnitPaymentMethod
 #   INVITE#<inviteCode> / UNIT#<unitId>             UnitInvite (TTL: expiresAtEpoch)
-# GSI: accountId-unitId-index   (accountId, unitId)  -- "my Units" discovery
-# GSI: unitId-createdAt-index   (unitId, createdAt)  -- invites for Unit administration
-# GSI: metadataKey-createdAt-index (metadataKey, createdAt) -- duplicate lookup ONLY;
-#      never authorization, never uniqueness (data model §5.1/§6.1).
-# Direct grant authorization and invite redemption use consistent base-table
-# reads, not GSIs. Every GSI is naturally sparse (items without the key
-# attribute are not indexed).
-# ============================================================================
 resource "aws_dynamodb_table" "units" {
   name                        = "${var.name_prefix}-units${local.table_suffix}"
   billing_mode                = "PAY_PER_REQUEST"
@@ -746,17 +682,7 @@ resource "aws_dynamodb_table" "units" {
     }
   }
 
-  # Shared numeric epoch-seconds TTL attribute (DynamoDB allows exactly one TTL
-  # attribute per table, so expiry-carrying item families share it and set it to
-  # their own horizon:
-  #   - UnitInvite rows: created_at + up to 14 days (data model §5.3).
-  #   - Idempotency-marker rows: created_at + 7 days — the common marker
-  #     convention every aggregate table carries
-  #     (SHOW_AND_SELL_EXISTING_APPLICATION_IMPACT.md §4.1/§4.4 decision "one
-  #     numeric epoch-seconds attribute representing seven days across all
-  #     aggregate tables", §8.9 markers). Markers and invites are distinguished
-  #     by the value written, never by separate attributes.
-  # Application-side expiry validation remains load-bearing — TTL deletion is eventual.
+  # TTL: UnitInvite = 14 days; idempotency marker = 7 days.
   ttl {
     attribute_name = "expiresAtEpoch"
     enabled        = true
@@ -777,24 +703,9 @@ resource "aws_dynamodb_table" "units" {
   }
 }
 
-# ============================================================================
-# Unit Campaigns Table (Show & Sell wave 1 — data model §6.2)
-# PK: pk ("UNIT_CAMPAIGN#<unitCampaignId>" | "UNIT_CAMPAIGN#<id>#SCOUT_CAMPAIGN#<campaignId>"
-#         | "PROFILE#<profileId>" | "JOIN_CODE#<joinCode>" | "SCOUT_CAMPAIGN#<campaignId>")
+# PK: UNIT#<unitId> | PROFILE#<profileId> | JOIN_CODE#<joinCode> | SCOUT_CAMPAIGN#<campaignId>
 # SK: sk ("METADATA" | "MEMBERSHIP#<profileId>" | "COMMITMENT_GUARD"
-#         | "COMMITMENT#<startAt>#<unitCampaignId>#<slotId>" | "UNIT_CAMPAIGN#<unitCampaignId>"
 #         | "MEMBERSHIP_GUARD" | "SHOW_AND_SELL_TOTAL")
-# Item families: UnitCampaign, UnitCampaignMembership, ScoutCommitmentGuard,
-# ScoutCommitment projection (consistent cross-campaign conflict queries on the
-# PROFILE partition), join-code pointer, ScoutCampaignMembershipGuard
-# (authoritative active-join lock), ScoutCampaignShowAndSellTotal.
-# GSI: unitId-createdAt-index      (unitId, createdAt) -- Unit Campaign list
-# GSI: campaignId-index            (campaignId)        -- membership by Scout Campaign
-# GSI: profileId-unitCampaignId-index (profileId, unitCampaignId) -- membership/commitment discovery
-# GSI: catalogId-index             (catalogId)         -- catalog-usage delete guard,
-#      never authorization.
-# Join-code and membership checks in mutations use consistent base-table reads.
-# ============================================================================
 resource "aws_dynamodb_table" "unit_campaigns" {
   name                        = "${var.name_prefix}-unit-campaigns${local.table_suffix}"
   billing_mode                = "PAY_PER_REQUEST"
@@ -892,9 +803,6 @@ resource "aws_dynamodb_table" "unit_campaigns" {
     }
   }
 
-  # Common seven-day idempotency-marker TTL (marker-bearing aggregate table,
-  # §8.9; same expiresAtEpoch convention as the units table — see the units
-  # ttl block comment for the full marker/invite contract).
   ttl {
     attribute_name = "expiresAtEpoch"
     enabled        = true
@@ -915,25 +823,10 @@ resource "aws_dynamodb_table" "unit_campaigns" {
   }
 }
 
-# ============================================================================
-# Inventory Table (Show & Sell wave 1 — data model §6.3)
-# PK: pk ("UNIT_CAMPAIGN#<unitCampaignId>")  -- one campaign partition allows a
-#                                              consistent current-inventory report
 # SK: sk ("PRODUCT#<productId>#BALANCE"                          InventoryBalance
 #         | "PRODUCT#<productId>#EVENT#<showAndSellId>"          EventInventoryAllocation
 #         | "PRODUCT#<productId>#CUSTODY#<profileId>"            ScoutCustodyBalance
 #         | "PRODUCT#<productId>#MOVEMENT#<occurredAt>#<movementId>"  InventoryMovement (append-only))
-# GSI: showAndSellId-index       (showAndSellId) -- event-allocation discovery for display;
-#      authoritative finalization uses ShowAndSell.productIds + consistent
-#      product-prefix queries, never this eventually consistent index.
-# GSI: profileId-unitCampaignId-index (profileId, unitCampaignId) -- per-Scout custody discovery
-# GSI: movementType-occurredAt-index  (movementType, occurredAt)  -- audit filtering only,
-#      not required for balance correctness.
-# Transactional shape (data model §8.4): balance-serialized conditional writes
-# (InventoryBalance.version) — the AppSync service-role grant set (including
-# ConditionCheckItem for transaction condition checks) covers these tables via
-# the table_arns map wiring in each environment.
-# ============================================================================
 resource "aws_dynamodb_table" "inventory" {
   name                        = "${var.name_prefix}-inventory${local.table_suffix}"
   billing_mode                = "PAY_PER_REQUEST"
@@ -1016,9 +909,6 @@ resource "aws_dynamodb_table" "inventory" {
     }
   }
 
-  # Common seven-day idempotency-marker TTL (marker-bearing aggregate table,
-  # §8.9; same expiresAtEpoch convention as the units table). Balance,
-  # allocation, custody, and append-only movement rows never carry expiry.
   ttl {
     attribute_name = "expiresAtEpoch"
     enabled        = true
@@ -1039,19 +929,7 @@ resource "aws_dynamodb_table" "inventory" {
   }
 }
 
-# ============================================================================
-# Order Fulfillments Table (Show & Sell wave 1 — data model §6.5)
-# PK: pk ("ORDER#<orderId>")
-# SK: sk ("FULFILLMENT#<createdAt>#<fulfillmentId>"        OrderFulfillment (append-only)
-#         | "REVERSAL#<reversalOfFulfillmentId>")          deterministic at-most-once
-#                                                        reversal key: a reversal
-#                                                        for the same fulfillment
-#                                                        collides on this SK and
-#                                                        cannot be written twice.
-# Existing Orders stay in the orders table and are updated transactionally with
-# these rows (fulfillmentVersion guard, §5.19/§8.5).
-# GSI: campaignId-createdAt-index (campaignId, createdAt) -- Campaign fulfillment history.
-# ============================================================================
+# SK: REVERSAL#<reversalOfFulfillmentId> (at-most-once)
 resource "aws_dynamodb_table" "order_fulfillments" {
   name                        = "${var.name_prefix}-order-fulfillments${local.table_suffix}"
   billing_mode                = "PAY_PER_REQUEST"
@@ -1094,9 +972,6 @@ resource "aws_dynamodb_table" "order_fulfillments" {
     }
   }
 
-  # Common seven-day idempotency-marker TTL (marker-bearing aggregate table,
-  # §8.9; same expiresAtEpoch convention as the units table). Fulfillment and
-  # reversal records never carry expiry — only marker rows set the attribute.
   ttl {
     attribute_name = "expiresAtEpoch"
     enabled        = true
@@ -1117,9 +992,6 @@ resource "aws_dynamodb_table" "order_fulfillments" {
   }
 }
 
-# ============================================================================
-# Show And Sells Table (Show & Sell wave 1 — data model §6.4)
-# PK: pk ("SHOW_AND_SELL#<showAndSellId>")
 # SK: sk ("METADATA"                                                      ShowAndSell
 #         | "SLOT#<slotId>"                                               ShowAndSellSlot
 #         | "SIGNUP#<slotId>#<profileId>"                                 ShowAndSellSignup
@@ -1132,16 +1004,6 @@ resource "aws_dynamodb_table" "order_fulfillments" {
 #         | "CREDIT#<finalizationId>#<profileId>"                         ScoutSalesAllocation
 #         | "WE_OWE#<weOweId>"                                            WeOweObligation
 #         | "WE_OWE#<weOweId>#FULFILLMENT#<fulfillmentId>")               WeOweFulfillment
-# The SALE/FINALIZATION/CREDIT/WE_OWE namespaces are declared now so later
-# waves never migrate keys; nothing writes them yet.
-# GSI: unitCampaignId-startAt-index (unitCampaignId, startAt) -- event scheduling/list
-# GSI: saleId-index                 (saleId)        -- direct sale lookup
-# GSI: weOweId-index                (weOweId)       -- direct obligation lookup
-# GSI: campaignId-status-index      (campaignId, status) -- approved credit history/report
-# GSI: unitCampaignId-status-index  (unitCampaignId, status) -- open/closed We Owe + operational reports
-# Current approved Scout totals use the ScoutCampaignShowAndSellTotal record in
-# unit_campaigns, never this eventually consistent credit GSI alone.
-# ============================================================================
 resource "aws_dynamodb_table" "show_and_sells" {
   name                        = "${var.name_prefix}-show-and-sells${local.table_suffix}"
   billing_mode                = "PAY_PER_REQUEST"
@@ -1254,9 +1116,6 @@ resource "aws_dynamodb_table" "show_and_sells" {
     }
   }
 
-  # Common seven-day idempotency-marker TTL (marker-bearing aggregate table,
-  # §8.9; same expiresAtEpoch convention as the units table). Business rows
-  # (events, sales, finalizations, credits, We Owe) never carry expiry.
   ttl {
     attribute_name = "expiresAtEpoch"
     enabled        = true
@@ -1277,9 +1136,6 @@ resource "aws_dynamodb_table" "show_and_sells" {
   }
 }
 
-# ============================================================================
-# Outputs
-# ============================================================================
 output "table_arns" {
   description = "Map of all DynamoDB table ARNs"
   value = {
@@ -1320,7 +1176,6 @@ output "table_names" {
   }
 }
 
-# Individual table name outputs for module references
 output "accounts_table_name" {
   description = "Name of the accounts DynamoDB table"
   value       = aws_dynamodb_table.accounts.name
@@ -1361,20 +1216,11 @@ output "shared_campaigns_table_name" {
   value       = aws_dynamodb_table.shared_campaigns.name
 }
 
-# The throttle table carries two independent counter contracts: the public-order
-# share-token window and the Unit-invite redemption window (data model §6.6).
-# Both writers resolve its name through this output, the documented wiring
-# interface (impact map §4.1) — a counter whose name never reaches the writer is
-# a counter that does not count.
 output "public_order_throttles_table_name" {
   description = "Name of the public order throttles DynamoDB table"
   value       = aws_dynamodb_table.public_order_throttles.name
 }
 
-# Show & Sell wave 1 — the five individual table-name outputs are the
-# documented downstream wiring interface (SHOW_AND_SELL_EXISTING_APPLICATION_IMPACT.md
-# §4.1): later waves' Lambda environment variables and resolver wiring resolve
-# names through these outputs, not through the aggregate maps.
 output "units_table_name" {
   description = "Name of the units DynamoDB table"
   value       = aws_dynamodb_table.units.name

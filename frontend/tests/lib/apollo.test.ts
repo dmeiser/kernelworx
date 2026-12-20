@@ -36,8 +36,6 @@ describe('lib/apollo', () => {
     });
 
     it('maps RESOURCE_BUSY to a generic message instead of the server text', () => {
-      // The server's RESOURCE_BUSY message is an internal detail; the operator
-      // must never see the table name, key counts, or underlying SDK error.
       const serverMessage = 'DynamoDB BatchGetItem failed to return 7 keys after retries';
       const msg = mapErrorCodeToMessage('RESOURCE_BUSY', serverMessage);
 
@@ -91,7 +89,6 @@ describe('lib/apollo', () => {
         },
       ];
 
-      // Create a CombinedGraphQLErrors object like Apollo v4 does
       const error = new CombinedGraphQLErrors({
         errors: graphQLErrors,
       });

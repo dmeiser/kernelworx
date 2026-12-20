@@ -1,46 +1,28 @@
-/**
- * Generic form state management hook.
- *
- * Reduces boilerplate for forms with multiple fields by providing
- * a single state object and update handlers.
- */
-
 import { useState, useCallback, useMemo } from 'react';
 
 export interface UseFormStateOptions<T> {
-  /** Initial form values */
   initialValues: T;
 
-  /** Optional validation function */
   validate?: (values: T) => Record<string, string> | null;
 
-  /** Optional transform function before update */
   transform?: (key: keyof T, value: unknown) => unknown;
 }
 
 export interface UseFormStateReturn<T> {
-  /** Current form values */
   values: T;
 
-  /** Update a single field */
   setValue: <K extends keyof T>(key: K, value: T[K]) => void;
 
-  /** Update multiple fields at once */
   setValues: (updates: Partial<T>) => void;
 
-  /** Reset to initial values */
   reset: () => void;
 
-  /** Reset to specific values */
   resetTo: (newValues: T) => void;
 
-  /** Validation errors (if validate provided) */
   errors: Record<string, string>;
 
-  /** Whether form is valid (no errors) */
   isValid: boolean;
 
-  /** Whether form has been modified from initial values */
   isDirty: boolean;
 }
 

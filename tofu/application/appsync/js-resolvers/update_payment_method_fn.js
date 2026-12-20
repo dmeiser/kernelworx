@@ -1,6 +1,3 @@
-/**
- * Update payment method name in preferences.
- */
 import { buildPaymentMethodWrite, mapPaymentMethodWriteError } from './lib/prefs_optimistic_lock.js';
 
 export function request(ctx) {
@@ -11,7 +8,6 @@ export function request(ctx) {
     const readPreferencesExisted = ctx.stash.readPreferencesExisted === true;
     const readPreferences = ctx.stash.readPreferences;
 
-    // If no existing methods, this shouldn't happen (validation should catch it)
     const updated = methods.map(m => {
         if (m.name && m.name.toLowerCase() === currentName.toLowerCase()) {
             return { ...m, name: newName };

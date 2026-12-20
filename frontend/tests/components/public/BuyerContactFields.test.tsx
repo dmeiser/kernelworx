@@ -1,12 +1,3 @@
-/**
- * Tests for BuyerContactFields.
- *
- * The validation layer now produces per-address-field errors, but an error that
- * is never rendered is the same as no error at all: `errors.address` used to be
- * computed and then dropped on the floor. These cases pin that the aggregate
- * address error reaches the visible form and that each address box is marked
- * individually, so a buyer can tell which of the four the server would refuse.
- */
 import { describe, it, expect, vi } from 'vitest';
 import { render, screen, fireEvent } from '@testing-library/react';
 import { BuyerContactFields } from '../../../src/components/public/BuyerContactFields';
@@ -18,11 +9,6 @@ import type {
 const emptyAddress: PublicOrderAddressForm = { street: '', city: '', state: '', zipCode: '' };
 const noErrors: PublicOrderFieldErrors = {};
 
-/**
- * MUI appends a required marker to the label text of the two name fields, so
- * exact label matching misses them; a prefix match names the box unambiguously.
- * The label is escaped because one of them carries regex metacharacters.
- */
 const field = (label: string) =>
   screen.getByLabelText(new RegExp(`^${label.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}`));
 

@@ -1,14 +1,3 @@
-"""Stage 6 standing-fixture canary: compare the fixture without blaming concurrent lane Units.
-
-Security lanes on shared dev create and delete their own temporary Units under the shared fixture
-accounts, and another Stage 6 lane may be doing the same at the same moment. A temporary Unit's
-appearance or removal (with its own campaigns and positions) is lane lifecycle, not a disturbance of
-the standing fixture. The comparison is keyed by ``unitId``: only descendants of the exact temporary
-Unit ids that appeared or vanished are exempted. A standing Unit that loses its only campaign while
-an unrelated temporary Unit also churns is therefore still a disturbance - counting churn can never
-mask campaign loss.
-"""
-
 from __future__ import annotations
 
 import re
@@ -30,12 +19,6 @@ def _as_ids(census: Mapping[str, Any]) -> dict[str, str]:
 
 
 def _legacy_strict_differences(before: Mapping[str, Any], after: Mapping[str, Any]) -> list[str]:
-    """A snapshot without ``alexUnitIds`` cannot tell a temporary Unit from a standing one.
-
-    Identity is the only thing that separates another lane's temporary Unit lifecycle from a
-    standing Unit losing a campaign, so a pre-identity snapshot gets no exemption at all: every
-    difference is a disturbance. A record that wants churn tolerated must carry the id maps.
-    """
     problems: list[str] = []
     if _as_list(before, "morganProfiles") != _as_list(after, "morganProfiles"):
         problems.append("the standing Scout profile census moved")
@@ -50,13 +33,6 @@ def _legacy_strict_differences(before: Mapping[str, Any], after: Mapping[str, An
 
 
 def census_differences(before: Mapping[str, Any] | None, after: Mapping[str, Any] | None) -> list[str]:
-    """Return why two security-lane censuses disturbed the standing fixture (empty when unchanged).
-
-    Snapshots are keyed by ``unitId`` (``alexUnitIds`` carries the id -> display-name map). Only
-    descendants of the exact temporary-Unit ids that appeared or vanished between the two
-    snapshots are exempted; a campaign or position that moved inside a Unit present in both
-    snapshots is a disturbance, however much unrelated temporary churn also happened.
-    """
     if not isinstance(before, Mapping) or not isinstance(after, Mapping) or not before or not after:
         return ["the canary before/after census is missing"]
     if "alexUnits" not in before and "alexUnits" not in after:
@@ -88,10 +64,9 @@ def census_differences(before: Mapping[str, Any] | None, after: Mapping[str, Any
     added_camp_ids = a_camp_ids - b_camp_ids
     b_pos = set(_as_list(before, "alexPositions"))
     a_pos = set(_as_list(after, "alexPositions"))
-    if (
-        {_position_campaign(e) for e in (b_pos - a_pos)} - removed_camp_ids
-        or {_position_campaign(e) for e in (a_pos - b_pos)} - added_camp_ids
-    ):
+    if {_position_campaign(e) for e in (b_pos - a_pos)} - removed_camp_ids or {
+        _position_campaign(e) for e in (a_pos - b_pos)
+    } - added_camp_ids:
         problems.append("a standing campaign's inventory positions moved")
     return problems
 

@@ -1,12 +1,3 @@
-/**
- * Draining a connection a panel is showing (checklist §7.4.1).
- *
- * A panel that renders `firstPage` plus this hook's rest is claiming the whole list, so
- * the two ways it can fall short matter: a continuation that failed, and what the reader
- * is offered when it did. A "Try again" wired only to the panel's own query does nothing
- * here — Apollo keeps answering the same rows, the first-page object never changes
- * identity, and the drain never runs again.
- */
 
 import { describe, expect, it } from 'vitest';
 import { act, render, screen, waitFor } from '@testing-library/react';
@@ -84,9 +75,6 @@ describe('useCompleteConnection', () => {
   });
 
   it('says the list is short when the first page promises more and names no way to reach it', async () => {
-    // `hasNextPage: true` with no cursor is a broken pagination contract. Rendering the
-    // rows in hand as the whole list would be a silent lie, so the panel gets the same
-    // failed state a failed continuation gets.
     renderProbe([
       {
         request: { query: LIST_UNIT_CAMPAIGN_ROSTER, variables: FIRST_PAGE },
@@ -106,8 +94,6 @@ describe('useCompleteConnection', () => {
 
     act(() => screen.getByTestId('rest-retry').click());
 
-    // The retry is the hook's own counter: the panel's own refetch answers the same first
-    // page, and without it the failed drain would never run again.
     await waitFor(() => expect(screen.getByTestId('rest-count').textContent).toBe('2'));
     expect(screen.getByTestId('rest-failed').textContent).toBe('false');
   });

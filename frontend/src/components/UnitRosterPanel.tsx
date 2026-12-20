@@ -1,18 +1,4 @@
-/**
- * Unit Campaign roster and membership removal (Show & Sell §1.6.3).
- *
- * Removed Scouts stay on this list — their orders, credit, work minutes, and
- * Scout-held stock are this campaign's history, and the row saying who removed them
- * and when is why the record was never deleted (Blake-history-preservation).
- * Removal changes eligibility and nothing else.
- *
- * The removal write carries two versions because two rows move: the roster row and
- * the Scout Campaign's join-guard row. Both come from the roster query, which is why
- * the roster answers `guardVersion` at all — a button whose write needs a number no
- * query returns is a button that cannot work.
- */
-
-import React, {useState} from 'react';
+import React, { useState } from 'react';
 import { useMutation, useQuery } from '@apollo/client/react';
 import {
   Box,
@@ -79,7 +65,6 @@ export const UnitRosterPanel: React.FC<UnitRosterPanelProps> = ({ unitCampaignId
     variables: { ...rosterFilter, page: { limit: UNIT_PAGE_SIZE } },
   });
   const [removeMembership, { loading }] = useMutation(REMOVE_UNIT_CAMPAIGN_MEMBERSHIP);
-  // One page is what the query asks for; the cursor is what makes the list complete.
   const completeRoster = useCompleteConnection<GqlUnitCampaignMembership>(roster.data?.unitCampaignRoster, {
     query: LIST_UNIT_CAMPAIGN_ROSTER,
     field: 'unitCampaignRoster',
@@ -143,7 +128,18 @@ const RosterBody: React.FC<{
   onCancelRemove: () => void;
   onConfirmRemove: () => Promise<void>;
   rest: { loading: boolean; failed: boolean };
-}> = ({ rest, rows, status, onStatusChange, actionError, loading, pending, onAskRemove, onCancelRemove, onConfirmRemove }) => (
+}> = ({
+  rest,
+  rows,
+  status,
+  onStatusChange,
+  actionError,
+  loading,
+  pending,
+  onAskRemove,
+  onCancelRemove,
+  onConfirmRemove,
+}) => (
   <Box sx={{ pt: 2 }}>
     <ErrorNote message={actionError} />
     <Stack direction="row" spacing={2} alignItems="center" sx={{ mb: 2 }}>
@@ -222,20 +218,18 @@ const RosterRow: React.FC<{
 );
 
 const MembershipStatusChip: React.FC<{ status: GqlMembershipStatus }> = ({ status }) => (
-  <Chip size="small" color={status === 'ACTIVE' ? 'success' : 'default'} label={status === 'ACTIVE' ? 'Joined' : 'Removed'} />
+  <Chip
+    size="small"
+    color={status === 'ACTIVE' ? 'success' : 'default'}
+    label={status === 'ACTIVE' ? 'Joined' : 'Removed'}
+  />
 );
 
-/** The removal audit is shown, not hidden: a removed row is history, not debris. */
 const RemovedNote: React.FC<{ membership: GqlUnitCampaignMembership }> = ({ membership }) => {
   if (!membership.removedAt) return <>—</>;
   return <>{`${formatDate(membership.removedAt)} · ${membership.removedByAccountId ?? 'unknown'}`}</>;
 };
 
-/**
- * Only an ACTIVE row with a guard version can be removed. The version is not
- * decoration: it is the row the write conditions on, so a row that cannot answer it
- * gets no button rather than a button that fails.
- */
 const RosterAction: React.FC<{
   membership: GqlUnitCampaignMembership;
   onAskRemove: (pending: PendingRemoval) => void;

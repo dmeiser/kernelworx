@@ -2,9 +2,6 @@ import { describe, it } from 'node:test';
 import assert from 'node:assert';
 import { request, response } from './delete_order_fn.js';
 
-// The resolver is loaded through Terraform templatefile(); under node the table names are
-// the literal placeholders, and every transaction action has to name its own table
-// because AppSync does not default a TransactWriteItems action to the datasource's table.
 const ORDERS_TABLE = '${orders_table_name}';
 const FULFILLMENTS_TABLE = '${order_fulfillments_table_name}';
 
@@ -44,10 +41,6 @@ describe('delete_order_fn request', () => {
     });
 
     it('issues no read and no write when the order is already gone', () => {
-        // `runtime.earlyReturn(true)` is the identity in tests: the payload is the
-        // mutation result, and in the runtime it skips the datasource call and this
-        // file's response handler. There is no NOOP Query, because the step that would
-        // answer the no-op used to point at an index the fulfillment table does not have.
         const ctx = ctxFor({ order: null, fulfillmentKeys: null, fulfillmentSweepIncomplete: false });
 
         assert.strictEqual(request(ctx), true);
@@ -79,9 +72,6 @@ describe('delete_order_fn version pin: no fulfillment slips into the gap', () =>
     });
 
     it('answers a failed pin as a retryable CONFLICT, with nothing deleted', () => {
-        // A fulfillment recorded between this pipeline's read and its write advanced the
-        // version. The delete's condition fails, the Order and its history are untouched,
-        // and re-reading is the whole remedy.
         assert.throws(
             () => response({ stash: { sweepBatchOnly: false }, error: { message: 'The conditional check failed.', type: 'DynamoDB:ConditionalCheckFailedException' } }),
             /CONFLICT: This order changed while the delete was in flight; no order was deleted, re-read it and try again/
@@ -127,9 +117,6 @@ describe('delete_order_fn request: the fulfillment children ride the delete', ()
                 .map(function (item) { return item.key.sk; }),
             ['FULFILLMENT#2026-11-01T10:00:00+00:00#f1', 'REVERSAL#f1']
         );
-        // The Order itself is the last action of the same commit, and it carries the pin:
-        // no instant exists in which the history is gone and the Order is not, or a
-        // fulfillment can land between the two writes.
         const orderAction = result.transactItems[result.transactItems.length - 1];
         assert.strictEqual(orderAction.table, ORDERS_TABLE);
         assert.deepStrictEqual(orderAction.key, { campaignId: 'CAMPAIGN#c1', orderId: 'ORDER#c1#o1' });
@@ -153,9 +140,6 @@ describe('delete_order_fn request: the fulfillment children ride the delete', ()
     });
 
     it('sweeps a window and keeps the Order when the history continues past the window', () => {
-        // Overflow boundary: 98 children were read AND the read reported a continuation,
-        // so the history is wider than one commit. The pass deletes the window under the
-        // same version pin and leaves the Order standing for the next pass.
         const ctx = ctxFor({ order: ORDER, fulfillmentKeys: childKeys(98), fulfillmentSweepIncomplete: true });
 
         const result = request(ctx);

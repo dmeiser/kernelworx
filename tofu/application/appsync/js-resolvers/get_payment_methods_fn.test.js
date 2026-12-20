@@ -51,8 +51,6 @@ describe('get_payment_methods_fn response', () => {
     });
 
     it('does not inject the global methods (cash, check) itself', () => {
-        // Global methods are added downstream; this function must stay a pure
-        // read of the stored list, or they would be double-counted.
         const ctx = { result: { preferences: { paymentMethods: [] } }, stash: {} };
 
         assert.deepStrictEqual(response(ctx), []);

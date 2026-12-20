@@ -1,9 +1,3 @@
-"""
-Unit tests for payment methods Lambda handlers.
-
-Tests request_qr_upload, confirm_qr_upload, and delete_qr_code functions.
-"""
-
 import copy
 import os
 from typing import Any, Dict, Generator
@@ -23,8 +17,6 @@ from src.utils.errors import ErrorCode
 from src.utils.payment_methods import create_payment_method
 from tests.unit.table_schemas import create_all_tables
 
-# Minimal bodies whose leading bytes carry the magic numbers of the image
-# formats the QR upload path permits.
 PNG_BYTES = b"\x89PNG\r\n\x1a\n" + b"qr-image-bytes"
 JPEG_BYTES = b"\xff\xd8\xff" + b"qr-image-bytes"
 WEBP_BYTES = b"RIFF\x24\x00\x00\x00WEBP" + b"qr-image-bytes"
@@ -32,7 +24,6 @@ WEBP_BYTES = b"RIFF\x24\x00\x00\x00WEBP" + b"qr-image-bytes"
 
 @pytest.fixture
 def aws_credentials() -> None:
-    """Set fake AWS credentials for moto."""
     os.environ["AWS_ACCESS_KEY_ID"] = "testing"
     os.environ["AWS_SECRET_ACCESS_KEY"] = "testing"
     os.environ["AWS_SECURITY_TOKEN"] = "testing"
@@ -44,7 +35,6 @@ def aws_credentials() -> None:
 
 @pytest.fixture
 def dynamodb_tables(aws_credentials: None) -> Generator[Dict[str, Any], None, None]:
-    """Create all mock DynamoDB tables."""
     with mock_aws():
         dynamodb = boto3.resource("dynamodb", region_name="us-east-1")
         tables = create_all_tables(dynamodb)
@@ -53,7 +43,6 @@ def dynamodb_tables(aws_credentials: None) -> Generator[Dict[str, Any], None, No
 
 @pytest.fixture
 def s3_bucket(aws_credentials: None) -> Generator[Any, None, None]:
-    """Create mock S3 bucket."""
     with mock_aws():
         s3 = boto3.client("s3", region_name="us-east-1")
         bucket_name = os.environ.get("EXPORTS_BUCKET", "test-exports-bucket")
@@ -63,13 +52,11 @@ def s3_bucket(aws_credentials: None) -> Generator[Any, None, None]:
 
 @pytest.fixture
 def sample_account_id() -> str:
-    """Sample account ID."""
     return "acc-123-456"
 
 
 @pytest.fixture
 def sample_account(dynamodb_tables: Dict[str, Any], sample_account_id: str) -> Dict[str, Any]:
-    """Create a sample account in DynamoDB."""
     account_id_key = f"ACCOUNT#{sample_account_id}"
     account = {
         "accountId": account_id_key,
@@ -88,38 +75,29 @@ def sample_account(dynamodb_tables: Dict[str, Any], sample_account_id: str) -> D
 
 
 class TestRequestQRUpload:
-    """Test request_qr_upload Lambda handler."""
-
     def test_request_upload_success(
         self, dynamodb_tables: Dict[str, Any], s3_bucket: Any, sample_account: Dict[str, Any], sample_account_id: str
     ) -> None:
-        """Test successful pre-signed POST URL generation."""
-        # Create a payment method
         create_payment_method(sample_account_id, "Venmo")
 
-        # Create event
         event = {
             "identity": {"sub": sample_account_id},
             "arguments": {"paymentMethodName": "Venmo"},
         }
 
-        # Request upload
         result = request_qr_upload(event, None)
 
         assert "uploadUrl" in result
         assert "fields" in result
         assert "s3Key" in result
-        # UUID-based key: payment-qr-codes/{account_id}/{uuid}.png
         assert result["s3Key"].startswith(f"payment-qr-codes/{sample_account_id}/")
         assert result["s3Key"].endswith(".png")
-        # Key should have a UUID component (32 hex chars)
         key_parts = result["s3Key"].split("/")
-        filename = key_parts[2]  # e.g., "abc123def456.png"
-        assert len(filename.replace(".png", "")) == 32  # UUID hex is 32 chars
+        filename = key_parts[2]
+        assert len(filename.replace(".png", "")) == 32
         assert isinstance(result["fields"], dict)
 
     def test_request_upload_reserved_name(self, dynamodb_tables: Dict[str, Any], sample_account_id: str) -> None:
-        """Test request upload for reserved name (Cash)."""
         event = {"identity": {"sub": sample_account_id}, "arguments": {"paymentMethodName": "Cash"}}
 
         result = request_qr_upload(event, None)
@@ -130,7 +108,6 @@ class TestRequestQRUpload:
     def test_request_upload_nonexistent_method(
         self, dynamodb_tables: Dict[str, Any], sample_account: Dict[str, Any], sample_account_id: str
     ) -> None:
-        """Test request upload for nonexistent payment method."""
         event = {"identity": {"sub": sample_account_id}, "arguments": {"paymentMethodName": "Zelle"}}
 
         result = request_qr_upload(event, None)
@@ -139,7 +116,6 @@ class TestRequestQRUpload:
         assert "not found" in result["message"].lower()
 
     def test_request_upload_unauthenticated(self) -> None:
-        """Test request upload without authentication."""
         event = {"identity": {}, "arguments": {"paymentMethodName": "Venmo"}}
 
         result = request_qr_upload(event, None)
@@ -147,7 +123,6 @@ class TestRequestQRUpload:
         assert result["errorCode"] == ErrorCode.UNAUTHORIZED
 
     def test_request_upload_empty_name(self, sample_account_id: str) -> None:
-        """Test request upload with empty name."""
         event = {"identity": {"sub": sample_account_id}, "arguments": {"paymentMethodName": ""}}
 
         result = request_qr_upload(event, None)
@@ -156,43 +131,33 @@ class TestRequestQRUpload:
 
 
 class TestConfirmQRUpload:
-    """Test confirm_qr_upload Lambda handler."""
-
     def test_confirm_upload_success(
         self, dynamodb_tables: Dict[str, Any], s3_bucket: Any, sample_account: Dict[str, Any], sample_account_id: str
     ) -> None:
-        """Test successful QR code upload confirmation."""
-        # Create a payment method
         create_payment_method(sample_account_id, "Venmo")
 
-        # Upload a file to S3
         s3_key = f"payment-qr-codes/{sample_account_id}/venmo.png"
         bucket_name = os.environ.get("EXPORTS_BUCKET", "test-exports-bucket")
         s3_bucket.put_object(Bucket=bucket_name, Key=s3_key, Body=PNG_BYTES)
 
-        # Create event
         event = {
             "identity": {"sub": sample_account_id},
             "arguments": {"paymentMethodName": "Venmo", "s3Key": s3_key},
         }
 
-        # Confirm upload
         result = confirm_qr_upload(event, None)
 
         assert result["name"] == "Venmo"
         assert result["qrCodeUrl"] is not None
-        # Returns S3 key (pipeline's batch QR step signs it into a URL)
         assert result["qrCodeUrl"] == s3_key
 
     def test_confirm_upload_deletes_replaced_qr_object(
         self, dynamodb_tables: Dict[str, Any], s3_bucket: Any, sample_account: Dict[str, Any], sample_account_id: str
     ) -> None:
-        """Test re-uploading a QR code deletes the previous S3 object (no orphan)."""
         from src.utils.dynamodb import tables
 
         create_payment_method(sample_account_id, "Venmo")
 
-        # Previous upload: old UUID-based object stored on the method
         old_s3_key = f"payment-qr-codes/{sample_account_id}/{'a' * 32}.png"
         new_s3_key = f"payment-qr-codes/{sample_account_id}/{'b' * 32}.png"
         bucket_name = os.environ.get("EXPORTS_BUCKET", "test-exports-bucket")
@@ -221,13 +186,10 @@ class TestConfirmQRUpload:
         result = confirm_qr_upload(event, None)
 
         assert result["qrCodeUrl"] is not None
-        # New object still exists
         s3_bucket.head_object(Bucket=bucket_name, Key=new_s3_key)
-        # Old object was deleted
         with pytest.raises(ClientError) as exc_info:
             s3_bucket.head_object(Bucket=bucket_name, Key=old_s3_key)
         assert exc_info.value.response["Error"]["Code"] == "404"
-        # Stored qrCodeUrl now points to the new key
         response = tables.accounts.get_item(Key={"accountId": account_id_key})
         methods = response["Item"]["preferences"]["paymentMethods"]
         venmo = next(m for m in methods if m["name"] == "Venmo")
@@ -236,8 +198,6 @@ class TestConfirmQRUpload:
     def test_confirm_upload_old_delete_failure_surfaces_error(
         self, dynamodb_tables: Dict[str, Any], s3_bucket: Any, sample_account: Dict[str, Any], sample_account_id: str
     ) -> None:
-        """A failure deleting the replaced QR object surfaces an error and the stored
-        key still points at the object that remains in S3 (#303)."""
         from src.utils.dynamodb import tables
 
         create_payment_method(sample_account_id, "Venmo")
@@ -272,8 +232,6 @@ class TestConfirmQRUpload:
             assert result["__isError"] is True
             assert result["errorCode"] == ErrorCode.INTERNAL_ERROR
 
-        # The record still points at the old key, which is the only handle on the
-        # object still present in S3, so the user can retry the confirm.
         response = tables.accounts.get_item(Key={"accountId": account_id_key})
         methods = response["Item"]["preferences"]["paymentMethods"]
         venmo = next(m for m in methods if m["name"] == "Venmo")
@@ -283,7 +241,6 @@ class TestConfirmQRUpload:
     def test_confirm_upload_put_failure_after_old_deleted(
         self, dynamodb_tables: Dict[str, Any], s3_bucket: Any, sample_account: Dict[str, Any], sample_account_id: str
     ) -> None:
-        """Test that a put failure after the old object was removed errors and tells the user to re-upload (#303)."""
         from src.utils.dynamodb import tables
 
         create_payment_method(sample_account_id, "Venmo")
@@ -322,8 +279,6 @@ class TestConfirmQRUpload:
             assert result["errorCode"] == ErrorCode.INTERNAL_ERROR
             assert "re-upload" in result["message"].lower()
 
-        # Accepted trade: the old object was already deleted, so the method is
-        # left without a QR image and the record still references the old key
         with pytest.raises(ClientError):
             s3_bucket.head_object(Bucket=bucket_name, Key=old_s3_key)
         response = tables.accounts.get_item(Key={"accountId": account_id_key})
@@ -334,7 +289,6 @@ class TestConfirmQRUpload:
     def test_confirm_upload_account_removed_between_reads(
         self, dynamodb_tables: Dict[str, Any], s3_bucket: Any, sample_account: Dict[str, Any], sample_account_id: str
     ) -> None:
-        """Test confirm_qr_upload when the account is deleted between the pre-delete read and the update (#303)."""
         from src.utils.dynamodb import override_table
 
         create_payment_method(sample_account_id, "Venmo")
@@ -367,7 +321,6 @@ class TestConfirmQRUpload:
     def test_confirm_upload_method_removed_between_reads(
         self, dynamodb_tables: Dict[str, Any], s3_bucket: Any, sample_account: Dict[str, Any], sample_account_id: str
     ) -> None:
-        """Test confirm_qr_upload when the method vanishes between the pre-delete read and the update (#303)."""
         from src.utils.dynamodb import override_table
 
         create_payment_method(sample_account_id, "Venmo")
@@ -381,7 +334,6 @@ class TestConfirmQRUpload:
         accounts_table = tables_dict["accounts"]
         account_id_key = f"ACCOUNT#{sample_account_id}"
         first_read = accounts_table.get_item(Key={"accountId": account_id_key})
-        # Second read: Venmo is gone, only PayPal remains
         second_item = copy.deepcopy(first_read["Item"])
         second_item["preferences"]["paymentMethods"] = [
             m for m in second_item["preferences"]["paymentMethods"] if m["name"] == "PayPal"
@@ -404,7 +356,6 @@ class TestConfirmQRUpload:
     def test_confirm_upload_replacement_deletes_old_before_put(
         self, dynamodb_tables: Dict[str, Any], s3_bucket: Any, sample_account: Dict[str, Any], sample_account_id: str
     ) -> None:
-        """Test the happy path deletes the old object before storing the new key (#303)."""
         from unittest.mock import call
 
         from src.utils.dynamodb import tables
@@ -455,7 +406,6 @@ class TestConfirmQRUpload:
     def test_confirm_upload_same_key_keeps_object(
         self, dynamodb_tables: Dict[str, Any], s3_bucket: Any, sample_account: Dict[str, Any], sample_account_id: str
     ) -> None:
-        """Test confirming with the same key as stored does not delete the object."""
         from src.utils.dynamodb import tables
 
         create_payment_method(sample_account_id, "Venmo")
@@ -486,17 +436,13 @@ class TestConfirmQRUpload:
         result = confirm_qr_upload(event, None)
 
         assert result["qrCodeUrl"] is not None
-        # Object was NOT deleted when the confirmed key matches the stored key
         s3_bucket.head_object(Bucket=bucket_name, Key=s3_key)
 
     def test_confirm_upload_nonexistent_s3_object(
         self, dynamodb_tables: Dict[str, Any], s3_bucket: Any, sample_account: Dict[str, Any], sample_account_id: str
     ) -> None:
-        """Test confirm upload with nonexistent S3 object."""
-        # Create a payment method
         create_payment_method(sample_account_id, "Venmo")
 
-        # Create event with non-existent S3 key
         s3_key = f"payment-qr-codes/{sample_account_id}/nonexistent.png"
         event = {
             "identity": {"sub": sample_account_id},
@@ -511,12 +457,6 @@ class TestConfirmQRUpload:
     def test_confirm_upload_rejects_non_image_bytes_and_purges_object(
         self, dynamodb_tables: Dict[str, Any], s3_bucket: Any, sample_account: Dict[str, Any], sample_account_id: str
     ) -> None:
-        """Non-image content uploaded as image/png is rejected and purged (#559).
-
-        S3 validates only the client-declared Content-Type form field of the
-        pre-signed POST, so an arbitrary body can be stored under the QR
-        prefix. The confirm step must inspect the object's bytes.
-        """
         from src.utils.dynamodb import tables
 
         create_payment_method(sample_account_id, "Venmo")
@@ -540,9 +480,7 @@ class TestConfirmQRUpload:
         assert result["__isError"] is True
         assert result["errorCode"] == ErrorCode.INVALID_INPUT
         assert "not a valid image" in result["message"]
-        # Purged, so the bad object cannot linger in the first-party bucket.
         assert s3_bucket.list_objects_v2(Bucket=bucket_name, Prefix="payment-qr-codes/").get("KeyCount", 0) == 0
-        # The payment method is left without a QR key.
         account_id_key = f"ACCOUNT#{sample_account_id}"
         response = tables.accounts.get_item(Key={"accountId": account_id_key})
         methods = response["Item"]["preferences"]["paymentMethods"]
@@ -551,7 +489,6 @@ class TestConfirmQRUpload:
     def test_confirm_upload_rejects_empty_object(
         self, dynamodb_tables: Dict[str, Any], s3_bucket: Any, sample_account: Dict[str, Any], sample_account_id: str
     ) -> None:
-        """An empty body (no magic numbers) is rejected and purged (#559)."""
         s3_key = f"payment-qr-codes/{sample_account_id}/empty.png"
         bucket_name = os.environ.get("EXPORTS_BUCKET", "test-exports-bucket")
         s3_bucket.put_object(Bucket=bucket_name, Key=s3_key, Body=b"")
@@ -571,7 +508,6 @@ class TestConfirmQRUpload:
     def test_confirm_upload_accepts_permitted_image_formats(
         self, dynamodb_tables: Dict[str, Any], s3_bucket: Any, sample_account: Dict[str, Any], sample_account_id: str
     ) -> None:
-        """JPEG and WEBP bodies pass for the .jpg/.webp keys validate_qr_s3_key permits."""
         create_payment_method(sample_account_id, "Venmo")
         bucket_name = os.environ.get("EXPORTS_BUCKET", "test-exports-bucket")
 
@@ -590,7 +526,6 @@ class TestConfirmQRUpload:
     def test_confirm_upload_rejects_body_mismatching_key_format(
         self, dynamodb_tables: Dict[str, Any], s3_bucket: Any, sample_account: Dict[str, Any], sample_account_id: str
     ) -> None:
-        """A JPEG body is not accepted for a .png key, and vice versa (#559)."""
         create_payment_method(sample_account_id, "Venmo")
         bucket_name = os.environ.get("EXPORTS_BUCKET", "test-exports-bucket")
         s3_key = f"payment-qr-codes/{sample_account_id}/mismatch.png"
@@ -609,7 +544,6 @@ class TestConfirmQRUpload:
     def test_confirm_upload_rejects_truncated_webp(
         self, dynamodb_tables: Dict[str, Any], s3_bucket: Any, sample_account: Dict[str, Any], sample_account_id: str
     ) -> None:
-        """A RIFF header without the WEBP form type is rejected (#559)."""
         create_payment_method(sample_account_id, "Venmo")
         bucket_name = os.environ.get("EXPORTS_BUCKET", "test-exports-bucket")
         s3_key = f"payment-qr-codes/{sample_account_id}/truncated.webp"
@@ -628,13 +562,10 @@ class TestConfirmQRUpload:
     def test_confirm_upload_nonexistent_method(
         self, dynamodb_tables: Dict[str, Any], s3_bucket: Any, sample_account: Dict[str, Any], sample_account_id: str
     ) -> None:
-        """Test confirm upload for nonexistent payment method."""
-        # Upload a file to S3
         s3_key = f"payment-qr-codes/{sample_account_id}/zelle.png"
         bucket_name = os.environ.get("EXPORTS_BUCKET", "test-exports-bucket")
         s3_bucket.put_object(Bucket=bucket_name, Key=s3_key, Body=PNG_BYTES)
 
-        # Create event
         event = {
             "identity": {"sub": sample_account_id},
             "arguments": {"paymentMethodName": "Zelle", "s3Key": s3_key},
@@ -646,16 +577,13 @@ class TestConfirmQRUpload:
         assert "not found" in result["message"].lower()
 
     def test_confirm_upload_account_not_exists(self, dynamodb_tables: Dict[str, Any], s3_bucket: Any) -> None:
-        """Test confirm upload when account doesn't exist in DynamoDB."""
         from src.handlers.payment_methods_handlers import confirm_qr_upload
 
-        # Upload a file to S3 for a non-existent account
         fake_account_id = "nonexistent-account"
         s3_key = f"payment-qr-codes/{fake_account_id}/venmo.png"
         bucket_name = os.environ.get("EXPORTS_BUCKET", "test-exports-bucket")
         s3_bucket.put_object(Bucket=bucket_name, Key=s3_key, Body=PNG_BYTES)
 
-        # Create event
         event = {
             "identity": {"sub": fake_account_id},
             "arguments": {"paymentMethodName": "Venmo", "s3Key": s3_key},
@@ -667,7 +595,6 @@ class TestConfirmQRUpload:
         assert "not found" in result["message"].lower()
 
     def test_confirm_upload_unauthenticated(self) -> None:
-        """Test confirm upload without authentication."""
         event = {
             "identity": {},
             "arguments": {"paymentMethodName": "Venmo", "s3Key": "payment-qr-codes/acc/venmo.png"},
@@ -678,7 +605,6 @@ class TestConfirmQRUpload:
         assert result["errorCode"] == ErrorCode.UNAUTHORIZED
 
     def test_confirm_upload_empty_parameters(self, sample_account_id: str) -> None:
-        """Test confirm upload with empty parameters."""
         event = {"identity": {"sub": sample_account_id}, "arguments": {"paymentMethodName": "", "s3Key": ""}}
 
         result = confirm_qr_upload(event, None)
@@ -686,8 +612,6 @@ class TestConfirmQRUpload:
         assert result["errorCode"] == ErrorCode.INVALID_INPUT
 
     def test_confirm_upload_wrong_account_s3_key(self, sample_account_id: str) -> None:
-        """Test confirm upload with s3_key belonging to another account - security check."""
-        # s3_key points to different account's folder
         other_account_id = "other-user-12345"
         s3_key = f"payment-qr-codes/{other_account_id}/venmo.png"
 
@@ -702,7 +626,6 @@ class TestConfirmQRUpload:
         assert "access denied" in result["message"].lower()
 
     def test_confirm_upload_malformed_s3_key(self, sample_account_id: str) -> None:
-        """Test confirm upload with malformed s3_key - security check."""
         event = {
             "identity": {"sub": sample_account_id},
             "arguments": {"paymentMethodName": "Venmo", "s3Key": "malformed/key.png"},
@@ -715,7 +638,6 @@ class TestConfirmQRUpload:
     def test_confirm_upload_detects_concurrent_modification(
         self, dynamodb_tables: Dict[str, Any], s3_bucket: Any, sample_account: Dict[str, Any], sample_account_id: str
     ) -> None:
-        """Test confirm_qr_upload raises conflict when preferences changed between read and write."""
         from src.utils.dynamodb import override_table
 
         create_payment_method(sample_account_id, "Venmo")
@@ -748,23 +670,17 @@ class TestConfirmQRUpload:
 
 
 class TestDeleteQRCode:
-    """Test delete_qr_code Lambda handler."""
-
     def test_delete_qr_success(
         self, dynamodb_tables: Dict[str, Any], s3_bucket: Any, sample_account: Dict[str, Any], sample_account_id: str
     ) -> None:
-        """Test successful QR code deletion."""
         from src.handlers.payment_methods_handlers import delete_qr_code
 
-        # Create payment method
         create_payment_method(sample_account_id, "Venmo")
 
-        # Upload QR code
         s3_key = f"payment-qr-codes/{sample_account_id}/venmo.png"
         bucket_name = os.environ.get("EXPORTS_BUCKET", "test-exports-bucket")
         s3_bucket.put_object(Bucket=bucket_name, Key=s3_key, Body=PNG_BYTES)
 
-        # Update payment method with QR
         from src.utils.dynamodb import tables
 
         account_id_key = f"ACCOUNT#{sample_account_id}"
@@ -774,7 +690,6 @@ class TestDeleteQRCode:
             if m["name"] == "Venmo":
                 m["qrCodeUrl"] = s3_key
 
-        # Store preferences properly
         preferences = response["Item"].get("preferences", {})
         preferences["paymentMethods"] = methods
         tables.accounts.update_item(
@@ -783,34 +698,28 @@ class TestDeleteQRCode:
             ExpressionAttributeValues={":prefs": preferences},
         )
 
-        # Delete QR code
         event = {"identity": {"sub": sample_account_id}, "arguments": {"paymentMethodName": "Venmo"}}
 
         result = delete_qr_code(event, None)
 
         assert result is True
 
-        # Verify QR code was removed from S3
         with pytest.raises(ClientError):
             s3_bucket.head_object(Bucket=bucket_name, Key=s3_key)
 
     def test_delete_qr_no_qr_exists(
         self, dynamodb_tables: Dict[str, Any], sample_account: Dict[str, Any], sample_account_id: str
     ) -> None:
-        """Test deleting QR when payment method has no QR code (idempotent)."""
         from src.handlers.payment_methods_handlers import delete_qr_code
 
-        # Create payment method without QR
         create_payment_method(sample_account_id, "Venmo")
 
         event = {"identity": {"sub": sample_account_id}, "arguments": {"paymentMethodName": "Venmo"}}
 
-        # Should succeed (idempotent) - no error even if QR doesn't exist
         result = delete_qr_code(event, None)
         assert result is True
 
     def test_delete_qr_reserved_name(self, sample_account_id: str) -> None:
-        """Test deleting QR for reserved name."""
         from src.handlers.payment_methods_handlers import delete_qr_code
 
         event = {"identity": {"sub": sample_account_id}, "arguments": {"paymentMethodName": "Cash"}}
@@ -823,7 +732,6 @@ class TestDeleteQRCode:
     def test_delete_qr_nonexistent_method(
         self, dynamodb_tables: Dict[str, Any], sample_account: Dict[str, Any], sample_account_id: str
     ) -> None:
-        """Test deleting QR for nonexistent payment method."""
         from src.handlers.payment_methods_handlers import delete_qr_code
 
         event = {"identity": {"sub": sample_account_id}, "arguments": {"paymentMethodName": "Zelle"}}
@@ -834,7 +742,6 @@ class TestDeleteQRCode:
         assert "not found" in result["message"].lower()
 
     def test_delete_qr_account_not_exists(self, dynamodb_tables: Dict[str, Any]) -> None:
-        """Test deleting QR when account doesn't exist in DynamoDB."""
         from src.handlers.payment_methods_handlers import delete_qr_code
 
         fake_account_id = "nonexistent-account"
@@ -846,7 +753,6 @@ class TestDeleteQRCode:
         assert "not found" in result["message"].lower()
 
     def test_delete_qr_unauthenticated(self) -> None:
-        """Test deleting QR without authentication."""
         from src.handlers.payment_methods_handlers import delete_qr_code
 
         event = {"identity": {}, "arguments": {"paymentMethodName": "Venmo"}}
@@ -856,7 +762,6 @@ class TestDeleteQRCode:
         assert result["errorCode"] == ErrorCode.UNAUTHORIZED
 
     def test_delete_qr_empty_name(self, sample_account_id: str) -> None:
-        """Test deleting QR with empty name."""
         from src.handlers.payment_methods_handlers import delete_qr_code
 
         event = {"identity": {"sub": sample_account_id}, "arguments": {"paymentMethodName": ""}}
@@ -868,12 +773,6 @@ class TestDeleteQRCode:
     def test_delete_qr_purge_s3_only_skips_preferences_write(
         self, dynamodb_tables: Dict[str, Any], s3_bucket: Any, sample_account: Dict[str, Any], sample_account_id: str
     ) -> None:
-        """Pipeline mode (purgeS3Only) purges S3 without touching preferences.
-
-        delete_payment_method_from_prefs conditions on a preferences snapshot taken
-        before this Lambda ran, so the pipeline invocation must leave qrCodeUrl in
-        place; the following pipeline step removes the whole method entry.
-        """
         from src.handlers.payment_methods_handlers import delete_qr_code
         from src.utils.dynamodb import tables
 
@@ -905,11 +804,9 @@ class TestDeleteQRCode:
 
         assert result is True
 
-        # S3 object is purged...
         with pytest.raises(ClientError):
             s3_bucket.head_object(Bucket=bucket_name, Key=s3_key)
 
-        # ...but preferences are untouched: qrCodeUrl is still stored.
         response = tables.accounts.get_item(Key={"accountId": account_id_key})
         methods = response["Item"]["preferences"]["paymentMethods"]
         venmo = next(m for m in methods if m["name"] == "Venmo")
@@ -918,7 +815,6 @@ class TestDeleteQRCode:
     def test_delete_qr_detects_concurrent_modification(
         self, dynamodb_tables: Dict[str, Any], sample_account: Dict[str, Any], sample_account_id: str
     ) -> None:
-        """Test delete_qr_code raises conflict when preferences changed between read and write."""
         from src.handlers.payment_methods_handlers import delete_qr_code
         from src.utils.dynamodb import override_table
 
@@ -946,10 +842,7 @@ class TestDeleteQRCode:
 
 
 class TestExceptionHandling:
-    """Test exception handling in all handlers."""
-
     def test_request_qr_upload_generic_exception(self, sample_account_id: str) -> None:
-        """Test generic exception handling in request_qr_upload."""
         with patch("boto3.client") as mock_client:
             mock_s3 = MagicMock()
             mock_s3.generate_presigned_post.side_effect = Exception("Unexpected S3 error")
@@ -963,8 +856,6 @@ class TestExceptionHandling:
                 assert result["errorCode"] == ErrorCode.INTERNAL_ERROR
 
     def test_confirm_qr_upload_generic_exception(self, sample_account_id: str) -> None:
-        """Test generic exception handling in confirm_qr_upload."""
-        # Use correct s3_key format that matches the caller's account
         s3_key = f"payment-qr-codes/{sample_account_id}/venmo.png"
 
         with patch("boto3.client") as mock_client:
@@ -982,8 +873,6 @@ class TestExceptionHandling:
             assert result["errorCode"] == ErrorCode.INTERNAL_ERROR
 
     def test_confirm_qr_upload_s3_client_error_non_404(self, sample_account_id: str) -> None:
-        """Test S3 ClientError that is not 404 (re-raise path)."""
-        # Use correct s3_key format that matches the caller's account
         s3_key = f"payment-qr-codes/{sample_account_id}/venmo.png"
 
         with patch("boto3.client") as mock_client:
@@ -1004,18 +893,14 @@ class TestExceptionHandling:
     def test_delete_qr_account_deleted_after_s3_delete(
         self, dynamodb_tables: Dict[str, Any], s3_bucket: Any, sample_account: Dict[str, Any], sample_account_id: str
     ) -> None:
-        """Test delete_qr_code when account is deleted after S3 deletion."""
         from src.utils.dynamodb import tables
 
-        # Create payment method with QR
         create_payment_method(sample_account_id, "Venmo")
 
-        # Simulate QR exists in S3
         bucket_name = os.environ.get("EXPORTS_BUCKET", "test-exports-bucket")
         s3_key = f"payment-qr-codes/{sample_account_id}/venmo.png"
         s3_bucket.put_object(Bucket=bucket_name, Key=s3_key, Body=PNG_BYTES)
 
-        # Update method with QR
         account_id_key = f"ACCOUNT#{sample_account_id}"
         response = tables.accounts.get_item(Key={"accountId": account_id_key})
         methods = response["Item"]["preferences"]["paymentMethods"]
@@ -1023,7 +908,6 @@ class TestExceptionHandling:
             if m["name"] == "Venmo":
                 m["qrCodeUrl"] = s3_key
 
-        # Store preferences properly
         preferences = response["Item"].get("preferences", {})
         preferences["paymentMethods"] = methods
         tables.accounts.update_item(
@@ -1032,7 +916,6 @@ class TestExceptionHandling:
             ExpressionAttributeValues={":prefs": preferences},
         )
 
-        # Mock delete_qr_by_key to succeed, then delete account (simulates race condition)
         with patch("src.utils.payment_methods.delete_qr_by_key") as mock_delete:
             mock_delete.side_effect = lambda *args: tables.accounts.delete_item(Key={"accountId": account_id_key})
 
@@ -1049,16 +932,12 @@ class TestExceptionHandling:
     def test_confirm_upload_method_not_found_in_loop(
         self, dynamodb_tables: Dict[str, Any], s3_bucket: Any, sample_account: Dict[str, Any], sample_account_id: str
     ) -> None:
-        """Test confirm_qr_upload when method name doesn't match any existing methods."""
-        # Create a different payment method
         create_payment_method(sample_account_id, "PayPal")
 
-        # Create S3 object
         bucket_name = os.environ.get("EXPORTS_BUCKET", "test-exports-bucket")
         s3_key = f"payment-qr-codes/{sample_account_id}/venmo.png"
         s3_bucket.put_object(Bucket=bucket_name, Key=s3_key, Body=PNG_BYTES)
 
-        # Try to confirm upload for non-existent method
         event = {
             "identity": {"sub": sample_account_id},
             "arguments": {"paymentMethodName": "Venmo", "s3Key": s3_key},
@@ -1072,15 +951,9 @@ class TestExceptionHandling:
     def test_delete_qr_clears_qr_and_keeps_other_methods(
         self, dynamodb_tables: Dict[str, Any], s3_bucket: Any, sample_account: Dict[str, Any], sample_account_id: str
     ) -> None:
-        """delete_qr_code clears only the requested method's QR when it is last in the list.
-
-        The callback iterates past the non-matching method before matching, and the
-        other method's stored key and S3 object must both survive.
-        """
         from src.handlers.payment_methods_handlers import delete_qr_code
         from src.utils.dynamodb import tables
 
-        # PayPal is created first so the match is preceded by a non-matching entry
         create_payment_method(sample_account_id, "PayPal")
         create_payment_method(sample_account_id, "Venmo")
 
@@ -1095,7 +968,6 @@ class TestExceptionHandling:
             else:
                 m["qrCodeUrl"] = paypal_key
 
-        # Store preferences properly
         preferences = response["Item"].get("preferences", {})
         preferences["paymentMethods"] = methods
         tables.accounts.update_item(
@@ -1104,7 +976,6 @@ class TestExceptionHandling:
             ExpressionAttributeValues={":prefs": preferences},
         )
 
-        # Create S3 objects for both methods
         bucket_name = os.environ.get("EXPORTS_BUCKET", "test-exports-bucket")
         s3_bucket.put_object(Bucket=bucket_name, Key=venmo_key, Body=PNG_BYTES)
         s3_bucket.put_object(Bucket=bucket_name, Key=paypal_key, Body=b"fake-qr-data")
@@ -1131,14 +1002,11 @@ class TestExceptionHandling:
     def test_delete_qr_s3_delete_failure_surfaces_error(
         self, dynamodb_tables: Dict[str, Any], sample_account: Dict[str, Any], sample_account_id: str
     ) -> None:
-        """delete_qr_code surfaces an S3 delete failure and leaves qrCodeUrl pointing at
-        the object that is still in S3, so the user can retry (#303)."""
         from unittest.mock import patch
 
         from src.handlers.payment_methods_handlers import delete_qr_code
         from src.utils.dynamodb import tables
 
-        # Create payment method with QR
         create_payment_method(sample_account_id, "Venmo")
 
         account_id_key = f"ACCOUNT#{sample_account_id}"
@@ -1149,7 +1017,6 @@ class TestExceptionHandling:
             if m["name"] == "Venmo":
                 m["qrCodeUrl"] = s3_key
 
-        # Store preferences properly
         preferences = response["Item"].get("preferences", {})
         preferences["paymentMethods"] = methods
         tables.accounts.update_item(
@@ -1158,13 +1025,11 @@ class TestExceptionHandling:
             ExpressionAttributeValues={":prefs": preferences},
         )
 
-        # Mock delete_qr_by_key to fail (new UUID-based path)
         with patch("src.utils.payment_methods.delete_qr_by_key", side_effect=Exception("S3 error")):
             event = {
                 "identity": {"sub": sample_account_id},
                 "arguments": {"paymentMethodName": "Venmo"},
             }
-            # Failure surfaces as a typed error payload instead of being swallowed
             result = delete_qr_code(event, None)
             assert result["__isError"] is True
             assert result["errorCode"] == ErrorCode.INTERNAL_ERROR
@@ -1177,24 +1042,20 @@ class TestExceptionHandling:
     def test_delete_qr_legacy_http_url(
         self, dynamodb_tables: Dict[str, Any], sample_account: Dict[str, Any], sample_account_id: str
     ) -> None:
-        """Test delete_qr_code with legacy HTTP URL (fallback to delete_qr_from_s3)."""
         from unittest.mock import patch
 
         from src.handlers.payment_methods_handlers import delete_qr_code
         from src.utils.dynamodb import tables
 
-        # Create payment method with legacy HTTP URL
         create_payment_method(sample_account_id, "Venmo")
 
         account_id_key = f"ACCOUNT#{sample_account_id}"
         response = tables.accounts.get_item(Key={"accountId": account_id_key})
         methods = response["Item"]["preferences"]["paymentMethods"]
-        # Legacy format: HTTP URL instead of S3 key
         for m in methods:
             if m["name"] == "Venmo":
                 m["qrCodeUrl"] = "https://dev.kernelworx.app/payment-qr-codes/acc-123/venmo.png"
 
-        # Store preferences properly
         preferences = response["Item"].get("preferences", {})
         preferences["paymentMethods"] = methods
         tables.accounts.update_item(
@@ -1203,7 +1064,6 @@ class TestExceptionHandling:
             ExpressionAttributeValues={":prefs": preferences},
         )
 
-        # Mock delete_qr_from_s3 (legacy fallback)
         with patch("src.utils.payment_methods.delete_qr_from_s3") as mock_delete:
             event = {
                 "identity": {"sub": sample_account_id},
@@ -1211,31 +1071,25 @@ class TestExceptionHandling:
             }
             result = delete_qr_code(event, None)
             assert result is True
-            # Verify legacy delete was called
             mock_delete.assert_called_once_with(sample_account_id, "Venmo")
 
     def test_delete_qr_legacy_s3_failure_surfaces_error(
         self, dynamodb_tables: Dict[str, Any], sample_account: Dict[str, Any], sample_account_id: str
     ) -> None:
-        """delete_qr_code surfaces legacy-path S3 delete failures and keeps the stored
-        legacy URL so the user can retry (#303)."""
         from unittest.mock import patch
 
         from src.handlers.payment_methods_handlers import delete_qr_code
         from src.utils.dynamodb import tables
 
-        # Create payment method with legacy HTTP URL
         create_payment_method(sample_account_id, "Venmo")
 
         account_id_key = f"ACCOUNT#{sample_account_id}"
         response = tables.accounts.get_item(Key={"accountId": account_id_key})
         methods = response["Item"]["preferences"]["paymentMethods"]
-        # Legacy format: HTTP URL instead of S3 key
         for m in methods:
             if m["name"] == "Venmo":
                 m["qrCodeUrl"] = "https://dev.kernelworx.app/payment-qr-codes/acc-123/venmo.png"
 
-        # Store preferences properly
         preferences = response["Item"].get("preferences", {})
         preferences["paymentMethods"] = methods
         tables.accounts.update_item(
@@ -1244,13 +1098,11 @@ class TestExceptionHandling:
             ExpressionAttributeValues={":prefs": preferences},
         )
 
-        # Mock delete_qr_from_s3 to raise an exception
         with patch("src.utils.payment_methods.delete_qr_from_s3", side_effect=Exception("S3 delete failed")):
             event = {
                 "identity": {"sub": sample_account_id},
                 "arguments": {"paymentMethodName": "Venmo"},
             }
-            # Failure surfaces as a typed error payload instead of being swallowed
             result = delete_qr_code(event, None)
             assert result["__isError"] is True
             assert result["errorCode"] == ErrorCode.INTERNAL_ERROR

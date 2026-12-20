@@ -1,10 +1,3 @@
-/**
- * Tests for lib/qrDecode.ts.
- *
- * The decoded QR bytes are seller-controlled content rendered on our trusted
- * origin, so both the decode guard (bounded canvas, tainted-canvas swallow)
- * and the scheme allowlist (https/mailto only) are pinned here.
- */
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import jsQR from 'jsqr';
 import QRCode from 'qrcode';
@@ -24,7 +17,6 @@ const mockedJsQR = vi.mocked(jsQR);
 
 const IMAGE_SIZE = 100;
 
-/** Build a minimal image + canvas stand-in; override pieces per case. */
 const makeImageElement = (
   canvas: { width: number; height: number; getContext: ReturnType<typeof vi.fn> } | null,
   naturalWidth = IMAGE_SIZE,
@@ -195,13 +187,6 @@ describe('decodeDimensions', () => {
 });
 
 describe('decodeQrLink with a real QR symbol', () => {
-  /**
-   * Downscaling must not cost decode accuracy, and only a real symbol proves
-   * that. jsdom has no canvas rasterizer, so the canvas stand-in here does the
-   * nearest-neighbour sampling a browser would: the QR is rasterized at a
-   * natural size above the decode target, sampled down to the canvas size the
-   * code asks for, and handed to the real jsQR.
-   */
   const rasterizeQr = (value: string, moduleSize: number) => {
     const qr = QRCode.create(value, { errorCorrectionLevel: 'M' });
     const modules = qr.modules.size;
@@ -250,14 +235,11 @@ describe('decodeQrLink with a real QR symbol', () => {
   };
 
   it('still decodes a link from an image scaled down to the decode target', async () => {
-    // The file-level mock keeps the other cases deterministic; this one hands
-    // the pixels to the real decoder.
     const actual = await vi.importActual<typeof import('jsqr')>('jsqr');
     mockedJsQR.mockImplementation(((data: Uint8ClampedArray, width: number, height: number) =>
       actual.default(data, width, height)) as never);
 
     const link = 'https://venmo.com/u/seller';
-    // A 25-module symbol at 40 px per module: 1000x1000, above the 640 target.
     const source = rasterizeQr(link, 40);
     expect(source.width).toBeGreaterThan(QR_DECODE_TARGET_DIMENSION);
     const { canvas, context } = makeRasterizingCanvas(source);

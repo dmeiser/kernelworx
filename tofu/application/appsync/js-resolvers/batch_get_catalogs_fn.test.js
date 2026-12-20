@@ -2,12 +2,6 @@ import { describe, it } from 'node:test';
 import assert from 'node:assert';
 import { request, response } from './batch_get_catalogs_fn.js';
 
-// The raw source keeps the Terraform templatefile() placeholder; in tests
-// the table name stays the literal '${table_name}' string. Since #362 the
-// listCampaignsByProfile pipeline passes a CampaignConnection
-// ({ campaigns, nextToken }) between functions; the SharedCampaign variant
-// (plain arrays) and the pure mapping helpers are covered in
-// batch_get_shared_campaign_catalogs_fn.test.js and lib/batch_catalogs.test.js.
 const TABLE = '${table_name}';
 
 describe('batch_get_catalogs_fn request', () => {

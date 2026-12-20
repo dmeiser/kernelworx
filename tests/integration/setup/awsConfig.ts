@@ -1,9 +1,3 @@
-/**
- * Dynamic AWS Configuration Lookup
- * 
- * Looks up Cognito and AppSync configuration from AWS at runtime,
- * so we don't need hardcoded values in .env files.
- */
 
 import { CognitoIdentityProviderClient, ListUserPoolClientsCommand } from '@aws-sdk/client-cognito-identity-provider';
 import { AppSyncClient, ListGraphqlApisCommand } from '@aws-sdk/client-appsync';
@@ -15,13 +9,8 @@ export interface AwsConfig {
   region: string;
 }
 
-// Cache the config so we only look it up once
 let cachedConfig: AwsConfig | null = null;
 
-/**
- * Look up AWS configuration dynamically from AWS resources.
- * Caches result for subsequent calls.
- */
 export async function getAwsConfig(): Promise<AwsConfig> {
   if (cachedConfig) {
     return cachedConfig;
@@ -29,7 +18,6 @@ export async function getAwsConfig(): Promise<AwsConfig> {
 
   const region = process.env.TEST_REGION || 'us-east-1';
 
-  // Use explicit env var override if set, otherwise look up from AWS
   let userPoolId: string;
   let userPoolClientId: string;
 
@@ -60,22 +48,17 @@ export async function getAwsConfig(): Promise<AwsConfig> {
   return cachedConfig;
 }
 
-/**
- * Find Cognito user pool and client by pool name pattern
- */
 async function lookupCognitoConfigByPoolName(region: string, namePattern: string): Promise<{ userPoolId: string; clientId: string }> {
   const { CognitoIdentityProviderClient: CognitoClient, ListUserPoolsCommand } = await import('@aws-sdk/client-cognito-identity-provider');
   
   const client = new CognitoClient({ region });
   const poolsResponse = await client.send(new ListUserPoolsCommand({ MaxResults: 20 }));
   
-  // Find pool matching pattern
   const pool = poolsResponse.UserPools?.find(p => p.Name?.toLowerCase().includes(namePattern.toLowerCase()));
   if (!pool?.Id) {
     throw new Error(`Could not find user pool matching pattern: ${namePattern}`);
   }
   
-  // Get first client for this pool
   const clientsResponse = await client.send(new ListUserPoolClientsCommand({
     UserPoolId: pool.Id,
     MaxResults: 1,
@@ -92,9 +75,6 @@ async function lookupCognitoConfigByPoolName(region: string, namePattern: string
   };
 }
 
-/**
- * Look up AppSync endpoint by API name pattern
- */
 async function lookupAppSyncEndpoint(region: string, namePattern: string): Promise<string> {
   const client = new AppSyncClient({ region });
   const response = await client.send(new ListGraphqlApisCommand({}));
@@ -107,9 +87,6 @@ async function lookupAppSyncEndpoint(region: string, namePattern: string): Promi
   return api.uris.GRAPHQL;
 }
 
-/**
- * Reset cached config (useful for testing)
- */
 export function resetAwsConfigCache(): void {
   cachedConfig = null;
 }

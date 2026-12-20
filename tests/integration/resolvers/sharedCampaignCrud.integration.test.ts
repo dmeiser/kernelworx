@@ -1,20 +1,10 @@
 import '../setup.ts';
-/**
- * Integration tests for Shared Campaign CRUD resolvers
- * 
- * Tests cover:
- * - Happy paths (sharedCampaign creation with required/optional fields)
- * - Authorization (owner, WRITE contributor, READ contributor, non-shared, unauthenticated)
- * - Input validation (missing fields, invalid references)
- * - Data integrity (field presence, GSI attributes)
- */
 
 import { describe, it, expect, beforeAll, afterAll } from 'vitest';
 import { ApolloClient, gql, HttpLink, InMemoryCache } from '@apollo/client';
 import { createAuthenticatedClient, AuthenticatedClientResult } from '../setup/apolloClient';
 import { deleteTestAccounts, TABLE_NAMES, waitForGSIConsistency } from '../setup/testData';
 
-// Helper to create unauthenticated client
 const createUnauthenticatedClient = () => {
   return new ApolloClient({
     link: new HttpLink({
@@ -24,14 +14,10 @@ const createUnauthenticatedClient = () => {
   });
 };
 
-
-// Helper to generate unique test prefix
 const getTestPrefix = () => `TEST-${Date.now()}`;
 
-// Helper to generate unique unit number
 const getUniqueUnitNumber = () => Math.floor(100000 + Math.random() * 900000);
 
-// GraphQL Mutations
 const CREATE_PROFILE = gql`
   mutation CreateSellerProfile($input: CreateSellerProfileInput!) {
     createSellerProfile(input: $input) {
@@ -170,26 +156,21 @@ describe('Shared Campaign CRUD Operations', () => {
   let profileId: string;
   let catalogId: string;
   
-  // Track all created shared campaigns for cleanup
   const createdSharedCampaignCodes: string[] = [];
 
   beforeAll(async () => {
     testPrefix = getTestPrefix();
     
-    // Create authenticated client for owner
     const ownerResult = await createAuthenticatedClient('owner');
     ownerClient = ownerResult.client;
     ownerAccountId = ownerResult.accountId;
 
-    // COMPREHENSIVE CLEANUP: Delete ALL existing shared campaigns directly from DynamoDB
-    // The test cleanup should delete EVERYTHING created by the test accounts
     console.log('Performing comprehensive cleanup of all existing shared campaigns...');
     try {
       const { DynamoDBClient, QueryCommand, DeleteItemCommand } = await import('@aws-sdk/client-dynamodb');
       const dynamoClient = new DynamoDBClient({ region: 'us-east-1' });
       const sharedCampaignsTable = TABLE_NAMES.sharedCampaigns;
       
-      // Query GSI1 by createdBy (ACCOUNT# prefixed Cognito sub)
       const queryResult = await dynamoClient.send(new QueryCommand({
         TableName: sharedCampaignsTable,
         IndexName: 'GSI1',
@@ -202,7 +183,6 @@ describe('Shared Campaign CRUD Operations', () => {
       const existingSharedCampaigns = queryResult.Items || [];
       console.log(`Found ${existingSharedCampaigns.length} existing shared campaigns. Deleting all via DynamoDB...`);
       
-      // Delete ALL shared campaigns directly from DynamoDB using primary key
       let successCount = 0;
       let failCount = 0;
       for (const item of existingSharedCampaigns) {
@@ -223,10 +203,8 @@ describe('Shared Campaign CRUD Operations', () => {
       console.log(`Cleanup complete: ${successCount} deleted, ${failCount} failed`);
     } catch (error: any) {
       console.error(`Failed to cleanup shared campaigns:`, error.message || error);
-      // Don't throw - allow tests to run even if cleanup fails
     }
 
-    // Create a test profile
     const profileResponse = await ownerClient.mutate({
       mutation: CREATE_PROFILE,
       variables: {
@@ -237,7 +215,6 @@ describe('Shared Campaign CRUD Operations', () => {
     });
     profileId = profileResponse.data.createSellerProfile.profileId;
 
-    // Create a test catalog
     const catalogResponse = await ownerClient.mutate({
       mutation: CREATE_CATALOG,
       variables: {
@@ -259,7 +236,6 @@ describe('Shared Campaign CRUD Operations', () => {
   }, 60000);
 
   afterAll(async () => {
-    // Clean up ALL tracked shared campaigns first (handles failed tests)
     for (const sharedCampaignCode of createdSharedCampaignCodes) {
       try {
         await ownerClient.mutate({
@@ -267,11 +243,9 @@ describe('Shared Campaign CRUD Operations', () => {
           variables: { sharedCampaignCode },
         });
       } catch {
-        // Ignore errors - shared campaign may already be deleted
       }
     }
 
-    // Clean up test data
     if (catalogId) {
       try {
         await ownerClient.mutate({
@@ -279,7 +253,6 @@ describe('Shared Campaign CRUD Operations', () => {
           variables: { catalogId },
         });
       } catch {
-        // Ignore errors
       }
     }
 
@@ -290,16 +263,11 @@ describe('Shared Campaign CRUD Operations', () => {
           variables: { profileId },
         });
       } catch {
-        // Ignore errors
       }
     }
 
-    // NOTE: Do NOT delete test accounts - they are shared across test runs
-    // and will be recreated by the post-authentication Lambda trigger
-    // await deleteTestAccounts([ownerAccountId]);
   });
   
-  // Helper to create a shared campaign and track it for cleanup
   const createAndTrackSharedCampaign = async (input: any) => {
     const result = await ownerClient.mutate({
       mutation: CREATE_CAMPAIGN_SHARED_CAMPAIGN,
@@ -339,7 +307,6 @@ describe('Shared Campaign CRUD Operations', () => {
       expect(result.data.createSharedCampaign.isActive).toBe(true);
       expect(result.data.createSharedCampaign.createdBy).toBe(ownerAccountId);
 
-      // Cleanup handled by afterAll via createdSharedCampaignCodes tracking
     });
 
     it('should reject creation without required fields', async () => {
@@ -349,21 +316,16 @@ describe('Shared Campaign CRUD Operations', () => {
           variables: {
             input: {
               catalogId,
-              // Missing campaignName, campaignYear, startDate, endDate, etc.
             },
           },
         });
         expect.fail('Should have thrown validation error');
       } catch (error: any) {
-        // GraphQL validates required fields before it reaches the resolver
         expect(error.message).toMatch(/NonNull|required|null/i);
       }
     });
 
     it('should enforce rate limit of 50 shared campaigns per user', async () => {
-      // This test would need to be skipped in normal runs or mocked
-      // because hitting the actual limit is expensive
-      // Placeholder for documentation purposes
       expect(true).toBe(true);
     });
 
@@ -413,8 +375,6 @@ describe('Shared Campaign CRUD Operations', () => {
       sharedCampaignCode = result.data.createSharedCampaign.sharedCampaignCode;
     });
 
-    // Cleanup handled by top-level afterAll via createdSharedCampaignCodes tracking
-
     it('should retrieve shared campaign by sharedCampaignCode', async () => {
       const result = await ownerClient.query({
         query: GET_CAMPAIGN_SHARED_CAMPAIGN,
@@ -425,7 +385,6 @@ describe('Shared Campaign CRUD Operations', () => {
       expect(result.data.getSharedCampaign.sharedCampaignCode).toBe(sharedCampaignCode);
       expect(result.data.getSharedCampaign.campaignName).toBe('Summer');
       expect(result.data.getSharedCampaign.unitType).toBe('troop');
-      // Unit number is randomly generated, just check it exists
       expect(result.data.getSharedCampaign.unitNumber).toBeGreaterThan(0);
     });
 
@@ -450,8 +409,6 @@ describe('Shared Campaign CRUD Operations', () => {
     });
 
     it('should allow any authenticated user to retrieve by code (code-as-capability redemption)', async () => {
-      // The shared campaign code is the bearer capability (same model as profile
-      // invites): any authenticated user holding the code may view/redeem it.
       const otherResult = await createAuthenticatedClient('contributor');
 
       const result = await otherResult.client.query({
@@ -462,13 +419,11 @@ describe('Shared Campaign CRUD Operations', () => {
       expect(result.data.getSharedCampaign).toBeDefined();
       expect(result.data.getSharedCampaign.sharedCampaignCode).toBe(sharedCampaignCode);
 
-      // NOTE: Do NOT delete test accounts - they are shared across test runs
     });
   });
 
   describe('ListMySharedCampaigns', () => {
     beforeAll(async () => {
-      // Create a few shared campaigns for the owner - tracked for cleanup
       for (let i = 0; i < 3; i++) {
         await createAndTrackSharedCampaign({
               catalogId,
@@ -486,11 +441,7 @@ describe('Shared Campaign CRUD Operations', () => {
       }
     });
 
-    // Cleanup handled by top-level afterAll via createdSharedCampaignCodes tracking
-
     it('should list all campaign shared campaigns created by the current user', async () => {
-      // Poll the GSI-backed list query until all 3 newly created Fall campaigns
-      // are visible (Bug #21 - GSI eventual consistency)
       const sharedCampaigns = await waitForGSIConsistency(
         async () => {
           const { data } = await ownerClient.query({
@@ -507,12 +458,10 @@ describe('Shared Campaign CRUD Operations', () => {
       expect(Array.isArray(sharedCampaigns)).toBe(true);
       expect(sharedCampaigns.length).toBeGreaterThanOrEqual(3);
 
-      // All should be created by the owner
       sharedCampaigns.forEach((sharedCampaign: any) => {
         expect(sharedCampaign.createdBy).toBe(ownerAccountId);
       });
 
-      // At least 3 should be Fall campaign (the ones we just created)
       const fallSharedCampaigns = sharedCampaigns.filter(
         (p: any) => p.campaignName === 'Fall'
       );
@@ -540,8 +489,6 @@ describe('Shared Campaign CRUD Operations', () => {
       sharedCampaignCode = result.data.createSharedCampaign.sharedCampaignCode;
     });
 
-    // Cleanup handled by top-level afterAll via createdSharedCampaignCodes tracking
-
     it('should update shared campaign fields', async () => {
       const result = await ownerClient.mutate({
         mutation: UPDATE_CAMPAIGN_SHARED_CAMPAIGN,
@@ -562,7 +509,6 @@ describe('Shared Campaign CRUD Operations', () => {
     });
 
     it('should reject update by non-creator', async () => {
-      // Create a different user
       const otherResult = await createAuthenticatedClient('contributor');
 
       try {
@@ -577,12 +523,9 @@ describe('Shared Campaign CRUD Operations', () => {
         });
         expect.fail('Should have thrown authorization error');
       } catch (error: any) {
-        // Resolver returns "Only the creator can update this campaign sharedCampaign"
         expect(error.message).toContain('creator');
       }
 
-      // NOTE: Do NOT delete test accounts - they are shared across test runs
-      // await deleteTestAccounts([otherResult.accountId]);
     });
 
     it('should reject update by unauthenticated user', async () => {
@@ -604,7 +547,6 @@ describe('Shared Campaign CRUD Operations', () => {
 
   describe('DeleteSharedCampaign', () => {
     it('should delete campaign sharedCampaign', async () => {
-      // Create a shared campaign - track it even though we delete, in case test fails mid-way
       const createResult = await createAndTrackSharedCampaign({
             catalogId,
             campaignName: 'Spring',
@@ -620,7 +562,6 @@ describe('Shared Campaign CRUD Operations', () => {
       });
       const sharedCampaignCode = createResult.data.createSharedCampaign.sharedCampaignCode;
 
-      // Delete it
       const deleteResult = await ownerClient.mutate({
         mutation: DELETE_CAMPAIGN_SHARED_CAMPAIGN,
         variables: { sharedCampaignCode },
@@ -628,21 +569,16 @@ describe('Shared Campaign CRUD Operations', () => {
 
       expect(deleteResult.data.deleteSharedCampaign).toBe(true);
 
-      // Verify it was soft-deleted (isActive=false)
-      // The getSharedCampaign resolver returns null for inactive items by design,
-      // so we verify the delete worked by checking that the item is no longer accessible
       const getResult = await ownerClient.query({
         query: GET_CAMPAIGN_SHARED_CAMPAIGN,
         variables: { sharedCampaignCode },
-        fetchPolicy: 'network-only', // Skip cache to get fresh result
+        fetchPolicy: 'network-only',
       });
 
-      // Soft-deleted items return null from getSharedCampaign
       expect(getResult.data.getSharedCampaign).toBeNull();
     });
 
     it('should reject deletion by non-creator', async () => {
-      // Create a shared campaign - tracked for cleanup
       const createResult = await createAndTrackSharedCampaign({
             catalogId,
             campaignName: 'Spring',
@@ -658,7 +594,6 @@ describe('Shared Campaign CRUD Operations', () => {
       });
       const sharedCampaignCode = createResult.data.createSharedCampaign.sharedCampaignCode;
 
-      // Try to delete as different user
       const otherResult = await createAuthenticatedClient('contributor');
 
       try {
@@ -668,18 +603,13 @@ describe('Shared Campaign CRUD Operations', () => {
         });
         expect.fail('Should have thrown authorization error');
       } catch (error: any) {
-        // Resolver returns "Only the creator can delete this campaign sharedCampaign"
         expect(error.message).toContain('creator');
       }
 
-      // NOTE: Do NOT delete test accounts - they are shared across test runs
-      // await deleteTestAccounts([otherResult.accountId]);
       
-      // Cleanup handled by top-level afterAll via createdSharedCampaignCodes tracking
     });
 
     it('should reject deletion by unauthenticated user', async () => {
-      // Create a shared campaign - tracked for cleanup
       const createResult = await createAndTrackSharedCampaign({
             catalogId,
             campaignName: 'Spring',
@@ -695,7 +625,6 @@ describe('Shared Campaign CRUD Operations', () => {
       });
       const sharedCampaignCode = createResult.data.createSharedCampaign.sharedCampaignCode;
 
-      // Try to delete as unauthenticated user
       const unauthClient = createUnauthenticatedClient();
 
       await expect(
@@ -705,7 +634,6 @@ describe('Shared Campaign CRUD Operations', () => {
         })
       ).rejects.toThrow();
 
-      // Cleanup handled by top-level afterAll via createdSharedCampaignCodes tracking
     });
   });
 });

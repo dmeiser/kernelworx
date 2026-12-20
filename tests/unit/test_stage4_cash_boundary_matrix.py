@@ -1,47 +1,20 @@
-"""Leaf 4.6.3 — what a payment note may say, and what the cash drawer may count.
-
-§4.6.3 asks for five things from the smoke plan's cash trail: the Other/split details stay
-text, calculated expected Cash is ``$25``, a manual ``+$10`` yields ``$35``, the count is
-``$34``, the discrepancy is ``-$1``, and an explanation is required. Those five sit on two
-different stages of the delivery, and the split is not a choice this module makes:
-
-- **Stage 4 owns spec §11.2 `CASH-01` and `CASH-02`.** Expected cash is calculated from the
-  payment snapshot's ``methodCode`` and from nothing else, and "no cash-portion field is
-  added to the sale". So the Other note is a string on one sale row, and no note about cash —
-  however specific — moves the drawer. Every leg below that checks shipped behaviour checks
-  exactly that.
-- **`CASH-03` and `CASH-04` are Stage 5.** The adjustment with its reason, the actual count,
-  the discrepancy and the explanation-before-approval rule are the ``CashReconciliation``
-  record checklist §5.1.1 implements, and the Stage 4 SDL has no field to write any of them
-  into: no ``cashAdjustmentCents``, no ``actualCashCents``, no ``discrepancyCents``, no
-  explanation. What this module can honestly do for that half is pin the arithmetic the Stage
-  5 validator will be held to — the same numbers the smoke plan states, carried by
-  ``tests/unit/show_sell_stage4_fixtures.py`` so a Stage 5 test that disagrees with §4.6.3
-  disagrees with the fixture — and name the field set that must be empty until then.
-
-The lane is ``SS-SM-07`` (``tests/unit/show_sell_stage4_fixtures.py``): 3 Chocolate at $25 and
-1 Butter at $20 received, 2 Chocolate and 1 Butter assigned to ``Church on Elm``, then Nora
-Cash ($25, ``CASH``), Quinn WeOwe ($75, ``OTHER`` — "Apple Pay; Kernel reimbursed unit by
-Venmo") and Sam Split ($20 Butter, ``OTHER`` — "$10 cash + $10 Venmo"). The pool is $120 and
-the drawer is $25, and the difference between those two numbers is the whole point of the leaf.
-"""
-
 from __future__ import annotations
 
 from typing import Any, Dict, List
 
 import pytest
 
-from src.handlers.unit_operations import (
-    CREATE_PAYMENT_METHOD_FIELD,
+from src.handlers.show_and_sell_operations import (
     CREATE_SALE_FIELD,
     SHOW_AND_SELL_SALES_FIELD,
-    handle_unit_operation,
+)
+from src.handlers.unit_operations import (
+    CREATE_PAYMENT_METHOD_FIELD,
 )
 from src.utils import inventory_models as inv
 from src.utils import show_and_sell_models as ssm
 from src.utils import show_and_sell_sale_models as sm
-from tests.unit.show_sell_fixtures import assert_is_error, unit_operation_event
+from tests.unit.show_sell_fixtures import assert_is_error, dispatch_unit_event, unit_operation_event
 from tests.unit.show_sell_stage4_fixtures import (
     ACTUAL_CASH_CENTS,
     ADMIN,
@@ -65,13 +38,10 @@ from tests.unit.show_sell_stage4_fixtures import (
     stock_picture,
 )
 
-#: The smoke plan's split note, verbatim: the cash half of it is the reason `CASH-02` exists.
 SAM_SPLIT_NOTE = "$10 cash + $10 Venmo"
 
-#: Quinn's note names two more methods and still contributes nothing.
 QUINN_NOTE = "Apple Pay; Kernel reimbursed unit by Venmo"
 
-#: What a sale row may look like to a reader who is not the payment model.
 SNAPSHOT_FIELDS = {"methodCode", "displayName", "otherDetails"}
 
 
@@ -83,12 +53,6 @@ def desk(
     inventory_table: Any,
     show_and_sells_table: Any,
 ) -> Dict[str, Any]:
-    """The lane's three sales, after the plan's two refusals, with We Owe on.
-
-    The refusals are part of the fixture because §4.6.3's number has to be reached through
-    them: the plan's step 2 tries to sell 3 Chocolate to an event holding 2, and if that
-    attempt left anything behind, the drawer would not be $25.
-    """
     seed_sales_lane(units_table, unit_campaigns_table, catalogs_table, lane=DEFAULT_LANE)
     event_id = create_church_on_elm(DEFAULT_LANE)
     record_stock(DEFAULT_LANE)
@@ -136,27 +100,22 @@ def desk(
     }
 
 
-# --- Turns and readers -----------------------------------------------------------
-
-
 def _ok(payload: Any) -> Dict[str, Any]:
     assert isinstance(payload, dict) and not payload.get("__isError"), f"expected success, got {payload!r}"
     return payload
 
 
 def _turn(field: str, mutation: Dict[str, Any]) -> Any:
-    return handle_unit_operation(unit_operation_event(field, ADMIN, input=mutation), None)
+    return dispatch_unit_event(unit_operation_event(field, ADMIN, input=mutation), None)
 
 
 def _sale_turn(mutation: Dict[str, Any]) -> Any:
-    """One ``createShowAndSellSale`` attempt, answered raw so a refusal can be read."""
     return _turn(CREATE_SALE_FIELD, mutation)
 
 
 def _sales_page(desk_state: Dict[str, Any], **arguments: Any) -> Dict[str, Any]:
-    """The sale list as the desk screen reads it: the resolver's page, not a model call."""
     return _ok(
-        handle_unit_operation(
+        dispatch_unit_event(
             unit_operation_event(
                 SHOW_AND_SELL_SALES_FIELD, ADMIN, arguments={"showAndSellId": desk_state["eventId"], **arguments}
             ),
@@ -166,7 +125,6 @@ def _sales_page(desk_state: Dict[str, Any], **arguments: Any) -> Dict[str, Any]:
 
 
 def _drawer(desk_state: Dict[str, Any]) -> int:
-    """The drawer the sale screen is built from: the sum of what the server answered per sale."""
     return sum(int(item["expectedCashCents"]) for item in _sales_page(desk_state)["items"])
 
 
@@ -175,7 +133,6 @@ def _stored_rows(desk_state: Dict[str, Any]) -> List[Dict[str, Any]]:
 
 
 def _cash_named(names: Any) -> List[str]:
-    """Every ``cash``-shaped name among these attributes or payload keys."""
     return sorted(name for name in names if "cash" in str(name).lower())
 
 
@@ -192,11 +149,7 @@ def _by_buyer(desk_state: Dict[str, Any], buyer: str) -> Dict[str, Any]:
     return matches[0]
 
 
-# --- CASH-02: the split is one sale and one note ----------------------------------
-
-
 def test_a_split_payment_is_one_sale_row_whose_note_is_the_only_record_of_the_split(desk: Dict[str, Any]) -> None:
-    """AC-20, AC-31: "$10 cash + $10 Venmo" writes one sale, not two tenders and not a cash field."""
     sam = _by_buyer(desk, "Sam Split")
     assert sam["paymentMethodSnapshot"] == {
         "methodCode": "OTHER",
@@ -217,8 +170,6 @@ def test_a_split_payment_is_one_sale_row_whose_note_is_the_only_record_of_the_sp
     assert _cash_named(stored) == [], "CASH-02: no cash-portion field is added to the sale — not even a zero"
     assert set(stored[sm.PAYMENT_SNAPSHOT_ATTRIBUTE]) == SNAPSHOT_FIELDS
 
-    # The stock consequence is an ordinary sale of one Butter: the split note adds no movement
-    # of its own to the receipt-and-assignment trail, and it moves exactly one box.
     butter = _movements(desk, BUTTER)
     assert [str(row[inv.MOVEMENT_TYPE_ATTRIBUTE]) for row in butter] == [
         "RECEIPT",
@@ -231,7 +182,6 @@ def test_a_split_payment_is_one_sale_row_whose_note_is_the_only_record_of_the_sp
 
 
 def test_the_desk_cannot_send_a_cash_portion_for_a_split(desk: Dict[str, Any]) -> None:
-    """CASH-02: the note is the channel, so a cash half cannot be recorded anywhere else."""
     refused_note = assert_is_error(
         _sale_turn(
             {
@@ -265,11 +215,7 @@ def test_the_desk_cannot_send_a_cash_portion_for_a_split(desk: Dict[str, Any]) -
     assert _drawer(desk) == 2_500, "and neither moved the drawer"
 
 
-# --- CASH-01: the drawer reads the method code and nothing else -------------------
-
-
 def test_expected_cash_is_25_of_the_120_pool_the_lane_made(desk: Dict[str, Any]) -> None:
-    """AC-31: calculated expected Cash is ``$25`` out of a $120 pool, and each sale says so itself."""
     page = _sales_page(desk)
     per_sale = sorted(
         (
@@ -287,7 +233,6 @@ def test_expected_cash_is_25_of_the_120_pool_the_lane_made(desk: Dict[str, Any])
     ]
     assert _drawer(desk) == 2_500 == 25 * 100, "the plan's $25, reached by adding what the server answered"
 
-    # ``showAndSellSales`` answers no total: the addition is the screen's, over these rows.
     assert _cash_named(page.keys()) == [], page.keys()
     assert _cash_named(page["items"][0].keys()) == ["expectedCashCents"]
 
@@ -303,12 +248,6 @@ def test_notes_about_money_and_a_name_that_says_cash_neither_put_money_in_the_dr
     inventory_table: Any,
     show_and_sells_table: Any,
 ) -> None:
-    """AC-31, CASH-01: ``methodCode = CASH`` is the only thing the drawer can see.
-
-    A lane of its own, because this leg needs a custom method a Unit has named with the word
-    Cash in it — which the reserved-name rule allows as long as it is not *called* Cash — and
-    a shelf that still holds something to sell.
-    """
     lane = SalesLane.new("SS-SM-07", lane_id="L02")
     seed_sales_lane(units_table, unit_campaigns_table, catalogs_table, lane=lane)
     event_id = create_church_on_elm(lane)
@@ -354,7 +293,6 @@ def test_notes_about_money_and_a_name_that_says_cash_neither_put_money_in_the_dr
 
 
 def test_a_sale_that_was_refused_contributes_nothing_to_the_drawer(desk: Dict[str, Any]) -> None:
-    """The plan's step 2 refusal, re-run against the entered lane: $25 stays $25."""
     before = stock_picture(desk["inventory"], DEFAULT_LANE.sales_campaign, CHOCOLATE)
     movements_before = len(_movements(desk, CHOCOLATE))
 
@@ -375,21 +313,9 @@ def test_a_sale_that_was_refused_contributes_nothing_to_the_drawer(desk: Dict[st
     assert len(_movements(desk, CHOCOLATE)) == movements_before
 
 
-# --- CASH-03 / CASH-04: the reconciliation Stage 4 cannot write yet ---------------
-
-
 def test_the_adjustment_the_actual_count_and_the_explanation_arrive_with_finalization(
     desk: Dict[str, Any],
 ) -> None:
-    """The smoke plan's cash trail, pinned for §5.1.1, and the empty field set that proves it is not here.
-
-    Nothing in Stage 4 records an adjustment, a counted drawer, a discrepancy or an
-    explanation, so this leg asserts the two things that are true right now: the arithmetic
-    chain §11.2 requires and that ``CASH-04``'s explanation is a required string, and that no
-    Stage 4 sale or event surface carries a field for them. The checklist line that closes it
-    is §5.1.1 ("Implement … ``CashReconciliation``"), which is where the ``+$10`` gets its reason,
-    ``$34`` gets counted and ``-$1`` gets its explanation.
-    """
     calculated = _drawer(desk)
     adjusted = calculated + CASH_ADJUSTMENT_CENTS
     discrepancy = ACTUAL_CASH_CENTS - adjusted

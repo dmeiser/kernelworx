@@ -81,6 +81,8 @@ export const ORDER_FRAGMENT = gql`
       quantity
       pricePerUnit
       subtotal
+      lineItemId
+      fulfilledQuantity
     }
     totalAmount
     notes
@@ -211,6 +213,7 @@ export const LIST_CAMPAIGNS_BY_PROFILE = gql`
     listCampaignsByProfile(profileId: $profileId, limit: $limit, nextToken: $nextToken) {
       campaigns {
         ...CampaignFields
+        unitCampaignId
       }
       nextToken
     }
@@ -1761,6 +1764,16 @@ export const MY_SCOUT_CUSTODY = gql`
       campaignId
       withScoutQty
       version
+    }
+  }
+`;
+
+export const MY_SCOUT_CUSTODY_SCOPES = gql`
+  query MyScoutCustodyScopes($profileId: ID!) {
+    myScoutCustodyScopes(profileId: $profileId) {
+      unitCampaignId
+      profileId
+      campaignId
     }
   }
 `;

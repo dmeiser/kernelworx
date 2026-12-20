@@ -15,7 +15,6 @@ export function response(ctx) {
     if (!ctx.result) {
         util.error('Shared Campaign not found', 'NOT_FOUND');
     }
-    // Check ownership
     if (ctx.result.createdBy !== normalizeIdOrPrefix(ctx.identity.sub, 'ACCOUNT#')) {
         util.error('Only the creator can delete this campaign sharedCampaign', 'FORBIDDEN');
     }

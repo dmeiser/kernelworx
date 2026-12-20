@@ -1,20 +1,3 @@
-/**
- * Regression test for issue #539.
- *
- * The campaign-year number input must be bounded the same way on both
- * campaign-creation surfaces, and that bound must actually stop a campaign
- * being created. The defect: CreateCampaignPage bounded the year to
- * `currentYear + 5` while CreateSharedCampaignPage hard-coded `max: 2100`, so
- * the same field accepted wildly different ranges depending on which page a
- * user was on.
- *
- * The bound is a fixed 2020..2050 range owned by `constants/campaign`, and both
- * forms must reject a year outside it at submit time - the number input's
- * `min`/`max` attributes are only advisory once a user types.
- *
- * These assertions are on observable behavior: the `min`/`max` attributes of
- * the rendered inputs, and whether the create mutation actually runs.
- */
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { MockedProvider } from '@apollo/client/testing/react';
@@ -34,15 +17,12 @@ import {
 const CAMPAIGN_YEAR_MIN = 2020;
 const CAMPAIGN_YEAR_MAX = 2050;
 
-// Preserve the real router (MemoryRouter supplies useParams/useLocation); only
-// override useNavigate so navigation side effects are inert during render.
 const mockNavigate = vi.fn();
 vi.mock('react-router-dom', async () => {
   const actual = await vi.importActual('react-router-dom');
   return { ...actual, useNavigate: () => mockNavigate };
 });
 
-// Auth and toasts are not under test here; stub them out so the pages render.
 vi.mock('../src/contexts/AuthContext', () => ({
   useAuth: vi.fn(() => ({
     isAuthenticated: true,
@@ -86,7 +66,6 @@ const SHARED_CAMPAIGN_MOCKS = [
   { request: { query: LIST_MY_CATALOGS, variables: {} }, result: { data: { listMyCatalogs: [] } } },
 ];
 
-/** Mocks a successful create so the page navigates away when the submit runs. */
 const createdSharedCampaignMock = (variables: { input: { campaignYear: number } }) => ({
   request: { query: CREATE_SHARED_CAMPAIGN, variables },
   result: {
@@ -126,7 +105,6 @@ const renderCreateCampaignPage = () =>
     </MockedProvider>,
   );
 
-/** The shared page reads a preselected catalog from the router's location state. */
 const renderSharedCampaignPage = (mocks: readonly MockedResponse[]) =>
   render(
     <MockedProvider mocks={mocks}>
@@ -138,7 +116,6 @@ const renderSharedCampaignPage = (mocks: readonly MockedResponse[]) =>
     </MockedProvider>,
   );
 
-/** Picks `option` from the MUI Select whose label is `label`. */
 const selectOption = async (user: ReturnType<typeof userEvent.setup>, label: RegExp, option: RegExp | string) => {
   const labelNode = (await screen.findAllByText(label)).find((el) => el.tagName === 'LABEL') ?? screen.getByText(label);
   const combobox = (labelNode.closest('.MuiFormControl-root') as HTMLElement).querySelector(
@@ -157,7 +134,6 @@ const setYear = async (user: ReturnType<typeof userEvent.setup>, label: RegExp, 
 describe('campaign-year bound (issue #539)', () => {
   it('renders the year input with the same 2020..2050 bounds on both campaign forms', async () => {
     const first = renderCreateCampaignPage();
-    // MUI renders the required asterisk inside the label, so match by prefix.
     const ownCampaignYear = screen.getByLabelText(/^Year\b/) as HTMLInputElement;
     expect(ownCampaignYear).toHaveAttribute('min', String(CAMPAIGN_YEAR_MIN));
     expect(ownCampaignYear).toHaveAttribute('max', String(CAMPAIGN_YEAR_MAX));
@@ -168,7 +144,6 @@ describe('campaign-year bound (issue #539)', () => {
     expect(sharedCampaignYear).toHaveAttribute('min', String(CAMPAIGN_YEAR_MIN));
     expect(sharedCampaignYear).toHaveAttribute('max', String(CAMPAIGN_YEAR_MAX));
 
-    // The two forms must not be able to drift apart again.
     expect(sharedCampaignYear.getAttribute('max')).toBe(ownCampaignYear.getAttribute('max'));
     expect(sharedCampaignYear.getAttribute('min')).toBe(ownCampaignYear.getAttribute('min'));
   });
@@ -199,14 +174,11 @@ describe('campaign-year bound (issue #539)', () => {
     await waitFor(() => expect(submit).toBeEnabled());
     await user.click(submit);
 
-    // Navigating to the campaign list is what a successful mutation does here.
     await waitFor(() => expect(mockNavigate).toHaveBeenCalledWith('/shared-campaigns'));
   });
 
   it('refuses to create a shared campaign dated past 2050', async () => {
     const user = userEvent.setup({ delay: null });
-    // No create mutation is mocked: if the form submitted anyway, Apollo would
-    // error instead of the page showing its own out-of-range message.
     renderSharedCampaignPage(SHARED_CAMPAIGN_MOCKS);
 
     fireEvent.change(screen.getByLabelText(/Campaign Name/), { target: { value: 'Fall' } });
@@ -227,8 +199,6 @@ describe('campaign-year bound (issue #539)', () => {
 
   it('refuses to create an own campaign dated past 2050', async () => {
     const user = userEvent.setup({ delay: null });
-    // No create mutation is mocked: if the form submitted anyway, Apollo would
-    // report the missing mock instead of the page showing its own message.
     renderCreateCampaignPage();
 
     await selectOption(user, /Select Profile/, /Scout Alpha/);
@@ -243,4 +213,4 @@ describe('campaign-year bound (issue #539)', () => {
     expect(await screen.findByText('Campaign year must be between 2020 and 2050')).toBeInTheDocument();
     expect(mockNavigate).not.toHaveBeenCalled();
   });
-}, 30000); // MUI Select interactions are slow under a loaded parallel run
+}, 30000);

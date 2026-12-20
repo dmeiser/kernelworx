@@ -114,7 +114,6 @@ describe('update_profile_fn response', () => {
         assert.strictEqual(res.unitType, 'Troop');
         assert.strictEqual(res.unitNumber, 100);
 
-        // response() must not disagree with request() on the same input.
         const req = request({ stash: { profile: stored }, args: { input } });
         assert.doesNotMatch(req.update.expression, /unitType|unitNumber/);
     });

@@ -1,16 +1,3 @@
-/**
- * PublicOrderPage order-cap tests (ARCH-7-FE).
- *
- * `remainingOrders` and `isSoldOut` are additive, nullable schema fields: an
- * offer read taken before they exist carries neither. So the page has to read
- * them defensively — only an explicit `isSoldOut: true` or a `remainingOrders`
- * of exactly 0 may close the link, and a missing field must never be read as 0,
- * which would turn every pre-existing offer into a sold-out one.
- *
- * The form hook is stubbed: what is under test here is the page's reading of
- * the cap fields and what it does to the submit button, not the form itself
- * (covered in tests/hooks/usePublicOrderForm.test.ts).
- */
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { render, screen, fireEvent } from '@testing-library/react';
 import { MemoryRouter, Routes, Route } from 'react-router-dom';
@@ -99,7 +86,6 @@ describe('PublicOrderPage order cap', () => {
   });
 
   it('leaves the form orderable when the offer carries neither cap field', () => {
-    // A read taken before the fields existed must keep working.
     renderPage({ ...baseOffer });
     expect(screen.queryByTestId('sold-out-alert')).toBeNull();
     expect(screen.getByTestId('submit-order')).toBeEnabled();
@@ -216,7 +202,6 @@ describe('PublicOrderPage refetch failure', () => {
   });
 
   it('keeps the form mounted and warns when a refetch failed but an offer is retained', () => {
-    // The buyer's typed form is still there; the refresh is what failed.
     renderPage({ ...baseOffer }, {}, new Error('Network request failed'));
     expect(screen.getByTestId('submit-order')).toBeInTheDocument();
     expect(screen.getByText('Some of this page could not be refreshed.')).toBeInTheDocument();

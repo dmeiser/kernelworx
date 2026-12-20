@@ -90,7 +90,6 @@ export function response(ctx) {
             ctx.error.type === 'DynamoDB:ConditionalCheckFailedException' ||
             (ctx.error.message && ctx.error.message.includes('ConditionalCheckFailed'))
         ) {
-            // Share already exists, skip without failing campaign creation
             return null;
         }
         util.error(ctx.error.message, ctx.error.type);

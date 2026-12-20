@@ -1,20 +1,3 @@
-"""The §6.1.2 vertical-slice fixture, tested without a stack.
-
-``tests/e2e/utils/show_sell_stage6_slice.py`` is what the Stage 6 golden path builds on, so what the leaf
-promises about it is pinned here:
-
-1. **Attempt-uniqueness.** Every display name carries ``DATA_ID``, every idempotency key carries the
-   clock's lane token, and a retry with a fresh ``ATTEMPT_ID`` shares no name, no token and no marker key
-   with the attempt it replaces.
-2. **No mutable state shared with another scenario.** Two slices of one lane are independent; the same
-   slice twice is not, and the check says so rather than letting two writers collide silently.
-3. **The id/version manifest refuses drift.** One ref answers one row; a second, different id for the same
-   ref is an error.
-4. **The cleanup manifest names only rows the build was answered.** A ref with no bound id raises, and the
-   product teardown runs in the order the product's own rules require — signup before slot, slot before
-   event, membership before the Scout Campaign that holds it — with the typed sweep last.
-"""
-
 from __future__ import annotations
 
 import importlib.util
@@ -32,7 +15,6 @@ RUN_ID = "1796273400-bcc591"
 
 
 def clock(attempt: str = "at1a2b", scenario: str = "SS-SM-08", lane: str = "L01") -> stage3.ScenarioClock:
-    """One slice clock, built the way §3.1 builds it: from ``RUN_ID`` alone."""
     return stage3.ScenarioClock.from_run_id(RUN_ID, scenario, lane, attempt)
 
 
@@ -85,37 +67,22 @@ class TestPlanShape:
 
     def test_the_product_prices_are_the_plan_cents_not_floats(self, plan: dict[str, object]) -> None:
         prices = {name: entry["priceCents"] for name, entry in plan["catalog"]["products"].items()}
-        # 3000 / 2000 / 3000: the two \$60 caramel boxes, the five \$20 butter boxes the three-way split
-        # divides, and the eight \$30 chocolate boxes that carry the whole-event pool past the eight butter
-        # boxes that event's shelf can hold.
         assert prices == {"caramel": 3000, "butter": 2000, "chocolate": 3000, "toffee": 1000}
         assert all(isinstance(price, int) for price in prices.values())
-        # The $60 time-worked sale is two caramel boxes; the cent arithmetic is exact from here down.
         assert prices["caramel"] * 2 == 6000
 
     def test_the_events_are_clock_offsets_and_the_four_box_pair_shares_a_product(self, plan: dict[str, object]) -> None:
         c, events = clock(), plan["events"]
-        # Every event the walk finalizes has to live inside the walk's clock: slots are editable only
-        # while scheduled, signups only before the event closes, worked minutes only once it is open,
-        # and approval refuses a pool with no confirmed participant (SPLIT-03).  An event in the past
-        # can never reach FINALIZED, which is what a slice with past events discovered live.
         assert events["morning"]["start"] == c.iso(minutes=9)
         assert events["morning"]["end"] == c.iso(minutes=15)
         assert events["afternoon"]["start"] == c.iso(minutes=25)
         assert events["afternoon"]["end"] == c.iso(minutes=33)
-        # Morning closes while Afternoon still runs: that ordering is the four-box oracle.
         assert events["morning"]["end"] < events["afternoon"]["end"]
-        # Four boxes, three to each event, and the events do not run at the same instant: ALLOC-04 warns
-        # about the over-assignment rather than blocking it, and ALLOC-06 reduces the later one to two.
         assert plan["receipts"]["lines"][0]["quantity"] == 4
-        # Two events hold three boxes of caramel each against four boxes on the shelf: ALLOC-04's
-        # four-box shape, with an overage of two for ALLOC-06 to reduce.
         assert sum(row["quantity"] for row in plan["allocations"] if row["product"] == "caramel") == 6
         assert events["morning"]["end"] <= events["afternoon"]["start"]
         allocated = {(row["product"], row["event"]) for row in plan["allocations"]}
         assert ("caramel", "morning") in allocated and ("caramel", "afternoon") in allocated
-        # Neither pool can be split without a Scout who worked the event.
-        # Scout who worked it.  Both rules refused the walk live; they are the plan's, not the oracle's.
         sold = {(str(row["product"]), str(row["event"])) for row in plan["sales"]}
         assert sold <= allocated, f"sales with no allocation on their event: {sold - allocated}"
         worked = {str(row["event"]) for row in plan["signups"]}
@@ -125,11 +92,6 @@ class TestPlanShape:
         assert worked <= slotted, f"signups on events with no slot: {worked - slotted}"
 
     def test_every_expected_share_goes_to_a_scout_who_worked_that_event(self, plan: dict[str, object]) -> None:
-        """A version's shares are only answerable if the Scout named in them holds a slot on that event.
-
-        The plan once credited the Afternoon pool to a Scout with no signup there; the credit rows named
-        the Scout who actually worked it, and the walk reported a share it could not look up.
-        """
         worked = {(str(row["event"]), str(row["profile"])) for row in plan["signups"]}
         for row in plan["expectedShares"]:
             for profile in dict(row["shares"]):
@@ -140,12 +102,6 @@ class TestPlanShape:
     def test_the_council_needs_figures_are_four_eight_then_four_eight_then_three_seven(
         self, plan: dict[str, object]
     ) -> None:
-        """RPT-06's two figures, over the quantities the walk reads from the rows.
-
-        A KERNEL_STOCK fulfillment moves physical stock and sold-in-possession together, so demand and
-        supply step down as a pair and both needs hold still; an EXTERNAL_COUNCIL fulfillment closes an
-        uncovered quantity and changes no Unit stock, so both needs fall by one.
-        """
         rows = list(plan["councilNeeds"])
         assert [(int(r["physical"]), int(r["afterAssignments"])) for r in rows] == [(4, 8), (4, 8), (3, 7)]
         for row in rows:
@@ -155,19 +111,12 @@ class TestPlanShape:
                 unassigned_kernel_qty=int(row["unassigned"]),
             )
             assert figures == {"physical": int(row["physical"]), "afterAssignments": int(row["afterAssignments"])}
-        # The event that carries the owe line offers We Owe, or the desk refuses the owe line.
         assert plan["events"]["afternoon"].get("weOweEnabled") is True
         owed = [sale for sale in plan["sales"] if int(sale.get("weOwe", 0)) > 0]
         assert [int(sale["weOwe"]) for sale in owed] == [10]
         assert [str(f["source"]) for f in plan["weOweFulfillments"]] == ["KERNEL_STOCK", "EXTERNAL_COUNCIL"]
 
     def test_the_owed_product_is_held_partly_in_scout_custody(self, plan: dict[str, object]) -> None:
-        """RPT-09's claim only means something when With Scout stock is a live non-zero figure.
-
-        An oracle that reads zero for the owed product cannot tell whether the report subtracted it:
-        both readings agree.  So the slice puts a box of the owed product in a Scout's hands, and the
-        walk refuses to run the ladder without it.
-        """
         owed = {str(sale["product"]) for sale in plan["sales"] if int(sale.get("weOwe", 0)) > 0}
         assert owed, "the slice declares no owed sale"
         held = {str(entry["product"]) for entry in plan["custody"]}
@@ -183,7 +132,6 @@ class TestPlanShape:
             assert received - with_scout - assigned == int(first["unassigned"]), "unassigned is what no event holds"
 
     def test_on_order_and_custody_never_reduce_a_council_need(self) -> None:
-        """RPT-08 and RPT-09: on-order and With Scout stand beside the needs, never inside them."""
         base = slice_mod.council_needs(demand_qty=10, sellable_kernel_qty=6, unassigned_kernel_qty=2)
         assert base == {"physical": 4, "afterAssignments": 8}
         for with_scout in (0, 7, 100):
@@ -198,28 +146,22 @@ class TestPlanShape:
                     )
                     == base
                 )
-        # The clamp is the other half of the rule: coverage answers zero, never a negative need.
         assert slice_mod.council_needs(demand_qty=3, sellable_kernel_qty=6, unassigned_kernel_qty=9) == {
             "physical": 0,
             "afterAssignments": 0,
         }
 
     def test_the_three_pools_are_the_money_the_cent_oracles_read(self, plan: dict[str, object]) -> None:
-        """6.2.3: $60 divided by worked minutes, $100 over three Scouts, $400 taken in by one event."""
         prices = {name: entry["priceCents"] for name, entry in plan["catalog"]["products"].items()}
         pools: dict[str, int] = {}
         for sale in plan["sales"]:
-            # The event's pool is everything the sale took in, immediate take-up and owed quantity alike:
-            # the finalization divides the whole pool, and a owed line is priced at the sale's snapshot.
             taken = int(sale["quantity"]) + int(sale.get("weOwe", 0))
             pools[str(sale["event"])] = pools.get(str(sale["event"]), 0) + prices[str(sale["product"])] * taken
         assert pools == {"morning": 6000, "cents": 10000, "afternoon": 40000}
-        # Unequal worked minutes are what make the time-worked split a check rather than a tautology.
         morning_minutes = {str(s["profile"]): int(s["minutes"]) for s in plan["signups"] if s["event"] == "morning"}
         assert morning_minutes == {"avery": 5, "blake": 3}
 
     def test_the_odd_cent_is_answered_twice_and_moves_between_the_approvals(self, plan: dict[str, object]) -> None:
-        """100 dollars over three Scouts is 3333 each and one cent the Kernel has to place."""
         shares = {
             (str(row["event"]), int(row["version"])): {k: int(v) for k, v in row["shares"].items()}
             for row in plan["expectedShares"]
@@ -227,7 +169,6 @@ class TestPlanShape:
         prices = {name: entry["priceCents"] for name, entry in plan["catalog"]["products"].items()}
         pools: dict[str, int] = {}
         for sale in plan["sales"]:
-            # Immediate take-up and owed quantity both price into the pool at the sale's snapshot.
             taken = int(sale["quantity"]) + int(sale.get("weOwe", 0))
             pools[str(sale["event"])] = pools.get(str(sale["event"]), 0) + prices[str(sale["product"])] * taken
         for (event, _version), row in shares.items():
@@ -235,7 +176,6 @@ class TestPlanShape:
         first, second = shares[("cents", 1)], shares[("cents", 2)]
         assert sorted(first) == sorted(second) == ["avery", "blake", "charlie"]
         assert sorted(first.values()) == sorted(second.values()) == [3333, 3333, 3334]
-        # The cent moves: exactly one Scout holds it in each answer, and it is not the same Scout twice.
         assert [p for p, v in first.items() if v == 3334] == [str(plan["rounding"][0]["profile"])]
         assert [p for p, v in second.items() if v == 3334] == [str(plan["rounding"][1]["profile"])]
         assert str(plan["rounding"][0]["profile"]) != str(plan["rounding"][1]["profile"])
@@ -263,15 +203,12 @@ class TestPlanShape:
 
     def test_finalization_states_include_the_reopen_the_golden_path_walks(self, plan: dict[str, object]) -> None:
         states = {row["event"]: row["sequence"] for row in plan["finalizationStates"]}
-        # The reopening sits where the cent moves: the Cents event is answered, reopened, and answered
-        # again with the odd cent on a different Scout.
         assert states["cents"] == ["FINALIZED", "REOPENED", "FINALIZED"]
         assert states["morning"] == ["FINALIZED"] and states["afternoon"] == ["FINALIZED"]
         assert {str(row["event"]) for row in plan["corrections"]} == {"cents"}
 
 
 def _qa_fixture():  # type: ignore[no-untyped-def]
-    """``scripts/qa_fixture.py`` as a module, for the lane-token parser it owns."""
     spec = importlib.util.spec_from_file_location("qa_fixture", pathlib.Path("scripts") / "qa_fixture.py")
     assert spec and spec.loader
     module = importlib.util.module_from_spec(spec)
@@ -280,7 +217,6 @@ def _qa_fixture():  # type: ignore[no-untyped-def]
 
 
 def test_the_canary_marker_key_is_the_key_the_cleanup_manifest_lists() -> None:
-    """The write and the sweep have to name one string; two spellings leave a row nobody can find."""
     made = clock()
     built = slice_mod.slice_plan(made)
     marker = slice_mod.canary_marker_key(built, made)
@@ -289,7 +225,6 @@ def test_the_canary_marker_key_is_the_key_the_cleanup_manifest_lists() -> None:
 
 
 def test_a_reserved_marker_leaves_the_lane_tokens_but_stays_in_the_keys_it_owes() -> None:
-    """The lane sweep may not name the canary's marker; the attempt still owes the marker itself."""
     made = clock()
     built = slice_mod.slice_plan(made)
     keys = list(slice_mod.idempotency_keys(built, made))
@@ -299,12 +234,11 @@ def test_a_reserved_marker_leaves_the_lane_tokens_but_stays_in_the_keys_it_owes(
     reserved = slice_mod.cleanup_manifest(built, answered, keys, [marker])
     assert f"idem={marker}" in lane["sweepTokens"]
     assert f"idem={marker}" not in reserved["sweepTokens"]
-    assert marker in keys  # the attempt wrote the marker: it is owed, by the canary's own sweep
+    assert marker in keys
     assert lane["sweepTokens"] != reserved["sweepTokens"]
 
 
 def _answered_ids() -> slice_mod.IdVersionManifest:
-    """An id manifest with every ref the plan declares already bound, for token tests."""
     made = clock()
     built = slice_mod.slice_plan(made)
     answered = slice_mod.IdVersionManifest()
@@ -314,7 +248,6 @@ def _answered_ids() -> slice_mod.IdVersionManifest:
 
 
 def test_the_canary_sweep_tokens_pass_the_sweeper_own_shape_check() -> None:
-    """``qa_fixture sweep`` refuses a malformed token before it reads a table; the canary's must not be."""
     made = clock()
     built = slice_mod.slice_plan(made)
     unit = str(uuid_mod.uuid4())
@@ -330,7 +263,6 @@ class TestAttemptUniqueness:
         return slice_mod._names(plan)
 
     def test_every_display_name_carries_the_data_id(self, plan: dict[str, object]) -> None:
-        # The plan's own DATA_ID is the sweeper-shaped one; the clock's spelling is the raw parts.
         data_id = str(plan["dataId"])
         assert all(data_id in name for name in self._names(plan))
         assert data_id in plan["unit"]["city"]
@@ -386,9 +318,6 @@ class TestIdempotencyKeys:
             "signup",
             "sale",
             "finalization",
-            # The We Owe writes were the omission a review caught: a write whose key is not declared
-            # leaves its marker behind after teardown, which is the one thing this fixture promises not
-            # to do.
             "setWeOweReservation",
             "fulfillWeOwe",
         ):
@@ -442,7 +371,6 @@ class TestIdVersionManifest:
 
 class TestCleanupManifest:
     def bind(self, plan: dict[str, object]) -> slice_mod.IdVersionManifest:
-        """Bind every ref the sweep tokens need, as a finished build would have."""
         manifest = slice_mod.IdVersionManifest()
         manifest.record("unit", entity_id="UNIT#1")
         manifest.record("unit.outsider", entity_id="UNIT#2")
@@ -455,7 +383,6 @@ class TestCleanupManifest:
         for name, spec in plan["events"].items():
             manifest.record(str(spec["ref"]), entity_id=f"EVENT#{name}")
         for sale in plan["sales"]:
-            # Buyer and event: the same Scout buys at two events, and those are two ledger rows.
             manifest.record(f"sale.{sale['event']}.{sale['buyer']}", entity_id=f"ORDER#{sale['event']}-{sale['buyer']}")
         return manifest
 
@@ -471,8 +398,6 @@ class TestCleanupManifest:
     def test_the_sweep_tokens_are_the_typed_kinds_the_sweeper_reads(self, plan: dict[str, object]) -> None:
         tokens = slice_mod.cleanup_manifest(plan, self.bind(plan), ["stage6-x-sale-nora"])["sweepTokens"]
         kinds = sorted({token.split("=", 1)[0] for token in tokens})
-        # No 'order' kind: a Show & Sell sale id is a bare UUID, and the sweeper's order kind wants an
-        # ORDER#<uuid>#<suffix> key, so the event's own partition token is what selects the sale rows.
         assert kinds == [
             "campaign",
             "data-id",
@@ -484,23 +409,13 @@ class TestCleanupManifest:
             "unit-campaign",
         ]
         assert f"data-id={plan['dataId']}" in tokens
-        # The manifest stores the stack's spelling (UNIT#…); the sweeper's shape wants the bare value,
-        # so the token carries the bare value.
         assert "unit=1" in tokens and "unit=2" in tokens
         assert "profile=emery" in tokens, "the unjoined Scout still owes its profile to the sweep"
 
     def test_the_data_id_is_a_token_the_sweeper_accepts(self, plan: dict[str, object]) -> None:
-        """The first token in the cleanup list is the one that would abort the whole sweep."""
         assert re.fullmatch(r"[a-z][a-z0-9]*(?:-[a-z0-9]+)+", str(plan["dataId"])), plan["dataId"]
 
     def test_the_sweep_tokens_are_the_ones_the_sweeper_accepts(self, plan: dict[str, object]) -> None:
-        """Every token is read by the real parser, against the shapes it enforces.
-
-        A token the sweeper refuses is not a partial cleanup — it cancels the sweep, which is how a
-        completed run ends up leaving its rows behind.  A sale id is a bare UUID while the ``order``
-        kind wants ``ORDER#<uuid>#<suffix>``, so the assertion is made against the script's own
-        parser rather than a copy of its rules.
-        """
         script = pathlib.Path(__file__).resolve().parents[2] / "scripts" / "qa_fixture.py"
         spec = importlib.util.spec_from_file_location("qa_fixture_tokens", script)
         assert spec is not None and spec.loader is not None
@@ -511,19 +426,15 @@ class TestCleanupManifest:
         grouped, problems = module.parse_lane_tokens(tokens)
         assert not problems, f"the sweeper would refuse this run's cleanup: {problems}"
         assert sum(len(values) for values in grouped.values()) == len(set(tokens))
-        # The events that took sales name their own partitions; a sale id never does.
         assert any(token.startswith("show-and-sell=") for token in tokens)
         assert not any(token.startswith("order=") for token in tokens)
 
     def _bind_uuids(self, plan: dict[str, object]) -> slice_mod.IdVersionManifest:
-        """Bind every ref to a value in the shape the stack actually stores for it."""
         manifest = slice_mod.IdVersionManifest()
 
         def fresh() -> str:
             return str(uuid_mod.uuid4())
 
-        # The storage spelling, not the bare uuid: this is what the manifest actually holds, and the
-        # sweeper's shapes are what it has to survive.
         manifest.record("unit", entity_id=f"UNIT#{fresh()}")
         manifest.record("unit.outsider", entity_id=f"UNIT#{fresh()}")
         manifest.record("unit-campaign", entity_id=f"CAMPAIGN#{fresh()}")
@@ -578,8 +489,6 @@ class TestNoClockLiterals:
 
 
 class TestDeclaredReductions:
-    """The shared-stock reduction the four-box oracle asserts at the moment it happens."""
-
     def test_the_plan_declares_the_reduction_its_allocations_imply(self, plan: dict[str, object]) -> None:
         reductions = plan["reductions"]
         assert len(reductions) == 1
@@ -594,7 +503,6 @@ class TestDeclaredReductions:
         assert item["event"] != item["sharesWith"], "a reduction that names its own event attributes nothing"
 
     def test_the_sweeper_reads_every_key_the_custody_probe_sends(self, plan: dict[str, object]) -> None:
-        """The refused over-issue is a write attempt like any other: its marker owes a sweep token."""
         keys = slice_mod.idempotency_keys(plan, clock())
         for entry in plan["custody"]:
             probe = f"custody-over-{entry['profile']}-{entry['product']}"

@@ -1,24 +1,6 @@
-/**
- * A report as a printable sheet (checklist §7.4.1, BROWSER §6).
- *
- * Native print is one of the four controls, and what it opens has to be the report
- * the screen is showing — the same rows, the same totals, the same scope and
- * generated-at line — not a re-arrangement the print path invented. So this builds
- * the document out of the assembler's own `ReportTable`s and formats every cell
- * through `formatCell`, exactly as the screen and the CSV do.
- *
- * The sheet carries every section of the report. A screen whose CSV holds one
- * table (the writers take one envelope) still prints all of them, which is why the
- * sections are passed in rather than read back out of a single envelope.
- *
- * Nothing here is dynamic: no script, no remote asset, no layout that depends on
- * screen width. A print sheet is paper.
- */
-
 import { REPORT_SCOPE_FIELDS } from './reportCsv';
 import { formatCell, type ReportEnvelope, type ReportHeader, type ReportTable } from './reportModel';
 
-/** One named table of a printed report. */
 export interface ReportPrintSection {
   caption: string;
   table: ReportTable;
@@ -30,7 +12,6 @@ function escapeHtml(value: string): string {
   return value.replace(/[&<>"]/g, (character) => ESCAPES[character] ?? character);
 }
 
-/** The scope line, in the same words the CSV header writes. */
 function scopeLine(header: ReportHeader): string {
   const parts: string[] = [];
   for (const [label, key] of REPORT_SCOPE_FIELDS) {
@@ -40,7 +21,6 @@ function scopeLine(header: ReportHeader): string {
   return parts.join(' · ');
 }
 
-/** The header block: what this sheet is, what it was filtered by, and what it was assembled from. */
 function headerHtml(title: string, header: ReportHeader): string {
   const filters = header.filters.length === 0 ? 'none' : header.filters.join(', ');
   const sourceCount = String(Object.keys(header.sourceVersions).length);
@@ -54,7 +34,6 @@ function headerHtml(title: string, header: ReportHeader): string {
 ${finalization}</ul></header>`;
 }
 
-/** One table, with its caption and its totals as a tfoot of the same columns. */
 function tableHtml(section: ReportPrintSection, index: number): string {
   const sectionId = `section-${String(index + 1)}`;
   const head = section.table.columns.map((column) => `<th scope="col">${escapeHtml(column.label)}</th>`).join('');
@@ -71,9 +50,6 @@ function tableHtml(section: ReportPrintSection, index: number): string {
       : `<tfoot><tr>${section.table.columns
           .map((column, columnIndex) => {
             const total = totals.get(column.key);
-            // The word that says this row is the totals and not another Scout's line:
-            // the screen and the CSV both speak it, and a foot of bare numbers under
-            // unlabelled columns is the one thing a reader cannot recover on paper.
             if (total !== undefined) return `<td>${escapeHtml(formatCell(total.kind, total.value))}</td>`;
             return `<td>${columnIndex === 0 ? 'Total' : ''}</td>`;
           })
@@ -83,7 +59,6 @@ function tableHtml(section: ReportPrintSection, index: number): string {
   return `<section>${heading}<table${named}><thead><tr>${head}</tr></thead><tbody>${body}</tbody>${foot}</table></section>`;
 }
 
-/** The whole print document for one assembled report. */
 export function reportPrintHtml(
   title: string,
   envelope: ReportEnvelope,

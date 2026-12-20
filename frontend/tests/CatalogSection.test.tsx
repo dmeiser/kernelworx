@@ -1,6 +1,3 @@
-/**
- * Tests for CatalogSection component
- */
 
 import React from 'react';
 import { describe, test, expect, vi } from 'vitest';
@@ -61,7 +58,6 @@ describe('CatalogSection', () => {
       />,
     );
 
-    // Select should be disabled during loading
     const selectButton = screen.getByRole('combobox');
     expect(selectButton).toHaveAttribute('aria-disabled', 'true');
   });
@@ -78,15 +74,12 @@ describe('CatalogSection', () => {
       />,
     );
 
-    // Open the select dropdown
     fireEvent.mouseDown(screen.getByRole('combobox'));
 
-    // Public group header + items
     expect(screen.getByText('Public Catalogs')).toBeInTheDocument();
     expect(screen.getByText('2025 Popcorn')).toBeInTheDocument();
     expect(screen.getByText('2025 Nuts')).toBeInTheDocument();
 
-    // My Catalogs group header + items
     expect(screen.getByText('My Catalogs')).toBeInTheDocument();
     expect(screen.getByText('My Custom')).toBeInTheDocument();
   });
@@ -136,7 +129,6 @@ describe('CatalogSection', () => {
       />,
     );
 
-    // The select should display the catalog name for selected value
     expect(screen.getByRole('combobox')).toHaveTextContent('2025 Popcorn');
   });
 
@@ -152,9 +144,7 @@ describe('CatalogSection', () => {
       />,
     );
 
-    // Should render empty since the catalogId is not in allCatalogs
     const select = screen.getByRole('combobox');
-    // MUI renders a zero-width space (U+200B) for empty select display
     expect(select.textContent?.replace(/\u200B/g, '')).toBe('');
   });
 

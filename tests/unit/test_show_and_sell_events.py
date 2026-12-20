@@ -1,25 +1,3 @@
-"""Wave 4.1 — the Show & Sell event resolvers (§3.1.2-§3.1.5).
-
-Resolver-level tests for `EVT-M-01`, `EVT-M-02`, `EVT-M-03`, `EVT-Q-01`-`03`,
-`AUTH-U`, `AUTH-P`, `VER-01`, `IDEM` and `PAGE-01`. Every case goes through
-``handle_unit_operation`` against moto, so it exercises the real Unit Admin check, the
-real Profile share check, the real idempotency marker, the real conditional
-transaction, and the real payload the browser receives — the layer where "the
-allocation was released and the signup cancelled in the same commit" is either true
-or not.
-
-The named assertions live in ``SHOW_AND_SELL_GRAPHQL_E2E_TEST_DESCRIPTIONS.md`` §5.1
-and §5.2; the personas there are the fixture personas here: Avery is the Unit Admin
-(Alex/Casey), Devon the joined Scout (Morgan), Taylor the WRITE-share holder on
-Devon's Profile, Riley the READ-share holder on a Profile that is NOT on this
-campaign's roster, Emery the Scout with no standing on it, and Blake the former Admin
-whose grant row is gone.
-
-Event instants are written relative to the real clock, because the resolvers derive
-``SCHEDULED``/``ACTIVE``/``ENDED`` from ``utc_now_iso()``: a fixture whose "future" is
-a literal date stops meaning future the day the calendar crosses it.
-"""
-
 from __future__ import annotations
 
 from datetime import datetime, timedelta, timezone
@@ -27,15 +5,16 @@ from typing import Any, Dict, List, Optional
 
 import pytest
 
-from src.handlers.unit_operations import (
+from src.handlers.participant_data import (
+    SHOW_AND_SELL_OPPORTUNITY_FIELD,
+    UNIT_CAMPAIGN_OPPORTUNITIES_FIELD,
+)
+from src.handlers.show_and_sell_operations import (
     CANCEL_SHOW_AND_SELL_FIELD,
     CREATE_SHOW_AND_SELL_FIELD,
     SHOW_AND_SELL_FIELD,
-    SHOW_AND_SELL_OPPORTUNITY_FIELD,
     SHOW_AND_SELLS_FIELD,
-    UNIT_CAMPAIGN_OPPORTUNITIES_FIELD,
     UPDATE_SHOW_AND_SELL_FIELD,
-    handle_unit_operation,
 )
 from src.utils import inventory_models as inv
 from src.utils import show_and_sell_models as ssm
@@ -48,6 +27,7 @@ from tests.unit.show_sell_fixtures import (
     PROFILES,
     account_id,
     assert_is_error,
+    dispatch_unit_event,
     seed_show_sell_fixtures,
     unit_campaign_item,
     unit_campaign_membership_item,
@@ -63,9 +43,6 @@ RELEASED_PRODUCT = "CATALOG#fixture-default#prod-3"
 LOCATION = "Aurora armory lot"
 
 
-# Past and future, measured from the run rather than from a calendar date: the
-# resolvers derive state from ``utc_now_iso()``, so a literal "future" date goes
-# stale the day the calendar crosses it.
 def _shift(hours: float) -> str:
     return (datetime.now(timezone.utc) + timedelta(hours=hours)).isoformat()
 
@@ -84,9 +61,6 @@ def _scout_campaign(persona: str) -> str:
     return str(PROFILES[persona]["campaignId"])
 
 
-# --- Handler turns ---------------------------------------------------------------
-
-
 def _call(
     field: str,
     caller: Optional[str],
@@ -94,7 +68,7 @@ def _call(
     mutation: Optional[Dict[str, Any]] = None,
     arguments: Optional[Dict[str, Any]] = None,
 ) -> Any:
-    return handle_unit_operation(unit_operation_event(field, caller, input=mutation, arguments=arguments), None)
+    return dispatch_unit_event(unit_operation_event(field, caller, input=mutation, arguments=arguments), None)
 
 
 def _ok(payload: Any) -> Dict[str, Any]:
@@ -189,9 +163,6 @@ def _opportunity(caller: Optional[str] = "Devon", event_id: str = "", persona: s
     )
 
 
-# --- Seeded rows -----------------------------------------------------------------
-
-
 def _seed_event(
     show_and_sells_table: Any,
     event_id: str,
@@ -207,11 +178,6 @@ def _seed_event(
     version: int = 1,
     **overrides: Any,
 ) -> Dict[str, Any]:
-    """One METADATA row, built by the model and then moved to the state a test needs.
-
-    The workflow states carry audit the builder demands, so the state is written after
-    the build — which is exactly how a later stage's row looks to this leaf's reads.
-    """
     item = ssm.build_show_and_sell_item(
         show_and_sell_id=event_id,
         unit_id=unit,
@@ -277,14 +243,6 @@ def _seed_signup(
     end_at: str = FUTURE_END,
     capacity: int = 4,
 ) -> Dict[str, Any]:
-    """One signup row, in the shape §3.4 writes, with the slot it belongs to.
-
-    The slot is seeded alongside it because §5.13 gives ``ShowAndSellSignup`` no
-    ``startAt``/``endAt`` — a signup runs when its slot runs — so a signup with no slot
-    row is a broken aggregate, and a fixture that denormalized the interval onto the
-    signup would hide any projection that read it from the wrong row. An existing slot
-    row is left alone so a test that configured capacity or a counter first keeps it.
-    """
     if "Item" not in show_and_sells_table.get_item(Key=ssm.slot_key(event_id, slot_id)):
         _seed_slot(
             show_and_sells_table,
@@ -413,7 +371,6 @@ def _seed_we_owe(
 
 
 def _partition(show_and_sells_table: Any, event_id: str) -> List[Dict[str, Any]]:
-    """Every row in one event's partition, whatever its sort key."""
     page = show_and_sells_table.query(
         KeyConditionExpression="#pk = :pk",
         ExpressionAttributeNames={"#pk": "pk"},
@@ -431,12 +388,6 @@ def _stored(show_and_sells_table: Any, event_id: str) -> Dict[str, Any]:
 
 
 def _marker_rows(show_and_sells_table: Any) -> List[Dict[str, Any]]:
-    """Every idempotency marker on the event table (§8.9).
-
-    A marker rides the table the mutation writes, so a Show & Sell marker is a row on
-    ``show_and_sells`` with the ``IDEM#`` sort-key prefix — and a refused mutation must
-    leave none behind, because the marker is staged inside the same transaction.
-    """
     return [row for row in _all_rows(show_and_sells_table) if str(row.get("sk", "")).startswith("IDEM#")]
 
 
@@ -451,12 +402,6 @@ def world(
     inventory_table: Any,
     show_and_sells_table: Any,
 ) -> Dict[str, Any]:
-    """The Stage 1 persona world plus the two tables this leaf writes.
-
-    ``inventory_table`` is here because an event's allocations live on it: the
-    cancellation releases them in the same transaction as the event row, so the pair
-    is the unit of correctness (§8.8).
-    """
     seed_show_sell_fixtures(
         units_table,
         unit_campaigns_table=unit_campaigns_table,
@@ -473,7 +418,6 @@ def world(
 
 
 def _joined_and_removed(world: Dict[str, Any], persona: str = "Emery") -> None:
-    """Give a persona a REMOVED membership on the campaign under test."""
     world["unit_campaigns"].put_item(
         Item=unit_campaign_membership_item(
             CAMPAIGN,
@@ -488,13 +432,9 @@ def _joined_and_removed(world: Dict[str, Any], persona: str = "Emery") -> None:
     )
 
 
-# --- EVT-M-01: createShowAndSell (§3.1.2) ---------------------------------------
-
-
 def test_evt_m_01_01_create_writes_one_scheduled_event_and_inherits_the_unit_split(
     world: Dict[str, Any],
 ) -> None:
-    """EVT-M-01-01: required location, optional address, immutable times, inherited split, We Owe off."""
     answer = _ok(_create(key="create-1"))
 
     assert answer["unitId"] == PACK_3149
@@ -528,7 +468,6 @@ def test_evt_m_01_01_a_split_override_and_we_owe_on_are_the_caller_s_choice(worl
 
 
 def test_evt_m_01_01_two_events_on_the_same_hours_are_both_created(world: Dict[str, Any]) -> None:
-    """SSE-02: overlap is never a rejection at create; §3.2 decides stock, not the calendar."""
     first = _ok(_create(key="create-a"))
     second = _ok(_create(key="create-b"))
     assert first["startAt"] == second["startAt"]
@@ -538,7 +477,6 @@ def test_evt_m_01_01_two_events_on_the_same_hours_are_both_created(world: Dict[s
 
 
 def test_evt_m_01_02_missing_location_and_bad_times_are_refused(world: Dict[str, Any]) -> None:
-    """EVT-M-01-02: the location is required and end must follow start."""
     assert_is_error(_create(location=None, key="create-1"), "INVALID_INPUT")
     assert_is_error(_create(location="   ", key="create-1"), "INVALID_INPUT")
     assert_is_error(_create(location="x" * 101, key="create-1"), "INVALID_INPUT")
@@ -552,7 +490,6 @@ def test_evt_m_01_02_missing_location_and_bad_times_are_refused(world: Dict[str,
 
 
 def test_evt_m_01_03_only_an_admin_of_the_campaign_s_unit_may_create(world: Dict[str, Any]) -> None:
-    """EVT-M-01-03 / AUTH-U: another Unit's Admin, a former Admin, and a Scout are all refused."""
     for persona in ("Blake", "Riley", "Devon", "Taylor"):
         assert_is_error(_create(caller=persona, key="create-x"), "NOT_FOUND")
     assert_is_error(_create(caller=None, key="create-y"), "UNAUTHORIZED")
@@ -561,7 +498,6 @@ def test_evt_m_01_03_only_an_admin_of_the_campaign_s_unit_may_create(world: Dict
 
 
 def test_evt_m_01_03_the_same_key_replays_and_a_different_intent_is_refused(world: Dict[str, Any]) -> None:
-    """EVT-M-01-03 / IDEM: a retry returns the first answer and writes nothing new."""
     first = _ok(_create(key="create-1"))
     again = _ok(_create(key="create-1"))
     assert again == first
@@ -577,13 +513,9 @@ def test_create_requires_an_idempotency_key(world: Dict[str, Any]) -> None:
     assert_is_error(_call(CREATE_SHOW_AND_SELL_FIELD, "Avery", mutation={"unitCampaignId": CAMPAIGN}), "INVALID_INPUT")
 
 
-# --- EVT-M-02: updateShowAndSell (§3.1.3) ---------------------------------------
-
-
 def test_evt_m_02_01_an_admin_edits_the_four_settings_and_the_version_moves(
     world: Dict[str, Any],
 ) -> None:
-    """EVT-M-02-01: location, address, split, We Owe; and only those."""
     event_id = _ok(_create(key="create-1"))["showAndSellId"]
     answer = _ok(
         _update(
@@ -611,7 +543,6 @@ def test_evt_m_02_01_an_admin_edits_the_four_settings_and_the_version_moves(
 def test_evt_m_02_01_an_update_may_not_reschedule_or_rename_the_event_itself(
     world: Dict[str, Any],
 ) -> None:
-    """EVT-M-02-01: there is no rescheduling input, and a smuggled one is a refusal."""
     event_id = _ok(_create(key="create-1"))["showAndSellId"]
     for smuggled in ("startAt", "endAt", "status", "version", "productIds", "unitId", "createdByAccountId"):
         refused = assert_is_error(
@@ -623,7 +554,6 @@ def test_evt_m_02_01_an_update_may_not_reschedule_or_rename_the_event_itself(
 
 
 def test_evt_m_02_03_the_state_matrix_admits_every_state_before_finalization(world: Dict[str, Any]) -> None:
-    """EVT-M-02-03: SCHEDULED, ACTIVE, ENDED are editable and a REOPENED event's edits are drafts."""
     cases = {
         "scheduled": (ssm.STATUS_SCHEDULED, FUTURE_START, FUTURE_END),
         "active": (ssm.STATUS_SCHEDULED, ACTIVE_START, ACTIVE_END),
@@ -638,7 +568,6 @@ def test_evt_m_02_03_the_state_matrix_admits_every_state_before_finalization(wor
 
 
 def test_evt_m_02_03_a_finalized_or_cancelled_event_is_not_editable(world: Dict[str, Any]) -> None:
-    """EVT-M-02-01: a finalized answer is settled until it is reopened; cancelled is finished."""
     for label, status in (("finalized", ssm.STATUS_FINALIZED), ("cancelled", ssm.STATUS_CANCELLED)):
         event_id = f"SSE#{label}"
         _seed_event(world["show_and_sells"], event_id, status=status, start_at=ENDED_START, end_at=ENDED_END)
@@ -648,7 +577,6 @@ def test_evt_m_02_03_a_finalized_or_cancelled_event_is_not_editable(world: Dict[
 
 
 def test_evt_m_02_02_we_owe_stays_on_while_an_obligation_is_open(world: Dict[str, Any]) -> None:
-    """EVT-M-02-02: turning We Owe off may not strand an obligation the event owes."""
     event_id = _ok(_create(key="create-1", weOweEnabled=True))["showAndSellId"]
     _seed_we_owe(world["show_and_sells"], event_id, "we-open", status=ssm.WE_OWE_STATUS_OPEN)
     refused = assert_is_error(
@@ -670,7 +598,6 @@ def test_evt_m_02_02_we_owe_stays_on_while_an_obligation_is_open(world: Dict[str
 
 
 def test_evt_m_02_03_a_stale_version_writes_nothing(world: Dict[str, Any]) -> None:
-    """EVT-M-02-03 / VER-01: the version the caller read is part of the write."""
     event_id = _ok(_create(key="create-1"))["showAndSellId"]
     _ok(_update(event_id=event_id, expected_version=1, key="update-1", locationName="first edit"))
     assert_is_error(
@@ -682,7 +609,6 @@ def test_evt_m_02_03_a_stale_version_writes_nothing(world: Dict[str, Any]) -> No
 
 
 def test_evt_m_02_03_an_update_replays_and_a_non_admin_is_refused(world: Dict[str, Any]) -> None:
-    """EVT-M-02-03 / IDEM and AUTH-U."""
     event_id = _ok(_create(key="create-1"))["showAndSellId"]
     first = _ok(_update(event_id=event_id, expected_version=1, key="update-1", locationName="replayed lot"))
     again = _ok(_update(event_id=event_id, expected_version=1, key="update-1", locationName="replayed lot"))
@@ -694,21 +620,9 @@ def test_evt_m_02_03_an_update_replays_and_a_non_admin_is_refused(world: Dict[st
     assert_is_error(_update(event_id="SSE#none", key="update-y", locationName="nope"), "NOT_FOUND")
 
 
-# --- EVT-M-03: cancelShowAndSell (§3.1.4) ---------------------------------------
-
-
 def test_ver_01_a_mutation_holding_a_version_that_is_not_the_row_it_read_is_refused(
     world: Dict[str, Any],
 ) -> None:
-    """VER-01 / FUNC-3: the version the caller names must be the version that was read.
-
-    The write's version condition only proves nobody moved the row since the *caller*
-    read it. Every state rule — "still editable", "still cancellable" — is answered from
-    the row *this request* read a moment earlier, so a supplied version that names a
-    different row splits the two: a request holding version 2 can pass the editable
-    check against a freshly-read SCHEDULED version 1, a competing cancellation can then
-    commit version 2, and the write matches a row whose state was never checked.
-    """
     event_id = _seed_event(world["show_and_sells"], "SSE#version-race")
 
     refused = assert_is_error(_update(event_id=event_id, expected_version=2, key="update-ahead"), "CONFLICT")
@@ -724,13 +638,6 @@ def test_ver_01_a_mutation_holding_a_version_that_is_not_the_row_it_read_is_refu
 def test_evt_m_02_04_an_update_that_arrives_after_a_cancellation_meets_the_state_guard(
     world: Dict[str, Any],
 ) -> None:
-    """EVT-M-02-04: the update-versus-cancel interleaving, with both guards in place.
-
-    The update arrives carrying the version the cancellation produced, so the version
-    condition alone would let it write. It is the state guard that refuses it, which is
-    only honest because the version check above proved the row it checked is the row it
-    writes.
-    """
     event_id = _seed_event(world["show_and_sells"], "SSE#cancel-then-update")
     _ok(_cancel(event_id=event_id, key="cancel-1"))
 
@@ -744,12 +651,6 @@ def test_evt_m_02_04_an_update_that_arrives_after_a_cancellation_meets_the_state
 def test_evt_m_03_04_a_second_cancellation_cannot_rewrite_the_first_one_s_audit(
     world: Dict[str, Any],
 ) -> None:
-    """EVT-M-03-04: the cancellation's own precondition rides in its write.
-
-    A second cancellation of an empty event carrying the version the first produced
-    would otherwise replace the reason, actor and instant of the cancellation that
-    actually happened, and move the event to a third version.
-    """
     event_id = _seed_event(world["show_and_sells"], "SSE#cancel-twice")
     first = _ok(_cancel(event_id=event_id, key="cancel-1"))
 
@@ -766,12 +667,6 @@ def test_evt_m_03_04_a_second_cancellation_cannot_rewrite_the_first_one_s_audit(
 def test_evt_m_02_05_an_explicit_clear_is_not_the_replay_of_an_omitted_field(
     world: Dict[str, Any],
 ) -> None:
-    """EVT-M-02-05 / IDEM: ``address`` omitted leaves it alone, ``address: null`` clears it.
-
-    SDL §6 makes those two requests different requests. Folding nulls out of the update
-    fingerprint gives them the same one, so a retry of "change the location" would answer
-    a later "clear the address" as already done and clear nothing.
-    """
     event_id = _ok(_create(key="create-1", address="12 Aurora Way"))["showAndSellId"]
 
     first = _ok(_update(event_id=event_id, expected_version=1, key="same-key", locationName="replayed lot"))
@@ -792,7 +687,6 @@ def test_evt_m_02_05_an_explicit_clear_is_not_the_replay_of_an_omitted_field(
 
 
 def _cancel_ready_event(world: Dict[str, Any], event_id: str = "SSE#cancel-me") -> str:
-    """An event holding stock, a slot, a signup, and the Scout-side commitment."""
     _seed_event(world["show_and_sells"], event_id, product_ids=[PRODUCT])
     _seed_slot(world["show_and_sells"], event_id, active=1)
     _seed_signup(world["show_and_sells"], event_id)
@@ -803,7 +697,6 @@ def _cancel_ready_event(world: Dict[str, Any], event_id: str = "SSE#cancel-me") 
 
 
 def test_evt_m_03_01_cancelling_releases_stock_and_signups_in_one_result(world: Dict[str, Any]) -> None:
-    """EVT-M-03-01: released allocations, cancelled signups and commitments, zero counters, stored audit."""
     event_id = _cancel_ready_event(world)
     answer = _ok(_cancel(event_id=event_id))
 
@@ -859,13 +752,8 @@ def test_evt_m_03_01_cancelling_releases_stock_and_signups_in_one_result(world: 
     ]
     assert len(movements) == 1
     assert movements[0]["movementType"] == inv.EVENT_RELEASE
-    # The allocation's ``releasedQty`` is the cumulative total (1 + 7 = 8); the movement
-    # is a delta, so it says -7. A movement of -8 would count the earlier release twice
-    # against an allocation that only ever held 10.
     assert movements[0][inv.ASSIGNED_DELTA] == -7
     assert movements[0][inv.ASSIGNED_DELTA] != -8, "the cumulative total belongs on the allocation row only"
-    # SDL §5.8: ``inventoryVersion`` is non-null only when an ``InventoryPosition``
-    # moved. A cancellation releases a reservation; it writes no balance.
     assert inv.INVENTORY_VERSION_ATTRIBUTE not in movements[0]
     for untouched in (
         inv.KERNEL_PHYSICAL_DELTA,
@@ -879,7 +767,6 @@ def test_evt_m_03_01_cancelling_releases_stock_and_signups_in_one_result(world: 
 def test_evt_m_03_02_cancelling_at_or_after_start_is_refused_and_changes_nothing(
     world: Dict[str, Any],
 ) -> None:
-    """EVT-M-03-02: past ``startAt`` the event is finished by finalizing it."""
     for label, start_at, end_at in (("active", ACTIVE_START, ACTIVE_END), ("ended", ENDED_START, ENDED_END)):
         event_id = f"SSE#{label}"
         _seed_event(world["show_and_sells"], event_id, start_at=start_at, end_at=end_at, product_ids=[PRODUCT])
@@ -895,7 +782,6 @@ def test_evt_m_03_02_cancelling_at_or_after_start_is_refused_and_changes_nothing
 
 
 def test_evt_m_03_02_a_scout_may_not_cancel_and_a_second_cancel_is_refused(world: Dict[str, Any]) -> None:
-    """EVT-M-03-02 / AUTH-U: the cancellation door is the Unit Admin's."""
     event_id = _cancel_ready_event(world)
     for persona in ("Devon", "Taylor", "Riley", "Blake"):
         assert_is_error(_cancel(caller=persona, event_id=event_id, key=f"cancel-{persona}"), "NOT_FOUND")
@@ -928,13 +814,6 @@ def test_evt_m_03_01_cancelling_an_empty_event_returns_empty_lists(world: Dict[s
 def test_evt_m_03_01_one_scout_holding_two_slots_is_released_with_one_guard_bump(
     world: Dict[str, Any],
 ) -> None:
-    """The commitment pair is per signup, the guard per Scout (§5.13).
-
-    A Scout who holds two slots of one event has two signup rows, two commitment
-    projections, and exactly one guard: bumping it twice would be a version that
-    serializes against nothing, and skipping the second commitment would leave a
-    blocker standing for a place that this same transaction released.
-    """
     event_id = "SSE#two-slots"
     _seed_event(world["show_and_sells"], event_id)
     _seed_slot(world["show_and_sells"], event_id, slot_id="slot-1")
@@ -961,7 +840,6 @@ def test_evt_m_03_01_one_scout_holding_two_slots_is_released_with_one_guard_bump
 
 
 def test_evt_m_03_03_a_plan_too_large_for_one_transaction_writes_nothing(world: Dict[str, Any]) -> None:
-    """EVT-M-03-03: the 90-action budget is counted before any write (§8.10)."""
     event_id = "SSE#huge-event"
     products = [f"CATALOG#fixture-default#prod-{index}" for index in range(45)]
     _seed_event(world["show_and_sells"], event_id, product_ids=products)
@@ -984,7 +862,6 @@ def test_evt_m_03_03_a_plan_too_large_for_one_transaction_writes_nothing(world: 
 def test_evt_m_03_03_a_stale_version_cancels_the_whole_plan_not_half_of_it(
     world: Dict[str, Any],
 ) -> None:
-    """EVT-M-03-03 / VER-01 and the cancellation race: a lost race leaves nothing applied."""
     event_id = _cancel_ready_event(world)
     _ok(_update(event_id=event_id, expected_version=1, key="update-1", locationName="edited first"))
     assert_is_error(_cancel(event_id=event_id, expected_version=1), "CONFLICT")
@@ -1005,7 +882,6 @@ def test_evt_m_03_03_a_stale_version_cancels_the_whole_plan_not_half_of_it(
 def test_evt_m_03_03_cancellation_requires_a_reason_and_replays_its_first_answer(
     world: Dict[str, Any],
 ) -> None:
-    """EVT-M-03-03 / IDEM: the retry of a committed cancellation is the same answer."""
     event_id = _cancel_ready_event(world, "SSE#replay-me")
     assert_is_error(_cancel(event_id=event_id, reason=None), "INVALID_INPUT")
     assert_is_error(_cancel(event_id=event_id, reason="   "), "INVALID_INPUT")
@@ -1032,14 +908,6 @@ def test_evt_m_03_03_cancellation_requires_a_reason_and_replays_its_first_answer
 def test_evt_m_03_05_a_cancellation_touches_and_reports_only_the_rows_it_releases(
     world: Dict[str, Any],
 ) -> None:
-    """EVT-M-03-05: history another request closed stays history.
-
-    A Scout who cancelled her own signup, and an allocation §3.2 released before the
-    event was called off, are both terminal rows. Rewriting them moves an audit record
-    this request did not create, spends a transaction action on a row that cannot
-    change, and makes the result claim work the caller never did — so a replay answers a
-    different set of rows than the first attempt committed.
-    """
     event_id = "SSE#mixed-history"
     _seed_event(world["show_and_sells"], event_id, product_ids=[PRODUCT, OTHER_PRODUCT, RELEASED_PRODUCT])
     _seed_slot(world["show_and_sells"], event_id, active=2)
@@ -1098,8 +966,6 @@ def test_evt_m_03_05_a_cancellation_touches_and_reports_only_the_rows_it_release
             Key={"pk": ssm.show_and_sell_pk(event_id), "sk": ssm.signup_sk("slot-1", _profile("Devon"))}
         )["Item"]
     )
-    # §5.13 defines ``ScoutCommitment.version`` as matching the source signup's update,
-    # so the pair a reader compares moves to one number, not two disagreeing ones.
     assert released_signup[ssm.STATUS_ATTRIBUTE] == ssm.SIGNUP_CANCELLED
     assert released_signup[ssm.VERSION_ATTRIBUTE] == 2
     assert commitment[ssm.STATUS_ATTRIBUTE] == ssm.SIGNUP_CANCELLED
@@ -1119,13 +985,9 @@ def test_evt_m_03_05_a_cancellation_touches_and_reports_only_the_rows_it_release
     )
 
 
-# --- EVT-Q-01: the administrative reads (§3.1.5) --------------------------------
-
-
 def test_evt_q_01_01_an_admin_reads_the_event_with_its_allocations_and_slots(
     world: Dict[str, Any],
 ) -> None:
-    """EVT-Q-01-01: location, immutable times, split, We Owe, allocations, slots, status, version."""
     event_id = _seed_event(world["show_and_sells"], "SSE#detail", product_ids=[PRODUCT, OTHER_PRODUCT])
     _seed_slot(world["show_and_sells"], event_id, slot_id="slot-2", start_at=ACTIVE_START, end_at=ACTIVE_END)
     _seed_slot(world["show_and_sells"], event_id, slot_id="slot-1")
@@ -1148,7 +1010,6 @@ def test_evt_q_01_01_an_admin_reads_the_event_with_its_allocations_and_slots(
 
 
 def test_evt_q_01_02_only_an_admin_reads_the_administrative_surface(world: Dict[str, Any]) -> None:
-    """EVT-Q-01-02 / AUTH-U: a Scout and another Unit's Admin get the same answer as a missing event."""
     event_id = _seed_event(world["show_and_sells"], "SSE#detail")
     for persona in ("Devon", "Taylor", "Riley", "Blake"):
         assert_is_error(_show(caller=persona, event_id=event_id), "NOT_FOUND")
@@ -1157,7 +1018,6 @@ def test_evt_q_01_02_only_an_admin_reads_the_administrative_surface(world: Dict[
 
 
 def test_evt_q_01_02_listing_is_ordered_and_filtered_by_state_and_window(world: Dict[str, Any]) -> None:
-    """EVT-Q-01-02: soonest first, with the state and date-window filters applied server-side."""
     _seed_event(world["show_and_sells"], "SSE#ended", start_at=ENDED_START, end_at=ENDED_END)
     _seed_event(world["show_and_sells"], "SSE#active", start_at=ACTIVE_START, end_at=ACTIVE_END)
     _seed_event(world["show_and_sells"], "SSE#later", start_at=FUTURE_LATER_START, end_at=FUTURE_LATER_END)
@@ -1185,7 +1045,6 @@ def test_evt_q_01_02_listing_is_ordered_and_filtered_by_state_and_window(world: 
 
 
 def test_page_01_an_event_cursor_belongs_to_one_filtered_page(world: Dict[str, Any]) -> None:
-    """PAGE-01: the cursor is a positional claim inside one filtered result set."""
     for index in range(4):
         _seed_event(
             world["show_and_sells"],
@@ -1210,11 +1069,7 @@ def test_page_01_an_event_cursor_belongs_to_one_filtered_page(world: Dict[str, A
     assert_is_error(_list(campaign=OTHER_UNIT_CAMPAIGN, page={"limit": 2, "cursor": cursor}), "INVALID_INPUT")
 
 
-# --- EVT-Q-02 / EVT-Q-03: the participant surface (AUTH-P) ----------------------
-
-
 def test_evt_q_02_01_a_joined_scout_reads_only_participant_safe_fields(world: Dict[str, Any]) -> None:
-    """EVT-Q-02-01: participant-safe event/slot/signup fields and pageInfo, nothing else."""
     event_id = _seed_event(world["show_and_sells"], "SSE#opportunity", product_ids=[PRODUCT], we_owe_enabled=True)
     _seed_slot(world["show_and_sells"], event_id, capacity=5, active=2)
     _seed_signup(world["show_and_sells"], event_id)
@@ -1247,7 +1102,6 @@ def test_evt_q_02_01_a_joined_scout_reads_only_participant_safe_fields(world: Di
 def test_evt_q_02_01_no_stock_sale_buyer_or_actor_field_reaches_a_participant(
     world: Dict[str, Any],
 ) -> None:
-    """SEC-04 / AUTH-P-04: the participant answer is an allowlist, asserted by key set."""
     event_id = _seed_event(world["show_and_sells"], "SSE#allowlist", product_ids=[PRODUCT])
     _seed_slot(world["show_and_sells"], event_id)
     _seed_signup(world["show_and_sells"], event_id)
@@ -1291,24 +1145,14 @@ def test_evt_q_02_01_no_stock_sale_buyer_or_actor_field_reaches_a_participant(
 
 
 def test_evt_q_02_02_visibility_is_a_roster_fact_not_a_profile_id(world: Dict[str, Any]) -> None:
-    """EVT-Q-02-02: a Scout with no standing on the campaign is told NOT_FOUND."""
     _seed_event(world["show_and_sells"], "SSE#opportunity")
     assert_is_error(_opportunities(caller="Emery"), "NOT_FOUND")
-    # Riley holds a READ share, but on a Profile with no roster row here: a share is
-    # not a membership, and the roster is what makes someone a participant.
     assert_is_error(_opportunities(caller="Riley"), "NOT_FOUND")
-    # An Admin is not a participant: the administrative read is showAndSells.
     assert_is_error(_opportunities(caller="Avery"), "NOT_FOUND")
     assert_is_error(_opportunities(campaign="uc-none"), "NOT_FOUND")
 
 
 def test_evt_q_02_02_a_campaign_with_no_roster_offers_nothing_to_anyone(world: Dict[str, Any]) -> None:
-    """An empty roster is the cheapest possible proof that the caller has no Scout here.
-
-    The event exists and the campaign exists; only the roster is empty, so the answer
-    cannot be a matter of "there is nothing to show" — it is the same NOT_FOUND every
-    other ineligibility gets.
-    """
     lonely = "uc-pack-3149-empty-27"
     world["unit_campaigns"].put_item(
         Item=unit_campaign_item(
@@ -1327,7 +1171,6 @@ def test_evt_q_02_02_a_campaign_with_no_roster_offers_nothing_to_anyone(world: D
 
 
 def test_evt_q_02_02_a_removed_scout_keeps_only_the_events_they_took_part_in(world: Dict[str, Any]) -> None:
-    """EVT-Q-02-02: removal blocks a new signup and preserves the participation history."""
     joined = "SSE#past-participation"
     _seed_event(world["show_and_sells"], joined)
     _seed_event(world["show_and_sells"], "SSE#new-offering", start_at=FUTURE_LATER_START, end_at=FUTURE_LATER_END)
@@ -1357,12 +1200,6 @@ def test_evt_q_02_02_past_events_appear_only_when_asked_for(world: Dict[str, Any
 def test_evt_q_03_03_a_cancelled_event_is_not_a_participant_view_even_to_its_own_scout(
     world: Dict[str, Any],
 ) -> None:
-    """EVT-Q-03-03: the two participant surfaces agree about a cancelled event.
-
-    The campaign-level read already drops a cancelled event. If the per-event field kept
-    answering it, a Scout would hold a path to a cancelled offer the list refuses, and
-    the same row would have two answers.
-    """
     event_id = _seed_event(world["show_and_sells"], "SSE#cancelled-view", status=ssm.STATUS_CANCELLED)
     _seed_slot(world["show_and_sells"], event_id)
     _seed_signup(world["show_and_sells"], event_id)
@@ -1374,13 +1211,6 @@ def test_evt_q_03_03_a_cancelled_event_is_not_a_participant_view_even_to_its_own
 def test_the_participant_surface_decides_authorization_from_a_strongly_consistent_roster(
     world: Dict[str, Any], monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """The roster read behind the participant decision is the current one.
-
-    ``active_ids``/``former_ids`` come from that read, and they decide whether a caller
-    sees the campaign's whole upcoming schedule or only the events their own signup rows
-    name. An eventually consistent ``ACTIVE`` row that outlives a removal would put a
-    former member back in ``active_ids`` and hand them every event on the campaign.
-    """
     seen: List[Dict[str, Any]] = []
     real = ucm.list_memberships
 
@@ -1402,12 +1232,6 @@ def test_the_participant_surface_decides_authorization_from_a_strongly_consisten
 def test_page_01_only_the_events_on_the_page_are_hydrated(
     world: Dict[str, Any], monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """PAGE-01: ``page.limit`` bounds the reads, not only the items.
-
-    Slot hydration costs a partition read per event, so it happens after the page is
-    cut. A campaign with a long history otherwise pays for every event on every page,
-    and the caller's limit changes nothing about what the handler asked DynamoDB for.
-    """
     hydrated: List[str] = []
     real = ssm.event_slot_rows
 
@@ -1450,7 +1274,6 @@ def test_page_01_an_opportunity_cursor_carries_the_caller_and_the_past_flag(worl
 def test_evt_q_03_01_the_scout_and_a_share_holder_read_the_same_commitment_view(
     world: Dict[str, Any],
 ) -> None:
-    """EVT-Q-03-01: Morgan reads Avery's slot view; Riley-type READ holders and the Admin too."""
     event_id = _seed_event(world["show_and_sells"], "SSE#view")
     _seed_slot(world["show_and_sells"], event_id)
     _seed_signup(world["show_and_sells"], event_id)
@@ -1466,7 +1289,6 @@ def test_evt_q_03_01_the_scout_and_a_share_holder_read_the_same_commitment_view(
 def test_evt_q_03_02_an_unjoined_scout_or_another_unit_s_event_is_not_found(
     world: Dict[str, Any],
 ) -> None:
-    """EVT-Q-03-02: every refusal is NOT_FOUND, and none of them discloses that anything exists."""
     event_id = _seed_event(world["show_and_sells"], "SSE#view")
     _seed_slot(world["show_and_sells"], event_id)
 

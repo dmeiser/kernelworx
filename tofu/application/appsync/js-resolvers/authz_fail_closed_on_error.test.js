@@ -8,11 +8,6 @@ import { response as checkShareReadPermissions } from './check_share_read_permis
 import { response as checkPaymentMethodsAccess } from './check_payment_methods_access_fn.js';
 import { response as sellerProfilePermissions } from './seller_profile_permissions_resolver.js';
 
-// #553: every authorization step must fail closed on a datastore error. Returning a
-// value (null permissions, authorized: false) instead of util.error is silent
-// fail-closed: the caller cannot tell an outage from a real denial, so the field
-// vanishes from the response and never reaches AppSync's resolver error metrics.
-// util.error is the only outcome that surfaces the failure.
 const AUTHORIZATION_RESOLVERS = [
     ['check_share_permissions_fn', checkSharePermissions],
     ['check_profile_read_auth_fn', checkProfileReadAuth],

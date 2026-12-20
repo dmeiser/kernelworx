@@ -1,12 +1,3 @@
-/**
- * The report screen's own state machine (checklist §7.4.1).
- *
- * The page tests reach these states through mocked responses, which makes the
- * moments where a cancel or a failure lands a matter of timing. This file drives the
- * hook with a client it controls, so the interesting moments — a cancel that lands
- * while a page is in flight, a screen that is not ready to walk yet, a walk that is
- * asked for again after it failed — happen exactly when the test says they do.
- */
 
 import { describe, expect, it } from 'vitest';
 import { act, renderHook, waitFor } from '@testing-library/react';
@@ -33,20 +24,12 @@ const QUERY = gql`
 
 const ROW = { unitCampaignId: 'UNITCAMP-fall', productId: 'PROD#cheese', version: 3 };
 
-/** One connection page, in the shape a read answers with. */
 function page(items: readonly unknown[], nextCursor: string | null = null) {
   return { items, pageInfo: { endCursor: nextCursor, hasNextPage: nextCursor !== null } };
 }
 
-/**
- * A client the test answers.
- *
- * Every request stays pending until the test settles it, which is the only way to
- * put a cancel, a re-render, or a second page at an exact point in a walk.
- */
 class WalkingClient {
   readonly pending: { resolve: (value: unknown) => void; reject: (error: Error) => void }[] = [];
-  /** When set, every request answers with this failure — a read that is down, not a page that was lost. */
   failing: string | null = null;
 
   query(): Promise<unknown> {
@@ -56,20 +39,17 @@ class WalkingClient {
     });
   }
 
-  /** Answer the oldest open request with one page. */
   settle(items: readonly unknown[] = [ROW], nextCursor: string | null = null): void {
     const open = this.pending.shift();
     if (!open) throw new Error('no walk request is open');
     open.resolve({ data: { conn: page(items, nextCursor) } });
   }
 
-  /** Go down: every open request fails, and so does every request after it. */
   startFailing(message: string): void {
     this.failing = message;
     this.failAll(message);
   }
 
-  /** Fail every open request, which is what a page that will not come back looks like. */
   failAll(message: string): void {
     const open = this.pending.splice(0, this.pending.length);
     for (const request of open) request.reject(new Error(message));
@@ -130,8 +110,6 @@ describe('useReportScreen', () => {
     const { result } = renderScreen({ client });
 
     act(() => result.current.cancel?.());
-    // The walk notices the cancel when the request settles, because the page that
-    // arrived after a cancel is not kept — it is the reason the walk stops.
     act(() => client.settle([ROW]));
 
     await waitFor(() => expect(result.current.state.phase).toBe('cancelled'));
@@ -184,10 +162,6 @@ describe('useReportScreen', () => {
   });
 
   it('calls a cancel that lands in the assembler its own reads make a cancel, not a failure', async () => {
-    // The walk's own abort is a ReportLoadError, but a follow-up read an assembler runs
-    // rejects with the transport's abort text ("This operation was aborted"). Shown as a
-    // failure, that is raw transport wording plus a Retry prompt for a read the reader
-    // asked to stop; the hook checks the signal, so every shape of cancel lands neutral.
     const client = new WalkingClient();
     let gate: { resolve: () => void; reject: (error: Error) => void } | undefined;
     const { result } = renderScreen({
@@ -213,9 +187,6 @@ describe('useReportScreen', () => {
   });
 
   it('stops a walk already in flight when the screen stops being ready to answer it', async () => {
-    // A page whose name reads went back into flight flips `enabled` false mid-walk. The
-    // walk that was running is over a question the page no longer asks: finishing it would
-    // show a report the controls offer no way to stop, because the walk is not owned.
     const client = new WalkingClient();
     const { result, rerender } = renderHook(
       ({ enabled }: { enabled: boolean }) =>
@@ -240,9 +211,6 @@ describe('useReportScreen', () => {
   });
 
   it('gives up the progress it was showing when the screen stops being ready', async () => {
-    // Aborting the walk is half of it. A `loading` state with progress figures from the
-    // question the page stopped asking would keep a live-looking Stop control on screen
-    // over a walk nobody owns, and the figures would read as current work.
     const client = new WalkingClient();
     const { result, rerender } = renderHook(
       ({ enabled }: { enabled: boolean }) =>
@@ -257,11 +225,9 @@ describe('useReportScreen', () => {
       { initialProps: { enabled: true } },
     );
 
-    // A walk that is actually mid-flight, so the screen has progress on it.
     act(() => client.settle([ROW], 'cursor-2'));
     await waitFor(() => expect(result.current.state.progress).toBeDefined());
 
-    // A Stop control is offered only while a walk is owned.
     expect(result.current.cancel).toBeInstanceOf(Function);
 
     rerender({ enabled: false });
@@ -283,7 +249,6 @@ describe('useReportScreen', () => {
     await waitFor(() => expect(result.current.state.phase).toBe('cancelled'));
 
     rerender();
-    // `walkKey` is the identity of the question; changing it asks a new one.
     const next = renderScreen({ client, walkKey: 'UNITCAMP-fall|product PROD#cheese' });
     await waitFor(() => expect(next.result.current.state.phase).toBe('loading'));
     expect(client.open).toBe(1);

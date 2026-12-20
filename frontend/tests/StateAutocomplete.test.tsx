@@ -1,6 +1,3 @@
-/**
- * Tests for StateAutocomplete component
- */
 
 import { describe, test, expect, vi } from 'vitest';
 import { render, screen, fireEvent } from '@testing-library/react';
@@ -37,7 +34,6 @@ describe('StateAutocomplete', () => {
   test('shows required marker when required is true', () => {
     const onChange = vi.fn();
     render(<StateAutocomplete value="" onChange={onChange} required />);
-    // MUI renders * in label for required fields
     const input = screen.getByRole('combobox');
     expect(input).toHaveAttribute('required');
   });

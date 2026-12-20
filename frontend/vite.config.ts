@@ -5,7 +5,6 @@ import fs from 'fs'
 import { execSync } from 'child_process'
 import { fileURLToPath } from 'url'
 
-// Get build info
 const getBuildInfo = () => {
   try {
     const gitCommit = execSync('git rev-parse --short HEAD').toString().trim()
@@ -44,14 +43,10 @@ const resolveHttpsConfig = () => {
 
 const httpsConfig = resolveHttpsConfig()
 
-// https://vite.dev/config/
 export default defineConfig({
   plugins: [react()],
   resolve: {
     alias: {
-      // AppSync JS resolvers live in the tofu tree and are executed in tests
-      // against the shared runtime mock (same one the node --test resolver
-      // suite uses via register-loader.mjs).
       '@aws-appsync/utils': fileURLToPath(
         new URL(
           '../tofu/application/appsync/js-resolvers/__mocks__/@aws-appsync/utils.js',
@@ -70,7 +65,7 @@ export default defineConfig({
     __APP_VERSION__: JSON.stringify(process.env.npm_package_version || '0.0.0'),
   },
   server: {
-    host: '0.0.0.0', // Listen on all interfaces
+    host: '0.0.0.0',
     port: 5173,
     strictPort: true,
     https: httpsConfig,
@@ -88,7 +83,6 @@ export default defineConfig({
     environment: 'jsdom',
     setupFiles: './tests/setup.ts',
     exclude: ['**/node_modules/**', '**/dist/**', '**/tests/e2e/**'],
-    // Ensure tests timeout rather than hang
     testTimeout: 20000,
     hookTimeout: 20000,
     teardownTimeout: 20000,
@@ -110,13 +104,8 @@ export default defineConfig({
         '**/mockData',
         'dist/',
       ],
-      // Coverage thresholds - set to the current CI-achievable floor after the
-      // coverage improvement pass. Local runs may report slightly higher numbers
       // because v8 ignore comments are handled more leniently; CI uses a stricter
-      // v8 build. Known jsdom/MUI limitations mean some UI flow code (Select
-      // onChange, dialog backdrop/ESC, certain Apollo callbacks) can only be
-      // covered reliably with Playwright e2e tests. Do not lower these thresholds
-      // without explicit approval.
+      // Known jsdom/MUI limitations prevent 100% coverage on some Select/Dialog flows.
       thresholds: {
         lines: 99,
         functions: 97,

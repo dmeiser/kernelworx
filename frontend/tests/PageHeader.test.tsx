@@ -24,9 +24,6 @@ describe('PageHeader', () => {
   });
 
   it('renders a back destination as a real link', () => {
-    // A report screen's way out is a place, not an action: the address is what makes a
-    // report link copyable and openable in another tab, which is how a report gets handed
-    // to the person it is about.
     render(
       <MemoryRouter>
         <PageHeader title="Report" backButton={{ to: '/show-sell/units/U-1/campaigns/UC-1', label: 'Campaign', 'aria-label': 'Campaign' }} />
@@ -38,9 +35,6 @@ describe('PageHeader', () => {
   });
 
   it('leaves no destination behind when the back link is disabled', () => {
-    // MUI dims a link-styled disabled button but the `<a href>` underneath still answers
-    // a middle-click or "open link in new tab". A disabled affordance that still goes
-    // somewhere is not disabled, so the link is dropped entirely.
     render(<PageHeader title="Page" backButton={{ to: '/show-sell/campaigns/UC-1', label: 'Campaign', disabled: true }} />);
 
     const button = screen.getByRole('button', { name: 'Campaign' });
@@ -66,7 +60,6 @@ describe('PageHeader', () => {
     const button = screen.getByRole('button', { name: /go back/i });
     expect(button).toBeInTheDocument();
 
-    // Without an explicit aria-label the icon button falls back to 'Back'
     const { unmount } = render(<PageHeader title="Page" backButton={{ onClick }} />);
     expect(screen.getByRole('button', { name: 'Back' })).toBeInTheDocument();
     unmount();

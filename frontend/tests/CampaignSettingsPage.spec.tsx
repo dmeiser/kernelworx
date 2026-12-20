@@ -11,7 +11,6 @@ import {
   UPDATE_CAMPAIGN,
 } from '../src/lib/graphql';
 
-// Mock navigate
 const mockNavigate = vi.fn();
 vi.mock('react-router-dom', async () => {
   const actual = await vi.importActual('react-router-dom');
@@ -109,7 +108,6 @@ describe('CampaignSettingsPage (core flows)', () => {
     const startDateInput = screen.getByLabelText('Start Date');
     fireEvent.change(startDateInput, { target: { value: '2025-10-01' } });
 
-    // Save button should be enabled after change
     const save = screen.getByRole('button', { name: /save changes/i });
     expect(save).not.toBeDisabled();
   });
@@ -146,17 +144,14 @@ describe('CampaignSettingsPage (core flows)', () => {
 
     await waitFor(() => expect(screen.getByText('Danger Zone')).toBeTruthy());
 
-    // Open delete dialog
     const deleteButton = screen.getByRole('button', { name: /delete campaign/i });
     fireEvent.click(deleteButton);
 
     await waitFor(() => expect(screen.getByText('Delete Campaign?')).toBeTruthy());
 
-    // Click cancel
     const cancelButton = screen.getByRole('button', { name: /cancel/i });
     fireEvent.click(cancelButton);
 
-    // Dialog should close
     await waitFor(() => expect(screen.queryByText('Delete Campaign?')).toBeFalsy());
   });
 
@@ -166,7 +161,6 @@ describe('CampaignSettingsPage (core flows)', () => {
 
     await waitFor(() => expect(screen.getByLabelText('Campaign Name')).toBeTruthy());
 
-    // Change name to trigger confirmation
     const nameInput = screen.getByLabelText('Campaign Name');
     fireEvent.change(nameInput, { target: { value: 'Winter' } });
 
@@ -175,11 +169,9 @@ describe('CampaignSettingsPage (core flows)', () => {
 
     await waitFor(() => expect(screen.getByText('Confirm Changes to Shared Campaign')).toBeTruthy());
 
-    // Click cancel
     const cancelButton = screen.getByRole('button', { name: /cancel/i });
     fireEvent.click(cancelButton);
 
-    // Dialog should close
     await waitFor(() => expect(screen.queryByText('Confirm Changes to Shared Campaign')).toBeFalsy());
   });
 
@@ -237,7 +229,6 @@ describe('CampaignSettingsPage (core flows)', () => {
 
     await waitFor(() => expect(screen.getByLabelText('Campaign Name')).toBeTruthy());
 
-    // Change name to trigger confirmation
     const nameInput = screen.getByLabelText('Campaign Name');
     fireEvent.change(nameInput, { target: { value: 'Winter' } });
 
@@ -246,11 +237,9 @@ describe('CampaignSettingsPage (core flows)', () => {
 
     await waitFor(() => expect(screen.getByText('Confirm Changes to Shared Campaign')).toBeTruthy());
 
-    // Click Save Anyway
     const saveAnywayButton = screen.getByRole('button', { name: /save anyway/i });
     fireEvent.click(saveAnywayButton);
 
-    // Dialog should close after save
     await waitFor(() => expect(screen.queryByText('Confirm Changes to Shared Campaign')).toBeFalsy());
   });
 
@@ -267,17 +256,14 @@ describe('CampaignSettingsPage (core flows)', () => {
 
     await waitFor(() => expect(screen.getByText('Danger Zone')).toBeTruthy());
 
-    // Open delete dialog
     const deleteButton = screen.getByRole('button', { name: /delete campaign/i });
     fireEvent.click(deleteButton);
 
     await waitFor(() => expect(screen.getByText('Delete Campaign?')).toBeTruthy());
 
-    // Click Delete Permanently
     const deletePermanentlyButton = screen.getByRole('button', { name: /delete permanently/i });
     fireEvent.click(deletePermanentlyButton);
 
-    // Should navigate back after deletion
     await waitFor(() => expect(mockNavigate).toHaveBeenCalledWith(`/scouts/${mockCampaign.profileId}/campaigns`));
   });
 
@@ -308,7 +294,6 @@ describe('CampaignSettingsPage (core flows)', () => {
 
     await waitFor(() => expect(screen.getByLabelText('Campaign Name')).toBeTruthy());
 
-    // Toggle active switch to trigger a non-unit-related save
     const activeSwitch = screen.getByLabelText('Campaign is Active');
     fireEvent.click(activeSwitch);
 
@@ -317,7 +302,6 @@ describe('CampaignSettingsPage (core flows)', () => {
 
     await waitFor(() => expect(screen.getByText('Failed to save campaign changes. Please try again.')).toBeTruthy());
 
-    // Close the error alert to cover the onClose handler
     const alertClose = screen.getByRole('button', { name: /close/i });
     fireEvent.click(alertClose);
 

@@ -1,18 +1,3 @@
-/**
- * The slot board: every working slot of one Show & Sell event (§3.5.3).
- *
- * Slots are the unit a Scout signs up for, so the board is where an admin decides
- * how many places exist and when they are held. Three rules shape the surface:
- * a slot may be any length (SSE-03 — no hourly rule is encoded here), it has to
- * fit inside the event's immutable window (§3.3.2), and an event holds at most
- * {@link MAX_SLOTS_PER_EVENT} of them. Times are entered and read in the Unit's
- * zone; the write carries UTC.
- *
- * The board closes when the event starts. A slot that already holds Scouts cannot
- * be deleted — their places would disappear with it — so its delete is disabled
- * and the reason is stated on the button.
- */
-
 import React, { useMemo, useState } from 'react';
 import { useMutation } from '@apollo/client/react';
 import {
@@ -62,7 +47,6 @@ import type {
 type Event = GqlShowAndSellAdminFieldsFragment;
 type Slot = GqlShowAndSellSlotFieldsFragment;
 
-/** The board's draft for a slot that does not exist yet. */
 const NEW_SLOT: SlotDraft = { label: '', startAt: '', endAt: '', capacity: '' };
 
 export const SlotBoard: React.FC<{
@@ -124,7 +108,11 @@ export const SlotBoard: React.FC<{
   };
 
   const remove = async (slot: Slot) => {
-    const body = { showAndSellId: event.showAndSellId, slotId: slot.slotId, version: { expectedVersion: event.version } };
+    const body = {
+      showAndSellId: event.showAndSellId,
+      slotId: slot.slotId,
+      version: { expectedVersion: event.version },
+    };
     try {
       await deleteSlot({ variables: { input: withIdempotency(body, intent.current) } });
     } catch (mutationError) {
@@ -163,13 +151,7 @@ export const SlotBoard: React.FC<{
         <SlotLimitNote full={full} editable={editable} />
       </Stack>
       <ErrorNote message={error} />
-      <SlotTable
-        slots={slots}
-        timezone={timezone}
-        editable={editable}
-        onEdit={openEdit}
-        onDelete={setDeleting}
-      />
+      <SlotTable slots={slots} timezone={timezone} editable={editable} onEdit={openEdit} onDelete={setDeleting} />
       <SlotFormDialog
         draft={draft}
         editing={editing}
@@ -185,7 +167,6 @@ export const SlotBoard: React.FC<{
   );
 };
 
-/** Why the add button is dead, when it is dead because the event is full. */
 const SlotLimitNote: React.FC<{ full: boolean; editable: boolean }> = ({ full, editable }) => {
   if (!full) return null;
   const text = editable
@@ -275,13 +256,6 @@ const SlotRow: React.FC<{
   );
 };
 
-/**
- * Delete, or the reason deleting is not offered.
- *
- * A slot that holds Scouts is not deletable at any point in the event's life: the
- * server refuses it so a place a Scout holds cannot vanish, and the button says so
- * rather than waiting for the refusal (§3.3.3).
- */
 const SlotDeleteButton: React.FC<{
   slot: Slot;
   name: string;
@@ -312,7 +286,6 @@ const SlotDeleteButton: React.FC<{
   );
 };
 
-/** The write's body: the parsed slot, plus the versions the caller last read. */
 function slotInput(
   event: Event,
   editing: Slot | null,
@@ -333,13 +306,6 @@ function slotInput(
   return body;
 }
 
-/**
- * The slot dialog: label, interval inside the event, and capacity.
- *
- * The interval boxes start at the event's own interval, so the common case — a
- * slot the length of the event — is a capacity entry and nothing else. Times are
- * entered in the Unit's zone, the same zone every other Show & Sell time is read in.
- */
 const SlotFormDialog: React.FC<{
   draft: SlotDraft | null;
   editing: Slot | null;
@@ -366,13 +332,6 @@ const SlotFormDialog: React.FC<{
   </Dialog>
 );
 
-/**
- * The dialog's content, rendered only once a draft exists.
- *
- * Mui keeps a closed `Dialog` mounted, so the boxes would have to survive a null
- * draft; rendering them only with a draft keeps every value plain and lets the
- * unparseable draft stay unrenderable rather than half-filled.
- */
 const SlotFormFields: React.FC<{
   draft: SlotDraft;
   editing: Slot | null;
@@ -464,7 +423,9 @@ const SlotDeleteDialog: React.FC<{
     <DialogTitle data-testid="slot-delete-title">Delete this slot?</DialogTitle>
     <DialogContent>
       <Typography data-testid="slot-delete-body">
-        {pending === null ? '' : `${pending.label || 'This slot'} holds no Scouts, so deleting it removes only the slot.`}
+        {pending === null
+          ? ''
+          : `${pending.label || 'This slot'} holds no Scouts, so deleting it removes only the slot.`}
       </Typography>
     </DialogContent>
     <DialogActions>

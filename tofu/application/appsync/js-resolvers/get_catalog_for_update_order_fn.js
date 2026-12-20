@@ -1,10 +1,8 @@
 import { util } from '@aws-appsync/utils';
 
 export function request(ctx) {
-    // Only fetch catalog if lineItems are being updated
     if (!ctx.args.input.lineItems) {
         ctx.stash.skipCatalog = true;
-        // Return no-op query (will return empty)
         return {
         operation: 'Query',
         index: 'campaignId-index',
@@ -16,11 +14,9 @@ export function request(ctx) {
         };
     }
     
-    // Get the campaign's catalogId from the order
     const order = ctx.stash.order;
     const campaignId = order.campaignId;
     
-    // Query campaignId-index GSI to find campaign (V2 schema)
     return {
         operation: 'Query',
         index: 'campaignId-index',
@@ -53,7 +49,6 @@ export function response(ctx) {
         util.error('Campaign does not have a catalog assigned', 'INVALID_INPUT');
     }
     
-    // Store catalogId in stash for next request
     ctx.stash.catalogId = catalogId;
     return campaign;
 }
