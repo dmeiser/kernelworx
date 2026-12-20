@@ -22,6 +22,9 @@ from .inventory_models import (
     SOLD_QTY,
     require_allocation_transition,
 )
+from .inventory_models import (
+    normalize_moment as normalize_moment,
+)
 from .mutations import wire_key, wire_value
 from .pagination import query_all_items
 from .unit_models import MAX_ID_LENGTH, METADATA_SK, normalize_enum, normalize_optional_text, normalize_required_text
@@ -260,8 +263,6 @@ MAX_SLOT_CAPACITY = 100
 MAX_SLOTS_PER_EVENT = 20
 MAX_SLOT_LABEL_LENGTH = 100
 
-_MOMENT_PATTERN_HINT = "must be an ISO 8601 date-time with a time zone"
-
 
 def _invalid(field: str, rule: str) -> AppError:
     return AppError(ErrorCode.INVALID_INPUT, f"{field} {rule}")
@@ -292,19 +293,6 @@ def normalize_address(value: Any, field: str = ADDRESS_ATTRIBUTE) -> Optional[st
 
 def normalize_cancellation_reason(value: Any, field: str = CANCELLATION_REASON_ATTRIBUTE) -> str:
     return normalize_required_text(value, field, MAX_REASON_LENGTH)
-
-
-def normalize_moment(value: Any, field: str) -> str:
-    if not isinstance(value, str) or not value.strip():
-        raise _invalid(field, _MOMENT_PATTERN_HINT)
-    text = value.strip()
-    try:
-        parsed = datetime.fromisoformat(text.replace("Z", "+00:00"))
-    except ValueError:
-        raise _invalid(field, _MOMENT_PATTERN_HINT) from None
-    if parsed.tzinfo is None:
-        raise _invalid(field, _MOMENT_PATTERN_HINT)
-    return parsed.astimezone(timezone.utc).isoformat()
 
 
 def normalize_interval(start_at: Any, end_at: Any) -> Tuple[str, str]:
