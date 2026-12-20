@@ -72,6 +72,11 @@ describe('CSV injection neutralization (§7.3.1)', () => {
     ['subscript minus (U+208B)', '\u208B2+3'],
     ['subscript equals (U+208C)', '\u208C1+1'],
     ['minus sign (U+2212)', '\u22122+3'],
+    ['leading space (U+0020) + equals', ' =1+1'],
+    ['leading NBSP (U+00A0) + equals', '\u00A0=1+1'],
+    ['leading ideographic space (U+3000) + equals', '\u3000=1+1'],
+    ['leading space + fullwidth equals (U+FF1D)', ' \uFF1D1+1'],
+    ['leading ideographic space (U+3000) + fullwidth plus (U+FF0B)', '\u3000\uFF0B1+1'],
   ])('neutralizes %s in exported seller names', (_name, sellerName) => {
     expect(csvCell('text', sellerName)).toBe(`'${sellerName}`);
     const rows = parseCsvText(

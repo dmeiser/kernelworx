@@ -341,6 +341,11 @@ describe('reportExport utilities', () => {
       ['subscript minus (U+208B)', '\u208BSUM(A1)'],
       ['subscript equals (U+208C)', '\u208CSUM(A1)'],
       ['minus sign (U+2212)', '\u2212SUM(A1)'],
+      ['leading space (U+0020) + equals', ' =SUM(A1)'],
+      ['leading NBSP (U+00A0) + equals', '\u00A0=SUM(A1)'],
+      ['leading ideographic space (U+3000) + equals', '\u3000=SUM(A1)'],
+      ['leading space + fullwidth equals (U+FF1D)', ' \uFF1DSUM(A1)'],
+      ['leading ideographic space (U+3000) + fullwidth plus (U+FF0B)', '\u3000\uFF0B1+1'],
     ])('neutralizes %s formula trigger prefix', (_name, input) => {
       expect(sanitizeReportValue(input)).toBe(`'${input}`);
     });

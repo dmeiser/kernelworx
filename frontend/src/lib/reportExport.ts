@@ -25,7 +25,7 @@ function getUniqueProducts(orders: ReportOrder[]): string[] {
   return Array.from(new Set(orders.flatMap((order) => order.lineItems.map((item) => item.productName)))).sort();
 }
 
-const FORMULA_TRIGGER_RE = /^[=+\-@\t\r\n\u2212]/;
+const FORMULA_TRIGGER_RE = /^(?:[\t\r\n]|\s*[=+\-@\u2212])/;
 
 export function sanitizeReportValue(value: string | number): string | number {
   if (typeof value === 'string' && FORMULA_TRIGGER_RE.test(value.normalize('NFKC'))) {
