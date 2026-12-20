@@ -7773,7 +7773,8 @@ def _limits_probes(
 
     def money_refused(body: dict[str, Any], field: str) -> bool:
         messages = [str(err.get("message") or "") for err in (body.get("errors") or [])]
-        return not _won(body) and any(f"{field} must be at most 100000000" in message for message in messages)
+        pattern = rf"\b{re.escape(field)}\b must be at most 100000000\b"
+        return not _won(body) and any(re.search(pattern, message) for message in messages)
 
     money_scenario = (
         "the money ceiling is taken AT the boundary with the widest legal batches: "
