@@ -143,7 +143,7 @@ describe('unconditional-normalization resolvers behave identically', () => {
                     campaign: { profileId: 'PROFILE#prof-1' },
                     catalog: { products: [{ productId: 'PROD#1', productName: 'Popcorn', price: 1.99 }] },
                 },
-            }).attributeValues.orderId;
+            }).transactItems[0].attributeValues.orderId;
 
         // util.autoId() is mocked to a constant; only the prefix handling differs.
         const prefixed = orderIdOf('CAMPAIGN#camp-1');

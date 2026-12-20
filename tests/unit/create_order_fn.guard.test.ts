@@ -59,7 +59,8 @@ describe('create_order_fn early-return guards after util.error', () => {
     input.customerPhone = '123';
     const req: any = createOrderFn.request(validCtx(input) as any);
     expect(errors).toEqual([{ msg: 'Customer name is required', type: 'INVALID_INPUT' }]);
-    expect(req.operation).toBe('PutItem');
+    expect(req.operation).toBe('TransactWriteItems');
+    expect(req.transactItems[0].operation).toBe('PutItem');
   });
 
   test('failed phone validation records the error without leaking a stale value', () => {
@@ -68,7 +69,7 @@ describe('create_order_fn early-return guards after util.error', () => {
     const req: any = createOrderFn.request(validCtx(input) as any);
     expect(errors).toContainEqual({ msg: 'Phone number must be a valid 10-digit US number', type: 'INVALID_INPUT' });
     // The guard keeps customerPhone unset instead of copying phoneResult.value.
-    expect(req.attributeValues.customerPhone).toBeUndefined();
+    expect(req.transactItems[0].attributeValues.customerPhone).toBeUndefined();
   });
 
   test('invalid address records the error without crashing the request', () => {
@@ -76,7 +77,8 @@ describe('create_order_fn early-return guards after util.error', () => {
     input.customerAddress = { street: '1 Main St' };
     const req: any = createOrderFn.request(validCtx(input) as any);
     expect(errors).toContainEqual({ msg: 'Address is missing required fields: city, state, zipCode', type: 'INVALID_INPUT' });
-    expect(req.operation).toBe('PutItem');
+    expect(req.operation).toBe('TransactWriteItems');
+    expect(req.transactItems[0].operation).toBe('PutItem');
   });
 
   test('missing order date records the error without crashing the request', () => {
@@ -84,6 +86,7 @@ describe('create_order_fn early-return guards after util.error', () => {
     input.orderDate = '';
     const req: any = createOrderFn.request(validCtx(input) as any);
     expect(errors).toEqual([{ msg: 'Order date is required', type: 'INVALID_INPUT' }]);
-    expect(req.operation).toBe('PutItem');
+    expect(req.operation).toBe('TransactWriteItems');
+    expect(req.transactItems[0].operation).toBe('PutItem');
   });
 });

@@ -70,11 +70,81 @@ describe('orderOrigin', () => {
 });
 
 describe('membershipGuardCurrencyCheck', () => {
-    it('writes no pin for a campaign with no guard row', () => {
-        // An independent campaign has no row to pin, and DynamoDB's
-        // ConditionCheck fails on a missing row -- pinning absence could only
-        // ever break independent orders.
-        assert.strictEqual(membershipGuardCurrencyCheck('unit-campaigns-tbl', 'CAMPAIGN#c1', null), null);
+    it('pins an absent guard row so a concurrent first join cannot slip an Order into the wrong origin (ARCH-5)', () => {
+        for (const absent of [null, undefined]) {
+            const pin = membershipGuardCurrencyCheck('unit-campaigns-tbl', 'CAMPAIGN#c1', absent);
+            assert.strictEqual(pin.operation, 'ConditionCheck');
+            assert.strictEqual(pin.table, 'unit-campaigns-tbl');
+            assert.deepStrictEqual(pin.key, { pk: 'SCOUT_CAMPAIGN#CAMPAIGN#c1', sk: 'MEMBERSHIP_GUARD' });
+            assert.strictEqual(pin.condition.expression, 'attribute_not_exists(#pk)');
+            assert.deepStrictEqual(pin.condition.expressionNames, { '#pk': 'pk' });
+        }
+    });
+
+    it('serializes a first join against an Order stamped from an absent guard (ARCH-5)', () => {
+        // The minimal DynamoDB condition semantics these two writes rely on:
+        // `attribute_not_exists` holds only when the named attribute is absent
+        // from the stored item (or when no item exists at the key at all).
+        const guardKey = 'SCOUT_CAMPAIGN#CAMPAIGN#c1/MEMBERSHIP_GUARD';
+        const stored = new Map();
+        const holds = (item, condition) => {
+            return condition.expression.split(' AND ').every((clause) => {
+                const open = clause.indexOf('(');
+                const close = clause.indexOf(')');
+                if (!clause.startsWith('attribute_not_exists(') || open === -1 || close === -1) return true;
+                const attr = condition.expressionNames[clause.substring(open + 1, close)];
+                return !item || item[attr] === undefined;
+            });
+        };
+        const joinClaim = (activeUnitCampaignId) => ({
+            operation: 'PutItem',
+            key: { pk: 'SCOUT_CAMPAIGN#CAMPAIGN#c1', sk: 'MEMBERSHIP_GUARD' },
+            condition: {
+                expression: 'attribute_not_exists(#pk) AND attribute_not_exists(#sk)',
+                expressionNames: { '#pk': 'pk', '#sk': 'sk' }
+            },
+            row: { activeUnitCampaignId, unitId: 'UNIT#pack-3149' }
+        });
+        const orderWrite = (origin) => ({
+            operation: 'PutItem',
+            key: { orderId: 'ORDER#c1#1' },
+            pinKey: guardKey,
+            condition: membershipGuardCurrencyCheck('unit-campaigns-tbl', 'CAMPAIGN#c1', origin).condition,
+            row: orderOrigin(origin)
+        });
+        const commit = (item) => {
+            if (!holds(stored.get(item.pinKey || guardKey), item.condition)) {
+                return { committed: false, cancellationReasons: ['ConditionalCheckFailedException'] };
+            }
+            const key = item.operation === 'ConditionCheck' ? item.pinKey : item.key.orderId || guardKey;
+            stored.set(key, { ...item.key, ...item.row });
+            return { committed: true, row: item.row };
+        };
+
+        // Case 1: the first join commits after the guard read and before the
+        // Order write. The absent-guard pin refuses the Order, so no row is
+        // left marked independent; the retry re-reads and stamps the live join.
+        const joinFirst = joinClaim('uc-pack-3149-fall-2026');
+        assert.strictEqual(commit(joinFirst).committed, true);
+        const staleOrder = commit(orderWrite(null));
+        assert.strictEqual(staleOrder.committed, false);
+        assert.deepStrictEqual(staleOrder.cancellationReasons, ['ConditionalCheckFailedException']);
+        assert.strictEqual(stored.has('ORDER#c1#1'), false);
+
+        stored.clear();
+        // Case 2: the Order transaction commits first, while the guard really
+        // is absent at commit. Its pin holds, the Order stands as independent,
+        // and a later join is genuinely later than the sale.
+        const independentOrder = commit(orderWrite(null));
+        assert.strictEqual(independentOrder.committed, true);
+        assert.deepStrictEqual(independentOrder.row, { unitId: null, unitCampaignId: null });
+        assert.strictEqual(commit(joinFirst).committed, true);
+
+        // Case 3: two first joins racing from one absent read cannot both
+        // create the guard row; the loser's conditional Put fails.
+        stored.clear();
+        assert.strictEqual(commit(joinFirst).committed, true);
+        assert.strictEqual(commit(joinClaim('uc-crew-529-spring-2027')).committed, false);
     });
 
     it('pins the live join the read saw', () => {

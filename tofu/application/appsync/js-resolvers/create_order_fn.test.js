@@ -31,8 +31,8 @@ describe('create_order_fn request', () => {
 
   it('calculates line item subtotal and totalAmount using integer cents without float drift', () => {
     const result = request(baseCtx);
-    assert.strictEqual(result.operation, 'PutItem');
-    const order = result.attributeValues;
+    assert.strictEqual(result.operation, 'TransactWriteItems');
+    const order = result.transactItems[0].attributeValues;
     assert.strictEqual(order.lineItems[0].subtotal, 5.97);
     assert.strictEqual(order.totalAmount, 5.97);
   });
@@ -41,11 +41,12 @@ describe('create_order_fn request', () => {
     // The minter and the reader now share one grammar owner in
     // lib/order_keys.js, so the key this resolver writes must parse back.
     const result = request(baseCtx);
-    assert.deepStrictEqual(parseOrderKey(result.key.orderId), {
+    const orderWrite = result.transactItems[0];
+    assert.deepStrictEqual(parseOrderKey(orderWrite.key.orderId), {
       campaignId: 'CAMPAIGN#c1',
       suffix: 'auto-generated-id',
     });
-    assert.strictEqual(result.attributeValues.orderId, result.key.orderId);
+    assert.strictEqual(orderWrite.attributeValues.orderId, orderWrite.key.orderId);
   });
 
   it('accurately sums multiple items without float drift (e.g. 0.10 + 0.20 = 0.30)', () => {
@@ -62,7 +63,7 @@ describe('create_order_fn request', () => {
       },
     };
     const result = request(ctx);
-    const order = result.attributeValues;
+    const order = result.transactItems[0].attributeValues;
     assert.strictEqual(order.lineItems[0].subtotal, 0.1);
     assert.strictEqual(order.lineItems[1].subtotal, 0.2);
     assert.strictEqual(order.totalAmount, 0.3);
@@ -134,11 +135,11 @@ describe('create_order_fn request', () => {
     membershipGuard: { pk: 'SCOUT_CAMPAIGN#CAMPAIGN#c1', sk: 'MEMBERSHIP_GUARD', activeUnitCampaignId: 'uc-pack-3149-fall-2026', unitId: 'UNIT#pack-3149' },
   };
 
-  // The order row rides either shape: a lone PutItem when there is no guard
-  // row to pin, or the PutItem inside a transaction that carries the pin.
+  // The order row always rides a transaction whose last unconditional item is
+  // the PutItem (the guard pin follows it).
   function writtenRow(ctx) {
     const req = request(ctx);
-    return req.operation === 'PutItem' ? req.attributeValues : req.transactItems[0].attributeValues;
+    return req.transactItems[0].attributeValues;
   }
 
   it('captures the joined scope on the order row from the join guard (API-FIX-05)', () => {
@@ -194,18 +195,26 @@ describe('create_order_fn request', () => {
   it('records an independent campaign as a null origin, not an absent field (ORD-API-01-02)', () => {
     // Absent would let a later join look like the order's origin; a recorded null
     // is the fact that this campaign was independent at the moment of sale.
-    const order = request(baseCtx).attributeValues;
+    const order = request(baseCtx).transactItems[0].attributeValues;
     assert.strictEqual(order.unitId, null);
     assert.strictEqual(order.unitCampaignId, null);
   });
 
-  it('writes a plain PutItem when no guard row was read', () => {
-    // Nothing to pin: an independent campaign has no guard row, and a join that
-    // commits afterwards is later than this sale. The PutItem also keeps using
-    // the datasource's default table -- no injected table name involved.
+  it('pins an absent guard row in a transaction when no guard row was read (ARCH-5)', () => {
+    // Without this pin a first join can commit between the strong guard read
+    // and the Order write, leaving an Order stamped independent even though
+    // the campaign is joined at commit. The ConditionCheck cancels the whole
+    // transaction in that window, and the retry re-reads the live join.
     const result = request(baseCtx);
-    assert.strictEqual(result.operation, 'PutItem');
-    assert.strictEqual(result.table, undefined);
+    assert.strictEqual(result.operation, 'TransactWriteItems');
+    assert.strictEqual(result.transactItems.length, 2);
+    assert.strictEqual(result.transactItems[0].operation, 'PutItem');
+    const pin = result.transactItems[1];
+    assert.strictEqual(pin.operation, 'ConditionCheck');
+    assert.strictEqual(pin.table, '${unit_campaigns_table_name}');
+    assert.deepStrictEqual(pin.key, { pk: 'SCOUT_CAMPAIGN#CAMPAIGN#c1', sk: 'MEMBERSHIP_GUARD' });
+    assert.strictEqual(pin.condition.expression, 'attribute_not_exists(#pk)');
+    assert.deepStrictEqual(pin.condition.expressionNames, { '#pk': 'pk' });
   });
 
   it('pins the guard in a transaction when a live join was read (FUNC-3)', () => {
@@ -263,6 +272,37 @@ describe('create_order_fn response', () => {
     // cancellation means the stamped scope would not have been current.
     assert.throws(
       () => response({ error: { type: 'DynamoDB:TransactionCanceledException', message: 'Transaction cancelled' } }),
+      /CONFLICT: The campaign changed while this order was being placed/
+    );
+  });
+
+  it('maps a first-join cancellation on the absent-guard pin to CONFLICT with nothing committed (ARCH-5)', () => {
+    const ctx = {
+      args: {
+        input: {
+          profileId: 'PROFILE#p1',
+          campaignId: 'CAMPAIGN#c1',
+          customerName: 'Alice',
+          orderDate: '2024-01-01T00:00:00Z',
+          lineItems: [{ productId: 'PROD#1', quantity: 1 }],
+        },
+      },
+      stash: {
+        campaign: { profileId: 'PROFILE#p1' },
+        catalog: { products: [{ productId: 'PROD#1', productName: 'Popcorn', price: 1.99 }] },
+      },
+    };
+    const written = request(ctx);
+    assert.strictEqual(written.operation, 'TransactWriteItems');
+    assert.throws(
+      () =>
+        response({
+          stash: ctx.stash,
+          error: {
+            type: 'DynamoDB:TransactionCanceledException',
+            message: 'Transaction cancelled, reasons [None, ConditionalCheckFailedException]',
+          },
+        }),
       /CONFLICT: The campaign changed while this order was being placed/
     );
   });

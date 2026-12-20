@@ -23,10 +23,10 @@ import {
 } from './lib/custody_sale.js';
 
 // Loaded via Terraform templatefile() (functions_orders.tf), like the public
-// write step it clones: the Order write runs as a TransactWriteItems whenever
-// a membership guard row was read (FUNC-3), and a TransactWriteItems item's
-// `table` field is the literal AWS table name -- AppSync does not default it
-// to the datasource's table. Only declared placeholders may be interpolated
+// write step it clones: the Order write always runs as a TransactWriteItems
+// pinning the membership guard read (FUNC-3, ARCH-5), and a TransactWriteItems
+// item's `table` field is the literal AWS table name -- AppSync does not
+// default it to the datasource's table. Only declared placeholders may be interpolated
 // (#570; tests/unit/check_templatefile_escaping.test.ts), so this file carries
 // no dollar-brace sequence outside the four constants below.
 const ordersTableName = '${orders_table_name}';
@@ -445,23 +445,14 @@ export function request(ctx) {
         ctx.stash.totalsDelta = { profileId: profileId, campaignId: campaignId, count: 1, revenue: totalAmount };
     }
 
-    // FUNC-3: when a membership guard row was read, the Order write commits
-    // with a ConditionCheck pinning that guard. A removal, move, or rejoin
+    // FUNC-3 / ARCH-5: the Order write always commits with a ConditionCheck
+    // pinning the membership guard read. A removal, move, rejoin, or first join
     // between the strong guard read and this commit fails the pin and cancels
     // the transaction, so the joined scope this Order stamps was current at
     // commit -- or no Order committed at all. (The guard reads happen inside
     // the same pipeline run; only the totals counters trail, via
-    // sync_campaign_totals_fn.) With no guard row -- the independent-campaign
-    // shape -- there is nothing to pin and the plain PutItem is kept.
+    // sync_campaign_totals_fn.)
     const guardPin = membershipGuardCurrencyCheck(unitCampaignsTableName, campaignId, ctx.stash.membershipGuard);
-
-    if (sale === null && markerAction === null && guardPin === null && totalsAction === null) {
-        return {
-            operation: 'PutItem',
-            key: util.dynamodb.toMapValues({ campaignId: campaignId, orderId: orderId }),
-            attributeValues: util.dynamodb.toMapValues(orderItem)
-        };
-    }
 
     // The §8.10 write budget is checked against the plan this request actually built, not
     // against a theoretical maximum: one action per Order row, guard pin, marker, custody

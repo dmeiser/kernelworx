@@ -45,7 +45,7 @@ describe('create_order_fn sanitization', () => {
   test('coerces empty object productName to null when catalog product has productName as {}', () => {
     const ctx: any = validCtx();
     const req = createOrderFn.request(ctx as any);
-    expect(req.attributeValues.lineItems[0].productName).toBeNull();
+    expect(req.transactItems[0].attributeValues.lineItems[0].productName).toBeNull();
   });
 
   test('coerces client-sent productName:{} in input to null', () => {
@@ -54,6 +54,6 @@ describe('create_order_fn sanitization', () => {
     const ctx: any = validCtx(input);
     const req = createOrderFn.request(ctx as any);
     // Non-string productName values are normalized to null by the resolver
-    expect(req.attributeValues.lineItems[0].productName).toBeNull();
+    expect(req.transactItems[0].attributeValues.lineItems[0].productName).toBeNull();
   });
 });

@@ -64,28 +64,32 @@ export function orderOrigin(guard) {
 // transaction, so an Order never commits with a scope that was not current at
 // commit.
 //
-// A guard ABSENT at the read has nothing to pin: the campaign was independent
-// when the pipeline asked, an Order created in that window belongs to no Unit,
-// and a join committing afterwards is later than the sale -- there is no old
-// scope to follow into another Unit. DynamoDB's ConditionCheck also fails on a
-// missing row, so an "absent" pin could only ever break independent orders.
-// Returns null in that case, and the caller writes without the pin.
+// ARCH-5: a guard ABSENT at the read pins the absence of the row itself
+// (`attribute_not_exists(#pk)`). Returning no pin here let a first join commit
+// between the strong read and the Order write, leaving an Order stamped
+// independent even though the campaign was joined at commit. With this pin the
+// two conditional writes serialize: whichever commits first wins, and the loser
+// is cancelled whole -- so an Order that commits as independent really was
+// independent at commit, and one that lost to a first join retries against the
+// live join.
 export function membershipGuardCurrencyCheck(unitCampaignsTable, campaignId, guard) {
-    if (!guard) {
-        return null;
-    }
     const joinedTo = currentUnitCampaignId(guard);
     return {
         operation: 'ConditionCheck',
         table: unitCampaignsTable,
         key: util.dynamodb.toMapValues({ pk: 'SCOUT_CAMPAIGN#' + campaignId, sk: 'MEMBERSHIP_GUARD' }),
         condition:
-            joinedTo !== null
+            guard == null
                 ? {
-                      expression: 'activeUnitCampaignId = :joinedTo',
-                      expressionValues: util.dynamodb.toMapValues({ ':joinedTo': joinedTo })
+                      expression: 'attribute_not_exists(#pk)',
+                      expressionNames: { '#pk': 'pk' }
                   }
-                : { expression: 'attribute_not_exists(activeUnitCampaignId)' }
+                : joinedTo !== null
+                  ? {
+                        expression: 'activeUnitCampaignId = :joinedTo',
+                        expressionValues: util.dynamodb.toMapValues({ ':joinedTo': joinedTo })
+                    }
+                  : { expression: 'attribute_not_exists(activeUnitCampaignId)' }
     };
 }
 
