@@ -36,6 +36,7 @@ import { ErrorAlert, ErrorNote } from '../components/ErrorAlert';
 import { LoadingState } from '../components/LoadingState';
 import { PageHeader } from '../components/PageHeader';
 import { QueryGate } from '../components/QueryGate';
+import { useUrlTab } from '../hooks/useUrlTab';
 import { UnitRosterPanel } from '../components/UnitRosterPanel';
 import { InventoryPanel } from '../components/InventoryPanel';
 import { ScoutCustodyPanel } from '../components/ScoutCustodyPanel';
@@ -53,7 +54,16 @@ import type {
   GqlUnitCampaignAdmin,
 } from '../types/graphql-generated';
 
-type CampaignTab = 'roster' | 'catalog' | 'inventory' | 'custody' | 'orders' | 'show-sell' | 'reports';
+const CAMPAIGN_TABS = [
+  'roster',
+  'catalog',
+  'inventory',
+  'custody',
+  'orders',
+  'show-sell',
+  'reports',
+] as const;
+type CampaignTab = (typeof CAMPAIGN_TABS)[number];
 type Campaign = GqlUnitCampaignAdmin;
 
 interface PendingToggle {
@@ -67,7 +77,7 @@ function readCampaign(data: GqlGetUnitCampaignQuery | undefined): Campaign | nul
 
 export const UnitCampaignWorkspacePage: React.FC = () => {
   const { unitCampaignId = '' } = useParams();
-  const [tab, setTab] = useState<CampaignTab>('roster');
+  const [tab, setTab] = useUrlTab(CAMPAIGN_TABS, 'roster');
   const campaignQuery = useQuery<GqlGetUnitCampaignQuery>(GET_UNIT_CAMPAIGN, { variables: { unitCampaignId } });
 
   if (campaignQuery.loading && !campaignQuery.data) return <LoadingState />;

@@ -236,7 +236,7 @@ const SellerReportBody: React.FC<{ unitId: string; unitCampaignId: string; campa
     <ReportScreenView<SellerReportResult>
       title="Unit sellers"
       subtitle={`${campaignName} — each Scout Campaign and Scout, with sales, credit by state, and the SPLIT-08 total`}
-      backTo={{ to: `${SHOW_SELL_BASE}/units/${unitId}/campaigns/${unitCampaignId}`, label: 'Campaign' }}
+      backTo={{ to: `${SHOW_SELL_BASE}/units/${unitId}/campaigns/${unitCampaignId}?tab=reports`, label: 'Campaign' }}
       offered={['csv', 'xlsx', 'print']}
       note={report === undefined ? undefined : <DeduplicationNote deduplication={report.deduplication} />}
       load={screen.state}

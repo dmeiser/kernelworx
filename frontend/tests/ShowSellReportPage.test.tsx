@@ -21,12 +21,14 @@ import userEvent from '@testing-library/user-event';
 import { MockedProvider } from '@apollo/client/testing/react';
 import { MemoryRouter, Route, Routes } from 'react-router-dom';
 import { ShowSellReportPage } from '../src/pages/ShowSellReportPage';
+import { UnitCampaignWorkspacePage } from '../src/pages/UnitCampaignWorkspacePage';
 import {
   GET_SHOW_AND_SELL,
   GET_SHOW_AND_SELL_FINALIZATION,
   GET_SHOW_AND_SELL_FINALIZATION_PREVIEW,
   GET_UNIT_CAMPAIGN,
   LIST_EVENT_INVENTORY_ALLOCATIONS,
+  LIST_UNIT_CAMPAIGN_ROSTER,
   LIST_FINALIZATION_CREDITS,
   LIST_FINALIZATION_RETURN_LINES,
   LIST_FINALIZATION_SALE_SNAPSHOTS,
@@ -43,7 +45,7 @@ import {
 } from '../src/lib/showSellReport';
 import { formatCell, type ReportTable } from '../src/lib/reportModel';
 import { REPORT_DEFAULT_PAGE_SIZE } from '../src/lib/reportLoader';
-import { campaignFixture } from './helpers/unitFixtures';
+import { campaignFixture, membershipFixture } from './helpers/unitFixtures';
 
 
 const UNIT_ID = 'UNIT-3149';
@@ -287,6 +289,7 @@ function renderReport(mocks: unknown[], route = `/units/${UNIT_ID}/campaigns/${C
       <MemoryRouter initialEntries={[route]}>
         <Routes>
           <Route path="/units/:unitId/campaigns/:unitCampaignId/show-sell/:showAndSellId/report" element={<ShowSellReportPage />} />
+          <Route path="/show-sell/units/:unitId/campaigns/:unitCampaignId" element={<UnitCampaignWorkspacePage />} />
         </Routes>
       </MemoryRouter>
     </MockedProvider>,
@@ -384,6 +387,25 @@ describe('ShowSellReportPage', () => {
     expect(screen.getByTestId('summary-cell-voidedSaleCount-0')).toHaveTextContent('1');
     expect(screen.getByTestId('report-csv')).toBeEnabled();
   }, 60000);
+
+  it('returns to the campaign workspace’s Show & Sells tab from the Back link', async () => {
+    renderReport([
+      read(GET_UNIT_CAMPAIGN, { unitCampaignId: CAMPAIGN_ID }, { unitCampaign: campaignFixture({ unitCampaignId: CAMPAIGN_ID, unitId: UNIT_ID }) }),
+      read(GET_SHOW_AND_SELL, { showAndSellId: EVENT_ID }, { showAndSell: eventRow }),
+      read(
+        LIST_UNIT_CAMPAIGN_ROSTER,
+        { unitCampaignId: CAMPAIGN_ID, status: undefined, page: { limit: 100 } },
+        connection('unitCampaignRoster', [membershipFixture({ unitCampaignId: CAMPAIGN_ID, unitId: UNIT_ID })]),
+      ),
+    ]);
+    const user = userEvent.setup();
+
+    await user.click(await screen.findByRole('link', { name: 'Campaign' }));
+
+    expect(await screen.findByTestId('show-sell-entry')).toBeInTheDocument();
+    expect(screen.getByTestId('tab-show-sell')).toHaveAttribute('aria-selected', 'true');
+    expect(screen.getByTestId('tab-reports')).toHaveAttribute('aria-selected', 'false');
+  });
 
   it('labels the operational shares as pending, and says so in words', async () => {
     renderReport(liveReadMocks());

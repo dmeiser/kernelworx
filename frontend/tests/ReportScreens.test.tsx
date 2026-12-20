@@ -254,6 +254,10 @@ describe('InventoryReportPage', () => {
     expect(screen.getByTestId('report-source-versions')).toHaveTextContent('balance:UNITCAMP-fall:PROD#cheese v3');
     expect(screen.getByTestId('report-council-need-basis')).toHaveTextContent('after-assignments need');
     expect(screen.getByTestId('report-csv')).toBeEnabled();
+    expect(screen.getByRole('link', { name: 'Campaign' })).toHaveAttribute(
+      'href',
+      `/show-sell/units/${UNIT_ID}/campaigns/${CAMPAIGN_ID}?tab=reports`,
+    );
   }, 60000);
 
   it('loads two legacy lines for the same product on one Order and sums both in demand', async () => {
