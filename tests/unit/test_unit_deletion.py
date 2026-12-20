@@ -867,7 +867,7 @@ def test_join_during_profile_cascade_preserves_orders_s3_and_profile(unit_tables
     )
 
 
-def test_join_during_account_deletion_preserves_orders_campaign_and_coadmin_grant(unit_tables: Any) -> None:
+def test_join_during_account_deletion_preserves_orders_campaign_and_co_admin_grant(unit_tables: Any) -> None:
     """A join landing after preflight aborts delete_all_user_data before Orders, S3, or grant revocation."""
     import src.handlers.deletion_cascade as account_cascade
 
