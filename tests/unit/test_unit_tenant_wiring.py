@@ -285,6 +285,11 @@ def test_domain_role_has_only_its_domain_write_surface(function_key: str) -> Non
                 "the §8.2 join link is one conditional update on the campaigns base table"
             )
             assert "/index/" not in str(statement["resources"])
+        if "inventory" in keys:
+            assert "dynamodb:DeleteItem" not in statement["actions"], (
+                "inventory movement history is append-only: Show & Sell deletes slot commitments "
+                "on unit_campaigns, never inventory rows"
+            )
     assert writable == DOMAIN_WRITE_TABLES[function_key], f"{function_key}: unexpected writes {writable}"
     if function_key == "participant-data":
         for statement in [block(s) for s in policy["statement"]]:
@@ -363,3 +368,10 @@ def test_all_eighty_unit_fields_are_resolved_on_their_domain_datasources() -> No
             f"Mutation.{field} is bound to {bound.get(f'Mutation:{field}')}"
         )
     assert len(bound) == 81, f"expected exactly 81 Unit-tenant resolvers, got {sorted(bound)}"
+
+
+def test_iam_module_declares_unique_output_names() -> None:
+    """Duplicate output names make OpenTofu reject the IAM module before planning."""
+    doc = load_hcl(IAM_MODULE)
+    outputs = [label for entry in doc.get("output", []) for label in entry]
+    assert len(outputs) == len(set(outputs)), "duplicate output block in tofu/application/modules/iam/main.tf"

@@ -1161,7 +1161,6 @@ data "aws_iam_policy_document" "lambda_show_and_sell_dynamodb" {
       "dynamodb:Query",
       "dynamodb:PutItem",
       "dynamodb:UpdateItem",
-      "dynamodb:DeleteItem",
       "dynamodb:ConditionCheckItem",
       "dynamodb:TransactWriteItems",
     ]
@@ -1173,7 +1172,8 @@ data "aws_iam_policy_document" "lambda_show_and_sell_dynamodb" {
     ]
   }
 
-  # Finalization writes Scout credit totals onto the Unit Campaign aggregate.
+  # Finalization writes Scout credit totals onto the Unit Campaign aggregate,
+  # and moving a staffed slot deletes the old slot commitment row.
   statement {
     effect = "Allow"
     actions = [
@@ -1182,6 +1182,7 @@ data "aws_iam_policy_document" "lambda_show_and_sell_dynamodb" {
       "dynamodb:Query",
       "dynamodb:PutItem",
       "dynamodb:UpdateItem",
+      "dynamodb:DeleteItem",
       "dynamodb:ConditionCheckItem",
       "dynamodb:TransactWriteItems",
     ]
@@ -1484,11 +1485,6 @@ output "lambda_show_and_sell_execution_role_arn" {
 output "lambda_participant_data_execution_role_arn" {
   description = "Scoped read-only execution role for the participant-data Lambda (WORK-575)."
   value       = aws_iam_role.lambda_participant_data_execution.arn
-}
-
-output "lambda_public_orders_execution_role_arn" {
-  description = "ARN of the scoped Lambda execution role for the public-orders domain (public-orders). #679 public-orders offer slice; see lambda_domain_role_arns in the lambda module."
-  value       = aws_iam_role.lambda_public_orders_execution.arn
 }
 
 output "lambda_public_orders_execution_role_arn" {

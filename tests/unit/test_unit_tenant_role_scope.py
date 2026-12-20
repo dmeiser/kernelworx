@@ -1097,3 +1097,122 @@ def test_the_stock_assignment_and_the_allocation_read_stay_inside_the_shipped_ro
     )
     assert_within_role_scope(dynamodb_calls)
     assert_only_the_join_link_writes_a_legacy_table(dynamodb_calls.calls)
+
+
+def test_moving_a_staffed_slot_deletes_the_old_commitment_within_the_role(
+    seeded: Dict[str, Any],
+    unit_campaigns_table: Any,
+    show_and_sells_table: Any,
+    dynamodb_calls: DynamoDbCallRecorder,
+) -> None:
+    """SLOT-M-01 / §3.4: moving a staffed slot deletes the Scout's old commitment row.
+
+    ``upsertShowAndSellSlot`` stages the old commitment ``Delete`` on ``unit_campaigns``
+    inside its transaction (§8.7), not on ``inventory``. moto does not evaluate IAM, so
+    only the policy recorder catches a missing ``DeleteItem`` grant on ``unit_campaigns``.
+    """
+    now = datetime.now(timezone.utc)
+    start = (now + timedelta(hours=24)).isoformat()
+    end = (now + timedelta(hours=26)).isoformat()
+    new_start = (now + timedelta(hours=28)).isoformat()
+    new_end = (now + timedelta(hours=30)).isoformat()
+    event_end = (now + timedelta(hours=34)).isoformat()
+    event_id = "SSE#role-scope-move"
+    profile_id = str(PROFILES["Devon"]["profileId"])
+
+    show_and_sells_table.put_item(
+        Item=ssm.build_show_and_sell_item(
+            show_and_sell_id=event_id,
+            unit_id=PACK_3149,
+            unit_campaign_id=PACK_3149_FALL,
+            location_name="Aurora armory lot",
+            start_at=start,
+            end_at=event_end,
+            created_by_account_id=account_id("Avery"),
+            now_iso=now.isoformat(),
+        )
+    )
+    show_and_sells_table.put_item(
+        Item=ssm.build_show_and_sell_slot_item(
+            event=ssm.build_show_and_sell_item(
+                show_and_sell_id=event_id,
+                unit_id=PACK_3149,
+                unit_campaign_id=PACK_3149_FALL,
+                location_name="Aurora armory lot",
+                start_at=start,
+                end_at=event_end,
+                created_by_account_id=account_id("Avery"),
+                now_iso=now.isoformat(),
+            ),
+            slot_id="slot-1",
+            start_at=start,
+            end_at=end,
+            capacity=4,
+            active_signup_count=1,
+            version=1,
+            label="Morning door",
+            now_iso=now.isoformat(),
+        )
+    )
+    show_and_sells_table.put_item(
+        Item=ssm.build_show_and_sell_signup_item(
+            event=ssm.build_show_and_sell_item(
+                show_and_sell_id=event_id,
+                unit_id=PACK_3149,
+                unit_campaign_id=PACK_3149_FALL,
+                location_name="Aurora armory lot",
+                start_at=start,
+                end_at=event_end,
+                created_by_account_id=account_id("Avery"),
+                now_iso=now.isoformat(),
+            ),
+            slot_id="slot-1",
+            profile_id=profile_id,
+            campaign_id=str(PROFILES["Devon"]["campaignId"]),
+            signed_up_by_account_id=account_id("Devon"),
+            now_iso=now.isoformat(),
+            status=ssm.SIGNUP_ACTIVE,
+            version=1,
+        )
+    )
+    unit_campaigns_table.put_item(
+        Item=ssm.build_scout_commitment_item(
+            profile_id=profile_id,
+            unit_campaign_id=PACK_3149_FALL,
+            show_and_sell_id=event_id,
+            slot_id="slot-1",
+            start_at=start,
+            end_at=event_end,
+            now_iso=now.isoformat(),
+            version=1,
+            status=ssm.SIGNUP_ACTIVE,
+        )
+    )
+    unit_campaigns_table.put_item(
+        Item=ssm.build_commitment_guard_item(profile_id=profile_id, commitment_version=1, now_iso=now.isoformat())
+    )
+
+    dynamodb_calls.attach()
+    moved = _ok(
+        _call(
+            "upsertShowAndSellSlot",
+            "Avery",
+            mutation={
+                "showAndSellId": event_id,
+                "slotId": "slot-1",
+                "slotVersion": {"expectedVersion": 1},
+                "startAt": new_start,
+                "endAt": new_end,
+                "capacity": 4,
+                "version": {"expectedVersion": 1},
+                **_idem("move-staffed-slot-role-scope"),
+            },
+        )
+    )
+    assert moved is not None
+    assert (
+        "DeleteItem",
+        _physical_table("unit_campaigns"),
+    ) in {(action, table) for action, table in dynamodb_calls.calls if action == "DeleteItem"}
+    assert_within_role_scope(dynamodb_calls)
+    assert_only_the_join_link_writes_a_legacy_table(dynamodb_calls.calls)

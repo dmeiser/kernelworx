@@ -23,7 +23,12 @@ from typing import Any, Dict
 
 import pytest
 
-from src.handlers import inventory_operations, show_and_sell_operations, unit_campaign_operations
+from src.handlers import (
+    inventory_operations,
+    participant_data,
+    show_and_sell_operations,
+    unit_campaign_operations,
+)
 from src.handlers import unit_operations as unit_operations_module
 from src.handlers.inventory_operations import (
     _INVENTORY_RESOLVERS,
@@ -299,3 +304,35 @@ def test_participant_data_reads_stay_inside_the_read_only_role(
         if pair[0] in {"PutItem", "UpdateItem", "DeleteItem", "TransactWriteItems"}
     ]
     assert_within_role_scope(dynamodb_calls)
+
+
+def test_domain_entry_points_keep_the_monolith_fallback_error_message(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Unexpected failures keep the monolith's client-facing message across the split."""
+    cases = [
+        (unit_operations_module, "_RESOLVERS", MY_UNITS_FIELD, handle_unit_operation),
+        (
+            unit_campaign_operations,
+            "_UNIT_CAMPAIGN_RESOLVERS",
+            "unitCampaigns",
+            handle_unit_campaign_operation,
+        ),
+        (inventory_operations, "_INVENTORY_RESOLVERS", "inventoryPositions", handle_inventory_operation),
+        (show_and_sell_operations, "_SHOW_AND_SELL_RESOLVERS", "showAndSell", handle_show_and_sell_operation),
+        (
+            participant_data,
+            "_PARTICIPANT_DATA_RESOLVERS",
+            "myScoutCustody",
+            handle_participant_data,
+        ),
+    ]
+    for module, table_attr, field, entry_point in cases:
+
+        def _boom(event: Dict[str, Any], caller_id: str) -> Any:
+            raise RuntimeError("unexpected boom")
+
+        monkeypatch.setitem(getattr(module, table_attr), field, _boom)
+        payload = entry_point(unit_operation_event(field, "Avery"), None)
+        error = assert_is_error(payload, ErrorCode.INTERNAL_ERROR)
+        assert error["message"] == "Failed to process the Unit request"
