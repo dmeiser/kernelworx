@@ -1092,6 +1092,48 @@ def campaign_custody_rows(
     return _filter_rows(rows, ((PROFILE_ID_ATTRIBUTE, profile_id), (PRODUCT_ID_ATTRIBUTE, product_id)))
 
 
+def scout_custody_scopes(profile_id: str) -> List[Dict[str, Any]]:
+    """Every Unit Campaign where this Scout has a custody record, including prior joins.
+
+    Discovery reads the ``profileId-unitCampaignId-index`` GSI (§6.3, per-Scout
+    custody discovery), so a Scout who was removed from one Unit Campaign and
+    joined another still has the earlier stock-bearing campaign named. The index
+    is eventually consistent and is used only to discover scopes; callers read
+    each scope's balances from the campaign partition with
+    :func:`campaign_custody_rows` so a reported quantity never lags a write.
+    """
+    rows: List[Dict[str, Any]] = list(
+        query_all_items(
+            tables.inventory,
+            {
+                "IndexName": "profileId-unitCampaignId-index",
+                "KeyConditionExpression": "#profile_id = :profile_id",
+                "ExpressionAttributeNames": {
+                    "#profile_id": PROFILE_ID_ATTRIBUTE,
+                    "#entity_type": ENTITY_TYPE_ATTRIBUTE,
+                },
+                "ExpressionAttributeValues": {
+                    ":profile_id": normalize_inventory_id(profile_id, PROFILE_ID_ATTRIBUTE),
+                    ":custody_type": CUSTODY_ENTITY_TYPE,
+                },
+                "FilterExpression": "#entity_type = :custody_type",
+            },
+        )
+    )
+    by_unit: Dict[str, Dict[str, Any]] = {}
+    for row in rows:
+        unit_campaign_id = str(row[UNIT_CAMPAIGN_ID_ATTRIBUTE])
+        by_unit.setdefault(
+            unit_campaign_id,
+            {
+                UNIT_CAMPAIGN_ID_ATTRIBUTE: unit_campaign_id,
+                PROFILE_ID_ATTRIBUTE: str(row[PROFILE_ID_ATTRIBUTE]),
+                CAMPAIGN_ID_ATTRIBUTE: str(row[CAMPAIGN_ID_ATTRIBUTE]),
+            },
+        )
+    return [by_unit[key] for key in sorted(by_unit)]
+
+
 def campaign_allocation_rows(
     unit_campaign_id: str,
     *,

@@ -38,7 +38,9 @@ import {
   LIST_SCOUT_CAMPAIGN_ORDER_LINES,
   LIST_SCOUT_CAMPAIGN_PENDING_ALLOCATIONS,
   MY_SCOUT_CUSTODY,
+  MY_SCOUT_CUSTODY_SCOPES,
 } from '../lib/graphql';
+import { abortContext, mapBounded } from '../lib/reportLoader';
 import { orderLineIdentity, reportRead, type ReportRead, type ReportWalkResult } from '../lib/reportScreen';
 import { discoverScopes, SCOUT_IDENTITY_PAGE_SIZE, type ScoutScope } from '../lib/scoutScopes';
 import {
@@ -60,10 +62,12 @@ import type {
   GqlListMyProfilesQuery,
   GqlListMySharesQuery,
   GqlMyScoutCustodyQuery,
+  GqlMyScoutCustodyScopesQuery,
   GqlParticipantOrderLineFact,
   GqlParticipantPendingAllocation,
   GqlParticipantSalesCredit,
   GqlScoutCustodyBalance,
+  GqlScoutCustodyScope,
 } from '../types/graphql-generated';
 
 export const ScoutReportPage: React.FC = () => {
@@ -364,9 +368,10 @@ const ScoutReportBody: React.FC<{
   const client = useApolloClient();
   const own = useMemo(() => scopes.filter((scope) => scope.profileId === profileId), [scopes, profileId]);
   const reads = useMemo(() => readsFor(own, unitCampaignId), [own, unitCampaignId]);
-  // What the report was counted over: a scope list that changed on refresh has to
-  // re-walk, or the screen would reprint the old list while `own` names a new one.
-  const scopeKey = own.map((scope) => `${scope.campaignId}:${scope.access}`).join(',');
+  // What the report was counted over: a scope list (or its campaign link) that
+  // changed on refresh has to re-walk, or the screen would reprint the old list
+  // while `own` names a new one.
+  const scopeKey = own.map((scope) => `${scope.campaignId}:${scope.access}:${scope.unitCampaignId ?? ''}`).join(',');
   const walkKey = walkKeyOf(unitCampaignId, profileId, scopeKey);
 
   const assemble = useCallback(
@@ -375,7 +380,7 @@ const ScoutReportBody: React.FC<{
       const orderLines = grouped.lines.map(orderLineFact);
       const creditRows = grouped.credits.map(creditFact);
       const pendingAllocations = grouped.pending.map(pendingFact);
-      const custody = await readCustody(client, profileId, orderLines, creditRows, unitCampaignId, signal);
+      const custody = await readCustody(client, profileId, own, orderLines, creditRows, unitCampaignId, signal);
       return assembleScoutReport(
         scoutInput(
           profileId,
@@ -532,26 +537,43 @@ function pendingFact(row: unknown): ScoutPendingFact {
 }
 
 /**
- * The custody balances, one read per (Scout, Unit Campaign) the rows name.
+ * The custody balances, one read per (Scout, Unit Campaign) the custody index and rows name.
  *
  * `myScoutCustody` is addressed by profile and Unit Campaign — no campaign-wide custody
- * connection is open to a participant — so the pairs come from the walked rows. A pair the
- * rows never name has no custody to report under, and reading one anyway would ask about a
- * Unit Campaign this Scout has nothing to do with.
+ * connection is open to a participant — so the pairs start from `myScoutCustodyScopes`,
+ * which reads the custody table's own index and still names a campaign after the Scout
+ * has left it (stock issued before the first sale, or held without credit activity).
+ * Joined-campaign links and any Unit Campaigns the walked rows name are added to that set,
+ * and a Unit Campaign none of those sources names is never queried.
  */
 async function readCustody(
   client: ReturnType<typeof useApolloClient>,
   profileId: string,
+  scopes: readonly ScoutScope[],
   orderLines: readonly ScoutOrderLineFact[],
   creditRows: readonly ScoutCreditFact[],
   unitCampaignId: string | null,
   signal: AbortSignal,
 ): Promise<ScoutCustodyFact[]> {
-  const balances: ScoutCustodyFact[] = [];
-  for (const pair of custodyPairs(profileId, orderLines, creditRows, unitCampaignId)) {
-    balances.push(...(await custodyOf(client, pair, signal)));
-  }
-  return balances;
+  const custodyScopes = await custodyScopeRows(client, profileId, signal);
+  const pairs = custodyPairs(profileId, custodyScopes, scopes, orderLines, creditRows, unitCampaignId);
+  return mapBounded(pairs, (pair) => custodyOf(client, pair, signal), { signal });
+}
+
+async function custodyScopeRows(
+  client: ReturnType<typeof useApolloClient>,
+  profileId: string,
+  signal: AbortSignal,
+): Promise<GqlScoutCustodyScope[]> {
+  if (signal.aborted) throw new Error('The report was cancelled.');
+  const answer = await client.query({
+    query: MY_SCOUT_CUSTODY_SCOPES,
+    variables: { profileId },
+    fetchPolicy: 'no-cache',
+    context: abortContext(signal),
+  });
+  if (signal.aborted) throw new Error('The report was cancelled.');
+  return (answer.data as GqlMyScoutCustodyScopesQuery | undefined)?.myScoutCustodyScopes ?? [];
 }
 
 async function custodyOf(
@@ -560,40 +582,51 @@ async function custodyOf(
   signal: AbortSignal,
 ): Promise<ScoutCustodyFact[]> {
   if (signal.aborted) throw new Error('The report was cancelled.');
-  const answer = await client.query({ query: MY_SCOUT_CUSTODY, variables: pair, fetchPolicy: 'no-cache' });
+  const answer = await client.query({
+    query: MY_SCOUT_CUSTODY,
+    variables: pair,
+    fetchPolicy: 'no-cache',
+    context: abortContext(signal),
+  });
   if (signal.aborted) throw new Error('The report was cancelled.');
   return ((answer.data as GqlMyScoutCustodyQuery | undefined)?.myScoutCustody ?? []).map(custodyFact);
 }
 
 function custodyPairs(
   profileId: string,
+  custodyScopes: readonly { unitCampaignId: string }[],
+  scopes: readonly ScoutScope[],
   orderLines: readonly ScoutOrderLineFact[],
   creditRows: readonly ScoutCreditFact[],
   unitCampaignId: string | null,
 ): { profileId: string; unitCampaignId: string }[] {
   const pairs = new Map<string, { profileId: string; unitCampaignId: string }>();
-  for (const unit of lineUnits(orderLines, unitCampaignId)) pairs.set(unit, { profileId, unitCampaignId: unit });
-  for (const unit of creditUnits(creditRows, unitCampaignId)) pairs.set(unit, { profileId, unitCampaignId: unit });
+  const sources: ReadonlyArray<ReadonlyArray<{ unitCampaignId?: string | null }>> = [
+    custodyScopes,
+    scopes,
+    orderLines,
+    creditRows,
+  ];
+  for (const rows of sources) {
+    for (const unit of unitCampaignsOf(rows, unitCampaignId)) {
+      pairs.set(unit, { profileId, unitCampaignId: unit });
+    }
+  }
   return [...pairs.values()];
 }
 
-/** The Unit Campaigns the lines name; a line whose origin was never captured names none. */
-function lineUnits(orderLines: readonly ScoutOrderLineFact[], unitCampaignId: string | null): string[] {
+/**
+ * The Unit Campaigns one row source names, honouring a scoped report's filter.
+ *
+ * A row whose origin was never captured names none (`null`/`undefined`), and every
+ * custody source goes through this one filter so a scoped report can never drift.
+ */
+function unitCampaignsOf(rows: ReadonlyArray<{ unitCampaignId?: string | null }>, unitCampaignId: string | null): string[] {
   return [
     ...new Set(
-      orderLines
+      rows
         .map((row) => row.unitCampaignId ?? '')
         .filter((unit) => unit !== '' && (unitCampaignId === null || unit === unitCampaignId)),
-    ),
-  ];
-}
-
-function creditUnits(creditRows: readonly ScoutCreditFact[], unitCampaignId: string | null): string[] {
-  return [
-    ...new Set(
-      creditRows
-        .filter((row) => unitCampaignId === null || row.unitCampaignId === unitCampaignId)
-        .map((row) => row.unitCampaignId),
     ),
   ];
 }

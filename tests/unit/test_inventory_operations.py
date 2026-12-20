@@ -25,8 +25,11 @@ from src.handlers.unit_operations import (
     INVENTORY_MOVEMENTS_FIELD,
     INVENTORY_POSITIONS_FIELD,
     ISSUE_STOCK_FIELD,
+    JOIN_UNIT_CAMPAIGN_FIELD,
     MY_SCOUT_CUSTODY_FIELD,
+    MY_SCOUT_CUSTODY_SCOPES_FIELD,
     RECORD_RECEIPT_FIELD,
+    REMOVE_MEMBERSHIP_FIELD,
     RETURN_STOCK_FIELD,
     SCOUT_CUSTODY_FIELD,
     handle_unit_operation,
@@ -1633,6 +1636,137 @@ def test_inv_q_05_05_a_participant_read_reconciles_to_the_stored_rows(
             "createdAt",
             "updatedAt",
         }
+
+
+def _my_custody_scopes(caller: Optional[str], *, profile_id: str) -> Any:
+    return _call(MY_SCOUT_CUSTODY_SCOPES_FIELD, caller, arguments={"profileId": profile_id})
+
+
+def test_inv_q_05_06_custody_scopes_name_only_the_addressed_scout(world: Dict[str, Any], inventory_table: Any) -> None:
+    """Custody scope discovery returns every campaign the Scout holds stock in, and no other Scout's."""
+    _seed_custody(inventory_table, profile_id=DEVON_PROFILE, product_id=PRODUCT, with_scout_qty=4)
+    _seed_custody(inventory_table, campaign=OTHER_CAMPAIGN, profile_id=DEVON_PROFILE, product_id=PRODUCT, with_scout_qty=2)
+    _seed_custody(inventory_table, profile_id=_profile("Blake"), with_scout_qty=7)
+
+    scopes = _ok(_my_custody_scopes("Devon", profile_id=DEVON_PROFILE))
+    assert [scope["unitCampaignId"] for scope in scopes] == sorted([CAMPAIGN, OTHER_CAMPAIGN])
+    assert {scope["profileId"] for scope in scopes} == {DEVON_PROFILE}
+    assert {scope["campaignId"] for scope in scopes} == {_scout_campaign("Devon")}
+    for scope in scopes:
+        assert set(scope) == {"unitCampaignId", "profileId", "campaignId"}
+
+    assert _ok(_my_custody_scopes("Blake", profile_id=_profile("Blake"))) == [
+        {
+            "unitCampaignId": CAMPAIGN,
+            "profileId": _profile("Blake"),
+            "campaignId": _scout_campaign("Blake"),
+        }
+    ]
+
+
+def test_inv_q_05_07_custody_scopes_survive_remove_and_rejoin_with_no_orders(
+    world: Dict[str, Any],
+    inventory_table: Any,
+    unit_campaigns_table: Any,
+    campaigns_table: Any,
+) -> None:
+    """Stock issued in A before any sale is still discovered after the Scout leaves A and joins B."""
+    unit_campaigns_table.update_item(
+        Key={"pk": f"UNIT_CAMPAIGN#{OTHER_CAMPAIGN}", "sk": "METADATA"},
+        UpdateExpression="SET #active = :yes",
+        ExpressionAttributeNames={"#active": "isActive"},
+        ExpressionAttributeValues={":yes": True},
+    )
+    _ok(_receipt(caller="Avery", quantity=10, key="scope-receipt-a"))
+    _ok(
+        _call(
+            RECORD_RECEIPT_FIELD,
+            "Avery",
+            mutation={"unitCampaignId": OTHER_CAMPAIGN, "productId": PRODUCT, "quantity": 6, **_idem("scope-receipt-b")},
+        )
+    )
+    _ok(
+        _call(
+            ISSUE_STOCK_FIELD,
+            "Avery",
+            mutation={
+                "unitCampaignId": CAMPAIGN,
+                "campaignId": _scout_campaign("Devon"),
+                "profileId": DEVON_PROFILE,
+                "productId": PRODUCT,
+                "quantity": 4,
+                **_idem("scope-issue-a"),
+            },
+        )
+    )
+    _ok(
+        _call(
+            REMOVE_MEMBERSHIP_FIELD,
+            "Avery",
+            mutation={
+                "unitCampaignId": CAMPAIGN,
+                "campaignId": _scout_campaign("Devon"),
+                "expectedMembershipVersion": 1,
+                "expectedGuardVersion": 1,
+                **_idem("scope-remove-a"),
+            },
+        )
+    )
+    _ok(
+        _call(
+            JOIN_UNIT_CAMPAIGN_FIELD,
+            "Devon",
+            mutation={"joinCode": "JOINPK3149OLD001", "campaignId": _scout_campaign("Devon"), **_idem("scope-join-b")},
+        )
+    )
+    _ok(
+        _call(
+            ISSUE_STOCK_FIELD,
+            "Avery",
+            mutation={
+                "unitCampaignId": OTHER_CAMPAIGN,
+                "campaignId": _scout_campaign("Devon"),
+                "profileId": DEVON_PROFILE,
+                "productId": PRODUCT,
+                "quantity": 2,
+                **_idem("scope-issue-b"),
+            },
+        )
+    )
+
+    # The Scout Campaign's latest link now names B alone, and no financial rows exist.
+    campaign_row = next(
+        row for row in campaigns_table.scan()["Items"] if row["campaignId"] == _scout_campaign("Devon")
+    )
+    assert campaign_row["unitCampaignId"] == OTHER_CAMPAIGN
+    assert [scope["unitCampaignId"] for scope in _ok(_my_custody_scopes("Devon", profile_id=DEVON_PROFILE))] == sorted(
+        [CAMPAIGN, OTHER_CAMPAIGN]
+    )
+    assert _ok(_my_custody("Devon", campaign=CAMPAIGN, profile_id=DEVON_PROFILE))[0]["withScoutQty"] == 4
+    assert _ok(_my_custody("Devon", campaign=OTHER_CAMPAIGN, profile_id=DEVON_PROFILE))[0]["withScoutQty"] == 2
+
+
+def test_inv_q_05_08_custody_scopes_require_profile_read_access(
+    world: Dict[str, Any], inventory_table: Any, shares_table: Any
+) -> None:
+    """Owner and share holders read scopes; unreadable, missing, revoked, and anonymous callers get NOT_FOUND."""
+    _seed_custody(inventory_table, profile_id=_profile("Avery"), with_scout_qty=2)
+    assert _ok(_my_custody_scopes("Avery", profile_id=_profile("Avery")))[0]["unitCampaignId"] == CAMPAIGN
+    assert _ok(_my_custody_scopes("Riley", profile_id=_profile("Avery")))[0]["unitCampaignId"] == CAMPAIGN
+    assert _ok(_my_custody_scopes("Taylor", profile_id=DEVON_PROFILE)) == []
+
+    # SEC-03: a stranger's answer for an existing Scout matches a missing profile.
+    unreadable = assert_is_error(_my_custody_scopes("Riley", profile_id=DEVON_PROFILE), "NOT_FOUND")
+    missing = assert_is_error(_my_custody_scopes("Devon", profile_id="PROFILE#prof-missing"), "NOT_FOUND")
+    assert set(unreadable) == set(missing) == {"__isError", "errorCode", "message"}
+    for identity in (None, {}, {"apiKeyId": "0f8e7c1a", "sourceIp": ["198.51.100.7"], "user": False}):
+        event = unit_operation_event(MY_SCOUT_CUSTODY_SCOPES_FIELD, None, arguments={"profileId": DEVON_PROFILE})
+        event["identity"] = identity
+        assert_is_error(handle_unit_operation(event, None), "UNAUTHORIZED")
+
+    share = next(row for row in world["shares"] if row["profileId"] == _profile("Avery"))
+    shares_table.delete_item(Key={"profileId": share["profileId"], "targetAccountId": share["targetAccountId"]})
+    assert_is_error(_my_custody_scopes("Riley", profile_id=_profile("Avery")), "NOT_FOUND")
 
 
 # --- the identity and empty-custody edges, and a marker that lost its payload ----

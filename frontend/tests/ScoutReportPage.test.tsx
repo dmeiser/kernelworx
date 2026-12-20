@@ -30,6 +30,7 @@ import {
   LIST_SCOUT_CAMPAIGN_ORDER_LINES,
   LIST_SCOUT_CAMPAIGN_PENDING_ALLOCATIONS,
   MY_SCOUT_CUSTODY,
+  MY_SCOUT_CUSTODY_SCOPES,
   PARTICIPANT_ORDER_LINE_FACT_FRAGMENT,
   PARTICIPANT_PENDING_ALLOCATION_FRAGMENT,
   PARTICIPANT_SALES_CREDIT_FRAGMENT,
@@ -42,6 +43,7 @@ import type {
   GqlParticipantPendingAllocation,
   GqlParticipantSalesCredit,
   GqlScoutCustodyBalance,
+  GqlScoutCustodyScope,
 } from '../src/types/graphql-generated';
 
 configure({ asyncUtilTimeout: 15000 });
@@ -208,7 +210,10 @@ function myShares(shares: readonly { profileId: string; name: string; permission
 }
 
 /** `listCampaignsByProfile`: the Scout Campaigns one profile sells in. */
-function profileCampaigns(profileId: string, campaigns: readonly { campaignId: string; name: string }[]) {
+function profileCampaigns(
+  profileId: string,
+  campaigns: readonly { campaignId: string; name: string; unitCampaignId?: string | null }[],
+) {
   return read(
     LIST_CAMPAIGNS_BY_PROFILE,
     { profileId, limit: 100, nextToken: null },
@@ -229,6 +234,7 @@ function profileCampaigns(profileId: string, campaigns: readonly { campaignId: s
           state: 'OR',
           sharedCampaignCode: 'CODE-1',
           isActive: true,
+          unitCampaignId: campaign.unitCampaignId ?? null,
           __typename: 'Campaign',
         })),
         nextToken: null,
@@ -255,6 +261,15 @@ function custodyRead(profileId: string, unitCampaignId: string, balances: readon
   return read(MY_SCOUT_CUSTODY, { profileId, unitCampaignId }, {
     myScoutCustody: balances.map((balance) => ({ __typename: 'ScoutCustodyBalance', ...balance })),
   });
+}
+
+function custodyScopesRead(profileId: string, scopes: readonly GqlScoutCustodyScope[], maxUsageCount?: number) {
+  return {
+    ...read(MY_SCOUT_CUSTODY_SCOPES, { profileId }, {
+      myScoutCustodyScopes: scopes.map((scope) => ({ __typename: 'ScoutCustodyScope', ...scope })),
+    }),
+    ...(maxUsageCount === undefined ? {} : { maxUsageCount }),
+  };
 }
 
 /** A one-Scout account whose profile sells in CAMPAIGN. */
@@ -305,6 +320,13 @@ function asked(operations: readonly RecordedOperation[], fieldName: string): num
 }
 
 function renderAt(entry: string, mocks: readonly unknown[], operations?: RecordedOperation[]) {
+  // Tests that do not stage custody-index scopes get an empty answer unless their own
+  // mock (listed earlier, so MockLink matches it first) names some.
+  const allMocks = [
+    ...mocks,
+    custodyScopesRead(PROFILE, [], Number.POSITIVE_INFINITY),
+    custodyScopesRead(SHARED, [], Number.POSITIVE_INFINITY),
+  ];
   // MockedProvider's `link` prop replaces the mock link rather than joining it, so the
   // recorder is composed in front of a MockLink built by hand.
   const link =
@@ -315,10 +337,10 @@ function renderAt(entry: string, mocks: readonly unknown[], operations?: Recorde
             operations.push(operation as unknown as RecordedOperation);
             return forward(operation);
           }),
-          new MockLink(mocks as never[]),
+          new MockLink(allMocks as never[]),
         ]);
   return render(
-    <MockedProvider mocks={mocks as never[]} link={link}>
+    <MockedProvider mocks={allMocks as never[]} link={link}>
       <MemoryRouter initialEntries={[entry]}>
         <Routes>
           <Route path="/show-sell/scout/report" element={<ScoutReportPage />} />
@@ -575,6 +597,63 @@ describe('ScoutReportPage', () => {
     expect(within(table).getByText('3')).toBeInTheDocument();
     expect(within(table).getAllByText(UC_ONE)).toHaveLength(1);
     expect(within(table).getAllByText(UC_TWO)).toHaveLength(1);
+  });
+
+  it('queries custody from the joined campaign when stock was issued before any sale or credit (FUNC-7)', async () => {
+    // The Kernel issued stock right after the Scout Campaign joined, and no Order line
+    // or credit row exists yet: the custody index (and joined campaign link) names the
+    // scope independently of financial activity.
+    const operations: RecordedOperation[] = [];
+    renderAt(
+      ALL_SCOPES_URL,
+      [
+        myProfiles([{ profileId: PROFILE, name: 'Ana Scout' }]),
+        myShares([]),
+        profileCampaigns(PROFILE, [{ campaignId: CAMPAIGN, name: 'Camp Shop', unitCampaignId: UC_ONE }]),
+        ...scopeReads(CAMPAIGN, null, { lines: [], credits: [], pending: [] }),
+        custodyScopesRead(PROFILE, [{ unitCampaignId: UC_ONE, profileId: PROFILE, campaignId: CAMPAIGN }]),
+        custodyRead(PROFILE, UC_ONE, [custody({ withScoutQty: 6 })]),
+      ],
+      operations,
+    );
+
+    await screen.findByTestId('custody-table');
+    expect(asked(operations, 'query MyScoutCustodyScopes')).toBe(1);
+    expect(asked(operations, 'query MyScoutCustody(')).toBe(1);
+    expect(document.querySelectorAll('[data-testid^="custody-row-"]')).toHaveLength(1);
+    expect(screen.getByTestId('custody-cell-unitCampaignId-0').textContent).toBe(UC_ONE);
+    expect(screen.getByTestId('custody-cell-withScoutQty-0').textContent).toBe('6');
+    expect(screen.getByTestId('scouts-cell-unitCampaignId-0').textContent).toBe(UC_ONE);
+    expect(screen.getByTestId('scouts-cell-orderLineCount-0').textContent).toBe('0');
+  });
+
+  it('keeps custody in a prior campaign after the Scout leaves it and joins another with no sales or credit (FUNC-7)', async () => {
+    // Stock was issued in UC_ONE before any sale; the Scout then left UC_ONE and joined
+    // UC_TWO, so the campaign link names UC_TWO alone while custody still sits in UC_ONE.
+    const operations: RecordedOperation[] = [];
+    renderAt(
+      ALL_SCOPES_URL,
+      [
+        myProfiles([{ profileId: PROFILE, name: 'Ana Scout' }]),
+        myShares([]),
+        profileCampaigns(PROFILE, [{ campaignId: CAMPAIGN, name: 'Camp Shop', unitCampaignId: UC_TWO }]),
+        ...scopeReads(CAMPAIGN, null, { lines: [], credits: [], pending: [] }),
+        custodyScopesRead(PROFILE, [
+          { unitCampaignId: UC_ONE, profileId: PROFILE, campaignId: CAMPAIGN },
+          { unitCampaignId: UC_TWO, profileId: PROFILE, campaignId: CAMPAIGN },
+        ]),
+        custodyRead(PROFILE, UC_ONE, [custody({ unitCampaignId: UC_ONE, withScoutQty: 4 })]),
+        custodyRead(PROFILE, UC_TWO, [custody({ unitCampaignId: UC_TWO, withScoutQty: 2 })]),
+      ],
+      operations,
+    );
+
+    await screen.findByTestId('custody-table');
+    expect(asked(operations, 'query MyScoutCustody(')).toBe(2);
+    expect(within(screen.getByTestId('custody-table')).getByText(UC_ONE)).toBeInTheDocument();
+    expect(within(screen.getByTestId('custody-table')).getByText(UC_TWO)).toBeInTheDocument();
+    expect(screen.getByTestId('custody-cell-withScoutQty-0').textContent).toBe('4');
+    expect(screen.getByTestId('custody-cell-withScoutQty-1').textContent).toBe('2');
   });
 
   it('asks for only the participant projections: no buyer, contact, payment, or actor field anywhere in the reads', async () => {
@@ -1058,7 +1137,14 @@ describe('ScoutReportPage', () => {
     // Own profiles are read first and shares second. Last-write-wins would report the
     // share's READ over the account's own OWNER, and the grant the assembler checks is
     // the one that decides whether a row the caller may have is refused.
-    const shared = { campaignId: CAMPAIGN, campaignName: 'Camp Shop', profileId: PROFILE, scoutName: 'Ana Scout', access: 'READ' as const };
+    const shared = {
+      campaignId: CAMPAIGN,
+      campaignName: 'Camp Shop',
+      profileId: PROFILE,
+      scoutName: 'Ana Scout',
+      access: 'READ' as const,
+      unitCampaignId: null,
+    };
     const owned = { ...shared, access: 'OWNER' as const };
 
     expect(dedupeScopes([owned, shared])).toEqual([owned]);

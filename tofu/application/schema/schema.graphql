@@ -1783,6 +1783,16 @@ type ScoutCustodyBalance {
   updatedAt: AWSDateTime
 }
 
+"""One Unit Campaign where a Scout has or had stock issued, independent of sales or credit activity."""
+type ScoutCustodyScope {
+  """The Unit Campaign the custody belongs to."""
+  unitCampaignId: ID!
+  """The Scout holding the stock."""
+  profileId: ID!
+  """The Scout Campaign used when the stock was issued."""
+  campaignId: ID!
+}
+
 """A page of Scout custody balances, ordered by product then Scout. Carries the aggregate the inventory board needs alongside the per-Scout rows."""
 type ScoutCustodyBalanceConnection {
   """The custody rows on this page."""
@@ -3190,6 +3200,11 @@ type Query {
     """The Unit Campaign ID."""
     unitCampaignId: ID!
   ): [ScoutCustodyBalance!]!
+  """Every Unit Campaign where this Scout has a custody record, including campaigns the Scout has since left. Profile Owner/WRITE/READ for that Scout; never another Scout's scopes, and no actor, quantity, or audit fields."""
+  myScoutCustodyScopes(
+    """The Scout's profile ID."""
+    profileId: ID!
+  ): [ScoutCustodyScope!]!
   """One Order's full fulfillment and reversal audit, oldest first, including who recorded each record and which inventory movement moved the stock. Unit Admin for the Order's immutable originating Unit; a participant reads the audit-free `Order.fulfillments` instead (§10.2)."""
   orderFulfillments(
     """The Order ID."""

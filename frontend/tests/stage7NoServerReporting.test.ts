@@ -53,6 +53,7 @@ const RAW_DATA_READS = new Set([
   'inventoryMovements',
   'scoutCustodyBalances',
   'myScoutCustody',
+  'myScoutCustodyScopes',
   'eventInventoryAllocations',
   'unitCampaignOrderLines',
   'unitCampaignCreditAllocations',

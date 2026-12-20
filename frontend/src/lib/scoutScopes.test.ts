@@ -25,7 +25,9 @@ const identity: ScoutIdentity = {
 };
 
 /** A client that answers one campaign page and nothing else. */
-function clientWith(campaigns: readonly { campaignId: string; campaignName: string }[]) {
+function clientWith(
+  campaigns: readonly { campaignId: string; campaignName: string; unitCampaignId?: string | null }[],
+) {
   return {
     query: async () => ({ data: { listCampaignsByProfile: { campaigns, nextToken: null } } }),
   } as never;
@@ -38,13 +40,28 @@ describe('scopesForIdentity', () => {
       identity,
     );
 
-    expect(scopes).toEqual([{ campaignId: 'CAMPAIGN#shop', campaignName: 'Camp Shop', ...identity }]);
+    expect(scopes).toEqual([
+      { campaignId: 'CAMPAIGN#shop', campaignName: 'Camp Shop', unitCampaignId: null, ...identity },
+    ]);
+  });
+
+  it('carries the campaign’s joined Unit Campaign into the scope, even with no sales or credit', async () => {
+    const scopes = await scopesForIdentity(
+      clientWith([{ campaignId: 'CAMPAIGN#shop', campaignName: 'Camp Shop', unitCampaignId: 'UNITCAMP-1' }]),
+      identity,
+    );
+
+    expect(scopes).toEqual([
+      { campaignId: 'CAMPAIGN#shop', campaignName: 'Camp Shop', unitCampaignId: 'UNITCAMP-1', ...identity },
+    ]);
   });
 
   it('falls back to the profile’s newest campaign when the campaign list answers nothing', async () => {
     const scopes = await scopesForIdentity(clientWith([]), identity);
 
-    expect(scopes).toEqual([{ campaignId: 'CAMPAIGN#newest', campaignName: null, ...identity }]);
+    expect(scopes).toEqual([
+      { campaignId: 'CAMPAIGN#newest', campaignName: null, unitCampaignId: null, ...identity },
+    ]);
   });
 
   it('reports no scope for a profile that belongs to no campaign', async () => {
@@ -81,8 +98,8 @@ describe('readProfileCampaigns', () => {
     } as never;
 
     expect(await readProfileCampaigns(client, identity.profileId)).toEqual([
-      { campaignId: 'CAMPAIGN#one', campaignName: 'One' },
-      { campaignId: 'CAMPAIGN#two', campaignName: 'Two' },
+      { campaignId: 'CAMPAIGN#one', campaignName: 'One', unitCampaignId: null },
+      { campaignId: 'CAMPAIGN#two', campaignName: 'Two', unitCampaignId: null },
     ]);
   });
 

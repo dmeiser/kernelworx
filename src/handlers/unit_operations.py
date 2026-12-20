@@ -153,6 +153,7 @@ ISSUE_STOCK_FIELD = "issueStockToScout"
 RETURN_STOCK_FIELD = "returnStockFromScout"
 SCOUT_CUSTODY_FIELD = "scoutCustodyBalances"
 MY_SCOUT_CUSTODY_FIELD = "myScoutCustody"
+MY_SCOUT_CUSTODY_SCOPES_FIELD = "myScoutCustodyScopes"
 FULFILL_LINE_FIELD = "fulfillIndividualOrderLine"
 REVERSE_FULFILLMENT_FIELD = "reverseIndividualOrderFulfillment"
 ORDER_FULFILLMENTS_FIELD = "orderFulfillments"
@@ -3263,6 +3264,34 @@ def _my_scout_custody(event: Dict[str, Any], caller_id: str) -> List[Dict[str, A
         require_profile_access(caller_id, profile_id, "READ")
     rows = inventory_models.campaign_custody_rows(str(campaign["unitCampaignId"]), profile_id=profile_id)
     return [_custody_payload(row) for row in rows]
+
+
+def _my_scout_custody_scopes(event: Dict[str, Any], caller_id: str) -> List[Dict[str, Any]]:
+    """Every Unit Campaign where this Scout has a custody record, including prior joins.
+
+    A Scout's custody can outlive the membership it was issued under: removal keeps
+    the custody row, and a later join updates ``Campaign.unitCampaignId`` to the new
+    campaign. Profile READ/Owner/WRITE is checked before the index read because the
+    cross-campaign scope list spans every Unit the Scout sold for, and no Unit
+    tenant is named in the request. An existing profile the caller cannot read and a
+    missing profile both answer ``NOT_FOUND``, so the query is not an existence
+    oracle across tenants (SEC-03).
+    """
+    profile_id = inventory_models.normalize_inventory_id(_query_argument(event, "profileId"), "profileId")
+    try:
+        require_profile_access(caller_id, profile_id, "READ")
+    except AppError as refused:
+        if refused.error_code != ErrorCode.FORBIDDEN:
+            raise
+        raise AppError(ErrorCode.NOT_FOUND, f"Profile {profile_id} not found") from refused
+    return [
+        {
+            "unitCampaignId": str(row["unitCampaignId"]),
+            "profileId": str(row["profileId"]),
+            "campaignId": str(row["campaignId"]),
+        }
+        for row in inventory_models.scout_custody_scopes(profile_id)
+    ]
 
 
 # --- Individual Order fulfillment (§2.4) ------------------------------------------
@@ -12994,6 +13023,7 @@ _RESOLVERS: Dict[str, Callable[[Dict[str, Any], str], Any]] = {
     RETURN_STOCK_FIELD: _return_stock,
     SCOUT_CUSTODY_FIELD: _scout_custody_balances,
     MY_SCOUT_CUSTODY_FIELD: _my_scout_custody,
+    MY_SCOUT_CUSTODY_SCOPES_FIELD: _my_scout_custody_scopes,
     FULFILL_LINE_FIELD: _fulfill_line,
     REVERSE_FULFILLMENT_FIELD: _reverse_fulfillment,
     ORDER_FULFILLMENTS_FIELD: _order_fulfillments,

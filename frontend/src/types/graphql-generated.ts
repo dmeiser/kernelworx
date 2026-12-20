@@ -2381,6 +2381,8 @@ export type GqlQuery = {
   myScoutCommitments: GqlParticipantCommitmentConnection;
   /** One Scout's own custody in one Unit Campaign. Profile Owner/WRITE/READ for that Scout, or Unit Admin for the parent Unit; never another Scout's rows. */
   myScoutCustody: Array<GqlScoutCustodyBalance>;
+  /** Every Unit Campaign where this Scout has a custody record, including campaigns the Scout has since left. Profile Owner/WRITE/READ for that Scout; never another Scout's scopes, and no actor, quantity, or audit fields. */
+  myScoutCustodyScopes: Array<GqlScoutCustodyScope>;
   /** The Units on which the caller holds a Unit Admin grant. No cross-Unit data. */
   myUnits: GqlUnitConnection;
   /** One Order's full fulfillment and reversal audit, oldest first, including who recorded each record and which inventory movement moved the stock. Unit Admin for the Order's immutable originating Unit; a participant reads the audit-free `Order.fulfillments` instead (§10.2). */
@@ -2615,6 +2617,11 @@ export type GqlQuery_MyScoutCommitmentsArgs = {
 export type GqlQuery_MyScoutCustodyArgs = {
   profileId: Scalars['ID']['input'];
   unitCampaignId: Scalars['ID']['input'];
+};
+
+/** The root query object for the KernelWorx API. */
+export type GqlQuery_MyScoutCustodyScopesArgs = {
+  profileId: Scalars['ID']['input'];
 };
 
 /** The root query object for the KernelWorx API. */
@@ -3120,6 +3127,17 @@ export type GqlScoutCustodyBalanceConnection = {
   pageInfo: GqlPageInfo;
   /** Total With Scout quantity across the whole filtered set, not just this page. */
   totalWithScoutQty: Scalars['Int']['output'];
+};
+
+/** One Unit Campaign where a Scout has or had stock issued, independent of sales or credit activity. */
+export type GqlScoutCustodyScope = {
+  __typename?: 'ScoutCustodyScope';
+  /** The Scout Campaign used when the stock was issued. */
+  campaignId: Scalars['ID']['output'];
+  /** The Scout holding the stock. */
+  profileId: Scalars['ID']['output'];
+  /** The Unit Campaign the custody belongs to. */
+  unitCampaignId: Scalars['ID']['output'];
 };
 
 /** One Scout's credit under one finalization version (§5.17). The status is the version's: an approved version's credit is APPROVED, and a reopen suspends it as a unit — never a third, torn state. ``amountCents`` is always base plus rounding; the row carries its scope so a report never joins back to the version to know which Unit Campaign owns it. */
@@ -4734,6 +4752,7 @@ export type GqlListCampaignsByProfileQuery = {
     nextToken?: string | null | undefined;
     campaigns: Array<{
       __typename?: 'Campaign';
+      unitCampaignId?: string | null | undefined;
       campaignId: string;
       profileId: string;
       campaignName: string;
@@ -7107,6 +7126,20 @@ export type GqlMyScoutCustodyQuery = {
     campaignId: string;
     withScoutQty: number;
     version: number;
+  }>;
+};
+
+export type GqlMyScoutCustodyScopesQueryVariables = Exact<{
+  profileId: Scalars['ID']['input'];
+}>;
+
+export type GqlMyScoutCustodyScopesQuery = {
+  __typename?: 'Query';
+  myScoutCustodyScopes: Array<{
+    __typename?: 'ScoutCustodyScope';
+    unitCampaignId: string;
+    profileId: string;
+    campaignId: string;
   }>;
 };
 
