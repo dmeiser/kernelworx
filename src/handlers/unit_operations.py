@@ -40,7 +40,7 @@ import hashlib
 import json
 from datetime import datetime, timezone
 from decimal import ROUND_HALF_UP, Decimal
-from typing import TYPE_CHECKING, Any, Callable, Dict, List, Mapping, Optional, Sequence, Tuple, cast
+from typing import TYPE_CHECKING, AbstractSet, Any, Callable, Dict, List, Mapping, Optional, Sequence, Tuple, cast
 
 from botocore.exceptions import BotoCoreError, ClientError
 
@@ -8136,34 +8136,6 @@ def _sellable_stock_deltas(stock_deltas: Mapping[str, int], reservation_releases
     return {product_id: delta + reservation_releases.get(product_id, 0) for product_id, delta in stock_deltas.items()}
 
 
-def _already_borne_shortfall(
-    later: Sequence[Mapping[str, Any]],
-    balances: Mapping[str, Tuple[Optional[Dict[str, Any]], int]],
-    earlier: Mapping[str, int],
-) -> Dict[str, int]:
-    """The later-event overage a re-approval did not cause and must not pay for again (§8.7).
-
-    A re-finalization's later-event effect is the *difference* this version makes. The
-    stock a later event was already short of belongs to the version that left it short:
-    recomputing every later claim from the absolute pool would cut the same shortfall a
-    second time at every reopen, and an approval that changes no stock would still bite.
-    So the pool handed to the later claims is topped back up by exactly what was already
-    unfunded before this approval — which leaves only the additional shortfall this
-    version creates, still served in start-time priority order.
-    """
-    claimed: Dict[str, int] = {}
-    for entry in later:
-        product_id = str(entry["productId"])
-        claimed[product_id] = claimed.get(product_id, 0) + int(entry["allocation"][inventory_models.REMAINING_QTY])
-    shortfall: Dict[str, int] = {}
-    for product_id, (balance, _) in balances.items():
-        pool_before = max(0, inventory_models.sellable_kernel_qty(balance) - earlier.get(product_id, 0))
-        unfunded = claimed.get(product_id, 0) - pool_before
-        if unfunded > 0:
-            shortfall[product_id] = unfunded
-    return shortfall
-
-
 def _later_reduction_plans(
     event_row: Mapping[str, Any],
     balances: Mapping[str, Tuple[Optional[Dict[str, Any]], int]],
@@ -8172,8 +8144,6 @@ def _later_reduction_plans(
     caller_id: str,
     idempotency_key: str,
     now_iso: str,
-    *,
-    borne_by_prior_version: bool = False,
 ) -> Tuple[List[Dict[str, Any]], Dict[str, Dict[str, Any]]]:
     """Later open allocations, reduced by earlier-event priority in start-time order.
 
@@ -8189,9 +8159,9 @@ def _later_reduction_plans(
     reservation it frees. A correction that cancels an obligation hands those units
     back to the Unit in the same transaction, so a later event must be served from
     that larger pool, not from the smaller number the physical delta alone describes.
-
-    ``borne_by_prior_version`` marks a re-approval: an overage the approved version
-    already left in place is not charged again (:func:`_already_borne_shortfall`).
+    Each surviving later claim is cut only down to that remaining pool; an overage a
+    Kernel saved with a warning is not credited back as stock the re-approval already
+    paid for.
     """
     campaign_id = str(event_row[show_and_sell_models.UNIT_CAMPAIGN_ID_ATTRIBUTE])
     sections = inventory_models.campaign_product_sections(campaign_id, list(balances))
@@ -8206,8 +8176,6 @@ def _later_reduction_plans(
         )
         for product_id, (balance, _) in balances.items()
     }
-    borne = _already_borne_shortfall(later, balances, earlier) if borne_by_prior_version else {}
-    serving = {product_id: remaining[product_id] + borne.get(product_id, 0) for product_id in remaining}
     later.sort(
         key=lambda entry: (
             str(entry["eventRow"][show_and_sell_models.START_AT_ATTRIBUTE]),
@@ -8218,7 +8186,7 @@ def _later_reduction_plans(
     return (
         _reduction_rows(
             later,
-            serving,
+            remaining,
             dict(remaining),
             sections,
             campaign_id,
@@ -8341,6 +8309,7 @@ def _re_finalization_adjustment(
     physical_delta: int,
     assigned_delta: int,
     reservation_released: int,
+    earlier_claim: int,
     finalization_id: str,
     caller_id: str,
     idempotency_key: str,
@@ -8351,18 +8320,19 @@ def _re_finalization_adjustment(
 
     The shortage is refused here rather than on the §4.1 floor at commit time, so the
     Kernel who has to reconcile stock is told which product is short. The floor counts
-    the reservation this same approval frees: a correction that cancels a We Owe quantity
-    hands back the units that quantity was holding, and those units are as available to
-    the new sale set as any other box in the Kernel. A version whose deltas are both zero
-    writes no movement at all: the ledger then says what it means, which is that this
-    approval changed nothing.
+    the reservation this same approval frees and subtracts the open allocations of
+    surviving earlier events: a correction that cancels a We Owe quantity hands back
+    the units that quantity was holding, while stock an earlier event still holds is
+    not available to this approval. A version whose deltas are both zero writes no
+    movement at all: the ledger then says what it means, which is that this approval
+    changed nothing.
 
     ``balance_version`` is the version the balance write of this transaction produces —
     the version after the update, or ``1`` for the row this approval creates — or ``None``
     when this product's balance is only checked, never written. A movement naming a
     version no balance row ever held would break the audit walk the schema promises.
     """
-    available = inventory_models.sellable_kernel_qty(balance) + reservation_released
+    available = max(0, inventory_models.sellable_kernel_qty(balance) + reservation_released - earlier_claim)
     if physical_delta < 0 and -physical_delta > available:
         raise AppError(
             ErrorCode.CONFLICT,
@@ -8427,6 +8397,7 @@ def _re_finalization_plan(
     sold: int,
     draft_targets: Mapping[str, Any],
     reservation_released: int,
+    earlier_claim: int,
     finalization_id: str,
     caller_id: str,
     idempotency_key: str,
@@ -8492,6 +8463,7 @@ def _re_finalization_plan(
             physical_delta=physical_delta,
             assigned_delta=previous_expected - expected,
             reservation_released=reservation_released,
+            earlier_claim=earlier_claim,
             finalization_id=finalization_id,
             caller_id=caller_id,
             idempotency_key=idempotency_key,
@@ -8562,10 +8534,14 @@ def _re_finalization_plans(
     draft_targets = event_row.get(show_and_sell_models.ALLOCATION_DRAFT_ATTRIBUTE) or {}
     releases = dict(reservation_releases)
     sections = inventory_models.campaign_product_sections(campaign_id, product_ids)
-    plans: List[Dict[str, Any]] = []
     balances: Dict[str, Tuple[Optional[Dict[str, Any]], int]] = {}
     for product_id in product_ids:
-        plan_entry, balance_entry = _re_finalization_plan(
+        balance = _section_balance(sections[product_id])
+        balances[product_id] = (balance, int(balance["version"]) + 1 if balance is not None else 1)
+    _, _, earlier = _competing_allocations(event_row, balances, sections)
+    plans: List[Dict[str, Any]] = []
+    for product_id in product_ids:
+        plan_entry, _ = _re_finalization_plan(
             event_row=event_row,
             product_id=product_id,
             section=sections[product_id],
@@ -8574,13 +8550,13 @@ def _re_finalization_plans(
             sold=sold_by_product.get(product_id, 0),
             draft_targets=draft_targets,
             reservation_released=releases.get(product_id, 0),
+            earlier_claim=earlier.get(product_id, 0),
             finalization_id=finalization_id,
             caller_id=caller_id,
             idempotency_key=idempotency_key,
             now_iso=now_iso,
         )
         plans.append(plan_entry)
-        balances[product_id] = balance_entry
     return plans, balances
 
 
@@ -8720,6 +8696,7 @@ def _re_finalization_balance_writes(
     product_plans: Sequence[Mapping[str, Any]],
     balances: Mapping[str, Tuple[Optional[Dict[str, Any]], int]],
     releases: Mapping[str, int],
+    reduced_products: AbstractSet[str],
     now_iso: str,
 ) -> Dict[str, int]:
     """Move each product's balance by the net stock difference and the reservation it frees.
@@ -8732,8 +8709,12 @@ def _re_finalization_balance_writes(
     same conditional first-write path a receipt uses, so a positive adjustment reaches
     the ledger AND the balance rather than only one of them. A negative adjustment for
     such a product was already refused upstream: there is nothing on the shelf to take.
-    A product neither moves leaves its balance at the version this request read, pinned
-    as a condition so the answer still describes the stock picture it was computed from.
+    A product whose deltas are both zero still takes a version-only bump when this
+    approval reduced one of its later claims: the reduction's ``inventoryVersion`` then
+    names a version the balance actually holds, and a position reader sees the derived
+    ``assignedOpenQty`` move. Any other product leaves its balance at the version this
+    request read, pinned as a condition so the answer still describes the stock picture
+    it was computed from.
     """
     produced: Dict[str, int] = {}
     for product_id, (balance, _) in balances.items():
@@ -8767,7 +8748,7 @@ def _re_finalization_balance_writes(
             )
             produced[product_id] = 1
             continue
-        if delta or released:
+        if delta or released or product_id in reduced_products:
             plan.add(
                 *inventory_models.inventory_balance_delta_action(
                     unit_campaign_id=campaign_id,
@@ -8797,6 +8778,7 @@ def _stage_re_finalization_products(
     product_plans: Sequence[Mapping[str, Any]],
     balances: Mapping[str, Tuple[Optional[Dict[str, Any]], int]],
     releases: Mapping[str, int],
+    reduced_products: AbstractSet[str],
     now_iso: str,
 ) -> Dict[str, int]:
     """Write the new version's allocation targets, return lines and net stock adjustment.
@@ -8826,7 +8808,9 @@ def _stage_re_finalization_products(
         plan.add(*_put_new_row(tables.show_and_sells.table_name, entry["line"]))
         if entry["movement"] is not None:
             plan.add(*inventory_models.put_inventory_movement_action(entry["movement"]))
-    return _re_finalization_balance_writes(plan, campaign_id, product_plans, balances, releases, now_iso)
+    return _re_finalization_balance_writes(
+        plan, campaign_id, product_plans, balances, releases, reduced_products, now_iso
+    )
 
 
 def _finalization_warnings(reductions: Sequence[Mapping[str, Any]]) -> List[Dict[str, Any]]:
@@ -9269,12 +9253,14 @@ def _stage_finalization_products(
     """
     campaign_id = str(event_row[show_and_sell_models.UNIT_CAMPAIGN_ID_ATTRIBUTE])
     if re_finalizing:
+        reduced_products = {str(reduction["productId"]) for reduction in reductions}
         produced_balances = _stage_re_finalization_products(
             plan,
             campaign_id,
             return_plans,
             balances,
             reservation_releases,
+            reduced_products,
             now_iso,
         )
         _stage_obligation_writes(plan, obligation_updates, new_obligations, now_iso)
@@ -9366,7 +9352,6 @@ def _finalize_show_and_sell(event: Dict[str, Any], caller_id: str) -> Dict[str, 
         caller_id,
         key,
         now_iso,
-        borne_by_prior_version=re_finalizing,
     )
     warnings = _finalization_warnings(reductions)
     finalization, credits, sale_snapshots, work_snapshots = _finalization_rows(

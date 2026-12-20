@@ -2017,11 +2017,11 @@ def test_a_sale_added_while_reopened_is_validated_when_the_version_is_approved(w
         "no variance, so no stock-only adjustment to name"
     )
     later = [row for row in _allocation_rows(world, OTHER_PRODUCT) if row.get("showAndSellId") == LATER_EVENT]
-    assert [int(row[inv.ALLOCATED_QTY]) for row in later] == [5], (
-        "only the box this approval took is this approval's to cut; the later claim was already one short"
+    assert [int(row[inv.ALLOCATED_QTY]) for row in later] == [4], (
+        "the box this approval took and the box the later claim never had both come out of that claim"
     )
     assert [(m["productId"], int(m[inv.ASSIGNED_DELTA])) for m in _movements(world, inv.EVENT_AUTO_REDUCE)] == [
-        (OTHER_PRODUCT, -1)
+        (OTHER_PRODUCT, -2)
     ]
     assert len(fm.finalization_sale_snapshot_rows(ENDED_EVENT, second_id)) == 2, "both sales are this version's inputs"
     assert sum(int(row["amountCents"]) for row in second["scoutAllocations"]) == 6500
@@ -2053,19 +2053,85 @@ def test_a_sale_added_while_reopened_cannot_sell_past_the_stock_a_new_product_ho
 def test_a_re_approval_that_moves_no_stock_leaves_a_later_shortage_it_did_not_cause(
     world: Dict[str, Any],
 ) -> None:
-    """An unchanged re-approval writes zero deltas, so it cuts nothing — not an old shortfall.
+    """A funded later claim is untouched by a zero-delta re-approval; an unfunded overage is not.
 
-    The later event here was already holding one box more than the Unit could fund before
-    this event was ever touched — on the SAME product this event re-approves, which is the
-    only product whose sellable stock this approval can change. The re-approval's own
-    delta is zero, so the earlier version's shortage stays exactly where the earlier
-    approval left it: re-finalization settles the change this version made, and the audit
-    trail for the old shortfall is the movement that old version already wrote.
+    Two later events hold claims on the same product: one funded from the two boxes the
+    first approval left behind, and one holding fifteen boxes against an empty shelf with
+    an over-assignment warning. The re-approval's own delta is zero, so the funded claim
+    keeps both boxes and its event version never moves. The fifteen-box claim was never
+    backed by stock, so the re-approval reconciles it to the shelf rather than crediting
+    the missing boxes back as an already-borne shortage.
     """
+    from datetime import datetime, timedelta
+
+    from tests.unit.test_show_and_sell_finalization import LAST_EVENT, LATER_EVENT, _seed_allocation, _seed_event
+    from tests.unit.test_show_and_sell_sales import FUTURE_END, FUTURE_START
+
+    _ended(world, boxes=12, allocated=12)
+    _two_shares(world)
+    _sell(world, boxes=10, key="reopen-sale")
+    _ok(_finalize(world, returns=[_return(actual=2)], cash=_cash(5000)))
+    assert _physical_of(world) == 2
+    last_start = (datetime.fromisoformat(FUTURE_START) + timedelta(hours=4)).isoformat()
+    last_end = (datetime.fromisoformat(FUTURE_END) + timedelta(hours=4)).isoformat()
+    for later_id, quantity, start_at, end_at in (
+        (LATER_EVENT, 2, FUTURE_START, FUTURE_END),
+        (LAST_EVENT, 15, last_start, last_end),
+    ):
+        _seed_event(
+            world["show_and_sells"],
+            later_id,
+            start_at=start_at,
+            end_at=end_at,
+            product_ids=[PRODUCT],
+            version=1,
+        )
+        _seed_allocation(world["inventory"], later_id, PRODUCT, allocated=quantity, sold=0, start_at=start_at, end_at=end_at)
+    funded_before = int(_stored_event(world["show_and_sells"], LATER_EVENT)[ssm.VERSION_ATTRIBUTE])
+    overage_before = int(_stored_event(world["show_and_sells"], LAST_EVENT)[ssm.VERSION_ATTRIBUTE])
+
+    _ok(_reopen(world))
+    balance_before = _balance_of(world)
+    _ok(_finalize(world, returns=[_return(actual=2)], cash=_cash(5000), key="approve-2"))
+
+    reductions = _movements(world, inv.EVENT_AUTO_REDUCE)
+    assert [(m["productId"], int(m[inv.ASSIGNED_DELTA])) for m in reductions] == [(PRODUCT, -15)]
+    balance_after = _balance_of(world)
+    assert int(balance_after[inv.VERSION_ATTRIBUTE]) == int(balance_before[inv.VERSION_ATTRIBUTE]) + 1
+    assert reductions[0][inv.INVENTORY_VERSION_ATTRIBUTE] == int(balance_after[inv.VERSION_ATTRIBUTE])
+    assert (int(balance_after[inv.KERNEL_PHYSICAL_QTY]), int(balance_after[inv.SOLD_IN_POSSESSION_QTY])) == (
+        int(balance_before[inv.KERNEL_PHYSICAL_QTY]),
+        int(balance_before[inv.SOLD_IN_POSSESSION_QTY]),
+    )
+    funded = [row for row in _allocation_rows(world, PRODUCT) if row.get("showAndSellId") == LATER_EVENT]
+    overage = [row for row in _allocation_rows(world, PRODUCT) if row.get("showAndSellId") == LAST_EVENT]
+    assert [int(row[inv.ALLOCATED_QTY]) for row in funded] == [2]
+    assert [int(row[inv.ALLOCATED_QTY]) for row in overage] == [0]
+    assert int(_stored_event(world["show_and_sells"], LATER_EVENT)[ssm.VERSION_ATTRIBUTE]) == funded_before
+    assert int(_stored_event(world["show_and_sells"], LAST_EVENT)[ssm.VERSION_ATTRIBUTE]) == overage_before + 1
+
+
+def test_a_re_approval_refuses_to_take_stock_that_surviving_earlier_claims_still_hold(
+    world: Dict[str, Any],
+) -> None:
+    """Six boxes on the shelf minus an earlier event's four leaves two, not six, to re-finalize with."""
+    from datetime import datetime, timedelta
+
     from tests.unit.test_show_and_sell_finalization import LATER_EVENT, _seed_allocation, _seed_event
     from tests.unit.test_show_and_sell_sales import FUTURE_END, FUTURE_START
 
-    _approved(world)
+    current_start = (datetime.fromisoformat(ENDED_START) + timedelta(hours=1)).isoformat()
+    _ended(world, boxes=10, allocated=4, start_at=current_start)
+    _two_shares(world)
+    _seed_event(
+        world["show_and_sells"],
+        "SSE#earlier",
+        start_at=ENDED_START,
+        end_at=current_start,
+        product_ids=[PRODUCT],
+        version=1,
+    )
+    _seed_allocation(world["inventory"], "SSE#earlier", PRODUCT, allocated=4, start_at=ENDED_START, end_at=current_start)
     _seed_event(
         world["show_and_sells"],
         LATER_EVENT,
@@ -2074,16 +2140,110 @@ def test_a_re_approval_that_moves_no_stock_leaves_a_later_shortage_it_did_not_ca
         product_ids=[PRODUCT],
         version=1,
     )
-    _seed_allocation(world["inventory"], LATER_EVENT, PRODUCT, allocated=15, sold=0)
-    before = int(_stored_event(world["show_and_sells"], LATER_EVENT)[ssm.VERSION_ATTRIBUTE])
+    _seed_allocation(world["inventory"], LATER_EVENT, PRODUCT, allocated=2, start_at=FUTURE_START, end_at=FUTURE_END)
+    _sell(world, boxes=4, key="earlier-held-sale")
+    _ok(_finalize(world, returns=[_return(actual=0)], cash=_cash(2000)))
+    assert _physical_of(world) == 6
 
     _ok(_reopen(world))
-    _ok(_finalize(world, returns=[_return(actual=0)], cash=_cash(6000), key="approve-2"))
+    _ok(_assign_target(world, [{"productId": PRODUCT, "quantity": 8}], key="target-eight"))
+    refused = _finalize(world, returns=[_return(actual=0)], cash=_cash(2000), key="approve-eight")
+    _refused(refused, "needs 4 more", names=PRODUCT)
+    assert _physical_of(world) == 6
 
-    assert _movements(world, inv.EVENT_AUTO_REDUCE) == [], "zero delta takes nothing from a later event"
-    later = [row for row in _allocation_rows(world, PRODUCT) if row.get("showAndSellId") == LATER_EVENT]
-    assert [int(row[inv.ALLOCATED_QTY]) for row in later] == [15]
-    assert int(_stored_event(world["show_and_sells"], LATER_EVENT)[ssm.VERSION_ATTRIBUTE]) == before
+    _ok(_assign_target(world, [{"productId": PRODUCT, "quantity": 6}], key="target-six"))
+    _ok(
+        _finalize(
+            world,
+            returns=[_return(actual=0, reason="two boxes never made it back")],
+            cash=_cash(2000),
+            key="approve-six",
+        )
+    )
+    assert _physical_of(world) == 4
+    earlier_row = next(row for row in _allocation_rows(world, PRODUCT) if row.get("showAndSellId") == "SSE#earlier")
+    later_row = next(row for row in _allocation_rows(world, PRODUCT) if row.get("showAndSellId") == LATER_EVENT)
+    assert int(earlier_row[inv.REMAINING_QTY]) == 4
+    assert int(later_row[inv.REMAINING_QTY]) == 0
+
+
+def test_a_re_approval_cuts_newly_increased_later_claims_to_the_stock_after_earlier_events(
+    world: Dict[str, Any],
+) -> None:
+    """A later claim raised while this event was reopened takes no box the earlier event still holds."""
+    from datetime import datetime, timedelta
+
+    from tests.unit.test_show_and_sell_finalization import LAST_EVENT, LATER_EVENT, _seed_allocation, _seed_event
+    from tests.unit.test_show_and_sell_sales import FUTURE_END, FUTURE_START
+
+    earlier_start = (datetime.fromisoformat(ENDED_START) - timedelta(hours=4)).isoformat()
+    last_start = (datetime.fromisoformat(FUTURE_START) + timedelta(hours=5)).isoformat()
+    last_end = (datetime.fromisoformat(FUTURE_END) + timedelta(hours=5)).isoformat()
+    _ended(world, boxes=10, allocated=4)
+    _two_shares(world)
+    _seed_event(
+        world["show_and_sells"],
+        "SSE#earlier",
+        start_at=earlier_start,
+        end_at=ENDED_START,
+        product_ids=[PRODUCT],
+        version=1,
+    )
+    _seed_allocation(world["inventory"], "SSE#earlier", PRODUCT, allocated=2, start_at=earlier_start, end_at=ENDED_START)
+    for later_id, quantity, start_at, end_at in (
+        (LATER_EVENT, 2, FUTURE_START, FUTURE_END),
+        (LAST_EVENT, 2, last_start, last_end),
+    ):
+        _seed_event(
+            world["show_and_sells"],
+            later_id,
+            start_at=start_at,
+            end_at=end_at,
+            product_ids=[PRODUCT],
+            version=1,
+        )
+        _seed_allocation(
+            world["inventory"], later_id, PRODUCT, allocated=quantity, start_at=start_at, end_at=end_at
+        )
+    _sell(world, boxes=4, key="increased-later-sale")
+    _ok(_finalize(world, returns=[_return(actual=0)], cash=_cash(2000)))
+    assert _physical_of(world) == 6
+
+    _ok(_reopen(world))
+    for later_id, quantity in ((LATER_EVENT, 6), (LAST_EVENT, 2)):
+        _ok(
+            _call(
+                uo.ASSIGN_SHOW_AND_SELL_INVENTORY_FIELD,
+                {
+                    "showAndSellId": later_id,
+                    "items": [{"productId": PRODUCT, "quantity": quantity}],
+                    "version": {
+                        "expectedVersion": int(_stored_event(world["show_and_sells"], later_id)[ssm.VERSION_ATTRIBUTE])
+                    },
+                    "idempotency": {"idempotencyKey": f"raise-{later_id}"},
+                },
+            )
+        )
+    _ok(_assign_target(world, [{"productId": PRODUCT, "quantity": 6}], key="target-six"))
+    second = _ok(
+        _finalize(
+            world,
+            returns=[_return(actual=0, reason="two boxes never made it back")],
+            cash=_cash(2000),
+            key="approve-six",
+        )
+    )
+
+    assert _physical_of(world) == 4
+    claims = {
+        str(row["showAndSellId"]): int(row[inv.REMAINING_QTY])
+        for row in _allocation_rows(world, PRODUCT)
+        if row.get("showAndSellId") != ENDED_EVENT
+    }
+    assert claims == {"SSE#earlier": 2, LATER_EVENT: 2, LAST_EVENT: 0}
+    assert sum(claims.values()) == _physical_of(world), "no physical box is allocated to two events"
+    assert sorted(int(m[inv.ASSIGNED_DELTA]) for m in _movements(world, inv.EVENT_AUTO_REDUCE)) == [-4, -2]
+    assert [warning["assignedQty"] for warning in second["warnings"]] == [2, 0]
 
 
 # --- FIN-03: a re-count that reverses a recorded variance is a linked adjustment ------
