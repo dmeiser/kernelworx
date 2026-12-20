@@ -145,8 +145,27 @@ function isDialogLoading(open: boolean, snapshot: QrSnapshot | null, ...queries:
   return open && (snapshot === null || queries.some((query) => query.loading));
 }
 
-function isSheetReady(open: boolean, readFailed: boolean, catalog: unknown, snapshot: QrSnapshot | null): boolean {
-  return open && !readFailed && catalog != null && snapshot !== null;
+interface MethodSnapshot extends QrSnapshot {
+  /** The exact method list this snapshot was built from; a newer list makes it stale. */
+  source: readonly QrPaymentMethodRef[];
+}
+
+function isSnapshotCurrent(
+  snapshot: MethodSnapshot | null,
+  methods: readonly QrPaymentMethodRef[],
+): snapshot is MethodSnapshot {
+  return snapshot !== null && snapshot.source === methods;
+}
+
+function isSheetReady(
+  open: boolean,
+  loading: boolean,
+  readFailed: boolean,
+  catalog: unknown,
+  snapshot: MethodSnapshot | null,
+  methods: readonly QrPaymentMethodRef[],
+): boolean {
+  return open && !loading && !readFailed && catalog != null && isSnapshotCurrent(snapshot, methods);
 }
 
 function publishPrintFailure(failure: unknown, setPrintError: (message: string) => void): void {
@@ -174,20 +193,28 @@ function emptySnapshot(methods: readonly QrPaymentMethodRef[]): QrSnapshot {
   };
 }
 
-/** Embeds the methods' QR images while the dialog is open and the methods are known. */
-function useQrSnapshot(open: boolean, unitId: string, methods: readonly QrPaymentMethodRef[]) {
+/**
+ * Embeds the methods' QR images while the dialog is open and the methods read has
+ * answered. An unanswered read is never treated as an empty method list.
+ */
+function useQrSnapshot(
+  open: boolean,
+  unitId: string,
+  methods: readonly QrPaymentMethodRef[],
+  methodsLoaded: boolean,
+) {
   const client = useApolloClient();
-  const [snapshot, setSnapshot] = useState<QrSnapshot | null>(null);
+  const [snapshot, setSnapshot] = useState<MethodSnapshot | null>(null);
   const [loading, setLoading] = useState(false);
 
   useEffect(() => {
-    if (!open) {
+    if (!open || !methodsLoaded) {
       setSnapshot(null);
       setLoading(false);
       return;
     }
     if (methods.length === 0) {
-      setSnapshot({ methods: [], results: [] });
+      setSnapshot({ source: methods, methods: [], results: [] });
       setLoading(false);
       return;
     }
@@ -198,13 +225,13 @@ function useQrSnapshot(open: boolean, unitId: string, methods: readonly QrPaymen
       .catch(() => emptySnapshot(methods))
       .then((next) => {
         if (!active) return;
-        setSnapshot(next);
+        setSnapshot({ ...next, source: methods });
         setLoading(false);
       });
     return () => {
       active = false;
     };
-  }, [open, unitId, client, methods]);
+  }, [open, unitId, client, methods, methodsLoaded]);
 
   return { snapshot, loading };
 }
@@ -361,6 +388,8 @@ function useSheetPrinter(open: boolean) {
       setNotice(null);
       setPrintError(null);
     }
+    // Leaving the route mid-wait must stop the frame before it opens the dialog.
+    return stopPrint;
   }, [open, stopPrint]);
 
   const print = async (kind: SheetKind, html: () => string) => {
@@ -404,7 +433,7 @@ export const EventPrintSheetsDialog: React.FC<{
   });
   const products = useMemo(() => printProductsOf(catalogQuery.data), [catalogQuery.data]);
   const methods = useMemo(() => qrRefsOf(methodsQuery.data), [methodsQuery.data]);
-  const { snapshot } = useQrSnapshot(open, event.unitId, methods);
+  const { snapshot } = useQrSnapshot(open, event.unitId, methods, methodsQuery.data !== undefined);
   const printer = useSheetPrinter(open);
 
   const handleClose = () => {
@@ -422,7 +451,7 @@ export const EventPrintSheetsDialog: React.FC<{
   const catalog = catalogQuery.data?.unitCampaignCatalog;
   const readFailed = hasReadError(campaignQuery.error, catalogQuery.error, methodsQuery.error);
   const loading = isDialogLoading(open, snapshot, campaignQuery, catalogQuery, methodsQuery);
-  const ready = isSheetReady(open, readFailed, catalog, snapshot);
+  const ready = isSheetReady(open, loading, readFailed, catalog, snapshot, methods);
   return (
     <Dialog open={open} onClose={dismissibleClose(printer.printing, handleClose)} maxWidth="sm" fullWidth>
       <DialogTitle data-testid="print-sheets-title">Printable sheets</DialogTitle>

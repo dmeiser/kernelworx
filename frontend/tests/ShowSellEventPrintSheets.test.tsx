@@ -14,7 +14,7 @@
  */
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { render, screen, waitFor, waitForElementToBeRemoved, within } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor, waitForElementToBeRemoved, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { MockedProvider } from '@apollo/client/testing/react';
 import { MemoryRouter, Route, Routes } from 'react-router-dom';
@@ -152,6 +152,7 @@ function catalogPayload(products?: unknown[]) {
 
 interface ReadOptions {
   methods?: unknown[];
+  methodsDelayMs?: number;
   catalog?: unknown;
   qrAnswer?: unknown;
   catalogError?: Error;
@@ -201,6 +202,7 @@ function baseReads(options: ReadOptions = {}) {
     {
       request: { query: LIST_UNIT_PAYMENT_METHODS, variables: { unitId: UNIT, includeInactive: false } },
       maxUsageCount: READ_LIMIT,
+      delay: options.methodsDelayMs,
       result: (variables: { includeInactive?: boolean }) => ({
         data: {
           unitPaymentMethods: variables.includeInactive
@@ -376,6 +378,23 @@ describe('the paper fallback when the network or data is not whole', () => {
     expect(parsePrintHtml(lastPrintedHtml()).querySelector('img')).toBeNull();
   });
 
+  it('keeps both print actions disabled while a slow payment-method read is in flight', async () => {
+    // Catalog resolves quickly (as when cached by the Stock tab); methods answer slowly.
+    renderPage(baseReads({ methodsDelayMs: 600 }));
+
+    await screen.findByTestId('event-status');
+    fireEvent.click(screen.getByTestId('print-sheets-open'));
+    await act(() => new Promise((resolve) => setTimeout(resolve, 200)));
+    expect(screen.getByTestId('print-sales-sheet')).toBeDisabled();
+    expect(screen.getByTestId('print-payment-help')).toBeDisabled();
+    expect(screen.queryByTestId('print-sheets-summary')).not.toBeInTheDocument();
+
+    await screen.findByTestId('print-sheets-summary');
+    await waitFor(() => expect(screen.getByTestId('print-sales-sheet')).toBeEnabled());
+    expect(screen.getByTestId('print-payment-help')).toBeEnabled();
+    expect(screen.getByTestId('print-sheets-summary')).toHaveTextContent('4 active payment methods');
+  });
+
   it('prints the empty-catalog and no-methods sentences when the campaign has neither', async () => {
     const user = userEvent.setup();
     renderPage(baseReads({ catalog: catalogPayload([]), methods: [] }));
@@ -522,15 +541,21 @@ describe('closing the dialog cancels an in-flight print and resets its state', (
     expect(screen.getByTestId('print-sheets-status').textContent).toBe('');
   });
 
-  it('closes cleanly when idle and ignores a late settlement after unmount', async () => {
+  it('aborts a pending native print on route unmount and ignores its late settlement', async () => {
     const user = userEvent.setup();
     let resolvePrint: (() => void) | undefined;
-    mockedPrint.mockImplementationOnce(() => new Promise<void>((resolve) => { resolvePrint = resolve; }));
+    let capturedSignal: AbortSignal | undefined;
+    mockedPrint.mockImplementationOnce((_html: string, options?: { signal?: AbortSignal }) => {
+      capturedSignal = options?.signal;
+      return new Promise<void>((resolve) => { resolvePrint = resolve; });
+    });
     const view = renderPage();
 
     await openPrintDialog(user);
     await user.click(screen.getByTestId('print-sales-sheet'));
+    expect(capturedSignal?.aborted).toBe(false);
     view.unmount();
+    expect(capturedSignal?.aborted).toBe(true);
     resolvePrint?.();
     expect(mockedPrint).toHaveBeenCalledTimes(1);
 
