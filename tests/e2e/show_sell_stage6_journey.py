@@ -24,6 +24,7 @@ from tests.e2e.pages.dashboard_page import DashboardPage
 from tests.e2e.pages.show_sell_event_page import ShowSellEventPage
 from tests.e2e.pages.show_sell_page import ShowSellPage, profile_key
 from tests.e2e.show_sell_stage6_run_manifest import capture_deployed_app_config
+from tests.e2e.utils import show_sell_evidence as evidence_artifacts
 from tests.e2e.utils import show_sell_graphql as api
 from tests.e2e.utils import show_sell_stage2_support as stage2
 from tests.e2e.utils import show_sell_stage3_support as stage3
@@ -3537,6 +3538,14 @@ def run_journey(
                             )
                         except (OSError, json.JSONDecodeError) as exc:
                             print(f"[stage6] the failure record could not be rewritten: {exc}", file=sys.stderr)
+                passwords = [
+                    str(identity.get("password") or "")
+                    for identity in journey.sessions._identities.values()
+                    if identity.get("password")
+                ]
+                code_keys = (str(journey.plan["unitCampaign"]["joinCodeRef"]), "invite.casey")
+                codes = [journey._ids[key] for key in code_keys if journey._ids.get(key)]
+                evidence_artifacts.redact_and_scan(Path(evidence), passwords=passwords, codes=codes)
     return record
 
 

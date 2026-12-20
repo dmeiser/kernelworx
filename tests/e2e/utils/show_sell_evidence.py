@@ -12,7 +12,11 @@ __all__ = ["bare_account_id", "redact_and_scan", "redact_zip", "scan_zip"]
 REDACTION = "REDACTED" * 2
 HEADER_REDACTION = b"REDACTED"
 
-_SCREENCAST_FRAME_MEMBER = re.compile(r"(?:^|/)page@[^/]+\.(?:jpe?g|png|webp)$", re.IGNORECASE)
+_SCREENCAST_FRAME_MEMBER = re.compile(
+    r"(?:^|/)(?:page@[^/]+|(?:screencast|screenshots)/[^/]+)\.(?:jpe?g|png|webp)$",
+    re.IGNORECASE,
+)
+_SCREENCAST_EVENT_TYPES = frozenset({"screencast-frame", "screenshot"})
 _BINARY_SUFFIXES = frozenset({".png", ".jpg", ".jpeg", ".webp", ".gif", ".bmp", ".ico", ".woff", ".woff2", ".ttf"})
 
 _JSON_HEADER_NAME_VALUE = re.compile(
@@ -28,7 +32,7 @@ _JSON_HEADER_KV = re.compile(
     re.IGNORECASE,
 )
 _HTTP_HEADER_LINE = re.compile(
-    rb'(?im)^((?:proxy-)?authorization\s*:\s*)([^\r\n]+)$',
+    rb'(?im)^((?:proxy-)?authorization\s*:\s*)([^\r\n]+)(?=\r?$)',
 )
 _BEARER_TOKEN = re.compile(
     rb'(?i)\bbearer\s+([A-Za-z0-9._~+/=-]+)',
@@ -89,11 +93,13 @@ def _strip_screencast_events(blob: bytes) -> tuple[bytes, set[str], int]:
         except (ValueError, UnicodeDecodeError):
             kept_lines.append(line)
             continue
-        if isinstance(event, dict) and event.get("type") == "screencast-frame":
-            sha1 = event.get("sha1")
-            if isinstance(sha1, str) and sha1:
-                removed_refs.add(sha1)
-                removed_refs.add(f"resources/{sha1}")
+        if isinstance(event, dict) and event.get("type") in _SCREENCAST_EVENT_TYPES:
+            for field in ("sha1", "file"):
+                ref = event.get(field)
+                if isinstance(ref, str) and ref:
+                    removed_refs.add(ref)
+                    if not ref.startswith("resources/"):
+                        removed_refs.add(f"resources/{ref}")
             removed += 1
             continue
         kept_lines.append(line)
@@ -187,7 +193,7 @@ def redact_and_scan(evidence_dir: Path, passwords: list[str], codes: list[str]) 
     for path in sorted(evidence_dir.rglob("*")):
         if not path.is_file():
             continue
-        if path.suffix == ".zip":
+        if path.suffix.lower() == ".zip":
             redactions += redact_zip(path, needles, password_bytes)
             continue
         blob = path.read_bytes()
@@ -199,5 +205,8 @@ def redact_and_scan(evidence_dir: Path, passwords: list[str], codes: list[str]) 
             for needle, placeholder in needles:
                 redactions += blob.count(needle)
                 blob = blob.replace(needle, placeholder)
+            finding = _find_unmasked_header(blob)
+            if finding is not None:
+                raise AssertionError(f"an unmasked {finding} appears in {path.name}")
         path.write_bytes(blob)
     return redactions
