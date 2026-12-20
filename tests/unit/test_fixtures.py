@@ -1,5 +1,3 @@
-"""Tests for the fixtures module - test data builders."""
-
 from tests.unit.fixtures import (
     MockLambdaContext,
     make_account,
@@ -23,10 +21,7 @@ from tests.unit.fixtures import (
 
 
 class TestIdGenerators:
-    """Tests for ID generator functions."""
-
     def test_make_account_id_generates_unique_ids(self) -> None:
-        """Each call should generate a unique ID."""
         id1 = make_account_id()
         id2 = make_account_id()
         assert id1 != id2
@@ -34,12 +29,10 @@ class TestIdGenerators:
         assert id2.startswith("ACCOUNT#")
 
     def test_make_account_id_with_suffix(self) -> None:
-        """Should use provided suffix."""
         result = make_account_id("test-123")
         assert result == "ACCOUNT#test-123"
 
     def test_make_profile_id_generates_unique_ids(self) -> None:
-        """Each call should generate a unique ID."""
         id1 = make_profile_id()
         id2 = make_profile_id()
         assert id1 != id2
@@ -47,12 +40,10 @@ class TestIdGenerators:
         assert id2.startswith("PROFILE#")
 
     def test_make_profile_id_with_suffix(self) -> None:
-        """Should use provided suffix."""
         result = make_profile_id("profile-abc")
         assert result == "PROFILE#profile-abc"
 
     def test_make_campaign_id_generates_unique_ids(self) -> None:
-        """Each call should generate a unique ID."""
         id1 = make_campaign_id()
         id2 = make_campaign_id()
         assert id1 != id2
@@ -60,12 +51,10 @@ class TestIdGenerators:
         assert id2.startswith("CAMPAIGN#")
 
     def test_make_campaign_id_with_suffix(self) -> None:
-        """Should use provided suffix."""
         result = make_campaign_id("camp-xyz")
         assert result == "CAMPAIGN#camp-xyz"
 
     def test_make_order_id_generates_unique_ids(self) -> None:
-        """Each call should generate a unique ID."""
         id1 = make_order_id()
         id2 = make_order_id()
         assert id1 != id2
@@ -73,12 +62,10 @@ class TestIdGenerators:
         assert id2.startswith("ORDER#")
 
     def test_make_order_id_with_suffix(self) -> None:
-        """Should use provided suffix."""
         result = make_order_id("order-123")
         assert result == "ORDER#order-123"
 
     def test_make_catalog_id_generates_unique_ids(self) -> None:
-        """Each call should generate a unique ID."""
         id1 = make_catalog_id()
         id2 = make_catalog_id()
         assert id1 != id2
@@ -86,37 +73,27 @@ class TestIdGenerators:
         assert id2.startswith("CATALOG#")
 
     def test_make_catalog_id_with_suffix(self) -> None:
-        """Should use provided suffix."""
         result = make_catalog_id("cat-default")
         assert result == "CATALOG#cat-default"
 
     def test_make_invite_code_generates_uppercase(self) -> None:
-        """Invite codes should be uppercase."""
         code = make_invite_code()
         assert code == code.upper()
         assert len(code) == 8
 
     def test_make_invite_code_generates_unique_codes(self) -> None:
-        """Each call should generate a unique code."""
         code1 = make_invite_code()
         code2 = make_invite_code()
         assert code1 != code2
 
 
 class TestNowIso:
-    """Tests for now_iso function."""
-
     def test_returns_iso_format_string(self) -> None:
-        """Should return a valid ISO 8601 timestamp."""
         result = now_iso()
-        # Should contain date and time components
         assert "T" in result
-        # Should end with timezone info
         assert "+" in result or "Z" in result
 
     def test_returns_different_times(self) -> None:
-        """Consecutive calls may return same or different times."""
-        # Just verify it returns valid strings
         result1 = now_iso()
         result2 = now_iso()
         assert isinstance(result1, str)
@@ -124,10 +101,7 @@ class TestNowIso:
 
 
 class TestMakeAccount:
-    """Tests for make_account function."""
-
     def test_creates_account_with_defaults(self) -> None:
-        """Should create account with default values."""
         account = make_account()
 
         assert "accountId" in account
@@ -141,7 +115,6 @@ class TestMakeAccount:
         assert "updatedAt" in account
 
     def test_creates_account_with_custom_values(self) -> None:
-        """Should use provided values."""
         account = make_account(
             account_id="ACCOUNT#custom-123",
             email="custom@test.com",
@@ -155,7 +128,6 @@ class TestMakeAccount:
         assert account["familyName"] == "Doe"
 
     def test_accepts_additional_kwargs(self) -> None:
-        """Should include additional keyword arguments."""
         account = make_account(phoneNumber="+15551234567", isAdmin=True)
 
         assert account["phoneNumber"] == "+15551234567"
@@ -163,10 +135,7 @@ class TestMakeAccount:
 
 
 class TestMakeProfile:
-    """Tests for make_profile function."""
-
     def test_creates_profile_with_defaults(self) -> None:
-        """Should create profile with default values."""
         profile = make_profile()
 
         assert "profileId" in profile
@@ -178,7 +147,6 @@ class TestMakeProfile:
         assert "updatedAt" in profile
 
     def test_creates_profile_with_custom_values(self) -> None:
-        """Should use provided values."""
         profile = make_profile(
             profile_id="PROFILE#custom-456",
             owner_account_id="ACCOUNT#owner-789",
@@ -190,7 +158,6 @@ class TestMakeProfile:
         assert profile["sellerName"] == "Custom Scout"
 
     def test_accepts_additional_kwargs(self) -> None:
-        """Should include additional keyword arguments."""
         profile = make_profile(unitType="Pack", unitNumber=123)
 
         assert profile["unitType"] == "Pack"
@@ -198,10 +165,7 @@ class TestMakeProfile:
 
 
 class TestMakeCampaign:
-    """Tests for make_campaign function."""
-
     def test_creates_campaign_with_defaults(self) -> None:
-        """Should create campaign with default values."""
         campaign = make_campaign()
 
         assert "campaignId" in campaign
@@ -215,7 +179,6 @@ class TestMakeCampaign:
         assert "updatedAt" in campaign
 
     def test_creates_campaign_with_custom_values(self) -> None:
-        """Should use provided values."""
         campaign = make_campaign(
             campaign_id="CAMPAIGN#camp-custom",
             profile_id="PROFILE#profile-custom",
@@ -231,7 +194,6 @@ class TestMakeCampaign:
         assert campaign["catalogId"] == "CATALOG#special"
 
     def test_accepts_additional_kwargs(self) -> None:
-        """Should include additional keyword arguments."""
         campaign = make_campaign(
             startDate="2025-09-01",
             endDate="2025-10-31",
@@ -244,10 +206,7 @@ class TestMakeCampaign:
 
 
 class TestMakeOrder:
-    """Tests for make_order function."""
-
     def test_creates_order_with_defaults(self) -> None:
-        """Should create order with default values."""
         order = make_order()
 
         assert "orderId" in order
@@ -266,7 +225,6 @@ class TestMakeOrder:
         assert "updatedAt" in order
 
     def test_creates_order_with_custom_values(self) -> None:
-        """Should use provided values."""
         line_items = [make_line_item()]
         order = make_order(
             order_id="ORDER#order-custom",
@@ -283,17 +241,13 @@ class TestMakeOrder:
         assert order["paymentMethod"] == "CHECK"
 
     def test_accepts_additional_kwargs(self) -> None:
-        """Should include additional keyword arguments."""
         order = make_order(notes="Deliver after 5pm")
 
         assert order["notes"] == "Deliver after 5pm"
 
 
 class TestMakeLineItem:
-    """Tests for make_line_item function."""
-
     def test_creates_line_item_with_defaults(self) -> None:
-        """Should create line item with default values."""
         item = make_line_item()
 
         assert item["productId"] == "PRODUCT#001"
@@ -303,7 +257,6 @@ class TestMakeLineItem:
         assert item["totalPrice"] == 10.0
 
     def test_creates_line_item_with_custom_values(self) -> None:
-        """Should use provided values and calculate total."""
         item = make_line_item(
             product_id="PRODUCT#popcorn",
             product_name="Popcorn Tin",
@@ -315,14 +268,11 @@ class TestMakeLineItem:
         assert item["productName"] == "Popcorn Tin"
         assert item["quantity"] == 3
         assert item["unitPrice"] == 25.0
-        assert item["totalPrice"] == 75.0  # 3 * 25
+        assert item["totalPrice"] == 75.0
 
 
 class TestMakeShare:
-    """Tests for make_share function."""
-
     def test_creates_share_with_defaults(self) -> None:
-        """Should create share with default values."""
         share = make_share()
 
         assert "profileId" in share
@@ -334,7 +284,6 @@ class TestMakeShare:
         assert "updatedAt" in share
 
     def test_creates_share_with_custom_values(self) -> None:
-        """Should use provided values."""
         share = make_share(
             profile_id="PROFILE#shared-profile",
             target_account_id="ACCOUNT#recipient",
@@ -347,10 +296,7 @@ class TestMakeShare:
 
 
 class TestMakeInvite:
-    """Tests for make_invite function."""
-
     def test_creates_invite_with_defaults(self) -> None:
-        """Should create invite with default values."""
         invite = make_invite()
 
         assert "inviteCode" in invite
@@ -363,7 +309,6 @@ class TestMakeInvite:
         assert "createdAt" in invite
 
     def test_creates_invite_with_custom_values(self) -> None:
-        """Should use provided values."""
         invite = make_invite(
             invite_code="TESTCODE",
             profile_id="PROFILE#invite-profile",
@@ -378,10 +323,7 @@ class TestMakeInvite:
 
 
 class TestMakeCatalog:
-    """Tests for make_catalog function."""
-
     def test_creates_catalog_with_defaults(self) -> None:
-        """Should create catalog with default values."""
         catalog = make_catalog()
 
         assert "catalogId" in catalog
@@ -395,7 +337,6 @@ class TestMakeCatalog:
         assert "updatedAt" in catalog
 
     def test_creates_catalog_with_custom_values(self) -> None:
-        """Should use provided values."""
         products = [make_product()]
         catalog = make_catalog(
             catalog_id="CATALOG#custom",
@@ -411,10 +352,7 @@ class TestMakeCatalog:
 
 
 class TestMakeProduct:
-    """Tests for make_product function."""
-
     def test_creates_product_with_defaults(self) -> None:
-        """Should create product with default values."""
         product = make_product()
 
         assert "productId" in product
@@ -426,7 +364,6 @@ class TestMakeProduct:
         assert len(product["sku"]) == 6
 
     def test_creates_product_with_custom_values(self) -> None:
-        """Should use provided values."""
         product = make_product(
             product_id="PRODUCT#custom",
             product_name="Chocolate",
@@ -443,10 +380,7 @@ class TestMakeProduct:
 
 
 class TestMakeAppsyncEvent:
-    """Tests for make_appsync_event function."""
-
     def test_creates_event_with_defaults(self) -> None:
-        """Should create AppSync event with default values."""
         event = make_appsync_event()
 
         assert "arguments" in event
@@ -461,7 +395,6 @@ class TestMakeAppsyncEvent:
         assert event["info"]["parentTypeName"] == "Query"
 
     def test_creates_event_with_custom_values(self) -> None:
-        """Should use provided values."""
         event = make_appsync_event(
             account_id="user-123",
             arguments={"profileId": "PROFILE#abc"},
@@ -475,17 +408,13 @@ class TestMakeAppsyncEvent:
         assert event["info"]["parentTypeName"] == "Query"
 
     def test_accepts_additional_kwargs(self) -> None:
-        """Should include additional keyword arguments."""
         event = make_appsync_event(source={"profileId": "PROFILE#source"})
 
         assert event["source"]["profileId"] == "PROFILE#source"
 
 
 class TestMockLambdaContext:
-    """Tests for MockLambdaContext class."""
-
     def test_creates_context_with_defaults(self) -> None:
-        """Should create context with default values."""
         ctx = MockLambdaContext()
 
         assert ctx.function_name == "test-function"
@@ -494,7 +423,6 @@ class TestMockLambdaContext:
         assert "test-function" in ctx.invoked_function_arn
 
     def test_creates_context_with_custom_values(self) -> None:
-        """Should use provided values."""
         ctx = MockLambdaContext(
             function_name="custom-function",
             memory_limit_in_mb=256,
@@ -507,7 +435,6 @@ class TestMockLambdaContext:
         assert "custom-function" in ctx.invoked_function_arn
 
     def test_get_remaining_time_in_millis(self) -> None:
-        """Should return mock remaining time."""
         ctx = MockLambdaContext()
         remaining = ctx.get_remaining_time_in_millis()
 

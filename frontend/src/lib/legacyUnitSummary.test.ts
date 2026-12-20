@@ -1,14 +1,3 @@
-/**
- * Legacy Unit Summary assembly tests (delivery checklist §8.2.1).
- *
- * The gate is parity with the endpoint being retired: the same fixture records go
- * in, and the assembled summary must read, field for field, as the answer
- * `getUnitReport` gives today — the sellers it lists, their order, their order
- * lists, the product snapshots inside them, and the totals. The empty states are
- * part of the parity, because an empty unit is a report the page still has to
- * render.
- */
-
 import { type LegacyAccessRecheck, type LegacyLoadOptions } from './legacyReportLoader';
 import { describe, expect, it } from 'vitest';
 import {
@@ -43,20 +32,19 @@ const scouts = foldLegacyScouts(legacyProfileRows, legacyShareRows).scouts;
 const allCampaigns = Object.values(legacyCampaignsByProfile).flat();
 const inScopeCampaigns = allCampaigns.filter((campaign) => campaignMatchesScope(campaign, legacyScope));
 
-/** Every fixture order of the scoped campaigns, normalized exactly as the loader does. */
 const scopedOrders = inScopeCampaigns
   .flatMap((campaign) => (legacyOrdersByCampaign[campaign.campaignId] ?? [[]]).flat())
   .map(normalizeLegacyOrder);
 
-/** A legacy load has to re-read access before it publishes; this grant is the happy path. */
 const grantAll: LegacyAccessRecheck = async (profileIds) => new Set(profileIds);
 const opts = (over: Partial<LegacyLoadOptions> = {}): LegacyLoadOptions => ({ revalidateAccess: grantAll, ...over });
 
-/** Assemble the fixture report the way the page will: discovery, scoped campaigns, orders. */
 async function assembleFixture(): Promise<LegacyUnitSummary> {
   const orders = await loadLegacyOrders(
     inScopeCampaigns,
-    (campaignId) => scriptedPages(legacyOrdersByCampaign[campaignId] ?? [[]]).fetch, opts());
+    (campaignId) => scriptedPages(legacyOrdersByCampaign[campaignId] ?? [[]]).fetch,
+    opts(),
+  );
   return assembleLegacyUnitSummary({
     scope: legacyScope,
     scouts,
@@ -66,7 +54,6 @@ async function assembleFixture(): Promise<LegacyUnitSummary> {
   });
 }
 
-/** The assembled summary in the endpoint's shape: dollars, same fields, same order. */
 function asAnswer(summary: LegacyUnitSummary): LegacyAnswer {
   return {
     unitType: summary.unitType,
@@ -160,7 +147,9 @@ describe('the empty states', () => {
       orderDate: '2025-09-04T10:00:00Z',
       paymentMethod: 'CASH',
       totalAmount: 72.0,
-      lineItems: [{ productId: 'PRODUCT#caramel', productName: 'Caramel', quantity: 4, pricePerUnit: 18.0, subtotal: 72.0 }],
+      lineItems: [
+        { productId: 'PRODUCT#caramel', productName: 'Caramel', quantity: 4, pricePerUnit: 18.0, subtotal: 72.0 },
+      ],
     });
     const summary = assembleLegacyUnitSummary({
       scope: legacyScope,
@@ -169,7 +158,9 @@ describe('the empty states', () => {
       orders: [...scopedOrders, smuggled],
     });
     expect(summary.sellers.map((seller) => seller.profileId)).not.toContain('PROFILE#faye');
-    expect(summary.sellers.flatMap((seller) => seller.orders.map((order) => order.orderId))).not.toContain('ORDER#faye-1');
+    expect(summary.sellers.flatMap((seller) => seller.orders.map((order) => order.orderId))).not.toContain(
+      'ORDER#faye-1',
+    );
     expect(summary.totalSalesCents).toBe(13700);
   });
 });
@@ -205,7 +196,6 @@ describe('the summary figures the page prints', () => {
     expect(sellerShareOfTotal(summary.sellers[0], summary)).toBeCloseTo(48.2, 1);
     expect(averageSalesPerSeller(summary)).toBeCloseTo(27.4, 1);
     const empty = assembleLegacyUnitSummary({ scope: legacyScope, scouts, campaigns: [], orders: [] });
-    // A unit with no sales has no share to report, whatever the row holds.
     expect(sellerShareOfTotal(summary.sellers[0], empty)).toBe(0);
     expect(averageSalesPerSeller(empty)).toBe(0);
   });
@@ -214,19 +204,58 @@ describe('the summary figures the page prints', () => {
     const tieInput: LegacyAssemblyInput = {
       scope: legacyScope,
       scouts: [
-        { profileId: 'PROFILE#zoe', ownerAccountId: 'ACCOUNT#caller', sellerName: 'Zoe Zed', unitType: null, unitNumber: null, isOwner: true, permissions: ['READ', 'WRITE'], canRead: true },
-        { profileId: 'PROFILE#amy', ownerAccountId: 'ACCOUNT#caller', sellerName: 'Amy Abel', unitType: null, unitNumber: null, isOwner: true, permissions: ['READ', 'WRITE'], canRead: true },
+        {
+          profileId: 'PROFILE#zoe',
+          ownerAccountId: 'ACCOUNT#caller',
+          sellerName: 'Zoe Zed',
+          unitType: null,
+          unitNumber: null,
+          isOwner: true,
+          permissions: ['READ', 'WRITE'],
+          canRead: true,
+        },
+        {
+          profileId: 'PROFILE#amy',
+          ownerAccountId: 'ACCOUNT#caller',
+          sellerName: 'Amy Abel',
+          unitType: null,
+          unitNumber: null,
+          isOwner: true,
+          permissions: ['READ', 'WRITE'],
+          canRead: true,
+        },
       ],
       campaigns: [
         { campaignId: 'CAMPAIGN#zoe', profileId: 'PROFILE#zoe' },
         { campaignId: 'CAMPAIGN#amy', profileId: 'PROFILE#amy' },
       ],
       orders: [
-        normalizeLegacyOrder({ orderId: 'ORDER#zoe', profileId: 'PROFILE#zoe', campaignId: 'CAMPAIGN#zoe', customerName: 'Cust One', orderDate: '2025-09-04T10:00:00Z', paymentMethod: 'CASH', totalAmount: 10.0, lineItems: [{ productId: 'P', productName: 'Kettle Corn', quantity: 1, pricePerUnit: 10.0, subtotal: 10.0 }] }),
-        normalizeLegacyOrder({ orderId: 'ORDER#amy', profileId: 'PROFILE#amy', campaignId: 'CAMPAIGN#amy', customerName: 'Cust Two', orderDate: '2025-09-04T10:00:00Z', paymentMethod: 'CASH', totalAmount: 10.0, lineItems: [{ productId: 'P', productName: 'Kettle Corn', quantity: 1, pricePerUnit: 10.0, subtotal: 10.0 }] }),
+        normalizeLegacyOrder({
+          orderId: 'ORDER#zoe',
+          profileId: 'PROFILE#zoe',
+          campaignId: 'CAMPAIGN#zoe',
+          customerName: 'Cust One',
+          orderDate: '2025-09-04T10:00:00Z',
+          paymentMethod: 'CASH',
+          totalAmount: 10.0,
+          lineItems: [{ productId: 'P', productName: 'Kettle Corn', quantity: 1, pricePerUnit: 10.0, subtotal: 10.0 }],
+        }),
+        normalizeLegacyOrder({
+          orderId: 'ORDER#amy',
+          profileId: 'PROFILE#amy',
+          campaignId: 'CAMPAIGN#amy',
+          customerName: 'Cust Two',
+          orderDate: '2025-09-04T10:00:00Z',
+          paymentMethod: 'CASH',
+          totalAmount: 10.0,
+          lineItems: [{ productId: 'P', productName: 'Kettle Corn', quantity: 1, pricePerUnit: 10.0, subtotal: 10.0 }],
+        }),
       ],
     };
-    expect(assembleLegacyUnitSummary(tieInput).sellers.map((seller) => seller.profileId)).toEqual(['PROFILE#amy', 'PROFILE#zoe']);
+    expect(assembleLegacyUnitSummary(tieInput).sellers.map((seller) => seller.profileId)).toEqual([
+      'PROFILE#amy',
+      'PROFILE#zoe',
+    ]);
   });
 
   it('totals a catalog product named like an inherited property as a product', async () => {
@@ -244,17 +273,34 @@ describe('the summary figures the page prints', () => {
   it('keeps a seller whose only sale is zero, because the endpoint keeps a row with orders', () => {
     const zeroInput: LegacyAssemblyInput = {
       scope: legacyScope,
-      scouts: [{ profileId: 'PROFILE#ada', ownerAccountId: 'ACCOUNT#caller', sellerName: '', unitType: null, unitNumber: null, isOwner: true, permissions: ['READ', 'WRITE'], canRead: true }],
+      scouts: [
+        {
+          profileId: 'PROFILE#ada',
+          ownerAccountId: 'ACCOUNT#caller',
+          sellerName: '',
+          unitType: null,
+          unitNumber: null,
+          isOwner: true,
+          permissions: ['READ', 'WRITE'],
+          canRead: true,
+        },
+      ],
       campaigns: [{ campaignId: 'CAMPAIGN#ada-fall', profileId: 'PROFILE#ada' }],
       orders: [
-        normalizeLegacyOrder({ orderId: 'ORDER#zero', profileId: 'PROFILE#ada', campaignId: 'CAMPAIGN#ada-fall', customerName: 'Gift Order', orderDate: '2025-09-04T10:00:00Z', paymentMethod: 'OTHER', totalAmount: 0, lineItems: [{ productId: 'P', productName: 'Kettle Corn', quantity: 0, pricePerUnit: 0, subtotal: 0 }] }),
+        normalizeLegacyOrder({
+          orderId: 'ORDER#zero',
+          profileId: 'PROFILE#ada',
+          campaignId: 'CAMPAIGN#ada-fall',
+          customerName: 'Gift Order',
+          orderDate: '2025-09-04T10:00:00Z',
+          paymentMethod: 'OTHER',
+          totalAmount: 0,
+          lineItems: [{ productId: 'P', productName: 'Kettle Corn', quantity: 0, pricePerUnit: 0, subtotal: 0 }],
+        }),
       ],
     };
     const summary = assembleLegacyUnitSummary(zeroInput);
     expect(summary.sellers).toHaveLength(1);
-    // An empty name reaches the report as an empty name: the endpoint's
-    // `profile.get("sellerName", "Unknown")` defaults only an absent attribute, and
-    // the reads type the name non-null, so an empty one is all there is to keep.
     expect(summary.sellers[0].sellerName).toBe('');
     expect(summary.totalSalesCents).toBe(0);
   });

@@ -1,9 +1,3 @@
-/**
- * Apollo Client configuration for AppSync GraphQL API
- *
- * Integrates with Cognito authentication to add JWT tokens to requests.
- */
-
 import {
   ApolloClient,
   InMemoryCache,
@@ -22,23 +16,10 @@ import { isMfaRequiredError, MFA_REQUIRED_ERROR_CODE } from './mfaErrors';
 import { extractErrorCode, mapErrorCodeToMessage as mapSharedErrorCodeToMessage } from './errorCodes';
 import type { GraphQLErrorExtensions } from './errorCodes';
 
-/**
- * HTTP link to AppSync endpoint
- */
 const httpLink = createHttpLink({
-  // Same-origin: dev/prod serve /graphql through the site's CloudFront
-  // distribution, so no absolute endpoint is configured. Ephemeral and local
-  // `vite dev` builds set VITE_APPSYNC_ENDPOINT to the direct AppSync URL.
   uri: import.meta.env.VITE_APPSYNC_ENDPOINT ?? '/graphql',
 });
 
-/**
- * Authentication link - adds Cognito JWT to Authorization header
- *
- * IMPORTANT: This link ensures a valid token exists before sending requests.
- * If no token is available, it throws an error to prevent unauthenticated
- * requests from reaching AppSync with empty ctx.identity.sub values.
- */
 type AuthHeadersContext = DefaultContext & { headers?: Record<string, string> };
 
 export const getAuthContext = async (_operation: Operation, prevContext: AuthHeadersContext) => {
@@ -46,8 +27,6 @@ export const getAuthContext = async (_operation: Operation, prevContext: AuthHea
   const token = session.tokens?.idToken?.toString();
 
   if (!token) {
-    // Don't send the request without a valid token
-    // This prevents race conditions where queries fire before auth is ready
     throw new Error('No valid auth token available');
   }
 
@@ -66,16 +45,10 @@ const authLink = setContext(
   ) => Promise<{ headers: Record<string, string> }>,
 );
 
-/**
- * GraphQL error with extensions
- */
 interface GraphQLErrorWithExtensions extends GraphQLFormattedError {
   extensions?: GraphQLErrorExtensions;
 }
 
-/**
- * Dispatch MFA required event for UI degraded state
- */
 const dispatchMfaRequiredEvent = (operationName: string | undefined): void => {
   if (typeof window !== 'undefined') {
     window.dispatchEvent(
@@ -90,9 +63,6 @@ const dispatchMfaRequiredEvent = (operationName: string | undefined): void => {
   }
 };
 
-/**
- * Dispatch GraphQL error event for toast display
- */
 const dispatchGraphQLErrorEvent = (
   errorCode: string | undefined,
   message: string,
@@ -144,9 +114,6 @@ const processNetworkError = (networkError: ErrorLike, operationName: string | un
   );
 };
 
-/**
- * Error handler used by the ErrorLink (extracted for testability)
- */
 export const handleApolloError = ({ operation, error }: ErrorLink.ErrorHandlerOptions) => {
   if (CombinedGraphQLErrors.is(error)) {
     error.errors.forEach((err) => processGraphQLError(err, operation.operationName));
@@ -155,34 +122,20 @@ export const handleApolloError = ({ operation, error }: ErrorLink.ErrorHandlerOp
   }
 };
 
-/**
- * Error link - global error handling for GraphQL errors
- */
 const errorLink = new ErrorLink(handleApolloError);
 
-/**
- * Map GraphQL error codes to user-friendly messages.
- *
- * Wraps the shared mapping with the MFA-required special case: this is an
- * authenticated-client concern (degraded UI state), so it stays here rather
- * than in the client-neutral `errorCodes` module.
- */
 export function mapErrorCodeToMessage(errorCode: string | undefined, defaultMessage: string): string {
   if (defaultMessage === 'MFA required') return 'MFA required';
   if (errorCode === MFA_REQUIRED_ERROR_CODE) return 'MFA required';
   return mapSharedErrorCodeToMessage(errorCode, defaultMessage);
 }
 
-/**
- * Apollo Client instance
- */
 export const apolloClient = new ApolloClient({
   link: ApolloLink.from([errorLink, authLink, httpLink]),
   cache: new InMemoryCache({
     typePolicies: {
       Query: {
         fields: {
-          // Merge strategies for list queries - these are invoked by Apollo internally
           listMyProfiles: {
             /* v8 ignore next 3 -- Apollo internal merge callback */
             merge(_existing, incoming) {
@@ -221,13 +174,7 @@ export const apolloClient = new ApolloClient({
       errorPolicy: 'all',
     },
     mutate: {
-      // Surface GraphQL errors as thrown failures rather than returning them
-      // alongside data. This prevents mutation callers from treating a failed
-      // mutation as a success just because partial data was returned.
       errorPolicy: 'none',
     },
   } as unknown as NonNullable<ConstructorParameters<typeof ApolloClient>[0]['defaultOptions']>,
-  // The double cast is required because ApolloClient's constructor type expects
-  // defaultOptions to be a specific shape, but our partial options object satisfies
-  // the runtime contract without matching the exact generic instantiation.
 });

@@ -1,13 +1,3 @@
-/**
- * CampaignLayout - Tabbed layout for campaign views
- *
- * Provides navigation between:
- * - Orders (default)
- * - Summary
- * - Reports
- * - Settings
- */
-
 import React from 'react';
 import { Routes, Route, Navigate, useParams, useNavigate, useLocation } from 'react-router-dom';
 import { useQuery } from '@apollo/client/react';
@@ -32,8 +22,6 @@ import { PageHeader } from '../components/PageHeader';
 import { NavBreadcrumbs } from '../components/NavBreadcrumbs';
 import type { GqlCampaign, GqlSellerProfile } from '../types';
 
-// --- Helper Functions ---
-
 function decodeParam(encoded: string | undefined): string {
   return encoded ? decodeURIComponent(encoded) : '';
 }
@@ -50,8 +38,6 @@ function formatDateRange(startDate?: string, endDate?: string): string | null {
   const end = endDate ? ` - ${formatDisplayDate(endDate, { year: 'numeric', month: 'long', day: 'numeric' })}` : '';
   return `${start}${end}`;
 }
-
-// --- Sub-Components ---
 
 interface CampaignBreadcrumbsProps {
   profileId: string;
@@ -128,8 +114,6 @@ const CampaignRoutes: React.FC<CampaignRoutesProps> = ({ isOwner }) => (
   </Routes>
 );
 
-// --- Custom Hook ---
-
 function getWritePermission(profile: GqlSellerProfile | undefined): boolean {
   if (!profile) return false;
   return profile.isOwner || profile.permissions?.includes('WRITE') || false;
@@ -185,8 +169,6 @@ function useRouteParams() {
   return { profileId, campaignId };
 }
 
-// --- Content Component ---
-
 interface CampaignContentProps {
   profileId: string;
   tabValue: string;
@@ -215,8 +197,6 @@ const CampaignContent: React.FC<CampaignContentProps> = ({ profileId, tabValue, 
     <CampaignRoutes isOwner={Boolean(profile?.isOwner)} />
   </Box>
 );
-
-// --- Main Component ---
 
 export const CampaignLayout: React.FC = () => {
   const { profileId, campaignId } = useRouteParams();

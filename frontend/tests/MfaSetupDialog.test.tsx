@@ -5,7 +5,6 @@ import { MfaSetupDialog } from '../src/components/MfaSetupDialog';
 import * as amplifyAuth from 'aws-amplify/auth';
 import QRCode from 'qrcode';
 
-// Mock Amplify Auth
 vi.mock('aws-amplify/auth', () => ({
   fetchAuthSession: vi.fn(),
   setUpTOTP: vi.fn(),
@@ -14,7 +13,6 @@ vi.mock('aws-amplify/auth', () => ({
   signOut: vi.fn(),
 }));
 
-// Mock QRCode
 vi.mock('qrcode', () => ({
   default: {
     toDataURL: vi.fn(),
@@ -84,7 +82,6 @@ describe('MfaSetupDialog', () => {
 
     render(<MfaSetupDialog open={true} onClose={vi.fn()} onSuccess={handleSuccess} />);
 
-    // Wait for setup details to load
     await waitFor(() => {
       expect(screen.getByText(mockSharedSecret)).toBeInTheDocument();
     });
@@ -92,7 +89,6 @@ describe('MfaSetupDialog', () => {
     const input = screen.getByLabelText(/Verification Code/i);
     const verifyButton = screen.getByRole('button', { name: /Verify & Enable/i });
 
-    // Verify button should be disabled when code length is not 6
     expect(verifyButton).toBeDisabled();
 
     await user.type(input, '123456');
@@ -106,7 +102,6 @@ describe('MfaSetupDialog', () => {
       expect(amplifyAuth.signOut).toHaveBeenCalled();
     });
 
-    // Requirement: show 'MFA enabled — sign in again' and sign the user out
     expect(screen.getByText(/MFA enabled — sign in again/i)).toBeInTheDocument();
     expect(handleSuccess).toHaveBeenCalled();
     expect(screen.getByRole('button', { name: /Sign In Again/i })).toBeInTheDocument();
@@ -132,9 +127,7 @@ describe('MfaSetupDialog', () => {
       expect(screen.getByText('Invalid code')).toBeInTheDocument();
     });
 
-    // Sign out should not have been called
     expect(amplifyAuth.signOut).not.toHaveBeenCalled();
-    // Success message should not appear
     expect(screen.queryByText(/MFA enabled — sign in again/i)).not.toBeInTheDocument();
   });
 
@@ -176,7 +169,6 @@ describe('MfaSetupDialog', () => {
       expect(screen.getByRole('button', { name: /Sign Out/i })).toBeInTheDocument();
       expect(screen.getByRole('button', { name: /Back/i })).toBeInTheDocument();
 
-      // Must NOT call setUpTOTP or render TOTP setup elements
       expect(amplifyAuth.setUpTOTP).not.toHaveBeenCalled();
       expect(screen.queryByLabelText(/Verification Code/i)).not.toBeInTheDocument();
       expect(screen.queryByAltText('MFA QR Code')).not.toBeInTheDocument();
@@ -295,17 +287,14 @@ describe('MfaSetupDialog', () => {
         expect(screen.getByText('Invalid code')).toBeInTheDocument();
       });
 
-      // Close the dialog
       rerender(<MfaSetupDialog open={false} onClose={vi.fn()} />);
 
-      // Reopen the dialog
       rerender(<MfaSetupDialog open={true} onClose={vi.fn()} />);
 
       await waitFor(() => {
         expect(screen.getByText(mockSharedSecret)).toBeInTheDocument();
       });
 
-      // Verification code and error should be reset
       expect(screen.getByLabelText(/Verification Code/i)).toHaveValue('');
       expect(screen.queryByText('Invalid code')).not.toBeInTheDocument();
     });
@@ -328,10 +317,8 @@ describe('MfaSetupDialog', () => {
         expect(screen.getByText(/MFA enabled — sign in again/i)).toBeInTheDocument();
       });
 
-      // Close the dialog
       rerender(<MfaSetupDialog open={false} onClose={vi.fn()} />);
 
-      // Reopen the dialog
       rerender(<MfaSetupDialog open={true} onClose={vi.fn()} />);
 
       await waitFor(() => {
@@ -355,10 +342,8 @@ describe('MfaSetupDialog', () => {
 
       expect(amplifyAuth.setUpTOTP).not.toHaveBeenCalled();
 
-      // Unmount before checkIsFederatedSession completes
       unmount();
 
-      // Resolve as native session
       resolveAuthSession({
         tokens: {
           idToken: {
@@ -369,7 +354,6 @@ describe('MfaSetupDialog', () => {
         },
       });
 
-      // Allow microtasks to run
       await new Promise((resolve) => setTimeout(resolve, 50));
 
       expect(amplifyAuth.setUpTOTP).not.toHaveBeenCalled();
@@ -388,10 +372,8 @@ describe('MfaSetupDialog', () => {
 
       expect(amplifyAuth.setUpTOTP).not.toHaveBeenCalled();
 
-      // Close dialog before checkIsFederatedSession completes
       rerender(<MfaSetupDialog open={false} onClose={vi.fn()} />);
 
-      // Resolve as native session
       resolveAuthSession({
         tokens: {
           idToken: {
@@ -402,7 +384,6 @@ describe('MfaSetupDialog', () => {
         },
       });
 
-      // Allow microtasks to run
       await new Promise((resolve) => setTimeout(resolve, 50));
 
       expect(amplifyAuth.setUpTOTP).not.toHaveBeenCalled();

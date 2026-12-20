@@ -1,16 +1,3 @@
-/**
- * The dialog half of the event screens: create, edit, cancel, and recreate
- * (Show & Sell §3.5.1).
- *
- * All four live in one file because they share the one thing that decides them —
- * the interval is chosen once and never again. `UpdateShowAndSellInput` carries no
- * `startAt`/`endAt` at all (SSE-07), so the edit dialog shows the times and cannot
- * change them, and the only way an admin can move an event is to cancel it and
- * create a new one. The recreate dialog is deliberately a *create* with prefilled
- * text: it writes a new row with a new id, and it carries no allocations and no
- * signups, because §6.1 refuses an automatic transfer of either.
- */
-
 import React, { useEffect, useState } from 'react';
 import { useMutation } from '@apollo/client/react';
 import {
@@ -28,11 +15,7 @@ import {
   TextField,
   Typography,
 } from '@mui/material';
-import {
-  CANCEL_SHOW_AND_SELL,
-  CREATE_SHOW_AND_SELL,
-  UPDATE_SHOW_AND_SELL,
-} from '../../lib/graphql';
+import { CANCEL_SHOW_AND_SELL, CREATE_SHOW_AND_SELL, UPDATE_SHOW_AND_SELL } from '../../lib/graphql';
 import {
   MAX_CANCELLATION_REASON_LENGTH,
   acceptsEventEdits,
@@ -57,7 +40,6 @@ import type {
   GqlSplitMethod,
 } from '../../types/graphql-generated';
 
-/** What the four dialogs are asked to do, in the shape the pages hold. */
 export type PendingEventAction =
   | { kind: 'create' }
   | { kind: 'recreate'; from: GqlShowAndSellAdminFieldsFragment }
@@ -65,7 +47,6 @@ export type PendingEventAction =
   | { kind: 'cancel'; event: GqlShowAndSellAdminFieldsFragment }
   | null;
 
-/** The Unit facts the forms need: the zone times are entered in, and the split to inherit. */
 export interface EventUnitContext {
   unitCampaignId: string;
   timezone: string;
@@ -73,7 +54,6 @@ export interface EventUnitContext {
   campaignName: string;
 }
 
-/** What a cancellation undid, in the counts the server answered. */
 export interface CancelSummary {
   locationName: string;
   released: number;
@@ -89,30 +69,12 @@ interface FormValues {
   weOweEnabled: boolean;
 }
 
-/**
- * The three dialogs one Show & Sell screen can open, wired to one pending action.
- *
- * A single `pending` value decides which dialog is mounted, and each dialog is
- * handed null unless the pending action is exactly the kind it edits — so a stale
- * action cannot leave two dialogs open over the same event.
- */
 export const EventActionDialogs: React.FC<{
   pending: PendingEventAction;
   context: EventUnitContext;
   onClose: () => void;
   onRefresh: () => Promise<unknown> | void;
   onCancelled: (summary: CancelSummary) => void;
-  /**
-   * Looks the event up in the page's own refreshed reads, by id.
-   *
-   * A dialog is opened for a row the admin was looking at, but that row can move
-   * while the dialog is open — another Kernel edits it, or this same write is
-   * refused as stale and the page re-reads it. The pending action carries the row as
-   * it was when the button was pressed, so a retry from that object would resend the
-   * version the server already refused and be refused again forever. Every edit and
-   * cancel dialog therefore works from whatever this resolver answers now, which is
-   * the refreshed row the page is holding.
-   */
   liveEvent?: (showAndSellId: string) => GqlShowAndSellAdminFieldsFragment | null;
 }> = ({ pending, context, onClose, onRefresh, onCancelled, liveEvent }) => {
   const current = refreshedPending(pending, liveEvent);
@@ -134,12 +96,6 @@ export const EventActionDialogs: React.FC<{
   );
 };
 
-/**
- * The pending action, addressed to the row as the page reads it now.
- *
- * A create and a recreate have no row to refresh, so they pass through: a recreate
- * is a new event, and the cancelled one it was opened from is history by design.
- */
 function refreshedPending(
   pending: PendingEventAction,
   liveEvent?: (id: string) => GqlShowAndSellAdminFieldsFragment | null,
@@ -149,13 +105,6 @@ function refreshedPending(
   return fresh === null ? pending : { ...pending, event: fresh };
 }
 
-/**
- * The row the page holds now, when it is not the one the button was pressed on.
- *
- * `null` means nothing moved: the page has no newer answer than the captured row, so
- * the dialog keeps what it was given rather than addressing a write at a version it
- * never read.
- */
 function movedRow(
   event: GqlShowAndSellAdminFieldsFragment,
   liveEvent?: (id: string) => GqlShowAndSellAdminFieldsFragment | null,
@@ -180,26 +129,21 @@ function cancelPending(pending: PendingEventAction) {
   return null;
 }
 
-/** The event a dialog was opened for, or null while it is closed. */
-function eventOf(pending: { event: GqlShowAndSellAdminFieldsFragment } | null): GqlShowAndSellAdminFieldsFragment | null {
+function eventOf(
+  pending: { event: GqlShowAndSellAdminFieldsFragment } | null,
+): GqlShowAndSellAdminFieldsFragment | null {
   return pending?.event ?? null;
 }
 
-/** The first refusal in the order the form reads its fields. */
 function firstFieldError(...errors: (string | null)[]): string | null {
   return errors.find((error) => error !== null) ?? null;
 }
 
-/** The form a create starts with: a cancelled event's words, never its settings or times. */
 function formSeedFor(
   pending: Extract<PendingEventAction, { kind: 'create' } | { kind: 'recreate' }> | null,
 ): FormValues {
   if (pending?.kind !== 'recreate') return emptyForm();
   const words = pending.from;
-  // Only the words carry over. The split and We Owe of a replacement event are a new
-  // decision, and copying them would leave a new event quietly running the settings of
-  // one that was cancelled — while its own first save looks like it changed nothing
-  // because the form already held those values (§6.1).
   return {
     ...emptyForm(),
     locationName: words.locationName,
@@ -207,17 +151,10 @@ function formSeedFor(
   };
 }
 
-/** An empty create form: We Owe off, split inherited, no times. */
 function emptyForm(): FormValues {
   return { locationName: '', address: '', startAt: '', endAt: '', splitMethod: '', weOweEnabled: false };
 }
 
-/**
- * The text an edit form starts with.
- *
- * `splitMethod` is seeded with the event's own value, so the form cannot silently
- * inherit a different default than the event already has.
- */
 function formOf(event: GqlShowAndSellAdminFieldsFragment, timezone: string): FormValues {
   return {
     locationName: event.locationName,
@@ -229,15 +166,6 @@ function formOf(event: GqlShowAndSellAdminFieldsFragment, timezone: string): For
   };
 }
 
-/**
- * One dialog for create and recreate.
- *
- * Recreate prefills the cancelled event's words but never its times: a prefilled
- * interval would invite an admin to press Save and rebuild the event they just
- * cancelled at the moment it was cancelled for. The copy says what is not carried
- * over, because an admin who expects the Scouts to move with the event will
- * otherwise discover it at the slot, not here (SSE-07).
- */
 export const EventCreateDialog: React.FC<{
   pending: Extract<PendingEventAction, { kind: 'create' } | { kind: 'recreate' }> | null;
   unit: EventUnitContext;
@@ -254,12 +182,6 @@ export const EventCreateDialog: React.FC<{
     setForm(formSeedFor(pending));
     setError(null);
     setFormError(null);
-    // A fresh write intent for every time this dialog is opened. The dialog stays
-    // mounted while the screen is up, so an intent kept for the mount's lifetime
-    // would give a second, deliberate create the same idempotency key as the first:
-    // an admin who creates one event and then opens the dialog again to create a
-    // second one with the same words and times would get the first event back, not a
-    // new id. Within one attempt a retry still replays its own write.
     intent.current = createWriteIntent();
   }, [pending]);
 
@@ -317,18 +239,10 @@ export const EventCreateDialog: React.FC<{
   );
 };
 
-/** What the dialog is called: a replacement event is a new event, not an undo. */
 function createTitle(pending: Extract<PendingEventAction, { kind: 'create' } | { kind: 'recreate' }> | null): string {
   return pending?.kind === 'recreate' ? 'Create the replacement event' : 'New Show & Sell';
 }
 
-/**
- * What recreation does not carry over.
- *
- * The cancelled event keeps its record and everything it touched; the new event
- * starts with nothing. Saying it here is cheaper than an admin learning it at the
- * allocation editor (SSE-07).
- */
 const RecreateNote: React.FC<{
   pending: Extract<PendingEventAction, { kind: 'create' } | { kind: 'recreate' }> | null;
 }> = ({ pending }) => {
@@ -341,7 +255,6 @@ const RecreateNote: React.FC<{
   );
 };
 
-/** The create write: the form's words, the parsed interval, and the Unit it belongs to. */
 function createBody(unit: EventUnitContext, form: FormValues, interval: IntervalParse) {
   return {
     unitCampaignId: unit.unitCampaignId,
@@ -354,12 +267,10 @@ function createBody(unit: EventUnitContext, form: FormValues, interval: Interval
   };
 }
 
-/** An empty split choice inherits the Unit default, which is what `null` means here. */
 function splitOverride(value: GqlSplitMethod | ''): GqlSplitMethod | null {
   return value === '' ? null : value;
 }
 
-/** The shared field set: location, address, times, split override, We Owe. */
 const EventFormFields: React.FC<{
   form: FormValues;
   unit: EventUnitContext;
@@ -412,8 +323,8 @@ const EventFormFields: React.FC<{
     </Stack>
     {!timesEditable ? (
       <Alert severity="info" data-testid="times-immutable-note">
-        These times are read-only. An event’s interval is fixed when it is created, and the edit write cannot carry a new
-        one — cancel the event and create a new one to move it.
+        These times are read-only. An event’s interval is fixed when it is created, and the edit write cannot carry a
+        new one — cancel the event and create a new one to move it.
       </Alert>
     ) : null}
     <TextField
@@ -448,13 +359,6 @@ const EventFormFields: React.FC<{
   </>
 );
 
-/**
- * The edit dialog: location, address, split override, We Owe.
- *
- * The times are displayed and locked. The server refuses a `startAt` in the input
- * outright (EVT-M-02-01) rather than ignoring it, so a screen that offered the
- * field would be offering a guaranteed refusal.
- */
 export const EventEditDialog: React.FC<{
   pending: Extract<PendingEventAction, { kind: 'edit' }> | null;
   unit: EventUnitContext;
@@ -465,8 +369,6 @@ export const EventEditDialog: React.FC<{
   const [form, setForm] = useState<FormValues>(emptyForm);
   const [error, setError] = useState<string | null>(null);
   const [formError, setFormError] = useState<string | null>(null);
-  // Which event this dialog has been seeded for, so a re-read of the same event does
-  // not re-seed the form. See the effect below.
   const seededFor = React.useRef<string | null>(null);
   const intent = React.useRef(createWriteIntent());
   const [updateEvent, { loading }] = useMutation(UPDATE_SHOW_AND_SELL);
@@ -476,11 +378,6 @@ export const EventEditDialog: React.FC<{
       seededFor.current = null;
       return;
     }
-    // Seeded once per event, not once per read: a stale-row reload hands this dialog a
-    // new object for the same event, and re-seeding then would throw away what the
-    // admin typed and the refusal sentence they are reading. The version the next write
-    // carries comes from the live object, so the retry is still addressed to the row as
-    // it is now.
     if (seededFor.current === event.showAndSellId) return;
     seededFor.current = event.showAndSellId;
     setForm(formOf(event, unit.timezone));
@@ -501,8 +398,6 @@ export const EventEditDialog: React.FC<{
     try {
       await updateEvent({ variables: { input: withIdempotency(body, intent.current) } });
     } catch (mutationError) {
-      // A stale version means the row the form read is not the row there is: say
-      // so and reload the read behind the dialog before the admin tries again.
       setError(await reportWriteFailure(mutationError, 'Could not save the event.', onSaved));
       return;
     }
@@ -539,7 +434,6 @@ export const EventEditDialog: React.FC<{
   );
 };
 
-/** The interval the cancel dialog names, so the admin is certain which event this is. */
 const CancelEventWhen: React.FC<{ event: GqlShowAndSellAdminFieldsFragment | null; timezone: string }> = ({
   event,
   timezone,
@@ -549,13 +443,11 @@ const CancelEventWhen: React.FC<{ event: GqlShowAndSellAdminFieldsFragment | nul
   </Typography>
 );
 
-/** The reason field's helper, which becomes the refusal once there is one. */
 function reasonHelp(reasonError: string | null): string {
   if (reasonError !== null) return reasonError;
   return `Required, and kept in the audit record. At most ${MAX_CANCELLATION_REASON_LENGTH} characters.`;
 }
 
-/** What the cancellation undid, in the numbers the list page reports back. */
 function cancelSummary(
   event: GqlShowAndSellAdminFieldsFragment,
   result: unknown,
@@ -570,12 +462,10 @@ function cancelSummary(
   };
 }
 
-/** How many things the cancellation names, or zero when it named none. */
 function countOf(items: unknown[] | undefined): number {
   return items?.length ?? 0;
 }
 
-/** The locked interval an edit dialog shows but cannot change. */
 const EditEventTimes: React.FC<{
   event: GqlShowAndSellAdminFieldsFragment | null;
   timezone: string;
@@ -584,12 +474,10 @@ const EditEventTimes: React.FC<{
   return <Typography data-testid="edit-event-times">{intervalLabel(event.startAt, event.endAt, timezone)}</Typography>;
 };
 
-/** The edit write: everything except the times, which the input cannot carry (EVT-M-02-01). */
 function editBody(unit: EventUnitContext, event: GqlShowAndSellAdminFieldsFragment, form: FormValues) {
   return {
     showAndSellId: event.showAndSellId,
     locationName: form.locationName.trim(),
-    // `null` clears the address; leaving the key out would leave it alone.
     address: trimmedOrNull(form.address),
     splitMethod: editSplitMethod(form.splitMethod, unit.splitDefault),
     weOweEnabled: form.weOweEnabled,
@@ -597,35 +485,15 @@ function editBody(unit: EventUnitContext, event: GqlShowAndSellAdminFieldsFragme
   };
 }
 
-/**
- * The split an edit write carries.
- *
- * `UpdateShowAndSellInput.splitMethod` is an optional field, and the resolver reads a
- * null as "the caller wants nothing changed" (`_event_update_changes` in
- * `src/handlers/unit_operations.py`). So the edit form's *Inherit the Unit default*
- * cannot be sent as null: that would report a saved change while the event kept the
- * split it already had. The choice is resolved to the Unit's current default, which is
- * what inheriting means, and the write then says so.
- */
 function editSplitMethod(value: GqlSplitMethod | '', unitDefault: GqlSplitMethod): GqlSplitMethod {
   return value === '' ? unitDefault : value;
 }
 
-/** Whether this event's state still accepts the edit write. */
 function editAccepts(event: GqlShowAndSellAdminFieldsFragment | null): boolean {
   if (event === null) return false;
   return acceptsEventEdits(event.status);
 }
 
-/**
- * The cancellation dialog: reason required, consequences stated, version carried.
- *
- * Cancellation is atomic on the server — the event goes CANCELLED, every open
- * allocation releases its remainder, and every signup and its commitment go
- * CANCELLED (SSE-05). Saying so here is what stops an admin treating it as an
- * undo button for a mistake at the slot. An event that has started is refused
- * server-side (SSE-06), and the button that would ask for it is not offered.
- */
 export const EventCancelDialog: React.FC<{
   pending: Extract<PendingEventAction, { kind: 'cancel' }> | null;
   unit: EventUnitContext;
@@ -637,11 +505,7 @@ export const EventCancelDialog: React.FC<{
   const [reason, setReason] = useState('');
   const [error, setError] = useState<string | null>(null);
   const [reasonError, setReasonError] = useState<string | null>(null);
-  // One key per cancellation intent: a retry of the same reason replays the write,
-  // and an admin who changes the words after a failure is making a different write.
   const intent = React.useRef(createWriteIntent());
-  // Which event this dialog was seeded for, so a reload of the same event keeps the
-  // reason that was typed and the sentence that explains the refusal.
   const seededFor = React.useRef<string | null>(null);
   const [cancelEvent, { loading }] = useMutation(CANCEL_SHOW_AND_SELL);
 
@@ -687,9 +551,9 @@ export const EventCancelDialog: React.FC<{
         <Box sx={{ pt: 1 }}>
           <Alert severity="warning" data-testid="cancel-consequence">
             Cancelling releases every stock allocation this event still holds back to the campaign, and cancels every
-            Scout signup with it. Downloaded calendar invites are snapshots and are not updated. Nothing is deleted:
-            the event keeps its reason and who cancelled it, and sales and obligations stay as history. This cannot
-            be undone.
+            Scout signup with it. Downloaded calendar invites are snapshots and are not updated. Nothing is deleted: the
+            event keeps its reason and who cancelled it, and sales and obligations stay as history. This cannot be
+            undone.
           </Alert>
           <CancelEventWhen event={event} timezone={unit.timezone} />
           <TextField
@@ -712,7 +576,13 @@ export const EventCancelDialog: React.FC<{
         <Button onClick={onClose} data-testid="keep-event">
           Keep the event
         </Button>
-        <Button variant="contained" color="error" onClick={() => void confirm()} disabled={loading} data-testid="submit-cancel-event">
+        <Button
+          variant="contained"
+          color="error"
+          onClick={() => void confirm()}
+          disabled={loading}
+          data-testid="submit-cancel-event"
+        >
           {loading ? 'Cancelling…' : 'Cancel the event'}
         </Button>
       </DialogActions>

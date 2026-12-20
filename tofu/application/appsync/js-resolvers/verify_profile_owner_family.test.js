@@ -1,10 +1,3 @@
-/**
- * Every verify_profile_owner_for_* resolver must run the shared family spec.
- *
- * A new family member that is not registered in PROFILE_OWNER_FAMILIES would
- * otherwise ship untested, or - the failure this replaced - be given its own
- * hand-written copy of the contract, which then drifts from the other members.
- */
 import { describe, it } from 'node:test';
 import assert from 'node:assert';
 import { readdir } from 'node:fs/promises';

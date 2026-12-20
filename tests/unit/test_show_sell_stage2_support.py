@@ -1,15 +1,3 @@
-"""The Stage 2 deployed-stack support module (§2.8.5).
-
-Nothing here talks to AWS.  What it does prove is the part of §2.8.5 that can be proven offline:
-that the Stage 2 suite sends documents and payloads the shipped SDL actually accepts, that a
-Stage 2 answer missing an endpoint stops the suite instead of passing it, and that the balance and
-audit helpers report what the §5.2 formulas and the §5.8 trail say when a live answer is wrong.
-
-The live suite itself is :file:`tests/e2e/test_smoke_show_sell_stage2.py`; it is marked ``slow``
-and no CI path runs it, so these are the only executable checks its contract gets short of a
-deployed run.
-"""
-
 from __future__ import annotations
 
 import ast
@@ -26,17 +14,10 @@ SDL_PATH = REPO_ROOT / "tofu" / "application" / "schema" / "schema.graphql"
 
 
 def _sdl() -> str:
-    """The SDL this repository ships, which is what the deployed build's API is built from."""
     return SDL_PATH.read_text(encoding="utf-8")
 
 
-# ---------------------------------------------------------------------------
-# The documents and payloads match the shipped SDL
-# ---------------------------------------------------------------------------
-
-
 def test_every_stage_two_endpoint_has_a_document_and_a_builder() -> None:
-    """No acceptance id is exercised with an ad-hoc query string."""
     assert set(stage2.STAGE_TWO_DOCUMENTS) == set(stage2.STAGE_TWO_WRITES) | set(stage2.STAGE_TWO_READS)
     assert set(stage2._BUILDERS) == set(stage2.STAGE_TWO_WRITES) | {
         "createOrder",
@@ -51,17 +32,10 @@ def test_every_stage_two_endpoint_has_a_document_and_a_builder() -> None:
 
 
 def test_the_stage_two_documents_match_the_shipped_sdl() -> None:
-    """Every Stage 2 argument name the suite sends, and every input key it builds, is declared."""
     assert stage2.stage_two_contract_violations(_sdl()) == []
 
 
 def test_a_renamed_argument_is_named_rather_than_mis_sent() -> None:
-    """The check is not vacuous: an argument the SDL does not declare stops the lane by name.
-
-    ``quantityDelta`` is what ``adjustInventory`` takes.  A suite that still sent ``quantity``
-    would reach AppSync, fail to parse, and stop a lane partway through a live run — the failure
-    this check moves to before the first request.
-    """
     tampered = _sdl().replace("quantityDelta: Int!", "amountDelta: Int!", 1)
     violations = stage2.stage_two_contract_violations(tampered)
     assert any("adjustInventory" in line for line in violations), violations
@@ -69,14 +43,12 @@ def test_a_renamed_argument_is_named_rather_than_mis_sent() -> None:
 
 
 def test_a_renamed_field_is_reported_for_its_document_and_its_input() -> None:
-    """A resolver rename shows up twice: the field is gone, and so is the input it took."""
     tampered = _sdl().replace("  scoutCustodyBalances(", "  scoutCustodyLedger(", 1)
     violations = stage2.stage_two_contract_violations(tampered)
     assert any("scoutCustodyBalances: the SDL declares no such field" in line for line in violations), violations
 
 
 def test_a_payload_key_the_sdl_never_declared_is_rejected() -> None:
-    """A builder that grows a field AppSync has never heard of stops the lane, not the sale."""
     stage2._SAMPLES["RecordInventoryReceiptInput"]["notAField"] = 1
     try:
         violations = stage2.stage_two_contract_violations(_sdl())
@@ -86,7 +58,6 @@ def test_a_payload_key_the_sdl_never_declared_is_rejected() -> None:
 
 
 def test_every_builder_is_a_callable_that_returns_its_input_shape() -> None:
-    """The builders are the single place a Stage 2 payload shape exists."""
     for field, (builder, type_name) in stage2._BUILDERS.items():
         assert isinstance(builder, Callable), f"{field}'s builder is not callable"
         payload = stage2._SAMPLES[type_name]
@@ -96,7 +67,6 @@ def test_every_builder_is_a_callable_that_returns_its_input_shape() -> None:
 
 
 def test_the_idempotent_mutations_carry_an_idempotency_input() -> None:
-    """``IDEM-01``: the seven Stage 2 mutations all name a key, ``createOrder`` at the top level."""
     for field in stage2.STAGE_TWO_WRITES:
         builder, _type_name = stage2._BUILDERS[field]
         payload = stage2._SAMPLES[_type_name]
@@ -107,12 +77,6 @@ def test_the_idempotent_mutations_carry_an_idempotency_input() -> None:
 
 
 def test_a_custody_sale_names_the_scout_campaign_and_the_consuming_mode() -> None:
-    """``ORD-API-02``: the door-to-door sale is the pipeline's ``CONSUME_SCOUT_CUSTODY`` mode.
-
-    The mode is what makes the sale consume ``withScoutQty`` instead of Kernel stock, and the
-    campaign id is the scope the sale is stamped from — without both, the ORD-API assertions in
-    the live suite would be measuring a plain ``NONE`` sale.
-    """
     payload = stage2._SAMPLES["CreateOrderInput"]
     assert payload["fulfillmentMode"] == "CONSUME_SCOUT_CUSTODY"
     assert payload["campaignId"] == "CAMP#x"
@@ -122,13 +86,6 @@ def test_a_custody_sale_names_the_scout_campaign_and_the_consuming_mode() -> Non
 
 
 def test_the_sale_line_identity_is_read_from_the_answer_not_sent(monkeypatch: pytest.MonkeyPatch) -> None:
-    """§5.19: ``createOrder`` mints the line id, so the suite must ask for it back.
-
-    Measured on dev on 2026-11-18: a sale whose line named no id came back with
-    ``lineItemId: 96b00337-...`` — the identity is the write's, not the caller's, and every later
-    fulfillment, reversal and screen row keys on it.  A suite that invented its own id would then
-    chase a line the Order never stored, which is the shape of the first version of this lane.
-    """
     payload = stage2._SAMPLES["CreateOrderInput"]
     assert "lineItemId" not in payload["lineItems"][0], payload
     document = stage2.STAGE_TWO_DOCUMENTS["createOrder"]
@@ -138,14 +95,12 @@ def test_the_sale_line_identity_is_read_from_the_answer_not_sent(monkeypatch: py
 
 
 def test_a_fulfillment_names_the_version_it_conditions_on() -> None:
-    """``INV-M-06-03`` / ``VER-01``: a fulfillment and a reversal both carry their version."""
     assert stage2._SAMPLES["FulfillIndividualOrderLineInput"]["expectedFulfillmentVersion"] == 0
     assert stage2._SAMPLES["ReverseIndividualOrderFulfillmentInput"]["expectedFulfillmentVersion"] == 1
     assert stage2._SAMPLES["FulfillIndividualOrderLineInput"]["source"] == "KERNEL_STOCK"
 
 
 def test_a_return_batch_is_a_list_of_product_quantities() -> None:
-    """``INV-M-05-01``: one call returns several products, so the batch is the payload."""
     payload = stage2.return_input(
         "UC#x",
         "CAMP#x",
@@ -157,19 +112,7 @@ def test_a_return_batch_is_a_list_of_product_quantities() -> None:
     assert payload["idempotency"] == {"idempotencyKey": "batch"}
 
 
-# ---------------------------------------------------------------------------
-# A build without Stage 2 stops the suite rather than passing it
-# ---------------------------------------------------------------------------
-
-
 def test_a_selection_the_deployed_sdl_does_not_answer_is_named(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Field-level checking is not enough: the documents also have to select real payload fields.
-
-    ``inventoryPositions`` answers a connection, so a document that asks it for ``positions``
-    instead of ``items``, or asks ``recordInventoryReceipt`` for a ``movementId`` its payload does
-    not carry, reaches AppSync and fails to parse — partway through a live lane, after the writes
-    that came before it have already landed.
-    """
     monkeypatch.setitem(
         stage2.STAGE_TWO_DOCUMENTS,
         "inventoryPositions",
@@ -181,7 +124,6 @@ def test_a_selection_the_deployed_sdl_does_not_answer_is_named(monkeypatch: pyte
 
 
 def test_a_forged_nested_field_is_named_with_its_path(monkeypatch: pytest.MonkeyPatch) -> None:
-    """A wrong field two selection levels down is reported at the level that is wrong."""
     monkeypatch.setitem(
         stage2.STAGE_TWO_DOCUMENTS,
         "unitScoutCampaignOrders",
@@ -194,7 +136,6 @@ def test_a_forged_nested_field_is_named_with_its_path(monkeypatch: pytest.Monkey
 
 
 def test_a_write_asked_for_a_movement_id_it_never_answers_is_refused(monkeypatch: pytest.MonkeyPatch) -> None:
-    """The §7 writes answer the rows they changed, and no movement id — the trail is read back."""
     monkeypatch.setitem(
         stage2.STAGE_TWO_DOCUMENTS,
         "recordInventoryReceipt",
@@ -208,12 +149,6 @@ def test_a_write_asked_for_a_movement_id_it_never_answers_is_refused(monkeypatch
 
 
 def test_the_lane_support_documents_are_checked_against_the_sdl_too(monkeypatch: pytest.MonkeyPatch) -> None:
-    """The catalog-identity and removal queries are held to the same standard as Stage 2 itself.
-
-    They are the queries a Stage 2 lane writes inline to decide whether it can run at all, so a
-    rename of ``UnitCampaignAdmin`` or ``UnitCampaignMembership`` would otherwise surface as a
-    parse error inside the gate that is meant to report a mismatch in words.
-    """
     assert set(stage2.STAGE_TWO_SUPPORT_DOCUMENTS) == {
         "campaignCatalogIdentity",
         "scoutCampaignCatalog",
@@ -245,13 +180,6 @@ def test_the_lane_support_documents_are_checked_against_the_sdl_too(monkeypatch:
 
 
 def test_the_lane_carries_a_document_for_every_record_it_has_to_take_back() -> None:
-    """§2.8.7's cleanup order needs a call for each record class the lane can remove.
-
-    A lane that cleans up "at the end" but has no document for, say, the seller profile leaves the
-    profile and its campaigns behind and reports success anyway.  These are the documents the
-    teardown asserts with, and the read-backs next to them are what make the removal a fact rather
-    than a mutation that returned ``true``.
-    """
     documents = stage2.STAGE_TWO_SUPPORT_DOCUMENTS
     removals = {
         "deleteCampaign": "deleteCampaign",
@@ -267,15 +195,6 @@ def test_the_lane_carries_a_document_for_every_record_it_has_to_take_back() -> N
 
 
 def test_the_teardown_stops_where_the_product_stops_and_says_so() -> None:
-    """The lane's cleanup boundary is the SDL's, not a wish.
-
-    ``deleteCampaign``, ``deleteSellerProfile`` and ``deleteOrder`` exist, so the lane removes the
-    Scout Campaign, the seller profile and the Orders it wrote.  No ``deleteUnit`` or
-    ``deleteUnitCampaign`` exists anywhere in the shipped schema, so the Unit and its Unit Campaigns
-    cannot be removed by any caller — the lane deactivates its Unit Campaign (the read side filters
-    ``isActive``) and records the rest as left behind.  Proving the absence here is what stops the
-    next reader from "adding the missing teardown call" out of thin air.
-    """
     sdl = _sdl()
     for available in ("deleteCampaign(", "deleteSellerProfile(", "deleteOrder("):
         assert available in sdl, f"the SDL no longer carries {available}, so the teardown cannot claim it"
@@ -286,7 +205,6 @@ def test_the_teardown_stops_where_the_product_stops_and_says_so() -> None:
 
 
 def test_the_introspection_gate_reports_what_the_deployed_api_answers() -> None:
-    """The runnable gate reads the API's own field list, not a guess about which build is live."""
     answered = stage2.stage_two_fields_in_schema(
         {
             "__schema": {
@@ -300,17 +218,10 @@ def test_the_introspection_gate_reports_what_the_deployed_api_answers() -> None:
 
 
 def test_the_shipped_sdl_carries_every_stage_two_endpoint() -> None:
-    """§2.1-§2.4 are in this tree, so the live suite has nothing to be blocked on here."""
     assert stage2.missing_stage_two_endpoints(_sdl()) == []
 
 
 def test_a_stage_one_build_stops_the_suite_and_names_the_endpoints() -> None:
-    """The runnable gate is the difference between *skipped* and *passed*.
-
-    The control is the pre-Stage-2 SDL shape: strip the Stage 2 fields out and the suite reports
-    exactly the endpoints it cannot exercise, which is what §2.8.5's "after the merge SHA's
-    `Deploy Dev` run is green" condition needs in writing.
-    """
     stage_one_only = _sdl()
     for field in stage2.STAGE_TWO_WRITES + stage2.STAGE_TWO_READS:
         stage_one_only = stage_one_only.replace(f"  {field}(", f"  legacy_{field}(")
@@ -321,17 +232,7 @@ def test_a_stage_one_build_stops_the_suite_and_names_the_endpoints() -> None:
     assert stage2.MISSING_ENDPOINT_NOTE.count(" ") > 5
 
 
-# ---------------------------------------------------------------------------
-# What a persisted Stage 2 answer has to satisfy
-# ---------------------------------------------------------------------------
-
-
 def _position(**overrides: Any) -> dict[str, Any]:
-    """One ``inventoryPositions`` item, at the SS-SM-10 starting balances by default.
-
-    The defaults are the numbers the smoke plan's ``SS-SM-10`` fixture produces for Butter: 8
-    received, 2 issued to a Scout, 4 assigned to a future event, 3 on order.
-    """
     values: dict[str, Any] = {
         "unitCampaignId": "UC#lane",
         "productId": "CATALOG#lane#prod-2",
@@ -350,7 +251,6 @@ def _position(**overrides: Any) -> dict[str, Any]:
 
 
 def test_a_consistent_position_reports_no_violation() -> None:
-    """The §5.2 formulas hold for the SS-SM-10 starting balances."""
     assert stage2.position_arithmetic_violations([_position()]) == []
 
 
@@ -364,7 +264,6 @@ def test_a_consistent_position_reports_no_violation() -> None:
     ],
 )
 def test_a_position_that_breaks_a_formula_is_named_with_its_formula(broken: dict[str, Any], why: str) -> None:
-    """A stored-looking number that disagrees with the rows is the defect §2.8.5 looks for."""
     violations = stage2.position_arithmetic_violations([_position(**broken)])
     assert len(violations) == 1, violations
     assert why in violations[0], violations
@@ -372,7 +271,6 @@ def test_a_position_that_breaks_a_formula_is_named_with_its_formula(broken: dict
 
 
 def test_an_answer_missing_a_quantity_is_reported_rather_than_counted_as_zero() -> None:
-    """A projection that stopped answering a field must not read as a balance of nothing."""
     answer = _position()
     del answer["unassignedKernelQty"]
     violations = stage2.position_arithmetic_violations([answer])
@@ -380,7 +278,6 @@ def test_an_answer_missing_a_quantity_is_reported_rather_than_counted_as_zero() 
 
 
 def test_an_overage_position_is_checked_against_the_overage_rule() -> None:
-    """Assignment above sellable stock is legal and reported, never folded into unassigned."""
     over = _position(
         kernelPhysicalQty=2,
         sellableKernelQty=2,
@@ -395,7 +292,6 @@ def test_an_overage_position_is_checked_against_the_overage_rule() -> None:
 
 
 def test_custody_totals_group_by_product_and_keep_absence_distinct_from_zero() -> None:
-    """``INV-Q-04-01``: custody is read per product, and no row is not a row at zero."""
     rows = [
         {"productId": "CATALOG#lane#prod-2", "withScoutQty": 4},
         {"productId": "CATALOG#lane#prod-1", "withScoutQty": 1},
@@ -406,7 +302,6 @@ def test_custody_totals_group_by_product_and_keep_absence_distinct_from_zero() -
 
 
 def _movement(**overrides: Any) -> dict[str, Any]:
-    """One ``inventoryMovements`` item, of the RECEIPT kind by default."""
     values: dict[str, Any] = {
         "movementId": "Movement#1",
         "productId": "CATALOG#lane#prod-2",
@@ -428,7 +323,6 @@ def _movement(**overrides: Any) -> dict[str, Any]:
 
 
 def test_the_trail_holds_each_expected_movement_exactly_once() -> None:
-    """SS-SM-03 step 4-7: the receipt and both adjustments are one movement each, with a reason."""
     trail = [
         _movement(reason="Received 8 Butter"),
         _movement(
@@ -457,7 +351,6 @@ def test_the_trail_holds_each_expected_movement_exactly_once() -> None:
 
 
 def test_a_write_that_ran_twice_is_reported_as_running_twice() -> None:
-    """The duplicate a replayed mutation would leave behind is the trail's own evidence."""
     trail = [_movement(), _movement(movementId="Movement#2")]
     violations = stage2.movement_trail_violations(trail, [{"movementType": "RECEIPT", "kernelPhysicalDelta": 8}])
     assert violations == [
@@ -466,7 +359,6 @@ def test_a_write_that_ran_twice_is_reported_as_running_twice() -> None:
 
 
 def test_an_expected_movement_the_trail_does_not_hold_is_named() -> None:
-    """A custody issue that moved a balance but wrote no movement is the AC-03 defect."""
     violations = stage2.movement_trail_violations(
         [_movement()],
         [
@@ -479,7 +371,6 @@ def test_an_expected_movement_the_trail_does_not_hold_is_named() -> None:
 
 
 def test_a_leftover_movement_naming_no_actor_or_no_reason_is_a_trail_gap() -> None:
-    """SS-SM-03 step 7 and step 8: history identifies who acted and why."""
     trail = [
         _movement(),
         _movement(
@@ -499,7 +390,6 @@ def test_a_leftover_movement_naming_no_actor_or_no_reason_is_a_trail_gap() -> No
 
 
 def test_a_custody_sale_movement_is_matched_on_its_order_link() -> None:
-    """``SCOUT_SALE_CONSUME`` names the sale that consumed the custody (``ORD-API-02-01``)."""
     trail = [
         _movement(
             movementId="Movement#9",
@@ -516,7 +406,6 @@ def test_a_custody_sale_movement_is_matched_on_its_order_link() -> None:
 
 
 def test_council_needs_are_both_reported_and_never_a_single_number() -> None:
-    """``RPT-06`` / SS-SM-10 step 2: need 4 from physical stock, need 8 after assignments."""
     assert stage2.council_need_positions(demand=10, sellable=6, unassigned=2) == {
         "physicalStockNeed": 4,
         "afterAssignmentsNeed": 8,
@@ -528,26 +417,18 @@ def test_council_needs_are_both_reported_and_never_a_single_number() -> None:
 
 
 def test_a_fulfillment_from_stock_moves_demand_and_stock_together_so_both_needs_hold() -> None:
-    """SS-SM-10 step 5: both numbers stay put when demand and available stock each fall by 1."""
     before = stage2.council_need_positions(demand=10, sellable=6, unassigned=2)
     after = stage2.council_need_positions(demand=9, sellable=5, unassigned=1)
     assert before == after == {"physicalStockNeed": 4, "afterAssignmentsNeed": 8}
 
 
 def test_an_external_council_fulfillment_lowers_need_without_touching_stock() -> None:
-    """SS-SM-10 step 6: demand falls, the shelf does not, and both needs fall by one."""
     after = stage2.council_need_positions(demand=8, sellable=5, unassigned=1)
     assert after == {"physicalStockNeed": 3, "afterAssignmentsNeed": 7}
 
 
-# ---------------------------------------------------------------------------
-# The live spec's own contract: same rules as Stage 1, checked here
-# ---------------------------------------------------------------------------
-
 STAGE_TWO_SPEC = REPO_ROOT / "tests" / "e2e" / "test_smoke_show_sell_stage2.py"
 
-#: Anything that would make the lane runnable by a second, drifting path, or that would put a
-#: fixture credential where a repository secret would have to be.
 FORBIDDEN_IN_A_LIVE_LANE: tuple[str, ...] = (
     "boto3",
     "admin_create_user",
@@ -559,17 +440,14 @@ FORBIDDEN_IN_A_LIVE_LANE: tuple[str, ...] = (
 
 
 def _spec_source() -> str:
-    """The Stage 2 spec's source."""
     return STAGE_TWO_SPEC.read_text(encoding="utf-8")
 
 
 def _spec_tree() -> ast.Module:
-    """The Stage 2 spec, parsed."""
     return ast.parse(_spec_source())
 
 
 def test_the_stage_two_spec_is_a_slow_lane_and_never_a_smoke_test() -> None:
-    """``-m smoke`` runs on every push to ``dev``, and no CI path holds these passwords."""
     markers: list[str] = []
     for node in _spec_tree().body:
         if not (isinstance(node, ast.Assign) and any(getattr(t, "id", "") == "pytestmark" for t in node.targets)):
@@ -583,12 +461,6 @@ def test_the_stage_two_spec_is_a_slow_lane_and_never_a_smoke_test() -> None:
 
 
 def test_no_workflow_runs_the_stage_two_lane_or_names_its_identities() -> None:
-    """The lane is executed by a human or a scheduled QA run, never by a repository secret.
-
-    The guard for Stage 1 bans the substring ``test_smoke_show_sell``, which this file's own name
-    contains, so the ban is asserted here against the workflows too: adding this spec to a CI job
-    would be the first step toward putting the fixture passwords in repository secrets.
-    """
     needles = ("qa-show-sell", "TEST_QA_SHOW_SELL", "test_smoke_show_sell", "qa_fixture")
     offenders = [
         path.name
@@ -599,7 +471,6 @@ def test_no_workflow_runs_the_stage_two_lane_or_names_its_identities() -> None:
 
 
 def test_the_stage_two_lane_holds_no_aws_or_cognito_admin_path() -> None:
-    """The lane consumes the fixture identities; it never creates, repairs, or lists them."""
     offenders = [
         needle
         for needle in FORBIDDEN_IN_A_LIVE_LANE
@@ -608,18 +479,7 @@ def test_the_stage_two_lane_holds_no_aws_or_cognito_admin_path() -> None:
     assert not offenders, f"the Stage 2 lane reaches for provisioning: {offenders}"
 
 
-# ---------------------------------------------------------------------------
-# Cleanup is a gate: a failed or blocked step fails the run
-# ---------------------------------------------------------------------------
-
-
 def test_a_teardown_step_that_raises_comes_back_as_a_failed_verdict() -> None:
-    """A refused mutation or an unmet read-back is a verdict, not a note in the record.
-
-    Before this shape the lane caught ``GraphQLError`` in its teardown and appended an ordinary
-    observation, so a refused ``deleteOrder`` left pytest green.  The verdict rule now lives in the
-    support module, where a lane defect cannot hide behind a deployed stack.
-    """
     for exc in (
         RuntimeError("deleteOrder refused: Forbidden"),
         AssertionError("custody balances still hold stock"),
@@ -636,12 +496,6 @@ def test_a_teardown_step_that_raises_comes_back_as_a_failed_verdict() -> None:
 
 
 def test_a_step_the_environment_made_impossible_is_blocked_and_still_not_clean() -> None:
-    """``blocked`` names a step the environment refused, and it never counts as cleanup done.
-
-    The dev case is real: ``kernelworx-qa-ue1-dev`` is denied ``dynamodb:Scan`` on the Stage 2
-    inventory table, so those rows are neither removed nor proven absent.  That belongs in the record
-    as a gate that is not met.
-    """
 
     def blocked() -> str:
         raise stage2.CleanupBlocked("BLOCKED kernelworx-inventory-ue1-dev: AccessDeniedException")
@@ -668,11 +522,6 @@ def test_a_cleanup_gate_with_only_observations_is_clean() -> None:
 
 
 def test_a_failed_cleanup_step_fails_the_run() -> None:
-    """This is the regression the review asked for: cleanup failure and green cannot coexist.
-
-    The lane calls :func:`~tests.e2e.utils.show_sell_stage2_support.assert_cleanup_clean` after it
-    writes its evidence, so a failed teardown leaves both a record and a red run.
-    """
     rows = [
         stage2.cleanup_row("§2.8.7 teardown / AUTH-P", "revokeShare refused: Forbidden", result=stage2.CLEANUP_FAILED)
     ]
@@ -684,12 +533,6 @@ def test_a_failed_cleanup_step_fails_the_run() -> None:
 
 
 def test_a_blocked_cleanup_step_is_reported_and_fatal_only_under_the_strict_gate() -> None:
-    """A step the environment refused is not the lane's failure, and it is never passed over.
-
-    The lane reports it in ``cleanup.json`` as ``blocked`` with the error, and
-    ``SS_STRICT_CLEANUP=1`` (``stage2.STRICT_CLEANUP``) turns it fatal — the state the gate reaches
-    when the Stage 2 table grant lands for the QA identity.
-    """
     rows = [
         stage2.cleanup_row(
             "§2.8.7 fixture sweep / lane",
@@ -708,7 +551,6 @@ def test_a_blocked_cleanup_step_is_reported_and_fatal_only_under_the_strict_gate
 def test_the_strict_cleanup_gate_is_an_environment_switch_not_a_code_default(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Flipping it has to be a runbook decision a reviewer can see, not an edit."""
     monkeypatch.delenv("SS_STRICT_CLEANUP", raising=False)
     assert stage2.STRICT_CLEANUP is False
     monkeypatch.setattr(stage2, "STRICT_CLEANUP", True)
@@ -724,15 +566,6 @@ def test_the_strict_cleanup_gate_is_an_environment_switch_not_a_code_default(
 
 
 def test_a_sweep_report_is_judged_by_which_class_of_row_survived() -> None:
-    """A surviving row is not one thing: the class says whether the lane may call itself clean.
-
-    The sweeper's exit code only says something was left behind, and the lane used to read that as its
-    own pass or fail.  Another tenant's row surviving is the proof the sweep was narrow enough; a row this
-    lane's tokens named that no reviewed rule can attribute is residue nobody looked at, and is the lane's
-    failure; the two residues checklist §2.8.7 accepts as amended (WORK-162) are recorded with their
-    counts and are fatal only for a strict run; and a table no product read can answer is a gate that
-    stays open, because nothing about it is proven.
-    """
     clean: dict[str, list[str]] = {
         "left": [],
         "failed": [],
@@ -768,13 +601,6 @@ def test_a_sweep_report_is_judged_by_which_class_of_row_survived() -> None:
 
 
 def test_the_two_accepted_residues_are_recorded_and_not_reported_as_cleaned() -> None:
-    """Amendment B accepts a retained audit trail and an unreadable table; it does not hide either one.
-
-    The lane has no supported path to an ``InventoryMovement`` delete and no grant to scan the Stage 2
-    tables, so those two residues are a decision rather than a defect.  They still have to reach the record
-    with their counts, and ``SS_STRICT_CLEANUP=1`` has to turn them back into a failed run — the acceptance
-    is reversible without an edit, which is what keeps it an acceptance rather than a quiet default.
-    """
     residue = {
         "left": [],
         "failed": [],
@@ -810,13 +636,6 @@ def test_the_two_accepted_residues_are_recorded_and_not_reported_as_cleaned() ->
 
 
 def test_the_lane_counts_its_residue_before_the_teardown_that_hides_it() -> None:
-    """Amendment B's counts exist only while a read still answers, so the order in the ``finally`` is the gate.
-
-    The sweep deletes the Unit and Unit Campaign rows every Stage 2 query is keyed on.  Counted afterwards,
-    those reads answer ``NOT_FOUND`` and a careless record would print that as zero residue while the
-    append-only movement rows sit on in the same partition.  So the census has to come first, then the
-    product teardown, then the sweep.
-    """
     tree = _spec_tree()
     test = next(
         node
@@ -846,7 +665,6 @@ def test_the_lane_counts_its_residue_before_the_teardown_that_hides_it() -> None
 
 
 def test_an_unanswerable_table_keeps_the_sweep_gate_open() -> None:
-    """The amendment accepts residue it can name, not residue it has no way to see."""
     row = stage2.cleanup_row(
         "§2.8.7 fixture sweep / lane",
         "0 row(s) deleted, 3 table(s) unreadable (kernelworx-inventory-ue1-dev: dynamodb:Scan); "
@@ -867,7 +685,6 @@ def test_an_unanswerable_table_keeps_the_sweep_gate_open() -> None:
 
 
 def test_the_lane_reads_every_survivor_class_and_never_passes_on_the_exit_code_alone() -> None:
-    """The report is only as good as the parser, so the classes have to survive the trip into the record."""
     sweep = next(
         node
         for node in ast.walk(_spec_tree())
@@ -889,14 +706,6 @@ def test_the_lane_reads_every_survivor_class_and_never_passes_on_the_exit_code_a
 
 
 def test_every_table_the_sweep_cannot_read_is_answered_by_a_named_product_read() -> None:
-    """Amendment B's acceptance is conditional: the residue has to be nameable without a scan.
-
-    ``kernelworx-qa-ue1-dev`` is denied ``dynamodb:Scan`` on exactly the Stage 2 inventory, orders and
-    order-fulfillment tables (``docs/QA_FIXTURE_RUNBOOK.md``), and the lane holds no other AWS path.  So the
-    record answers each of those three with the application's own queries, scoped to the ids this lane was
-    answered.  A fourth unreadable table with no entry here is reported as residue nobody can prove, which
-    is the whole point of the mapping being a table rather than a sentence.
-    """
     tree = _spec_tree()
     assignment = next(
         node
@@ -931,13 +740,11 @@ def test_every_table_the_sweep_cannot_read_is_answered_by_a_named_product_read()
 
 
 def test_an_unrecognized_cleanup_verdict_is_refused_at_the_row() -> None:
-    """There is no third verdict that means "fine, move on"."""
     with pytest.raises(AssertionError, match="unknown cleanup result"):
         stage2.cleanup_row("§2.8.7 teardown", "something happened", result="blocked-then-retried")
 
 
 def test_the_journey_judges_cleanup_after_it_has_written_the_evidence() -> None:
-    """The record of a failed teardown is what a reviewer reads, and the run still has to fail."""
     tree = _spec_tree()
     test = next(
         node
@@ -959,7 +766,6 @@ def test_the_journey_judges_cleanup_after_it_has_written_the_evidence() -> None:
 
 
 def test_the_journey_records_every_cleanup_row_with_its_own_verdict() -> None:
-    """A cleanup row is recorded with ``result=row["result"]``, never with the default."""
     tree = _spec_tree()
     test = next(
         node
@@ -980,7 +786,6 @@ def test_the_journey_records_every_cleanup_row_with_its_own_verdict() -> None:
 
 
 def test_every_teardown_step_reports_through_the_verdict_helper() -> None:
-    """One verdict rule, so a step cannot invent a friendlier outcome than the gate has."""
     tree = _spec_tree()
     teardown = next(
         node for node in ast.walk(tree) if isinstance(node, ast.FunctionDef) and node.name == "_teardown_lane"
@@ -1004,13 +809,6 @@ def test_every_teardown_step_reports_through_the_verdict_helper() -> None:
 
 
 def test_the_lane_sweeps_tables_through_the_fixture_script_and_never_through_aws() -> None:
-    """The Unit and Unit Campaign rows go through ``scripts/qa_fixture.py sweep``.
-
-    Project memory (AGENTS.md, "Show & Sell QA login fixture on the dev pool") says the acceptance
-    harness holds no AWS credentials: a second path to a fixture row is a path that drifts.  So the
-    lane names its own tokens and the sanctioned sweeper decides what is fixture-owned, and the
-    support module reaches it by subprocess, not by boto3.
-    """
     support = Path(stage2.__file__).read_text(encoding="utf-8")
     spec_source = _spec_source()
 
@@ -1023,15 +821,6 @@ def test_the_lane_sweeps_tables_through_the_fixture_script_and_never_through_aws
 
 
 def test_the_lane_names_its_rows_by_kind_never_by_free_text() -> None:
-    """A destructive sweep runs with ``--yes`` already given, so free text is not a scoping mechanism.
-
-    ``scripts/qa_fixture.py sweep`` refuses a token that does not name its kind, and the refusal is
-    worthless if the caller that builds the tokens hands over a bare ``DATA_ID``.  So the lane's token
-    builder is pinned to the kinds its rows are actually keyed on, which is also the list that closes
-    the attribution gap: a balance or custody row names a Unit Campaign and a product, a join-code
-    pointer names a campaign id and a code, a roster row names a profile, and an active-join guard is
-    the one row only its own Scout Campaign id can select.
-    """
     builder = next(
         node
         for node in ast.walk(_spec_tree())
@@ -1052,15 +841,6 @@ def test_the_lane_names_its_rows_by_kind_never_by_free_text() -> None:
 
 
 def test_a_prior_lane_sweep_names_a_guard_by_its_campaign_id() -> None:
-    """A prior run's active-join guard is only reachable by that run's Scout Campaign id.
-
-    Every lane shares the same four fixture identities, and ``build_membership_guard_item`` writes one
-    ``SCOUT_CAMPAIGN#<campaignId>/MEMBERSHIP_GUARD`` row per Scout Campaign, so a sweep that named only
-    a profile would delete the guard of a Campaign another lane is still joined to.  The sweeper's rule
-    requires the exact Campaign identity; the prior-lane sweep therefore reads each prior Unit
-    Campaign's roster — the read that answers ``campaignId`` — while the join still exists, and hands
-    those ids over as ``campaign=`` tokens.  A guard it cannot name is left and reported.
-    """
     sweep = next(
         node
         for node in ast.walk(_spec_tree())
@@ -1084,13 +864,6 @@ def test_a_prior_lane_sweep_names_a_guard_by_its_campaign_id() -> None:
 
 
 def test_the_lane_deactivates_only_the_campaigns_it_created() -> None:
-    """A Unit this run reused can carry another run's Campaigns, and they are not this run's to switch off.
-
-    Lane construction reuses a Unit that already answers this run's tenant key (``unitCreation`` says
-    which happened), so the Unit's campaign list is not the same set as the campaigns this run created.
-    The teardown therefore names its own campaign ids — the one it built plus the move leg's
-    destination — and reports what it left alone.
-    """
     teardown = next(
         node for node in ast.walk(_spec_tree()) if isinstance(node, ast.FunctionDef) and node.name == "_teardown_lane"
     )
@@ -1122,15 +895,6 @@ def test_the_lane_deactivates_only_the_campaigns_it_created() -> None:
 
 
 def test_every_field_the_canary_snapshot_reads_is_one_its_query_selects() -> None:
-    """A field the document never asks for reads as missing, and ``or 0`` turns that into a number.
-
-    The first version of the canary snapshot summed ``totalQuantity``: the shipped ``Order`` type has no
-    such field, so the sum was always 0 and the attached record said "0 units ordered" about a canary
-    that had a sale.  The snapshot now walks the line quantities the selection carries, and refuses an
-    Order that answers none.  The Unit Campaign's ``isActive`` is part of the snapshot for the same
-    reason — the teardown's last GraphQL step is a deactivation, and a canary that was switched off
-    would otherwise still answer identical balances.
-    """
     document = stage2.STAGE_TWO_DOCUMENTS["unitScoutCampaignOrders"]
     snapshot = next(
         node for node in ast.walk(_spec_tree()) if isinstance(node, ast.FunctionDef) and node.name == "_lane_snapshot"
@@ -1184,7 +948,6 @@ def test_every_field_the_canary_snapshot_reads_is_one_its_query_selects() -> Non
 
 
 def test_the_sweeper_is_wired_into_the_runbook_the_lane_is_run_from() -> None:
-    """A cleanup path nobody can run is a cleanup path nobody runs."""
     runbook = (REPO_ROOT / "tests" / "e2e" / "README.md").read_text(encoding="utf-8")
     assert "qa_fixture.py sweep" in runbook or "qa_fixture.py\n    sweep" in runbook, (
         "tests/e2e/README.md must carry the sweep command the lane calls"
@@ -1192,7 +955,6 @@ def test_the_sweeper_is_wired_into_the_runbook_the_lane_is_run_from() -> None:
 
 
 def test_every_stage_two_screenshot_masks_the_join_code() -> None:
-    """A Stage 2 tab is a Unit Campaign page, and it renders the live join code like the others."""
     for call in ast.walk(_spec_tree()):
         if not (isinstance(call, ast.Call) and getattr(call.func, "attr", "") == "screenshot"):
             continue
@@ -1208,11 +970,6 @@ def test_every_stage_two_screenshot_masks_the_join_code() -> None:
 
 
 def test_the_stage_two_lane_names_no_origin_and_publishes_the_one_it_is_given() -> None:
-    """One origin reaches both halves of the run, and it never comes from a literal.
-
-    A hardcoded origin is the failure that reads as a defect in the build: the browser drives one
-    host while GraphQL answers another, and every assertion compares two different deployments.
-    """
     source = _spec_source()
     assert "://" not in source, "the spec names an origin itself instead of reading the deployed one"
     assert "publish_base_url()" in source

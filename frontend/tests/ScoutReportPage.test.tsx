@@ -1,16 +1,3 @@
-/**
- * The Scout report screen, checked the way a Scout would check it.
- *
- * A Scout has no separate ledger to audit this report against, which makes the quiet
- * failures the dangerous ones: a screen that folds a second Unit Campaign into one row,
- * shows the same sale twice, or reads the administrative projection instead of the
- * participant one has no visible symptom. So the reconciliation tests hand the screen rows,
- * then assemble the same rows straight through the report library and require the page and
- * the library to agree cell by cell — and the rest pin the behaviours the checklist names
- * for this report: one row per originating Unit Campaign with nothing merged, a revoked
- * share excluding its Scout, the participant projection rather than the administrative one,
- * and a Scout who left and rejoined still appearing once.
- */
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { configure, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
@@ -63,12 +50,6 @@ beforeEach(() => {
 afterEach(() => {
   vi.unstubAllGlobals();
 });
-
-// ---------------------------------------------------------------------------
-// Fixtures. Written once as the rows the server answers with, and again by
-// `reference` as the assembler's input — the two paths are wired independently,
-// which is the only reason comparing them means anything.
-// ---------------------------------------------------------------------------
 
 function line(over: Partial<GqlParticipantOrderLineFact> = {}): GqlParticipantOrderLineFact {
   return {
@@ -133,7 +114,6 @@ function read(query: unknown, variables: Record<string, unknown> | undefined, da
   return { request: { query, variables }, result: { data } };
 }
 
-/** The connections the participant reads answer with, typed the way the schema names them. */
 function connection(field: string, items: readonly unknown[], endCursor: string | null = null) {
   const [itemType, connectionType] = CONNECTION_TYPES[field];
   return {
@@ -151,7 +131,6 @@ const CONNECTION_TYPES: Readonly<Record<string, readonly [string, string]>> = {
   scoutCampaignPendingAllocations: ['ParticipantPendingAllocation', 'ParticipantPendingAllocationConnection'],
 };
 
-/** `listMyProfiles`: the Scout profiles this account owns. */
 function profileRows(profiles: readonly { profileId: string; name: string }[]) {
   return profiles.map((profile) => ({
     profileId: profile.profileId,
@@ -170,12 +149,6 @@ function myProfiles(profiles: readonly { profileId: string; name: string }[]) {
   return read(LIST_MY_PROFILES, { limit: 100 }, { listMyProfiles: { __typename: 'SellerProfileConnection', profiles: profileRows(profiles), nextToken: null } });
 }
 
-/**
- * One page of the account's own Scout profiles.
- *
- * `nextToken` says the list continues; `cursor` says which page this one is, which is
- * the variables discovery sends when it follows that cursor.
- */
 function myProfilesPage(profiles: readonly { profileId: string; name: string }[], nextToken: string | null, cursor?: string) {
   return read(
     LIST_MY_PROFILES,
@@ -184,7 +157,6 @@ function myProfilesPage(profiles: readonly { profileId: string; name: string }[]
   );
 }
 
-/** `listMyShares`: the Scout profiles another account shared to this one. */
 function myShares(shares: readonly { profileId: string; name: string; permissions?: readonly string[] }[]) {
   return {
     request: { query: LIST_MY_SHARES },
@@ -209,7 +181,6 @@ function myShares(shares: readonly { profileId: string; name: string; permission
   };
 }
 
-/** `listCampaignsByProfile`: the Scout Campaigns one profile sells in. */
 function profileCampaigns(
   profileId: string,
   campaigns: readonly { campaignId: string; name: string; unitCampaignId?: string | null }[],
@@ -243,7 +214,6 @@ function profileCampaigns(
   );
 }
 
-/** The three participant reads for one scope, answered with the given rows. */
 function scopeReads(
   campaignId: string,
   unitCampaignId: string | null,
@@ -272,7 +242,6 @@ function custodyScopesRead(profileId: string, scopes: readonly GqlScoutCustodySc
   };
 }
 
-/** A one-Scout account whose profile sells in CAMPAIGN. */
 function oneScout(
   rows: { lines?: GqlParticipantOrderLineFact[]; credits?: GqlParticipantSalesCredit[]; pending?: GqlParticipantPendingAllocation[] },
   unitCampaignId: string | null = null,
@@ -285,12 +254,6 @@ function oneScout(
   ];
 }
 
-/**
- * Every attempt a walk makes at the order-line read, failing.
- *
- * A page is tried more than once before the walk gives up, so a report that is to be seen
- * failing needs the whole ladder to fail — one blip is weather the walk waits out.
- */
 function linesFailures(campaignId: string, unitCampaignId: string | null) {
   const request = {
     query: LIST_SCOUT_CAMPAIGN_ORDER_LINES,
@@ -299,36 +262,18 @@ function linesFailures(campaignId: string, unitCampaignId: string | null) {
   return [1, 2, 3].map(() => ({ request, error: new Error('the network went away') }));
 }
 
-/**
- * Render the screen, optionally recording every operation the link sees.
- *
- * The recorder is how a test says a read never happened: an unmounted screen has no
- * reader for page two, and a re-walk has to ask for the rows again rather than reprint
- * the ones the earlier walk answered.
- */
-/** An operation the mocked link was asked to run. */
 type RecordedOperation = { query: unknown; variables?: Record<string, unknown> };
 
-/**
- * How often an operation named by its root field went through the recorder.
- *
- * By name rather than document identity: Apollo may hand the link a different document
- * object than the one the caller passed.
- */
 function asked(operations: readonly RecordedOperation[], fieldName: string): number {
   return operations.filter((operation) => print(operation.query as never).includes(fieldName)).length;
 }
 
 function renderAt(entry: string, mocks: readonly unknown[], operations?: RecordedOperation[]) {
-  // Tests that do not stage custody-index scopes get an empty answer unless their own
-  // mock (listed earlier, so MockLink matches it first) names some.
   const allMocks = [
     ...mocks,
     custodyScopesRead(PROFILE, [], Number.POSITIVE_INFINITY),
     custodyScopesRead(SHARED, [], Number.POSITIVE_INFINITY),
   ];
-  // MockedProvider's `link` prop replaces the mock link rather than joining it, so the
-  // recorder is composed in front of a MockLink built by hand.
   const link =
     operations === undefined
       ? undefined
@@ -353,7 +298,6 @@ function renderAt(entry: string, mocks: readonly unknown[], operations?: Recorde
   );
 }
 
-/** Every cell of one rendered row, as the report library would have printed it. */
 function expectRowCells(testId: string, columns: readonly ReportColumn[], expected: ReportRowData, rowIndex: number): void {
   for (const column of columns) {
     const value = expected[column.key];
@@ -362,7 +306,6 @@ function expectRowCells(testId: string, columns: readonly ReportColumn[], expect
   }
 }
 
-/** The same rows the screen walked, assembled straight through the library. */
 function reference(rows: {
   lines: readonly GqlParticipantOrderLineFact[];
   credits: readonly GqlParticipantSalesCredit[];
@@ -424,7 +367,6 @@ function notesText(): string {
   return screen.getByTestId('report-scout-notes').textContent ?? '';
 }
 
-/** No report table is on screen, and no CSV, XLSX, or print control is offered enabled. */
 function expectNoReportOrDownloads(): void {
   expect(screen.queryByTestId('scouts-table')).toBeNull();
   for (const kind of ['csv', 'xlsx', 'print']) {
@@ -447,13 +389,10 @@ describe('ScoutReportPage', () => {
     expect(expected.scouts.rows).toHaveLength(1);
     expectRowCells('scouts', expected.scouts.columns, expected.scouts.rows[0], 0);
 
-    // The reconciliation a reader would do by hand: the two line totals, the approved
-    // credit, and the pending share each land in their own column of one row.
     expect(screen.getByTestId('scouts-cell-orderLineCount-0').textContent).toBe('2');
     expect(screen.getByTestId('scouts-cell-approvedAllocationCents-0').textContent).toBe(formatCell('cents', 400));
     expect(screen.getByTestId('scouts-cell-pendingAllocationCents-0').textContent).toBe(formatCell('cents', 250));
     expect(screen.getByTestId('scouts-totals')).toBeInTheDocument();
-    // Every table the report has is on the screen, so every table the files carry is visible.
     for (const testId of ['orderLines-table', 'credit-table', 'pending-table', 'custody-table', 'scopes-table']) {
       expect(screen.getByTestId(testId)).toBeInTheDocument();
     }
@@ -481,15 +420,12 @@ describe('ScoutReportPage', () => {
     expect(screen.getAllByTestId(/^scouts-cell-unitCampaignId-\d+$/).map((cell) => cell.textContent)).toEqual([UC_ONE, UC_TWO]);
     for (const [index, row] of expected.scouts.rows.entries()) expectRowCells('scouts', expected.scouts.columns, row, index);
 
-    // The whole point of the split: neither row carries the other campaign's sales.
     const sales = screen.getAllByTestId(/^scouts-cell-individualSalesCents-\d+$/).map((cell) => cell.textContent);
     expect(sales).toEqual([formatCell('cents', 1000), formatCell('cents', 1000)]);
     expect(sales).not.toContain(formatCell('cents', 2000));
   });
 
   it('counts a Scout who left and rejoined once, across both membership intervals', async () => {
-    // One scope, a gap in the middle, and no roster this account can read. One row: the
-    // report counts a Scout's sales, not their spells on a roster.
     const rows = {
       lines: [
         line({ orderId: 'ORDER-before', lineItemId: 'LINE-before', subtotalCents: 600, orderDate: '2026-03-02T10:00:00Z' }),
@@ -504,16 +440,10 @@ describe('ScoutReportPage', () => {
     expect(screen.getAllByTestId(/^scouts-row-\d+$/)).toHaveLength(1);
     expect(screen.getByTestId('scouts-cell-individualSalesCents-0').textContent).toBe(formatCell('cents', 1000));
     expect(screen.getByTestId('scouts-cell-orderLineCount-0').textContent).toBe('2');
-    // The roster is not readable by a participant, so the state is called unknown rather
-    // than guessed: the report does not claim someone is on a roster it cannot see.
     expect(screen.getByTestId('scouts-cell-membershipState-0').textContent).toBe('UNKNOWN');
   });
 
   it('counts a line with no stable id, and says how many lines name no originating campaign', async () => {
-    // Two things the identity and origin checks can report but not repair: a line the
-    // seller never gave a stable id (counted, never folded, because there is nothing to
-    // fold it against) and a line whose originating Unit Campaign was never captured
-    // (its own row, never merged into the Scout's nearest total).
     const rows = {
       lines: [line({ lineItemId: null }), line({ orderId: 'ORDER-2', lineItemId: null, productId: 'PRODUCT-2', unitCampaignId: null, subtotalCents: 300 })],
       credits: [],
@@ -562,8 +492,6 @@ describe('ScoutReportPage', () => {
     renderAt(ALL_SCOPES_URL, [...oneScout(rows), custodyRead(PROFILE, UC_ONE, [custody()])]);
     await screen.findByTestId('pending-table');
 
-    // EVENT-1 was approved at version 2, so its version-1 picture is retired; EVENT-2's
-    // picture sits above a suspension, so it still stands and says so.
     expect(screen.getAllByTestId(/^pending-row-\d+$/)).toHaveLength(1);
     expect(within(screen.getByTestId('pending-table')).getByText('EVENT-2')).toBeInTheDocument();
     expect(within(screen.getByTestId('pending-table')).queryByText('EVENT-1')).not.toBeInTheDocument();
@@ -600,9 +528,6 @@ describe('ScoutReportPage', () => {
   });
 
   it('queries custody from the joined campaign when stock was issued before any sale or credit (FUNC-7)', async () => {
-    // The Kernel issued stock right after the Scout Campaign joined, and no Order line
-    // or credit row exists yet: the custody index (and joined campaign link) names the
-    // scope independently of financial activity.
     const operations: RecordedOperation[] = [];
     renderAt(
       ALL_SCOPES_URL,
@@ -628,8 +553,6 @@ describe('ScoutReportPage', () => {
   });
 
   it('keeps custody in a prior campaign after the Scout leaves it and joins another with no sales or credit (FUNC-7)', async () => {
-    // Stock was issued in UC_ONE before any sale; the Scout then left UC_ONE and joined
-    // UC_TWO, so the campaign link names UC_TWO alone while custody still sits in UC_ONE.
     const operations: RecordedOperation[] = [];
     renderAt(
       ALL_SCOPES_URL,
@@ -676,18 +599,12 @@ describe('ScoutReportPage', () => {
     await screen.findByTestId('scouts-table');
 
     expect(screen.getByTestId('scouts-cell-profileId-0').textContent).toBe(SHARED);
-    // The names a participant cannot read are printed as the ids their rows carry: the
-    // share says who the Scout is, but only a roster says who is on a campaign, and this
-    // account cannot read one. The report says "PROFILE#bo" rather than inventing a name.
     expect(screen.getByTestId('scouts-cell-scoutName-0').textContent).toBe(SHARED);
     expect(screen.getByTestId('scouts-cell-campaignName-0').textContent).toBe(CAMPAIGN);
     expect(screen.getByTestId('scouts-cell-membershipState-0').textContent).toBe('UNKNOWN');
   });
 
   it('excludes a Scout whose share was revoked: the live share list is the authority', async () => {
-    // The share is gone, so `listMyShares` answers nothing: no scope is built, the
-    // participant reads are never opened, and no figure is printed. A screen that kept the
-    // grant from an earlier read would hand Bo's sales to an account that cannot see them.
     renderAt(ALL_SCOPES_URL, [myProfiles([]), myShares([])]);
     const alert = await screen.findByText(/no Scout profile/);
     expect(alert.textContent).toContain('no Scout profile');
@@ -718,13 +635,11 @@ describe('ScoutReportPage', () => {
     expect(within(picker).getByText(/Ana Scout/)).toBeInTheDocument();
     expect(within(picker).getByText(/Bo Scout/)).toBeInTheDocument();
     expect(document.querySelector('[data-testid="scouts-table"]')).toBeNull();
-    // The choice names the Scout in the URL, so the link can be handed to that Scout.
     expect(within(picker).getByTestId(`scout-report-choice-${PROFILE}`).closest('a')?.getAttribute('href')).toBe(
       `/show-sell/scout/report/${encodeURIComponent(PROFILE)}`,
     );
     first.unmount();
 
-    // Chosen: the report counts that Scout alone, and the other profile's rows are not there.
     renderAt(`/show-sell/scout/report/${encodeURIComponent(PROFILE)}`, [
       ...identities,
       ...scopeReads(CAMPAIGN, null, { lines: [line()], credits: [], pending: [] }),
@@ -762,9 +677,6 @@ describe('ScoutReportPage', () => {
       expected: 'Own Scout profiles could not be read',
     },
   ])('fails the whole report and offers no downloads when $side identity discovery fails', async ({ identityMocks, expected }) => {
-    // The surviving read names a valid scope with sales waiting behind it. Walking it
-    // anyway is the defect: the reader would get a downloadable report over half the
-    // account's scopes.
     const operations: RecordedOperation[] = [];
     renderAt(
       ALL_SCOPES_URL,
@@ -783,15 +695,11 @@ describe('ScoutReportPage', () => {
     expect(alert.textContent).toContain(expected);
     expect(screen.getByTestId('scout-scopes-retry')).toBeEnabled();
     expectNoReportOrDownloads();
-    // Not even the campaign list or the surviving scope's rows are walked.
     expect(asked(operations, 'query ListCampaignsByProfile')).toBe(0);
     expect(asked(operations, 'query ListScoutCampaignOrderLines')).toBe(0);
   });
 
   it('says a profile may be missing, rather than that the account holds none', async () => {
-    // One identity read failed, so the empty list is what answered, not what exists.
-    // "This account holds no Scout profile" would state as fact the exact possibility the
-    // failure raised.
     renderAt(ALL_SCOPES_URL, [
       myProfiles([]),
       { request: { query: LIST_MY_SHARES }, error: new Error('The share list is not answering.') },
@@ -804,8 +712,6 @@ describe('ScoutReportPage', () => {
   });
 
   it('reports the identity failure rather than judging a named Scout against a partial scope list', async () => {
-    // Whether the account can report on PROFILE#stranger is unknown until the shared
-    // read answers, so the discovery failure outranks the unknown-Scout refusal.
     renderAt(`/show-sell/scout/report/${encodeURIComponent('PROFILE#stranger')}`, [
       myProfiles([{ profileId: PROFILE, name: 'Ana Scout' }]),
       { request: { query: LIST_MY_SHARES }, error: new Error('The share list is not answering.') },
@@ -820,8 +726,6 @@ describe('ScoutReportPage', () => {
 
   it('reports one Unit Campaign when the URL names one, and asks custody only for it', async () => {
     const rows = { lines: [line()], credits: [credit()], pending: [pending()] };
-    // The reads are addressed by the Unit Campaign the URL names, so the walk opens no
-    // connection for any other campaign this Scout sells in.
     renderAt(`/show-sell/campaigns/${encodeURIComponent(UC_ONE)}/scout-report`, [
       ...oneScout(rows, UC_ONE),
       custodyRead(PROFILE, UC_ONE, [custody(), custody({ productId: 'PRODUCT-9' })]),
@@ -830,19 +734,14 @@ describe('ScoutReportPage', () => {
 
     expect(document.querySelectorAll('[data-testid^="scouts-row-"]')).toHaveLength(1);
     expect(screen.getByTestId('scouts-cell-unitCampaignId-0').textContent).toBe(UC_ONE);
-    // A custody balance for a product no sales row names prints without an invented name.
     const custodyTable = screen.getByTestId('custody-table');
     expect(within(custodyTable).getAllByText('Camp badges')).toHaveLength(1);
     expect(within(custodyTable).getByText('PRODUCT-9')).toBeInTheDocument();
-    // The header says what was asked for, and the way back is the signup page it came from.
     expect(screen.getAllByText(new RegExp(UC_ONE)).length).toBeGreaterThan(0);
     expect(screen.getByRole('link', { name: 'My signups' })).toBeInTheDocument();
   });
 
   it('falls back to a profile’s newest campaign, and names the choice by the campaign id when no name came back', async () => {
-    // `listCampaignsByProfile` answers nothing for both profiles — a Scout in one campaign
-    // whose campaign list has not been read yet. The newest campaign each identity names is
-    // still walked, and the picker says the id rather than leaving the choice blank.
     renderAt(`/show-sell/campaigns/${encodeURIComponent(UC_ONE)}/scout-report`, [
       myProfiles([
         { profileId: PROFILE, name: 'Ana Scout' },
@@ -854,7 +753,6 @@ describe('ScoutReportPage', () => {
     ]);
     const picker = await screen.findByTestId('scout-report-picker');
     expect(within(picker).getByText(`Ana Scout — ${CAMPAIGN} (OWNER)`)).toBeInTheDocument();
-    // A scoped picker stays scoped: the choice carries the Unit Campaign the reader asked about.
     expect(within(picker).getByTestId(`scout-report-choice-${PROFILE}`).closest('a')?.getAttribute('href')).toBe(
       `/show-sell/campaigns/${encodeURIComponent(UC_ONE)}/scout-report/${encodeURIComponent(PROFILE)}`,
     );
@@ -864,8 +762,6 @@ describe('ScoutReportPage', () => {
   it('treats a share it cannot name as read-only, and never widens an unknown permission', async () => {
     renderAt(ALL_SCOPES_URL, [
       {
-        // A profile the account holds but does not own, carrying a permission this screen
-        // has never heard of: the narrower reading wins, so the grant is READ.
         request: { query: LIST_MY_PROFILES, variables: { limit: 100 } },
         result: {
           data: {
@@ -899,8 +795,6 @@ describe('ScoutReportPage', () => {
   });
 
   it('stops reading custody when the reader stops the report', async () => {
-    // The stop button belongs to the walk itself: a Scout who stops a report should not get
-    // a half-walked page of sales, and the cancel has to reach the reads, not just the UI.
     renderAt(ALL_SCOPES_URL, [
       myProfiles([{ profileId: PROFILE, name: 'Ana Scout' }]),
       myShares([]),
@@ -942,9 +836,6 @@ describe('ScoutReportPage', () => {
   });
 
   it('refuses rather than invents a scope when a profile names no campaign at all', async () => {
-    // Neither the campaign list nor the profile's newest campaign answers: there is no
-    // scope to walk, and a report over an invented one would print nothing and look like
-    // a Scout who sold nothing.
     renderAt(ALL_SCOPES_URL, [
       {
         request: { query: LIST_MY_PROFILES, variables: { limit: 100 } },
@@ -971,8 +862,6 @@ describe('ScoutReportPage', () => {
         },
       },
       myShares([]),
-      // Answered empty, rather than malformed: a page that never named its rows is a
-      // refusal now, and this test is about the case where the list really is empty.
       {
         request: { query: LIST_CAMPAIGNS_BY_PROFILE, variables: { profileId: PROFILE, limit: 100, nextToken: null } },
         result: { data: { listCampaignsByProfile: { __typename: 'CampaignConnection', campaigns: [], nextToken: null } } },
@@ -989,7 +878,6 @@ describe('ScoutReportPage', () => {
       [
         myProfiles([{ profileId: PROFILE, name: 'Ana Scout' }]),
         { request: { query: LIST_MY_SHARES }, error: new Error('The share list is not answering.') },
-        // The retry's pair: the share read is back, so the walk runs over the full list.
         myProfiles([{ profileId: PROFILE, name: 'Ana Scout' }]),
         myShares([]),
         profileCampaigns(PROFILE, [{ campaignId: CAMPAIGN, name: 'Camp Shop' }]),
@@ -1024,9 +912,6 @@ describe('ScoutReportPage', () => {
   });
 
   it('follows the cursor past the first page of the account’s own Scout profiles', async () => {
-    // `listMyProfiles` answers 100 at a time. A screen that reads one page reports on the
-    // first 100 Scouts the account holds and calls that everything, and the 101st is a
-    // person whose sales simply do not appear in the report.
     renderAt(ALL_SCOPES_URL, [
       myProfilesPage([{ profileId: PROFILE, name: 'Ana Scout' }], 'page-2'),
       myProfilesPage([{ profileId: SHARED, name: 'Bo Scout' }], null, 'page-2'),
@@ -1035,7 +920,6 @@ describe('ScoutReportPage', () => {
       profileCampaigns(SHARED, [{ campaignId: CAMPAIGN, name: 'Camp Shop' }]),
     ]);
 
-    // Two Scouts, none named in the URL: the screen asks which, and both are offered.
     await screen.findByTestId('scout-report-picker');
     expect(screen.getByTestId(`scout-report-choice-${PROFILE}`)).toBeInTheDocument();
     expect(screen.getByTestId(`scout-report-choice-${SHARED}`)).toBeInTheDocument();
@@ -1054,8 +938,6 @@ describe('ScoutReportPage', () => {
   });
 
   it('does not answer “no Scout profile” when only the failing read came back empty', async () => {
-    // The shares read answered an empty list; the own-profile read never answered at all.
-    // The two together say nothing about whether this account is a Scout.
     renderAt(ALL_SCOPES_URL, [
       { request: { query: LIST_MY_PROFILES, variables: { limit: 100 } }, error: new Error('the profile service is down') },
       myShares([]),
@@ -1067,8 +949,6 @@ describe('ScoutReportPage', () => {
   });
 
   it('withdraws a rendered report and its downloads when a refresh fails an identity read', async () => {
-    // A report that was complete a moment ago is not still downloadable once its scope
-    // list can no longer be read in full: the failure replaces the report.
     renderAt(ALL_SCOPES_URL, [
       ...oneScout({ lines: [line()], credits: [], pending: [] }),
       custodyRead(PROFILE, UC_ONE, [custody()]),
@@ -1103,8 +983,6 @@ describe('ScoutReportPage', () => {
       expected: 'Own Scout profiles could not be read',
     },
   ])('withholds exports from the start of refresh and reports a fast $fastSide failure before the slow read settles', async ({ retryMocks, expected }) => {
-    // While one identity read hangs and the other fails fast, the previous scopes must
-    // never keep backing enabled CSV/XLSX/print controls.
     const operations: RecordedOperation[] = [];
     renderAt(
       ALL_SCOPES_URL,
@@ -1123,9 +1001,6 @@ describe('ScoutReportPage', () => {
     expect(screen.getByTestId('report-csv')).toBeEnabled();
     await userEvent.click(screen.getByTestId('report-refresh'));
 
-    // Exports are withdrawn immediately at the start of the refresh, and the fast
-    // failure surfaces while the 900ms read is still open — mid-window, before the
-    // slow half settles, not only after it unmounts the report.
     expectNoReportOrDownloads();
     await new Promise((resolve) => setTimeout(resolve, 300));
     const alert = screen.getByRole('alert');
@@ -1134,9 +1009,6 @@ describe('ScoutReportPage', () => {
   }, 60000);
 
   it('keeps the stronger access when both identity reads answer the same scope', () => {
-    // Own profiles are read first and shares second. Last-write-wins would report the
-    // share's READ over the account's own OWNER, and the grant the assembler checks is
-    // the one that decides whether a row the caller may have is refused.
     const shared = {
       campaignId: CAMPAIGN,
       campaignName: 'Camp Shop',
@@ -1152,14 +1024,10 @@ describe('ScoutReportPage', () => {
   });
 
   it('walks the report over the scopes a successful retry read back', async () => {
-    // The first pair failed, so no walk ran. When the retry's pair comes back complete,
-    // the walk opens over the scopes that pair named.
     const operations: RecordedOperation[] = [];
     renderAt(ALL_SCOPES_URL, [
       myProfiles([{ profileId: PROFILE, name: 'Ana Scout' }]),
       { request: { query: LIST_MY_SHARES }, error: new Error('The share list is not answering.') },
-      // The retry's pair: the share list is back, held open briefly so the pair settles
-      // together before the walk opens.
       myProfiles([{ profileId: PROFILE, name: 'Ana Scout' }]),
       { ...myShares([]), delay: 300 },
       profileCampaigns(PROFILE, [{ campaignId: CAMPAIGN, name: 'Camp Shop' }]),
@@ -1183,7 +1051,6 @@ describe('ScoutReportPage', () => {
     renderAt(ALL_SCOPES_URL, [
       myProfiles([{ profileId: PROFILE, name: 'Ana Scout' }]),
       { request: { query: LIST_MY_SHARES }, error: new Error('The share list is not answering.') },
-      // The retry's pair: the same failed half again.
       myProfiles([{ profileId: PROFILE, name: 'Ana Scout' }]),
       { request: { query: LIST_MY_SHARES }, error: new Error('The share list is not answering.') },
       profileCampaigns(PROFILE, [{ campaignId: CAMPAIGN, name: 'Camp Shop' }]),
@@ -1203,18 +1070,13 @@ describe('ScoutReportPage', () => {
   }, 60000);
 
   it('starts the walk again when a failed report is asked for, even when the scopes answer the same', async () => {
-    // "Load the report again" has to be an action, not a sentence. The scope list answers
-    // identically on the retry, so the walk's question is unchanged — and the walk still
-    // has to read the rows again rather than sit behind a button that does nothing.
     const operations: RecordedOperation[] = [];
     renderAt(ALL_SCOPES_URL, [
       ...oneScout({ lines: [line()], credits: [], pending: [] }).slice(0, 3),
       ...linesFailures(CAMPAIGN, null),
-      // The retry's identity pair: the same scopes.
       myProfiles([{ profileId: PROFILE, name: 'Ana Scout' }]),
       myShares([]),
       profileCampaigns(PROFILE, [{ campaignId: CAMPAIGN, name: 'Camp Shop' }]),
-      // The report, walked again over the scopes it was already given.
       ...scopeReads(CAMPAIGN, null, { lines: [line()], credits: [], pending: [] }),
       custodyRead(PROFILE, UC_ONE, []),
     ], operations);
@@ -1226,22 +1088,16 @@ describe('ScoutReportPage', () => {
     await userEvent.click(retry);
 
     expect(await screen.findByTestId('scouts-table')).toBeInTheDocument();
-    // Three attempts the failed walk made and one the restarted walk needed: the report the
-    // reader was offered again was read, not remembered.
     expect(asked(operations, 'query ListScoutCampaignOrderLines')).toBe(4);
     expect(asked(operations, 'query ListMyShares')).toBe(2);
     for (const kind of ['csv', 'xlsx', 'print']) expect(screen.getByTestId(`report-${kind}`)).toBeEnabled();
   }, 60000);
 
   it('asks one pair of identity reads however often the scopes are tried again', async () => {
-    // Discovery reads both halves together, so two pairs open at once is how a half-updated
-    // list gets answered: the first pair finishing declares the pair settled while the second
-    // is still applying. One pair at a time, and the action says so while it is open.
     const operations: RecordedOperation[] = [];
     renderAt(ALL_SCOPES_URL, [
       myProfiles([{ profileId: PROFILE, name: 'Ana Scout' }]),
       { request: { query: LIST_MY_SHARES }, error: new Error('The share list is not answering.') },
-      // The pair, held open by the share list's delay.
       myProfiles([{ profileId: PROFILE, name: 'Ana Scout' }]),
       { ...myShares([]), delay: 700 },
       profileCampaigns(PROFILE, [{ campaignId: CAMPAIGN, name: 'Camp Shop' }]),
@@ -1255,8 +1111,6 @@ describe('ScoutReportPage', () => {
     const retry = screen.getByTestId('scout-scopes-retry');
     expect(retry).toBeDisabled();
 
-    // Asking again while a pair is open asks for nothing (even bypassing the disabled
-    // button's pointer-events guard, the in-flight pair guard holds).
     fireEvent.click(retry);
     await new Promise((resolve) => setTimeout(resolve, 150));
     expect(asked(operations, 'query ListMyShares')).toBe(2);
@@ -1264,10 +1118,6 @@ describe('ScoutReportPage', () => {
   }, 60000);
 
   it('re-reads the report rows when a complete report is refreshed and the scopes answer the same', async () => {
-    // The header Refresh is how a Scout checks that the figures still stand. Asking only the
-    // identity reads and getting the same scope list back leaves the walk's question
-    // unchanged, so nothing is re-read and the numbers on screen stay exactly as stale as
-    // they were. The rows are what this Refresh owes the reader.
     const operations: RecordedOperation[] = [];
     renderAt(ALL_SCOPES_URL, [
       myProfiles([{ profileId: PROFILE, name: 'Ana Scout' }]),
@@ -1275,11 +1125,9 @@ describe('ScoutReportPage', () => {
       profileCampaigns(PROFILE, [{ campaignId: CAMPAIGN, name: 'Camp Shop' }]),
       ...scopeReads(CAMPAIGN, null, { lines: [line()], credits: [], pending: [] }),
       custodyRead(PROFILE, UC_ONE, []),
-      // The retry's identity pair: the same scopes, answered the same.
       myProfiles([{ profileId: PROFILE, name: 'Ana Scout' }]),
       myShares([]),
       profileCampaigns(PROFILE, [{ campaignId: CAMPAIGN, name: 'Camp Shop' }]),
-      // And the report, read again.
       ...scopeReads(CAMPAIGN, null, { lines: [line()], credits: [], pending: [] }),
       custodyRead(PROFILE, UC_ONE, []),
     ], operations);
@@ -1293,14 +1141,9 @@ describe('ScoutReportPage', () => {
   }, 60000);
 
   it('walks a refused report again when the rows it answers with are tried a second time', async () => {
-    // The validation refusal says "reload the report to read it against the current
-    // records", and its Retry is the only way to do that. A walk that failed validation has
-    // nothing on screen to preserve, so the retry re-walks — and this time the rows belong
-    // to the campaign the report was asked for.
     const operations: RecordedOperation[] = [];
     renderAt(`/show-sell/campaigns/${encodeURIComponent(UC_ONE)}/scout-report`, [
       ...oneScout({ lines: [line({ unitCampaignId: UC_TWO })], credits: [], pending: [] }, UC_ONE),
-      // The retry: the same scopes, and rows that answer the question.
       myProfiles([{ profileId: PROFILE, name: 'Ana Scout' }]),
       myShares([]),
       profileCampaigns(PROFILE, [{ campaignId: CAMPAIGN, name: 'Camp Shop' }]),
@@ -1348,8 +1191,6 @@ describe('ScoutReportPage', () => {
   }, 60000);
 
   it('reads the Scout scopes again from the screen that says they could not be read', async () => {
-    // Nothing about the account is known here, so the screen says so — and the way out is
-    // the same read, not a page reload.
     renderAt(ALL_SCOPES_URL, [
       { request: { query: LIST_MY_PROFILES, variables: { limit: 100 } }, error: new Error('the profile service is down') },
       { request: { query: LIST_MY_SHARES }, error: new Error('the share service is down') },
@@ -1367,9 +1208,6 @@ describe('ScoutReportPage', () => {
   }, 60000);
 
   it('stops the scope reads when the screen goes away mid-list', async () => {
-    // The identity list is paged, and following its cursor is a chain of reads nobody
-    // asked for once the screen is gone. The walk's abort signal is handed to that chain,
-    // so the pages stop rather than running to the end of a list with no reader.
     const operations: RecordedOperation[] = [];
     const firstPage = { ...myProfilesPage([{ profileId: PROFILE, name: 'Ana Scout' }], 'page-2'), delay: 400 };
     const secondPage = { ...myProfilesPage([{ profileId: 'PROFILE#bo', name: 'Bo Scout' }], null, 'page-2'), delay: 400 };
@@ -1391,7 +1229,6 @@ describe('ScoutReportPage', () => {
     const askedBefore = operations.length;
     unmount();
 
-    // Long past when page two would have been requested and answered.
     await new Promise((resolve) => setTimeout(resolve, 1200));
     expect(operations.length).toBe(askedBefore);
   }, 60000);

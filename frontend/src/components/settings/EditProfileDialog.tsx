@@ -1,6 +1,3 @@
-/**
- * Edit Profile Dialog component for User Settings
- */
 import { Dialog, DialogTitle, DialogContent, DialogActions, Button, TextField, Stack, MenuItem } from '@mui/material';
 import type { UseProfileEditReturn } from '../../hooks/useProfileEdit';
 import { UNIT_TYPES } from '../../constants/unitTypes';

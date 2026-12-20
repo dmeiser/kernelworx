@@ -1,7 +1,3 @@
-/**
- * CatalogEditorDialog - Create or edit a product catalog
- */
-
 import React, { useState, useEffect, useCallback, useRef } from 'react';
 import {
   Dialog,
@@ -22,7 +18,6 @@ import { Add as AddIcon, Delete as DeleteIcon } from '@mui/icons-material';
 import type { GqlProductInput, GqlCatalog, GqlProduct } from '../types';
 import { useFormState } from '../hooks/useFormState';
 
-// Local Catalog type for editing (products may not have IDs yet)
 interface CatalogInput {
   catalogId?: string;
   catalogName: string;
@@ -45,7 +40,7 @@ interface CatalogFormValues {
 
 export const CatalogEditorDialog: React.FC<CatalogEditorDialogProps> = ({ open, onClose, onSave, initialCatalog }) => {
   const form = useFormState<CatalogFormValues>({
-    initialValues: { catalogName: '', isPublic: true }, // Default to public for admin catalogs
+    initialValues: { catalogName: '', isPublic: true },
   });
   const [products, setProducts] = useState<GqlProductInput[]>([]);
   const [saving, setSaving] = useState(false);
@@ -55,7 +50,7 @@ export const CatalogEditorDialog: React.FC<CatalogEditorDialogProps> = ({ open, 
   const { resetTo } = form;
 
   const resetForm = useCallback(() => {
-    resetTo({ catalogName: '', isPublic: true }); // Default to public for admin catalogs
+    resetTo({ catalogName: '', isPublic: true });
     setProducts([{ productName: '', description: '', price: 0, sortOrder: 0 }]);
     setError(null);
   }, [resetTo]);
@@ -161,7 +156,6 @@ export const CatalogEditorDialog: React.FC<CatalogEditorDialogProps> = ({ open, 
       <DialogTitle>{initialCatalog ? 'Edit Catalog' : 'Create Catalog'}</DialogTitle>
       <DialogContent>
         <Stack spacing={3} sx={{ mt: 1 }}>
-          {/* Catalog Name */}
           <TextField
             label="Catalog Name"
             value={form.values.catalogName}
@@ -173,7 +167,6 @@ export const CatalogEditorDialog: React.FC<CatalogEditorDialogProps> = ({ open, 
 
           <Divider />
 
-          {/* Products */}
           <Box>
             <Stack direction="row" justifyContent="space-between" alignItems="center" mb={2} flexWrap="wrap" gap={1}>
               <Typography variant="h6">Products</Typography>
@@ -247,7 +240,6 @@ export const CatalogEditorDialog: React.FC<CatalogEditorDialogProps> = ({ open, 
             </Stack>
           </Box>
 
-          {/* Privacy Notice */}
           <Alert severity="info">
             <AlertTitle>Privacy Notice</AlertTitle>
             Catalogs are not searchable, but anyone with the catalog ID can view products and prices. When you use this

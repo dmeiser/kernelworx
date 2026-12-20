@@ -1,9 +1,5 @@
 import { vi, describe, test, expect, beforeEach } from 'vitest';
 
-// Guard test for update_order_fn.js: util.error() throws in the AppSync JS
-// runtime, but under any mock or changed behavior request() must return
-// immediately after util.error() instead of continuing and building an
-// UpdateItem from stale or undefined validation results.
 const errors: Array<{ msg: string; type?: string }> = vi.hoisted(() => []);
 
 vi.mock('@aws-appsync/utils', () => {
@@ -20,7 +16,6 @@ vi.mock('@aws-appsync/utils', () => {
         epochMilliSecondsToISO8601: (ms: number) => new Date(ms).toISOString()
       },
       dynamodb: { toMapValues: (v: any) => v },
-      // Deliberately does NOT throw: exercises the early-return guards.
       error: (msg: string, type?: string) => {
         errors.push({ msg, type });
       }
@@ -50,8 +45,6 @@ describe('update_order_fn early-return guards after util.error', () => {
   test('empty customer name records the error and no UpdateItem is built', () => {
     const req: any = updateOrderFn.request(validCtx({ customerName: '  ' }) as any);
     expect(errors).toEqual([{ msg: 'Customer name cannot be empty', type: 'INVALID_INPUT' }]);
-    // Without the guard, request() would continue and return an UpdateItem
-    // whose expression sets the empty customerName.
     expect(req).toBeUndefined();
   });
 
@@ -81,8 +74,6 @@ describe('update_order_fn early-return guards after util.error', () => {
         type: 'INVALID_INPUT'
       }
     ]);
-    // Without the guard, request() would persist null into the non-nullable
-    // Order.paymentMethod column.
     expect(req).toBeUndefined();
   });
 
@@ -90,8 +81,6 @@ describe('update_order_fn early-return guards after util.error', () => {
     const req: any = updateOrderFn.request(validCtx({ customerName: 'Test' }) as any);
     expect(errors).toEqual([]);
     expect(req.operation).toBe('UpdateItem');
-    // An omitted field must not appear in the update expression: the stored
-    // paymentMethod is non-nullable and must keep its current value.
     expect(req.update.expression).not.toContain('paymentMethod');
     expect(req.update.expressionValues).not.toHaveProperty(':paymentMethod');
   });

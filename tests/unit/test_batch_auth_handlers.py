@@ -1,11 +1,3 @@
-"""End-to-end tests demonstrating batched profile authorization in handlers.
-
-These tests use real moto DynamoDB tables (no mocking of `batch_check_profile_access`)
-and instrument the underlying `BatchGetItem` calls to prove that listing and reporting
-handlers perform a constant number of batched authorization reads instead of one
-read per profile.
-"""
-
 from decimal import Decimal
 from typing import Any, Dict
 
@@ -17,15 +9,12 @@ from src.utils.dynamodb import get_dynamodb_resource
 
 
 class TestCampaignReportingBatchAuth:
-    """End-to-end batch authorization tests for campaign reporting."""
-
     def test_get_unit_report_batches_authorization(
         self,
         dynamodb_table: Any,
         lambda_context: Any,
         monkeypatch: pytest.MonkeyPatch,
     ) -> None:
-        """Unit report authorizes all profiles via BatchGetItem, not per-profile reads."""
         caller = "caller-account"
         other = "other-account"
         unit_campaign_key = "Pack#158#Springfield#IL#Fall#2024"
@@ -39,7 +28,6 @@ class TestCampaignReportingBatchAuth:
 
         accessible_ids: list[str] = []
 
-        # 10 profiles owned by caller
         for i in range(10):
             profile_id = f"PROFILE#owned-{i:03d}"
             profiles_table.put_item(
@@ -74,7 +62,6 @@ class TestCampaignReportingBatchAuth:
             )
             accessible_ids.append(profile_id)
 
-        # 10 profiles shared with caller
         for i in range(10):
             profile_id = f"PROFILE#shared-{i:03d}"
             profiles_table.put_item(
@@ -116,7 +103,6 @@ class TestCampaignReportingBatchAuth:
             )
             accessible_ids.append(profile_id)
 
-        # 10 profiles caller cannot access
         for i in range(10):
             profile_id = f"PROFILE#denied-{i:03d}"
             profiles_table.put_item(
@@ -139,7 +125,6 @@ class TestCampaignReportingBatchAuth:
                 }
             )
 
-        # Instrument BatchGetItem on the resource used by batch_check_profile_access.
         resource = get_dynamodb_resource()
         original_batch_get_item = resource.batch_get_item
         batch_get_item_calls = 0
@@ -167,13 +152,8 @@ class TestCampaignReportingBatchAuth:
 
         result = get_unit_report(event, lambda_context)
 
-        # 30 campaigns were found; only 20 are accessible.
         assert len(result["sellers"]) == 20
         assert result["totalOrders"] == 20
         assert result["totalSales"] == 200.0
 
-        # Authorization requires up to three BatchGetItem calls:
-        # one for ownership checks, one for share checks, and one to validate
-        # each share's stored ownerAccountId against the profile base table.
-        # These legacy shares omit ownerAccountId, so only two calls are made.
         assert batch_get_item_calls == 2

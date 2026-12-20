@@ -1,10 +1,3 @@
-"""Shared S3 helpers for Lambda handlers.
-
-Provides the single retry-aware prefix purge used by both the profile cascade
-(report cleanup) and the account-deletion cascade (payment QR cleanup), so a
-transient S3 throttle is retried identically on both paths.
-"""
-
 import time
 from typing import Any
 
@@ -15,9 +8,6 @@ from .logging import get_logger
 
 _logger = get_logger(__name__)
 
-# S3 prefix purge retries: bounded attempts with exponential backoff for
-# transient errors only (throttling, timeouts, 5xx). Non-transient failures
-# (AccessDenied, NoSuchBucket, validation) fail immediately.
 S3_MAX_ATTEMPTS = 3
 S3_RETRY_BASE_DELAY_SECONDS = 0.5
 S3_TRANSIENT_ERROR_CODES = frozenset(
@@ -34,7 +24,6 @@ S3_TRANSIENT_ERROR_CODES = frozenset(
 
 
 def is_transient_s3_error(exc: Exception) -> bool:
-    """Classify S3 errors: throttling, timeouts, and 5xx responses are transient."""
     if isinstance(exc, ClientError):
         code = str(exc.response.get("Error", {}).get("Code", ""))
         if code in S3_TRANSIENT_ERROR_CODES:
@@ -45,7 +34,6 @@ def is_transient_s3_error(exc: Exception) -> bool:
 
 
 def _delete_s3_prefix(s3_client: Any, bucket: str, prefix: str, log: Any) -> int:
-    """Delete all object versions and delete markers under one prefix."""
     deleted_count = 0
     paginator = s3_client.get_paginator("list_object_versions")
     for page in paginator.paginate(Bucket=bucket, Prefix=prefix):
@@ -68,11 +56,6 @@ def _delete_s3_prefix(s3_client: Any, bucket: str, prefix: str, log: Any) -> int
 
 
 def purge_s3_prefix(s3_client: Any, bucket: str, prefix: str, *, logger: Any = None) -> int:
-    """Delete every object version and delete marker under `prefix`. Retries transient S3 errors.
-
-    A retry restarts the prefix listing; already-deleted versions no longer
-    appear, so the scan is idempotent.
-    """
     log = logger if logger is not None else _logger
     for attempt in range(1, S3_MAX_ATTEMPTS + 1):
         try:

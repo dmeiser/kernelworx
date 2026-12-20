@@ -1,11 +1,3 @@
-/**
- * Shared presentation logic for order lifecycle status chips.
- *
- * OrdersPage and ReceiptStatusChip both render a chip for the seller-set order
- * status (NEW vs CONFIRMED); keep the color/label mapping here so the two
- * views cannot drift.
- */
-
 export interface OrderStatusPresentation {
   color: 'warning' | 'success';
   label: string;

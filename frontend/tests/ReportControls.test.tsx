@@ -1,21 +1,3 @@
-/**
- * The shared reporting controls (checklist §7.4.3).
- *
- * The named checks are the four the work order lists, plus the two that decide
- * whether a Kernel on the sales floor can use them at all:
- *
- * - **Incomplete data keeps the controls shut.** A report assembled from part of a
- *   dataset must not be downloadable, and the screen says why beside the dead
- *   buttons rather than leaving a disabled control to be reasoned about.
- * - **The reader is never stuck.** Progress while the walk runs, a way to stop it,
- *   a retry when a page failed, and a cancel that stops a file mid-build.
- * - **Offline after load, and authorized network only.** Once the data is on the
- *   page, the write path opens no request and hands the browser a `blob:` URL —
- *   never a server report URL.
- * - **Keyboard at phone width.** Every control is reached with Tab and run with
- *   Enter on a 390-pixel viewport, which is how a Kernel standing at a store
- *   actually works one.
- */
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { render, screen, waitFor, within } from '@testing-library/react';
@@ -29,20 +11,13 @@ import type { ReportArtifactSource } from '../src/lib/reportArtifacts';
 import { calendarFileName } from '../src/lib/reportIcs';
 import type { GqlCalendarInviteData } from '../src/types/graphql-generated';
 
-// Print is a browser flow jsdom has no part in. Spying the module proves the
-// control reaches the native-print path with this screen's own HTML; the frame
-// lifecycle that path owns is tested where it lives (`lib/printDocuments.test.ts`).
+// jsdom lacks print support.
 const printDocument = vi.fn((_html: string) => Promise.resolve());
 vi.mock('../src/lib/printDocuments', () => ({
   printDocument: (html: string) => printDocument(html).then(() => undefined),
   PrintDocumentError: class PrintDocumentError extends Error {},
 }));
 
-// The workbook is the one control with an await in it, so it is the control a
-// reader can catch mid-write. jsdom resolves the real spreadsheet import in one
-// microtask, which leaves that moment unobservable, so the build waits on a gate
-// the test releases; the bytes written afterwards come from the real writer and go
-// out through the real download path.
 const workbook = vi.hoisted(() => {
   const holder: { gate: Promise<void>; release: () => void } = { gate: Promise.resolve(), release: () => undefined };
   return holder;
@@ -92,7 +67,6 @@ function reportEnvelope(): ReportEnvelope {
   return assembleReport(HEADER, { columns: COLUMNS, rows: [{ seller: 'Ada' }], totals: [] });
 }
 
-/** The screen's own builders: what this report is, what it can print, what it can invite. */
 const source = {
   report: reportEnvelope,
   printHtml: () => '<!doctype html><html><head><title>Sales sheet</title></head><body><p>Sales</p></body></html>',
@@ -100,9 +74,6 @@ const source = {
 };
 
 const READY: ReportLoadState = { phase: 'ready' };
-
-// The authorized reads that produced the dataset belong to the screen; this harness
-// hands the controls an assembled report and asks only what the controls do next.
 
 interface Downloaded {
   fileName: string;
@@ -139,9 +110,6 @@ beforeEach(() => {
     revokedUrls.push(url);
   });
 
-  // The page is offline for every generation below: the report data is already
-  // here, and a control that reaches for the network is a server report URL in
-  // waiting.
   fetchSpy = vi.fn(() => Promise.reject(new Error('offline')));
   Object.defineProperty(window, 'fetch', { configurable: true, writable: true, value: fetchSpy });
 });
@@ -161,12 +129,10 @@ function renderControls(
   );
 }
 
-/** Every format control, in display order. */
 function artifactButtons(): HTMLElement[] {
   return ['csv', 'xlsx', 'print', 'ics'].map((kind) => screen.getByTestId(`report-${kind}`));
 }
 
-/** Answers MUI's width queries the way a 390-pixel phone does. */
 function responsiveMedia(width: number) {
   return (query: string) => {
     const max = /max-width:\s*(\d+)px/.exec(query);
@@ -185,7 +151,6 @@ function responsiveMedia(width: number) {
   };
 }
 
-/** Lay the controls out at `width` pixels and drive them there. */
 async function atViewport<T>(width: number, run: () => Promise<T>): Promise<T> {
   const kept = ['innerWidth', 'outerWidth', 'matchMedia'].map((key) => [key, Object.getOwnPropertyDescriptor(window, key)] as const);
   Object.defineProperty(window, 'innerWidth', { configurable: true, value: width });
@@ -247,8 +212,6 @@ describe('progress, cancel, retry, errors (§7.4.3)', () => {
   });
 
   it('reads a stopped walk as a warning, not a failure, and says who stopped it', () => {
-    // The reader pressed Stop. Telling them the report "failed" sends them looking for
-    // a fault in the data, and offers a retry as if something broke.
     const onCancel = vi.fn();
     const onRetry = vi.fn();
     renderControls({ phase: 'cancelled' }, { onCancel, onRetry });
@@ -274,8 +237,6 @@ describe('progress, cancel, retry, errors (§7.4.3)', () => {
     const user = userEvent.setup();
     renderControls(READY);
 
-    // The workbook is still building, so the CSV control is held off: a second
-    // click would hand the reader two copies of one report.
     await user.click(await screen.findByTestId('report-xlsx'));
     await waitFor(() => expect(screen.getByTestId('report-writing')).toBeInTheDocument());
     await user.click(screen.getByTestId('report-csv')).catch(() => undefined);
@@ -292,7 +253,6 @@ describe('progress, cancel, retry, errors (§7.4.3)', () => {
     await user.click(await screen.findByTestId('report-xlsx'));
     expect(await screen.findByTestId('report-writing')).toHaveTextContent('Writing Spreadsheet…');
     await user.click(screen.getByTestId('report-cancel'));
-    // The workbook finishes building after the cancel landed.
     workbook.release();
 
     await waitFor(() => expect(screen.getByTestId('report-error')).toHaveTextContent('The download was cancelled.'));
@@ -401,7 +361,6 @@ describe('local names, blob URLs, and native print (§7.4.3)', () => {
 });
 
 describe('keyboard at phone width (§7.4.3)', () => {
-  /** Tab until `element` has focus; a control that is not in the walk fails here. */
   async function focusByTab(element: HTMLElement, user: ReturnType<typeof userEvent.setup>): Promise<void> {
     for (let step = 0; step < 15; step += 1) {
       if (document.activeElement === element) return;
@@ -429,7 +388,7 @@ describe('keyboard at phone width (§7.4.3)', () => {
       }
 
       const names = downloads.map((file) => file.fileName);
-      expect(names).toHaveLength(3); // CSV, workbook, calendar; print produced no file
+      expect(names).toHaveLength(3);
       expect(names.some((name) => name.endsWith('.csv'))).toBe(true);
       expect(names.some((name) => name.endsWith('.xlsx'))).toBe(true);
       expect(names.some((name) => name.endsWith('.ics'))).toBe(true);

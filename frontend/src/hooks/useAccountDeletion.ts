@@ -1,14 +1,3 @@
-/**
- * Custom hook for client-orchestrated account deletion.
- *
- * Sequentially deletes all seller profiles owned by the user (with cascades
- * for campaigns, orders, shares, and invites) before deleting the account
- * record and authentication credentials.
- *
- * Provides real-time status feedback for each entity and allows resuming
- * if any step fails. Catalogs are never deleted.
- */
-
 import { useState, useCallback } from 'react';
 import { useApolloClient } from '@apollo/client/react';
 import { DELETE_SELLER_PROFILE, DELETE_MY_ACCOUNT } from '../lib/graphql';

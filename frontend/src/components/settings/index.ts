@@ -1,6 +1,3 @@
-/**
- * Settings section components
- */
 export { PasswordSection } from './PasswordSection';
 export { MfaSection } from './MfaSection';
 export { PasskeySection } from './PasskeySection';

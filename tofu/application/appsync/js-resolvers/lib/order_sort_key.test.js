@@ -136,8 +136,6 @@ describe('shared Python/JS sort-key vectors', () => {
                 assert.strictEqual(published.transactItems[1].attributeValues.orderSortKey, mintedKey, `create_public_order_fn ${orderId}`);
             }
 
-            // An update of a pre-index joined row fills the identical key,
-            // falling back to stored createdAt when the edit omits orderDate.
             const updated = updateOrder({
                 args: { input: hasDate ? { orderDate: vector.orderDate } : { customerName: 'Edited' } },
                 stash: { order: { campaignId: 'CAMPAIGN#c1', orderId: orderIdMinted, unitCampaignId: 'UC#1', orderDate: vector.orderDate, createdAt: vector.createdAt } },

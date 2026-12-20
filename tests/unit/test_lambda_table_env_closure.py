@@ -1,31 +1,3 @@
-"""Every deployed Lambda carries an env var for every table its handler reads.
-
-The hole this pins (QA, ``dev`` at ``2f457c5e``, WORK-79): ``redeemUnitInvite``
-answered EVERY unusable invite code — unknown, expired, revoked, consumed — with
-``INTERNAL_ERROR`` instead of ``NOT_FOUND``, and the §6.6 redemption throttle
-stopped counting. Nothing in the handler was wrong. ``_record_failed_redemption``
-reads ``tables.public_order_throttles``, whose name comes from
-``get_required_env("PUBLIC_ORDER_THROTTLES_TABLE_NAME")`` — and that variable was
-set for no Lambda in any environment, so the accessor raised inside the request
-and the generic decorator answered the error the caller saw.
-
-Three links make a table reachable from a deployed handler, and the unit suite
-cannot see any of them: the module must read ``var.table_names.<key>`` into the
-function's environment, the environment must pass that key to the module, and the
-execution role must grant it. ``conftest`` injects every table name into the test
-process, so a missing link is invisible until a real request hits a real
-deployment.
-
-The expected set is not hand-written. It is every ``tables.<key>`` the handler
-module and everything it can import asks the accessor for, so a helper that
-starts reading a new table fails here — in the PR that adds it — rather than in
-``dev``'s traffic. Triggers are covered too: they receive ``local.common_env`` and
-nothing else.
-
-``tests/unit/test_unit_tenant_wiring.py`` pins the Unit tenant's other links
-(role grants, resolvers, the 19 SDL fields) against the derivation exported here.
-"""
-
 from __future__ import annotations
 
 import ast
@@ -45,7 +17,6 @@ _TABLE_REF = re.compile(r"var\.table_names\.([a-z_]+)")
 
 
 def accessor_table_keys() -> set[str]:
-    """Every table key ``TableAccessor`` can hand out (``src/utils/dynamodb.py``)."""
     tree = ast.parse((SRC / "utils" / "dynamodb.py").read_text())
     return {
         str(node.args[0].value)
@@ -59,15 +30,6 @@ def accessor_table_keys() -> set[str]:
 
 
 def _import_targets(module: Path, node: ast.AST) -> list[Path]:
-    """The ``src/`` files one import statement resolves to, in both shapes.
-
-    Handlers import their helpers two ways: the flat ``from utils import x`` the
-    Lambda uses at runtime, and the package-relative ``from ..utils import x`` the
-    test tree uses — plus the ``import_from_utils("<module>", ...)`` loader in
-    ``src/utils/import_fallback.py`` most handlers go through. A closure walk that
-    understood only one shape would under-read the table set and silently narrow
-    every pin below.
-    """
     root = SRC.parent
     names: list[str] = []
     if isinstance(node, ast.Import):
@@ -96,7 +58,6 @@ def _import_targets(module: Path, node: ast.AST) -> list[Path]:
 
 
 def reached_modules(entry: Path) -> set[Path]:
-    """Every ``src/`` module ``entry`` can reach, transitively."""
     reached: set[Path] = set()
     pending = [entry]
     while pending:
@@ -121,12 +82,6 @@ def reached_modules(entry: Path) -> set[Path]:
 
 
 def closure_table_keys(entry: Path) -> set[str]:
-    """Every table key reachable from ``entry`` as ``tables.<key>``.
-
-    Fails loudly if the closure names something the accessor does not define
-    (private attributes aside): that would otherwise drop a table from the pins
-    with no trace.
-    """
     keys: set[str] = set()
     for module in reached_modules(entry):
         for node in ast.walk(ast.parse(module.read_text())):
@@ -147,37 +102,20 @@ def _locals(name: str) -> dict:
 
 
 def deployed_workloads() -> dict[str, dict]:
-    """Every Lambda the module deploys: the ``functions`` and ``trigger_functions`` maps."""
     return {**_locals("functions"), **_locals("trigger_functions")}
 
 
 def common_env() -> dict[str, str]:
-    """``local.common_env``: env var name -> its HCL expression."""
     return {str(key): str(value) for key, value in _locals("common_env").items()}
 
 
 def workload_env(key: str) -> dict[str, str]:
-    """The environment one deployed workload actually receives, as the resource builds it.
-
-    ``aws_lambda_function`` resources merge ``local.common_env`` with the
-    workload's ``extra_env``; Cognito triggers get ``local.common_env`` alone.
-    """
     env = dict(common_env())
     env.update(_extra_env(key))
     return env
 
 
 def _extra_env(key: str) -> dict[str, str]:
-    """One workload's ``extra_env`` as name -> expression.
-
-    Two shapes exist in the module: a literal map, and a whole-map reference —
-    ``public-orders`` sets ``extra_env = local.ses_env``. A reference is followed
-    when the target parses as a map; anything the parser hands back as an opaque
-    expression contributes no names, which is correct for these pins (no
-    ``<TABLE>_TABLE_NAME`` lives in ``local.ses_env``) and asserted, so a future
-    opaque ``extra_env`` that does carry table names fails here instead of
-    blinding the pin.
-    """
     config = block(deployed_workloads()[key])
     if "extra_env" not in config:
         return {}
@@ -197,11 +135,6 @@ def _extra_env(key: str) -> dict[str, str]:
 
 
 def handler_entry(config: dict) -> Path:
-    """``src/<package>/<module>.py`` for one workload's ``handler`` string.
-
-    Every entry point is ``<package>.<module>.<function>``; anything else fails
-    rather than skipping the workload.
-    """
     parts = str(config["handler"]).strip('"').split(".")
     assert len(parts) == 3, f"unexpected handler shape: {config['handler']!r}"
     entry = SRC / parts[0] / f"{parts[1]}.py"
@@ -210,7 +143,6 @@ def handler_entry(config: dict) -> Path:
 
 
 def environment_table_keys(env_name: str) -> set[str]:
-    """The ``table_names`` keys one environment hands ``module.lambda``."""
     doc = load_hcl(ENVIRONMENTS / env_name / "main.tf")
     for entry in doc.get("module", []):
         for name, bodies in entry.items():
@@ -236,12 +168,6 @@ def test_workload_env_names_every_table_its_closure_reads(key: str) -> None:
 
 @pytest.mark.parametrize("key", sorted(deployed_workloads()))
 def test_workload_table_env_resolves_to_a_real_table_key(key: str) -> None:
-    """A typo in an env wiring line is a table that does not exist, not a build error.
-
-    ``var.table_names.<key>`` is an index, so an unknown key is a plan-time
-    failure; a value that bypasses the map with a literal name is invisible to
-    every other pin here, so pin the shape too.
-    """
     for var, expression in workload_env(key).items():
         if not var.endswith("_TABLE_NAME"):
             continue
@@ -252,7 +178,6 @@ def test_workload_table_env_resolves_to_a_real_table_key(key: str) -> None:
 
 @pytest.mark.parametrize("env_name", ENVS)
 def test_environment_passes_the_module_every_table_key_it_is_asked_for(env_name: str) -> None:
-    """The module indexes ``var.table_names`` directly, so a missing key fails the plan."""
     declared = environment_table_keys(env_name)
     needed = {key for expression in common_env().values() for key in _TABLE_REF.findall(str(expression))}
     for workload in deployed_workloads():
@@ -266,11 +191,6 @@ def test_environment_passes_the_module_every_table_key_it_is_asked_for(env_name:
 
 @pytest.mark.parametrize("env_name", ENVS)
 def test_environment_names_only_outputs_the_dynamodb_module_declares(env_name: str) -> None:
-    """The other direction of the same name: a typo in ``module.dynamodb.<output>``.
-
-    An environment that reads an output the table module never declares is a plan
-    failure — invisible to every test that only reads the environment's own map.
-    """
     declared: set[str] = set()
     for entry in load_hcl(TF_APP / "modules" / "dynamodb" / "main.tf").get("output", []):
         declared |= set(entry)

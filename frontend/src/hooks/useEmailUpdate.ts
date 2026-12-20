@@ -1,6 +1,3 @@
-/**
- * Custom hook for email update functionality
- */
 import { useState, useRef, useEffect } from 'react';
 import { updateUserAttribute, confirmUserAttribute } from 'aws-amplify/auth';
 

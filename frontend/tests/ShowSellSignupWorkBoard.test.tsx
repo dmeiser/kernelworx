@@ -1,28 +1,3 @@
-/**
- * The signup board and work confirmation of one event (§3.5.4, built on
- * §3.4.1-§3.4.5; SS-SM-06 steps 9-10, CAL-01/CAL-02).
- *
- * What each assertion pins, and why it matters:
- *
- * - A signup is not worked time (SLOT-05): the minutes column starts at what
- *   the server stores, empty until a Kernel enters a number, and a cancelled
- *   signup stays on the board — it is the history an audit question asks about.
- * - 75 minutes in the 90-minute slot and 115 in the 120-minute slot are SS-SM-06
- *   step 9: two rows sent, nothing else, and the preview under the board is the
- *   SERVER's pending picture (190 minutes is a computed number, never a sum
- *   this screen invents).
- * - 115 in the 90-minute slot is refused in the form with no write, so the
- *   other rows the admin typed are not thrown away by a batch-wide server
- *   refusal; entering 0 IS a write, because un-confirming is not deleting.
- * - A batch over 100 rows is refused at the ceiling before anything is sent.
- * - A save moves the row and the preview together (§3.5.4): the board re-reads its
- *   own signup query after a write, and while that read is in flight the row holds
- *   the after-image the write itself answered, so the minutes and the Confirmed by
- *   cell cannot sit at the pre-save number beside a picture that already moved.
- * - The calendar button reads the authorized invite fields and hands the
- *   browser a file it assembled itself — object URL minted here, revoked here,
- *   no server artifact anywhere (CAL-01, CAL-02).
- */
 
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { waitFor } from '@testing-library/react';
@@ -200,12 +175,6 @@ interface WorkPreviewFixture {
   minimumFinalizationActions: number;
 }
 
-/**
- * One saved batch, stated once: the after-image the server answers for the rows it
- * wrote, the lines that were sent to get there, and the pending picture that same
- * write computed. The lines are read out of the answer, so a test cannot ask for a
- * write the mock does not recognize.
- */
 function workSaved(answered: GqlShowAndSellSignupFieldsFragment[], preview: WorkPreviewFixture | null = null) {
   return {
     request: {
@@ -241,7 +210,6 @@ function renderBoard(mocks: unknown[], event = eventFixture()) {
   return onChanged;
 }
 
-/** Stands in for the browser half of a download: the object URL, and the click. */
 function stubBrowserDownload() {
   const createObjectURL = vi.fn(() => 'blob:invite');
   const revokeObjectURL = vi.fn();
@@ -283,7 +251,6 @@ describe('SignupWorkBoard', () => {
       rosterQuery([rosterFixture(), rosterFixture({ profileId: BLAKE, campaignId: 'CAMP#blake-fall' })]),
     ]);
 
-    // Ordered by slot, then Scout — the order the confirmation batch is read back in.
     const rows = await screen.findAllByTestId(/^signup-row-/);
     expect(rows.map((row) => row.getAttribute('data-testid'))).toEqual([
       `signup-row-${workRowKey('SLOT#first', AVERY)}`,
@@ -297,19 +264,15 @@ describe('SignupWorkBoard', () => {
     expect(avery).toHaveTextContent('Avery Scout');
     expect(avery).toHaveTextContent('First Sales');
     expect(avery).toHaveTextContent('Holding a place');
-    // A place held is not time worked (SLOT-05): the minutes start empty at zero.
     expect(screen.getByTestId(`work-minutes-${workRowKey('SLOT#first', AVERY)}`)).toHaveValue('0');
     expect(avery).toHaveTextContent('Not confirmed');
 
-    // A cancelled confirmation stays on the board as history, minutes and all,
-    // and a Scout whose roster row cannot be read is still named by id.
     const cancelled = screen.getByTestId(`signup-row-${workRowKey('SLOT#midday', BLAKE)}`);
     expect(cancelled).toHaveTextContent('Cancelled');
     expect(cancelled).toHaveTextContent('Kernel');
     expect(screen.getByTestId(`work-minutes-${workRowKey('SLOT#midday', BLAKE)}`)).toHaveValue('60');
     expect(screen.getByTestId(`signup-scout-${workRowKey('SLOT#first', DANA)}`)).toHaveTextContent(DANA);
 
-    // The pending picture is the write's answer, so there is none before a save.
     expect(screen.getByTestId('work-preview-empty')).toBeInTheDocument();
   });
 
@@ -353,8 +316,6 @@ describe('SignupWorkBoard', () => {
           },
         },
       },
-      // The board's own signup read, run again after the save. Blake's row is
-      // untouched: an empty row that was never sent stays empty.
       signupsQuery([
         signupFixture({
           actualMinutes: 75,
@@ -373,13 +334,10 @@ describe('SignupWorkBoard', () => {
       ]),
     ]);
 
-    // Blake's row is deliberately left blank: an untouched row is not a zero.
     await clearAndType(`work-minutes-${workRowKey('SLOT#first', AVERY)}`, '75', user);
     await clearAndType(`work-minutes-${workRowKey('SLOT#midday', AVERY)}`, '115', user);
     await user.click(await screen.findByTestId('save-work'));
 
-    // Only the two typed rows reach the server (the mock matches those exact
-    // variables), and 190 is the server's total, not a sum made here.
     expect(await screen.findByTestId('work-preview')).toBeInTheDocument();
     expect(screen.getByTestId('preview-minutes')).toHaveTextContent('190 confirmed minutes');
     expect(screen.getByTestId('preview-rows')).toHaveTextContent('2 confirmed rows');
@@ -392,8 +350,6 @@ describe('SignupWorkBoard', () => {
 
   it('§3.4.3: 115 in the 90-minute slot is refused in the form, with no write', async () => {
     const user = userEvent.setup();
-    // No write mock in this test: the batch never leaves the screen, so the
-    // other row the admin typed is not thrown away by a server refusal.
     const onChanged = renderBoard([
       signupsQuery([signupFixture(), signupFixture({ slotId: 'SLOT#midday' })]),
       rosterQuery([rosterFixture()]),
@@ -435,7 +391,6 @@ describe('SignupWorkBoard', () => {
           },
         },
       },
-      // And the read that follows it: the confirmation is gone, the signup is not.
       signupsQuery([signupFixture({ actualMinutes: 0, confirmedByAccountId: null, confirmedAt: null, version: 3 })]),
     ]);
 
@@ -443,8 +398,6 @@ describe('SignupWorkBoard', () => {
     await user.click(await screen.findByTestId('save-work'));
 
     await waitFor(() => expect(onChanged).toHaveBeenCalled());
-    // The row still exists and still holds its place: zero takes the
-    // confirmation back, it does not delete the Scout's history.
     expect(screen.getByTestId(`signup-row-${workRowKey('SLOT#first', AVERY)}`)).toBeInTheDocument();
     expect(screen.getByTestId('work-saved-count')).toHaveTextContent('1 work row saved.');
     expect(screen.getByTestId('work-preview-empty')).toBeInTheDocument();
@@ -469,8 +422,6 @@ describe('SignupWorkBoard', () => {
         confirmedParticipants: 1,
         minimumFinalizationActions: 2,
       }),
-      // The board's own re-read of its signup query, which is what carries the
-      // saved number into the table without a page reload.
       signupsQuery([confirmed]),
     ]);
 
@@ -482,8 +433,6 @@ describe('SignupWorkBoard', () => {
     await user.click(await screen.findByTestId('save-work'));
 
     expect(await screen.findByTestId('preview-minutes')).toHaveTextContent('75 confirmed minutes');
-    // The row and the picture beside it are the same write's answer, so neither is
-    // left behind: 75 worked minutes, confirmed, in the row that just saved.
     expect(screen.getByTestId(`work-minutes-${rowKey}`)).toHaveValue('75');
     expect(screen.getByTestId(`signup-confirmed-by-${rowKey}`)).toHaveTextContent('Kernel');
     await waitFor(() => expect(onChanged).toHaveBeenCalled());
@@ -522,9 +471,6 @@ describe('SignupWorkBoard', () => {
     await user.click(await screen.findByTestId('save-work'));
 
     expect(await screen.findByTestId('preview-minutes')).toHaveTextContent('0 confirmed minutes');
-    // The same problem in the other direction is still the same problem: a row that
-    // goes on showing 75 worked minutes and a confirmer beside a picture of zero is
-    // two answers to one write.
     expect(screen.getByTestId(`work-minutes-${rowKey}`)).toHaveValue('0');
     expect(screen.getByTestId(`signup-confirmed-by-${rowKey}`)).toHaveTextContent('Not confirmed');
     await waitFor(() => expect(onChanged).toHaveBeenCalled());
@@ -566,9 +512,6 @@ describe('SignupWorkBoard', () => {
     await user.click(await screen.findByTestId('save-work'));
 
     expect(await screen.findByTestId('preview-minutes')).toHaveTextContent('75 confirmed minutes');
-    // 80 at version 4 can only be the board's second read of showAndSellSignups: it
-    // is newer than the version the write answered, so the read wins and the table
-    // catches up on its own instead of waiting for a page reload.
     await waitFor(() => expect(screen.getByTestId(`work-minutes-${rowKey}`)).toHaveValue('80'));
     expect(screen.getByTestId(`signup-confirmed-by-${rowKey}`)).toHaveTextContent('Kernel');
     await waitFor(() => expect(onChanged).toHaveBeenCalled());
@@ -579,10 +522,6 @@ describe('SignupWorkBoard', () => {
     renderBoard([signupsQuery(crowd), rosterQuery([])]);
 
     await screen.findAllByTestId(/^signup-row-/);
-    // A crowd this big is fixture, not behavior: the rows are filled with one
-    // synthetic change each, and the behavior under test is the refusal. The 101
-    // changes go in one act() so the board re-renders once rather than 101 times —
-    // otherwise the fixture's size, not the rule, decides how long this takes.
     act(() => {
       for (const signup of crowd) {
         fireEvent.change(screen.getByTestId(`work-minutes-${workRowKey('SLOT#first', signup.profileId)}`), { target: { value: '10' } });
@@ -591,9 +530,6 @@ describe('SignupWorkBoard', () => {
     fireEvent.click(screen.getByTestId('save-work'));
 
     expect(await screen.findByText('Save at most 100 work rows at a time.')).toBeInTheDocument();
-    // The timeout is generous on purpose: this fixture mounts 101 rows, and under a
-    // covered parallel run that render, not the rule, is what takes the time. The
-    // rule itself is pinned in seconds by tests/showSell.test.ts.
   }, 120_000);
 
   it('SLOT-05 (VER-01): a CONFLICT on the batch names the refusal and reloads the board', async () => {
@@ -626,8 +562,6 @@ describe('SignupWorkBoard', () => {
 
   it('SLOT-05: re-typing the stored minutes writes nothing, because nothing moved', async () => {
     const user = userEvent.setup();
-    // No write mock: a batch of unchanged rows must not move the event version
-    // or the audit trail.
     const onChanged = renderBoard([
       signupsQuery([signupFixture({ actualMinutes: 75 })]),
       rosterQuery([rosterFixture()]),
@@ -660,8 +594,6 @@ describe('SignupWorkBoard', () => {
 
     await waitFor(() => expect(download.anchors).toHaveLength(1));
     const anchor = download.anchors[0];
-    // The href is the object URL this tab minted a moment ago — never a URL
-    // the server handed out, because the server holds no file at all (CAL-02).
     expect(anchor.href).toBe('blob:invite');
     expect(anchor.download).toBe('show-and-sell-SSE#library-SLOT#first.ics');
     expect(download.createObjectURL).toHaveBeenCalledTimes(1);

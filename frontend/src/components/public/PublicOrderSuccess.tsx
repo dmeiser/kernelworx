@@ -1,15 +1,3 @@
-/**
- * Success screen for a submitted public order.
- *
- * Three things must be honest here: the full order reference (the buyer needs it
- * for support, and it is the only identifier they will be asked for), what was
- * actually submitted, and whether a confirmation email went out — distinguishing
- * "no email was given" from "the send failed" rather than collapsing both into a
- * generic message. The receipt link is rendered only through `resolveReceiptUrl`;
- * a raw order id contains '#', which a browser would truncate at the fragment
- * delimiter, so a link carrying one is never rendered.
- */
-
 import {
   Alert,
   Box,
@@ -63,9 +51,6 @@ const confirmationCopy = (receipt: PublicOrderReceiptView, email: string | undef
 };
 
 export const PublicOrderSuccess: React.FC<PublicOrderSuccessProps> = ({ receipt, summary }) => {
-  // Resolved once per render: the guard is a validation, and calling it per
-  // use would let the href and the visible text disagree if it ever became
-  // non-deterministic.
   const receiptUrl = resolveReceiptUrl(receipt.receiptUrl);
 
   return (

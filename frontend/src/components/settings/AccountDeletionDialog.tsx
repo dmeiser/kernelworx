@@ -1,11 +1,3 @@
-/**
- * Account Deletion Dialog Component
- *
- * Provides a stepped confirmation and progress dialog for client-driven
- * account deletion. Offers real-time per-profile feedback and allows resuming
- * if an error occurs.
- */
-
 import React, { useState, useEffect } from 'react';
 import {
   Alert,

@@ -1,13 +1,3 @@
-/**
- * Performance Sanity Tests for Custom Payment Methods
- *
- * Phase 8 requirement: Verify payment methods operations don't degrade with scale.
- *
- * These tests verify:
- * - paymentMethodsForProfile query completes quickly (<500ms)
- * - S3 pre-signed URL generation is fast (<500ms)
- * - Order listing performance with payment methods remains acceptable
- */
 
 import "../setup.ts";
 import { describe, test, expect, beforeAll, afterAll } from "vitest";
@@ -17,7 +7,6 @@ import {
   AuthenticatedClientResult,
 } from "../setup/apolloClient";
 
-// GraphQL Queries
 const PAYMENT_METHODS_FOR_PROFILE = gql`
   query PaymentMethodsForProfile($profileId: ID!) {
     paymentMethodsForProfile(profileId: $profileId) {
@@ -100,9 +89,6 @@ describe.sequential("Performance Sanity Tests", () => {
   let testProfileId: string;
   const testPaymentMethods: string[] = [];
 
-  // Performance thresholds
-  // Note: Lambda cold starts can cause initial requests to take 1-3 seconds
-  // These thresholds are for "warm" Lambda performance in integration tests
   const QUERY_THRESHOLD_MS = 3000;
   const S3_URL_THRESHOLD_MS = 3000;
 
@@ -111,8 +97,6 @@ describe.sequential("Performance Sanity Tests", () => {
       await createAuthenticatedClient("owner");
     ownerClient = ownerResult.client;
 
-    // Clean up any leftover PerfTest payment methods from previous test runs
-    // Only delete methods with PerfTest- prefix to avoid interfering with other tests
     try {
       const { data: existingMethods } = await ownerClient.query({
         query: MY_PAYMENT_METHODS,
@@ -120,7 +104,6 @@ describe.sequential("Performance Sanity Tests", () => {
       });
 
       for (const method of existingMethods.myPaymentMethods) {
-        // Only delete our own test methods (PerfTest- prefix)
         if (method.name.startsWith("PerfTest-")) {
           try {
             await ownerClient.mutate({
@@ -128,15 +111,12 @@ describe.sequential("Performance Sanity Tests", () => {
               variables: { name: method.name },
             });
           } catch (e) {
-            // Ignore cleanup errors
           }
         }
       }
     } catch (e) {
-      // Ignore query errors
     }
 
-    // Create a test profile for performance tests
     const { data } = await ownerClient.mutate({
       mutation: CREATE_PROFILE,
       variables: {
@@ -149,7 +129,6 @@ describe.sequential("Performance Sanity Tests", () => {
   }, 30000);
 
   afterAll(async () => {
-    // Cleanup test payment methods
     for (const methodName of testPaymentMethods) {
       try {
         await ownerClient.mutate({
@@ -157,11 +136,9 @@ describe.sequential("Performance Sanity Tests", () => {
           variables: { name: methodName },
         });
       } catch (e) {
-        // Ignore cleanup errors
       }
     }
 
-    // Cleanup test profile
     if (testProfileId) {
       try {
         await ownerClient.mutate({
@@ -169,7 +146,6 @@ describe.sequential("Performance Sanity Tests", () => {
           variables: { profileId: testProfileId },
         });
       } catch (e) {
-        // Ignore cleanup errors
       }
     }
   }, 30000);
@@ -189,7 +165,7 @@ describe.sequential("Performance Sanity Tests", () => {
       console.log(`myPaymentMethods query took ${duration.toFixed(2)}ms`);
 
       expect(data.myPaymentMethods).toBeDefined();
-      expect(data.myPaymentMethods.length).toBeGreaterThanOrEqual(2); // At least Cash and Check
+      expect(data.myPaymentMethods.length).toBeGreaterThanOrEqual(2);
       expect(duration).toBeLessThan(QUERY_THRESHOLD_MS);
     }, 10000);
 
@@ -210,12 +186,11 @@ describe.sequential("Performance Sanity Tests", () => {
       );
 
       expect(data.paymentMethodsForProfile).toBeDefined();
-      expect(data.paymentMethodsForProfile.length).toBeGreaterThanOrEqual(2); // At least Cash and Check
+      expect(data.paymentMethodsForProfile.length).toBeGreaterThanOrEqual(2);
       expect(duration).toBeLessThan(QUERY_THRESHOLD_MS);
     }, 10000);
 
     test("paymentMethodsForProfile with multiple custom methods completes within threshold", async () => {
-      // Create several custom payment methods
       const methodsToCreate = [
         "PerfTest-Venmo",
         "PerfTest-PayPal",
@@ -247,8 +222,6 @@ describe.sequential("Performance Sanity Tests", () => {
         `paymentMethodsForProfile with ${methodsToCreate.length} custom methods took ${duration.toFixed(2)}ms`,
       );
 
-      // Should have Cash, Check + custom methods
-      // Use >= instead of === to handle race conditions where other tests might add/remove payment methods
       expect(data.paymentMethodsForProfile.length).toBeGreaterThanOrEqual(
         2 + methodsToCreate.length,
       );
@@ -258,7 +231,6 @@ describe.sequential("Performance Sanity Tests", () => {
 
   describe("S3 Pre-signed URL Generation Performance", () => {
     test("requestPaymentMethodQRCodeUpload generates URL within threshold (accounting for cold start)", async () => {
-      // Create a payment method for upload test
       const methodName = "PerfTest-QRUpload";
       await ownerClient.mutate({
         mutation: CREATE_PAYMENT_METHOD,
@@ -281,15 +253,11 @@ describe.sequential("Performance Sanity Tests", () => {
       expect(data.requestPaymentMethodQRCodeUpload.uploadUrl).toBeDefined();
       expect(data.requestPaymentMethodQRCodeUpload.s3Key).toBeDefined();
 
-      // First call may include Lambda cold start (up to 3s)
-      // The important thing is that the Lambda works and subsequent calls are fast
-      // Threshold for cold start: 5000ms (5 seconds)
       const COLD_START_THRESHOLD_MS = 5000;
       expect(duration).toBeLessThan(COLD_START_THRESHOLD_MS);
     }, 10000);
 
     test("multiple consecutive URL generations complete within threshold each", async () => {
-      // Create multiple payment methods
       const methodNames = [
         "PerfTest-Multi1",
         "PerfTest-Multi2",
@@ -304,7 +272,6 @@ describe.sequential("Performance Sanity Tests", () => {
         testPaymentMethods.push(methodName);
       }
 
-      // Time each URL generation
       for (const methodName of methodNames) {
         const startTime = performance.now();
 

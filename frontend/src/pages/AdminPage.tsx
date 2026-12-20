@@ -1,9 +1,3 @@
-/**
- * AdminPage - Admin console for managing users, profiles, and system-wide settings
- *
- * Only visible when user has isAdmin=true
- */
-
 import React, { useState } from 'react';
 import { buildInfo } from '../lib/buildInfo';
 import { useNavigate } from 'react-router-dom';
@@ -91,14 +85,12 @@ import type {
   GqlAdminGetUserProfilesQueryVariables,
 } from '../types/graphql-generated';
 
-// --- Type Definitions ---
 interface TabPanelProps {
   children?: React.ReactNode;
   index: number;
   value: number;
 }
 
-// --- Helper Components ---
 function TabPanel(props: TabPanelProps) {
   const { children, value, index, ...other } = props;
   return (
@@ -114,7 +106,6 @@ function TabPanel(props: TabPanelProps) {
   );
 }
 
-// --- User Status Chip ---
 const UserStatusChip: React.FC<{ status: string; enabled: boolean }> = ({ status, enabled }) => {
   if (!enabled) {
     return <Chip label="Disabled" color="error" size="small" />;
@@ -131,7 +122,6 @@ const UserStatusChip: React.FC<{ status: string; enabled: boolean }> = ({ status
   }
 };
 
-// --- User Row ---
 interface UserRowProps {
   user: GqlAdminUser;
   onResetPassword: (user: GqlAdminUser) => void;
@@ -205,7 +195,6 @@ const UserRow: React.FC<UserRowProps> = ({ user, onResetPassword, onDeleteUser, 
   </TableRow>
 );
 
-// --- Users Tab Content ---
 interface UsersTabContentProps {
   searchQuery: string;
   onSearchQueryChange: (query: string) => void;
@@ -295,8 +284,6 @@ const UserSearchBar: React.FC<UserSearchBarProps> = ({ searchQuery, onSearchQuer
 
 type UserSearchResultsProps = Omit<UsersTabContentProps, 'onSearchQueryChange' | 'onSearch'>;
 
-// The search-state guard: error, not-yet-searched hint, no-results warning, or the
-// results table — one early return per state instead of `&&` chains in the tab.
 const UserSearchResults: React.FC<UserSearchResultsProps> = ({
   searchQuery,
   loading,
@@ -319,7 +306,6 @@ const UserSearchResults: React.FC<UserSearchResultsProps> = ({
     );
   }
   if (searchedUsers.length === 0) {
-    // A search is in flight: no results yet and nothing to report.
     if (loading) return null;
     return <Alert severity="warning">No user found matching &quot;{searchQuery}&quot;.</Alert>;
   }
@@ -384,7 +370,6 @@ const UserSearchResultsTable: React.FC<UserSearchResultsTableProps> = ({
   </>
 );
 
-// --- Catalog Card ---
 interface CatalogCardProps {
   catalog: GqlCatalog;
   onEdit: (catalog: GqlCatalog) => void;
@@ -423,7 +408,6 @@ const CatalogCard: React.FC<CatalogCardProps> = ({ catalog, onEdit, onDelete }) 
   </Paper>
 );
 
-// --- Catalogs Tab Content ---
 interface CatalogsTabContentProps {
   loading: boolean;
   error: Error | undefined;
@@ -473,7 +457,6 @@ const CatalogsTabContent: React.FC<CatalogsTabContentProps> = ({
   );
 };
 
-// --- System Info Tab Content ---
 const SystemInfoTabContent: React.FC = () => (
   <>
     <Typography variant="h6" gutterBottom>
@@ -514,7 +497,6 @@ const SystemInfoTabContent: React.FC = () => (
   </>
 );
 
-// --- Delete User Dialog ---
 interface DeleteUserProgressState {
   step: string;
   completed: string[];
@@ -569,10 +551,8 @@ const DeleteUserDialog: React.FC<DeleteUserDialogProps> = ({
   </Dialog>
 );
 
-// The in-progress cascade view: current step, completed steps, and any error.
 const DeleteUserProgressView: React.FC<{ progress: DeleteUserProgressState }> = ({ progress }) => (
   <Box>
-    {/* Current step */}
     <Box display="flex" alignItems="center" gap={2} mb={2}>
       {!progress.error && <CircularProgress size={20} />}
       <Typography variant="body1" color={progress.error ? 'error' : 'text.primary'} fontWeight="medium">
@@ -580,7 +560,6 @@ const DeleteUserProgressView: React.FC<{ progress: DeleteUserProgressState }> = 
       </Typography>
     </Box>
 
-    {/* Completed steps */}
     {progress.completed.length > 0 && (
       <Box sx={{ pl: 2, borderLeft: 2, borderColor: 'success.main', mb: 2 }}>
         {progress.completed.map((msg, i) => (
@@ -591,7 +570,6 @@ const DeleteUserProgressView: React.FC<{ progress: DeleteUserProgressState }> = 
       </Box>
     )}
 
-    {/* Error message */}
     {progress.error && (
       <Alert severity="error" sx={{ mt: 2 }}>
         {progress.error}
@@ -600,7 +578,6 @@ const DeleteUserProgressView: React.FC<{ progress: DeleteUserProgressState }> = 
   </Box>
 );
 
-// True when the cascade stopped on an error (the dialog then offers Close).
 const cascadeFailed = (progress: DeleteUserProgressState | null): boolean => Boolean(progress?.error);
 
 const DeleteUserDialogActions: React.FC<Omit<DeleteUserDialogProps, 'target'>> = ({
@@ -626,13 +603,11 @@ const DeleteUserDialogActions: React.FC<Omit<DeleteUserDialogProps, 'target'>> =
   </DialogActions>
 );
 
-// `error.message` when the thrown value is an Error, else a generic fallback.
 const errorMessageOf = (error: unknown): string => (error instanceof Error ? error.message : 'Unknown error');
 
 const managedCatalogsOf = (data: { listManagedCatalogs: GqlCatalog[] } | undefined): GqlCatalog[] =>
   data?.listManagedCatalogs || [];
 
-// Signal the admin-MFA gate that a mutation was rejected for missing MFA.
 const dispatchMfaRequiredEvent = (): void => {
   window.dispatchEvent(
     new CustomEvent('mfa-required', {
@@ -641,18 +616,15 @@ const dispatchMfaRequiredEvent = (): void => {
   );
 };
 
-// --- Main Component ---
 export const AdminPage: React.FC = () => {
   const { isMfaRequired } = useAdminMfa();
   const navigate = useNavigate();
   const [currentTab, setCurrentTab] = useState(0);
 
-  // User search state
   const [userSearchQuery, setUserSearchQuery] = useState('');
   const [searchedUsers, setSearchedUsers] = useState<GqlAdminUser[]>([]);
   const [hasSearched, setHasSearched] = useState(false);
 
-  // Dialog states
   const [resetPasswordUser, setResetPasswordUser] = useState<GqlAdminUser | null>(null);
   const [deleteUserTarget, setDeleteUserTarget] = useState<GqlAdminUser | null>(null);
   const {
@@ -663,22 +635,18 @@ export const AdminPage: React.FC = () => {
     close: closeSnackbar,
   } = useSnackbar();
 
-  // Catalog editor state
   const [catalogEditorOpen, setCatalogEditorOpen] = useState(false);
   const [editingCatalog, setEditingCatalog] = useState<GqlCatalog | null>(null);
   const [deleteCatalogTarget, setDeleteCatalogTarget] = useState<GqlCatalog | null>(null);
 
-  // Cascading delete progress state
   const [deleteProgress, setDeleteProgress] = useState<DeleteUserProgressState | null>(null);
 
-  // Search users (lazy query)
   const [searchUser, { loading: usersLoading, error: usersError, data: searchUserData }] = useLazyQuery<{
     adminSearchUser: GqlAdminUser[];
   }>(ADMIN_SEARCH_USER, {
     fetchPolicy: 'network-only',
   });
 
-  // Update searched users state when data changes
   React.useEffect(() => {
     if (searchUserData !== undefined) {
       setSearchedUsers(searchUserData.adminSearchUser);
@@ -686,7 +654,6 @@ export const AdminPage: React.FC = () => {
     }
   }, [searchUserData]);
 
-  // Fetch catalogs
   const {
     data: catalogsData,
     loading: catalogsLoading,
@@ -696,10 +663,8 @@ export const AdminPage: React.FC = () => {
 
   const mfaRequired = isMfaRequired || [usersError, catalogsError].some(isMfaRequiredError);
 
-  // Mutations
   const [resetPassword, { loading: resettingPassword }] = useMutation(ADMIN_RESET_USER_PASSWORD);
 
-  // Catalog mutations
   const [createManagedCatalog] = useMutation(CREATE_MANAGED_CATALOG, {
     onCompleted: () => {
       showSnackbar('Catalog created successfully');
@@ -725,10 +690,6 @@ export const AdminPage: React.FC = () => {
     },
   });
 
-  // Deletion is client-side by decision (#521). The client issues the
-  // per-entity deletes it can reach, then adminPurgeUserAccount for the two
-  // things a browser cannot do: the accounts record and the Cognito user.
-  // Catalogs are deliberately never deleted.
   const [deleteUserOrders] = useMutation<GqlAdminDeleteUserOrdersMutation, GqlAdminDeleteUserOrdersMutationVariables>(
     ADMIN_DELETE_USER_ORDERS,
   );
@@ -746,8 +707,6 @@ export const AdminPage: React.FC = () => {
   const [purgeUserAccount] = useMutation<GqlAdminPurgeUserAccountMutation, GqlAdminPurgeUserAccountMutationVariables>(
     ADMIN_PURGE_USER_ACCOUNT,
   );
-  // The purge needs the profile IDs read BEFORE the profile rows are deleted,
-  // because the server sweeps the profile-keyed residue by them (#521).
   const [getUserProfilesForPurge] = useLazyQuery<GqlAdminGetUserProfilesQuery, GqlAdminGetUserProfilesQueryVariables>(
     ADMIN_GET_USER_PROFILES,
     {
@@ -757,9 +716,6 @@ export const AdminPage: React.FC = () => {
 
   const catalogs = managedCatalogsOf(catalogsData);
 
-  // The cascading-delete steps, run sequentially by confirmDeleteUser. Each step
-  // reports its deleted count so the progress view can list completed steps.
-  // Catalogs are never deleted (#521), so there is deliberately no catalog step here.
   const cascadeSteps: Array<{ label: string; run: (accountId: string) => Promise<string> }> = [
     {
       label: 'Deleting sales/orders...',
@@ -791,7 +747,6 @@ export const AdminPage: React.FC = () => {
     void searchUser({ variables: { query: userSearchQuery.trim() } });
   };
 
-  // --- Catalog Handlers ---
   const handleCreateCatalog = () => {
     setEditingCatalog(null);
     setCatalogEditorOpen(true);
@@ -854,9 +809,6 @@ export const AdminPage: React.FC = () => {
   };
 
   const deleteProfiles = async (accountId: string): Promise<{ countMessage: string; profileIds: string[] }> => {
-    // The server purge sweeps the profile-keyed residue (invites, S3
-    // reports) by profile ID, so the IDs must be read while the profile
-    // rows still exist (#521).
     const profilesData = await getUserProfilesForPurge({ variables: { accountId } });
     const profileIds = (profilesData.data?.adminGetUserProfiles ?? []).map((profile) => profile.profileId);
     const profilesResult = await deleteUserProfiles({ variables: { accountId } });
@@ -885,17 +837,13 @@ export const AdminPage: React.FC = () => {
       const { countMessage, profileIds } = await deleteProfiles(accountId);
       completed.push(countMessage);
 
-      // Last: the accounts record and the Cognito user, which a browser with
-      // no AWS credentials cannot delete itself.
       setDeleteProgress({ step: 'Deleting user account...', completed: [...completed] });
       await purgeUserAccount({ variables: { accountId, profileIds } });
       completed.push('User account deleted');
 
-      // Success!
       setDeleteProgress(null);
       setDeleteUserTarget(null);
       showSnackbar(`User ${targetEmail} deleted successfully`);
-      // Clear the searched users since one has been deleted
       setSearchedUsers([]);
       setHasSearched(false);
     } catch (error) {
@@ -931,7 +879,6 @@ export const AdminPage: React.FC = () => {
         <strong>Administrator Access:</strong> You have elevated privileges. Use this console responsibly.
       </Alert>
 
-      {/* Tabs */}
       <Paper sx={{ mb: 3 }}>
         <Tabs value={currentTab} onChange={handleTabChange} variant="fullWidth">
           <Tab
@@ -958,7 +905,6 @@ export const AdminPage: React.FC = () => {
         </Tabs>
       </Paper>
 
-      {/* Tab Panels */}
       <TabPanel value={currentTab} index={0}>
         <Paper sx={{ p: 3 }}>
           <Typography variant="h6" gutterBottom>
@@ -1009,7 +955,6 @@ export const AdminPage: React.FC = () => {
         </Paper>
       </TabPanel>
 
-      {/* Catalog Editor Dialog */}
       <CatalogEditorDialog
         open={catalogEditorOpen}
         onClose={() => {
@@ -1052,7 +997,6 @@ export const AdminPage: React.FC = () => {
         </Typography>
       </ConfirmDialog>
 
-      {/* Delete User Confirmation Dialog */}
       <DeleteUserDialog
         target={deleteUserTarget}
         progress={deleteProgress}

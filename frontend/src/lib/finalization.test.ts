@@ -1,14 +1,3 @@
-/**
- * The approval screen's completeness rules, tested as arithmetic rather than as
- * pixels (finalization §5.4.1, on §5.1-§5.2).
- *
- * Each case is a refusal the server would also refuse, checked here because the
- * screen must refuse it *before* a write exists: an incomplete return set, a
- * leftover cent with no Scout, an adjustment with no reason. The shape that matters
- * is that a refusal names the field, and that a complete answer carries exactly the
- * fields the input asks for — nothing assumed on the Kernel's behalf.
- */
-
 import { describe, expect, it } from 'vitest';
 import {
   MAX_CASH_CENTS,
@@ -89,9 +78,6 @@ describe('the four history states', () => {
   });
 
   it('prints a state it has no name for instead of blanking the chip', () => {
-    // A state the server adds later must still be readable on screen. Falling back to
-    // the raw value keeps the fact; falling back to a name this file invented would
-    // rename a state nobody approved.
     expect(finalizationStateLabel('WAITING_FOR_AUDIT')).toBe('WAITING_FOR_AUDIT');
   });
 });
@@ -111,9 +97,6 @@ describe('whole-number entry', () => {
   });
 
   it('bounds a signed figure in both directions, and past the last safe integer', () => {
-    // An adjustment may be negative, but not beyond the cash ceiling in either
-    // direction, and a figure past Number.MAX_SAFE_INTEGER is not a cent count at all —
-    // it arrives already rounded, so it cannot be sent as the exact amount (§11.2).
     expect(parseSignedNumber('-500', 'Manual cash adjustment', MAX_CASH_CENTS).value).toBe(-500);
     expect(parseSignedNumber('-10000001', 'Manual cash adjustment', MAX_CASH_CENTS).error).toMatch(/must be between/);
     expect(parseSignedNumber('99999999999999999999', 'Manual cash adjustment', MAX_CASH_CENTS).error).toMatch(

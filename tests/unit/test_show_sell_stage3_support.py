@@ -1,24 +1,3 @@
-"""The Stage 3 deployed-stack support module (§3.6.2).
-
-Nothing here talks to AWS or to a deployed endpoint.  What this module proves is the part of §3.6.2
-that can be proven offline, and it proves it by executing the layer rather than reading strings out of
-it: that the Stage 3 suite sends documents and payloads the shipped SDL accepts (``API-FIX-01``); that
-every fixture instant is an offset from the ``T0`` setup handed over, in any year, with the DST pair
-computed and *checked* against ``zoneinfo`` (FIX-AC-03, SS-SM-11); that the tree carries every state
-and boundary §3.6.2 names by name — 16 products, four-box events, 90/120/180-minute slots, 20 slots,
-101 work rows, removed members, stale versions, race barriers, and FINALIZED/REOPENED as
-builder-produced states (``EVT-M-01/02/03``); that the refusal table quotes the raising source
-(``SS-SM-05/06/11``); that the ICS validator accepts the bytes ``buildInvite`` really wrote and
-refuses what it did not (CAL-01/CAL-02); and that the cleanup plan names a table and a key per row in
-the Stage 2 verdict vocabulary, TTL gate closed.
-
-The half that *performs* the work — the transport-driven conflict lane, the stale-version and
-removed-member fixtures, the race barriers, the DynamoDB state-fixture builder, and the
-delete-and-read-back teardown — is exercised in ``tests/unit/test_show_sell_stage3_scenario.py``.
-Both helper modules live under ``tests/e2e/utils`` rather than in a spec, because importing a Stage 3
-spec from the unit suite would fail on its ``slow`` marker under the root pytest configuration.
-"""
-
 from __future__ import annotations
 
 import importlib.util
@@ -40,27 +19,18 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 SDL_PATH = REPO_ROOT / "tofu" / "application" / "schema" / "schema.graphql"
 FIXTURES_DIR = REPO_ROOT / "tests" / "e2e" / "fixtures"
 
-#: The scenario setup time the walkthroughs are written against.
 DEFAULT_T0 = datetime(2026, 11, 15, 14, 30, tzinfo=timezone.utc)
 
-#: A ``T0`` five years on, in a year no fixture in this repository was ever written for, used to prove the
-#: tree follows the clock rather than a calendar.  It reads the *same Unit wall clock* as
-#: :data:`DEFAULT_T0` (07:30 MST, standard time in both Nov and Jan) on purpose: a fixture anchored on a
-#: day offset and a wall clock then has to move by exactly the ``T0`` shift, so an exact comparison is the
-#: right one and a copied date shows up as a path that did not move.  No assertion below quotes a date
-#: from the module under test: they are all about offsets and spreads.
 OTHER_YEAR_T0 = datetime(2031, 1, 10, 14, 30, tzinfo=timezone.utc)
 
 
 def _sdl() -> str:
-    """The SDL this repository ships, which is what the deployed build's API is built from."""
     return SDL_PATH.read_text(encoding="utf-8")
 
 
 def _clock(
     t0: datetime = DEFAULT_T0, *, scenario_id: str = "SS-SM-05", lane_id: str = "L02", attempt_id: str = "a9"
 ) -> stage3.ScenarioClock:
-    """A clock built the way FIX-AC-03 hands one over: ``T0`` plus the four ``DATA_ID`` parts."""
     return stage3.ScenarioClock(
         t0=t0,
         run_id=f"{int(t0.timestamp())}-ff00aa",
@@ -83,14 +53,12 @@ def _minutes(start_at: str, end_at: str) -> int:
 
 
 def _ics_instant(iso: str) -> str:
-    """The emitter's own ``icsUtc`` rule, so a capture is checkable against the DTO it was built from."""
     date_part, _, rest = iso.partition("T")
     clock, _, _zone = rest.partition("Z")
     return f"{date_part.replace('-', '')}T{clock.split('.')[0].replace(':', '')}Z"
 
 
 def _fixture_instants(node: Any, path: str = "") -> dict[str, datetime]:
-    """Every persisted UTC instant in the tree, keyed by where it was found."""
     found: dict[str, datetime] = {}
     if isinstance(node, dict):
         for key, value in node.items():
@@ -107,17 +75,11 @@ def _fixture_instants(node: Any, path: str = "") -> dict[str, datetime]:
 
 
 def _capture(name: str) -> str:
-    """One captured ``buildInvite`` download, read with universal newlines switched off.
-
-    ``newline=''`` is not decoration: the CRLF pairs are part of what the validator checks, and a
-    reader that translates them hands the validator a file nobody downloaded.
-    """
     with (FIXTURES_DIR / name).open(encoding="utf-8", newline="") as handle:
         return handle.read()
 
 
 def _capture_uid() -> str:
-    """The UID the capture pair must carry, rebuilt from the documented DTO rather than read out of it."""
     dto = stage3.ICS_CAPTURE_DTO
     return stage3.calendar_invite_uid(
         str(dto["unitCampaignId"]), str(dto["showAndSellId"]), str(dto["slotId"]), str(dto["profileId"])
@@ -125,16 +87,10 @@ def _capture_uid() -> str:
 
 
 def _synthetic_uid() -> str:
-    """A short identity for the hand-written documents, so their baseline stays inside one line."""
     return stage3.calendar_invite_uid("UC#x", "S#x", "SL#x", "P#x")
 
 
 def _invite(*, omit: tuple[str, ...] = (), replace: tuple[tuple[str, str], ...] = ()) -> str:
-    """A hand-written invite in the shape ``buildInvite`` writes, with named omissions and replacements.
-
-    The baseline is UTC with an explicit ``Z`` and no ``TZID``, because that is the emitter's output.
-    Every caller below introduces one break the validator has to name.
-    """
     lines = [
         "BEGIN:VCALENDAR",
         "VERSION:2.0",
@@ -162,13 +118,7 @@ def _invite(*, omit: tuple[str, ...] = (), replace: tuple[tuple[str, str], ...] 
     return "".join(f"{line}\r\n" for line in kept)
 
 
-# ---------------------------------------------------------------------------
-# The documents and payloads match the shipped SDL (API-FIX-01)
-# ---------------------------------------------------------------------------
-
-
 def test_every_stage_three_endpoint_has_a_document_and_a_builder() -> None:
-    """No Stage 3 acceptance id is exercised with an ad-hoc query string."""
     assert set(stage3.STAGE_THREE_DOCUMENTS) == set(stage3.STAGE_THREE_WRITES) | set(stage3.STAGE_THREE_READS)
     assert set(stage3._BUILDERS) == set(stage3.STAGE_THREE_WRITES)
     for field, document in stage3.STAGE_THREE_DOCUMENTS.items():
@@ -176,17 +126,14 @@ def test_every_stage_three_endpoint_has_a_document_and_a_builder() -> None:
 
 
 def test_the_stage_three_documents_match_the_shipped_sdl() -> None:
-    """Every Stage 3 argument name the suite sends, and every input key it builds, is declared."""
     assert stage3.stage_three_contract_violations(_sdl()) == []
 
 
 def test_the_stage_three_selections_match_the_shipped_sdl() -> None:
-    """Every field the Stage 3 documents select is declared by the type that answers it."""
     assert stage3.stage_three_selection_violations(_sdl()) == []
 
 
 def test_a_renamed_argument_is_named_rather_than_mis_sent(monkeypatch: pytest.MonkeyPatch) -> None:
-    """The check is not vacuous: an argument the SDL does not declare stops the lane by name."""
     documents = dict(stage3.STAGE_THREE_DOCUMENTS)
     documents["showAndSells"] = documents["showAndSells"].replace(
         "showAndSells(unitCampaignId: $unitCampaignId", "showAndSells(campaignId: $unitCampaignId"
@@ -197,7 +144,6 @@ def test_a_renamed_argument_is_named_rather_than_mis_sent(monkeypatch: pytest.Mo
 
 
 def test_a_renamed_field_is_named_with_its_path(monkeypatch: pytest.MonkeyPatch) -> None:
-    """A selection the answer does not carry fails the contract before AppSync parse does."""
     documents = dict(stage3.STAGE_THREE_DOCUMENTS)
     documents["showAndSell"] = documents["showAndSell"].replace("productIds", "products")
     monkeypatch.setattr(stage3, "STAGE_THREE_DOCUMENTS", documents)
@@ -206,7 +152,6 @@ def test_a_renamed_field_is_named_with_its_path(monkeypatch: pytest.MonkeyPatch)
 
 
 def test_a_payload_key_the_sdl_never_declared_is_rejected(monkeypatch: pytest.MonkeyPatch) -> None:
-    """An input builder that drifts from the SDL names the key and the input type."""
     samples = dict(stage3._SAMPLES)
     samples["CreateShowAndSellInput"] = {**samples["CreateShowAndSellInput"], "eventName": "Hall Sale"}
     monkeypatch.setattr(stage3, "_SAMPLES", samples)
@@ -215,7 +160,6 @@ def test_a_payload_key_the_sdl_never_declared_is_rejected(monkeypatch: pytest.Mo
 
 
 def test_the_support_documents_are_the_stage_two_documents_verbatim() -> None:
-    """The Stage 3 lane's non-Stage-3 calls are imported, not copied — one owner, no drift."""
     assert stage3.STAGE_THREE_SUPPORT_DOCUMENTS == stage2.STAGE_TWO_SUPPORT_DOCUMENTS
     assert "listScoutCampaignJoins" not in stage3.STAGE_THREE_SUPPORT_DOCUMENTS
     assert not stage2._field_exists(_sdl(), "Query", "listScoutCampaignJoins")
@@ -226,14 +170,12 @@ def test_the_shipped_sdl_carries_every_stage_three_endpoint() -> None:
 
 
 def test_an_earlier_build_stops_the_suite_and_names_the_endpoints() -> None:
-    """A build predating Stage 3 answers none of these: the lane says *stopped*, not *passed*."""
     sdl = _sdl().replace("signupScoutForShowAndSellSlot(", "signUpScoutForShowAndSellSlot(", 1)
     missing = stage3.missing_stage_three_endpoints(sdl)
     assert missing == ["signupScoutForShowAndSellSlot"]
 
 
 def test_the_introspection_gate_reports_what_the_deployed_api_answers() -> None:
-    """The live gate keeps module order and reports exactly what the API's own schema carries."""
     names = [*stage3.STAGE_THREE_WRITES, *stage3.STAGE_THREE_READS]
     schema = {
         "__schema": {
@@ -245,18 +187,7 @@ def test_the_introspection_gate_reports_what_the_deployed_api_answers() -> None:
     assert answered == names[:-1]
 
 
-# ---------------------------------------------------------------------------
-# FINALIZED and REOPENED: no mutation in this SDL, so a documented builder (API-FIX-01)
-# ---------------------------------------------------------------------------
-
-
 def test_finalize_and_reopen_are_live_and_both_remain_builder_fixtures() -> None:
-    """§5.2 writes FINALIZED and §5.3 now writes REOPENED; both remain labelled fixtures.
-
-    The two states are both in the fixture set (§3.6.2 and API-FIX-01). The note says out loud
-    that the fixture is written by the builder rather than by running a workflow, which is what
-    lets a reviewer tell a builder-produced fixture apart from a state the product actually ran.
-    """
     sdl = _sdl()
     assert stage2._field_exists(sdl, "Mutation", "finalizeShowAndSell")
     assert stage2._field_exists(sdl, "Mutation", "reopenShowAndSell")
@@ -265,13 +196,12 @@ def test_finalize_and_reopen_are_live_and_both_remain_builder_fixtures() -> None
         show_and_sell_models.STATUS_REOPENED,
     )
     for state in stage3.STAGE_THREE_BUILDER_ONLY_STATE_FIXTURES:
-        assert state in sdl  # the enum carries both states even though one write is still a fixture
+        assert state in sdl
     note = stage3.BUILDER_ONLY_STATE_FIXTURE_NOTE
     assert "finalizeShowAndSell" in note and "fixture" in note and "§5" in note
 
 
 def test_the_tree_holds_an_event_in_each_builder_only_state_and_says_who_wrote_it() -> None:
-    """The FINALIZED/REOPENED fixtures are planned writes with a named builder, never a status string."""
     fixture = _fixture()
     for name, state in (
         ("finalized", show_and_sell_models.STATUS_FINALIZED),
@@ -284,20 +214,7 @@ def test_the_tree_holds_an_event_in_each_builder_only_state_and_says_who_wrote_i
         assert "builder" in event["setup"]["note"]
 
 
-# ---------------------------------------------------------------------------
-# The clock: every instant is an offset from the scenario's T0 (FIX-AC-03, finding 1)
-# ---------------------------------------------------------------------------
-
-
 def test_two_scenarios_with_different_t0_values_get_the_same_offsets() -> None:
-    """Two clocks, two ``T0``s, identical offsets: the tree is relative, not scheduled.
-
-    The comparison is between the two trees, so a literal date anywhere in the builder would move one
-    tree and not the other, and this would fail with the offending path named.  The one family that must
-    *not* move by the shift is the DST pair, which is anchored on each clock's own spring-forward rather
-    than on ``T0`` — and that is proven here, not excused: both pairs still straddle a real boundary, and
-    the boundaries are different dates in different years.
-    """
     early = _clock(DEFAULT_T0)
     late = _clock(OTHER_YEAR_T0)
     first, second = stage3.stage_three_fixture(early), stage3.stage_three_fixture(late)
@@ -320,11 +237,6 @@ def test_two_scenarios_with_different_t0_values_get_the_same_offsets() -> None:
 
 
 def test_no_date_in_the_tree_is_a_calendar_date_someone_copied() -> None:
-    """A scenario set up in 2031 plans a 2031 tree, and nothing in it predates its own ``T0`` by months.
-
-    §3.1 forbids hardcoded calendar dates in automation.  The enforceable form of that rule is to run
-    the builder with a ``T0`` no fixture was ever written for and measure the spread of what comes back.
-    """
     tree = stage3.stage_three_fixture(_clock(OTHER_YEAR_T0))
     moments = _fixture_instants(tree)
     assert len(moments) > 60
@@ -334,7 +246,6 @@ def test_no_date_in_the_tree_is_a_calendar_date_someone_copied() -> None:
 
 
 def test_the_lane_token_and_data_id_carry_every_part_setup_hands_over() -> None:
-    """FIX-AC-03's five values are all in the identity: a retry gets a fresh lane, never the old keys."""
     clock = stage3.ScenarioClock(
         t0=DEFAULT_T0,
         run_id="1794753000-a1b2c3",
@@ -368,7 +279,6 @@ def test_the_lane_token_and_data_id_carry_every_part_setup_hands_over() -> None:
 
 
 def test_from_run_id_takes_t0_from_the_run_identifier_and_a_supplied_t0_wins() -> None:
-    """§3.1 spells ``RUN_ID`` as epoch seconds plus a short UUID, so the clock never needs a literal."""
     t0 = datetime(2027, 4, 30, 9, 15, tzinfo=timezone.utc)
     derived = stage3.ScenarioClock.from_run_id(f"{int(t0.timestamp())}-beef", "SS-SM-11", "L03", "a1")
     assert derived.t0 == t0
@@ -381,7 +291,6 @@ def test_from_run_id_takes_t0_from_the_run_identifier_and_a_supplied_t0_wins() -
 
 
 def test_a_naive_t0_and_an_unusable_identity_part_are_refused() -> None:
-    """A naive ``T0`` is the writer's clock wearing the scenario's clothes."""
     with pytest.raises(ValueError, match="timezone"):
         stage3.ScenarioClock(
             t0=datetime(2026, 11, 15, 14, 30),
@@ -402,11 +311,6 @@ def test_a_naive_t0_and_an_unusable_identity_part_are_refused() -> None:
 
 
 def test_the_offsets_are_counted_in_the_units_own_calendar_not_in_utc() -> None:
-    """A scenario set up at 04:00 UTC still gets its ``tomorrow 09:00`` on the Unit's tomorrow.
-
-    ``T0`` here is 21:00 on the Unit's own wall clock, so counting a day off the UTC date would put the
-    "tomorrow" event a day late — a whole day of drift, only visible in the Unit's zone.
-    """
     clock = _clock(datetime(2026, 11, 15, 4, 0, tzinfo=timezone.utc))
     assert clock.t0.date() == date(2026, 11, 15), "the UTC calendar day, which is not the Unit's"
     assert clock.local_date(0) == date(2026, 11, 14), "04:00Z is 21:00 the night before in the Unit zone"
@@ -417,24 +321,12 @@ def test_the_offsets_are_counted_in_the_units_own_calendar_not_in_utc() -> None:
     assert _instant(start) > clock.t0
 
 
-# ---------------------------------------------------------------------------
-# The DST pair is computed, and checked against zoneinfo, for several years (SS-SM-11)
-# ---------------------------------------------------------------------------
-
-
 def _abbrev(day: date) -> str:
-    """The Unit-zone abbreviation on that date: MST before a spring-forward, MDT after it."""
     moment = datetime(day.year, day.month, day.day, 9, 0, tzinfo=ZoneInfo(stage3.UNIT_TIMEZONE))
     return moment.strftime("%Z")
 
 
 def test_the_dst_pair_straddles_a_real_spring_forward_in_every_year_a_scenario_can_run_in() -> None:
-    """The boundary moves; the pair has to move with it.
-
-    It is 2026-03-08 in one year, 2027-03-14 in another and 2028-03-12 in a third.  A pair copied from
-    one of those calendars straddles nothing in the other two, so the check runs for all three plus a
-    year no fixture was written for, and every fact is re-derived from ``zoneinfo`` at call time.
-    """
     boundaries = {}
     for year in (2026, 2027, 2028, 2031):
         boundary = stage3.spring_forward_date(year)
@@ -453,7 +345,6 @@ def test_the_dst_pair_straddles_a_real_spring_forward_in_every_year_a_scenario_c
 
 
 def test_the_spring_forward_date_is_the_second_sunday_in_march_for_every_year_checked() -> None:
-    """Computed, never copied: the same rule is re-derived here straight from the calendar."""
     for year in range(2024, 2041):
         first = date(year, 3, 1)
         second_sunday = first + timedelta(days=(6 - first.weekday()) % 7, weeks=1)
@@ -461,7 +352,6 @@ def test_the_spring_forward_date_is_the_second_sunday_in_march_for_every_year_ch
 
 
 def test_a_dst_pair_that_does_not_straddle_anything_is_named() -> None:
-    """The check is not vacuous: a pair copied from last year's calendar fails it, by name."""
     clock = _clock(datetime(2027, 1, 10, 14, 0, tzinfo=timezone.utc))
     pair = clock.dst_pair()
     copied = dict(pair, boundary="2026-03-08")
@@ -482,7 +372,6 @@ def test_a_dst_pair_that_does_not_straddle_anything_is_named() -> None:
 
 
 def test_the_dst_fixture_pair_sits_inside_its_event_and_uses_both_offsets() -> None:
-    """The two slots are 09:00 Unit wall clock on the Saturday before and the Monday after the boundary."""
     fixture = _fixture()
     pair = fixture["dst"]
     event = fixture["events"]["dst"]
@@ -496,7 +385,6 @@ def test_the_dst_fixture_pair_sits_inside_its_event_and_uses_both_offsets() -> N
 
 
 def test_a_wall_clock_inside_the_spring_forward_gap_has_no_answer_and_says_so() -> None:
-    """02:30 on the boundary date never happened; a fixture that asks for it must fail, not shift."""
     clock = _clock(OTHER_YEAR_T0)
     day_offset = (clock.spring_forward() - clock.local_date()).days
     with pytest.raises(ValueError, match="does not exist"):
@@ -509,13 +397,7 @@ def test_a_wall_clock_inside_the_spring_forward_gap_has_no_answer_and_says_so() 
     assert (morning - before) == timedelta(hours=23), "the same wall clock, an hour earlier in UTC"
 
 
-# ---------------------------------------------------------------------------
-# The fixture tree carries everything §3.6.2 names (EVT-M-01/02/03)
-# ---------------------------------------------------------------------------
-
-
 def test_the_tree_plans_an_event_in_every_state_3_6_2_names() -> None:
-    """past, future, ACTIVE, ENDED, REOPENED, FINALIZED, CANCELLED — and the four-box triple."""
     fixture = _fixture()
     t0 = _instant(fixture["t0"])
 
@@ -537,7 +419,6 @@ def test_the_tree_plans_an_event_in_every_state_3_6_2_names() -> None:
 
 
 def test_every_slot_and_event_runs_forward_and_sits_inside_its_own_event() -> None:
-    """A zero-length or backwards slot is a fixture the server refuses, so the tree must never write one."""
     fixture = _fixture()
     for name, slot in fixture["slots"].items():
         assert _instant(slot["startAt"]) < _instant(slot["endAt"]), f"{name} does not run forward"
@@ -551,12 +432,6 @@ def test_every_slot_and_event_runs_forward_and_sits_inside_its_own_event() -> No
 
 
 def test_the_four_box_triple_is_a_morning_an_afternoon_and_an_overlap() -> None:
-    """§3.6.2's four-box fixture, in ALLOC-04's two halves.
-
-    Morning and afternoon do not overlap, so assigning three of four boxes to each is allowed with the
-    four-box warning; the third event sits *inside* the morning, so assigning three there is the hard
-    block (``CONCURRENT_OVER_ASSIGNMENT``).  A fixture that mixed the two cases would evidence neither.
-    """
     fixture = _fixture()
     morning = fixture["events"]["four-box.morning"]
     afternoon = fixture["events"]["four-box.afternoon"]
@@ -577,7 +452,6 @@ def test_the_four_box_triple_is_a_morning_an_afternoon_and_an_overlap() -> None:
 
 
 def test_the_catalog_carries_sixteen_products_and_every_target_names_one() -> None:
-    """§3.6.2 says 16 products; the ledger checks need prices, not placeholders."""
     fixture = _fixture()
     assert len(fixture["products"]) == stage3.PRODUCT_CATALOG_SIZE == 16
     assert {product["catalogIndex"] for product in fixture["products"].values()} == set(range(1, 17))
@@ -590,11 +464,6 @@ def test_the_catalog_carries_sixteen_products_and_every_target_names_one() -> No
 
 
 def test_the_slots_are_ninety_one_twenty_and_one_hundred_eighty_minutes_at_capacity_one_and_hundred() -> None:
-    """SS-SM-05's walkthrough shape, with both capacity bounds carried by real slots.
-
-    ``full-booth`` is the one the Full Booth case fills — capacity 1, so a second SCHEDULED signup earns
-    ``SLOT_CAPACITY`` — while ``wide-booth`` carries the other bound, ``MAX_SLOT_CAPACITY``.
-    """
     slots = _fixture()["slots"]
     assert _minutes(slots["first-sales"]["startAt"], slots["first-sales"]["endAt"]) == 90
     assert _minutes(slots["midday"]["startAt"], slots["midday"]["endAt"]) == 120
@@ -606,7 +475,6 @@ def test_the_slots_are_ninety_one_twenty_and_one_hundred_eighty_minutes_at_capac
 
 
 def test_twenty_slots_is_the_boundary_and_the_twenty_first_is_refused() -> None:
-    """SS-SM-05: the boundary event holds exactly ``MAX_SLOTS_PER_EVENT`` slots; the 21st earns SLOT_LIMIT."""
     fixture = _fixture()
     assert len(fixture["bigSlots"]) == stage3.MAX_SLOTS_PER_EVENT == 20
     assert all(slot["ref"].startswith("slot.big-") for slot in fixture["bigSlots"])
@@ -618,7 +486,6 @@ def test_twenty_slots_is_the_boundary_and_the_twenty_first_is_refused() -> None:
 
 
 def test_the_confirm_plan_carries_one_row_past_the_cap_and_the_cap_names_the_refusal() -> None:
-    """SS-SM-06: the fixture plans 101 rows so the 101st becomes an executed call, not a description."""
     fixture = _fixture()
     assert fixture["confirmRows"] == stage3.MAX_WORK_LINES + 1 == 101
     answer = stage3.stage_three_refusal("work-batch-cap")
@@ -627,7 +494,6 @@ def test_the_confirm_plan_carries_one_row_past_the_cap_and_the_cap_names_the_ref
 
 
 def test_the_tree_plans_removed_members_stale_versions_and_race_barriers_as_steps() -> None:
-    """§3.6.2's last three fixtures are step lists the scenario module can execute."""
     fixture = _fixture()
     removed = {row["profile"]: row for row in fixture["removedMembers"]}
     assert set(removed) == {"profile.devon", "profile.emery"}
@@ -665,13 +531,7 @@ def test_the_lane_names_are_data_id_suffixed_so_two_lanes_never_share_a_unit() -
     assert other_lane["unit"]["name"] != fixture["unit"]["name"]
 
 
-# ---------------------------------------------------------------------------
-# The conflict table (SS-SM-05/06/11)
-# ---------------------------------------------------------------------------
-
-
 def test_the_conflict_pairs_name_a_recorded_refusal_each() -> None:
-    """Every §3.6.2 collision resolves to the table's code, subcode and acceptance ids."""
     assert stage3.STAGE_THREE_CONFLICT_PAIRS
     for row in stage3.STAGE_THREE_CONFLICT_PAIRS:
         assert row["op"] in stage3.STAGE_THREE_WRITES
@@ -701,8 +561,6 @@ def test_conflict_row_refuses_an_op_that_is_not_a_stage_three_write() -> None:
 
 
 def test_the_refusal_sentences_are_the_raising_source_words() -> None:
-    """The table quotes the server, not the other way round: every recorded sentence is a
-    literal fragment of the source file that raises it."""
     sources: dict[str, str] = {}
     for refusal in stage3.STAGE_THREE_REFUSAL_ANSWERS.values():
         sentence, source = refusal["sentence"], refusal["source"]
@@ -714,7 +572,6 @@ def test_the_refusal_sentences_are_the_raising_source_words() -> None:
 
 
 def test_a_matching_error_answer_satisfies_a_refusal() -> None:
-    """SS-SM-06 step 3: the duplicate answer the lane observed matches the table."""
     observed = [{"code": "CONFLICT", "message": "This Scout already holds a place in this slot."}]
     assert stage3.refusal_violations("duplicate-signup", observed) == []
 
@@ -726,7 +583,6 @@ def test_a_mismatched_error_answer_is_named_against_the_table() -> None:
 
 
 def test_the_error_code_is_read_from_all_four_homes() -> None:
-    """An APPSYNC_JS resolver answers ``errorType`` with no ``extensions``; the check reads it."""
     payload = {
         "errors": [
             {"message": "This Scout already holds a place in this slot.", "errorType": "CONFLICT"},
@@ -748,7 +604,6 @@ def test_capacity_zero_and_101_are_refused_by_the_same_table_row() -> None:
 
 
 def test_the_model_itself_refuses_capacity_zero_and_101() -> None:
-    """The refusal the table records is the model's own sentence at the boundary."""
     for bad in (0, 101):
         with pytest.raises(AppError) as excinfo:
             show_and_sell_models.normalize_capacity(bad)
@@ -756,13 +611,7 @@ def test_the_model_itself_refuses_capacity_zero_and_101() -> None:
         assert f"must be between {stage3.MIN_SLOT_CAPACITY} and {stage3.MAX_SLOT_CAPACITY}" in excinfo.value.message
 
 
-# ---------------------------------------------------------------------------
-# Idempotency (API-FIX-01/03)
-# ---------------------------------------------------------------------------
-
-
 def test_builders_put_an_idempotency_input_on_every_write() -> None:
-    """Every Stage 3 mutation takes ``IdempotencyInput``; no builder may omit it."""
     for type_name, sample in stage3._SAMPLES.items():
         assert "idempotency" in sample, f"{type_name} carries no idempotency input"
         assert "idempotencyKey" in sample["idempotency"]
@@ -781,7 +630,6 @@ def test_idempotency_keys_are_deterministic_unique_and_legal() -> None:
 
 
 def test_the_replay_and_changed_fingerprint_answers_are_recorded() -> None:
-    """API-FIX-03: a replay returns the recorded answer; a changed body earns the fingerprint refusal."""
     replay = stage3.stage_three_refusal("idempotency-replayed")
     assert replay["code"] == "REPLAYED"
     assert "IDEM-01" in stage3.STAGE_THREE_REFUSALS["idempotency-replayed"]
@@ -790,13 +638,7 @@ def test_the_replay_and_changed_fingerprint_answers_are_recorded() -> None:
     assert changed["subcode"] == "IDEMPOTENCY_FINGERPRINT_MISMATCH"
 
 
-# ---------------------------------------------------------------------------
-# Write shapes the SDL pins
-# ---------------------------------------------------------------------------
-
-
 def test_a_signup_names_the_scout_campaign_and_the_profile_and_no_version() -> None:
-    """The signup input carries the roster pair; its version is the aggregate's, not the caller's."""
     payload = stage3.signup_input("SHOW#x", "SLOT#x", "CAMP#x", "PROFILE#x", idempotency_key="k")
     assert {"campaignId": "CAMP#x", "profileId": "PROFILE#x"}.items() <= payload.items()
     assert "version" not in payload
@@ -822,7 +664,6 @@ def test_a_cancel_event_input_names_the_reason_it_must_give() -> None:
 
 
 def test_zero_minutes_un_confirms_a_work_row() -> None:
-    """``actualMinutes = 0`` is a legal payload — the SDL spells zero the un-confirm."""
     payload = stage3.confirm_work_input(
         "SHOW#x",
         1,
@@ -839,11 +680,6 @@ def test_bind_ids_replaces_placeholders_and_refuses_unbound_ones() -> None:
     assert bound["event"]["ref"] == "SHOW#1"
     with pytest.raises(KeyError, match="event.dst"):
         stage3.bind_ids({"event": {"ref": "event.dst"}}, {"event.slots": "SHOW#1"})
-
-
-# ---------------------------------------------------------------------------
-# The calendar DTO, the captures, and the validator (CAL-01/CAL-02)
-# ---------------------------------------------------------------------------
 
 
 def _dto(**overrides: Any) -> dict[str, Any]:
@@ -865,7 +701,6 @@ def _dto(**overrides: Any) -> dict[str, Any]:
 
 
 def test_the_calendar_dto_shape_matches_the_sdl_type() -> None:
-    """Every field the browser reads out of ``CalendarInviteData`` is declared, and the shape is legal."""
     members = stage2._type_member_map(_sdl())["CalendarInviteData"]
     for field in stage3.CALENDAR_DTO_FIELDS:
         assert field in members, f"CalendarInviteData declares no {field}"
@@ -883,7 +718,6 @@ def test_a_dto_the_browser_cannot_turn_into_an_invite_is_named() -> None:
 
 
 def test_the_invite_uid_is_the_browser_identity_tuple_and_carries_no_clock() -> None:
-    """CAL-01's stability comes from the shape: four ids and no timestamp — the stamp is DTSTAMP's job."""
     uid = stage3.calendar_invite_uid("UC#x", "S#x", "SL#x", "P#x")
     assert uid == "kernelworx-show-and-sell-UC#x-S#x-SL#x-P#x@kernelworx.app"
     assert stage3.calendar_invite_uid("UC#x", "S#x", "SL#x", "P#x") == uid
@@ -893,12 +727,6 @@ def test_the_invite_uid_is_the_browser_identity_tuple_and_carries_no_clock() -> 
 
 
 def test_the_capture_pair_is_two_downloads_of_the_documented_dto() -> None:
-    """The captures are assertable against a constant, so the file on disk cannot quietly drift.
-
-    The UID is rebuilt from :data:`ICS_CAPTURE_DTO`, the two stamps from :data:`ICS_CAPTURE_CLOCKS`, and
-    the interval from the DTO's own ``slotStartAt``/``slotEndAt``: a hand-written stand-in fails here
-    rather than passing a shape check.
-    """
     first_name, repeat_name = stage3.ICS_CAPTURE_NAMES
     first, repeat = _capture(first_name), _capture(repeat_name)
     uid = _capture_uid()
@@ -914,7 +742,6 @@ def test_the_capture_pair_is_two_downloads_of_the_documented_dto() -> None:
 
 
 def test_the_capture_dto_is_the_same_scenario_the_tree_plans() -> None:
-    """One scenario, one shape: the capture's Unit and Campaign names are the fixture's, unprefixed."""
     fixture = _fixture()
     dto = stage3.ICS_CAPTURE_DTO
     assert fixture["unit"]["name"].startswith(f"{dto['unitDisplayName']} ")
@@ -924,7 +751,6 @@ def test_the_capture_dto_is_the_same_scenario_the_tree_plans() -> None:
 
 
 def test_the_validator_accepts_both_captures_as_the_bytes_the_browser_wrote() -> None:
-    """CAL-02: what passes is what ``buildInvite`` emits — UTC with ``Z``, no TZID, no VTIMEZONE."""
     uid = _capture_uid()
     for name in stage3.ICS_CAPTURE_NAMES:
         text = _capture(name)
@@ -934,7 +760,6 @@ def test_the_validator_accepts_both_captures_as_the_bytes_the_browser_wrote() ->
 
 
 def test_the_uid_survives_the_second_download_and_a_moved_uid_is_refused() -> None:
-    """CAL-01: two downloads, one identity — and the validator refuses the file that broke it."""
     first, repeat = (_capture(name) for name in stage3.ICS_CAPTURE_NAMES)
     uid = _capture_uid()
     assert stage3.ics_uid(first) == stage3.ics_uid(repeat) == uid
@@ -949,7 +774,6 @@ def test_the_uid_survives_the_second_download_and_a_moved_uid_is_refused() -> No
 
 
 def test_a_real_uid_must_be_folded_and_the_capture_folds_it_inside_the_rfc_limit() -> None:
-    """The identity is longer than a line, so folding is not optional — and the capture does it."""
     first = _capture(stage3.ICS_CAPTURE_NAMES[0])
     uid = _capture_uid()
     assert len(f"UID:{uid}") > stage3.ICS_MAX_LINE_OCTETS
@@ -960,11 +784,6 @@ def test_a_real_uid_must_be_folded_and_the_capture_folds_it_inside_the_rfc_limit
 
 
 def test_the_captures_widest_line_is_the_emitter_fold_plus_the_continuation_space() -> None:
-    """74, not 73: ``foldIcsLine`` budgets 73 octets per segment and the break adds a leading space.
-
-    This is why the acceptance limit is RFC 5545's 75 and not the emitter's own budget: a limit of 73
-    would reject the file the browser actually downloaded.
-    """
     first = _capture(stage3.ICS_CAPTURE_NAMES[0])
     octets = stage3.ics_physical_line_octets(first)
     widest = max(octets)
@@ -976,7 +795,6 @@ def test_the_captures_widest_line_is_the_emitter_fold_plus_the_continuation_spac
 
 
 def test_a_tzid_without_a_vtimezone_is_named_as_the_hour_out_invite() -> None:
-    """The old validator demanded a TZID; the emitter deliberately writes none. That is now a rejection."""
     problems = stage3.validate_ics(
         _invite(replace=(("DTSTART:20260328T150000Z", "DTSTART;TZID=America/Denver:20260328T090000"),)),
         _synthetic_uid(),
@@ -994,7 +812,6 @@ def test_a_vtimezone_block_is_refused_because_the_emitter_writes_no_zone_definit
 
 
 def test_a_floating_local_datetime_is_refused() -> None:
-    """CAL-02's hour-out failure mode: a date-time with no zone designator at all."""
     problems = stage3.validate_ics(
         _invite(replace=(("DTSTART:20260328T150000Z", "DTSTART:20260328T090000"),)), _synthetic_uid()
     )
@@ -1037,18 +854,12 @@ def test_bad_text_escapes_are_named_against_what_escape_ics_text_writes() -> Non
 
 
 def test_a_file_that_does_not_use_crlf_is_refused() -> None:
-    """A text-mode read of a capture would produce exactly this file, which is the point of the check."""
     body = _invite().replace("END:VCALENDAR\r\n", "END:VCALENDAR\n")
     problems = stage3.validate_ics(body, _synthetic_uid())
     assert any("CRLF" in line or "bare LF" in line for line in problems), problems
 
 
 def test_a_quoted_parameter_containing_a_colon_and_a_semicolon_is_parsed_not_split() -> None:
-    """The validator is a scanner with a component stack, not a set of greps.
-
-    A regex that split a property on the first ``;`` or ``:`` would report this legal line as broken;
-    the parser reads it as one property and keeps checking the rest of the file.
-    """
     body = _invite(replace=(("LOCATION:Library on Main", 'LOCATION;X-LOC="Denver; CO":Library on Main'),))
     assert stage3.validate_ics(body, _synthetic_uid()) == (), stage3.validate_ics(body, _synthetic_uid())
 
@@ -1059,14 +870,8 @@ def test_a_folded_property_is_unfolded_before_it_is_parsed() -> None:
 
 
 def test_no_server_artifact_is_in_the_checks() -> None:
-    """RPT-00: the checks own only what the browser produces; no download URL is a Stage 3 concept."""
     assert any("browser" in check for check in stage3.ICS_CHECKS)
     assert any("no server artifact" in check.lower() or "no download URL" in check for check in stage3.ICS_CHECKS)
-
-
-# ---------------------------------------------------------------------------
-# The ledger (EVT-M-04 posture, §7 derived quantities)
-# ---------------------------------------------------------------------------
 
 
 def test_the_ledger_holds_when_sold_credit_and_cash_reconcile() -> None:
@@ -1102,17 +907,7 @@ def test_the_stock_snapshot_carries_only_the_columns_stage_three_must_not_move()
     }
 
 
-# ---------------------------------------------------------------------------
-# The cleanup plan (SS-SM-05/06/11 lane cleanup, TTL-gated)
-#
-# What is executed here is the *plan*.  The delete, the read-back and the canary are executed against a
-# fake DynamoDB in ``tests/unit/test_show_sell_stage3_scenario.py``, because a plan nobody deleted
-# against is only a list.
-# ---------------------------------------------------------------------------
-
-
 def _bound_ids(fixture: dict[str, Any]) -> dict[str, str]:
-    """The ids a lane that ran the whole scenario would have collected."""
     ids: dict[str, str] = {
         "actorAccount": "ACCOUNT#qa-admin",
         "account.admin": "ACCOUNT#qa-admin",
@@ -1158,7 +953,6 @@ def test_an_unbound_lane_keeps_placeholders_in_its_keys_so_no_delete_is_a_guess(
 
 
 def test_the_plan_orders_slots_then_signups_then_events_then_markers_then_the_sweep() -> None:
-    """A row that still holds a signup cannot be deleted first, or the lane learns nothing."""
     clock = _clock()
     fixture = stage3.stage_three_fixture(clock)
     plan = stage3.stage_three_cleanup_plan(clock, fixture, ids=_bound_ids(fixture))
@@ -1214,7 +1008,6 @@ def test_a_failed_cleanup_row_raises_the_stage_three_error() -> None:
 
 
 def test_a_lane_business_row_never_rides_the_ttl() -> None:
-    """The table's TTL block is for markers only: an expiring signup is a violation, not a plan."""
     problems = stage3.ttl_gate_violations(
         [{"class": "signup", "expiresAtEpoch": 1_700_000_000}, {"class": "marker", "expiresAtEpoch": None}]
     )
@@ -1227,19 +1020,12 @@ def test_a_lane_business_row_never_rides_the_ttl() -> None:
 
 
 def test_the_ttl_expectation_is_seven_days_from_minting() -> None:
-    """The gate agrees with the writer: same attribute and seven days as ``src/utils/mutations.py``."""
     expectation = stage3.stage_three_ttl_expectation(1_000)
     assert expectation["attribute"] == mutations.MARKER_TTL_ATTRIBUTE == stage3.MARKER_TTL_ATTRIBUTE
     assert expectation["expiresAtEpoch"] == 1_000 + mutations.MARKER_TTL_SECONDS == 1_000 + stage3.MARKER_TTL_SECONDS
 
 
 def test_the_ledger_addresses_a_campaign_marker_on_the_campaign_table() -> None:
-    """``removeUnitCampaignMembership`` writes its marker on the campaign aggregate table, not the event one.
-
-    The handler chooses the table the mutation writes (``_campaign_marker`` versus ``_show_and_sell_marker``),
-    so a lane that cleaned every marker on ``show_and_sells`` would leave that row under the TTL and report
-    a clean teardown it did not have.
-    """
     ledger = stage3.WriteLedger(stage3.lane_token(9001))
     ledger.record(
         field="removeUnitCampaignMembership",
@@ -1261,7 +1047,6 @@ def test_the_ledger_addresses_a_campaign_marker_on_the_campaign_table() -> None:
 
 
 def _load_qa_fixture() -> Any:
-    """``scripts/qa_fixture.py`` as a module: the sweeper's own table map is the contract here."""
     script = Path(__file__).resolve().parents[2] / "scripts" / "qa_fixture.py"
     spec = importlib.util.spec_from_file_location("qa_fixture_contract", script)
     assert spec and spec.loader
@@ -1271,14 +1056,6 @@ def _load_qa_fixture() -> Any:
 
 
 def test_the_census_covers_every_table_the_sanctioned_sweeper_scans_for_a_lane() -> None:
-    """The census is keyed on the sweeper's own table labels, not on a table the lane invented.
-
-    ``scripts/qa_fixture.py`` sweeps ``LANE_TABLES`` — inventory, orders and order-fulfillments — and those
-    are the three tables measured on ``dev`` to deny ``dynamodb:Scan`` to the fixture identity.  A census
-    with a name the sweeper never prints (an "inventory-movements" table, say: movement rows live **on** the
-    inventory table) would leave every real ``BLOCKED`` line unproven with no path to prove even an empty
-    lane, which is the failure this test pins shut.
-    """
     fixture = _load_qa_fixture()
     assert set(stage3.STAGE_THREE_RESIDUE_TABLES) == set(fixture.LANE_TABLES), (
         "every lane-swept table needs a product read, or its residue can never be proven"
@@ -1289,14 +1066,10 @@ def test_the_census_covers_every_table_the_sanctioned_sweeper_scans_for_a_lane()
     assert set(stage3.STAGE_THREE_RESIDUE_SCOPES) == set(stage3.STAGE_THREE_RESIDUE_TABLES)
     for documents in stage3.STAGE_THREE_RESIDUE_READS.values():
         for document in documents:
-            # The census documents are the two shipped halves merged: ``showAndSells`` — the read the
-            # Show & Sell table joined to the sweep needs — is minted only by the Stage 3 module.
             assert document in stage2.STAGE_TWO_DOCUMENTS or document in stage3.STAGE_THREE_DOCUMENTS, (
                 f"{document} is not a document the lane can send"
             )
-    # The movements the amendment keeps are read through the inventory table's own query.
     assert "inventoryMovements" in stage3.STAGE_THREE_RESIDUE_READS["inventory"]
-    # Longest key first, so a fulfillment line cannot be answered by the Order read.
     assert stage3._swept_table_key("kernelworx-order-fulfillments-ue1-dev") == "order-fulfillments"
     assert stage3._swept_table_key("kernelworx-orders-ue1-dev") == "orders"
     assert stage3._swept_table_key("kernelworx-inventory-ue1-dev") == "inventory"
@@ -1305,17 +1078,6 @@ def test_the_census_covers_every_table_the_sanctioned_sweeper_scans_for_a_lane()
 
 
 def test_every_census_read_resolves_in_the_merged_document_map() -> None:
-    """The census transport looks each read up by name, so every read name must resolve there.
-
-    ``stage_three_residue_probe`` swallows a transport exception — correctly, because a read that
-    cannot run proves nothing — which means a document name missing from the transport's map would
-    answer ``""`` for its table instead of raising, and a ``KeyError('showAndSells')`` once did exactly
-    that on the real lane. The lookup is pinned directly so it can never pass unseen again: every
-    name in :data:`STAGE_THREE_RESIDUE_READS` resolves in :data:`STAGE_THREE_CENSUS_DOCUMENTS`, the one
-    merged map the lane transport uses, the query text actually selects that field, and a census run
-    against a transport that enforces that lookup answers the Show & Sell table rather than shrugging
-    at it.
-    """
     documents = stage3.STAGE_THREE_CENSUS_DOCUMENTS
     for reads in stage3.STAGE_THREE_RESIDUE_READS.values():
         for document in reads:
@@ -1335,13 +1097,6 @@ def test_every_census_read_resolves_in_the_merged_document_map() -> None:
 
 
 def test_the_residue_census_answers_only_reads_that_ran() -> None:
-    """A census entry is what a read answered; a refused, missing or broken read answers nothing.
-
-    Three shapes must **not** produce an answer, because they are what a lane reaches for when it wants a
-    clean teardown: an ``AccessDenied`` it reads as "nothing there", a ``NOT_FOUND`` on the Campaign after the
-    teardown took the row the read is keyed on, and an exception from a transport that never connected. Each
-    leaves its table unproven, which keeps the sweep step non-clean.
-    """
     rows = {
         "inventoryPositions": 2,
         "scoutCustodyBalances": 1,
@@ -1401,12 +1156,6 @@ def test_the_residue_census_answers_only_reads_that_ran() -> None:
 
 
 def test_an_empty_lane_is_counted_not_left_unproven() -> None:
-    """A lane that sold nothing still answers the fulfillment table, because the read ran and closed the key.
-
-    ``orderFulfillments`` has no Campaign-level query: an Order id is the only key its rows can have.  When
-    the Order read answers nothing, that absence **is** the measurement, and it is stated in the census in
-    the lane's own words — distinguishable from a failed read, which answers nothing at all.
-    """
 
     def empty(field: str, variables: dict[str, str]) -> dict[str, Any]:
         return {"data": {field: {"items": []}}}
@@ -1422,7 +1171,6 @@ def test_an_empty_lane_is_counted_not_left_unproven() -> None:
 
 
 def test_a_census_entry_is_only_evidence_in_the_shape_a_read_emits() -> None:
-    """The lane cannot grant itself residue by writing a sentence into the census."""
     for statement in (
         "inventoryMovements answered 0 row(s)",
         "inventoryPositions for UC#1 answered 12 row(s)",
@@ -1440,13 +1188,6 @@ def test_a_census_entry_is_only_evidence_in_the_shape_a_read_emits() -> None:
 
 
 def test_marker_address_comes_from_the_writer_s_function_not_the_plan_s_strings() -> None:
-    """``derived_marker_address`` recomputes the address production wrote, on the right table.
-
-    A membership removal's marker rides ``unit_campaigns`` (``_campaign_marker``), every other Stage 3 write
-    rides ``show_and_sells``, and the actor segment is escaped the way ``marker_partition_key`` escapes it.
-    Those are the three things a hand-built address gets wrong, and they are why a planned row can only be
-    deleted when this function agrees with it.
-    """
     row = {
         "operation": "removeUnitCampaignMembership",
         "actorField": "account.admin",
@@ -1471,7 +1212,6 @@ def test_marker_address_comes_from_the_writer_s_function_not_the_plan_s_strings(
 
 
 def test_an_address_cannot_be_derived_for_a_write_the_lane_has_not_identified() -> None:
-    """No actor id, no scope, a placeholder scope or an unknown operation: the address is refused, not guessed."""
     base = {
         "operation": "upsertShowAndSellSlot",
         "actorField": "account.admin",
@@ -1492,7 +1232,6 @@ def test_an_address_cannot_be_derived_for_a_write_the_lane_has_not_identified() 
 
 
 def test_the_ledger_refuses_a_write_it_cannot_address() -> None:
-    """A missing scope, a missing key, or a query recorded as a write is a lane bug, named at once."""
     ledger = stage3.WriteLedger(stage3.lane_token(9001))
     for variables, reason in (
         ({"input": {"idempotencyKey": "stage3-9001-upsert-x"}}, "no scope"),
@@ -1515,7 +1254,6 @@ def test_the_ledger_refuses_a_write_it_cannot_address() -> None:
 
 
 def test_sweep_tokens_are_typed_and_add_only_idem() -> None:
-    """Stage 3 sweeps with Stage 2's tokens plus ``idem`` — no free text."""
     tokens = stage3.stage_three_sweep_tokens("ab12")
     kinds = [token.split("=", 1)[0] for token in tokens]
     assert kinds == [*stage2.LANE_TOKEN_KINDS, "idem"]

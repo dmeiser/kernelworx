@@ -12,7 +12,6 @@ describe('get_campaign_catalog_fn request', () => {
 
         const result = request(ctx);
 
-        // runtime.earlyReturn is mocked to return its value in tests.
         assert.deepStrictEqual(result, catalog);
         assert.strictEqual(result.operation, undefined);
     });

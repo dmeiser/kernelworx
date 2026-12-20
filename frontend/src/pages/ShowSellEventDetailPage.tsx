@@ -1,25 +1,3 @@
-/**
- * One Show & Sell event, as its Unit Admin manages it (§3.5.1 detail, hosting
- * §3.5.2 allocation editing, §3.5.3 slot administration, and §3.5.4 work
- * confirmation).
- *
- * The header is the part that carries the rules the panels underneath depend on:
- * the interval is shown, never edited (SSE-07); the state chip says where the event
- * stands, which is what decides whether the board below accepts writes; and the
- * version is the one every write on this page conditions on, so a save the server
- * refuses as stale is visibly the same number the screen was read at.
- *
- * The five panels are tabs rather than one long page because each writes a
- * different set of rows — allocations move stock reservations, slots move the
- * schedule, work rows move signup records, sales move the record of what was
- * sold, and We Owe moves what the Unit still owes and holds against it — and an
- * admin in the middle of one should not have the others in the way.
- *
- * An event whose id does not belong to the campaign in the route answers exactly
- * like an event that does not exist: the screen never confirms that the id is real
- * under someone else's campaign.
- */
-
 import React, { useState } from 'react';
 import { useQuery } from '@apollo/client/react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
@@ -63,7 +41,6 @@ type Event = GqlShowAndSellAdminFieldsFragment;
 type Unit = NonNullable<GqlGetUnitQuery['unit']>;
 type EventTab = 'allocations' | 'slots' | 'signups' | 'sales' | 'weowe' | 'finalization';
 
-/** The three ids the route carries; empty when the route is somehow missing one. */
 function useRouteIds(): { unitId: string; unitCampaignId: string; showAndSellId: string } {
   const params = useParams();
   return {
@@ -81,18 +58,10 @@ function unitOf(data?: GqlGetUnitQuery): Unit | null {
   return data?.unit ?? null;
 }
 
-/**
- * The zone every time on this page is read in.
- *
- * `UTC` is the fallback while the Unit read is still in flight or has failed: the
- * event's own times are absolute, so a fallback moves the display but cannot invent
- * an event, and the writes are refused by the server long than by a missing zone.
- */
 function timezoneOf(unit: Unit | null): string {
   return unit?.timezone ?? 'UTC';
 }
 
-/** The facts the edit dialogs need, from the Unit read that may still be missing. */
 function contextOf(unit: Unit | null, unitCampaignId: string, timezone: string): EventUnitContext {
   return {
     unitCampaignId,
@@ -179,12 +148,6 @@ const EventDetailBody: React.FC<{
   );
 };
 
-/**
- * The panel the tab names.
- *
- * Only one is mounted at a time: each board carries its own drafts, and mounting a
- * board an admin has walked away from would keep a half-entered plan alive.
- */
 const EventPanels: React.FC<{
   tab: EventTab;
   event: Event;
@@ -195,7 +158,6 @@ const EventPanels: React.FC<{
   return <Panel {...panel} />;
 };
 
-/** Which panel each tab names. */
 const EVENT_PANELS: Record<
   EventTab,
   React.FC<{ event: Event; timezone: string; onChanged: () => Promise<unknown> }>
@@ -208,14 +170,6 @@ const EVENT_PANELS: Record<
   finalization: FinalizationPanel,
 };
 
-/**
- * The header every write on this page is read against.
- *
- * The times are printed once, in the Unit's zone, with their length spelled out:
- * an admin deciding whether to cancel needs to see that the event has already
- * started, and an admin deciding a slot length needs to see how much room the
- * interval leaves.
- */
 const EventHeader: React.FC<{
   event: Event;
   timezone: string;
@@ -261,7 +215,13 @@ const EventHeader: React.FC<{
             </Typography>
             <CancellationReason event={event} />
             <Stack direction="row" spacing={1} flexWrap="wrap" useFlexGap>
-              <EventHeaderActions event={event} onEdit={onEdit} onCancel={onCancel} onRecreate={onRecreate} onPrint={onPrint} />
+              <EventHeaderActions
+                event={event}
+                onEdit={onEdit}
+                onCancel={onCancel}
+                onRecreate={onRecreate}
+                onPrint={onPrint}
+              />
             </Stack>
             <CancelRefusalNote event={event} />
           </Stack>
@@ -286,7 +246,6 @@ const EventAddress: React.FC<{ event: Event }> = ({ event }) => {
   );
 };
 
-/** The reason a cancelled event was cancelled — kept visible so nobody re-opens it by mistake. */
 const CancellationReason: React.FC<{ event: Event }> = ({ event }) => {
   if (event.status !== 'CANCELLED' || !event.cancellationReason) return null;
   return (
@@ -327,8 +286,6 @@ const EventHeaderActions: React.FC<{
     >
       Create another at a new time
     </Button>
-    {/* The report is reached from the event, and its URL names the event: a version's
-        report is an answer about this event, not about the campaign around it. */}
     <Button
       component={Link}
       to={`${SHOW_SELL_BASE}/units/${event.unitId}/campaigns/${event.unitCampaignId}/show-sell/${event.showAndSellId}/report`}
@@ -339,12 +296,6 @@ const EventHeaderActions: React.FC<{
   </>
 );
 
-/**
- * Why Cancel is disabled rather than absent.
- *
- * A started event is finished by finalizing it; cancellation is only for a Show &
- * Sell that has not begun (SSE-06), and the screen says that where the button is.
- */
 const CancelRefusalNote: React.FC<{ event: Event }> = ({ event }) => {
   if (isCancellable(event.status) || event.status === 'CANCELLED') return null;
   return (
@@ -355,14 +306,12 @@ const CancelRefusalNote: React.FC<{ event: Event }> = ({ event }) => {
   );
 };
 
-/** The cancellation in one sentence, with the plurals matched to the server's own counts. */
 function cancelledSentence(summary: CancelSummary): string {
   const allocations = summary.released === 1 ? 'allocation' : 'allocations';
   const signups = summary.signups === 1 ? 'signup' : 'signups';
   return `Cancelled: ${summary.released} product ${allocations} released back to the campaign, ${summary.signups} Scout ${signups} cancelled.`;
 }
 
-/** What the last header action did, kept on the page so the write's effect is visible. */
 const EventActionNotice: React.FC<{ message: string | null; onDismiss: () => void }> = ({ message, onDismiss }) => {
   if (message === null) return null;
   return (

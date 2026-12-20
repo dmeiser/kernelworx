@@ -1,9 +1,3 @@
-/**
- * Main App component
- *
- * Sets up routing, authentication, Apollo Client, and theme.
- */
-
 import { Routes, Route, Navigate, useLocation } from 'react-router-dom';
 import { Suspense, lazy, useEffect } from 'react';
 import { ApolloProvider } from '@apollo/client/react';
@@ -13,7 +7,7 @@ import { ProtectedRoute } from './components/ProtectedRoute';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { DevFooter } from './components/DevFooter';
 import { publicApolloClient } from './lib/publicApollo';
-import './lib/amplify'; // Initialize Amplify configuration (loaded only for authenticated shell)
+import './lib/amplify';
 import { AppLayout } from './components/AppLayout';
 import { RouteErrorBoundary } from './components/RouteErrorBoundary';
 
@@ -76,8 +70,6 @@ const PaymentMethodsPage = lazyRoute(() =>
 const HomePage = lazyRoute(() => import('./pages/HomePage').then((m) => ({ default: m.HomePage })));
 const StoryPage = lazyRoute(() => import('./pages/StoryPage').then((m) => ({ default: m.StoryPage })));
 
-// The Show & Sell subtree is preview-gated inside its own route element, so the
-// routes, the pages, and the navigation all answer to one flag.
 const ShowSellRoutes = lazyRoute(() => import('./ShowSellRoutes').then((m) => ({ default: m.ShowSellRoutes })));
 
 const PublicOrderPage = lazyRoute(() =>
@@ -141,261 +133,255 @@ function ProtectedAppRoute({ children, requireAdmin }: { children: React.ReactNo
 function AuthedRoutes() {
   return (
     <AuthProvider>
-            <Suspense fallback={<PageLoader />}>
-              <ScrollToHash />
-              <Routes>
-                {/* Public routes */}
-                <Route
-                  path="/"
-                  element={
-                    <PublicRoute>
-                      <LandingPage />
-                    </PublicRoute>
-                  }
-                />
-                <Route
-                  path="/login"
-                  element={
-                    <PublicRoute>
-                      <LoginPage />
-                    </PublicRoute>
-                  }
-                />
-                <Route
-                  path="/forgot-password"
-                  element={
-                    <PublicRoute>
-                      <ForgotPasswordPage />
-                    </PublicRoute>
-                  }
-                />
-                <Route
-                  path="/signup"
-                  element={
-                    <PublicRoute>
-                      <SignupPage />
-                    </PublicRoute>
-                  }
-                />
-                <Route
-                  path="/privacy"
-                  element={
-                    <PublicRoute>
-                      <PrivacyPolicyPage />
-                    </PublicRoute>
-                  }
-                />
-                <Route
-                  path="/story"
-                  element={
-                    <PublicRoute>
-                      <StoryPage />
-                    </PublicRoute>
-                  }
-                />
+      <Suspense fallback={<PageLoader />}>
+        <ScrollToHash />
+        <Routes>
+          <Route
+            path="/"
+            element={
+              <PublicRoute>
+                <LandingPage />
+              </PublicRoute>
+            }
+          />
+          <Route
+            path="/login"
+            element={
+              <PublicRoute>
+                <LoginPage />
+              </PublicRoute>
+            }
+          />
+          <Route
+            path="/forgot-password"
+            element={
+              <PublicRoute>
+                <ForgotPasswordPage />
+              </PublicRoute>
+            }
+          />
+          <Route
+            path="/signup"
+            element={
+              <PublicRoute>
+                <SignupPage />
+              </PublicRoute>
+            }
+          />
+          <Route
+            path="/privacy"
+            element={
+              <PublicRoute>
+                <PrivacyPolicyPage />
+              </PublicRoute>
+            }
+          />
+          <Route
+            path="/story"
+            element={
+              <PublicRoute>
+                <StoryPage />
+              </PublicRoute>
+            }
+          />
 
-                {/* Shared Campaign short-link route */}
-                <Route
-                  path="/c/:sharedCampaignCode"
-                  element={
-                    <ProtectedAppRoute>
-                      <CreateCampaignPage />
-                    </ProtectedAppRoute>
-                  }
-                />
+          <Route
+            path="/c/:sharedCampaignCode"
+            element={
+              <ProtectedAppRoute>
+                <CreateCampaignPage />
+              </ProtectedAppRoute>
+            }
+          />
 
-                {/* Manual create campaign route */}
-                <Route
-                  path="/create-campaign"
-                  element={
-                    <ProtectedAppRoute>
-                      <CreateCampaignPage />
-                    </ProtectedAppRoute>
-                  }
-                />
+          <Route
+            path="/create-campaign"
+            element={
+              <ProtectedAppRoute>
+                <CreateCampaignPage />
+              </ProtectedAppRoute>
+            }
+          />
 
-                <Route
-                  path="/accept-invite"
-                  element={
-                    <ProtectedAppRoute>
-                      <AcceptInvitePage />
-                    </ProtectedAppRoute>
-                  }
-                />
+          <Route
+            path="/accept-invite"
+            element={
+              <ProtectedAppRoute>
+                <AcceptInvitePage />
+              </ProtectedAppRoute>
+            }
+          />
 
-                {/* Public order pages (API-key auth mode; the URL token is the authorization) */}
-                <Route
-                  path="/o/:campaignId/:token"
-                  element={
-                    <PublicRoute>
-                      <PublicOrderApollo>
-                        <PublicOrderPage />
-                      </PublicOrderApollo>
-                    </PublicRoute>
-                  }
-                />
-                <Route
-                  path="/r/:campaignId/:orderSuffix/:receiptToken"
-                  element={
-                    <PublicRoute>
-                      <PublicOrderApollo>
-                        <PublicReceiptPage />
-                      </PublicOrderApollo>
-                    </PublicRoute>
-                  }
-                />
+          <Route
+            path="/o/:campaignId/:token"
+            element={
+              <PublicRoute>
+                <PublicOrderApollo>
+                  <PublicOrderPage />
+                </PublicOrderApollo>
+              </PublicRoute>
+            }
+          />
+          <Route
+            path="/r/:campaignId/:orderSuffix/:receiptToken"
+            element={
+              <PublicRoute>
+                <PublicOrderApollo>
+                  <PublicReceiptPage />
+                </PublicOrderApollo>
+              </PublicRoute>
+            }
+          />
 
-                {/* Protected routes */}
-                <Route
-                  path="/home"
-                  element={
-                    <ProtectedAppRoute>
-                      <HomePage />
-                    </ProtectedAppRoute>
-                  }
-                />
+          <Route
+            path="/home"
+            element={
+              <ProtectedAppRoute>
+                <HomePage />
+              </ProtectedAppRoute>
+            }
+          />
 
-                <Route
-                  path="/show-sell/*"
-                  element={
-                    <ProtectedAppRoute>
-                      <ShowSellRoutes />
-                    </ProtectedAppRoute>
-                  }
-                />
+          <Route
+            path="/show-sell/*"
+            element={
+              <ProtectedAppRoute>
+                <ShowSellRoutes />
+              </ProtectedAppRoute>
+            }
+          />
 
-                <Route
-                  path="/scouts"
-                  element={
-                    <ProtectedAppRoute>
-                      <ScoutsPage />
-                    </ProtectedAppRoute>
-                  }
-                />
+          <Route
+            path="/scouts"
+            element={
+              <ProtectedAppRoute>
+                <ScoutsPage />
+              </ProtectedAppRoute>
+            }
+          />
 
-                <Route
-                  path="/scouts/:profileId/campaigns"
-                  element={
-                    <ProtectedAppRoute>
-                      <ScoutCampaignsPage />
-                    </ProtectedAppRoute>
-                  }
-                />
+          <Route
+            path="/scouts/:profileId/campaigns"
+            element={
+              <ProtectedAppRoute>
+                <ScoutCampaignsPage />
+              </ProtectedAppRoute>
+            }
+          />
 
-                <Route
-                  path="/scouts/:profileId/manage"
-                  element={
-                    <ProtectedAppRoute>
-                      <ScoutManagementPage />
-                    </ProtectedAppRoute>
-                  }
-                />
+          <Route
+            path="/scouts/:profileId/manage"
+            element={
+              <ProtectedAppRoute>
+                <ScoutManagementPage />
+              </ProtectedAppRoute>
+            }
+          />
 
-                <Route
-                  path="/scouts/:profileId/campaigns/:campaignId/*"
-                  element={
-                    <ProtectedAppRoute>
-                      <CampaignLayout />
-                    </ProtectedAppRoute>
-                  }
-                />
+          <Route
+            path="/scouts/:profileId/campaigns/:campaignId/*"
+            element={
+              <ProtectedAppRoute>
+                <CampaignLayout />
+              </ProtectedAppRoute>
+            }
+          />
 
-                <Route
-                  path="/settings"
-                  element={
-                    <ProtectedAppRoute>
-                      <SettingsPage />
-                    </ProtectedAppRoute>
-                  }
-                />
+          <Route
+            path="/settings"
+            element={
+              <ProtectedAppRoute>
+                <SettingsPage />
+              </ProtectedAppRoute>
+            }
+          />
 
-                <Route
-                  path="/account/settings"
-                  element={
-                    <ProtectedAppRoute>
-                      <UserSettingsPage />
-                    </ProtectedAppRoute>
-                  }
-                />
+          <Route
+            path="/account/settings"
+            element={
+              <ProtectedAppRoute>
+                <UserSettingsPage />
+              </ProtectedAppRoute>
+            }
+          />
 
-                <Route
-                  path="/catalogs/:catalogId/preview"
-                  element={
-                    <ProtectedAppRoute>
-                      <CatalogPreviewPage />
-                    </ProtectedAppRoute>
-                  }
-                />
+          <Route
+            path="/catalogs/:catalogId/preview"
+            element={
+              <ProtectedAppRoute>
+                <CatalogPreviewPage />
+              </ProtectedAppRoute>
+            }
+          />
 
-                <Route
-                  path="/catalogs"
-                  element={
-                    <ProtectedAppRoute>
-                      <CatalogsPage />
-                    </ProtectedAppRoute>
-                  }
-                />
+          <Route
+            path="/catalogs"
+            element={
+              <ProtectedAppRoute>
+                <CatalogsPage />
+              </ProtectedAppRoute>
+            }
+          />
 
-                <Route
-                  path="/campaign-reports"
-                  element={
-                    <ProtectedAppRoute>
-                      <CampaignReportsPage />
-                    </ProtectedAppRoute>
-                  }
-                />
+          <Route
+            path="/campaign-reports"
+            element={
+              <ProtectedAppRoute>
+                <CampaignReportsPage />
+              </ProtectedAppRoute>
+            }
+          />
 
-                <Route
-                  path="/shared-campaigns"
-                  element={
-                    <ProtectedAppRoute>
-                      <SharedCampaignsPage />
-                    </ProtectedAppRoute>
-                  }
-                />
+          <Route
+            path="/shared-campaigns"
+            element={
+              <ProtectedAppRoute>
+                <SharedCampaignsPage />
+              </ProtectedAppRoute>
+            }
+          />
 
-                <Route
-                  path="/shared-campaigns/create"
-                  element={
-                    <ProtectedAppRoute>
-                      <CreateSharedCampaignPage />
-                    </ProtectedAppRoute>
-                  }
-                />
+          <Route
+            path="/shared-campaigns/create"
+            element={
+              <ProtectedAppRoute>
+                <CreateSharedCampaignPage />
+              </ProtectedAppRoute>
+            }
+          />
 
-                <Route
-                  path="/payment-methods"
-                  element={
-                    <ProtectedAppRoute>
-                      <PaymentMethodsPage />
-                    </ProtectedAppRoute>
-                  }
-                />
+          <Route
+            path="/payment-methods"
+            element={
+              <ProtectedAppRoute>
+                <PaymentMethodsPage />
+              </ProtectedAppRoute>
+            }
+          />
 
-                <Route
-                  path="/admin"
-                  element={
-                    <ProtectedAppRoute requireAdmin>
-                      <AdminPage />
-                    </ProtectedAppRoute>
-                  }
-                />
+          <Route
+            path="/admin"
+            element={
+              <ProtectedAppRoute requireAdmin>
+                <AdminPage />
+              </ProtectedAppRoute>
+            }
+          />
 
-                <Route
-                  path="/admin/user-data/:accountId"
-                  element={
-                    <ProtectedAppRoute requireAdmin>
-                      <UserDataPage />
-                    </ProtectedAppRoute>
-                  }
-                />
+          <Route
+            path="/admin/user-data/:accountId"
+            element={
+              <ProtectedAppRoute requireAdmin>
+                <UserDataPage />
+              </ProtectedAppRoute>
+            }
+          />
 
-                {/* 404 catch-all */}
-                <Route path="*" element={<Navigate to="/" replace />} />
-              </Routes>
-            </Suspense>
-            <DevFooter />
-          </AuthProvider>
+          <Route path="*" element={<Navigate to="/" replace />} />
+        </Routes>
+      </Suspense>
+      <DevFooter />
+    </AuthProvider>
   );
 }
 

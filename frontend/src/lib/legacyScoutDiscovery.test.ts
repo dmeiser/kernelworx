@@ -1,13 +1,3 @@
-/**
- * Legacy Scout discovery tests (delivery checklist §8.1.1).
- *
- * The cases are the ones the work order names — owner, READ, non-owner WRITE,
- * duplicate-share, revoked-access, cross-tenant — plus the pagination and
- * cancellation behavior the shared loader owes every read. Each one is asked of
- * the folded scout set, because that set is what decides whose campaigns are read
- * next and therefore whose sales appear in the report.
- */
-
 import { describe, expect, it } from 'vitest';
 import {
   discoverLegacyScouts,
@@ -19,9 +9,12 @@ import {
 } from './legacyScoutDiscovery';
 import { ReportLoadError } from './reportLoader';
 import { pagesOf, scriptedPages } from '../../tests/reportFixtures/legacyPages';
-import { legacyEmptyNameProfileRows, legacyProfileRows, legacyShareRows } from '../../tests/reportFixtures/legacyDatasets';
+import {
+  legacyEmptyNameProfileRows,
+  legacyProfileRows,
+  legacyShareRows,
+} from '../../tests/reportFixtures/legacyDatasets';
 
-/** Discovery reads over fixed rows, with the pages the profile read answered. */
 function readsFor(
   profileRows: readonly LegacyScoutRecord[],
   shareRows: readonly LegacyScoutRecord[],
@@ -33,7 +26,6 @@ function readsFor(
   };
 }
 
-/** One scout by ID, so an assertion names the scout it means. */
 function scoutOf(scouts: readonly LegacyScout[], profileId: string): LegacyScout {
   const scout = scouts.find((candidate) => candidate.profileId === profileId);
   if (!scout) throw new Error(`${profileId} is not in the report: ${scouts.map((s) => s.profileId).join(', ')}`);
@@ -73,16 +65,26 @@ describe('the owner half of discovery', () => {
 describe('the share half of discovery', () => {
   it('a READ share is a scout the caller can read', async () => {
     const result = await discoverLegacyScouts(readsFor([], legacyShareRows.slice(0, 1)));
-    expect(scoutOf(result.scouts, 'PROFILE#beth')).toMatchObject({ isOwner: false, permissions: ['READ'], canRead: true });
+    expect(scoutOf(result.scouts, 'PROFILE#beth')).toMatchObject({
+      isOwner: false,
+      permissions: ['READ'],
+      canRead: true,
+    });
   });
 
   it('a non-owner WRITE share grants READ, as the server share check reads it', async () => {
     const result = await discoverLegacyScouts(readsFor([], legacyShareRows.slice(1, 2)));
-    expect(scoutOf(result.scouts, 'PROFILE#cai')).toMatchObject({ isOwner: false, permissions: ['WRITE'], canRead: true });
+    expect(scoutOf(result.scouts, 'PROFILE#cai')).toMatchObject({
+      isOwner: false,
+      permissions: ['WRITE'],
+      canRead: true,
+    });
   });
 
   it('a share row that answers no permission list grants nothing', async () => {
-    const bare: LegacyScoutRecord[] = [{ profileId: 'PROFILE#bare', ownerAccountId: 'ACCOUNT#other', sellerName: 'Bare Share', isOwner: false }];
+    const bare: LegacyScoutRecord[] = [
+      { profileId: 'PROFILE#bare', ownerAccountId: 'ACCOUNT#other', sellerName: 'Bare Share', isOwner: false },
+    ];
     const result = await discoverLegacyScouts(readsFor([], bare));
     expect(result.scouts).toEqual([]);
     expect(result.source.unreadable).toBe(1);
@@ -110,7 +112,13 @@ describe('the share half of discovery', () => {
 
   it('a share that grants nothing contributes no scout, and says so', async () => {
     const none: LegacyScoutRecord[] = [
-      { profileId: 'PROFILE#nil', ownerAccountId: 'ACCOUNT#other', sellerName: 'No Grant', isOwner: false, permissions: [] },
+      {
+        profileId: 'PROFILE#nil',
+        ownerAccountId: 'ACCOUNT#other',
+        sellerName: 'No Grant',
+        isOwner: false,
+        permissions: [],
+      },
     ];
     const result = await discoverLegacyScouts(readsFor([], none));
     expect(result.scouts).toEqual([]);
@@ -138,7 +146,6 @@ describe('the share half of discovery', () => {
   it('the fold keeps the unit metadata whichever read named it, and the owner flag from either', async () => {
     const result = await discoverLegacyScouts(readsFor(legacyProfileRows, legacyShareRows));
     expect(scoutOf(result.scouts, 'PROFILE#dana')).toMatchObject({ unitType: 'Pack', unitNumber: 42, isOwner: true });
-    // The owner read answers no unit fields at all, and none of its own is invented.
     expect(scoutOf(result.scouts, 'PROFILE#ada')).toMatchObject({ unitType: null, unitNumber: null });
   });
 });
@@ -196,10 +203,16 @@ describe('the shipped reads behind discovery', () => {
   it('uses only `listMyProfiles` and `listMyShares`, and no report endpoint', async () => {
     const asked: string[] = [];
     const client = {
-      query: async ({ query }: { query: { definitions: readonly { operation?: string; name?: { value?: string } }[] } }) => {
+      query: async ({
+        query,
+      }: {
+        query: { definitions: readonly { operation?: string; name?: { value?: string } }[] };
+      }) => {
         const operation = query.definitions.find((definition) => definition.operation !== undefined);
         asked.push(String(operation?.name?.value ?? ''));
-        return { data: { listMyProfiles: { profiles: legacyProfileRows, nextToken: null }, listMyShares: legacyShareRows } };
+        return {
+          data: { listMyProfiles: { profiles: legacyProfileRows, nextToken: null }, listMyShares: legacyShareRows },
+        };
       },
     };
     const reads = legacyDiscoveryReads(client as never);
@@ -215,10 +228,6 @@ describe('the shipped reads behind discovery', () => {
   });
 
   it('a cancellation wired only into the reads is a cancellation, not a failed page', async () => {
-    // The Apollo link refuses an aborted request with an AbortError, which carries
-    // no GraphQL code, so the walker would retry it and report a failed page for a
-    // load the caller cancelled. The signal travels on the reads, so the walk
-    // knows before it asks.
     const controller = new AbortController();
     const asked: number[] = [];
     const client = {
@@ -231,24 +240,19 @@ describe('the shipped reads behind discovery', () => {
         };
       },
     };
-    const failure = await discoverLegacyScouts(legacyDiscoveryReads(client as never, { signal: controller.signal })).catch(
-      (error: unknown) => error,
-    );
+    const failure = await discoverLegacyScouts(
+      legacyDiscoveryReads(client as never, { signal: controller.signal }),
+    ).catch((error: unknown) => error);
     expect(failure).toBeInstanceOf(ReportLoadError);
     expect((failure as ReportLoadError).failure).toBe('aborted');
     expect(asked).toHaveLength(1);
   });
 
   it('keeps an empty seller name through the fold, because the read cannot answer an absent one', () => {
-    // `SellerProfile.sellerName` is `String!` and the share loader skips a profile
-    // without one: the reachable case is the empty name, and it must survive intact.
     expect(foldLegacyScouts(legacyEmptyNameProfileRows, []).scouts[0].sellerName).toBe('');
   });
 
   it('refuses a load handed two different cancellations, instead of reporting a failed page', async () => {
-    // The reads cancel on their own signal; the walk would follow another one.
-    // The half nobody watches then answers with an AbortError, which the walker
-    // would retry and report as a failed page for a load someone cancelled.
     const readsSignal = new AbortController();
     const walkSignal = new AbortController();
     const client = {
@@ -258,12 +262,15 @@ describe('the shipped reads behind discovery', () => {
       }),
     };
     await expect(
-      discoverLegacyScouts(legacyDiscoveryReads(client as never, { signal: readsSignal.signal }), { signal: walkSignal.signal }),
+      discoverLegacyScouts(legacyDiscoveryReads(client as never, { signal: readsSignal.signal }), {
+        signal: walkSignal.signal,
+      }),
     ).rejects.toThrow('two cancellations');
-    // The same signal on both halves is ordinary discovery.
     const shared = new AbortController();
     const clientForRows = {
-      query: async () => ({ data: { listMyProfiles: { profiles: legacyProfileRows, nextToken: null }, listMyShares: legacyShareRows } }),
+      query: async () => ({
+        data: { listMyProfiles: { profiles: legacyProfileRows, nextToken: null }, listMyShares: legacyShareRows },
+      }),
     };
     const ok = await discoverLegacyScouts(legacyDiscoveryReads(clientForRows as never, { signal: shared.signal }), {
       signal: shared.signal,
@@ -282,7 +289,11 @@ describe('the shipped reads behind discovery', () => {
     };
     await discoverLegacyScouts(legacyDiscoveryReads(client as never, { signal: controller.signal }));
     expect(contexts).toHaveLength(2);
-    expect(contexts.every((context) => (context as { fetchOptions: { signal: AbortSignal } }).fetchOptions?.signal === controller.signal)).toBe(true);
+    expect(
+      contexts.every(
+        (context) => (context as { fetchOptions: { signal: AbortSignal } }).fetchOptions?.signal === controller.signal,
+      ),
+    ).toBe(true);
   });
 
   it('a `listMyProfiles` page that answers no row list fails visibly instead of ending the walk', async () => {

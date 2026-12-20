@@ -1,20 +1,3 @@
-/**
- * Minimal evaluator for the AppSync request-mapping-template VTL subset used by
- * the DynamoDB mapping templates under tofu/application/appsync/mapping-templates.
- *
- * It parses and executes real template source so unit tests can assert the
- * emitted DynamoDB request JSON and raised $util.error values instead of
- * grepping template text. AppSync VTL is not standard Apache Velocity (it
- * extends it with map/list literals in #set, $util.qr, $util.dynamodb, ...),
- * so off-the-shelf Velocity engines cannot execute these templates.
- *
- * Supported subset: ## comments, #if/#else/#end, #set, #foreach, #end,
- * #return(expr) (via renderVtlRequestTemplate, which exposes the early-return
- * value), string literals with $reference interpolation, map/list literals,
- * $prop chains, method calls, the $math.roundTo helper, and the operators
- * || && == != >= <= > < !.
- * Unsupported directives fail loudly with an explicit error.
- */
 
 export class VtlError extends Error {
   readonly errorType: string;
@@ -59,10 +42,6 @@ const utilTime = {
   nowISO8601: () => FIXED_NOW,
 };
 
-// $math.roundTo(places, value) — AppSync rounds half-away-from-zero on the
-// exact decimal; this implementation rounds on the shortest decimal
-// representation, which agrees for every cent-quantized value the resolvers
-// handle (the float tails being rounded away live far from a half-cent tie).
 function roundTo(places: number, value: unknown): number {
   const num = Number(value);
   if (!Number.isFinite(num) || places < 0) return num;
@@ -179,7 +158,6 @@ function expectChar(cursor: Cursor, char: string): void {
   cursor.index += 1;
 }
 
-/** Reads source up to a depth-0 ')' or ','; nested (), {}, [] are balanced. */
 function readBalanced(cursor: Cursor): string {
   const start = cursor.index;
   let depth = 0;
@@ -679,11 +657,6 @@ function renderText(text: string, state: EvalState): string {
   return output;
 }
 
-/**
- * Signal a `#return(...)` unwinds to: rendering stops and the evaluated value
- * becomes the template result (for request templates, AppSync then skips the
- * data source call entirely).
- */
 interface RenderOutcome {
   returned: boolean;
   value?: unknown;
@@ -721,20 +694,11 @@ function renderNodes(nodes: Node[], state: EvalState, output: string[]): RenderO
 }
 
 export interface VtlRequestRender {
-  /** True when a `#return(...)` fired: the data source call is skipped and `value` is the resolver result. */
   earlyReturn: boolean;
-  /** The value passed to `#return(...)`; undefined when `earlyReturn` is false. */
   value: unknown;
-  /** The rendered template body (empty when `earlyReturn` fired). */
   body: string;
 }
 
-/**
- * Executes an AppSync request mapping template against the given AppSync
- * context ({ ctx }), exposing both outcomes a request template can have:
- * either it early-returns a value (`#return`, no data source call) or it
- * renders the data source request document (`body`).
- */
 export function renderVtlRequestTemplate(templateSource: string, ctx: unknown): VtlRequestRender {
   idCounter = 0;
   const parsed = parseNodes(new Cursor(templateSource));
@@ -744,11 +708,6 @@ export function renderVtlRequestTemplate(templateSource: string, ctx: unknown): 
   return { earlyReturn: outcome.returned, value: outcome.value, body: output.join('') };
 }
 
-/**
- * Executes an AppSync request mapping template against the given AppSync
- * context ({ ctx }) and returns the rendered template body — for DynamoDB
- * data sources that is the request JSON document.
- */
 export function renderVtlTemplate(templateSource: string, ctx: unknown): string {
   return renderVtlRequestTemplate(templateSource, ctx).body;
 }

@@ -149,7 +149,6 @@ describe('check_share_permissions_fn response', () => {
                         err.message,
                         'FORBIDDEN: Forbidden: Only profile owner or users with WRITE permission can perform this action (share has READ only)'
                     );
-                    // Must not leak the internal share object shape to the client-facing error
                     assert.ok(!err.message.includes('{'), 'must not contain serialized object');
                     assert.ok(!err.message.includes('['), 'must not contain serialized array');
                     assert.ok(!err.message.includes('permissions:'), 'must not contain permissions dump');
@@ -159,7 +158,6 @@ describe('check_share_permissions_fn response', () => {
                 }
             );
 
-            // Diagnostic details logged server-side only
             assert.strictEqual(errorLogs.length, 1);
             assert.ok(errorLogs[0].includes('Share permission check failed (READ only)'));
             assert.ok(errorLogs[0].includes('READ'));
@@ -226,11 +224,6 @@ describe('check_share_permissions_fn response', () => {
     });
 });
 
-// §2.4.2 (SEC-1): "Profile Owner/WRITE or Unit Admin". For a door-to-door custody sale
-// this step's denial is a verdict it hands to the write step rather than the end of the
-// pipeline, because the other half of the authorization lives there. Every other field,
-// and every other mode of createOrder, keeps the FORBIDDEN above exactly as it was -- a
-// pre-Wave-3 client must not find its authorization path changed by a mode it never sends.
 describe('check_share_permissions_fn response: a custody sale defers the Profile verdict instead of denying', () => {
     const SALE = { info: { fieldName: 'createOrder' }, args: { input: { fulfillmentMode: 'CONSUME_SCOUT_CUSTODY' } } };
 

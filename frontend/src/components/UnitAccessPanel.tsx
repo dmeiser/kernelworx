@@ -1,20 +1,4 @@
-/**
- * Unit access administration (Show & Sell §1.6.2).
- *
- * One role is offered, because one role exists: `UnitRole` has a single value and
- * every admin is equal. There is deliberately no READ/WRITE selector here — that
- * gradient belongs to Scout profile sharing, and borrowing it for Units would promise
- * a capability the backend does not have.
- *
- * An invite is a bearer credential: shown once at creation, listed only while it is
- * still redeemable, and revoking one deletes it rather than labelling it. Revoking a
- * *grant* is the destructive action of this screen, and the last remaining admin
- * cannot be revoked from here at all — a Unit with no admin is unreachable, so the
- * server refuses that write too (`adminCount > 1` rides in the write condition, not
- * merely in this button's visibility).
- */
-
-import React, {useCallback, useState} from 'react';
+import React, { useCallback, useState } from 'react';
 import { useMutation, useQuery } from '@apollo/client/react';
 import {
   Box,
@@ -73,8 +57,6 @@ export const UnitAccessPanel: React.FC<UnitAccessPanelProps> = ({ unit, callerAc
   const invites = useQuery<GqlListUnitInvitesQuery>(LIST_UNIT_INVITES, {
     variables: { ...unitPage, page: { limit: UNIT_PAGE_SIZE } },
   });
-  // Both lists decide what an admin can do next — who is still an admin, which codes
-  // are still live — so a truncated page would be a wrong answer, not a short one.
   const completeAdmins = useCompleteConnection<GqlUnitAccessGrant>(admins.data?.unitAdmins, {
     query: LIST_UNIT_ADMINS,
     field: 'unitAdmins',
@@ -172,14 +154,6 @@ export const UnitAccessPanel: React.FC<UnitAccessPanelProps> = ({ unit, callerAc
   );
 };
 
-/**
- * The three access writes and what each failure means.
- *
- * A revoked invite that is already redeemed or already expired is simply gone — the
- * list is the authority on what is still redeemable, so it is re-read rather than
- * left showing a row that no longer means anything. A stale Unit version is a
- * re-read of the Unit before any further grant change.
- */
 interface AccessMutationArgs {
   unitId: string;
   unitVersion: number;
@@ -245,13 +219,15 @@ function useAccessMutations(args: AccessMutationArgs) {
     } catch (mutationError) {
       args.setActionError(describeGrantFailure(mutationError));
     }
-    await Promise.all([refreshQuery(args.admins.refetch), refreshQuery(args.invites.refetch), refreshQuery(args.onUnitChanged)]);
+    await Promise.all([
+      refreshQuery(args.admins.refetch),
+      refreshQuery(args.invites.refetch),
+      refreshQuery(args.onUnitChanged),
+    ]);
   }, [args, revokeGrant]);
 
   return { handleCreateInvite, handleRevokeInvite, handleRevokeGrant, creatingInvite };
 }
-
-
 
 function readInviteCode(result: unknown): string | null {
   const code = (result as { data?: { createUnitInvite?: { inviteCode?: string } } } | undefined)?.data?.createUnitInvite
@@ -336,11 +312,6 @@ const AdminLabel: React.FC<{ grant: GqlUnitAccessGrant; isSelf: boolean }> = ({ 
   </>
 );
 
-/**
- * A Unit keeps at least one admin. Hiding the control from the last one is the
- * friendly half of a rule the server enforces in the write condition, so a
- * direct-API attempt is refused as well (final-grant denial).
- */
 const GrantRemovalControl: React.FC<{
   grant: GqlUnitAccessGrant;
   removeBlocked: boolean;
@@ -445,7 +416,11 @@ const InviteRow: React.FC<{ invite: GqlUnitInvite; onRequestRevoke: (code: strin
     <TableCell>{invite.createdByAccountId}</TableCell>
     <TableCell>{formatDate(invite.expiresAt)}</TableCell>
     <TableCell align="right">
-      <Button size="small" onClick={() => onRequestRevoke(invite.inviteCode)} data-testid={`revoke-invite-${invite.inviteCode}`}>
+      <Button
+        size="small"
+        onClick={() => onRequestRevoke(invite.inviteCode)}
+        data-testid={`revoke-invite-${invite.inviteCode}`}
+      >
         Revoke
       </Button>
     </TableCell>

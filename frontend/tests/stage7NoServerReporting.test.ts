@@ -1,20 +1,3 @@
-/**
- * Stage 7 is browser-only: the assertions that hold it (delivery checklist §7.5.5).
- *
- * §7.5.5 asks for two things at once. First, the operations the reporting screens
- * actually issue have to be captured, not assumed: a screen that quietly started
- * asking the server for a rendered document would look identical on screen. Second,
- * the target API has to be asserted statically — no report/document/ICS resolver,
- * no `ReportDownload`, no server HTML/PDF/ICS payload, no third-party converter, no
- * S3 report output — because a suite can only prove what it was written against.
- *
- * So the reporting surface is derived from the code rather than hand-listed: the
- * files that reach the reporting seam are found by what they use, the GraphQL
- * documents they import are read out of the shipped ASTs, and every operation those
- * files can issue is then held to the raw-data read list. A new reporting screen
- * joins the set on its own, and a screen that added a served-document read would
- * fail here rather than in review.
- */
 
 import { readFileSync, readdirSync, statSync } from 'node:fs';
 import { join, relative } from 'node:path';
@@ -23,27 +6,16 @@ import type { DocumentNode, FieldNode, FragmentDefinitionNode, OperationDefiniti
 import * as frontendDocuments from '../src/lib/graphql';
 import * as publicDocuments from '../src/lib/publicOrderGraphQL';
 
-// The suite reads the repository as it is checked out; vitest runs from `frontend/`,
-// which is where CI runs it too (`working-directory: frontend`).
 const FRONTEND = process.cwd();
 const REPO = join(FRONTEND, '..');
 
-/** The seam every Stage 7 screen crosses: loader, controls, writers, or the QR embed. */
 const REPORTING_SEAM = /useReportScreen|ReportControls|writeReportArtifact|useReportArtifacts|reportPrintHtml|buildSalesSheetHtml|buildPaymentHelpHtml|downloadInvite|attachQrImages/;
 
-/** A field that would carry a served document rather than a fact. */
 const SERVED_ARTIFACT_FIELD = /(Url$|(^|_)(file|html|pdf|ics|csv|xlsx|document|attachment)(_|$))/i;
 
-/**
- * An operation or root field that would be a server report, document, or calendar
- * endpoint. The word "report" is deliberately absent: this API already answers
- * `getUnitReport` and `unitCampaignReportAccess` with rows and permissions, and
- * those are raw data. What is forbidden is a field that hands back a file.
- */
 const SERVER_REPORT_OPERATION =
   /(pdf|xls|xlsx|csv|spreadsheet|workbook|export|render|convert|attachment|download|document|html|calendar(?:File|Download)|(^|[^a-z0-9])ics([^a-z0-9]|$))/i;
 
-/** The reads a Stage 7 report may issue, and nothing else. */
 const RAW_DATA_READS = new Set([
   'unit',
   'unitCampaign',
@@ -83,13 +55,10 @@ const RAW_DATA_READS = new Set([
   'unitPaymentMethods',
 ]);
 
-/** The reads that only say whose scopes this is, and the campaign list behind them. */
 const IDENTITY_READS = new Set(['listMyProfiles', 'myProfiles', 'listMyShares', 'listCampaignsByProfile', 'getMyAccount']);
 
-/** The one artifact URL the application does serve, which is a payment QR and never a report. */
 const QR_URL_FIELDS = new Set(['unitPaymentMethodQrDownloadUrl', 'downloadUrl']);
 
-/** Every file under `dir` with one of `extensions`. */
 function walk(dir: string, extensions: readonly string[]): string[] {
   const out: string[] = [];
   for (const entry of readdirSync(dir)) {
@@ -100,13 +69,11 @@ function walk(dir: string, extensions: readonly string[]): string[] {
   return out;
 }
 
-/** Whether one source file crosses the reporting seam (test files do not count). */
 function crossesSeam(file: string): boolean {
   if (/\.test\.tsx?$/.test(file)) return false;
   return REPORTING_SEAM.test(readFileSync(file, 'utf8'));
 }
 
-/** The files that crossed it, and are therefore held to the read list below. */
 function reportingFiles(): string[] {
   const sourceDirs = ['src/pages', 'src/components', 'src/hooks', 'src/lib'];
   return sourceDirs
@@ -115,11 +82,6 @@ function reportingFiles(): string[] {
     .sort();
 }
 
-// ---------------------------------------------------------------------------
-// The frontend's own operations, read out of the shipped documents.
-// ---------------------------------------------------------------------------
-
-/** One named operation the frontend can send. */
 interface FrontendOperation {
   constant: string;
   operation: 'query' | 'mutation';
@@ -128,7 +90,6 @@ interface FrontendOperation {
   selectedFields: string[];
 }
 
-/** Every operation in every exported document, keyed by its exported constant. */
 function operationsOf(module: Record<string, unknown>): Map<string, FrontendOperation> {
   const out = new Map<string, FrontendOperation>();
   for (const [constant, value] of Object.entries(module)) {
@@ -137,7 +98,6 @@ function operationsOf(module: Record<string, unknown>): Map<string, FrontendOper
   return out;
 }
 
-/** The named operations of one exported value, when it is a GraphQL document. */
 function operationsIn(constant: string, value: unknown): FrontendOperation[] {
   const document = asDocument(value);
   if (document === null) return [];
@@ -173,7 +133,6 @@ function fieldsOf(selections: readonly SelectionNode[]): FieldNode[] {
   return selections.filter((selection): selection is FieldNode => selection.kind === 'Field');
 }
 
-/** Every field name below a selection set, to any depth, resolving fragment spreads. */
 function namesBelow(selections: readonly SelectionNode[], fragments: ReadonlyMap<string, FragmentDefinitionNode>, seen: ReadonlySet<string> = new Set()): string[] {
   return selections.flatMap((selection) => namesOf(selection, fragments, seen));
 }
@@ -197,7 +156,6 @@ function namesOfSpread(name: string, fragments: ReadonlyMap<string, FragmentDefi
 
 const OPERATIONS = operationsOf({ ...frontendDocuments, ...publicDocuments });
 
-/** The GraphQL constants one source file imports from the frontend document module. */
 function importedGraphqlConstants(source: string): string[] {
   const names: string[] = [];
   for (const statement of source.matchAll(/import\s*\{([^}]*)\}\s*from\s*['"][^'"]*lib\/graphql['"]/g)) {
@@ -209,13 +167,11 @@ function importedGraphqlConstants(source: string): string[] {
   return names;
 }
 
-/** One operation a reporting screen can issue, with the file that can issue it. */
 interface IssuedRead {
   file: string;
   operation: FrontendOperation;
 }
 
-/** Every operation the reporting surface can put on the wire. */
 function issuedReads(files: readonly string[]): IssuedRead[] {
   const reads: IssuedRead[] = [];
   for (const file of files) {
@@ -227,7 +183,6 @@ function issuedReads(files: readonly string[]): IssuedRead[] {
   return reads;
 }
 
-/** A read outside the raw-data list, in the words a reviewer needs. */
 function readListOffenders(reads: readonly IssuedRead[]): string[] {
   return reads
     .filter((read) => read.operation.operation === 'query')
@@ -235,7 +190,6 @@ function readListOffenders(reads: readonly IssuedRead[]): string[] {
     .map((read) => `${read.file} reads ${read.operation.rootFields.join(',')}`);
 }
 
-/** A mutation that is report-shaped, which no screen next to a report may call. */
 function mutationOffenders(reads: readonly IssuedRead[]): string[] {
   return reads
     .filter((read) => read.operation.operation === 'mutation')
@@ -243,7 +197,6 @@ function mutationOffenders(reads: readonly IssuedRead[]): string[] {
     .map((read) => `${read.file} calls ${read.operation.name}`);
 }
 
-/** A selection set that asked for a field able to carry a served document. */
 function servedFieldOffenders(reads: readonly IssuedRead[]): string[] {
   return reads.flatMap((read) =>
     read.operation.selectedFields
@@ -251,8 +204,6 @@ function servedFieldOffenders(reads: readonly IssuedRead[]): string[] {
       .map((field) => `${read.file} selects ${field} from ${read.operation.name}`),
   );
 }
-
-// ---------------------------------------------------------------------------
 
 describe('the reporting screens read facts, not artifacts (§7.5.5)', () => {
   const files = reportingFiles();
@@ -337,22 +288,14 @@ describe('nothing outside the browser produces the artifact (§7.5.5)', () => {
   });
 });
 
-// ---------------------------------------------------------------------------
-// The offender collectors. Each names the file and the offense, so a failure reads
-// as a finding rather than as an empty-array assertion.
-// ---------------------------------------------------------------------------
-
-/** The payment QR GET is the one download the client may name; it is not a report. */
 const ALLOWED_QR_OPERATIONS = new Set(['UnitPaymentMethodQrDownloadUrl']);
 
-/** What one operation contributes to the served-artifact surface, QR URLs excepted. */
 function serverReportOffenders(operation: FrontendOperation): string[] {
   const named = SERVER_REPORT_OPERATION.test(operation.name) && !ALLOWED_QR_OPERATIONS.has(operation.name);
   const roots = operation.rootFields.filter((root) => !QR_URL_FIELDS.has(root) && SERVER_REPORT_OPERATION.test(root));
   return [...(named ? [`${operation.operation} ${operation.name}`] : []), ...roots.map((root) => `${operation.name} reads ${root}`)];
 }
 
-/** What one frontend file contributes to the served-artifact surface. */
 function artifactSurfaceOf(file: string): string[] {
   const source = readFileSync(file, 'utf8');
   const where = relative(FRONTEND, file);
@@ -365,15 +308,12 @@ function artifactSurfaceOf(file: string): string[] {
   return offenders;
 }
 
-/** A dependency that could render or convert a document for the browser. */
 const CONVERTER_DEPENDENCY = /(pdf|docx|pptx|wkhtml|puppeteer|chromium|headless|render-service|convertapi|cloudconvert|excel4js|google-docs|office)/i;
 
 function dependencyOffenders(): string[] {
   const offenders: string[] = [];
   for (const manifest of ['package.json', join('frontend', 'package.json')]) {
     for (const [name, version] of manifestDependencies(join(REPO, manifest))) {
-      // `xlsx` is the pinned client-side writer the browser itself runs; any other
-      // name that says document, converter, or headless browser is a server path.
       if (name === 'xlsx') continue;
       if (CONVERTER_DEPENDENCY.test(name)) offenders.push(`${manifest}: ${name}@${String(version)}`);
     }
@@ -389,10 +329,8 @@ function manifestDependencies(path: string): [string, string][] {
   return Object.entries({ ...parsed.dependencies, ...parsed.devDependencies });
 }
 
-/** The one place a pre-signed object URL is legitimate: the payment QR image store. */
 const QR_OBJECT_STORE = new Set([join('src', 'utils', 'qr_objects.py'), join('src', 'utils', 'payment_methods.py')]);
 
-/** A Python module that produces a document, or hands out an object URL. */
 function backendArtifactOffenders(): string[] {
   const offenders: string[] = [];
   for (const file of walk(join(REPO, 'src'), ['.py'])) {
@@ -404,7 +342,6 @@ function backendArtifactOffenders(): string[] {
   return offenders;
 }
 
-/** An IaC `aws_s3_object` whose key says report, or names an artifact file. */
 function iacArtifactOffenders(): string[] {
   const offenders: string[] = [];
   for (const file of walk(join(REPO, 'tofu'), ['.tf'])) {
@@ -415,7 +352,6 @@ function iacArtifactOffenders(): string[] {
   return offenders;
 }
 
-/** A `Query`/`Mutation` field that would be a new server report path. */
 function schemaReportOffenders(): string[] {
   const schema = readFileSync(join(REPO, 'tofu', 'application', 'schema', 'schema.graphql'), 'utf8');
   const offenders: string[] = [];
@@ -427,7 +363,6 @@ function schemaReportOffenders(): string[] {
   return offenders;
 }
 
-/** The two legacy campaign-report reads the migration keeps, and the payment QR GET. */
 const SCHEMA_ALLOWED_NAMES = new Set(['getUnitReport', 'unitPaymentMethodQrDownloadUrl']);
 
 function rootFieldNames(schema: string, root: string): string[] {

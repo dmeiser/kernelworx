@@ -1,18 +1,3 @@
-"""Leaf 1.7.2: the shared mutation helper's contract.
-
-Every Show & Sell / inventory mutation in Stages 1-5 writes through
-``src/utils/mutations.py``, so these tests are the gate on the program's single
-write path: fingerprint normalization, marker survival, original-result replay,
-same-key/different-fingerprint rejection, zero partial writes on a failed
-condition, the CONFLICT/RESOURCE_BUSY split, and the 90/91-action boundary
-(data model §8.9-8.10, API contract §3.1/§3.4).
-
-Live DynamoDB semantics are exercised against moto (it enforces transaction
-conditions and reports ``CancellationReasons`` with ``ALL_OLD`` items, which is
-what the marker-race discriminator reads); transport faults are injected with a
-stub client because moto cannot throttle on demand.
-"""
-
 from __future__ import annotations
 
 import json
@@ -52,7 +37,6 @@ UNITS_TABLE = "kernelworx-units-ue1-dev"
 
 
 def _client() -> Any:
-    """A moto DynamoDB client with the units table shape from table_schemas."""
     dynamodb = boto3.client("dynamodb", region_name="us-east-1")
     dynamodb.create_table(
         TableName=UNITS_TABLE,
@@ -126,11 +110,6 @@ def _get(client: Any, keys: Any) -> dict[str, Any] | None:
     return item if isinstance(item, dict) else None
 
 
-# ---------------------------------------------------------------------------
-# Fingerprint normalization
-# ---------------------------------------------------------------------------
-
-
 class TestFingerprint:
     def test_field_order_never_changes_the_fingerprint(self) -> None:
         a = normalized_fingerprint({"x": 1, "y": "two"})
@@ -138,18 +117,10 @@ class TestFingerprint:
         assert a == b
 
     def test_padding_is_normalized_but_internal_whitespace_is_content(self) -> None:
-        """Trimmed text is one request regardless of client padding, but two
-        different strings never alias: "Ann  Marie" and "Ann Marie" are
-        different display names and must fingerprint differently."""
         assert normalized_fingerprint({"city": "  Austin  "}) == normalized_fingerprint({"city": "Austin"})
         assert normalized_fingerprint({"name": "Ann  Marie"}) != normalized_fingerprint({"name": "Ann Marie"})
 
     def test_explicit_null_is_distinct_from_omitted_unless_the_caller_drops_nulls(self) -> None:
-        """Default: an explicit null is a different request from an omitted key
-        (for updates, omitted = leave unchanged while null = clear the field).
-        Create-shaped payloads opt in with drop_none=True, because GraphQL
-        equates an omitted optional argument with an explicit null on a create,
-        and a retry that drops an unset optional argument must still replay."""
         assert normalized_fingerprint({"a": 1, "b": None}) != normalized_fingerprint({"a": 1})
         assert normalized_fingerprint({"a": 1, "b": None}, drop_none=True) == normalized_fingerprint(
             {"a": 1}, drop_none=True
@@ -172,14 +143,9 @@ class TestFingerprint:
         )
 
     def test_algorithm_prefix_is_carried(self) -> None:
-        """A later normalization change must be a visible migration, not a silent
-        marker invalidation mid-flight."""
         assert normalized_fingerprint(_payload()).startswith("sha256:")
 
     def test_a_null_inside_a_list_is_still_a_value(self) -> None:
-        """Nulls are only droppable as mapping values (GraphQL argument shape);
-        inside a list they are elements, so a list of one null must not collapse
-        to an empty list."""
         assert normalized_fingerprint({"a": [None]}) != normalized_fingerprint({"a": []})
 
     def test_non_finite_floats_and_exotic_types_are_rejected_not_coerced(self) -> None:
@@ -191,17 +157,9 @@ class TestFingerprint:
         assert exc.value.error_code == ErrorCode.INVALID_INPUT
 
 
-# ---------------------------------------------------------------------------
-# Marker key contract (data model §8.9)
-# ---------------------------------------------------------------------------
-
-
 class TestMarkerKeys:
     def test_key_carries_actor_operation_and_scope(self) -> None:
         keys = _keys()
-        # a hash sign inside a segment is escaped, so the actor segment
-        # renders with it percent-encoded and cannot blur into the
-        # operation/scope boundaries.
         assert keys.pk == f"IDEM#ACCOUNT%23alex#createUnit#{BOOTSTRAP_SCOPE}"
         assert keys.sk == "IDEM#k-1"
 
@@ -215,17 +173,10 @@ class TestMarkerKeys:
         ],
     )
     def test_resource_scope_contract(self, scope: str, operation: str) -> None:
-        """unitId when one exists, inviteCode for redemption (durable after the
-        invite row is deleted), joinCode for a Campaign join, and the fixed
-        bootstrap scope for Unit creation."""
         keys = _keys(operation=operation, scope=scope)
-        # '#' is escaped inside segments, so a scope that itself carries the
-        # delimiter cannot blur the segment boundaries.
         assert keys.pk.endswith(f"{operation}#{scope.replace('#', '%23')}")
 
     def test_hash_delimiter_is_escaped_inside_partition_key_segments(self) -> None:
-        """actor/operation/scope tuples that differ only in where the '#' falls
-        must not assemble to the same partition key."""
         joined = marker_partition_key("A#B", "op", "scope")
         assert joined == "IDEM#A%23B#op#scope"
         assert marker_partition_key("A", "B#op", "scope") != joined
@@ -235,12 +186,9 @@ class TestMarkerKeys:
         with pytest.raises(AppError) as exc:
             marker_partition_key("x" * 512, "op", "y" * 512)
         assert exc.value.error_code == ErrorCode.INVALID_INPUT
-        # The largest key that fits is still accepted.
         assert marker_partition_key("x" * 500, "op", "y" * 500).startswith("IDEM#")
 
     def test_another_account_with_the_same_key_gets_its_own_marker(self) -> None:
-        """The tenant-authorization guard's marker half: a caller cannot consume
-        or replay another caller's idempotency key."""
         mine = _keys(actor="ACCOUNT#alex")
         theirs = _keys(actor="ACCOUNT#morgan")
         assert mine.pk != theirs.pk
@@ -261,9 +209,6 @@ class TestMarkerKeys:
         assert exc.value.error_code == ErrorCode.INVALID_INPUT
 
     def test_non_string_key_and_scope_are_invalid_input(self) -> None:
-        """Defensive: a resolver that forwards a GraphQL Int or a list as the key
-        or scope fails at the contract boundary instead of producing a marker
-        keyed by a repr."""
         with pytest.raises(AppError) as exc:
             marker_sort_key(cast(str, 12))
         assert exc.value.error_code == ErrorCode.INVALID_INPUT
@@ -274,7 +219,7 @@ class TestMarkerKeys:
     @pytest.mark.parametrize(
         "shape",
         [
-            "019aa3bb-73c2-7b10-9a1e-3c4d5e6f7a8b",  # Cognito sub
+            "019aa3bb-73c2-7b10-9a1e-3c4d5e6f7a8b",
             "PROFILE#abc-def-123",
             "INVITE#abcdefghABCDEFGH",
             "kernelworx-units",
@@ -284,11 +229,6 @@ class TestMarkerKeys:
         assert marker_sort_key(shape) == f"IDEM#{shape}"
 
 
-# ---------------------------------------------------------------------------
-# Marker survival (seven-day numeric epoch TTL)
-# ---------------------------------------------------------------------------
-
-
 class TestMarkerTtl:
     def test_seven_day_numeric_epoch(self) -> None:
         now = 1_800_000_000
@@ -296,8 +236,6 @@ class TestMarkerTtl:
         assert MARKER_TTL_SECONDS == 7 * 24 * 60 * 60
 
     def test_ttl_attribute_is_numeric_epoch_seconds_not_an_iso_timestamp(self) -> None:
-        """DynamoDB TTL requires a NUMBER; the legacy `invites` table's `expiresAt`
-        is a string ISO timestamp, so the distinct attribute name is load-bearing."""
         item = build_marker_item(_keys(), fingerprint="sha256:x", now_epoch=1_800_000_000)
         assert item[MARKER_TTL_ATTRIBUTE] == {"N": str(1_800_000_000 + MARKER_TTL_SECONDS)}
         assert MARKER_TTL_ATTRIBUTE == "expiresAtEpoch"
@@ -319,11 +257,6 @@ class TestMarkerTtl:
         assert "resultId" not in build_marker_item(_keys(), fingerprint="sha256:x")
 
 
-# ---------------------------------------------------------------------------
-# Write plan counting (90/91 boundary, §8.10)
-# ---------------------------------------------------------------------------
-
-
 class TestWritePlan:
     def test_budget_is_ninety_actions(self) -> None:
         assert MAX_TRANSACTION_ACTIONS == 90
@@ -337,8 +270,6 @@ class TestWritePlan:
         assert len(plan.transact_items()) == MAX_TRANSACTION_ACTIONS
 
     def test_the_ninety_first_action_fails_before_any_write(self) -> None:
-        """CONFLICT carrying OPERATION_TOO_LARGE, and the rejection happens while
-        staging, so no DynamoDB call is ever made for an oversized plan."""
         plan = WritePlan()
         for i in range(MAX_TRANSACTION_ACTIONS):
             plan.add("Put", {"TableName": UNITS_TABLE, "Item": {"pk": {"S": "x"}, "sk": {"S": f"k{i}"}}})
@@ -381,8 +312,6 @@ class TestWritePlan:
         assert exc.value.error_code == ErrorCode.INVALID_INPUT
 
     def test_condition_check_without_a_condition_expression_is_invalid_input(self) -> None:
-        """A condition check that cannot fail is not a guard; staging one would
-        let a mutation look version-checked while racing freely."""
         plan = WritePlan()
         with pytest.raises(AppError) as exc:
             plan.add("ConditionCheck", {"TableName": UNITS_TABLE, "Key": {"pk": {"S": "x"}, "sk": {"S": "y"}}})
@@ -394,9 +323,6 @@ class TestWritePlan:
         assert plan.tables == frozenset({"other-table"})
 
     def test_budget_cannot_be_raised_past_the_contract_cap(self) -> None:
-        """The 90-action budget is a product contract (data model §8.10), not a
-        per-call tuning knob: 91-100 was never an acceptable plan, even though
-        DynamoDB's own cap is 100."""
         with pytest.raises(ValueError):
             WritePlan(max_actions=101)
         with pytest.raises(ValueError):
@@ -405,13 +331,7 @@ class TestWritePlan:
 
 
 def _client_under_mock() -> Any:
-    """Staging never calls DynamoDB, so a bare mock proves that."""
     return MagicMock()
-
-
-# ---------------------------------------------------------------------------
-# Marker + transaction execution
-# ---------------------------------------------------------------------------
 
 
 class TestExecute:
@@ -424,7 +344,7 @@ class TestExecute:
             plan = _staged_plan(client, keys, fingerprint, extra=[_unit_put("u-1")])
             first = runner.execute(keys, plan, operation="createUnit", fingerprint=fingerprint, result_id="UNIT#u-1")
             assert first == "UNIT#u-1"
-            assert client.scan(TableName=UNITS_TABLE)["Count"] == 2  # marker + unit
+            assert client.scan(TableName=UNITS_TABLE)["Count"] == 2
 
             replay_calls: list[str] = []
 
@@ -443,9 +363,6 @@ class TestExecute:
             )
             assert second == "replayed:UNIT#u-1"
             assert replay_calls == ["UNIT#u-1"]
-            # Zero new effect: the duplicate Unit Put never ran (it would have
-            # failed its own condition anyway, which is the belt to the marker's
-            # braces - both are required so a bug in one cannot double-write).
             assert client.scan(TableName=UNITS_TABLE)["Count"] == 2
 
     def test_completed_marker_is_flipped_with_the_result_reference(self) -> None:
@@ -463,13 +380,6 @@ class TestExecute:
             assert stored["fingerprint"] == {"S": fingerprint}
 
     def test_the_completed_marker_carries_the_result_a_retry_replays(self) -> None:
-        """The retry answers with the payload, not with a re-read of the rows.
-
-        SEC-1's contract at the helper level: the answer the first attempt was
-        authorized to produce is stored with the marker, so a retry of a
-        committed mutation returns THAT result even after the rows it describes
-        have moved on or been consumed.
-        """
         with mock_aws():
             client = _client()
             runner = IdempotentMutationRunner(client)
@@ -503,13 +413,6 @@ class TestExecute:
             assert client.scan(TableName=UNITS_TABLE)["Count"] == 2
 
     def test_a_result_that_cannot_be_serialized_completes_and_replays_from_the_loader(self) -> None:
-        """A payload fault is not a reason to fail a committed mutation.
-
-        The transaction already committed; refusing the request would report a
-        write the caller did not get. The marker keeps its result reference, and
-        the retry falls back to the caller's loader — the narrow case that
-        loader exists for.
-        """
         with mock_aws():
             client = _client()
             runner = IdempotentMutationRunner(client)
@@ -522,7 +425,7 @@ class TestExecute:
                 operation="createUnit",
                 fingerprint=fingerprint,
                 result_id="UNIT#u-1",
-                result_payload=lambda: {"cannot": {1, 2}},  # a set: json.dumps raises TypeError
+                result_payload=lambda: {"cannot": {1, 2}},
             )
             assert result_id == "UNIT#u-1"
             stored = _get(client, keys)
@@ -588,14 +491,11 @@ class TestExecute:
             assert exc.value.error_code == ErrorCode.INVALID_INPUT
 
     def test_failed_condition_writes_nothing_at_all(self) -> None:
-        """Zero partial write: a business condition that does not hold cancels the
-        whole transaction, marker included, and surfaces as CONFLICT."""
         with mock_aws():
             client = _client()
             runner = IdempotentMutationRunner(client)
             keys = _keys()
             fingerprint = normalized_fingerprint(_payload())
-            # Pre-create the Unit so the create-condition fails.
             client.put_item(TableName=UNITS_TABLE, Item=_unit_put("u-1")["Item"])
             plan = _staged_plan(client, keys, fingerprint, extra=[_unit_put("u-1")])
             with pytest.raises(AppError) as exc:
@@ -632,15 +532,8 @@ class TestExecute:
             ]["version"] == {"N": "4"}
 
     def test_concurrent_identical_request_races_and_double_write_is_impossible(self) -> None:
-        """The interleaving the pre-check cannot cover: two attempts both read "no
-        marker", and the loser's transaction then loses the marker condition. The
-        loser surfaces the retryable race code, its business Put never lands, and
-        its next attempt replays the winner."""
 
         class StaleReadClient:
-            """Forwards writes to moto but answers the marker read from the moment
-            before the winner committed - exactly what a real concurrent reader sees."""
-
             def __init__(self, inner: Any) -> None:
                 self._inner = inner
 
@@ -692,9 +585,6 @@ class TestExecute:
             assert client.scan(TableName=UNITS_TABLE)["Count"] == 2
 
     def test_in_flight_marker_with_a_result_reference_still_replays(self) -> None:
-        """The marker insert rides inside the transaction, so an in-flight marker
-        means the business writes committed and only the status back-fill is
-        pending; a retry must not re-run them."""
         with mock_aws():
             client = _client()
             runner = IdempotentMutationRunner(client)
@@ -710,8 +600,6 @@ class TestExecute:
             assert (handled, result) == (True, "replayed:UNIT#u-1")
 
     def test_marker_without_a_result_reference_cannot_be_replayed(self) -> None:
-        """Caller misuse fails loudly rather than silently re-running a mutation
-        whose writes already committed."""
         with mock_aws():
             client = _client()
             runner = IdempotentMutationRunner(client)
@@ -723,9 +611,6 @@ class TestExecute:
             assert exc.value.error_code == ErrorCode.INTERNAL_ERROR
 
     def test_a_result_reference_of_the_wrong_shape_is_not_treated_as_absent(self) -> None:
-        """A marker attribute written by a different code path (a number where the
-        contract stores a string) must not be silently read as "no result": that
-        would take the caller down the re-run path and double-apply the mutation."""
         with mock_aws():
             client = _client()
             runner = IdempotentMutationRunner(client)
@@ -771,16 +656,13 @@ class TestExecute:
     @pytest.mark.parametrize(
         "item",
         [
-            {"status": {"S": MARKER_STATUS_COMPLETED}},  # no fingerprint
+            {"status": {"S": MARKER_STATUS_COMPLETED}},
             {"fingerprint": "sha256:x", "status": {"S": MARKER_STATUS_COMPLETED}},
             {"fingerprint": {"S": "sha256:x"}, "status": "COMPLETED"},
             {"fingerprint": {"N": "1"}, "status": {"S": MARKER_STATUS_COMPLETED}},
         ],
     )
     def test_a_marker_attribute_of_the_wrong_shape_fails_closed(self, item: dict[str, Any]) -> None:
-        """The reader is tested directly because a non-wire attribute value cannot
-        even be sent through boto3; a marker carrying one must never be read as
-        "no marker", which would re-run a committed mutation."""
         from src.utils.mutations import _marker_from_item
 
         with pytest.raises(AppError) as exc:
@@ -799,10 +681,6 @@ class TestExecute:
         ) == ("sha256:x", MARKER_STATUS_COMPLETED, "UNIT#u-1", None)
 
     def test_a_completed_marker_reads_back_the_result_it_replays(self) -> None:
-        """The payload is the authorized answer the first attempt returned. A
-        replay reads it verbatim rather than asking the table, which may have
-        moved on (an intervening update) or lost the row entirely (a redeemed
-        invite)."""
         from src.utils.mutations import _marker_from_item
 
         assert _marker_from_item(
@@ -844,12 +722,6 @@ class TestExecute:
             assert exc.value.error_code == ErrorCode.INVALID_INPUT
 
     def test_execute_refuses_a_marker_less_plan_and_driving_it_twice_writes_nothing(self) -> None:
-        """execute() owns the marker. A plan whose first action is not the
-        conditional marker Put must never commit: the old behavior committed the
-        business write, then classified the post-commit marker flip's
-        ConditionalCheckFailed as CONFLICT - the caller was told the write
-        failed, retried, and applied it twice. Driving the refused plan twice
-        proves nothing partial landed in between."""
         with mock_aws():
             client = _client()
             runner = IdempotentMutationRunner(client)
@@ -870,9 +742,7 @@ class TestExecute:
     @pytest.mark.parametrize(
         "first_action",
         [
-            # Not a Put at all.
             {"Delete": {"TableName": UNITS_TABLE, "Key": {"pk": {"S": "x"}, "sk": {"S": "y"}}}},
-            # A Put on a different table - even with the marker's exact key pair.
             {
                 "Put": {
                     "TableName": "other-table",
@@ -880,7 +750,6 @@ class TestExecute:
                     "ConditionExpression": "attribute_not_exists(#pk)",
                 }
             },
-            # A Put with no item body at all.
             {"Put": {"TableName": UNITS_TABLE, "ConditionExpression": "attribute_not_exists(#pk)"}},
         ],
     )
@@ -894,7 +763,6 @@ class TestExecute:
             fingerprint = normalized_fingerprint(_payload())
             plan = WritePlan()
             plan.add(next(iter(first_action)), first_action[next(iter(first_action))])
-            # The marker rides second: the parametrized action opens the plan.
             runner.stage_marker(plan, keys, fingerprint=fingerprint, result_id="UNIT#u-1")
             with pytest.raises(AppError) as exc:
                 runner.execute(keys, plan, operation="createUnit", fingerprint=fingerprint, result_id="UNIT#u-1")
@@ -902,10 +770,6 @@ class TestExecute:
             assert client.scan(TableName=UNITS_TABLE)["Count"] == 0
 
     def test_the_first_action_must_be_the_conditional_marker_put(self) -> None:
-        """A marker-shaped Put without its condition, or with a different sort
-        key, is not the uniqueness guard either - the plan is refused pre-write.
-        A plan whose marker was staged after a business action is likewise
-        refused: the marker must open the transaction."""
         with mock_aws():
             client = _client()
             runner = IdempotentMutationRunner(client)
@@ -914,8 +778,6 @@ class TestExecute:
             marker_item = build_marker_item(keys, fingerprint=fingerprint, result_id="UNIT#u-1")
 
             unconditional = WritePlan()
-            # The marker's exact key pair, but with NO condition: an
-            # unconditional marker Put is not a uniqueness guard.
             unconditional.add("Put", {"TableName": UNITS_TABLE, "Item": marker_item})
 
             wrong_sort = WritePlan()
@@ -929,9 +791,6 @@ class TestExecute:
             )
 
             defeated_guard = WritePlan()
-            # The marker's exact key pair, and an attribute_not_exists that is
-            # aliased to an attribute no marker item carries: the condition is
-            # always true, so it is not an idempotency guard at all.
             defeated_guard.add(
                 "Put",
                 {
@@ -943,9 +802,6 @@ class TestExecute:
             )
 
             or_defeated_guard = WritePlan()
-            # The same class smuggled inside an OR: a real-looking
-            # attribute_not_exists token, but the other disjunct is always true,
-            # so the whole condition never blocks any insert.
             or_defeated_guard.add(
                 "Put",
                 {
@@ -960,8 +816,6 @@ class TestExecute:
             )
 
             inverted_guard = WritePlan()
-            # The NOT-inverted shape would block every insert instead of guarding
-            # the uniqueness race - also not the guard the contract stages.
             inverted_guard.add(
                 "Put",
                 {
@@ -983,9 +837,6 @@ class TestExecute:
             assert client.scan(TableName=UNITS_TABLE)["Count"] == 0
 
     def test_execute_rechecks_the_final_action_count(self) -> None:
-        """The budget cap is re-asserted against the plan that actually reaches
-        execute(), so a plan object that did not come out of WritePlan cannot
-        bypass the 90-action ceiling (data model §8.10)."""
 
         class OversizeStub:
             action_count = MAX_TRANSACTION_ACTIONS + 1
@@ -1063,15 +914,6 @@ class TestExecute:
             assert seen == [True]
 
     def test_default_runner_uses_a_plain_client_and_writes_wire_form_items(self) -> None:
-        """No explicit client means the shared plain-client path (so the
-        DYNAMODB_ENDPOINT override is honored).
-
-        The wire-form assertion is the sharp edge: boto3's DynamoDB *service
-        resource* attaches its type serializer to ``meta.client``, so a client
-        taken from a resource re-encodes the helper's ``{"S": ...}`` values and
-        the marker lands as a map. Reading the stored item back in wire form is
-        what proves the helper never went through that client.
-        """
         with mock_aws():
             client = _client()
             reset_dynamodb_resource()
@@ -1086,7 +928,6 @@ class TestExecute:
             assert stored[MARKER_TTL_ATTRIBUTE]["N"]
 
     def test_a_resource_derived_client_would_corrupt_the_marker_and_is_not_used(self) -> None:
-        """Direct proof of the trap the default path avoids."""
         with mock_aws():
             client = _client()
             resource_client = boto3.resource("dynamodb", region_name="us-east-1").meta.client
@@ -1095,11 +936,6 @@ class TestExecute:
                 resource_client.put_item(TableName=UNITS_TABLE, Item=build_marker_item(keys, fingerprint="sha256:x"))
             assert "Type mismatch" in str(exc.value)
             assert _get(client, keys) is None
-
-
-# ---------------------------------------------------------------------------
-# Error classification (CONFLICT vs RESOURCE_BUSY)
-# ---------------------------------------------------------------------------
 
 
 def _client_error(code: str, message: str = "nope", reasons: list[dict[str, Any]] | None = None) -> ClientError:
@@ -1152,8 +988,6 @@ class TestErrorClassification:
         assert exc.error_code == ErrorCode.RESOURCE_BUSY
 
     def test_a_non_retryable_per_item_cancellation_stays_a_conflict(self) -> None:
-        """A failed condition (not throttling, not contention) is the non-retryable
-        re-read-and-recompute verdict."""
         assert (
             classify_transaction_error(
                 _client_error(
@@ -1166,8 +1000,6 @@ class TestErrorClassification:
         )
 
     def test_per_item_transaction_conflict_is_retryable_contention(self) -> None:
-        """Per-item TransactionConflict is the same retryable contention family as
-        throttling (spec 3.3): resend after a backoff, not re-read/recompute."""
         exc = classify_transaction_error(
             _client_error(
                 "TransactionCanceledException",
@@ -1195,8 +1027,6 @@ class TestErrorClassification:
         assert exc.details["subcode"] == ErrorCode.OPERATION_TOO_LARGE
 
     def test_an_unrelated_validation_exception_stays_internal(self) -> None:
-        """Only the size/duplicate shape is remapped; an unexpected
-        ValidationException is still an internal failure, not a client conflict."""
         assert classify_transaction_error(
             _client_error("ValidationException", message="One or more parameter values were invalid"),
             operation="createUnit",
@@ -1220,9 +1050,6 @@ class TestErrorClassification:
         )
 
     def test_marker_condition_rejection_is_detected_from_the_old_marker_item(self) -> None:
-        """DynamoDB never says which condition failed; the marker's ALL_OLD return
-        is the only discriminator, and it must not misfire on a business-row
-        cancellation."""
         marker_reason = {
             "Code": "ConditionalCheckFailed",
             "Message": "The conditional request failed",
@@ -1269,14 +1096,6 @@ class TestErrorClassification:
 
 
 def test_the_shared_wire_encoder_is_the_only_wire_translation() -> None:
-    """Every staged value goes through one encoder, because a local one drifts.
-
-    §1.4 added the Unit Campaign's ``isActive``, which is a real DynamoDB
-    boolean: a handler-local encoder that stringifies it would write "True" and
-    every later ``isActive = :true`` condition would simply never match. Same for
-    the ``Decimal`` a read hands back — encoded as a string it stops being
-    comparable to a numeric condition.
-    """
     assert wire_value("unit-1") == {"S": "unit-1"}
     assert wire_value(7) == {"N": "7"}
     assert wire_value(Decimal("7")) == {"N": "7"}

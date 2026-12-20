@@ -1,12 +1,3 @@
-"""Tests for the centralized dual-layout import helper (#774).
-
-The Lambda payload zip lays ``src/`` out as top-level ``utils``/``handlers``
-packages (absolute ``utils.<module>`` imports), while unit tests import
-through the ``src`` package (relative ``..utils.<module>`` imports).
-`import_from_utils` must resolve the SAME module objects in both layouts —
-a second, shadow module identity would silently break test monkeypatching.
-"""
-
 import sys
 from types import ModuleType
 
@@ -27,12 +18,10 @@ class TestImportFromUtils:
         )
 
     def test_falls_back_to_src_utils_layout(self) -> None:
-        """Without a top-level ``utils`` package, resolves ``src.utils.<name>``."""
         assert "utils" not in sys.modules
         assert import_from_utils("dynamodb", "tables") is dynamodb.tables
 
     def test_lambda_layout_wins_when_top_level_utils_present(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        """With a resolvable top-level ``utils`` package (the Lambda zip layout), it is used as-is."""
         stub_utils = ModuleType("utils")
         stub_errors = ModuleType("utils.errors")
         marker = object()
@@ -48,14 +37,6 @@ class TestImportFromUtils:
 
 
 class TestMigratedCallSites:
-    """The migrated modules must bind the same objects relative imports would.
-
-    This is the no-dual-identity guard: if the helper ever resolved a
-    shadow ``utils.*`` module instead of ``src.utils.*``, these identities
-    would diverge and test monkeypatching of ``src.utils.*`` would stop
-    affecting the handlers under test.
-    """
-
     def test_utils_payment_methods(self) -> None:
         from src.utils import boto, logging, payment_methods, s3
 

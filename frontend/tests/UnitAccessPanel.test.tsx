@@ -1,13 +1,3 @@
-/**
- * Unit access administration (§1.6.2) — the named tests are equal-admin,
- * revoked-code, final-grant, and direct-API denial.
- *
- * One role exists, so the screen must not invent a second: no READ/WRITE selector
- * appears anywhere. An invite is a bearer code shown once and listed only while it
- * can still be redeemed. And a Unit keeps at least one admin — the button hides that
- * rule, and the server's write condition is what makes an API call that skips the
- * button fail too.
- */
 
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { render, screen, waitFor, within } from '@testing-library/react';
@@ -82,7 +72,6 @@ describe('UnitAccessPanel', () => {
     expect(within(caseyRow).getByText('Admin')).toBeInTheDocument();
     expect(within(averyRow).getByText(/\(you\)/)).toBeInTheDocument();
 
-    // The gradient this screen must not offer.
     expect(document.querySelector('.MuiSelect-select')).toBeNull();
     expect(screen.queryByText(/READ|WRITE|view only|read only/i)).not.toBeInTheDocument();
   });
@@ -176,7 +165,6 @@ describe('UnitAccessPanel', () => {
     expect(onUnitChanged).toHaveBeenCalled();
   });
 
-
   it('says why an invite could not be created', async () => {
     const mocks = [
       adminsQuery([grantFixture({ accountId: 'ACCOUNT#avery' }), grantFixture()]),
@@ -188,8 +176,6 @@ describe('UnitAccessPanel', () => {
         },
         error: new GraphQLError('This Unit already has 20 invites waiting.', { extensions: { code: 'CONFLICT' } }),
       },
-      // Delayed on purpose: the panel refreshes the invite list after a refused
-      // write, and that refresh is still in flight when the panel is torn down.
       { ...invitesQuery([]), delay: 250 },
     ];
     renderPanel(mocks);
@@ -252,11 +238,9 @@ describe('UnitAccessPanel', () => {
     await user.click(await screen.findByTestId('create-invite'));
     await user.click(await screen.findByTestId('copy-invite'));
 
-    // Copying does not consume the code: it stays where it was shown.
     expect(screen.getByTestId('invite-code-value')).toHaveTextContent('TESTCODE123456789');
     expect(await screen.findByText('not a date')).toBeInTheDocument();
   });
-
 
   it('names each admin by whatever the grant carries', async () => {
     const grants = [
@@ -340,7 +324,6 @@ describe('UnitAccessPanel', () => {
     expect(await screen.findByTestId(`invite-row-${invite.inviteCode}`)).toBeInTheDocument();
   });
 
-
   it('shows no code to share when the server answers without one', async () => {
     renderPanel([
       adminsQuery([grantFixture({ accountId: 'ACCOUNT#avery' }), grantFixture()]),
@@ -358,7 +341,6 @@ describe('UnitAccessPanel', () => {
     expect(await screen.findByText('No invites are waiting.')).toBeInTheDocument();
     expect(screen.queryByTestId('invite-code-value')).not.toBeInTheDocument();
   });
-
 
   it('lists every admin, not the first page of them', async () => {
     const extra = [

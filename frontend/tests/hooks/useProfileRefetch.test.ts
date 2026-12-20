@@ -1,7 +1,6 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { renderHook } from '@testing-library/react';
 
-// Mock react-router-dom
 const mockLocation = { state: null as any };
 vi.mock('react-router-dom', () => ({
   useLocation: () => mockLocation,

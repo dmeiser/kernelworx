@@ -1,19 +1,3 @@
-/**
- * Receipt, stock-only adjustment, Council on order, positions, and movement history
- * (Show & Sell §2.6.1, `SS-SM-03` value and filter cases).
- *
- * Two things this suite exists to keep true:
- *
- * The balance columns are the server's. Sellable, assigned, unassigned, overage, With
- * Scout, and total unit-owned stock are fields the server computed from the balance row
- * plus the open allocations and custody rows, and the screen renders them verbatim — it
- * has no arithmetic of its own that could state a number the audit trail does not
- * support.
- *
- * A stock change is stock only (`INV-03`). The screen says so where the write is
- * offered, because an admin who uses a stock adjustment to record money gets a figure
- * that can never be reconciled against the cash.
- */
 
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { waitFor } from '@testing-library/react';
@@ -54,11 +38,6 @@ beforeEach(() => {
   vi.stubGlobal('crypto', { randomUUID: () => `test-idem-${++keySequence}` });
 });
 
-/**
- * One product's position, in the shape SS-SM-03 seeds: 14 Caramel received, 4 of them
- * issued to a Scout, so 10 are sellable and 4 are With Scout. The derived columns are
- * what the server answered, and the test says so by asserting them unchanged.
- */
 function positionFixture(overrides: Record<string, unknown> = {}) {
   return {
     __typename: 'InventoryPosition',
@@ -187,13 +166,11 @@ function renderPanel(mocks: unknown[]) {
   );
 }
 
-/** Nothing on this screen is refusing: the stock-only note is an alert too, so role alone is not the test. */
 async function expectNoRefusal() {
   await waitFor(() => expect(screen.queryByTestId('form-dialog-confirm')).not.toBeInTheDocument());
   expect(screen.queryByText(/refused|could not be/)).not.toBeInTheDocument();
 }
 
-/** Opens one of the three stock dialogs, once the catalog has made the write possible. */
 async function openAction(testId: string, user: ReturnType<typeof userEvent.setup>) {
   const button = await screen.findByTestId(testId);
   await waitFor(() => expect(button).toBeEnabled());
@@ -296,13 +273,10 @@ describe('InventoryPanel', () => {
       },
       positionsQuery([caramel()]),
       movementsQuery([movementFixture()]),
-      // Second identical receipt: the first write succeeded, so the intent is spent
-      // and this submission must carry a fresh key rather than replaying the first.
       {
         request: { query: RECORD_INVENTORY_RECEIPT, variables: { input: body('test-idem-2') } },
         error: new GraphQLError('Network error on receipt.', { extensions: { code: 'NETWORK' } }),
       },
-      // Retrying the failed submission keeps its key (`test-idem-2`), not `test-idem-1`.
       {
         request: { query: RECORD_INVENTORY_RECEIPT, variables: { input: body('test-idem-2') } },
         result: { data: { recordInventoryReceipt: positionFixture({ kernelPhysicalQty: 28, version: 2 }) } },
@@ -342,9 +316,6 @@ describe('InventoryPanel', () => {
           version: 0,
         }),
       ]),
-      // The trail answers empty at mount, and the second read is the one the write has
-      // to earn: without it the list keeps its mount-time answer and the receipt the
-      // admin just recorded is nowhere in the audit trail they are looking at.
       movementsQuery([]),
       {
         request: {
@@ -371,18 +342,14 @@ describe('InventoryPanel', () => {
     await user.click(screen.getByTestId('form-dialog-confirm'));
 
     await waitFor(() => expect(screen.getByTestId(`position-kernel-${CARAMEL}`)).toHaveTextContent('14'));
-    // The filters the admin applied stay applied: the re-read is the same request, so the
-    // cursor it issued still belongs to it.
     expect(await screen.findByTestId('movement-row-MOVE#receipt-1', undefined, { timeout: 2000 })).toBeInTheDocument();
     expect(screen.getByTestId('movement-count')).toHaveTextContent('1 movement');
   });
 
   it('refuses the shapes an unsigned quantity field will not take, before any write is sent', async () => {
     const user = userEvent.setup();
-    // No write mock in either of these two tests: nothing here may reach the server.
     renderPanel([catalogQuery, positionsQuery([caramel()]), movementsQuery([])]);
 
-    // A receipt reads from zero upward.
     await openAction('record-receipt', user);
     await fillStock(CARAMEL, '2.5', user);
     await user.click(screen.getByTestId('form-dialog-confirm'));
@@ -396,8 +363,6 @@ describe('InventoryPanel', () => {
     await user.click(screen.getByTestId('form-dialog-confirm'));
     expect(await screen.findByText('Enter a quantity.')).toBeInTheDocument();
 
-    // An unsigned field takes no sign at all, so a negative is refused as a shape,
-    // in the same words a fraction is — and the dialog stays open with what was typed.
     await fillStock(CARAMEL, '-3', user);
     await user.click(screen.getByTestId('form-dialog-confirm'));
     expect(await screen.findByText('Enter a whole number.')).toBeInTheDocument();
@@ -449,7 +414,6 @@ describe('InventoryPanel', () => {
 
     const dialog = screen.getByRole('dialog');
     expect(within(dialog).getByText('Choose a product.')).toBeInTheDocument();
-    // The refusal can be dismissed without losing the dialog: the admin was mid-form.
     await user.click(within(dialog).getByRole('button', { name: 'Close' }));
     expect(within(dialog).queryByText('Choose a product.')).not.toBeInTheDocument();
     expect(screen.getByTestId('form-dialog-confirm')).toBeInTheDocument();
@@ -504,9 +468,6 @@ describe('InventoryPanel', () => {
         request: { query: ADJUST_INVENTORY, variables: { input: body } },
         error: new GraphQLError('Kernel stock would go below what We Owe holds.', { extensions: { code: 'CONFLICT' } }),
       },
-      // A refusal leaves the dialog open with what the admin typed still in it, and
-      // the second confirmation carries the same key: the server replays the
-      // original intent instead of counting the change twice.
       {
         request: { query: ADJUST_INVENTORY, variables: { input: body } },
         result: { data: { adjustInventory: positionFixture({ kernelPhysicalQty: 12, version: 4 }) } },
@@ -628,8 +589,6 @@ describe('InventoryPanel', () => {
       movementsQuery([
         movementFixture({ movementId: 'MOVE#adjust-1', movementType: 'STOCK_ADJUSTMENT', reason: 'bin miscount' }),
         movementFixture({ movementId: 'MOVE#sale-1', movementType: 'EVENT_IMMEDIATE_SALE', productId: BUTTER, kernelPhysicalDelta: -1 }),
-        // A moment the browser cannot read is shown as the server wrote it, never as
-        // `Invalid Date` in an audit line.
         movementFixture({ movementId: 'MOVE#odd-1', occurredAt: 'when the snowplow came' }),
       ]),
     ]);
@@ -677,8 +636,6 @@ describe('InventoryPanel', () => {
       { request: { query: GET_INVENTORY_POSITIONS, variables: POSITION_VARIABLES }, error: new GraphQLError('offline') },
     ]);
 
-    // The board read starts only once the catalog has answered, so its failure lands a
-    // round trip after mount: the wait is stated rather than assumed.
     expect(await screen.findByText("Could not load this campaign's stock.", undefined, { timeout: 2000 })).toBeInTheDocument();
   });
 
@@ -702,17 +659,11 @@ describe('InventoryPanel', () => {
     await fillStock(BUTTER, '0', user);
     await user.click(screen.getByTestId('form-dialog-confirm'));
 
-    // The server requires a non-zero delta, so the field refuses zero in its own words and
-    // no mutation is sent: a zero movement would sit in the trail explaining nothing. The
-    // dialog stays open with what it got, because the admin has a number to change.
     expect(await screen.findByText('Enter a change other than zero.')).toBeInTheDocument();
     expect(screen.getByTestId('form-dialog-confirm')).toBeInTheDocument();
   });
 
   it('names every catalog product to the position read, in chunks the read accepts', async () => {
-    // The read answers a product with no balance row at zeros only when it is named, and
-    // it names at most 15 per call, so a 16-product catalog is read as 15 plus 1: a board
-    // that stopped at the first chunk would hide the last product entirely.
     const wide = Array.from({ length: 16 }, (_, index) => ({
       __typename: 'CatalogProduct',
       productId: `PROD#p${index}`,
@@ -752,8 +703,6 @@ describe('InventoryPanel', () => {
           },
         },
       },
-      // The product nothing has ever been received for: the server answered it because the
-      // read named it, and the board shows it at zeros rather than hiding it.
       {
         request: {
           query: GET_INVENTORY_POSITIONS,

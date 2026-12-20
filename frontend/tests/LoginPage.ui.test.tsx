@@ -48,7 +48,6 @@ describe('LoginPage mfa ui', () => {
     await user.type(screen.getByLabelText(/email/i), 'a@b.com');
     await user.type(screen.getByLabelText(/password/i), 'pw');
     await user.click(screen.getByRole('button', { name: /^sign in$/i }));
-    // now mfa
     await user.type(screen.getByLabelText(/mfa code/i), '123456');
     await user.click(screen.getByRole('button', { name: /verify/i }));
   });

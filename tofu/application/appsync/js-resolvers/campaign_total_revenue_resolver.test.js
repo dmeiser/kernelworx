@@ -36,8 +36,7 @@ describe('campaign_total_revenue_resolver request', () => {
 
 describe('campaign_total_revenue_resolver response', () => {
     it('rounds float drift out of the summed fallback (#746)', () => {
-        // 0.1 + 0.2 accumulates to 0.30000000000000004 in IEEE-754; the
-        // assertion below proves the resolver rounds it back to 0.3.
+        // Guards IEEE-754 rounding (0.1 + 0.2 === 0.30000000000000004).
         assert.notStrictEqual(0.1 + 0.2, 0.3);
         const result = response({
             result: { items: [{ totalAmount: 0.1 }, { totalAmount: 0.2 }] },

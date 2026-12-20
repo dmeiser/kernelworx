@@ -1,14 +1,6 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert';
 
-// End-to-end pipeline harness for #453. Executes the REAL pipeline functions in
-// the same order as the deployed `redeemProfileInvite` pipeline
-// (tofu/application/modules/appsync/resolvers_mutations.tf):
-//   lookup_invite -> verify_invite_owner_current -> check_existing_share
-//   -> create_share -> mark_invite_used
-// against an in-memory DynamoDB, so the tests exercise observable state
-// changes (rejection, share stamped with which owner, invite deleted or not)
-// rather than implementation text.
 import * as lookupInvite from './lookup_invite_fn.js';
 import * as verifyInviteOwnerCurrent from './verify_invite_owner_current_fn.js';
 import * as checkExistingShare from './check_existing_share_fn.js';
@@ -16,10 +8,9 @@ import * as createShare from './create_share_fn.js';
 import * as markInviteUsed from './mark_invite_used_fn.js';
 import * as createInvite from './create_invite_fn.js';
 
-const NOW_EPOCH_SECONDS = 1704067200; // matches the @aws-appsync/utils mock clock
+const NOW_EPOCH_SECONDS = 1704067200;
 const DAY = 24 * 60 * 60;
 
-// The deployed pipeline: [module, dynamo table] per function, in order.
 const REDEEM_PIPELINE = [
     [lookupInvite, 'invites'],
     [verifyInviteOwnerCurrent, 'profiles'],
@@ -37,10 +28,6 @@ function makeDb({ invites = [], profiles = [], shares = [] } = {}) {
     };
 }
 
-// Executes one AppSync pipeline function: request -> DynamoDB -> response.
-// Returns the function's output (which becomes ctx.prev.result for the next
-// function). Throws whatever util.error raises, exactly like AppSync aborting
-// the pipeline.
 function runFunction(db, tableName, fn, ctx) {
     const req = fn.request(ctx);
     const table = db[tableName];
@@ -123,7 +110,7 @@ describe('#453 end-to-end: redeemProfileInvite ownership verification', () => {
     const invite = {
         inviteCode: 'ABC123',
         profileId: 'PROFILE#p1',
-        ownerAccountId: 'ACCOUNT#old-owner', // stamped at invite creation
+        ownerAccountId: 'ACCOUNT#old-owner',
         permissions: ['READ'],
         createdBy: 'old-owner',
         createdAt: '2024-01-01T00:00:00Z',
@@ -132,8 +119,6 @@ describe('#453 end-to-end: redeemProfileInvite ownership verification', () => {
     };
 
     it('rejects redemption when the profile was transferred to a new owner, and creates no share', () => {
-        // Transfer moved the profile item into the new owner's partition; a
-        // GetItem under the invite's stamped owner key finds nothing.
         const db = makeDb({
             invites: [invite],
             profiles: [{ ownerAccountId: 'ACCOUNT#new-owner', profileId: 'PROFILE#p1' }],
@@ -166,9 +151,6 @@ describe('#453 end-to-end: redeemProfileInvite ownership verification', () => {
     });
 
     it('pre-fix pipeline (without verify_invite_owner_current) stamped the stale owner — proves the guard is load-bearing', () => {
-        // Same transferred-profile scenario, but running the OLD pipeline order
-        // (no verify_invite_owner_current). Before #453 this succeeded and
-        // stamped the share with the invite's stale ownerAccountId.
         const preFixPipeline = REDEEM_PIPELINE.filter(([fn]) => fn !== verifyInviteOwnerCurrent);
         const db = makeDb({
             invites: [invite],

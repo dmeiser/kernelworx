@@ -1,20 +1,3 @@
-"""Wave 4.3 — the slot board: ``upsertShowAndSellSlot`` and ``deleteShowAndSellSlot`` (§3.3.2, §3.3.3).
-
-Resolver-level cases for ``SLOT-M-01`` and ``SLOT-M-02``, with ``AUTH-U``, ``VER-01`` and
-``IDEM`` from the API contract. Everything runs through ``dispatch_unit_event`` against
-moto, so what is proved is the committed transaction rather than the plan: the slot row,
-the commitment projections a time move carries with it, the affected Scouts' guards, the
-event version and the idempotency marker either all land or none of them do, and the
-denial the browser sees is the one the resolver actually raised. The pure half — the
-interval rule, the 90/120/180-minute shapes, the overlap and counter arithmetic — is
-``tests/unit/test_show_and_sell_slot_model.py``.
-
-Event and slot instants are measured from the real clock, because the resolver derives
-``SCHEDULED``/``ACTIVE``/``ENDED`` from ``utc_now_iso()`` and a literal "future" goes stale
-the day the calendar crosses it. The event window is twelve hours wide so a 180-minute
-slot, an adjacency, and a 20-slot board all fit inside it without arithmetic in the test.
-"""
-
 from __future__ import annotations
 
 from datetime import datetime, timedelta, timezone
@@ -64,21 +47,15 @@ def _shift(hours: float) -> str:
     return (datetime.now(timezone.utc) + timedelta(hours=hours)).isoformat()
 
 
-#: The board's event: three days ahead of the clock, so still ``SCHEDULED``, and twelve
-#: hours wide — enough for a 180-minute slot, an adjacent one, and twenty of either.
 EVENT_START, EVENT_END = _shift(72), _shift(84)
 
 
 def _at(offset: float) -> str:
-    """An instant inside the board's event window, measured from its own start."""
     return (datetime.fromisoformat(EVENT_START) + timedelta(hours=offset)).isoformat()
 
 
-#: The slot every test starts with: one hour into a twelve-hour event, two hours wide, so
-#: a 180-minute slot, an adjacent one and a full board all still fit beside it.
 FIRST_START, FIRST_END = _at(1), _at(3)
 
-#: The two instants just outside the event, used by the bounds refusal.
 OUTSIDE_BEFORE, OUTSIDE_AFTER = _at(-2), _at(14)
 
 
@@ -88,9 +65,6 @@ def _profile(persona: str) -> str:
 
 def _scout_campaign(persona: str) -> str:
     return str(PROFILES[persona]["campaignId"])
-
-
-# --- Handler turns ---------------------------------------------------------------
 
 
 def _call(
@@ -118,13 +92,6 @@ def _version(expected: int) -> Dict[str, Any]:
 
 
 def _refusal(payload: Any, code: str) -> str:
-    """The sentence one refusal answered, so a test can name the guard it proved.
-
-    ``AppError.details`` does not survive the resolver boundary — a decorated-Lambda
-    payload carries ``errorCode`` and ``message`` only — and every guard in these two
-    mutations answers ``CONFLICT``, so the sentence is the only thing that says which one
-    fired. Each refusal's wording is therefore part of the contract these tests pin.
-    """
     return str(assert_is_error(payload, code).get("message") or "")
 
 
@@ -142,7 +109,6 @@ def _upsert(
     key: Optional[str] = "slot-1",
     **extras: Any,
 ) -> Any:
-    """One ``upsertShowAndSellSlot`` turn, with ``slotId``/``slotVersion`` only when named."""
     payload: Dict[str, Any] = {
         "showAndSellId": event_id,
         "startAt": start_at,
@@ -179,11 +145,7 @@ def _delete(
 
 
 def _admin_answer(event_id: str = EVENT) -> Dict[str, Any]:
-    """The administrative event read, so a slot write is checked against what a screen sees."""
     return _ok(_call(SHOW_AND_SELL_FIELD, "Avery", arguments={"showAndSellId": event_id}))
-
-
-# --- Seeded rows -----------------------------------------------------------------
 
 
 def _event_item(
@@ -232,12 +194,6 @@ def _seed_slot(
     label: Optional[str] = "Morning door",
     **stored_overrides: Any,
 ) -> Dict[str, Any]:
-    """One slot row, built by §3.3.1's own builder so the board holds real rows.
-
-    ``stored_overrides`` are the only way to get a row the builder would refuse — a
-    counter that disagrees with its signup rows, say — and the tests that use them are
-    testing exactly that: the guard that has to hold when the aggregate is already wrong.
-    """
     item = ssm.build_show_and_sell_slot_item(
         event=_event_item(event_id),
         slot_id=slot_id,
@@ -327,11 +283,6 @@ def _signed_up_board(
     personas: Sequence[str] = ("Devon",),
     commitments: bool = True,
 ) -> None:
-    """Slots, one ACTIVE signup and projection per named Scout in each, and the guards.
-
-    The projection is seeded alongside the signup because §3.4 writes the pair in one
-    transaction, and it is the row the overlap rule and a slot move are decided against.
-    """
     unit_campaigns = world["unit_campaigns"]
     for slot_id, start_at, end_at in slots:
         _seed_slot(world["show_and_sells"], slot_id=slot_id, start_at=start_at, end_at=end_at, active=len(personas))
@@ -340,9 +291,6 @@ def _signed_up_board(
             if commitments:
                 _seed_commitment(unit_campaigns, slot_id=slot_id, persona=persona, start_at=start_at, end_at=end_at)
                 _seed_guard(unit_campaigns, persona=persona)
-
-
-# --- Storage reads ---------------------------------------------------------------
 
 
 def _partition(show_and_sells_table: Any, event_id: str) -> List[Dict[str, Any]]:
@@ -370,12 +318,6 @@ def _stored(show_and_sells_table: Any, event_id: str = EVENT) -> Dict[str, Any]:
 
 
 def _marker_rows(show_and_sells_table: Any) -> List[Dict[str, Any]]:
-    """Every idempotency marker on the event table (§8.9): a refused write leaves none.
-
-    A marker rides the table the mutation writes, so a slot marker is a row on
-    ``show_and_sells`` with the ``IDEM#`` sort-key prefix — and it lives in the caller's
-    own idempotency partition, not the event's, so the read has to be a table scan.
-    """
     return [row for row in show_and_sells_table.scan()["Items"] if str(row.get("sk", "")).startswith("IDEM#")]
 
 
@@ -398,19 +340,11 @@ def _guard_version(unit_campaigns_table: Any, *, persona: str = "Devon") -> Opti
 
 
 def _guard_row(unit_campaigns_table: Any, *, persona: str = "Devon") -> Dict[str, Any]:
-    """The guard row itself, so a test can hand a request the version it read."""
     found = unit_campaigns_table.get_item(Key=ssm.commitment_guard_key(_profile(persona)))
     return dict(found["Item"])
 
 
 def _overlapping_pairs(rows: Sequence[Mapping[str, Any]]) -> List[tuple[str, str]]:
-    """Which of these commitment projections overlap each other.
-
-    AC-14's whole claim is that one Scout never holds two overlapping commitments, whichever
-    Show & Sell each of them belongs to, so a race test asserts the pair rather than the row
-    count: a plan that committed over a stale read shows up here as an overlap, and a plan
-    that rolled back shows up as none.
-    """
     return [
         (str(left[ssm.START_AT_ATTRIBUTE]), str(right[ssm.START_AT_ATTRIBUTE]))
         for left in rows
@@ -432,16 +366,6 @@ def _frozen_scout_board(
     commitments: Sequence[Mapping[str, Any]],
     guard: Optional[Mapping[str, Any]],
 ) -> None:
-    """Hand one Scout's reads the rows she had before another transaction committed, while storage moves on.
-
-    A version condition protects the window between a request's reads and its commit, and that
-    window cannot be opened by two sequential handler calls — each call reads and commits as
-    one turn, so the second call simply sees the first one's rows. The losing request's reads
-    are therefore pinned to the state it validated against, and its write then runs against
-    storage that has already moved. That is the real interleaving with its timing made
-    deterministic: the rows it decides on are the rows a concurrent writer would have read,
-    and the rows it must not damage are the rows that are actually stored.
-    """
     rows = [dict(row) for row in commitments]
     guard_snapshot = None if guard is None else dict(guard)
     profile_id = _profile(persona)
@@ -474,7 +398,6 @@ def world(
     shares_table: Any,
     show_and_sells_table: Any,
 ) -> Dict[str, Any]:
-    """The Stage 1 persona world plus the two tables a slot write touches."""
     seed_show_sell_fixtures(
         units_table,
         unit_campaigns_table=unit_campaigns_table,
@@ -491,9 +414,6 @@ def world(
     }
 
 
-# --- SLOT-M-01-01: 90/120/180-minute slots, and the SCHEDULED-state edit ----------
-
-
 @pytest.mark.parametrize(
     ("minutes", "capacity"),
     [(90, 1), (120, 7), (180, 100)],
@@ -501,13 +421,6 @@ def world(
 def test_slot_m_01_01_a_90_120_or_180_minute_slot_is_created_with_the_capacity_offered(
     world: Dict[str, Any], minutes: int, capacity: int
 ) -> None:
-    """SLOT-M-01-01: arbitrary durations and capacities, one conditional write plan.
-
-    No hour or half-hour is assumed (§5.12, SSE-03): the only interval rule is that the
-    slot runs forward inside the event. The answer is the SDL's own ``ShowAndSellSlot``
-    shape, the counter starts at zero because nobody has signed up yet, and the event
-    version moves because its slot board did (§8.3).
-    """
     start = _at(1)
     end = (datetime.fromisoformat(start) + timedelta(minutes=minutes)).isoformat()
 
@@ -528,8 +441,6 @@ def test_slot_m_01_01_a_90_120_or_180_minute_slot_is_created_with_the_capacity_o
 
 
 def test_slot_m_01_01_a_slot_may_take_the_whole_event_or_touch_either_end(world: Dict[str, Any]) -> None:
-    """§5.12's bound is inclusive at both ends: ``event.startAt <= slot.startAt`` and
-    ``slot.endAt <= event.endAt``, so a slot that spans the event exactly is legal."""
     whole = _ok(_upsert(start_at=EVENT_START, end_at=EVENT_END, capacity=1, key="whole"))
     assert whole["startAt"] == EVENT_START and whole["endAt"] == EVENT_END
 
@@ -538,12 +449,6 @@ def test_slot_m_01_01_a_slot_may_take_the_whole_event_or_touch_either_end(world:
 
 
 def test_the_server_mints_the_slot_id_and_two_creates_are_two_slots(world: Dict[str, Any]) -> None:
-    """A create names no slot: the id is the server's, and two creates cannot collide.
-
-    The id is the suffix of the slot row's sort key inside the event's partition, so an
-    id the browser guessed could land on a slot the event already has and read back as a
-    duplicate rather than as the new slot that was asked for.
-    """
     first = _ok(_upsert(key="create-a"))
     second = _ok(_upsert(start_at=_at(2), end_at=_at(4), key="create-b", version=2))
     assert first["slotId"] != second["slotId"]
@@ -553,7 +458,6 @@ def test_the_server_mints_the_slot_id_and_two_creates_are_two_slots(world: Dict[
 
 
 def test_a_label_is_written_as_offered_and_an_omitted_label_stores_none(world: Dict[str, Any]) -> None:
-    """§5.12's label is optional, and an upsert writes the whole slot as offered."""
     answer = _ok(_upsert(label="Ring 3 drive", key="labelled"))
     assert answer["label"] == "Ring 3 drive"
 
@@ -568,7 +472,6 @@ def test_a_label_is_written_as_offered_and_an_omitted_label_stores_none(world: D
 def test_slot_m_01_01_an_edit_moves_the_interval_capacity_and_label_and_both_versions(
     world: Dict[str, Any],
 ) -> None:
-    """SLOT-M-01-01: an edit in SCHEDULED state moves the slot row and the event version."""
     created = _ok(_upsert(key="create-1"))
     slot_id = created["slotId"]
 
@@ -598,9 +501,6 @@ def test_slot_m_01_01_an_edit_moves_the_interval_capacity_and_label_and_both_ver
     assert _stored(world["show_and_sells"])[ssm.VERSION_ATTRIBUTE] == 3
 
 
-# --- SLOT-M-01-02: the refusals that must leave the board and its signups alone ---
-
-
 @pytest.mark.parametrize(
     ("start_at", "end_at", "phrase"),
     [
@@ -611,7 +511,6 @@ def test_slot_m_01_01_an_edit_moves_the_interval_capacity_and_label_and_both_ver
 def test_slot_m_01_02_a_slot_outside_the_event_interval_is_refused_and_writes_nothing(
     world: Dict[str, Any], start_at: str, end_at: str, phrase: str
 ) -> None:
-    """SLOT-M-01-02: ``event.startAt <= slot.startAt < slot.endAt <= event.endAt``."""
     refused = assert_is_error(_upsert(start_at=start_at, end_at=end_at), "INVALID_INPUT")
     assert phrase in str(refused.get("message") or ""), refused
 
@@ -621,7 +520,6 @@ def test_slot_m_01_02_a_slot_outside_the_event_interval_is_refused_and_writes_no
 
 
 def test_a_slot_interval_that_does_not_run_forward_is_refused(world: Dict[str, Any]) -> None:
-    """``endAt > startAt`` is checked before the bound, so an inverted slot never reads as "outside"."""
     assert_is_error(_upsert(start_at=_at(5), end_at=_at(5)), "INVALID_INPUT")
     assert_is_error(_upsert(start_at=_at(6), end_at=_at(4)), "INVALID_INPUT")
     assert _slot_rows(world["show_and_sells"]) == []
@@ -629,7 +527,6 @@ def test_a_slot_interval_that_does_not_run_forward_is_refused(world: Dict[str, A
 
 @pytest.mark.parametrize("capacity", [0, 101, "4"])
 def test_capacity_outside_one_to_one_hundred_is_refused(world: Dict[str, Any], capacity: Any) -> None:
-    """§3.3.2: capacity 1-100 is validation, not a tunable (0 fills nothing, four digits is a slip)."""
     assert_is_error(_upsert(capacity=capacity), "INVALID_INPUT")
     assert _slot_rows(world["show_and_sells"]) == []
 
@@ -637,12 +534,6 @@ def test_capacity_outside_one_to_one_hundred_is_refused(world: Dict[str, Any], c
 def test_slot_m_01_02_the_twentieth_slot_is_written_and_the_twenty_first_is_not(
     world: Dict[str, Any],
 ) -> None:
-    """SLOT-M-01-02 / 20-21: the cap is enforced before the write, and the board stays whole.
-
-    The count cannot be a DynamoDB condition, so the race closes on the event version:
-    both writers read the same 20 slots, and only the one holding the current event
-    version commits.
-    """
     for index in range(ssm.MAX_SLOTS_PER_EVENT):
         offset = 0.5 + index * 0.25
         _ok(_upsert(start_at=_at(offset), end_at=_at(offset + 0.25), key=f"fill-{index}", version=index + 1))
@@ -659,7 +550,6 @@ def test_slot_m_01_02_the_twentieth_slot_is_written_and_the_twenty_first_is_not(
 def test_slot_m_01_02_capacity_cannot_drop_below_the_active_signups_a_slot_holds(
     world: Dict[str, Any],
 ) -> None:
-    """SLOT-M-01-02 / capacity-shrink: freeing a Scout is §3.4's cancellation, never a side effect."""
     _signed_up_board(world, ("slot-1", FIRST_START, FIRST_END), personas=("Devon", "Emery"))
 
     message = _refusal(_upsert(slot_id="slot-1", slot_version=1, capacity=1, version=1), "CONFLICT")
@@ -679,12 +569,6 @@ def test_slot_m_01_02_capacity_cannot_drop_below_the_active_signups_a_slot_holds
 def test_a_capacity_shrink_that_a_signup_raced_is_refused_by_the_write_condition(
     world: Dict[str, Any],
 ) -> None:
-    """The floor is enforced twice: against this read, and as a condition on the write itself.
-
-    A slot whose stored counter disagrees with its signup rows is a broken aggregate, and
-    it is the case the read-side floor cannot see — so ``#activeSignupCount <= :capacity``
-    is what refuses it. The transaction is cancelled whole: no slot row, no event version.
-    """
     _seed_slot(world["show_and_sells"], capacity=5, active=4)
 
     refused = assert_is_error(_upsert(slot_id="slot-1", slot_version=1, capacity=3), "CONFLICT")
@@ -701,11 +585,6 @@ def test_a_capacity_shrink_that_a_signup_raced_is_refused_by_the_write_condition
 def test_slot_m_01_02_a_time_move_onto_a_sibling_slot_of_the_same_scout_is_refused(
     world: Dict[str, Any],
 ) -> None:
-    """SLOT-M-01-02 / newly-conflicting-time: one Scout, two slots, one body.
-
-    The refusal names the slot the Scout already holds, because a Kernel moving a board
-    has to know which other slot collided, not just that something did.
-    """
     _signed_up_board(
         world,
         ("slot-1", _at(1), _at(3)),
@@ -729,13 +608,6 @@ def test_slot_m_01_02_a_time_move_onto_a_sibling_slot_of_the_same_scout_is_refus
 def test_slot_m_01_02_a_time_move_onto_another_show_and_sell_s_commitment_is_refused(
     world: Dict[str, Any],
 ) -> None:
-    """SLOT-M-01-02 / SLOT-04: the blocker is the Scout's commitment, not this event's signup rows.
-
-    The Scout is signed up for this board at 09:00-11:00 and for another Unit Campaign's
-    event at 13:00-15:00. Moving this slot onto the afternoon is refused even though
-    nothing in this event collides, because the cross-campaign projection is what §3.4's
-    signup will consult and AC-14 says a Scout cannot hold overlapping commitments.
-    """
     _seed_slot(world["show_and_sells"], start_at=_at(1), end_at=_at(3))
     _seed_signup(world["show_and_sells"], slot_id="slot-1")
     _seed_commitment(world["unit_campaigns"], slot_id="slot-1", start_at=_at(1), end_at=_at(3))
@@ -759,7 +631,6 @@ def test_slot_m_01_02_a_time_move_onto_another_show_and_sell_s_commitment_is_ref
 
 
 def test_a_time_move_next_to_a_sibling_slot_stays_legal(world: Dict[str, Any]) -> None:
-    """SLOT-03: touching ends are adjacent, never overlapping, so the move is allowed."""
     _signed_up_board(
         world,
         ("slot-1", _at(1), _at(3)),
@@ -779,14 +650,6 @@ def test_a_time_move_next_to_a_sibling_slot_stays_legal(world: Dict[str, Any]) -
 def test_a_move_re_commits_only_this_event_s_projection_and_leaves_the_scout_s_other_one(
     world: Dict[str, Any],
 ) -> None:
-    """A Scout working two Show & Sells holds two projections, and only this event's moves.
-
-    The Scout's whole partition is read — that is what makes the cross-campaign overlap rule
-    (SLOT-04) answerable — and the same read has to be filtered here. Another event's
-    projection still describes hours that event is still running, so rewriting it would
-    re-time an event this request never named, and the Scout's own record of when she works
-    would come from whichever board was edited last.
-    """
     _seed_slot(world["show_and_sells"], start_at=_at(1), end_at=_at(3))
     _seed_signup(world["show_and_sells"], slot_id="slot-1")
     _seed_commitment(world["unit_campaigns"], slot_id="slot-1", start_at=_at(1), end_at=_at(3))
@@ -804,7 +667,6 @@ def test_a_move_re_commits_only_this_event_s_projection_and_leaves_the_scout_s_o
 
     projections = _commitment_rows(world["unit_campaigns"])
     assert len(projections) == 2
-    #: The other event's row sorts first, so the read has to look past it to find this slot's.
     assert projections[0]["sk"] == ssm.commitment_sk(_at(-4), OTHER_CAMPAIGN, "slot-elsewhere")
     assert projections[0][ssm.SHOW_AND_SELL_ID_ATTRIBUTE] == OTHER_EVENT
     assert projections[1]["sk"] == ssm.commitment_sk(_at(5), CAMPAIGN, "slot-1"), "this event's projection moved"
@@ -814,14 +676,6 @@ def test_a_move_re_commits_only_this_event_s_projection_and_leaves_the_scout_s_o
 def test_a_moved_slot_carries_its_signups_commitment_to_the_new_interval(
     world: Dict[str, Any],
 ) -> None:
-    """A time change moves the projection with the slot, in the same transaction.
-
-    The projection's key IS its interval (§6.2), so leaving it behind would answer the
-    next overlap question about hours nobody works: the following signup would be refused
-    for the old hours and admitted beside a Scout now holding the new ones. The version
-    rides unchanged — §5.13 keeps it equal to the source signup's — and the Scout's guard
-    increments, which is what makes a signup planned against the old guard fail.
-    """
     _signed_up_board(world, ("slot-1", _at(1), _at(3)), personas=("Devon", "Emery"))
 
     _ok(_upsert(slot_id="slot-1", slot_version=1, start_at=_at(5), end_at=_at(7), version=1))
@@ -846,12 +700,6 @@ def test_a_moved_slot_carries_its_signups_commitment_to_the_new_interval(
 def test_a_slot_edit_that_moves_no_time_writes_no_commitment_and_bumps_no_guard(
     world: Dict[str, Any],
 ) -> None:
-    """A capacity or label edit moves no projection.
-
-    Staging a delete-and-put pair and a guard bump for a row that is not moving spends
-    three transaction actions on a row that cannot change, and a guard bump would make an
-    unrelated in-flight signup for that Scout fail for no reason.
-    """
     _signed_up_board(world, ("slot-1", _at(1), _at(3)))
 
     _ok(_upsert(slot_id="slot-1", slot_version=1, start_at=_at(1), end_at=_at(3), capacity=9, key="cap-only"))
@@ -863,15 +711,6 @@ def test_a_slot_edit_that_moves_no_time_writes_no_commitment_and_bumps_no_guard(
 
 
 def test_a_signup_with_no_projection_refuses_the_move_and_writes_nothing(world: Dict[str, Any]) -> None:
-    """A signup whose ACTIVE projection is missing is a broken aggregate, and a re-time may not build on it.
-
-    The slot and the Scout's commitment set are one agreement, and this write cannot tell
-    which half is wrong. Moving the slot would describe the Scout's new hours with no row at
-    all, so the next overlapping signup would be admitted beside a Scout working them — the
-    AC-14 hole this card exists to close. Leaving the slot alone is no better, so the answer
-    is to refuse the edit and name the disagreement: §3.7's validation repairs the aggregate,
-    and until it does the board cannot be moved.
-    """
     _signed_up_board(world, ("slot-1", _at(1), _at(3)), commitments=False)
 
     refusal = _refusal(_upsert(slot_id="slot-1", slot_version=1, start_at=_at(5), end_at=_at(7), version=1), "CONFLICT")
@@ -890,13 +729,6 @@ def test_a_signup_with_no_projection_refuses_the_move_and_writes_nothing(world: 
 def test_a_move_for_a_scout_with_no_guard_row_is_refused_before_anything_is_staged(
     world: Dict[str, Any],
 ) -> None:
-    """A commitment with no guard has no version to pin, so the move cannot be made safe at all.
-
-    The guard is what serializes one Scout's commitments across every Show & Sell she works
-    (§5.13), and §5.13 writes it with the first signup. Its absence is the same broken
-    aggregate as a missing projection — and an unpinned bump would commit a move that nothing
-    can undo, so this refuses instead of staging it.
-    """
     _signed_up_board(world, ("slot-1", _at(1), _at(3)))
     world["unit_campaigns"].delete_item(Key=ssm.commitment_guard_key(_profile("Devon")))
 
@@ -916,15 +748,6 @@ def test_a_move_for_a_scout_with_no_guard_row_is_refused_before_anything_is_stag
 def test_two_slot_moves_on_two_events_for_one_scout_commit_one_at_a_time(
     world: Dict[str, Any], monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """SLOT-04 across two Show & Sells, decided at commit: the guard is the only row either plan reads.
-
-    Devon works slot-1 at one Show & Sell and slot-9 at another, three hours later. Moving the
-    first to 10:00 and the second to 10:30 is legal against the other's OLD interval and illegal
-    against its NEW one, and neither plan can see the other through the rows it conditions on:
-    two events, two event versions, two slot rows. Each Scout's guard is the one row her whole
-    commitment set shares, so the second plan pins it to the version it revalidated against and
-    loses — which is the only way this pair ends with Devon working one set of hours.
-    """
     shows, unit_campaigns = world["show_and_sells"], world["unit_campaigns"]
     _seed_slot(shows, EVENT, "slot-1", start_at=_at(1), end_at=_at(3), active=1)
     _seed_signup(shows, EVENT, "slot-1")
@@ -980,15 +803,6 @@ def test_two_slot_moves_on_two_events_for_one_scout_commit_one_at_a_time(
 def test_a_slot_move_does_not_commit_over_a_signup_written_after_it_read(
     world: Dict[str, Any], monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """A signup that lands between the slot's read and its commit invalidates that plan.
-
-    The admin re-times a slot to 10:00 while a Scout is being signed up for another Show & Sell
-    at the same hour. The move's revalidation asked "is this Scout free at 10:00" of the board
-    as it was a moment ago and got yes; the signup's own write bumped her commitment guard, and
-    that is the fact the move must fail on. Committing anyway would put a Scout at two booths at
-    once, and only a later read would tell anyone — so the move rolls back, the signup stands,
-    and the admin re-reads a board that now shows the clash.
-    """
     shows, unit_campaigns = world["show_and_sells"], world["unit_campaigns"]
     _seed_slot(shows, EVENT, "slot-1", start_at=_at(1), end_at=_at(3), active=1)
     _seed_signup(shows, EVENT, "slot-1")
@@ -998,7 +812,6 @@ def test_a_slot_move_does_not_commit_over_a_signup_written_after_it_read(
     read_commitments = [dict(row) for row in _commitment_rows(unit_campaigns)]
     read_guard = _guard_row(unit_campaigns)
 
-    #: The §3.4 signup as §5.13 pairs it — the signup row, its projection, and the guard bump.
     _seed_slot(shows, OTHER_EVENT, "slot-9", start_at=_at(5), end_at=_at(7), capacity=1, active=1)
     _seed_signup(shows, OTHER_EVENT, "slot-9")
     _seed_commitment(
@@ -1031,15 +844,6 @@ def test_a_slot_move_does_not_commit_over_a_signup_written_after_it_read(
 def test_a_time_move_with_more_signups_than_one_transaction_can_hold_is_refused_first(
     world: Dict[str, Any],
 ) -> None:
-    """The move is atomic or it does not happen: a slot at its new time beside stale
-    commitments is the disagreement AC-14 exists to prevent, so the plan is never split.
-
-    Ninety writes is the plan ceiling, and a re-time spends three per Scout — the
-    projection's delete, its put at the new key, and that Scout's guard bump — plus the
-    marker, the slot row and the event bump. Thirty Scouts is the first number that does
-    not fit, so the board is minted to that size rather than hoping a fixture's roster
-    happens to be large enough to reach the ceiling.
-    """
     scouts = [f"PROFILE#prof-move-{index:02d}-fixture" for index in range(30)]
     _seed_slot(world["show_and_sells"], capacity=len(scouts), active=len(scouts))
     for scout in scouts:
@@ -1059,17 +863,9 @@ def test_a_time_move_with_more_signups_than_one_transaction_can_hold_is_refused_
     assert _marker_rows(world["show_and_sells"]) == []
 
 
-# --- SLOT-M-01-03: AUTH-U, VER-01 for event and slot, IDEM -----------------------
-
-
 def test_slot_m_01_03_only_an_admin_of_the_event_s_own_unit_may_write_its_slots(
     world: Dict[str, Any],
 ) -> None:
-    """AUTH-U: a Scout, another Unit's Admin, and an unauthenticated caller are refused.
-
-    The cross-Unit refusal is ``NOT_FOUND``, the same answer as for an event that does not
-    exist, so a slot mutation is never a resource-existence oracle across tenants (SEC-03).
-    """
     for persona in ("Blake", "Riley", "Devon", "Taylor"):
         assert_is_error(_upsert(caller=persona), "NOT_FOUND")
     assert_is_error(_upsert(caller=None), "UNAUTHORIZED")
@@ -1081,11 +877,6 @@ def test_slot_m_01_03_only_an_admin_of_the_event_s_own_unit_may_write_its_slots(
 
 
 def test_slot_m_01_03_only_a_slot_of_the_named_event_is_reachable(world: Dict[str, Any]) -> None:
-    """The parent id is part of the key, so another event's slot id is simply not here.
-
-    The caller does not choose the Unit or the campaign: tenancy comes from the event row
-    the parent id resolves to, and an id from another tenant's event answers ``NOT_FOUND``.
-    """
     _seed_slot(world["show_and_sells"], OTHER_EVENT)
 
     assert_is_error(_upsert(slot_id="slot-1", slot_version=1), "NOT_FOUND")
@@ -1099,7 +890,6 @@ def test_slot_m_01_03_only_a_slot_of_the_named_event_is_reachable(world: Dict[st
 def test_ver_01_a_slot_write_holding_a_stale_event_version_writes_nothing(
     world: Dict[str, Any],
 ) -> None:
-    """VER-01 on the event: the version the caller names must be the version it read."""
     message = _refusal(_upsert(version=2), "CONFLICT")
     assert "event changed since you read it" in message, message
     assert _refusal(_upsert(slot_id="slot-1", slot_version=1), "NOT_FOUND"), (
@@ -1114,7 +904,6 @@ def test_ver_01_a_slot_write_holding_a_stale_event_version_writes_nothing(
 def test_ver_01_a_slot_edit_holding_a_stale_slot_version_writes_nothing(
     world: Dict[str, Any],
 ) -> None:
-    """VER-01 on the slot: ``expectedSlotVersion`` is required on an update and must match."""
     created = _ok(_upsert(key="create-1"))
     slot_id = created["slotId"]
 
@@ -1127,11 +916,6 @@ def test_ver_01_a_slot_edit_holding_a_stale_slot_version_writes_nothing(
 
 
 def test_two_slot_edits_planned_from_one_read_commit_one_at_a_time(world: Dict[str, Any]) -> None:
-    """SS-API-01 for the slot board: both writers read version 1, one of them writes.
-
-    The event version bump rides every slot write, so the slot board has one
-    serialization point and two admins cannot each believe they set the board.
-    """
     first = _ok(_upsert(key="admin-a"))
     second = assert_is_error(_upsert(slot_id=first["slotId"], slot_version=1, capacity=9, key="admin-b"), "CONFLICT")
     assert "event changed since you read it" in str(second.get("message") or "")
@@ -1141,12 +925,6 @@ def test_two_slot_edits_planned_from_one_read_commit_one_at_a_time(world: Dict[s
 
 
 def test_an_update_must_name_the_slot_version_it_read(world: Dict[str, Any]) -> None:
-    """§3.3.2: ``expectedSlotVersion`` is required on an update, and means nothing on a create.
-
-    A ``slotId`` with no version is an edit whose number is being guessed, which is what
-    VER-01 refuses; a version with no ``slotId`` is a number for a row the request never
-    named.
-    """
     _seed_slot(world["show_and_sells"])
 
     missing = assert_is_error(_upsert(slot_id="slot-1"), "INVALID_INPUT")
@@ -1157,7 +935,6 @@ def test_an_update_must_name_the_slot_version_it_read(world: Dict[str, Any]) -> 
 
 
 def test_a_slot_write_requires_its_idempotency_and_version_envelopes(world: Dict[str, Any]) -> None:
-    """The mutation contract's own envelopes are required, not inferred."""
     assert_is_error(_upsert(key=None), "INVALID_INPUT")
     payload = {"showAndSellId": EVENT, "startAt": FIRST_START, "endAt": FIRST_END, "capacity": 4, **_idem("k")}
     assert_is_error(_call(UPSERT_SLOT_FIELD, "Avery", mutation=payload), "INVALID_INPUT")
@@ -1165,7 +942,6 @@ def test_a_slot_write_requires_its_idempotency_and_version_envelopes(world: Dict
 
 
 def test_slot_m_01_03_a_retry_replays_the_slot_and_writes_nothing_more(world: Dict[str, Any]) -> None:
-    """IDEM: the same key and content returns the first answer, with no second row."""
     first = _ok(_upsert(key="create-1"))
     again = _ok(_upsert(key="create-1"))
     assert again == first, "a replay answers the original slot, not a fresh read of a moved board"
@@ -1180,7 +956,6 @@ def test_slot_m_01_03_a_retry_replays_the_slot_and_writes_nothing_more(world: Di
 
 
 def test_a_retry_of_an_edited_slot_replays_the_edited_row(world: Dict[str, Any]) -> None:
-    """The replay reads the stored row, so the retried edit answers capacity 6, not capacity 4."""
     created = _ok(_upsert(key="create-1"))
     edited = _ok(_upsert(slot_id=created["slotId"], slot_version=1, capacity=6, version=2, key="edit-1"))
     again = _ok(_upsert(slot_id=created["slotId"], slot_version=1, capacity=6, version=2, key="edit-1"))
@@ -1190,13 +965,6 @@ def test_a_retry_of_an_edited_slot_replays_the_edited_row(world: Dict[str, Any])
 
 
 def test_slots_stop_being_writable_when_the_event_stops_being_scheduled(world: Dict[str, Any]) -> None:
-    """§3.3 allows slot writes in SCHEDULED only — stricter than §3.5's editable matrix.
-
-    Once the event has started its slots are facts the Scouts already worked against, and a
-    reopened event's edits are finalization drafts, not the shift board. Every other state
-    is refused, on create and on delete alike, and the state guard rides the write too, so
-    a cancellation between this read and this commit cancels the plan.
-    """
     _seed_slot(world["show_and_sells"])
 
     _ok(_upsert(slot_id="slot-1", slot_version=1, capacity=9, key="scheduled"))
@@ -1217,11 +985,7 @@ def test_slots_stop_being_writable_when_the_event_stops_being_scheduled(world: D
     assert len(_slot_rows(world["show_and_sells"])) == 1, "the board on the SCHEDULED event is the only one written"
 
 
-# --- SLOT-M-02-01: deleting an unused slot by parent and id -----------------------
-
-
 def test_slot_m_02_01_an_admin_deletes_an_unused_slot_by_parent_and_id(world: Dict[str, Any]) -> None:
-    """SLOT-M-02-01: one atomic write — the row gone, the event version bumped, marker included."""
     created = _ok(_upsert(key="create-1"))
     slot_id = created["slotId"]
 
@@ -1235,7 +999,6 @@ def test_slot_m_02_01_an_admin_deletes_an_unused_slot_by_parent_and_id(world: Di
 
 
 def test_a_deleted_slot_frees_a_place_on_a_full_board(world: Dict[str, Any]) -> None:
-    """The 20-slot cap counts rows that exist, so a deletion makes room for the next create."""
     for index in range(ssm.MAX_SLOTS_PER_EVENT):
         offset = 0.5 + index * 0.25
         answer = _ok(_upsert(start_at=_at(offset), end_at=_at(offset + 0.25), key=f"fill-{index}", version=index + 1))
@@ -1251,12 +1014,6 @@ def test_a_deleted_slot_frees_a_place_on_a_full_board(world: Dict[str, Any]) -> 
 
 
 def test_a_delete_needs_no_slot_version_and_moves_no_other_row(world: Dict[str, Any]) -> None:
-    """The caller's number is the event's; the slot's own version comes from this read.
-
-    A deletion names the row by its key, so asking for a slot version too would make the
-    screen hold two numbers for one save; the row's version still conditions the write,
-    taken from the consistent read this request made.
-    """
     created = _ok(_upsert(key="create-1"))
     _seed_slot(world["show_and_sells"], slot_id="slot-2", start_at=_at(4), end_at=_at(6), version=4)
 
@@ -1266,16 +1023,7 @@ def test_a_delete_needs_no_slot_version_and_moves_no_other_row(world: Dict[str, 
     assert [row[ssm.SLOT_ID_ATTRIBUTE] for row in _slot_rows(world["show_and_sells"])] == ["slot-2"]
 
 
-# --- SLOT-M-02-02: a held slot is not deleted, and nobody is cancelled -----------
-
-
 def test_slot_m_02_02_a_slot_holding_an_active_signup_is_not_deleted(world: Dict[str, Any]) -> None:
-    """SLOT-M-02-02: a deletion never silently cancels a participant.
-
-    A signup is a Scout's place in a slot, and cancelling it is its own mutation with its
-    own audit and its own commitment release (§3.4). The row, the counter, the signup and
-    the event version all stay exactly as they were, and no marker is left behind.
-    """
     _signed_up_board(world, ("slot-1", _at(1), _at(3)), personas=("Devon", "Emery"))
 
     message = _refusal(_delete(), "CONFLICT")
@@ -1296,7 +1044,6 @@ def test_slot_m_02_02_a_slot_holding_an_active_signup_is_not_deleted(world: Dict
 
 
 def test_a_cancelled_signup_is_history_and_does_not_hold_the_slot(world: Dict[str, Any]) -> None:
-    """A CANCELLED signup is a history row (§5.13), not a participant, so the slot is deletable."""
     _seed_slot(world["show_and_sells"], active=0)
     _seed_signup(world["show_and_sells"], status=ssm.SIGNUP_CANCELLED)
 
@@ -1311,15 +1058,6 @@ def test_a_cancelled_signup_is_history_and_does_not_hold_the_slot(world: Dict[st
 def test_the_zero_counter_condition_rides_the_delete_when_the_counter_moved_after_the_read(
     world: Dict[str, Any],
 ) -> None:
-    """``#activeSignupCount = :zero`` is the same promise, enforced on the row at commit.
-
-    The read-side refusal counts the signup rows this request read; the condition counts the
-    counter at commit time. A signup that lands in that window has moved both, and the
-    condition is the only thing that can see it — so the test writes the state that window
-    leaves behind (a counter of one, and no signup row this request read) and proves the
-    plan is cancelled whole: the slot row stays, the event version stays, and no marker is
-    left behind for a deletion that never happened.
-    """
     _seed_slot(world["show_and_sells"], active=1)
 
     message = _refusal(_delete(), "CONFLICT")
@@ -1332,7 +1070,6 @@ def test_the_zero_counter_condition_rides_the_delete_when_the_counter_moved_afte
 
 
 def test_ver_01_a_stale_event_version_deletes_nothing(world: Dict[str, Any]) -> None:
-    """VER-01: the delete's version must be the event's current one, or nothing moves."""
     created = _ok(_upsert(key="create-1"))
 
     message = _refusal(_delete(slot_id=created["slotId"], version=1), "CONFLICT")
@@ -1343,7 +1080,6 @@ def test_ver_01_a_stale_event_version_deletes_nothing(world: Dict[str, Any]) -> 
 
 
 def test_idem_a_delete_retry_replays_true_and_deletes_nothing_more(world: Dict[str, Any]) -> None:
-    """IDEM: an identical retry of a completed deletion answers ``true`` with no second effect."""
     _ok(_upsert(key="create-1"))
     _seed_slot(world["show_and_sells"], slot_id="slot-2", start_at=_at(4), end_at=_at(6))
 
@@ -1360,7 +1096,6 @@ def test_idem_a_delete_retry_replays_true_and_deletes_nothing_more(world: Dict[s
 
 
 def test_a_delete_names_the_parent_the_slot_and_its_envelopes(world: Dict[str, Any]) -> None:
-    """§3.3.3: ``showAndSellId + slotId + expectedVersion + idempotencyKey``, each required."""
     created = _ok(_upsert(key="create-1"))
 
     assert_is_error(_delete(slot_id=None), "INVALID_INPUT")
@@ -1373,12 +1108,6 @@ def test_a_delete_names_the_parent_the_slot_and_its_envelopes(world: Dict[str, A
 
 
 def test_a_board_read_after_a_write_answers_the_slots_that_exist(world: Dict[str, Any]) -> None:
-    """The administrative event read is the board a Kernel acts on, so it answers these rows.
-
-    ``showAndSell`` carries the slots soonest-first, with the counter and version §3.3
-    conditions on, which is what lets the screen send the right ``expectedSlotVersion`` on
-    the next edit rather than guessing one.
-    """
     morning = _ok(_upsert(start_at=_at(1), end_at=_at(3), key="morning"))
     afternoon = _ok(_upsert(start_at=_at(5), end_at=_at(7), capacity=2, key="afternoon", version=2))
 
@@ -1393,11 +1122,6 @@ def test_a_board_read_after_a_write_answers_the_slots_that_exist(world: Dict[str
 
 
 def test_a_version_number_that_is_not_a_number_is_refused_as_input(world: Dict[str, Any]) -> None:
-    """The version envelope is validated before any read: a non-integer never reaches a condition.
-
-    ``Decimal("NaN")`` is the one value that is a number, passes the type check, and has no
-    integer form, so the arithmetic refusal is a real path rather than dead code.
-    """
     for value in (True, {"x": 1}, [], "two", Decimal("NaN")):
         assert_is_error(_upsert(version=value), "INVALID_INPUT")
     assert _ok(_upsert(version="1", key="numeric-string"))["version"] == 1

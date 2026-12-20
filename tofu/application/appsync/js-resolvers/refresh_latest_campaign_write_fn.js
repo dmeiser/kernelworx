@@ -1,19 +1,3 @@
-/**
- * Write step for the denormalized profile.latestCampaignId (#331), paired
- * with refresh_latest_campaign_lookup_fn in the updateCampaign and
- * deleteCampaign pipelines.
- *
- * When the lookup ran (ctx.stash.latestActiveCampaignResolved), write its
- * result onto the owning profile: SET latestCampaignId to the canonical
- * latest active campaign, or REMOVE the attribute when no active campaigns
- * remain. When the lookup skipped (earlyReturn — mutation cannot affect
- * latest-campaign semantics), this function is a no-op.
- *
- * The profile (with ownerAccountId + profileId keys) was fetched into the
- * stash by verify_profile_write_access earlier in the pipeline.
- *
- * Always returns ctx.prev.result so the mutation result is preserved.
- */
 import { util, runtime } from '@aws-appsync/utils';
 
 export function request(ctx) {

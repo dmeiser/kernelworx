@@ -1,35 +1,3 @@
-"""Show & Sell Stage 2 journey — stock, Scout custody, Order fulfillment — against a deployed stack.
-
-This is §2.8.5 of ``docs/specs/show_sell/SHOW_AND_SELL_DELIVERY_CHECKLIST.md``: ``SS-SM-03``
-(stock-only adjustments, no financial side effect), ``SS-SM-04`` (issue, door-to-door sale,
-return), ``SS-SM-10`` (the inventory list and both Council Needs numbers), the ``INV-Q`` read-backs,
-and ``ORD-API-02-04`` (a sale keeps the scope it was sold in after the Campaign moves).  It drives
-the browser for the screens §2.6 ships and asserts the numbers through GraphQL with the same
-identities, because the acceptance descriptions are explicit that a visible button is not evidence:
-*“Use direct GraphQL calls for both allowed and denied paths.”*
-
-What it deliberately is not: QA's verdict, or a checklist box.  §2.8.5 asks for the run to happen
-*after the merge SHA's* ``Deploy Dev`` *run is green*, so a green run of this file is a recorded
-observation about the stack it was pointed at — the artifact is ``evidence.md``.
-
-It stops, in words, rather than reporting success, when the stack cannot carry it:
-
-* **No Stage 2 endpoints.**  The run reads ``__schema`` first.  An API that answers none of
-  ``recordInventoryReceipt`` / ``inventoryPositions`` / ``issueStockToScout`` skips with
-  :data:`tests.e2e.utils.show_sell_stage2_support.MISSING_ENDPOINT_NOTE` and the field names, so a
-  pre-Stage-2 build can never read as a pass.
-* **Two catalogs.**  ``createOrder`` prices its lines in the Scout Campaign's catalog while Unit
-  Campaign inventory keys on the Unit Campaign's own ``catalogId``, so a lane whose Scout Campaign
-  sits on another catalog has its custody sale refused with no Order written (AGENTS.md, “A joined
-  Scout Campaign and its Unit Campaign can sell from different catalogs”).  The lane creates both
-  Campaigns on one catalog and compares the two ids, through the ``scoutCampaignCatalogId`` the
-  roster answers, before it sells.
-
-Identities are the standing fixture (``qa-show-sell-{admin,admin2,scout,outside}``), published only
-by ``scripts/qa_fixture.py``; this file holds no credential and makes no Cognito admin call.  The
-runbook is ``tests/e2e/README.md``.
-"""
-
 from __future__ import annotations
 
 import contextlib
@@ -66,21 +34,8 @@ UNIT_CITY = "Denver"
 UNIT_STATE = "CO"
 CAMPAIGN_YEAR = "2026"
 
-#: The product the lane sells, if the shared catalog carries it.  The lane never invents a product
-#: id: balances are keyed ``(unitCampaignId, productId)`` and no product id crosses catalogs
-#: (``UNIT-06``), so the id always comes from ``unitCampaignCatalog`` for the Campaign being sold,
-#: and this name only decides which of that catalog's products the run prefers so the evidence reads
-#: the same way twice.  The smoke plan's scenarios speak in Butter Popcorn; dev's shared catalog
-#: carries Caramel Corn, Cheese Popcorn and Microwave Popcorn, and the record names whichever one
-#: the run used.
 PREFERRED_PRODUCT = "Cheese Popcorn"
 
-#: ``SS-SM-04`` exactly as §2.8.3 and the smoke plan name it, run live on one product: receipt 10,
-#: issue 4, sale 3, sale 2 with one unit fulfilled, issue 2, return 1 — ending Kernel 5, With Scout 1
-#: and total owned 6, with no double stock decrement.  The lane keeps these numbers on one product so
-#: a reader can recompute them from the leaf, and pushes every other leg onto the side product below.
-#: ``sale 2`` is the partial sale: it consumes what the Scout still carries (1) and stays owing the
-#: rest (1), because ``ORD-API-02`` never blocks a sale for a short Scout.
 RECEIVED_QTY = 10
 FIRST_ISSUE_QTY = 4
 FIRST_SALE_QTY = 3
@@ -91,11 +46,6 @@ EXPECTED_FINAL_KERNEL = 5
 EXPECTED_FINAL_WITH_SCOUT = 1
 EXPECTED_FINAL_OWNED = 6
 
-#: The second product carries everything the canonical sequence would disturb: the ``SS-SM-03``
-#: stock-only legs (a receipt, a +2/-1 adjustment pair, a Council-on-order adjustment that must not
-#: move physical stock), the per-product custody line, and the sale that leaves a line the Scout
-#: cannot fill from custody at all.  Balances key ``(unitCampaignId, productId)``, so this also shows
-#: two custody balances that never share a number a sale of the other product could consume.
 SIDE_PRODUCT = "Caramel Corn"
 SIDE_RECEIVED_QTY = 4
 SIDE_ADJUST_UP = 2
@@ -104,16 +54,10 @@ ON_ORDER_QTY = 3
 SIDE_ISSUE_QTY = 1
 SIDE_SALE_QTY = 2
 
-#: The ``SS-SM-10`` read needs unfulfilled demand larger than the shelf, or both Council Needs numbers
-#: come back zero and prove nothing.  A sale of 8 against a Scout carrying 1 is the same
-#: ``ORD-API-02`` path — consume ``min(ordered, available)``, stay owing the rest — and leaves 8
-#: units of demand against 5 sellable Kernels.
 DEMAND_SALE_QTY = 8
 COUNCIL_FILL = 1
 STOCK_FILL = 2
 
-#: Stock the lane puts on the *other* Unit Campaign before it moves the Scout there, and never
-#: touches again: the destination's own balance, which the move must leave alone.
 SECOND_CAMPAIGN_QTY = 3
 
 SCOUT_NAME_TEMPLATE = "Avery Stage2 {data_id}"
@@ -122,12 +66,6 @@ SALE_CUSTOMER = "Taylor Door"
 
 
 def _data_id() -> str:
-    """Return this run's DATA_ID, or the one the caller pinned.
-
-    A pinned id lets a re-run reuse the rows a previous run created, which is the only way to
-    re-sell a lane whose sale was refused by the catalog mismatch without building a second Unit; a
-    generated one keeps an unattended run out of another run's rows.
-    """
     pinned = os.environ.get("SS_DATA_ID", "").strip()
     if pinned:
         return pinned
@@ -135,62 +73,36 @@ def _data_id() -> str:
 
 
 def _data_digits(data_id: str) -> str:
-    """The digits of a ``DATA_ID``, which is how a sibling lane gets an id that is not a substring of this one."""
     return "".join(character for character in data_id if character.isdigit()) or "900001"
 
 
 def _unit_number(data_id: str) -> str:
-    """A Unit number this run can own.
-
-    A Unit's tenant key is type + number + city + state, so the number varies per run: a fixed one
-    collides with the Unit an earlier acceptance run left on dev, and Stage 1 ships no Unit delete.
-    """
     digits = "".join(character for character in data_id if character.isdigit())
     return (digits or "900001")[-6:]
 
 
 @pytest.fixture(scope="session", autouse=True)
 def global_setup() -> None:
-    """Skip the pool-wide cleanup the ordinary smoke suite runs before it.
-
-    The Show & Sell lane is named by ``DATA_ID``, and that pass writes DynamoDB and Cognito
-    directly, which this run holds no credentials for — the same reason Stage 1 overrides it.
-    """
     return None
 
 
 @pytest.fixture(scope="session", autouse=True)
 def global_cleanup() -> None:
-    """Skip the pool-wide cleanup after the run, for the same reason as :func:`global_setup`.
-
-    The lane's own teardown is inside the journey: the membership is removed and re-joined, because
-    that pair is what ``ORD-API-02-04`` is about.  The rows Stage 2 cannot delete — Unit, Unit
-    Campaign, catalog — are the fixture's, and ``scripts/qa_fixture.py down`` is the only
-    attribution-safe way to take them, exactly as for Stage 1.
-    """
     return None
 
 
 @pytest.fixture(scope="session", autouse=True)
 def target_origin() -> str:
-    """Resolve the deployment once and publish it for the page objects."""
     return api.publish_base_url()
 
 
 @pytest.fixture(scope="session")
 def identities() -> dict[str, dict[str, str]]:
-    """The standing fixture identities, read from the environment."""
     return api.qa_identities()
 
 
 @pytest.fixture(scope="session")
 def lane() -> dict[str, str]:
-    """DATA_ID-suffixed names for this run's lane.
-
-    One catalog serves both Campaigns on purpose: ``createOrder`` prices in the Scout Campaign's
-    catalog while Unit Campaign inventory keys on the Unit Campaign's, so the Stage 2 journey only
-    runs when they are the same catalog.
-    """
     data_id = _data_id()
     return {
         "data_id": data_id,
@@ -203,39 +115,19 @@ def lane() -> dict[str, str]:
 
 @pytest.fixture(scope="session")
 def evidence_dir(lane: dict[str, str]) -> Path:
-    """Artifact directory for this run."""
     configured = os.environ.get("SS_ACCEPTANCE_EVIDENCE_DIR", "").strip()
     path = Path(configured) if configured else Path("test-results") / f"show-sell-stage2-{lane['data_id']}"
     path.mkdir(parents=True, exist_ok=True)
     return path
 
 
-# ---------------------------------------------------------------------------
-# Screenshots, failures, sessions — the Stage 1 conventions, on the Stage 2 screens
-# ---------------------------------------------------------------------------
-
-
 def _screenshot(page: Page, name: str, evidence_dir: Path, masks: list[Locator]) -> str:
-    """Capture one step screenshot and return its file name.
-
-    Args:
-        page: the page to capture.
-        name: step name, used as the file stem.
-        evidence_dir: artifact directory.
-        masks: locators whose pixels are replaced.  Required on purpose: the Unit Campaign
-            workspace renders its live join code on every tab, the Stage 2 ones included, and
-            pixels survive a text scan (:meth:`tests.e2e.pages.show_sell_page.ShowSellPage.code_mask_locators`).
-
-    Returns:
-        The screenshot's file name.
-    """
     path = evidence_dir / f"{name}.png"
     page.screenshot(path=str(path), full_page=True, mask=masks)
     return path.name
 
 
 def _record_failure(page: Page, label: str, exc: Exception, evidence_dir: Path) -> None:
-    """Write what the page showed at the moment *label* stopped, with the same code masks."""
     record: dict[str, Any] = {"step": label, "error": f"{type(exc).__name__}: {exc}", "url": page.url}
     with contextlib.suppress(Exception):
         record["alerts"] = page.locator("[role='alert']").all_inner_texts()
@@ -252,18 +144,6 @@ def _persona_session(
     identity: dict[str, str],
     evidence_dir: Path,
 ) -> Iterator[tuple[Page, str]]:
-    """Open one authenticated context for one persona, tracing from login onward.
-
-    Args:
-        browser: the session Playwright browser.
-        label: names this session's trace and failure files.
-        identity: the persona's ``{"email": ..., "password": ...}`` pair.
-        evidence_dir: artifact directory.
-
-    Yields:
-        A ``(page, id_token)`` pair: the page for browser steps, the ID token for the server-side
-        assertions made with the same identity.
-    """
     context: BrowserContext = browser.new_context(viewport={"width": 1440, "height": 1000})
     page = context.new_page()
     tracing = False
@@ -284,28 +164,10 @@ def _persona_session(
 
 
 def _token_for(identity: dict[str, str]) -> str:
-    """A fresh ID token for one persona, without opening a browser."""
     return api.sign_in(identity["email"], identity["password"], api.client_id(), api.region())
 
 
-# ---------------------------------------------------------------------------
-# The two gates that decide whether the lane is runnable at all
-# ---------------------------------------------------------------------------
-
-
 def _endpoint_gate(token: str) -> dict[str, Any]:
-    """What the deployed API answers for Stage 2, before any lane is built.
-
-    Args:
-        token: the Unit admin's ID token.
-
-    Returns:
-        The Stage 2 fields this API carries, and the ones it does not.
-
-    Raises:
-        pytest.skip: the deployed build carries no Stage 2 endpoint at all.  Skipping is the right
-            report — the finding is about the stack, and a failure would read as a defect here.
-    """
     schema = api.gql(token, "query { __schema { queryType { fields { name } } mutationType { fields { name } } } }")
     answered = stage2.stage_two_fields_in_schema(schema)
     absent = [field for field in (*stage2.STAGE_TWO_WRITES, *stage2.STAGE_TWO_READS) if field not in answered]
@@ -317,12 +179,6 @@ def _endpoint_gate(token: str) -> dict[str, Any]:
 
 
 def _roster_row(token: str, unit_campaign_id: str, profile_id: str) -> dict[str, Any]:
-    """The admin's roster row for one Scout, with both versions the removal conditions on.
-
-    ``unitCampaignRoster`` answers ``scoutCampaignCatalogId`` precisely so a caller can compare the
-    two catalogs before sending a write the server would refuse, and ``version`` / ``guardVersion``
-    are what ``removeUnitCampaignMembership`` conditions on.
-    """
     data = api.gql(token, stage2.STAGE_TWO_SUPPORT_DOCUMENTS["roster"], {"unitCampaignId": unit_campaign_id})
     rows = list((data.get("unitCampaignRoster") or {}).get("items") or [])
     wanted = profile_key(profile_id)
@@ -332,7 +188,6 @@ def _roster_row(token: str, unit_campaign_id: str, profile_id: str) -> dict[str,
 
 
 def _campaign_identities(token: str, unit_campaign_id: str) -> dict[str, str]:
-    """The Unit Campaign's own catalog — the one its inventory and custody key on."""
     data = api.gql(
         token, stage2.STAGE_TWO_SUPPORT_DOCUMENTS["campaignCatalogIdentity"], {"unitCampaignId": unit_campaign_id}
     )
@@ -344,36 +199,23 @@ def _campaign_identities(token: str, unit_campaign_id: str) -> dict[str, str]:
 
 
 def _scout_campaign_catalog(token: str, campaign_id: str) -> str:
-    """The catalog the Scout Campaign sells from, read by its own owner."""
     data = api.gql(token, stage2.STAGE_TWO_SUPPORT_DOCUMENTS["scoutCampaignCatalog"], {"campaignId": campaign_id})
     return str((data.get("getCampaign") or {}).get("catalogId") or "")
 
 
 def _catalog_product_ids(token: str, unit_campaign_id: str) -> dict[str, str]:
-    """Product name to product id for the catalog a Unit Campaign's stock can name.
-
-    A Stage 2 balance is keyed ``(unitCampaignId, productId)`` and no product id crosses catalogs,
-    so the suite reads its product ids here rather than inventing them.
-    """
     data = api.gql(token, stage2.STAGE_TWO_SUPPORT_DOCUMENTS["catalogProducts"], {"unitCampaignId": unit_campaign_id})
     products = ((data.get("unitCampaignCatalog") or {}).get("products")) or []
     return {str(product["productName"]): str(product["productId"]) for product in products}
 
 
 def _traded_product(products: dict[str, str]) -> str:
-    """The product name this lane sells, chosen from the campaign's own catalog."""
     if PREFERRED_PRODUCT in products:
         return PREFERRED_PRODUCT
     return sorted(products)[0]
 
 
-# ---------------------------------------------------------------------------
-# Stage 2 GraphQL steps
-# ---------------------------------------------------------------------------
-
-
 def _write(token: str, field: str, variables: dict[str, Any]) -> dict[str, Any]:
-    """Send one Stage 2 mutation and return its payload."""
     data = api.gql(token, stage2.STAGE_TWO_DOCUMENTS[field], variables)
     payload = data.get(field)
     assert isinstance(payload, dict), f"{field} answered {payload!r}"
@@ -381,7 +223,6 @@ def _write(token: str, field: str, variables: dict[str, Any]) -> dict[str, Any]:
 
 
 def _read(token: str, field: str, variables: dict[str, Any]) -> dict[str, Any]:
-    """Send one Stage 2 query and return its payload."""
     data = api.gql(token, stage2.STAGE_TWO_DOCUMENTS[field], variables)
     payload = data.get(field)
     assert isinstance(payload, dict), f"{field} answered {payload!r}"
@@ -389,14 +230,6 @@ def _read(token: str, field: str, variables: dict[str, Any]) -> dict[str, Any]:
 
 
 def _campaign_custody(token: str, unit_campaign_id: str) -> dict[str, int]:
-    """Products with custody on one Unit Campaign, read from the balance rows.
-
-    ``withScoutQty`` on the ``InventoryPosition`` is the number §2.6.1 and §2.6.2 render, so the
-    lane's custody claims are made on the same value the screens show.  ``scoutCustodyBalances`` is
-    the participant-facing view of the same rows and is recorded beside it, but it answers a row per
-    product the Scout has ever held — including the products whose custody a sale has emptied — so
-    it is not compared to a ``> 0`` view of the balances.
-    """
     return {
         product_id: int(row["withScoutQty"] or 0)
         for product_id, row in _positions(token, unit_campaign_id).items()
@@ -405,13 +238,6 @@ def _campaign_custody(token: str, unit_campaign_id: str) -> dict[str, int]:
 
 
 def _positions(token: str, unit_campaign_id: str) -> dict[str, dict[str, Any]]:
-    """``inventoryPositions`` keyed by product id, with the §5.2 formulas checked on the way in.
-
-    The formula check is not decoration.  The deployed read recomputes ``sellableKernelQty`` and the
-    other §7 quantities from the balance, allocation and custody rows on every request, so an answer
-    that disagrees with them is a persisted-balance defect — which is what §2.8.5 asks this suite to
-    catch on a live stack rather than in a handler test.
-    """
     payload = _read(token, "inventoryPositions", {"unitCampaignId": unit_campaign_id})
     rows = list(payload.get("items") or [])
     assert stage2.position_arithmetic_violations(rows) == [], f"the deployed positions break §5.2: {rows}"
@@ -419,17 +245,14 @@ def _positions(token: str, unit_campaign_id: str) -> dict[str, dict[str, Any]]:
 
 
 def _trail(token: str, unit_campaign_id: str) -> list[dict[str, Any]]:
-    """One lane's whole ``inventoryMovements`` trail."""
     return list(_read(token, "inventoryMovements", {"unitCampaignId": unit_campaign_id}).get("items") or [])
 
 
 def _custody(token: str, unit_campaign_id: str) -> list[dict[str, Any]]:
-    """``scoutCustodyBalances`` items for the campaign."""
     return list(_read(token, "scoutCustodyBalances", {"unitCampaignId": unit_campaign_id}).get("items") or [])
 
 
 def _my_custody(token: str, unit_campaign_id: str, profile_id: str) -> list[dict[str, Any]]:
-    """The Scout's own custody read — the participant-facing half of ``INV-Q-05``."""
     data = api.gql(
         token,
         stage2.STAGE_TWO_DOCUMENTS["myScoutCustody"],
@@ -439,33 +262,20 @@ def _my_custody(token: str, unit_campaign_id: str, profile_id: str) -> list[dict
 
 
 def _fulfillments(token: str, order_id: str) -> list[dict[str, Any]]:
-    """An Order's fulfillment records, in the order the deployed read answers them."""
     return list(_read(token, "orderFulfillments", {"orderId": order_id}).get("items") or [])
 
 
 def _scout_orders(token: str, unit_campaign_id: str, campaign_id: str) -> list[dict[str, Any]]:
-    """``unitScoutCampaignOrders`` items — the Orders whose tenancy is the sale's own origin."""
     payload = _read(token, "unitScoutCampaignOrders", {"unitCampaignId": unit_campaign_id, "campaignId": campaign_id})
     return list(payload.get("items") or [])
 
 
 def _refused(token: str, field: str, variables: dict[str, Any]) -> list[dict[str, str]]:
-    """Run a Stage 2 read that must fail and return the codes it answered.
-
-    The code can arrive in four places depending on which kind of resolver refused
-    (``tests/e2e/utils/show_sell_graphql.py`` reads all four), so the assertion is on the set this
-    helper collects, never on one slot.
-    """
     payload = api.gql_raw(token, stage2.STAGE_TWO_DOCUMENTS[field], variables)
     return api.error_summaries(payload)
 
 
 def _demand(orders: list[dict[str, Any]], product_id: str) -> dict[str, int]:
-    """Actual demand for one product across the Orders the caller already read.
-
-    ``SS-SM-10`` starts from actual unfulfilled individual demand, which is a per-line number: a
-    line of four with one fulfilled still asks for three.
-    """
     ordered = fulfilled = 0
     for order in orders:
         for line in order.get("lineItems") or []:
@@ -476,31 +286,7 @@ def _demand(orders: list[dict[str, Any]], product_id: str) -> dict[str, int]:
     return {"orderedQty": ordered, "fulfilledQty": fulfilled, "unfulfilledQty": ordered - fulfilled}
 
 
-# ---------------------------------------------------------------------------
-# The lane's own fixture rows, built the way Stage 1 builds them
-# ---------------------------------------------------------------------------
-
-
 def _shared_catalog(token: str) -> dict[str, Any]:
-    """The catalog both of the lane's Campaigns can be created on.
-
-    A Stage 2 lane needs one catalog shared by a Unit Campaign and a Scout Campaign owned by
-    different identities: the Unit Campaign's stock keys on its own ``catalogId`` while
-    ``createOrder`` prices the sale in the Scout Campaign's, so two catalogs means a custody sale
-    refused with no Order written.  The create-campaign picker offers a caller their own catalogs
-    plus ``listManagedCatalogs``, which filters ``catalogType = ADMIN_MANAGED`` — measured on dev on
-    2026-11-18, a ``createCatalog`` catalog is ``USER_CREATED`` and stays invisible to the other
-    identity even with ``isPublic: true``, and ``createManagedCatalog`` answers the fixture Unit
-    admin ``FORBIDDEN`` ("Admin access required").  So the lane uses the shared catalog the stack
-    already carries.
-
-    Returns:
-        ``catalogId``, ``catalogName``, and the products it offers, for the evidence record.
-
-    Raises:
-        pytest.skip: the stack offers no ``ADMIN_MANAGED`` catalog with products, which is a stack
-            prerequisite rather than a Stage 2 defect.
-    """
     data = api.gql(token, stage2.STAGE_TWO_SUPPORT_DOCUMENTS["managedCatalogs"], {})
     rows = list(data.get("listManagedCatalogs") or [])
     named = os.environ.get("SS_SHARED_CATALOG", "").strip()
@@ -522,7 +308,6 @@ def _shared_catalog(token: str) -> dict[str, Any]:
 
 
 def _ensure_scout_profile(page: Page, name: str) -> str:
-    """Return *name*, creating the Scout profile through the app when it is absent."""
     dashboard = DashboardPage(page)
     dashboard.goto()
     dashboard.wait_for_loading()
@@ -535,11 +320,6 @@ def _ensure_scout_profile(page: Page, name: str) -> str:
 
 
 def _profile_id_for(token: str, seller_name: str, *, seconds: float = 60.0) -> str:
-    """The profile id of *seller_name*, re-read until the server lists it.
-
-    A profile the UI just created is written and then read through an index, so the first read can
-    answer without it; failing on that answer reports a fixture problem that does not exist.
-    """
     deadline = time.monotonic() + seconds
     names: list[str] = []
     while True:
@@ -554,7 +334,6 @@ def _profile_id_for(token: str, seller_name: str, *, seconds: float = 60.0) -> s
 
 
 def _scout_campaign_id_for(token: str, profile_id: str, name: str) -> str:
-    """The Scout Campaign id named *name*, read from its owner's campaign list."""
     data = api.gql(token, stage2.STAGE_TWO_SUPPORT_DOCUMENTS["scoutCampaigns"], {"profileId": profile_id})
     campaigns = ((data.get("listCampaignsByProfile") or {}).get("campaigns")) or []
     matches = [campaign for campaign in campaigns if campaign.get("campaignName") == name]
@@ -563,7 +342,6 @@ def _scout_campaign_id_for(token: str, profile_id: str, name: str) -> str:
 
 
 def _unit_for_key(token: str, unit_number: str) -> str | None:
-    """The caller's Unit that already carries this run's tenant key, if any."""
     wanted = int(unit_number)
     for unit in api.my_units(token):
         if (
@@ -583,11 +361,6 @@ def _write_evidence(
     passwords: list[str],
     codes: list[str],
 ) -> None:
-    """Write ``evidence.json`` / ``evidence.md`` and run the artifact hygiene pass.
-
-    The steps are a parameter, not a key of *evidence*, on purpose: this runs in a ``finally``
-    block, and the run that stops halfway is exactly the one whose partial record matters.
-    """
     evidence = {**evidence, "steps": steps}
     (evidence_dir / "evidence.json").write_text(json.dumps(evidence, indent=2, sort_keys=True), encoding="utf-8")
     lines = [
@@ -608,12 +381,6 @@ def _write_evidence(
 
 
 def _sale_line(sale: dict[str, Any], product_id: str, ordered: int) -> tuple[str, str]:
-    """Return one door-to-door sale's ``(orderId, lineItemId)``, refusing an answer with neither.
-
-    §5.19: the write mints the line's identity, so a lane that invents its own id ends up chasing a
-    line the Order never stored — which is how the first version of this lane died.  Every later
-    fulfillment, reversal and screen row keys on the id the answer carries.
-    """
     order_id = str(sale.get("orderId") or "")
     assert order_id, f"the sale answered no Order: {sale!r}"
     lines = [item for item in sale.get("lineItems") or [] if str(item.get("productId")) == product_id]
@@ -624,14 +391,6 @@ def _sale_line(sale: dict[str, Any], product_id: str, ordered: int) -> tuple[str
     return order_id, line_item_id
 
 
-#: Which product reads stand in for a scan of each swept table the fixture identity cannot open.
-#: Amendment B to checklist §2.8.7 accepts a table it cannot read only as residue that is named *and*
-#: provable, and a DynamoDB scan is not the only way to prove a row exists: the application answers every
-#: Stage 2 row class through its own queries, so the rows this lane wrote in an unreadable table are
-#: enumerated through those endpoints instead.  That includes the append-only ``InventoryMovement`` rows
-#: the amendment keeps on purpose — a sweep that cannot read the table cannot even count them, and
-#: ``inventoryMovements`` is what names them.  A blocked table with no entry here cannot be proven either
-#: way, so the record keeps that step blocked rather than calling it clean.
 _RESIDUE_READS: dict[str, tuple[str, ...]] = {
     "inventory": ("inventoryPositions", "scoutCustodyBalances", "inventoryMovements"),
     "orders": ("unitScoutCampaignOrders",),
@@ -640,11 +399,6 @@ _RESIDUE_READS: dict[str, tuple[str, ...]] = {
 
 
 def _swept_table_key(table: str) -> str:
-    """Which swept table a ``BLOCKED <table>`` line names, or ``""`` when this record cannot say.
-
-    The sweeper prints the physical table name, which carries the environment suffix, so the match is on
-    the logical key.  An unrecognized name is not guessed at: it becomes residue the record cannot prove.
-    """
     name = table.lower()
     for key in _RESIDUE_READS:
         if key in name:
@@ -658,28 +412,12 @@ def _residue_probe(
     scout_pairs: Sequence[tuple[str, str]],
     order_ids: Sequence[str] = (),
 ) -> Callable[[str], str]:
-    """A read that answers one lane's rows in a table the sweep could not scan.
-
-    Scoped to the ids this lane was answered, never a whole-table read: the point is what *this* lane left
-    behind, and a read that spans the stack would report other tenants' rows as this lane's residue.
-    Sign-in is lazy, so a sweep that reads every table costs nothing extra, and a read this identity cannot
-    make returns no answer rather than an invented one — which leaves that table unproven instead of proven
-    absent.
-    """
     units = [str(item) for item in unit_campaign_ids if item]
     pairs = [(str(unit), str(scout)) for unit, scout in scout_pairs if unit]
     orders = sorted({str(item) for item in order_ids if item})
     signed_in: list[str] = []
 
     def read_rows(document: str, variables: dict[str, Any]) -> tuple[str, list[dict[str, Any]]]:
-        """One product read as the record states it, plus the rows it answered.
-
-        The statement is empty when the read is refused or cannot run: a probe that failed proves nothing,
-        and reporting that as an absence is the false clean this gate exists to prevent.  A ``NOT_FOUND``
-        on a Campaign-keyed query means the Campaign row is gone, which says nothing about the rows that
-        share its partition key — so it answers nothing here, and the record leaves that table unproven
-        rather than reading an absence into it.
-        """
         try:
             if not signed_in:
                 signed_in.append(_token_for(identities["admin"]))
@@ -705,8 +443,6 @@ def _residue_probe(
                     if statement:
                         answers.append(statement)
             elif document == "orderFulfillments":
-                # A fulfillment row is partitioned by its Order, so this lane can name one only through an
-                # Order read: the Orders it sold, plus any Order its Campaigns still answer.
                 named = list(orders)
                 for unit, scout in pairs:
                     _, rows = read_rows("unitScoutCampaignOrders", {"unitCampaignId": unit, "campaignId": scout})
@@ -732,7 +468,6 @@ def _residue_probe(
 
 
 def _lane_residue_probe(identities: dict[str, dict[str, str]], built: dict[str, Any]) -> Callable[[str], str]:
-    """The same probe, taken from the ids a finished lane was answered — the same scope `_lane_sweep_tokens` names."""
     unit_ids = [str(built.get("unitCampaignId") or ""), *(str(item) for item in built.get("extraCampaignIds") or [])]
     scout = str(built.get("scoutCampaignId") or "")
     return _residue_probe(
@@ -744,21 +479,11 @@ def _lane_residue_probe(identities: dict[str, dict[str, str]], built: dict[str, 
 
 
 def _residue_census(identities: dict[str, dict[str, str]], built: dict[str, Any]) -> dict[str, str]:
-    """What this lane leaves in each unreadable table, read while a read still answers it.
-
-    Amendment B accepts those tables as residue only where the record can name the rows, and the window for
-    naming them is before the teardown, not after the sweep.  The sweep deletes the Unit and Unit Campaign
-    rows the Stage 2 reads are keyed on; afterwards ``inventoryPositions`` and ``inventoryMovements`` answer
-    ``NOT_FOUND`` for the Campaign, which proves the Campaign row is gone and says nothing at all about the
-    append-only movement rows that share its partition key.  So the counts are taken here and carried into
-    the sweep's record, which is where a reader needs them.
-    """
     probe = _lane_residue_probe(identities, built)
     return {key: probe(key) for key in _RESIDUE_READS}
 
 
 def _residue_row(lane_label: str, census: Mapping[str, str]) -> dict[str, str]:
-    """One record row enumerating the residue Amendment B keeps on purpose, with its counts."""
     return stage2.cleanup_row(
         f"§2.8.7 residue census / {lane_label}",
         "read before the teardown, through the endpoints the application ships for the three tables "
@@ -771,46 +496,6 @@ def _residue_row(lane_label: str, census: Mapping[str, str]) -> dict[str, str]:
 
 
 def _lane_table_sweep(label: str, tokens: list[str], residue: Mapping[str, str] | None = None) -> list[dict[str, str]]:
-    """Remove one lane's rows through the sanctioned fixture sweeper, and record what it reported.
-
-    The product gives a caller nothing here: the SDL carries no ``deleteUnit`` and no
-    ``deleteUnitCampaign``, so the Unit and its Unit Campaign rows outlive every GraphQL teardown.
-    ``scripts/qa_fixture.py sweep`` is the sanctioned path for exactly those rows.  The lane holds no
-    AWS client of its own — project memory (AGENTS.md, "Show & Sell QA login fixture on the dev pool")
-    says the acceptance harness has no AWS credentials, and a second path to a fixture row is a path
-    that drifts.  So the lane names its own rows with typed tokens (:func:`_lane_sweep_tokens`) and the
-    sweeper's per-key-shape rules decide which of them to delete, then re-scan to prove the delete
-    landed.  Attribution is not enough on its own, and that was a review finding: an inventory balance
-    or Scout custody row carries no account at all, only a Unit Campaign and a product, and a join-code
-    pointer carries a campaign id and a timestamp — the shapes a lane actually leaves behind.
-
-    Four classes of surviving row are reported apart, and the lane judges them apart (see
-    :func:`tests.e2e.utils.show_sell_stage2_support.sweep_verdict`):
-
-    * ``kept`` — a reviewed rule attributed the row to someone else: another account's grant, another
-      profile's roster membership or custody, a marker no fixture identity wrote.  It survives, and that
-      survival is the proof another tenant's data is untouched, so it never fails the sweep;
-    * ``UNKNOWN`` — a row this lane's tokens named that no rule describes, or that cannot be attributed
-      either way (a guard whose Scout Campaign no token names — one profile holds a guard per Campaign
-      and every lane shares the fixture identities).  Never deleted, and it fails the run closed: nothing
-       may be called clean while a row sits there that no rule has reviewed, amendment or no amendment;
-    * ``HISTORY`` — the lane's own append-only ``InventoryMovement`` rows, which the product has no path
-      to delete.  Counted and attributed, never reported as cleaned;
-    * ``BLOCKED`` — a table this identity cannot read, named with the action it is denied.
-
-    The last two are the residuals checklist §2.8.7 accepts as amended (card WORK-162, 2026-11-19):
-    "clean all Stage 2 records" was written for the per-PR stack WORK-76 retired, and on shared ``dev``
-    no supported path deletes a balance row or an audit movement, so the only literal satisfaction would
-    be raw deletes of immutable rows in the account the stack runs in.  The amendment accepts them only
-    as residue that is *named and provable*, so each blocked table is answered here by what a product read
-    answers in its place (:data:`_RESIDUE_READS`), carried in from :func:`_residue_census` — which is taken
-    before the teardown, because the sweep deletes the Unit and Unit Campaign rows those reads are keyed
-    on, and after it a ``NOT_FOUND`` for the Campaign proves the Campaign is gone and says nothing about
-    the movement rows under its key.  The sweeper stays fail-closed and exits non-zero over both classes —
-    it has no amendment context — and this record says which classes the exit code was arguing about.  A
-    non-zero exit that no class in the report explains, or a blocked table no product read names, is the
-    lane's failure rather than an accepted residue: nothing is called clean that a re-read still answers.
-    """
     argv_tail = " ".join(tokens)
     code, blocked, lines = stage2.fixture_sweep(tokens)
     deleted = sum(1 for line in lines if line.startswith("deleted row"))
@@ -821,11 +506,6 @@ def _lane_table_sweep(label: str, tokens: list[str], residue: Mapping[str, str] 
     history = [line for line in lines if line.startswith("HISTORY")]
 
     def by_table(prefix: str, index: int) -> str:
-        """How many of the sweeper's rows for one verdict fell in each table, by table label only.
-
-        The label is the safe half of the report line: the key half carries a join code on a pointer or
-        marker row, which the sweeper masks and this record does not need again.
-        """
         counts: dict[str, int] = {}
         for line in lines:
             if not line.startswith(prefix):
@@ -836,12 +516,6 @@ def _lane_table_sweep(label: str, tokens: list[str], residue: Mapping[str, str] 
         return ", ".join(f"{label} {count}" for label, count in sorted(counts.items()))
 
     def shapes() -> str:
-        """Which key shapes the sweeper's rules took back, which is the part a count cannot show.
-
-        A balance, a custody row, a join-code pointer, a roster membership and an active-join guard all
-        look like nothing to an attribution rule — they carry no fixture identity — so the record names
-        the shapes the reviewed rules found, read out of the sweeper's own reason for each row.
-        """
         counts: dict[str, int] = {}
         for line in lines:
             if not line.startswith("row ") or "[" not in line:
@@ -861,21 +535,12 @@ def _lane_table_sweep(label: str, tokens: list[str], residue: Mapping[str, str] 
                 "fulfillment",
                 "order",
             ):
-                # Ordered, and one shape per row: a custody row's reason says
-                # ``ScoutCustodyBalance``, and counting it twice would inflate the record.
                 if shape in reason:
                     counts[shape] = counts.get(shape, 0) + 1
                     break
         return ", ".join(f"{count} {shape}" for shape, count in sorted(counts.items()))
 
     def unreadable() -> list[tuple[str, str, str]]:
-        """Each table the sweep could not read, with the permission it is missing and the read that stands in.
-
-        A count of blocked tables tells the reader the sweep is incomplete; the action in the sweeper's
-        own ``BLOCKED`` line is the thing to ask an owner for, and the census answer is what makes the
-        residue provable without that grant (WORK-162, Amendment B).  A table no product read answers is
-        carried with an empty answer so the record cannot call it clean.
-        """
         found: list[tuple[str, str, str]] = []
         for line in blocked:
             table, sep, rest = line[len("BLOCKED") :].strip().partition(": ")
@@ -958,26 +623,6 @@ def _lane_table_sweep(label: str, tokens: list[str], residue: Mapping[str, str] 
 
 
 def _teardown_lane(lane_key: str, built: dict[str, Any], identities: dict[str, dict[str, str]]) -> list[dict[str, str]]:
-    """Take back every record this lane created, and return one row per step with its verdict.
-
-    This runs in the journey's ``finally``: the run that stopped halfway is the one that most needs
-    its rows gone, and a lane that only cleans up on the happy path is a lane that litters the
-    deployed stack whenever it fails.  Every removal is read back through the same endpoint the
-    acceptance assertions use, because a mutation that answered ``true`` is not evidence that a row
-    is gone.  Each step is independent — one refusal does not stop the rest — but a refusal is
-    recorded as ``failed``, and :func:`tests.e2e.utils.show_sell_stage2_support.assert_cleanup_clean`
-    turns any such row into a failed run once the evidence is on disk.  A cleanup gate that can be
-    satisfied by writing down a refusal is not a gate.
-
-    What the product path removes: the Orders (whose delete takes the Order's whole fulfillment
-    partition with it, ``src/handlers/campaign_operations.py``), the Scout Campaign and the seller
-    profile, which cascade their Orders, the roster membership, the READ share the lane granted, and
-    every balance the lane put on its Unit Campaign — zeroed, because ``inventoryMovements`` is
-    append-only and the only correction the inventory model allows is the compensating row.  What it
-    cannot remove — the Unit, the Unit Campaign rows, and the Stage 2 inventory partitions including
-    the history — is the fixture sweep's job (``_lane_table_sweep``), and that sweep reports which
-    tables it could actually read.
-    """
     unit_campaign_id = str(built.get("unitCampaignId") or "")
     if not unit_campaign_id:
         return [
@@ -996,12 +641,6 @@ def _teardown_lane(lane_key: str, built: dict[str, Any], identities: dict[str, d
     rows: list[dict[str, str]] = []
 
     def step(acceptance: str, action: Callable[[], str]) -> None:
-        """Run one teardown step; a refusal or an unmet read-back is a failed step, never a note.
-
-        The verdict is the support module's (:func:`tests.e2e.utils.show_sell_stage2_support.run_cleanup_step`),
-        so the rule that makes cleanup a gate is one rule, testable without a deployed stack, and a
-        step that raises cannot leave the teardown early or the run green.
-        """
         rows.append(stage2.run_cleanup_step(acceptance, action))
 
     def return_custody() -> str:
@@ -1081,10 +720,6 @@ def _teardown_lane(lane_key: str, built: dict[str, Any], identities: dict[str, d
         if not order_ids:
             return "the lane wrote no Order"
         for order_id in order_ids:
-            # deleteOrder is the legacy Order pipeline: it is the seller profile's own record, so the
-            # Unit Admin who can see the Order cannot delete it — the profile owner can ("Only profile
-            # owner or users with WRITE permission can perform this action", measured on dev on
-            # 2026-11-19).  The teardown therefore uses the Scout's own token here.
             answered = api.gql(scout_token, documents["deleteOrder"], {"orderId": order_id})
             assert answered.get("deleteOrder") is True, f"deleteOrder answered {answered!r} for {order_id}"
         left = _scout_orders(admin_token, unit_campaign_id, scout_campaign_id)
@@ -1157,10 +792,6 @@ def _teardown_lane(lane_key: str, built: dict[str, Any], identities: dict[str, d
         return f"deleted seller profile {scout_profile_id} and with it the Campaigns and Orders under it; listMyProfiles no longer lists it"
 
     def deactivate_lane_campaigns() -> str:
-        # Only the Campaigns this run created.  Lane construction reuses a Unit that already carries
-        # this run's tenant key (``unitCreation`` says so), so the Unit's campaign list is not the
-        # lane's own: a Campaign another run left on the same Unit is that run's business, and a
-        # teardown that switched it off would be a second lane writing to a tenant it does not own.
         created = {unit_campaign_id, *(str(item) for item in built.get("extraCampaignIds") or [])}
         rows_read = (
             api.gql(admin_token, documents["unitCampaigns"], {"unitId": str(built.get("unitId") or "")}).get(
@@ -1226,7 +857,6 @@ def _teardown_lane(lane_key: str, built: dict[str, Any], identities: dict[str, d
 
 
 def _read_unit_campaigns(admin_token: str, built: dict[str, Any]) -> list[dict[str, Any]]:
-    """Every Unit Campaign row the finished lane owns."""
     return list(
         (
             api.gql(
@@ -1241,38 +871,11 @@ def _read_unit_campaigns(admin_token: str, built: dict[str, Any]) -> list[dict[s
 
 
 def _bare_id(value: str, prefix: str) -> str:
-    """One id with its storage prefix removed (``PROFILE#x`` to ``x``), when it carries one.
-
-    The same identity reaches a caller in two spellings — ``listMyProfiles`` answers ``PROFILE#<uuid>``
-    while a Unit id is a bare UUID — and ``sweep`` wants the bare form its token shapes describe.
-    """
     head, sep, rest = value.partition("#")
     return rest if sep and head == prefix else value
 
 
 def _lane_sweep_tokens(data_id: str, built: dict[str, Any]) -> list[str]:
-    """The typed tokens one finished lane can honestly name, and the only kind ``sweep`` accepts.
-
-    ``scripts/qa_fixture.py sweep`` refuses a token that names no kind: it runs with ``--yes`` already given, so
-    free text like a bare ``DATA_ID`` is a run that deletes rows somebody else named.  A kind is
-    compared only to the field it names, which is why the lane hands over every identity its rows are
-    keyed on rather than a prefix that happens to appear in their payloads:
-
-    * ``data-id`` — the run's own id, which the Unit display name, every Unit Campaign name, the seller
-      profile name and every idempotency key it sent carry;
-    * ``unit`` / ``unit-campaign`` / ``campaign`` (Scout) / ``profile`` — the ids the lane was answered,
-      including the move leg's destination campaign and the Scout Campaign its Scout joined;
-    * ``join-code`` — every code the lane minted, so the pointer row it left is named (the sweeper
-      masks the code in its own report, and ``codes`` masks it in the evidence);
-    * ``order`` — the Orders the lane sold, in the ``ORDER#<campaign>#<suffix>`` spelling ``build_order_id``
-      mints, which is also the fulfillment partition key.
-
-    A prior run's join code is not recoverable once its Unit Campaign rows are gone, and its Scout
-    Campaign ids are read from that Campaign's roster before its profile is deleted — which is what
-    lets :func:`_sweep_prior_lanes` name an active-join guard exactly.  A guard it cannot name is left
-    and reported: matching a guard by ``profileId`` alone would reach every Campaign that shared
-    fixture Scout has ever joined, including another lane's.
-    """
     tokens: list[str] = []
 
     def add(kind: str, raw: Any, prefix: str = "") -> None:
@@ -1304,19 +907,6 @@ def _build_lane_records(
     catalog_name: str,
     tag: str,
 ) -> dict[str, Any]:
-    """Build one lane's records through the product's own screens: Unit, Unit Campaign, profile, join.
-
-    Both the acceptance lane and the canary lane are built here, which is the point: the canary is
-    not a lighter thing the lane creates for show, it is the same construction under a different
-    ``DATA_ID``, so "the teardown left the other lane alone" is a claim about a real lane.
-
-    Args:
-        tag: prefix for this lane's persona labels.
-
-    Returns:
-        ``unitId``, ``unitCampaignId``, ``joinCode``, ``scoutProfileId``, ``scoutCampaignId``,
-        ``scoutName``, ``unitCreation``.
-    """
     admin_token = _token_for(identities["admin"])
     with _persona_session(browser, f"{tag}-admin", identities["admin"], evidence_dir) as (admin_page, _):
         admin = ShowSellPage(admin_page)
@@ -1368,7 +958,6 @@ def _build_lane_records(
 
 
 def _seed_records(data_id: str, built: dict[str, Any], identities: dict[str, dict[str, str]], quantity: int) -> None:
-    """Put stock, custody and one sale on a finished lane, so its rows are the shape the sweep must find."""
     admin_token = _token_for(identities["admin"])
     campaign_id = str(built["unitCampaignId"])
     products = _catalog_product_ids(admin_token, campaign_id)
@@ -1411,7 +1000,6 @@ def _seed_records(data_id: str, built: dict[str, Any], identities: dict[str, dic
 
 
 def _lane_snapshot(built: dict[str, Any], identities: dict[str, dict[str, str]]) -> dict[str, Any]:
-    """Everything another lane's teardown could disturb, in one comparable value."""
     admin_token = _token_for(identities["admin"])
     campaign_id = str(built["unitCampaignId"])
     positions = {
@@ -1419,9 +1007,6 @@ def _lane_snapshot(built: dict[str, Any], identities: dict[str, dict[str, str]])
         for product_id, row in _positions(admin_token, campaign_id).items()
     }
     orders = _scout_orders(admin_token, campaign_id, str(built["scoutCampaignId"]))
-    # A quantity the read never asked for comes back missing, and ``or 0`` turns that into a number:
-    # the first version of this snapshot reported "0 units ordered" for a canary that had a sale, so
-    # the sum walks the line items the document does select and refuses an answer that has none.
     ordered = 0
     for row in orders:
         lines = list(row.get("lineItems") or [])
@@ -1434,9 +1019,6 @@ def _lane_snapshot(built: dict[str, Any], identities: dict[str, dict[str, str]])
     active = [str(row.get("unitCampaignId")) for row in _read_unit_campaigns(admin_token, built) if row.get("isActive")]
     return {
         "unitCampaignId": campaign_id,
-        # The teardown's last GraphQL step deactivates Unit Campaigns.  A canary whose campaign was
-        # switched off would otherwise still answer the same balances, positions and roster row, so
-        # the active flag is part of what has to survive.
         "unitCampaignActive": campaign_id in active,
         "positions": positions,
         "custody": stage2.custody_by_product(_custody(admin_token, campaign_id)),
@@ -1451,7 +1033,6 @@ def _lane_snapshot(built: dict[str, Any], identities: dict[str, dict[str, str]])
 def _canary_survived(
     before: dict[str, Any], after: dict[str, Any], canary: dict[str, Any], identities: dict[str, dict[str, str]]
 ) -> dict[str, str]:
-    """Compare the canary lane with itself, before the lane's teardown and after it."""
     changed = {key: (before[key], after[key]) for key in before if before[key] != after[key]}
     if changed:
         return stage2.cleanup_row(
@@ -1475,30 +1056,6 @@ def _sweep_prior_lanes(
     prior_ids: list[str],
     keep: str,
 ) -> list[dict[str, str]]:
-    """Take back what earlier runs of this lane left, by attribution, and prove each one is gone.
-
-    A prior ``DATA_ID`` names the rows its run created: the Unit number is derived from its digits,
-    and its Unit Campaign and seller profile carry the id in their names, so the sweep looks for
-    exactly those shapes and cannot catch a row it did not create.  That derivation is the lane's own
-    naming rule, so a sibling lane whose Unit number does not follow it — the canary's Unit is the
-    lane's number plus one — is not a value this takes: it would read for a Unit number that run never
-    used.  Each named id is reported in one
-    of three honest forms — *removed* (found, taken back, and gone on the re-read), *already gone*
-    (nothing in ``myUnits``, the Unit Campaign list or ``listMyProfiles`` names it: verified by
-    reading, not assumed), or *failed* (it is still there).  A bare "deactivated 0, deleted 0" is not
-    one of them: that is how a sweep that found nothing could once pass for a sweep that cleaned
-    something.
-
-    The product path reaches the seller profile (whose cascade takes the Scout Campaign and its
-    Orders) and can only deactivate a Unit Campaign; the Unit and Unit Campaign rows, the roster row
-    a removal keeps, and the active-join guard a removal keeps go through the fixture sweep, which is
-    why the verification read comes after it.  The sweep reaches a guard only by its exact Scout
-    Campaign id, so this reads the roster of each prior Unit Campaign while the join still exists and
-    names those ids: a guard it cannot name is reported by the sweep as unresolved rather than deleted
-    on the strength of a shared fixture profile.  That roster read is also what lets the Stage 2 tables
-    the fixture identity cannot scan be answered per prior Campaign by :func:`_residue_probe` — an
-    unreadable table is accepted as residue only where a product read names the rows in it.
-    """
     admin_token = _token_for(identities["admin"])
     scout_token = _token_for(identities["scout"])
     documents = stage2.STAGE_TWO_SUPPORT_DOCUMENTS
@@ -1539,9 +1096,6 @@ def _sweep_prior_lanes(
                     continue
                 found_campaigns += 1
                 campaign_ids.append(str(row["unitCampaignId"]))
-                # The roster of a Unit Campaign this run named holds only that run's joins, and it
-                # answers the Scout Campaign id each join used — the exact identity the sweep's
-                # active-join guard rule needs.  Read it here, while the join still exists.
                 roster_rows = (
                     api.gql(
                         admin_token,
@@ -1576,23 +1130,12 @@ def _sweep_prior_lanes(
         for profile_id in profiles_found:
             api.gql(scout_token, documents["deleteProfile"], {"profileId": profile_id})
 
-        # Those reads are what this run can honestly name about an earlier one: its Unit, the Unit
-        # Campaigns under it, those Campaigns' roster joins, and the seller profile whose name carries
-        # its DATA_ID.  The roster read names each prior Scout Campaign exactly, which is what the
-        # sweep's guard rule needs: ``build_membership_guard_item`` writes one guard per Scout Campaign
-        # and every lane shares the four fixture identities, so a ``profile`` token alone cannot say
-        # which of that person's Campaigns is joined without reaching another run's guard.
         prior_tokens = _lane_sweep_tokens(data_id, {})
         if unit_id:
             prior_tokens.append(f"unit={_bare_id(unit_id, 'UNIT')}")
         prior_tokens += [f"unit-campaign={_bare_id(uc, 'CAMPAIGN')}" for uc in campaign_ids]
         prior_tokens += [f"campaign={cid}" for cid in dict.fromkeys(scout_campaign_ids) if cid]
         prior_tokens += [f"profile={_bare_id(p, 'PROFILE')}" for p in profiles_found]
-        # The sweep runs even when the three reads answer nothing: a prior run's idempotency markers
-        # are keyed on that run's DATA_ID alone, and the sweep reaches them when its Unit row is long gone.
-        # No residue census is possible for an earlier run: its Unit Campaign rows are already gone, so no
-        # Stage 2 read can count what it left in a table this identity cannot Scan, and the record says that
-        # rather than calling the step clean.
         swept = _lane_table_sweep(f"prior lane {data_id}", prior_tokens, None)
         rows.extend(swept)
         unmet = [row for row in swept if row["result"] != stage2.CLEANUP_OBSERVED]
@@ -1653,38 +1196,12 @@ def _sweep_prior_lanes(
     return rows
 
 
-# ---------------------------------------------------------------------------
-# The journey
-# ---------------------------------------------------------------------------
-
-
 def test_show_sell_stage2_journey(
     browser: Browser,
     identities: dict[str, dict[str, str]],
     lane: dict[str, str],
     evidence_dir: Path,
 ) -> None:
-    """Run the Stage 2 lane end to end and record what each acceptance id observed.
-
-    The steps are ordered the way the smoke plan writes them, because the balances each one asserts
-    are the previous one's result: receipt, stock-only adjustments, issue, door-to-door sale,
-    fulfillment and reversal, return, then the read-backs the screens and the queries have to agree
-    on.  The scope-retention and authorization legs come last, because they read a lane that has
-    already done everything.
-
-    Two fixtures frame the journey.  An **independent canary lane** — its own Unit, Unit Campaign,
-    seller profile, Scout Campaign and roster join under its own ``DATA_ID`` — is built before this
-    lane writes a single row, and the record proves the lane's teardown left it standing, then takes
-    it down with the same teardown so nothing is left behind.  And the **cleanup gate** is a gate:
-    every teardown step reports a verdict, the evidence is written before any of it is judged, and a
-    refused deletion or a disturbed canary fails the run rather than being filed as an observation.
-
-    Args:
-        browser: the session Playwright browser.
-        identities: the standing fixture identities.
-        lane: DATA_ID-suffixed row names for this run.
-        evidence_dir: artifact directory for this run.
-    """
     steps: list[dict[str, Any]] = []
     cleanup: list[dict[str, str]] = []
     codes: list[str] = []
@@ -1695,38 +1212,18 @@ def test_show_sell_stage2_journey(
     canary_before: dict[str, Any] = {}
 
     def record(acceptance: str, summary: str, result: str = "observed") -> None:
-        """Append one acceptance observation to the record."""
         steps.append({"order": len(steps) + 1, "acceptance": acceptance, "result": result, "summary": summary})
 
     try:
-        # --- Gate 1: the deployed build has to carry Stage 2 -----------------------
         admin_token = _token_for(identities["admin"])
         gate = _endpoint_gate(admin_token)
         record("§2.8.5 runnable gate", f"the API answers {len(gate['answered'])} Stage 2 fields")
 
-        # --- Gate 1b: a catalog both Campaigns can be created on -----------------
         shared = _shared_catalog(admin_token)
         catalog_name = shared["catalogName"]
         built["sharedCatalog"] = shared
         record("UNIT-06 / shared catalog", f"{shared['catalogId']} ({catalog_name}) offers {shared['products']}")
 
-        # --- A second lane, standing on its own, before this one writes anything ---
-        #
-        # Acceptance item 5 asks for a canary that proves *another lane's* data is untouched.  A
-        # second Unit Campaign inside this lane proves nothing of the kind: it is this lane's row,
-        # made by this run, and this run's sweep is free to define it out of the set.  So the canary
-        # is built the same way a lane is built — its own Unit, Unit Campaign, seller profile, Scout
-        # Campaign, roster join — under its own DATA_ID, seeded with a receipt, a custody issue and a
-        # sale, then snapshotted.  The teardown later has to leave that snapshot standing, and the
-        # canary is then torn down by the same teardown so the record can also show the sweep takes
-        # its own lane's rows when it is pointed at them.
-        # The canary's id must not contain the lane's id as a substring, and its Unit number is the
-        # lane's plus one.  The first run of this shape named the canary ``<data_id>-can``, and the
-        # sweep then matched a lane token as a substring of any string in a row, so the lane's own
-        # sweep defined the canary out of existence and the survival read answered ``Unit Campaign
-        # not found``: the gate worked, on a canary that was never independent.  ``sweep`` matches a
-        # kind only against the field that kind names now, and the ids stay disjoint by construction,
-        # because a canary the lane's tokens can name is a canary the lane can take back.
         canary_id = f"stage2can-{_data_digits(lane['data_id'])}"
         canary_names = {
             "data_id": canary_id,
@@ -1751,7 +1248,6 @@ def test_show_sell_stage2_journey(
             f"{canary_before['movementRows']} movement row(s), {canary_before['orderedQty']} unit(s) ordered",
         )
 
-        # --- The lane: Unit, Unit Campaign, Scout profile, Scout Campaign, join ---
         built.update(_build_lane_records(browser, identities, evidence_dir, codes, lane, catalog_name, "01-lane"))
         unit_id = str(built["unitId"])
         campaign_id = str(built["unitCampaignId"])
@@ -1772,7 +1268,6 @@ def test_show_sell_stage2_journey(
             f"join code {built['joinCode']} (this record is redacted before it is written)",
         )
 
-        # --- Gate 2: both Campaigns sell from one catalog -------------------------
         unit_catalog = _campaign_identities(admin_token, campaign_id)
         roster_row = _roster_row(admin_token, campaign_id, scout_profile_id)
         scout_catalog = _scout_campaign_catalog(scout_token, scout_campaign_id)
@@ -1809,12 +1304,6 @@ def test_show_sell_stage2_journey(
             f"and runs its stock-only legs on {side_name} ({side_product_id})",
         )
 
-        # --- SS-SM-03: stock-only writes, on the side product ---------------------
-        #
-        # The receipt, the +2/-1 adjustment pair and the Council-on-order adjustment all sit on a
-        # product the canonical SS-SM-04 sequence never touches.  That is deliberate: §2.8.3 names
-        # the ending balances of that sequence, and an adjustment landing on the same product would
-        # replace the leaf's numbers with arithmetic of the lane's own making.
         side_receipt = _write(
             admin_token,
             "recordInventoryReceipt",
@@ -1879,14 +1368,6 @@ def test_show_sell_stage2_journey(
             "balance row at all",
         )
 
-        # --- IDEM-01: the same key replays the answer, it does not write again -----
-        #
-        # The replay answers the *first* call's payload while the persisted row is exactly where the
-        # first call left it.  Both halves matter: an answer that re-ran the write would double the
-        # shelf, and a row that moved would mean the write ran again and only its response was
-        # rebuilt.  The keys are derived from ``DATA_ID``, so a pinned re-run of this lane replays
-        # every write below and changes nothing on the stack — which is why a run meant as fresh
-        # evidence takes a fresh ``DATA_ID``.
         receipt = _write(
             admin_token,
             "recordInventoryReceipt",
@@ -1920,7 +1401,6 @@ def test_show_sell_stage2_journey(
             f"{after_replay['kernelPhysicalQty']}, not {RECEIVED_QTY * 2}",
         )
 
-        # --- SS-SM-04 step 1 / INV-M-04-01: issue 4, and a second custody balance --
         first_issue = _write(
             admin_token,
             "issueStockToScout",
@@ -1966,15 +1446,6 @@ def test_show_sell_stage2_journey(
             f"{FIRST_ISSUE_QTY} and {SIDE_ISSUE_QTY} separately",
         )
 
-        # --- ORD-API-02-03: a READ-only account cannot spend custody ---------------
-        #
-        # The identity the leaf names, built the way the product builds it: the Scout shares the
-        # profile with the other fixture admin at READ and nothing else.  READ is "view the profile
-        # and its campaigns, orders, and generated reports"; placing an order needs WRITE or a Unit
-        # Admin of the originating Unit (``PermissionType``, ``createOrder``).  The refusal has to
-        # leave nothing behind — no Order, no custody movement — and the caller who *is* entitled
-        # then retries the same idempotency key, so the leg also proves the refused attempt wrote no
-        # marker that would make the retry answer a refusal.
         other_admin_email = identities["admin2"]["email"]
         other_admin_token = _token_for(identities["admin2"])
         share = api.gql(
@@ -2007,7 +1478,6 @@ def test_show_sell_stage2_journey(
             f"{FIRST_ISSUE_QTY}, no Order in unitScoutCampaignOrders",
         )
 
-        # --- SS-SM-04 step 2: sale 3, on the same key the denial just spent --------
         first_sale = _write(admin_token, "createOrder", {"input": sale_input})
         first_order_id, first_line_id = _sale_line(first_sale, product_id, FIRST_SALE_QTY)
         assert str(first_sale["unitCampaignId"]) == campaign_id, first_sale
@@ -2025,7 +1495,6 @@ def test_show_sell_stage2_journey(
             f"custody {FIRST_ISSUE_QTY}→{after_first_sale['withScoutQty']}, Kernel untouched",
         )
 
-        # --- SS-SM-04 step 2: sale 2 against the one unit the Scout still carries --
         second_sale = _write(
             admin_token,
             "createOrder",
@@ -2056,7 +1525,6 @@ def test_show_sell_stage2_journey(
             f"still owing {SECOND_SALE_QTY - int(second_line['fulfilledQuantity'] or 0)}, Kernel untouched",
         )
 
-        # --- SS-SM-04 steps 2b-3: issue 2, return 1, and the leaf's end state ------
         second_issue = _write(
             admin_token,
             "issueStockToScout",
@@ -2108,7 +1576,6 @@ def test_show_sell_stage2_journey(
             f"{kernel_sum:+d} Kernel, so no step decremented stock twice",
         )
 
-        # --- INV-Q-01: the balances, and the formulas they have to satisfy --------
         positions = _positions(admin_token, campaign_id)
         traded_position = positions[product_id]
         side_position = positions[side_product_id]
@@ -2116,7 +1583,6 @@ def test_show_sell_stage2_journey(
         assert violations == [], f"a derived balance disagrees with its formula: {violations}"
         built["tradedPosition"] = traded_position
 
-        # --- The three §2.6 screens, read by the browser that renders them -------
         with _persona_session(browser, "04-admin-screens", identities["admin"], evidence_dir) as (admin_page, _):
             admin = ShowSellPage(admin_page)
             admin.goto_unit_campaign(unit_id, campaign_id)
@@ -2157,7 +1623,6 @@ def test_show_sell_stage2_journey(
             shot = _screenshot(admin_page, "03-orders-screen", evidence_dir, masks=admin.code_mask_locators())
             record("§2.6.3", f"fulfillment tab open, notes={admin.stage_two_notes()}; {shot}")
 
-        # --- INV-Q-05: the Scout's own custody read, and nothing else -------------
         scout_custody = _my_custody(scout_token, campaign_id, scout_profile_id)
         assert stage2.custody_by_product(scout_custody) == {
             product_id: int(traded_position["withScoutQty"]),
@@ -2168,12 +1633,6 @@ def test_show_sell_stage2_journey(
             f"myScoutCustody answers {len(scout_custody)} line(s) for the Scout's own profile and no other's",
         )
 
-        # --- ORD-API-02-02 zero-custody, and SS-SM-10's two Council Needs ---------
-        #
-        # A sale against a Scout carrying one unit is the same path again: consume
-        # ``min(ordered, availableWithScoutQty)``, stay owing the rest.  It also creates the demand
-        # that makes the two Council Needs numbers mean something: with 8 units owed and 5 sellable
-        # Kernels, both read 3 instead of the two zeroes any arithmetic would produce.
         demand_sale = _write(
             admin_token,
             "createOrder",
@@ -2224,12 +1683,6 @@ def test_show_sell_stage2_journey(
             f"{needs['afterAssignmentsNeed']}, one read",
         )
 
-        # --- INV-M-06-02: the owed line, filled from the Council ------------------
-        #
-        # ``fulfillmentVersion`` starts at 0 on a door-to-door Order even though the sale itself
-        # writes the custody fulfillment(s): the data model creates the Order with version 0 and
-        # consumes custody in the same operation (SHOW_AND_SELL_DATA_MODEL.md §806), so the version
-        # the first fulfillment conditions on is the one the sale answered.
         version = int(second_sale["fulfillmentVersion"] or 0)
         council_fill = _write(
             admin_token,
@@ -2270,7 +1723,6 @@ def test_show_sell_stage2_journey(
             f"row still at v{after_council_fill['version']}, while the Order's version moved to {council_version}",
         )
 
-        # --- INV-M-07-01: the reversal puts the demand back and only that source ---
         reversal = _write(
             admin_token,
             "reverseIndividualOrderFulfillment",
@@ -2304,7 +1756,6 @@ def test_show_sell_stage2_journey(
             f"row exactly where it was (kernel {after_reversal['kernelPhysicalQty']}, v{after_reversal['version']})",
         )
 
-        # --- VER-01: the version the reversal already spent is now stale ----------
         stale = api.gql_raw(
             admin_token,
             stage2.STAGE_TWO_DOCUMENTS["fulfillIndividualOrderLine"],
@@ -2334,7 +1785,6 @@ def test_show_sell_stage2_journey(
             f"still {reversed_line['fulfilledQuantity']}/{SECOND_SALE_QTY}",
         )
 
-        # --- INV-M-06-01: the third line, filled from unassigned Kernel stock -----
         stock_fill = _write(
             admin_token,
             "fulfillIndividualOrderLine",
@@ -2372,7 +1822,6 @@ def test_show_sell_stage2_journey(
             f"{EXPECTED_FINAL_KERNEL}→{after_stock_fill['kernelPhysicalQty']}",
         )
 
-        # --- The fulfillment tab shows the line the server just wrote ------------
         with _persona_session(browser, "05-admin-orders", identities["admin"], evidence_dir) as (admin_page, _):
             admin = ShowSellPage(admin_page)
             admin.goto_unit_campaign(unit_id, campaign_id)
@@ -2396,7 +1845,6 @@ def test_show_sell_stage2_journey(
                 f"the fulfillment tab shows line {demand_line_id} at {fulfilled} fulfilled and {owed} owed; {shot}",
             )
 
-        # --- INV-Q-02: the audit trail every one of those writes owes -------------
         trail = _trail(admin_token, campaign_id)
         expected_trail = [
             {"movementType": "RECEIPT", "productId": side_product_id, "kernelPhysicalDelta": SIDE_RECEIVED_QTY},
@@ -2420,12 +1868,6 @@ def test_show_sell_stage2_journey(
                 "kernelPhysicalDelta": -FIRST_ISSUE_QTY,
                 "withScoutDelta": FIRST_ISSUE_QTY,
             },
-            # Each sale's custody consumption is recorded as the fulfillment it wrote, not as a
-            # ``SCOUT_SALE_CONSUME`` row: that type exists for a Show & Sell event sale and its
-            # required source link is the event's ``saleId`` (``src/utils/inventory_models.py``,
-            # ``MOVEMENT_REQUIRED_SOURCE_LINKS``), which a door-to-door sale does not have.  Measured
-            # on dev on 2026-11-18, the custody a door-to-door sale consumed is traced by an
-            # ``INDIVIDUAL_FULFILL`` row naming the Order and the ``SCOUT_CUSTODY`` fulfillment.
             {
                 "movementType": "INDIVIDUAL_FULFILL",
                 "productId": product_id,
@@ -2491,24 +1933,12 @@ def test_show_sell_stage2_journey(
             "its reason",
         )
 
-        # --- ORD-API-02-04 / API-FIX-05: the Campaign joins ANOTHER Unit Campaign --
-        #
-        # The acceptance line is "after the Campaign joins another Unit Campaign, the old Order,
-        # fulfillment, and Council demand retain the original scope", so the live leg moves the Scout
-        # Campaign to a second Unit Campaign on the same Unit rather than rejoining the one it left —
-        # a rejoin of the same campaign would pass even if scope followed the membership.  The
-        # destination carries a receipt of its own before the move, so the leg can show the move put
-        # no demand, no custody and no history into it.  It is a campaign of this lane, not a canary:
-        # the independent canary lane is the one built at the top of the run.
         moved_name = f"{CAMPAIGN_TEMPLATE.format(data_id=lane['data_id'])} B"
         with _persona_session(browser, "06-admin-second-campaign", identities["admin"], evidence_dir) as (
             admin_page,
             _,
         ):
             admin = ShowSellPage(admin_page)
-            # ``goto_unit`` rather than a click on the Unit list: that list is a paged ``myUnits``
-            # read, and by this point in the lane's own life the account holds every Unit earlier
-            # runs left behind.  The workspace route is the direct, page-independent way in.
             admin.goto_unit(unit_id)
             admin.open_tab("tab-campaigns")
             moved_id, moved_join_code = admin.create_campaign(
@@ -2532,11 +1962,6 @@ def test_show_sell_stage2_journey(
         )
         assert moved_receipt["kernelPhysicalQty"] == SECOND_CAMPAIGN_QTY, moved_receipt
 
-        # What the Scout is holding at the moment of the move is not a guess: the side product was
-        # issued SIDE_ISSUE_QTY and never sold or returned, and every unit of the traded product's
-        # custody went to the sales above — ``planLineConsumption`` in
-        # ``tofu/application/appsync/js-resolvers/lib/custody_sale.js`` consumes a line only against
-        # that line's own product, so those sales cannot have touched the side product.
         expected_custody_at_move = {side_product_id: SIDE_ISSUE_QTY}
         custody_before_move = _campaign_custody(admin_token, campaign_id)
         custody_read_before = stage2.custody_by_product(_custody(admin_token, campaign_id))
@@ -2610,7 +2035,6 @@ def test_show_sell_stage2_journey(
             f"{custody_read_after} after it",
         )
 
-        # --- AUTH-U: the right arguments from the wrong account answer nothing ---
         outside_token = _token_for(identities["outside"])
         other_admin_token = _token_for(identities["admin2"])
         for label, token in (("outside", outside_token), ("admin with no grant on this Unit", other_admin_token)):
@@ -2632,14 +2056,6 @@ def test_show_sell_stage2_journey(
 
         built["finished"] = True
     finally:
-        # Cleanup runs whether the journey finished or not, and it is a gate rather than a log:
-        # every step reports a verdict, the evidence is written first so a failed teardown still
-        # leaves a record, and only then does a failed step turn the run red.  Before this shape, a
-        # refused ``deleteOrder`` or a disturbed canary was recorded as an observation and pytest
-        # exited 0 — which is exactly how a cleanup gate stops meaning anything.
-        # Amendment B's residue census comes first, and before the teardown: the sweep below deletes the
-        # Unit and Unit Campaign rows every Stage 2 read is keyed on, so a count of what this lane leaves in
-        # the three tables no QA identity can Scan can only be taken while those reads still answer.
         residue: dict[str, str] = {}
         if built.get("unitCampaignId"):
             residue = _residue_census(identities, built)
@@ -2673,10 +2089,6 @@ def test_show_sell_stage2_journey(
         if sweep_ids:
             cleanup.extend(_sweep_prior_lanes(identities, sweep_ids, lane["data_id"]))
         if canary.get("unitCampaignId"):
-            # The canary's own turn: the same teardown, pointed at the canary's ids, proves the sweep
-            # removes a whole lane's rows when it is told to — and leaves no fixture behind.  Its census is
-            # taken here, after the acceptance lane's teardown, so the counts also show that the lane's
-            # teardown left the canary's residue standing.
             canary_residue = _residue_census(identities, canary)
             cleanup.append(_residue_row(f"canary lane {canary['data_id']}", canary_residue))
             cleanup.extend(_teardown_lane(str(canary["data_id"]), canary, identities))
@@ -2712,6 +2124,4 @@ def test_show_sell_stage2_journey(
             passwords,
             codes,
         )
-        # Written first, then judged: the record of a failed cleanup is what a reviewer reads, and
-        # the run still has to fail.
         stage2.assert_cleanup_clean(cleanup)

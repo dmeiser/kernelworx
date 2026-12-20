@@ -1,21 +1,3 @@
-"""Wave 6.1 — finalization discovery, detail, and the frozen child rows (§5.1.4).
-
-Resolver-level cases for the six finalization reads: ``showAndSellFinalizations``
-listing APPROVED/SUSPENDED/SUPERSEDED versions in chain order with their
-``previousFinalizationId`` links, ``showAndSellFinalization`` returning the full
-record or ``null`` for an absent id, and the four paginated child reads over the
-rows one version froze — sale snapshots, work snapshots, return lines, credits.
-
-Per Amendment A every finalization row here is written through the model layer —
-``build_finalization_row`` and the suspend/supersede transforms put straight on the
-table — because no approve/reopen writer ships on this card (those are §5.2/§5.3,
-WORK-175/WORK-176); the live-``dev`` leg of this work order is the empty history,
-the null detail, and ``AUTH-U``. The one live half these tests do drive through
-product mutations is the immutability claim itself: a sale is created through
-``createShowAndSellSale``, frozen through the model snapshot, then VOIDED through
-``voidShowAndSellSale`` — and the version's snapshot answer does not move.
-"""
-
 from __future__ import annotations
 
 from typing import Any, Dict, List, Optional
@@ -36,7 +18,7 @@ from tests.unit.show_sell_fixtures import (
     assert_is_error,
     seed_show_sell_fixtures,
 )
-from tests.unit.test_show_and_sell_finalization_preview import (  # the §5.1.2 world: ended table, sales via the product
+from tests.unit.test_show_and_sell_finalization_preview import (
     A_SCOUT,
     B_SCOUT,
     ENDED_EVENT,
@@ -105,7 +87,6 @@ def world(
     inventory_table: Any,
     show_and_sells_table: Any,
 ) -> Dict[str, Any]:
-    """The Stage 1 persona world plus the tables finalization history lives on."""
     seed_show_sell_fixtures(
         units_table,
         unit_campaigns_table=unit_campaigns_table,
@@ -135,12 +116,6 @@ def _seed_finalization(
     status: str = fm.FINALIZATION_STATUS_APPROVED,
     split: str = "EQUAL",
 ) -> Dict[str, Any]:
-    """Write one version through the model layer — the §5.1.4 test fixture, per Amendment A.
-
-    The row is born APPROVED from ``build_finalization_row`` and moved by the same
-    transforms §5.2/§5.3 will run when they ship; nothing here goes through a
-    resolver this card does not ship.
-    """
     row = fm.build_finalization_row(
         show_and_sell_id=ENDED_EVENT,
         unit_campaign_id=CAMPAIGN,
@@ -162,8 +137,6 @@ def _seed_finalization(
             suspension_reason="a box came back after the approval",
         )
     elif status == fm.FINALIZATION_STATUS_SUPERSEDED:
-        # §8.7/§9.1: the road to SUPERSEDED runs through SUSPENDED — the reopen suspends
-        # the standing version with its audit, and the re-finalization retires it.
         row = fm.mark_finalization_superseded(
             fm.mark_finalization_suspended(
                 row,
@@ -177,7 +150,6 @@ def _seed_finalization(
 
 
 def _seed_child_rows(world: Dict[str, Any], finalization: Dict[str, Any]) -> List[str]:
-    """Freeze one sale (created by the real mutation), one work row, one return line, one credit."""
     fid = str(finalization[fm.FINALIZATION_ID_ATTRIBUTE])
     sale_id = _ok(_sell(world, boxes=3, key="finalized-sale"))["sale"]["saleId"]
     sale_row = _stored_sale(world["show_and_sells"], ENDED_EVENT, sale_id)
@@ -223,14 +195,8 @@ def _seed_child_rows(world: Dict[str, Any], finalization: Dict[str, Any]) -> Lis
     return [sale_id]
 
 
-# --- Discovery and chains (§5.1.4) -------------------------------------------------
-
-
 def test_history_lists_every_version_in_chain_order_with_its_predecessor(world: Dict[str, Any]) -> None:
-    """First approval, then a re-finalization: both versions stand, chained, with their own statuses."""
     _ended_event(world, boxes=4)
-    # The same key, rewritten by the supersede transform: re-finalization retires the
-    # prior version's row in place (§5.16) while appending the new version's.
     _seed_finalization(world, FIN_ONE, version_number=1, status=fm.FINALIZATION_STATUS_SUPERSEDED)
     _seed_finalization(world, FIN_TWO, version_number=2, previous=FIN_ONE)
 
@@ -248,7 +214,6 @@ def test_history_lists_every_version_in_chain_order_with_its_predecessor(world: 
 def test_detail_answers_the_whole_record_and_history_stays_readable_after_a_newer_version(
     world: Dict[str, Any],
 ) -> None:
-    """Current-versus-history: the retired version's detail still reads, exactly as it stands."""
     _ended_event(world, boxes=4)
     _seed_finalization(world, FIN_ONE, version_number=1, pool=1500)
     _seed_finalization(world, FIN_ONE, version_number=1, pool=1500, status=fm.FINALIZATION_STATUS_SUPERSEDED)
@@ -267,15 +232,13 @@ def test_detail_answers_the_whole_record_and_history_stays_readable_after_a_newe
 
     retired = _ok(_detail(FIN_ONE))
     assert retired["status"] == fm.FINALIZATION_STATUS_SUPERSEDED
-    assert retired["wholePoolCents"] == 1500  # the old pool is not restated at the new one
-    # §5.16 reason-history: the reopen's audit survives supersession, on the version.
+    assert retired["wholePoolCents"] == 1500
     assert retired["suspendedByAccountId"] == AVERY
     assert retired["suspendedAt"] == "2026-11-01T13:00:00+00:00"
     assert retired["suspensionReason"] == "a box came back after the approval"
 
 
 def test_a_suspended_version_carries_its_reopen_audit_forever(world: Dict[str, Any]) -> None:
-    """§5.16 reason-history: who, when, and why a version stopped standing — on the version."""
     _ended_event(world, boxes=4)
     _seed_finalization(world, FIN_ONE, version_number=1, status=fm.FINALIZATION_STATUS_SUSPENDED)
 
@@ -288,7 +251,6 @@ def test_a_suspended_version_carries_its_reopen_audit_forever(world: Dict[str, A
 
 
 def test_an_unfinalized_event_answers_an_empty_history_and_a_null_detail(world: Dict[str, Any]) -> None:
-    """Amendment A's live leg: empty page and null, never an error, for the never-finalized event."""
     _ended_event(world, boxes=4)
 
     page = _ok(_history())
@@ -299,7 +261,6 @@ def test_an_unfinalized_event_answers_an_empty_history_and_a_null_detail(world: 
 
 
 def test_history_pages_walk_a_cursor_and_a_cursor_cannot_cross_events(world: Dict[str, Any]) -> None:
-    """PAGE-01 on the chain: three versions page two-and-one, and the token belongs to this event."""
     _ended_event(world, boxes=4)
     _seed_finalization(world, FIN_ONE, version_number=1)
     _seed_finalization(world, FIN_ONE, version_number=1, status=fm.FINALIZATION_STATUS_SUPERSEDED)
@@ -314,8 +275,6 @@ def test_history_pages_walk_a_cursor_and_a_cursor_cannot_cross_events(world: Dic
     assert [item["versionNumber"] for item in second["items"]] == [3]
     assert second["pageInfo"]["hasNextPage"] is False
 
-    # The event-two list is empty, and the event-one token is refused there — a cursor
-    # is a positional claim inside one specific result set (PAGE-01).
     assert _ok(_history(event_id=OTHER_EVENT))["items"] == []
     error = assert_is_error(
         _history(event_id=OTHER_EVENT, page={"limit": 2, "cursor": first["pageInfo"]["endCursor"]}), "INVALID_INPUT"
@@ -332,11 +291,7 @@ def _seed_event_other(world: Dict[str, Any]) -> None:
     _seed_event(world["show_and_sells"], OTHER_EVENT)
 
 
-# --- The frozen child collections ---------------------------------------------------
-
-
 def test_child_pages_answer_the_frozen_rows_and_refuse_an_absent_version(world: Dict[str, Any]) -> None:
-    """One version's four collections, shaped, scoped, and refused whole for an id that names nothing."""
     _ended_event(world, boxes=4)
     finalization = _seed_finalization(world, FIN_ONE, version_number=1)
     _seed_child_rows(world, finalization)
@@ -394,7 +349,6 @@ def test_child_pages_answer_the_frozen_rows_and_refuse_an_absent_version(world: 
 
 
 def test_a_snapshot_survives_the_void_of_the_sale_it_came_from(world: Dict[str, Any]) -> None:
-    """§5.17's whole point: void the live sale, and the version's report answer does not move."""
     _ended_event(world, boxes=4)
     finalization = _seed_finalization(world, FIN_ONE, version_number=1)
     sale_id = _seed_child_rows(world, finalization)[0]
@@ -404,12 +358,11 @@ def test_a_snapshot_survives_the_void_of_the_sale_it_came_from(world: Dict[str, 
 
     snapshot = _ok(_children(FINALIZATION_SALE_SNAPSHOTS_FIELD, FIN_ONE))["items"][0]
     assert snapshot["saleId"] == sale_id
-    assert snapshot["totalCents"] == 1500  # the frozen answer, not the voided live row
+    assert snapshot["totalCents"] == 1500
     assert _ok(_detail(FIN_ONE))["wholePoolCents"] == 1500
 
 
 def test_child_cursors_are_scoped_to_one_version(world: Dict[str, Any]) -> None:
-    """A page token from one version's credits cannot be replayed on another version's."""
     _ended_event(world, boxes=4)
     one = _seed_finalization(world, FIN_ONE, version_number=1)
     for scout in (A_SCOUT, B_SCOUT):
@@ -435,13 +388,11 @@ def test_child_cursors_are_scoped_to_one_version(world: Dict[str, Any]) -> None:
         _children(FINALIZATION_CREDITS_FIELD, FIN_TWO, page={"limit": 1, "cursor": cursor}), "INVALID_INPUT"
     )
     assert "different request" in crossed["message"]
-    # The same version's second page answers normally.
     second = _ok(_children(FINALIZATION_CREDITS_FIELD, FIN_ONE, page={"limit": 1, "cursor": cursor}))
     assert len(second["items"]) == 1
 
 
 def test_only_the_events_unit_admin_reads_finalization_history(world: Dict[str, Any]) -> None:
-    """AUTH-U across the six reads: no existence to another Unit's admin, a removed admin, or an anonymous caller."""
     _ended_event(world, boxes=4)
     _seed_finalization(world, FIN_ONE, version_number=1)
 

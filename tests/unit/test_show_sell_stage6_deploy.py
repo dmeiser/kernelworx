@@ -1,11 +1,3 @@
-"""Pins deploy provenance selection: only push runs certify; every later run intervenes.
-
-The failure mode this guards: a ``workflow_dispatch`` deploy deploys an independently resolved
-checkout (``resolve-ref`` -> ``checkout-ref``), so the workflow ``headSha`` can name a tree that
-was never deployed, and an environment-deployment record (created per job) can name the right
-tree for the wrong reason. Distinct workflow and checkout SHAs prove the selection never guesses.
-"""
-
 from __future__ import annotations
 
 from typing import Any
@@ -13,7 +5,9 @@ from typing import Any
 from tests.e2e.utils.show_sell_stage6_deploy import select_deployment
 
 
-def _run(run_id: int, head: str, event: str, status: str, conclusion: str, created: str, updated: str | None = None) -> dict[str, Any]:
+def _run(
+    run_id: int, head: str, event: str, status: str, conclusion: str, created: str, updated: str | None = None
+) -> dict[str, Any]:
     return {
         "databaseId": run_id,
         "headSha": head,
@@ -51,7 +45,15 @@ def test_only_dispatch_green_is_not_eligible() -> None:
 
 def test_dispatch_on_another_ref_that_finished_after_the_push_intervenes() -> None:
     runs = [
-        _run(12, "4444444444444444444444444444444444444444", "workflow_dispatch", "completed", "success", "2026-12-13T01:00:00Z", "2026-12-13T03:00:00Z"),
+        _run(
+            12,
+            "4444444444444444444444444444444444444444",
+            "workflow_dispatch",
+            "completed",
+            "success",
+            "2026-12-13T01:00:00Z",
+            "2026-12-13T03:00:00Z",
+        ),
         _run(11, PUSH_SHA, "push", "completed", "success", "2026-12-13T02:00:00Z", "2026-12-13T02:30:00Z"),
     ]
     selected = select_deployment(runs)

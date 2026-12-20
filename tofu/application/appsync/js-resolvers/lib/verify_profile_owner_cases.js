@@ -1,13 +1,3 @@
-/**
- * Shared spec for the verify_profile_owner_for_* resolver family.
- *
- * The three resolvers implement one behavior: read the profile from the base
- * table under the caller's own partition key, so an item found there proves
- * ownership, and refuse everything else. Since #534 the shared key
- * construction lives in lib/owner_key.js (ownerGetItemRequest), so the three
- * files differ only in their FORBIDDEN message; every behavioral expectation
- * is asserted once, here, for all families.
- */
 import { describe, it } from 'node:test';
 import { normalizeId } from './ids.js';
 import assert from 'node:assert';
@@ -37,10 +27,6 @@ export const PROFILE_OWNER_FAMILIES = {
     },
 };
 
-/**
- * Runs the family contract against one registered family. Every family member
- * gets the same assertions, so a change to the shared behavior is made once.
- */
 export function describeVerifyProfileOwnerFamily(familyKey) {
     const family = PROFILE_OWNER_FAMILIES[familyKey];
 

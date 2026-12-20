@@ -1,22 +1,3 @@
-"""Wave 5.3 — We Owe reservation, fulfillment and the two obligation reads (§4.4.2-§4.4.4).
-
-Resolver-level cases for ``OWE-M-01``, ``OWE-M-02`` and ``OWE-Q-01``, plus the ``AUTH-U``,
-``PAGE-01``, ``VER-01`` and ``IDEM`` halves of each. Everything runs through
-``dispatch_unit_event`` against moto, so what is proved is the transaction: the
-obligation row, its append-only fulfillment record, the balance write, the movement, and
-the idempotency marker either commit together or not at all — and that a reservation moves
-sold-in-possession while leaving the shelf alone (OWE-04), while a Kernel fulfillment moves
-both together and a Council fulfillment moves neither (OWE-07). The pure half — the record
-shape, the source/movement pairing, and the target arithmetic — is
-``tests/unit/test_show_and_sell_we_owe_model.py``.
-
-The scenario is one table at one event: four boxes of caramel assigned to it, priced at five
-dollars, and a buyer who takes one Kernel now and is owed three, so the campaign's unassigned
-stock is two and the OWE-04 reservation bound has something to bite on. The seeding helpers
-are the Wave 5.2 sale lane's, because an obligation only exists as the child of a real sale:
-seeding one directly would test this lane against a row the product cannot write.
-"""
-
 from __future__ import annotations
 
 from typing import Any, Dict, List, Optional
@@ -49,7 +30,7 @@ from tests.unit.show_sell_fixtures import (
     unit_operation_event,
 )
 from tests.unit.show_sell_stock_fixtures import race_two_plans
-from tests.unit.test_show_and_sell_sales import (  # the Wave 5.2 scenario: one table, one catalog
+from tests.unit.test_show_and_sell_sales import (
     ACTIVE_EVENT,
     CAMPAIGN,
     CATALOG_ID,
@@ -77,13 +58,9 @@ from tests.unit.test_show_and_sell_sales import (  # the Wave 5.2 scenario: one 
 AVERY = account_id("Avery")
 CREW_529_CAMPAIGN = "uc-crew-529-spring-2027"
 BUYER = "Buyer Bee"
-#: A second table in the same campaign, used only where a read filters by event.
 RIVAL_ID = "SSE#rival-table"
-#: A catalog product the campaign has never received, so its obligation has no balance row.
 THIRD_PRODUCT = f"{CATALOG_ID}#prod-3"
 
-#: The obligation's SDL fields, as the read answers them. ``check_show_and_sell_schema.test.ts``
-#: pins the same list against the SDL, so a payload field that appears here and not there fails.
 OBLIGATION_FIELDS = [
     "weOweId",
     "unitCampaignId",
@@ -118,9 +95,6 @@ FULFILLMENT_FIELDS = [
 ]
 
 
-# --- Handler turns ---------------------------------------------------------------
-
-
 def _call(
     field: str,
     caller: Optional[str],
@@ -146,12 +120,6 @@ def _version(expected: int) -> Dict[str, Any]:
 
 
 def _owe_version(we_owe_id: str) -> int:
-    """The obligation's current version, as a screen that just read it would hold it.
-
-    Every accepted write moves it, so the tests that are not about a stale version read it
-    back instead of tracking it by hand — and a version they track by hand is one they can
-    get wrong without meaning to.
-    """
     return int(sm.load_we_owe_by_id_or_not_found(we_owe_id)[sm.VERSION_ATTRIBUTE])
 
 
@@ -215,9 +183,6 @@ def _receipt(quantity: int = 4, caller: str = "Avery", *, key: str = "receipt-1"
     )
 
 
-# --- Seeded state ----------------------------------------------------------------
-
-
 @pytest.fixture
 def world(
     units_table: Any,
@@ -229,7 +194,6 @@ def world(
     inventory_table: Any,
     show_and_sells_table: Any,
 ) -> Dict[str, Any]:
-    """The Stage 1 persona world plus the two tables the We Owe writes touch."""
     seed_show_sell_fixtures(
         units_table,
         unit_campaigns_table=unit_campaigns_table,
@@ -248,7 +212,6 @@ def world(
 
 
 def _seed_table(world: Dict[str, Any], *, physical: int = 6, rival: bool = False) -> None:
-    """The running event with stock assigned to it, and a second event when a test wants one."""
     _seed_event(world["show_and_sells"], ACTIVE_EVENT)
     if rival:
         _seed_event(world["show_and_sells"], RIVAL_ID)
@@ -256,18 +219,12 @@ def _seed_table(world: Dict[str, Any], *, physical: int = 6, rival: bool = False
 
 
 def _offer_second_product(world: Dict[str, Any], *event_ids: str, allocated: int = 4) -> None:
-    """Give the campaign four boxes of the second product and assign them to these events."""
     _seed_balance(world["inventory"], OTHER_PRODUCT, physical=allocated)
     for event_id in event_ids:
         _seed_allocation(world["inventory"], event_id, OTHER_PRODUCT, allocated=allocated)
 
 
 def _event_version(world: Dict[str, Any], event_id: str) -> int:
-    """The event's current version, as a screen that just opened it would hold it.
-
-    Each accepted sale moves the event row, so a test that sells twice at one table has to
-    read the version back — the same optimistic-lock rule a stale write is there to enforce.
-    """
     return int(_stored_event(world["show_and_sells"], event_id)[sm.VERSION_ATTRIBUTE])
 
 
@@ -284,7 +241,6 @@ def _sale(
     caller: Optional[str] = "Avery",
     **extras: Any,
 ) -> Any:
-    """Sell at this table through Wave 5.2's own entry, so the obligation is a real child row."""
     payload: Dict[str, Any] = {
         "showAndSellId": event_id,
         "saleAt": SALE_AT,
@@ -299,7 +255,6 @@ def _sale(
 
 
 def _owed(world: Dict[str, Any], **kwargs: Any) -> Dict[str, Any]:
-    """One sale that owes three, with its answer asserted."""
     answer = _ok(_sale(world, **kwargs))
     assert len(answer["obligations"]) == 1
     return answer
@@ -307,9 +262,6 @@ def _owed(world: Dict[str, Any], **kwargs: Any) -> Dict[str, Any]:
 
 def _owe_id(world: Dict[str, Any], **kwargs: Any) -> str:
     return str(_owed(world, **kwargs)["obligations"][0]["weOweId"])
-
-
-# --- Storage reads ---------------------------------------------------------------
 
 
 def _fulfillment_rows(show_and_sells_table: Any) -> List[Dict[str, Any]]:
@@ -330,11 +282,6 @@ def _movement_by_id(inventory_table: Any, movement_id: str) -> Optional[Dict[str
 
 
 def _markers_for(show_and_sells_table: Any, operation: str) -> List[Dict[str, Any]]:
-    """One operation's idempotency markers.
-
-    The sale that created the obligation writes its own marker in the same table, so counting
-    every marker would charge this lane's write for a row another resolver committed.
-    """
     return [row for row in _marker_rows(show_and_sells_table) if f"#{operation}#" in str(row.get("pk", ""))]
 
 
@@ -344,24 +291,10 @@ def _stored_owe(world: Dict[str, Any], we_owe_id: str) -> Dict[str, Any]:
     return row
 
 
-# --- The eventual-consistency seam -----------------------------------------------
-
-#: The two indexes §6.4 gives the We Owe aggregates. Both are projected copies, so both are
-#: allowed to answer a row as it looked before the write that moved it.
 _OBLIGATION_INDEXES = ("weOweId-index", "unitCampaignId-status-index")
 
 
 def _lagging_obligation_indexes(monkeypatch: pytest.MonkeyPatch, stale: Dict[str, Dict[str, Any]]) -> None:
-    """Make both obligation indexes project the named rows one write behind the base table.
-
-    The only honest test of an index-backed read is one where the index and the table disagree,
-    because that is what an eventual index does on its own schedule. Each scenario row is
-    restated with the attributes the index still believes — and a row lives in the range its
-    stale state names, not the one the real index projects, which is what a projection that has
-    not caught up with a status change looks like. Every other read is handed to the real
-    function untouched, so what can fail here is a read that answered from the projection
-    instead of from the row.
-    """
     discover_rows = sm.query_all_items
 
     def restate(row: Dict[str, Any]) -> Dict[str, Any]:
@@ -374,12 +307,8 @@ def _lagging_obligation_indexes(monkeypatch: pytest.MonkeyPatch, stale: Dict[str
         asked = query_kwargs.get("ExpressionAttributeValues", {}).get(":status")
         real = discover_rows(table, query_kwargs, max_items)
         if asked is None:
-            # The direct read: no range to disagree about, so only the attributes lie.
             return [restate(row) for row in real]
         rows = [restate(row) for row in real]
-        # A row whose stale state names the other range is still in the index under its old
-        # state, so it is injected into this one. The base table read that follows is what
-        # decides what it is now.
         other = "CLOSED" if asked == "OPEN" else "OPEN"
         other_kwargs = {
             **query_kwargs,
@@ -400,13 +329,9 @@ def _lagging_obligation_indexes(monkeypatch: pytest.MonkeyPatch, stale: Dict[str
     monkeypatch.setattr(sm, "query_all_items", query)
 
 
-# --- OWE-M-01-01, OWE-M-01-02: setWeOweReservation --------------------------------
-
-
 def test_owe_m_01_01_a_partial_reservation_moves_possession_and_leaves_the_shelf_alone(
     world: Dict[str, Any],
 ) -> None:
-    """OWE-M-01-01, OWE-04: reserved stock leaves sellable stock, never the Kernel's shelf."""
     _seed_table(world)
     we_owe_id = _owe_id(world)
     before = _stored_balance(world["inventory"], PRODUCT)
@@ -444,7 +369,6 @@ def test_owe_m_01_01_a_partial_reservation_moves_possession_and_leaves_the_shelf
 def test_owe_m_01_02_targets_above_remaining_or_unassigned_are_refused_and_write_nothing(
     world: Dict[str, Any],
 ) -> None:
-    """OWE-M-01-02: a reservation cannot promise more than is owed, nor stock someone else holds."""
     _seed_table(world)
     we_owe_id = _owe_id(world)
 
@@ -470,7 +394,6 @@ def test_owe_m_01_02_targets_above_remaining_or_unassigned_are_refused_and_write
 def test_owe_m_01_02_target_zero_releases_the_reservation_without_reassigning_it(
     world: Dict[str, Any],
 ) -> None:
-    """OWE-M-01-02: zero is a complete release, and released stock goes back to the pool, not to a buyer."""
     _seed_table(world)
     we_owe_id = _owe_id(world)
     _ok(_reserve(we_owe_id, 2))
@@ -493,14 +416,6 @@ def test_owe_m_01_02_target_zero_releases_the_reservation_without_reassigning_it
 
 
 def test_a_reservation_retry_whose_obligation_is_gone_answers_not_found(world: Dict[str, Any]) -> None:
-    """A retry of a committed write whose obligation row is gone is answered by the tenant gate.
-
-    The marker and the obligation commit together, so a missing obligation is out-of-band
-    corruption rather than a caller's error — but the row genuinely does not exist, so the
-    read that gates every We Owe write answers ``NOT_FOUND`` for it, and the retry writes
-    nothing. The narrow loader path behind it raises an internal fault when it is consulted
-    (see ``tests/unit/test_show_and_sell_we_owe_model.py``).
-    """
     _seed_table(world)
     we_owe_id = _owe_id(world)
     _ok(_reserve(we_owe_id, 1, version=1, key="reserve-1"))
@@ -523,7 +438,6 @@ def test_a_reservation_retry_whose_obligation_is_gone_answers_not_found(world: D
 
 
 def test_an_equal_reservation_target_writes_no_movement_and_moves_no_stock(world: Dict[str, Any]) -> None:
-    """§4.4.2: a target is a statement about the whole reservation, so repeating it moves nothing."""
     _seed_table(world)
     we_owe_id = _owe_id(world)
     first = _ok(_reserve(we_owe_id, 2))
@@ -540,14 +454,6 @@ def test_an_equal_reservation_target_writes_no_movement_and_moves_no_stock(world
 def test_a_zero_target_on_a_we_owe_only_sale_with_no_balance_row_answers_a_zero_position(
     world: Dict[str, Any],
 ) -> None:
-    """§4.4.2: a no-op reservation on an obligation with no balance row behind it.
-
-    A We Owe-only sale never receipts its product, so the obligation can exist with no
-    ``InventoryBalance`` row at all — a catalog product the campaign has never received. The
-    target equals the reservation the obligation already holds, so the write is a no-op: no
-    stock moves, no movement is written, and the answer must still carry the zero position a
-    sale with no stock answers with rather than an internal fault that poisons the replay.
-    """
     _seed_event(world["show_and_sells"], ACTIVE_EVENT)
     we_owe_id = _owe_id(world, product_id=THIRD_PRODUCT, immediate=0, we_owe=2, key="sale-1")
     assert _stored_balance(world["inventory"], THIRD_PRODUCT) is None
@@ -570,13 +476,6 @@ def test_a_zero_target_on_a_we_owe_only_sale_with_no_balance_row_answers_a_zero_
 def test_a_no_op_reservation_pins_the_version_it_read_at_the_transaction_level(
     world: Dict[str, Any], monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """§4.4.2: the no-op path stages the same version pin the real path does.
-
-    A target that equals the reservation already held writes nothing — no obligation write,
-    no movement, no stock change — but it is still pinned to the version the caller read, so
-    a writer that moved the row between the read and the transaction cancels the whole
-    transaction, marker included, rather than committing an answer built on a stale row.
-    """
     _seed_table(world)
     we_owe_id = _owe_id(world)
     captured: Dict[str, Any] = {}
@@ -601,23 +500,11 @@ def test_a_no_op_reservation_pins_the_version_it_read_at_the_transaction_level(
 def test_a_no_op_reservation_loses_the_whole_transaction_when_the_obligation_moved_since_the_read(
     world: Dict[str, Any],
 ) -> None:
-    """§4.4.2: a no-op reservation still loses the whole transaction to a stale read.
-
-    A target that equals the reservation already held writes nothing — no obligation write,
-    no movement, no stock change — and used to commit its marker anyway, so a caller that
-    read a row another writer had moved would be answered with a stale answer for a write
-    that should never have happened. The no-op path is pinned to the version the read saw:
-    the real write commits first and moves the row, the no-op's pin then fails, and the
-    transaction — marker included — is cancelled whole.
-    """
     _seed_table(world)
     we_owe_id = _owe_id(world)
     row = sm.load_we_owe_by_id_or_not_found(we_owe_id)
     now_iso = utc_now_iso()
 
-    # Both plans are staged from ONE read, exactly as two concurrent requests would: the
-    # real write is what the first of them will do, the no-op is what the second of them
-    # will do, and DynamoDB decides which one wins.
     target = sm.we_owe_reservation_targets(row, 1, unassigned_qty=2)
     sections = _sale_sections(CAMPAIGN, [PRODUCT])
     runner = IdempotentMutationRunner()
@@ -676,14 +563,6 @@ def test_a_no_op_reservation_loses_the_whole_transaction_when_the_obligation_mov
 def test_a_fulfillment_that_closes_a_reservation_never_demands_stock_this_write_delivers(
     world: Dict[str, Any],
 ) -> None:
-    """OWE-07, §4.4.3: the two-delta coverage condition is stated over the whole write.
-
-    Two boxes reserved for a buyer who owes two, physical down to two, and one write delivers
-    both. The obligation closes and the balance must land on (0, 0): a per-delta condition
-    would demand that the Kernel still hold the units this same write delivers — physical at
-    least possession plus the decrement, i.e. four — and refuse the write whole. The
-    condition is now stated over the write's own deltas and passes.
-    """
     _seed_event(world["show_and_sells"], ACTIVE_EVENT)
     _seed_stock(world, physical=3, allocated=1)
     we_owe_id = _owe_id(world, immediate=1, we_owe=2)
@@ -707,7 +586,6 @@ def test_a_fulfillment_that_closes_a_reservation_never_demands_stock_this_write_
 def test_owe_m_01_03_reservation_is_guarded_by_tenancy_a_stale_version_and_replay(
     world: Dict[str, Any],
 ) -> None:
-    """OWE-M-01-03, AUTH-U, VER-01, IDEM: one obligation, one writer at a time, one answer per key."""
     _seed_table(world)
     we_owe_id = _owe_id(world)
 
@@ -734,7 +612,6 @@ def test_owe_m_01_03_reservation_is_guarded_by_tenancy_a_stale_version_and_repla
 
 
 def test_owe_05_a_new_receipt_never_reserves_stock_for_an_older_obligation(world: Dict[str, Any]) -> None:
-    """OWE-05: receipts raise the shelf; only an admin's reservation write moves an obligation's holding."""
     _seed_table(world)
     we_owe_id = _owe_id(world)
     _ok(_reserve(we_owe_id, 2))
@@ -753,13 +630,9 @@ def test_owe_05_a_new_receipt_never_reserves_stock_for_an_older_obligation(world
     )
 
 
-# --- OWE-M-02-01, OWE-M-02-02: fulfillWeOwe --------------------------------------
-
-
 def test_owe_m_02_01_a_partial_kernel_fulfillment_moves_both_stock_terms_and_leaves_the_sale_alone(
     world: Dict[str, Any],
 ) -> None:
-    """OWE-M-02-01, OWE-07, OWE-03: the shelf and the sold-in-our-possession count leave together."""
     _seed_table(world)
     created = _owed(world)
     we_owe_id = created["obligations"][0]["weOweId"]
@@ -819,7 +692,6 @@ def test_owe_m_02_01_a_partial_kernel_fulfillment_moves_both_stock_terms_and_lea
 def test_owe_m_02_02_an_external_fulfillment_closes_the_uncovered_part_and_moves_no_stock(
     world: Dict[str, Any],
 ) -> None:
-    """OWE-M-02-02: a Council supplies what no Kernel is promised to, and no Unit quantity changes."""
     _seed_table(world)
     we_owe_id = _owe_id(world)
     balance_before = dict(_stored_balance(world["inventory"], PRODUCT))
@@ -841,7 +713,6 @@ def test_owe_m_02_02_an_external_fulfillment_closes_the_uncovered_part_and_moves
 def test_owe_m_02_02_a_covered_quantity_must_be_released_before_a_council_may_supply_it(
     world: Dict[str, Any],
 ) -> None:
-    """OWE-M-02-02, OWE-07: the Council cannot deliver a unit the Kernel has already set aside."""
     _seed_table(world)
     we_owe_id = _owe_id(world)
     _ok(_reserve(we_owe_id, 2))
@@ -876,7 +747,6 @@ def test_owe_m_02_02_a_covered_quantity_must_be_released_before_a_council_may_su
 def test_owe_m_02_03_an_obligation_closes_only_at_zero_remaining_and_zero_reserved(
     world: Dict[str, Any],
 ) -> None:
-    """OWE-M-02-03, OWE-09: partial fulfillment is the normal case; closure needs both numbers at zero."""
     _seed_table(world)
     we_owe_id = _owe_id(world, we_owe=2)
     _ok(_reserve(we_owe_id, 2))
@@ -911,7 +781,6 @@ def test_owe_m_02_03_an_obligation_closes_only_at_zero_remaining_and_zero_reserv
 def test_owe_m_02_03_excess_quantity_a_bad_source_and_a_stale_version_write_nothing(
     world: Dict[str, Any],
 ) -> None:
-    """OWE-M-02-03: every refusal lands before a write, and the trail is what it was before the call."""
     _seed_table(world)
     we_owe_id = _owe_id(world)
 
@@ -944,7 +813,6 @@ def test_owe_m_02_03_excess_quantity_a_bad_source_and_a_stale_version_write_noth
 
 
 def test_idem_a_fulfillment_retry_answers_the_record_that_committed(world: Dict[str, Any]) -> None:
-    """IDEM: the retry's answer is the same record, so one delivery is never counted twice."""
     _seed_table(world)
     we_owe_id = _owe_id(world)
     _ok(_reserve(we_owe_id, 2))
@@ -965,11 +833,6 @@ def test_idem_a_fulfillment_retry_answers_the_record_that_committed(world: Dict[
 
 
 def test_a_fulfillment_retry_whose_record_is_gone_is_an_internal_fault(world: Dict[str, Any]) -> None:
-    """A completed marker replays its stored answer; a back-fill that died has to load the record.
-
-    The record and the obligation commit together, so a missing record on that narrow path is
-    an internal fault, not a caller's error — and the retry must not write a second record.
-    """
     _seed_table(world)
     we_owe_id = _owe_id(world)
     _ok(_reserve(we_owe_id, 1))
@@ -995,13 +858,9 @@ def test_a_fulfillment_retry_whose_record_is_gone_is_an_internal_fault(world: Di
     assert len(_movement_of(world["inventory"], inv.WE_OWE_FULFILL)) == 1
 
 
-# --- OWE-Q-01: the two reads -----------------------------------------------------
-
-
 def test_owe_q_01_01_the_direct_read_answers_the_obligation_and_its_history_oldest_first(
     world: Dict[str, Any],
 ) -> None:
-    """OWE-Q-01: origin links, versions, covered/uncovered, and the fulfillment trail behind them."""
     _seed_table(world)
     created = _owed(world, buyerPhone="303-555-0100", buyerEmail="bee@example.test")
     we_owe_id = created["obligations"][0]["weOweId"]
@@ -1055,7 +914,6 @@ def test_owe_q_01_01_the_direct_read_answers_the_obligation_and_its_history_olde
 def test_the_direct_read_addresses_the_obligation_and_not_its_history_by_id(
     world: Dict[str, Any],
 ) -> None:
-    """§6.4: ``weOweId-index`` holds the obligation and its records, so the marker picks the aggregate."""
     _seed_table(world)
     we_owe_id = _owe_id(world)
     _ok(_reserve(we_owe_id, 1))
@@ -1080,7 +938,6 @@ def test_the_direct_read_addresses_the_obligation_and_not_its_history_by_id(
 def test_owe_q_01_01_the_list_reports_every_number_a_report_adds_up_and_no_history(
     world: Dict[str, Any],
 ) -> None:
-    """OWE-Q-01: the rows are the report — covered is ``reservedQty``, uncovered is on the row."""
     _seed_table(world, rival=True)
     _offer_second_product(world, ACTIVE_EVENT, RIVAL_ID, allocated=4)
 
@@ -1116,7 +973,6 @@ def test_owe_q_01_01_the_list_reports_every_number_a_report_adds_up_and_no_histo
 
 
 def test_owe_q_01_01_filters_select_by_state_event_product_and_buyer(world: Dict[str, Any]) -> None:
-    """OWE-Q-01: partial fulfillment keeps an obligation in the OPEN list, with its quantities."""
     _seed_table(world, rival=True)
     _offer_second_product(world, ACTIVE_EVENT, RIVAL_ID, allocated=4)
 
@@ -1161,7 +1017,6 @@ def test_owe_q_01_01_filters_select_by_state_event_product_and_buyer(world: Dict
 def test_page_01_obligation_pages_are_complete_ordered_and_scoped_to_their_filters(
     world: Dict[str, Any],
 ) -> None:
-    """PAGE-01: a cursor continues one specific result set — the campaign and its filters."""
     _seed_table(world)
     _offer_second_product(world, ACTIVE_EVENT, allocated=6)
 
@@ -1197,18 +1052,6 @@ def test_page_01_obligation_pages_are_complete_ordered_and_scoped_to_their_filte
 def test_a_lagging_obligation_index_never_answers_for_the_base_table_on_either_read(
     world: Dict[str, Any], monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """SEC-06, OWE-Q-01: the two We Owe indexes find the row, and the base table says what it is.
-
-    A reservation and a fulfillment both move ``status`` and every quantity, and the two
-    indexes that reach an obligation by id and by campaign state are projected copies that
-    catch up later. So the projection here restates each row as it was before the write that
-    moved it: the reserved obligation is still the unreserved OPEN row at version 1, and the
-    fulfilled one is still the OPEN row at version 2 that reserved three and owes three more
-    — the fulfillment has not reached the index yet, so it still projects it as an obligation
-    that is open and holding stock. A read that answered from the projection would show an
-    admin quantities that no longer exist, hand back a version the next write would then pin,
-    and list a fulfilled obligation as still owed.
-    """
     _seed_table(world, physical=10)
     reserved_id = _owe_id(world)
     closed_id = _owe_id(world, buyer_name="Caterpillar", key="sale-2")
@@ -1267,7 +1110,6 @@ def test_a_lagging_obligation_index_never_answers_for_the_base_table_on_either_r
 def test_owe_q_01_02_tenancy_is_the_obligations_row_and_the_buyer_is_only_a_name(
     world: Dict[str, Any],
 ) -> None:
-    """AUTH-U plus the privacy rule: an unknown id and a foreign id give the same answer."""
     _seed_table(world)
     we_owe_id = _owe_id(world, buyerPhone="303-555-0100", buyerEmail="bee@example.test")
     _ok(_reserve(we_owe_id, 1))
@@ -1301,7 +1143,6 @@ def test_owe_q_01_02_tenancy_is_the_obligations_row_and_the_buyer_is_only_a_name
 
 
 def test_owe_q_01_02_two_products_one_campaign_never_share_a_read(world: Dict[str, Any]) -> None:
-    """OWE-Q-01-02: the campaign's obligations are listed by row, not by a second product's rows."""
     _seed_table(world)
     _offer_second_product(world, ACTIVE_EVENT, allocated=4)
 
@@ -1327,7 +1168,6 @@ def test_owe_q_01_02_two_products_one_campaign_never_share_a_read(world: Dict[st
 
 
 def test_an_obligation_is_not_readable_through_another_campaigns_id(world: Dict[str, Any]) -> None:
-    """Tenancy is the obligation's own row: a foreign caller cannot reach it by id, or by list."""
     _seed_table(world)
     we_owe_id = _owe_id(world)
     _ok(_reserve(we_owe_id, 1))

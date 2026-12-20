@@ -1,21 +1,3 @@
-"""#429: the AWS managed core rule set flips from Count to Block in prod.
-
-The waf module stages AWSManagedRulesCommonRuleSet in Count via the
-``managed_rule_action`` variable default, so SQLi/XSS/server-exploit
-signatures only logged while the rollout was observed. This test resolves
-each environment's *effective* managed-rule action from the environment's
-module call combined with the module's dynamic ``override_action`` block,
-and asserts the override AWS will actually render for the rule group:
-
-- prod overrides the variable to ``Block`` -> rendered ``override_action { none {} }``,
-  meaning the rule group's own per-signature ``Block`` actions take effect;
-- dev and ephemeral do not override it -> the module default ``Count`` keeps
-  dev in observe-only mode and ephemeral creates no WAF at all.
-
-The flip is live prod edge behavior: traffic matching a core-ruleset
-signature starts receiving 403s instead of being logged and allowed.
-"""
-
 from __future__ import annotations
 
 import json
@@ -74,12 +56,6 @@ def module_default(doc: dict, name: str):
 
 
 def override_blocks_for(doc: dict, action: str) -> set[str]:
-    """Resolve which override_action blocks render for a given action value.
-
-    The module expresses the choice as dynamic blocks keyed on
-    ``var.managed_rule_action == "<value>" ? [1] : []``; a literal match on
-    that key selects the sub-block, mirroring how tofu evaluates it.
-    """
     acl = None
     for entry in doc.get("resource", []):
         for bodies in entry.get("aws_wafv2_web_acl", {}).items():
@@ -107,8 +83,6 @@ def test_prod_flips_managed_rule_action_to_block():
 
 def test_prod_renders_override_none_so_managed_rules_block():
     waf = load_hcl(WAF_MODULE)
-    # override_action { none {} } leaves the rule group's own actions in
-    # force: every CommonRuleSet signature ships with action Block.
     assert override_blocks_for(waf, effective_action("prod")) == {"none"}
 
 

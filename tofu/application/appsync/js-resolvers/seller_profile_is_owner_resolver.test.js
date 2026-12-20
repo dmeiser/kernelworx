@@ -31,7 +31,6 @@ describe('seller_profile_is_owner_resolver response', () => {
             identity: { sub: 'ACCOUNT#user-123' },
             source: { ownerAccountId: 'user-123' },
         };
-        // normalizeIdOrPrefix prefixes callerAccountId; neither expectedOwnerPrefixed nor callerAccountId matches clean
         assert.strictEqual(response(ctx), false);
     });
 

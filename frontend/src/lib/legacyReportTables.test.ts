@@ -1,14 +1,3 @@
-/**
- * Legacy Seller Report and Order Details assembly tests (delivery checklist
- * §8.2.2, §8.2.3).
- *
- * These two reports are the ones volunteers already hold, so the test reads the
- * workbook back rather than trusting the writer, and compares it against the same
- * table the screen renders. A golden row is a row of the file as it has always
- * been: header labels and order, the sheet name, the download name, the totals row,
- * and an empty quantity cell where a seller sold none of a product.
- */
-
 import * as XLSX from 'xlsx';
 import { describe, expect, it } from 'vitest';
 import {
@@ -36,9 +25,10 @@ import {
 import type { LegacyUnitSummary } from './legacyUnitSummary';
 import type { LegacyCampaignRow, LegacyOrderRow } from './legacyReportLoader';
 
-/** The fixture report, assembled once for the whole suite. */
 function fixtureSummary(): LegacyUnitSummary {
-  const campaigns = Object.values(legacyCampaignsByProfile).flat().filter((campaign) => campaignMatchesScope(campaign, legacyScope));
+  const campaigns = Object.values(legacyCampaignsByProfile)
+    .flat()
+    .filter((campaign) => campaignMatchesScope(campaign, legacyScope));
   const orders = campaigns
     .flatMap((campaign) => (legacyOrdersByCampaign[campaign.campaignId] ?? [[]]).flat())
     .map(normalizeLegacyOrder);
@@ -50,7 +40,6 @@ function fixtureSummary(): LegacyUnitSummary {
   });
 }
 
-/** A report built from hand-written rows, for the cases the fixture does not carry. */
 function summaryOf(sellers: { profileId: string; sellerName: string; orders: LegacyOrderRow[] }[]): LegacyUnitSummary {
   const campaigns: LegacyCampaignRow[] = sellers.map((seller) => ({
     campaignId: `CAMPAIGN#${seller.profileId}`,
@@ -81,7 +70,6 @@ function summaryOf(sellers: { profileId: string; sellerName: string; orders: Leg
   });
 }
 
-/** The two surfaces' renderings of the same assembled table. */
 function workbookView(table: LegacyReportTable) {
   return legacyRenderedTable(table, 'workbook');
 }
@@ -89,13 +77,16 @@ function screenView(table: LegacyReportTable) {
   return legacyRenderedTable(table, 'screen');
 }
 
-/** Build a workbook and read every sheet back as rows, the way a spreadsheet app does. */
 async function workbookRows(table: LegacyReportTable): Promise<{ name: string; rows: unknown[][] }[]> {
   const bytes = await writeLegacyWorkbook(table);
   const workbook = XLSX.read(new Uint8Array(bytes), { type: 'array' });
   return workbook.SheetNames.map((name) => ({
     name,
-    rows: XLSX.utils.sheet_to_json<unknown[]>(workbook.Sheets[name] as XLSX.WorkSheet, { header: 1, raw: true, defval: '' }),
+    rows: XLSX.utils.sheet_to_json<unknown[]>(workbook.Sheets[name] as XLSX.WorkSheet, {
+      header: 1,
+      raw: true,
+      defval: '',
+    }),
   }));
 }
 
@@ -104,7 +95,15 @@ describe('the Seller Report', () => {
     const table = legacySellerReportTable(fixtureSummary());
     expect(table.sheetName).toBe(LEGACY_SELLER_SHEET);
     expect(table.fileName).toBe('Pack_42_Popcorn Sale_2025_Seller_Report.xlsx');
-    expect(workbookView(table).header).toEqual(['Scout Name', 'Café Caramel', 'Caramel', 'Kettle Corn', 'Sampler Mix', 'Total Items', 'Total Sales']);
+    expect(workbookView(table).header).toEqual([
+      'Scout Name',
+      'Café Caramel',
+      'Caramel',
+      'Kettle Corn',
+      'Sampler Mix',
+      'Total Items',
+      'Total Sales',
+    ]);
     expect(workbookView(table).rows).toEqual([
       ['Ada Owned', 0, 1, 2, 2, 5, 66],
       ['Beth Reader', 0, 0, 3, 0, 3, 36],
@@ -151,7 +150,15 @@ describe('the Seller Report', () => {
             orderDate: '2025-09-04T10:00:00Z',
             paymentMethod: 'CASH',
             totalAmount: 12,
-            lineItems: [{ productId: 'P', productName: '@cmd|\'C\\WINDOWS\\system32\\calc.exe\'!A0', quantity: 1, pricePerUnit: 12, subtotal: 12 }],
+            lineItems: [
+              {
+                productId: 'P',
+                productName: "@cmd|'C\\WINDOWS\\system32\\calc.exe'!A0",
+                quantity: 1,
+                pricePerUnit: 12,
+                subtotal: 12,
+              },
+            ],
           },
         ],
       },
@@ -159,14 +166,17 @@ describe('the Seller Report', () => {
     const sellerTable = legacySellerReportTable(summary);
     expect(workbookView(sellerTable).header[0]).toBe('Scout Name');
     expect(workbookView(sellerTable).rows[0][0]).toBe("'=SUM(1,2)");
-    // React escapes what it renders, so the screen prints the name as it was read.
-    // Sanitizing for the screen would show a quote nobody typed.
     expect(screenView(sellerTable).header[0]).toBe('Scout');
     expect(screenView(sellerTable).rows[0][0]).toBe('=SUM(1,2)');
-    expect(screenView(sellerTable).header[1]).toBe('@cmd|\'C\\WINDOWS\\system32\\calc.exe\'!A0');
+    expect(screenView(sellerTable).header[1]).toBe("@cmd|'C\\WINDOWS\\system32\\calc.exe'!A0");
 
     const orderTable = legacyOrderDetailsTable(summary);
-    expect(workbookView(orderTable).header).toEqual(['Scout', 'Customer', "'@cmd|'C\\WINDOWS\\system32\\calc.exe'!A0", 'Total']);
+    expect(workbookView(orderTable).header).toEqual([
+      'Scout',
+      'Customer',
+      "'@cmd|'C\\WINDOWS\\system32\\calc.exe'!A0",
+      'Total',
+    ]);
     expect(workbookView(orderTable).rows[0][0]).toBe("'=SUM(1,2)");
     expect(workbookView(orderTable).rows[0][1]).toBe("'-4+3");
     expect(screenView(orderTable).rows[0][0]).toBe('=SUM(1,2)');
@@ -177,13 +187,17 @@ describe('the Seller Report', () => {
 
   it('orders several sellers by sales, the same rows the workbook writes', () => {
     const table = legacySellerReportTable(fixtureSummary());
-    expect(table.rows.map((row) => row[0])).toEqual(['Ada Owned', 'Beth Reader', 'Cai Writer', 'Dana Owned', 'Erin Inactive']);
+    expect(table.rows.map((row) => row[0])).toEqual([
+      'Ada Owned',
+      'Beth Reader',
+      'Cai Writer',
+      'Dana Owned',
+      'Erin Inactive',
+    ]);
   });
 
   it('prints an unsold product as 0 on both surfaces, as both shipped builders do', () => {
     const table = legacySellerReportTable(fixtureSummary());
-    // CampaignReportsPage: the workbook writes `totals[product] || 0` and the screen
-    // renders `{totals[productName] || 0}` — the Seller Report has no empty cell.
     expect(workbookView(table).rows[1]).toEqual(['Beth Reader', 0, 0, 3, 0, 3, 36]);
     expect(screenView(table).rows[1]).toEqual(['Beth Reader', 0, 0, 3, 0, 3, 36]);
   });
@@ -205,7 +219,15 @@ describe('the Order Details', () => {
     const table = legacyOrderDetailsTable(fixtureSummary());
     expect(table.sheetName).toBe(LEGACY_ORDER_SHEET);
     expect(table.fileName).toBe('Pack_42_Popcorn Sale_2025_Order_Details.xlsx');
-    expect(workbookView(table).header).toEqual(['Scout', 'Customer', 'Café Caramel', 'Caramel', 'Kettle Corn', 'Sampler Mix', 'Total']);
+    expect(workbookView(table).header).toEqual([
+      'Scout',
+      'Customer',
+      'Café Caramel',
+      'Caramel',
+      'Kettle Corn',
+      'Sampler Mix',
+      'Total',
+    ]);
     expect(workbookView(table).rows).toEqual([
       ['Ada Owned', 'Nina Park', '', 1, 2, '', 42],
       ['Ada Owned', 'Omar Ruiz', '', '', '', 2, 24],
@@ -219,8 +241,6 @@ describe('the Order Details', () => {
 
   it('writes a dash on screen and an empty cell in the file for the same zero quantity', () => {
     const table = legacyOrderDetailsTable(fixtureSummary());
-    // The shipped builders: the workbook maps the quantity through `totalQuantity ||
-    // ''`, the screen renders `totalQuantity > 0 ? totalQuantity : '-'`.
     expect(workbookView(table).rows[1]).toEqual(['Ada Owned', 'Omar Ruiz', '', '', '', 2, 24]);
     expect(screenView(table).rows[1]).toEqual(['Ada Owned', 'Omar Ruiz', '-', '-', '-', 2, 24]);
   });
@@ -230,7 +250,6 @@ describe('the Order Details', () => {
     const view = workbookView(table);
     const [sheet] = await workbookRows(table);
     expect(sheet?.rows).toEqual([view.header, ...view.rows, view.totalsRow]);
-    // The writer hands back indexable bytes, which is what a download needs.
     expect(await writeLegacyWorkbook(table)).toBeInstanceOf(Uint8Array);
   });
 
@@ -248,9 +267,7 @@ describe('the Order Details', () => {
             orderDate: '2025-09-04T10:00:00Z',
             paymentMethod: 'CASH',
             totalAmount: 24,
-            lineItems: [
-              { productId: 'P1', productName: 'constructor', quantity: 2, pricePerUnit: 12, subtotal: 24 },
-            ],
+            lineItems: [{ productId: 'P1', productName: 'constructor', quantity: 2, pricePerUnit: 12, subtotal: 24 }],
           },
           {
             orderId: 'ORDER#proto-2',
@@ -266,7 +283,13 @@ describe('the Order Details', () => {
       },
     ]);
     const sellerTable = legacySellerReportTable(summary);
-    expect(workbookView(sellerTable).header).toEqual(['Scout Name', 'constructor', 'toString', 'Total Items', 'Total Sales']);
+    expect(workbookView(sellerTable).header).toEqual([
+      'Scout Name',
+      'constructor',
+      'toString',
+      'Total Items',
+      'Total Sales',
+    ]);
     expect(workbookView(sellerTable).rows[0]).toEqual(['Proto Scout', 2, 1, 3, 36]);
     expect(workbookView(sellerTable).totalsRow).toEqual(['Total', 2, 1, 3, 36]);
     const orderTable = legacyOrderDetailsTable(summary);
@@ -278,11 +301,6 @@ describe('the Order Details', () => {
   });
 
   it('keeps a negative quantity in the file and prints the dash on screen, as the shipped page does', () => {
-    // Nothing in the load rejects a negative line quantity. The shipped workbook
-    // empties the cell only for an exact zero (`totalQuantity || ''`) and the shipped
-    // screen prints its dash for anything not positive
-    // (`totalQuantity > 0 ? totalQuantity : '-'`), so a negative count has to read
-    // differently per surface rather than being normalized to one answer.
     const summary = summaryOf([
       {
         profileId: 'PROFILE#neg',
@@ -324,8 +342,6 @@ describe('the Order Details', () => {
     const summary = fixtureSummary();
     const oneSeller = legacyOrderDetailsTable(summary, { profileId: 'PROFILE#beth' });
     expect(workbookView(oneSeller).rows).toEqual([['Beth Reader', 'Pia Shaw', '', '', 3, '', 36]]);
-    // The footer sums the rows the view shows, so it never sits next to figures
-    // from a scope the reader cannot see.
     expect(workbookView(oneSeller).totalsRow).toEqual(['Total', '', 0, 0, 3, 0, 36]);
     const oneProduct = legacyOrderDetailsTable(summary, { productName: 'Café Caramel' });
     expect(workbookView(oneProduct).rows).toEqual([['Cai Writer', 'Rae Cole', 1, '', '', '', 18]]);
@@ -360,7 +376,9 @@ describe('the Order Details', () => {
             orderDate: '2025-09-04T10:00:00Z',
             paymentMethod: 'CARD',
             totalAmount: 0.07,
-            lineItems: [{ productId: 'P', productName: 'Sampler Mix', quantity: 1, pricePerUnit: 0.07, subtotal: 0.07 }],
+            lineItems: [
+              { productId: 'P', productName: 'Sampler Mix', quantity: 1, pricePerUnit: 0.07, subtotal: 0.07 },
+            ],
           },
         ],
       },

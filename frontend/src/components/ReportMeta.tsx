@@ -1,22 +1,8 @@
-/**
- * What an assembled report claims about itself (checklist §7.4.1, BROWSER §5).
- *
- * Every report names its scope, the filters that were in force, the instant it was
- * generated, and the source records it was assembled from — on the screen, not only
- * in the file. That is what lets an admin answer "which Tuesday's numbers is this?"
- * and "did this total come from the balance row I just edited?" without opening a
- * spreadsheet, and it is what a refresh button is a refresh *of*.
- *
- * The source versions are shown, not decorative: a figure the screen cannot tie back
- * to a named record at a named version is a figure nobody can act on when it moves.
- */
-
 import { Button, Chip, Stack, Typography } from '@mui/material';
 import RefreshIcon from '@mui/icons-material/Refresh';
 import { REPORT_SCOPE_FIELDS } from '../lib/reportCsv';
 import type { ReportHeader } from '../lib/reportModel';
 
-/** The scope as the reader knows it: "Unit Campaign Fall Popcorn (UNITCAMP#fall)". */
 function scopeParts(header: ReportHeader): string[] {
   const parts: string[] = [];
   for (const [label, key] of REPORT_SCOPE_FIELDS) {
@@ -26,17 +12,14 @@ function scopeParts(header: ReportHeader): string[] {
   return parts;
 }
 
-/** The version picture, in a stable order so two renders of one dataset agree. */
 function versionEntries(versions: Record<string, number>): string[] {
   return Object.keys(versions)
     .sort()
     .map((id) => `${id} v${String(versions[id])}`);
 }
 
-/** How many versions are named before the list is collapsed behind a count. */
 const VISIBLE_VERSIONS = 6;
 
-/** The sentence about what the figures were assembled from. */
 function versionsSentence(entries: readonly string[]): string {
   const named = entries.length === 0 ? '' : `: ${entries.slice(0, VISIBLE_VERSIONS).join(', ')}`;
   const remainder = entries.length > VISIBLE_VERSIONS ? ` … (+${String(entries.length - VISIBLE_VERSIONS)})` : '';
@@ -44,7 +27,6 @@ function versionsSentence(entries: readonly string[]): string {
   return `Assembled from ${String(entries.length)} ${noun}${named}${remainder}`;
 }
 
-/** The scope line, with the finalization a historical report describes and the refresh. */
 const ScopeLine: React.FC<{ header: ReportHeader; onRefresh?: () => void }> = ({ header, onRefresh }) => (
   <Stack direction="row" spacing={1} alignItems="center" flexWrap="wrap">
     <Typography variant="subtitle2" data-testid="report-scope">
@@ -67,7 +49,6 @@ const ScopeLine: React.FC<{ header: ReportHeader; onRefresh?: () => void }> = ({
   </Stack>
 );
 
-/** The filters that were in force, or the sentence saying none were. */
 const FilterLine: React.FC<{ filters: readonly string[] }> = ({ filters }) =>
   filters.length === 0 ? (
     <Typography variant="body2" color="text.secondary">
@@ -84,7 +65,6 @@ const FilterLine: React.FC<{ filters: readonly string[] }> = ({ filters }) =>
 export const ReportMeta: React.FC<{
   header: ReportHeader;
   versions: Record<string, number>;
-  /** Re-read the same scope and filters; absent while nothing is loaded to refresh. */
   onRefresh?: () => void;
 }> = ({ header, versions, onRefresh }) => {
   const entries = versionEntries(versions);

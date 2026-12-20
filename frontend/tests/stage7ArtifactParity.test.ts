@@ -1,20 +1,3 @@
-/**
- * Stage 7 artifact parity (delivery checklist §7.5.3).
- *
- * §7.5 refuses a report test that stops at the button. The claim Stage 7 makes is
- * about the file a Kernel ends up holding, so every assertion here is made against
- * bytes that went through the browser's own download path and back through a
- * reader: the CSV text, the workbook cells, the print DOM, the calendar lines.
- * A suite that asserted `expect(csv).toContain(...)` over a builder's return value
- * would still pass when the download wrote something else, and a suite that
- * asserted the control was clickable proves nothing about the file at all.
- *
- * The comparison is always source-row identity and totals: the rows the assembler
- * produced and the figures the screen printed must be the rows and figures the
- * parsed artifact carries — same count, same identities, same sums, same types.
- * Sanitization, file names, and the embedded QR bytes are checked the same way,
- * from the artifact in.
- */
 
 import { beforeEach, afterEach, describe, expect, it, vi } from 'vitest';
 import * as XLSX from 'xlsx';
@@ -68,19 +51,11 @@ import {
 
 const GENERATED_AT = '2026-12-16T04:00:00.000Z';
 
-/** The header half every report here is assembled under. */
 const HEADER: Omit<ReportHeader, 'report' | 'scope'> = {
   filters: ['approved only'],
   generatedAt: GENERATED_AT,
   sourceVersions: { 'balance:uc-fixture:PROD#quart': 3, 'custody:uc-fixture:PROFILE#scout-a-fixture:PROD#quart': 2 },
 };
-
-// ---------------------------------------------------------------------------
-// The dataset: two assembled reports over invented facts, awkward on purpose.
-// The product name carries a formula trigger and a non-Latin run, so every
-// writer in the path has to neutralize or preserve it, and a buyer name carries
-// a leading `-`, which a spreadsheet would evaluate.
-// ---------------------------------------------------------------------------
 
 const PRODUCT = 'PROD#quart-café';
 const PRODUCT_LABEL = '=Quart "Jar" —東京';
@@ -109,7 +84,6 @@ const inventoryInput: InventoryReportInput = {
 
 const inventory = assembleInventoryReport(inventoryInput, HEADER);
 
-/** The same report as a multi-table dataset, which is what the screens hand the writers. */
 const inventoryDataset: ReportDataset = {
   header: inventory.header,
   tables: [
@@ -171,7 +145,6 @@ const weOweDataset: ReportDataset = {
   ],
 };
 
-/** A table whose only content is the hostile text every writer has to survive. */
 function hostileTable(): ReportEnvelope {
   const columns: readonly ReportColumn[] = [
     { key: 'value', label: 'Value', kind: 'text' },
@@ -194,12 +167,6 @@ function hostileTable(): ReportEnvelope {
     table: { columns, rows, totals: [{ key: 'cents', label: 'Cents', kind: 'cents', value: 2800 }] },
   };
 }
-
-// ---------------------------------------------------------------------------
-// The download capture: the bytes the browser was handed, in the order it was
-// handed them. Nothing below reads a builder's return value directly; each
-// artifact is written, captured at the object-URL seam, then parsed.
-// ---------------------------------------------------------------------------
 
 interface Captured {
   fileName: string;
@@ -232,7 +199,6 @@ function readBlobBytes(blob: Blob): Promise<ArrayBuffer> {
   });
 }
 
-/** The raw text of a captured artifact. */
 async function textOf(index = 0): Promise<string> {
   return readBlob(captured[index].blob);
 }
@@ -254,7 +220,6 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-/** Writes `subject` as CSV and returns the parsed rows of the file the browser received. */
 async function csvRowsOf(subject: ReportEnvelope | ReportDataset): Promise<{ rows: string[][]; fileName: string }> {
   const before = captured.length;
   downloadCsv(subject);
@@ -263,7 +228,6 @@ async function csvRowsOf(subject: ReportEnvelope | ReportDataset): Promise<{ row
   return { rows: parseCsvText(await readBlob(file.blob)), fileName: file.fileName };
 }
 
-/** Writes `subject` as a workbook and returns every sheet's rows, named. */
 async function sheetsOf(subject: ReportEnvelope | ReportDataset): Promise<Map<string, WorkbookCell[][]>> {
   const before = captured.length;
   await downloadXlsx(subject);
@@ -280,36 +244,30 @@ async function sheetsOf(subject: ReportEnvelope | ReportDataset): Promise<Map<st
   return sheets;
 }
 
-/** The blocks of one sheet, with the blank separator rows the writer emits removed. */
 function blocksOf(rows: readonly WorkbookCell[][]): WorkbookCell[][][] {
   return splitBlocks(rows as WorkbookCell[][]);
 }
 
-/** Does one parsed row hold exactly these cells, as text? */
 function holds(row: readonly (string | number | boolean | null)[], cells: readonly string[]): boolean {
   return row.length === cells.length && row.every((cell, index) => String(cell) === cells[index]);
 }
 
-/** The label row of a table block, skipping a `Table,<caption>` line. */
 function labelRowOf(block: readonly (readonly WorkbookCell[])[], columns: readonly ReportColumn[]): readonly WorkbookCell[] | undefined {
   return block.find((row) => holds(row, columns.map((column) => column.label)));
 }
 
-/** Every data row of a table block: after its label row, before the block ends. */
 function dataRowsOf(block: readonly (readonly WorkbookCell[])[], table: ReportTable): (readonly WorkbookCell[])[] {
   const labels = labelRowOf(block, table.columns);
   if (labels === undefined) return [];
   return block.slice(block.indexOf(labels) + 1);
 }
 
-/** The table block that belongs to `table`, found by its label row. */
 function tableBlockFor(blocks: readonly (readonly WorkbookCell[])[][], table: ReportTable) {
   const block = blocks.find((candidate) => labelRowOf(candidate, table.columns) !== undefined);
   expect(block, `the artifact carries a block for ${table.columns[0].label}`).toBeDefined();
   return block as readonly (readonly WorkbookCell[])[];
 }
 
-/** The totals rows of the parsed artifact, as `label -> printed value` text. */
 function parsedTotals(blocks: readonly (readonly WorkbookCell[])[][]): Map<string, string> {
   const totals = new Map<string, string>();
   for (const block of blocks) {
@@ -320,7 +278,6 @@ function parsedTotals(blocks: readonly (readonly WorkbookCell[])[][]): Map<strin
   return totals;
 }
 
-/** Every row of one table, as the text cells the file must carry: the screen's text, neutralized. */
 function modelTotals(subject: ReportEnvelope | ReportDataset): Map<string, string> {
   const totals = new Map<string, string>();
   for (const section of datasetTables(subject)) {
@@ -329,12 +286,6 @@ function modelTotals(subject: ReportEnvelope | ReportDataset): Map<string, strin
   return totals;
 }
 
-/**
- * A CSV money cell read back to the number the workbook holds.
- *
- * The CSV prints `$17.00` and the sheet holds `1700`; one total feeds both, so the
- * claim is that the text parses back to that number and not to a rounded lookalike.
- */
 function moneyBackToCents(totals: Map<string, string>): Map<string, string> {
   const out = new Map<string, string>();
   for (const [label, value] of totals) {
@@ -349,27 +300,19 @@ function moneyBackToCents(totals: Map<string, string>): Map<string, string> {
   return out;
 }
 
-/** Every row of one table, as the text cells the file must carry: the screen's text, neutralized. */
 function modelRowCells(table: ReportTable): string[][] {
   return table.rows.map((row) => table.columns.map((column) => neutralize(formatCell(column.kind, row[column.key] ?? null))));
 }
 
-/** The writer's own neutralization, applied to the screen text for comparison. */
 function neutralize(value: string): string {
   return String(sanitizeReportValue(value));
 }
 
-/**
- * The cells exactly as the screen prints them.
- *
- * The print writer escapes HTML but does not add a spreadsheet marker — a printed
- * page is not a formula — so its DOM is compared against the unmarked text.
- */
 function screenRowCells(table: ReportTable): string[][] {
   return table.rows.map((row) => table.columns.map((column) => formatCell(column.kind, row[column.key] ?? null)));
 }
 
-/** A download name a hostile id cannot turn into a path or an over-long label. */function assertDownloadNameIsSafe(name: string): void {
+function assertDownloadNameIsSafe(name: string): void {
   expect(name, name).not.toContain('/');
   expect(name).not.toContain('\\');
   expect(name).not.toContain('..');
@@ -377,8 +320,6 @@ function screenRowCells(table: ReportTable): string[][] {
   expect(name).not.toContain('"');
   expect(name.length).toBeLessThanOrEqual(180);
 }
-
-// ---------------------------------------------------------------------------
 
 describe('the CSV file holds the rows and totals the screen printed (§7.5.3)', () => {
   it('every table of a multi-table report is in the file, captioned, with every row', async () => {
@@ -500,14 +441,12 @@ describe('the workbook holds the same rows with their types (§7.5.3)', () => {
   });
 });
 
-/** One printed table, found by its caption. */
 function sheetTable(document: Document, caption: string): Element {
   const table = [...document.querySelectorAll('table')].find((candidate) => candidate.querySelector('caption')?.textContent === caption);
   expect(table, `the sheet carries a table captioned ${caption}`).toBeDefined();
   return table as Element;
 }
 
-/** The text of every cell a selector names inside a table. */
 function cellTexts(table: Element, selector: string): string[] {
   return cellTextsFrom([...table.querySelectorAll(selector)]);
 }
@@ -516,14 +455,8 @@ function cellTextsFrom(nodes: readonly Element[]): string[] {
   return nodes.map((node) => node.textContent ?? '');
 }
 
-/** A printable sheet for an event with nothing sold yet, built once for the two checks below. */
 const noSalesSheetHtml = buildSalesSheetHtml(noSalesEvent(), [{ productId: PRODUCT, productName: PRODUCT_LABEL, priceCents: 600 }], [], { blankRows: 12 });
 
-/**
- * Whether the printed foot has to speak the word "Total" in its first cell: the foot is
- * column-aligned, so where the first column carries no figure of its own the row would be
- * bare numbers without it.
- */
 function printedFootLabel(section: ReportPrintSection): number {
   const first = section.table.columns[0];
   if (first === undefined) return 0;
@@ -617,7 +550,7 @@ describe('the calendar holds exactly the signups selected (§7.5.3)', () => {
   it('a folded property unfolds back to the text the writer put in', () => {
     const long = invite('slot-long-text', '2026-06-01T13:00:00.000Z', '2026-06-01T14:00:00.000Z', 'x'.repeat(200));
     const text = buildInvite(long);
-    expect(text).toContain('\r\n '); // RFC 5545 folds the long property
+    expect(text).toContain('\r\n ');
     const parsed = parseIcs(text);
     expect(parsed.events).toHaveLength(1);
     expect(parsed.events[0].values.SUMMARY).toBe(inviteSummary(long));

@@ -1,7 +1,3 @@
-/**
- * AcceptInvitePage - Accept a profile invite code
- */
-
 import React, { useState, useRef, useEffect } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { useMutation } from '@apollo/client/react';
@@ -9,22 +5,18 @@ import { Box, Typography, TextField, Button, Alert, CircularProgress, Card, Card
 import { Check as CheckIcon } from '@mui/icons-material';
 import { REDEEM_PROFILE_INVITE } from '../lib/graphql';
 
-// Success message builder
 const buildSuccessMessage = (permissions: string[]): string => {
   return `Successfully accepted! You now have ${permissions.join(' and ')} access.`;
 };
 
-// Error message extractor
 const getRedeemErrorMessage = (err: Error): string => {
   return err.message || 'Failed to accept invite. Please check the code and try again.';
 };
 
-// Form validation helper
 const isCodeEmpty = (code: string): boolean => {
   return !code.trim();
 };
 
-// Submit button state helpers
 const isInputDisabled = (loading: boolean, hasSuccess: boolean): boolean => {
   return loading || hasSuccess;
 };

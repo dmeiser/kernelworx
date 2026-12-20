@@ -1,12 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-/**
- * Behavioral tests for the SOFTWARE_TOKEN_MFA challenge handling in
- * ``signInUser`` (tests/integration/setup/cognitoAuth.ts). The Cognito SDK
- * client is replaced with a fake so no AWS calls are made; the tests assert
- * the challenge is detected and answered with a valid TOTP code.
- */
-
 const sendMock = vi.fn();
 
 vi.mock('@aws-sdk/client-cognito-identity-provider', () => ({
@@ -91,7 +84,6 @@ describe('signInUser SOFTWARE_TOKEN_MFA challenge', () => {
       Session: 'mfa-session',
       ChallengeResponses: {
         USERNAME: 'owner@kernelworx.test',
-        // Same fixed timestamp as the fake clock, so this is deterministic.
         SOFTWARE_TOKEN_MFA_CODE: await generateTotp(SECRET_B32, FIXED_NOW_MS),
       },
     });

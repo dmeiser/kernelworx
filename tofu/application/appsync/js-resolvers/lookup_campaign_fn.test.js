@@ -41,7 +41,6 @@ describe('lookup_campaign_fn request', () => {
         });
     });
 
-    // #717: the GSI key is the DB form, so an unprefixed campaignId matched nothing.
     it('normalizes an unprefixed campaignId to the DB form', () => {
         const result = request({ args: { campaignId: 'c1' } });
 

@@ -1,35 +1,3 @@
-"""Smoke tests for the profile-sharing flow.
-
-Flow overview
--------------
-1. ``test_create_invite``  – owner generates a WRITE invite for the first profile.
-2. ``test_accept_share``   – contributor redeems the invite code.
-3. ``test_shared_profile_visible_to_contributor`` – contributor can view the
-   campaigns page for the now-shared profile.
-4. ``test_revoke_share``   – owner revokes access; contributor is removed from
-   the shares table.
-
-State sharing
--------------
-``test_create_invite`` stores ``invite_code`` and ``profile_id`` in
-``_module_state`` (a module-scoped fixture).  Subsequent tests read from it.
-Tests that cannot find a required key call ``pytest.skip`` with a clear reason
-instead of raising an ``AssertionError``.
-
-Test ordering
--------------
-These tests are designed to run in file order (pytest default).  Randomising
-the order will cause skips for tests that depend on earlier state.
-
-Two browser contexts
---------------------
-``owner_page`` and ``contributor_page`` are both function-scoped fixtures that
-wrap the same pytest-playwright ``page`` fixture.  **Do not request both in the
-same test function** — they would share one Playwright page.  Each test here
-uses *one* role at a time; cross-role verification is deferred to successive
-tests that run with a fresh page fixture.
-"""
-
 import os
 import re
 import urllib.parse
@@ -44,48 +12,18 @@ from tests.e2e.pages.order_page import OrderPage
 from tests.e2e.pages.share_page import SharePage
 from tests.e2e.utils.auth import login_as_contributor
 
-# ---------------------------------------------------------------------------
-# Module-scoped state fixture
-# ---------------------------------------------------------------------------
-
 
 @pytest.fixture(scope="module")
 def _module_state() -> dict[str, str]:
-    """Mutable dict shared across all tests in this module.
-
-    Keys populated at runtime:
-    * ``"invite_code"``  – set by ``test_create_invite``
-    * ``"profile_id"``   – set by ``test_create_invite``
-    """
     return {}
 
 
-# ---------------------------------------------------------------------------
-# Private helpers
-# ---------------------------------------------------------------------------
-
-
 def _navigate_to_share_management(owner_page: Page, profile_name: str) -> tuple[SharePage, str]:
-    """Navigate to the share-management page for the owner's owned profile.
-
-    Steps:
-    1. Dashboard → click owned seller profile → URL contains profile_id.
-    2. Extract and decode profile_id from the URL.
-    3. Navigate to ``/scouts/{profile_id}/manage`` via :class:`SharePage`.
-
-    Args:
-        owner_page: Authenticated Playwright page for the owner.
-        profile_name: Owned seller profile name (from ``ensure_owner_profile``).
-
-    Returns:
-        Tuple of ``(share_page, profile_id)``.
-    """
     dashboard = DashboardPage(owner_page)
     dashboard.goto()
     dashboard.wait_for_profiles_loaded()
 
     dashboard.click_profile(profile_name)
-    # After clicking, URL is /scouts/{profile_id}/campaigns
     match = re.search(r"/scouts/([^/]+)/campaigns", owner_page.url)
     assert match, f"Expected /scouts/{{id}}/campaigns URL after profile click, got: {owner_page.url}"
     profile_id = urllib.parse.unquote(match.group(1))
@@ -95,19 +33,8 @@ def _navigate_to_share_management(owner_page: Page, profile_name: str) -> tuple[
     return share_page, profile_id
 
 
-# ---------------------------------------------------------------------------
-# Tests
-# ---------------------------------------------------------------------------
-
-
 @pytest.mark.smoke
 def test_create_invite(owner_page: Page, ensure_owner_profile: str, _module_state: dict[str, str]) -> None:
-    """Owner generates a WRITE invite for the owned profile; code is non-empty.
-
-    Stores ``invite_code`` and ``profile_id`` in ``_module_state`` so that
-    ``test_accept_share``, ``test_shared_profile_visible_to_contributor``, and
-    ``test_revoke_share`` can re-use them without duplicating the setup.
-    """
     share_page, profile_id = _navigate_to_share_management(owner_page, ensure_owner_profile)
     share_page.create_invite("WRITE")
     invite_code = share_page.get_invite_link()
@@ -120,12 +47,6 @@ def test_create_invite(owner_page: Page, ensure_owner_profile: str, _module_stat
 
 @pytest.mark.smoke
 def test_accept_share(contributor_page: Page, _module_state: dict[str, str]) -> None:
-    """Contributor redeems the invite code; a success alert is shown.
-
-    Uses the contributor's fresh browser context (separate from the owner).
-    Verifies that the acceptance alert is visible and does not contain an
-    error message, indicating the share was granted.
-    """
     invite_code = _module_state.get("invite_code", "")
     if not invite_code:
         pytest.skip("invite_code not set — ensure test_create_invite ran first")
@@ -133,8 +54,6 @@ def test_accept_share(contributor_page: Page, _module_state: dict[str, str]) -> 
     share_page = SharePage(contributor_page)
     share_page.accept_invite(invite_code)
 
-    # AcceptInvitePage renders a success alert whose text begins with
-    # "Successfully accepted!" before redirecting to /scouts.
     alert = contributor_page.get_by_role("alert").first
     expect(alert).to_be_visible(timeout=15_000)
     alert_text = alert.inner_text().strip()
@@ -146,7 +65,6 @@ def test_accept_share(contributor_page: Page, _module_state: dict[str, str]) -> 
         f"Invite acceptance should not show an error; alert reads: '{alert_text}'"
     )
 
-    # The page should redirect to /scouts shortly after successful acceptance.
     contributor_page.wait_for_url("**/scouts", timeout=15_000)
     assert "/scouts" in contributor_page.url, (
         f"Expected redirect to /scouts after successful invite acceptance; got: {contributor_page.url}"
@@ -155,12 +73,6 @@ def test_accept_share(contributor_page: Page, _module_state: dict[str, str]) -> 
 
 @pytest.mark.smoke
 def test_shared_profile_visible_to_contributor(contributor_page: Page, _module_state: dict[str, str]) -> None:
-    """Contributor can view the shared profile's campaigns page.
-
-    Navigates the contributor directly to the profile's campaigns URL.
-    A successful page load (URL contains ``/campaigns``) confirms the
-    contributor has been granted READ/WRITE access.
-    """
     profile_id = _module_state.get("profile_id", "")
     if not profile_id:
         pytest.skip("profile_id not set — ensure test_create_invite ran first")
@@ -174,12 +86,6 @@ def test_shared_profile_visible_to_contributor(contributor_page: Page, _module_s
 
 @pytest.mark.smoke
 def test_revoke_share(owner_page: Page, _module_state: dict[str, str]) -> None:
-    """Owner revokes the contributor's access; contributor is removed from shares table.
-
-    Navigates to the share-management page and calls :meth:`SharePage.revoke_access`.
-    After revocation the contributor's email must **not** appear in the
-    *Current Access* table, confirming the share record was deleted.
-    """
     profile_id = _module_state.get("profile_id", "")
     if not profile_id:
         pytest.skip("profile_id not set — ensure test_create_invite ran first")
@@ -189,10 +95,8 @@ def test_revoke_share(owner_page: Page, _module_state: dict[str, str]) -> None:
     share_page = SharePage(owner_page)
     share_page.goto(profile_id)
 
-    # Hard assertion: if the contributor share does not appear after accept flow,
-    # that is a test failure (not a skip). Allow bounded polling for UI/backend lag.
     has_access = False
-    for _ in range(12):  # up to ~60s
+    for _ in range(12):
         if share_page.has_shared_access(contributor_email):
             has_access = True
             break
@@ -212,16 +116,6 @@ def test_revoke_share(owner_page: Page, _module_state: dict[str, str]) -> None:
 
 @pytest.mark.smoke
 def test_readonly_share_cannot_modify(readonly_page: Page, ensure_readonly_share: None) -> None:
-    """READ-only shared user cannot create or modify campaigns on a shared profile.
-
-    Navigates to the read-only user's dashboard and clicks the first visible
-    shared profile.  Asserts that the *New Campaign* button is absent or
-    disabled, confirming that READ permission does not grant write access.
-
-    The ``ensure_readonly_share`` fixture (session-scoped) guarantees that the
-    readonly user has an active READ share to the owner's first profile before
-    this test runs, so no profiles-missing skip is necessary.
-    """
     dashboard = DashboardPage(readonly_page)
     dashboard.goto()
     dashboard.wait_for_profiles_loaded()
@@ -231,7 +125,6 @@ def test_readonly_share_cannot_modify(readonly_page: Page, ensure_readonly_share
         "Readonly user must have at least one visible profile; ensure_readonly_share should have created the READ share"
     )
 
-    # Navigate to the campaigns page for the first visible profile.
     dashboard.click_profile(profiles[0])
 
     match = re.search(r"/scouts/([^/]+)/campaigns", readonly_page.url)
@@ -253,28 +146,6 @@ def test_write_share_contributor_can_create_order(
     ensure_owner_profile: str,
     ensure_owner_catalog: None,
 ) -> None:
-    """A WRITE-share contributor can create an order on the shared profile's campaign.
-
-    Self-contained test that:
-
-    1. Generates a fresh WRITE invite as the owner.
-    2. Redeems it as the contributor in an isolated browser context.
-    3. Creates an order on the first campaign of the shared profile.
-    4. Asserts the order is visible in the orders table.
-    5. Revokes the contributor's access as cleanup.
-
-    Args:
-        owner_page: Authenticated Playwright page for the owner.
-        browser: Session-scoped Playwright Browser used to open an isolated
-            contributor context without interfering with owner_page.
-        ensure_owner_profile: Session fixture yielding the owner's owned
-            seller profile name.
-        ensure_owner_catalog: Session fixture ensuring a catalog exists for
-            campaign creation.
-    """
-    # ------------------------------------------------------------------
-    # Owner: navigate to dashboard and extract owned profile_id
-    # ------------------------------------------------------------------
     dashboard = DashboardPage(owner_page)
     dashboard.goto()
     dashboard.wait_for_profiles_loaded()
@@ -284,16 +155,14 @@ def test_write_share_contributor_can_create_order(
     assert match, f"Expected /scouts/{{id}}/campaigns after clicking profile; got: {owner_page.url}"
     profile_id = urllib.parse.unquote(match.group(1))
 
-    # Ensure there is at least one campaign on the shared profile.
     campaign_page_owner = CampaignPage(owner_page)
     campaign_page_owner.goto(profile_id)
     campaign_page_owner.wait_for_loading()
     if not campaign_page_owner.get_campaign_names():
         campaign_page_owner.create_campaign_first_catalog(f"Share Seed Campaign {uuid4().hex[:10]}", profile_id)
 
-    # Campaign list visibility can lag briefly after creation.
     owner_campaigns: list[str] = []
-    for _ in range(12):  # up to ~60s
+    for _ in range(12):
         campaign_page_owner.goto(profile_id)
         campaign_page_owner.wait_for_loading()
         owner_campaigns = campaign_page_owner.get_campaign_names()
@@ -302,18 +171,12 @@ def test_write_share_contributor_can_create_order(
         owner_page.wait_for_timeout(5_000)
     assert owner_campaigns, "Shared profile must have at least one campaign before creating a WRITE invite"
 
-    # ------------------------------------------------------------------
-    # Owner: generate a WRITE invite
-    # ------------------------------------------------------------------
     share_page = SharePage(owner_page)
     share_page.goto(profile_id)
     share_page.create_invite("WRITE")
     invite_code = share_page.get_invite_link()
     assert invite_code, "WRITE invite code must be non-empty"
 
-    # ------------------------------------------------------------------
-    # Contributor (isolated context): accept invite and create an order
-    # ------------------------------------------------------------------
     contributor_context: BrowserContext = browser.new_context(ignore_https_errors=True)
     contributor_pg: Page = contributor_context.new_page()
     try:
@@ -322,7 +185,7 @@ def test_write_share_contributor_can_create_order(
 
         campaign_page_contrib = CampaignPage(contributor_pg)
         campaigns: list[str] = []
-        for _ in range(12):  # up to ~60s after invite redemption
+        for _ in range(12):
             campaign_page_contrib.goto(profile_id)
             campaign_page_contrib.wait_for_loading()
             campaigns = campaign_page_contrib.get_campaign_names()
@@ -345,9 +208,6 @@ def test_write_share_contributor_can_create_order(
     finally:
         contributor_context.close()
 
-    # ------------------------------------------------------------------
-    # Owner: revoke contributor access as cleanup
-    # ------------------------------------------------------------------
     contributor_email: str = os.environ["TEST_CONTRIBUTOR_EMAIL"]
     share_page.goto(profile_id)
     if share_page.has_shared_access(contributor_email):

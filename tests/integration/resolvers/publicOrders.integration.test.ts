@@ -18,40 +18,7 @@ import {
   waitForGSIConsistency,
 } from '../setup/testData';
 
-/**
- * Integration tests for the public order surface (spec section 10.3).
- *
- * Test data setup:
- * - TEST_OWNER_EMAIL owns a dedicated profile, catalog and three campaigns.
- *   Three campaigns because the cap tests must each start from a known
- *   `publicOrderCount`, and the soft-deleted-catalog negative must not poison
- *   the campaign every other test reads.
- * - TEST_CONTRIBUTOR_EMAIL holds a WRITE share on the profile (the settings
- *   owner gate's interesting negative: it passes the write-access pair and is
- *   refused by the owner gate).
- * - TEST_READONLY_EMAIL is deliberately NOT shared: it is the stranger whose
- *   settings read must be FORBIDDEN. (The READ-share case takes the same pair
- *   branch as the stranger and is pinned in
- *   `verify_public_settings_owner_fn.test.js`.)
- *
- * Harness notes:
- * - The public fields carry `@aws_api_key` only, so they are reached with
- *   `createApiKeyClient()` (x-api-key, never an Authorization header) and the
- *   Cognito client must be REFUSED on them (directive exclusivity, measured in
- *   the KW-PUBLIC-ORDERS-SPIKE-1 spike, §10.3).
- * - The order cap is seeded with a raw `UpdateItem ADD` on the campaign item.
- *   Creating 499 orders through the nine-step pipeline is impractical and would
- *   itself trip AppSync's API-key throttle bucket.
- * - The offer and create pipelines locate the campaign through the
- *   eventually-consistent `campaignId-index` GSI, so every read after a create
- *   goes through `waitForGSIConsistency`.
- */
-
 const dynamoClient = new DynamoDBClient({ region: process.env.TEST_REGION || 'us-east-1' });
-
-// ---------------------------------------------------------------------------
-// Setup documents
-// ---------------------------------------------------------------------------
 
 const CREATE_SELLER_PROFILE = gql`
   mutation CreateSellerProfile($input: CreateSellerProfileInput!) {
@@ -198,10 +165,6 @@ const CONFIRM_QR_UPLOAD = gql`
   }
 `;
 
-// ---------------------------------------------------------------------------
-// Public-orders documents (owner side: Cognito; buyer side: API key)
-// ---------------------------------------------------------------------------
-
 const GET_PUBLIC_SETTINGS = gql`
   query GetCampaignPublicOrderSettings($campaignId: ID!) {
     getCampaignPublicOrderSettings(campaignId: $campaignId) {
@@ -287,39 +250,14 @@ const PUBLIC_GET_RECEIPT = gql`
   }
 `;
 
-// ---------------------------------------------------------------------------
-// Constants
-// ---------------------------------------------------------------------------
-
-/** Mirrors PUBLIC_ORDER_CAP in `js-resolvers/lib/public_order.js`. */
 const PUBLIC_ORDER_CAP = 500;
 
-/** One message for every NOT_FOUND branch of the create path (lib/public_order.js). */
 const PUBLIC_ORDER_UNAVAILABLE = 'Order could not be placed';
 
-/** One message for both payment-method rejections (the no-oracle contract). */
 const PUBLIC_METHOD_UNAVAILABLE = 'Payment method is not available for this seller';
 
-/** The offer read's single NOT_FOUND message (`src/handlers/public_orders_offer.py`). */
 const OFFER_UNAVAILABLE = /not available|could not be placed|not found/i;
 
-// ---------------------------------------------------------------------------
-// Helpers
-// ---------------------------------------------------------------------------
-
-/**
- * Read the AppSync error code off a thrown Apollo error.
- *
- * Apollo Client 4 surfaces a failed operation as `CombinedGraphQLErrors`, whose
- * GraphQL errors live on `error.errors` (NOT the `graphQLErrors` field the 3.x
- * `ApolloError` used). Each entry carries AppSync's own fields: `errorType` for
- * `util.error(message, type)` and for the auth layer's `Unauthorized`, and
- * `errorInfo.errorCode` for the structured code the Lambda passthrough path
- * emits. `extensions.errorCode` / `extensions.code` are read as well, mirroring
- * `getErrorCode` in `frontend/src/lib/api-utils.ts`, and the 3.x shape is kept
- * as a fallback so the helper does not silently return `undefined` if the
- * harness's Apollo version changes.
- */
 interface AppSyncGraphQLError {
   message?: string;
   errorType?: string;
@@ -353,21 +291,10 @@ function errorCodeOf(error: unknown): string | undefined {
   return undefined;
 }
 
-/** The first GraphQL error's message, or the thrown error's own message. */
 function errorMessageOf(error: unknown): string {
   return graphQLErrorsOf(error)[0]?.message ?? String(error);
 }
 
-/**
- * Assert a mutation/query failed with the expected AppSync error code.
- *
- * The three keys read by `errorCodeOf` mirror `getErrorCode` in
- * `frontend/src/lib/api-utils.ts`. `messagePattern` is asserted too where the
- * resolver emits a fixed string: the message is what the buyer's page renders,
- * so pinning it is not redundant with pinning the code. Where AppSync refuses
- * outside the GraphQL error envelope there is no code to read, and the message
- * pattern becomes the pin.
- */
 async function expectGraphQLError(
   operation: () => Promise<unknown>,
   expectedCode: string,
@@ -394,13 +321,6 @@ async function expectGraphQLError(
   }
 }
 
-/**
- * Assert AppSync refused a request outright at the HTTP layer.
- *
- * With neither a Cognito token nor an API key there is no GraphQL error
- * envelope to read a code from, so only the transport-level refusal is
- * assertable — which is still the contract: the public fields are not open.
- */
 async function expectDeniedAtTheHttpLayer(operation: () => Promise<unknown>): Promise<void> {
   let caught: unknown;
   try {
@@ -412,18 +332,10 @@ async function expectDeniedAtTheHttpLayer(operation: () => Promise<unknown>): Pr
   expect(errorMessageOf(caught)).toMatch(/unauthorized|not authorized|missing credentials|401/i);
 }
 
-/** Strip the `CAMPAIGN#`/`PROFILE#` prefix the DB keys carry (the `toUrlId` form). */
 function bareId(id: string): string {
   return id.split('#', 2)[1] ?? id;
 }
 
-/**
- * Seed a campaign's `publicOrderCount` with a raw `UpdateItem ADD`.
- *
- * ADD rather than SET: it is the same mechanism the pipeline's cap gate uses,
- * and it cannot clobber a counter the pipeline moved between the read and the
- * write. Creating 499 orders through the pipeline is not an option (spec 10.3).
- */
 async function seedPublicOrderCount(
   profileId: string,
   campaignId: string,
@@ -448,7 +360,6 @@ async function seedPublicOrderCount(
   );
 }
 
-/** Strongly consistent read of the campaign's stored counter. */
 async function readPublicOrderCount(profileId: string, campaignId: string): Promise<number> {
   const item = await dynamoClient.send(
     new GetItemCommand({
@@ -461,7 +372,6 @@ async function readPublicOrderCount(profileId: string, campaignId: string): Prom
   return Number(item.Item?.publicOrderCount?.N ?? 0);
 }
 
-/** Strongly consistent read of a stored order row (raw DynamoDB, not GraphQL). */
 async function readOrderRow(campaignId: string, orderId: string): Promise<Record<string, unknown>> {
   const item = await dynamoClient.send(
     new GetItemCommand({
@@ -473,7 +383,6 @@ async function readOrderRow(campaignId: string, orderId: string): Promise<Record
   return item.Item ?? {};
 }
 
-/** A minimal valid 1x1 PNG, uploaded through the presigned POST like the payment-methods suite. */
 const ONE_PIXEL_PNG = Buffer.from([
   0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d, 0x49, 0x48, 0x44, 0x52,
   0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01, 0x08, 0x06, 0x00, 0x00, 0x00, 0x1f, 0x15, 0xc4,
@@ -482,7 +391,6 @@ const ONE_PIXEL_PNG = Buffer.from([
   0x42, 0x60, 0x82,
 ]);
 
-/** Give a payment method a real QR object so the offer presigns a GET URL for it. */
 async function uploadQrCode(client: ApolloClient<NormalizedCacheObject>, methodName: string): Promise<void> {
   const { data: uploadData } = await client.mutate({
     mutation: REQUEST_QR_UPLOAD,
@@ -505,7 +413,6 @@ async function uploadQrCode(client: ApolloClient<NormalizedCacheObject>, methodN
   });
 }
 
-/** Wait until the campaignId-index GSI projects a campaign (the locator step reads it). */
 async function waitForCampaignInGSI(
   client: ApolloClient<NormalizedCacheObject>,
   campaignId: string
@@ -525,10 +432,6 @@ async function waitForCampaignInGSI(
   );
 }
 
-// ---------------------------------------------------------------------------
-// Suite
-// ---------------------------------------------------------------------------
-
 describe('Public Orders Integration Tests', () => {
   let ownerClient: ApolloClient<NormalizedCacheObject>;
   let contributorClient: ApolloClient<NormalizedCacheObject>;
@@ -547,20 +450,15 @@ describe('Public Orders Integration Tests', () => {
   let qrMethod: string;
   let plainMethod: string;
 
-  /** Main campaign: settings, offer, create, receipt, status, counter lifecycle. */
   let campaignId: string;
   let shareToken: string;
-  /** Cap-boundary campaign: seeded to 499, then one order in, then over the cap. */
   let capCampaignId: string;
   let capShareToken: string;
-  /** Concurrency campaign: seeded to 499, then a simultaneous pair. */
   let raceCampaignId: string;
   let raceShareToken: string;
-  /** Soft-deleted-catalog campaign: its own catalog so the delete cannot poison the others. */
   let deadCatalogCampaignId: string;
   let deadCatalogId: string;
 
-  /** The order created by the happy-path create test, reused by receipt/status/cleanup. */
   let publicOrderId: string;
   let publicReceiptToken: string;
 
@@ -612,7 +510,6 @@ describe('Public Orders Integration Tests', () => {
     productName = catalogData.data.createCatalog.products[0].productName;
     productPrice = Number(catalogData.data.createCatalog.products[0].price);
 
-    // A second catalog, soft-deleted by the offer negative that needs it.
     const deadCatalogData = await ownerClient.mutate({
       mutation: CREATE_CATALOG,
       variables: {
@@ -651,13 +548,10 @@ describe('Public Orders Integration Tests', () => {
       if (name === 'dead') deadCatalogCampaignId = id;
     }
 
-    // The offer and settings pipelines locate the campaign through the
-    // eventually-consistent campaignId-index GSI.
     for (const id of [campaignId, capCampaignId, raceCampaignId, deadCatalogCampaignId]) {
       await waitForCampaignInGSI(ownerClient, id);
     }
 
-    // WRITE share for the contributor; the readonly user stays unshared.
     const shared = await ownerClient.mutate({
       mutation: SHARE_PROFILE_DIRECT,
       variables: {
@@ -666,14 +560,11 @@ describe('Public Orders Integration Tests', () => {
     });
     contributorAccountId = shared.data.shareProfileDirect.targetAccountId;
 
-    // Payment methods are account-level, so the allowlist has something real to
-    // intersect. The QR method carries a real object so the offer presigns.
     for (const name of [qrMethod, plainMethod]) {
       await ownerClient.mutate({ mutation: CREATE_PAYMENT_METHOD, variables: { name } });
     }
     await uploadQrCode(ownerClient, qrMethod);
 
-    // Enable public orders on the three campaigns that need a live token.
     for (const id of [campaignId, capCampaignId, raceCampaignId]) {
       const enabled = await ownerClient.mutate({
         mutation: UPDATE_PUBLIC_SETTINGS,
@@ -693,8 +584,6 @@ describe('Public Orders Integration Tests', () => {
       if (id === raceCampaignId) raceShareToken = token;
     }
 
-    // The dead-catalog campaign is enabled too: the offer must fail on the
-    // catalog, not on the settings.
     await ownerClient.mutate({
       mutation: UPDATE_PUBLIC_SETTINGS,
       variables: {
@@ -759,10 +648,6 @@ describe('Public Orders Integration Tests', () => {
     }
   }, 240000);
 
-  // -------------------------------------------------------------------------
-  // Settings (Cognito auth)
-  // -------------------------------------------------------------------------
-
   describe('getCampaignPublicOrderSettings / updateCampaignPublicOrderSettings', () => {
     test('owner enable returns the token, count and campaign state', async () => {
       const { data } = await ownerClient.query({
@@ -782,8 +667,6 @@ describe('Public Orders Integration Tests', () => {
     });
 
     test('a campaign that never enabled reads back disabled with no token', async () => {
-      // deadCatalogCampaignId is enabled, so use a campaign created without any
-      // public-orders write: the settings read must answer, not error.
       const created = await ownerClient.mutate({
         mutation: CREATE_CAMPAIGN,
         variables: {
@@ -829,8 +712,6 @@ describe('Public Orders Integration Tests', () => {
       });
       expect(reread.data.getCampaignPublicOrderSettings.shareToken).toBe(rotated);
 
-      // SEC-10: the superseded token must be dead on BOTH the offer read and the
-      // create-order write paths (NOT_FOUND), not just replaced.
       const deadClient = createApiKeyClient();
       await expectGraphQLError(
         () => deadClient.query({ query: PUBLIC_OFFER, variables: { campaignId: bareId(campaignId), token: oldToken } }),
@@ -888,9 +769,6 @@ describe('Public Orders Integration Tests', () => {
     });
 
     test('enabling with an unaccepted acknowledgement is rejected while the ack is behind', async () => {
-      // Park the campaign, then clear the stored ack by writing a fresh
-      // campaign: a brand-new campaign has no ackVersion, so the enable must
-      // demand acknowledgementsAccepted.
       const created = await ownerClient.mutate({
         mutation: CREATE_CAMPAIGN,
         variables: {
@@ -989,10 +867,6 @@ describe('Public Orders Integration Tests', () => {
     });
   });
 
-  // -------------------------------------------------------------------------
-  // Offer (API key + token)
-  // -------------------------------------------------------------------------
-
   describe('publicGetOrderOffer', () => {
     test('an enabled campaign returns its products and exactly the allowlisted methods', async () => {
       const { data } = await apiKeyClient.query({
@@ -1071,8 +945,6 @@ describe('Public Orders Integration Tests', () => {
       const neverId = created.data.createCampaign.campaignId;
       await waitForCampaignInGSI(ownerClient, neverId);
       try {
-        // A campaign that never enabled the feature answers identically to a bad
-        // token, so probing cannot tell the two apart.
         await expectGraphQLError(
           () => apiKeyClient.query({ query: PUBLIC_OFFER, variables: { campaignId: bareId(neverId), token: shareToken } }),
           'NOT_FOUND',
@@ -1102,11 +974,6 @@ describe('Public Orders Integration Tests', () => {
     });
 
     test('a soft-deleted catalog makes the offer NOT_FOUND', async () => {
-      // Soft-delete the catalog with a raw UpdateItem rather than through
-      // deleteCatalog: that mutation refuses a catalog still referenced by a
-      // campaign, and the campaign must stay in place for the offer to reach
-      // the catalog guard at all. afterAll deletes the campaign first, then the
-      // catalog through the API.
       await dynamoClient.send(
         new UpdateItemCommand({
           TableName: TABLE_NAMES.catalogs,
@@ -1138,16 +1005,10 @@ describe('Public Orders Integration Tests', () => {
     });
 
     test('a Cognito session cannot reach the API-key-only fields (directive exclusivity)', async () => {
-      // Measured in KW-PUBLIC-ORDERS-SPIKE-1: an @aws_api_key-only field refuses
-      // the default (Cognito) mode with Unauthorized, not a resolver NOT_FOUND.
       await expectGraphQLError(
         () => ownerClient.query({ query: PUBLIC_OFFER, variables: { campaignId: bareId(campaignId), token: shareToken } }),
         'Unauthorized'
       );
-      // The input must be COMPLETE: a missing NonNull field (e.g.
-      // acknowledgementsAccepted: Boolean!) is rejected by variable validation
-      // before auth resolution, which would mask the auth refusal behind a
-      // coercion error and prove nothing about directive exclusivity.
       await expectGraphQLError(
         () =>
           ownerClient.mutate({
@@ -1176,10 +1037,6 @@ describe('Public Orders Integration Tests', () => {
     });
   });
 
-  // -------------------------------------------------------------------------
-  // Public create (API key + token)
-  // -------------------------------------------------------------------------
-
   describe('publicCreateOrder', () => {
     const baseInput = () => ({
       campaignId: bareId(campaignId),
@@ -1207,8 +1064,6 @@ describe('Public Orders Integration Tests', () => {
       });
       const receipt = data.publicCreateOrder;
       publicOrderId = receipt.orderId;
-      // ORDER#<bare campaign id>#<suffix>: that split is what the receipt route's
-      // two path segments are built from.
       const orderIdParts = receipt.orderId.split('#');
       expect(orderIdParts).toHaveLength(3);
       expect(orderIdParts[0]).toBe('ORDER');
@@ -1216,9 +1071,6 @@ describe('Public Orders Integration Tests', () => {
       expect(orderIdParts[2]).toBeTruthy();
       expect(receipt.totalAmount).toBeCloseTo(productPrice * 2, 2);
       expect(receipt.buyerEmailProvided).toBe(true);
-      // Three honest states: this stack sends mail only where SES is configured,
-      // and a send failure must never fail the order, so the flag is asserted as
-      // a boolean rather than as a fixed value.
       expect(typeof receipt.confirmationEmailSent).toBe('boolean');
       expect(receipt.receiptUrl).toMatch(/^\/r\/[^/]+\/[^/]+\/[^/]+$/);
       publicReceiptToken = receipt.receiptUrl.split('/')[4];
@@ -1229,9 +1081,6 @@ describe('Public Orders Integration Tests', () => {
       expect((row.customerEmail as { S: string }).S).toBe(buyerEmail);
       expect(row.customerFirstName).toEqual({ S: 'Ivy' });
       expect(row.customerLastName).toEqual({ S: 'Buyer' });
-      // Stored E.164-normalized: validatePhone in
-      // tofu/application/appsync/js-resolvers/lib/validation.js returns
-      // '+1' + cleaned digits, so the raw input is not what lands in the row.
       expect(row.customerPhone).toEqual({ S: '+15551234567' });
       expect(row.receiptToken).toBeTruthy();
       expect((row.receiptToken as { S: string }).S).toBe(publicReceiptToken);
@@ -1251,8 +1100,6 @@ describe('Public Orders Integration Tests', () => {
     });
 
     test('receiptToken is never selectable on the Order type', async () => {
-      // The capability is carried only in the buyer's receipt link; a query that
-      // could read it back through the authenticated API would defeat that.
       await expect(
         ownerClient.query({
           query: gql`
@@ -1278,8 +1125,6 @@ describe('Public Orders Integration Tests', () => {
             campaignId,
             customerName: 'Authenticated Buyer',
             customerPhone: '5551234567',
-            // CreateOrderInput.orderDate is NonNull (AWSDateTime!): omitting it
-            // coerces to null and the operation is rejected before it runs.
             orderDate: new Date().toISOString(),
             paymentMethod: plainMethod,
             lineItems: [{ productId, quantity: 1 }],
@@ -1324,9 +1169,6 @@ describe('Public Orders Integration Tests', () => {
         new RegExp(PUBLIC_METHOD_UNAVAILABLE)
       );
 
-      // A method that WAS allowlisted and is then deleted from the account must
-      // produce the identical message, so iterating the mutation cannot
-      // enumerate the owner's stored method names.
       const extra = `PO-Gone-${Date.now()}`;
       await ownerClient.mutate({ mutation: CREATE_PAYMENT_METHOD, variables: { name: extra } });
       await ownerClient.mutate({
@@ -1363,10 +1205,6 @@ describe('Public Orders Integration Tests', () => {
         ['quantity above the bound', { lineItems: [{ productId, quantity: 1000 }] }, /between 1 and 999/i],
         ['oversized notes', { notes: 'x'.repeat(501) }, /notes must be at most 500/i],
         ['blank first name', { firstName: '   ' }, /first name is required/i],
-        // Values the AWSEmail scalar accepts but the public path's own check
-        // rejects: the public resolver is the authorization boundary for
-        // anonymous input, so it re-checks rather than trusting the transport
-        // scalar (spec D7).
         ['email with no domain label', { email: 'buyer@nodot' }, /email address is not valid/i],
         ['oversized email', { email: `${'a'.repeat(248)}@example.com` }, /email address must be at most 254/i],
       ];
@@ -1388,9 +1226,6 @@ describe('Public Orders Integration Tests', () => {
         'NOT_FOUND',
         new RegExp(PUBLIC_ORDER_UNAVAILABLE)
       );
-      // Cross-wiring: the race campaign's token submitted against the main
-      // campaign's id. The campaign IS the anchor, so a foreign token cannot be
-      // steered onto it.
       await expectGraphQLError(
         () => apiKeyClient.mutate({
           mutation: PUBLIC_CREATE_ORDER,
@@ -1445,10 +1280,6 @@ describe('Public Orders Integration Tests', () => {
     });
   });
 
-  // -------------------------------------------------------------------------
-  // Receipt (API key)
-  // -------------------------------------------------------------------------
-
   describe('publicGetOrderReceipt', () => {
     test('the receipt link from the create returns the buyer view', async () => {
       const { data } = await apiKeyClient.query({
@@ -1463,8 +1294,6 @@ describe('Public Orders Integration Tests', () => {
       expect(receipt.buyerFirstName).toBe('Ivy');
       expect(receipt.lineItems).toHaveLength(1);
       expect(receipt.totalAmount).toBeCloseTo(productPrice * 2, 2);
-      // The buyer already supplied their own contact details; the view must not
-      // echo them, and it must never echo the receipt token.
       const raw = JSON.stringify(receipt);
       expect(raw).not.toContain(publicReceiptToken);
       expect(receipt).not.toHaveProperty('customerEmail');
@@ -1481,10 +1310,6 @@ describe('Public Orders Integration Tests', () => {
       );
     });
   });
-
-  // -------------------------------------------------------------------------
-  // Order status lifecycle (Cognito)
-  // -------------------------------------------------------------------------
 
   describe('updateOrder status', () => {
     test('the owner marks a public order CONFIRMED and the buyer receipt follows', async () => {

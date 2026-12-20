@@ -1,12 +1,3 @@
-/**
- * The generation state behind the reporting controls (checklist §7.4.3).
- *
- * Two claims belong to the state rather than to the markup, and the component test
- * cannot reach either one: a screen with nothing assembled has no download to
- * start, and a second request pressed while a file is being written is ignored
- * rather than queued. The workbook is held on a gate so the run has a middle to
- * press into; the bytes it then writes come from the real writer.
- */
 
 import { act, renderHook, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -129,9 +120,6 @@ describe('the generation state (§7.4.3)', () => {
   });
 
   it('stops a file still being built when the screen moves to another report', async () => {
-    // A report screen that re-walks (a filter change, a refresh) hands in a new header.
-    // A workbook still building from the old dataset would otherwise land in the
-    // downloads a moment later, under the name of a report nobody is looking at.
     let release: () => void = () => undefined;
     workbook.gate = new Promise<void>((resolve) => {
       release = () => resolve();
@@ -155,9 +143,6 @@ describe('the generation state (§7.4.3)', () => {
   });
 
   it('gives the controls back to the reader when a generation is cancelled', async () => {
-    // The xlsx build does not notice the abort until after its await, so a controller
-    // held until the run settles would leave every later click dropped by the
-    // single-flight guard: enabled buttons that do nothing.
     let release: () => void = () => undefined;
     workbook.gate = new Promise<void>((resolve) => {
       release = () => resolve();
@@ -170,9 +155,6 @@ describe('the generation state (§7.4.3)', () => {
     });
     act(() => result.current.cancel());
 
-    // Retryable, because the same click is what the reader usually wants next. The advice
-    // beside a non-retryable failure ("narrow the selection") is for a failure the same
-    // click cannot fix, and a cancel is not one.
     expect(result.current.state).toMatchObject({ phase: 'failed', message: 'The download was cancelled.', retryable: true });
 
     workbook.release();
@@ -185,9 +167,6 @@ describe('the generation state (§7.4.3)', () => {
   });
 
   it('has nothing to stop when no control is running', async () => {
-    // Stop is wired to the same control in every state. With no generation in flight it
-    // releases nothing and leaves the state alone — it does not publish a cancel the
-    // reader never asked for.
     const { result } = renderHook(() => useReportArtifacts({ header: HEADER, source }));
 
     act(() => result.current.cancel());

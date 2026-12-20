@@ -1,29 +1,4 @@
 #!/usr/bin/env python3
-"""Fail a pull request whose entire diff is comments, blank lines, and docs prose.
-
-Why this exists: PR #949 merged with six green checks, a QA PASS, and a PM
-scope PASS for a diff whose whole content was narration prose — every gate
-asked "does the code still work" and none asked "does this comment need to
-exist". AGENT.md section "Comments" states the rule; this script is the
-mechanical half of it, the comment-only diff.
-
-A diff is comment-only when every added and every removed line is blank, docs
-prose (markdown/text files), or a comment in that file type's comment syntax,
-and no file is renamed, mode-changed, or binary-changed. A comment-only diff
-fails unless the pull request carries the `comment-only` label AND its body
-carries a non-empty line starting with `Claim:` naming the wrong reader-facing
-claim the change corrects.
-
-CI (.github/workflows/comment-only-diff.yml) supplies the pull-request context
-through the environment:
-
-    PR_BASE_SHA   pull request base commit   (required)
-    PR_HEAD_SHA   pull request head commit   (required)
-    PR_LABELS     label names joined with commas
-    PR_BODY       pull request body
-
-A file path containing spaces is not parsed (no tracked path uses one).
-"""
 
 from __future__ import annotations
 
@@ -36,9 +11,6 @@ from dataclasses import dataclass, field
 COMMENT_ONLY_LABEL = "comment-only"
 CLAIM_LINE = re.compile(r"^[ \t]*Claim:[ \t]*\S", re.IGNORECASE | re.MULTILINE)
 
-# Comment syntax per file type. A line counts as a comment only when its
-# stripped text starts with the type's comment marker; trailing prose after
-# code is part of a content line and never strips it.
 LINE_COMMENT_PREFIXES: dict[str, tuple[str, ...]] = {
     ".bash": ("#",),
     ".graphql": ("#",),
@@ -56,9 +28,10 @@ MARKUP_SUFFIXES = frozenset({".htm", ".html", ".vue", ".xml"})
 PROSE_SUFFIXES = frozenset({".markdown", ".md", ".rst", ".txt"})
 
 RULE = """\
-The rule (AGENT.md, "Comments"):
-    A comment may exist only to answer: why does this particular confusing
-    piece of code exist, and what problem was it meant to solve?
+The rule (ADR-0001, docs/adr/0001-minimal-comments-why-only.md):
+    Comments, docstrings, and JSDoc must never explain what code does. Keep a
+    comment only for genuinely weird constraints, bug workarounds, or ticket
+    exceptions.
 
 The test to apply: delete the comment. Does the next reader now do something
 wrong? No -> delete it. Yes -> keep it, and make it say what goes wrong."""
@@ -70,7 +43,6 @@ def _suffix(path: str) -> str:
 
 
 def line_is_comment_or_prose(path: str, text: str) -> bool:
-    """True when the line contributes no executable or structural content."""
     stripped = text.strip()
     if not stripped:
         return True
@@ -78,10 +50,7 @@ def line_is_comment_or_prose(path: str, text: str) -> bool:
     if suffix in PROSE_SUFFIXES:
         return True
     if suffix in JS_SUFFIXES:
-        return (
-            stripped.startswith(("//", "/*", "*"))
-            or stripped.endswith("*/")
-        )
+        return stripped.startswith(("//", "/*", "*")) or stripped.endswith("*/")
     if suffix in MARKUP_SUFFIXES:
         return stripped.startswith("<!--") and stripped.endswith("-->")
     prefixes = LINE_COMMENT_PREFIXES.get(suffix)
@@ -112,12 +81,10 @@ def _unquote(token: str) -> str:
 
 
 def _strip_side(path: str) -> str:
-    """Drop the `a/` or `b/` side prefix of a `--- a/x` / `+++ b/x` header path."""
     return path[2:] if path[:2] in ("a/", "b/") else path
 
 
 def _b_side(diff_header: str) -> str:
-    """The b-side path of a `diff --git a/X b/Y` header (paths with spaces are not parsed)."""
     rest = diff_header[len("diff --git ") :]
     marker = rest.find(" b/")
     return rest[marker + 3 :] if marker != -1 else ""
@@ -169,9 +136,7 @@ def assess(diff_text: str, *, labels: list[str], body: str) -> Verdict:
                 f"comment-only check: not comment-only — {section.path or '(renamed path)'} "
                 "is a rename, mode change, or binary change.",
             )
-        section.content_lines = sum(
-            1 for line in section.changed if not line_is_comment_or_prose(section.path, line)
-        )
+        section.content_lines = sum(1 for line in section.changed if not line_is_comment_or_prose(section.path, line))
         if section.content_lines:
             return Verdict(
                 True,
@@ -193,16 +158,16 @@ def assess(diff_text: str, *, labels: list[str], body: str) -> Verdict:
     if COMMENT_ONLY_LABEL not in labels:
         missing.append(f"add the `{COMMENT_ONLY_LABEL}` label")
     if not CLAIM_LINE.search(body):
-        missing.append("add a description line starting with `Claim:` naming the wrong reader-facing claim corrected here")
+        missing.append(
+            "add a description line starting with `Claim:` naming the wrong reader-facing claim corrected here"
+        )
     return Verdict(
         False,
         "comment-only diff: every added and removed line in this pull request is a comment, "
         "a blank line, or docs prose.\n\n"
         f"{RULE}\n\n"
         f"Changed files (no code line survives stripping comments):\n{listed}\n\n"
-        "To pass: "
-        + "; or ".join(missing)
-        + ".",
+        "To pass: " + "; or ".join(missing) + ".",
     )
 
 
@@ -227,7 +192,10 @@ def main() -> int:
         diff_text = _git("diff", "-U0", merge_base, head)
     except subprocess.CalledProcessError as failure:
         detail = (failure.stderr or "").strip()
-        print(f"comment-only check: git {failure.cmd[1] if len(failure.cmd) > 1 else ''} failed: {detail}", file=sys.stderr)
+        print(
+            f"comment-only check: git {failure.cmd[1] if len(failure.cmd) > 1 else ''} failed: {detail}",
+            file=sys.stderr,
+        )
         return 2
 
     labels = [item.strip() for item in os.environ.get("PR_LABELS", "").split(",") if item.strip()]
@@ -236,7 +204,10 @@ def main() -> int:
         print(verdict.message)
         return 0
     print(verdict.message)
-    print("::error::comment-only diff rejected. See AGENT.md, section \"Comments\", and the message above.", file=sys.stderr)
+    print(
+        "::error::comment-only diff rejected. See ADR-0001 (docs/adr/0001-minimal-comments-why-only.md) and the message above.",
+        file=sys.stderr,
+    )
     return 1
 
 

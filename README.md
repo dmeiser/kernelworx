@@ -129,7 +129,8 @@ invoking `tofu`. If you run `tofu` directly, export
 ## Architecture
 
 For detailed architecture and requirements documentation, see:
-- [AGENT.md](AGENT.md) - Development guidelines and domain model reference
+- [AGENTS.md](AGENTS.md) - Agent rules, commands, and quality standards
+- [docs/adr/](docs/adr/README.md) - Architecture Decision Records
 - [docs/](docs/) - Developer guides and getting started instructions
 
 ## Testing
@@ -146,7 +147,7 @@ This project maintains **100% unit test coverage** for both Python and TypeScrip
 
 ## Contributing
 
-This is a volunteer-run project. Contributions are welcome! Please read [AGENT.md](AGENT.md) for development guidelines.
+This is a volunteer-run project. Contributions are welcome! Please read [AGENTS.md](AGENTS.md) for development guidelines.
 
 ### Contribution Guidelines
 
@@ -161,7 +162,7 @@ This is a volunteer-run project. Contributions are welcome! Please read [AGENT.m
 - **TypeScript**: ESLint + Prettier + Vitest (100% coverage)
 - **Git workflow**: Feature branches + pull requests only
 
-See [AGENT.md](AGENT.md) for detailed quality standards.
+See [AGENTS.md](AGENTS.md) for detailed quality standards.
 
 ## License
 

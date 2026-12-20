@@ -1,6 +1,3 @@
-/**
- * Regression tests for issue #719
- */
 
 import '@testing-library/jest-dom';
 import { describe, it, expect } from 'vitest';

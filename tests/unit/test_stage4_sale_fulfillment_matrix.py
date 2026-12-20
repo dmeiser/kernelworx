@@ -1,35 +1,3 @@
-"""Leaf 4.6.2 — the sale and We Owe mechanics, walked one resolver turn at a time.
-
-§4.6.2 asks for the six mechanics of §7.1 to be automated together: the exact
-unavailable-disabled rejection, the enabled mixed sale, a partial reservation, a Kernel
-fulfillment, an external fulfillment, and the CLOSED/FULFILLED arithmetic with **zero
-unexplained movements**. ``test_show_and_sell_sales.py`` and ``test_show_and_sell_we_owe.py``
-prove each mechanic against a minimal scenario of its own, and
-``test_show_sell_stage4_fixtures.py`` proves the finished ``SS-SM-07`` lane adds up. What
-neither does is the thing this module is for: the *sequence*, with the stock picture
-re-read after every turn, so a quantity that moved one step too early or one step too late
-is caught at the step where it happened.
-
-The lane is the smoke plan's (``tests/unit/show_sell_stage4_fixtures.py``): 3 Chocolate and
-1 Butter received, 2 Chocolate and 1 Butter assigned to ``Church on Elm``, and Quinn's
-$75 mixed line — 1 Chocolate handed over, 2 Chocolate owed, one of them covered by the
-single unassigned box. Every leg therefore moves a number that has a second place it must
-agree with:
-
-- the disabled refusal names the exact products and quantities it refuses, and the shelf,
-  the allocation, the event version and the ledger are exactly as they were;
-- the mixed sale moves the sale, the allocation and the obligation in one turn and reserves
-  nothing — ``uncoveredQty`` is the whole obligation until someone moves stock;
-- a partial reservation moves ``soldInPossessionQty`` and the shelf not at all, and its
-  bound is unassigned stock, not remaining quantity;
-- a Kernel fulfillment moves shelf and possession together and touches no sale, credit or
-  revision row; a Council fulfillment moves the obligation only and writes no movement;
-- the obligation reaches ``CLOSED``/``FULFILLED`` at zero remaining **and** zero reserved;
-- and at the end the whole ledger is explained: every movement row is one of the lane's
-  five triggers, each delta column adds up to the derived quantity, and nothing the lane
-  never did appears in the trail.
-"""
-
 from __future__ import annotations
 
 from typing import Any, Dict, List, Mapping
@@ -64,8 +32,6 @@ from tests.unit.show_sell_stage4_fixtures import (
     stock_picture,
 )
 
-#: Each delta column of the ledger, and the balance or derived quantity it has to sum to.
-#: Stated here rather than borrowed so this module's verdict is its own arithmetic.
 _LEDGER_TARGETS: Dict[str, str] = {
     inv.KERNEL_PHYSICAL_DELTA: inv.KERNEL_PHYSICAL_QTY,
     inv.SOLD_POSSESSION_DELTA: inv.SOLD_IN_POSSESSION_QTY,
@@ -81,12 +47,6 @@ def lane(
     inventory_table: Any,
     show_and_sells_table: Any,
 ) -> Dict[str, Any]:
-    """Stock received and assigned to a We-Owe-disabled ``Church on Elm``.
-
-    Deliberately stopped one turn before We Owe is enabled: the first thing §4.6.2 checks
-    is what a sale may ask for while the flag is still off, and a fixture that had already
-    enabled it could not answer that.
-    """
     seed_sales_lane(units_table, unit_campaigns_table, catalogs_table, lane=DEFAULT_LANE)
     event_id = create_church_on_elm(DEFAULT_LANE)
     record_stock(DEFAULT_LANE)
@@ -101,21 +61,16 @@ def lane(
     }
 
 
-# --- Readers --------------------------------------------------------------------
-
-
 def _ok(payload: Any) -> Dict[str, Any]:
     assert isinstance(payload, dict) and not payload.get("__isError"), f"expected success, got {payload!r}"
     return payload
 
 
 def _turn(field: str, mutation: Dict[str, Any]) -> Any:
-    """One resolver turn, answered raw so a refusal can be inspected instead of asserted away."""
     return dispatch_unit_event(unit_operation_event(field, ADMIN, input=mutation), None)
 
 
 def _reserve(we_owe_id: str, target: int) -> Any:
-    """``setWeOweReservation`` without the success wrapper — the bound refusals need the answer."""
     version = int(sm.load_we_owe_by_id_or_not_found(we_owe_id)[sm.VERSION_ATTRIBUTE])
     return _turn(
         SET_WE_OWE_RESERVATION_FIELD,
@@ -129,7 +84,6 @@ def _reserve(we_owe_id: str, target: int) -> Any:
 
 
 def _fulfill(we_owe_id: str, source: str, *, key: str, quantity: int) -> Any:
-    """``fulfillWeOwe`` without the success wrapper."""
     version = int(sm.load_we_owe_by_id_or_not_found(we_owe_id)[sm.VERSION_ATTRIBUTE])
     return _turn(
         FULFILL_WE_OWE_FIELD,
@@ -156,7 +110,6 @@ def _obligations(world: Dict[str, Any]) -> List[Dict[str, Any]]:
 
 
 def _quinn(world: Dict[str, Any]) -> str:
-    """The lane's one obligation id, after Quinn's mixed line."""
     answer = _ok(
         attempt_sale(
             str(world["eventId"]),
@@ -182,7 +135,6 @@ def _movements(world: Dict[str, Any], product_id: str, lane_id: SalesLane = DEFA
 
 
 def _kernel_movement_id(world: Dict[str, Any], history: List[Dict[str, Any]]) -> Any:
-    """The movement id a Kernel fulfillment record names, read back from the ledger."""
     record = sm.we_owe_fulfillment_payload(history[0])
     movement_id = record[sm.FULFILLMENT_MOVEMENT_ATTRIBUTE]
     assert movement_id in {row[inv.MOVEMENT_ID_ATTRIBUTE] for row in _movements(world, CHOCOLATE)}
@@ -190,7 +142,6 @@ def _kernel_movement_id(world: Dict[str, Any], history: List[Dict[str, Any]]) ->
 
 
 def _ledger(world: Dict[str, Any], product_id: str) -> Dict[str, Dict[str, int]]:
-    """``movementType -> {delta column: total}`` for one product, zero deltas dropped."""
     ledger: Dict[str, Dict[str, int]] = {}
     for row in _movements(world, product_id):
         kind = str(row[inv.MOVEMENT_TYPE_ATTRIBUTE])
@@ -204,13 +155,9 @@ def _ledger(world: Dict[str, Any], product_id: str) -> Dict[str, Dict[str, int]]
     return ledger
 
 
-# --- The unavailable-disabled rejection ------------------------------------------
-
-
 def test_an_owed_quantity_on_an_event_that_did_not_enable_we_owe_is_refused_exactly(
     lane: Dict[str, Any],
 ) -> None:
-    """SALE-M-01-03: the refusal names the line it refuses and writes nothing anywhere else."""
     event_id = str(lane["eventId"])
     before = {product: _picture(lane, product) for product in (CHOCOLATE, BUTTER)}
     event_before = ssm.load_show_and_sell_or_not_found(event_id)
@@ -238,7 +185,6 @@ def test_an_owed_quantity_on_an_event_that_did_not_enable_we_owe_is_refused_exac
 
 
 def test_the_same_line_is_accepted_the_turn_we_owe_is_enabled(lane: Dict[str, Any]) -> None:
-    """The refusal is about the event's flag, so flipping the flag is the whole fix."""
     event_id = str(lane["eventId"])
     enable_we_owe(event_id)
 
@@ -262,13 +208,9 @@ def test_the_same_line_is_accepted_the_turn_we_owe_is_enabled(lane: Dict[str, An
     assert butter["unassignedKernelQty"] == 0
 
 
-# --- The enabled mixed sale ------------------------------------------------------
-
-
 def test_the_mixed_sale_moves_sale_allocation_and_obligation_in_one_turn_and_reserves_nothing(
     lane: Dict[str, Any],
 ) -> None:
-    """SALE-M-01-03, AC-19, AC-20: 1 handed over, 2 owed, and only the first is stock's problem."""
     event_id = str(lane["eventId"])
     enable_we_owe(event_id)
 
@@ -302,7 +244,6 @@ def test_the_mixed_sale_moves_sale_allocation_and_obligation_in_one_turn_and_res
 
 
 def test_the_mixed_sale_answer_names_the_obligation_the_we_owe_desk_will_act_on(lane: Dict[str, Any]) -> None:
-    """AC-20: the sale answer and the read list agree because they read the same row."""
     event_id = str(lane["eventId"])
     enable_we_owe(event_id)
     we_owe_id = _quinn(lane)
@@ -316,13 +257,9 @@ def test_the_mixed_sale_answer_names_the_obligation_the_we_owe_desk_will_act_on(
     assert evidence["expectedCashCents"] == 0, "an Other sale puts nothing in the drawer expectation"
 
 
-# --- Partial reservation ---------------------------------------------------------
-
-
 def test_a_partial_reservation_moves_possession_and_leaves_the_shelf_the_sale_and_the_history_alone(
     lane: Dict[str, Any],
 ) -> None:
-    """OWE-M-01-01, OWE-04: 1 of the 2 owed Chocolate is held out of 1 unassigned box."""
     event_id = str(lane["eventId"])
     enable_we_owe(event_id)
     we_owe_id = _quinn(lane)
@@ -344,7 +281,6 @@ def test_a_partial_reservation_moves_possession_and_leaves_the_shelf_the_sale_an
 
 
 def test_a_reservation_above_unassigned_stock_is_refused_at_the_bound_it_names(lane: Dict[str, Any]) -> None:
-    """OWE-M-01-02: the bound is unassigned stock, not remaining quantity — 1 box, so 1 unit."""
     event_id = str(lane["eventId"])
     enable_we_owe(event_id)
     we_owe_id = _quinn(lane)
@@ -358,7 +294,6 @@ def test_a_reservation_above_unassigned_stock_is_refused_at_the_bound_it_names(l
 
 
 def test_a_council_may_only_supply_what_no_box_covers(lane: Dict[str, Any]) -> None:
-    """OWE-M-02-02: after the reservation, the lane's uncovered count is the external ceiling."""
     event_id = str(lane["eventId"])
     enable_we_owe(event_id)
     we_owe_id = _quinn(lane)
@@ -377,13 +312,9 @@ def test_a_council_may_only_supply_what_no_box_covers(lane: Dict[str, Any]) -> N
     assert "WE_OWE_FULFILL" not in _ledger(lane, CHOCOLATE)
 
 
-# --- Kernel and external fulfillment --------------------------------------------
-
-
 def test_a_kernel_fulfillment_moves_shelf_and_possession_together_and_never_the_sale(
     lane: Dict[str, Any],
 ) -> None:
-    """OWE-M-02-01: one box leaves the shelf and the possession in the same transaction."""
     event_id = str(lane["eventId"])
     enable_we_owe(event_id)
     we_owe_id = _quinn(lane)
@@ -414,7 +345,6 @@ def test_a_kernel_fulfillment_moves_shelf_and_possession_together_and_never_the_
 def test_an_external_fulfillment_moves_the_obligation_only_and_writes_no_movement(
     lane: Dict[str, Any],
 ) -> None:
-    """OWE-M-02-02, OWE-07: the Council's box never was the Kernel's stock, so nothing moves."""
     event_id = str(lane["eventId"])
     enable_we_owe(event_id)
     we_owe_id = _quinn(lane)
@@ -435,13 +365,9 @@ def test_an_external_fulfillment_moves_the_obligation_only_and_writes_no_movemen
     assert history[1][sm.FULFILLMENT_MOVEMENT_ATTRIBUTE] is None, "an external record has no movement to name"
 
 
-# --- CLOSED / FULFILLED arithmetic and the ledger --------------------------------
-
-
 def test_the_obligation_closes_at_zero_remaining_and_zero_reserved_with_the_fulfilled_reason(
     lane: Dict[str, Any],
 ) -> None:
-    """OWE-M-02-03: the two zeros and the reason, from the row rather than the answer."""
     event_id = str(lane["eventId"])
     enable_we_owe(event_id)
     we_owe_id = _quinn(lane)
@@ -475,7 +401,6 @@ def test_the_obligation_closes_at_zero_remaining_and_zero_reserved_with_the_fulf
 def test_every_movement_the_lane_wrote_is_explained_by_a_trigger_and_adds_up_to_the_balance(
     lane: Dict[str, Any],
 ) -> None:
-    """§4.6.2's zero-unexplained-movements clause, read off the whole campaign ledger."""
     event_id = str(lane["eventId"])
     enable_we_owe(event_id)
     we_owe_id = _quinn(lane)
@@ -489,8 +414,6 @@ def test_every_movement_the_lane_wrote_is_explained_by_a_trigger_and_adds_up_to_
         for row in sm.we_owe_fulfillment_history(event_id, we_owe_id)
     }
 
-    # Every movement the lane did, and nothing else: a movement with no trigger, a second
-    # movement for one decision, or a delta the movement type cannot carry is unexplained.
     triggers = {
         "RECEIPT": {},
         "EVENT_ASSIGN": {ssm.SHOW_AND_SELL_ID_ATTRIBUTE: event_id},

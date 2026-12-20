@@ -1,12 +1,3 @@
-/**
- * Unit Campaign roster (§1.6.3) — Blake-history-preservation.
- *
- * Removing a Scout changes eligibility and nothing else: the row stays, carrying who
- * removed them and when, because their orders, credit, work minutes, and held stock
- * are this campaign's history. The write carries two versions because two rows move
- * (the roster row and the Scout Campaign's join guard), and the roster query is what
- * answers both.
- */
 
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { waitFor } from '@testing-library/react';
@@ -73,7 +64,6 @@ describe('UnitRosterPanel', () => {
 
     const devonRow = await screen.findByTestId('roster-row-PROFILE#devon');
     const blakeRow = screen.getByTestId('roster-row-PROFILE#blake');
-    // The roster names the person, not the key: an admin removes someone they can read.
     expect(within(devonRow).getByTestId('roster-scout-PROFILE#devon')).toHaveTextContent('Devon Scout');
     expect(within(devonRow).getByTestId('roster-campaign-PROFILE#devon')).toHaveTextContent('Devon Fall Campaign');
     expect(within(devonRow).getByTestId('roster-status-PROFILE#devon')).toHaveTextContent('Joined');
@@ -81,7 +71,6 @@ describe('UnitRosterPanel', () => {
     expect(within(blakeRow).getByTestId('roster-removed-PROFILE#blake')).toHaveTextContent('ACCOUNT#avery');
     expect(screen.getByTestId('roster-count')).toHaveTextContent('2 roster entries');
 
-    // A removed row has nothing left to remove.
     expect(within(blakeRow).getByTestId('no-action-PROFILE#blake')).toBeInTheDocument();
   });
 
@@ -222,8 +211,6 @@ describe('UnitRosterPanel', () => {
     });
     renderPanel([rosterQuery([noGuardRow, thin])]);
 
-    // An ACTIVE row whose guard row cannot be answered gets no button: the write
-    // would have nothing to condition on.
     expect(await screen.findByTestId('no-action-PROFILE#no-guard')).toHaveTextContent('Unavailable');
     expect(screen.getByTestId('roster-removed-PROFILE#thin')).toHaveTextContent('also not a date · unknown');
     expect(screen.getByTestId('roster-row-PROFILE#thin')).toHaveTextContent('not a date');
@@ -318,8 +305,6 @@ describe('UnitRosterPanel', () => {
     };
     renderPanel([firstPage, secondPage]);
 
-    // The count a partial list shows is a claim about the roster, so the screen says
-    // while the claim is provisional rather than letting a short list read as final.
     expect(await screen.findByTestId('roster-row-PROFILE#devon')).toBeInTheDocument();
     expect(await screen.findByTestId('connection-rest-loading')).toBeInTheDocument();
 

@@ -1,6 +1,3 @@
-// Shared ORDER#<campaign>#<suffix> key grammar for public (and authenticated)
-// orders (KW-784 DRY-11 JS half). One builder/parser so the shape cannot drift
-// across resolvers that mint or read an order id.
 import { normalizeId, stripIdPrefix } from './ids.js';
 
 export function buildOrderKey(campaignId, suffix) {

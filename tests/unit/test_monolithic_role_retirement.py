@@ -1,34 +1,3 @@
-"""Wiring contract for the #355 retirement of the monolithic Lambda role.
-
-#326 split the monolithic shared Lambda execution role into scoped per-domain
-roles (campaign #351, profile/sharing #352, payment #353, account/reporting
-#354) plus a dedicated role for the Cognito post-auth trigger (#355). #355
-(chunk 5, final) removes the monolithic role entirely:
-
-- the iam module declares no ``aws_iam_role.lambda_execution``, its retired
-  inline policies, or a ``lambda_execution_role_arn`` output;
-- the post-auth replacement role's inline policy grants exactly
-  GetItem/PutItem/UpdateItem on the accounts table — no S3, CloudFront, or
-  Cognito grants anywhere in its attached policies;
-- the lambda module has no ``lambda_role_arn`` variable and its role-resolution
-  locals index ``var.lambda_domain_role_arns`` directly (no shared fallback —
-  a missing entry fails the plan loudly);
-- the cognito module attaches its admin policy to the dedicated admin-role
-  variable, with no legacy ``lambda_execution_role_arn`` fallback;
-- every non-admin Lambda function key (app and trigger) has an entry in the
-  ``lambda_domain_role_arns`` map of ALL THREE environments (dev, prod,
-  ephemeral), so tofu plan can never hit the loud missing-entry failure.
-
-These tests parse the OpenTofu configuration into a semantic model (via
-python-hcl2, the pattern established by test_cloudfront_oac.py,
-test_admin_resolver_wiring.py, and test_edge_security.py) and assert the
-meaning of the retirement contract. The recovery script's import list is
-covered behaviorally by test_ephemeral_reliability.py, which executes the
-script with stubbed aws/tofu executables and asserts the recorded ``tofu
-import`` addresses: the retired monolithic role is absent and the post-auth
-role plus its basic-execution attachment and DynamoDB policy are present.
-"""
-
 from __future__ import annotations
 
 from tests.unit.test_edge_security import (
@@ -77,7 +46,6 @@ def _policy_document(doc: dict, name: str) -> dict:
 
 
 def _inline_policy_statements(doc: dict, role_label: str) -> list[tuple[str, list[dict]]]:
-    """(policy label, statements) for every inline policy attached to the role."""
     attached = []
     for label, body in resources(doc, "aws_iam_role_policy"):
         if body.get("role") != f"${{aws_iam_role.{role_label}.id}}":
@@ -105,8 +73,6 @@ def _all_function_keys() -> list[str]:
 
 
 class TestMonolithicRoleRemoved:
-    """The monolithic role, its policies, and its plumbing are gone."""
-
     def test_iam_module_declares_no_monolithic_role(self) -> None:
         assert all(label != "lambda_execution" for label, _ in resources(IAM_DOC, "aws_iam_role"))
         assert all(label != "lambda_basic" for label, _ in resources(IAM_DOC, "aws_iam_role_policy_attachment"))
@@ -127,9 +93,6 @@ class TestMonolithicRoleRemoved:
         assert attachment["role"] == "${aws_iam_role.lambda_post_auth_execution.name}"
 
     def test_post_auth_role_scoped_to_accounts_table(self) -> None:
-        """The post-auth role's inline policies grant DynamoDB access to the
-        accounts table only: exactly GetItem/PutItem/UpdateItem, no S3,
-        CloudFront, or Cognito grants."""
         attached = _inline_policy_statements(IAM_DOC, "lambda_post_auth_execution")
         assert [label for label, _ in attached] == ["lambda_post_auth_dynamodb"], (
             "post-auth role must carry exactly its DynamoDB inline policy "
@@ -175,8 +138,6 @@ class TestCognitoModuleHasNoLegacyFallback:
 
 
 class TestEveryFunctionHasScopedRole:
-    """Every non-admin function key resolves via lambda_domain_role_arns in all envs."""
-
     def test_all_non_admin_functions_have_domain_entries(self) -> None:
         function_keys = _all_function_keys()
         assert function_keys

@@ -1,18 +1,19 @@
-/**
- * The buyer's receipt page: /r/:campaignId/:orderSuffix/:receiptToken
- *
- * Reached from the confirmation email (or the success screen's link). The order
- * id is split across two path segments because the raw id contains '#', which a
- * browser treats as the fragment delimiter; the page passes the two segments
- * through untouched and the server re-prefixes them into the
- * `ORDER#<campaignId>#<orderSuffix>` PK/SK. The per-order receipt token in the
- * third segment is the capability: it discloses exactly this one order and is
- * never echoed back by the API.
- */
-
 import { useParams } from 'react-router-dom';
 import { useQuery } from '@apollo/client/react';
-import { Box, Button, Divider, Paper, Stack, Table, TableBody, TableCell, TableContainer, TableHead, TableRow, Typography } from '@mui/material';
+import {
+  Box,
+  Button,
+  Divider,
+  Paper,
+  Stack,
+  Table,
+  TableBody,
+  TableCell,
+  TableContainer,
+  TableHead,
+  TableRow,
+  Typography,
+} from '@mui/material';
 import { LoadingState } from '../components/LoadingState';
 import { NoIndexMeta } from '../components/NoIndexMeta';
 import { PublicPageUnavailable } from '../components/public/PublicPageUnavailable';
@@ -84,13 +85,6 @@ const ReceiptBody: React.FC<{ receipt: ReceiptView }> = ({ receipt }) => (
   </Paper>
 );
 
-/**
- * A receipt read that failed for a reason other than the link being dead.
- *
- * Telling a buyer the link is unavailable when the network merely blipped sends
- * them to support over an order that exists and a link that still works, so a
- * transient failure gets its own retryable state instead.
- */
 const ReceiptLoadError: React.FC<{ onRetry: () => void }> = ({ onRetry }) => (
   <Paper elevation={0} sx={{ p: { xs: 2, sm: 3 } }} data-testid="receipt-load-error">
     <Typography variant="h4" gutterBottom>
@@ -112,11 +106,6 @@ interface PageBodyProps {
   onRetry: () => void;
 }
 
-/**
- * A skipped query (malformed link) leaves no loading flag and no error, so it
- * falls through to the unavailable screen; a failed read that is not a NOT_FOUND
- * gets the retryable screen instead of that same dead-link message.
- */
 const PageBody: React.FC<PageBodyProps> = ({ loading, receipt, error, onRetry }) => {
   if (receipt) return <ReceiptBody receipt={receipt} />;
   if (loading) return <LoadingState />;
@@ -130,7 +119,6 @@ interface ReceiptSegments {
   receiptToken: string;
 }
 
-/** The three path segments, defaulted to empty when the URL is malformed. */
 function receiptSegments(params: Partial<ReceiptSegments> | undefined): ReceiptSegments {
   const source = params ?? {};
   return {
@@ -149,15 +137,13 @@ export const PublicReceiptPage: React.FC = () => {
   const segments = receiptSegments(params);
   const complete = segmentsAreComplete(segments);
 
-  const { data, loading, error, refetch } = useQuery<GqlPublicGetOrderReceiptQuery, GqlPublicGetOrderReceiptQueryVariables>(
-    PUBLIC_GET_ORDER_RECEIPT,
-    {
-      // The two id segments are passed through as-is: the server re-prefixes
-      // them into the PK/SK and rejects legacy two-part order ids.
-      variables: segments,
-      skip: !complete,
-    },
-  );
+  const { data, loading, error, refetch } = useQuery<
+    GqlPublicGetOrderReceiptQuery,
+    GqlPublicGetOrderReceiptQueryVariables
+  >(PUBLIC_GET_ORDER_RECEIPT, {
+    variables: segments,
+    skip: !complete,
+  });
 
   return (
     <Box sx={{ p: { xs: 2, sm: 3 }, maxWidth: 700, mx: 'auto' }}>

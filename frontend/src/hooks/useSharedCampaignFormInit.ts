@@ -1,6 +1,3 @@
-/**
- * Custom hook for shared campaign form initialization
- */
 import { useEffect } from 'react';
 import type { GqlSharedCampaign } from '../types/graphql-generated';
 

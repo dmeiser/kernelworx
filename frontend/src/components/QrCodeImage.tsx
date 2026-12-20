@@ -7,11 +7,6 @@ interface QrCodeImageProps {
   maxHeight?: number;
 }
 
-/**
- * QrCodeImage - shared component to display a payment method QR code.
- * - If qrCodeUrl is null, shows a friendly fallback message.
- * - Otherwise renders the QR image with sensible sizing.
- */
 export const QrCodeImage: React.FC<QrCodeImageProps> = ({ qrCodeUrl, methodName, maxHeight = 400 }) => {
   if (!qrCodeUrl) {
     return (

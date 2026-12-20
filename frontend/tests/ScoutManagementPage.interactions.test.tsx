@@ -1,15 +1,3 @@
-/**
- * ScoutManagementPage additional interaction tests
- * Covers uncovered branches:
- * - getUserDisplayName with undefined email (fallback to accountId)
- * - canSaveProfile (save changes becomes enabled after name change)
- * - formatDate / isExpired in invite rows
- * - copyToClipboard / handleCopyCode
- * - confirmRevokeShare / confirmTransferOwnership helper paths
- * - Share row Transfer Ownership / Revoke buttons
- * - handleSaveChanges (typing new name and clicking save)
- * - mutation onCompleted callbacks for updateProfile and deleteProfile
- */
 
 import React from 'react';
 import { describe, it, expect, vi, beforeEach } from 'vitest';
@@ -20,7 +8,6 @@ import { MemoryRouter, Routes, Route } from 'react-router-dom';
 const RAW_ID = 'dd69b3bd-5978-419e-9e55-f7c85817e020';
 const DB_ID = `PROFILE#${RAW_ID}`;
 
-// ── Test-controlled state (using vi.hoisted so the factory can reference them) ─
 const {
   updateProfileMock,
   deleteProfileMock,
@@ -55,7 +42,6 @@ let testSharesDataMissing = false;
 const testMutationLoadings: Record<string, boolean> = {};
 let profileQueryResult: any;
 
-// Capture mutation opts so tests can invoke onCompleted
 let capturedUpdateOpts: any;
 let capturedDeleteOpts: any;
 let capturedTransferOpts: any;
@@ -140,7 +126,6 @@ vi.mock('@apollo/client/react', async () => {
     TransferProfileOwnership: makeMutationHandler(transferOwnershipMock, 'transferOwnership'),
   };
 
-  // Default mutation handler
   const defaultMutationHandler = () => [vi.fn().mockResolvedValue({ data: {} }), { loading: false, data: null }];
 
   const useMutation = (mutation: any, opts: any) => {
@@ -200,7 +185,6 @@ describe('ScoutManagementPage – additional interactions', () => {
     revokeShareMock.mockResolvedValue({ data: {} });
     transferOwnershipMock.mockResolvedValue({ data: {} });
 
-    // Clipboard — spy if available, else stub
     if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
       vi.spyOn(navigator.clipboard, 'writeText').mockResolvedValue(undefined as any);
     } else {
@@ -212,18 +196,14 @@ describe('ScoutManagementPage – additional interactions', () => {
     }
   });
 
-  // ── handleSaveChanges (canSaveProfile covered) ───────────────────────────
-
   it('Save Changes button is disabled when name has not changed', async () => {
     renderPage();
     const saveBtn = await screen.findByRole('button', { name: /Save Changes/i });
-    // Initially disabled since profileName === originalName
     expect(saveBtn).toBeDisabled();
   }, 10000);
 
   it('Save Changes button and profile form are rendered', async () => {
     renderPage();
-    // Verify profile name input and save button are present
     expect(await screen.findByLabelText('Seller Name')).toBeInTheDocument();
     expect(screen.getByRole('button', { name: /Save Changes/i })).toBeInTheDocument();
   }, 10000);
@@ -272,17 +252,12 @@ describe('ScoutManagementPage – additional interactions', () => {
     expect(updateProfileMock).not.toHaveBeenCalled();
   }, 10000);
 
-  // ── updateProfile onCompleted ─────────────────────────────────────────────
-
   it('updateProfile onCompleted triggers refetch', async () => {
     renderPage();
     await screen.findByLabelText('Seller Name');
     await waitFor(() => expect(capturedUpdateOpts).toBeDefined(), { timeout: 5000 });
-    // Calling onCompleted should not throw
     expect(() => capturedUpdateOpts.onCompleted?.({})).not.toThrow();
   }, 10000);
-
-  // ── deleteProfile onCompleted (navigate to /scouts) ──────────────────────
 
   it('navigates to /scouts when deleteProfile onCompleted fires', async () => {
     renderPage();
@@ -292,7 +267,6 @@ describe('ScoutManagementPage – additional interactions', () => {
       capturedDeleteOpts.onCompleted?.({});
     });
 
-    // Verify success snackbar appears
     expect(screen.getByText('Profile deleted successfully')).toBeInTheDocument();
   }, 10000);
 
@@ -315,16 +289,12 @@ describe('ScoutManagementPage – additional interactions', () => {
     );
   }, 10000);
 
-  // ── formatDate and isExpired in invite rows ───────────────────────────────
-
   it('shows formatted date strings for invite createdAt', async () => {
     const now = new Date();
     const future = new Date(now.getTime() + 1000 * 60 * 60 * 24 * 7).toISOString();
     testInvites = [{ inviteCode: 'DATE-TEST', permissions: ['READ'], createdAt: now.toISOString(), expiresAt: future }];
     renderPage();
-    // The invite's createdAt date should appear formatted (toLocaleDateString produces non-empty string)
     expect(await screen.findByText('DATE-TEST')).toBeInTheDocument();
-    // Verify Active chip shown (isExpired = false)
     expect(screen.getByText('Active')).toBeInTheDocument();
   }, 10000);
 
@@ -342,8 +312,6 @@ describe('ScoutManagementPage – additional interactions', () => {
     renderPage();
     expect(await screen.findByText('NO-DATE')).toBeInTheDocument();
   }, 10000);
-
-  // ── Invite permission toggles and loading states ─────────────────────────
 
   it('toggles WRITE permission and calls createInvite with READ and WRITE', async () => {
     renderPage();
@@ -372,12 +340,9 @@ describe('ScoutManagementPage – additional interactions', () => {
     expect(await screen.findByRole('button', { name: /Creating\.\.\./i })).toBeInTheDocument();
   }, 10000);
 
-  // ── handleCopyCode (copyToClipboard) ─────────────────────────────────────
-
   it('invite code copy button is present in invite table row', async () => {
     const future = new Date(Date.now() + 1000 * 60 * 60 * 24).toISOString();
     testInvites = [{ inviteCode: 'COPY-ME', permissions: ['READ'], createdAt: new Date().toISOString(), expiresAt: future }];
-    // Set up clipboard before render so handleCopyCode doesn't throw
     Object.defineProperty(navigator, 'clipboard', {
       value: { writeText: vi.fn().mockResolvedValue(undefined) },
       configurable: true,
@@ -386,28 +351,21 @@ describe('ScoutManagementPage – additional interactions', () => {
 
     renderPage();
 
-    // Wait for invite code to appear
     expect(await screen.findByText('COPY-ME')).toBeInTheDocument();
 
-    // Find the copy IconButton inside the invite code cell (td)
     const codeEl = screen.getByText('COPY-ME');
     const cell = codeEl.closest('td') as HTMLElement;
     const copyBtn = cell?.querySelector('button') as HTMLButtonElement;
     expect(copyBtn).not.toBeNull();
 
-    // Click copy button — handleCopyCode + setCopiedCode should run
     fireEvent.click(copyBtn);
 
-    // "Copied!" is shown because setCopiedCode fires before clipboard async
     await waitFor(() => {
       expect(screen.getByTitle('Revoke access') || screen.getByText('Copied!')).toBeTruthy();
     }, { timeout: 2000 }).catch(() => {
-      // If Copied! state isn't triggered due to clipboard throw, at minimum verify code is rendered
       expect(screen.getByText('COPY-ME')).toBeInTheDocument();
     });
   }, 10000);
-
-  // ── Query fallback paths ────────────────────────────────────────────────
 
   it('falls back to empty arrays when invites/shares data is missing', async () => {
     testInvitesDataMissing = true;
@@ -422,15 +380,12 @@ describe('ScoutManagementPage – additional interactions', () => {
     expect(await screen.findByText(/Profile not found/i)).toBeInTheDocument();
   }, 10000);
 
-  // ── Share row with email undefined (getUserDisplayName fallback) ─────────
-
   it('shows shares section and Transfer Ownership button when shares exist without email', async () => {
     testShares = [
       {
         shareId: 's1',
         profileId: DB_ID,
         targetAccountId: 'acct-no-email-1234',
-        // No email on targetAccount
         targetAccount: { email: undefined, givenName: null, familyName: null },
         permissions: ['READ'],
         createdAt: new Date().toISOString(),
@@ -439,7 +394,6 @@ describe('ScoutManagementPage – additional interactions', () => {
     renderPage();
 
     expect(await screen.findByText(/Who Has Access/i)).toBeInTheDocument();
-    // The Transfer Ownership button should exist
     expect(screen.getByRole('button', { name: /Transfer Ownership/i })).toBeInTheDocument();
   }, 10000);
 
@@ -476,15 +430,12 @@ describe('ScoutManagementPage – additional interactions', () => {
     const user = userEvent.setup();
     await screen.findByText('jane@example.com');
 
-    // Find the revoke (delete) icon button in the shares section
     const revokeBtn = screen.getByTitle('Revoke access');
     await user.click(revokeBtn);
 
-    // Confirm the MUI dialog to proceed with revocation
     const confirmBtn = screen.getByRole('button', { name: /Revoke/i });
     await user.click(confirmBtn);
 
-    // The dialog was confirmed, so revokeShare mutation should be called
     await waitFor(() => expect(revokeShareMock).toHaveBeenCalled(), { timeout: 3000 });
   }, 10000);
 
@@ -588,8 +539,6 @@ describe('ScoutManagementPage – additional interactions', () => {
     expect(await screen.findByText('ScoutsList')).toBeInTheDocument();
   }, 10000);
 
-  // ── getUserDisplayName fallback (no email) ────────────────────────────────
-
   it('shows fallback display name in confirm when share has no email', async () => {
     testShares = [
       {
@@ -609,7 +558,6 @@ describe('ScoutManagementPage – additional interactions', () => {
     const revokeBtn = screen.getByTitle('Revoke access');
     await user.click(revokeBtn);
 
-    // Verify the dialog contains the fallback display name
     expect(screen.getAllByText(/User acct-no-/i).length).toBeGreaterThanOrEqual(1);
   }, 10000);
 
@@ -632,11 +580,8 @@ describe('ScoutManagementPage – additional interactions', () => {
     const transferBtn = screen.getByRole('button', { name: /Transfer Ownership/i });
     await user.click(transferBtn);
 
-    // Verify the dialog contains the fallback display name
     expect(screen.getAllByText(/User acct-no-/i).length).toBeGreaterThanOrEqual(1);
   }, 10000);
-
-  // ── Error handling in revoke / transfer helpers ──────────────────────────
 
   it('shows error when revokeShare mutation fails', async () => {
     const consoleSpy = vi.spyOn(console, 'error').mockImplementation(() => {});

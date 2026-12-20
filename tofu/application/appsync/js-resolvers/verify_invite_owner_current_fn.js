@@ -1,11 +1,6 @@
 import { util } from '@aws-appsync/utils';
 import { normalizeIdOrPrefix } from './lib/ids.js';
 
-// #453: an invite stamps the ownerAccountId at creation time. If the profile
-// was transferred since then, the profiles-table item moves to the new owner's
-// partition, so a base-table GetItem under the invited owner key only succeeds
-// while that owner still owns the profile. This guards redemption: a stale
-// invite is rejected instead of stamping a share with the old owner.
 export function request(ctx) {
     const invite = ctx.stash.invite;
     const profileId = normalizeIdOrPrefix(invite.profileId, 'PROFILE#');

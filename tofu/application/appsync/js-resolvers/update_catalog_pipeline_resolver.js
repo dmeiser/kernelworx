@@ -1,9 +1,5 @@
 import { util } from '@aws-appsync/utils';
 
-/**
- * Pipeline resolver for updateCatalog.
- * Orchestrates: GetCatalogForUpdate -> UpdateCatalog (write validates IDs).
- */
 export function request(ctx) {
     return {};
 }

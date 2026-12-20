@@ -4,9 +4,6 @@ import { request, response } from './validate_payment_method_fn.js';
 
 describe('validate_payment_method_fn request', () => {
   it('rejects an explicit null paymentMethod (#506)', () => {
-    // Order.paymentMethod is non-nullable; persisting null would corrupt the
-    // order. An absent field means "keep the current value", an explicit null
-    // is a client error.
     const ctx = {
       args: { input: { paymentMethod: null } },
       stash: {}

@@ -1,21 +1,7 @@
-/**
- * The legacy reporting fixtures (delivery checklist §8.1, §8.2.1-3).
- *
- * A legacy-parity test needs both halves of the comparison in one place: the raw
- * records the browser loads, and the answer `getUnitReport` gives for those same
- * records today. The second half is written by hand from the resolver's rules —
- * which sellers appear, which orders hang under them, the sales-first ordering, the
- * totals, and the empty shapes — because it is the thing being replaced and must
- * not be derived from the code under test.
- *
- * Everything here is synthetic: `PROFILE#`, `CAMPAIGN#`, `ORDER#` identifiers, the
- * 555 telephone exchange, no real names, no live host.
- */
 
 import type { LegacyCampaignRow, LegacyOrderRow, LegacyUnitScope } from '../../src/lib/legacyReportLoader';
 import type { LegacyScoutRecord } from '../../src/lib/legacyScoutDiscovery';
 
-/** The unit and season the fixture report covers. */
 export const legacyScope: LegacyUnitScope = {
   unitType: 'Pack',
   unitNumber: 42,
@@ -26,7 +12,6 @@ export const legacyScope: LegacyUnitScope = {
   catalogId: 'CATALOG#popcorn-2025',
 };
 
-/** A second unit, reachable only through an inactive campaign, for the scope picker. */
 export const inactiveOnlyScope: LegacyUnitScope = {
   unitType: 'Troop',
   unitNumber: 7,
@@ -37,7 +22,6 @@ export const inactiveOnlyScope: LegacyUnitScope = {
   catalogId: 'CATALOG#fall-2024',
 };
 
-/** The caller's own profiles, as `listMyProfiles` answers them (no unit fields at all). */
 export const legacyProfileRows: LegacyScoutRecord[] = [
   {
     profileId: 'PROFILE#ada',
@@ -55,7 +39,6 @@ export const legacyProfileRows: LegacyScoutRecord[] = [
   },
 ];
 
-/** The shares, as `listMyShares` answers them. Dana appears here too: the duplicate-share case. */
 export const legacyShareRows: LegacyScoutRecord[] = [
   {
     profileId: 'PROFILE#beth',
@@ -95,7 +78,6 @@ export const legacyShareRows: LegacyScoutRecord[] = [
   },
 ];
 
-/** Builds a campaign row of the fixture unit. */
 function campaign(
   campaignId: string,
   overrides: Partial<LegacyCampaignRow> & { profileId: string },
@@ -114,18 +96,15 @@ function campaign(
   };
 }
 
-/** Every campaign the fixture's scouts have, keyed by profile. */
 export const legacyCampaignsByProfile: Record<string, LegacyCampaignRow[]> = {
   'PROFILE#ada': [
     campaign('CAMPAIGN#ada-fall', { campaignId: 'CAMPAIGN#ada-fall', profileId: 'PROFILE#ada' }),
-    // A different season of the same unit: a row the load must read and the scope must drop.
     campaign('CAMPAIGN#ada-spring', {
       campaignId: 'CAMPAIGN#ada-spring',
       profileId: 'PROFILE#ada',
       campaignName: 'Spring Sale',
       campaignYear: 2026,
     }),
-    // No unit fields at all: no `unitCampaignKey`, so no unit report can contain it.
     campaign('CAMPAIGN#ada-nounit', {
       campaignId: 'CAMPAIGN#ada-nounit',
       profileId: 'PROFILE#ada',
@@ -155,13 +134,10 @@ export const legacyCampaignsByProfile: Record<string, LegacyCampaignRow[]> = {
   ],
 };
 
-/** The campaigns of a scout the caller cannot read at all — cross-tenant and revoked access. */
 export const legacyUnauthorizedCampaigns: Record<string, LegacyCampaignRow[]> = {
-  // A share that was revoked: the scout is gone from `listMyShares`, so these rows are never read.
   'PROFILE#faye': [campaign('CAMPAIGN#faye-fall', { campaignId: 'CAMPAIGN#faye-fall', profileId: 'PROFILE#faye' })],
 };
 
-/** The campaign of another tenant's unit, which the caller's reads never answer. */
 export const legacyCrossTenantCampaign: LegacyCampaignRow = campaign('CAMPAIGN#other-unit', {
   campaignId: 'CAMPAIGN#other-unit',
   profileId: 'PROFILE#ada',
@@ -169,19 +145,12 @@ export const legacyCrossTenantCampaign: LegacyCampaignRow = campaign('CAMPAIGN#o
   catalogId: 'CATALOG#other-tenant',
 });
 
-/**
- * A campaign of the same unit and season on a different catalog. The unit key
- * matches; the catalog does not, which is the resolver's `catalogId` filter and
- * the reason two packs sharing a number, city, and season cannot report each
- * other's sales.
- */
 export const legacyOtherCatalogCampaign: LegacyCampaignRow = campaign('CAMPAIGN#other-catalog', {
   campaignId: 'CAMPAIGN#other-catalog',
   profileId: 'PROFILE#ada',
   catalogId: 'CATALOG#other-tenant',
 });
 
-/** Builds an order line of the fixture catalog. */
 function line(productName: string, quantity: number, pricePerUnit: number) {
   return {
     productId: `PRODUCT#${productName.toLowerCase().replace(/[^a-z0-9]+/g, '-')}`,
@@ -192,7 +161,6 @@ function line(productName: string, quantity: number, pricePerUnit: number) {
   };
 }
 
-/** Builds an order row of the fixture campaign. */
 function order(orderId: string, profileId: string, campaignId: string, customerName: string, lines: ReturnType<typeof line>[]): LegacyOrderRow {
   const totalAmount = Number(lines.reduce((sum, item) => sum + item.subtotal, 0).toFixed(2));
   return {
@@ -211,7 +179,6 @@ function order(orderId: string, profileId: string, campaignId: string, customerN
   };
 }
 
-/** Every order the fixture loads, keyed by campaign, in page-sized groups. */
 export const legacyOrdersByCampaign: Record<string, LegacyOrderRow[][]> = {
   'CAMPAIGN#ada-fall': [
     [
@@ -233,18 +200,10 @@ export const legacyOrdersByCampaign: Record<string, LegacyOrderRow[][]> = {
   'CAMPAIGN#ada-nounit': [],
 };
 
-/** The orders of the unauthorized scout, which no authorized path ever reads. */
 export const legacyUnauthorizedOrders: LegacyOrderRow[][] = [
   [order('ORDER#faye-1', 'PROFILE#faye', 'CAMPAIGN#faye-fall', 'Zed Holt', [line('Caramel', 4, 18.0)])],
 ];
 
-/**
- * What `getUnitReport` answers for this fixture today, written from the resolver's
- * rules: sellers by sales first, each seller's orders under it, dollars, and an
- * `orders` array in the Campaign/Order read order. Erin's inactive campaign is in
- * the answer because the resolver queries the `unitCampaignKey` index and applies
- * no `isActive` filter.
- */
 export interface LegacyAnswerOrder {
   orderId: string;
   customerName: string;
@@ -271,7 +230,6 @@ export interface LegacyAnswer {
   totalOrders: number;
 }
 
-/** The fixture report's dollar answer, in the endpoint's field order and ordering. */
 export const legacyAnswer: LegacyAnswer = {
   unitType: 'Pack',
   unitNumber: 42,
@@ -378,7 +336,6 @@ export const legacyAnswer: LegacyAnswer = {
   totalOrders: 6,
 };
 
-/** The empty answer of the same shape: no sellers, zero totals, scope metadata kept. */
 export const legacyEmptyAnswer: LegacyAnswer = {
   unitType: 'Pack',
   unitNumber: 42,
@@ -389,16 +346,6 @@ export const legacyEmptyAnswer: LegacyAnswer = {
   totalOrders: 0,
 };
 
-/**
- * One scout holding two campaigns that are both *in scope* for one unit.
- *
- * Ada already has two campaigns of Pack 42 / Springfield / IL, but hers differ by
- * season, and the scope filter keeps only one of them — so nothing in the existing
- * fixture shows how the Order Details rows lay out across campaigns of the unit the
- * report is about. The base table read answers a profile's campaigns ordered by
- * `campaignId`, which is the only order the browser report can promise, and these
- * two rows are the pair that pins it.
- */
 export const legacyMultiCampaignScout: LegacyScoutRecord = {
   profileId: 'PROFILE#multi',
   ownerAccountId: 'ACCOUNT#caller',
@@ -423,16 +370,6 @@ export const legacyMultiCampaignOrders: Record<string, LegacyOrderRow[][]> = {
   ],
 };
 
-/**
- * A profile whose `sellerName` is the empty string.
- *
- * The schema types the name non-null (`SellerProfile.sellerName: String!`, and the
- * share loader skips a profile without one), so a read can answer `''` but never
- * null. The legacy endpoint keeps an empty name as empty
- * (`profile.get("sellerName", "Unknown")` defaults only an *absent* attribute), and
- * that is the parity case this row exists for: an empty name has to reach the report
- * row as an empty name.
- */
 export const legacyEmptyNameProfileRows: LegacyScoutRecord[] = [
   {
     profileId: 'PROFILE#blank-name',

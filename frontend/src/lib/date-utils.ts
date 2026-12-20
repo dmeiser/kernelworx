@@ -1,8 +1,3 @@
-/**
- * Convert a date input string to an ISO datetime string.
- * Returns empty string for empty/whitespace input.
- * If the value already contains a time portion, it is returned unchanged.
- */
 export const dateToISO = (dateString: string): string => {
   if (!dateString || dateString.trim() === '') return '';
   return dateString.includes('T') ? dateString : `${dateString}T00:00:00.000Z`;
@@ -31,11 +26,6 @@ const parseDatePart = (dateString: string): DateParts | null => {
   return { year, month, day };
 };
 
-/**
- * Format an ISO date string for display using only the date part,
- * so "2026-09-01T00:00:00.000Z" renders as "Sep 1, 2026" regardless
- * of the viewer's timezone.
- */
 export const formatDisplayDate = (
   dateString: string | undefined | null,
   options?: Intl.DateTimeFormatOptions,

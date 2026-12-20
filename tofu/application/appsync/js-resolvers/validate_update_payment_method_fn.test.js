@@ -41,7 +41,6 @@ describe('validate_update_payment_method_fn stash handoff', () => {
             stash: {},
             result: {},
         };
-        // Reserved new name is rejected in request.
         assert.throws(() => request(ctx), /INVALID_INPUT/);
     it('stashes the existing QR code URL for the renamed method', () => {
         const ctx = makeCtx('Venmo', 'Zelle', [

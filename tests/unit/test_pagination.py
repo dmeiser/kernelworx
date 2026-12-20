@@ -1,5 +1,3 @@
-"""Unit tests for src/utils/pagination.py."""
-
 from typing import Any, List
 from unittest.mock import MagicMock, call, patch
 
@@ -16,10 +14,7 @@ from src.utils.pagination import (
 
 
 class TestQueryAllItems:
-    """Tests for query_all_items pagination helper."""
-
     def test_returns_items_from_single_page(self) -> None:
-        """Helper returns Items when query returns one page."""
         table = MagicMock()
         table.query.return_value = {
             "Items": [{"pk": "1"}, {"pk": "2"}],
@@ -40,7 +35,6 @@ class TestQueryAllItems:
         )
 
     def test_follows_last_evaluated_key(self) -> None:
-        """Helper follows pagination across multiple pages."""
         table = MagicMock()
         table.query.side_effect = [
             {
@@ -85,7 +79,6 @@ class TestQueryAllItems:
         table.query.assert_has_calls(calls)
 
     def test_returns_empty_list_when_no_items(self) -> None:
-        """Helper returns empty list when query returns no items."""
         table = MagicMock()
         table.query.return_value = {}
 
@@ -100,7 +93,6 @@ class TestQueryAllItems:
         assert result == []
 
     def test_passes_through_index_and_projection(self) -> None:
-        """Helper preserves IndexName and ProjectionExpression kwargs."""
         table = MagicMock()
         table.query.return_value = {"Items": [{"id": "1"}]}
 
@@ -123,7 +115,6 @@ class TestQueryAllItems:
         )
 
     def test_does_not_mutate_query_kwargs(self) -> None:
-        """Helper must not mutate the caller-provided kwargs dict."""
         table = MagicMock()
         table.query.side_effect = [
             {"Items": [{"pk": "1"}], "LastEvaluatedKey": {"pk": "1"}},
@@ -142,8 +133,6 @@ class TestQueryAllItems:
 
 
 class TestQueryRetry:
-    """Tests for retry behavior on throughput errors."""
-
     def _throughput_error(self) -> ClientError:
         return ClientError(
             {"Error": {"Code": "ProvisionedThroughputExceededException", "Message": "throttled"}},
@@ -151,7 +140,6 @@ class TestQueryRetry:
         )
 
     def test_retries_throughput_error_and_returns_items(self) -> None:
-        """Retry query on throughput error before succeeding."""
         table = MagicMock()
         table.query.side_effect = [
             self._throughput_error(),
@@ -172,7 +160,6 @@ class TestQueryRetry:
         mock_sleep.assert_called_once()
 
     def test_raises_after_exhausting_retries(self) -> None:
-        """Raise throughput error after max retries exceeded."""
         table = MagicMock()
         table.query.side_effect = [
             self._throughput_error(),
@@ -194,7 +181,6 @@ class TestQueryRetry:
         assert table.query.call_count == 4
 
     def test_does_not_retry_other_client_errors(self) -> None:
-        """Non-throughput ClientError is raised immediately."""
         table = MagicMock()
         table.query.side_effect = ClientError(
             {"Error": {"Code": "InternalServerError", "Message": "oops"}},
@@ -213,7 +199,6 @@ class TestQueryRetry:
         table.query.assert_called_once()
 
     def test_does_not_retry_non_client_error(self) -> None:
-        """A plain exception is raised immediately."""
         table = MagicMock()
         table.query.side_effect = ValueError("not a ClientError")
 
@@ -229,7 +214,6 @@ class TestQueryRetry:
         table.query.assert_called_once()
 
     def test_does_not_retry_client_error_with_non_dict_response(self) -> None:
-        """ClientError without a dict response is raised immediately."""
         table = MagicMock()
         exc = ClientError({"Error": {"Code": "ProvisionedThroughputExceededException"}}, "Query")
         exc.response = None  # type: ignore[assignment]
@@ -248,10 +232,7 @@ class TestQueryRetry:
 
 
 class TestIterators:
-    """Tests for generator-based pagination helpers."""
-
     def test_query_all_items_iter_yields_without_aggregating(self) -> None:
-        """Iterator yields items one at a time instead of building a list."""
         table = MagicMock()
         table.query.side_effect = [
             {"Items": [{"pk": "1"}], "LastEvaluatedKey": {"pk": "1"}},
@@ -273,10 +254,7 @@ class TestIterators:
 
 
 class TestMaxItems:
-    """Tests for max_items limit."""
-
     def test_query_all_items_stops_at_max_items(self) -> None:
-        """List helper stops pagination once max_items is reached."""
         table = MagicMock()
         table.query.side_effect = [
             {"Items": [{"pk": "1"}, {"pk": "2"}], "LastEvaluatedKey": {"pk": "2"}},
@@ -296,7 +274,6 @@ class TestMaxItems:
         assert table.query.call_count == 2
 
     def test_query_all_items_iter_stops_at_max_items(self) -> None:
-        """Iterator stops yielding once max_items is reached."""
         table = MagicMock()
         table.query.return_value = {"Items": [{"pk": "1"}, {"pk": "2"}, {"pk": "3"}]}
 
@@ -315,16 +292,8 @@ class TestMaxItems:
 
 
 class TestKeysetPagination:
-    """The keyset cursor contract (API contract §3.1, PAGE-01).
-
-    ``paginate_page`` counts rows that were ahead of the caller; a read whose rows are
-    live records can have those rows change between pages, and the count then cuts in
-    front of rows nobody ever served. These cases pin the boundary behavior instead.
-    """
-
     @staticmethod
     def _rows(*ids: str) -> List[dict[str, Any]]:
-        """A newest-first list, one row per id, position equal to the id."""
         return [{"id": item, "at": item} for item in ids]
 
     @staticmethod
@@ -347,11 +316,6 @@ class TestKeysetPagination:
         assert second["pageInfo"] == {"endCursor": None, "hasNextPage": False}
 
     def test_a_row_removed_ahead_of_the_cursor_does_not_skip_the_row_behind_it(self) -> None:
-        """PAGE-01: the boundary is a row the caller holds, so a deletion cannot move it.
-
-        With an offset, deleting the first row shifts ``b`` out of page two's reach and
-        the walk ends having served ``c`` and ``d`` — a short list that looks complete.
-        """
         rows = self._rows("d", "c", "b", "a")
         first = paginate_keyset_page(rows, key_of=self._key, scope="s", page={"limit": 2})
         assert [row["id"] for row in first["items"]] == ["d", "c"]
@@ -385,14 +349,12 @@ class TestKeysetPagination:
             ), message
 
     def test_a_position_only_counts_when_the_list_cannot_move(self) -> None:
-        """The doc-level rule, checked as behavior: no cursor means from the top."""
         page = paginate_keyset_page(self._rows("c", "b"), key_of=self._key, scope="s", page=None)
         assert [row["id"] for row in page["items"]] == ["c", "b"]
         assert page["pageInfo"] == {"endCursor": None, "hasNextPage": False}
 
 
 def _keyset_token(payload: Any) -> str:
-    """A cursor with a payload of the caller's choosing, for the forged cases."""
     import base64
     import json
 

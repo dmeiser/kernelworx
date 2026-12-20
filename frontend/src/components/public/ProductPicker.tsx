@@ -1,17 +1,3 @@
-/**
- * Product picker for the public order page.
- *
- * The offer carries the anchor catalog's products in catalog order, unpaginated
- * (v1). Prices shown here are display only — the server re-reads the catalog and
- * prices the order itself, so a stale price on screen cannot set the total.
- *
- * A buyer types quantities one keystroke at a time, and every keystroke changes
- * the hook's `lineItems` object, so the list re-renders constantly. Each row is
- * therefore memoized on the primitives it actually depends on (its own product
- * and its own quantity), which keeps a keystroke in one box from re-rendering
- * the whole catalog.
- */
-
 import { memo } from 'react';
 import { Alert, Box, Stack, TextField, Typography } from '@mui/material';
 import { formatCurrency } from '../../lib/api-utils';
@@ -59,36 +45,34 @@ interface ProductPickerProps {
   errorText?: string;
 }
 
-export const ProductPicker = memo<ProductPickerProps>(
-  ({ products, quantities, onQuantityChange, errorText }) => (
-    <Box>
-      <Typography variant="subtitle1" fontWeight="medium" gutterBottom>
-        Products
+export const ProductPicker = memo<ProductPickerProps>(({ products, quantities, onQuantityChange, errorText }) => (
+  <Box>
+    <Typography variant="subtitle1" fontWeight="medium" gutterBottom>
+      Products
+    </Typography>
+    {products.length === 0 ? (
+      <Alert severity="info" sx={{ mb: 2 }}>
+        This seller has no products listed right now.
+      </Alert>
+    ) : (
+      <Stack spacing={1.5} sx={{ mb: 1 }}>
+        {products.map((product) => (
+          <ProductRow
+            key={product.productId}
+            product={product}
+            quantity={quantities[product.productId] ?? 0}
+            onQuantityChange={onQuantityChange}
+          />
+        ))}
+      </Stack>
+    )}
+    {errorText ? (
+      <Typography variant="body2" color="error">
+        {errorText}
       </Typography>
-      {products.length === 0 ? (
-        <Alert severity="info" sx={{ mb: 2 }}>
-          This seller has no products listed right now.
-        </Alert>
-      ) : (
-        <Stack spacing={1.5} sx={{ mb: 1 }}>
-          {products.map((product) => (
-            <ProductRow
-              key={product.productId}
-              product={product}
-              quantity={quantities[product.productId] ?? 0}
-              onQuantityChange={onQuantityChange}
-            />
-          ))}
-        </Stack>
-      )}
-      {errorText ? (
-        <Typography variant="body2" color="error">
-          {errorText}
-        </Typography>
-      ) : null}
-    </Box>
-  ),
-);
+    ) : null}
+  </Box>
+));
 
 ProductPicker.displayName = 'ProductPicker';
 

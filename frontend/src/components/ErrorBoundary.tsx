@@ -1,7 +1,3 @@
-/**
- * ErrorBoundary - Catches render errors and displays a fallback UI
- */
-
 import React, { Component, type ReactNode } from 'react';
 import { Box, Button, Container, Typography } from '@mui/material';
 

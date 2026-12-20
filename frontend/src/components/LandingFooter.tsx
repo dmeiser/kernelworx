@@ -1,10 +1,3 @@
-/**
- * LandingFooter - Shared footer for public marketing pages
- *
- * Includes the KernelWorx wordmark, product/project/resources links,
- * and a copyright line.
- */
-
 import type { FC } from 'react';
 import { Box, Container, Grid, Typography, Link } from '@mui/material';
 import { Link as RouterLink } from 'react-router-dom';

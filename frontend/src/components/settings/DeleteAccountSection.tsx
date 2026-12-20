@@ -1,11 +1,3 @@
-/**
- * Delete Account Section Component
- *
- * Allows users to permanently delete their account and all associated data.
- * Orchestrates stepped deletion on the frontend with user feedback and
- * resumption support. Catalogs are never deleted.
- */
-
 import React, { useState } from 'react';
 import { Box, Button, Typography, Paper, Alert, List, ListItem, ListItemIcon, ListItemText } from '@mui/material';
 import {

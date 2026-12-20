@@ -1,17 +1,3 @@
-"""Pipeline-ordering contract for redeemProfileInvite (#436).
-
-`mark_invite_used_fn.js` runs a DeleteItem that permanently consumes the
-invite. If it ran before `create_share`, any create_share failure (existing
-share, conditional failure, transient error) would burn the invite with no
-share created and no way to retry. The pipeline must therefore create the
-share first and only then mark the invite used, so a failed redemption leaves
-the invite intact.
-
-These tests parse the OpenTofu configuration into a semantic model (via
-python-hcl2) and assert the ordering contract directly against
-resolvers_mutations.tf.
-"""
-
 from __future__ import annotations
 
 from pathlib import Path
@@ -23,7 +9,6 @@ RESOLVERS_MUTATIONS = REPO_ROOT / "tofu" / "application" / "modules" / "appsync"
 
 
 def _norm(value):
-    """Decode a python-hcl2 scalar: strip its quote wrapper and ${...} interpolation."""
     if isinstance(value, str):
         if value.startswith('"') and value.endswith('"'):
             value = value[1:-1]
@@ -46,8 +31,6 @@ def _redeem_profile_invite_resolver():
 
 
 def test_redeem_profile_invite_creates_share_before_marking_invite_used():
-    """#436: create_share must execute before mark_invite_used so a failed
-    share creation does not consume the invite."""
     resolver = _redeem_profile_invite_resolver()
     assert _norm(resolver.get("kind", "")) == "PIPELINE"
     pipeline = [_norm(str(fn)) for fn in resolver.get("pipeline_config", [{}])[0].get("functions", [])]

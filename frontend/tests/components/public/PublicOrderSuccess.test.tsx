@@ -1,14 +1,3 @@
-/**
- * Tests for PublicOrderSuccess.
- *
- * Covers the "What you submitted" table actually rendering the buyer's items
- * (it used to be an empty table for every order), the total row naming the
- * payment method the buyer chose, the three-way confirmation-email copy, and
- * the receipt link. The link assertion also pins the single
- * `resolveReceiptUrl` call per render: calling it more than once lets the
- * href and the visible text disagree if the guard ever stops being a pure
- * function.
- */
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { render, screen } from '@testing-library/react';
 import {
@@ -57,14 +46,12 @@ describe('PublicOrderSuccess', () => {
     expect(screen.getByText('Cookie Box')).toBeInTheDocument();
     expect(screen.getByText('$12.50')).toBeInTheDocument();
     expect(screen.getByText('$25.00')).toBeInTheDocument();
-    // The magazine's unit price and its line total are the same amount.
     expect(screen.getAllByText('$4.00')).toHaveLength(2);
   });
 
   it('shows the order total and the payment method the buyer chose', () => {
     render(<PublicOrderSuccess receipt={receipt} summary={summary} />);
     expect(screen.getByText('Total (Cash)')).toBeInTheDocument();
-    // $29.00 total plus the two line subtotals and two unit prices.
     expect(screen.getAllByText('$29.00')).toHaveLength(1);
   });
 

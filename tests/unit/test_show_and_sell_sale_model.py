@@ -1,21 +1,3 @@
-"""Wave 5.2 (§4.2.1, §4.2.3, §4.3.3) — the pooled-sale model, planner, and shared sale-entry rules.
-
-The pure half of the Wave 5.2 surface. The resolver-level half — the transactions a
-``createShowAndSellSale``/``correctShowAndSellSale``/``voidShowAndSellSale`` request
-commits — is ``tests/unit/test_show_and_sell_sales.py``; what is proved here is the
-arithmetic and the refusal rules on their own:
-
-- §4.2.1's row builders: line arithmetic (subtotal is derived, never supplied), the
-  buyer-name rule, the completeness of an archived prior revision, and the snapshot
-  staying put when the catalog renames the product afterwards (PAY-06);
-- §4.2.3's per-product stock planner: immediate-only and mixed lines, the last unit,
-  positive and negative deltas, the unaffected line spending nothing, and the
-  over-correction rollback;
-- §4.3.3's shared entry rules: the state matrix, the sale-instant boundaries, the
-  event's We Owe setting, and the payment rules a sale, a correction and a void all
-  answer through ``sale_payment_decision``.
-"""
-
 from __future__ import annotations
 
 from decimal import Decimal
@@ -52,12 +34,6 @@ PRICES = {
 
 
 class _RecordingSaleTable:
-    """Stand-in that records the parameters of every read, so consistency is checkable.
-
-    Moto answers every read strongly consistent, so a resolver test cannot tell a consistent
-    read from an eventually consistent one. This records what each call actually asked for.
-    """
-
     table_name = "kernelworx-show-and-sells-ue1-dev"
 
     def __init__(self, items: List[Dict[str, Any]]) -> None:
@@ -183,12 +159,6 @@ def _allocation(
 
 
 def _decimalize(value: Any) -> Any:
-    """A row as DynamoDB hands it back, with every number a ``Decimal``.
-
-    The payload builders turn those into ``int`` because the SDL answers ``Int!`` and a
-    ``Decimal`` cannot be stored in the idempotency marker a retry replays, so the
-    conversion is worth testing against the shape a read really returns.
-    """
     if isinstance(value, bool):
         return value
     if isinstance(value, int):
@@ -201,13 +171,6 @@ def _decimalize(value: Any) -> Any:
 
 
 def _we_owe_item(*, quantity: int = 2, fulfilled: int = 0, reserved: int = 0, cancelled: int = 0) -> Dict[str, Any]:
-    """One obligation, then moved to a mid-life state.
-
-    A sale only ever creates an OPEN obligation with nothing fulfilled or reserved; the
-    mid-life shapes are what Wave 4.4's reservation and fulfillment writes will produce,
-    so a test seeds the row the way the read would find it rather than pretending a sale
-    can start that way.
-    """
     line = _line(immediate=0, we_owe=quantity)
     item = sm.build_we_owe_item(
         show_and_sell_id=EVENT,
@@ -226,11 +189,7 @@ def _we_owe_item(*, quantity: int = 2, fulfilled: int = 0, reserved: int = 0, ca
     return item
 
 
-# --- Line arithmetic and snapshots (§4.2.1) --------------------------------------
-
-
 def test_line_subtotal_and_total_are_derived_from_price_and_quantity() -> None:
-    """``subtotalCents`` is computed, and the total is the sum of the subtotals."""
     line = _line(immediate=2, we_owe=1)
     assert line[sm.SUBTOTAL_CENTS_ATTRIBUTE] == 1500
     line2 = _line(product_id=OTHER_PRODUCT, immediate=1, we_owe=0)
@@ -240,7 +199,6 @@ def test_line_subtotal_and_total_are_derived_from_price_and_quantity() -> None:
 
 
 def test_unit_price_cents_rounds_half_up_through_decimal_str() -> None:
-    """Prices are decimal dollars; cents come out exact-cent, HALF_UP (§5.14)."""
     assert sm.unit_price_cents(Decimal("5.00")) == 500
     assert sm.unit_price_cents(5.005) == 501
     assert sm.unit_price_cents(Decimal("0.1")) == 10
@@ -293,8 +251,6 @@ def test_buyer_name_is_required_exactly_when_a_line_creates_we_owe() -> None:
     with pytest.raises(AppError) as raised:
         _sale_item(mixed, buyer_name=None)
     assert "buyerName" in raised.value.message
-    # The correction path opts out of the requirement, because the row may already carry
-    # the name this builder call is not being asked to supply.
     corrected = sm.build_show_and_sell_sale_item(
         show_and_sell_id=EVENT,
         unit_id=UNIT,
@@ -312,7 +268,6 @@ def test_buyer_name_is_required_exactly_when_a_line_creates_we_owe() -> None:
 
 
 def test_the_buyer_name_takes_the_whole_200_character_limit() -> None:
-    """API contract §3.4: "1-200 trimmed characters", so 200 is a name and 201 is not."""
     longest = "B" * sm.MAX_BUYER_NAME_LENGTH
     assert sm.MAX_BUYER_NAME_LENGTH == 200
     assert sm.normalize_buyer_name(f"  {longest}  ") == longest
@@ -392,7 +347,6 @@ def test_sale_invariants_enumerate_every_broken_term_at_once() -> None:
 
 
 def test_prior_revision_is_complete_and_immutable_shape() -> None:
-    """§4.2.1: the archived revision carries everything the live row did, plus the why."""
     item = _sale_item([_line(immediate=2, we_owe=1)], sale_id="sale-model-2")
     revision = sm.build_sale_revision_item(item, corrected_by_account_id=AVERY, reason="wrong line", corrected_at=NOW)
     for attribute in (
@@ -414,7 +368,6 @@ def test_prior_revision_is_complete_and_immutable_shape() -> None:
 
 
 def test_snapshot_survives_a_later_catalog_rename_and_price_change() -> None:
-    """PAY-06: the snapshot rides the sale; the catalog moving changes nothing on it."""
     line = _line(immediate=2)
     reordered = sm.catalog_price_table(
         [{"productId": PRODUCT, "productName": "Renamed Crunch", "price": Decimal("9.99")}]
@@ -435,9 +388,6 @@ def test_line_quantities_aggregate_per_product_across_lines() -> None:
         ]
     )
     assert totals == {PRODUCT: 3, OTHER_PRODUCT: 0}
-
-
-# --- We Owe row invariants and correction targets (§4.2.1, §8.6.1) ----------------
 
 
 def test_we_owe_row_carries_the_obligation_math() -> None:
@@ -514,11 +464,7 @@ def test_unchanged_targets_write_nothing() -> None:
     assert target.changed is False
 
 
-# --- The shared per-product sale stock planner (§4.2.3) ----------------------------
-
-
 def test_planner_sells_the_last_unit_and_moves_every_number() -> None:
-    """Immediate-only: soldQty rises, remainingQty falls, physical falls, one movement each."""
     allocation = _allocation(allocated=10, sold=9)
     balance = _balance(physical=9)
     change = sm.plan_sale_stock(
@@ -537,7 +483,6 @@ def test_planner_sells_the_last_unit_and_moves_every_number() -> None:
 
 
 def test_planner_mixed_line_consumes_only_the_immediate_quantity() -> None:
-    """We Owe consumes no allocation: the owed quantity spends nothing at entry."""
     change = sm.plan_sale_stock(
         show_and_sell_id=EVENT,
         product_id=PRODUCT,
@@ -580,7 +525,6 @@ def test_planner_refuses_stock_the_shelf_cannot_cover_and_a_zero_answers_nothing
             balance=_balance(physical=5),
         )
     assert raised.value.details["subcode"] == sm.INSUFFICIENT_EVENT_STOCK
-    # Units promised to reservations are not sellable at the table (§7).
     with pytest.raises(AppError):
         sm.plan_sale_stock(
             show_and_sell_id=EVENT,
@@ -602,7 +546,6 @@ def test_planner_refuses_stock_the_shelf_cannot_cover_and_a_zero_answers_nothing
 
 
 def test_correction_applies_only_the_immediate_delta_either_direction() -> None:
-    """§8.6.1 step 2: a negative delta hands units back; the unaffected line is None."""
     negative = sm.corrected_sale_stock_change(
         show_and_sell_id=EVENT,
         product_id=PRODUCT,
@@ -639,7 +582,6 @@ def test_correction_applies_only_the_immediate_delta_either_direction() -> None:
 
 
 def test_correction_rolls_back_when_the_handback_exceeds_what_was_sold() -> None:
-    """Forced rollback: refusing the over-correction is what keeps the row arithmetic true."""
     with pytest.raises(AppError) as raised:
         sm.corrected_sale_stock_change(
             show_and_sell_id=EVENT,
@@ -663,7 +605,6 @@ def test_correction_rolls_back_when_the_handback_exceeds_what_was_sold() -> None
 
 
 def test_write_actions_pin_every_version_and_refuse_to_overwrite() -> None:
-    """The sale write shapes: every action conditions on the version this request read."""
     item = _sale_item([_line(immediate=1)])
     kind, put = sm.put_sale_action(item)
     assert kind == "Put"
@@ -737,24 +678,14 @@ def test_write_actions_pin_every_version_and_refuse_to_overwrite() -> None:
     assert release["Item"]["movementType"] == {"S": inv.WE_OWE_RELEASE}
 
 
-# --- Shared entry rules (§4.3.3) ----------------------------------------------------
-
-
 def test_sale_entry_state_matrix() -> None:
-    """ACTIVE and ENDED write now, REOPENED writes only the draft, everything else refuses.
-
-    The stored field is never the decision: a live event stores ``SCHEDULED`` and the
-    clock derives ``ACTIVE`` or ``ENDED`` from the interval (stored clock states are a
-    row the model's own invariant rejects), so the test pins ``now`` inside, past and
-    before the interval rather than seeding states the storage model forbids.
-    """
-    mid_event = "2026-11-21T19:00:00+00:00"  # inside _event_row's 17:00–21:00 interval
+    mid_event = "2026-11-21T19:00:00+00:00"
     assert sm.require_sale_state(_event_row(status=ssm.STATUS_SCHEDULED), now_iso=mid_event) == sm.SALE_STATE_LIVE
     after_event = "2026-11-21T22:00:00+00:00"
     assert sm.require_sale_state(_event_row(status=ssm.STATUS_SCHEDULED), now_iso=after_event) == sm.SALE_STATE_LIVE
     assert sm.require_sale_state(_event_row(status=ssm.STATUS_REOPENED), now_iso=mid_event) == sm.SALE_STATE_DRAFT
     for refused, moment in (
-        (ssm.STATUS_SCHEDULED, "2026-11-21T16:00:00+00:00"),  # before startAt: derived SCHEDULED
+        (ssm.STATUS_SCHEDULED, "2026-11-21T16:00:00+00:00"),
         (ssm.STATUS_FINALIZED, mid_event),
         (ssm.STATUS_CANCELLED, mid_event),
     ):
@@ -784,13 +715,11 @@ def test_we_owe_setting_refuses_owed_lines_and_names_the_products() -> None:
         sm.require_we_owe_available(disabled, owed)
     assert raised.value.details["subcode"] == sm.WE_OWE_NOT_ENABLED
     assert raised.value.details["product_ids"] == [PRODUCT]
-    # Immediate-only lines on a We Owe-disabled event are fine.
     sm.require_we_owe_available(disabled, _lines({"product_id": PRODUCT, "immediate": 1, "we_owe": 0}))
     sm.require_we_owe_available(_event_row(we_owe_enabled=True), owed)
 
 
 def test_expected_cash_is_classified_solely_by_method_code() -> None:
-    """AC-31: a display name that says Cash is not Cash; only ``methodCode`` decides."""
     cash_row = _sale_item([_line(immediate=2)], sale_id="sale-model-3")
     assert sm.sale_expected_cash_cents(cash_row) == 1000
     cash_named_row = dict(cash_row)
@@ -801,12 +730,9 @@ def test_expected_cash_is_classified_solely_by_method_code() -> None:
 
 
 def test_corrections_and_voids_share_the_payment_rules(units_table: Any) -> None:
-    """§4.3.3: Other needs its explanation everywhere, and a method must be this Unit's."""
-    # Built-ins need no stored row.
     decision = spm.sale_payment_decision(unit_id=UNIT, method_code="CHECK")
     assert decision["condition"] is None
     assert decision["snapshot"] == {"methodCode": "CHECK", "displayName": "Check", "otherDetails": None}
-    # Other without details is refused; details on anything else are refused.
     with pytest.raises(AppError) as raised:
         spm.sale_payment_decision(unit_id=UNIT, method_code="OTHER")
     assert "paymentMethod.otherDetails is required" in raised.value.message
@@ -815,7 +741,6 @@ def test_corrections_and_voids_share_the_payment_rules(units_table: Any) -> None
     assert raised.value.details["subcode"] == "OTHER_DETAILS_NOT_ALLOWED"
     other = spm.sale_payment_decision(unit_id=UNIT, method_code="OTHER", other_details="split with a friend")
     assert other["snapshot"]["otherDetails"] == "split with a friend"
-    # The split-payment guidance is what makes Other lawful (AC-20).
     with pytest.raises(AppError) as raised:
         spm.sale_payment_decision(unit_id=UNIT, method_code="OTHER", other_details="x" * 251)
     assert raised.value.error_code == ErrorCode.INVALID_INPUT
@@ -834,11 +759,9 @@ def test_custom_methods_must_exist_and_be_active_in_this_unit(units_table: Any) 
     decision = spm.sale_payment_decision(unit_id=UNIT, method_code="CUSTOM:pm-wise")
     assert decision["snapshot"]["displayName"] == "Wise Transfer"
     assert decision["condition"]["ConditionExpression"], "the condition pins the row this request read"
-    # Another Unit's id is not found here, indistinguishable from a missing row (AUTH-U-05).
     with pytest.raises(AppError) as raised:
         spm.sale_payment_decision(unit_id="unit-other", method_code="CUSTOM:pm-wise")
     assert raised.value.error_code == ErrorCode.NOT_FOUND
-    # A retired method refuses new sales but a correction may keep naming it.
     units_table.put_item(Item={**item, "isActive": False})
     with pytest.raises(AppError) as raised:
         spm.sale_payment_decision(unit_id=UNIT, method_code="CUSTOM:pm-wise", require_active=True)
@@ -867,11 +790,7 @@ def test_sale_status_and_revision_guards(show_and_sells_table: Any) -> None:
     assert raised.value.error_code == ErrorCode.NOT_FOUND
 
 
-# --- Field rules, reads, and the answer shape (§5.14, §5.15, §7.1) -----------------
-
-
 def test_key_ids_refuse_an_empty_hash_segment_because_sort_keys_collide() -> None:
-    """A sort key is ``#``-delimited, so an empty segment is a second row's address."""
     for bad in ("#lead", "trail#", "mid##seg"):
         with pytest.raises(AppError) as raised:
             sm.normalize_sale_id(bad)
@@ -900,7 +819,6 @@ def test_status_close_reason_money_and_price_normalizers_refuse_the_wrong_thing(
 
 
 def test_normalize_money_cents_uses_the_money_bound_above_the_quantity_ceiling() -> None:
-    """Ordinary event totals pass $10,000 (1,000,000 cents) and sit below MAX_MONEY_CENTS."""
     assert sm.normalize_money_cents(2_500_000, "wholePoolCents") == 2_500_000
     assert sm.normalize_money_cents(Decimal(2_500_000), "totalCents") == 2_500_000
     assert sm.normalize_money_cents(sm.MAX_MONEY_CENTS, "totalCents") == sm.MAX_MONEY_CENTS
@@ -967,7 +885,6 @@ def test_sale_invariants_cover_empty_lines_revision_and_the_payment_snapshot() -
 
 
 def test_the_sale_builder_refuses_a_row_its_own_invariants_would_reject() -> None:
-    """A snapshot the builder cannot make legal is refused, not stored for a report to trip on."""
     with pytest.raises(AppError) as raised:
         sm.build_show_and_sell_sale_item(
             show_and_sell_id=EVENT,
@@ -1027,7 +944,6 @@ def test_we_owe_invariants_cover_the_original_floor_status_and_version() -> None
 
 
 def test_reads_find_one_obligation_and_one_sale_revision(show_and_sells_table: Any) -> None:
-    """§8.6.1's reads: the obligation by id, and a sale's prior revisions oldest first."""
     owed = _we_owe_item(quantity=3)
     show_and_sells_table.put_item(Item=owed)
     found = sm.read_we_owe(EVENT, str(owed[sm.WE_OWE_ID_ATTRIBUTE]))
@@ -1050,15 +966,6 @@ def test_reads_find_one_obligation_and_one_sale_revision(show_and_sells_table: A
 
 
 def test_every_sale_read_the_answer_builds_on_is_strongly_consistent() -> None:
-    """§8: the answer is read back off the rows the transaction just wrote.
-
-    An eventually consistent read of a row written milliseconds ago can answer absent, and
-    for this module that is not cosmetic: ``priorRevision`` would come back null and the
-    products only the archived revision names would vanish from the allocation and position
-    answer — and the idempotency marker would then replay that hollowed-out payload for its
-    whole lifetime. Moto is always strongly consistent, so no resolver test can see the
-    difference; the only way to pin it is to record the parameters each read sends.
-    """
     from src.utils import dynamodb as db_module
 
     sale = _sale_item([_line(immediate=1)], sale_id="sale-model-consistency")
@@ -1082,7 +989,6 @@ def test_every_sale_read_the_answer_builds_on_is_strongly_consistent() -> None:
 
 
 def test_the_planner_refuses_a_cancelled_allocation_and_a_product_with_no_shelf() -> None:
-    """Two absences that read the same at the table: nothing assigned, and nothing on hand."""
     with pytest.raises(AppError) as raised:
         sm.plan_sale_stock(
             show_and_sell_id=EVENT,
@@ -1114,7 +1020,6 @@ def test_a_null_set_becomes_a_remove_because_dynamodb_cannot_bind_a_null() -> No
     assert expression == f"SET #{sm.STATUS_ATTRIBUTE} = :{sm.STATUS_ATTRIBUTE} REMOVE #{sm.CLOSE_REASON_ATTRIBUTE}"
     assert values[f":{sm.STATUS_ATTRIBUTE}"] == sm.WE_OWE_STATUS_OPEN
     assert f":{sm.CLOSE_REASON_ATTRIBUTE}" not in values
-    # An all-clear write is a REMOVE alone: no SET clause is emitted for an empty set map.
     cleared_names: Dict[str, str] = {}
     cleared_values: Dict[str, Any] = {}
     cleared = sm._sets_expression({sm.CLOSE_REASON_ATTRIBUTE: None}, [], cleared_names, cleared_values)
@@ -1122,7 +1027,6 @@ def test_a_null_set_becomes_a_remove_because_dynamodb_cannot_bind_a_null() -> No
 
 
 def test_payloads_answer_every_stored_number_as_an_int(show_and_sells_table: Any) -> None:
-    """A row read back is Decimals; the SDL answers Int, and the marker must be serializable."""
     sale = _sale_item([_line(immediate=1, we_owe=1)], sale_id="sale-model-payload")
     stored_sale = _decimalize(sale)
     payload = sm.sale_payload(stored_sale)

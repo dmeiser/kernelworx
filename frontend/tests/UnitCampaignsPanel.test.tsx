@@ -1,11 +1,3 @@
-/**
- * Unit Campaign list and creation (§1.6.3) — including the catalog-change
- * rejection the checklist names.
- *
- * A campaign's catalog is chosen once, because inventory, Order origin, and event
- * product identity all key on it. So this screen offers no way to send an existing
- * campaign to another catalog, and says why at the moment the choice is made.
- */
 
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { render, screen, waitFor, within } from '@testing-library/react';
@@ -107,8 +99,6 @@ describe('UnitCampaignsPanel', () => {
     renderPanel([campaignsQuery([campaignFixture()])]);
 
     const row = await screen.findByTestId(`campaign-row-${CAMPAIGN_ID}`);
-    // The row's controls are the join-code reveal, the roster and Show & Sells links, and open/close.
-    // Nothing on this row sends the campaign to a different catalog.
     expect(within(row).queryAllByRole('combobox')).toHaveLength(0);
     expect(within(row).queryAllByRole('textbox')).toHaveLength(0);
     expect(within(row).getByTestId(`catalog-${CAMPAIGN_ID}`)).toHaveTextContent('CATALOG#popcorn-2026');
@@ -201,9 +191,7 @@ describe('UnitCampaignsPanel', () => {
       campaignsQuery([]),
       { request: { query: LIST_MY_CATALOGS }, result: { data: { listMyCatalogs: [catalogMock] } } },
       { request: { query: LIST_MANAGED_CATALOGS }, result: { data: { listManagedCatalogs: [] } } },
-      // The server may have committed, but the response never arrived.
       { request: { query: CREATE_UNIT_CAMPAIGN, variables }, error: new Error('Network error') },
-      // Retrying the same attempt replays with the same key and returns that campaign.
       { request: { query: CREATE_UNIT_CAMPAIGN, variables }, result: { data: { createUnitCampaign: created } } },
       campaignsQuery([created]),
     ];
@@ -302,16 +290,13 @@ describe('UnitCampaignsPanel', () => {
     await clearAndType('campaign-name', 'Fall Popcorn 2', user);
     expect(await screen.findByTestId('campaign-attempt-edited')).toBeInTheDocument();
 
-    // The ordinary confirm button cannot send edited content under the old key.
     await user.click(await screen.findByTestId('form-dialog-confirm'));
     expect(screen.getByTestId('form-dialog-confirm')).toBeInTheDocument();
 
-    // Restoring the original payload makes the unchanged retry recover the first campaign.
     await user.click(await screen.findByTestId('campaign-restore-attempt'));
     expect(screen.queryByTestId('campaign-attempt-edited')).not.toBeInTheDocument();
     expect(within(screen.getByTestId('campaign-name')).getByRole('textbox')).toHaveValue('Fall Popcorn');
 
-    // Choosing an explicit new attempt sends the edited payload under a fresh key.
     await clearAndType('campaign-name', 'Fall Popcorn 2', user);
     await user.click(await screen.findByTestId('campaign-new-attempt'));
 
@@ -343,8 +328,6 @@ describe('UnitCampaignsPanel', () => {
     const newAttempt = await screen.findByTestId('campaign-new-attempt');
     await user.click(newAttempt);
 
-    // While the delayed create is in flight, both alert actions are disabled and a
-    // second native click cannot fire another create with a fresh key.
     expect(screen.getByTestId('campaign-new-attempt')).toBeDisabled();
     expect(screen.getByTestId('campaign-restore-attempt')).toBeDisabled();
     newAttempt.click();
@@ -431,7 +414,6 @@ describe('UnitCampaignsPanel', () => {
     await user.click(await screen.findByTestId('form-dialog-confirm'));
     expect(await screen.findByTestId('campaign-row-UNITCAMP#pack-3149-edited')).toBeInTheDocument();
   });
-
 
   it('re-reads the list with the status the filter names', async () => {
     const campaign = campaignFixture();
@@ -595,8 +577,7 @@ describe('UnitCampaignsPanel', () => {
     await chooseOptionByName('Catalog *', 'Popcorn 2026', user);
     await user.click(await screen.findByTestId('form-dialog-confirm'));
 
-    // The copy control sits next to the code it copies; jsdom's clipboard cannot be
-    // observed from the component, so the note itself is what is checked.
+    // jsdom clipboard API cannot be used directly.
     await user.click(await screen.findByTestId('copy-join-code'));
     expect(screen.getByTestId('created-join-code')).toHaveTextContent('JOIN1234CODE5678');
 
@@ -621,7 +602,6 @@ describe('UnitCampaignsPanel', () => {
     );
   });
 
-
   it('states a campaign write refusal that carries no reason', async () => {
     const campaign = campaignFixture();
     renderPanel([
@@ -644,7 +624,6 @@ describe('UnitCampaignsPanel', () => {
 
     expect(await screen.findByText('Could not change this campaign.')).toBeInTheDocument();
   });
-
 
   it('a campaign the server refuses without a reason says so, and the note is not shown', async () => {
     renderPanel([
@@ -697,7 +676,6 @@ describe('UnitCampaignsPanel', () => {
     await waitFor(() => expect(screen.queryByTestId('created-campaign-note')).not.toBeInTheDocument());
     expect(await screen.findByText(/No campaigns here yet/)).toBeInTheDocument();
   });
-
 
   it('shows the campaigns on later pages too, because choosing one needs the whole list', async () => {
     const second = campaignFixture({ unitCampaignId: 'UNITCAMP#pack-3149-winter', campaignName: 'Winter Popcorn', joinCode: 'JOIN1234CODE5679' });

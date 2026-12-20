@@ -1,11 +1,3 @@
-/**
- * The report walk: every page, one version picture, or nothing (checklist §7.4.1).
- *
- * `walkReportReads` is the gate five screens share, so it is tested on its refusals
- * rather than on its happy path: a report that stopped early, read across a write,
- * or picked up a row from another campaign has to arrive as a refusal, because the
- * alternative is a figure that looks finished and is wrong.
- */
 
 import { describe, expect, it } from 'vitest';
 import { gql } from '@apollo/client';
@@ -49,18 +41,10 @@ const CUSTODY = gql`
   }
 `;
 
-/** One page as the server answers it. */
 function page<T>(items: readonly T[], nextCursor: string | null = null) {
   return { items, pageInfo: { endCursor: nextCursor, hasNextPage: nextCursor !== null } };
 }
 
-/**
- * A client that answers each read from a list of pages.
- *
- * The pages are consumed by cursor, which is what the walk asks for, so a read that
- * stopped before the last page is visible in these tests as a missing row rather
- * than as a call count nobody checks.
- */
 function clientOf(pages: ReadonlyMap<DocumentNode, Readonly<Record<string, unknown>>>, failOn?: string) {
   return {
     query: async ({ variables }: { variables: Record<string, unknown> }) => {
@@ -72,7 +56,6 @@ function clientOf(pages: ReadonlyMap<DocumentNode, Readonly<Record<string, unkno
   } as unknown as ApolloClient;
 }
 
-/** Which DocumentNode belongs to which named read, so the stub can answer by name. */
 const READ_OF = new Map<string, DocumentNode>([
   ['balances', BALANCES],
   ['custody', CUSTODY],
@@ -106,8 +89,6 @@ describe('walkReportReads', () => {
 
     expect(walk.reads[0].rows).toHaveLength(2);
     expect(walk.reads[0].pages).toBe(2);
-    // The picture names both records the two pages contributed, at the version each
-    // answered with — which is what the report's "assembled from" line prints.
     expect(walk.versions).toEqual({
       'balance:UNITCAMP#pack-3149-fall:PROD#cheese': 3,
       'balance:UNITCAMP#pack-3149-fall:PROD#caramel': 1,
@@ -150,9 +131,6 @@ describe('walkReportReads', () => {
       [CUSTODY, { first: page([{ unitCampaignId: CAMPAIGN, productId: 'PROD#cheese', profileId: 'PROFILE#devon', version: 9 }]) }],
     ]);
 
-    // Both reads answer for the same custody key, so the conflict only shows when
-    // the two version pictures are merged: a Council Needs figure that summed the
-    // v3 balance and the v9 custody would be a number no single moment ever held.
     await expect(
       walkReportReads(clientOf(pages), [readOf('balances', custodyBalanceSource), readOf('custody', custodyBalanceSource)], {
         scope: { unitCampaignId: CAMPAIGN },
@@ -179,7 +157,6 @@ describe('walkReportReads', () => {
     const second = identity({ orderId: 'ORD-A', lineItemId: null, productId: 'PROD#cheese', orderDate: '2026-03-05T18:30:00Z' }, 1);
     expect(first).not.toBe(second);
 
-    // A date edit moved ORD-A behind the page-1 cursor, so page 2 answers it again.
     expect(() => identity({ orderId: 'ORD-A', lineItemId: null, productId: 'PROD#cheese', orderDate: '2026-02-01T18:30:00Z' }, 2)).toThrow(
       /changed its date while the report was loading/,
     );

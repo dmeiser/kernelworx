@@ -1,5 +1,3 @@
-"""Tests for Cognito callback and logout URL configurations across environments."""
-
 import json
 import re
 from pathlib import Path
@@ -92,9 +90,6 @@ def test_ephemeral_cognito_callback_and_logout_urls():
 
 
 def test_cognito_password_policy_floor():
-    # Regression test for #524: MFA is OPTIONAL (enforced only for admin
-    # operations via the injected `mfa` claim), so OWASP's non-MFA floor
-    # applies: minimum 15 characters.
     doc = load_hcl(TF_APP / "modules" / "cognito" / "main.tf")
     user_pool = None
     for entry in doc.get("resource", []):
@@ -143,10 +138,8 @@ def test_cognito_webauthn_and_mfa_configuration():
     assert client is not None, "aws_cognito_user_pool_client.web must exist"
     assert terraform_data_res is not None, "terraform_data.webauthn_factor_configuration must exist"
 
-    # Device configuration must be omitted to prevent TOTP suppression for admins
     assert "device_configuration" not in user_pool
 
-    # Dynamic sign-in policy and WebAuthn configuration
     dynamics = user_pool.get("dynamic", [])
     web_authn_dynamic = None
     sign_in_policy_dynamic = None
@@ -168,21 +161,14 @@ def test_cognito_webauthn_and_mfa_configuration():
     assert "PASSWORD" in allowed_factors
     assert "WEB_AUTHN" in allowed_factors
 
-    # App client explicit auth flows
     explicit_flows = _normalize_list(client["explicit_auth_flows"])
     assert "ALLOW_USER_AUTH" in explicit_flows
 
-    # terraform_data workaround for FactorConfiguration=MULTI_FACTOR_WITH_USER_VERIFICATION.
-    # The provider re-sends WebAuthnConfiguration (without FactorConfiguration) on every
-    # UpdateUserPool, so the CLI must re-run after ANY pool input change - not only on
-    # pool recreation or relying-party changes. triggers_replace therefore keys on a
-    # content hash of every pool input (local.user_pool_input_hash).
+    # Workaround for hashicorp/terraform-provider-aws#47598 (see ADR-0005).
     triggers = _normalize_list(terraform_data_res["triggers_replace"])
     assert "${aws_cognito_user_pool.main.id}" in triggers
     assert "${local.user_pool_input_hash}" in triggers
 
-    # The hash local must exist and cover the WebAuthn inputs (so a webauthn change
-    # re-triggers the CLI) plus the other pool inputs.
     locs = get_locals(doc)
     assert "user_pool_input_hash" in locs, "local user_pool_input_hash must exist"
     hash_expr = locs["user_pool_input_hash"]
@@ -209,14 +195,6 @@ def test_cognito_webauthn_and_mfa_configuration():
 
 
 def test_user_pool_input_hash_covers_all_pool_variables():
-    """Assert every variable referenced by aws_cognito_user_pool.main is included
-    in local.user_pool_input_hash (regression test for #701).
-
-    If a variable feeding the pool is omitted from user_pool_input_hash, updates to
-    that variable will emit UpdateUserPool without triggering
-    terraform_data.webauthn_factor_configuration, silently resetting
-    FactorConfiguration to SINGLE_FACTOR in Cognito.
-    """
     doc = load_hcl(TF_APP / "modules" / "cognito" / "main.tf")
     user_pool = None
     for entry in doc.get("resource", []):
@@ -226,8 +204,6 @@ def test_user_pool_input_hash_covers_all_pool_variables():
 
     assert user_pool is not None, "aws_cognito_user_pool.main must exist"
 
-    # Exclude lifecycle meta-arguments (prevent_destroy is OpenTofu engine metadata,
-    # not an AWS Cognito User Pool resource attribute, and does not trigger UpdateUserPool).
     pool_attrs = {k: v for k, v in user_pool.items() if k != "lifecycle"}
     pool_vars = set(re.findall(r"var\.([a-zA-Z0-9_]+)", json.dumps(pool_attrs)))
 
@@ -239,7 +215,5 @@ def test_user_pool_input_hash_covers_all_pool_variables():
     missing = pool_vars - hash_vars
     assert not missing, f"local.user_pool_input_hash is missing pool variables: {missing}"
 
-    # Also assert specific attributes explicitly mentioned in #701:
     assert "var.pre_token_generation_lambda_arn" in hash_expr
     assert "deletion_protection" in hash_expr
-

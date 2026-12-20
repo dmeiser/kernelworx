@@ -1,27 +1,3 @@
-/**
- * The sale desk: one event's sales, entered and corrected (§4.5.1, on §4.2-§4.3).
- *
- * What each assertion pins, and why it matters:
- *
- * - The entry form is refused in the browser for the things the server would
- *   refuse identically: no lines, an out-of-window sale instant, an Other method
- *   without details, an owing line with no buyer name. A refusal means no write
- *   exists at all, so the idempotency key the screen would have sent is never
- *   spent.
- * - The create write is aimed at the event's current version, carries one
- *   idempotency key for the whole body, and reads the UTC instant back as the
- *   Unit's wall clock — the box shows the local reading, the write carries UTC.
- * - The sale list shows the server's own arithmetic (total, expected cash,
- *   revision) read back from the row, never a re-computation (SEC-05).
- * - A correction is a whole-sale act: removing a line voids it, the panel says
- *   so before the admin commits, and the write carries the sale's revision as
- *   its version condition.
- * - A void takes the whole sale down and carries its reason.
- * - A reopened event marks entry draft-only; a FINALIZED event refuses it.
- * - One obligation is walked from the desk that writes it to the We Owe board that
- *   reserves and delivers it and back to the desk that corrects and voids the sale
- *   it came from, and both screens are driven on a phone and by keyboard alone.
- */
 
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { render, fireEvent, screen, waitFor } from '@testing-library/react';
@@ -244,7 +220,6 @@ interface DeskFixtures {
   mutationMocks?: object[];
 }
 
-/** The mocks every desk render needs: the catalog and methods the desk reads, the rows it lists, and the writes it is watching. */
 function deskMocks(fixture: DeskFixtures) {
   return [
     { request: { query: GET_UNIT_CAMPAIGN_CATALOG, variables: CATALOG_VARIABLES }, result: CATALOG_RESULT },
@@ -265,13 +240,11 @@ function renderDesk(fixture: DeskFixtures = {}) {
   return onChanged;
 }
 
-/** Fill the first line of the entry form: product, immediate quantity, sale instant. */
 async function fillFirstLine(user: ReturnType<typeof userEvent.setup>) {
   await chooseOption('sale-line-product-0', 'Caramel', user);
   await typeInto('sale-line-immediate-0', '2', user);
 }
 
-/** The revision the server archives when a correction lands. */
 const PRIOR_REVISION = {
   __typename: 'ShowAndSellSaleRevision',
   saleId: 'SALE#1',
@@ -291,11 +264,6 @@ const PRIOR_REVISION = {
   paymentMethodSnapshot: { __typename: 'SalePaymentSnapshot', methodCode: 'CASH', displayName: 'Cash', otherDetails: null },
 };
 
-/**
- * A correction the server accepts, wired to the exact body the panel must send.
- * The payload is overridable so a test can answer with its own warnings, archived
- * revision, or sale.
- */
 function correctionMock(input: Record<string, unknown>, payload: Record<string, unknown> = {}) {
   return {
     request: { query: CORRECT_SHOW_AND_SELL_SALE, variables: { input } },
@@ -345,10 +313,6 @@ describe('the entry form', () => {
     expect(screen.getByTestId('save-sale')).toBeDisabled();
   });
 
-  // A half-picked method used to sit on only one half of the pair: the button was
-  // enabled because the form read no error, and the click answered with the
-  // sentence instead of writing. One validator means the disabled button and the
-  // click always say the same thing.
   it('refuses to write until a payment method is chosen', async () => {
     const user = userEvent.setup();
     renderDesk();
@@ -371,9 +335,6 @@ describe('the entry form', () => {
     expect(screen.getByTestId('save-sale')).toBeDisabled();
   });
 
-  // The input carries maxLength, but the same ceiling is checked here as well: a
-  // note that arrives by some other path (a filled-in form, a browser that does
-  // not sanitize) still cannot become a body the server would refuse.
   it('refuses an Other-method note longer than the server’s ceiling', async () => {
     const user = userEvent.setup();
     renderDesk();
@@ -465,8 +426,6 @@ describe('the entry form', () => {
     expect(input.idempotency).toEqual({ idempotencyKey: 'test-idem-1' });
   });
 
-  // The buyer fields are part of the write, and part of what the idempotency key
-  // stands for: the same lines with a different buyer is a different body.
   it('carries the buyer contact the desk typed into the write', async () => {
     const user = userEvent.setup();
     const mutation = {
@@ -568,9 +527,6 @@ describe('the entry form', () => {
     expect(await screen.findByTestId('sale-draft-note')).toHaveTextContent('draft');
   });
 
-  // An event that closed We Owe before it ended cannot take an owing line, so the
-  // desk says why the We Owe column is missing rather than leaving the admin to
-  // discover it in a refused write.
   it('says the event does not offer We Owe', async () => {
     renderDesk({ event: eventFixture({ weOweEnabled: false }) });
 
@@ -689,9 +645,6 @@ describe('the correction form', () => {
     expect(input.lineItems).toEqual([{ lineItemId: 'LINE#1', productId: CARAMEL, immediateQty: 2, weOweQty: 2 }]);
   });
 
-  // A sale can name a method the Unit has since retired. The panel keeps that
-  // method in front of the admin instead of pushing them to pick a different one,
-  // and a correction that changes nothing about payment says nothing about it.
   it('keeps a retired method the sale was entered with', async () => {
     const user = userEvent.setup();
     const sale = saleFixture({
@@ -725,8 +678,6 @@ describe('the correction form', () => {
     expect(input.otherDetails).toBeUndefined();
   });
 
-  // A method the Unit does offer is a real choice, and switching to Other carries
-  // the note the new method requires in the same write.
   it('carries a changed method and its Other note into the write', async () => {
     const user = userEvent.setup();
     const mutation = correctionMock({
@@ -758,8 +709,6 @@ describe('the correction form', () => {
     expect(input.otherDetails).toBe('Council chit #12');
   });
 
-  // Only Other carries a note, and an Other with no note is not a payment anybody
-  // can audit: the panel refuses it before a write exists.
   it('refuses an Other method with no note in a correction', async () => {
     const user = userEvent.setup();
     renderDesk({ sales: [saleFixture()] });
@@ -774,8 +723,6 @@ describe('the correction form', () => {
     expect(sent.correct).toHaveLength(0);
   });
 
-  // The note the sale was entered with is editable on its own: the method stays
-  // where it is and the body carries only the note.
   it('revises a stored Other note without touching the method', async () => {
     const user = userEvent.setup();
     const sale = saleFixture({
@@ -805,8 +752,6 @@ describe('the correction form', () => {
     expect(input.paymentMethodCode).toBeUndefined();
   });
 
-  // Both free-text fields have the server's own ceiling on the input, so the only
-  // way past it is a value that arrived by another path. The panel still refuses.
   it('refuses a correction reason or note longer than the server’s ceiling', async () => {
     const user = userEvent.setup();
     renderDesk({ sales: [saleFixture()] });
@@ -816,15 +761,12 @@ describe('the correction form', () => {
     const reason = screen.getByTestId('correction-reason') as HTMLInputElement;
     const reasonCeiling = reason.maxLength;
     expect(reasonCeiling).toBe(SALE_REASON_MAX_CHARS);
-    // A typed value stops at the ceiling, so the only way past it is a value the
-    // field did not type. fireEvent hands the panel that value directly.
     fireEvent.change(reason, { target: { value: 'r'.repeat(reasonCeiling + 1) } });
     await waitFor(() =>
       expect(screen.getByTestId('sale-correction-error')).toHaveTextContent(`The reason may not exceed ${reasonCeiling} characters`),
     );
     expect(screen.getByTestId('save-correction')).toBeDisabled();
 
-    // The reason is in order now; the note is the field that cannot be sent.
     await clearAndType('correction-reason', 'Paid by chit', user);
     await chooseOption('correction-payment-method', 'Other', user);
     const details = screen.getByTestId('correction-other-details') as HTMLInputElement;
@@ -839,8 +781,6 @@ describe('the correction form', () => {
     expect(sent.correct).toHaveLength(0);
   });
 
-  // A line the buyer never took is added as a supplemental row: it carries no
-  // stable id, and the read-out counts it with the lines that did.
   it('adds a supplemental line beside the stored ones', async () => {
     const user = userEvent.setup();
     const mutation = correctionMock({
@@ -877,10 +817,6 @@ describe('the correction form', () => {
     ]);
   });
 
-  // The buyer fields move one at a time: the body carries the ones that changed
-  // and leaves the ones that did not for the snapshot the server already holds.
-  // A correction of an owing sale has to keep a buyer name on the line, and the
-  // body carries only the contact fields that actually moved.
   it('carries only the buyer fields that moved', async () => {
     const user = userEvent.setup();
     const mutation = correctionMock(
@@ -904,7 +840,6 @@ describe('the correction form', () => {
     await typeInto('correction-buyer-phone', '555-010-0100', user);
     await typeInto('correction-buyer-email', 'avery@example.test', user);
     await typeInto('correction-reason', 'Wrong phone', user);
-    // The write carries what the fields hold, so the fields have to hold it first.
     await waitFor(() => {
       expect((screen.getByTestId('correction-buyer-phone') as HTMLInputElement).value).toBe('555-010-0100');
       expect((screen.getByTestId('correction-buyer-email') as HTMLInputElement).value).toBe('avery@example.test');
@@ -918,8 +853,6 @@ describe('the correction form', () => {
     expect(input.buyerName).toBeUndefined();
   });
 
-  // What the saved correction archived, in the words the server has: a revision
-  // with no reason of its own still says what happened.
   it('names the archived revision even when it carries no reason', async () => {
     const user = userEvent.setup();
     const mutation = correctionMock(
@@ -945,8 +878,6 @@ describe('the correction form', () => {
     expect(screen.getByTestId('cancel-correction')).toHaveTextContent('Done');
   });
 
-  // The server's warnings survive the write: an over-assigned product is still
-  // over-assigned after a correction, and the panel has to say so.
   it('keeps the warnings the server answered with', async () => {
     const user = userEvent.setup();
     const mutation = correctionMock(
@@ -974,8 +905,6 @@ describe('the correction form', () => {
     expect(screen.getAllByTestId('correction-warning')).toHaveLength(1);
   });
 
-  // A correction that lands on a sale someone else already corrected has to stop
-  // and re-read, not offer to write over a revision nobody has looked at.
   it('shows the stale sentence and re-reads the board when a correction is refused with CONFLICT', async () => {
     const user = userEvent.setup();
     const mutation = {
@@ -1006,9 +935,6 @@ describe('the correction form', () => {
     await waitFor(() => expect(onChanged).toHaveBeenCalled());
   });
 
-  // Leaving one line out and leaving two out are different acts in the sentence
-  // the admin has to read before committing, and the summary says how many lines
-  // the sale has in the first place.
   it('says which lines are being voided, one at a time or together', async () => {
     const user = userEvent.setup();
     const twoLines = saleFixture({
@@ -1029,9 +955,6 @@ describe('the correction form', () => {
     expect(screen.getByTestId('correction-draft-total')).toHaveTextContent('2 lines omitted');
   });
 
-  // A product the catalog no longer lists can still sit on a stored sale. The picker
-  // keeps offering it, so the admin can keep the line instead of being pushed into
-  // dropping it — and dropping it would cancel an obligation nobody decided to cancel.
   it('keeps a product the catalog has dropped on a stored line', async () => {
     const user = userEvent.setup();
     const sale = saleFixture({
@@ -1110,11 +1033,6 @@ describe('the correction form', () => {
     expect(await screen.findByTestId('correction-saved')).toHaveTextContent('Revision 2 archived');
   });
 
-  // A sale can be stored with no buyer at all, and an Other payment can be stored
-  // with no note. The panel opens on what the sale holds — nothing in the buyer
-  // cell, nothing in the note — and refuses to write until the admin fills in what
-  // the event requires: the name behind an owing line, or a method that carries no
-  // note. Only the fields that moved leave the browser.
   it('opens a sale stored without a buyer or a note and sends only what the admin filled in', async () => {
     const user = userEvent.setup();
     const mutation = correctionMock(
@@ -1141,26 +1059,18 @@ describe('the correction form', () => {
     await user.click(screen.getByTestId('correct-sale-SALE#1'));
     await screen.findByTestId('correction-buyer-name');
 
-    // The panel opens on the stored sale, not on a blank form: the buyer cell is
-    // empty because the sale holds no buyer, and the first sentence is the missing
-    // reason.
     expect((screen.getByTestId('correction-buyer-name') as HTMLInputElement).value).toBe('');
     expect(screen.getByTestId('sale-correction-error')).toHaveTextContent('Say why the sale is being corrected');
     expect(screen.getByTestId('save-correction')).toBeDisabled();
 
     await typeInto('correction-reason', 'Named the buyer at the desk', user);
-    // Then the owing line: a We Owe the sale created needs the name behind it.
     await waitFor(() => expect(screen.getByTestId('sale-correction-error')).toHaveTextContent('buyer name'));
 
     await typeInto('correction-buyer-name', 'Avery', user);
-    // Then the payment: Other without a note is a payment no report can read.
     await waitFor(() => expect(screen.getByTestId('sale-correction-error')).toHaveTextContent('Say what makes this payment an Other one'));
 
     await typeInto('correction-other-details', 'Paid at the door', user);
 
-    // Switching the method away from Other drops the note the field was holding:
-    // Cash carries no note, and a body that sent one would be a body the server
-    // refuses.
     await chooseOption('correction-payment-method', 'Cash', user);
     expect(screen.queryByTestId('correction-other-details')).toBeNull();
     await waitFor(() => expect((screen.getByTestId('correction-payment-method') as HTMLElement).textContent).toContain('Cash'));
@@ -1176,9 +1086,6 @@ describe('the correction form', () => {
     expect(input).not.toHaveProperty('otherDetails');
   });
 
-  // Some deployments keep the revision the correction replaced, and some answer
-  // with only the new one. Either way the admin is told the correction landed; the
-  // panel never claims an archived revision the server did not name.
   it('says only that the correction was saved when the server keeps no archived revision', async () => {
     const user = userEvent.setup();
     const mutation = correctionMock(
@@ -1269,8 +1176,6 @@ describe('the void form', () => {
     expect(input.reason).toBe('Duplicate entry');
   });
 
-  // A sale someone else already corrected or voided cannot be taken down over
-  // their head: the panel stops, says why, and re-reads the list.
   it('shows the stale sentence and re-reads the board when a void is refused with CONFLICT', async () => {
     const user = userEvent.setup();
     const mutation = {
@@ -1300,7 +1205,6 @@ describe('the void form', () => {
     await waitFor(() => expect(onChanged).toHaveBeenCalled());
   });
 
-  // A void takes the whole sale, so the panel says how many lines it is taking down.
   it('counts the lines a void takes down, one or many', async () => {
     const user = userEvent.setup();
     const twoLines = saleFixture({
@@ -1318,8 +1222,6 @@ describe('the void form', () => {
     expect(screen.getByTestId('sale-void-summary')).toHaveTextContent('2 lines');
   });
 
-  // A sale the server already took down stays on the list as history, and the two
-  // actions that act on a live sale stop working for it.
   it('keeps a voided sale on the list with its actions closed', async () => {
     renderDesk({
       sales: [saleFixture({ status: 'VOIDED', voidedByAccountId: 'ACCOUNT#averyn', voidedAt: '2026-03-28T16:00:00.000Z' })],
@@ -1335,7 +1237,6 @@ describe('the void form', () => {
 const STALE_SENTENCE =
   'That was refused because the event, a slot, or a signup has already moved. Reload this screen and try again with what it now shows.';
 
-/** A create mock pinned to one intent key, so a replayed key cannot satisfy a later write. */
 function createMutation(key: string, error?: GraphQLError) {
   return {
     request: {
@@ -1414,8 +1315,6 @@ describe('the entry form after review', () => {
     expect(sent.create).toHaveLength(0);
   });
 
-  // The note is part of the body, so it is part of what the key stands for: the
-  // same lines paid another way is another write.
   it('writes an Other payment with the note that explains it', async () => {
     const user = userEvent.setup();
     const mutation = {
@@ -1527,8 +1426,6 @@ describe('the sale list after review', () => {
     expect(screen.queryByText('quinn@example.test')).toBeNull();
   });
 
-  // A sale entered with no buyer is a normal Cash sale: the list still has to say
-  // the buyer cell is empty rather than leave an unexplained gap.
   it('marks the buyer cell for a sale entered without a buyer', async () => {
     renderDesk({ sales: [saleFixture({ buyerName: null })] });
 
@@ -1612,24 +1509,8 @@ describe('the sale list after review', () => {
   });
 });
 
-// ---------------------------------------------------------------------------------------------
-// §4.5.1: one obligation, from the desk that writes it to the We Owe board that closes it
-// ---------------------------------------------------------------------------------------------
-
 describe('one obligation, from the desk that writes it to the board that closes it', () => {
-  /*
-   * Every screen above is tested where it stands; what is tested here is the chain
-   * between them, which is what a Kernel actually walks on a sale Saturday. The sale
-   * writes an obligation, the board holds Kernels against that obligation and later
-   * delivers part of it, and the desk then corrects and voids the sale the obligation
-   * came from. The stages hand the server's own rows to the screen after them, so each
-   * write is aimed at the version the write before it returned, and the delivery the
-   * board recorded comes back to the desk as the floor under what a correction may do
-   * to that line. A screen that drops a version, a line id, or a fulfilled count loses
-   * the sale in the middle of it.
-   */
 
-  /** One stage of the desk, with the handle that takes it down before the next stage mounts. */
   function mountDesk(fixture: DeskFixtures) {
     const onChanged = vi.fn(async () => undefined);
     const view = render(
@@ -1637,8 +1518,6 @@ describe('one obligation, from the desk that writes it to the board that closes 
         mocks={
           [
             ...deskMocks(fixture),
-            // A successful write makes the desk re-read its rows and MockedProvider
-            // answers one read per mock, so this second copy is that re-read.
             salesMock(fixture.sales ?? []),
             obligationsMock(fixture.obligations ?? []),
           ] as never
@@ -1650,7 +1529,6 @@ describe('one obligation, from the desk that writes it to the board that closes 
     return { onChanged, view };
   }
 
-  /** One stage of the We Owe board, reading the rows the stage before it produced. */
   function mountBoard(obligations: readonly GqlWeOweObligationFieldsFragment[], writes: object[]) {
     const onChanged = vi.fn(async () => undefined);
     const read = obligationsMock([...obligations]);
@@ -1662,7 +1540,6 @@ describe('one obligation, from the desk that writes it to the board that closes 
     return { onChanged, view };
   }
 
-  /** A reservation write, answering with the row as the server has it afterwards. */
   function reserveWrite(input: Record<string, unknown>, after: GqlWeOweObligationFieldsFragment) {
     return {
       request: { query: SET_WE_OWE_RESERVATION, variables: { input } },
@@ -1675,7 +1552,6 @@ describe('one obligation, from the desk that writes it to the board that closes 
     };
   }
 
-  /** A fulfillment write, answering with the row, the delivery, and the movement it drew on. */
   function fulfillWrite(input: Record<string, unknown>, after: GqlWeOweObligationFieldsFragment) {
     return {
       request: { query: FULFILL_WE_OWE, variables: { input } },
@@ -1703,7 +1579,6 @@ describe('one obligation, from the desk that writes it to the board that closes 
     };
   }
 
-  /** The body of a write, for reading its version condition back out. */
   function bodyOf(write: Record<string, unknown>[]): Record<string, unknown> {
     return write[0].input as Record<string, unknown>;
   }
@@ -1711,8 +1586,6 @@ describe('one obligation, from the desk that writes it to the board that closes 
   it('writes the sale, holds what it owes, delivers two, corrects it, and shows which void the server refuses', async () => {
     const user = userEvent.setup();
 
-    // 1. The desk: two Kernels taken at the table, three owed later, and the buyer
-    //    named because an owed quantity with no name on it is a promise nobody holds.
     const owed = obligationFixture();
     const desk = mountDesk({
       mutationMocks: [
@@ -1763,8 +1636,6 @@ describe('one obligation, from the desk that writes it to the board that closes 
     expect(bodyOf(sent.create).lineItems).toEqual([{ productId: CARAMEL, immediateQty: 2, weOweQty: 3 }]);
     desk.view.unmount();
 
-    // 2. The board: the Kernels for that promise are held against it. The card it shows
-    //    is the row the create reported, and the write is aimed at that row's version 1.
     const reserved = { ...owed, reservedQty: 3, uncoveredQty: 0, version: 2 };
     const holding = mountBoard([owed], [
       reserveWrite(
@@ -1782,8 +1653,6 @@ describe('one obligation, from the desk that writes it to the board that closes 
     expect(bodyOf(sent.reserve).version).toEqual({ expectedVersion: 1 });
     holding.view.unmount();
 
-    // 3. The board, a week later: two of the three are delivered out of reserved stock,
-    //    aimed at version 2 — the version the reservation wrote.
     const delivered = { ...reserved, fulfilledQty: 2, reservedQty: 1, remainingQty: 1, version: 3 };
     const delivery = mountBoard([reserved], [
       fulfillWrite(
@@ -1801,10 +1670,6 @@ describe('one obligation, from the desk that writes it to the board that closes 
     expect(bodyOf(sent.fulfil).source).toBe('KERNEL_STOCK');
     delivery.view.unmount();
 
-    // 4. Back at the desk: the two Kernels the board delivered are now a floor the
-    //    correction cannot go under, because the obligation the desk reads carries the
-    //    fulfilled count the board wrote. Taking the line to one owed Kernel would
-    //    cancel an obligation the Unit has already partly kept.
     const correction = correctionMock({
       showAndSellId: SSE,
       saleId: 'SALE#1',
@@ -1829,17 +1694,9 @@ describe('one obligation, from the desk that writes it to the board that closes 
     await user.click(screen.getByTestId('save-correction'));
 
     await waitFor(() => expect(sent.correct).toHaveLength(1));
-    // The corrected line still carries the id of the line the obligation was written
-    // from: that id is what makes "change this line" and "drop this line" different.
     expect(bodyOf(sent.correct).lineItems).toEqual([{ lineItemId: 'LINE#1', productId: CARAMEL, immediateQty: 2, weOweQty: 3 }]);
     revised.view.unmount();
 
-    // 5. The void aimed at that sale is refused, in the server's own words: two Kernels
-    //    are already in the buyer's hands, so the sale cannot be taken down as though
-    //    nothing was delivered (SALE-M-03-02). The attempt is still pinned to revision 3
-    //    — the one the correction left — because a void aimed at an old revision is a
-    //    different body, and the screen that holds the old one has to be told, not
-    //    silently re-aimed.
     const refused = mountDesk({
       sales: [saleFixture({ revision: 3 })],
       obligations: [delivered],
@@ -1875,9 +1732,6 @@ describe('one obligation, from the desk that writes it to the board that closes 
     expect(screen.getByTestId('sale-row-SALE#1')).toHaveTextContent('ACTIVE');
     refused.view.unmount();
 
-    // 6. The void that does land belongs to the other sale at the table: it owed two and
-    //    never received one, so the whole sale goes down and its obligation closes as
-    //    cancelled rather than staying something to act on.
     const owedAgain = obligationFixture({
       weOweId: 'WEOWE#2',
       saleId: 'SALE#2',
@@ -1888,8 +1742,6 @@ describe('one obligation, from the desk that writes it to the board that closes 
       uncoveredQty: 2,
       valueCentsSnapshot: 200,
     });
-    // The other sale at the table: it owes two Kernels and never delivered one, which is
-    // the shape a void can close.
     const repeat = saleFixture({
       saleId: 'SALE#2',
       revision: 1,
@@ -1953,10 +1805,6 @@ describe('one obligation, from the desk that writes it to the board that closes 
     expect(bodyOf(sent.void).saleVersion).toEqual({ expectedVersion: 1 });
     deskAfter.view.unmount();
 
-    // 7. And the board the Kernel closes the tab on shows both results side by side: the
-    //    obligation the refused void left alone is still open with its two delivered
-    //    Kernels counted and its actions still offered, while the cancelled one is
-    //    history with its reason.
     const closing = mountBoard([delivered, cancelledAgain], []);
 
     const stillOpen = await screen.findByTestId('we-owe-card-WEOWE#1');
@@ -1973,26 +1821,8 @@ describe('one obligation, from the desk that writes it to the board that closes 
   });
 });
 
-// ---------------------------------------------------------------------------------------------
-// §4.5.1: the desk and the board on a phone, and with the keyboard alone
-// ---------------------------------------------------------------------------------------------
-
 describe('§4.5.1: the desk and the board on a 390-pixel viewport', () => {
-  /*
-   * A Kernel works the table with a phone in one hand, and an admin who does not use a
-   * pointer has to reach the same writes with Tab and Enter. Both claims are about the
-   * markup: at a phone width every control is present and reachable, and a table that
-   * is wider than the phone slides inside its own container instead of pushing its
-   * last column — the Correct and Void buttons, the We Owe quantity — past the edge of
-   * the screen, where nothing can bring it back.
-   *
-   * jsdom performs no layout, so `scrollWidth` reads 0 whatever the markup is and a
-   * measured overflow cannot be asserted here. What these tests pin is the shape that
-   * makes a wide column reachable at all: the table's nearest scrolling ancestor, and
-   * the fact that a row's controls sit inside it.
-   */
 
-  /** The scrolling container the named table has to sit inside. */
   function scrollContainerFor(tableName: string): HTMLElement {
     const table = screen.getByRole('table', { name: tableName });
     const scroller = scrollContainerOf(table);
@@ -2006,14 +1836,10 @@ describe('§4.5.1: the desk and the board on a 390-pixel viewport', () => {
       await screen.findByTestId('sale-entry-form');
 
       const scroller = scrollContainerFor('Sale lines');
-      // The whole row scrolls together: a control left outside the scroller would sit
-      // past the edge of the phone with nothing to slide it back into view.
       expect(scroller).toContainElement(screen.getByTestId('sale-line-product-0'));
       expect(scroller).toContainElement(screen.getByTestId('sale-line-weowe-0'));
       expect(scroller).toContainElement(screen.getByTestId('sale-line-remove-line-0'));
 
-      // Nothing is hidden at this width either — the rows slide, they do not drop
-      // columns, and the write itself is on the page and not behind a wider screen.
       for (const id of ['sale-line-product-0', 'sale-line-immediate-0', 'sale-line-weowe-0', 'sale-payment-method', 'sale-at', 'save-sale']) {
         expect(screen.getByTestId(id), `${id} is not shown at 390 pixels`).toBeVisible();
       }
@@ -2066,8 +1892,6 @@ describe('§4.5.1: the desk and the board on a 390-pixel viewport', () => {
       });
       await screen.findByTestId('sale-row-SALE#1');
 
-      // The row that needs correcting is reached from the list, and the form it opens
-      // lays its lines out in a table that slides for a phone just like the entry one.
       const correct = screen.getByTestId('correct-sale-SALE#1');
       correct.focus();
       await user.keyboard('{Enter}');
@@ -2138,9 +1962,6 @@ describe('§4.5.1: the desk and the board on a 390-pixel viewport', () => {
 });
 
 describe('the save help tooltips', () => {
-  // The help is guidance for the person at the table, not a description of the
-  // write protocol: it says a retry is safe and that someone else's edit is
-  // never overwritten, without naming keys, versions, or revisions.
   const jargon = /idempotency|idempotent|version|revision|\bkey\b|\bwrite\b|\bbody\b|CONFLICT/i;
 
   it('explains safe retry and concurrent-edit handling on sale entry in plain language', async () => {

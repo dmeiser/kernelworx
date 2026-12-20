@@ -1,10 +1,3 @@
-/**
- * The admin click path into Show & Sell (WORK-549).
- *
- * Uses the real router and the real workspace, event list, event detail, and
- * event report screens with bare UUID route ids (never a mocked `useNavigate`
- * or an href carrying a `#` fixture id, which a browser reads as a fragment).
- */
 
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { configure, render, screen, within } from '@testing-library/react';
@@ -196,18 +189,15 @@ describe('Show & Sell admin entry point', () => {
     await user.click(await screen.findByTestId('tab-show-sell'));
     await user.click(screen.getByTestId('open-show-sell-events'));
 
-    // The campaign's event list opens under the router.
     const eventRow = await screen.findByTestId(`event-row-${EVENT_ID}`);
     await user.click(within(eventRow).getByTestId(`open-event-${EVENT_ID}`));
 
-    // The event detail screen opens; Sales and Finalization are its tabs.
     await user.click(await screen.findByTestId('tab-sales'));
     expect(await screen.findByTestId('sale-desk-note')).toBeInTheDocument();
 
     await user.click(screen.getByTestId('tab-finalization'));
     expect(await screen.findByTestId('finalization-preview')).toBeInTheDocument();
 
-    // The event's report opens from the event header.
     await user.click(screen.getByTestId('show-sell-report-link'));
     expect(await screen.findByRole('heading', { name: 'Show & Sell — Firehouse' })).toBeInTheDocument();
     expect(screen.queryByText(/This campaign is not yours/)).not.toBeInTheDocument();

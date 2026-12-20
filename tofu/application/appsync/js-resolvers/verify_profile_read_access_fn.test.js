@@ -2,23 +2,6 @@ import { describe, it } from 'node:test';
 import assert from 'node:assert';
 import { request, response } from './verify_profile_read_access_fn.js';
 
-// #508: verify_profile_read_access_fn.js backs TWO aws_appsync_function
-// resources (verify_profile_read_access and verify_profile_read_access_step2)
-// that run back-to-back in the four profile-scoped read pipelines, so ownership
-// is decided in two phases exactly like the write path (#438) and fetch_profile
-// (#545):
-//
-//   Step 1 - strongly consistent base-table GetItem under {ownerAccountId:
-//            <caller>, profileId}: existence alone proves ownership.
-//   Step 2 - the profileId-index GSI query, run only for non-owners, purely as
-//            a locator so check_share_read_permissions_fn.js can read the share.
-//
-// The regression these tests guard: the pre-fix function issued the GSI query
-// from step 1 and compared its ownerAccountId to the caller, so for as long as
-// the index lagged after an ownership transfer it both let the FORMER owner read
-// the new owner's campaigns/orders and refused the NEW owner with
-// profileNotFound. Both halves are asserted below.
-
 function baseCtx(extra = {}) {
     return {
         identity: { sub: 'user-123' },
@@ -210,20 +193,14 @@ describe('verify_profile_read_access_fn response (step 2)', () => {
 });
 
 describe('verify_profile_read_access_fn end-to-end across an ownership transfer (#508)', () => {
-    // Each test drives the pipeline the way AppSync does: request() then
-    // response() per step, carrying one stash across both invocations.
 
     it('refuses the FORMER owner while the GSI still projects them (#508)', () => {
         const ctx = baseCtx({ identity: { sub: 'old-owner' } });
-        // Step 1: strongly consistent GetItem under ACCOUNT#old-owner. After the
-        // transfer the item lives under the new owner's partition, so nothing.
         request(ctx);
         response({ ...ctx, result: null });
         assert.strictEqual(ctx.stash.isOwner, false);
         assert.strictEqual(ctx.stash.authorized, undefined);
 
-        // Step 2: the stale GSI row still says ACCOUNT#old-owner. It is used only
-        // as a locator - the caller must NOT be re-authorized off it.
         const stale = { profileId: 'PROFILE#prof-456', ownerAccountId: 'ACCOUNT#old-owner' };
         const step2Request = request(ctx);
         assert.strictEqual(step2Request.operation, 'Query');
@@ -248,7 +225,6 @@ describe('verify_profile_read_access_fn end-to-end across an ownership transfer 
         assert.strictEqual(ctx.stash.isOwner, true);
         assert.strictEqual(ctx.stash.profileNotFound, undefined);
 
-        // Step 2 short-circuits: no GSI read for an already-confirmed owner.
         assert.deepStrictEqual(request(ctx), noopGetItem);
         assert.deepStrictEqual(response({ ...ctx, result: null }), profile);
     });
@@ -266,7 +242,6 @@ describe('verify_profile_read_access_fn end-to-end across an ownership transfer 
         assert.strictEqual(ctx.stash.isOwner, false);
         assert.strictEqual(ctx.stash.authorized, undefined);
         assert.deepStrictEqual(result, profile);
-        // The share check downstream reads these two stashed values.
         assert.deepStrictEqual(ctx.stash.profile, profile);
         assert.strictEqual(ctx.stash.profileId, 'PROFILE#prof-456');
     });

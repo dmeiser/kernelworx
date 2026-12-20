@@ -1,12 +1,3 @@
-/**
- * Tests for the Orders page row and header actions: the create/edit
- * navigation (including the prefixed-ID encoding the edit route needs), the
- * delete round-trip behind window.confirm, and the summary collapse toggle.
- *
- * These are the paths the payment-confirmation suite does not touch, and the
- * edit route is the one place an `ORDER#<campaign>#<order>` ID must survive
- * URL encoding intact.
- */
 
 import { describe, it, expect, vi, afterEach } from 'vitest';
 import { render, screen, waitFor } from '@testing-library/react';
@@ -41,8 +32,6 @@ const order = (overrides: Record<string, unknown>) => ({
   ...overrides,
 });
 
-// The catch-all route reports where a navigate() actually landed, so the
-// assertions read the real path instead of a spy's call list.
 const RouteProbe = () => {
   const location = useLocation();
   return <div data-testid="route">{location.pathname}</div>;
@@ -130,7 +119,6 @@ describe('OrdersPage row and header actions', () => {
   it('navigates to the edit route with the prefixed order ID encoded', async () => {
     const { ui } = makeHarness();
     await userEvent.click(await screen.findByRole('button', { name: 'Edit order for Public Buyer' }));
-    // The raw ID carries two '#'; the route must receive it decoded intact.
     await waitFor(() =>
       expect(routePath()).toBe('/scouts/p-1/campaigns/c-1/orders/ORDER#c-1#pub/edit'),
     );
@@ -142,7 +130,6 @@ describe('OrdersPage row and header actions', () => {
     await userEvent.click(await screen.findByRole('button', { name: 'Delete order for Public Buyer' }));
     await userEvent.click(await screen.findByRole('button', { name: 'Delete' }));
     await waitFor(() => expect(state.deleteCalls).toBe(1));
-    // The delete's onCompleted refetch drives the empty state, not a local splice.
     await waitFor(() => expect(screen.getByText(/No orders yet/)).toBeInTheDocument());
     expect(state.listCalls).toBeGreaterThan(1);
     ui.unmount();
@@ -162,8 +149,6 @@ describe('OrdersPage row and header actions', () => {
       rows: [order({ customerPhone: null, orderDate: null, paymentMethod: 'WIRE' })],
     });
     await screen.findByText('Public Buyer');
-    // Each fallback is its own branch: em dash for the date, the phone, and a
-    // payment method the color map does not know.
     expect(screen.getAllByText('—').length).toBeGreaterThanOrEqual(2);
     expect(screen.getByText('WIRE')).toBeInTheDocument();
     ui.unmount();

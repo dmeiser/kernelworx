@@ -1,15 +1,10 @@
 import '../setup.ts';
-/**
- * Integration tests for Campaign query resolvers
- * Tests: getCampaign, listCampaignsByProfile
- */
 
 import { describe, it, expect, beforeAll, afterAll } from 'vitest';
 import { ApolloClient, gql, HttpLink, InMemoryCache } from '@apollo/client';
 import { createAuthenticatedClient, AuthenticatedClientResult } from '../setup/apolloClient';
 import { deleteCampaign, deleteCatalogWithRetry, deleteTestAccounts, waitForGSIConsistency } from '../setup/testData';
 
-// Helper to create unauthenticated client
 const createUnauthenticatedClient = () => {
   return new ApolloClient({
     link: new HttpLink({
@@ -19,10 +14,8 @@ const createUnauthenticatedClient = () => {
   });
 };
 
-// Helper to generate unique test prefix
 const getTestPrefix = () => `TEST-${Date.now()}`;
 
-// GraphQL Mutations for setup
 const CREATE_PROFILE = gql`
   mutation CreateProfile($input: CreateSellerProfileInput!) {
     createSellerProfile(input: $input) {
@@ -97,7 +90,6 @@ const REVOKE_SHARE = gql`
   }
 `;
 
-// GraphQL Queries to test
 const GET_CAMPAIGN = gql`
   query GetCampaign($campaignId: ID!) {
     getCampaign(campaignId: $campaignId) {
@@ -157,17 +149,13 @@ describe('Campaign Query Resolvers Integration Tests', () => {
   });
 
   afterAll(async () => {
-    // Clean up account records created by Cognito post-auth trigger
     console.log('Cleaning up account records...');
-    // await deleteTestAccounts([ownerAccountId, contributorAccountId, readonlyAccountId]);
     console.log('Account cleanup complete.');
   }, 30000);
-
 
   describe('getCampaign', () => {
     describe('Happy Path', () => {
       it('should return campaign by campaignId with all fields', async () => {
-        // Arrange: Create profile, catalog, and campaign
         const { data: profileData } = await ownerClient.mutate({
           mutation: CREATE_PROFILE,
           variables: { input: { sellerName: `${getTestPrefix()}-Profile` } },
@@ -201,8 +189,6 @@ describe('Campaign Query Resolvers Integration Tests', () => {
         });
         const campaignId = campaignData.createCampaign.campaignId;
 
-        // Act: Poll getCampaign until the campaignId-index GSI projects the
-        // newly created campaign (Bug #21 eventual consistency), then read it.
         const campaigns = await waitForGSIConsistency(
           async () => {
             const res = await ownerClient.query({
@@ -217,7 +203,6 @@ describe('Campaign Query Resolvers Integration Tests', () => {
           1000
         );
 
-        // Assert
         expect(campaigns[0].campaignId).toBe(campaignId);
         expect(campaigns[0].profileId).toBe(profileId);
         expect(campaigns[0].campaignName).toContain('Campaign');
@@ -227,28 +212,24 @@ describe('Campaign Query Resolvers Integration Tests', () => {
         expect(campaigns[0].createdAt).toBeDefined();
         expect(campaigns[0].updatedAt).toBeDefined();
         
-        // Cleanup
         await deleteCampaign(ownerClient, campaignId);
         await deleteCatalogWithRetry(ownerClient, catalogId);
         await ownerClient.mutate({ mutation: DELETE_PROFILE, variables: { profileId } });
-      }, 15000); // Extended timeout for GSI consistency
+      }, 15000);
 
       it('should return null for non-existent campaignId', async () => {
-        // Act: Query non-existent campaign
         const { data } = await ownerClient.query({
           query: GET_CAMPAIGN,
           variables: { campaignId: 'CAMPAIGN#nonexistent' },
           fetchPolicy: 'network-only',
         });
 
-        // Assert
         expect(data.getCampaign).toBeNull();
       });
     });
 
     describe('Authorization', () => {
       it('should allow profile owner to get campaign', async () => {
-        // Arrange
         const { data: profileData } = await ownerClient.mutate({
           mutation: CREATE_PROFILE,
           variables: { input: { sellerName: `${getTestPrefix()}-Profile` } },
@@ -281,8 +262,6 @@ describe('Campaign Query Resolvers Integration Tests', () => {
         });
         const campaignId = campaignData.createCampaign.campaignId;
 
-        // Act: Poll getCampaign until the GSI (campaignId-index / profileId-index)
-        // reflects the newly created campaign (Bug #21 eventual consistency)
         const campaigns = await waitForGSIConsistency(
           async () => {
             const res = await ownerClient.query({
@@ -297,17 +276,14 @@ describe('Campaign Query Resolvers Integration Tests', () => {
           1000
         );
 
-        // Assert
         expect(campaigns[0].campaignId).toBe(campaignId);
         
-        // Cleanup
         await deleteCampaign(ownerClient, campaignId);
         await deleteCatalogWithRetry(ownerClient, catalogId);
         await ownerClient.mutate({ mutation: DELETE_PROFILE, variables: { profileId } });
       });
 
       it('should allow shared user (READ) to get campaign', async () => {
-        // Arrange
         const { data: profileData } = await ownerClient.mutate({
           mutation: CREATE_PROFILE,
           variables: { input: { sellerName: `${getTestPrefix()}-Profile` } },
@@ -340,7 +316,6 @@ describe('Campaign Query Resolvers Integration Tests', () => {
         });
         const campaignId = campaignData.createCampaign.campaignId;
 
-        // Share profile with readonly user (READ permission)
         const { data: shareData }: any = await ownerClient.mutate({
           mutation: SHARE_DIRECT,
           variables: {
@@ -352,8 +327,6 @@ describe('Campaign Query Resolvers Integration Tests', () => {
           },
         });
 
-        // Act: Poll getCampaign until the campaignId-index GSI projects the
-        // newly created campaign (Bug #21 eventual consistency), then read it.
         const campaigns = await waitForGSIConsistency(
           async () => {
             const res = await readonlyClient.query({
@@ -368,10 +341,8 @@ describe('Campaign Query Resolvers Integration Tests', () => {
           1000
         );
 
-        // Assert
         expect(campaigns[0].campaignId).toBe(campaignId);
         
-        // Cleanup
         await ownerClient.mutate({ mutation: REVOKE_SHARE, variables: { input: { profileId, targetAccountId: readonlyAccountId } } });
         await deleteCampaign(ownerClient, campaignId);
         await deleteCatalogWithRetry(ownerClient, catalogId);
@@ -379,7 +350,6 @@ describe('Campaign Query Resolvers Integration Tests', () => {
       });
 
       it('should NOT allow non-shared user to get campaign', async () => {
-        // Arrange
         const { data: profileData } = await ownerClient.mutate({
           mutation: CREATE_PROFILE,
           variables: { input: { sellerName: `${getTestPrefix()}-Profile` } },
@@ -412,24 +382,20 @@ describe('Campaign Query Resolvers Integration Tests', () => {
         });
         const campaignId = campaignData.createCampaign.campaignId;
 
-        // Act: Contributor (not shared) queries campaign
         const { data } = await contributorClient.query({
           query: GET_CAMPAIGN,
           variables: { campaignId: campaignId },
           fetchPolicy: 'network-only',
         });
 
-        // Assert: Should return null due to authorization failure
         expect(data.getCampaign).toBeNull();
         
-        // Cleanup
         await deleteCampaign(ownerClient, campaignId);
         await deleteCatalogWithRetry(ownerClient, catalogId);
         await ownerClient.mutate({ mutation: DELETE_PROFILE, variables: { profileId } });
       });
 
       it('should NOT allow unauthenticated user to get campaign', async () => {
-        // Arrange
         const { data: profileData } = await ownerClient.mutate({
           mutation: CREATE_PROFILE,
           variables: { input: { sellerName: `${getTestPrefix()}-Profile` } },
@@ -462,7 +428,6 @@ describe('Campaign Query Resolvers Integration Tests', () => {
         });
         const campaignId = campaignData.createCampaign.campaignId;
 
-        // Act & Assert: Unauthenticated user cannot get campaign
         const unauthClient = createUnauthenticatedClient();
         await expect(
           unauthClient.query({
@@ -472,7 +437,6 @@ describe('Campaign Query Resolvers Integration Tests', () => {
           })
         ).rejects.toThrow();
         
-        // Cleanup
         await deleteCampaign(ownerClient, campaignId);
         await deleteCatalogWithRetry(ownerClient, catalogId);
         await ownerClient.mutate({ mutation: DELETE_PROFILE, variables: { profileId } });
@@ -483,7 +447,6 @@ describe('Campaign Query Resolvers Integration Tests', () => {
   describe('listCampaignsByProfile', () => {
     describe('Happy Path', () => {
       it('should return all campaigns for a profile', async () => {
-        // Arrange: Create profile and catalog
         const { data: profileData } = await ownerClient.mutate({
           mutation: CREATE_PROFILE,
           variables: { input: { sellerName: `${getTestPrefix()}-Profile` } },
@@ -502,7 +465,6 @@ describe('Campaign Query Resolvers Integration Tests', () => {
         });
         const catalogId = catalogData.createCatalog.catalogId;
 
-        // Create multiple campaigns
         const { data: campaign1Data } = await ownerClient.mutate({
           mutation: CREATE_CAMPAIGN,
           variables: {
@@ -531,21 +493,18 @@ describe('Campaign Query Resolvers Integration Tests', () => {
         });
         const campaignId2 = campaign2Data.createCampaign.campaignId;
 
-        // Act: List campaigns
         const { data } = await ownerClient.query({
           query: LIST_CAMPAIGNS_BY_PROFILE,
           variables: { profileId: profileId },
           fetchPolicy: 'network-only',
         });
 
-        // Assert
         expect(data.listCampaignsByProfile.campaigns).toBeDefined();
         expect(data.listCampaignsByProfile.campaigns.length).toBe(2);
         expect(data.listCampaignsByProfile.campaigns[0].campaignId).toBeDefined();
         expect(data.listCampaignsByProfile.campaigns[0].campaignName).toContain('Campaign');
         expect(data.listCampaignsByProfile.campaigns[1].campaignId).toBeDefined();
         
-        // Cleanup
         await deleteCampaign(ownerClient, campaignId1);
         await deleteCampaign(ownerClient, campaignId2);
         await deleteCatalogWithRetry(ownerClient, catalogId);
@@ -553,43 +512,36 @@ describe('Campaign Query Resolvers Integration Tests', () => {
       });
 
       it('should return empty array for profile with no campaigns', async () => {
-        // Arrange: Create profile without campaigns
         const { data: profileData } = await ownerClient.mutate({
           mutation: CREATE_PROFILE,
           variables: { input: { sellerName: `${getTestPrefix()}-Profile` } },
         });
         const profileId = profileData.createSellerProfile.profileId;
 
-        // Act
         const { data } = await ownerClient.query({
           query: LIST_CAMPAIGNS_BY_PROFILE,
           variables: { profileId: profileId },
           fetchPolicy: 'network-only',
         });
 
-        // Assert
         expect(data.listCampaignsByProfile.campaigns).toBeDefined();
         expect(data.listCampaignsByProfile.campaigns).toEqual([]);
         
-        // Cleanup
         await ownerClient.mutate({ mutation: DELETE_PROFILE, variables: { profileId } });
       });
 
       it('should return empty array for non-existent profileId', async () => {
-        // Act
         const { data } = await ownerClient.query({
           query: LIST_CAMPAIGNS_BY_PROFILE,
           variables: { profileId: 'PROFILE#nonexistent' },
           fetchPolicy: 'network-only',
         });
 
-        // Assert
         expect(data.listCampaignsByProfile.campaigns).toBeDefined();
         expect(data.listCampaignsByProfile.campaigns).toEqual([]);
       });
 
       it('should not include deleted campaign in list', async () => {
-        // Arrange: Create profile, catalog, and campaigns
         const { data: profileData } = await ownerClient.mutate({
           mutation: CREATE_PROFILE,
           variables: { input: { sellerName: `${getTestPrefix()}-Profile` } },
@@ -608,7 +560,6 @@ describe('Campaign Query Resolvers Integration Tests', () => {
         });
         const catalogId = catalogData.createCatalog.catalogId;
 
-        // Create two campaigns
         const { data: campaign1Data } = await ownerClient.mutate({
           mutation: CREATE_CAMPAIGN,
           variables: {
@@ -637,7 +588,6 @@ describe('Campaign Query Resolvers Integration Tests', () => {
         });
         const campaignIdToDelete = campaign2Data.createCampaign.campaignId;
 
-        // Verify both appear in list
         const { data: beforeDelete } = await ownerClient.query({
           query: LIST_CAMPAIGNS_BY_PROFILE,
           variables: { profileId: profileId },
@@ -648,23 +598,19 @@ describe('Campaign Query Resolvers Integration Tests', () => {
         expect(beforeCampaignIds).toContain(campaignIdToKeep);
         expect(beforeCampaignIds).toContain(campaignIdToDelete);
 
-        // Delete one campaign
         await deleteCampaign(ownerClient, campaignIdToDelete);
 
-        // Act: List campaigns again
         const { data: afterDelete } = await ownerClient.query({
           query: LIST_CAMPAIGNS_BY_PROFILE,
           variables: { profileId: profileId },
           fetchPolicy: 'network-only',
         });
 
-        // Assert: Only the kept campaign should appear
         expect(afterDelete.listCampaignsByProfile.campaigns.length).toBe(1);
         const afterCampaignIds = afterDelete.listCampaignsByProfile.campaigns.map((s: any) => s.campaignId);
         expect(afterCampaignIds).toContain(campaignIdToKeep);
         expect(afterCampaignIds).not.toContain(campaignIdToDelete);
 
-        // Cleanup
         await deleteCampaign(ownerClient, campaignIdToKeep);
         await deleteCatalogWithRetry(ownerClient, catalogId);
         await ownerClient.mutate({ mutation: DELETE_PROFILE, variables: { profileId } });
@@ -673,7 +619,6 @@ describe('Campaign Query Resolvers Integration Tests', () => {
 
     describe('Authorization', () => {
       it('should allow profile owner to list campaigns', async () => {
-        // Arrange
         const { data: profileData } = await ownerClient.mutate({
           mutation: CREATE_PROFILE,
           variables: { input: { sellerName: `${getTestPrefix()}-Profile` } },
@@ -706,25 +651,21 @@ describe('Campaign Query Resolvers Integration Tests', () => {
         });
         const campaignId = campaignData.createCampaign.campaignId;
 
-        // Act
         const { data } = await ownerClient.query({
           query: LIST_CAMPAIGNS_BY_PROFILE,
           variables: { profileId: profileId },
           fetchPolicy: 'network-only',
         });
 
-        // Assert
         expect(data.listCampaignsByProfile.campaigns).toBeDefined();
         expect(data.listCampaignsByProfile.campaigns.length).toBeGreaterThan(0);
         
-        // Cleanup
         await deleteCampaign(ownerClient, campaignId);
         await deleteCatalogWithRetry(ownerClient, catalogId);
         await ownerClient.mutate({ mutation: DELETE_PROFILE, variables: { profileId } });
       });
 
       it('should allow shared user (READ) to list campaigns', async () => {
-        // Arrange
         const { data: profileData } = await ownerClient.mutate({
           mutation: CREATE_PROFILE,
           variables: { input: { sellerName: `${getTestPrefix()}-Profile` } },
@@ -757,7 +698,6 @@ describe('Campaign Query Resolvers Integration Tests', () => {
         });
         const campaignId = campaignData.createCampaign.campaignId;
 
-        // Share profile with readonly user
         const { data: shareData }: any = await ownerClient.mutate({
           mutation: SHARE_DIRECT,
           variables: {
@@ -769,18 +709,15 @@ describe('Campaign Query Resolvers Integration Tests', () => {
           },
         });
 
-        // Act: Readonly user lists campaigns
         const { data } = await readonlyClient.query({
           query: LIST_CAMPAIGNS_BY_PROFILE,
           variables: { profileId: profileId },
           fetchPolicy: 'network-only',
         });
 
-        // Assert
         expect(data.listCampaignsByProfile.campaigns).toBeDefined();
         expect(data.listCampaignsByProfile.campaigns.length).toBeGreaterThan(0);
         
-        // Cleanup
         await ownerClient.mutate({ mutation: REVOKE_SHARE, variables: { input: { profileId, targetAccountId: readonlyAccountId } } });
         await deleteCampaign(ownerClient, campaignId);
         await deleteCatalogWithRetry(ownerClient, catalogId);
@@ -788,7 +725,6 @@ describe('Campaign Query Resolvers Integration Tests', () => {
       });
 
       it('should NOT allow non-shared user to list campaigns', async () => {
-        // Arrange
         const { data: profileData } = await ownerClient.mutate({
           mutation: CREATE_PROFILE,
           variables: { input: { sellerName: `${getTestPrefix()}-Profile` } },
@@ -807,11 +743,6 @@ describe('Campaign Query Resolvers Integration Tests', () => {
         });
         const catalogId = catalogData.createCatalog.catalogId;
 
-        // Poll createCampaign until the profileId-index GSI reflects the new
-        // profile (Bug #21 eventual consistency): createCampaign's
-        // verify_profile_write_access step queries that GSI and fails with
-        // NOT_FOUND "Profile not found" if it has not projected yet. A failed
-        // create wrote nothing, so retrying inside the poll is safe.
         const campaigns = await waitForGSIConsistency(
           async () => {
             try {
@@ -841,24 +772,20 @@ describe('Campaign Query Resolvers Integration Tests', () => {
         );
         const campaignId = campaigns[0].campaignId;
 
-        // Act: Contributor (not shared) lists campaigns
         const { data } = await contributorClient.query({
           query: LIST_CAMPAIGNS_BY_PROFILE,
           variables: { profileId: profileId },
           fetchPolicy: 'network-only',
         });
 
-        // Assert: Should return empty array due to authorization failure
         expect(data.listCampaignsByProfile.campaigns).toEqual([]);
         
-        // Cleanup
         await deleteCampaign(ownerClient, campaignId);
         await deleteCatalogWithRetry(ownerClient, catalogId);
         await ownerClient.mutate({ mutation: DELETE_PROFILE, variables: { profileId } });
       });
 
       it('should NOT allow unauthenticated user to list campaigns', async () => {
-        // Arrange
         const { data: profileData } = await ownerClient.mutate({
           mutation: CREATE_PROFILE,
           variables: { input: { sellerName: `${getTestPrefix()}-Profile` } },
@@ -891,7 +818,6 @@ describe('Campaign Query Resolvers Integration Tests', () => {
         });
         const campaignId = campaignData.createCampaign.campaignId;
 
-        // Act & Assert: Unauthenticated user cannot list campaigns
         const unauthClient = createUnauthenticatedClient();
         await expect(
           unauthClient.query({
@@ -901,7 +827,6 @@ describe('Campaign Query Resolvers Integration Tests', () => {
           })
         ).rejects.toThrow();
         
-        // Cleanup
         await deleteCampaign(ownerClient, campaignId);
         await deleteCatalogWithRetry(ownerClient, catalogId);
         await ownerClient.mutate({ mutation: DELETE_PROFILE, variables: { profileId } });
@@ -911,7 +836,6 @@ describe('Campaign Query Resolvers Integration Tests', () => {
 
   describe('Campaign with optional endDate', () => {
     it('should return campaign without endDate (open-ended campaign)', async () => {
-      // Arrange
       const { data: profileData } = await ownerClient.mutate({
         mutation: CREATE_PROFILE,
         variables: { input: { sellerName: `${getTestPrefix()}-Profile` } },
@@ -930,12 +854,6 @@ describe('Campaign Query Resolvers Integration Tests', () => {
       });
       const catalogId = catalogData.createCatalog.catalogId;
 
-      // Create campaign without endDate. Poll createCampaign until the
-      // profileId-index GSI reflects the new profile (Bug #21 eventual
-      // consistency): createCampaign's verify_profile_write_access step
-      // queries that GSI and fails with NOT_FOUND "Profile not found" if it
-      // has not projected yet. A failed create wrote nothing, so retrying
-      // inside the poll is safe.
       const campaigns = await waitForGSIConsistency(
         async () => {
           try {
@@ -947,7 +865,6 @@ describe('Campaign Query Resolvers Integration Tests', () => {
                   campaignName: `${getTestPrefix()}-OpenCampaign`,
                   campaignYear: 2025,
                   startDate: '2025-01-01T00:00:00Z',
-                  // No endDate specified
                   catalogId: catalogId,
                 },
               },
@@ -966,8 +883,6 @@ describe('Campaign Query Resolvers Integration Tests', () => {
       );
       const campaignId = campaigns[0].campaignId;
 
-      // Act: Poll getCampaign until the campaignId-index GSI projects the
-      // newly created campaign (Bug #21 eventual consistency), then read it.
       const visibleCampaigns = await waitForGSIConsistency(
         async () => {
           const res = await ownerClient.query({
@@ -982,18 +897,15 @@ describe('Campaign Query Resolvers Integration Tests', () => {
         1000
       );
 
-      // Assert
       expect(visibleCampaigns[0].endDate).toBeNull();
       expect(visibleCampaigns[0].startDate).toBe('2025-01-01T00:00:00Z');
 
-      // Cleanup
       await deleteCampaign(ownerClient, campaignId);
       await deleteCatalogWithRetry(ownerClient, catalogId);
       await ownerClient.mutate({ mutation: DELETE_PROFILE, variables: { profileId } });
     });
 
     it('should return campaign with both startDate and endDate', async () => {
-      // Arrange
       const { data: profileData } = await ownerClient.mutate({
         mutation: CREATE_PROFILE,
         variables: { input: { sellerName: `${getTestPrefix()}-Profile` } },
@@ -1027,8 +939,6 @@ describe('Campaign Query Resolvers Integration Tests', () => {
       });
       const campaignId = campaignData.createCampaign.campaignId;
 
-      // Act: Poll getCampaign until the campaignId-index GSI projects the
-      // newly created campaign (Bug #21 eventual consistency), then read it.
       const campaigns = await waitForGSIConsistency(
         async () => {
           const res = await ownerClient.query({
@@ -1043,11 +953,9 @@ describe('Campaign Query Resolvers Integration Tests', () => {
         1000
       );
 
-      // Assert
       expect(campaigns[0].startDate).toBe('2025-01-01T00:00:00Z');
       expect(campaigns[0].endDate).toBe('2025-06-30T23:59:59Z');
 
-      // Cleanup
       await deleteCampaign(ownerClient, campaignId);
       await deleteCatalogWithRetry(ownerClient, catalogId);
       await ownerClient.mutate({ mutation: DELETE_PROFILE, variables: { profileId } });
@@ -1056,7 +964,6 @@ describe('Campaign Query Resolvers Integration Tests', () => {
 
   describe('listCampaignsByProfile after delete', () => {
     it('should not show deleted campaign in list', async () => {
-      // Arrange
       const { data: profileData } = await ownerClient.mutate({
         mutation: CREATE_PROFILE,
         variables: { input: { sellerName: `${getTestPrefix()}-Profile` } },
@@ -1103,21 +1010,17 @@ describe('Campaign Query Resolvers Integration Tests', () => {
       });
       const campaignId2 = campaign2Data.createCampaign.campaignId;
 
-      // Delete one campaign
       await deleteCampaign(ownerClient, campaignId1);
 
-      // Act
       const { data } = await ownerClient.query({
         query: LIST_CAMPAIGNS_BY_PROFILE,
         variables: { profileId: profileId },
         fetchPolicy: 'network-only',
       });
 
-      // Assert: Only one campaign should remain
       expect(data.listCampaignsByProfile.campaigns.length).toBe(1);
       expect(data.listCampaignsByProfile.campaigns[0].campaignId).toBe(campaignId2);
 
-      // Cleanup
       await deleteCampaign(ownerClient, campaignId2);
       await deleteCatalogWithRetry(ownerClient, catalogId);
       await ownerClient.mutate({ mutation: DELETE_PROFILE, variables: { profileId } });
@@ -1178,7 +1081,6 @@ describe('Campaign Query Resolvers Integration Tests', () => {
     `;
 
     it('should return totalOrders and totalRevenue fields', async () => {
-      // Arrange: Create profile, catalog with a product, campaign, and orders
       const { data: profileData } = await ownerClient.mutate({
         mutation: CREATE_PROFILE,
         variables: { input: { sellerName: `${getTestPrefix()}-ComputedFieldsProfile` } },
@@ -1216,7 +1118,6 @@ describe('Campaign Query Resolvers Integration Tests', () => {
       });
       const campaignId = campaignData.createCampaign.campaignId;
 
-      // Create 2 orders with specific amounts
       const { data: order1Data } = await ownerClient.mutate({
         mutation: CREATE_ORDER,
         variables: {
@@ -1227,7 +1128,7 @@ describe('Campaign Query Resolvers Integration Tests', () => {
             orderDate: new Date().toISOString(),
             paymentMethod: 'CASH',
             lineItems: [
-              { productId: product1Id, quantity: 2 }, // 2 x $10 = $20
+              { productId: product1Id, quantity: 2 },
             ],
           },
         },
@@ -1244,31 +1145,27 @@ describe('Campaign Query Resolvers Integration Tests', () => {
             orderDate: new Date().toISOString(),
             paymentMethod: 'CHECK',
             lineItems: [
-              { productId: product1Id, quantity: 1 }, // 1 x $10 = $10
-              { productId: product2Id, quantity: 3 }, // 3 x $5 = $15
+              { productId: product1Id, quantity: 1 },
+              { productId: product2Id, quantity: 3 },
             ],
           },
         },
       });
       const orderId2 = order2Data.createOrder.orderId;
 
-      // Act: Get campaign with computed fields
       const { data } = await ownerClient.query({
         query: GET_CAMPAIGN_WITH_COMPUTED,
         variables: { campaignId: campaignId },
         fetchPolicy: 'network-only',
       });
 
-      // Assert: Check computed fields
       expect(data.getCampaign.totalOrders).toBe(2);
-      expect(data.getCampaign.totalRevenue).toBe(45); // $20 + $10 + $15 = $45
+      expect(data.getCampaign.totalRevenue).toBe(45);
 
-      // Assert: Check catalog field resolver
       expect(data.getCampaign.catalog).not.toBeNull();
       expect(data.getCampaign.catalog.catalogId).toBe(catalogId);
       expect(data.getCampaign.catalog.products).toHaveLength(2);
 
-      // Cleanup
       await ownerClient.mutate({ mutation: DELETE_ORDER, variables: { orderId: orderId1 } });
       await ownerClient.mutate({ mutation: DELETE_ORDER, variables: { orderId: orderId2 } });
       await deleteCampaign(ownerClient, campaignId);
@@ -1277,7 +1174,6 @@ describe('Campaign Query Resolvers Integration Tests', () => {
     });
 
     it('should return catalog data via field resolver', async () => {
-      // Arrange: Create profile, catalog, and campaign
       const { data: profileData } = await ownerClient.mutate({
         mutation: CREATE_PROFILE,
         variables: { input: { sellerName: `${getTestPrefix()}-CatalogResolverProfile` } },
@@ -1313,11 +1209,6 @@ describe('Campaign Query Resolvers Integration Tests', () => {
       });
       const campaignId = campaignData.createCampaign.campaignId;
 
-      // Act: Poll getCampaign until the GSI (campaignId-index) reflects the newly
-      // created campaign, then read it. getCampaign reads the campaignId-index GSI,
-      // which is eventually consistent and can lag the base table right after a
-      // create (Bug #21 eventual consistency); a single immediate read can return
-      // null even though the campaign exists. Same tolerance as the adjacent test.
       const campaigns = await waitForGSIConsistency(
         async () => {
           const res = await ownerClient.query({
@@ -1332,21 +1223,18 @@ describe('Campaign Query Resolvers Integration Tests', () => {
         1000
       );
 
-      // Assert: Catalog should be populated via field resolver
       expect(campaigns[0].catalog).toBeDefined();
       expect(campaigns[0].catalog.catalogName).toBe(catalogName);
       expect(campaigns[0].catalog.products).toHaveLength(1);
       expect(campaigns[0].catalog.products[0].productName).toBe('Caramel Corn');
       expect(campaigns[0].catalog.products[0].price).toBe(12.50);
 
-      // Cleanup
       await deleteCampaign(ownerClient, campaignId);
       await deleteCatalogWithRetry(ownerClient, catalogId);
       await ownerClient.mutate({ mutation: DELETE_PROFILE, variables: { profileId } });
     });
 
     it('should return zero for totalOrders and totalRevenue when campaign has no orders', async () => {
-      // Arrange: Create profile, catalog, and campaign (no orders)
       const { data: profileData } = await ownerClient.mutate({
         mutation: CREATE_PROFILE,
         variables: { input: { sellerName: `${getTestPrefix()}-NoOrdersProfile` } },
@@ -1379,10 +1267,6 @@ describe('Campaign Query Resolvers Integration Tests', () => {
       });
       const campaignId = campaignData.createCampaign.campaignId;
 
-      // Act: Poll getCampaign until the campaignId-index GSI projects the
-      // newly created campaign (Bug #21 eventual consistency), then read its
-      // computed fields. A read straight after createCampaign can return null
-      // for a campaign that exists.
       const campaigns = await waitForGSIConsistency(
         async () => {
           const res = await ownerClient.query({
@@ -1397,11 +1281,9 @@ describe('Campaign Query Resolvers Integration Tests', () => {
         1000
       );
 
-      // Assert: Should return 0 for both computed fields
       expect(campaigns[0].totalOrders).toBe(0);
       expect(campaigns[0].totalRevenue).toBe(0);
 
-      // Cleanup
       await deleteCampaign(ownerClient, campaignId);
       await deleteCatalogWithRetry(ownerClient, catalogId);
       await ownerClient.mutate({ mutation: DELETE_PROFILE, variables: { profileId } });
@@ -1410,7 +1292,6 @@ describe('Campaign Query Resolvers Integration Tests', () => {
 
   describe('Performance', () => {
     it('Performance: Listing campaigns ordered by startDate', async () => {
-      // Arrange: Create profile, catalog, and multiple campaigns with different start dates
       const { data: profileData }: any = await ownerClient.mutate({
         mutation: CREATE_PROFILE,
         variables: { input: { sellerName: `${getTestPrefix()}-CampaignOrderProfile` } },
@@ -1429,7 +1310,6 @@ describe('Campaign Query Resolvers Integration Tests', () => {
       });
       const catalogId = catalogData.createCatalog.catalogId;
 
-      // Create campaigns with different start dates (oldest to newest)
       const campaignIds: string[] = [];
       const startDates = [
         '2022-01-01T00:00:00Z',
@@ -1454,21 +1334,18 @@ describe('Campaign Query Resolvers Integration Tests', () => {
         campaignIds.push(campaignData.createCampaign.campaignId);
       }
 
-      // Act: List campaigns
       const { data }: any = await ownerClient.query({
         query: LIST_CAMPAIGNS_BY_PROFILE,
         variables: { profileId },
         fetchPolicy: 'network-only',
       });
 
-      // Assert: Campaigns are returned with startDate for ordering
       expect(data.listCampaignsByProfile.campaigns.length).toBe(startDates.length);
       
       for (const campaign of data.listCampaignsByProfile.campaigns) {
         expect(campaign.startDate).toBeDefined();
       }
       
-      // Check ordering (may be ascending or descending by implementation)
       const dates = data.listCampaignsByProfile.campaigns.map((s: any) => new Date(s.startDate).getTime());
       const sortedAsc = [...dates].sort((a, b) => a - b);
       const sortedDesc = [...dates].sort((a, b) => b - a);
@@ -1478,7 +1355,6 @@ describe('Campaign Query Resolvers Integration Tests', () => {
       
       console.log(`Campaigns are ordered by startDate: ascending=${isAscending}, descending=${isDescending}`);
 
-      // Cleanup
       for (const campaignId of campaignIds) {
         await deleteCampaign(ownerClient, campaignId);
       }
@@ -1487,7 +1363,6 @@ describe('Campaign Query Resolvers Integration Tests', () => {
     }, 60000);
 
     it('Performance: Listing campaigns with filters (active vs past vs future)', async () => {
-      // Arrange: Create profile, catalog, and campaigns with different date ranges
       const { data: profileData }: any = await ownerClient.mutate({
         mutation: CREATE_PROFILE,
         variables: { input: { sellerName: `${getTestPrefix()}-CampaignFilterProfile` } },
@@ -1513,7 +1388,6 @@ describe('Campaign Query Resolvers Integration Tests', () => {
       const activeEnd = new Date(now.getFullYear(), 11, 31).toISOString();
       const futureStart = new Date(now.getFullYear() + 1, 0, 1).toISOString();
 
-      // Create past campaign
       const pastCampaign = await createCampaignWithRetry(ownerClient, {
         profileId: profileId,
         campaignName: `${getTestPrefix()}-PastCampaign`,
@@ -1524,7 +1398,6 @@ describe('Campaign Query Resolvers Integration Tests', () => {
       });
       const pastCampaignId = pastCampaign.campaignId;
 
-      // Create active campaign
       const activeCampaign = await createCampaignWithRetry(ownerClient, {
         profileId: profileId,
         campaignName: `${getTestPrefix()}-ActiveCampaign`,
@@ -1535,7 +1408,6 @@ describe('Campaign Query Resolvers Integration Tests', () => {
       });
       const activeCampaignId = activeCampaign.campaignId;
 
-      // Create future campaign
       const futureCampaign = await createCampaignWithRetry(ownerClient, {
         profileId: profileId,
         campaignName: `${getTestPrefix()}-FutureCampaign`,
@@ -1545,24 +1417,19 @@ describe('Campaign Query Resolvers Integration Tests', () => {
       });
       const futureCampaignId = futureCampaign.campaignId;
 
-      // Act: List all campaigns
       const { data }: any = await ownerClient.query({
         query: LIST_CAMPAIGNS_BY_PROFILE,
         variables: { profileId },
         fetchPolicy: 'network-only',
       });
 
-      // Assert: All campaigns are returned with date information for filtering
       expect(data.listCampaignsByProfile.campaigns.length).toBe(3);
       
-      // Verify each campaign has dates that allow client-side filtering
       const campaigns = data.listCampaignsByProfile.campaigns;
       for (const campaign of campaigns) {
         expect(campaign.startDate).toBeDefined();
-        // endDate may be null for ongoing campaigns
       }
       
-      // Categorize campaigns by date range
       const pastCampaigns = campaigns.filter((s: any) => {
         const end = s.endDate ? new Date(s.endDate) : null;
         return end && end < now;
@@ -1580,7 +1447,6 @@ describe('Campaign Query Resolvers Integration Tests', () => {
       console.log(`Campaigns: past=${pastCampaigns.length}, active=${activeCampaigns.length}, future=${futureCampaigns.length}`);
       expect(pastCampaigns.length + activeCampaigns.length + futureCampaigns.length).toBe(3);
 
-      // Cleanup
       await deleteCampaign(ownerClient, pastCampaignId);
       await deleteCampaign(ownerClient, activeCampaignId);
       await deleteCampaign(ownerClient, futureCampaignId);

@@ -1,11 +1,3 @@
-"""Focused tests for ephemeral teardown/recovery reliability changes.
-
-These tests exercise the shell helpers in scripts/ephemeral-recover-common.sh and
-the teardown behavior in scripts/ephemeral-env.sh by driving them with mocked AWS
-and OpenTofu executables. They also validate the workflow dispatch surface and the
-Lambda module's static for_each keys.
-"""
-
 from __future__ import annotations
 
 import json
@@ -29,7 +21,6 @@ def repo_root() -> Path:
 
 @pytest.fixture
 def tmp_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
-    """Provide an isolated temp directory prepended to PATH."""
     monkeypatch.setenv("PATH", f"{tmp_path}:{os.environ['PATH']}")
     write_mock(tmp_path, "npm", "#!/bin/bash\nexit 0")
     return tmp_path
@@ -73,13 +64,8 @@ class TestBashSyntax:
 
 
 class TestRunIdValidation:
-    """RUN_ID reaches S3 state keys and -var values, so all three entry
-    points reject anything outside [A-Za-z0-9._-] before any AWS call."""
-
     INVALID_RUN_IDS = ["../prod", "pr-1/x", "pr-1/../../application/prod", "pr 1", "pr-1;rm", ""]
 
-    # Both actions interpolate RUN_ID into the S3 state key, the -var value, and
-    # (for down) the log-group/bucket cleanup suffix, so both must reject first.
     @pytest.mark.parametrize("action", ["up", "down"])
     @pytest.mark.parametrize("run_id", INVALID_RUN_IDS)
     def test_ephemeral_env_rejects_invalid_run_id(
@@ -99,7 +85,6 @@ class TestRunIdValidation:
         """
         result = run_bash(repo_root, script)
         assert result.returncode != 0, result.stderr
-        # The empty case is caught by the pre-existing non-empty check.
         assert "Invalid run-id" in result.stderr or run_id == "", result.stderr
         assert not recorded.exists(), f"validation must precede any AWS/tofu call: {recorded.read_text()}"
 
@@ -141,16 +126,11 @@ class TestRunIdValidation:
 
 
 class TestCreateEphemeralTestUsersRunIdValidation:
-    """The test-user script takes the run-id from the same workflow inputs as
-    the state-touching ephemeral entry points, so it rejects anything outside
-    [A-Za-z0-9._-] before the first Cognito call (#583)."""
-
     INVALID_RUN_IDS = ["pr-1/../x", "../prod", "pr 1", "pr-1;rm", "owner@evil.test", ""]
 
     def _run(self, repo_root: Path, tmp_env: Path, run_id: str) -> subprocess.CompletedProcess[str]:
         recorded = tmp_env / "aws_calls.txt"
         write_mock(tmp_env, "aws", f'#!/bin/bash\necho "$@" >> "{recorded}"\nexit 0')
-        # provision-user-totp.sh waits for the next TOTP window; skip the wait.
         write_mock(tmp_env, "sleep", "#!/bin/bash\nexit 0")
         return run_bash(
             repo_root,
@@ -173,15 +153,6 @@ class TestCreateEphemeralTestUsersRunIdValidation:
 
 
 class TestCreateEphemeralTestUsersPasswordProvisioning:
-    """The exported TEST_*_PASSWORD values are the credentials the integration
-    and e2e suites sign in with, so the script must never export a password
-    Cognito did not accept. It used to swallow a failed AdminSetUserPassword
-    ("(Could not set password)") and export the generated password anyway, so
-    a transient control-plane failure produced a whole suite of
-    "Incorrect username or password" failures followed by Cognito's
-    "Password attempts exceeded" backoff instead of a provisioning error.
-    """
-
     def _run(self, repo_root: Path, tmp_env: Path, failing_set_password_calls: int) -> subprocess.CompletedProcess[str]:
         counter = tmp_env / "set-password-calls.txt"
         recorded = tmp_env / "aws_calls.txt"
@@ -206,7 +177,6 @@ class TestCreateEphemeralTestUsersPasswordProvisioning:
             exit 0
             """,
         )
-        # provision-user-totp.sh waits for the next TOTP window; skip the wait.
         write_mock(tmp_env, "sleep", "#!/bin/bash\nexit 0")
         return run_bash(repo_root, "scripts/create-ephemeral-test-users.sh pr-999 pool-123 client-456")
 
@@ -228,7 +198,6 @@ class TestCreateEphemeralTestUsersPasswordProvisioning:
         assert "Refusing to export test credentials" in result.stderr
         assert "TEST_OWNER_PASSWORD" not in result.stdout
         assert not any(line.startswith("export ") for line in result.stdout.splitlines())
-        # The retry is bounded: it gives up instead of looping forever.
         owner_calls = [call for call in self._set_password_calls(tmp_env) if "pr-999-owner@" in call]
         assert 1 < len(owner_calls) <= 10
 
@@ -395,10 +364,6 @@ class TestCleanupStaleLock:
         assert rm_calls, "Stale lock from the same host must be deleted"
 
     def test_crafted_lock_timestamp_is_data_not_python_source(self, repo_root: Path, tmp_env: Path) -> None:
-        """`Created` comes from the S3 `.tflock` object body, so it must reach the age
-        snippet as an argument, never as interpolated Python source (#730): crafted
-        content must not be able to run code, and an unparseable timestamp must fall
-        back to "fresh" rather than deleting the lock."""
         recorded = tmp_env / "aws_calls.txt"
         marker = tmp_env / "pwned"
         lock_file = tmp_env / "lock.json"
@@ -432,12 +397,8 @@ class TestCleanupStaleLock:
 
 
 class TestRecoverStateIfMissing:
-    """recover_state_if_missing is exercised through ephemeral-env.sh down,
-    recover-deploy.sh, and recover-destroy.sh."""
-
     @pytest.fixture
     def build_dir(self, tmp_path: Path) -> Path:
-        """Provide an isolated Lambda layer build directory."""
         return tmp_path / "lambda-layer"
 
     def _run_down(
@@ -559,8 +520,6 @@ class TestRecoverStateIfMissing:
 
 
 class TestRecoverDeploy:
-    """recover-deploy.sh restores S3 state before importing resources."""
-
     def test_recover_deploy_restores_missing_state_before_import(
         self,
         repo_root: Path,
@@ -614,8 +573,6 @@ class TestRecoverDeploy:
 
 
 class TestRecoverDestroy:
-    """recover-destroy.sh restores S3 state before importing and destroying."""
-
     def test_recover_destroy_restores_missing_state(
         self,
         repo_root: Path,
@@ -673,8 +630,6 @@ class TestRecoverDestroy:
 
 
 class TestImportEphemeralResources:
-    """import_ephemeral_resources issues imports for state-tracked sub-resources."""
-
     def test_static_iam_and_s3_imports_are_issued(
         self,
         repo_root: Path,
@@ -745,8 +700,6 @@ class TestImportEphemeralResources:
         result = run_bash(repo_root, script)
         assert result.returncode == 0, result.stderr
         calls = recorded.read_text()
-        # #355 retired the monolithic shared role (module.iam.aws_iam_role.lambda_execution)
-        # and its policies; the post-auth scoped role replaces it in recovery imports.
         assert "module.iam.aws_iam_role.lambda_execution" not in calls
         assert "module.iam.aws_iam_role.lambda_post_auth_execution" in calls
         assert "module.iam.aws_iam_role.lambda_admin_execution" in calls
@@ -759,11 +712,6 @@ class TestImportEphemeralResources:
         assert "module.cognito.aws_iam_role_policy.lambda_cognito_admin" in calls
         assert "kernelworx-lambda-admin-exec-ue1-pr-999:cognito-admin" in calls
         assert "module.appsync.aws_iam_role_policy.appsync_logging" in calls
-        # The public-orders API keys (#679 rev 7, SEC-3 two-slot rotation) are
-        # NOT covered by the dynamic AppSync discovery below (datasources/
-        # functions/resolvers only), so their import lines in
-        # scripts/ephemeral-recover-common.sh are manual: slot A always (counted
-        # address) and slot B whenever it exists (rotation window).
         assert "module.appsync.aws_appsync_api_key.public_orders[0]" in calls
         assert "module.appsync.aws_appsync_api_key.public_orders_rotation[0]" in calls
         assert "api123:key123" in calls, "the slot-A key import id must be <api_id>:<key_id>"
@@ -828,7 +776,6 @@ class TestImportEphemeralResources:
         assert result.returncode == 0, result.stderr
         assert "Import of module.dynamodb.aws_dynamodb_table.accounts" in result.stderr
         calls = recorded.read_text()
-        # Despite accounts failing, subsequent tables and resources should still have been imported
         assert "module.dynamodb.aws_dynamodb_table.catalogs" in calls
         assert "module.iam.aws_iam_role.lambda_post_auth_execution" in calls
 
@@ -837,9 +784,6 @@ class TestImportEphemeralResources:
         repo_root: Path,
         tmp_env: Path,
     ) -> None:
-        """When AWS CLI AppSync list-functions output is truncated, it returns
-        NextToken; recovery must resume with --starting-token so later functions
-        are imported, not recreated."""
         aws_calls = tmp_env / "aws_calls.txt"
         tofu_calls = tmp_env / "tofu_calls.txt"
         write_mock(
@@ -902,18 +846,15 @@ class TestImportEphemeralResources:
 
         imports = tofu_calls.read_text().splitlines()
         assert any("module.appsync.aws_appsync_function.lookup_order api-paged-fn_page1" in line for line in imports)
-        assert any(
-            "module.appsync.aws_appsync_function.create_order api-paged-fn_page2" in line for line in imports
-        ), "function on page 2 must be imported"
+        assert any("module.appsync.aws_appsync_function.create_order api-paged-fn_page2" in line for line in imports), (
+            "function on page 2 must be imported"
+        )
 
     def test_appsync_list_resolvers_follows_next_token(
         self,
         repo_root: Path,
         tmp_env: Path,
     ) -> None:
-        """When AWS CLI AppSync list-resolvers output is truncated, it returns
-        NextToken per type; recovery must resume with --starting-token so later
-        resolvers are imported, not recreated."""
         aws_calls = tmp_env / "aws_calls.txt"
         tofu_calls = tmp_env / "tofu_calls.txt"
         write_mock(
@@ -984,7 +925,10 @@ class TestImportEphemeralResources:
         assert "--starting-token res-page-2" in query_lines[1]
 
         imports = tofu_calls.read_text().splitlines()
-        assert any("module.appsync.aws_appsync_resolver.get_my_account api-paged-Query-getMyAccount" in line for line in imports)
+        assert any(
+            "module.appsync.aws_appsync_resolver.get_my_account api-paged-Query-getMyAccount" in line
+            for line in imports
+        )
         assert any(
             "module.appsync.aws_appsync_resolver.get_profile api-paged-Query-getProfile" in line for line in imports
         ), "resolver on page 2 must be imported"
@@ -1127,12 +1071,6 @@ class TestEphemeralEnvDown:
 
 
 class TestInitReconfigure:
-    """The sweep tears down many run-ids from one runner workspace, so every
-    ``tofu init`` after the first passes a state key that differs from the backend
-    config the previous init saved. OpenTofu aborts with ``Backend configuration
-    changed`` unless init re-configures, which failed 29 of the 30 teardown attempts
-    in sweep run 40170048037."""
-
     def test_down_inits_the_backend_with_reconfigure(self, repo_root: Path, tmp_env: Path, tmp_path: Path) -> None:
         recorded = tmp_env / "tofu_calls.txt"
         build_dir = tmp_path / "lambda-layer"
@@ -1182,8 +1120,6 @@ class TestInitReconfigure:
         assert len(init_calls) == 1, f"down must init the backend exactly once, got: {init_calls}"
         init = shlex.split(init_calls[0])
         assert "-reconfigure" in init, f"down init must re-configure the backend, got: {init}"
-        # -migrate-state would copy the state to the new key instead of re-pointing
-        # the backend at this run's own state object.
         assert "-migrate-state" not in init, f"down init must not migrate state, got: {init}"
         assert "-backend-config=key=application/ephemeral/pr-999/terraform.tfstate" in init, (
             f"backend-config overrides must be unchanged, got: {init}"
@@ -1192,10 +1128,6 @@ class TestInitReconfigure:
         assert "-backend-config=region=us-east-1" in init, f"got: {init}"
 
     def test_env_inits_the_backend_with_reconfigure(self, repo_root: Path, tmp_env: Path, tmp_path: Path) -> None:
-        """`env` only reads `tofu output`, but the workspace's saved backend-config
-        may point at another run-id's state (or at nothing). It must re-init the
-        backend before reading output, or it fails or exports the wrong stack's
-        endpoints (#727)."""
         recorded = tmp_env / "tofu_calls.txt"
         build_dir = tmp_path / "lambda-layer"
         write_mock(
@@ -1232,14 +1164,9 @@ class TestInitReconfigure:
         )
         assert "-backend-config=bucket=test-bucket" in init, f"got: {init}"
         assert "-backend-config=region=us-east-1" in init, f"got: {init}"
-        # The init must precede every `tofu output`: reading output from an
-        # uninitialized or wrong-run-id backend is exactly what #727 reports.
         assert init_idx < min(output_indices), f"env must init the backend before reading output, got: {calls}"
 
     def test_every_tofu_init_in_ephemeral_env_reconfigures(self, repo_root: Path) -> None:
-        """All three entry points (up, env, and down) can follow an init for a
-        different run-id in the same workspace, so every init must pass
-        -reconfigure."""
         source = (repo_root / "scripts" / "ephemeral-env.sh").read_text()
         joined = re.sub(r"\\\n\s*", " ", source)
         init_calls = [line.strip() for line in joined.splitlines() if "tofu init " in line]
@@ -1250,10 +1177,6 @@ class TestInitReconfigure:
 
 
 class TestEphemeralEnvTableExports:
-    """`up` and `env` hand-write their export lines; direct-SDK test and
-    cleanup helpers fall back to dev table names when a table env var is
-    unset, so both blocks must export all five Show & Sell table names."""
-
     EXPECTED_TABLES = {
         "ACCOUNTS_TABLE_NAME": "accounts",
         "PROFILES_TABLE_NAME": "profiles",
@@ -1354,9 +1277,7 @@ class TestEphemeralEnvTableExports:
 
 class TestWorkflowDispatchSurface:
     def _load_workflow(self, repo_root: Path, filename: str = "ephemeral-test.yml") -> dict:
-        """Load workflow YAML preserving the ``on`` key as a string."""
         workflow_path = repo_root / ".github" / "workflows" / filename
-        # PyYAML resolves ``on`` as the boolean True by default.
         workflow = yaml.safe_load(workflow_path.read_text())
         on_value = workflow.pop(True, None)
         if on_value is None:
@@ -1366,7 +1287,6 @@ class TestWorkflowDispatchSurface:
 
     @staticmethod
     def _if_gates_on_mode(expression: str, expected_mode: str) -> bool:
-        """Check that a GitHub Actions `if` expression gates on the expected mode."""
         normalized = expression.replace("${{", "").replace("}}", "").replace(" ", "")
         return (
             f"github.event.inputs.mode=='{expected_mode}'" in normalized
@@ -1375,12 +1295,10 @@ class TestWorkflowDispatchSurface:
 
     @staticmethod
     def _normalize_if_expression(expression: str) -> str:
-        """Normalize a GitHub Actions `if` expression for semantic comparison."""
         return re.sub(r"\s+", " ", expression.replace("${{", "").replace("}}", "")).strip()
 
     @staticmethod
     def _extract_command_args(script: str, basename: str, subcommand: str) -> list[str]:
-        """Parse a shell script and return the args of the first matching command."""
         for line in script.splitlines():
             segment = line.split("|", 1)[0].strip()
             if not segment:
@@ -1409,9 +1327,7 @@ class TestWorkflowDispatchSurface:
         up_step = next(s for s in workflow["jobs"]["ephemeral-test"]["steps"] if s.get("id") == "ephemeral_up")
         run_script = up_step["run"]
         args = self._extract_command_args(run_script, "ephemeral-env.sh", "up")
-        assert args[2] == "pr-${PR_NUMBER}", (
-            "ephemeral-env.sh up must use a PR-numbered run-id"
-        )
+        assert args[2] == "pr-${PR_NUMBER}", "ephemeral-env.sh up must use a PR-numbered run-id"
         assert up_step.get("env", {}).get("PR_NUMBER") == "${{ github.event.pull_request.number }}", (
             "PR number must be bound via env, not interpolated into the shell"
         )
@@ -1481,7 +1397,6 @@ class TestWorkflowDispatchSurface:
         assert build_resolvers_idx != -1, f"Expected 'npm run build:resolvers' step in infra job steps: {step_names}"
         assert setup_opentofu_idx != -1, f"Expected OpenTofu setup step in infra job steps: {step_names}"
 
-        # Invariant: Node setup -> npm ci -> build:resolvers -> setup-opentofu / tofu operations
         assert setup_node_idx < npm_ci_idx, "Node.js setup must precede npm ci"
         assert npm_ci_idx < build_resolvers_idx, "npm ci must precede building resolvers"
         assert build_resolvers_idx < setup_opentofu_idx, "Building resolvers must precede OpenTofu setup and operations"
@@ -1633,7 +1548,6 @@ class TestLambdaLogGroupStaticForEach:
             pytest.skip("OpenTofu (tofu) is not installed in this environment")
 
         module_dir = repo_root / "tofu" / "application" / "modules" / "lambda"
-        # Run init/validate in a temp copy so the worktree is not polluted.
         work_dir = tmp_path / "lambda-module"
         shutil.copytree(module_dir, work_dir)
         result = subprocess.run(
@@ -1655,9 +1569,6 @@ class TestLambdaLogGroupStaticForEach:
 
 
 class TestEphemeralResourceImportCoverage:
-    """Dynamic test ensuring every resource declared in OpenTofu for ephemeral
-    environments is covered by the recovery import logic in scripts/ephemeral-recover-common.sh."""
-
     @staticmethod
     def _extract_map_keys(content: str, map_name: str) -> list[str]:
         import re
@@ -1687,18 +1598,15 @@ class TestEphemeralResourceImportCoverage:
 
         modules_dir = repo_root / "tofu" / "application" / "modules"
 
-        # 1. DynamoDB
         dynamodb_tf = (modules_dir / "dynamodb" / "main.tf").read_text()
         tables = re.findall(r'resource\s+"aws_dynamodb_table"\s+"([^"]+)"', dynamodb_tf)
         dynamodb_res = {f"module.dynamodb.aws_dynamodb_table.{t}" for t in tables}
 
-        # 2. S3
         s3_tf = (modules_dir / "s3" / "main.tf").read_text()
         s3_res = set()
         for m in re.finditer(r'resource\s+"([^"]+)"\s+"([^"]+)"', s3_tf):
             s3_res.add(f"module.s3.{m.group(1)}.{m.group(2)}")
 
-        # 3. IAM (ephemeral stack has cloudfront_distribution_arn = null, so cloudfront invalidation policies are omitted)
         iam_tf = (modules_dir / "iam" / "main.tf").read_text()
         iam_res = set()
         for m in re.finditer(
@@ -1712,7 +1620,6 @@ class TestEphemeralResourceImportCoverage:
             idx = "[0]" if re.search(r"^\s*count\s*=", block, re.MULTILINE) else ""
             iam_res.add(f"module.iam.{rtype}.{rname}{idx}")
 
-        # 4. Cognito (ephemeral uses prefix domain and lambda triggers)
         cognito_tf = (modules_dir / "cognito" / "main.tf").read_text()
         cognito_res = set()
         for m in re.finditer(r'resource\s+"([^"]+)"\s+"([^"]+)"', cognito_tf):
@@ -1726,7 +1633,6 @@ class TestEphemeralResourceImportCoverage:
             else:
                 cognito_res.add(f"module.cognito.{rtype}.{rname}")
 
-        # 5. Lambda (shared layer, plus functions and log groups for functions and trigger_functions)
         lambda_tf = (modules_dir / "lambda" / "main.tf").read_text()
         func_keys = cls._extract_map_keys(lambda_tf, "functions")
         trigger_func_keys = cls._extract_map_keys(lambda_tf, "trigger_functions")
@@ -1739,7 +1645,6 @@ class TestEphemeralResourceImportCoverage:
             lambda_res.add(f'module.lambda.aws_lambda_function.trigger_functions["{tfk}"]')
             lambda_res.add(f'module.lambda.aws_cloudwatch_log_group.trigger_functions["{tfk}"]')
 
-        # 6. AppSync (static: api, logging role, logging policy, cloudwatch log group; dynamic: datasources, functions, resolvers)
         appsync_res = {
             "module.appsync.aws_appsync_graphql_api.main",
             "module.appsync.aws_iam_role.appsync_logging",

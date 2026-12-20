@@ -1,23 +1,3 @@
-/**
- * Synthetic reporting datasets (delivery checklist §7.4.7).
- *
- * The reporting UI (§7.4.1-3), the loaders (§7.1), the assemblers (§7.2) and the
- * artifact writers (§7.3) all need the same handful of datasets, and each of them
- * needs the awkward one: a walk that spans pages, a finalization that is historical
- * rather than current, a value that a spreadsheet would evaluate, text outside the
- * Latin alphabet, an event nobody sold anything at, a slot that crosses a Denver
- * daylight-saving boundary, a page that comes back forbidden, and rows whose
- * versions no longer agree with the picture the report was assembled against.
- * Written inline in each suite those shapes drift apart, and a report suite that
- * disagrees with a loader suite about what "multi-page" means proves nothing.
- *
- * Nothing here is a real person's record. Every name, phone number, address, email
- * and id is invented; email-ish values use the reserved `example` domains
- * (RFC 2606); phone numbers use the reserved 555 exchange; and the one image is a
- * generated 1×1 PNG rather than a photograph. `reportFixtureHygiene.test.ts`
- * re-checks that claim against the committed bytes, so a fixture that later grows a
- * real customer record or a credential fails CI instead of shipping.
- */
 
 import type {
   GqlAdminOrderLineFact,
@@ -32,7 +12,6 @@ import type {
 import type { ReportConnection, ReportPageFetcher } from '../../src/lib/reportLoader';
 import type { PrintEventIdentity } from '../../src/lib/printDocuments';
 
-/** The scope every fixture here belongs to: one Unit, one Unit Campaign, two events. */
 export const FIXTURE_SCOPE = {
   unitId: 'UNIT#pack-3149-fixture',
   unitDisplayName: 'Pack 3149 Fixture',
@@ -44,13 +23,11 @@ export const FIXTURE_SCOPE = {
   timezone: 'America/Denver',
 } as const;
 
-/** The synthetic Scout identities. Every one is invented, with a `FIXTURE` marker in the id. */
 export const FIXTURE_SCOUTS = [
   { profileId: 'PROFILE#scout-a-fixture', sellerName: 'Scout A Fixture', phone: '303-555-0142' },
   { profileId: 'PROFILE#scout-b-fixture', sellerName: 'Scout B Fixture', phone: '720-555-0177' },
 ] as const;
 
-/** A Scout's Order line, newest first, with `index` as its position in that order. */
 export function adminOrderLine(index: number, overrides: Partial<GqlAdminOrderLineFact> = {}): GqlAdminOrderLineFact {
   const scout = FIXTURE_SCOUTS[index % FIXTURE_SCOUTS.length];
   return {
@@ -84,12 +61,10 @@ export function adminOrderLine(index: number, overrides: Partial<GqlAdminOrderLi
   };
 }
 
-/** A multi-page current dataset: `count` Order lines, newest first. */
 export function adminOrderLines(count: number): GqlAdminOrderLineFact[] {
   return Array.from({ length: count }, (_unused, index) => adminOrderLine(index));
 }
 
-/** The participant projection of the same sale — no buyer contact, no payment method. */
 export function participantOrderLines(count: number): GqlParticipantOrderLineFact[] {
   return adminOrderLines(count).map((row) => ({
     __typename: 'ParticipantOrderLineFact' as const,
@@ -111,7 +86,6 @@ export function participantOrderLines(count: number): GqlParticipantOrderLineFac
   }));
 }
 
-/** One event's allocation row, in the shape `eventInventoryAllocations` answers. */
 export function inventoryAllocation(
   showAndSellId: string,
   productId: string,
@@ -137,7 +111,6 @@ export function inventoryAllocation(
   };
 }
 
-/** The Council Needs shape the checklist names: two events holding 4 of 8 each, still unreconciled. */
 export function councilNeedsAllocations(): GqlShowAndSellAllocation[] {
   return [
     inventoryAllocation(FIXTURE_SCOPE.showAndSellId, 'PRODUCT#quart-fixture', { allocated: 4 }),
@@ -145,14 +118,6 @@ export function councilNeedsAllocations(): GqlShowAndSellAllocation[] {
   ];
 }
 
-/**
- * One Scout's credit under one historical finalization.
- *
- * The admin type carries the finalization identity, the version number, and both
- * money halves; the participant type carries neither the finalization nor the actor
- * fields. A historical report is assembled from these rows and the version's
- * snapshots, never from the event's current numbers, which a reopen has already moved.
- */
 export function adminCreditRows(): GqlScoutSalesAllocation[] {
   return FIXTURE_SCOUTS.map((scout, index) => ({
     __typename: 'ScoutSalesAllocation' as const,
@@ -201,14 +166,6 @@ export function pendingAllocationRows(): GqlParticipantPendingAllocation[] {
   }));
 }
 
-// --- The awkward values -------------------------------------------------------
-
-/**
- * Every formula trigger the CSV writer neutralizes (§7.3.1), plus the ones a
- * spreadsheet evaluates without a leading `=`. The leading carriage return is one of
- * them: the writer's trigger set is `[=+-@\t\r]`, and a fixture that stops short of the
- * last two lets a writer that forgets them pass.
- */
 export const FORMULA_INJECTION_VALUES: readonly string[] = [
   '=1+1',
   '+1+1',
@@ -219,13 +176,8 @@ export const FORMULA_INJECTION_VALUES: readonly string[] = [
   '=HYPERLINK("http://example.invalid","click")',
 ];
 
-/**
- * Text outside the Latin alphabet, in the shapes a spreadsheet or a print sheet
- * gets wrong: combining marks, a right-to-left run, a non-breaking space, an
- * em dash, CJK, and an emoji with a variation selector.
- */
 export const UNICODE_VALUES: readonly string[] = [
-  'Café', // the composed and the decomposed form of one word
+  'Café',
   'cafe\u0301',
   '\u05DC\u05B6\u05DB \u05E9\u05B8\u05DC\u05D5\u05DD',
   '\u6771\u4EAC \u30DD\u30B3\u30B3\u30FC\u30F3',
@@ -234,7 +186,6 @@ export const UNICODE_VALUES: readonly string[] = [
   'null\u0000byte',
 ];
 
-/** A Unit Campaign event with no sales yet: the print sheet still prints its catalog. */
 export function noSalesEvent(): PrintEventIdentity {
   return {
     unitId: FIXTURE_SCOPE.unitId,
@@ -252,19 +203,6 @@ export function noSalesEvent(): PrintEventIdentity {
   };
 }
 
-/**
- * Two Denver slots that straddle a daylight-saving boundary.
- *
- * Spring forward: 2026-03-08 at 09:00Z is 02:00 MST, and the instant after it is
- * 03:00 MDT — the wall clock jumps an hour. The slot runs 08:30Z–10:30Z, so it opens at
- * 01:30 MST and closes at 04:30 MDT: 120 minutes of UTC that read as three hours of
- * local time, which a writer carrying bare local stamps would turn into an hour or a
- * negative duration.
- * Fall back: 2026-11-01 at 08:00Z is 02:00 MDT, and the instant after it is 01:00 MST.
- * The slot runs 07:00Z–09:00Z, so it opens at 01:00 MDT and closes at 02:00 MST: the
- * wall-clock hour 01:00–02:00 happens twice that morning, and only the offset (or the
- * `Z` form) says which one the Scout holds.
- */
 export function denverDstInvites(): GqlCalendarInviteData[] {
   return [
     invite('slot-dst-spring', '2026-03-08T08:30:00.000Z', '2026-03-08T10:30:00.000Z', 'Spring Fixture'),
@@ -272,7 +210,6 @@ export function denverDstInvites(): GqlCalendarInviteData[] {
   ];
 }
 
-/** One calendar-data fixture; `slotId` and `profileId` are the stable UID identity. */
 export function invite(
   slotId: string,
   slotStartAt: string,
@@ -299,17 +236,9 @@ export function invite(
   };
 }
 
-/**
- * A generated 1×1 PNG as the data URL an embedded QR would arrive in.
- *
- * It is a fixture image, not a photograph of a real payment QR: the bytes are the
- * shortest valid PNG, so an embedding test can assert the sheet carries an image
- * without a customer's payment code sitting in the repository.
- */
 export const QR_IMAGE_DATA_URL =
   'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==';
 
-/** A `fetch` that answers the QR image, or refuses it, the way the short-lived URL does. */
 export function qrImageResponder(outcome: 'ok' | 'expired' | 'denied' | 'offline' = 'ok'): typeof fetch {
   return async () => {
     if (outcome === 'offline') throw new TypeError('Failed to fetch');
@@ -322,7 +251,6 @@ export function qrImageResponder(outcome: 'ok' | 'expired' | 'denied' | 'offline
   };
 }
 
-/** The fixture image as the bytes the short-lived URL actually serves. */
 function qrImageBytes(): Uint8Array<ArrayBuffer> {
   const decoded = atob(QR_IMAGE_DATA_URL.split(',')[1]);
   const bytes = new Uint8Array(decoded.length);
@@ -330,23 +258,10 @@ function qrImageBytes(): Uint8Array<ArrayBuffer> {
   return bytes;
 }
 
-// --- Pagination fixtures ------------------------------------------------------
-
-/** One connection page in the shape every reporting read answers. */
 function connection<T>(items: readonly T[], endCursor: string | null, hasNextPage: boolean): ReportConnection<T> {
   return { items: [...items], pageInfo: { endCursor, hasNextPage } };
 }
 
-/**
- * A fetcher that walks `rows` at the requested page size.
- *
- * The cursor is `p<index>`, which is opaque to the caller and positional here, and the
- * last page names no cursor — the shape the loader accepts as the end of a walk. Every
- * other cursor is refused: `p1` would skip a row and `p999` would answer an empty
- * terminal page, and the loader would certify either as a complete dataset. Tracking the
- * cursors this fetcher actually issued is what makes "unknown cursor" mean unknown, not
- * merely malformed.
- */
 export function pagedFetcher<T>(rows: readonly T[]): ReportPageFetcher<T> {
   const issued = new Set<string>();
   return async (cursor, limit) => {
@@ -360,19 +275,12 @@ export function pagedFetcher<T>(rows: readonly T[]): ReportPageFetcher<T> {
   };
 }
 
-/** A cursor this fetcher never handed out is not a continuation, it is a new question. */
 function requireIssued(issued: ReadonlySet<string>, cursor: string | null): void {
   if (cursor !== null && !issued.has(cursor)) {
     throw new Error(`pagedFetcher: unexpected cursor ${String(cursor)}`);
   }
 }
 
-/**
- * A fetcher that continues from a cursor no page ever handed out.
- *
- * This is what a mangled cursor looks like from the loader's side: the first page is
- * honest, and the second request is a number nobody issued.
- */
 export function forgedCursorFetcher<T>(
   rows: readonly T[],
   forge: (firstCursor: string) => string,
@@ -389,14 +297,6 @@ export function forgedCursorFetcher<T>(
   };
 }
 
-/**
- * A fetcher that answers `afterPages` pages and then comes back forbidden.
- *
- * The dataset behind a report is only complete when every page arrived, so the
- * loader has to stop rather than assemble the prefix it has. This is that page, and
- * `afterPages` is exactly how many arrive first — a test that pins the prefix the
- * loader stopped on has to be able to name its length.
- */
 export function forbiddenPageFetcher<T>(
   rows: readonly T[],
   afterPages: number,
@@ -411,23 +311,14 @@ export function forbiddenPageFetcher<T>(
   };
 }
 
-/** A fetcher that claims more rows exist but never names where they start. */
 export function missingCursorFetcher<T>(rows: readonly T[], limit: number): ReportPageFetcher<T> {
   return async () => connection(rows.slice(0, limit), null, true);
 }
 
-/** A fetcher that answers the same page twice — the duplicate a report would double-count. */
 export function repeatingPageFetcher<T>(rows: readonly T[], limit: number): ReportPageFetcher<T> {
   return async () => connection(rows.slice(0, limit), 'p0', true);
 }
 
-/**
- * One Order read twice, its lines answering different `fulfillmentVersion`s.
- *
- * This is the stale dataset a report has to refuse: the same source appearing at two
- * versions means the pages came from two different pictures, and the totals a browser
- * adds over them describe an event that never existed.
- */
 export function versionMismatchOrderLines(versions: readonly number[]): GqlAdminOrderLineFact[] {
   return versions.map((version, index) =>
     adminOrderLine(0, {
@@ -438,7 +329,6 @@ export function versionMismatchOrderLines(versions: readonly number[]): GqlAdmin
   );
 }
 
-/** `YYYY-MM-DDTHH:MM:SS.000Z` shifted back `minutes` — the newest-first order a read answers in. */
 function moment(year: number, month: number, day: number, hour: number, minute: number, minutesBack: number): string {
   const stamp = new Date(Date.UTC(year, month - 1, day, hour, minute));
   stamp.setUTCMinutes(stamp.getUTCMinutes() - minutesBack);

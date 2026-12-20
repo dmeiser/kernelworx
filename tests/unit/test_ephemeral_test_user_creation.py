@@ -1,26 +1,3 @@
-"""Error reporting in the ephemeral test-user creation path.
-
-`scripts/create-ephemeral-test-users.sh` (called by `scripts/ephemeral-env.sh`)
-sent the output of `cognito-idp admin-create-user` to /dev/null and logged
-"(User may already exist)" for *any* failure. A signup that failed for any other
-reason - a quota, a bad attribute, a network error - was therefore reported as
-"may already exist", the script continued, and `admin-set-user-password` then
-retried five times against a user that had never been created. That is what an
-ephemeral run on PR 628 printed: the real signup error was invisible and the
-only visible failure was five identical `UserNotFoundException` password
-attempts.
-
-The contract these tests pin down:
-
-- a user-creation failure other than `UsernameExistsException` aborts the run
-  and prints the error Cognito actually returned;
-- `UsernameExistsException` is the only "already exists" case, and it proceeds
-  to the password step;
-- a password step that fails because the user does not exist reports that
-  directly instead of repeating the same impossible call;
-- the same reporting applies to the owner user.
-"""
-
 from __future__ import annotations
 
 import os
@@ -37,12 +14,8 @@ CLIENT_ID = "1example23client45id6789"
 OWNER_EMAIL = f"{RUN_ID}-owner@kernelworx.test"
 CONTRIBUTOR_EMAIL = f"{RUN_ID}-contributor@kernelworx.test"
 READONLY_EMAIL = f"{RUN_ID}-readonly@kernelworx.test"
-# The TOTP secret the stubbed provisioning helper prints.
 TOTP_SECRET = "JBSWY3DPEHPK3PXP"
 
-# The aws CLI reports a Cognito exception as
-#   aws: [ERROR]: An error occurred (<Code>) when calling the <Op> operation: <message>
-# and exits non-zero, which is exactly what the mock reproduces.
 MOCK_AWS = """\
 #!/bin/bash
 op="$1 $2"
@@ -76,8 +49,6 @@ esac
 exit 0
 """
 
-# The user creation path calls the TOTP helper at the end; these tests are about
-# the creation calls, so the helper is stubbed to print a fixed secret.
 TOTP_STUB = """\
 #!/bin/bash
 echo "provisioning TOTP for $3" >&2
@@ -92,7 +63,6 @@ def repo_root() -> Path:
 
 @pytest.fixture
 def harness(tmp_path: Path, repo_root: Path) -> dict[str, object]:
-    """A copy of scripts/ whose aws CLI and TOTP helper are mocked."""
     scripts_dir = tmp_path / "scripts"
     shutil.copytree(repo_root / "scripts", scripts_dir, ignore=shutil.ignore_patterns("__pycache__"))
 
@@ -105,7 +75,6 @@ def harness(tmp_path: Path, repo_root: Path) -> dict[str, object]:
     mock_aws = bin_dir / "aws"
     mock_aws.write_text(MOCK_AWS)
     mock_aws.chmod(0o755)
-    # Keep the password-set backoff from sleeping for real.
     no_sleep = bin_dir / "sleep"
     no_sleep.write_text("#!/bin/bash\nexit 0\n")
     no_sleep.chmod(0o755)
@@ -114,7 +83,6 @@ def harness(tmp_path: Path, repo_root: Path) -> dict[str, object]:
 
 
 def run_script(harness: dict[str, object], **env: str) -> subprocess.CompletedProcess[str]:
-    """Run the script the way scripts/ephemeral-env.sh does."""
     log = harness["log"]  # type: ignore[index]
     log.write_text("")
     return subprocess.run(
@@ -152,8 +120,6 @@ def exported_credentials(result: subprocess.CompletedProcess[str]) -> list[str]:
 
 
 class TestCreateUserFailureIsReported:
-    """A signup failure other than UsernameExistsException must abort loudly."""
-
     def test_owner_creation_failure_aborts_and_prints_the_real_error(self, harness: dict[str, object]) -> None:
         result = run_script(
             harness,
@@ -168,7 +134,6 @@ class TestCreateUserFailureIsReported:
         assert "may already exist" not in result.stderr
 
     def test_contributor_creation_failure_is_not_reported_as_already_existing(self, harness: dict[str, object]) -> None:
-        """The PR 628 case: the owner succeeded, the contributor signup failed."""
         result = run_script(
             harness,
             MOCK_AWS_CREATE_ERROR_USERNAME=CONTRIBUTOR_EMAIL,
@@ -181,7 +146,6 @@ class TestCreateUserFailureIsReported:
         assert "InvalidParameterException" in result.stderr
         assert CONTRIBUTOR_EMAIL in result.stderr
         assert "may already exist" not in result.stderr
-        # Aborted at the failure: the remaining users were never attempted.
         assert "Setting up Read-only user" not in result.stderr
 
     def test_no_password_attempt_after_a_creation_failure(self, harness: dict[str, object]) -> None:
@@ -198,8 +162,6 @@ class TestCreateUserFailureIsReported:
 
 
 class TestUsernameExistsContinues:
-    """UsernameExistsException is the only legitimate 'already exists' case."""
-
     def test_existing_user_continues_to_the_password_step(self, harness: dict[str, object]) -> None:
         result = run_script(
             harness,
@@ -230,13 +192,11 @@ class TestPasswordStepFailure:
         assert result.returncode != 0, result.stderr
         assert "UserNotFoundException" in result.stderr
         assert "no user" in result.stderr
-        # One doomed call, not five identical ones.
         assert count(harness, "cognito-idp admin-set-user-password") == 1
         assert "Attempt 1/5" not in result.stderr
         assert not exported_credentials(result)
 
     def test_transient_password_failure_still_retries(self, harness: dict[str, object]) -> None:
-        """A retryable error keeps the existing backoff behavior."""
         result = run_script(
             harness,
             MOCK_AWS_PASSWORD_ERROR_USERNAME=OWNER_EMAIL,
@@ -252,16 +212,6 @@ class TestPasswordStepFailure:
 
 
 class TestErrorCodesMatchWholeCliCodes:
-    """The branch codes must match the whole CLI error code, not a substring.
-
-    The aws CLI frames every failure as
-      An error occurred (<Code>) when calling the <Operation> operation: <message>
-    so an unrelated error whose message merely *mentions*
-    UsernameExistsException or UserNotFoundException must not be classified as
-    that code: a create failure would be misread as "already exists" and a
-    retryable password failure as "no such user".
-    """
-
     def test_create_failure_message_mentioning_username_exists_still_aborts(self, harness: dict[str, object]) -> None:
         result = run_script(
             harness,
@@ -290,7 +240,6 @@ class TestErrorCodesMatchWholeCliCodes:
 
 
 def test_script_is_shellcheck_clean(repo_root: Path) -> None:
-    """The new error branching must not introduce shell lint findings."""
     result = subprocess.run(
         ["shellcheck", str(repo_root / "scripts" / "create-ephemeral-test-users.sh")],
         capture_output=True,

@@ -1,52 +1,3 @@
-"""Stage 6 §6.3 — security, concurrency and idempotency lane against a deployed stack.
-
-Checklist §6.3 asks for *direct* checks of the shipped vertical-slice resolvers: the ``AUTH-U``
-and ``AUTH-C`` suites applied to every privileged resolver (leaf 6.3.1), ``AUTH-P`` against the
-Profile personas (6.3.2), the race matrix (6.3.3) and the idempotency retries (6.3.4).  This module
-is that lane: it builds one attempt-unique vertical slice through the shipped GraphQL surface,
-probes the authorization matrix against exactly those rows, and takes every row back through the
-product plus the sanctioned ``scripts/qa_fixture.py`` sweep.
-
-Like the Stage 3 lane it extends, this file is a recorded observation about the stack it was pointed
-at, not QA's verdict: the artifact is ``auth.json`` / ``auth.md`` under the evidence directory.
-
-Why the probes run against a lane-built slice: every assertion of the form "a refused write wrote
-nothing" and "a stranger sees nothing about this row" needs a *known* row with a known version on
-both sides of the call.  Standing fixture data cannot carry that — another lane may move it between
-the read and the probe — so the slice is built fresh under a ``DATA_ID`` (:func:`new_data_id`) and
-swept at the end, and the standing identities are only ever signed in, never created or reset.
-
-Persona map (smoke plan §2.1, the same identities :mod:`tests.e2e.show_sell_stage6_journey` drives):
-
-* ``alex``   = the fixture ``admin``  — creator and Unit Admin of the slice's Unit.
-* ``casey``  = the fixture ``admin2`` — redeems alex's invite, becomes an equal Unit Admin, and is
-  revoked before the ``AUTH-U-02`` probes; the token those probes carry was issued *before* the
-  revocation, which is the "previously issued tokens" half of leaf 6.3.1.
-* ``morgan`` = the fixture ``scout``  — owns the joined Scout profile and the custody sale.
-* ``riley``  = the fixture ``outside`` — holds no grant to the slice's Unit and owns a separate Unit
-  whose ids are the cross-tenant material for ``AUTH-U-05``.
-
-What is deliberately NOT run here, and is named as ``NOT_RUN`` in the record rather than passed:
-the ``AUTH-U-03`` Global-ADMIN shape (no fixture identity holds a global application ADMIN —
-Amendment A: the identity is owner-supplied, no lane mints grants) and the Profile-persona
-``AUTH-P`` suite (leaf 6.3.2 — it runs as its own lane, ``--lane authp``).  The wave-4/5 sale,
-finalization, We Owe, and payment-method QR surfaces ARE run: denial probes for every ungranted
-caller shape, and the authorized half — a real sale, the QR upload round trip through S3, work
-confirmation, the approval, and the reopen/re-approval pair — after the probe phases, on the
-lane's own live board.  A ``NOT_RUN`` row blocks the lane's exit code from claiming the leaf; it
-can never read as a pass.
-
-Run:
-
-```
-uv run python -m tests.e2e.show_sell_stage6_security --app https://dev.kernelworx.app
-```
-
-Environment: the standing fixture secrets (``TEST_QA_SHOW_SELL_*``, published by
-``scripts/qa_fixture.py``) and ``TEST_REGION``; the app client id is captured from the deployed
-bundle when ``TEST_USER_POOL_CLIENT_ID`` is not set, the same public read the run manifest uses.
-"""
-
 from __future__ import annotations
 
 import argparse
@@ -84,11 +35,8 @@ from tests.e2e.utils.show_sell_stage6_canary import census_differences
 
 __all__ = ["main", "run_auth_lane"]
 
-#: The lane id prefix; the sweeper's ``data-id`` token shape accepts any word prefix
-#: (see :func:`tests.e2e.show_sell_stage3_lane.new_data_id`).
 LANE_PREFIX = "w190sec"
 
-#: The four fixture identities behind the smoke-plan personas.
 PERSONA_IDS = {"alex": "admin", "casey": "admin2", "morgan": "scout", "riley": "outside"}
 
 UNIT_TYPE = "Pack"
@@ -96,23 +44,9 @@ UNIT_CITY = "Denver"
 UNIT_STATE = "CO"
 CAMPAIGN_YEAR = "2026"
 
-#: Error codes a refusal may legally carry.  AUTH-U-02 words the pair exactly: "a visible
-#: resource/action returns FORBIDDEN; a cross-tenant ID returns NOT_FOUND"; which half applies is a
-#: property of the field's projection, so the lane pins the pair (never "any error") and records the
-#: exact observed code per field in the evidence — the per-field split is QA's line item, the lane's
-#: job is that no ungranted caller ever gets data and nothing moves.
 DENIED_UNGRANTED = {"FORBIDDEN", "NOT_FOUND"}
-#: Anonymous and API-key callers must be refused outright. The error contract names UNAUTHORIZED
-#: (§3.3 of the API spec); the transport spells it two ways measured on dev at this head —
-#: ``UnauthorizedException`` for a bearer request with no usable token and ``Unauthorized`` for a
-#: field the API key does not reach (no ``@aws_api_key`` on it). The family is pinned, not "any
-#: error": FORBIDDEN/NOT_FOUND/CONFLICT from these callers would all be findings.
 DENIED_ANONYMOUS = {"UNAUTHENTICATED", "UNAUTHORIZED", "Unauthorized", "UnauthorizedException"}
 
-
-# ---------------------------------------------------------------------------------------------
-# Documents this lane adds (the stage-2/3 registries carry the rest of the vertical slice).
-# ---------------------------------------------------------------------------------------------
 
 DOCUMENTS: dict[str, str] = {
     "unitAdmins": """
@@ -334,12 +268,10 @@ mutation Stage6AuthDeleteOrder($orderId: ID!) {
 
 
 def _key(idempotency_key: str) -> dict[str, str]:
-    """The ``IdempotencyInput`` wrapper every new mutation takes."""
     return {"idempotency": {"idempotencyKey": idempotency_key}}
 
 
 def _codes(payload: Mapping[str, Any]) -> list[str]:
-    """Every error code a raw GraphQL body carried, in the four homes the code has."""
     found: list[str] = []
     for error in payload.get("errors") or []:
         extensions = error.get("extensions") or {}
@@ -355,14 +287,6 @@ def _codes(payload: Mapping[str, Any]) -> list[str]:
 
 
 def api_key_from_bundle(app_url: str, timeout: float = 30.0) -> str:
-    """The public AppSync API key, read out of the bundle the deployment already serves.
-
-    ``tofu/application/modules/appsync/api.tf`` states the key is baked into the frontend bundle
-    (``VITE_APPSYNC_API_KEY``) and is expected to be public; it grants access only to the
-    ``@aws_api_key`` root fields.  Reading it back is the same public read
-    :func:`tests.e2e.show_sell_stage6_run_manifest.capture_deployed_app_config` performs for the
-    pool and client ids — no administration, no secret store.
-    """
     origin = app_url.rstrip("/")
     with urllib.request.urlopen(origin + "/", timeout=timeout) as response:  # noqa: S310 - the deployed origin
         html = response.read().decode("utf-8", errors="replace")
@@ -379,7 +303,6 @@ def api_key_from_bundle(app_url: str, timeout: float = 30.0) -> str:
 
 
 def gql_api_key(api_key: str, document: str, variables: Mapping[str, Any]) -> dict[str, Any]:
-    """POST one operation with ``x-api-key`` and no bearer token (the AUTH-C caller)."""
     body = json.dumps({"query": document, "variables": dict(variables)}).encode("utf-8")
     request = urllib.request.Request(  # noqa: S310 - same-origin GraphQL over the deployed app
         f"{api.base_url()}/graphql",
@@ -394,22 +317,7 @@ def gql_api_key(api_key: str, document: str, variables: Mapping[str, Any]) -> di
         return json.loads(exc.read() or b"{}")
 
 
-# ---------------------------------------------------------------------------------------------
-# The slice: build, snapshot, probe table.
-# ---------------------------------------------------------------------------------------------
-
-
 def build_slice(tokens: Mapping[str, str], ctx: dict[str, Any]) -> list[dict[str, Any]]:
-    """Build one attempt-unique vertical slice through the shipped GraphQL surface.
-
-    Every authorized mutation this lane's probes will later deny is performed once here by its
-    privileged caller, and each success becomes an ``AUTH-U-01`` evidence row — so "Alex can invoke
-    the operation and receives the documented output" is the lane's own build answer, never a
-    borrowed record.
-
-    Returns:
-        ``u01_rows`` — the authorized-call rows; the slice ids/versions are recorded into ``ctx``.
-    """
     alex, casey, morgan, riley = (tokens[p] for p in ("alex", "casey", "morgan", "riley"))
     data_id = new_data_id(LANE_PREFIX)
     unit_number = int(data_id.split("-")[1])
@@ -458,9 +366,6 @@ def build_slice(tokens: Mapping[str, str], ctx: dict[str, Any]) -> list[dict[str
         }
     )
 
-    # A second Scout Campaign and join: the material for removeUnitCampaignMembership and, in the
-    # next leaves, for the membership-removal-versus-signup race.  Only when the standing Scout
-    # identity actually owns a second profile; the lane never creates profiles.
     if len(profiles) >= 2:
         second = profiles[1]
         second_campaign = api.gql(
@@ -504,15 +409,6 @@ def build_slice(tokens: Mapping[str, str], ctx: dict[str, Any]) -> list[dict[str
         }
         ok("AUTH-U-01", "joinUnitCampaign (second)", "morgan", second_campaign["campaignId"])
 
-    # The wave-4/5 board's Scout place rides CASEY's account, not the lane Scout's.
-    # The overlap guard is account-level on a 24-hour clock, and the standing Scout
-    # fixture account carries a hundred-plus ACTIVE orphan rows on dev (measured:
-    # 102 places at the first wave build, every today-hour CONFLICTed), so any
-    # near-term wave slot the guard will ever accept must belong to an account with
-    # no commitments at all. Casey is a Unit Admin with a Cognito profile and zero
-    # Scout places; signup eligibility is ACTIVE roster membership (the shipped
-    # identity rule), which this join mints, and the admin caller rule lets this
-    # lane's admin write the place.
     casey_profiles = api.my_profiles(casey) if ctx.get("build_wave") else []
     if casey_profiles:
         wave_join_code = next(
@@ -533,8 +429,6 @@ def build_slice(tokens: Mapping[str, str], ctx: dict[str, Any]) -> list[dict[str
                 }
             },
         )["createCampaign"]
-        # register the moment the campaign exists: a lane that dies before the join still
-        # owes the campaign back, and teardown can only delete what it was told about.
         ctx["membershipWave"] = {
             "scoutCampaignId": str(wave_scout_campaign["campaignId"]),
             "campaignId": str(wave_scout_campaign["campaignId"]),
@@ -555,8 +449,6 @@ def build_slice(tokens: Mapping[str, str], ctx: dict[str, Any]) -> list[dict[str
         ctx["membershipWave"]["joined"] = True
         ok("AUTH-U-01", "joinUnitCampaign (wave Scout, clean account)", "casey", wave_scout_campaign["campaignId"])
 
-    # Invites: one redeemed by casey (the grant the AUTH-U-02 probes revoke), one revoked, and one
-    # left active as the argument for the anonymous redeem attempt.
     invite_one = api.gql(
         alex,
         DOCUMENTS["createUnitInvite"],
@@ -593,7 +485,6 @@ def build_slice(tokens: Mapping[str, str], ctx: dict[str, Any]) -> list[dict[str
     ctx["caseyAccountId"] = grant["accountId"]
     ok("AUTH-U-01", "redeemUnitInvite", "casey", "second equal Unit Admin")
 
-    # A custom payment method, renamed once: the argument set for the payment-method probes.
     payment = api.gql(
         alex,
         DOCUMENTS["createUnitPaymentMethod"],
@@ -621,9 +512,6 @@ def build_slice(tokens: Mapping[str, str], ctx: dict[str, Any]) -> list[dict[str
     ok("AUTH-U-01", "createUnitPaymentMethod/updateUnitPaymentMethod", "alex", payment["paymentMethodId"])
     ctx["paymentMethodId"] = payment["paymentMethodId"]
 
-    # The stage-3 ladder the lane3 writer already owns: event, receipts, assignment, two slots, one
-    # signup.  Then the writes that ladder does not: event update, work confirmation, custody issue
-    # and return, one door-to-door sale with a fulfillment and its reversal.
     write_slice_rows(alex, morgan, casey, ctx, lane, products, progress, key)
     ok("AUTH-U-01", "createShowAndSell/receipts/assign/slots/signup", "alex+morgan", str(progress["showAndSellId"]))
     event_id = str(progress["showAndSellId"])
@@ -644,10 +532,6 @@ def build_slice(tokens: Mapping[str, str], ctx: dict[str, Any]) -> list[dict[str
     )
     ok("AUTH-U-01", "updateShowAndSell", "alex", "weOweEnabled")
     slot_one = str(progress["slots"][0]["slotId"])
-    # confirmShowAndSellWork is not called authorized here: the shipped rule refuses work on a
-    # SCHEDULED event, and manufacturing an ENDED event is the 6.3.3 race lane's job.  Its denial
-    # probes still run (authorization answers before the state rule); the missing authorized
-    # answer is named in the record's not-run list.
     api.gql(
         alex,
         stage2.STAGE_TWO_DOCUMENTS["issueStockToScout"],
@@ -677,9 +561,6 @@ def build_slice(tokens: Mapping[str, str], ctx: dict[str, Any]) -> list[dict[str
         },
     )
     ok("AUTH-U-01", "returnStockFromScout", "alex", "1 kernel returned")
-    # Two sold against one kernel of custody: the custody half of the line auto-fulfills at the
-    # sale and one unit stands unfulfilled, which is the fixture fulfill and then reverse need —
-    # an already-fully-fulfilled line refuses a second fulfillment.
     order = api.gql(
         morgan,
         stage2.STAGE_TWO_DOCUMENTS["createOrder"],
@@ -696,8 +577,6 @@ def build_slice(tokens: Mapping[str, str], ctx: dict[str, Any]) -> list[dict[str
     )["createOrder"]
     line_id = str(order["lineItems"][0]["lineItemId"])
     ok("AUTH-U-01", "createOrder (custody sale)", "morgan", order["orderId"])
-    # The custody consumption at the sale already advanced the Order's fulfillmentVersion, so the
-    # fulfillment conditions on the version re-read after the sale, not the one the sale answered.
     current_version = int(
         next(
             row["fulfillmentVersion"]
@@ -744,7 +623,6 @@ def build_slice(tokens: Mapping[str, str], ctx: dict[str, Any]) -> list[dict[str
     }
     ctx["orderCreated"] = True
 
-    # An extra slot to delete during teardown (deleteShowAndSellSlot's authorized call).
     slot_extra = api.gql(
         alex,
         stage3.STAGE_THREE_DOCUMENTS["upsertShowAndSellSlot"],
@@ -763,8 +641,6 @@ def build_slice(tokens: Mapping[str, str], ctx: dict[str, Any]) -> list[dict[str
     progress["slots"].append({"slotId": str(slot_extra["slotId"]), "label": "Extra shift"})
     ok("AUTH-U-01", "upsertShowAndSellSlot (extra)", "alex", str(slot_extra["slotId"]))
 
-    # Riley's outsider Unit: its ids are the cross-tenant material, and its event is what makes an
-    # id that genuinely exists in another tenant, rather than a made-up one.
     outsider_names = {
         **names,
         "unitDisplayName": f"Stage 6 outsider {data_id}",
@@ -866,14 +742,6 @@ def write_slice_rows(
     progress: dict[str, Any],
     key: Callable[[str, str], str],
 ) -> None:
-    """The lane's event ladder: event, receipts, assignment, two slots, one signup.
-
-    The same ladder :func:`tests.e2e.show_sell_stage3_lane.write_stage_three_rows` drives, with one
-    deliberate difference: the commitment overlap check is global across Units, so the window is an
-    ungodly hour other lanes' 09:00-11:00 shifts never occupy.  A lane that collided with another
-    card's standing shift would either lose its signup (this lane dies) or be tempted to cancel a
-    commitment it does not own (never).
-    """
     data_id = str(lane["dataId"])
     progress.setdefault("slots", [])
     progress.setdefault("assignedProducts", [])
@@ -881,7 +749,6 @@ def write_slice_rows(
     clock = clock.replace(hour=2, minute=0, second=0, microsecond=0)
 
     def build_board(clock_at: dt.datetime) -> str:
-        """Create the ladder board at the given clock and answer its event id."""
         created_at = api.gql(
             alex,
             stage3.STAGE_THREE_DOCUMENTS["createShowAndSell"],
@@ -896,8 +763,6 @@ def write_slice_rows(
             },
         )["createShowAndSell"]
         board_id = str(created_at["showAndSellId"])
-        # the assignment key the ladder actually consumed (a re-landed ladder consumed the
-        # stamp-named key, and the 6.3.4 replay probes must re-fire THAT key, not the pre-slide name)
         progress["assignStep"] = f"assign-{clock_at.hour:02d}{clock_at.minute:02d}"
         api.gql(
             alex,
@@ -937,8 +802,6 @@ def write_slice_rows(
         progress["startAt"] = clock_at.isoformat()
         return board_id
 
-    # campaign-level receipts first, and exactly once: the ladder loop below re-lands boards
-    # many times, and a receipt re-written on each re-land would move the stock ledger
     progress["receipts"] = [
         api.gql(
             alex,
@@ -956,15 +819,9 @@ def write_slice_rows(
     ]
     progress["assignedProducts"] = list(products)
 
-    # The board ladder self-heals against Scout-hour poison: the overlap guard can refuse the
-    # signup for places no profile view enumerates (measured at this head: a stopped attempt's
-    # board, Unit deleted, left an ACTIVE signup row on an un-sweepable table that CONFLICTs
-    # every later signup touching its hours - the event stays reachable, the place does not).
-    # On refusal the just-created SCHEDULED board is cancelled and the whole ladder re-lands 45
-    # minutes later on the 24-hour clock, dumping the Scout places the guard might be reading.
     event_id = ""
     last_conflict: api.GraphQLError | None = None
-    for attempt in range(32):  # 45-minute steps: one full lap of the poisoned 24-hour clock
+    for attempt in range(32):
         clock = clock + dt.timedelta(minutes=45 if attempt else 0)
         event_id = build_board(clock)
         try:
@@ -1019,26 +876,15 @@ def write_slice_rows(
         raise last_conflict
     progress["signup"] = {"slotId": str(progress["slots"][0]["slotId"]), "status": str(signup.get("status") or "")}
 
-    # The wave-4/5 authorized board: the ladder event sits nine days out (SCHEDULED for the whole
-    # run - the ladder's whole point for the denial matrix), so the granted-caller half of the
-    # sale/approval surface gets its own race-shaped window: it opens minutes after the build and
-    # closes inside the probe phases. Sales, work confirmation, and the approval all answer on an
-    # ENDED board (only SCHEDULED refuses them), so the probe duration is not on the critical path.
     if not ctx.get("build_wave"):
         return
     wave_start = dt.datetime.now(dt.timezone.utc) + dt.timedelta(minutes=2)
     wave_end = wave_start + dt.timedelta(minutes=18)
 
-    # The overlap guard is an hours-of-the-day rule: an ACTIVE signup row keeps its Scout out of
-    # any later place whose hours touch its own, whatever the calendar date (measured the hard way
-    # at this head: a yesterday-stopped board's unclosed place CONFLICTed today's attempt at the
-    # same hours; the ladder's ungodly 02:00 UTC band is the fleet's standing workaround). So the
-    # wave slides on the 24-hour clock until its hours touch none of the lane Scouts' places.
     def _minute_of_day(moment: dt.datetime) -> int:
         return moment.hour * 60 + moment.minute
 
     def _hours_touch(a_start: int, a_end: int, b_start: int, b_end: int) -> bool:
-        # intervals on a 1440-minute clock; end exclusive, wrap allowed.
         if a_start <= a_end:
             spans_a = [(a_start, a_end)]
         else:
@@ -1052,16 +898,8 @@ def write_slice_rows(
     placed = False
     busy_hours: list[tuple[int, int]] = []
     scout_ids = {str(lane["profileId"]), str((ctx.get("membership2") or {}).get("profileId") or "")}
-    # The slide searches the ACCOUNT whose place the wave actually takes. Casey's wave
-    # account starts with no commitments at all (the standing Scout account carries 100+
-    # orphan rows and is unreachable at any near-term hour), so this normally lands on
-    # the first try; stopped attempts leave at most their own wave rows behind, and the
-    # slide walks past those in 15-minute steps.
     wave_actor = casey if ctx.get("membershipWave") else morgan
-    for _slide in range(96):  # 15-minute granularity on the 24-hour clock
-        # Account-level hours: the guard counts every ACTIVE place on the Scout ACCOUNT's profiles,
-        # not just the one signing up (measured at this head: a wave place CONFLICTed against a
-        # profile the wave never touched).
+    for _slide in range(96):
         busy_hours = []
         for profile_candidate in sorted({str(p.get("profileId")) for p in api.my_profiles(wave_actor)}):
             commitments = api.gql(
@@ -1079,7 +917,7 @@ def write_slice_rows(
                     )
                 )
         wave_lo = _minute_of_day(wave_start)
-        wave_hi = _minute_of_day(wave_start + dt.timedelta(minutes=30))  # the slot spans the 18-minute board
+        wave_hi = _minute_of_day(wave_start + dt.timedelta(minutes=30))
         if not any(_hours_touch(wave_lo, wave_hi, lo, hi) for lo, hi in busy_hours):
             placed = True
             break
@@ -1101,14 +939,12 @@ def write_slice_rows(
                 f"Security wave 4/5 {data_id}",
                 wave_start.isoformat(),
                 wave_end.isoformat(),
-                we_owe_enabled=True,  # the second sale's We Owe line needs the event to offer it
+                we_owe_enabled=True,
                 idempotency_key=key("createShowAndSell", "wave45"),
             )
         },
     )["createShowAndSell"]
     wave_event = str(wave_created["showAndSellId"])
-    # registered the moment the board exists: a lane that dies before the signup still owes
-    # the board a close, and teardown can only close a target it was told about
     progress["wave"] = {
         "showAndSellId": wave_event,
         "slotId": "",
@@ -1142,12 +978,6 @@ def write_slice_rows(
             )
         },
     )["upsertShowAndSellSlot"]
-    # The signup is minted while the wave event is SCHEDULED - the shipped pre-registration rule,
-    # the same one the ladder above rides. It is Blake's place, not the lane Scout's: the overlap
-    # guard is global across Units and the lane Scout already carries the standing fixture
-    # commitments (measured: the lane Scout's today-hours signup CONFLICTed at the first wave
-    # build), while Blake joins this very campaign for the membership fixture and holds no
-    # Show & Sell place of its own.
     wave_membership = ctx.get("membershipWave") or ctx.get("membership2")
     if not wave_membership:
         raise AssertionError("no Scout membership is present: the wave-4/5 board needs a Scout with no standing place")
@@ -1166,8 +996,6 @@ def write_slice_rows(
             },
         )
     except api.GraphQLError:
-        # name the blocker exactly: every Scout place the guard could be looking at, with the
-        # wave's own slot hours, before the lane dies on it.
         print(
             "[stage6-security:auth] wave signup CONFLICT; wave slot "
             f"{wave_start.isoformat()} -> {(wave_start + dt.timedelta(hours=1)).isoformat()}",
@@ -1200,12 +1028,10 @@ def write_slice_rows(
 
 
 def unit_version_of(token: str, unit_id: str) -> int:
-    """The Unit's current version, read through the shipped metadata query."""
     return int(api.gql(token, SETUP_DOCUMENTS["unitMetadata"], {"unitId": unit_id})["unit"]["version"])
 
 
 def _campaign_version(token: str, unit_id: str, unit_campaign_id: str) -> int:
-    """The Unit Campaign's current version from the Unit's own campaign list."""
     rows = api.gql(token, stage2.STAGE_TWO_SUPPORT_DOCUMENTS["unitCampaigns"], {"unitId": unit_id})["unitCampaigns"][
         "items"
     ]
@@ -1213,24 +1039,11 @@ def _campaign_version(token: str, unit_id: str, unit_campaign_id: str) -> int:
 
 
 def _plus_hours(iso_utc: str, hours: int) -> str:
-    """One ISO timestamp shifted by whole hours."""
     parsed = dt.datetime.fromisoformat(iso_utc.replace("Z", "+00:00"))
     return (parsed + dt.timedelta(hours=hours)).isoformat()
 
 
-# ---------------------------------------------------------------------------------------------
-# State snapshot: the zero-partial-writes witness.
-# ---------------------------------------------------------------------------------------------
-
-
 def snapshot(admin: str, ctx: Mapping[str, Any]) -> dict[str, Any]:
-    """The slice's observable state, in one comparable document.
-
-    Every denied write the lane attempts would move at least one of these values (an inventory
-    quantity, a roster status, an event version, an order line, an admin list).  One snapshot before
-    the denial phases and one after them is therefore a witness for "zero partial writes" across the
-    whole matrix without a per-call read costing a round trip each.
-    """
     event = api.gql(admin, stage3.STAGE_THREE_DOCUMENTS["showAndSell"], {"showAndSellId": ctx["showAndSellId"]})[
         "showAndSell"
     ]
@@ -1315,20 +1128,7 @@ def snapshot(admin: str, ctx: Mapping[str, Any]) -> dict[str, Any]:
     }
 
 
-# ---------------------------------------------------------------------------------------------
-# The probe matrix.
-# ---------------------------------------------------------------------------------------------
-
-
 def build_probe_specs(ctx: dict[str, Any]) -> list[dict[str, Any]]:
-    """One spec per privileged vertical-slice resolver: documents, arguments, per-actor variants.
-
-    ``args`` builds the unit-scoped argument set (the slice's own ids); ``cross`` builds the
-    ``AUTH-U-05`` set — Alex naming the outsider Unit's ids, which must be refused as unknown, not
-    as forbidden, and must never disclose the other tenant.  Mutations take ``actor`` so each denial
-    gets its own idempotency key: a refusal must not consume the marker of a later authorized write,
-    and a successful write under a denial key would be visible in both the read-back and the sweep.
-    """
     data_id = str(ctx["dataId"])
     unit = str(ctx["unitId"])
     unit_campaign = str(ctx["unitCampaignId"])
@@ -1395,7 +1195,6 @@ def build_probe_specs(ctx: dict[str, Any]) -> list[dict[str, Any]]:
             }
         )
 
-    # --- Unit / Unit Campaign reads -----------------------------------------------------------
     q("unit", SETUP_DOCUMENTS["unitMetadata"], {"unitId": unit}, {"unitId": outsider["unitId"]})
     q("unitAdmins", DOCUMENTS["unitAdmins"], {"unitId": unit}, {"unitId": outsider["unitId"]})
     q("unitInvites", DOCUMENTS["unitInvites"], {"unitId": unit}, {"unitId": outsider["unitId"]})
@@ -1430,7 +1229,6 @@ def build_probe_specs(ctx: dict[str, Any]) -> list[dict[str, Any]]:
         {"unitCampaignId": unit_campaign},
         {"unitCampaignId": outsider["unitCampaignId"]},
     )
-    # --- inventory / custody / orders ---------------------------------------------------------
     q(
         "inventoryPositions",
         stage2.STAGE_TWO_DOCUMENTS["inventoryPositions"],
@@ -1460,7 +1258,6 @@ def build_probe_specs(ctx: dict[str, Any]) -> list[dict[str, Any]]:
         stage2.STAGE_TWO_DOCUMENTS["unitScoutCampaignOrders"],
         {"unitCampaignId": unit_campaign, "campaignId": scout_campaign},
     )
-    # --- event / signup / schedule ------------------------------------------------------------
     q(
         "showAndSell",
         stage3.STAGE_THREE_DOCUMENTS["showAndSell"],
@@ -1483,10 +1280,6 @@ def build_probe_specs(ctx: dict[str, Any]) -> list[dict[str, Any]]:
         "unitCampaignOpportunities",
         stage3.STAGE_THREE_DOCUMENTS["unitCampaignOpportunities"],
         {"unitCampaignId": unit_campaign},
-        # the wave Scout membership makes casey a member caller of this Campaign: the field
-        # answers the caller's OWN Scout view (§6.1 EVT-Q-02 - who may ask and what they are
-        # shown are the same question), so DATA for casey is the shipped answer, not a leak;
-        # the outsider, cross-tenant, anonymous, and api-key shapes must still refuse.
         caller_scoped=True,
     )
     q(
@@ -1501,7 +1294,6 @@ def build_probe_specs(ctx: dict[str, Any]) -> list[dict[str, Any]]:
         {"unitCampaignId": unit_campaign, "showAndSellId": event},
         {"unitCampaignId": outsider["unitCampaignId"]},
     )
-    # --- sales / finalization / credit / we-owe reads ------------------------------------------
     q("showAndSellSales", DOCUMENTS["showAndSellSales"], {"showAndSellId": event})
     q("showAndSellFinalizationPreview", DOCUMENTS["showAndSellFinalizationPreview"], {"showAndSellId": event})
     q("showAndSellFinalizations", DOCUMENTS["showAndSellFinalizations"], {"showAndSellId": event})
@@ -1524,7 +1316,6 @@ def build_probe_specs(ctx: dict[str, Any]) -> list[dict[str, Any]]:
     )
     q("scoutCampaignCreditAllocations", DOCUMENTS["scoutCampaignCreditAllocations"], {"campaignId": scout_campaign})
     q("scoutCampaignPendingAllocations", DOCUMENTS["scoutCampaignPendingAllocations"], {"campaignId": scout_campaign})
-    # --- mutations ----------------------------------------------------------------------------
     m(
         "updateUnit",
         DOCUMENTS["updateUnit"],
@@ -1852,9 +1643,6 @@ def build_probe_specs(ctx: dict[str, Any]) -> list[dict[str, Any]]:
         stage3.STAGE_THREE_DOCUMENTS["confirmShowAndSellWork"],
         lambda a: {
             "input": stage3.confirm_work_input(
-                # the wave board in its eligible window: work confirmation refuses a SCHEDULED
-                # board outright, so on the ladder every refusal here would be the state rule
-                # standing in for the grant check (the minutes sit inside the wave slot)
                 wave_ev,
                 _wave_event_version(),
                 [(str(wave["slotId"]), str(wave_membership["profileId"]), 10)],
@@ -1914,27 +1702,17 @@ def build_probe_specs(ctx: dict[str, Any]) -> list[dict[str, Any]]:
             )
         },
     )
-    # ---- wave 4/5: Show & Sell sales, finalization, We Owe, and the QR upload trio ------------
-    # (the leaf's "every privileged vertical-slice resolver"; a prior round of this card deferred
-    # these until the 6.3.3 fixtures existed - they exist, so they are probed like every other
-    # field). The own-unit arguments name real slice ids or well-formed nonexistent ones
-    # ("SALE#..." - the shipped not-found shape); denial answers before any business validation,
-    # which is what makes a denial probe legal on live state.
     fake_sale = "SALE#stage6-does-not-exist"
     fake_weowe = "WEOWE#stage6-does-not-exist"
     wave_ev = str(((ctx.get("progress") or {}).get("wave") or {}).get("showAndSellId") or "") or event
 
     def _live_sale_version(sale_id: str) -> int:
-        # a denial probe only proves the GRANT check when every other part of the request is
-        # valid: the sale is named under its own event at the version the read answers now
         rows = api.gql(
             alex_token(ctx),
             DOCUMENTS["showAndSellSales"],
             {"showAndSellId": wave_ev, "page": {"limit": 20}},
         )["showAndSellSales"]["items"]
         row = next((r for r in rows if str(r.get("saleId")) == sale_id), None)
-        # the sale's optimistic-concurrency token is its revision counter - the field
-        # correctShowAndSellSale and voidShowAndSellSale condition saleVersion on
         return int((row or {}).get("revision") or 1)
 
     def _wave_event_version() -> int:
@@ -1945,8 +1723,6 @@ def build_probe_specs(ctx: dict[str, Any]) -> list[dict[str, Any]]:
         )
 
     def real_sale() -> str:
-        # the denial probes name the lane's real sale wherever one exists: the refusal must be
-        # the authorization answer, never a not-found a made-up id would also produce.
         return str((ctx.get("waveReal") or {}).get("saleId") or fake_sale)
 
     def real_weowe() -> str:
@@ -1958,9 +1734,6 @@ def build_probe_specs(ctx: dict[str, Any]) -> list[dict[str, Any]]:
         RACE_DOCUMENTS["createShowAndSellSale"],
         lambda a: {
             "input": _sale_input(
-                # the wave board inside its immutable interval: sale entry on the SCHEDULED
-                # ladder board is refused by business rule no matter who asks, so a refusal
-                # there could never prove the grant check
                 wave_ev,
                 (
                     dt.datetime.fromisoformat(str(wave["startAt"])).replace(tzinfo=dt.timezone.utc)
@@ -2009,9 +1782,6 @@ def build_probe_specs(ctx: dict[str, Any]) -> list[dict[str, Any]]:
         DOCUMENTS["voidShowAndSellSale"],
         lambda a: {
             "input": {
-                # an ACTIVE sale: a void of an already-voided sale is refused by the resolver
-                # for reasons that have nothing to do with the grant, which is the very masking
-                # this probe exists to rule out
                 "showAndSellId": wave_ev,
                 "saleId": real_sale(),
                 "saleVersion": {"expectedVersion": _live_sale_version(real_sale())},
@@ -2064,9 +1834,6 @@ def build_probe_specs(ctx: dict[str, Any]) -> list[dict[str, Any]]:
         RACE_DOCUMENTS["reopenShowAndSell"],
         lambda a: {
             "input": {
-                # the wave board, FINALIZED when window B runs: a reopen only ever comes off
-                # a FINALIZED board, so on the SCHEDULED ladder this refusal would be the
-                # state rule, not the grant
                 "showAndSellId": wave_ev,
                 "reason": f"denied {a}",
                 "version": {"expectedVersion": _wave_event_version()},
@@ -2211,10 +1978,6 @@ def build_probe_specs(ctx: dict[str, Any]) -> list[dict[str, Any]]:
     return specs
 
 
-#: The nine dev tables whose dynamodb:Scan the QA sweep identity is denied, measured
-#: 2026-11-16 (docs/QA_FIXTURE_RUNBOOK.md). Amendment B enumerates these per lane; the
-#: scripted review pins the same set (tests/e2e/show_sell_stage6_review.py) and a unit
-#: test fails if the two drift.
 IAM_DENIED_TABLES: frozenset[str] = frozenset(
     {
         "user-campaigns",
@@ -2231,30 +1994,6 @@ IAM_DENIED_TABLES: frozenset[str] = frozenset(
 
 
 def amendment_b_inventories(ctx: Mapping[str, Any], events: Sequence[str]) -> tuple[list[dict[str, Any]], list[str]]:
-    """The Amendment B inventories: what the denied Scan cannot see, and what the sweep provably leaves.
-
-    Pure over (ctx, events) so a unit test can hold the lane to the truth. Denied tables: the
-    nine names, each carrying the key prefixes this attempt wrote in its STORED shape - event
-    and unit-campaign ids arrive bare and partition as ``SHOW_AND_SELL#<id>`` /
-    ``UNIT_CAMPAIGN#<id>`` (show_and_sell_models.py:589, unit_campaign_models.py:105); profile,
-    Scout-campaign and Order ids arrive already prefixed (listMyProfiles answers PROFILE#<uuid>,
-    createCampaign mints CAMPAIGN#<uuid>, order ids are ORDER#<campaign>#<suffix> -
-    order_fulfillment_models.fulfillment_partition_key is idempotent for exactly this reason), so
-    re-prefixing them would name keys that exist on no row. A table the attempt demonstrably
-    wrote is marked ``written`` and MUST carry keys - the lane exit and the review aggregate
-    both reject a written table with an empty inventory.
-
-    Retained rows: only what the sanctioned sweep leaves standing. The sweep's units and
-    unit-campaigns rules delete the UNIT#/UNIT_CAMPAIGN# metadata rows, its JOIN_CODE rule takes
-    the pointers, and it routes IDEM# rows to _rule_marker - so none of those belong here. What
-    stands: EVERY soft-removed roster row. The sweep deliberately sends NO profile= token
-    (show_sell_stage3_lane.sweep_tokens docstring), so _rule_unit_campaigns answers keep for
-    every ``UNIT_CAMPAIGN#<id>/MEMBERSHIP#<profile>`` row - the lane's own join included, since
-    lane3.teardown soft-removes it and enumerates it as retained rather than claiming removal.
-    Retention is keyed by the (Unit Campaign, profile) pairs the fixtures actually joined:
-    main ladder, second and wave joins on the main Unit Campaign; the limits Scout campaigns on
-    the limits Unit Campaign.
-    """
 
     def collect_values(key_suffix: str, value: Any) -> list[str]:
         found: list[str] = []
@@ -2280,10 +2019,6 @@ def amendment_b_inventories(ctx: Mapping[str, Any], events: Sequence[str]) -> tu
             if isinstance(inner, Mapping) and inner.get(key):
                 scouts.append(str(inner[key]))
     scouts = sorted(set(scouts))
-    # the stock partitions this attempt wrote: main, limits and preflight Unit Campaigns. NOT
-    # the outsider's Unit Campaign - nothing lands in its inventory partitions (its event is
-    # created without products and every cross-tenant write is refused); that event is already
-    # enumerated under show-and-sells via events.
     unit_campaigns = sorted(
         {
             str(v)
@@ -2297,8 +2032,6 @@ def amendment_b_inventories(ctx: Mapping[str, Any], events: Sequence[str]) -> tu
     )
     order = ctx.get("order") if isinstance(ctx.get("order"), Mapping) else {}
     order_ids = sorted({str(order["orderId"])}) if order.get("orderId") else []
-    # order-fulfillments rows stand only where a fulfillment actually ran (the fulfillment
-    # partition is written by fulfill/reverse, not by the Order itself)
     order_fulfillments_written = bool(order.get("fulfillmentId"))
     denial = "dynamodb:Scan denied to kernelworx-qa-ue1-dev (docs/QA_FIXTURE_RUNBOOK.md)"
     demonstrated: dict[str, list[str]] = {
@@ -2308,18 +2041,10 @@ def amendment_b_inventories(ctx: Mapping[str, Any], events: Sequence[str]) -> tu
         "campaign-inventory": [f"UNIT_CAMPAIGN#{uc}" for uc in unit_campaigns],
         "inventory": [f"UNIT_CAMPAIGN#{uc}" for uc in unit_campaigns],
         "order-fulfillments": [prefixed(order_id, "ORDER") for order_id in order_ids],
-        # no we-owe entry: this lane writes no row into that table. The obligation its
-        # finalization mints (and the lane then reserves/fulfills) is a WE_OWE#<weOweId> SORT
-        # KEY inside the SHOW_AND_SELL partition of show-and-sells (show_and_sell_sale_models
-        # .we_owe_sk; unit_operations writes it to the show-and-sells table), which the
-        # show-and-sells entry above already names.
     }
     denied_tables: list[dict[str, Any]] = []
     for table in sorted(IAM_DENIED_TABLES):
         prefixes = sorted(set(demonstrated.get(table, [])))
-        # written is declared from the attempt's write evidence, INDEPENDENT of whether a key
-        # shape was demonstrated: a table the lane wrote whose prefix is unknown then trips the
-        # consumers' "written without keys" gate instead of passing silently
         written = table in {
             "show-and-sells",
             "user-profiles",
@@ -2361,11 +2086,6 @@ def amendment_b_inventories(ctx: Mapping[str, Any], events: Sequence[str]) -> tu
                 )
         denied_tables.append(entry)
 
-    # Every roster row stands. The lane's OWN join is soft-removed at teardown
-    # (lane3.teardown -> _remove_join: "the membership row is enumerated as a retained row
-    # rather than claimed removed"), the second/wave joins likewise, and the sweep
-    # deliberately sends NO profile= token (show_sell_stage3_lane.sweep_tokens docstring), so
-    # _rule_unit_campaigns answers keep for every MEMBERSHIP# row on this Unit Campaign.
     retained: list[str] = []
     memberships: list[tuple[str, str]] = []
     main_uc = str(ctx.get("unitCampaignId") or "")
@@ -2392,27 +2112,18 @@ def amendment_b_inventories(ctx: Mapping[str, Any], events: Sequence[str]) -> tu
     return denied_tables, retained
 
 
-#: Tokens are threaded through a module-level handle because the version reads in the spec table
-#: happen after the grant revocation and need the Alex token without re-signing in.
 _TOKENS: dict[str, str] = {}
 
 
 def alex_token(_ctx: Mapping[str, Any] | None = None) -> str:
-    """The Alex token captured for this run."""
     return _TOKENS["alex"]
 
 
 def join_code_of(admin: str, unit_id: str, unit_campaign_id: str) -> str:
-    """The Unit Campaign's join code, read by its own Unit Admin."""
     rows = api.gql(admin, stage2.STAGE_TWO_SUPPORT_DOCUMENTS["unitCampaigns"], {"unitId": unit_id})["unitCampaigns"][
         "items"
     ]
     return str(next(r.get("joinCode") or "" for r in rows if r.get("unitCampaignId") == unit_campaign_id))
-
-
-# ---------------------------------------------------------------------------------------------
-# Probe execution.
-# ---------------------------------------------------------------------------------------------
 
 
 EXPECTED_BY_ACTOR: dict[str, set[str]] = {
@@ -2425,7 +2136,6 @@ EXPECTED_BY_ACTOR: dict[str, set[str]] = {
 
 
 def _invariant_row(phase: str, before: Mapping[str, Any], after: Mapping[str, Any]) -> dict[str, Any]:
-    """One zero-partial-writes verdict for one denial phase."""
     changed = {k: {"before": before.get(k), "after": after.get(k)} for k in before if before.get(k) != after.get(k)}
     return {
         "acceptance": "AUTH-INVARIANT",
@@ -2439,14 +2149,6 @@ def _invariant_row(phase: str, before: Mapping[str, Any], after: Mapping[str, An
 
 
 def run_probe(spec: Mapping[str, Any], actor: str, tokens: Mapping[str, str], api_key: str) -> dict[str, Any]:
-    """Send one field under one ungranted caller and judge the answer.
-
-    A pass is three things at once: no data came back, the refusal carried one of the codes the
-    error contract allows this caller shape, and — read later from the state snapshots — nothing
-    moved.  Anything else (a codeless refusal, an error that still answered data, a success) is a
-    FAIL row whose payload is recorded whole, minus the request itself, which the evidence already
-    names by field and args.
-    """
     args = dict((spec["cross"] if actor == "cross" else spec["args"])(actor))
     if actor == "api_key":
         body = gql_api_key(api_key, spec["doc"], args)
@@ -2462,9 +2164,6 @@ def run_probe(spec: Mapping[str, Any], actor: str, tokens: Mapping[str, str], ap
     refused = bool(codes) and all(code in expected for code in codes)
     passed = (not leaked) and refused
     if spec.get("caller_scoped") and actor == "casey":
-        # a member caller of a caller-scoped read answers with its own view; the witness this
-        # row carries is that the answer is scoped, so DATA is the pass condition here and the
-        # refusal contract stays enforced for every other shape.
         passed = leaked
         expected_text = "answered (own Scout view)"
     else:
@@ -2486,13 +2185,7 @@ def run_probe(spec: Mapping[str, Any], actor: str, tokens: Mapping[str, str], ap
     }
 
 
-# ---------------------------------------------------------------------------------------------
-# Teardown, sweep, canary.
-# ---------------------------------------------------------------------------------------------
-
-
 def _blocked_table(line: str) -> str:
-    """The table a ``BLOCKED <table>: ...`` sweep line names."""
     parts = str(line).split()
     return parts[1].rstrip(":") if len(parts) > 1 else ""
 
@@ -2500,13 +2193,6 @@ def _blocked_table(line: str) -> str:
 def _sweep_gate(
     classes: Mapping[str, Any], blocked: Sequence[str], code: int, census: Mapping[str, str], step_rows: Sequence[Any]
 ) -> dict[str, Any]:
-    """One cleanup verdict that every failure this lane owns is wired into.
-
-    The sweep's classes cover the swept tables; the product cleanup's own rows cover the tables the
-    sweep cannot reach. A refused teardown step must not survive as a green sweep over residue, so a
-    :func:`tests.e2e.utils.show_sell_stage2_support.cleanup_failures` row forces the whole verdict to
-    failed — the lane's exit and the scripted review's health gate both read exactly that word.
-    """
     unproven = [
         line for line in classes["blocked"] if not stage3.is_census_statement(census.get(_blocked_table(line), ""))
     ]
@@ -2525,16 +2211,6 @@ def _sweep_gate(
 
 
 def residue_census(tokens: Mapping[str, str], ctx: Mapping[str, Any]) -> dict[str, str]:
-    """What this lane leaves in each table the sweep identity cannot scan, read while the read answers.
-
-    The window is the one the support module's doctrine allows - before any row this lane wrote is
-    taken back, because after the sweep (or after a product delete) the keyed reads answer NOT_FOUND
-    and say nothing about the rows sharing the partition key. What that count is used for is bounded
-    honestly: it ATTRIBUTES the BLOCKED sweep lines to this lane's named ids, it does not certify
-    their removal. Removal is certified by the cleanup steps themselves, and since the review-gate
-    rework a refused cleanup step forces the whole cleanup verdict to failed (:func:`_sweep_gate`) -
-    the census answers "what must close", the cleanup rows answer "did it close".
-    """
     from tests.e2e import show_sell_stage3_lane as lane3
 
     campaigns = [str(ctx["unitCampaignId"])]
@@ -2553,15 +2229,6 @@ def residue_census(tokens: Mapping[str, str], ctx: Mapping[str, Any]) -> dict[st
 
 
 def post_teardown_read_back(tokens: Mapping[str, Any], ctx: Mapping[str, Any]) -> dict[str, Any]:
-    """Read every record this lane named back through the product, after the teardown ran.
-
-    The residue census is deliberately taken BEFORE teardown (a keyed read after a partition delete
-    says nothing about its siblings); it names what must close. This read_back is the other half:
-    every event this lane created, every allocation/signup/sale read on those events, and the Unit
-    itself must answer gone - not-found, refused, or empty - once the lane is done. A record that
-    still answers here is live residue on a table no sweep identity can scan, and the lane fails
-    on it. (Review-gate order, 6.4.1 cleanup: lane-scoped, post-teardown, required.)
-    """
 
     uuid_re = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$")
 
@@ -2591,10 +2258,6 @@ def post_teardown_read_back(tokens: Mapping[str, Any], ctx: Mapping[str, Any]) -
         data = body.get("data")
         answered = bool(data) and any(value is not None for value in data.values())
         if data and not answered:
-            # the other answer a deleted record gives: the read resolves, every field comes
-            # back null, no error rides along - the same removal shape the wave-campaign
-            # read-back below accepts, mirrored here so a null-answering table cannot fail
-            # the lane's read-back spuriously
             return not codes or all(code == "NOT_FOUND" for code in codes)
         if answered:
             items = next(
@@ -2604,9 +2267,6 @@ def post_teardown_read_back(tokens: Mapping[str, Any], ctx: Mapping[str, Any]) -
             if isinstance(items, list):
                 return not items
             return False
-        # Removal, not lost access: only a NOT_FOUND answer proves the record itself went away.
-        # FORBIDDEN/UNAUTHORIZED would also be what a surviving row answers to a caller who can
-        # no longer reach it, and a read that cannot tell those apart cannot certify cleanup.
         return bool(codes) and all(code == "NOT_FOUND" for code in codes)
 
     def row(table: str, read: str, document: str, args: Mapping[str, Any]) -> None:
@@ -2634,8 +2294,6 @@ def post_teardown_read_back(tokens: Mapping[str, Any], ctx: Mapping[str, Any]) -
                 "table": "scout-campaigns",
                 "read": "getCampaign (wave Scout campaign, read by its own owner)",
                 "names": {"campaignId": str(wave_membership["scoutCampaignId"])[:36]},
-                # removal answers two ways: no answer at all (NOT_FOUND), or the read
-                # answering nothing for an id that once resolved (null data)
                 "observed": "gone"
                 if not (body.get("data") or {}).get("getCampaign")
                 and (not _codes(body) or all(code == "NOT_FOUND" for code in _codes(body)))
@@ -2659,26 +2317,12 @@ def post_teardown_read_back(tokens: Mapping[str, Any], ctx: Mapping[str, Any]) -
             {"showAndSellId": event, "page": {"limit": 10}},
         )
         row("sales", "showAndSellSales", DOCUMENTS["showAndSellSales"], {"showAndSellId": event, "page": {"limit": 10}})
-        # the finalization aggregate is read back too: the rule that will one day weigh this
-        # partition covers the finalization rows, and the read-back must name a product read
-        # for them today, not leave them unproven
         row(
             "finalizations",
             "showAndSellFinalizations",
             DOCUMENTS["showAndSellFinalizations"],
             {"showAndSellId": event},
         )
-    # An honest limit on what "gone" can certify here. Every Unit-scoped read below answers
-    # through a Unit-admin guard, and the teardown deletes the Unit itself - the guard dies
-    # with the record. A NOT_FOUND after that cannot distinguish "the row was removed (by the
-    # Unit cascade, the only supported deletion)" from "the row stands and the reader lost the
-    # way in", and the Sweep that could weigh the partition directly is BLOCKED to this
-    # identity (Scan denied on show-and-sells; no grant is minted by a lane). Those tables are
-    # listed as unverified and the verdict says so; only reads the caller still positively
-    # holds - like the Scout campaign read by its own owner - certify removal on their own.
-    # Amendment B (acceptance 5 restated): the denied-table inventory and the retained-by-
-    # design inventory, built by the pure helper (unit-tested in
-    # tests/unit/test_show_sell_stage6_tokens.py) so the reader-verifiable claims are exact.
     denied_tables, retained = amendment_b_inventories(ctx, events)
 
     unverified: list[str] = []
@@ -2705,21 +2349,12 @@ def post_teardown_read_back(tokens: Mapping[str, Any], ctx: Mapping[str, Any]) -
 
 
 def extra_sweep_tokens(ctx: Mapping[str, Any], tokens: Mapping[str, str]) -> list[str]:
-    """Markers and rows this lane wrote beyond the stage-3 ladder :func:`sweep_tokens` already names."""
     data_id = str(ctx["dataId"])
 
     def bare(value: Any) -> str:
-        """The stored id without its application kind prefix."""
         return str(value).split("#", 1)[1] if "#" in str(value) else str(value)
 
     tokens = [f"data-id={data_id}"]
-    # every Show & Sell event this lane was ANSWERED rides its own token: the sweeper's
-    # show-and-sells rule skips any SHOW_AND_SELL#<id> partition the lane does not name. The
-    # table is BLOCKED to this identity today (Scan denied - the BLOCKED lines in the record
-    # say so), so the tokens weigh nothing until that changes; the rule's shapes now include
-    # the finalization aggregate, so when it is granted they weigh the WHOLE partition,
-    # FINALIZED boards included. Until then the event aggregates are certified through the
-    # product reads in post_teardown_read_back, not claimed clean here.
     answered_events = [str(ctx["showAndSellId"])] if ctx.get("showAndSellId") else []
     for key in ("wave", "authpWave"):
         entry = (ctx.get("progress") or {}).get(key) or ctx.get(key) or {}
@@ -2736,10 +2371,6 @@ def extra_sweep_tokens(ctx: Mapping[str, Any], tokens: Mapping[str, str]) -> lis
     if ctx.get("membership2"):
         tokens.append(f"campaign={bare(ctx['membership2']['scoutCampaignId'])}")
     if ctx.get("membershipWave"):
-        # the wave Scout Campaign rides the sweep tokens too: its join guard and the
-        # pair-scoped Show & Sell total on the Unit Campaign partition are only reviewed
-        # rows when the sweep names that Campaign exactly - without the token the total
-        # answers UNKNOWN and no later run can certify it
         tokens.append(f"campaign={bare(ctx['membershipWave']['scoutCampaignId'])}")
     if ctx.get("scratchUnitId"):
         tokens.append(f"unit={bare(ctx['scratchUnitId'])}")
@@ -2776,17 +2407,8 @@ def extra_sweep_tokens(ctx: Mapping[str, Any], tokens: Mapping[str, str]) -> lis
 
 
 def census(tokens: Mapping[str, str]) -> dict[str, Any]:
-    """The standing-identity counts the canary compares across the whole run.
-
-    The lane builds and removes its own Units, Campaigns and Scout Campaigns under shared fixture
-    accounts, so "another lane's data is untouched" is observed as: after this lane's sweep, every
-    fixture account's Unit and profile census is exactly what it was before the lane started.
-    """
     units = api.gql(tokens["alex"], stage2.STAGE_TWO_SUPPORT_DOCUMENTS["myUnits"], {"page": {"limit": 100}})
     profiles = api.my_profiles(tokens["morgan"])
-    # A Unit name unmoved says the Unit list is unmoved, not that nothing INSIDE a surviving Unit
-    # changed: the standing fixture's campaign rows and inventory balances ride the canary too, so a
-    # lane that touched a fixture Campaign or position moves the comparison even when every name stays.
     campaigns: list[str] = []
     positions: list[str] = []
     for row in units["myUnits"]["items"]:
@@ -2797,15 +2419,10 @@ def census(tokens: Mapping[str, str]) -> dict[str, Any]:
             tokens["alex"], stage2.STAGE_TWO_SUPPORT_DOCUMENTS["unitCampaigns"], {"unitId": unit_id}
         )["unitCampaigns"]["items"]:
             campaign_id = str(campaign.get("unitCampaignId") or "")
-            # isActive is the field the campaign document answers (round-thirteen finding: 'status'
-            # read None on every row, making the campaign half of the disturbance check blind).
             campaigns.append(f"{unit_id}/{campaign_id}:{campaign.get('campaignYear')}:{campaign.get('isActive')}")
             try:
                 for position in api.gql(
                     tokens["alex"],
-                    # inventoryPositions lives in STAGE_TWO_DOCUMENTS (round-thirteen HIGH finding:
-                    # the support-dict lookup raised KeyError, swallowed below into a constant
-                    # error line - the position half of this canary never read a position at all).
                     stage2.STAGE_TWO_DOCUMENTS["inventoryPositions"],
                     {"unitCampaignId": campaign_id},
                 )["inventoryPositions"]["items"]:
@@ -2829,23 +2446,11 @@ def census(tokens: Mapping[str, str]) -> dict[str, Any]:
     }
 
 
-# ---------------------------------------------------------------------------------------------
-# The lane.
-# ---------------------------------------------------------------------------------------------
-
-
 def deployment_identity(app_url: str) -> dict[str, Any]:
-    """Which commit the deployment under the lane was built from, and which run put it there.
-
-    Thin delegation to :mod:`tests.e2e.utils.show_sell_stage6_deploy`: the release verdict needs
-    every ``Deploy Dev`` run (any status), the runs that intervened after the deployed one, and
-    the resolved checkout SHA behind a manual dispatch.
-    """
     return deploy_support.deployment_identity(app_url)
 
 
 def run_auth_lane(app: str, evidence: Path, keep: bool) -> dict[str, Any]:
-    """Run §6.3.1: the AUTH-U and AUTH-C matrix against one built slice, then take it back."""
     os.environ.setdefault("TEST_QA_SHOW_SELL_BASE_URL", app)
     if not os.environ.get("TEST_USER_POOL_CLIENT_ID", "").strip():
         captured = capture_deployed_app_config(app)
@@ -2854,7 +2459,6 @@ def run_auth_lane(app: str, evidence: Path, keep: bool) -> dict[str, Any]:
     _TOKENS.update(tokens)
     api_key = api_key_from_bundle(app)
     started = dt.datetime.now(dt.timezone.utc).isoformat()
-    # Bound at both ends: a newer Deploy Dev publishing mid-lane must be visible, not stamped over.
     deployment_start = deployment_identity(app)
     census_before = census(tokens)
     ctx: dict[str, Any] = {}
@@ -2862,12 +2466,6 @@ def run_auth_lane(app: str, evidence: Path, keep: bool) -> dict[str, Any]:
         ctx["build_wave"] = True
         rows = build_slice(tokens, ctx)
     except Exception:
-        # A lane that dies mid-build still owes its rows back: the sweep cannot reach the event
-        # tables (the fixture identity is denied those scans by design), so the product's own
-        # cancel/delete paths are the only way a half-built slice leaves. Best-effort, then the
-        # stop is reported unchanged. The release goes first and unconditionally because the
-        # board-version read inside the shipped teardown is the step that can refuse, and a
-        # refused cancellation is exactly the commitment that outlives the crash.
         try:
             print("[stage6-security] crash path: release rows:", _release_signups_direct(tokens, ctx))
             crash_cleanup = teardown_and_sweep(tokens, ctx)
@@ -2892,31 +2490,16 @@ def run_auth_lane(app: str, evidence: Path, keep: bool) -> dict[str, Any]:
     )
 
     try:
-        # ---- AUTH-U-01 authorized wave 4/5: the sale, the QR trio, work, and the approval ---------
-        # Every denial above answers before business validation; this block is the other half of the
-        # leaf - the granted caller CAN invoke each field, on the lane's own live board. The ladder
-        # event opened when the lane built it (startAt at build time), so it is a legal sale board
-        # now; work confirmation takes the lane's one ACTIVE signup; the approval closes the event
-        # through the same state-aware close step the race teardown proved, and the reopen/re-approval
-        # pair exercises finalize's second spelling (re-approving a REOPENED event).
         alex = tokens["alex"]
         data_id = str(ctx["dataId"])
         event = str(ctx["progress"]["wave"]["showAndSellId"])
         products = list(ctx["products"])
         pm_id = str(ctx["paymentMethodId"])
-        # the slide may have parked the wave hours ahead; the granted half needs the board open
         _wait_until(
             dt.datetime.fromisoformat(str(ctx["progress"]["wave"]["startAt"])).replace(tzinfo=dt.timezone.utc)
             + dt.timedelta(seconds=30),
             cap=14400.0,
         )
-        # _wait_until sleeps in capped steps and does NOT confirm the clock crossed - a wave
-        # parked past the wait horizon would leave the board SCHEDULED, and sales on a
-        # SCHEDULED board are refused. The board's own status is the gate, read after waiting.
-        # ACTIVE is the condition: the ops write saleAt = now, and the backend refuses any
-        # sale whose instant falls outside the immutable [startAt, endAt] interval, so an
-        # ENDED board is not a legal ops target either. A build that parks past wave_end
-        # gets the named fixture failure from the wait horizon, not a business-rule INVALID.
         alex = _wait_board_state(alex, event, ("ACTIVE",), horizon=300.0, persona="alex", tokens=tokens)
 
         def auth_row(acceptance: str, field: str, actor: str, observed: str, passed: bool, detail: str = "") -> None:
@@ -2960,9 +2543,6 @@ def run_auth_lane(app: str, evidence: Path, keep: bool) -> dict[str, Any]:
             f"saleId {ctx['laneSale']['saleId']} totalCents {sale_body['sale']['totalCents']} status {sale_body['sale']['status']}",
         )
 
-        # The correction pair on the sale just written: correct it (real saleId, real revision),
-        # then a second line whose We Owe half becomes the obligation the denial matrix probes
-        # against a real record, then a third sale on the other product that is voided whole.
         corrected = api.gql(
             alex,
             DOCUMENTS["correctShowAndSellSale"],
@@ -3047,9 +2627,6 @@ def run_auth_lane(app: str, evidence: Path, keep: bool) -> dict[str, Any]:
             "weOweSaleId": str(weowe_sale["sale"]["saleId"]),
         }
 
-        # The QR upload trio against a real object: request a presigned post, put a tiny PNG through
-        # it, confirm, read the download URL back, delete. The download read is the AUTH-U-01 half of
-        # the unitPaymentMethodQrDownloadUrl field the denial matrix probes.
         tiny_png = base64.b64decode(
             "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg=="
         )
@@ -3072,8 +2649,6 @@ def run_auth_lane(app: str, evidence: Path, keep: bool) -> dict[str, Any]:
             },
         )["requestUnitPaymentMethodQrUpload"]
         boundary = "stage6wave45"
-        # The presigned POST hands back its own form fields (key, policy, signature - the S3 contract
-        # requires them, in order, before the file part); AWSJSON spells them as a JSON string.
         upload_fields = (
             json.loads(upload["fields"]) if isinstance(upload.get("fields"), str) else dict(upload.get("fields") or {})
         )
@@ -3108,7 +2683,7 @@ def run_auth_lane(app: str, evidence: Path, keep: bool) -> dict[str, Any]:
             int(row["version"])
             for row in api.gql(
                 alex, DOCUMENTS["unitPaymentMethods"], {"unitId": str(ctx["unitId"]), "includeInactive": True}
-            )["unitPaymentMethods"]  # the shipped payload is the list itself, not a connection
+            )["unitPaymentMethods"]
             if str(row["paymentMethodId"]) == pm_id
         )
         confirmed = api.gql(
@@ -3163,9 +2738,6 @@ def run_auth_lane(app: str, evidence: Path, keep: bool) -> dict[str, Any]:
             not deleted.get("qrCodeS3Key"),
             "qrCodeS3Key null after delete",
         )
-        # A null reference is not a deleted object: _retire_qr_objects can clear the reference while an
-        # S3 delete remains owed (unit_operations.py). Reading the freshly minted presigned GET URL again
-        # after the delete proves the object itself is gone (S3 answers 404 NoSuchKey).
         qr_s3_status: int | None = None
         try:
             with urllib.request.urlopen(qr_read["downloadUrl"], timeout=30) as still_there:  # noqa: S310
@@ -3173,11 +2745,7 @@ def run_auth_lane(app: str, evidence: Path, keep: bool) -> dict[str, Any]:
         except urllib.error.HTTPError as exc:
             qr_s3_status = int(exc.code)
         except OSError, ValueError:
-            # A read-back that never reached S3 is not evidence of absence: record it and let the
-            # witness fail the gate rather than aborting every remaining row of the lane.
             qr_s3_status = None
-        # The presigned URL names the confirmed attachment key, not the browser upload target, so the
-        # witness records the key that was actually probed.
         rows[-1]["qrWitness"] = {
             "s3Key": str(confirmed["qrCodeS3Key"]),
             "statusAfterDelete": qr_s3_status,
@@ -3200,9 +2768,6 @@ def run_auth_lane(app: str, evidence: Path, keep: bool) -> dict[str, Any]:
                 "input": stage3.confirm_work_input(
                     event,
                     _event_version(alex, event),
-                    # the wave slot is the 18-minute board: the shipped rule refuses confirmed
-                    # minutes longer than the slot itself (measured: "45 minutes is longer than
-                    # this slot runs (18 minutes)")
                     [(str(signup_row["slotId"]), str(signup_row["profileId"]), 18)],
                     idempotency_key=stage3.idempotency_key_for("confirmShowAndSellWork", data_id, "wave45-authorized"),
                 )
@@ -3242,25 +2807,15 @@ def run_auth_lane(app: str, evidence: Path, keep: bool) -> dict[str, Any]:
             f"unassignedCents {preview.get('unassignedCents')} drafted: {str(rounding)[:120]}",
         )
 
-        # approval waits for the clock like everything else: the ops above ran inside the
-        # open window (sales answer on an ACTIVE board), and finalize refuses anything that
-        # has not reached its endAt (measured: "only an ended or a reopened event has a
-        # finalization to approve"). Wait the window out before closing.
         _wait_until(
             dt.datetime.fromisoformat(str(ctx["progress"]["wave"]["endAt"])).replace(tzinfo=dt.timezone.utc)
             + dt.timedelta(seconds=45),
             cap=3600.0,
         )
-        # Cognito mints the access token at sign-in and the auth lane outlives it on an
-        # 18-minute board (measured: "Token has expired." raised from the ENDED wait). Re-mint
-        # every persona identity at the boundary before the long wait, so the approval, the
-        # denial matrix and the teardown all run on tokens with a fresh TTL.
         for persona, fixture in PERSONA_IDS.items():
             tokens[persona] = lane_sign_in(fixture)
         _TOKENS.update(tokens)
         alex = tokens["alex"]
-        # same discipline before the approval: the close step is state-aware, but the row
-        # it reports must name a board the clock actually ended, not one still running
         alex = _wait_board_state(alex, event, ("ENDED",), horizon=600.0, persona="alex", tokens=tokens)
         close_once = _close_event_step(alex, event, data_id, "wave45")
         auth_row(
@@ -3271,10 +2826,6 @@ def run_auth_lane(app: str, evidence: Path, keep: bool) -> dict[str, Any]:
             close_once.startswith("finalized"),
             close_once,
         )
-        # the We Owe obligation this lane's own finalize minted (the second sale's weOweQty line):
-        # the authorized reservation and fulfillment pair runs against it, and the denial matrix
-        # below probes the same real obligation - never a made-up id whose refusal could be
-        # mistaken for a not-found answer.
         obligations = api.gql(
             alex,
             DOCUMENTS["weOweObligations"],
@@ -3300,9 +2851,6 @@ def run_auth_lane(app: str, evidence: Path, keep: bool) -> dict[str, Any]:
             "setWeOweReservation (authorized, obligation minted by the lane's own finalize)",
             "alex",
             "answer",
-            # the reservation moves reservedQty (remainingQty is originalQty - fulfilled - cancelled
-            # and never moves for a reservation), and it is a write, so the obligation's version
-            # must move too - targetReservedQty is an INPUT field and witnesses nothing
             int(reserved_obligation.get("reservedQty") or 0) == 1
             and int(reserved_obligation.get("version") or 0) > int(obligation.get("version") or 0),
             "weOweId "
@@ -3318,9 +2866,6 @@ def run_auth_lane(app: str, evidence: Path, keep: bool) -> dict[str, Any]:
                     "weOweId": str(obligation.get("weOweId") or "WEOWE#none"),
                     "quantity": 1,
                     "source": "KERNEL_STOCK",
-                    # the reservation response nests the obligation row - its version is the one the
-                    # fulfillment must condition on (the pre-reservation version is stale by then,
-                    # measured: "this obligation changed since you read it")
                     "version": {
                         "expectedVersion": int(
                             (reserved.get("obligation") or {}).get("version") or obligation.get("version") or 1
@@ -3336,8 +2881,6 @@ def run_auth_lane(app: str, evidence: Path, keep: bool) -> dict[str, Any]:
             "fulfillWeOwe (authorized, KERNEL_STOCK against the lane's own obligation)",
             "alex",
             "answer",
-            # derived from the fields the mutation actually moves: the payload answers no status,
-            # and a fulfillment is one more fulfilledQty and a newer version than the reservation
             int(fulfilled_obligation.get("fulfilledQty") or 0) >= int(obligation.get("fulfilledQty") or 0) + 1
             and int(fulfilled_obligation.get("version") or 0) > int(reserved_obligation.get("version") or 0),
             "weOweId "
@@ -3365,13 +2908,6 @@ def run_auth_lane(app: str, evidence: Path, keep: bool) -> dict[str, Any]:
             str(reopened["event"]["status"]) == "REOPENED",
             f"status {reopened['event']['status']}",
         )
-        # Denial-probe eligibility, per window: create/correct/void/rounding/finalize/work are
-        # writes the board ACCEPTS while ACTIVE/ENDED/REOPENED but refuses even to its own Unit
-        # Admin once FINALIZED (show_and_sell_sale_models refuses correction and void on a
-        # finalized board). Probing those denials after the re-approval would let a business-rule
-        # refusal stand in for the grant check - the masking this matrix exists to rule out - so
-        # they run now, in the REOPENED window, where the only possible refusal is the caller's
-        # missing grant.
         specs = build_probe_specs(ctx)
         window_a_fields = {
             "createShowAndSellSale",
@@ -3401,11 +2937,6 @@ def run_auth_lane(app: str, evidence: Path, keep: bool) -> dict[str, Any]:
             close_twice,
         )
 
-        # The authorized signup release runs on the LADDER board, not the wave: a finalized
-        # event refuses signup correction until reopened (measured), and releasing the wave's
-        # work-confirmed place before its approval empties the pool (measured SPLIT-03) - so
-        # the shipped legal window for an admin-signed release is before the event starts.
-        # The wave's own place is released by the teardown (reopen, release, close).
         ladder_signup_now = next(
             row
             for row in api.gql(
@@ -3423,7 +2954,7 @@ def run_auth_lane(app: str, evidence: Path, keep: bool) -> dict[str, Any]:
                     str(ctx["showAndSellId"]),
                     str(ladder_signup_now["slotId"]),
                     str(ladder_signup_now["profileId"]),
-                    int(ladder_signup_now["version"]),  # the admin signups read spells it version (measured KeyError)
+                    int(ladder_signup_now["version"]),
                     idempotency_key=stage3.idempotency_key_for("cancelShowAndSellSignup", data_id, "ladder-release"),
                 )
             },
@@ -3437,10 +2968,6 @@ def run_auth_lane(app: str, evidence: Path, keep: bool) -> dict[str, Any]:
             f"status {cancelled_signup.get('status')}",
         )
 
-        # window B: the post-approval surface - reopen (a FINALIZED board is ITS eligible
-        # source), the QR trio and download, the We Owe pair (the obligation exists because a
-        # finalization minted it) and the participant reads. For each of these the board is in
-        # the state an authorized Kernel write would answer on, so only the grant can refuse.
         before_a = snapshot(tokens["alex"], ctx)
         for actor in ("riley", "cross", "anon", "api_key"):
             for spec in specs:
@@ -3455,9 +2982,6 @@ def run_auth_lane(app: str, evidence: Path, keep: bool) -> dict[str, Any]:
             _invariant_row("phase A (riley/cross/anon/API-key denials)", before_a, snapshot(tokens["alex"], ctx))
         )
 
-        # AUTH-U-02: revoke Casey's grant, then probe with the token the lane signed in with *before*
-        # the revocation.  The same token string is used both sides, which is the leaf's
-        # "previously issued tokens cannot gain access" half stated as a procedure.
         revocation = api.gql(
             tokens["alex"],
             DOCUMENTS["revokeUnitAccessGrant"],
@@ -3489,11 +3013,6 @@ def run_auth_lane(app: str, evidence: Path, keep: bool) -> dict[str, Any]:
                 continue
             rows.append(run_probe(spec, "casey", tokens, api_key))
         rows.append(_invariant_row("phase B (revoked-grant Casey denials)", before_c, snapshot(tokens["alex"], ctx)))
-        # The removed-grant actor needs the SAME eligibility discipline as window A: the sale/
-        # approval pair is refused on a FINALIZED board even to an authorized Kernel, so Casey's
-        # probes for those fields run against a board the product itself reopens. The re-approval
-        # that follows answers because the lane's confirmed work rows still stand (the places are
-        # released only at teardown) - a refusal here is a real regression and raises.
         api.gql(
             tokens["alex"],
             RACE_DOCUMENTS["reopenShowAndSell"],
@@ -3546,7 +3065,7 @@ def run_auth_lane(app: str, evidence: Path, keep: bool) -> dict[str, Any]:
         "app": app,
         "startedAt": started,
         "deployment": deployment_identity(app),
-            "deploymentStart": deployment_start,
+        "deploymentStart": deployment_start,
         "dataId": ctx["dataId"],
         "rows": rows,
         "notRun": list(RECORD_NOT_RUN_BASE) + ["the AUTH-P lane runs separately (--lane authp)"],
@@ -3556,9 +3075,7 @@ def run_auth_lane(app: str, evidence: Path, keep: bool) -> dict[str, Any]:
         record["postTeardown"] = post_teardown_read_back(tokens, ctx)
     record["censusBefore"] = census_before
     record["censusAfter"] = census(tokens)
-    record["canaryDisturbed"] = (not keep) and bool(
-            census_differences(record["censusBefore"], record["censusAfter"])
-        )
+    record["canaryDisturbed"] = (not keep) and bool(census_differences(record["censusBefore"], record["censusAfter"]))
     evidence.mkdir(parents=True, exist_ok=True)
     (evidence / "auth.json").write_text(json.dumps(record, indent=2, default=str), encoding="utf-8")
     write_markdown(evidence / "auth.md", record)
@@ -3566,14 +3083,6 @@ def run_auth_lane(app: str, evidence: Path, keep: bool) -> dict[str, Any]:
 
 
 def _release_signups_direct(tokens: Mapping[str, str], ctx: Mapping[str, Any]) -> list[str]:
-    """Best-effort signup release using the Scout's own commitment version.
-
-    The product keeps ``myScoutCommitments.signupVersion`` in step with the signup row, so a lane
-    that died mid-build can cancel without a board read — which is also the only path that still
-    answers when the lane's Unit row has already been swept away.  Used before
-    :func:`tests.e2e.show_sell_stage3_lane.teardown` on the crash path so a refused board-version
-    read cannot strand a commitment that would collide with every later run's window.
-    """
     released: list[str] = []
     morgan = tokens["morgan"]
     profile = str(ctx.get("profileId") or "")
@@ -3612,7 +3121,6 @@ def _release_signups_direct(tokens: Mapping[str, str], ctx: Mapping[str, Any]) -
 
 
 def _payment_method_version(token: str, unit_id: str, payment_method_id: str) -> int:
-    """The payment method's live version - the QR round trip moves it mid-run."""
     for row in api.gql(token, DOCUMENTS["unitPaymentMethods"], {"unitId": unit_id, "includeInactive": True})[
         "unitPaymentMethods"
     ]:
@@ -3629,21 +3137,8 @@ def _wait_board_state(
     persona: str = "",
     tokens: dict[str, str] | None = None,
 ) -> str:
-    """Poll the board's own status until the clock has taken it into ``want``.
-
-    :func:`_wait_until` sleeps toward a timestamp in capped steps and returns without
-    confirming anything: a wave parked further out than the cap would otherwise fire the
-    granted-caller half against a board that never opened (sales on a SCHEDULED board are
-    refused) or approve one that never ended. The status read is the truth; the horizon
-    bounds the wait and the failure names the fixture problem.
-    """
     deadline = time.monotonic() + horizon
     last = ""
-    # Cognito expires the token on its own clock, and a board's clock can cross that expiry
-    # mid-wait (measured: "Token has expired." from an ENDED wait). The wait re-mints the
-    # persona identity on that answer and keeps polling; the caller takes the live token
-    # back so the reads after the boundary run on it too, and _TOKENS carries it to the
-    # probe table, which resolves the actor token at call time.
     re_mints = 0
     while time.monotonic() < deadline:
         try:
@@ -3654,8 +3149,6 @@ def _wait_board_state(
             )
         except api.GraphQLError as error:
             if persona and "Token has expired" in str(error) and persona in PERSONA_IDS:
-                # bound the sign-ins: a refreshed identity that is STILL rejected is a fixture
-                # problem (clock skew, rejected identity), not something to hammer Cognito over
                 if re_mints >= 2:
                     raise RuntimeError(
                         f"identity {persona!r} answers 'Token has expired' after {re_mints} re-mints"
@@ -3663,9 +3156,6 @@ def _wait_board_state(
                 re_mints += 1
                 admin = lane_sign_in(PERSONA_IDS[persona])
                 _TOKENS[persona] = admin
-                # propagate into the caller's map the moment it is minted: the snapshots, the
-                # teardown and the post-teardown read-back all read tokens[persona] LATER, and
-                # a refresh that only reaches _TOKENS leaves the teardown on the dead token
                 if tokens is not None:
                     tokens[persona] = admin
                 time.sleep(1.0)
@@ -3678,7 +3168,6 @@ def _wait_board_state(
 
 
 def _void_wave_sale(admin: str, wave_event: str, sale_row: Mapping[str, Any], data_id: str) -> str:
-    """Kernel-side void of one wave-board sale, read at its live revision and version."""
     return str(
         api.gql(
             admin,
@@ -3702,14 +3191,6 @@ def _void_wave_sale(admin: str, wave_event: str, sale_row: Mapping[str, Any], da
 
 
 def _wave_place_released(casey_token: str, wave_event: str, profile_id: str) -> str:
-    """The wave place must not stand after teardown, whichever close path the board took.
-
-    The FINALIZED close releases through §5 (reopen, Kernel cancel, zero-pool re-close); the
-    crash-path close releases at the state rule or the event cancel's own cascade. Either way the
-    Scout's own commitment read - the projection the window search actually consults - must no
-    longer answer a standing place. A standing row here is the residue this gate exists to catch:
-    wave hours that poison every later lane's Scout-window search on this account.
-    """
     commitments = api.gql(
         casey_token,
         stage3.STAGE_THREE_DOCUMENTS["myScoutCommitments"],
@@ -3731,7 +3212,6 @@ def _wave_place_released(casey_token: str, wave_event: str, profile_id: str) -> 
 
 
 def teardown_and_sweep(tokens: Mapping[str, str], ctx: Mapping[str, Any]) -> dict[str, Any]:
-    """Take every row this lane wrote back through the product, then the sanctioned sweep."""
     from tests.e2e import show_sell_stage3_lane as lane3
 
     census = residue_census(tokens, ctx)
@@ -3744,25 +3224,12 @@ def teardown_and_sweep(tokens: Mapping[str, str], ctx: Mapping[str, Any]) -> dic
         wave_event = str(wave["showAndSellId"])
 
         def _close_wave() -> str:
-            # a board the lane APPROVED is history the product keeps: finalization is what
-            # closes an event, and no removal path reopens a finalized split (the approval is
-            # the close). This teardown asks nothing of it - the Unit's cascade deletes the
-            # row, and the standing place it carries rides with it. A crash before approval
-            # leaves a board the teardown still closes by its state rule: release the places
-            # first (a signup survives its own event's end as an ACTIVE row and keeps its
-            # Scout committed), then close by state.
             wave_state = str(
                 api.gql(tokens["alex"], stage3.STAGE_THREE_DOCUMENTS["showAndSell"], {"showAndSellId": wave_event})[
                     "showAndSell"
                 ]["status"]
             )
             if wave_state == "FINALIZED":
-                # the shipped close refuses to release a finalized board's place - witnessed
-                # HERE, while the board row and the Kernel's grant still exist, so the refusal
-                # answers the finalized rule itself (after sweep/cascade it would only answer
-                # NOT_FOUND or the grant check and prove nothing). The release that follows is
-                # the product's own ladder, §5: reopen, correct the record as the Kernel, zero
-                # the pool, close again. No residue is left on the Scout's clock.
                 notes: list[str] = []
                 active = [
                     signup
@@ -3843,10 +3310,6 @@ def teardown_and_sweep(tokens: Mapping[str, str], ctx: Mapping[str, Any]) -> dic
                             },
                         )
                         notes.append(f"place {str(signup['profileId'])[:12]} cancelled on the reopened board")
-                    # the pool must be zero to close again: a zero-pool finalization needs no
-                    # confirmed participant (SPLIT-03 guards only a pool WITH cents), so the
-                    # remaining ACTIVE sales are voided by the Kernel - fixture material, not
-                    # slice history
                     for sale_row in api.gql(
                         tokens["alex"],
                         DOCUMENTS["showAndSellSales"],
@@ -3857,11 +3320,6 @@ def teardown_and_sweep(tokens: Mapping[str, str], ctx: Mapping[str, Any]) -> dic
                         try:
                             _void_wave_sale(tokens["alex"], wave_event, sale_row, data_id)
                         except api.GraphQLError as refusal:
-                            # only the ONE refusal this tolerance exists for: a fulfilled We Owe
-                            # line's stock is the buyer's (SALE-M-03-02), so the product itself
-                            # will never take that sale back and the re-close below answers the
-                            # pool it leaves. A stale-version CONFLICT or any other state refusal
-                            # is a real defect and still raises.
                             message = str(refusal)
                             if "SALE-M-03-02" not in message and "cannot take back stock" not in message:
                                 raise
@@ -3870,14 +3328,6 @@ def teardown_and_sweep(tokens: Mapping[str, str], ctx: Mapping[str, Any]) -> dic
                 try:
                     notes.append(_close_event_step(tokens["alex"], wave_event, data_id, "wave-teardown-re-close"))
                 except RuntimeError as close_refusal:
-                    # the pool holds exactly one sale the product itself will never take back:
-                    # its We Owe line was fulfilled - "a correction or void cannot take back
-                    # stock the buyer has" (SALE-M-03-02) - and a pool with cents needs a
-                    # confirmed participant (SPLIT-03), which the released place was. The
-                    # board then leaves no residue at all: it sits REOPENED and the lane's own
-                    # sanctioned sweep deletes its row and every event-keyed row under it -
-                    # the commitment read-back already answers the place released. Anything
-                    # but that named pair of rules still raises.
                     message = str(close_refusal)
                     if "SPLIT-03" not in message and "needs confirmed work" not in message:
                         raise
@@ -4027,8 +3477,6 @@ def teardown_and_sweep(tokens: Mapping[str, str], ctx: Mapping[str, Any]) -> dic
                             "input": {
                                 "unitId": str(ctx["unitId"]),
                                 "paymentMethodId": str(ctx["paymentMethodId"]),
-                                # not a constant: the QR round trip (upload/confirm/delete) moves this
-                                # row's version mid-run, and the teardown conditions on the live one
                                 "version": {
                                     "expectedVersion": _payment_method_version(
                                         tokens["alex"], str(ctx["unitId"]), str(ctx["paymentMethodId"])
@@ -4068,14 +3516,6 @@ def teardown_and_sweep(tokens: Mapping[str, str], ctx: Mapping[str, Any]) -> dic
     tokens_for_sweep = sweep_tokens(lane, progress) + extra_sweep_tokens(ctx, tokens)
     code, blocked, lines = stage2.fixture_sweep(tokens_for_sweep)
     classes = lane3.classify_sweep(lines)
-    # An APPROVED wave board closes with its finalization, and the cascade takes the board row -
-    # but the place Casey's Scout holds on it is history the product never releases (a finalized
-    # event refuses signup correction, and reopening one to free a place would starve the approved
-    # split of its participants - both halves measured). The row outlives its board exactly like
-    # the standing orphans this board's fixture carries, and the same release answers it: the
-    # Scout's own commitment version, cancelled after the board row is gone, which is the only
-    # read that still resolves for an orphan. Without this the wave hours poison every later
-    # lane's Scout-window search on this account.
     if wave and wave_membership.get("profileId"):
         cleanup_rows.append(
             stage3.run_cleanup_step(
@@ -4094,7 +3534,6 @@ def teardown_and_sweep(tokens: Mapping[str, str], ctx: Mapping[str, Any]) -> dic
 
 
 def write_markdown(path: Path, record: Mapping[str, Any]) -> None:
-    """The human-readable record: one line per acceptance row, grouped by acceptance id."""
     lines = [
         f"# Stage 6.2 §6.3.1 — AUTH-U / AUTH-C lane on {record['app']}",
         "",
@@ -4126,7 +3565,6 @@ def write_markdown(path: Path, record: Mapping[str, Any]) -> None:
 
 
 def main(argv: list[str] | None = None) -> int:
-    """Run the lane; exit 0 only when every row passed and the sweep came back clean."""
     parser = argparse.ArgumentParser(prog="python -m tests.e2e.show_sell_stage6_security")
     parser.add_argument("--app", default=os.environ.get("SS_APP_URL", "https://dev.kernelworx.app"))
     parser.add_argument("--evidence", default="test-results/stage6-security")
@@ -4161,7 +3599,6 @@ def main(argv: list[str] | None = None) -> int:
 
 
 def _report_lane(record: dict[str, Any], name: str) -> int:
-    """Print one lane's verdict and map it to an exit code."""
     rows = record["rows"]
     failures = [row for row in rows if row["pass"] is not True]
     print(
@@ -4177,20 +3614,15 @@ def _report_lane(record: dict[str, Any], name: str) -> int:
         print(f"[stage6-security:{name}] CLEANUP VERDICT {cleanup.get('verdict')}", file=sys.stderr)
         return 1
     post = record.get("postTeardown") or {}
-    # the read-back is the independent proof that no event/allocation/signup/sale row of this
-    # run survives teardown - a green sweep over an unweighed REOPENED board must not exit 0
     if post and post.get("verdict") not in {"cleared", "cleared-unverified"}:
         print(f"[stage6-security:{name}] POST-TEARDOWN READ-BACK {post.get('verdict')}", file=sys.stderr)
         return 1
-    # Amendment B: an unverified verdict passes a lane only WITH its enumeration - the denied-
-    # table list and the retained-by-design list. Omission fails the lane, not just the aggregate.
     if (
         post
         and post.get("verdict") == "cleared-unverified"
         and (
             not post.get("retainedByDesign")
             or not IAM_DENIED_TABLES <= {str(entry.get("table")) for entry in post.get("deniedTables") or []}
-            # a table the attempt demonstrably wrote must carry its keys
             or any(entry.get("written") and not entry.get("keyPrefixes") for entry in post.get("deniedTables") or [])
         )
     ):
@@ -4204,21 +3636,10 @@ def _report_lane(record: dict[str, Any], name: str) -> int:
     return 0
 
 
-# ---------------------------------------------------------------------------------------------
-# Leaf 6.3.2 — the AUTH-P lane: Morgan (Owner), Riley (READ-only share), Taylor (non-owner WRITE).
-# ---------------------------------------------------------------------------------------------
-
-#: The fifth fixture identity: the smoke plan's Taylor, an API-only lane Account (no preview group).
 API_IDENTITY_ENV = ("TEST_QA_SHOW_SELL_API_EMAIL", "TEST_QA_SHOW_SELL_API_PASSWORD")
 
-#: What the shipped lanes do not yet cover, named in every record so a NOT_RUN can never read
-#: as a pass. The global-ADMIN row needs an identity the fixture tool does not mint (an owner
-#: decision, raised on the card); the rest ride the 6.3.3/6.3.4 fixture work on this card.
 RECORD_NOT_RUN_BASE = ("AUTH-U-03 Global-ADMIN shape (no fixture identity holds a global application ADMIN)",)
 
-#: Fields a participant-facing projection must never answer (§2.2 AUTH-P-04 of the GraphQL E2E
-#: descriptions). Asserted against the *raw response bodies* of every participant read the lane
-#: takes, not against the SDL — the SDL can promise a projection while the resolver answers more.
 PARTICIPANT_FORBIDDEN = (
     "actorAccountId",
     "confirmedByAccountId",
@@ -4246,7 +3667,6 @@ query AuthPPending($campaignId: ID!) {
 
 
 def _token_sub(token: str) -> str:
-    """The ``sub`` claim of a Cognito ID token (the account id the share mutations key on)."""
     import base64
 
     payload = token.split(".")[1]
@@ -4255,7 +3675,6 @@ def _token_sub(token: str) -> str:
 
 
 def run_authp_lane(app: str, evidence: Path, keep: bool) -> dict[str, Any]:
-    """§6.3.2: AUTH-P against Morgan, READ-only Riley and non-owner WRITE Taylor, live on one slice."""
     os.environ.setdefault("TEST_QA_SHOW_SELL_BASE_URL", app)
     if not os.environ.get("TEST_USER_POOL_CLIENT_ID", "").strip():
         captured = capture_deployed_app_config(app)
@@ -4270,7 +3689,6 @@ def run_authp_lane(app: str, evidence: Path, keep: bool) -> dict[str, Any]:
     tokens["taylor"] = api.sign_in(api_email, api_password, api.client_id(), api.region())
     _TOKENS.update(tokens)
     started = dt.datetime.now(dt.timezone.utc).isoformat()
-    # Bound at both ends: a newer Deploy Dev publishing mid-lane must be visible, not stamped over.
     deployment_start = deployment_identity(app)
     census_before = census(tokens)
 
@@ -4282,7 +3700,7 @@ def run_authp_lane(app: str, evidence: Path, keep: bool) -> dict[str, Any]:
     def verdict(
         acceptance: str, field: str, actor: str, expected: str, observed: str, ok: bool, detail: str = ""
     ) -> None:
-        ok = ok is True  # round-nine gate: pass is a boolean; a slipped positional never rides on truthiness
+        ok = ok is True
         rows.append(
             {
                 "acceptance": acceptance,
@@ -4359,8 +3777,7 @@ def _authp_probes(
     verdict: Callable[..., None],
     key_of: Callable[[Mapping[str, Any], str, str], str],
 ) -> None:
-    """The AUTH-P matrix, in the order the leaf states it."""
-    blake = str(ctx["membership2"]["campaignId"])  # the second Scout Campaign, joined to the slice
+    blake = str(ctx["membership2"]["campaignId"])
     blake_profile = str(ctx["membership2"]["profileId"])
     avery_profile = str(ctx["profileId"])
     unit_campaign = str(ctx["unitCampaignId"])
@@ -4410,7 +3827,6 @@ def _authp_probes(
             json.dumps(body.get("errors") or body.get("data") or {}, default=str)[:190],
         )
 
-    # ---- grants: Riley READ on Avery, Taylor WRITE on Blake (API-FIX-02) --------------------
     share_riley = api.gql(
         morgan,
         stage2.STAGE_TWO_SUPPORT_DOCUMENTS["shareRead"],
@@ -4438,7 +3854,6 @@ def _authp_probes(
         True,
         f"Riley {share_riley.get('permissions')} on Avery; Taylor {share_taylor.get('permissions')} on Blake",
     )
-    # custody for Blake so Taylor's sale has something to consume
     api.gql(
         tokens["alex"],
         stage2.STAGE_TWO_DOCUMENTS["issueStockToScout"],
@@ -4478,7 +3893,6 @@ def _authp_probes(
         "non-owner WRITE places its collaborator's Scout on the board",
     )
 
-    # ---- allowed reads per grant -------------------------------------------------------------
     allowed(
         "myScoutCustody(Avery)",
         stage2.STAGE_TWO_DOCUMENTS["myScoutCustody"],
@@ -4568,7 +3982,6 @@ def _authp_probes(
     ctx["blakeOrder"] = {"orderId": sale["orderId"]}
     verdict("AUTH-P-05", "createOrder (custody sale, non-owner WRITE)", "taylor", "answer", sale["orderId"], True)
 
-    # ---- AUTH-P-04: participant-safe response shapes -----------------------------------------
     bodies = {
         "Riley custody": Riley_allowed_data["custody"],
         "Riley commitments": Riley_allowed_data["commit"],
@@ -4600,7 +4013,6 @@ def _authp_probes(
         avery_profile not in pending_text,
     )
 
-    # ---- AUTH-P-02: Riley's mutations are refused, with no state change -----------------------
     before = snapshot(tokens["alex"], ctx)
     denied(
         "signupScoutForShowAndSellSlot(Avery)",
@@ -4649,7 +4061,6 @@ def _authp_probes(
         "AUTH-P-02",
     )
 
-    # ---- AUTH-P-03: no Scout-ID substitution --------------------------------------------------
     denied(
         "myScoutCustody(Blake id)",
         stage2.STAGE_TWO_DOCUMENTS["myScoutCustody"],
@@ -4694,7 +4105,6 @@ def _authp_probes(
         "AUTH-P-03",
     )
 
-    # ---- AUTH-P-05 revocation half: revoke Taylor's WRITE, replay, re-grant as READ -----------
     revoked = api.gql(
         morgan,
         stage2.STAGE_TWO_SUPPORT_DOCUMENTS["revokeShare"],
@@ -4783,20 +4193,7 @@ def _authp_probes(
         "taylor",
         "AUTH-P-05",
     )
-    # the AUTH-P-02 denial half gets its own zero-partial-writes witness BEFORE the target
-    # board is written: the fixture's own event row and inventory reservation would otherwise
-    # read as movement inside this bracket
     rows.append(_invariant_row("AUTH-P-02 denial sequence", before, snapshot(tokens["alex"], ctx)))
-    # ---- wave 4/5 mutations under AUTH-P ------------------------------------------------------
-    # A prior round deferred these until the fixture existed; on this same live board they run
-    # now: the Show & Sell sale/correct/void pair, the approval pair, and the payment-method QR
-    # trio are unit-admin surfaces, so no Profile grant - not Owner, not READ, not WRITE on a
-    # Scout profile - reaches them, and the participant reads stay participant-safe.
-    # The sale pair needs a REAL sale at its CURRENT revision on a board where sales are legal:
-    # the resolvers load the sale under its own event after the grant check, so an absent sale
-    # id would let a not-found mask a broken grant check. The Kernel opens a small board on its
-    # own Campaign, assigns the lane's pooled products, and mints the denial target sale the
-    # moment that board is ACTIVE; the teardown voids it and closes the board.
     target_start = dt.datetime.now(dt.timezone.utc) + dt.timedelta(minutes=2)
     target_end = target_start + dt.timedelta(minutes=2)
     target_created = api.gql(
@@ -4849,8 +4246,6 @@ def _authp_probes(
     target_sale_id = str((target_sale.get("sale") or {}).get("saleId") or "")
     target_sale_revision = int((target_sale.get("sale") or {}).get("revision") or 1)
     ctx.setdefault("authpReal", {})["saleId"] = target_sale_id
-    # the target board is a fixture write, not a probe: the denial-sequence invariant snapshots
-    # AFTER it, or its own inventory reservation would read as a moved slice
     before = snapshot(tokens["alex"], ctx)
     wave_sale_input = {
         "input": _sale_input(
@@ -5011,7 +4406,6 @@ _EMAIL = {"riley": "TEST_QA_SHOW_SELL_OUTSIDE_EMAIL"}
 
 
 def authp_teardown(tokens: Mapping[str, str], ctx: Mapping[str, Any]) -> dict[str, Any]:
-    """Take the AUTH-P lane back: collaborator rows first, then the standard slice teardown."""
     from tests.e2e import show_sell_stage3_lane as lane3
 
     census = residue_census(tokens, ctx)
@@ -5023,9 +4417,6 @@ def authp_teardown(tokens: Mapping[str, str], ctx: Mapping[str, Any]) -> dict[st
         target_event = str(target["showAndSellId"])
 
         def _close_authp_target_board() -> str:
-            # the denial target sale must go before the board can close: an approved pool with
-            # cents needs confirmed work, and this board never had a place to confirm - void
-            # the target (authorized Kernel cleanup), then close by state rule with a zero pool
             if target_sale_id:
                 sale_rows = api.gql(
                     tokens["alex"],
@@ -5179,11 +4570,6 @@ def authp_teardown(tokens: Mapping[str, str], ctx: Mapping[str, Any]) -> dict[st
     }
 
 
-# ---------------------------------------------------------------------------------------------
-# Leaf 6.3.3 — the race lane: two callers, one barrier, one coherent result per contested row.
-# ---------------------------------------------------------------------------------------------
-
-#: The wave-4/5 documents the races need and no earlier registry carries.
 RACE_DOCUMENTS: dict[str, str] = {
     "createShowAndSellSale": """
 mutation Stage6RaceSale($input: CreateShowAndSellSaleInput!) {
@@ -5222,7 +4608,6 @@ mutation Stage6RaceReopen($input: ReopenShowAndSellInput!) {
 """.strip(),
 }
 
-#: The eight scenarios §6.3.3 names; every race row cites one.
 RACE_SCENARIOS = (
     "R1 last-stock assignment",
     "R2 final slot capacity",
@@ -5236,14 +4621,12 @@ RACE_SCENARIOS = (
 
 
 def _wait_until(when: dt.datetime, cap: float = 540.0) -> None:
-    """Sleep to an absolute UTC instant; a capped wait never outscores the lane's timeout."""
     delay = (when - dt.datetime.now(dt.timezone.utc)).total_seconds()
     if delay > 0:
         time.sleep(min(delay, cap))
 
 
 def _race(calls: Sequence[Callable[[], dict[str, Any]]], timeout: float = 90.0) -> list[dict[str, Any]]:
-    """Fire every call the instant the barrier opens; return each response body by index."""
     barrier = threading.Barrier(len(calls))
     bodies: list[dict[str, Any] | None] = [None] * len(calls)
     errors: list[str] = []
@@ -5266,13 +4649,11 @@ def _race(calls: Sequence[Callable[[], dict[str, Any]]], timeout: float = 90.0) 
 
 
 def _won(body: Mapping[str, Any]) -> bool:
-    """A racer won when its body answers with data and no error codes."""
     data = body.get("data") or {}
     return not _codes(body) and any(value is not None for value in data.values())
 
 
 def _outcome(bodies: Sequence[Mapping[str, Any]]) -> str:
-    """``W`` per winner, the observed code per loser — the row's measured outcome pair."""
     return " / ".join("W" if _won(body) else (",".join(_codes(body)) or "NO-CODE") for body in bodies)
 
 
@@ -5301,7 +4682,6 @@ def _custody(token: str, unit_campaign_id: str, profile_id: str, product_id: str
 def _sale_input(
     event_id: str, sale_at: str, product_id: str, quantity: int, buyer: str, version: int, idempotency_key: str
 ) -> dict[str, Any]:
-    """``CreateShowAndSellSaleInput``: an all-immediate CASH line inside the event's interval."""
     return {
         "showAndSellId": event_id,
         "saleAt": sale_at,
@@ -5327,16 +4707,6 @@ def _finalize_input(
 
 
 def _close_event_step(token: str, event_id: str, data_id: str, key_step: str) -> str:
-    """Close a lane event by whichever state rule actually fits the board it is standing on.
-
-    Cancellation answers only an event that has not started; an event the lane watched open (the
-    signups under test need that) is closed by finalizing it against its live state - signups are
-    already cancelled by the steps before this one, work is whatever the board recorded, cash is
-    what the desk sold. A board the lane already finalized is simply reported. A step that closes
-    nothing ends as a failed cleanup row, which the sweep gate turns into a failed verdict: an
-    ACTIVE event left on a table no sweep identity can read is exactly the residue this gate exists
-    to refuse.
-    """
     view = api.gql(token, stage3.STAGE_THREE_DOCUMENTS["showAndSell"], {"showAndSellId": event_id})["showAndSell"]
     status = str(view["status"])
     if status in ("FINALIZED", "CANCELLED"):
@@ -5361,20 +4731,11 @@ def _close_event_step(token: str, event_id: str, data_id: str, key_step: str) ->
                 raise
     open_view = api.gql(token, stage3.STAGE_THREE_DOCUMENTS["showAndSell"], {"showAndSellId": event_id})["showAndSell"]
     sales = api.gql(token, DOCUMENTS["showAndSellSales"], {"showAndSellId": event_id})["showAndSellSales"]["items"]
-    # Finalization counts CASH: calculatedExpectedCents sums CASH-snapshot sales only.
     sold_cents = sum(int(row.get("expectedCashCents") or 0) for row in sales if str(row.get("status")) == "ACTIVE")
-    # The counted quantity the resolver expects is what the board owes back: what the allocation
-    # still holds once its own sales have taken their part (the first shape), or the full allocated
-    # count when the event sold nothing (the SDL's first-approval wording). Both are read from the
-    # lane's own allocation rows; whichever answers, the close is recorded with the shape that took.
     last_error: Exception | None = None
     shape_errors: list[str] = []
 
     def return_rows(kind: str) -> list[dict[str, Any]]:
-        # FIN-03/INV-03 (measured on a 3-unit race board): a return line whose count differs from
-        # what the live allocation owes back (allocated minus sold - e.g. a draft sale holding a
-        # unit without selling it) is a stock-only adjustment and MUST carry its reason; a line
-        # with no variance may NOT carry one. Build each line to that rule.
         rows: list[dict[str, Any]] = []
         for a in open_view["allocations"]:
             actual = int(a["remainingQty"]) if kind == "remaining" else int(a["allocatedQty"])
@@ -5417,7 +4778,6 @@ def _close_event_step(token: str, event_id: str, data_id: str, key_step: str) ->
 
 
 def run_race_lane(app: str, evidence: Path, keep: bool) -> dict[str, Any]:
-    """§6.3.3: race every contested pair on dev; one coherent result, zero partial writes."""
     os.environ.setdefault("TEST_QA_SHOW_SELL_BASE_URL", app)
     if not os.environ.get("TEST_USER_POOL_CLIENT_ID", "").strip():
         captured = capture_deployed_app_config(app)
@@ -5425,7 +4785,6 @@ def run_race_lane(app: str, evidence: Path, keep: bool) -> dict[str, Any]:
     tokens = {persona: lane_sign_in(fixture) for persona, fixture in PERSONA_IDS.items()}
     _TOKENS.update(tokens)
     started = dt.datetime.now(dt.timezone.utc).isoformat()
-    # Bound at both ends: a newer Deploy Dev publishing mid-lane must be visible, not stamped over.
     deployment_start = deployment_identity(app)
     census_before = census(tokens)
     ctx: dict[str, Any] = {"raceKeys": []}
@@ -5437,7 +4796,7 @@ def run_race_lane(app: str, evidence: Path, keep: bool) -> dict[str, Any]:
     rows: list[dict[str, Any]] = []
 
     def verdict(race: str, field: str, expected: str, observed: str, ok: bool, detail: str = "") -> None:
-        ok = ok is True  # round-nine gate: pass is a boolean; a slipped positional never rides on truthiness
+        ok = ok is True
         rows.append(
             {
                 "acceptance": "RACE-6.3.3",
@@ -5495,7 +4854,6 @@ def _race_probes(
     verdict: Callable[..., None],
     key_of: Callable[[str, str], str],
 ) -> None:
-    """The eight races, each followed by the read-back that proves the loser wrote nothing."""
     alex, casey, morgan, riley = tokens["alex"], tokens["casey"], tokens["morgan"], tokens["riley"]
     unit_campaign, unit_id = str(ctx["unitCampaignId"]), str(ctx["unitId"])
     main_event = str(ctx["showAndSellId"])
@@ -5504,7 +4862,6 @@ def _race_probes(
     membership2 = ctx.get("membership2") or {}
     blake_profile, blake_campaign = str(membership2.get("profileId") or ""), str(membership2.get("campaignId") or "")
 
-    # ---- R1: last-stock assignment (two issues against the last unassigned kernels) -----------
     before_r1 = _positions(alex, unit_campaign)
     unassigned = int(before_r1[products[0]]["unassignedKernelQty"])
     issue_qty = unassigned // 2 + 1
@@ -5539,7 +4896,6 @@ def _race_probes(
         winners_r1 == 1 and physical_delta == issue_qty and custody_delta == issue_qty,
     )
 
-    # ---- R6: duplicate fulfillment reversal (two reversals of one fresh fulfillment) ---------
     order_ctx = ctx["order"]
     fulfillment_version = int(
         next(
@@ -5591,11 +4947,6 @@ def _race_probes(
     }
 
     def reverse_call(step: str) -> dict[str, Any]:
-        # The shipped Stage 2 lane measures the guard: a door-to-door sale never advances
-        # ``fulfillmentVersion`` (it starts at 0), and every fulfillment and reversal increments
-        # it. So the FULFILL record written above left the Order at ``fv_after_fulfil`` — that is
-        # the version both reversal racers read, and the loser's stale guard is the CONFLICT the
-        # scenario asks for.
         return api.gql_raw(
             alex,
             stage2.STAGE_TWO_DOCUMENTS["reverseIndividualOrderFulfillment"],
@@ -5609,10 +4960,6 @@ def _race_probes(
             },
         )
 
-    # Both racers can come back RESOURCE_BUSY when their transactions collide — a retryable
-    # answer that wrote nothing. The lane re-fires the not-yet-won callers until the row has
-    # one winner or three rounds have spoken; a duplicate reversal across rounds is the failure
-    # the scenario is about, so the round ledger and the reversal-record count both have to agree.
     outstanding = [("reverse-a", "reverse-b"), ("reverse-c", "reverse-d"), ("reverse-e", "reverse-f")]
     won_r6: list[str] = []
     round_lines: list[str] = []
@@ -5635,16 +4982,12 @@ def _race_probes(
         if str(row.get("reversalOfFulfillmentId") or "") == race_fulfillment_id
     ]
     positions_after_reversal = _positions(alex, unit_campaign)
-    # Count EVERY reversal movement this attempt wrote on the campaign before filtering by
-    # product/fulfillment: a filter-then-count could pass on one clean row while a duplicate
-    # reversal for the same fulfillment (the failure R6 exists to catch) hides outside it.
     new_reversal_movements = [
         dict(row)
         for row in api.gql(alex, stage2.STAGE_TWO_DOCUMENTS["inventoryMovements"], {"unitCampaignId": unit_campaign})[
             "inventoryMovements"
         ]["items"]
-        if str(row.get("movementId")) not in movement_ids_before_reversal
-        and str(row.get("movementType")) == "REVERSAL"
+        if str(row.get("movementId")) not in movement_ids_before_reversal and str(row.get("movementType")) == "REVERSAL"
     ]
     reversal_movements = [
         row
@@ -5687,7 +5030,6 @@ def _race_probes(
         "reversalMovements": reversal_movements,
     }
 
-    # ---- R8: final-grant revocation versus redemption (one invite, two callers) --------------
     invite_code = str(ctx["invites"]["active"])
 
     bodies_r8 = _race(
@@ -5723,12 +5065,6 @@ def _race_probes(
         f"redeemed={'yes' if redeemed else 'no'}",
     )
 
-    # ---- R8b: the actual grant-revocation pair (revokeUnitAccessGrant vs redemption) -----------
-    # The invite revoke/redemption pair above serializes on the invite row. The grant edge the
-    # checklist names is the LAST Unit Admin grant: revokeUnitAccessGrant refuses the last grant with
-    # CONFLICT (SDL: "the last grant returns CONFLICT"), and a redemption racing that refusal decides
-    # whether the grant was "last" at all. A scratch Unit keeps the lane's own board authorized:
-    # whichever of the two identities survives owns the scratch Unit, and its rows ride the sweep.
     scratch = api.gql(
         casey,
         SETUP_DOCUMENTS["createUnit"],
@@ -5805,8 +5141,6 @@ def _race_probes(
         "revoke=" + (",".join(_codes(bodies_r8b[0])) or "W") + " redeem=" + (",".join(_codes(bodies_r8b[1])) or "W")
     ]
     for _round in range(2):
-        # RESOURCE_BUSY is a retryable collision that wrote nothing: re-fire only the caller that has
-        # no terminal answer, so the race decides on its conditionals, not on a transient collision.
         revoke_busy = (
             bool(_codes(bodies_r8b[0])) and not _won(bodies_r8b[0]) and "CONFLICT" not in _codes(bodies_r8b[0])
         )
@@ -5828,15 +5162,9 @@ def _race_probes(
     riley_grant = str((_winner_data(bodies_r8b[1]).get("redeemUnitInvite") or {}).get("accountId") or "")
     revoke_accepted = _won(bodies_r8b[0])
     revoke_refused = "CONFLICT" in _codes(bodies_r8b[0])
-    # the read-back is taken by a caller the outcome leaves holding a grant: unitAdmins requires an
-    # active grant for the reader (unit_operations.py:1206), and the accepted branch has just
-    # revoked casey's - riley, the redemption winner, is the witness there.
     r8b_reader = riley if revoke_accepted else casey
     admins_final = api.gql(r8b_reader, DOCUMENTS["unitAdmins"], {"unitId": scratch_unit})["unitAdmins"]["items"]
     admins_final_ids = sorted(str(row["accountId"]) for row in admins_final)
-    # The two legal orders, each with its read-back: redemption first means the revoke was no longer
-    # the last grant and landed; revoke-first means the last-grant CONFLICT stands and the grant row
-    # survived the racing call untouched.
     if revoke_accepted:
         r8b_ok = admins_final_ids == sorted({riley_grant}) and bool(riley_grant)
         r8b_detail = (
@@ -5859,7 +5187,6 @@ def _race_probes(
         r8b_ok,
     )
 
-    # ---- the race-day event: the board the timing races share --------------------------------
     now = dt.datetime.now(dt.timezone.utc)
     race_start = (now + dt.timedelta(minutes=4)).replace(second=0, microsecond=0)
     race_end = race_start + dt.timedelta(minutes=5)
@@ -5880,7 +5207,6 @@ def _race_probes(
         )["createShowAndSell"]["showAndSellId"]
     )
     ctx["raceEventId"] = race_event
-    # name the board in the run log so a stopped attempt's residue is enumerable by hand
     print(f"[limits-race] race event {race_event}")
     race_view = api.gql(alex, stage3.STAGE_THREE_DOCUMENTS["showAndSell"], {"showAndSellId": race_event})["showAndSell"]
     api.gql(
@@ -5889,10 +5215,6 @@ def _race_probes(
         {
             "input": stage3.assign_inventory_input(
                 race_event,
-                # (ocr finding) 3 units, not 2: the R5 pair still has exactly one winner (two 2-unit
-                # sales, only one fits), and the leftover unit leaves the R7 1-unit contender genuinely
-                # eligible at the fire — a two-unit allocation would make that pair a stock refusal,
-                # not the version race it claims.
                 [(products[1], 3)],
                 int(race_view["version"]),
                 idempotency_key=key_of("assignShowAndSellInventory", "race-event"),
@@ -5917,7 +5239,6 @@ def _race_probes(
         )["upsertShowAndSellSlot"]["slotId"]
     )
 
-    # ---- R2: final slot capacity (two candidates, one seat) -----------------------------------
     def race_signup(step: str, campaign_id: str, profile_id: str) -> dict[str, Any]:
         return api.gql_raw(
             morgan,
@@ -5965,7 +5286,6 @@ def _race_probes(
         else (avery_profile, avery_campaign)
     )
 
-    # ---- R4: cancellation versus signup (the released seat is the prize) ----------------------
     bodies_r4 = _race(
         [
             lambda: api.gql_raw(
@@ -6002,11 +5322,6 @@ def _race_probes(
         cancel_won and len(board_r4) <= 1,
     )
     if not board_r4:
-        # The coherent "cancel first, racer refused" branch leaves the seat empty; the later
-        # races (work, sales, finalization) need a Scout on the board, so the lane puts one
-        # back through the ordinary signup path, marked as a repair rather than a race.  It
-        # must be the profile that never held this slot: a cancelled signup stays history and
-        # the same (profile, slot) pair can never be signed up again.
         api.gql(
             morgan,
             stage3.STAGE_THREE_DOCUMENTS["signupScoutForShowAndSellSlot"],
@@ -6021,7 +5336,6 @@ def _race_probes(
             },
         )
 
-    # ---- R5: last-unit sales (two table sales against a two-unit allocation) ------------------
     _wait_until(race_start + dt.timedelta(seconds=40))
     before_r5 = _positions(alex, unit_campaign)
     race_version = _event_version(alex, race_event)
@@ -6070,7 +5384,6 @@ def _race_probes(
         f"cash cents {ctx['raceSaleCents']}; soldInPossession delta {sold_delta}",
     )
 
-    # ---- confirmed work while the event is open: finalize's precondition ----------------------
     active_row = next(
         row
         for row in api.gql(
@@ -6104,7 +5417,6 @@ def _race_probes(
         }
     )
 
-    # ---- R7: finalization versus source changes (the finalized board is the prize) ------------
     _wait_until(race_end + dt.timedelta(seconds=25))
     race_view = api.gql(alex, stage3.STAGE_THREE_DOCUMENTS["showAndSell"], {"showAndSellId": race_event})["showAndSell"]
     returns = [
@@ -6132,10 +5444,6 @@ def _race_probes(
             },
         )
 
-    # The contending change is a sale with saleAt INSIDE the interval: at the firing instant both
-    # callers are eligible (the event closed but is not finalized; the sale window is the event's own),
-    # so this pair races on the event version itself, not on a state guard one caller had already
-    # forfeited. The allocation row carries the winner's write and the loser's silence.
     def _race_allocation(product_id: str) -> dict[str, Any]:
         rows = api.gql(
             alex,
@@ -6168,42 +5476,21 @@ def _race_probes(
     finalize_won, sale_won = _won(bodies_r7[0]), _won(bodies_r7[1])
 
     def _loser_refusal(body: dict[str, Any]) -> tuple[str, bool]:
-        """How a losing caller is refused, in its own words.
-
-        A loser that read its version BEFORE the winner landed answers CONFLICT on the moved
-        version. A loser whose version read happened after the winner landed (each racing
-        thread reads the live version when it starts) answers the moved-plan guard instead -
-        INVALID_INPUT naming the plan the race made stale. Both refusals are the same proof:
-        the pair serializes and the loser's write never lands. Anything else - a second
-        success, or a refusal that names neither moved version nor moved plan - fails.
-        """
         codes = _codes(body)
         message = ((body.get("errors") or [{}])[0].get("message") or "")[:160]
         refused = bool(codes) and all(code in ("CONFLICT", "INVALID_INPUT") for code in codes)
         names_move = any(
             needle in message.lower()
             for needle in (
-                # the event-state guard: finalize landed during the loser's read, so the event is
-                # FINALIZED when the sale's own state check runs (EVENT_STATE_REFUSES_SALE)
                 "pooled sales are entered while an event is active",
-                "changed since you read it",  # the version guard, in the product's sentence
-                "needs confirmed work",  # pool guard against the moved participants
-                "unassigned cent",  # rounding guard against the moved pool
-                # the cash guard against a plan the race moved: a sale that landed first
-                # changes the pool the finalize plan was computed from (CASH-04)
+                "changed since you read it",
+                "needs confirmed work",
+                "unassigned cent",
                 "cash discrepancy",
-                # the stock-variance guard against moved allocation, in the product's own
-                # full sentence (FIN-03) - a bare word like "reason" would match any
-                # INVALID_INPUT that merely mentions one
                 "changes stock only through a linked stock-only adjustment with a reason",
-                # the same moved-allocation guard from the other side (INV-03): the race moved
-                # stock under the finalize plan and the plan's stock delta now needs a link
                 "reason is required with a stock-only adjustment",
-                "released",  # the allocation guard: finalize released what the sale would sell
+                "released",
                 "no longer",
-                # the platform's own concurrency CONFLICT sentence (mutations.py conflict
-                # helper): the version guard speaking directly, the plainest moved-version
-                # answer a loser can give
                 "the resource changed underneath this request",
             )
         )
@@ -6241,10 +5528,6 @@ def _race_probes(
         persisted_ok,
     )
     if not finalize_won:
-        # The sale won the version; the lane still owes finalize's authorized answer, recomputed
-        # against the post-sale state (returns from the current allocation rows, cash including the
-        # winning sale's cents) - the stale-source guard refuses the pre-race plan, and that is R7's
-        # other half.
         stale = finalize_call("race-finalize-stale")
         verdict(
             "R7 finalization versus source changes",
@@ -6288,10 +5571,6 @@ def _race_probes(
         str(finalized["status"]),
         str(finalized["status"]) == "FINALIZED",
     )
-    # A sale after the interval is a source change the finalized board must refuse while it is still
-    # FINALIZED - taken before the reopen, so the guard under test is the finalized event's own, not
-    # the reopened one; the saleAt is past endAt. The zero-partial-writes half rides on the allocation
-    # read, not on the error code.
     allocation_pre_late = _race_allocation(products[1])
     late_sale = api.gql_raw(
         alex,
@@ -6323,10 +5602,6 @@ def _race_probes(
             (not _won(late_sale) and bool(_codes(late_sale)))
             or bool(_winner_data(late_sale).get("createShowAndSellSale", {}).get("draftOnly"))
         )
-        # the late sale must change nothing on the allocation: bracket the attempt with a read,
-        # compare against that (the row carries whatever R7, the sale-won branch, and the
-        # approval's own stock release left), never an arithmetic model of it (measured at
-        # w190sec-1209210515-df84: the released board answered remainingQty 0 where the model said 1).
         and int(allocation_late["soldQty"]) == int(allocation_pre_late["soldQty"])
         and int(allocation_late["remainingQty"]) == int(allocation_pre_late["remainingQty"]),
         f"soldQty {allocation_pre_late['soldQty']}->{allocation_late['soldQty']}, remainingQty "
@@ -6357,7 +5632,6 @@ def _race_probes(
             }
         )
 
-    # ---- R3: membership removal versus signup -------------------------------------------------
     slot_open = str(ctx["progress"]["slots"][1]["slotId"])
 
     def r3_signup() -> dict[str, Any]:
@@ -6414,7 +5688,6 @@ def _race_probes(
 
 
 def race_teardown(tokens: Mapping[str, str], ctx: Mapping[str, Any]) -> dict[str, Any]:
-    """Take the race lane back: race-day rows first, then the standard slice teardown."""
     from tests.e2e import show_sell_stage3_lane as lane3
 
     census = residue_census(tokens, ctx)
@@ -6543,14 +5816,7 @@ def race_teardown(tokens: Mapping[str, str], ctx: Mapping[str, Any]) -> dict[str
     }
 
 
-# ---------------------------------------------------------------------------------------------
-# Leaf 6.3.4 — the idempotency lane: the same key replays its answer; changed content under that
-# key is refused INVALID_INPUT and writes nothing.
-# ---------------------------------------------------------------------------------------------
-
-
 def run_idemp_lane(app: str, evidence: Path, keep: bool) -> dict[str, Any]:
-    """§6.3.4: retry createUnit, invite redemption, assignment, sale, fulfillment and finalization."""
     os.environ.setdefault("TEST_QA_SHOW_SELL_BASE_URL", app)
     if not os.environ.get("TEST_USER_POOL_CLIENT_ID", "").strip():
         captured = capture_deployed_app_config(app)
@@ -6558,7 +5824,6 @@ def run_idemp_lane(app: str, evidence: Path, keep: bool) -> dict[str, Any]:
     tokens = {persona: lane_sign_in(fixture) for persona, fixture in PERSONA_IDS.items()}
     _TOKENS.update(tokens)
     started = dt.datetime.now(dt.timezone.utc).isoformat()
-    # Bound at both ends: a newer Deploy Dev publishing mid-lane must be visible, not stamped over.
     deployment_start = deployment_identity(app)
     census_before = census(tokens)
     ctx: dict[str, Any] = {"raceKeys": []}
@@ -6570,7 +5835,7 @@ def run_idemp_lane(app: str, evidence: Path, keep: bool) -> dict[str, Any]:
     rows: list[dict[str, Any]] = []
 
     def verdict(field: str, expected: str, observed: str, ok: bool, detail: str = "") -> None:
-        ok = ok is True  # round-nine gate: pass is a boolean; a slipped positional never rides on truthiness
+        ok = ok is True
         rows.append(
             {
                 "acceptance": "IDEM-6.3.4",
@@ -6629,8 +5894,6 @@ def _idemp_probes(
     verdict: Callable[..., None],
     key_of: Callable[[str, str], str],
 ) -> None:
-    """One original write per operation (the build already made it), then its replay and its
-    changed-content twin; the read-back after each pair proves the changed attempt wrote nothing."""
     alex, morgan, casey = tokens["alex"], tokens["morgan"], tokens["casey"]
     data_id = str(ctx["dataId"])
     unit_number = int(data_id.split("-")[1])
@@ -6641,7 +5904,6 @@ def _idemp_probes(
     def idem(op: str, step: str) -> dict[str, Any]:
         return _key(key_of(op, step))
 
-    # ---- createUnit -------------------------------------------------------------------------
     unit_input = {
         "unitType": UNIT_TYPE,
         "unitNumber": unit_number,
@@ -6679,9 +5941,6 @@ def _idemp_probes(
         json.dumps(changed.get("errors") or changed.get("data") or {})[:180],
     )
 
-    # ---- redeemUnitInvite ---------------------------------------------------------------------
-    # (ocr finding) the admin baseline is read before the replay is sent: a baseline read after
-    # it would compare two post-replay states and could never witness a replay-caused grant.
     admins_before = api.gql(alex, DOCUMENTS["unitAdmins"], {"unitId": ctx["unitId"]})["unitAdmins"]["items"]
     replay = api.gql_raw(
         casey,
@@ -6700,15 +5959,6 @@ def _idemp_probes(
         f"accountId match={str(grant.get('accountId') or '') == str(ctx['caseyAccountId'])}",
         _won(replay) and str(grant.get("accountId") or "") == str(ctx["caseyAccountId"]),
     )
-    # The redemption half of the idempotency contract, per §API 3.1 as ruled on this card: the key is
-    # scoped to actor + operation + resource scope, and for redemption the content IS the scope (the
-    # inviteCode). Changed-content INVALID_INPUT is therefore unreachable here by design — a different
-    # code is a different key — and the evidence the card asks for instead is (a) identical content
-    # replays the original grant with no second consume and no second adminCount increment, and
-    # (b) no cross-scope replay: a different code runs in its own scope, and a consumed code under a
-    # fresh key is not the cached first grant. The INVALID_INPUT half stays asserted on the mutations
-    # whose scope is stable while content varies (createUnit, assignment, sale, fulfillment,
-    # finalization — all above/below in this record).
     replay_admins = api.gql(alex, DOCUMENTS["unitAdmins"], {"unitId": ctx["unitId"]})["unitAdmins"]["items"]
     verdict(
         "redeemUnitInvite identical replay: no second grant",
@@ -6765,7 +6015,6 @@ def _idemp_probes(
         json.dumps(consumed_replay.get("errors") or consumed_replay.get("data") or {})[:180],
     )
 
-    # ---- assignShowAndSellInventory -----------------------------------------------------------
     replay = api.gql_raw(
         alex,
         stage3.STAGE_THREE_DOCUMENTS["assignShowAndSellInventory"],
@@ -6817,7 +6066,6 @@ def _idemp_probes(
         _codes(changed) == ["INVALID_INPUT"] and all(int(a["allocatedQty"]) == 2 for a in alloc),
     )
 
-    # ---- createOrder (the custody sale) --------------------------------------------------------
     replay = api.gql_raw(
         morgan,
         stage2.STAGE_TWO_DOCUMENTS["createOrder"],
@@ -6870,7 +6118,6 @@ def _idemp_probes(
         _codes(changed) == ["INVALID_INPUT"] and len(orders_before) == len(orders_after),
     )
 
-    # ---- fulfillIndividualOrderLine ------------------------------------------------------------
     fulfil_key = stage3.idempotency_key_for("fulfillIndividualOrderLine", data_id, "fulfil")
     replay = api.gql_raw(
         alex,
@@ -6910,7 +6157,6 @@ def _idemp_probes(
         _codes(changed) == ["INVALID_INPUT"] and len(fills_before) == len(fills_after),
     )
 
-    # ---- finalizeShowAndSell: its own race-day event -------------------------------------------
     now = dt.datetime.now(dt.timezone.utc)
     race_start = (now + dt.timedelta(minutes=4)).replace(second=0, microsecond=0)
     race_end = race_start + dt.timedelta(minutes=5)
@@ -7055,11 +6301,6 @@ def _idemp_probes(
     )
 
 
-# ---------------------------------------------------------------------------------------------
-# Leaf 6.4.1 — the operating-limit lane: the boundaries the board publishes, exercised at the
-# boundary and one past it (EVT-M-04-03, SLOT-M-01-02, EVT-M-04-01's concurrent half).
-# ---------------------------------------------------------------------------------------------
-
 LIMITS_DOCUMENTS: dict[str, str] = {
     "createCatalog": """
 mutation Stage6LimitsCreateCatalog($input: CreateCatalogInput!) {
@@ -7075,12 +6316,6 @@ mutation Stage6LimitsDeleteCatalog($catalogId: ID!) {
 
 
 def _delete_catalog_after_sweep(token: str, catalog_id: str) -> str:
-    """Soft-delete a lane catalog after the fixture sweep removed its Unit Campaign.
-
-    ``deleteCatalog`` refuses while ``catalogId-index`` still answers a Unit Campaign.
-    The sweep deletes the base-table row first, so the GSI needs a brief window to
-    catch up; only the in-use refusal is retried, and every other error fails at once.
-    """
     deadline = time.monotonic() + 30.0
     while True:
         try:
@@ -7111,7 +6346,6 @@ LIMITS_SCENARIOS = (
 
 
 def run_limits_lane(app: str, evidence: Path, keep: bool) -> dict[str, Any]:
-    """§6.4.1: exercise the published operating limits on dev at and one past each boundary."""
     os.environ.setdefault("TEST_QA_SHOW_SELL_BASE_URL", app)
     if not os.environ.get("TEST_USER_POOL_CLIENT_ID", "").strip():
         captured = capture_deployed_app_config(app)
@@ -7119,7 +6353,6 @@ def run_limits_lane(app: str, evidence: Path, keep: bool) -> dict[str, Any]:
     tokens = {persona: lane_sign_in(fixture) for persona, fixture in PERSONA_IDS.items()}
     _TOKENS.update(tokens)
     started = dt.datetime.now(dt.timezone.utc).isoformat()
-    # Bound at both ends: a newer Deploy Dev publishing mid-lane must be visible, not stamped over.
     deployment_start = deployment_identity(app)
     census_before = census(tokens)
     ctx: dict[str, Any] = {"raceKeys": []}
@@ -7139,7 +6372,7 @@ def run_limits_lane(app: str, evidence: Path, keep: bool) -> dict[str, Any]:
         detail: str = "",
         row_id: str = "",
     ) -> None:
-        ok = ok is True  # round-nine gate: pass is a boolean; a slipped positional never rides on truthiness
+        ok = ok is True
         row: dict[str, Any] = {
             "acceptance": "LIMITS-6.4.1",
             "field": field,
@@ -7201,16 +6434,12 @@ def _limits_probes(
     verdict: Callable[..., None],
     key_of: Callable[[str, str], str],
 ) -> None:
-    """Each boundary is taken at its maximum, then one past it; the refusal must change nothing."""
     alex, morgan = tokens["alex"], tokens["morgan"]
     data_id = str(ctx["dataId"])
     unit_id = str(ctx["unitId"])
     main_event = str(ctx["showAndSellId"])
     clock = dt.datetime.fromisoformat(str(ctx["progress"]["startAt"]).replace("Z", "+00:00"))
 
-    # ---- the 20-slot board, then the 21st (SLOT-M-01-02) --------------------------------------
-    # The ladder built three slots; seventeen small ones fill the unoccupied 04:00-05:00 hour,
-    # one of them at the capacity maximum, and every version token is re-read from the board.
     def board_slots() -> list[dict[str, Any]]:
         return api.gql(alex, stage3.STAGE_THREE_DOCUMENTS["showAndSell"], {"showAndSellId": main_event})["showAndSell"][
             "slots"
@@ -7266,7 +6495,6 @@ def _limits_probes(
         (not _won(refused) and bool(_codes(refused))) and len(board) == 20,
     )
 
-    # ---- capacity at the maximum and one past it ----------------------------------------------
     wide = next(s for s in board if int(s["capacity"] or 0) == 100)
     updated = api.gql_raw(
         alex,
@@ -7319,28 +6547,16 @@ def _limits_probes(
         (not _won(over) and bool(_codes(over))) and int(wide_after["capacity"]) == 100,
     )
 
-    # ---- a 16-product catalog and the 90-action preflight (EVT-M-04-03) ------------------------
     catalog = api.gql(
         alex,
         LIMITS_DOCUMENTS["createCatalog"],
         {
             "input": {
                 "catalogName": f"W190 limits16 {data_id}",
-                # isPublic True by measurement: a USER_CREATED private catalog is not answerable to
-                # its own creator through _require_usable_catalog (the owner leg of the visibility
-                # rule does not hold for the user-path createCatalog), so the lane takes the public
-                # branch — visibility-scoped to nothing here, since only this lane's Unit Campaign
-                # ever names this catalog id.
                 "isPublic": True,
                 "products": [
                     {
                         "productName": f"Limits kernel {i}",
-                        # i=16 prices the width-board product at 100 cents; i=26 (p_money) prices the
-                        # money-boundary product at 1,000 cents (100,000 items hit the 100,000,000-cent
-                        # MAX_MONEY_CENTS line and total exactly while staying under MAX_QUANTITY);
-                        # i=17 (p_pri) and i=18 (p_red, the reduction fixture's four-box Kernel) price
-                        # at 5 cents; i=19..25 are overflow products the width board's plan grows
-                        # through until the shipped 90-action finalization budget refuses the next one.
                         "price": 12.34
                         if i == 0
                         else 7.0
@@ -7364,8 +6580,6 @@ def _limits_probes(
     priced = {str(p["productId"]): float(p["price"]) for p in catalog["products"]}
     product_ids = list(priced)
     p_a, p_b = product_ids[0], product_ids[1]
-    # index-pinned (several products share the 5-cent price): 16 width-boundary, 17 the sale-shape
-    # shelf product, 18 the reduction fixture's Kernel, 19..25 the overflow products, 26 money boundary.
     p_bnd = product_ids[16]
     p_pri = product_ids[17]
     p_red = product_ids[18]
@@ -7422,10 +6636,6 @@ def _limits_probes(
         },
     )
 
-    # +35 min, not +4: earlier stopped attempts of this lane left orphaned events and ACTIVE
-    # signups on the un-scannable show-and-sells table (the crash sweep cannot prove those tables),
-    # and the Scout overlap guard refuses a new place inside their hours. The lane waits at the
-    # frontier instead of sharing the immediate horizon.
     now = dt.datetime.now(dt.timezone.utc)
     f_start = (now + dt.timedelta(minutes=35)).replace(second=0, microsecond=0)
     f_end = f_start + dt.timedelta(minutes=6)
@@ -7450,12 +6660,6 @@ def _limits_probes(
         raise RuntimeError(f"limits event-f refused: {_codes(ev_f)}")
     event_f = str(_winner_data(ev_f)["createShowAndSell"]["showAndSellId"])
     ctx["limitsEventF"] = event_f
-    # every one of the sixteen gets a receipt: assigning an item of a product the Unit Campaign
-    # has never received is over its unassigned stock, and the batch is all-or-nothing — the
-    # refusal names the product and the overage.
-    # 260 per probe product: 1 for the 16-product assignment batch, 200 for the width-sale board
-    # (two 100-item draws of the widest batch), and the over-assignment probe goes one PAST the
-    # unassigned remainder (260 over 260-1 = 259) exactly as it did when the receipt read 5.
     extra_receipt_qty = 260
     for index, (pid, qty) in enumerate(
         ((p_a, 1200), (p_b, 999), (p_bnd, 60000), (p_red, 4), (p_pri, 24), (p_money, 500000))
@@ -7512,10 +6716,6 @@ def _limits_probes(
 
     p_c = product_ids[2]
     snapshot = {(str(a["productId"]), int(a["remainingQty"])) for a in alloc_f}
-    # measured (r6): a fresh assignment of a product the event already holds REPLACES the row's
-    # quantity (upsert), and the overage guard sums committed rows of overlapping events against
-    # sellable - so the over-budget line is the receipt quantity plus an overage, not the receipt
-    # plus the event's own first row.
     over_batch = (
         [(p_c, extra_receipt_qty + 40)] + [(pid, 1) for pid in probe_ids if pid != p_c] + [(p_a, 500), (p_b, 547)]
     )
@@ -7546,10 +6746,6 @@ def _limits_probes(
         (not _won(refused_batch) and bool(_codes(refused_batch))) and snapshot == after_snapshot,
     )
 
-    # The finalized fixture must itself carry the capacity combination the order names: this board
-    # ends with twenty slots, one of them at the capacity maximum. (The 21st-slot and 101-capacity
-    # refusals are proven on the ladder board; what this section owes is that the SAME combination
-    # finalizes, not only that it refuses one past it.)
     assign_bnd = api.gql_raw(
         alex,
         stage3.STAGE_THREE_DOCUMENTS["assignShowAndSellInventory"],
@@ -7621,7 +6817,6 @@ def _limits_probes(
         },
     )
 
-    # ---- concurrent over-assignment (EVT-M-04-01's concurrent half) ---------------------------
     event_g = str(
         api.gql(
             alex,
@@ -7666,8 +6861,7 @@ def _limits_probes(
         f"warnings branch: {json.dumps(_winner_data(over_g).get('assignShowAndSellInventory', {}).get('warnings', []))[:120]}",
     )
 
-    # ---- largest computed sales, then the maximal fixture finalizes ----------------------------
-    _wait_until(f_start + dt.timedelta(seconds=40), cap=2600.0)  # the frontier wait, not the capped race wait
+    _wait_until(f_start + dt.timedelta(seconds=40), cap=2600.0)
     api.gql(
         alex,
         stage3.STAGE_THREE_DOCUMENTS["confirmShowAndSellWork"],
@@ -7685,12 +6879,6 @@ def _limits_probes(
         "saleAt": (f_start + dt.timedelta(minutes=1)).isoformat(),
         "buyerName": "Maximal buyer",
         "lineItems": [
-            # the stack puts MAX_MONEY_CENTS (100,000,000 cents) on EACH line subtotal (counting
-            # immediate AND We Owe items), on the sale totalCents, AND on the whole event pool at
-            # approval (wholePoolCents). This fixture sits well under that bound: 12.34 x
-            # (100 immediate + 400 owed = 500) = 617,000 for line A, 7.00 x 547 = 382,900 for
-            # line B, total 999,900. The money-boundary probes below take p_money to the exact
-            # 100,000,000-cent bound and one unit past it in the same fail-before-write shape.
             {"productId": p_a, "immediateQty": 100, "weOweQty": 400},
             {"productId": p_b, "immediateQty": 547, "weOweQty": 0},
         ],
@@ -7722,17 +6910,9 @@ def _limits_probes(
         len(obligations) == 1 and int(obligations[0]["remainingQty"]) == 400,
     )
 
-    # ---- the money ceiling AT the boundary (the transaction boundary, not under it) ------------
-    # The money ceiling is MAX_MONEY_CENTS = 100,000,000 cents on each line subtotal (immediate
-    # AND We Owe items counted together) and on the sale total. Both sale shapes are taken exactly
-    # AT that boundary and one unit past it on p_money ($10.00 = 1,000 cents): 100,000 units hit
-    # 100,000,000 cents on the nose, and 100,001 units is 100,001,000 cents while staying under
-    # the 1,000,000-unit quantity cap and the board's 400,000-unit allocation.
     past_line_items = [{"productId": p_money, "immediateQty": 100001, "weOweQty": 0}]
 
     def boundary_sale(step: str, lines: list[tuple[int, int]]) -> dict[str, Any]:
-        # Lines on the 1,000-cent product: a multi-line batch widens the transaction the money
-        # rule is applied to without touching any other product.
         return api.gql_raw(
             alex,
             RACE_DOCUMENTS["createShowAndSellSale"],
@@ -7744,11 +6924,6 @@ def _limits_probes(
                     "lineItems": [
                         {"productId": p_money, "immediateQty": immediate, "weOweQty": owed} for immediate, owed in lines
                     ],
-                    # CHECK, not CASH: the per-sale line/total ceiling these probes take at the
-                    # boundary is method-agnostic, while the SAME 100,000,000-cent cap measured again
-                    # at finalization is the CASH reconciliation field (calculatedExpectedCents sums
-                    # CASH-snapshot sales only). Paying these by CHECK keeps the probe on the rule
-                    # it is about and leaves the event's cash reconciliation for the CASH fixture.
                     "paymentMethodCode": "CHECK",
                     "version": {"expectedVersion": _event_version(alex, event_f)},
                     "idempotency": {"idempotencyKey": key_of("createShowAndSellSale", f"limits-bnd-{step}")},
@@ -7774,10 +6949,6 @@ def _limits_probes(
         return int((alloc_bnd() or {}).get("soldQty") or 0)
 
     def boundary_witness() -> tuple[int, int, int, int]:
-        """(event version, ACTIVE sale count, p_money physical, obligation count) - the state a
-        refused oversized sale must leave exactly as it found it, including no marker of a
-        committed write: the show-and-sells marker rows are unreadable to this identity, and the
-        event version is the product surface such a commit would have moved."""
         sales_now = api.gql(alex, DOCUMENTS["showAndSellSales"], {"showAndSellId": event_f})["showAndSellSales"][
             "items"
         ]
@@ -7813,9 +6984,6 @@ def _limits_probes(
         f"codes={','.join(_codes(at_line)) or 'W'}; soldQty {sold_before_boundary}->{sold_at()}",
         _won(at_line) and sold_at() == sold_before_boundary + 100000,
     )
-    # Past the boundary the probe stays stock-eligible on purpose - the board holds far more of
-    # this product than the probe asks for, so only the MONEY rule can refuse it, and the
-    # assertion pins the money message rather than any error.
     witness_before = boundary_witness()
     past_line = boundary_sale("past-line", [(100001, 0)])
     witness_after = boundary_witness()
@@ -7826,8 +6994,6 @@ def _limits_probes(
         f"codes={','.join(_codes(past_line)) or 'W'}; witness {witness_before}->{witness_after}",
         money_refused(past_line, "subtotalCents") and witness_before == witness_after,
     )
-    # Two lines, each well inside the per-line subtotalCents cap: the aggregate totalCents guard
-    # is the only money rule that can refuse the one-item-past twin below (review round 2).
     at_mixed = boundary_sale("at-mixed", [(60000, 0), (0, 40000)])
     at_mixed_sale = ((_winner_data(at_mixed).get("createShowAndSellSale") or {}).get("sale")) or {}
     verdict(
@@ -7849,17 +7015,6 @@ def _limits_probes(
         money_refused(past_mixed, "totalCents") and witness_before2 == witness_after2,
     )
 
-    # ---- the same-key follow-ups to a money refusal, WITH their control ------------------------
-    # What this trio MEASURES, without claims about the mechanism: a money-refused sale's key,
-    # asked again with the SAME content, answers a refusal again; asked with CHANGED valid
-    # content, WRITES - byte-identical to what a fresh key answers (preconditions unchanged, the
-    # same-content ask attempted FIRST so no control write moves the event version between them).
-    # Whether the same-content refusal is a recorded replay or the same pre-write money guard
-    # validated twice is NOT separable from these probes (the sale resolver scopes its idempotency
-    # marker by event and checks the request fingerprint separately, unit_operations.py:11532),
-    # and the owner's content-as-scope ruling belongs to invite redemption - it is not extended
-    # here. The earlier ledger reading ("a money refusal burns its key") is retracted in the run
-    # notes; every sale this section writes is tracked by ID for the void pass below.
     probe_payload = {
         "showAndSellId": event_f,
         "saleAt": (f_start + dt.timedelta(minutes=2)).isoformat(),
@@ -7932,16 +7087,6 @@ def _limits_probes(
         _won(control) and bool(control_sale.get("saleId")),
     )
 
-    # ---- the widest transaction the sale write planner carries, on its own short board ---------
-    # The planner groups stock writes by product (sale_line_quantities), so the transaction WIDTH
-    # that matters is distinct products per sale, and the money ceiling applies to the plan as a
-    # whole. 16 distinct products at 100 cents of plan each is the widest batch this fixture can
-    # compute to exactly 1,000,000 cents; the first plan past that budget must change nothing,
-    # including leaving no idempotency marker - proven by running the SAME key afterwards with
-    # valid content: had the refusal left a marker, that retry would answer as a replay of the
-    # refusal instead of writing. The width fixture finalizes on its own board (event_w) with an
-    # ACTIVE pool of exactly 1,000,000 cents ($10,000) - an aggregate well above the old quantity
-    # ceiling, accepted under the 100,000,000-cent money bound.
     w_start = f_start + dt.timedelta(seconds=90)
     w_end = f_start + dt.timedelta(minutes=4)
     event_w = str(
@@ -7992,16 +7137,13 @@ def _limits_probes(
     width_qty = {pid: 50 for pid in width_ids}
     width_qty[p_a] = 50
     width_qty[p_b] = 25
-    width_qty[p_bnd] = 958  # 13x50x500 + 50x1234 + 25x700 + 958x100 = exactly 500,000 cents
+    width_qty[p_bnd] = 958
     api.gql(
         alex,
         stage3.STAGE_THREE_DOCUMENTS["assignShowAndSellInventory"],
         {
             "input": stage3.assign_inventory_input(
                 event_w,
-                # room for BOTH accepted shapes (each draw consumes its allocation) - the mixed
-                # sale is NOT voided: both shapes stand ACTIVE into this board's approval, whose
-                # pool is then exactly 1,000,000 cents ($10,000, well inside MAX_MONEY_CENTS).
                 [(pid, 100) for pid in width_ids] + [(p_bnd, 2000)],
                 1,
                 idempotency_key=key_of("assignShowAndSellInventory", "limits-assign-w1"),
@@ -8069,9 +7211,6 @@ def _limits_probes(
         )
 
     def width_lines(mixed: bool) -> list[dict[str, Any]]:
-        # The mixed shape keeps its We Owe items on the boundary product's line - one plan with
-        # both immediate and owed, one obligation riding the approval's reconciliation: the width
-        # probe tests plan WIDTH against the action budget, not obligation count.
         owed_split = {p_bnd: 479} if mixed else {}
         return [
             {
@@ -8082,9 +7221,6 @@ def _limits_probes(
             for pid, qty in width_qty.items()
         ]
 
-    # r13 measured the shipped open-window rule the hard way: these shapes sold while the board
-    # was still SCHEDULED (the width section runs minutes before this board opens) and every sale
-    # was refused. The window opens first, then the board sells.
     _wait_until(w_start + dt.timedelta(seconds=20))
     at_w = width_sale("at-total", "limits-width-at-total", width_lines(mixed=False))
     at_w_sale = ((_winner_data(at_w).get("createShowAndSellSale") or {}).get("sale")) or {}
@@ -8120,18 +7256,6 @@ def _limits_probes(
         },
     )
 
-    # The work is confirmed BEFORE the budget growth on purpose: the shipped assignment-time
-    # ceiling estimate reads the participant set, and the confirmation belongs to the live board.
-    # ---- the 90-action finalization budget of THIS board, one product at a time -----------------
-    # The shipped preflight enforces the 90-action finalization ceiling AT ASSIGNMENT against the
-    # complete plan - allocations and the PARTICIPANT SET - so the growth runs after work is
-    # confirmed (measured at r10: growing before confirmation left the assign-time estimate blind
-    # to the work row, the board stood at 21 products the assignment guard allowed, and the
-    # approval itself refused at 92 actions). Now the addition the budget refuses at assignment is
-    # the same one the approval would refuse, and everything the guard accepted finalizes. The
-    # refusal must change nothing and leave no marker: the same key re-answers the same refusal
-    # with the event version and the allocation rows unmoved, the evidence shape the preflight
-    # lane pins for assignment refusals.
     def w_alloc_rows() -> set[tuple[str, int]]:
         return {
             (str(a["productId"]), int(a["remainingQty"]))
@@ -8147,10 +7271,6 @@ def _limits_probes(
     grow_key = ""
     grow_content: list[tuple[str, int]] = []
     accepted_extra = 0
-    # The witness snapshots belong to the REFUSED attempt, not to the top of the loop: accepted
-    # iterations legitimately write rows and move the version, and comparing across them would
-    # fail an honest product (Maintainer finding). Snapshot immediately before the first refused
-    # addition; compare after it and after its same-key replay.
     rows_pre_refusal: set[tuple[str, int]] = set()
     version_pre_refusal = 0
     for grow_index, (pid, qty) in enumerate(grow_plan):
@@ -8201,10 +7321,6 @@ def _limits_probes(
         and rows_post_refusal == rows_pre_refusal
         and version_post_refusal == version_pre_refusal,
     )
-    # Valid same-key control (the marker read itself would need the denied table): the refused
-    # addition's key, reused with content the budget CAN carry - bumping an already-allocated
-    # product's row changes no action count, so a free key accepts it (and a consumed key would
-    # answer the §3.1 changed-content refusal instead).
     w_alloc_now = api.gql(
         alex,
         stage3.STAGE_THREE_DOCUMENTS["eventInventoryAllocations"],
@@ -8276,15 +7392,6 @@ def _limits_probes(
         row_id="w190-width-finalize",
     )
 
-    # ---- the shipped sequential-allocation reduction, per the Stage 5 unit precedent ------------
-    # tests/unit/test_stage5_return_and_cash.py:345 is the shipped shape: two NON-OVERLAPPING
-    # events hold more between them than the Kernel owns (3 + 3 of 4 boxes - the assignment guard
-    # only counts overlapping windows, so the over-commit is legal until an approval settles who
-    # keeps what), the earlier one sells 2, its approval counts the honest return (1 of an
-    # expected 1, no variance) and releases the unclaimed box, and the shortfall cuts the LATER
-    # event's claim by start-time order: the later allocation row goes 3 -> 2, the later event's
-    # version moves, and the approval answers an AUTOMATIC_ALLOCATION_REDUCTION warning naming
-    # the product, the reduction and the stock left. Same numbers on the live stack with p_red.
     r1_start = f_start + dt.timedelta(minutes=5)
     r1_end = f_start + dt.timedelta(minutes=6)
     r2_start = f_start + dt.timedelta(minutes=12)
@@ -8360,11 +7467,6 @@ def _limits_probes(
     alloc_r2_before = red_alloc(event_r2)
     version_r2_before = int(red_view(event_r2)["version"])
     position_red_before = _positions(alex, uc2_id)[p_red]
-    # SPLIT-03 (measured at r11) and the SCHEDULED guard (show_and_sell_models.py:843/:878, per the
-    # Maintainer's finding): slots and signups need the board SCHEDULED, and an approval that splits
-    # a cents pool needs confirmed work - the precedent test arranges Scout work for exactly this
-    # reason. The slot and signup are therefore minted while r1 is SCHEDULED (before its window),
-    # and the work is confirmed once the board is live and drawn.
     slot_r1 = str(
         api.gql(
             alex,
@@ -8411,14 +7513,6 @@ def _limits_probes(
             }
         },
     )
-    # round-nine review: the post-sale baseline is read AFTER the sale call (the sale handler
-    # stages balance and allocation writes, unit_operations.py:11580), and the sale's effects and
-    # the approval's effects are asserted separately against the stock contract:
-    # the sale takes its two units out of physical and out of the event's open claim; the
-    # approval leaves physical standing (its returns are counted, not re-moved), releases the
-    # earlier row's unclaimed remainder and cuts the later row by the shortfall - assignedOpen
-    # falls by exactly those two units - while unassigned stays clamped at zero
-    # (inventory_models.py:904/:921).
     position_red_after_sale = _positions(alex, uc2_id)[p_red]
     api.gql(
         alex,
@@ -8463,13 +7557,10 @@ def _limits_probes(
         and int((alloc_r2_after or {}).get("allocatedQty") or 0) == 2
         and int((alloc_r2_after or {}).get("remainingQty") or 0) == 2
         and version_r2_after == version_r2_before + 1
-        and int(position_red_after_sale["kernelPhysicalQty"])
-        == int(position_red_before["kernelPhysicalQty"]) - 2  # the sale's two units leave physical
-        and int(position_red_after_sale["assignedOpenQty"])
-        == int(position_red_before["assignedOpenQty"]) - 2  # and the event's open claim
+        and int(position_red_after_sale["kernelPhysicalQty"]) == int(position_red_before["kernelPhysicalQty"]) - 2
+        and int(position_red_after_sale["assignedOpenQty"]) == int(position_red_before["assignedOpenQty"]) - 2
         and int(position_red_after["kernelPhysicalQty"]) == int(position_red_after_sale["kernelPhysicalQty"])
-        and int(position_red_after["assignedOpenQty"])
-        == int(position_red_after_sale["assignedOpenQty"]) - 2  # release + cut, no more
+        and int(position_red_after["assignedOpenQty"]) == int(position_red_after_sale["assignedOpenQty"]) - 2
         and int(position_red_after["unassignedKernelQty"]) == 0
         and int(position_red_after_sale["unassignedKernelQty"]) == 0
         and len(reduction_warnings) == 1
@@ -8481,14 +7572,6 @@ def _limits_probes(
 
     _wait_until(f_end + dt.timedelta(seconds=25))
     print("[limits] milestone: f-end reached; pool-cap probe next")
-    # ---- the whole-event pool cap at approval --------------------------------------------------
-    # With the at-boundary sales and the fresh-key control ACTIVE, the event's whole sale pool is
-    # 400,997,900 cents - well past MAX_MONEY_CENTS (100,000,000) even though every individual
-    # sale is legal. Approval refuses over that pool naming wholePoolCents before writing anything;
-    # the board, its version and the finalization answer all stay unchanged. Then the probe sales
-    # are VOIDED (a sale leaves the pool only through the product's own void), restoring a pool the
-    # approval can take - the order's "finalization write budgets" half. The width board carries a
-    # 1,000,000-cent ($10,000) pool and is accepted (both shape sales ACTIVE at its approval).
     view_pre_pool = api.gql(alex, stage3.STAGE_THREE_DOCUMENTS["showAndSell"], {"showAndSellId": event_f})[
         "showAndSell"
     ]
@@ -8533,8 +7616,6 @@ def _limits_probes(
                 "input": {
                     "showAndSellId": event_f,
                     "saleId": str(sale["saleId"]),
-                    # the create mutation answers revision (ocr finding: an unverified fallback to 1);
-                    # refuse loudly rather than void against a guessed version.
                     "saleVersion": {"expectedVersion": int(sale["revision"])},
                     "version": {"expectedVersion": _event_version(alex, event_f)},
                     "reason": "WORK-190 limits lane: probe sale released before approval (a void is the only path off the pool)",
@@ -8543,11 +7624,6 @@ def _limits_probes(
             },
         )
 
-    # Every probe sale this section wrote is voided BY THE CAPTURED saleId (the reviewer's
-    # tracking rule) - never by guessing at a read-back. r13: the approval bound lands on the
-    # SERVER-COMPUTED pool (Σ ACTIVE totalCents, payment methods included - a 999,900-cent CHECK
-    # contributes in full even with zero expectedCashCents), so every CHECK probe must leave the
-    # pool before this board can be approved. The void is the shipped path off the pool.
     for void_step, void_row in (
         ("at-line", at_line_sale),
         ("at-mixed", at_mixed_sale),
@@ -8556,11 +7632,6 @@ def _limits_probes(
     ):
         if void_row.get("saleId"):
             void_sale(void_step, void_row)
-    # Review round 2: with the four probe sales VOIDED, the CASH fixture leaves a 999,900-cent
-    # pool. One more CHECK sale (99,000 x 1,000-cent p_money + 1 x 100-cent p_bnd = 99,000,100
-    # cents) brings the ACTIVE pool to EXACTLY 100,000,000 cents, so approval at the ceiling is
-    # proven alongside the refusal above it. Active sales drop to 2, keeping the board at 84 of
-    # the 90 finalization actions.
     exact_pool_sale = api.gql(
         alex,
         RACE_DOCUMENTS["createShowAndSellSale"],
@@ -8594,19 +7665,8 @@ def _limits_probes(
         }
         for pid in view_f["productIds"]
     ]
-    # The honest count for p_pri is the allocation's live remainder: the 800-item immediate side
-    # of the draw left 0 of its 800 allocated, and the 400-item We Owe side is an obligation, not
-    # a return. The shortage against the later claim is not a counting variance here - it is that
-    # the draw consumed 200 more than the shelf holds, which is what the priority order settles.
-    # The counted cash is every sale the maximal board took, read live: the largest computed sale,
-    # the two at-boundary shapes (since VOIDED) and the fresh-key control (since VOIDED). Approval
-    # credits the worked Scout to the
-    # cent of that whole, and the We Owe reconciliation rides the same approval.
     print("[limits] milestone: pool probe answered; probe sales voided; f finalize next")
     sales_f = api.gql(alex, DOCUMENTS["showAndSellSales"], {"showAndSellId": event_f})["showAndSellSales"]["items"]
-    # Sale status is ACTIVE or VOIDED (schema): the credit pool counts ACTIVE sales, and the cash
-    # drawer rides the shipped expectedCashCents projection - the total exactly when the
-    # snapshotted method is CASH, nothing otherwise, never parsed from a display name.
     active_sales = [row for row in sales_f if str(row.get("status")) == "ACTIVE"]
     total_cents = sum(int(row.get("totalCents") or 0) for row in active_sales)
     cash_cents = sum(int(row.get("expectedCashCents") or 0) for row in active_sales)
@@ -8627,10 +7687,6 @@ def _limits_probes(
         },
     )["finalizeShowAndSell"]
     credit_rows = finalized["scoutAllocations"]
-    # The field texts of this verdict and of the width-board finalization and the preflight
-    # maximal-set row are consumed VERBATIM as lookup keys by the review (AREAS local rows in
-    # tests/e2e/show_sell_stage6_review.py) - renaming one without updating the review breaks the
-    # aggregate review with a missing-row failure. Keep notes in the detail argument, not the field.
     verdict(
         "every accepted maximal fixture finalizes (returns/work/credit complete)",
         "finalization answers every product's returns, exact cent credit for the worked Scout",
@@ -8653,16 +7709,6 @@ def _limits_probes(
         len(board_after["slots"]) == 20 and max(int(sl["capacity"]) for sl in board_after["slots"]) == 100,
     )
 
-    # ---- the SALE plans' own write budgets: the largest immediate and mixed sale plans ----------
-    # The width board's growth probed ASSIGNMENT against finalization feasibility; what the order
-    # still owes is the largest sale PLAN each shape supports under the sale transaction's own
-    # write budget, and the first sale plan past it. On a dedicated board (w2, disjoint window so
-    # its Scout commitments do not collide), every catalog product the board can legally hold is
-    # allocated, and immediate sales grow 16 -> 20 -> 24 -> 25 -> 30 -> 40 -> 50 one-unit lines
-    # across distinct products (duplicated lines consume one allocation - measured behaviour).
-    # The largest accepted width is then taken in the mixed shape too, the first refused plan is
-    # witnessed unmoved (event version, allocation rows, sale count read around it), and the
-    # largest accepted fixtures stand ACTIVE into this board's approval.
     w2_start = f_start + dt.timedelta(minutes=12)
     w2_end = f_start + dt.timedelta(minutes=14)
     event_w2 = str(
@@ -8688,20 +7734,12 @@ def _limits_probes(
         {
             "input": stage3.assign_inventory_input(
                 event_w2,
-                # Sized WELL above the cumulative ladder consumption (every accepted step draws
-                # again from the same board): stock is never the reason a step is refused, so any
-                # refusal inside the ladder can only be a budget answer, and a full-ladder
-                # acceptance is a clean statement that no sale-plan budget sits below the money
-                # and stock ceilings.
                 [(p_a, 16), (p_b, 16), (p_bnd, 600), (p_pri, 16)] + [(pid, 16) for pid in probe_ids[:12]],
                 1,
                 idempotency_key=key_of("assignShowAndSellInventory", "limits-assign-w2a"),
             )
         },
     )
-    # Seventeen allocations: the assignment-time finalization preflight refuses boards whose plan
-    # passes 90 actions, so this board stays inside what the shipped guard (and its own approval)
-    # can carry - 16 in one batch plus a 17th, mirroring the 16-product batch shape.
     api.gql(
         alex,
         stage3.STAGE_THREE_DOCUMENTS["assignShowAndSellInventory"],
@@ -8744,8 +7782,6 @@ def _limits_probes(
             )
         },
     )
-    # Lines cycle across the 17 allocated products (probe_ids[13] may stand on the width board's
-    # disjoint plan, and p_red belongs to the reduction fixture's accounting - both excluded).
     w2_sale_ids = [p_a, p_b, p_bnd, p_pri] + probe_ids[:13]
 
     def w2_lines(count: int, mixed: bool) -> list[dict[str, Any]]:
@@ -8824,15 +7860,6 @@ def _limits_probes(
             or (not refused_width and largest_accepted == ladder[-1])
         ),
     )
-    # round-nine finding: plan WIDTH means distinct products, because the sale planner groups the
-    # immediate stock writes by product (show_and_sell_sale_models.py:925). The twin below sells
-    # the SAME distinct-product set in one line each, so the two plans carry identical stock-write
-    # width; both accepted measures that the shipped SALE path answers no finalization-style
-    # 90-action preflight - the documented action ceiling sits on the FINALIZATION plan and is
-    # enforced at assignment (the grow row above, refusal replayed marker-free with version,
-    # rows and a valid same-key control as the no-write evidence), while the first budget a SALE
-    # plan meets is the money ceiling, proven fail-before-write with controls on the boundary
-    # board. The computed widths ride the observed text.
     twin = w2_sale("twin-17-distinct", 17)
     twin_sale = ((_winner_data(twin).get("createShowAndSellSale") or {}).get("sale")) or {}
     verdict(
@@ -8902,16 +7929,6 @@ def _limits_probes(
         f"warnings={json.dumps(finalized_w2.get('warnings'))[:120]}",
     )
 
-    # ---- the SALE's own 90-action write-plan ceiling, located on its own board -----------------
-    # The sale handler runs its writes through the capped WritePlan (unit_operations.py executes
-    # the plan; mutations.py re-checks MAX_TRANSACTION_ACTIONS = 90, data model 8.10). Stock caps
-    # the immediate shape (19 products is the whole catalog this board can carry), and repeated
-    # lines share one product's writes - so the plan the SALE path can drive past 90 actions is
-    # the We Owe shape: every owed product stages its obligation row on top of the stock trio.
-    # A dedicated no-work board (w3, no slot, no signup: its own finalization plan stays inside
-    # the assignment guard at 19 allocations) sells owed-only plans across k distinct products
-    # until the shipped guard refuses one naming the ceiling; the largest accepted immediate and
-    # mixed plans then stand ACTIVE into this board's approval.
     w3_start = f_start + dt.timedelta(minutes=16)
     w3_end = f_start + dt.timedelta(minutes=18)
     event_w3 = str(
@@ -8932,12 +7949,6 @@ def _limits_probes(
     )
     ctx["limitsEventW3"] = event_w3
     w3_products = [p_a, p_b, p_bnd, p_pri] + list(probe_ids) + [overflow_ids[0]]
-    # Stock sized for two boards sharing this window: the shipped overlap guard counts
-    # concurrent commitments per product (r20 measured: 10+10 over 12 sellable is an overage
-    # CONFLICT), and every product in this set holds at least 10 - r17-r19 assigned 10 to one
-    # board without refusal - so 5+5 across the boundary and fixture boards is inside both the
-    # single-board and the overlap limit while covering every sale the lane writes (at most
-    # two immediate units of any product).
     for batch_index, batch in enumerate((w3_products[:16], w3_products[16:])):
         assign_w3 = api.gql_raw(
             alex,
@@ -8999,9 +8010,6 @@ def _limits_probes(
             ),
         )
 
-    # r16 measured the SPLIT-03 rule on this board from the finalize side: a pool with cents
-    # needs confirmed Scout work before the approval can split it - so w3 carries one slot and
-    # one signup (minted while SCHEDULED, as the shipped guard requires), confirmed once live.
     slot_w3 = str(
         api.gql(
             alex,
@@ -9032,14 +8040,6 @@ def _limits_probes(
             )
         },
     )
-    # An INDEPENDENT equivalent fixture board for the mixed boundary (round-twelve finding:
-    # voided obligation rows stay in the preflight budget, so an equivalent baseline for the
-    # mixed probe means an equivalent event, not a voided one). Same window, same products,
-    # same worked-signup participant set, its own clean rows.
-    # The fixture board runs immediately AFTER the boundary board's window: a Scout may not
-    # hold two overlapping Show & Sell places (r21 measured the refusal), so profile1's worked
-    # slots must sit at disjoint hours even across two equivalent boards. The sale phase for
-    # this board therefore runs after the boundary board's approval, once its own window opens.
     w4_start = w3_end
     w4_end = w3_end + dt.timedelta(minutes=2)
     event_w4 = str(
@@ -9117,7 +8117,6 @@ def _limits_probes(
             )
         },
     )
-    # largest immediate: every distinct product, one unit - accepted at the whole-catalog width.
     imm_max = w3_sale("immediate-19", [{"productId": pid, "immediateQty": 1, "weOweQty": 0} for pid in w3_products])
     imm_sale = ((_winner_data(imm_max).get("createShowAndSellSale") or {}).get("sale")) or {}
     verdict(
@@ -9129,19 +8128,6 @@ def _limits_probes(
     )
 
     owed_largest = 0
-    # r17/r18 measured the guard that refuses a SALE plan past the ceiling: the SALE runs the
-    # finalization-feasibility preflight over its own resulting plan (unit_operations.py:11568,
-    # before the sale builds its write plan) - the refusal names the shipped 90-action cap
-    # ("would need 91 actions to finalize, over the 90 a single transaction allows").
-    # Round twelve: voiding a sale does NOT release its budget - the preflight counts obligation
-    # rows whatever their state (unit_operations.py:11817, :11863), so a void-restored baseline is
-    # not a clean baseline (r19 measured candidate three refused at 92 = the 89-action clean plan
-    # plus three historical rows). Equivalent baselines therefore need the walk never to write on
-    # the way down: it DESCENDS from six distinct products to the first acceptance, so every
-    # candidate is priced against the same baseline - nineteen allocations, one worked signup, and
-    # only the whole-catalog immediate sale on the board (repository estimator: 86 + k actions for
-    # k obligations). The refusals at largest+1 and largest+2 name their own plan's action counts,
-    # and the counts differ by exactly one per obligation.
     owed_keys: dict[int, str] = {}
     owed_refusals: dict[int, dict[str, Any]] = {}
     for k in (6, 5, 4, 3, 2, 1):
@@ -9189,8 +8175,6 @@ def _limits_probes(
         and named_at_boundary == 91
         and named_above == 92,
     )
-    # The replay's own pair brackets only the replay (the walk's accepted width lands between
-    # the refusal and the replay, so the ladder's refusal pair is not the replay's baseline).
     owed_before = w3_witness()
     replay_w3 = api.gql_raw(
         alex,
@@ -9252,15 +8236,7 @@ def _limits_probes(
         and int(finalized_w3["scoutAllocations"][0]["amountCents"]) == total_w3,
         f"warnings={json.dumps(finalized_w3.get('warnings'))[:120]}",
     )
-    # The fixture board's own live phase, after the boundary board's approval: the same
-    # whole-catalog immediate baseline, then the MIXED boundary - two immediate lines over
-    # already-allocated products plus one We Owe line for each of `width` further products,
-    # starting at the boundary board's largest accepted owed width (mixed adds no allocations,
-    # so the preflight prices it identically - that equivalence is what the fixture proves at
-    # approval). It descends one owed unit at a time only if the guard refuses.
     _wait_until(w4_start + dt.timedelta(seconds=20))
-    # Work is confirmed only while the event is active/ended/reopened (r23 measured the
-    # SCHEDULED refusal) - the fixture board's confirmation waits for its own window.
     api.gql(
         alex,
         stage3.STAGE_THREE_DOCUMENTS["confirmShowAndSellWork"],
@@ -9277,11 +8253,6 @@ def _limits_probes(
     imm_w4_sale = ((_winner_data(imm_w4).get("createShowAndSellSale") or {}).get("sale")) or {}
     if not (_won(imm_w4) and imm_w4_sale.get("saleId")):
         raise RuntimeError(f"limits w4 immediate fixture refused: {_codes(imm_w4)}")
-    # The MIXED boundary is probed on the independent equivalent fixture board: two immediate
-    # lines over already-allocated products plus one We Owe line for each of `width` further
-    # products, starting at the boundary board's largest accepted owed width (mixed adds no
-    # allocations, so the preflight prices it identically - that equivalence is what the
-    # fixture proves at approval). It descends one owed unit at a time only if the guard refuses.
     mixed_width = max(owed_largest, 1)
     while True:
         mixed_w4 = w4_sale(
@@ -9302,9 +8273,6 @@ def _limits_probes(
         _won(mixed_w4) and bool(mixed_w4_sale.get("saleId")) and mixed_width == owed_largest,
     )
     _wait_until(w4_end + dt.timedelta(seconds=25))
-    # The independent fixture board approves with the largest accepted MIXED sale still ACTIVE
-    # and its obligations present (round-twelve finding: the claimed maximum must be proven at
-    # the approval itself, on a board whose budget was never spent by the boundary walk).
     view_w4 = api.gql(alex, stage3.STAGE_THREE_DOCUMENTS["showAndSell"], {"showAndSellId": event_w4})["showAndSell"]
     sales_w4 = api.gql(alex, DOCUMENTS["showAndSellSales"], {"showAndSellId": event_w4})["showAndSellSales"]["items"]
     active_w4 = [row for row in sales_w4 if str(row.get("status")) == "ACTIVE"]
@@ -9351,8 +8319,6 @@ def _limits_probes(
 
 
 def limits_teardown(tokens: Mapping[str, str], ctx: Mapping[str, Any]) -> dict[str, Any]:
-    """Take the limits lane back: maximal fixtures cancelled, the extra Unit Campaign and catalog
-    deleted, then the standard slice teardown and one sweep over every token this lane minted."""
     from tests.e2e import show_sell_stage3_lane as lane3
 
     census = residue_census(tokens, ctx)
@@ -9372,11 +8338,6 @@ def limits_teardown(tokens: Mapping[str, str], ctx: Mapping[str, Any]) -> dict[s
         event_id = str(ctx.get(event_key) or "")
         if not event_id:
             continue
-        # These boards are watched open and closed by the lane itself: past startAt the shipped rule
-        # finishes an event by FINALIZING it, never by cancelling it. Reopen-then-cancel (the old step)
-        # was a refusal the old gate silently swallowed - the ACTIVE-event residue this card's review
-        # caught. The state-fit close is the honest path: an approved board stays approved history,
-        # attributed by the census; a board still open is finalized with its live counts.
         cleanup.append(
             stage3.run_cleanup_step(
                 f"6.4.1 close the limits event {event_id[:8]} (finalize by state; cancel only pre-start)",
@@ -9529,11 +8490,6 @@ def limits_teardown(tokens: Mapping[str, str], ctx: Mapping[str, Any]) -> dict[s
     }
 
 
-# ---------------------------------------------------------------------------------------------
-# Leaf 6.4.1b — the over-90 half of the operating-limit order: plans above the 90-action
-# ceiling must fail before a single DynamoDB call (data model SS8.10, EVT-M-04-03).
-# ---------------------------------------------------------------------------------------------
-
 PREFLIGHT_SCENARIOS = (
     "91-product assignment: refused pre-write with zero partials",
     "a refused oversized plan commits nothing: the same key answers the same refusal",
@@ -9543,7 +8499,6 @@ PREFLIGHT_SCENARIOS = (
 
 
 def run_preflight_lane(app: str, evidence: Path, keep: bool) -> dict[str, Any]:
-    """SS6.4.1's "over-90 plans fail before writing", end to end on dev."""
     os.environ.setdefault("TEST_QA_SHOW_SELL_BASE_URL", app)
     if not os.environ.get("TEST_USER_POOL_CLIENT_ID", "").strip():
         captured = capture_deployed_app_config(app)
@@ -9551,7 +8506,6 @@ def run_preflight_lane(app: str, evidence: Path, keep: bool) -> dict[str, Any]:
     tokens = {persona: lane_sign_in(fixture) for persona, fixture in PERSONA_IDS.items()}
     _TOKENS.update(tokens)
     started = dt.datetime.now(dt.timezone.utc).isoformat()
-    # Bound at both ends: a newer Deploy Dev publishing mid-lane must be visible, not stamped over.
     deployment_start = deployment_identity(app)
     census_before = census(tokens)
     ctx: dict[str, Any] = {"raceKeys": []}
@@ -9563,7 +8517,7 @@ def run_preflight_lane(app: str, evidence: Path, keep: bool) -> dict[str, Any]:
     rows: list[dict[str, Any]] = []
 
     def verdict(scenario: str, field: str, expected: str, observed: str, ok: bool, detail: str = "") -> None:
-        ok = ok is True  # round-nine gate: pass is a boolean; a slipped positional never rides on truthiness
+        ok = ok is True
         rows.append(
             {
                 "acceptance": "PREFLIGHT-6.4.1",
@@ -9621,7 +8575,6 @@ def _preflight_probes(
     verdict: Callable[..., None],
     key_of: Callable[[str, str], str],
 ) -> None:
-    """One 91-product event: the oversized assignment and the oversized finalization plan."""
     alex = tokens["alex"]
     data_id = str(ctx["dataId"])
     unit_id = str(ctx["unitId"])
@@ -9632,8 +8585,6 @@ def _preflight_probes(
         {
             "input": {
                 "catalogName": f"W190 preflight91 {data_id}",
-                # public by the measured rule recorded in the limits lane; only this lane's Unit
-                # Campaign ever names the id.
                 "isPublic": True,
                 "products": [{"productName": f"PF kernel {i}", "price": 1.0, "sortOrder": i} for i in range(91)],
             }
@@ -9691,11 +8642,6 @@ def _preflight_probes(
 
     big_plan = [(pid, 1) for pid in pids]
     big_key = key_of("assignShowAndSellInventory", "preflight-big")
-    # The marker of a committed write on the show-and-sells aggregate is on a table this identity
-    # cannot read (Scan/GetItem denied), so the witness is the product surface the commit WOULD have
-    # moved: the event version and the allocation row count, read on both sides of the refusal and
-    # its replay. An unmoved version plus zero rows is "no marker of a committed write" in the only
-    # read this lane is granted.
     version_before_big = _event_version(alex, event_h)
     big = api.gql_raw(
         alex,
@@ -9739,12 +8685,6 @@ def _preflight_probes(
         _codes(replay_big) == _codes(big) and len(alloc_h) == 0 and version_after_replay == version_before_big,
     )
 
-    # EVT-M-04-03's split half, measured on dev: the product itself refuses any assignment that
-    # would push the event's finalization plan past the 90-action ceiling ("X allocated product(s)
-    # and this event's participant set would need N actions to finalize, over the 90 allowed"),
-    # so "split the excess" lands exactly as far as the event stays finalizable and no further.
-    # (Probe measurement: 20 products answer inside the ceiling, 30 answer 124 actions and are
-    # refused; zero participants.)
     accepted, refused_at = 0, None
     part_codes: list[str] = []
     for chunk in range(7):
@@ -9846,8 +8786,6 @@ def _preflight_probes(
 
 
 def preflight_teardown(tokens: Mapping[str, str], ctx: Mapping[str, Any]) -> dict[str, Any]:
-    """Cancel the 91-product event, delete the 91-product catalog, run the standard slice teardown,
-    then one sweep naming every token the lane minted."""
     from tests.e2e import show_sell_stage3_lane as lane3
 
     census = residue_census(tokens, ctx)
@@ -9879,10 +8817,6 @@ def preflight_teardown(tokens: Mapping[str, str], ctx: Mapping[str, Any]) -> dic
             cleanup.append(
                 stage3.run_cleanup_step(
                     "6.4.1 close the preflight event",
-                    # The lane watched this event's window open (the 91-action probe needs a live
-                    # board), and the shipped rule finishes an under-way event by FINALIZING it -
-                    # cancellation answers only an event that has not started. Use the same
-                    # state-aware close step the other lanes take.
                     lambda: _close_event_step(tokens["alex"], event_h, data_id, "pf-close-h"),
                 )
             )

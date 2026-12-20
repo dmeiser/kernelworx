@@ -2,7 +2,6 @@ import { util } from '@aws-appsync/utils';
 import { normalizeIdOrPrefix, stripIdPrefix } from './lib/ids.js';
 
 export function request(ctx) {
-    // If not authorized, return empty query
     if (!ctx.stash.isOwner && !ctx.stash.hasWritePermission) {
         return {
         operation: 'Query',
@@ -16,9 +15,7 @@ export function request(ctx) {
     }
     
     const profileId = ctx.args.profileId;
-    // Normalize profileId to ensure PROFILE# prefix
     const dbProfileId = normalizeIdOrPrefix(profileId, 'PROFILE#');
-    // Query shares table directly by PK (profileId)
     return {
         operation: 'Query',
         query: {
@@ -35,7 +32,6 @@ export function response(ctx) {
         util.error(ctx.error.message, ctx.error.type);
     }
     
-    // Strip ACCOUNT# prefix from targetAccountId, keep profileId with PROFILE# prefix
     const items = ctx.result.items || [];
     return items.map(item => ({
         ...item,

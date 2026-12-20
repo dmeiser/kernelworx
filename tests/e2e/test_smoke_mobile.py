@@ -1,9 +1,3 @@
-"""Mobile viewport smoke tests.
-
-These tests verify that core authenticated and unauthenticated pages render
-usable layouts on a phone-sized viewport.
-"""
-
 import pytest
 from playwright.sync_api import Page, expect
 
@@ -17,7 +11,6 @@ from tests.e2e.utils.mobile import navigate_to_first_orders_page, use_mobile_vie
 
 @pytest.mark.smoke
 def test_mobile_login_page_renders(page: Page) -> None:
-    """The login page renders the email/password form on a mobile viewport."""
     use_mobile_viewport(page)
     login_page = LoginPage(page)
     login_page.goto()
@@ -29,7 +22,6 @@ def test_mobile_login_page_renders(page: Page) -> None:
 
 @pytest.mark.smoke
 def test_mobile_dashboard_renders(owner_page: Page) -> None:
-    """The Scouts dashboard renders on a mobile viewport."""
     use_mobile_viewport(owner_page)
     dashboard = DashboardPage(owner_page)
     dashboard.goto()
@@ -39,7 +31,6 @@ def test_mobile_dashboard_renders(owner_page: Page) -> None:
 
 @pytest.mark.smoke
 def test_mobile_campaign_list_renders(owner_page: Page, ensure_owner_profile: str) -> None:
-    """A seller profile's campaign list renders on a mobile viewport."""
     use_mobile_viewport(owner_page)
     dashboard = DashboardPage(owner_page)
     dashboard.goto()
@@ -58,7 +49,6 @@ def test_mobile_campaign_list_renders(owner_page: Page, ensure_owner_profile: st
 
 @pytest.mark.smoke
 def test_mobile_landing_page_renders(page: Page) -> None:
-    """The public landing page renders the hero and primary CTA on a mobile viewport."""
     use_mobile_viewport(page)
     public = PublicPages(page)
     public.goto_landing()
@@ -68,7 +58,6 @@ def test_mobile_landing_page_renders(page: Page) -> None:
 
 @pytest.mark.smoke
 def test_mobile_orders_list_renders(owner_page: Page, ensure_owner_profile: str, ensure_owner_catalog: None) -> None:
-    """The campaign orders list renders on a mobile viewport."""
     use_mobile_viewport(owner_page)
     order_page = navigate_to_first_orders_page(owner_page, ensure_owner_profile)
     assert order_page._new_order_button().is_visible(), (
@@ -81,7 +70,6 @@ def test_mobile_orders_list_renders(owner_page: Page, ensure_owner_profile: str,
 def test_mobile_order_editor_submission(
     owner_page: Page, ensure_owner_profile: str, ensure_owner_catalog: None
 ) -> None:
-    """Create an order from the order editor on a mobile viewport."""
     use_mobile_viewport(owner_page)
     order_page = navigate_to_first_orders_page(owner_page, ensure_owner_profile)
     customer_name = "Mobile Order Customer"
@@ -93,7 +81,6 @@ def test_mobile_order_editor_submission(
 
 @pytest.mark.smoke
 def test_mobile_hamburger_menu(owner_page: Page) -> None:
-    """The AppLayout mobile hamburger menu opens the navigation drawer."""
     use_mobile_viewport(owner_page)
     BasePage(owner_page).navigate("/home")
     DashboardPage(owner_page).wait_for_loading()

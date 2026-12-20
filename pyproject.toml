@@ -2,24 +2,19 @@
 name = "kernelworx"
 version = "0.1.0"
 description = "KernelWorx - Lambda functions and backend code"
-# Posture (issue #768): 3.14 is the interpreter everything actually runs on —
-# the Lambda runtime (tofu/application/modules/lambda/main.tf), CI's setup-python,
-# and the local dev pin in the tracked .python-version. This is a floor, not an
-# invitation to develop on a newer minor: the shipped runtime decides what the
-# code may use. tests/unit/test_python_version_surfaces.py fails if the surfaces drift.
+# Floor matches Lambda runtime, CI, and .python-version (ADR-0013).
 requires-python = ">=3.14"
 dependencies = [
     "aioboto3>=14.3.0",
     "boto3>=1.35.0",
     "openpyxl>=3.1.0",
-    # IANA timezone validation (src/utils/unit_models.normalize_timezone) must not depend on
-    # the base image carrying a tz database: the Lambda layer ships the data explicitly.
+    # Lambda base image may lack a tz database; ship tzdata explicitly.
     "tzdata>=2024.1",
 ]
 
 [dependency-groups]
 dev = [
-    "ruff>=0.14.10,<0.16",  # 0.16 enables new default pyupgrade rules that flag ~1600 pre-existing findings; adopt in a dedicated pass
+    "ruff>=0.14.10,<0.16",  # 0.16 enables pyupgrade rules flagging ~1600 pre-existing findings (ADR-0013)
     "boto3-stubs[dynamodb,s3,lambda,sns,ses]>=1.41.5",
     "moto[dynamodb,s3,lambda,sns,ses]>=5.1.17",
     "mypy>=1.19.0",
@@ -36,15 +31,10 @@ dev = [
 ]
 
 [tool.ruff]
-# Pinned to the requires-python floor above. At py314 `ruff format` emits PEP 758
-# unparenthesized multi-type `except A, B:` clauses, and it STRIPS parentheses
-# around them. Stating the target explicitly keeps that formatter/linter behavior
-# a declared choice rather than an inference that a future floor change would
-# silently flip (see tests/unit/test_except_syntax.py).
+# Explicit py314 pin keeps PEP 758 unparenthesized `except A, B:` formatting intentional (ADR-0013).
 target-version = "py314"
 line-length = 120
 lint.extend-select = ["I", "ERA", "TD", "FIX"]
-# Use Ruff for linting, import sorting, and formatting. Run `ruff check` and `ruff format` to apply fixes.
 
 [tool.mypy]
 python_version = "3.14"
@@ -53,7 +43,6 @@ warn_return_any = true
 warn_unused_configs = true
 disallow_untyped_defs = true
 ignore_missing_imports = true
-# The enforced check is `mypy src/`; keep the config scoped to match reality.
 files = ["src"]
 
 [tool.pytest.ini_options]
@@ -87,20 +76,6 @@ exclude_lines = [
 precision = 2
 
 [tool.radon]
-# Cyclomatic complexity thresholds:
-# A (1-5): Low - simple block ✓ REQUIRED
-# B (6-10): Low - well-structured block  
-# C (11-20): Moderate - slightly complex block
-# D (21-30): More than moderate - more complex block
-# E (31-40): High - complex block, alarming
-# F (41+): Very high - error-prone, unstable block
-#
-# POLICY: All functions must be Grade A (complexity <= 5)
-# CI gate (xenon wraps radon; see .github/workflows/ci.yml, backend job):
-#   uv run xenon --max-average A --max-absolute B --exclude '...' src/
-#   average must stay Grade A (<=5) and no block may exceed Grade B (<=10);
-#   tighten --max-absolute to A once every function grades A.
-# Manual inspection with radon directly: uv run radon cc src/ -a -s --total-average
 cc_min = "A"
 show_complexity = true
 average = true

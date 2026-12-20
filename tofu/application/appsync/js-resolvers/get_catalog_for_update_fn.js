@@ -1,12 +1,6 @@
 import { util } from '@aws-appsync/utils';
 import { normalizeIdOrPrefix } from './lib/ids.js';
 
-/**
- * First step of the updateCatalog pipeline: read the stored catalog strongly
- * consistently before any write, enforce owner-only access, and stash its
- * product list so the write step can verify that every supplied productId
- * belongs to this catalog.
- */
 export function request(ctx) {
     return {
         operation: 'GetItem',

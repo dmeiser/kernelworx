@@ -1,9 +1,3 @@
-/**
- * DeviceFrame - Renders content inside a browser, iPhone, or Android device frame.
- *
- * Useful for marketing screenshots so they don't bleed into the page background.
- */
-
 import React from 'react';
 import { Box } from '@mui/material';
 import type { SxProps, Theme } from '@mui/material/styles';
@@ -110,19 +104,15 @@ const PhoneFrameSvg: React.FC<{ variant: 'iphone' | 'android'; children: React.R
       }}
     >
       <svg viewBox={`0 0 ${width} ${height}`} xmlns="http://www.w3.org/2000/svg">
-        {/* Phone body */}
         <rect x={0} y={0} width={width} height={height} rx={cornerRadius} fill={frameColor} />
-        {/* Screen */}
         <rect x={screenX} y={screenY} width={screenW} height={screenH} rx={screenRadius} fill="#000" />
         {isIphone ? (
           <>
-            {/* Dynamic Island */}
             <rect x={width / 2 - 22} y={14} width={44} height={12} rx={6} fill="#000" />
             <rect x={width / 2 - 20} y={15} width={40} height={10} rx={5} fill="#0a0a0a" />
           </>
         ) : (
           <>
-            {/* Android punch-hole */}
             <circle cx={width / 2} cy={19} r={5} fill="#0a0a0a" />
           </>
         )}

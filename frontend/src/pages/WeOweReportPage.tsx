@@ -1,19 +1,3 @@
-/**
- * The We Owe report (checklist §7.4.1, OWE-06–OWE-08).
- *
- * What an admin owes the Scouts' stock, by buyer and by event, with the split that
- * matters when the Council settles up: what its own stock covered and what it had
- * to buy elsewhere (OWE-07). The lines and the per-product roll-up are the
- * assembler's, so the screen, the CSV, the workbook and the print all add up the
- * same way.
- *
- * The fulfillment history is read per obligation because that is the only surface
- * the API offers for it (`weOweObligation`), and a bulk We Owe fulfillment read is
- * exactly the kind of cross-tenant surface the schema has refused. The obligations
- * are walked first, so the detail reads are addressed only at obligations this
- * caller is entitled to see, and a cancel stops them mid-list.
- */
-
 import React, { useCallback, useMemo, useState } from 'react';
 import { useApolloClient, useQuery } from '@apollo/client/react';
 import { MenuItem, TextField } from '@mui/material';
@@ -39,15 +23,11 @@ import type {
   GqlWeOweObligation,
 } from '../types/graphql-generated';
 
-/** What the screen can filter by; the walk stays scope-complete and the assembler applies it. */
 interface WeOweFilterValues {
-  /** `''` means every state; the assembler's own OPEN/CLOSED states are derived, not stored. */
   status: '' | 'OPEN' | 'CLOSED';
-  /** `''` means every product. */
   productId: string;
 }
 
-/** The obligations read: the whole scope, because a report whose totals were filtered server-side cannot say what it left out. */
 function weOweReads(unitCampaignId: string): ReportRead[] {
   return [
     reportRead<GqlWeOweObligation>({
@@ -61,7 +41,6 @@ function weOweReads(unitCampaignId: string): ReportRead[] {
   ];
 }
 
-/** One obligation as the assembler reads it. */
 function obligationFact(row: GqlWeOweObligation): WeOweObligationFact {
   return {
     weOweId: row.weOweId,
@@ -81,12 +60,10 @@ function obligationFact(row: GqlWeOweObligation): WeOweObligationFact {
   };
 }
 
-/** One fulfillment as the assembler reads it. */
 function fulfillmentFact(row: GqlWeOweFulfillment): WeOweFulfillmentFact {
   return { fulfillmentId: row.fulfillmentId, weOweId: row.weOweId, quantity: row.quantity, source: row.source };
 }
 
-/** One obligation's fulfillment history, or the error that stopped the report. */
 async function readFulfillmentHistory(
   client: ReturnType<typeof useApolloClient>,
   weOweId: string,
@@ -102,12 +79,6 @@ async function readFulfillmentHistory(
   return (data?.weOweObligation?.fulfillments ?? []).map(fulfillmentFact);
 }
 
-/**
- * The fulfillment history of every obligation in the walked set.
- *
- * One read per obligation, in obligation order, with the walk's signal: the list is
- * the caller's own, and a cancel half-way through leaves the report unfinished rather than half-answered.
- */
 async function readFulfillments(
   client: ReturnType<typeof useApolloClient>,
   obligations: readonly WeOweObligationFact[],
@@ -129,7 +100,6 @@ export const WeOweReportPage: React.FC = () => {
   );
 };
 
-/** The report itself, once the campaign behind it is known to be the caller's. */
 const WeOweReportBody: React.FC<{ unitId: string; unitCampaignId: string; campaignName: string }> = ({
   unitId,
   unitCampaignId,
@@ -184,7 +154,6 @@ const WeOweReportBody: React.FC<{ unitId: string; unitCampaignId: string; campai
   );
 };
 
-/** The two filters this report offers, both read from the campaign's own records. */
 const WeOweFilters: React.FC<{
   value: WeOweFilterValues;
   products: readonly { productId: string; productName: string }[];
@@ -219,7 +188,6 @@ const WeOweFilters: React.FC<{
   </>
 );
 
-/** The assembler's filter for what the screen is showing; an unset filter is left out, not emptied. */
 function assemblerFilter(filter: WeOweFilterValues): WeOweReportFilter {
   return {
     ...(filter.status === '' ? {} : { status: filter.status }),
@@ -227,7 +195,6 @@ function assemblerFilter(filter: WeOweFilterValues): WeOweReportFilter {
   };
 }
 
-/** The filter line the report prints, so the file says what the screen was showing. */
 function filterLabels(filter: WeOweFilterValues): string[] {
   const labels: string[] = [];
   if (filter.status !== '') labels.push(`state ${filter.status === 'OPEN' ? 'still owed' : 'closed'}`);
@@ -235,7 +202,6 @@ function filterLabels(filter: WeOweFilterValues): string[] {
   return labels;
 }
 
-/** The tables the report has: the lines, then the per-product roll-up. */
 function screenSections(report: WeOweReportResult): readonly ReportScreenSection[] {
   return [
     { testId: 'weowe', caption: 'We Owe obligations', table: report.table },
@@ -243,5 +209,4 @@ function screenSections(report: WeOweReportResult): readonly ReportScreenSection
   ];
 }
 
-/** What the assembler's `filter` field takes. */
 type WeOweReportFilter = NonNullable<Parameters<typeof assembleWeOweReport>[0]['filter']>;

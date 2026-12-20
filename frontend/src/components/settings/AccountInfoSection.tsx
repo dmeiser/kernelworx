@@ -1,6 +1,3 @@
-/**
- * Account Information section for User Settings
- */
 import React from 'react';
 import {
   Paper,

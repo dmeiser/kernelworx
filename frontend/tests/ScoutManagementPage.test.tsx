@@ -3,12 +3,9 @@ import { render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { MemoryRouter, Routes, Route } from 'react-router-dom';
 
-// Route parameter and DB id for test
 const RAW_ID = 'dd69b3bd-5978-419e-9e55-f7c85817e020';
 const DB_ID = `PROFILE#${RAW_ID}`;
 
-// Mock useQuery before importing component
-// Test-controlled fixtures for queries and mutation spies
 let testInvites: any[] = [];
 let testShares: any[] = [];
 let testProfileData: any = {
@@ -31,7 +28,6 @@ const deleteInviteMock = vi.fn().mockResolvedValue({ data: {} });
 vi.mock('@apollo/client/react', async () => {
   const actual = await vi.importActual('@apollo/client/react');
 
-  // Helper: Create profile query result based on test state
   const getProfileResult = () => {
     if (testLoading) return { data: null, loading: true, refetch: vi.fn() };
     if (!testProfileData) return { data: null, loading: false, refetch: vi.fn() };
@@ -44,11 +40,9 @@ vi.mock('@apollo/client/react', async () => {
     ListSharesByProfile: () => ({ data: { listSharesByProfile: testShares }, loading: false }),
   };
 
-  // Helper: Extract operation name from query/mutation
   const getOpName = (query: any): string | undefined =>
     query?.definitions?.find((d: any) => d?.kind === 'OperationDefinition')?.name?.value;
 
-  // Default query response
   const defaultQueryResult = () => ({ data: null, loading: false });
 
   const useQuery = (query: any) => {
@@ -76,7 +70,6 @@ vi.mock('@apollo/client/react', async () => {
     TransferProfileOwnership: (opts) => createMutationHandler(transferOwnershipMock, {})(opts),
   };
 
-  // Default mutation handler
   const defaultMutationHandler = () => [vi.fn().mockResolvedValue({ data: {} }), { loading: false, data: null }];
 
   const useMutation = (mutation: any, opts: any) => {
@@ -95,7 +88,6 @@ import { ScoutManagementPage } from '../src/pages/ScoutManagementPage';
 
 describe('ScoutManagementPage', () => {
   beforeEach(() => {
-    // reset fixtures & mocks
     testInvites = [];
     testShares = [];
     testProfileData = {
@@ -115,7 +107,6 @@ describe('ScoutManagementPage', () => {
     revokeShareMock.mockClear();
     transferOwnershipMock.mockClear();
 
-    // Ensure clipboard is available for tests; spy if it exists otherwise define it
     if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
       vi.spyOn(navigator.clipboard, 'writeText').mockResolvedValue(undefined as any);
     } else {
@@ -135,7 +126,6 @@ describe('ScoutManagementPage', () => {
       </MemoryRouter>,
     );
 
-    // Wait for seller name to populate the Seller Name input
     await waitFor(() => expect((screen.getByLabelText('Seller Name') as HTMLInputElement).value).toBe('Tom Test'));
   });
 
@@ -154,23 +144,18 @@ describe('ScoutManagementPage', () => {
 
     await user.click(createButton);
 
-    // createInviteMock should have been called
     await waitFor(() => expect(createInviteMock).toHaveBeenCalled());
 
-    // New invite alert should show invite code
     expect(await screen.findByText(/New Invite Code:/i)).toBeInTheDocument();
     expect(screen.getByText(/INV123/)).toBeInTheDocument();
 
-    // Click the Copy button — ensure the UI shows the copy state
     const copyButton = screen.getByRole('button', { name: /Copy/i });
     await user.click(copyButton);
 
-    // Button should display 'Copied!' while copied
     expect(await screen.findByRole('button', { name: /Copied!/i })).toBeTruthy();
   });
 
   it('shows invites table with Active and Expired statuses and can delete an invite', async () => {
-    // Prepare invites: one active, one expired
     const now = Date.now();
     const future = new Date(now + 1000 * 60 * 60 * 24).toISOString();
     const past = new Date(now - 1000 * 60 * 60 * 24).toISOString();
@@ -188,15 +173,12 @@ describe('ScoutManagementPage', () => {
       </MemoryRouter>,
     );
 
-    // Both invite codes should be visible
     expect(await screen.findByText('INV-ACTIVE')).toBeInTheDocument();
     expect(await screen.findByText('INV-EXPIRED')).toBeInTheDocument();
 
-    // Status chips should show Active and Expired
     expect(screen.getByText('Active')).toBeInTheDocument();
     expect(screen.getByText('Expired')).toBeInTheDocument();
 
-    // Click delete on INV-ACTIVE row
     const user = userEvent.setup();
     const row = screen.getByText('INV-ACTIVE').closest('tr') as HTMLElement;
     const buttons = Array.from(row.querySelectorAll('button'));
@@ -204,14 +186,11 @@ describe('ScoutManagementPage', () => {
     expect(deleteBtn).toBeTruthy();
     await user.click(deleteBtn as HTMLElement);
 
-    // Confirmation dialog should appear
     expect(await screen.findByText(/Delete Invite Code\?/i)).toBeInTheDocument();
 
-    // Click Delete in dialog
     const confirmDelete = screen.getByRole('button', { name: /^Delete$/i });
     await user.click(confirmDelete);
 
-    // deleteInviteMock should have been called
     await waitFor(() => expect(deleteInviteMock).toHaveBeenCalled());
   });
 
@@ -224,7 +203,6 @@ describe('ScoutManagementPage', () => {
       </MemoryRouter>,
     );
 
-    // Delete profile flow: open danger dialog and confirm
     const user = userEvent.setup();
     const deleteScoutBtn = await screen.findByRole('button', { name: /Delete Scout/i });
     await user.click(deleteScoutBtn);
@@ -305,7 +283,6 @@ describe('ScoutManagementPage', () => {
     const readCheckbox = (await screen.findByLabelText('Read (view campaigns and orders)')) as HTMLInputElement;
     const writeCheckbox = screen.getByLabelText('Write (edit campaigns and orders)') as HTMLInputElement;
 
-    // Make permissions = [WRITE]
     if (readCheckbox.checked) await user.click(readCheckbox);
     if (!writeCheckbox.checked) await user.click(writeCheckbox);
 
@@ -313,7 +290,6 @@ describe('ScoutManagementPage', () => {
     await user.click(createButton);
     await waitFor(() => expect(createInviteMock).toHaveBeenCalled());
 
-    // After create, defaults should be reset to READ only
     expect((screen.getByLabelText('Read (view campaigns and orders)') as HTMLInputElement).checked).toBeTruthy();
     expect((screen.getByLabelText('Write (edit campaigns and orders)') as HTMLInputElement).checked).toBeFalsy();
   });
@@ -335,7 +311,6 @@ describe('ScoutManagementPage', () => {
       </MemoryRouter>,
     );
 
-    // Find the row and click the first icon (copy)
     const row = await screen.findByText('INV-ROW');
     const tr = row.closest('tr') as HTMLElement;
     const buttons = Array.from(tr.querySelectorAll('button')) as HTMLButtonElement[];
@@ -370,7 +345,6 @@ describe('ScoutManagementPage', () => {
     const deleteBtn = buttons[buttons.length - 1];
     await user.click(deleteBtn);
 
-    // Click Cancel
     const cancelBtn = await screen.findByRole('button', { name: /^Cancel$/i });
     await user.click(cancelBtn);
 
@@ -390,19 +364,15 @@ describe('ScoutManagementPage', () => {
     const deleteScoutBtn = await screen.findByRole('button', { name: /Delete Scout/i });
     await user.click(deleteScoutBtn);
 
-    // Confirm dialog is open
     expect(await screen.findByText(/Delete Seller Profile\?/i)).toBeInTheDocument();
 
-    // Click Cancel
     const cancelBtn = screen.getByRole('button', { name: /^Cancel$/i });
     await user.click(cancelBtn);
 
-    // Dialog should close
     await waitFor(() => {
       expect(screen.queryByText(/Delete Seller Profile\?/i)).not.toBeInTheDocument();
     });
 
-    // Delete mutation should not have been called
     expect(deleteProfileMock).not.toHaveBeenCalled();
   });
 
@@ -448,10 +418,7 @@ describe('ScoutManagementPage', () => {
   });
 
   it.skip('navigates to /scouts after deleting profile', async () => {
-    // Skipped: this test is flaky in jsdom because the production code uses a
-    // 1200ms setTimeout before navigating after deletion. Re-enable once the
-    // delay is made test-configurable or the navigation assertion is replaced
-    // with a mocked useNavigate spy.
+    // Skipped: flaky in jsdom.
   });
 
   it('shows a success snackbar after deleting profile', async () => {
@@ -499,7 +466,6 @@ describe('ScoutManagementPage', () => {
 
     const row = screen.getByText('jane@example.com').closest('tr') as HTMLElement;
     const buttons = Array.from(row.querySelectorAll('button'));
-    // Last button is revoke (delete icon), second-to-last is transfer
     const revokeBtn = buttons[buttons.length - 1];
     await user.click(revokeBtn);
 
@@ -606,7 +572,6 @@ describe('ScoutManagementPage', () => {
     await user.click(copyButton);
     expect(await screen.findByRole('button', { name: /Copied!/i })).toBeTruthy();
 
-    // Copying again should clear the previous timeout and restart the cycle
     await user.click(copyButton);
     expect(await screen.findByRole('button', { name: /Copied!/i })).toBeTruthy();
   });

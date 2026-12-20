@@ -1,25 +1,3 @@
-"""Wave 6.1 — the finalization preview the Admin approves or amends (§5.1.2).
-
-Resolver-level cases for ``showAndSellFinalizationPreview``: the three checklist pools
-(sixty dollars split ``TIME_WORKED`` forty/twenty, four hundred dollars as one whole-event
-``EQUAL`` pool, one hundred twenty dollars counted with open We Owe exactly once), the
-empty-pool answer, and the load-bearing no-side-effect rule — repeated previews create no
-finalization, allocation, credit, or inventory record and do not move the event version
-(EVT-Q-06-02, SPLIT-06). Everything runs through ``dispatch_unit_event`` against moto,
-and the sales being computed over are written by ``createShowAndSellSale`` rather than
-seeded: the payment snapshot ``expectedCashCents`` reads by code, the obligation an open
-We Owe leaves behind, and the ``soldQty`` an allocation carries are all things the write
-puts there.
-
-``AUTH-U`` is asserted here and in ``test_unit_tenant_wiring``; the stale-rounding-draft
-issues and the FINALIZED/CANCELLED refusals ride the same surface because a preview that
-silently trimmed a broken draft would promise an approval §5.2 then refuses. The live-``dev``
-companion of this file's ENDED-event scenarios is runnable against the deployed app; the
-states only §5.2/§5.3 write (a populated APPROVED/SUSPENDED/SUPERSEDED discovery, §5.1.4)
-are proven at the model and resolver layer here and pick up live evidence when those
-writers ship.
-"""
-
 from __future__ import annotations
 
 from typing import Any, Dict, List
@@ -39,7 +17,7 @@ from tests.unit.show_sell_fixtures import (
     seed_show_sell_fixtures,
     unit_operation_event,
 )
-from tests.unit.test_show_and_sell_sales import (  # the Wave 5.2 scenario: one table, one catalog
+from tests.unit.test_show_and_sell_sales import (
     CAMPAIGN,
     ENDED_END,
     ENDED_SALE_AT,
@@ -58,8 +36,6 @@ from tests.unit.test_show_and_sell_sales import (  # the Wave 5.2 scenario: one 
     _seed_signup,
     _stored_event,
 )
-
-# --- The scenario: events at the states finalization work runs against -----------
 
 ENDED_EVENT = "SSE#finalizing"
 ACTIVE_LIVE_EVENT = "SSE#still-running"
@@ -103,7 +79,6 @@ def world(
     inventory_table: Any,
     show_and_sells_table: Any,
 ) -> Dict[str, Any]:
-    """The Stage 1 persona world plus the tables finalization touches."""
     seed_show_sell_fixtures(
         units_table,
         unit_campaigns_table=unit_campaigns_table,
@@ -123,7 +98,6 @@ def world(
 
 
 def _ended_event(world: Dict[str, Any], *, split: str = "EQUAL", boxes: int = 40) -> None:
-    """An event wholly behind the clock with stock assigned — the state preview starts from."""
     _seed_event(
         world["show_and_sells"],
         ENDED_EVENT,
@@ -160,7 +134,6 @@ def _confirm(world: Dict[str, Any], profile: str, minutes: int) -> None:
 
 
 def _put_draft(world: Dict[str, Any], draft: Dict[str, int]) -> None:
-    """Seed a rounding draft the way §5.1.3's mutation writes it onto the event row."""
     world["show_and_sells"].update_item(
         Key=ssm.event_metadata_key(ENDED_EVENT),
         UpdateExpression="SET #draft = :draft",
@@ -173,11 +146,7 @@ def _issue_codes(payload: Dict[str, Any]) -> List[str]:
     return [str(issue["code"]) for issue in payload["issues"]]
 
 
-# --- The checklist pools (§5.1.2) ------------------------------------------------
-
-
 def test_a_sixty_dollar_event_previews_time_worked_shares_of_forty_and_twenty(world: Dict[str, Any]) -> None:
-    """§5.1.2: a $60 ``TIME_WORKED`` pool previews $40/$20 for 240 and 120 confirmed minutes."""
     _ended_event(world, split="TIME_WORKED", boxes=20)
     _sell(world, boxes=12, key="pool-60")
     _confirm(world, A_SCOUT, 240)
@@ -198,7 +167,6 @@ def test_a_sixty_dollar_event_previews_time_worked_shares_of_forty_and_twenty(wo
 
 
 def test_a_four_hundred_dollar_event_previews_one_whole_event_equal_pool(world: Dict[str, Any]) -> None:
-    """§5.1.2 / SPLIT-02: a $300 and a $100 sale preview one $400 pool, not two per-slot pools."""
     _ended_event(world, boxes=80)
     _sell(world, boxes=60, key="morning")
     _sell(world, boxes=20, key="afternoon")
@@ -214,12 +182,6 @@ def test_a_four_hundred_dollar_event_previews_one_whole_event_equal_pool(world: 
 
 
 def test_a_one_hundred_twenty_dollar_event_counts_an_open_we_owe_once(world: Dict[str, Any]) -> None:
-    """§5.1.2 / SPLIT-05: We Owe sales sit inside the pool exactly once; cash stays snapshot-only.
-
-    ``CASH-01`` shows here: the $95 CUSTOM-method sale and the $20 OTHER sale add their totals
-    to the pool but nothing to expected cash — only the $25 snapshotted ``CASH`` sale does,
-    and no display name or note is parsed for cash content.
-    """
     _ended_event(world, boxes=40)
     _method(world["units"])
     _sell(world, boxes=5, key="cash-25")
@@ -231,7 +193,6 @@ def test_a_one_hundred_twenty_dollar_event_counts_an_open_we_owe_once(world: Dic
     answer = _ok(_preview())
     assert answer["wholePoolCents"] == 12000
     assert answer["cashPreview"]["calculatedExpectedCents"] == 2500
-    # The obligations exist and are OPEN; they add no cents a second time.
     obligations = [
         obligation
         for sale in sm.event_sale_rows(ENDED_EVENT)
@@ -241,7 +202,6 @@ def test_a_one_hundred_twenty_dollar_event_counts_an_open_we_owe_once(world: Dic
 
 
 def test_an_event_with_no_sales_previews_an_empty_pool(world: Dict[str, Any]) -> None:
-    """§5.1.2: the empty pool answers zeros and an open question, not an error."""
     _ended_event(world, boxes=4)
 
     answer = _ok(_preview())
@@ -254,7 +214,6 @@ def test_an_event_with_no_sales_previews_an_empty_pool(world: Dict[str, Any]) ->
 
 
 def test_repeated_previews_persist_no_finalization_credit_or_movement(world: Dict[str, Any]) -> None:
-    """EVT-Q-06-02 / SPLIT-06: two previews, zero rows written, version unmoved, same answer."""
     _ended_event(world, split="TIME_WORKED", boxes=20)
     _sell(world, boxes=12, key="pool-60-again")
     _confirm(world, A_SCOUT, 240)
@@ -290,11 +249,7 @@ def test_repeated_previews_persist_no_finalization_credit_or_movement(world: Dic
     ]
 
 
-# --- Rounding: residue, draft, and drafts that went stale (§5.1.2, §7.2) ---------
-
-
 def test_the_round_down_residue_is_reported_and_a_draft_lands_on_its_participant(world: Dict[str, Any]) -> None:
-    """SPLIT-10 / §7.2: $100 three ways previews 3×$33.33 and one unassigned cent; the draft names its Scout."""
     _ended_event(world, boxes=20)
     _sell(world, boxes=20, key="pool-100")
     for scout in (A_SCOUT, B_SCOUT, C_SCOUT):
@@ -312,12 +267,11 @@ def test_the_round_down_residue_is_reported_and_a_draft_lands_on_its_participant
     assert by_profile[A_SCOUT]["roundingCreditCents"] == 1
     assert by_profile[A_SCOUT]["amountCents"] == 3334
     assert by_profile[B_SCOUT]["amountCents"] == 3333
-    assert drafted["unassignedCents"] == 1  # the split's residue, not what is left after the draft
+    assert drafted["unassignedCents"] == 1
     assert _issue_codes(drafted) == []
 
 
 def test_a_rounding_draft_that_went_stale_is_reported_rather_than_trimmed(world: Dict[str, Any]) -> None:
-    """A stored draft overtaken by the clock: an ineligible name and an over-sum are named, not hidden."""
     _ended_event(world, boxes=20)
     _sell(world, boxes=20, key="pool-100-stale")
     _confirm(world, A_SCOUT, 10)
@@ -329,14 +283,10 @@ def test_a_rounding_draft_that_went_stale_is_reported_rather_than_trimmed(world:
     ineligible = next(issue for issue in answer["issues"] if issue["code"] == "ROUNDING_PARTICIPANT_INELIGIBLE")
     assert ineligible["profileId"] == C_SCOUT
     by_profile = {row["profileId"]: row for row in answer["baseAllocations"]}
-    assert by_profile[A_SCOUT]["roundingCreditCents"] == 1  # shown as stored; nothing silently trimmed
-
-
-# --- Eligibility and blockers -----------------------------------------------------
+    assert by_profile[A_SCOUT]["roundingCreditCents"] == 1
 
 
 def test_cancelled_and_unconfirmed_signups_are_not_eligible_work(world: Dict[str, Any]) -> None:
-    """SPLIT-03: minutes only count when confirmed; a pool with nobody confirmed names the blocker."""
     _ended_event(world, boxes=4)
     _sell(world, boxes=1, key="solo-sale")
     _seed_signup(world["show_and_sells"], ENDED_EVENT, minutes=0, profile_id=A_SCOUT)
@@ -354,7 +304,6 @@ def test_cancelled_and_unconfirmed_signups_are_not_eligible_work(world: Dict[str
 
 
 def test_an_event_still_running_previews_with_a_named_blocker(world: Dict[str, Any]) -> None:
-    """FIN-01 across the read surface: an ACTIVE event previews, flagged, and nothing is assumed approved."""
     _seed_event(world["show_and_sells"], ACTIVE_LIVE_EVENT, product_ids=[PRODUCT])
     _seed_balance(world["inventory"], PRODUCT, physical=4)
     _seed_allocation(world["inventory"], ACTIVE_LIVE_EVENT, PRODUCT, allocated=4)
@@ -375,7 +324,6 @@ def test_an_event_still_running_previews_with_a_named_blocker(world: Dict[str, A
 
 
 def test_a_finalized_or_cancelled_event_refuses_the_preview(world: Dict[str, Any]) -> None:
-    """SPLIT-06: an approved answer is read from the finalization, not recomputed beside it; a cancelled event has no pool."""
     _seed_event(
         world["show_and_sells"],
         "SSE#done",
@@ -398,7 +346,6 @@ def test_a_finalized_or_cancelled_event_refuses_the_preview(world: Dict[str, Any
 
 
 def test_only_the_events_unit_admin_previews(world: Dict[str, Any]) -> None:
-    """AUTH-U: a removed admin, another Unit's admin, and an unauthenticated caller all get no existence."""
     _ended_event(world, boxes=4)
     for caller in ("Blake", "Riley"):
         error = assert_is_error(_preview(caller), "NOT_FOUND")
@@ -407,12 +354,6 @@ def test_only_the_events_unit_admin_previews(world: Dict[str, Any]) -> None:
 
 
 def test_expected_returns_come_from_the_events_open_allocations(world: Dict[str, Any]) -> None:
-    """FIN-02 preview half: allocated four, sold three, one expected back — inventory not touched by the read.
-
-    The RELEASED second allocation is in the event's ``productIds`` but not an OPEN row,
-    so it stays out of the expected returns: preview lines mirror the allocations an
-    approval would finalize, not the event's whole assignment history.
-    """
     _ended_event(world, boxes=4)
     _seed_allocation(
         world["inventory"],
@@ -436,5 +377,4 @@ def test_expected_returns_come_from_the_events_open_allocations(world: Dict[str,
     allocation = world["inventory"].get_item(Key=ssm.event_allocation_key(CAMPAIGN, PRODUCT, ENDED_EVENT)).get("Item")
     assert int(allocation[inv.SOLD_QTY]) == 3
 
-    # The preview's numbers are the model's own equations, not a second dialect:
     assert fm.expected_return_qty(4, 3) == 1

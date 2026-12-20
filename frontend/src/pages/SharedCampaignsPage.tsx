@@ -1,7 +1,3 @@
-/**
- * SharedCampaignsPage - Manage campaign shared campaigns (shareable campaign links)
- */
-
 import React, { useState } from 'react';
 import { useQuery, useMutation } from '@apollo/client/react';
 import type { ErrorLike } from '@apollo/client';
@@ -52,7 +48,6 @@ import type { GqlSharedCampaign } from '../types';
 const MAX_SHARED_CAMPAIGNS = 50;
 const BASE_URL = window.location.origin;
 
-// Helper component for status chip
 const StatusChip: React.FC<{ isActive: boolean }> = ({ isActive }) =>
   isActive ? (
     <Chip icon={<ActiveIcon />} label="Active" color="success" size="small" />
@@ -60,25 +55,19 @@ const StatusChip: React.FC<{ isActive: boolean }> = ({ isActive }) =>
     <Chip icon={<InactiveIcon />} label="Inactive" color="default" size="small" />
   );
 
-// Helper to get description with fallback
 const getDescription = (description: string | undefined): string => description || '-';
 
-// Helper to get shared campaigns from query data
 const getSharedCampaigns = (data: { listMySharedCampaigns: GqlSharedCampaign[] } | undefined): GqlSharedCampaign[] =>
   data?.listMySharedCampaigns || [];
 
-// Helper to count active shared campaigns
 const countActiveSharedCampaigns = (campaigns: GqlSharedCampaign[]): number =>
   campaigns.filter((p) => p.isActive).length;
 
-// Helper to check if can create more shared campaigns
 const canCreateMoreSharedCampaigns = (activeCount: number): boolean => activeCount < MAX_SHARED_CAMPAIGNS;
 
-// Helper to check if download is available
 const canDownloadQRCode = (qrCodeDataUrl: string | null, qrSharedCampaign: GqlSharedCampaign | null): boolean =>
   Boolean(qrCodeDataUrl && qrSharedCampaign);
 
-// Helper to download QR code
 const downloadQRCodeImage = (
   qrCodeDataUrl: string | null,
   sharedCampaign: GqlSharedCampaign | null,
@@ -98,7 +87,6 @@ const downloadQRCodeImage = (
   showSnackbar('QR code downloaded!');
 };
 
-// Helper to copy link to clipboard with error handling
 const copyLinkToClipboard = async (
   link: string,
   onSuccess: () => void,
@@ -115,13 +103,10 @@ const copyLinkToClipboard = async (
   }
 };
 
-// Helper to check if list has items
 const hasSharedCampaigns = (campaigns: GqlSharedCampaign[]): boolean => campaigns.length > 0;
 
-// Helper to get short link for a shared campaign
 const getShortLinkForCode = (code: string): string => `${BASE_URL}/c/${code}`;
 
-// Deactivate details component (only renders when campaign exists)
 const DeactivateDetails: React.FC<{
   campaign: GqlSharedCampaign | null;
 }> = ({ campaign }) =>
@@ -137,7 +122,6 @@ const DeactivateDetails: React.FC<{
   ) : // v8 ignore next -- Deactivate dialog always has a target campaign selected
   null;
 
-// QR dialog title suffix component
 const QRDialogTitleSuffix: React.FC<{
   campaign: GqlSharedCampaign | null;
 }> = ({ campaign }) =>
@@ -146,7 +130,6 @@ const QRDialogTitleSuffix: React.FC<{
   ) : // v8 ignore next -- QR dialog always has a campaign selected
   null;
 
-// QR code image component
 const QRCodeImage: React.FC<{
   dataUrl: string | null;
 }> = ({ dataUrl }) =>
@@ -168,7 +151,6 @@ const QRCodeImage: React.FC<{
   ) : // v8 ignore next -- QR image only rendered after data URL is generated
   null;
 
-// QR link display component
 const QRLinkDisplay: React.FC<{
   campaign: GqlSharedCampaign | null;
 }> = ({ campaign }) =>
@@ -184,7 +166,6 @@ const QRLinkDisplay: React.FC<{
   ) : // v8 ignore next -- QR dialog always has a campaign selected
   null;
 
-// Campaigns list component (table or empty state)
 const CampaignsList: React.FC<{
   campaigns: GqlSharedCampaign[];
   onCreateClick: () => void;
@@ -231,7 +212,6 @@ const CampaignsList: React.FC<{
     />
   );
 
-// Edit dialog wrapper component
 const EditDialogWrapper: React.FC<{
   campaign: GqlSharedCampaign | null;
   onClose: () => void;
@@ -248,7 +228,6 @@ const EditDialogWrapper: React.FC<{
     <EditSharedCampaignDialog open={Boolean(campaign)} sharedCampaign={campaign} onClose={onClose} onSave={onSave} />
   ) : null;
 
-// Shared campaign row actions component
 const SharedCampaignActions: React.FC<{
   sharedCampaign: GqlSharedCampaign;
   onCopyLink: (code: string) => void;
@@ -282,7 +261,6 @@ const SharedCampaignActions: React.FC<{
   </Stack>
 );
 
-// Single shared campaign row component
 const SharedCampaignRow: React.FC<{
   sharedCampaign: GqlSharedCampaign;
   onCopyLink: (code: string) => void;
@@ -426,10 +404,8 @@ const SharedCampaignsPageContent: React.FC<SharedCampaignsPageContentProps> = ({
         onDeactivate={onDeactivate}
       />
 
-      {/* Edit Dialog */}
       <EditDialogWrapper campaign={editingSharedCampaign} onClose={onEditDialogDismiss} onSave={onSaveEdit} />
 
-      {/* Deactivate Confirmation Dialog */}
       <ConfirmDialog
         open={deactivateDialogOpen}
         title="Deactivate Shared Campaign?"
@@ -447,7 +423,6 @@ const SharedCampaignsPageContent: React.FC<SharedCampaignsPageContentProps> = ({
         <DeactivateDetails campaign={sharedCampaignToDeactivate} />
       </ConfirmDialog>
 
-      {/* QR Code Dialog */}
       <Dialog open={qrDialogOpen} onClose={onQrDialogDismiss} maxWidth="sm" fullWidth>
         <DialogTitle>
           Campaign QR Code
@@ -513,9 +488,6 @@ export const SharedCampaignsPage: React.FC = () => {
   const handleQrDialogDismiss = () => setQrDialogOpen(false);
   /* v8 ignore stop */
 
-  // Fetch user's campaign  shared campaigns.
-  // Use errorPolicy 'all' so that a stale or partially-deleted catalog does
-  // not block the entire list from rendering.
   const { data, loading, error, refetch } = useQuery<{
     listMySharedCampaigns: GqlSharedCampaign[];
   }>(LIST_MY_SHARED_CAMPAIGNS, {
@@ -523,7 +495,6 @@ export const SharedCampaignsPage: React.FC = () => {
     fetchPolicy: 'network-only',
   });
 
-  // Update mutation (for editing)
   /* v8 ignore start -- mutation onCompleted callbacks require complex Apollo mocking with refetch */
   const [updateSharedCampaign] = useMutation(UPDATE_SHARED_CAMPAIGN, {
     onCompleted: () => {
@@ -534,7 +505,6 @@ export const SharedCampaignsPage: React.FC = () => {
   });
   /* v8 ignore stop */
 
-  // Delete mutation (soft delete / deactivate)
   const [deleteSharedCampaign] = useMutation(DELETE_SHARED_CAMPAIGN, {
     onCompleted: () => {
       refetch().catch(() => {});

@@ -1,10 +1,3 @@
-/**
- * End-to-end behavior test for CampaignReportsPage XLSX sanitization and reports page views.
- *
- * Verifies that user-controlled seller and customer names are neutralized
- * in the generated Seller Report and Order Details Excel workbooks before
- * XLSX.writeFile is called, preventing formula injection (#141).
- */
 import '@testing-library/jest-dom';
 import { describe, test, expect, vi, beforeEach, afterEach } from 'vitest';
 import { render, screen, waitFor } from '@testing-library/react';
@@ -65,8 +58,6 @@ const SECOND_CAMPAIGN = {
   createdAt: '2025-03-01T00:00:00Z',
 };
 
-// Formula-triggering names simulate a malicious seller/customer trying to
-// inject a spreadsheet formula.
 const MALICIOUS_SELLER_NAME = '=HYPERLINK("http://evil.example","Scout Alpha")';
 const MALICIOUS_CUSTOMER_NAME = '@SUM(A:A)';
 const SAFE_SELLER_NAME = 'Scout Beta';
@@ -374,15 +365,12 @@ describe('CampaignReportsPage XLSX formula injection sanitization and report vie
 
     await screen.findByText('Unit Overview');
 
-    // Switch to Seller Report
     await user.click(screen.getByRole('button', { name: /Seller Report/i }));
     expect(screen.getByRole('heading', { name: /Seller Report/i })).toBeInTheDocument();
 
-    // Switch to Order Details
     await user.click(screen.getByRole('button', { name: /Order Details/i }));
     expect(screen.getByRole('heading', { name: /All Orders/i })).toBeInTheDocument();
 
-    // Switch back to Unit Summary
     await user.click(screen.getByRole('button', { name: /Unit Summary/i }));
     expect(screen.getByText('Unit Overview')).toBeInTheDocument();
   });

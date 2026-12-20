@@ -1,34 +1,14 @@
 import { util, runtime } from '@aws-appsync/utils';
 import { extractUniqueCatalogIds, attachCatalogs } from './lib/batch_catalogs.js';
 
-// Loaded via Terraform templatefile() (functions_catalogs.tf): a dollar-brace
-// sequence here is Terraform-interpolated, not JS. In a template/string literal
-// that aborts every plan/apply with "Invalid expression"; ordinary comments are
-// stripped by the esbuild bundle, but are banned too as defense-in-depth.
-// Enforced by tests/unit/check_templatefile_escaping.test.ts (#570).
 const tableName = '${table_name}';
 
-// DynamoDB caps BatchGetItem at 100 keys per request.
 const BATCH_GET_LIMIT = 100;
 
-/**
- * Batch-fetch every catalog referenced by a shared-campaign array in a
- * single BatchGetItem, then attach each shared campaign's `catalog` from the
- * batch result.
- *
- * Replaces the per-campaign SharedCampaign.catalog GetItem field resolver
- * (N+1 reads in list queries — see #332). Runs as the last step of the
- * listMySharedCampaigns and findSharedCampaigns pipelines. Deleted-catalog
- * contract matches the removed shared_campaign_catalog_response.vtl field
- * resolver: soft-deleted or missing catalogs resolve to null. (The Campaign
- * variant — which returned the raw item — is batch_get_catalogs_fn.js.)
- */
 export function request(ctx) {
     const campaigns = ctx.prev.result || [];
     const catalogIds = extractUniqueCatalogIds(campaigns);
 
-    // No catalogs to fetch: skip the DynamoDB call entirely. The pipeline
-    // resolver response passes the campaigns through unchanged.
     if (catalogIds.length === 0) {
         return runtime.earlyReturn(campaigns);
     }

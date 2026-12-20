@@ -1,14 +1,3 @@
-"""Wave 6.2 — first finalization, automatic reductions and cash/return reconciliation (§5.2).
-
-Resolver-level cases for ``finalizeShowAndSell``. Everything runs through
-``dispatch_unit_event`` against moto: the cohort of rows that must commit together
-(finalization, snapshots, credit, scoped totals, allocation releases, return and
-automatic-reduction movements, later-event versions, the approved pointer) is asserted
-by reading the tables back, and every refusal is followed by a read that proves nothing
-was written. The four-box Morning/Afternoon oracle is driven through the real sale
-mutation, so the physical stock the reduction reads is the stock the sale moved.
-"""
-
 from __future__ import annotations
 
 from typing import Any, Dict, List, Optional, Sequence
@@ -200,11 +189,7 @@ def _two_shares(world: Dict[str, Any]) -> None:
     _seed_signup(world["show_and_sells"], ENDED_EVENT, minutes=120, profile_id=B_SCOUT)
 
 
-# --- 5.2.1: the first approval --------------------------------------------------
-
-
 def test_a_no_sale_event_publishes_an_empty_credit_set_and_a_finalized_event(world: Dict[str, Any]) -> None:
-    """No sales, no allocations: the empty version still moves the event atomically."""
     _ended(world, boxes=0, allocation=False)
     answer = _ok(_finalize(world, returns=[], cash=_cash()))
     finalization = answer["finalization"]
@@ -222,13 +207,10 @@ def test_a_no_sale_event_publishes_an_empty_credit_set_and_a_finalized_event(wor
 def test_an_identical_retry_that_wins_the_marker_race_returns_the_committed_id(
     world: Dict[str, Any], monkeypatch: Any
 ) -> None:
-    """The runner's second replay check decides the answer, not this request's pending id."""
     _ended(world, boxes=2)
     before = dict(_stored_event(world["show_and_sells"], ENDED_EVENT))
     first = _ok(_finalize(world, returns=[_return(actual=2)], cash=_cash(), key="race-key"))
 
-    # The second attempt passed the handler's first replay check before the
-    # winner committed: skip only that check, leaving the runner's own replay.
     monkeypatch.setattr(uo, "_replay", lambda *args, **kwargs: None)
     real_load = ssm.load_show_and_sell_or_not_found
 
@@ -242,7 +224,6 @@ def test_an_identical_retry_that_wins_the_marker_race_returns_the_committed_id(
 
 
 def test_a_sixty_dollar_time_worked_pool_approves_exact_credit_once(world: Dict[str, Any]) -> None:
-    """$60 with 240/120 confirmed minutes: $40/$20, no cent left, no second credit."""
     _ended(world, boxes=12, split="TIME_WORKED")
     _two_shares(world)
     _seed_signup(world["show_and_sells"], ENDED_EVENT, minutes=0, profile_id="PROFILE#no-work")
@@ -263,7 +244,7 @@ def test_a_sixty_dollar_time_worked_pool_approves_exact_credit_once(world: Dict[
         )
         == 6000
     )
-    assert _finalize(world, cash=_cash(6000), version=version, key="approve-1") == answer  # idem: one version
+    assert _finalize(world, cash=_cash(6000), version=version, key="approve-1") == answer
     assert len(_rows(world["show_and_sells"], fm.FINALIZATION_ENTITY_TYPE)) == 1
     assert len(_rows(world["show_and_sells"], fm.CREDIT_ENTITY_TYPE)) == 2
 
@@ -271,11 +252,6 @@ def test_a_sixty_dollar_time_worked_pool_approves_exact_credit_once(world: Dict[
 def test_a_twenty_five_thousand_dollar_event_previews_and_finalizes_across_payment_methods(
     world: Dict[str, Any],
 ) -> None:
-    """WORK-555: six sales totalling $25,000 (cash + check + custom) preview and finalize.
-
-    Every sale is individually well under 1,000,000 cents, while the summed pool
-    (2,500,000 cents) is 2.5x the old quantity-validator ceiling.
-    """
     _ended(world, boxes=5000)
     _method(world["units"])
     _two_shares(world)
@@ -314,7 +290,6 @@ def test_a_twenty_five_thousand_dollar_event_previews_and_finalizes_across_payme
 
 
 def test_open_we_owe_counts_once_and_its_obligation_stays_open(world: Dict[str, Any]) -> None:
-    """An open We Owe line enters the pool through its sale and never becomes a second credit."""
     _ended(world, boxes=3)
     _seed_signup(world["show_and_sells"], ENDED_EVENT, minutes=60, profile_id=A_SCOUT)
     sale = _ok(_sell(world, boxes=1, we_owe=2, key="owe-open", buyerName="Sam Buyer"))
@@ -330,16 +305,13 @@ def test_open_we_owe_counts_once_and_its_obligation_stays_open(world: Dict[str, 
 
 
 def test_missing_inputs_and_stale_versions_write_nothing(world: Dict[str, Any]) -> None:
-    """5.2.1's denial cases: a refused approval leaves no finalization, credit or movement."""
     _ended(world, boxes=2)
     _seed_signup(world["show_and_sells"], ENDED_EVENT, minutes=60, profile_id=A_SCOUT)
-    assert_is_error(_finalize(world, returns=[], cash=_cash()), "INVALID_INPUT")  # missing return
-    assert_is_error(
-        _finalize(world, returns=[_return(actual=5)], cash=_cash()), "INVALID_INPUT"
-    )  # unexplained variance
-    assert_is_error(_finalize(world, rounding=[_assign(A_SCOUT, 1)]), "CONFLICT")  # an unassigned cent
-    assert_is_error(_finalize(world, version=99), "CONFLICT")  # stale event version
-    assert_is_error(_finalize(world, caller="Taylor"), "NOT_FOUND")  # AUTH-U
+    assert_is_error(_finalize(world, returns=[], cash=_cash()), "INVALID_INPUT")
+    assert_is_error(_finalize(world, returns=[_return(actual=5)], cash=_cash()), "INVALID_INPUT")
+    assert_is_error(_finalize(world, rounding=[_assign(A_SCOUT, 1)]), "CONFLICT")
+    assert_is_error(_finalize(world, version=99), "CONFLICT")
+    assert_is_error(_finalize(world, caller="Taylor"), "NOT_FOUND")
     assert _rows(world["show_and_sells"], fm.FINALIZATION_ENTITY_TYPE) == []
     assert _rows(world["show_and_sells"], fm.CREDIT_ENTITY_TYPE) == []
 
@@ -353,7 +325,6 @@ def test_a_scheduled_event_cannot_take_its_first_finalization(world: Dict[str, A
 
 
 def test_an_oversized_plan_is_refused_before_any_write(world: Dict[str, Any], monkeypatch: Any) -> None:
-    """The 90-action ceiling is a pre-write refusal, not a partially committed plan."""
     _ended(world, boxes=2)
     monkeypatch.setattr(uo, "MAX_TRANSACTION_ACTIONS", 2)
     error = assert_is_error(_finalize(world, returns=[_return(actual=1, reason="one box damaged")]), "CONFLICT")
@@ -361,11 +332,7 @@ def test_an_oversized_plan_is_refused_before_any_write(world: Dict[str, Any], mo
     assert _rows(world["show_and_sells"], fm.FINALIZATION_ENTITY_TYPE) == []
 
 
-# --- 5.2.2: earlier-event priority ----------------------------------------------
-
-
 def _four_boxes_with_two_later_events(world: Dict[str, Any]) -> None:
-    """Morning holds three of four and sells two; two later events each ask for three."""
     from tests.unit.test_show_and_sell_sales import FUTURE_END, FUTURE_START
 
     _ended(world, boxes=4, allocated=3)
@@ -394,7 +361,6 @@ def _four_boxes_with_two_later_events(world: Dict[str, Any]) -> None:
 
 
 def test_the_four_box_morning_afternoon_oracle_reduces_three_to_two(world: Dict[str, Any]) -> None:
-    """AC-11: 4 physical, morning sells 2 of 3, afternoon's open 3 becomes 2."""
     _four_boxes_with_two_later_events(world)
     answer = _ok(_finalize(world, returns=[_return(actual=1)], cash=_cash(1000)))
     assert _allocation(world, ENDED_EVENT)["status"] == inv.ALLOCATION_RELEASED
@@ -409,14 +375,11 @@ def test_the_four_box_morning_afternoon_oracle_reduces_three_to_two(world: Dict[
         (PRODUCT, 2, 1),
         (PRODUCT, 0, 3),
     ]
-    # A reduced event's metadata version moves with its allocation, so an edit
-    # made against the version the caller read before this approval conflicts.
     assert int(_stored_event(world["show_and_sells"], LATER_EVENT)[ssm.VERSION_ATTRIBUTE]) == 2
     assert int(_stored_event(world["show_and_sells"], LAST_EVENT)[ssm.VERSION_ATTRIBUTE]) == 2
 
 
 def test_a_replay_returns_the_committed_warnings_even_without_a_marker_payload(world: Dict[str, Any]) -> None:
-    """The immediate answer and both replay paths carry the same immutable facts."""
     _four_boxes_with_two_later_events(world)
     read_version = int(_stored_event(world["show_and_sells"], ENDED_EVENT)[ssm.VERSION_ATTRIBUTE])
     answer = _ok(_finalize(world, returns=[_return(actual=1)], cash=_cash(1000), version=read_version))
@@ -428,15 +391,12 @@ def test_a_replay_returns_the_committed_warnings_even_without_a_marker_payload(w
         idempotency_key="approve-1",
     )
     world["show_and_sells"].update_item(Key={"pk": marker.pk, "sk": marker.sk}, UpdateExpression="REMOVE resultPayload")
-    # Another finalization's auto-reduction lives in the same campaign: the
-    # read must never fold its warning into this answer.
     unrelated = dict(_movements(world, inv.EVENT_AUTO_REDUCE)[0])
     unrelated["sk"] = unrelated["sk"].rsplit("#", 1)[0] + "#unrelated"
     unrelated[inv.MOVEMENT_ID_ATTRIBUTE] = "unrelated"
     unrelated[inv.FINALIZATION_ID_ATTRIBUTE] = "FIN#unrelated"
     world["inventory"].put_item(Item=unrelated)
     assert _finalize(world, returns=[_return(actual=1)], cash=_cash(1000), version=read_version) == answer
-    # A later edit to the reduced event cannot rewrite this approval's warning.
     reduced = _allocation(world, LATER_EVENT)
     world["inventory"].update_item(
         Key={"pk": reduced["pk"], "sk": reduced["sk"]},
@@ -454,7 +414,6 @@ def test_a_replay_returns_the_committed_warnings_even_without_a_marker_payload(w
 
 
 def test_an_edit_using_a_later_events_old_version_conflicts_with_its_reduction(world: Dict[str, Any]) -> None:
-    """A reduced event cannot be edited with the version the Kernel read before approval."""
     _four_boxes_with_two_later_events(world)
     _ok(_finalize(world, returns=[_return(actual=1)], cash=_cash(1000)))
     stale = dispatch_unit_event(
@@ -475,14 +434,13 @@ def test_an_edit_using_a_later_events_old_version_conflicts_with_its_reduction(w
 
 
 def test_a_later_events_version_cancels_the_whole_reduction(world: Dict[str, Any], monkeypatch: Any) -> None:
-    """A competing writer to a later event loses the finalization whole, with no partial rows."""
     _four_boxes_with_two_later_events(world)
     load = ssm.load_show_and_sell_or_not_found
 
     def stale(event_id: str) -> Dict[str, Any]:
         row = dict(load(event_id))
         if event_id == LATER_EVENT:
-            row[ssm.VERSION_ATTRIBUTE] = 9  # the caller read version 1
+            row[ssm.VERSION_ATTRIBUTE] = 9
         return row
 
     monkeypatch.setattr(ssm, "load_show_and_sell_or_not_found", stale)
@@ -493,7 +451,6 @@ def test_a_later_events_version_cancels_the_whole_reduction(world: Dict[str, Any
 
 
 def test_a_return_shortage_cuts_later_allocations_from_post_reconciliation_stock(world: Dict[str, Any]) -> None:
-    """A missing box is gone before the afternoon claims the remaining stock."""
     _four_boxes_with_two_later_events(world)
     answer = _ok(_finalize(world, returns=[_return(actual=0, reason="one box was damaged")], cash=_cash(1000)))
     assert int(_balance(world)["kernelPhysicalQty"]) == 1
@@ -504,7 +461,6 @@ def test_a_return_shortage_cuts_later_allocations_from_post_reconciliation_stock
 
 
 def test_a_return_overage_lets_later_events_keep_post_reconciliation_stock(world: Dict[str, Any]) -> None:
-    """A found box is sellable before the afternoon is cut, not after."""
     _four_boxes_with_two_later_events(world)
     answer = _ok(
         _finalize(
@@ -520,16 +476,12 @@ def test_a_return_overage_lets_later_events_keep_post_reconciliation_stock(world
     assert [(row["assignedQty"], row["overageQty"]) for row in warnings] == [(1, 2)]
 
 
-# --- 5.2.3: returns and cash ----------------------------------------------------
-
-
 def test_a_return_variance_is_a_reasoned_stock_only_adjustment(world: Dict[str, Any]) -> None:
-    """FIN-04: ten assigned, six sold, four expected, three returned: one stock move only."""
     _ended(world, boxes=10)
     _seed_signup(world["show_and_sells"], ENDED_EVENT, minutes=60, profile_id=A_SCOUT)
     _sell(world, boxes=6, key="six-sold")
     answer = _ok(_finalize(world, returns=[_return(actual=3, reason="one box was damaged")], cash=_cash(3000)))
-    assert int(_balance(world)["kernelPhysicalQty"]) == 3  # 10 - 6 sold - 1 missing
+    assert int(_balance(world)["kernelPhysicalQty"]) == 3
     lines = _rows(world["show_and_sells"], fm.RETURN_LINE_ENTITY_TYPE)
     assert len(lines) == 1
     assert (int(lines[0]["expectedQty"]), int(lines[0]["actualQty"]), int(lines[0]["varianceQty"])) == (4, 3, -1)
@@ -544,12 +496,11 @@ def test_a_return_variance_is_a_reasoned_stock_only_adjustment(world: Dict[str, 
 
 
 def test_an_actual_above_expected_return_raises_stock_without_touching_credit(world: Dict[str, Any]) -> None:
-    """An overage raises physical stock by the variance and still freezes the old pool."""
     _ended(world, boxes=4)
     _seed_signup(world["show_and_sells"], ENDED_EVENT, minutes=60, profile_id=A_SCOUT)
     _sell(world, boxes=1, key="one-sold")
     _ok(_finalize(world, returns=[_return(actual=4, reason="found a box in the car")], cash=_cash(500)))
-    assert int(_balance(world)["kernelPhysicalQty"]) == 4  # 3 after the sale, +1 overage
+    assert int(_balance(world)["kernelPhysicalQty"]) == 4
     assert int(_movements(world, inv.EVENT_RETURN_RECONCILE)[0]["kernelPhysicalDelta"]) == 1
     assert (
         sum(
@@ -562,7 +513,6 @@ def test_an_actual_above_expected_return_raises_stock_without_touching_credit(wo
 
 
 def test_cash_adjustment_and_discrepancy_are_explained_exactly(world: Dict[str, Any]) -> None:
-    """CASH-03: 6000 calculated, +1000 manual, 6800 counted, -200 explained."""
     _ended(world, boxes=12)
     _two_shares(world)
     _sell(world, boxes=12, key="cash-sale")
@@ -584,7 +534,6 @@ def test_cash_adjustment_and_discrepancy_are_explained_exactly(world: Dict[str, 
 
 
 def test_cash_reasons_are_required_exactly_when_their_amounts_are_nonzero(world: Dict[str, Any]) -> None:
-    """CASH-02/04: an unexplained adjustment or a negative discrepancy refuses the whole plan."""
     _ended(world, boxes=4)
     _seed_signup(world["show_and_sells"], ENDED_EVENT, minutes=60, profile_id=A_SCOUT)
     _sell(world, boxes=1, key="cash-reasons")
@@ -597,7 +546,6 @@ def test_cash_reasons_are_required_exactly_when_their_amounts_are_nonzero(world:
 
 
 def test_a_cash_only_call_writes_no_sale_or_credit_side_effect(world: Dict[str, Any]) -> None:
-    """A manual cash reconciliation changes the cash record and nothing else."""
     _ended(world, boxes=1)
     _seed_signup(world["show_and_sells"], ENDED_EVENT, minutes=60, profile_id=A_SCOUT)
     _sell(world, boxes=1, key="cash-only")
@@ -616,21 +564,16 @@ def test_a_cash_only_call_writes_no_sale_or_credit_side_effect(world: Dict[str, 
     ]
 
 
-# --- 5.2 guard rails not exercised by the happy paths above ----------------------
-
-
 def test_malformed_answer_shapes_are_refused_before_any_read(world: Dict[str, Any]) -> None:
-    """The three answer fields have one dialect; malformed values never reach a write."""
     _ended(world, boxes=1)
     assert_is_error(_finalize(world, returns="not-a-list"), "INVALID_INPUT")  # type: ignore[arg-type]
-    assert_is_error(_finalize(world, returns=[_return(), _return()]), "INVALID_INPUT")  # the same product twice
+    assert_is_error(_finalize(world, returns=[_return(), _return()]), "INVALID_INPUT")
     assert_is_error(_finalize(world, cash={}), "INVALID_INPUT")
     assert_is_error(_finalize(world, rounding="not-a-list"), "INVALID_INPUT")  # type: ignore[arg-type]
     assert _rows(world["show_and_sells"], fm.FINALIZATION_ENTITY_TYPE) == []
 
 
 def test_a_pool_without_confirmed_work_is_refused(world: Dict[str, Any]) -> None:
-    """SPLIT-03: a $5 sale with no signed-up minutes has nobody to credit."""
     _ended(world, boxes=1)
     _sell(world, boxes=1, key="no-work")
     assert_is_error(_finalize(world, returns=[_return()], cash=_cash(500)), "INVALID_INPUT")
@@ -638,7 +581,6 @@ def test_a_pool_without_confirmed_work_is_refused(world: Dict[str, Any]) -> None
 
 
 def test_an_unassigned_cent_must_be_routed_before_approval(world: Dict[str, Any]) -> None:
-    """SPLIT-10: $5.01 split equally leaves one cent that must be assigned explicitly."""
     from decimal import Decimal
 
     from tests.unit.show_sell_fixtures import catalog_item
@@ -678,7 +620,6 @@ def test_an_unassigned_cent_must_be_routed_before_approval(world: Dict[str, Any]
 
 
 def test_a_matched_return_releases_assigned_stock_without_moving_physical(world: Dict[str, Any]) -> None:
-    """A matched return still writes one ledger movement for the release it performs."""
     _ended(world, boxes=2)
     _seed_signup(world["show_and_sells"], ENDED_EVENT, minutes=60, profile_id=A_SCOUT)
     _sell(world, boxes=1, key="matched-sale")
@@ -701,7 +642,6 @@ def test_a_matched_return_releases_assigned_stock_without_moving_physical(world:
 def test_a_scoped_total_change_between_read_and_write_cannot_lose_a_credit(
     world: Dict[str, Any], monkeypatch: Any
 ) -> None:
-    """The amount and the condition come from one total read, never two."""
     from tests.unit.test_show_and_sell_sales import CAMPAIGN
 
     _ended(world, boxes=2)
@@ -737,7 +677,6 @@ def test_a_scoped_total_change_between_read_and_write_cannot_lose_a_credit(
 def test_a_total_edited_between_read_and_commit_rolls_back_the_whole_approval(
     world: Dict[str, Any], monkeypatch: Any
 ) -> None:
-    """The version guard is a real guard: a stale total leaves no partial approval."""
     from tests.unit.test_show_and_sell_sales import CAMPAIGN
 
     _ended(world, boxes=2)
@@ -777,12 +716,6 @@ _PRODUCTS_AT_NINETY = 21
 
 
 def _ended_over_products(world: Dict[str, Any], products: List[str], *, boxes: int = 2) -> None:
-    """An ENDED event with one open allocation per product, written as fixture rows.
-
-    Every allocated product costs finalization four writes, so a plan of a chosen size is
-    a handful of seeded rows rather than dozens of sale mutations. The sale-side budget
-    tests sell for real; this one is about the plan the approval stages.
-    """
     _seed_event(
         world["show_and_sells"],
         ENDED_EVENT,
@@ -797,7 +730,6 @@ def _ended_over_products(world: Dict[str, Any], products: List[str], *, boxes: i
 
 
 def _seed_later_guard(world: Dict[str, Any], later_id: str) -> None:
-    """Seed an unaffected later event whose only cost at approval is one guard."""
     from tests.unit.test_show_and_sell_sales import FUTURE_END, FUTURE_START
 
     _seed_event(
@@ -812,11 +744,6 @@ def _seed_later_guard(world: Dict[str, Any], later_id: str) -> None:
 
 
 def test_the_preflight_prices_a_sale_at_the_snapshot_it_leaves_behind() -> None:
-    """A sale admitted by the assignment preflight must fit what approval stages.
-
-    The baseline is three writes plus the version row a reopen would retire: an event that
-    is approved today is one reopen away from an approval that supersedes it.
-    """
     from src.utils import allocation_models as am
 
     assert am.minimum_finalization_action_count(0) == 4
@@ -826,13 +753,6 @@ def test_the_preflight_prices_a_sale_at_the_snapshot_it_leaves_behind() -> None:
 
 
 def test_a_ninety_action_approval_commits_and_a_ninety_first_refuses(world: Dict[str, Any], monkeypatch: Any) -> None:
-    """The ceiling is measured against real staged actions, not a parallel estimate.
-
-    Twenty-one allocated products (3 baseline + 4 each = 87) and one confirmed Scout
-    (one work snapshot, one credit, one scoped total) stage exactly 90 actions. Neither a
-    sale nor a signup pays a second time for a version condition: §8.7 has the event row's
-    own pin carry every source mutation, and this approval stages that pin.
-    """
 
     products = _offer_products(world["catalogs"], _PRODUCTS_AT_NINETY)
     _ended_over_products(world, products)
@@ -854,7 +774,6 @@ def test_a_ninety_action_approval_commits_and_a_ninety_first_refuses(world: Dict
 
 
 def test_a_ninety_first_action_approval_is_refused_before_any_write(world: Dict[str, Any], monkeypatch: Any) -> None:
-    """One more allocated product is four more writes: 3 + 4 × 22 = 91, and nothing lands."""
     seen: List[int] = []
     real_error = uo.WritePlan.too_large_error
 
@@ -874,7 +793,6 @@ def test_a_ninety_first_action_approval_is_refused_before_any_write(world: Dict[
 
 
 def test_products_without_an_open_allocation_need_no_return_answer(world: Dict[str, Any]) -> None:
-    """A listed product that was never assigned is skipped by the return reconciliation."""
     from tests.unit.test_show_and_sell_sales import _seed_event as seed_event
 
     seed_event(
@@ -893,7 +811,6 @@ def test_products_without_an_open_allocation_need_no_return_answer(world: Dict[s
 
 
 def test_earlier_overlap_reserves_stock_and_leaves_a_later_allocation_untouched(world: Dict[str, Any]) -> None:
-    """An earlier overlapping event's open remainder is removed before later events are served."""
     from datetime import datetime, timedelta
 
     from tests.unit.test_show_and_sell_sales import FUTURE_END, FUTURE_START
@@ -927,7 +844,6 @@ def test_earlier_overlap_reserves_stock_and_leaves_a_later_allocation_untouched(
 
 
 def test_a_cancelled_later_event_does_not_compete_for_stock(world: Dict[str, Any]) -> None:
-    """A cancelled later event's open allocation is not reduced by an earlier finalization."""
     from tests.unit.test_show_and_sell_sales import FUTURE_END, FUTURE_START
 
     _ended(world, boxes=4, allocated=2)
@@ -952,7 +868,6 @@ def test_a_cancelled_later_event_does_not_compete_for_stock(world: Dict[str, Any
 
 
 def test_an_existing_scoped_total_is_updated_in_the_same_transaction(world: Dict[str, Any]) -> None:
-    """The second approval in a Unit Campaign adds to that scope's running total, not a new row."""
     from tests.unit.test_show_and_sell_sales import CAMPAIGN
 
     _ended(world, boxes=2)
@@ -975,7 +890,6 @@ def test_an_existing_scoped_total_is_updated_in_the_same_transaction(world: Dict
 
 
 def test_an_allocation_without_a_balance_row_is_not_invented(world: Dict[str, Any]) -> None:
-    """A recorded allocation with no balance row is finalized without fabricating stock."""
     from tests.unit.test_show_and_sell_sales import _seed_event as seed_event
 
     seed_event(
@@ -995,7 +909,6 @@ def test_an_allocation_without_a_balance_row_is_not_invented(world: Dict[str, An
 
 
 def test_a_prior_events_reduction_movement_is_not_reported_again(world: Dict[str, Any]) -> None:
-    """The answer filters movements by finalizationId, not by the whole campaign."""
     from tests.unit.test_show_and_sell_sales import FUTURE_END, FUTURE_START
 
     _ended(world, boxes=4, allocated=3)

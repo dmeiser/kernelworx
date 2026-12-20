@@ -1,12 +1,3 @@
-/**
- * Buyer identity fields for the public order page.
- *
- * The US-only contact rules are stated inline rather than left to a server
- * error: a ten-digit US phone number, or an address with all four fields and a
- * US ZIP. Phone OR address is required; email is optional and its absence is
- * called out separately by the submit flow.
- */
-
 import { Grid, TextField } from '@mui/material';
 import type { PublicOrderAddressForm, PublicOrderFieldErrors } from '../../lib/publicOrderValidation';
 
@@ -25,26 +16,14 @@ interface ContactFieldProps {
   label: string;
   value: string;
   onChange: (value: string) => void;
-  /** The error for this exact box. */
   error?: string;
-  /** An error covering the block this box belongs to, shown when the box itself is clean. */
   groupError?: string;
-  /** The neutral hint shown when nothing is wrong. */
   hint?: string;
   required?: boolean;
   type?: string;
   maxLength?: number;
 }
 
-/**
- * One buyer contact input with its error resolution.
- *
- * The precedence — this box's own error, then the block's, then the neutral
- * hint — is the whole point of the public contact form, so it lives in one
- * place rather than in eight `||` chains that can drift apart. Only the box's
- * own error marks it invalid: a block error is shown as text under the first
- * box of the block, but a box the server would accept is not flagged as wrong.
- */
 const ContactField: React.FC<ContactFieldProps> = ({
   label,
   value,

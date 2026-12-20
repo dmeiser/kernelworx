@@ -1,19 +1,6 @@
 import { util, runtime } from '@aws-appsync/utils';
 
-// Campaign.totalRevenue field resolver (#746).
-//
-// Two read paths, same semantics as the VTL resolver this replaced:
-//   1. Migrated campaigns carry the denormalized counter on the item, served
-//      directly - the stored DynamoDB decimal is exact to cents by
-//      construction (every writer sends cent-quantized values), so no
-//      rounding is needed on this path. Math.round stays as defense in depth
-//      against a future writer that skips the cents quantization.
-//   2. Campaigns that predate the counters fall back to projecting
-//      totalAmount and summing. That sum runs in IEEE-754 doubles and drifts
-//      (three 19.99 orders give 59.970000000000006), so it is rounded to
-//      cents here - VTL has no rounding helper ($util.math only offers
-//      random*), which is why this resolver is APPSYNC_JS and not a mapping
-//      template.
+// Round to cents to avoid IEEE-754 drift; APPSYNC_JS used because VTL lacks rounding (ADR-0008).
 export function request(ctx) {
     if (ctx.source.totalRevenue !== undefined && ctx.source.totalRevenue !== null) {
         return runtime.earlyReturn(roundToCents(ctx.source.totalRevenue));

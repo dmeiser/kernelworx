@@ -1,6 +1,5 @@
 import { createTheme } from '@mui/material/styles';
 
-// KernelWorx brand tokens (from docs/branding/system/variables.css)
 export const brand = {
   primary: {
     1: '#ebf8ff',

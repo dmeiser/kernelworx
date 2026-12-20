@@ -1,13 +1,3 @@
-/**
- * PaymentMethodCard - Display a single payment method with actions
- *
- * Shows:
- * - Payment method name
- * - QR code preview (if available)
- * - Edit, Delete, Upload QR, Delete QR buttons (for custom methods only)
- * - Reserved methods (Cash, Check) are displayed but cannot be edited/deleted
- */
-
 import React, { useState } from 'react';
 import {
   Card,
@@ -69,7 +59,6 @@ export const PaymentMethodCard: React.FC<PaymentMethodCardProps> = ({
       <Card variant="outlined">
         <CardContent>
           <Box display="flex" alignItems="center" justifyContent="space-between" flexWrap="wrap" gap={1}>
-            {/* Left side: Name and badges */}
             <Box display="flex" alignItems="center" gap={1} sx={{ minWidth: 0, flex: 1 }}>
               <Typography variant="h6" component="span" sx={{ wordBreak: 'break-word', minWidth: 0 }}>
                 {method.name}
@@ -89,7 +78,6 @@ export const PaymentMethodCard: React.FC<PaymentMethodCardProps> = ({
               )}
             </Box>
 
-            {/* Right side: Actions (only for non-reserved methods) */}
             {!isReserved && (
               <Box display="flex" gap={0.5} flexWrap="wrap">
                 {!hasQrCode && (
@@ -139,7 +127,6 @@ export const PaymentMethodCard: React.FC<PaymentMethodCardProps> = ({
         </CardContent>
       </Card>
 
-      {/* QR Code Preview Dialog */}
       <Dialog open={qrPreviewOpen} onClose={() => setQrPreviewOpen(false)} maxWidth="sm">
         <DialogTitle>QR Code for {method.name}</DialogTitle>
         <DialogContent>

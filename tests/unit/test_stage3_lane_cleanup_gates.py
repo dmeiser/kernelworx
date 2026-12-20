@@ -1,21 +1,3 @@
-"""The WORK-168 lane's cleanup gates, tested without a live stack.
-
-``tests/e2e/show_sell_stage3_lane.py`` mutates shared ``dev``, so its own verdicts are only as good as the
-code that produces them.  These tests drive that module against a fake GraphQL transport and check the four
-things its evidence depends on:
-
-1. **Recovery is bounded to the lanes this run was authorized to write against.**  Every lane on this stack
-   signs in as the same four fixture identities, and two lanes of this card can be in flight at once, so a
-   recovery pass matched on the card-wide event prefix could cancel a place another run is holding — and a
-   cancelled signup can never be re-created in its slot, so that write cannot be undone.
-2. **A run that is refused or interrupted part-way through setup still tears down, still sweeps what it
-   captured, and still writes its record.**
-3. **The exit gate is the shared cleanup gate**: a ``failed`` row always costs the run, a ``blocked`` row
-   costs it under ``SS_STRICT_CLEANUP=1`` (the one-step reversal Amendment C promises), and a canary whose
-   removal was never affirmatively read back is a failure rather than a pass.
-4. **A canary read that errors is never reported as removed.**
-"""
-
 from __future__ import annotations
 
 import copy
@@ -41,11 +23,6 @@ FIXTURE_PROFILE = "PROFILE#00"
 
 
 def _operation(document: str) -> str:
-    """The root field one support document calls — the name the fakes answer by.
-
-    Document names are UpperCamel (``mutation Stage3LaneCreateUnit($input: …)``), so the first
-    lowercase-initial name in the document is the field itself, and every support document names one.
-    """
     if "__schema" in document:
         return "__schema"
     called = re.findall(r"\b([a-z][A-Za-z0-9]*)\(", document)
@@ -56,8 +33,6 @@ def _operation(document: str) -> str:
 
 
 class FakeApi:
-    """``show_sell_graphql``'s two send functions, answered from a table keyed by root field."""
-
     def __init__(self, answers: Mapping[str, Any], refusals: Mapping[str, str] | None = None) -> None:
         self.answers = dict(answers)
         self.refusals = dict(refusals or {})
@@ -121,11 +96,6 @@ def _board(status: str = "CANCELLED") -> Dict[str, Any]:
 def _signup_board() -> tuple[
     Callable[[Mapping[str, Any]], Dict[str, Any]], Callable[[Mapping[str, Any]], Dict[str, Any]]
 ]:
-    """A signup board whose row is ``ACTIVE`` until the cancellation lands.
-
-    The lane reads the row once for its version and again for the read-back, so a static answer would either
-    hide the removal or hide the refusal: the row has to move when the write moves.
-    """
     state = {"status": "ACTIVE"}
 
     def board(_variables: Mapping[str, Any]) -> Dict[str, Any]:
@@ -138,20 +108,9 @@ def _signup_board() -> tuple[
     return board, cancel
 
 
-# ---------------------------------------------------------------------------
-# 1. recovery is bounded to the lanes this run was told about
-# ---------------------------------------------------------------------------
-
-
 def test_two_lanes_of_this_card_on_one_scout_and_only_the_authorized_one_is_cancelled(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """The card-wide prefix names both lanes; the exact-location gate must still cancel only one.
-
-    This is the collision the review named: two WORK-168 lanes against the same fixture Scout.  The sibling's
-    event is unmistakably this card's — same prefix, same naming template — and cancelling it would take away
-    a place that cannot be given back.
-    """
     commitments = [
         _commitment("EV-CURRENT", "SLOT-1"),
         _commitment("EV-SIBLING", "SLOT-1"),
@@ -203,11 +162,6 @@ def test_two_lanes_of_this_card_on_one_scout_and_only_the_authorized_one_is_canc
 def test_the_canary_is_protected_from_recovery_even_when_its_lane_id_is_named(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """The canary is this run's lane and still must not be written against.
-
-    Its rows are the proof the sweep left an independent lane alone, so a recovery pass that cancelled a
-    canary place would destroy the evidence the record exists to report.
-    """
     commitments = [_commitment("EV-CANARY", "SLOT-1")]
     fake = FakeApi(
         {
@@ -228,7 +182,6 @@ def test_the_canary_is_protected_from_recovery_even_when_its_lane_id_is_named(
 
 
 def test_cancellable_locations_are_exact_per_lane_id_and_drop_the_protected_ones() -> None:
-    """The gate is a set of exact locations, so no prefix or substring can widen it."""
     locations = lane.cancellable_locations(CURRENT, [PRIOR, SIBLING], [CANARY])
     assert locations == {
         lane.event_location(CURRENT): CURRENT,
@@ -241,7 +194,6 @@ def test_cancellable_locations_are_exact_per_lane_id_and_drop_the_protected_ones
 
 
 def test_a_prior_lane_sweep_refuses_an_event_that_is_not_that_lanes(monkeypatch: pytest.MonkeyPatch) -> None:
-    """A Unit Campaign can hold a foreign event; naming the lane id does not authorize writes on it."""
     state: Dict[str, Dict[str, Any]] = {
         "EV-PRIOR": _event("EV-PRIOR", PRIOR, slots=["SLOT-1"]),
         "EV-FOREIGN": {
@@ -287,7 +239,6 @@ def test_a_prior_lane_sweep_refuses_an_event_that_is_not_that_lanes(monkeypatch:
 def test_a_prior_lane_sweep_never_asks_for_another_lanes_unit_campaign(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """``showAndSells`` is only ever asked for the Unit Campaigns the named lane owns."""
     fake = FakeApi({"listMyProfiles": _profiles(), "showAndSells": {"items": []}})
     monkeypatch.setattr(api, "gql", fake.gql)
 
@@ -297,13 +248,7 @@ def test_a_prior_lane_sweep_never_asks_for_another_lanes_unit_campaign(
     assert (steps, cleanup) == ([], [])
 
 
-# ---------------------------------------------------------------------------
-# 2. a half-finished run still owes its teardown, its sweep and its record
-# ---------------------------------------------------------------------------
-
-
 def _setup_answers() -> Dict[str, Any]:
-    """The setup calls one lane makes, in the order ``build_lane`` sends them."""
     return {
         "createUnit": {"unit": {"unitId": "UNIT-1", "unitNumber": 1225010101}},
         "createUnitCampaign": {"unitCampaignId": "UC-1", "unitId": "UNIT-1"},
@@ -346,11 +291,6 @@ def _setup_answers() -> Dict[str, Any]:
 def test_a_refusal_during_setup_still_sweeps_every_id_captured_before_it(
     monkeypatch: pytest.MonkeyPatch, refused: str, id_tokens: List[str], markers: List[str]
 ) -> None:
-    """Each id is recorded the moment it is answered, and the sweep is gated on those ids.
-
-    The old shape gated the sweep on ``unitCampaignId``, so a run refused at the join left its Unit, its Unit
-    Campaign and both setup markers standing with nothing in the record naming them.
-    """
     fake = FakeApi(_setup_answers(), refusals={refused: f"{refused} refused by the fake"})
     monkeypatch.setattr(api, "gql", fake.gql)
 
@@ -386,13 +326,6 @@ def test_a_refusal_during_setup_still_sweeps_every_id_captured_before_it(
 def test_a_join_failure_still_runs_the_real_teardown_on_the_rows_that_do_exist(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """The rows a half-built lane holds go through the shipped paths; the join it never wrote is reported.
-
-    ``build_lane`` records the Scout Campaign the moment ``createCampaign`` answers it, so a join that is
-    refused leaves a real Campaign row that only ``deleteCampaign`` can take back.  ``removeUnitCampaignMembership``
-    is still called — a lane that holds a Campaign may hold a join — and answers as nothing to remove rather
-    than failing, because the roster read says the row is not there.
-    """
     fake = FakeApi(
         {
             **_setup_answers(),
@@ -424,11 +357,6 @@ def test_a_join_failure_still_runs_the_real_teardown_on_the_rows_that_do_exist(
 def test_an_interrupted_run_still_sweeps_and_still_writes_its_record(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
-    """The teardown, the sweeps and the record all sit in a ``finally``.
-
-    ``KeyboardInterrupt`` is deliberate: it walks past ``except Exception``, which is exactly how a run loses
-    its cleanup when cleanup is a statement after the ``try`` rather than a ``finally``.
-    """
     swept: List[List[str]] = []
     built: List[str] = []
 
@@ -517,7 +445,6 @@ def test_an_interrupted_run_still_sweeps_and_still_writes_its_record(
 def test_a_run_that_never_reached_its_canary_snapshot_says_so_instead_of_passing(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """The compare is taken late if it was never taken, and a compare that refuses is a failed run."""
     canary: Dict[str, Any] = {
         "dataId": CANARY,
         "unitId": "UNIT-C",
@@ -563,7 +490,6 @@ def test_a_run_that_never_reached_its_canary_snapshot_says_so_instead_of_passing
 
 
 def _sweep_capture() -> tuple[List[List[str]], Callable[[Any, Any], Any]]:
-    """A ``sweep_row`` stand-in that records the token list each sweep was handed."""
     swept: List[List[str]] = []
 
     def record_sweep(tokens: Any, census: Any) -> Any:
@@ -577,7 +503,6 @@ def _sweep_capture() -> tuple[List[List[str]], Callable[[Any, Any], Any]]:
 
 
 def _whole_lane(data_id: str, letter: str) -> Dict[str, Any]:
-    """A lane dict with every id recorded, named by one letter so the expected tokens read plainly."""
     return {
         "dataId": data_id,
         "unitId": f"UNIT-{letter}",
@@ -591,13 +516,6 @@ def _whole_lane(data_id: str, letter: str) -> Dict[str, Any]:
 def test_a_canary_snapshot_the_transport_refuses_still_leaves_both_sweeps_run(
     monkeypatch: pytest.MonkeyPatch, stage: str
 ) -> None:
-    """An evidence read that fails is a failed proof; it never cancels the passes that take rows back.
-
-    ``GraphQLError`` is a ``RuntimeError``, and a shared stack throttles as a matter of course, so a snapshot
-    that refuses is an ordinary event in a lane that mutates that stack.  The first shape of this code caught
-    only ``AssertionError``, so one throttled read left both the lane's and the canary's rows unswept and a
-    record whose only mention of them was a traceback.
-    """
 
     def snapshot_refused(admin: str, target: Mapping[str, Any]) -> Dict[str, Any]:
         raise api.GraphQLError("ThrottlingException: slow down", ["INTERNAL"], {"errors": [{"message": "slow"}]})
@@ -669,13 +587,6 @@ def test_a_canary_snapshot_the_transport_refuses_still_leaves_both_sweeps_run(
 def test_a_canary_refused_at_its_unit_campaign_is_swept_and_never_snapshotted(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Half a canary is cleanup work, never a compare — and the compare says which it was.
-
-    ``createUnitCampaign`` is the second setup write, so a canary refused there holds a real Unit row and its
-    ``createUnit`` marker, both of which only the sweeper takes back.  ``canary_snapshot`` reads a whole lane's
-    Unit Campaign and roster rows, so attempting it on this canary raised ``KeyError`` inside the evidence read
-    and, on the strength of that, left the canary's Unit standing in the shared stack.
-    """
     fake = FakeApi(_setup_answers(), refusals={"createUnitCampaign": "createUnitCampaign refused by the fake"})
     monkeypatch.setattr(api, "gql", fake.gql)
     monkeypatch.setattr(api, "gql_raw", fake.gql_raw)
@@ -718,12 +629,6 @@ def test_a_canary_refused_at_its_unit_campaign_is_swept_and_never_snapshotted(
 def test_a_control_read_that_fails_leaves_the_canary_unproven_and_still_sweeps(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """The before-control is a read too, and its failure is named rather than confused with absence.
-
-    A ``myUnits`` list that never answered this Unit proves nothing when it goes on not naming it; a list this
-    run was throttled for proves nothing either, and the record has to tell those two silences apart.  Neither
-    one is a reason to skip the canary's sweep.
-    """
     calls = {"count": 0}
 
     def flaky_units(admin: str, unit_id: str) -> bool:
@@ -769,20 +674,9 @@ def test_a_control_read_that_fails_leaves_the_canary_unproven_and_still_sweeps(
     assert any("not affirmatively read back" in failure for failure in lane.lane_failures(record))
 
 
-# ---------------------------------------------------------------------------
-# 5. the retained Show & Sell rows are counted where they actually live
-# ---------------------------------------------------------------------------
-
-
 def test_the_retained_show_and_sell_rows_are_counted_on_the_table_that_holds_them(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """The aggregate is ``show_and_sells``, not ``unit-campaigns``.
-
-    The checklist claimed the cancelled event and signup sat on ``kernelworx-unit-campaigns-ue1-dev``; the
-    model puts both under a ``SHOW_AND_SELL#`` partition key on their own table, and the record has to name
-    the table a reader would go and look at.
-    """
     fake = FakeApi(
         {
             "showAndSell": lambda variables: _event("EV-1", CURRENT, status="CANCELLED"),
@@ -818,7 +712,6 @@ def test_a_lane_that_wrote_no_event_counts_no_show_and_sell_rows(monkeypatch: py
 def test_the_post_sweep_read_reports_the_signup_projection_that_still_stands(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """After both sweeps the Scout's own projection is the read that proves the signup row is still there."""
     commitment = _commitment("EV-1", "SLOT-1", status="CANCELLED")
     fake = FakeApi({"listMyProfiles": _profiles(), "myScoutCommitments": {"items": [commitment]}})
     monkeypatch.setattr(api, "gql", fake.gql)
@@ -831,12 +724,7 @@ def test_the_post_sweep_read_reports_the_signup_projection_that_still_stands(
 
     untouched, count = lane.retained_commitment_rows("tok-scout", [])
     assert (untouched, count) == ([], 0)
-    assert fake.calls  # the first read ran; the second names no event, so it reads nothing
-
-
-# ---------------------------------------------------------------------------
-# 3 and 4. the exit gate
-# ---------------------------------------------------------------------------
+    assert fake.calls
 
 
 CANARY_SNAPSHOT = {
@@ -868,7 +756,6 @@ def test_a_clean_record_passes_and_a_failed_step_always_costs_the_run() -> None:
 
 
 def test_strict_cleanup_is_the_one_step_reversal_for_a_blocked_step(monkeypatch: pytest.MonkeyPatch) -> None:
-    """``SS_STRICT_CLEANUP=1`` has to reach the exit status, not only the printed summary."""
     rows = [
         lane.stage3.cleanup_row(
             "§3.7.7 enumerate the residue", "kernelworx-inventory-ue1-dev: blocked", stage2.CLEANUP_BLOCKED
@@ -890,7 +777,6 @@ def test_a_canary_that_was_not_read_back_as_gone_fails_the_run() -> None:
 def test_a_canary_read_that_errors_is_a_failed_read_back_when_the_unit_stands(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """A refusal from the Campaign read is not an absence while the Unit row is still answered."""
     fake = FakeApi(
         {},
         refusals={"unitCampaigns": "ThrottlingException: slow down"},
@@ -910,12 +796,6 @@ def test_a_canary_read_that_errors_is_a_failed_read_back_when_the_unit_stands(
 def test_a_canary_read_that_errors_is_read_as_gone_only_against_the_answer_that_saw_the_row(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """``Unit not found`` is what a successful sweep leaves, and only the Unit list can prove it.
-
-    The sweep deletes the Unit row, so the Campaign read refuses rather than answering nothing.  That is an
-    absence because the same identity's Unit list named this Unit while the canary stood and no longer names
-    it — which is also why the control is required: a list that never named the row proves nothing.
-    """
     fake = FakeApi(
         {"unitCampaigns": {"items": []}, "myUnits": {"items": [], "pageInfo": {"hasNextPage": False}}},
     )
@@ -954,7 +834,6 @@ def test_a_canary_whose_unit_still_answers_its_campaigns_is_never_read_as_gone(
 
 
 def test_a_canary_with_no_before_snapshot_fails_the_run() -> None:
-    """An absent before-read is a missing proof, not a canary that was left alone."""
     assert lane.lane_failures(_record([], before={}, identical=False)) == [
         "the canary was never snapshotted, so nothing proves this lane's sweep left it alone"
     ]
@@ -969,13 +848,7 @@ def test_a_canary_with_no_before_snapshot_fails_the_run() -> None:
 def test_the_canary_snapshot_masks_a_join_code_and_refuses_a_read_that_answered_nothing(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """The snapshot is written into the record, and an empty one compares equal to an empty one.
-
-    ``unitCampaigns`` answers a live join code for a Campaign that is still open, so the code has to be
-    masked on the way in rather than redacted afterwards.  And a snapshot with nothing in it would let the
-    before/after compare pass on a lane that was never read, which is the one claim it exists to support.
-    """
-    live_code = secrets.token_hex(8)  # the stack's own shape: 16 hexadecimal characters
+    live_code = secrets.token_hex(8)
     fake = FakeApi(
         {
             "unit": {"unitId": "UNIT-C", "displayName": "Stage 3 Lane w168can-1225010101"},
@@ -1018,12 +891,6 @@ def test_a_census_that_could_not_run_fails_the_run() -> None:
 def test_the_command_exits_130_for_an_interrupted_run_and_never_reports_success(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
-    """``run`` re-raises the interrupt; the entry point is what turns it into a failed exit.
-
-    The lane used to wrap ``main()`` in ``contextlib.suppress(KeyboardInterrupt)``, so a run cut short skipped
-    ``lane_failures`` entirely and left with exit status 0 — the one verdict this runner must never print for
-    work it did not finish.
-    """
 
     def interrupted(*args: Any, **kwargs: Any) -> Dict[str, Any]:
         raise KeyboardInterrupt
@@ -1035,7 +902,6 @@ def test_the_command_exits_130_for_an_interrupted_run_and_never_reports_success(
 def test_the_command_still_prints_the_verdict_of_a_finished_run(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
-    """A completed run is still judged by the shared gate, failure and all."""
     failing = {
         "dataId": CURRENT,
         "canary": {},
@@ -1053,7 +919,6 @@ def test_the_command_still_prints_the_verdict_of_a_finished_run(
 
 
 def test_a_lane_that_captured_nothing_is_swept_as_nothing(monkeypatch: pytest.MonkeyPatch) -> None:
-    """No ids, no sweep: a token list built from nothing would claim rows that were never written."""
     swept: List[List[str]] = []
     monkeypatch.setattr(
         lane,
@@ -1067,11 +932,6 @@ def test_a_lane_that_captured_nothing_is_swept_as_nothing(monkeypatch: pytest.Mo
     lane.run_cleanup_steps("tok-admin", "tok-scout", {}, {}, {}, {}, [], {}, [])
 
     assert swept == []
-
-
-# ---------------------------------------------------------------------------
-# 6. the read-only membership-guard disposition
-# ---------------------------------------------------------------------------
 
 
 CARD_GUARD = "ad3b956d-0000-4000-8000-000000000001"
@@ -1105,9 +965,6 @@ FIXTURE_MAIL = "qa-show-sell-scout@dev.kernelworx.app"
 ADMIN_MAIL = "qa-show-sell-admin@dev.kernelworx.app"
 POOL_ONLY_MAIL = "someone-else@kernelworx.app"
 
-#: What botocore raises for this stack's QA identity on a table its policy does not open.  The lane turns that
-#: into "this action is not granted on this table"; a test that raised something shorter would not prove the
-#: record can tell "no rows" apart from "no permission".
 DENIED_GET_ITEM = (
     "An error occurred (AccessDeniedException) when calling the GetItem operation: User: "
     "arn:aws:iam::750620721302:user/kernelworx-qa-ue1-dev is not authorized to perform: dynamodb:GetItem "
@@ -1116,9 +973,6 @@ DENIED_GET_ITEM = (
 )
 NAMED_ACCEPTANCE = "§3.7.7 verify by key that every membership guard this card named is gone"
 
-#: What botocore answers when this identity reaches for the ``profileId-index`` projection at all.  Kept apart
-#: from "the projection answers no row": one is a refusal this pass cannot answer, the other is a read that
-#: says the Profile is gone, and both mean no owner is proven — neither may become an attribution.
 DENIED_PROFILE_QUERY = (
     "An error occurred (AccessDeniedException) when calling the Query operation: User: "
     "arn:aws:iam::750620721302:user/kernelworx-qa-ue1-dev is not authorized to perform: dynamodb:Query "
@@ -1128,24 +982,10 @@ DENIED_PROFILE_QUERY = (
 
 
 def _raw(row: Mapping[str, str]) -> Dict[str, Dict[str, str]]:
-    """One row in the AttributeValue spelling the raw DynamoDB client answers with."""
     return {name: {"S": value} for name, value in row.items()}
 
 
 class FakeDdb:
-    """The read shapes the guard pass is allowed to make, and nothing else.
-
-    Every write verb raises, because the whole point of this pass is that it can only report: what a sweep
-    token deletes is scoped by an id the guard row itself does not carry.  The fake also records every read
-    with its key values and its ``ConsistentRead`` flag, so a test can say "this pass asked for exactly these
-    keys, consistently" instead of trusting the summary the pass printed about itself.
-
-    ``projections`` are rows the ``profileId-index`` answers and the base table does not — the stale projection
-    a profile transfer or delete leaves behind — which is how a test can make the pass choose between an index
-    entry and the consistent read that would confirm it.  ``denied_profiles`` names the profile ids whose index
-    read this identity is refused.
-    """
-
     def __init__(
         self,
         partitions: Dict[str, List[Dict[str, str]]],
@@ -1243,18 +1083,10 @@ class FakeDdb:
         raise AssertionError("the guard pass wrote a row")
 
     def guard_reads(self, table: str = UNIT_CAMPAIGN_TABLE) -> List[tuple[str, str, tuple[str, ...], Any]]:
-        """Every consistent key read this fake answered on one table."""
         return [read for read in self.reads if read[0] == "get_item" and read[1] == table]
 
 
 class FakeTool:
-    """The slice of ``scripts/qa_fixture.py`` the guard pass reads: its table map, its decoders, its allowlist.
-
-    ``pool_users`` answers more identities than ``emails()`` does — the dev pool holds 26 users against the four
-    the fixture script owns — because a pass that took the pool as its idea of "fixture data" would treat an
-    ordinary account's Scout as a lane row.
-    """
-
     SWEEP_TABLES = {
         "accounts": ("kernelworx-accounts-ue1-dev", ("accountId",), "accountId"),
         "units": ("kernelworx-units-ue1-dev", ("pk", "sk"), "createdByAccountId"),
@@ -1288,8 +1120,6 @@ class FakeTool:
 
 
 def _guard(campaign: str, profile: str, unit_campaign: str = "") -> Dict[str, str]:
-    """One guard row in the shape the table really stores: prefixed ids, and no ``activeUnitCampaignId`` at all
-    once a join was released, rather than an empty one."""
     row = {
         "pk": f"SCOUT_CAMPAIGN#CAMPAIGN#{campaign}",
         "sk": lane.GUARD_SORT_KEY,
@@ -1311,29 +1141,6 @@ def _profile_row(profile: str, seller: str, owner: str) -> Dict[str, str]:
 def _guard_world(
     monkeypatch: pytest.MonkeyPatch, *, card_residue: bool = False, denied_guards: List[str] | None = None
 ) -> FakeDdb:
-    """Guards on one Unit Campaign table, the Profiles that say who made each, and the Scout Campaigns that stand.
-
-    Each guard fails a different half of the disposition, and none of them can be removed by this pass:
-
-    * ``CARD_GUARD`` — fixture-owned, this card's label, dead at both ends: this card's own residue, so naming
-      it fails the run rather than taking the row (present only when ``card_residue`` asks for it);
-    * ``FOREIGN_GUARD`` — fixture-owned, but the Profile names another card's run;
-    * ``LIVE_GUARD`` — declares an ACTIVE join whose Unit Campaign still answers its metadata row;
-    * ``TENANT_GUARD`` — carries this card's label in its seller name and an account that is on the pool but
-      **not** on the fixture allowlist, which is the case a name match alone gets wrong;
-    * ``ORPHAN_GUARD`` — no Profile row answers it, so its owner cannot be proved at all;
-    * ``STALE_PROJECTION_GUARD`` — the index still projects a Profile row naming an off-allowlist account and
-      carrying this card's label, while the base-table key that row names answers nothing, so the projection is
-      evidence of nothing;
-    * ``DENIED_PROFILE_GUARD`` — the index read for its Profile is refused to this identity outright;
-    * ``LIVE_SCOUT_GUARD`` — its Scout Campaign still answers the base-row read the product makes;
-    * ``UNPROVEN_GUARD`` — that same read is refused to this identity, so nothing here can call it dead;
-    * ``DENIED_GUARD`` — the read of the guard key itself is refused.
-
-    ``ORPHAN_GUARD``'s Profile row is deliberately absent from ``profiles``, ``STALE_PROJECTION_GUARD``'s is in
-    the index only, and ``CARD_GUARD``'s partition is empty in the passing world, so the suite's default is a
-    pass with one residue finding: the Campaigns read.
-    """
     partitions: Dict[str, List[Dict[str, str]]] = {
         f"SCOUT_CAMPAIGN#CAMPAIGN#{CARD_GUARD}": [_guard(CARD_GUARD, CARD_PROFILE, DEAD_UNIT_CAMPAIGN)]
         if card_residue
@@ -1408,7 +1215,6 @@ def _named_row(rows: List[Dict[str, str]], campaign: str) -> Dict[str, str]:
 def test_the_named_guard_keys_are_verified_absent_by_a_consistent_read_of_each_key(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """The keys this card owes are answered by a read of the key, not by a sweep line that once named one."""
     ddb = _guard_world(monkeypatch)
     rows, detail = lane.verify_guard_residue([CARD_GUARD, STALE_GUARD])
 
@@ -1432,11 +1238,6 @@ def test_the_named_guard_keys_are_verified_absent_by_a_consistent_read_of_each_k
 
 
 def test_the_guard_pass_never_reaches_the_sweeper_and_never_writes_a_row(monkeypatch: pytest.MonkeyPatch) -> None:
-    """No delete, no sweep token, no write verb: this pass can only say what the table answers.
-
-    The sweeper's ``campaign=`` token deletes scoped rows on several tables on the strength of the id alone, and
-    a guard row carries no lane id, so the mutation had to come out — and this gate is what keeps it out.
-    """
     ddb = _guard_world(monkeypatch)
     rows, detail = lane.verify_guard_residue([CARD_GUARD])
 
@@ -1447,7 +1248,6 @@ def test_the_guard_pass_never_reaches_the_sweeper_and_never_writes_a_row(monkeyp
 
 
 def test_the_fixture_allowlist_is_the_sweeper_s_own_set_and_not_every_user_on_the_pool() -> None:
-    """Every ordinary dev account is on the pool; only the addresses the fixture script owns are fixture data."""
 
     class PoolTool(FakeTool):
         def pool_users(self, _client: Any) -> Dict[str, Dict[str, Any]]:
@@ -1471,11 +1271,6 @@ def test_the_fixture_allowlist_is_the_sweeper_s_own_set_and_not_every_user_on_th
 def test_a_pool_account_outside_the_fixture_allowlist_is_never_this_card_s_residue(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """The seller name matches this card's label and the account is on the pool, and that is still not enough.
-
-    This is the case the ownership gate exists for: every lane on this stack signs in as the same four fixture
-    addresses, so a substring in a name says nothing about whose row it is until the allowlist agrees.
-    """
     ddb = _guard_world(monkeypatch)
     rows, detail = lane.verify_guard_residue([TENANT_GUARD])
 
@@ -1494,7 +1289,6 @@ def test_a_pool_account_outside_the_fixture_allowlist_is_never_this_card_s_resid
 def test_a_live_join_s_guard_is_reported_as_live_and_never_counted_as_residue(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Taking the guard of a standing join would leave an ACTIVE roster row with nothing enforcing it."""
     ddb = _guard_world(monkeypatch)
     rows, detail = lane.verify_guard_residue([LIVE_GUARD])
 
@@ -1510,12 +1304,6 @@ def test_a_live_join_s_guard_is_reported_as_live_and_never_counted_as_residue(
 def test_a_guard_whose_scout_campaign_stands_on_the_product_s_own_read_is_not_residue(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """The Scout Campaign is read where the product reads it: its base row, by the pair the guard itself names.
-
-    The earlier revision looked for a ``METADATA`` row beside the guard on the Unit Campaign table, where no
-    Scout Campaign ever has one — measured on ``dev``, 0 of 53 partitions hold one — so that test was true of
-    every guard on the table and pruned nothing.
-    """
     ddb = _guard_world(monkeypatch)
     _rows, detail = lane.verify_guard_residue([LIVE_SCOUT_GUARD])
 
@@ -1532,11 +1320,6 @@ def test_a_guard_whose_scout_campaign_stands_on_the_product_s_own_read_is_not_re
 def test_a_scout_campaign_read_that_is_denied_is_reported_unproven_and_never_dead(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """A read this identity is not allowed to make is a finding, not an empty result.
-
-    ``kernelworx-qa-ue1-dev`` is granted no read on the Campaigns table at all, so no credential this pass holds
-    can prove a standing guard's Campaign is gone — which is a second reason it removes nothing.
-    """
     _ddb = _guard_world(monkeypatch)
     rows, detail = lane.verify_guard_residue([UNPROVEN_GUARD])
 
@@ -1556,7 +1339,6 @@ def test_a_scout_campaign_read_that_is_denied_is_reported_unproven_and_never_dea
 def test_the_denied_campaigns_read_is_a_blocked_step_under_strict_cleanup(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """``SS_STRICT_CLEANUP=1`` reaches this step too, so Amendment C's one-step reversal holds of it."""
     _ddb = _guard_world(monkeypatch)
     rows, detail = lane.verify_guard_residue()
     assert lane.lane_failures({"cleanup": rows, "guardResidue": detail}) == []
@@ -1568,11 +1350,6 @@ def test_the_denied_campaigns_read_is_a_blocked_step_under_strict_cleanup(
 def test_this_card_s_own_surviving_residue_fails_the_named_key_instead_of_deleting_it(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Provable residue still standing is reported as a failure, with the sanctioned path named.
-
-    The pass says how the row should be taken — by the sweeper, with its Campaign id named — and does not take it
-    itself, because the row a token would delete is not provably this run's.
-    """
     ddb = _guard_world(monkeypatch, card_residue=True)
     rows, detail = lane.verify_guard_residue([CARD_GUARD])
 
@@ -1590,7 +1367,6 @@ def test_this_card_s_own_surviving_residue_fails_the_named_key_instead_of_deleti
 def test_a_guard_key_whose_read_is_refused_is_a_failure_and_not_an_absence(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """No permission and no row are different answers, and only one of them can pass a named key."""
     _ddb = _guard_world(monkeypatch, denied_guards=[DENIED_GUARD])
     rows, detail = lane.verify_guard_residue([DENIED_GUARD])
 
@@ -1604,7 +1380,6 @@ def test_a_guard_key_whose_read_is_refused_is_a_failure_and_not_an_absence(
 def test_a_guard_with_no_profile_row_cannot_be_attributed_to_this_card(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """An owner that cannot be read is not a fixture identity, and it is not somebody else's either."""
     ddb = _guard_world(monkeypatch)
     rows, detail = lane.verify_guard_residue([ORPHAN_GUARD])
 
@@ -1623,13 +1398,6 @@ def test_a_guard_with_no_profile_row_cannot_be_attributed_to_this_card(
 def test_a_stale_index_projection_names_no_owner_and_fails_the_named_key(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """The index projecting a row the base table no longer answers is evidence of nothing.
-
-    This is the case the product refuses to act on at ``public_orders_offer._consistent_profile``: a
-    ``profileId-index`` entry can outlive the row, and after a transfer it can even name the previous owner.
-    Here the projection carries this card's label and an account off the fixture allowlist, so an owner taken
-    from it would read as a proven foreign tenant and let a named key pass on an entry that proves nothing.
-    """
     ddb = _guard_world(monkeypatch)
     rows, detail = lane.verify_guard_residue([STALE_PROJECTION_GUARD])
 
@@ -1652,7 +1420,6 @@ def test_a_stale_index_projection_names_no_owner_and_fails_the_named_key(
 def test_a_profile_read_that_is_denied_earns_no_attribution_and_fails_the_named_key(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """A refused ownership read is a finding about the credentials, never a verdict about the row."""
     _ddb = _guard_world(monkeypatch)
     rows, detail = lane.verify_guard_residue([DENIED_PROFILE_GUARD])
 
@@ -1669,7 +1436,6 @@ def test_a_profile_read_that_is_denied_earns_no_attribution_and_fails_the_named_
 
 
 def test_a_guard_key_with_no_disposition_fails_the_record() -> None:
-    """Half a census is worse than none: every key the pass counted has to carry a disposition."""
     failures = lane.lane_failures(
         {"cleanup": [], "guardResidue": {"guards": 4, "keys": [{"campaignId": CARD_GUARD, "state": lane.GUARD_ABSENT}]}}
     )
@@ -1677,7 +1443,6 @@ def test_a_guard_key_with_no_disposition_fails_the_record() -> None:
 
 
 def test_a_named_key_the_record_never_reads_fails_the_record() -> None:
-    """A key named on the command line cannot be dropped from the record without saying so."""
     failures = lane.lane_failures(
         {
             "cleanup": [],
@@ -1694,7 +1459,6 @@ def test_a_named_key_the_record_never_reads_fails_the_record() -> None:
 def test_the_guard_pass_still_writes_its_record_when_a_read_refuses(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
-    """A pass that died part-way still leaves a record that says it died, and the exit gate reads that."""
 
     def refused(*_args: Any, **_kwargs: Any) -> Any:
         raise AssertionError("the profiles table refused: AccessDeniedException")
@@ -1712,11 +1476,6 @@ def test_the_guard_pass_still_writes_its_record_when_a_read_refuses(
 def test_a_written_guard_record_carries_every_key_state_and_the_census_names_what_stands(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
-    """The record on disk is the deliverable, and it has to keep residue and verified absence apart.
-
-    "8 keys were examined" and "1 key is verified absent" are different claims: a summary that counted the rows
-    still standing as if they had been dealt with would read as a clean table.
-    """
     _guard_world(monkeypatch)
     first = lane.verify_guards(tmp_path, [STALE_GUARD])
     written = json.loads((tmp_path / f"{first['dataId']}.json").read_text(encoding="utf-8"))
@@ -1745,7 +1504,6 @@ def test_a_written_guard_record_carries_every_key_state_and_the_census_names_wha
 def test_a_key_named_again_after_it_is_gone_is_still_verified_by_read(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
-    """Re-running the pass over a key that is already gone says so by read, and reaches nothing."""
     _guard_world(monkeypatch)
     again = lane.verify_guards(tmp_path, [CARD_GUARD])
     second = json.loads((tmp_path / f"{again['dataId']}.json").read_text(encoding="utf-8"))
@@ -1759,15 +1517,6 @@ def test_a_key_named_again_after_it_is_gone_is_still_verified_by_read(
 def test_the_lane_census_transport_resolves_from_the_one_merged_document_map(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """The lane's own census transport is pinned to the support module's merged map, by identity and use.
-
-    ``showAndSells`` joins the swept tables with the Stage 4 sweep rules and no Stage 2 document mints
-    it, so a transport resolving names from ``stage2.STAGE_TWO_DOCUMENTS`` raises ``KeyError`` into the
-    probe's exception guard and answers ``""`` for that table — the regression the round-1 review
-    caught shipping unpinned. This drives ``lane.census_transport`` itself, not a copy of its lookup:
-    every read name in :data:`STAGE_THREE_RESIDUE_READS` must send its Stage 2 or Stage 3 query text
-    through the lane's real transport, which is the line that broke pre-fix.
-    """
     assert lane.CENSUS_DOCUMENTS is stage3.STAGE_THREE_CENSUS_DOCUMENTS, (
         "the lane resolves census names from the support module's single merged map"
     )

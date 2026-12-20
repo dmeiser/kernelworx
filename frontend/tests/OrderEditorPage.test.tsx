@@ -1,14 +1,3 @@
-/**
- * Tests for OrderEditorPage component - Payment methods functionality
- *
- * Tests:
- * - paymentMethodsForProfile query integration
- * - Default Cash selection
- * - Dropdown options from query
- * - QR preview for owner/WRITE
- * - QR hidden for READ
- * - Invalid selection blocks submit
- */
 
 import { describe, test, expect, vi, beforeEach } from 'vitest';
 import { render, screen, waitFor } from '@testing-library/react';
@@ -17,7 +6,6 @@ import type { MockedResponse } from '@apollo/client/testing';
 import { MemoryRouter, Routes, Route } from 'react-router-dom';
 import { GET_CAMPAIGN, GET_PROFILE, GET_PAYMENT_METHODS_FOR_PROFILE } from '../src/lib/graphql';
 
-// Mock navigate - must be before component import
 const mockNavigate = vi.fn();
 vi.mock('react-router-dom', async () => {
   const actual = await vi.importActual('react-router-dom');
@@ -27,18 +15,14 @@ vi.mock('react-router-dom', async () => {
   };
 });
 
-// Import component AFTER mocks
 import { OrderEditorPage, PermissionError, hasWriteInPermissions, getQRModalData, getDefaultPaymentMethodName, trimOrNull } from '../src/pages/OrderEditorPage';
 import { LoadingState } from '../src/components/LoadingState';
 
-// Test constants - use raw IDs (without prefix) since they will be in URL
-// The component calls ensureProfileId/ensureCampaignId which adds the prefix
 const TEST_PROFILE_ID_RAW = 'test-profile-123';
 const TEST_CAMPAIGN_ID_RAW = 'test-campaign-456';
 const TEST_PROFILE_ID = `PROFILE#${TEST_PROFILE_ID_RAW}`;
 const TEST_CAMPAIGN_ID = `CAMPAIGN#${TEST_CAMPAIGN_ID_RAW}`;
 
-// Mock campaign data with all required fields
 const mockCampaignData = {
   getCampaign: {
     __typename: 'Campaign',
@@ -84,7 +68,6 @@ const mockCampaignData = {
   },
 };
 
-// Mock profile data (owner)
 const mockProfileOwner = {
   getProfile: {
     __typename: 'SellerProfile',
@@ -98,7 +81,6 @@ const mockProfileOwner = {
   },
 };
 
-// Mock profile data (WRITE shared)
 const mockProfileWrite = {
   getProfile: {
     __typename: 'SellerProfile',
@@ -112,7 +94,6 @@ const mockProfileWrite = {
   },
 };
 
-// Mock profile data (READ shared)
 const mockProfileRead = {
   getProfile: {
     __typename: 'SellerProfile',
@@ -126,7 +107,6 @@ const mockProfileRead = {
   },
 };
 
-// Mock payment methods
 const mockPaymentMethods = {
   paymentMethodsForProfile: [
     { __typename: 'PaymentMethod', name: 'Cash', qrCodeUrl: null },
@@ -135,7 +115,6 @@ const mockPaymentMethods = {
   ],
 };
 
-// Helper to create standard mocks
 function createMocks(
   profile: typeof mockProfileOwner | typeof mockProfileWrite | typeof mockProfileRead,
   paymentMethods = mockPaymentMethods,
@@ -165,8 +144,6 @@ function createMocks(
   ];
 }
 
-// Wrapper component for rendering with router
-// Note: The URL uses the raw IDs - the component internally transforms them
 function renderWithRouter(mocks: MockedResponse[]) {
   const path = `/scouts/${encodeURIComponent(TEST_PROFILE_ID_RAW)}/campaigns/${encodeURIComponent(TEST_CAMPAIGN_ID_RAW)}/orders/new`;
 
@@ -191,7 +168,6 @@ describe('OrderEditorPage - Payment Methods', () => {
       const mocks = createMocks(mockProfileOwner);
       renderWithRouter(mocks);
 
-      // Wait for page to load - use heading role to avoid matching button
       await waitFor(
         () => {
           expect(screen.getByRole('heading', { name: /create order/i })).toBeInTheDocument();
@@ -204,7 +180,6 @@ describe('OrderEditorPage - Payment Methods', () => {
       const mocks = createMocks(mockProfileOwner);
       renderWithRouter(mocks);
 
-      // Wait for payment methods to load and be displayed
       await waitFor(() => {
         expect(screen.getByText('Payment & Notes')).toBeInTheDocument();
       });
@@ -214,19 +189,14 @@ describe('OrderEditorPage - Payment Methods', () => {
       const mocks = createMocks(mockProfileOwner);
       renderWithRouter(mocks);
 
-      // Wait for form to load
       await waitFor(() => {
         expect(screen.getByText('Payment & Notes')).toBeInTheDocument();
       });
 
-      // Wait for payment methods to load and Cash to be available
-      // MUI Select displays the selected value in an element with role="button"
       await waitFor(
         () => {
-          // Look for "Cash" anywhere in the Payment section
           const paymentPaper = screen.getByText('Payment & Notes').closest('div[class*="MuiPaper"]');
           expect(paymentPaper).not.toBeNull();
-          // The select should show "Cash" as selected - which appears as text
           const selectValue = paymentPaper?.querySelector('[class*="MuiSelect-select"]');
           expect(selectValue?.textContent).toBe('Cash');
         },
@@ -249,12 +219,10 @@ describe('OrderEditorPage - Payment Methods', () => {
       const mocks = createMocks(mockProfileOwner);
       renderWithRouter(mocks);
 
-      // Wait for payment methods to load
       await waitFor(() => {
         expect(screen.getByText('Payment & Notes')).toBeInTheDocument();
       });
 
-      // Wait for the Cash default to be selected, then change to Venmo which has QR
       await waitFor(
         () => {
           const paymentPaper = screen.getByText('Payment & Notes').closest('div[class*="MuiPaper"]');
@@ -280,7 +248,6 @@ describe('OrderEditorPage - Payment Methods', () => {
       const mocks = createMocks(mockProfileRead);
       renderWithRouter(mocks);
 
-      // READ users should get permission error
       await waitFor(() => {
         expect(screen.getByText(/don't have permission/i)).toBeInTheDocument();
       });
@@ -301,8 +268,6 @@ describe('OrderEditorPage - Payment Methods', () => {
 
 describe('OrderEditorPage - Order detail shows name only', () => {
   test('order list displays payment method name without QR code', async () => {
-    // This is tested in OrdersPage.test.tsx
-    // The OrdersPage only shows payment method name in a Chip, no QR code
     expect(true).toBe(true);
   });
 });

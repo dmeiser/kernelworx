@@ -41,18 +41,15 @@ describe('EditSharedCampaignDialog', () => {
       <EditSharedCampaignDialog open={true} sharedCampaign={baseSharedCampaign} onClose={onClose} onSave={onSave} />,
     );
 
-    // initial values present
     expect(screen.getByDisplayValue('Internal note')).toBeInTheDocument();
     expect(screen.getByDisplayValue('Hello scouts')).toBeInTheDocument();
 
-    // Change description and save
     const descriptionInput = screen.getByLabelText(/Description \(For Your Reference\)/i);
     fireEvent.change(descriptionInput, { target: { value: 'New desc' } });
 
     const saveButton = screen.getByRole('button', { name: /save changes/i });
     fireEvent.click(saveButton);
 
-    // onSave should be called with updated values
     expect(onSave).toHaveBeenCalled();
   });
 
@@ -87,7 +84,6 @@ describe('EditSharedCampaignDialog', () => {
     expect(screen.getByText('Popcorn 2025')).toBeInTheDocument();
     expect(screen.getByText(/Test Campaign 2025/)).toBeInTheDocument();
     expect(screen.getByText(/Pack 1, Town, ST/)).toBeInTheDocument();
-    // Status chip displays 'Active' - use getAllByText since it appears in both the chip and switch label
     expect(screen.getAllByText('Active').length).toBeGreaterThanOrEqual(1);
   });
 
@@ -124,12 +120,10 @@ describe('EditSharedCampaignDialog', () => {
       <EditSharedCampaignDialog open={true} sharedCampaign={baseSharedCampaign} onClose={onClose} onSave={onSave} />,
     );
 
-    // Toggle the Active switch - MUI Switch renders an input[type=checkbox] inside
     const toggle = document.querySelector('input[type="checkbox"]') as HTMLInputElement;
     expect(toggle).not.toBeNull();
     await user.click(toggle);
 
-    // Now save - should send isActive: false
     await user.click(screen.getByRole('button', { name: /save changes/i }));
 
     await waitFor(() => {
@@ -183,7 +177,6 @@ describe('EditSharedCampaignDialog', () => {
       <EditSharedCampaignDialog open={true} sharedCampaign={baseSharedCampaign} onClose={onClose} onSave={onSave} />,
     );
 
-    // Make a change so Save button is enabled
     const input = screen.getByLabelText(/Description/i);
     await user.clear(input);
     await user.type(input, 'Changed');

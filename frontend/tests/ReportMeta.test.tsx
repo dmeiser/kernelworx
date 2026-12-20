@@ -1,12 +1,3 @@
-/**
- * The self-description every report prints above its tables (checklist §7.4.1).
- *
- * The screen-level tests read these lines through a whole page; this file checks
- * the parts a page happens not to exercise, because the claims they make are the
- * ones an admin uses to decide whether a figure can be acted on: which filters were
- * in force, which finalization a historical report describes, which records the
- * figures came from, and whether the Refresh beside them will re-read those records.
- */
 
 import { describe, expect, it, vi } from 'vitest';
 import { render, screen } from '@testing-library/react';

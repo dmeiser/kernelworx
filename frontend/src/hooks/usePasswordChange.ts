@@ -1,6 +1,3 @@
-/**
- * Custom hook for password change functionality
- */
 import { useState } from 'react';
 import { updatePassword } from 'aws-amplify/auth';
 import { PASSWORD_REGEX } from '../lib/authUtils';

@@ -1,23 +1,3 @@
-"""Deployed wiring for the Unit-tenant Lambdas (Wave 2 §1.7 / SCOPE-1, WORK-575).
-
-The 80 Unit-tenant SDL operations were split out of one 12,957-line
-``unit_operations.py`` into five domain handlers, each deployed as its own
-Lambda behind its own AppSync data source and scoped execution role:
-
-- ``unit-operations`` (18 fields): Units, grants, invites, payment methods, QR;
-- ``unit-campaign-operations`` (9 fields): Unit Campaigns, join, roster, catalog;
-- ``inventory-operations`` (14 fields): balances, movements, custody, fulfillment;
-- ``show-and-sell-operations`` (32 fields): events, allocations, slots, sales, We Owe;
-- ``participant-data`` (7 fields): participant-safe read-only projections.
-
-This file pins every deployed link for all five: the Lambda handler entry point
-and table env closure, the scoped execution role's table grants, the three
-environments' ``lambda_domain_role_arns`` entries, the AppSync data sources, and
-every SDL resolver's binding to its owning domain data source.
-
-Parsed with python-hcl2 through the harness in ``test_edge_security.py``.
-"""
-
 from __future__ import annotations
 
 import re
@@ -35,7 +15,6 @@ LAMBDA_MODULE = MODULES / "lambda" / "main.tf"
 IAM_MODULE = MODULES / "iam" / "main.tf"
 APPSYNC_DIR = MODULES / "appsync"
 
-# function key -> (handler module, entry point, data source resource, IAM role label, DynamoDB policy doc)
 DOMAIN_LAMBDAS = {
     "unit-operations": (
         "unit_operations",
@@ -74,7 +53,6 @@ DOMAIN_LAMBDAS = {
     ),
 }
 
-# function key -> exact DynamoDB tables its scoped role may write.
 DOMAIN_WRITE_TABLES = {
     "unit-operations": {"units", "public_order_throttles"},
     "unit-campaign-operations": {"unit_campaigns", "campaigns", "catalogs"},
@@ -174,7 +152,6 @@ _FOR_KEYS = re.compile(r"for k in \[([^\]]*)\]")
 
 
 def _table_keys(statement: dict) -> set[str]:
-    """The ``dynamodb_table_arns`` keys one policy statement's resources name."""
     text = str(statement["resources"]).replace("\\", "")
     keys = set(_ARN_KEYS.findall(text))
     for group in _FOR_KEYS.findall(text):
@@ -183,7 +160,6 @@ def _table_keys(statement: dict) -> set[str]:
 
 
 def _resource(doc: dict, rtype: str, name: str, section: str = "resource") -> dict:
-    """The body of one named resource (or data source), or a loud failure."""
     for entry in doc.get(section, []):
         for rtype_key, bodies in entry.items():
             if rtype_key != rtype:
@@ -194,7 +170,6 @@ def _resource(doc: dict, rtype: str, name: str, section: str = "resource") -> di
 
 
 def _function_configs() -> dict:
-    """The lambda module's `functions` locals map, as a raw dict."""
     doc = load_hcl(LAMBDA_MODULE)
     for local_block in doc.get("locals", []):
         if "functions" in local_block:
@@ -223,12 +198,6 @@ def test_domain_lambda_declares_its_handler_entry_point(function_key: str) -> No
 
 @pytest.mark.parametrize("function_key", sorted(DOMAIN_LAMBDAS))
 def test_domain_lambda_env_names_every_table_its_closure_reaches(function_key: str) -> None:
-    """An env var for each table the domain handler can ask the accessor for.
-
-    ``TableAccessor._get_table`` calls ``get_required_env("<TABLE>_TABLE_NAME")``;
-    an un-wired table raises inside the request and replaces the domain answer
-    with ``INTERNAL_ERROR`` (the ``2f457c5e`` invite-throttle defect).
-    """
     module_name = DOMAIN_LAMBDAS[function_key][0]
     env = workload_env(function_key)
     for key in sorted(closure_table_keys(SRC / "handlers" / f"{module_name}.py")):
@@ -239,7 +208,6 @@ def test_domain_lambda_env_names_every_table_its_closure_reaches(function_key: s
 
 @pytest.mark.parametrize("function_key", sorted(DOMAIN_LAMBDAS))
 def test_domain_role_grants_every_table_its_closure_reaches(function_key: str) -> None:
-    """Every table the handler reads must be granted to its execution role."""
     policy_name = DOMAIN_LAMBDAS[function_key][4]
     module_name = DOMAIN_LAMBDAS[function_key][0]
     policy = _resource(load_hcl(IAM_MODULE), "aws_iam_policy_document", policy_name, section="data")
@@ -252,12 +220,6 @@ def test_domain_role_grants_every_table_its_closure_reaches(function_key: str) -
 
 @pytest.mark.parametrize("function_key", sorted(DOMAIN_LAMBDAS))
 def test_domain_role_has_only_its_domain_write_surface(function_key: str) -> None:
-    """A domain role cannot write another domain's tables.
-
-    ``participant-data`` holds no write actions at all; the Unit Campaign role
-    alone holds the §8.2 legacy campaign link write; fulfillment on the legacy
-    ``orders`` table is UpdateItem on the base table only.
-    """
     policy_name = DOMAIN_LAMBDAS[function_key][4]
     role_label = DOMAIN_LAMBDAS[function_key][3]
     doc = load_hcl(IAM_MODULE)
@@ -304,9 +266,7 @@ def test_inventory_operations_can_query_only_the_orders_reporting_index() -> Non
         section="data",
     )
     index_statements = [
-        block(s)
-        for s in policy["statement"]
-        if any("orders" in str(r) and "/index/" in str(r) for r in s["resources"])
+        block(s) for s in policy["statement"] if any("orders" in str(r) and "/index/" in str(r) for r in s["resources"])
     ]
     assert len(index_statements) == 1
     assert set(index_statements[0]["actions"]) == {"dynamodb:Query"}
@@ -344,11 +304,6 @@ def test_domain_datasource_is_lambda_backed(function_key: str) -> None:
 
 
 def test_all_eighty_unit_fields_are_resolved_on_their_domain_datasources() -> None:
-    """Every Unit-tenant SDL field resolves on its owning domain's data source.
-
-    The domain handler routers are imported directly so the GraphQL field sets
-    pinned here cannot drift from the code each Lambda actually dispatches.
-    """
     from src.handlers.inventory_operations import _INVENTORY_RESOLVERS
     from src.handlers.participant_data import _PARTICIPANT_DATA_RESOLVERS
     from src.handlers.show_and_sell_operations import _SHOW_AND_SELL_RESOLVERS
@@ -390,7 +345,6 @@ def test_all_eighty_unit_fields_are_resolved_on_their_domain_datasources() -> No
 
 
 def test_iam_module_declares_unique_output_names() -> None:
-    """Duplicate output names make OpenTofu reject the IAM module before planning."""
     doc = load_hcl(IAM_MODULE)
     outputs = [label for entry in doc.get("output", []) for label in entry]
     assert len(outputs) == len(set(outputs)), "duplicate output block in tofu/application/modules/iam/main.tf"

@@ -1,12 +1,3 @@
-/**
- * RouteErrorBoundary - Catches errors from lazy-loaded route components
- *
- * Displays a recovery UI when a route chunk fails to load, instead of
- * leaving the user stuck on the Suspense fallback. Non-chunk runtime
- * errors are rethrown so the surrounding ErrorBoundary (which owns reset
- * behavior and prod/dev gating) can handle them.
- */
-
 import React from 'react';
 import { Box, Button } from '@mui/material';
 import { ErrorAlert } from './ErrorAlert';
@@ -60,8 +51,6 @@ export class RouteErrorBoundary extends React.Component<RouteErrorBoundaryProps,
 
   render(): React.ReactNode {
     if (this.state.hasError) {
-      // Only chunk-load failures belong here. Propagate everything else to
-      // the outer ErrorBoundary so route reset and dev gating still apply.
       if (!isChunkLoadError(this.state.error)) {
         throw this.state.error;
       }

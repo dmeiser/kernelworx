@@ -1,11 +1,3 @@
-"""Smoke tests for the payment methods management page.
-
-These tests verify that the owner can view built-in payment methods (Cash and
-Check), create a custom payment method, rename it, upload and delete a QR code,
-and delete it.  Custom methods are removed in ``finally`` blocks so the shared
-owner account does not accumulate test data.
-"""
-
 import uuid
 from pathlib import Path
 
@@ -16,21 +8,14 @@ from tests.e2e.pages.payment_page import PaymentPage
 
 
 def _unique_method_name(base: str) -> str:
-    """Return a unique payment method name by appending a short UUID suffix."""
     return f"{base} {uuid.uuid4().hex[:8]}"
 
 
 _QR_FIXTURE_PATH: Path = Path(__file__).resolve().parent / "fixtures" / "qr.png"
 
 
-# ---------------------------------------------------------------------------
-# Tests
-# ---------------------------------------------------------------------------
-
-
 @pytest.mark.smoke
 def test_payment_methods_page_loads(owner_page: Page) -> None:
-    """The payment methods page loads and shows built-in Cash and Check methods."""
     payment_page = PaymentPage(owner_page)
     payment_page.goto()
 
@@ -40,7 +25,6 @@ def test_payment_methods_page_loads(owner_page: Page) -> None:
 
 @pytest.mark.smoke
 def test_add_payment_method(owner_page: Page) -> None:
-    """Adding a custom payment method makes it visible in the list."""
     method_name = _unique_method_name("Venmo")
     payment_page = PaymentPage(owner_page)
     payment_page.goto()
@@ -56,7 +40,6 @@ def test_add_payment_method(owner_page: Page) -> None:
 
 @pytest.mark.smoke
 def test_delete_payment_method(owner_page: Page) -> None:
-    """Deleting a custom payment method removes it from the list."""
     method_name = _unique_method_name("Zelle")
     payment_page = PaymentPage(owner_page)
     payment_page.goto()
@@ -71,7 +54,6 @@ def test_delete_payment_method(owner_page: Page) -> None:
             f"Custom payment method '{method_name}' must not appear after deletion"
         )
     except Exception:
-        # Ensure cleanup even if the assertion path fails.
         if payment_page.has_payment_method(method_name):
             payment_page.delete_payment_method(method_name)
         raise
@@ -79,7 +61,6 @@ def test_delete_payment_method(owner_page: Page) -> None:
 
 @pytest.mark.smoke
 def test_rename_payment_method(owner_page: Page) -> None:
-    """Renaming a custom payment method updates the list."""
     method_name = _unique_method_name("Venmo")
     new_name = f"{method_name} Renamed"
     payment_page = PaymentPage(owner_page)
@@ -105,7 +86,6 @@ def test_rename_payment_method(owner_page: Page) -> None:
 
 @pytest.mark.smoke
 def test_upload_and_delete_qr_code(owner_page: Page) -> None:
-    """Uploading a QR code shows a preview; deleting it removes the preview."""
     if not _QR_FIXTURE_PATH.exists():
         pytest.skip(f"QR fixture not found: {_QR_FIXTURE_PATH}")
 
@@ -121,7 +101,6 @@ def test_upload_and_delete_qr_code(owner_page: Page) -> None:
         payment_page.upload_qr_code(method_name, str(_QR_FIXTURE_PATH))
         assert payment_page.has_qr_code(method_name), f"QR code must be visible for '{method_name}' after upload"
 
-        # Exercise the QR preview dialog (required by #85).
         dialog = payment_page.view_qr_code(method_name)
         dialog.get_by_role("button", name="Close").click()
         expect(dialog).to_be_hidden(timeout=10_000)
@@ -140,7 +119,6 @@ def test_upload_and_delete_qr_code(owner_page: Page) -> None:
 
 @pytest.mark.smoke
 def test_built_in_methods_read_only(owner_page: Page) -> None:
-    """Built-in Cash and Check methods cannot be edited or deleted."""
     payment_page = PaymentPage(owner_page)
     payment_page.goto()
 

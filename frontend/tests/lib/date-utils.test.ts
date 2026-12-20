@@ -1,6 +1,3 @@
-/**
- * Tests for date utility helpers.
- */
 
 import { describe, it, expect } from 'vitest';
 import { dateToISO, formatDisplayDate } from '../../src/lib/date-utils';

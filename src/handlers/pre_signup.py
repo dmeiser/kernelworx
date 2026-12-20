@@ -1,30 +1,7 @@
-"""
-Cognito Pre-Sign-Up Lambda Trigger
-
-Automatically links federated identity providers (Google, Facebook) to existing
-Cognito users with the same verified email. This prevents duplicate accounts when a user
-signs up with email/password first, then later signs in with a social provider.
-
-Trigger: Pre Sign Up
-Event: Before a new user is created (for both native and federated sign-ups)
-
-How it works:
-1. When a federated user (e.g., Google) attempts to sign in for the first time
-2. Cognito triggers Pre Sign Up before creating the user
-3. This Lambda checks if a native user with the same email already exists
-4. If so, it links the federated identity to the existing user, but ONLY when
-   that existing account is CONFIRMED and its email is verified (otherwise it
-   fails closed — an unconfirmed signup could be an attacker account created
-   with the victim's verified email)
-5. Then raises an exception to prevent duplicate user creation
-6. The user is then signed in with the existing account
-"""
-
 from typing import Any, Dict, NoReturn
 
 from botocore.exceptions import ClientError
 
-# Handle both Lambda (absolute) and unit test (relative) imports
 try:  # pragma: no cover
     from utils.boto import get_cognito_client
     from utils.cognito_filters import cognito_user_filter
@@ -40,32 +17,21 @@ logger = get_logger(__name__)
 
 
 class FederatedIdentityLinkedException(Exception):
-    """Raised when a federated identity is linked to an existing native account."""
-
     pass
 
 
 def _auto_confirm_event(event: Dict[str, Any], verify_email: bool = True) -> Dict[str, Any]:
-    """Auto-confirm a new federated sign-up and optionally auto-verify the email."""
     event["response"]["autoConfirmUser"] = True
     event["response"]["autoVerifyEmail"] = verify_email
     return event
 
 
 def _is_email_verified(user_attributes: Dict[str, Any]) -> bool:
-    """Return True when the federated provider explicitly verified the email address."""
     email_verified = user_attributes.get("email_verified")
     return email_verified is True or str(email_verified).lower() == "true"
 
 
 def _provider_email_filter(email: object) -> str:
-    """Return the Cognito ListUsers filter for a provider-supplied email.
-
-    A provider attribute is never trusted to look like a deliverable address, so the
-    strict email shape is required here. An unsafe or malformed value raises
-    AppError, which the caller turns into "skip auto-link" rather than letting a
-    sign-up fail. See issue #426.
-    """
     if not isinstance(email, str):
         raise AppError(ErrorCode.INVALID_INPUT, "Email is required")
     filter_expression: str = cognito_user_filter("email", email.strip(), email_shape="strict")
@@ -73,7 +39,6 @@ def _provider_email_filter(email: object) -> str:
 
 
 def _link_federated_identity(cognito: Any, user_pool_id: str, existing_username: str, username: str) -> NoReturn:
-    """Link federated identity to existing user."""
     if "_" not in username:
         logger.error("Unexpected federated username format", username=username)
         raise FederatedIdentityLinkedException("Cannot link federated identity: invalid username format")
@@ -98,7 +63,6 @@ def _link_federated_identity(cognito: Any, user_pool_id: str, existing_username:
 
 
 def _existing_user_email_verified(existing_user: Dict[str, Any]) -> bool:
-    """Return True when an existing (ListUsers) user's email is verified."""
     for attr in existing_user.get("Attributes", []):
         if attr.get("Name") == "email_verified":
             return str(attr.get("Value", "")).lower() == "true"
@@ -106,14 +70,6 @@ def _existing_user_email_verified(existing_user: Dict[str, Any]) -> bool:
 
 
 def _refuse_linking(existing_username: str, reason: str, user_message: str) -> NoReturn:
-    """Fail closed on an ineligible existing account, logging a sliceable refusal.
-
-    Every fail-closed refusal is logged once with a stable marker plus a
-    machine-readable ``reason`` field so the email-squatting class this guard
-    exists for (a native signup squatting a victim's verified email, #503) is
-    observable and countable in CloudWatch: count the stable marker, slice by
-    ``reason``. ``user_message`` is the text the user sees.
-    """
     logger.warning(
         "pre-signup: refusing to link federated identity (fail closed)",
         reason=reason,
@@ -125,12 +81,6 @@ def _refuse_linking(existing_username: str, reason: str, user_message: str) -> N
 def _handle_existing_user(
     cognito: Any, user_pool_id: str, email: str, username: str, existing_user: Dict[str, Any]
 ) -> NoReturn:
-    """Handle linking when an existing user is found.
-
-    Only links when the existing account is confirmed and its email is verified.
-    An unconfirmed native signup made with the victim's verified email could be
-    an attacker account, so fail closed instead of handing it the identity.
-    """
     existing_username = existing_user["Username"]
 
     if existing_user.get("UserStatus") != "CONFIRMED":
@@ -158,12 +108,6 @@ def _handle_existing_user(
 
 
 def _handle_signup_exception(e: Exception, email: str) -> Dict[str, Any]:
-    """Handle exceptions during federated signup processing.
-
-    Unexpected errors are re-raised so that Cognito does not proceed with a
-    federated signup that could create a duplicate native account (e.g. on a
-    transient ListUsers failure).
-    """
     if isinstance(e, FederatedIdentityLinkedException):
         raise e
     if isinstance(e, ClientError) and e.response.get("Error", {}).get("Code") == "InvalidParameterException":
@@ -176,47 +120,6 @@ def _handle_signup_exception(e: Exception, email: str) -> Dict[str, Any]:
 
 
 def lambda_handler(event: Dict[str, Any], context: Any) -> Dict[str, Any]:
-    """
-    Pre-Sign-Up Lambda Trigger Handler
-
-    Links federated identities to existing native users with matching *verified* email.
-
-    Event structure:
-    {
-        "version": "1",
-        "triggerSource": "PreSignUp_ExternalProvider",
-        "region": "us-east-1",
-        "userPoolId": "us-east-1_EXAMPLE",
-        "userName": "Google_123456789",
-        "callerContext": {...},
-        "request": {
-            "userAttributes": {
-                "email": "user@example.com",
-                "email_verified": "true"
-            }
-        },
-        "response": {
-            "autoConfirmUser": false,
-            "autoVerifyEmail": false,
-            "autoVerifyPhone": false
-        }
-    }
-
-    Trigger sources:
-    - PreSignUp_SignUp: Native Cognito sign-up
-    - PreSignUp_ExternalProvider: Federated sign-up (Google, Facebook, etc.)
-    - PreSignUp_AdminCreateUser: Admin-created user
-
-    Args:
-        event: Cognito Pre Sign Up trigger event
-        context: Lambda context
-
-    Returns:
-        event: Modified event (can auto-confirm users)
-
-    Raises:
-        Exception: If federated identity is linked to existing user (prevents duplicate)
-    """
     trigger_source = event.get("triggerSource", "")
     user_pool_id = event.get("userPoolId", "")
     username = event.get("userName", "")
@@ -230,7 +133,6 @@ def lambda_handler(event: Dict[str, Any], context: Any) -> Dict[str, Any]:
         email=mask_email(email),
     )
 
-    # Only process federated sign-ups (external providers)
     if trigger_source != "PreSignUp_ExternalProvider":
         return event
 
@@ -254,11 +156,6 @@ def lambda_handler(event: Dict[str, Any], context: Any) -> Dict[str, Any]:
 def _process_federated_signup(
     event: Dict[str, Any], user_pool_id: str, username: str, email: object, email_filter: str
 ) -> Dict[str, Any]:
-    """Process federated sign-up, linking to existing user if found.
-
-    ``email_filter`` is the expression built from ``email`` by
-    :func:`_provider_email_filter`; ``email`` itself is only ever masked for logging.
-    """
     try:
         cognito = get_cognito_client()
         response = cognito.list_users(UserPoolId=user_pool_id, Filter=email_filter, Limit=1)

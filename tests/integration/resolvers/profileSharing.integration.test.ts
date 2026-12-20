@@ -5,20 +5,10 @@ import { createAuthenticatedClient, AuthenticatedClientResult } from '../setup/a
 import { getTestPrefix, deleteTestAccounts, TABLE_NAMES, waitForGSIConsistency } from '../setup/testData';
 import { DynamoDBClient, QueryCommand, DeleteItemCommand } from '@aws-sdk/client-dynamodb';
 
-// DynamoDB client for direct cleanup
 const dynamoClient = new DynamoDBClient({ region: 'us-east-1' });
 
-/**
- * Helper to clean up a profile and all associated data (shares, invites) from multi-table design.
- * V2 Schema:
- * - Profiles table: PK=ownerAccountId, SK=profileId, GSI=profileId-index
- * - Shares table: PK=profileId, SK=targetAccountId
- * - Invites table: PK=inviteCode, GSI=profileId-index
- * Each test MUST call this at the end to ensure proper CRUD lifecycle cleanup.
- */
 async function cleanupProfile(client: ApolloClient<any>, profileId: string, ownerAccountId?: string): Promise<void> {
   try {
-    // 1. Delete all invites for the profile (V2: invites table with profileId-index GSI)
     const inviteResult = await dynamoClient.send(new QueryCommand({
       TableName: TABLE_NAMES.invites,
       IndexName: 'profileId-index',
@@ -36,7 +26,6 @@ async function cleanupProfile(client: ApolloClient<any>, profileId: string, owne
       }));
     }
     
-    // 2. Delete all shares for the profile (V2: shares table with PK=profileId)
     const shareResult = await dynamoClient.send(new QueryCommand({
       TableName: TABLE_NAMES.shares,
       KeyConditionExpression: 'profileId = :pid',
@@ -53,15 +42,12 @@ async function cleanupProfile(client: ApolloClient<any>, profileId: string, owne
       }));
     }
     
-    // 3. Delete the profile via GraphQL (handles profile cleanup)
     try {
       await client.mutate({
         mutation: gql`mutation DeleteProfile($profileId: ID!) { deleteSellerProfile(profileId: $profileId) }`,
         variables: { profileId },
       });
     } catch (e) {
-      // If GraphQL fails, delete directly via DynamoDB (V2 schema: PK=ownerAccountId, SK=profileId)
-      // We need the ownerAccountId to delete - query the GSI first if not provided
       let actualOwnerAccountId = ownerAccountId;
       if (!actualOwnerAccountId) {
         const profileQuery = await dynamoClient.send(new QueryCommand({
@@ -81,7 +67,7 @@ async function cleanupProfile(client: ApolloClient<any>, profileId: string, owne
             TableName: TABLE_NAMES.profiles,
             Key: { ownerAccountId: { S: actualOwnerAccountId }, profileId: { S: profileId } },
           }));
-        } catch (e2) { /* may not exist */ }
+        } catch (e2) {  }
       }
     }
   } catch (error) {
@@ -89,8 +75,6 @@ async function cleanupProfile(client: ApolloClient<any>, profileId: string, owne
   }
 }
 
-
-// GraphQL Mutations
 const CREATE_PROFILE = gql`
   mutation CreateSellerProfile($input: CreateSellerProfileInput!) {
     createSellerProfile(input: $input) {
@@ -163,7 +147,6 @@ const DELETE_INVITE = gql`
   }
 `;
 
-
 describe('Profile Sharing Integration Tests', () => {
   let ownerClient: ApolloClient<any>;
   let contributorClient: ApolloClient<any>;
@@ -173,12 +156,10 @@ describe('Profile Sharing Integration Tests', () => {
   let readonlyAccountId: string;
   let contributorEmail: string;
 
-  // Track created resources for cleanup
   const createdProfileIds: string[] = [];
   const createdShares: { profileId: string; targetAccountId: string }[] = [];
   const createdInviteCodes: string[] = [];
 
-  // Helper to create unauthenticated client
   const createUnauthenticatedClient = () => {
     return new ApolloClient({
       link: new HttpLink({
@@ -189,7 +170,6 @@ describe('Profile Sharing Integration Tests', () => {
   };
 
   beforeAll(async () => {
-    // Create authenticated clients and get account IDs
     const ownerAuth: AuthenticatedClientResult = await createAuthenticatedClient('owner');
     const contributorAuth: AuthenticatedClientResult = await createAuthenticatedClient('contributor');
     const readonlyAuth: AuthenticatedClientResult = await createAuthenticatedClient('readonly');
@@ -204,8 +184,6 @@ describe('Profile Sharing Integration Tests', () => {
   });
 
   afterAll(async () => {
-    // Each test is responsible for cleaning up its own data via cleanupProfile()
-    // This afterAll is a safety net for any profiles that weren't cleaned up
     console.log(`Cleaning up ${createdProfileIds.length} remaining profiles from profile sharing tests...`);
     
     for (const profileId of createdProfileIds) {
@@ -216,10 +194,8 @@ describe('Profile Sharing Integration Tests', () => {
     console.log('Profile sharing test data cleanup complete.');
   }, 60000);
 
-
   describe('createProfileInvite (JavaScript Resolver)', () => {
     it('generates unique invite code with READ permissions', async () => {
-      // Arrange: Create test profile
       const profileName = `${getTestPrefix()}-Profile`;
       const { data: profileData } = await ownerClient.mutate({
         mutation: CREATE_PROFILE,
@@ -230,7 +206,6 @@ describe('Profile Sharing Integration Tests', () => {
       const testProfileId = profileData.createSellerProfile.profileId;
       createdProfileIds.push(testProfileId);
 
-      // Act: Create invite
       const { data } = await ownerClient.mutate({
         mutation: CREATE_INVITE,
         variables: {
@@ -241,7 +216,6 @@ describe('Profile Sharing Integration Tests', () => {
         },
       });
 
-      // Assert
       expect(data.createProfileInvite.inviteCode).toMatch(/^[A-Z0-9]{16}$/);
       expect(data.createProfileInvite.profileId).toBe(testProfileId);
       expect(data.createProfileInvite.permissions).toEqual(['READ']);
@@ -249,7 +223,6 @@ describe('Profile Sharing Integration Tests', () => {
     });
 
     it('supports WRITE permissions', async () => {
-      // Arrange
       const profileName = `${getTestPrefix()}-Profile`;
       const { data: profileData } = await ownerClient.mutate({
         mutation: CREATE_PROFILE,
@@ -258,7 +231,6 @@ describe('Profile Sharing Integration Tests', () => {
       const testProfileId = profileData.createSellerProfile.profileId;
       createdProfileIds.push(testProfileId);
 
-      // Act
       const { data } = await ownerClient.mutate({
         mutation: CREATE_INVITE,
         variables: {
@@ -269,12 +241,10 @@ describe('Profile Sharing Integration Tests', () => {
         },
       });
 
-      // Assert
       expect(data.createProfileInvite.permissions).toEqual(['READ', 'WRITE']);
     });
 
     it('rejects non-owner creating invite', async () => {
-      // Arrange: Owner creates profile
       const { data: profileData } = await ownerClient.mutate({
         mutation: CREATE_PROFILE,
         variables: { input: { sellerName: `${getTestPrefix()}-Profile` } },
@@ -282,7 +252,6 @@ describe('Profile Sharing Integration Tests', () => {
       const testProfileId = profileData.createSellerProfile.profileId;
       createdProfileIds.push(testProfileId);
 
-      // Act & Assert: Contributor tries to create invite (should fail, no invite to track)
       await expect(
         contributorClient.mutate({
           mutation: CREATE_INVITE,
@@ -297,7 +266,6 @@ describe('Profile Sharing Integration Tests', () => {
     });
 
     it('rejects invalid permissions', async () => {
-      // Arrange: Create profile
       const { data: profileData } = await ownerClient.mutate({
         mutation: CREATE_PROFILE,
         variables: { input: { sellerName: `${getTestPrefix()}-InvalidPerm` } },
@@ -305,7 +273,6 @@ describe('Profile Sharing Integration Tests', () => {
       const profileId = profileData.createSellerProfile.profileId;
       createdProfileIds.push(profileId);
 
-      // Act & Assert: Try to create invite with invalid permission (should fail, no invite to track)
       await expect(
         ownerClient.mutate({
           mutation: CREATE_INVITE,
@@ -321,7 +288,6 @@ describe('Profile Sharing Integration Tests', () => {
     });
 
     it('shared user with WRITE cannot create invites', async () => {
-      // Arrange: Owner creates profile and shares with contributor
       const { data: profileData } = await ownerClient.mutate({
         mutation: CREATE_PROFILE,
         variables: { input: { sellerName: `${getTestPrefix()}-SharedWrite` } },
@@ -340,7 +306,6 @@ describe('Profile Sharing Integration Tests', () => {
         },
       });
 
-      // Act & Assert: Contributor tries to create invite (should fail - only owner can, no invite to track)
       await expect(
         contributorClient.mutate({
           mutation: CREATE_INVITE,
@@ -355,7 +320,6 @@ describe('Profile Sharing Integration Tests', () => {
     });
 
     it('rejects missing profileId', async () => {
-      // Act & Assert: Try to create invite without profileId (no profile to track)
       await expect(
         ownerClient.mutate({
           mutation: CREATE_INVITE,
@@ -370,7 +334,6 @@ describe('Profile Sharing Integration Tests', () => {
     });
 
     it('rejects missing permissions', async () => {
-      // Arrange: Create profile
       const { data: profileData } = await ownerClient.mutate({
         mutation: CREATE_PROFILE,
         variables: { input: { sellerName: `${getTestPrefix()}-MissingPerms` } },
@@ -378,7 +341,6 @@ describe('Profile Sharing Integration Tests', () => {
       const profileId = profileData.createSellerProfile.profileId;
       createdProfileIds.push(profileId);
 
-      // Act & Assert: Try to create invite without permissions (should fail, no invite to track)
       await expect(
         ownerClient.mutate({
           mutation: CREATE_INVITE,
@@ -393,10 +355,8 @@ describe('Profile Sharing Integration Tests', () => {
     });
 
     it('unauthenticated user cannot create invites', async () => {
-      // Arrange: Create unauthenticated client
       const unauthClient = createUnauthenticatedClient();
       
-      // Arrange: Create profile with owner
       const { data: profileData } = await ownerClient.mutate({
         mutation: CREATE_PROFILE,
         variables: { input: { sellerName: `${getTestPrefix()}-Unauth` } },
@@ -404,7 +364,6 @@ describe('Profile Sharing Integration Tests', () => {
       const profileId = profileData.createSellerProfile.profileId;
       createdProfileIds.push(profileId);
 
-      // Act & Assert: Unauthenticated user tries to create invite (should fail, no invite to track)
       await expect(
         unauthClient.mutate({
           mutation: CREATE_INVITE,
@@ -419,7 +378,6 @@ describe('Profile Sharing Integration Tests', () => {
     });
 
     it('invite includes proper timestamps and metadata', async () => {
-      // Arrange: Create profile
       const { data: profileData } = await ownerClient.mutate({
         mutation: CREATE_PROFILE,
         variables: { input: { sellerName: `${getTestPrefix()}-Timestamps` } },
@@ -429,7 +387,6 @@ describe('Profile Sharing Integration Tests', () => {
 
       const beforeCreate = new Date();
 
-      // Act: Create invite
       const { data: inviteData } = await ownerClient.mutate({
         mutation: CREATE_INVITE,
         variables: {
@@ -442,23 +399,19 @@ describe('Profile Sharing Integration Tests', () => {
 
       const afterCreate = new Date();
 
-      // Assert: Verify all metadata fields present
       expect(inviteData.createProfileInvite.inviteCode).toBeDefined();
-      // Note: inviteCode is 16-character alphanumeric string (64 bits of entropy)
       expect(inviteData.createProfileInvite.inviteCode).toMatch(/^[A-Z0-9]{16}$/);
       expect(inviteData.createProfileInvite.profileId).toBe(profileId);
       expect(inviteData.createProfileInvite.permissions).toEqual(['READ', 'WRITE']);
       expect(inviteData.createProfileInvite.expiresAt).toBeDefined();
 
-      // Verify expiresAt is approximately 14 days in the future
       const expiresAt = new Date(inviteData.createProfileInvite.expiresAt);
       const expectedExpiry = new Date(beforeCreate.getTime() + 14 * 24 * 60 * 60 * 1000);
       const timeDiff = Math.abs(expiresAt.getTime() - expectedExpiry.getTime());
-      expect(timeDiff).toBeLessThan(10000); // Within 10 seconds
+      expect(timeDiff).toBeLessThan(10000);
     });
 
     it('can create multiple invites for same profile', async () => {
-      // Arrange: Create profile
       const { data: profileData } = await ownerClient.mutate({
         mutation: CREATE_PROFILE,
         variables: { input: { sellerName: `${getTestPrefix()}-MultiInvite` } },
@@ -466,7 +419,6 @@ describe('Profile Sharing Integration Tests', () => {
       const profileId = profileData.createSellerProfile.profileId;
       createdProfileIds.push(profileId);
 
-      // Act: Create two different invites
       const { data: invite1 } = await ownerClient.mutate({
         mutation: CREATE_INVITE,
         variables: {
@@ -487,7 +439,6 @@ describe('Profile Sharing Integration Tests', () => {
         },
       });
 
-      // Assert: Both invites created with unique codes
       expect(invite1.createProfileInvite.inviteCode).toBeDefined();
       expect(invite2.createProfileInvite.inviteCode).toBeDefined();
       expect(invite1.createProfileInvite.inviteCode).not.toBe(invite2.createProfileInvite.inviteCode);
@@ -496,7 +447,6 @@ describe('Profile Sharing Integration Tests', () => {
     });
 
     it('invite code is exactly 16 alphanumeric characters', async () => {
-      // Arrange: Create profile
       const { data: profileData } = await ownerClient.mutate({
         mutation: CREATE_PROFILE,
         variables: { input: { sellerName: `${getTestPrefix()}-CodeFormat` } },
@@ -504,7 +454,6 @@ describe('Profile Sharing Integration Tests', () => {
       const profileId = profileData.createSellerProfile.profileId;
       createdProfileIds.push(profileId);
 
-      // Act: Create invite
       const { data: inviteData } = await ownerClient.mutate({
         mutation: CREATE_INVITE,
         variables: {
@@ -515,16 +464,13 @@ describe('Profile Sharing Integration Tests', () => {
         },
       });
 
-      // Assert: Code format validation
       const inviteCode = inviteData.createProfileInvite.inviteCode;
-      // Note: inviteCode is 16-character alphanumeric string (64 bits of entropy)
       expect(inviteCode).toMatch(/^[A-Z0-9]{16}$/);
       expect(inviteCode.length).toBe(16);
-      expect(inviteCode).toBe(inviteCode.toUpperCase()); // All uppercase
+      expect(inviteCode).toBe(inviteCode.toUpperCase());
     });
 
     it('invite creation with custom expiration (expiresInDays parameter)', async () => {
-      // Arrange: Create profile
       const { data: profileData } = await ownerClient.mutate({
         mutation: CREATE_PROFILE,
         variables: { input: { sellerName: `${getTestPrefix()}-CustomExpiry` } },
@@ -534,7 +480,6 @@ describe('Profile Sharing Integration Tests', () => {
 
       const beforeCreate = new Date();
 
-      // Act: Create invite with custom 7-day expiration
       const { data: inviteData } = await ownerClient.mutate({
         mutation: CREATE_INVITE,
         variables: {
@@ -546,17 +491,15 @@ describe('Profile Sharing Integration Tests', () => {
         },
       });
 
-      // Assert: Verify expiresAt is approximately 7 days in the future
       const expiresAt = new Date(inviteData.createProfileInvite.expiresAt);
       const expectedExpiry = new Date(beforeCreate.getTime() + 7 * 24 * 60 * 60 * 1000);
       const timeDiff = Math.abs(expiresAt.getTime() - expectedExpiry.getTime());
-      expect(timeDiff).toBeLessThan(10000); // Within 10 seconds
+      expect(timeDiff).toBeLessThan(10000);
       expect(inviteData.createProfileInvite.inviteCode).toBeDefined();
       expect(inviteData.createProfileInvite.permissions).toEqual(['READ']);
     });
 
     it('concurrent invite creation generates unique invite codes', async () => {
-      // Arrange: Create profile
       const { data: profileData } = await ownerClient.mutate({
         mutation: CREATE_PROFILE,
         variables: { input: { sellerName: `${getTestPrefix()}-ConcurrentInvite` } },
@@ -564,7 +507,6 @@ describe('Profile Sharing Integration Tests', () => {
       const profileId = profileData.createSellerProfile.profileId;
       createdProfileIds.push(profileId);
 
-      // Act: Create multiple invites concurrently
       const invitePromises = [
         ownerClient.mutate({
           mutation: CREATE_INVITE,
@@ -582,15 +524,12 @@ describe('Profile Sharing Integration Tests', () => {
 
       const results = await Promise.all(invitePromises);
 
-      // Assert: All invites were created and have unique invite codes
       const inviteCodes = results.map((r: { data: { createProfileInvite: { inviteCode: string } } }) => r.data.createProfileInvite.inviteCode);
       expect(inviteCodes).toHaveLength(3);
       
-      // All codes should be unique
       const uniqueCodes = new Set(inviteCodes);
       expect(uniqueCodes.size).toBe(3);
       
-      // All codes should be valid format
       for (const code of inviteCodes) {
         expect(code).toMatch(/^[A-Z0-9]{16}$/);
       }
@@ -599,7 +538,6 @@ describe('Profile Sharing Integration Tests', () => {
 
   describe('redeemProfileInvite (Pipeline Resolver)', () => {
     it('redeems valid invite and creates share', async () => {
-      // Arrange: Create profile and invite
       const { data: profileData } = await ownerClient.mutate({
         mutation: CREATE_PROFILE,
         variables: { input: { sellerName: `${getTestPrefix()}-Profile` } },
@@ -618,14 +556,11 @@ describe('Profile Sharing Integration Tests', () => {
       });
       const inviteCode = inviteData.createProfileInvite.inviteCode;
 
-      // Act: Contributor redeems invite
       const { data } = await contributorClient.mutate({
         mutation: REDEEM_INVITE,
         variables: { input: { inviteCode } },
       });
 
-      // Assert
-      // Assert\n      expect(data.redeemProfileInvite).toBeDefined();
       expect(data.redeemProfileInvite.profileId).toBe(testProfileId);
       expect(data.redeemProfileInvite.targetAccountId).toBe(contributorAccountId);
       expect(data.redeemProfileInvite.permissions).toEqual(['READ']);
@@ -634,9 +569,6 @@ describe('Profile Sharing Integration Tests', () => {
     });
 
     it('rejects expired invite', async () => {
-      // Act & Assert: Try with invalid code (no resources created)
-      // TODO: Create expired invite (requires mocking time or waiting 14 days)
-      // For now, test with invalid code
       await expect(
         contributorClient.mutate({
           mutation: REDEEM_INVITE,
@@ -646,7 +578,6 @@ describe('Profile Sharing Integration Tests', () => {
     });
 
     it('rejects already-used invite', async () => {
-      // Arrange: Create and redeem invite
       const { data: profileData } = await ownerClient.mutate({
         mutation: CREATE_PROFILE,
         variables: { input: { sellerName: `${getTestPrefix()}-Profile` } },
@@ -666,7 +597,6 @@ describe('Profile Sharing Integration Tests', () => {
       });
       const shareId = redeemResult.data.redeemProfileInvite.shareId;
 
-      // Act & Assert: Try to redeem same invite again
       await expect(
         contributorClient.mutate({
           mutation: REDEEM_INVITE,
@@ -676,7 +606,6 @@ describe('Profile Sharing Integration Tests', () => {
     });
 
     it('rejects invalid invite code', async () => {
-      // Act & Assert: Try to redeem with completely invalid code
       await expect(
         contributorClient.mutate({
           mutation: REDEEM_INVITE,
@@ -686,7 +615,6 @@ describe('Profile Sharing Integration Tests', () => {
     });
 
     it('rejects missing invite code', async () => {
-      // Act & Assert: Try to redeem without invite code
       await expect(
         contributorClient.mutate({
           mutation: REDEEM_INVITE,
@@ -701,10 +629,8 @@ describe('Profile Sharing Integration Tests', () => {
     });
 
     it('unauthenticated user cannot redeem invite', async () => {
-      // Arrange: Create unauthenticated client
       const unauthClient = createUnauthenticatedClient();
       
-      // Arrange: Owner creates profile and invite
       const { data: profileData } = await ownerClient.mutate({
         mutation: CREATE_PROFILE,
         variables: { input: { sellerName: `${getTestPrefix()}-Unauth` } },
@@ -723,7 +649,6 @@ describe('Profile Sharing Integration Tests', () => {
       });
       const inviteCode = inviteData.createProfileInvite.inviteCode;
 
-      // Act & Assert: Unauthenticated user tries to redeem
       await expect(
         unauthClient.mutate({
           mutation: REDEEM_INVITE,
@@ -733,7 +658,6 @@ describe('Profile Sharing Integration Tests', () => {
     });
 
     it('creates share with correct permissions from invite', async () => {
-      // Arrange: Owner creates profile and invite with specific permissions
       const { data: profileData } = await ownerClient.mutate({
         mutation: CREATE_PROFILE,
         variables: { input: { sellerName: `${getTestPrefix()}-PermCheck` } },
@@ -752,17 +676,14 @@ describe('Profile Sharing Integration Tests', () => {
       });
       const inviteCode = inviteData.createProfileInvite.inviteCode;
 
-      // Act: Contributor redeems invite
       const { data: redeemData } = await contributorClient.mutate({
         mutation: REDEEM_INVITE,
         variables: { input: { inviteCode } },
       });
       const shareId = redeemData.redeemProfileInvite.shareId;
 
-      // Assert: Share has same permissions as invite
       expect(redeemData.redeemProfileInvite.permissions).toEqual(['READ', 'WRITE']);
 
-      // Verify via query
       const { data: shares } = await ownerClient.query({
         query: LIST_SHARES,
         variables: { profileId },
@@ -773,7 +694,6 @@ describe('Profile Sharing Integration Tests', () => {
     });
 
     it('redeeming invite when already have share fails with ALREADY_SHARED', async () => {
-      // Arrange: Create profile and share directly with contributor first
       const { data: profileData } = await ownerClient.mutate({
         mutation: CREATE_PROFILE,
         variables: { input: { sellerName: `${getTestPrefix()}-ExistingShare` } },
@@ -781,7 +701,6 @@ describe('Profile Sharing Integration Tests', () => {
       const profileId = profileData.createSellerProfile.profileId;
       createdProfileIds.push(profileId);
 
-      // Share directly with READ only
       await ownerClient.mutate({
         mutation: SHARE_DIRECT,
         variables: {
@@ -793,7 +712,6 @@ describe('Profile Sharing Integration Tests', () => {
         },
       });
 
-      // Verify initial share has READ only
       const { data: initialShares } = await ownerClient.query({
         query: LIST_SHARES,
         variables: { profileId },
@@ -801,7 +719,6 @@ describe('Profile Sharing Integration Tests', () => {
       });
       expect(initialShares.listSharesByProfile[0].permissions).toEqual(['READ']);
 
-      // Now create invite with WRITE permissions
       const { data: inviteData } = await ownerClient.mutate({
         mutation: CREATE_INVITE,
         variables: {
@@ -813,7 +730,6 @@ describe('Profile Sharing Integration Tests', () => {
       });
       const inviteCode = inviteData.createProfileInvite.inviteCode;
 
-      // Act & Assert: Contributor redeems invite (already has share -> should fail)
       await expect(
         contributorClient.mutate({
           mutation: REDEEM_INVITE,
@@ -821,7 +737,6 @@ describe('Profile Sharing Integration Tests', () => {
         })
       ).rejects.toThrow(/already shared/i);
 
-      // Assert: Share permissions should remain unchanged
       const { data: finalShares } = await ownerClient.query({
         query: LIST_SHARES,
         variables: { profileId },
@@ -832,7 +747,6 @@ describe('Profile Sharing Integration Tests', () => {
     });
 
     it('owner redeeming their own profile invite returns error', async () => {
-      // Arrange: Create profile and invite
       const { data: profileData } = await ownerClient.mutate({
         mutation: CREATE_PROFILE,
         variables: { input: { sellerName: `${getTestPrefix()}-OwnerRedeem` } },
@@ -851,13 +765,11 @@ describe('Profile Sharing Integration Tests', () => {
       });
       const inviteCode = inviteData.createProfileInvite.inviteCode;
 
-      // Act & Assert: Owner tries to redeem their own invite (should fail or be no-op)
       try {
         const { data } = await ownerClient.mutate({
           mutation: REDEEM_INVITE,
           variables: { input: { inviteCode } },
         });
-        // If it succeeds, verify no broken state (owner still has access via ownership)
         const { data: profileCheck } = await ownerClient.query({
           query: gql`query GetProfile($profileId: ID!) { getProfile(profileId: $profileId) { profileId sellerName } }`,
           variables: { profileId },
@@ -865,13 +777,11 @@ describe('Profile Sharing Integration Tests', () => {
         });
         expect(profileCheck.getProfile.profileId).toBe(profileId);
       } catch (error) {
-        // Expected behavior: owner cannot redeem their own invite
         expect((error as Error).message).toMatch(/owner|self|already|cannot/i);
       }
     });
 
     it('deletes invite from database after successful redemption', async () => {
-      // Arrange: Create profile and invite
       const { data: profileData } = await ownerClient.mutate({
         mutation: CREATE_PROFILE,
         variables: { input: { sellerName: `${getTestPrefix()}-InviteDelete` } },
@@ -890,15 +800,12 @@ describe('Profile Sharing Integration Tests', () => {
       });
       const inviteCode = inviteData.createProfileInvite.inviteCode;
 
-      // Act: Contributor redeems invite
       const { data: redeemData } = await contributorClient.mutate({
         mutation: REDEEM_INVITE,
         variables: { input: { inviteCode } },
       });
       expect(redeemData.redeemProfileInvite).toBeDefined();
 
-      // Assert: Verify invite is DELETED from database (not just marked used)
-      // Direct DynamoDB query to verify deletion
       const inviteResult = await dynamoClient.send(new QueryCommand({
         TableName: TABLE_NAMES.invites,
         KeyConditionExpression: 'inviteCode = :code',
@@ -907,12 +814,10 @@ describe('Profile Sharing Integration Tests', () => {
         },
       }));
 
-      // Invite should be completely deleted from the database
       expect(inviteResult.Items).toHaveLength(0);
     });
 
     it('creates share with ACCOUNT# prefix in createdByAccountId', async () => {
-      // Arrange: Create profile and invite
       const { data: profileData } = await ownerClient.mutate({
         mutation: CREATE_PROFILE,
         variables: { input: { sellerName: `${getTestPrefix()}-AccountPrefix` } },
@@ -931,14 +836,12 @@ describe('Profile Sharing Integration Tests', () => {
       });
       const inviteCode = inviteData.createProfileInvite.inviteCode;
 
-      // Act: Contributor redeems invite
       const { data: redeemData } = await contributorClient.mutate({
         mutation: REDEEM_INVITE,
         variables: { input: { inviteCode } },
       });
       expect(redeemData.redeemProfileInvite).toBeDefined();
 
-      // Assert: Verify createdByAccountId has ACCOUNT# prefix in DynamoDB
       const sharesResult = await dynamoClient.send(new QueryCommand({
         TableName: TABLE_NAMES.shares,
         KeyConditionExpression: 'profileId = :pid',
@@ -955,7 +858,6 @@ describe('Profile Sharing Integration Tests', () => {
     });
 
     it('concurrent redemption of same invite code (race condition)', async () => {
-      // Arrange: Create profile and invite
       const { data: profileData } = await ownerClient.mutate({
         mutation: CREATE_PROFILE,
         variables: { input: { sellerName: `${getTestPrefix()}-ConcurrentRedeem` } },
@@ -974,7 +876,6 @@ describe('Profile Sharing Integration Tests', () => {
       });
       const inviteCode = inviteData.createProfileInvite.inviteCode;
 
-      // Act: Both contributor and readonly try to redeem the same invite simultaneously
       const [result1, result2] = await Promise.allSettled([
         contributorClient.mutate({
           mutation: REDEEM_INVITE,
@@ -986,30 +887,23 @@ describe('Profile Sharing Integration Tests', () => {
         }),
       ]);
 
-      // Assert: Only one should succeed, the other should fail
       const successes = [result1, result2].filter(r => r.status === 'fulfilled');
       const failures = [result1, result2].filter(r => r.status === 'rejected');
 
-      // We expect exactly one success and one failure (race condition)
-      // OR both succeed if the resolver doesn't properly guard against concurrent redemption
-      // Either way, verify the share exists for at least one user
       expect(successes.length).toBeGreaterThanOrEqual(1);
 
-      // Verify the shares list shows the result
       const { data: shares } = await ownerClient.query({
         query: LIST_SHARES,
         variables: { profileId },
         fetchPolicy: 'network-only',
       });
       
-      // Should have at least 1 share (possibly 2 if both succeeded)
       expect(shares.listSharesByProfile.length).toBeGreaterThanOrEqual(1);
     });
   });
 
   describe('shareProfileDirect (Pipeline Resolver)', () => {
     it('shares profile with valid email', async () => {
-      // Arrange
       const { data: profileData } = await ownerClient.mutate({
         mutation: CREATE_PROFILE,
         variables: { input: { sellerName: `${getTestPrefix()}-Profile` } },
@@ -1017,7 +911,6 @@ describe('Profile Sharing Integration Tests', () => {
       const testProfileId = profileData.createSellerProfile.profileId;
       createdProfileIds.push(testProfileId);
 
-      // Act
       const { data } = await ownerClient.mutate({
         mutation: SHARE_DIRECT,
         variables: {
@@ -1029,7 +922,6 @@ describe('Profile Sharing Integration Tests', () => {
         },
       });
 
-      // Assert
       expect(data.shareProfileDirect).toBeDefined();
       expect(data.shareProfileDirect.profileId).toBe(testProfileId);
       expect(data.shareProfileDirect.permissions).toEqual(['READ', 'WRITE']);
@@ -1037,7 +929,6 @@ describe('Profile Sharing Integration Tests', () => {
     });
 
     it('rejects sharing with non-existent email', async () => {
-      // Arrange
       const { data: profileData } = await ownerClient.mutate({
         mutation: CREATE_PROFILE,
         variables: { input: { sellerName: `${getTestPrefix()}-Profile` } },
@@ -1045,7 +936,6 @@ describe('Profile Sharing Integration Tests', () => {
       const testProfileId = profileData.createSellerProfile.profileId;
       createdProfileIds.push(testProfileId);
 
-      // Act & Assert
       await expect(
         ownerClient.mutate({
           mutation: SHARE_DIRECT,
@@ -1061,7 +951,6 @@ describe('Profile Sharing Integration Tests', () => {
     });
 
     it('rejects non-owner sharing profile', async () => {
-      // Arrange
       const { data: profileData } = await ownerClient.mutate({
         mutation: CREATE_PROFILE,
         variables: { input: { sellerName: `${getTestPrefix()}-Profile` } },
@@ -1069,8 +958,6 @@ describe('Profile Sharing Integration Tests', () => {
       const testProfileId = profileData.createSellerProfile.profileId;
       createdProfileIds.push(testProfileId);
 
-      // Act & Assert - contributor tries to share owner's profile with readonly user
-      // NOTE: This currently fails because shareProfileDirect has no authorization check
       await expect(
         contributorClient.mutate({
           mutation: SHARE_DIRECT,
@@ -1086,7 +973,6 @@ describe('Profile Sharing Integration Tests', () => {
     });
 
     it('sharing with already shared user fails with ALREADY_SHARED', async () => {
-      // Arrange: Create profile and share with READ permissions
       const { data: profileData } = await ownerClient.mutate({
         mutation: CREATE_PROFILE,
         variables: { input: { sellerName: `${getTestPrefix()}-UpdateShare` } },
@@ -1094,7 +980,6 @@ describe('Profile Sharing Integration Tests', () => {
       const profileId = profileData.createSellerProfile.profileId;
       createdProfileIds.push(profileId);
 
-      // First share with READ permission
       const { data: firstShare } = await ownerClient.mutate({
         mutation: SHARE_DIRECT,
         variables: {
@@ -1108,7 +993,6 @@ describe('Profile Sharing Integration Tests', () => {
 
       expect(firstShare.shareProfileDirect.permissions).toEqual(['READ']);
 
-      // Act & Assert: Share again with WRITE permission (should fail with ALREADY_SHARED)
       await expect(
         ownerClient.mutate({
           mutation: SHARE_DIRECT,
@@ -1122,8 +1006,6 @@ describe('Profile Sharing Integration Tests', () => {
         })
       ).rejects.toThrow(/already shared/i);
 
-      // Verify there's only one share and permissions were not updated.
-      // listSharesByProfile reads a GSI, so poll until the just-created share is projected.
       const shareList = await waitForGSIConsistency(
         async () => {
           const { data } = await ownerClient.query({
@@ -1140,7 +1022,6 @@ describe('Profile Sharing Integration Tests', () => {
     });
 
     it('rejects missing profileId', async () => {
-      // Act & Assert: Try to share without profileId
       await expect(
         ownerClient.mutate({
           mutation: SHARE_DIRECT,
@@ -1156,7 +1037,6 @@ describe('Profile Sharing Integration Tests', () => {
     });
 
     it('rejects missing targetAccountEmail', async () => {
-      // Arrange: Create profile
       const { data: profileData } = await ownerClient.mutate({
         mutation: CREATE_PROFILE,
         variables: { input: { sellerName: `${getTestPrefix()}-MissingEmail` } },
@@ -1164,7 +1044,6 @@ describe('Profile Sharing Integration Tests', () => {
       const profileId = profileData.createSellerProfile.profileId;
       createdProfileIds.push(profileId);
 
-      // Act & Assert: Try to share without email
       await expect(
         ownerClient.mutate({
           mutation: SHARE_DIRECT,
@@ -1180,7 +1059,6 @@ describe('Profile Sharing Integration Tests', () => {
     });
 
     it('rejects missing permissions', async () => {
-      // Arrange: Create profile
       const { data: profileData } = await ownerClient.mutate({
         mutation: CREATE_PROFILE,
         variables: { input: { sellerName: `${getTestPrefix()}-MissingPerms` } },
@@ -1188,7 +1066,6 @@ describe('Profile Sharing Integration Tests', () => {
       const profileId = profileData.createSellerProfile.profileId;
       createdProfileIds.push(profileId);
 
-      // Act & Assert: Try to share without permissions
       await expect(
         ownerClient.mutate({
           mutation: SHARE_DIRECT,
@@ -1204,10 +1081,8 @@ describe('Profile Sharing Integration Tests', () => {
     });
 
     it('unauthenticated user cannot share profile', async () => {
-      // Arrange: Create unauthenticated client
       const unauthClient = createUnauthenticatedClient();
       
-      // Arrange: Create profile with owner
       const { data: profileData } = await ownerClient.mutate({
         mutation: CREATE_PROFILE,
         variables: { input: { sellerName: `${getTestPrefix()}-Unauth` } },
@@ -1215,7 +1090,6 @@ describe('Profile Sharing Integration Tests', () => {
       const profileId = profileData.createSellerProfile.profileId;
       createdProfileIds.push(profileId);
 
-      // Act & Assert: Unauthenticated user tries to share
       await expect(
         unauthClient.mutate({
           mutation: SHARE_DIRECT,
@@ -1231,7 +1105,6 @@ describe('Profile Sharing Integration Tests', () => {
     });
 
     it('share includes shareId and correct metadata', async () => {
-      // Arrange: Create profile
       const { data: profileData } = await ownerClient.mutate({
         mutation: CREATE_PROFILE,
         variables: { input: { sellerName: `${getTestPrefix()}-Metadata` } },
@@ -1239,7 +1112,6 @@ describe('Profile Sharing Integration Tests', () => {
       const profileId = profileData.createSellerProfile.profileId;
       createdProfileIds.push(profileId);
 
-      // Act: Share profile
       const { data: shareData } = await ownerClient.mutate({
         mutation: SHARE_DIRECT,
         variables: {
@@ -1251,7 +1123,6 @@ describe('Profile Sharing Integration Tests', () => {
         },
       });
 
-      // Assert: Verify all metadata fields
       expect(shareData.shareProfileDirect.shareId).toBeDefined();
       expect(shareData.shareProfileDirect.shareId).toMatch(/^SHARE#/);
       expect(shareData.shareProfileDirect.profileId).toBe(profileId);
@@ -1261,7 +1132,6 @@ describe('Profile Sharing Integration Tests', () => {
     });
 
     it('direct share includes ACCOUNT# prefix in createdByAccountId', async () => {
-      // Arrange: Create profile
       const { data: profileData } = await ownerClient.mutate({
         mutation: CREATE_PROFILE,
         variables: { input: { sellerName: `${getTestPrefix()}-DirectSharePrefix` } },
@@ -1269,7 +1139,6 @@ describe('Profile Sharing Integration Tests', () => {
       const testProfileId = profileData.createSellerProfile.profileId;
       createdProfileIds.push(testProfileId);
 
-      // Act: Share profile directly
       const { data: shareData } = await ownerClient.mutate({
         mutation: SHARE_DIRECT,
         variables: {
@@ -1282,7 +1151,6 @@ describe('Profile Sharing Integration Tests', () => {
       });
       expect(shareData.shareProfileDirect).toBeDefined();
 
-      // Assert: Verify createdByAccountId has ACCOUNT# prefix in DynamoDB
       const sharesResult = await dynamoClient.send(new QueryCommand({
         TableName: TABLE_NAMES.shares,
         KeyConditionExpression: 'profileId = :pid',
@@ -1299,7 +1167,6 @@ describe('Profile Sharing Integration Tests', () => {
     });
 
     it('rejects invalid permission values', async () => {
-      // Arrange: Create profile
       const { data: profileData } = await ownerClient.mutate({
         mutation: CREATE_PROFILE,
         variables: { input: { sellerName: `${getTestPrefix()}-InvalidPerm` } },
@@ -1307,7 +1174,6 @@ describe('Profile Sharing Integration Tests', () => {
       const profileId = profileData.createSellerProfile.profileId;
       createdProfileIds.push(profileId);
 
-      // Act & Assert: Try to share with invalid permission
       await expect(
         ownerClient.mutate({
           mutation: SHARE_DIRECT,
@@ -1324,7 +1190,6 @@ describe('Profile Sharing Integration Tests', () => {
     });
 
     it('sharing with self (owner shares with their own email) is rejected', async () => {
-      // Arrange: Create profile
       const { data: profileData } = await ownerClient.mutate({
         mutation: CREATE_PROFILE,
         variables: { input: { sellerName: `${getTestPrefix()}-SelfShare` } },
@@ -1332,15 +1197,12 @@ describe('Profile Sharing Integration Tests', () => {
       const profileId = profileData.createSellerProfile.profileId;
       createdProfileIds.push(profileId);
 
-      // Get owner's email from account
       const { data: accountData } = await ownerClient.query({
         query: gql`query GetMyAccount { getMyAccount { email } }`,
         fetchPolicy: 'network-only',
       });
       const ownerEmail = accountData.getMyAccount.email;
 
-      // Act & Assert: Try to share with self (should fail or be idempotent)
-      // The resolver should either reject this or handle it gracefully
       try {
         const { data } = await ownerClient.mutate({
           mutation: SHARE_DIRECT,
@@ -1352,7 +1214,6 @@ describe('Profile Sharing Integration Tests', () => {
             },
           },
         });
-        // If it succeeds, verify the owner can still access (no broken state)
         const { data: profileCheck } = await ownerClient.query({
           query: gql`query GetProfile($profileId: ID!) { getProfile(profileId: $profileId) { profileId sellerName } }`,
           variables: { profileId },
@@ -1360,13 +1221,11 @@ describe('Profile Sharing Integration Tests', () => {
         });
         expect(profileCheck.getProfile.profileId).toBe(profileId);
       } catch (error) {
-        // Expected behavior: sharing with self is rejected
         expect((error as Error).message).toMatch(/cannot share|self|owner|forbidden/i);
       }
     });
 
     it('re-sharing to downgrade permissions fails with ALREADY_SHARED', async () => {
-      // Arrange: Create profile and share with WRITE permissions
       const { data: profileData } = await ownerClient.mutate({
         mutation: CREATE_PROFILE,
         variables: { input: { sellerName: `${getTestPrefix()}-DowngradeShare` } },
@@ -1374,7 +1233,6 @@ describe('Profile Sharing Integration Tests', () => {
       const profileId = profileData.createSellerProfile.profileId;
       createdProfileIds.push(profileId);
 
-      // First share with WRITE permission
       const { data: firstShare } = await ownerClient.mutate({
         mutation: SHARE_DIRECT,
         variables: {
@@ -1388,7 +1246,6 @@ describe('Profile Sharing Integration Tests', () => {
 
       expect(firstShare.shareProfileDirect.permissions).toEqual(['READ', 'WRITE']);
 
-      // Act & Assert: Try to re-share with READ only (should fail with ALREADY_SHARED)
       await expect(
         ownerClient.mutate({
           mutation: SHARE_DIRECT,
@@ -1402,7 +1259,6 @@ describe('Profile Sharing Integration Tests', () => {
         })
       ).rejects.toThrow(/already shared/i);
 
-      // Verify the share permissions remained unchanged in the database
       const { data: shares } = await ownerClient.query({
         query: LIST_SHARES,
         variables: { profileId },
@@ -1415,7 +1271,6 @@ describe('Profile Sharing Integration Tests', () => {
 
   describe('revokeShare (VTL Resolver)', () => {
     it('revokes existing share', async () => {
-      // Arrange: Create profile and share
       const { data: profileData } = await ownerClient.mutate({
         mutation: CREATE_PROFILE,
         variables: { input: { sellerName: `${getTestPrefix()}-Profile` } },
@@ -1435,7 +1290,6 @@ describe('Profile Sharing Integration Tests', () => {
       });
       const shareId = shareResult.data.shareProfileDirect.shareId;
 
-      // Act: Revoke the share
       const { data } = await ownerClient.mutate({
         mutation: REVOKE_SHARE,
         variables: {
@@ -1446,15 +1300,11 @@ describe('Profile Sharing Integration Tests', () => {
         },
       });
 
-      // Assert
       expect(data.revokeShare).toBe(true);
 
-      // Verify contributor no longer has access
-      // TODO: Query to verify share is gone
     });
 
     it('rejects non-owner revoking share', async () => {
-      // Arrange
       const { data: profileData } = await ownerClient.mutate({
         mutation: CREATE_PROFILE,
         variables: { input: { sellerName: `${getTestPrefix()}-Profile` } },
@@ -1462,7 +1312,6 @@ describe('Profile Sharing Integration Tests', () => {
       const testProfileId = profileData.createSellerProfile.profileId;
       createdProfileIds.push(testProfileId);
 
-      // Act & Assert
       await expect(
         contributorClient.mutate({
           mutation: REVOKE_SHARE,
@@ -1477,7 +1326,6 @@ describe('Profile Sharing Integration Tests', () => {
     });
 
     it('owner can revoke share they created', async () => {
-      // Arrange: Create profile, share it, verify owner can revoke
       const { data: profileData } = await ownerClient.mutate({
         mutation: CREATE_PROFILE,
         variables: { input: { sellerName: `${getTestPrefix()}-OwnerRevokeTest` } },
@@ -1485,7 +1333,6 @@ describe('Profile Sharing Integration Tests', () => {
       const profileId = profileData.createSellerProfile.profileId;
       createdProfileIds.push(profileId);
 
-      // Owner creates a share
       const { data: shareData } = await ownerClient.mutate({
         mutation: SHARE_DIRECT,
         variables: {
@@ -1501,7 +1348,6 @@ describe('Profile Sharing Integration Tests', () => {
       expect(shareData.shareProfileDirect.targetAccountId).toBe(contributorAccountId);
       const shareId = shareData.shareProfileDirect.shareId;
 
-      // Act: Owner revokes their own share
       const { data } = await ownerClient.mutate({
         mutation: REVOKE_SHARE,
         variables: {
@@ -1512,12 +1358,10 @@ describe('Profile Sharing Integration Tests', () => {
         },
       });
 
-      // Assert
       expect(data.revokeShare).toBe(true);
     });
 
     it('returns success: true on successful revocation', async () => {
-      // Arrange: Create profile and share
       const { data: profileData } = await ownerClient.mutate({
         mutation: CREATE_PROFILE,
         variables: { input: { sellerName: `${getTestPrefix()}-Profile` } },
@@ -1536,7 +1380,6 @@ describe('Profile Sharing Integration Tests', () => {
         },
       });
 
-      // Act: Revoke the share
       const { data } = await ownerClient.mutate({
         mutation: REVOKE_SHARE,
         variables: {
@@ -1547,13 +1390,11 @@ describe('Profile Sharing Integration Tests', () => {
         },
       });
 
-      // Assert
       expect(data.revokeShare).toBe(true);
       expect(typeof data.revokeShare).toBe('boolean');
     });
 
     it('revoking non-existent share returns success (idempotent)', async () => {
-      // Arrange: Create profile but no share
       const { data: profileData } = await ownerClient.mutate({
         mutation: CREATE_PROFILE,
         variables: { input: { sellerName: `${getTestPrefix()}-Profile` } },
@@ -1561,7 +1402,6 @@ describe('Profile Sharing Integration Tests', () => {
       const testProfileId = profileData.createSellerProfile.profileId;
       createdProfileIds.push(testProfileId);
 
-      // Act: Try to revoke a share that doesn't exist
       const { data } = await ownerClient.mutate({
         mutation: REVOKE_SHARE,
         variables: {
@@ -1572,12 +1412,10 @@ describe('Profile Sharing Integration Tests', () => {
         },
       });
 
-      // Assert: Should succeed (idempotent behavior)
       expect(data.revokeShare).toBe(true);
     });
 
     it('unauthenticated user cannot revoke share', async () => {
-      // Setup: Create test profile and share
       const profileName = `${getTestPrefix()}-UnAuthTest`;
       const createResult = await ownerClient.mutate({
         mutation: CREATE_PROFILE,
@@ -1599,7 +1437,6 @@ describe('Profile Sharing Integration Tests', () => {
         },
       });
 
-      // Attempt: Revoke without authentication
       const unauthClient = createUnauthenticatedClient();
       
       await expect(
@@ -1616,7 +1453,6 @@ describe('Profile Sharing Integration Tests', () => {
     });
 
     it('shared user with WRITE cannot revoke shares', async () => {
-      // Arrange: Create profile, share with contributor (WRITE)
       const { data: profileData } = await ownerClient.mutate({
         mutation: CREATE_PROFILE,
         variables: { input: { sellerName: `${getTestPrefix()}-Profile` } },
@@ -1636,7 +1472,6 @@ describe('Profile Sharing Integration Tests', () => {
       });
       const shareId1 = share1.data.shareProfileDirect.shareId;
 
-      // Now share with readonly user
       const share2 = await ownerClient.mutate({
         mutation: SHARE_DIRECT,
         variables: {
@@ -1649,7 +1484,6 @@ describe('Profile Sharing Integration Tests', () => {
       });
       const shareId2 = share2.data.shareProfileDirect.shareId;
 
-      // Act & Assert: Contributor tries to revoke readonly's share
       await expect(
         contributorClient.mutate({
           mutation: REVOKE_SHARE,
@@ -1664,7 +1498,6 @@ describe('Profile Sharing Integration Tests', () => {
     });
 
     it('share is deleted from DynamoDB', async () => {
-      // Arrange: Create profile and share
       const { data: profileData } = await ownerClient.mutate({
         mutation: CREATE_PROFILE,
         variables: { input: { sellerName: `${getTestPrefix()}-DeleteTest` } },
@@ -1683,7 +1516,6 @@ describe('Profile Sharing Integration Tests', () => {
         },
       });
 
-      // Verify share exists
       const beforeRevoke = await ownerClient.query({
         query: LIST_SHARES,
         variables: { profileId },
@@ -1692,7 +1524,6 @@ describe('Profile Sharing Integration Tests', () => {
       expect(beforeRevoke.data.listSharesByProfile).toHaveLength(1);
       expect(beforeRevoke.data.listSharesByProfile[0].targetAccountId).toBe(contributorAccountId);
 
-      // Act: Revoke the share
       await ownerClient.mutate({
         mutation: REVOKE_SHARE,
         variables: {
@@ -1703,7 +1534,6 @@ describe('Profile Sharing Integration Tests', () => {
         },
       });
 
-      // Assert: Share is gone
       const afterRevoke = await ownerClient.query({
         query: LIST_SHARES,
         variables: { profileId },
@@ -1713,7 +1543,6 @@ describe('Profile Sharing Integration Tests', () => {
     });
 
     it('rejects missing profileId', async () => {
-      // Act & Assert: Try to revoke without profileId
       await expect(
         ownerClient.mutate({
           mutation: REVOKE_SHARE,
@@ -1728,7 +1557,6 @@ describe('Profile Sharing Integration Tests', () => {
     });
 
     it('rejects missing targetAccountId', async () => {
-      // Arrange: Create a profile for testing
       const { data: profileData } = await ownerClient.mutate({
         mutation: CREATE_PROFILE,
         variables: { input: { sellerName: `${getTestPrefix()}-MissingId` } },
@@ -1736,7 +1564,6 @@ describe('Profile Sharing Integration Tests', () => {
       const profileId = profileData.createSellerProfile.profileId;
       createdProfileIds.push(profileId);
 
-      // Act & Assert: Try to revoke without targetAccountId
       await expect(
         ownerClient.mutate({
           mutation: REVOKE_SHARE,
@@ -1751,7 +1578,6 @@ describe('Profile Sharing Integration Tests', () => {
     });
 
     it('rejects null values', async () => {
-      // Act & Assert: Try to revoke with null values
       await expect(
         ownerClient.mutate({
           mutation: REVOKE_SHARE,
@@ -1767,7 +1593,6 @@ describe('Profile Sharing Integration Tests', () => {
     });
 
     it('user cannot revoke their own access (only owner revokes)', async () => {
-      // Arrange: Create profile and share with contributor
       const { data: profileData } = await ownerClient.mutate({
         mutation: CREATE_PROFILE,
         variables: { input: { sellerName: `${getTestPrefix()}-SelfRevoke` } },
@@ -1786,14 +1611,13 @@ describe('Profile Sharing Integration Tests', () => {
         },
       });
 
-      // Act & Assert: Contributor tries to revoke their own access
       await expect(
         contributorClient.mutate({
           mutation: REVOKE_SHARE,
           variables: {
             input: {
               profileId,
-              targetAccountId: contributorAccountId, // Trying to revoke themselves
+              targetAccountId: contributorAccountId,
             },
           },
         })
@@ -1801,7 +1625,6 @@ describe('Profile Sharing Integration Tests', () => {
     });
 
     it('revoking owner\'s own "share" returns success (ownership cannot be revoked)', async () => {
-      // Arrange: Create profile
       const { data: profileData } = await ownerClient.mutate({
         mutation: CREATE_PROFILE,
         variables: { input: { sellerName: `${getTestPrefix()}-OwnerSelfRevoke` } },
@@ -1809,24 +1632,20 @@ describe('Profile Sharing Integration Tests', () => {
       const profileId = profileData.createSellerProfile.profileId;
       createdProfileIds.push(profileId);
 
-      // Act: Owner tries to "revoke" themselves (there's no share record for the owner)
       const { data } = await ownerClient.mutate({
         mutation: REVOKE_SHARE,
         variables: {
           input: {
             profileId,
-            targetAccountId: ownerAccountId, // Owner trying to revoke themselves
+            targetAccountId: ownerAccountId,
           },
         },
       });
 
-      // Assert: Should return success (idempotent - no share exists for owner)
-      // Ownership is stored in the profile metadata, not as a share
       expect(data.revokeShare).toBe(true);
     });
 
     it('concurrent revocations of same share are idempotent', async () => {
-      // Arrange: Create profile and share
       const { data: profileData } = await ownerClient.mutate({
         mutation: CREATE_PROFILE,
         variables: { input: { sellerName: `${getTestPrefix()}-ConcurrentRevoke` } },
@@ -1845,7 +1664,6 @@ describe('Profile Sharing Integration Tests', () => {
         },
       });
 
-      // Act: Issue two concurrent revoke requests for the same share
       const revokePromise1 = ownerClient.mutate({
         mutation: REVOKE_SHARE,
         variables: {
@@ -1866,16 +1684,13 @@ describe('Profile Sharing Integration Tests', () => {
         },
       });
 
-      // Wait for both to complete
       const [result1, result2] = await Promise.all([revokePromise1, revokePromise2]);
 
-      // Assert: Both should succeed (idempotent behavior)
       expect(result1.data.revokeShare).toBe(true);
       expect(result2.data.revokeShare).toBe(true);
     });
 
     it('owner revoking share then target user cannot access profile', async () => {
-      // Arrange: Create profile and share with contributor
       const { data: profileData } = await ownerClient.mutate({
         mutation: CREATE_PROFILE,
         variables: { input: { sellerName: `${getTestPrefix()}-RevokeAccess` } },
@@ -1894,7 +1709,6 @@ describe('Profile Sharing Integration Tests', () => {
         },
       });
 
-      // Verify contributor can access the profile initially
       const { data: accessBefore } = await contributorClient.query({
         query: gql`query GetProfile($profileId: ID!) { getProfile(profileId: $profileId) { profileId sellerName } }`,
         variables: { profileId },
@@ -1902,7 +1716,6 @@ describe('Profile Sharing Integration Tests', () => {
       });
       expect(accessBefore.getProfile.profileId).toBe(profileId);
 
-      // Act: Owner revokes the share
       await ownerClient.mutate({
         mutation: REVOKE_SHARE,
         variables: {
@@ -1913,8 +1726,6 @@ describe('Profile Sharing Integration Tests', () => {
         },
       });
 
-      // Assert: Contributor can no longer access the profile — schema contract returns
-      // null on a denied read (schema.graphql getProfile), not a query error (#522)
       const { data: accessAfter } = await contributorClient.query({
         query: gql`query GetProfile($profileId: ID!) { getProfile(profileId: $profileId) { profileId sellerName } }`,
         variables: { profileId },
@@ -1924,7 +1735,6 @@ describe('Profile Sharing Integration Tests', () => {
     });
 
     it('concurrent revocation and access (race condition)', async () => {
-      // Arrange: Create profile and share with contributor
       const { data: profileData } = await ownerClient.mutate({
         mutation: CREATE_PROFILE,
         variables: { input: { sellerName: `${getTestPrefix()}-RaceCondition` } },
@@ -1943,7 +1753,6 @@ describe('Profile Sharing Integration Tests', () => {
         },
       });
 
-      // Act: Concurrent revocation and access
       const [revokeResult, accessResult] = await Promise.allSettled([
         ownerClient.mutate({
           mutation: REVOKE_SHARE,
@@ -1961,16 +1770,12 @@ describe('Profile Sharing Integration Tests', () => {
         }),
       ]);
 
-      // Assert: Revoke should succeed
       expect(revokeResult.status).toBe('fulfilled');
       
-      // Access result may succeed or fail depending on timing
-      // Either result is acceptable for a race condition test
       expect(['fulfilled', 'rejected']).toContain(accessResult.status);
     });
 
     it('sharing with case-insensitive email matching', async () => {
-      // Arrange: Create profile
       const { data: profileData } = await ownerClient.mutate({
         mutation: CREATE_PROFILE,
         variables: { input: { sellerName: `${getTestPrefix()}-CaseInsensitive` } },
@@ -1978,7 +1783,6 @@ describe('Profile Sharing Integration Tests', () => {
       const profileId = profileData.createSellerProfile.profileId;
       createdProfileIds.push(profileId);
 
-      // Act: Share with uppercase email (assuming original email is lowercase)
       const uppercaseEmail = contributorEmail.toUpperCase();
       
       try {
@@ -1992,11 +1796,8 @@ describe('Profile Sharing Integration Tests', () => {
             },
           },
         });
-        // If it succeeds, case-insensitive matching is working
         expect(shareData.shareProfileDirect.shareId).toBeDefined();
       } catch (error) {
-        // If it fails with "not found", case-sensitive matching is used
-        // This is also valid behavior - email matching is case-sensitive
         expect((error as Error).message).toMatch(/No account found|not found|does not exist/i);
       }
     });

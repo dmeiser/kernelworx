@@ -1,43 +1,3 @@
-"""The Stage 6 green-run gate (checklist §6.5.1–§6.5.3).
-
-Stage 6.1 wrote the walk and its oracles, 6.2 the oracles, 6.3 the security/concurrency/idempotency
-lanes and 6.4 the limits lanes and the scripted review. §6.5 is the gate over the *set*: one green
-``Deploy Dev`` run at the stage's merge SHA, every suite run against that build, independent
-reconciliation of beginning and ending balances against every delta the run wrote, and the cleanup
-and CI proofs before Stage 7 starts.
-
-What the gate refuses to accept, and why each refusal exists:
-
-* **A record that is not a run against this deploy.** The walk stamps the deploy it ran against; the
-  gate also reads the latest green ``Deploy Dev`` run (or a captured one) and requires every lane
-  record to have started *after* that deploy finished. A green lane run yesterday proves yesterday.
-* **A pass with a skipped row underneath it.** Every row in every record must pass; the journey's
-  teardown rows may not refuse a removable row. ``notRun`` is consumed, never ignored: every item
-  must be ruled (the review's ``APPROVED_GAPS``), and per Amendment A the *standing* gap is exactly
-  one enumerated, attributed row — ``AUTH-U-03``'s global-ADMIN shape, owned by Dave. The verdict
-  reads ``green, with one enumerated attributed not-run``; it never reads "all suites green" and
-  never calls the matrix complete.
-* **A reconciliation the writer did itself.** The journey records both ends of every balance and the
-  full ``inventoryMovements`` trail at its own write sites; this module re-adds the deltas from the
-  beginning balances to the ending balances, checks the §7 formulas, reconciles each finalization's
-  Scout credits against the event's active sale cents, and requires the delta classes §6.5.2 names
-  to have passing evidence somewhere in the run. Reversal is the race lane's row, and the record says
-  so rather than claiming the journey wrote one.
-* **A green badge without the gate steps.** The CI rollup must carry the repo's required jobs, and
-  the gate names which job carries the resolver, OpenTofu, KICS security and coverage steps.
-
-Run over the records a lane pass wrote::
-
-    uv run python -m tests.e2e.show_sell_stage6_gate \
-        --evidence test-results/stage6-security \
-        --journey test-results/stage6-journey/journey.json \
-        --review test-results/stage6-security/review.json \
-        --out test-results/stage6-gate/gate --pr <number>
-
-Exit is 0 only when no problem is found. This module writes no AWS or GitHub state; its only writes
-are ``gate.json`` and ``gate.md``.
-"""
-
 from __future__ import annotations
 
 import argparse
@@ -54,13 +14,9 @@ from tests.e2e.show_sell_stage6_journey import deployment_identity
 from tests.e2e.show_sell_stage6_review import APPROVED_GAPS, IAM_DENIED_TABLES, LANE_RECORDS
 from tests.e2e.utils.show_sell_stage6_canary import census_differences
 
-#: The one gap Amendment A permits to stand, attributed and never counted. Keyed by the exact text the
-#: lanes record; the review rules the same string, and this gate requires it to appear in ``ruledGaps``.
 STANDING_NOT_RUN = "AUTH-U-03 Global-ADMIN shape (no fixture identity holds a global application ADMIN)"
 VERDICT_TEXT = "green, with one enumerated attributed not-run"
 
-#: The five suite classes §6.5.1 names, the records that carry them, and the acceptance prefix and row
-#: floor that keep a zero-row synthetic record from reading as coverage.
 SUITE_CLASSES: dict[str, tuple[tuple[str, str, int], ...]] = {
     "golden-path": (("journey", "*", 1),),
     "oracle": (("journey", "oracles.", 2),),
@@ -69,8 +25,6 @@ SUITE_CLASSES: dict[str, tuple[tuple[str, str, int], ...]] = {
     "maximum-shape": (("limits", "LIMITS-", 10), ("preflight", "PREFLIGHT-", 4)),
 }
 
-#: The eight delta classes §6.5.2 names, the movement types that write each, and the words that find
-#: the class in a lane row when the class lives outside the journey (reversal is the race lane's).
 DELTA_CLASSES: dict[str, tuple[tuple[str, ...], tuple[str, ...]]] = {
     "receipt": (("RECEIPT",), ("receipt",)),
     "adjustment": (("STOCK_ADJUSTMENT", "COUNCIL_ON_ORDER_ADJUST"), ("adjust",)),
@@ -85,8 +39,6 @@ DELTA_CLASSES: dict[str, tuple[tuple[str, ...], tuple[str, ...]]] = {
     "finalization": (("EVENT_RE_FINALIZE_ADJUST", "EVENT_RELEASE"), ("finalize", "reopen")),
 }
 
-#: The eight balance fields the trail moves. ``assignedOpenQty`` and the clamped pair are checked against
-#: the derived formulas too, so a sum that only adds up before clamping cannot hide an error.
 DELTA_FIELDS = (
     "kernelPhysicalDelta",
     "assignedDelta",
@@ -95,8 +47,6 @@ DELTA_FIELDS = (
     "councilOnOrderDelta",
 )
 
-#: CI gate classes → the rollup job names that carry them (``ci.yml``), with the step inside each job
-#: that executes the gate the order names. A rollup row must be ``pass`` for every job listed.
 CI_GATE_ROWS: dict[str, tuple[tuple[str, str], ...]] = {
     "backend": (("backend", "Ruff, Mypy, Xenon and unit tests"),),
     "frontend": (("frontend", "cspell, ESLint, TypeScript, generated GraphQL sync, Vitest"),),
@@ -136,14 +86,6 @@ def _int(value: Any) -> int:
 
 
 def reconcile_balances(ledger: dict[str, Any]) -> tuple[dict[str, Any], list[str]]:
-    """Re-add the trail from beginning balances to ending balances, product by product.
-
-    Returns the reconciliation report and a list of problems. A product the opening or trail mentions
-    but the closing read does not answer is a problem, never silently treated as zero; a movement row
-    naming no known product is a problem too. The version chain is enforced wherever every row of a
-    product carries ``inventoryVersion``; where the stack left it null the report says ``unproven``
-    rather than claiming a chain it did not read.
-    """
     opening = dict(ledger.get("opening") or {})
     closing = dict(ledger.get("closing") or {})
     movements = list(ledger.get("movements") or [])
@@ -207,8 +149,6 @@ def reconcile_balances(ledger: dict[str, Any]) -> tuple[dict[str, Any], list[str
             ("withScoutQty", "withScoutDelta"),
             ("councilOnOrderQty", "councilOnOrderDelta"),
         ):
-            # Zero is the beginning of a campaign's balances: every receipt and later delta is in the
-            # trail. The opening read (taken after the receipt) is a second, mid-trail checkpoint below.
             expected = trail.get(delta_field, 0)
             if expected != _int(close_row.get(field)):
                 problems.append(
@@ -247,10 +187,6 @@ def reconcile_balances(ledger: dict[str, Any]) -> tuple[dict[str, Any], list[str
             row.get("inventoryVersion") is not None for row in movements if str(row.get("productId")) == pid
         )
         if all_versioned:
-            # One finalization transaction writes several movement rows under a single version bump
-            # (an EVENT_AUTO_REDUCE and an EVENT_RELEASE sharing one version), so distinct versions are
-            # the transaction count, not the row count. The chain must cover 1..closing.version with no
-            # version above the closing read.
             last_close = _int(close_row.get("version"))
             if sorted(set(versions)) != list(range(1, last_close + 1)):
                 problems.append(
@@ -307,11 +243,6 @@ def _balance_keys() -> tuple[str, ...]:
 
 
 def reconcile_credits(events: dict[str, dict[str, Any]]) -> tuple[dict[str, Any], list[str]]:
-    """Every finalization version's credits must sum to the event's active sale cents.
-
-    Voided sales are history, not pool; the trail names them by status. Each credit line also carries
-    ``amountCents = baseAmountCents + roundingCreditCents`` — the exact-cent invariant of §6.2.3.
-    """
     report: dict[str, Any] = {}
     problems: list[str] = []
     if not events:
@@ -342,15 +273,6 @@ def reconcile_credits(events: dict[str, dict[str, Any]]) -> tuple[dict[str, Any]
 
 
 def _deploy_stable(start: Mapping[str, Any], end: Mapping[str, Any]) -> bool:
-    """A lane ran against one deployed revision throughout: the start and end Deploy Dev stamps agree.
-
-    A lane stamped only when its probes finish cannot see a newer deploy that published while it
-    ran and changed `dev` under the suite. Requiring the lane-start stamp to equal the lane-end
-    stamp (same run, same resolved head SHA, same finish time) refuses that masked revision change
-    instead of attributing the new build's behavior to the build the lane started against. An
-    intervening Deploy Dev run (any status) at either stamp also fails: a pending or red run that
-    published before smoke finished could have served later suite steps.
-    """
     return bool(
         start.get("ok")
         and end.get("ok")
@@ -368,13 +290,6 @@ def _deploy_stable(start: Mapping[str, Any], end: Mapping[str, Any]) -> bool:
 
 
 def _reversal_balances(witness: Any, reversed_fulfillment_id: str) -> bool:
-    """A winning reversal's readings reconcile to its movement rows, bound to product and fulfillment.
-
-    Every reading must be present as an explicit integer: a witness missing `physicalAfter` (or any
-    other field) is not a measurement, and defaulting it to 0 would let an absent reading satisfy
-    `0 == 0`. Each reversal movement must name the reversed fulfillment and the order's product, so
-    an unrelated `REVERSAL` row cannot stand in for the one under test.
-    """
     if not isinstance(witness, dict) or not witness.get("reversalMovements"):
         return False
     required = (
@@ -391,28 +306,18 @@ def _reversal_balances(witness: Any, reversed_fulfillment_id: str) -> bool:
         return False
     if any(str(m.get("fulfillmentId")) != reversed_fulfillment_id for m in moves):
         return False
-    # Deltas must be explicit integers, never defaulted: a movement row with a missing (or null)
-    # kernelPhysicalDelta / soldPossessionDelta is not a measurement, and `or 0` / `_int(None) == 0`
-    # would let a zero-effect fake satisfy 0 == 0. Bools are not integers here either.
-    if (
-        any(not isinstance(witness.get(f), int) or isinstance(witness.get(f), bool) for f in required)
-        or any(
-            not isinstance(m.get("kernelPhysicalDelta"), int)
-            or isinstance(m.get("kernelPhysicalDelta"), bool)
-            or not isinstance(m.get("soldPossessionDelta"), int)
-            or isinstance(m.get("soldPossessionDelta"), bool)
-            for m in moves
-        )
+    if any(not isinstance(witness.get(f), int) or isinstance(witness.get(f), bool) for f in required) or any(
+        not isinstance(m.get("kernelPhysicalDelta"), int)
+        or isinstance(m.get("kernelPhysicalDelta"), bool)
+        or not isinstance(m.get("soldPossessionDelta"), int)
+        or isinstance(m.get("soldPossessionDelta"), bool)
+        for m in moves
     ):
         return False
     try:
         qty = _int(witness.get("quantity"))
         physical_delta = sum(_int(m.get("kernelPhysicalDelta")) for m in moves)
         sold_delta = sum(_int(m.get("soldPossessionDelta")) for m in moves)
-        # The witness this gate accepts is a KERNEL_STOCK reversal (physical delta == quantity); a
-        # SCOUT_CUSTODY reversal moves withScoutQty and can never satisfy that predicate. Both position
-        # deltas are reconciled against the movement rows' own deltas rather than assumed: a position
-        # that moved while its row says zero is the finding, not a modelling detail.
         return (
             qty > 0
             and _int(witness.get("physicalAfter")) - _int(witness.get("physicalBefore")) == physical_delta == qty
@@ -493,10 +398,6 @@ def main(argv: list[str] | None = None) -> int:
             f"({', '.join(str(r.get('runId')) + ':' + str(r.get('status')) for r in deploy['intervening'])})"
         )
     elif stage_sha and str(deploy.get("event") or "") == "workflow_dispatch":
-        # A manual dispatch deploys the independently resolved checkout (`resolve-ref` ->
-        # checkout-ref in deploy-shared.yml), and no readable run fact ties that resolution to
-        # the dispatch: environment-deployment records are created for jobs, not for the resolved
-        # ref. The release verdict certifies only push runs - never a dispatch-guessed checkout.
         problems.append(
             f"deploy: manual-dispatch deploy evidence cannot be certified "
             f"(run {deploy.get('runId')} deployed an independently resolved checkout, stage {stage_sha})"
@@ -517,7 +418,6 @@ def main(argv: list[str] | None = None) -> int:
             problems.append("journey: its run manifest was generated for a different commit SHA")
     deployed_at = str(deploy.get("deployedAt") or "")
 
-    # The review of §6.4.2 is part of the evidence, and its own problems are this gate's problems.
     review_path = Path(args.review)
     review: dict[str, Any] = json.loads(review_path.read_text(encoding="utf-8")) if review_path.is_file() else {}
     if not review:
@@ -540,15 +440,12 @@ def main(argv: list[str] | None = None) -> int:
     ):
         problems.append("review: the standing AUTH-U-03 gap lost its owner attribution")
 
-    # §6.5.1: suite classes, row health, and one deploy window.
     suite_report: dict[str, Any] = {}
     for suite, requirements in SUITE_CLASSES.items():
         found: list[dict[str, Any]] = []
         for lane, prefix, minimum in requirements:
             if lane == "journey":
                 steps = [str(s.get("step")) for s in (records.get("journey") or {}).get("steps") or []]
-                # The walk records leaf steps under their parent transition (oracles.fourBox ->
-                # oracles), the same normalization the scripted review applies.
                 present = set(steps) | {s.split(".", 1)[0] for s in steps}
                 matched = [
                     s for s in steps if (s.split(".", 1)[0] in JOURNEY_STEPS if prefix == "*" else s.startswith(prefix))
@@ -657,8 +554,6 @@ def main(argv: list[str] | None = None) -> int:
             "postTeardown": post.get("verdict"),
         }
 
-    # Every notRun item in the aggregate must be ruled; exactly one standing item remains after the
-    # "answered by <record> on this card" entries are resolved against records that actually ran.
     not_run_items = sorted({str(item) for rec in records.values() for item in rec.get("notRun") or []})
     unruled = [item for item in not_run_items if item not in APPROVED_GAPS]
     for item in unruled:
@@ -680,7 +575,6 @@ def main(argv: list[str] | None = None) -> int:
     if standing != [STANDING_NOT_RUN]:
         problems.append(f"the gate stands on {len(standing)} notRun item(s), not the one enumerated AUTH-U-03 row")
 
-    # §6.5.2: independent reconciliation and the delta classes.
     ledger_steps = _steps_by_name(records.get("journey") or {}, "balances.ledger")
     if not ledger_steps:
         problems.append("journey: no balances.ledger record (§6.5.2 needs both ends and the trail)")
@@ -745,7 +639,6 @@ def main(argv: list[str] | None = None) -> int:
     if not qr_witnesses or any(not w.get("absentVerified") for w in qr_witnesses):
         problems.append(f"§6.5.3: the authorized QR delete's S3 object absence is not witnessed ({qr_witnesses})")
 
-    # §6.5.3: the PR's CI gates.
     ci_rows, ci_error = _ci_rollup(args.pr)
     if ci_error:
         problems.append(f"ci: {ci_error}")
@@ -760,7 +653,7 @@ def main(argv: list[str] | None = None) -> int:
                 problems.append(f"ci: {gate_class} gate job {job_name!r} is {((row or {}).get('bucket') or 'missing')}")
         ci_report[gate_class] = checks
 
-    expected_records = len(LANE_RECORDS) + 1  # the lane records plus the journey record
+    expected_records = len(LANE_RECORDS) + 1
     data_ids = [str((rec or {}).get("dataId")) for rec in records.values()]
     if len(records) == expected_records and (
         len(set(data_ids)) != expected_records or any(d in ("", "None") for d in data_ids)

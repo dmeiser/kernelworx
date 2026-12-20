@@ -1,8 +1,3 @@
-/**
- * Tests for LandingPage
- *
- * Tests rendering, login button behavior, and brand compliance.
- */
 
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { render, screen, waitFor, within } from '@testing-library/react';
@@ -12,7 +7,6 @@ import { AuthProvider } from '../src/contexts/AuthContext';
 import { BrowserRouter } from 'react-router-dom';
 import * as amplifyAuth from 'aws-amplify/auth';
 
-// Mock AWS Amplify
 vi.mock('aws-amplify/auth', () => ({
   fetchAuthSession: vi.fn(),
   signInWithRedirect: vi.fn(),
@@ -25,7 +19,6 @@ vi.mock('aws-amplify/utils', () => ({
   },
 }));
 
-// Mock useNavigate
 const mockNavigate = vi.fn();
 vi.mock('react-router-dom', async () => {
   const actual = await vi.importActual('react-router-dom');

@@ -2,10 +2,6 @@ import { describe, it } from 'node:test';
 import assert from 'node:assert';
 import { request, response } from './validate_public_settings_catalog_fn.js';
 
-// KW-PUBLIC-ORDERS-CAMPAIGN-CORE-1: the settings-write catalog gate. A public
-// buyer picks products from this catalog, so enabling over a missing or
-// soft-deleted catalog would publish an offer with nothing buyable.
-
 describe('validate_public_settings_catalog_fn request', () => {
     it('GetItems the catalog the campaign step named, consistently', () => {
         const ctx = { stash: { publicSettingsCatalogId: 'CATALOG#cat-1' } };

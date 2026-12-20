@@ -1,11 +1,3 @@
-/**
- * EditProfileDialog component - Dialog for editing a scout profile name
- *
- * Note: Unit fields (unitType, unitNumber) have been moved to Campaign level
- * as part of the Shared Campaign refactor. Unit information is now attached
- * to individual campaigns rather than profiles.
- */
-
 import React, { useState, useEffect } from 'react';
 import { Dialog, DialogTitle, DialogContent, DialogActions, Button, TextField, Box } from '@mui/material';
 import { useFormState } from '../hooks/useFormState';

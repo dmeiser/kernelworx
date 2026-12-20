@@ -1,10 +1,3 @@
-/**
- * LandingHeader - Shared header for public marketing pages
- *
- * Sticky frosted-glass header matching the brand landing system.
- * Shows the KernelWorx wordmark and auth-aware CTAs.
- */
-
 import React from 'react';
 import { useNavigate, useLocation, Link as RouterLink } from 'react-router-dom';
 import { Box, Button, Container, Typography, Link, useMediaQuery, useTheme } from '@mui/material';

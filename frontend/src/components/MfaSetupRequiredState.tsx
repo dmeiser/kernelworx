@@ -1,6 +1,3 @@
-/**
- * Full-screen / container degraded state component shown when MFA is required for admin actions
- */
 import React, { useState, useEffect } from 'react';
 import { Box, Paper, Typography, Button, Alert, Stack } from '@mui/material';
 import { Security as SecurityIcon, QrCode2 as QrCodeIcon } from '@mui/icons-material';

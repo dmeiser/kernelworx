@@ -1,17 +1,3 @@
-/**
- * Regression coverage for WORK-563 / ARCH-8 (PRINT-01, PRINT-02, PRINT-03; §7.3.3, §7.3.5).
- *
- * `buildSalesSheetHtml` and `buildPaymentHelpHtml` shipped with unit tests only and no
- * caller in the production UI. These tests open the Unit Admin's real Show & Sell event
- * page, reach the sheets from the header, and read the HTML handed to the browser's
- * native print flow the way a printer would: Unit/Campaign/event identity, generation
- * timestamp, current catalog prices, blank rows, active payment methods, the embedded
- * QR image bytes, the Other/split-payment guidance, and the We Owe indicator.
- *
- * They also pin the failure paths a Kernel meets at a store table: an offline or
- * refused QR image still prints a sheet, a failed read can be retried, a refused frame
- * can be tried again, and closing the dialog cancels an in-flight print.
- */
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act, fireEvent, render, screen, waitFor, waitForElementToBeRemoved, within } from '@testing-library/react';
@@ -379,7 +365,6 @@ describe('the paper fallback when the network or data is not whole', () => {
   });
 
   it('keeps both print actions disabled while a slow payment-method read is in flight', async () => {
-    // Catalog resolves quickly (as when cached by the Stock tab); methods answer slowly.
     renderPage(baseReads({ methodsDelayMs: 600 }));
 
     await screen.findByTestId('event-status');
@@ -450,8 +435,6 @@ describe('the paper fallback when the network or data is not whole', () => {
 describe('read and print failures stay recoverable', () => {
   it('surfaces a failed read with a retry that re-reads the catalog', async () => {
     const user = userEvent.setup();
-    // The Stock board and the dialog share this query, so let the test clear the
-    // refusal at the retry rather than counting how many reads the mount made.
     const catalogRefusal = { current: true };
     renderPage(baseReads({ catalogError: new GraphQLError('forbidden', { extensions: { errorCode: 'FORBIDDEN' } }), catalogRefusal }));
 
@@ -525,8 +508,6 @@ describe('closing the dialog cancels an in-flight print and resets its state', (
     await user.click(screen.getByTestId('print-sales-sheet'));
     expect(mockedPrint).toHaveBeenCalledTimes(1);
 
-    // MUI routes a backdrop/Escape close through Dialog's onClose, which is withheld
-    // while a print is being prepared.
     await user.keyboard('{Escape}');
     expect(screen.getByTestId('print-sheets-title')).toBeInTheDocument();
 
@@ -559,7 +540,6 @@ describe('closing the dialog cancels an in-flight print and resets its state', (
     resolvePrint?.();
     expect(mockedPrint).toHaveBeenCalledTimes(1);
 
-    // Reopen with no pending print and close via the Close button.
     const second = renderPage();
     await openPrintDialog(user);
     await user.click(screen.getByTestId('print-sheets-close'));

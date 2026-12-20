@@ -160,8 +160,6 @@ describe('batch_get_shared_profiles_fn response', () => {
                 updatedAt: '2024-02-05T00:00:00Z',
             },
         ];
-        // Caller is owner-2; isOwner compares the raw stored ownerAccountId
-        // against the prefixed caller sub, exactly like the former Lambda.
         const ctx = {
             identity: { sub: 'owner-2' },
             stash: STASH,
@@ -203,7 +201,7 @@ describe('batch_get_shared_profiles_fn response', () => {
 
     it('skips profiles missing required fields or not found in the batch', () => {
         const profiles = [
-            { profileId: 'PROFILE#p1' }, // missing sellerName/createdAt/updatedAt
+            { profileId: 'PROFILE#p1' },
             {
                 profileId: 'PROFILE#p-unknown',
                 ownerAccountId: 'ACCOUNT#owner-9',

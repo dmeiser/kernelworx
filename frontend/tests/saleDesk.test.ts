@@ -1,12 +1,3 @@
-/**
- * The shared rules the sale and We Owe screens read (§4.5.1, on §4.2/§4.3/§4.4).
- *
- * These tests pin the browser-side half of the contract: what a line is allowed
- * to carry, what a correction is allowed to say about an existing line, and what
- * a reservation or a fulfillment is allowed to be. The server is the one that
- * refuses; this file pins that the screen refuses the same things with the same
- * sentences before the write exists.
- */
 
 import { describe, expect, it } from 'vitest';
 import {
@@ -301,19 +292,15 @@ describe('We Owe rules', () => {
     expect(noticesOf([{ productId: 'PROD#caramel', message: '3 more Kernels sold than were allocated' }])).toEqual([
       'PROD#caramel: 3 more Kernels sold than were allocated',
     ]);
-    // No warnings is an empty list, not a missing section the screen has to guess about.
     expect(noticesOf(undefined)).toEqual([]);
     expect(noticesOf([])).toEqual([]);
   });
 
   it('refuses a fulfillment a source cannot cover at all', () => {
-    // Nothing reserved: KERNEL_STOCK has no reach, so even one Kernel is refused as blocked.
     const nothingHeld = obligation({ reservedQty: 0, uncoveredQty: 4, remainingQty: 4 });
     expect(fulfillmentPlan('1', 'KERNEL_STOCK', nothingHeld).error).toContain('release the reservation first');
-    // Nothing uncovered: the Council has nothing to supply.
     const allCovered = obligation({ reservedQty: 4, uncoveredQty: 0, remainingQty: 4 });
     expect(fulfillmentPlan('1', 'EXTERNAL_COUNCIL', allCovered).error).toContain('release the reservation on the covered portion');
-    // A zero quantity against a dead source is both errors at once: nothing to fulfill, nowhere to fulfill it from.
     expect(fulfillmentPlan('0', 'KERNEL_STOCK', nothingHeld)).toMatchObject({ quantity: null, blocked: true, maxBySource: 0 });
   });
 });
@@ -340,7 +327,6 @@ describe('an event with no interval to clamp to', () => {
     const event = { startAt: '', endAt: '' };
     const now = new Date('2026-03-28T16:00:00.000Z');
     expect(defaultSaleAt(event, now)).toBe('2026-03-28T16:00:00.000Z');
-    // The server owns the interval check; with nothing to compare against, the browser stays silent.
     expect(saleAtWindowError(now, event)).toBeNull();
   });
 
@@ -403,7 +389,6 @@ describe('a correction line, on its own', () => {
   });
 
   it('counts a fulfilled quantity only from the obligation that line created', () => {
-    // A line with no obligation of its own has nothing fulfilled, so any quantity is allowed down to zero.
     const obligations = [obligation({ lineItemId: 'LINE#other', fulfilledQty: 5 })];
     const plan = correctionPlan(existing, [{ lineItemId: 'LINE#1', productId: 'PROD#caramel', immediateQty: '2', weOweQty: '0' }], CATALOG, obligations);
     expect(plan.error).toBeNull();

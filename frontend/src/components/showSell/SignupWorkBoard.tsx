@@ -1,39 +1,3 @@
-/**
- * The signup board and work confirmation of one event (§3.5.4, built on
- * §3.4.1-§3.4.5).
- *
- * Two facts that look alike are deliberately kept apart here:
- *
- * - **A signup is not worked time.** A Scout holding a place says nothing about the
- *   minutes a Kernel actually saw (`SLOT-05`), so the minutes column starts empty
- *   and stays empty until a Kernel enters it.
- * - **Entering zero is un-confirming, not deleting.** §3.4.3 makes 0 the way a
- *   mistake is taken back: the signup stays, its confirmed minutes go away, and the
- *   finalization write set the confirmation staged is freed. The row never
- *   *disappears*, which is why the board shows cancelled signups too — they are the
- *   history an audit question is asked about.
- *
- * The minutes a row accepts is bounded by that slot's own length: a 90-minute slot
- * cannot contain 115 worked minutes, and the field says so before the write rather
- * than letting the server refuse the whole batch, which would also discard the
- * other rows the admin typed.
- *
- * The preview under the board is the server's, from the batch that just saved:
- * confirmed minutes, the rows and participants behind them, and the minimum
- * finalization write set that picture implies. It is computed, never approved —
- * approving credit is finalization's act, not this read's.
- *
- * A saved row and that preview are the same write's answer, so the row shows it as
- * soon as the save lands: the board re-reads its own signup query after a write, and
- * while that read is in flight the row holds the after-image the write itself
- * answered. A table left at the pre-save number beside a preview that already moved
- * is the screen disagreeing with itself about one save.
- *
- * The calendar action on each row is data-only: it reads the authorized invite
- * fields and hands the browser a file it assembled itself. Nothing on the server is
- * generated, stored, or mailed (CAL-01, CAL-02).
- */
-
 import React, { useMemo, useState } from 'react';
 import { useApolloClient, useMutation, useQuery } from '@apollo/client/react';
 import {
@@ -137,10 +101,6 @@ export const SignupWorkBoard: React.FC<{
   );
   const durationOf = useMemo(() => durationBySlot(event), [event]);
 
-  // What the last accepted save answered for each row it touched, kept until a read
-  // of this board's own query is at least as new. The preview under the board is that
-  // same save's answer, so a row that goes on showing its pre-save read while the
-  // preview has moved is the screen disagreeing with itself about one write.
   const [answered, setAnswered] = useState<Map<string, Signup>>(new Map());
   const rows = useMemo(
     () => sortBy(shownRows(allSignups.items, answered), (signup) => `${signup.slotId} ${signup.profileId}`),
@@ -178,10 +138,6 @@ export const SignupWorkBoard: React.FC<{
       setError(await reportWriteFailure(mutationError, 'Could not save the worked time.', onChanged));
       return;
     }
-    // The event is re-read for its version, and this board's own signup read is
-    // re-read for the rows: they are different queries, and refreshing only the
-    // event leaves the table showing what it held before the save until the whole
-    // page is reloaded, next to a preview that already moved.
     await refreshQuery(async () => {
       await Promise.all([signups.refetch(), onChanged()]);
     });
@@ -200,8 +156,8 @@ export const SignupWorkBoard: React.FC<{
   return (
     <Box sx={{ pt: 2 }}>
       <Alert severity="info" sx={{ mb: 2 }} data-testid="signup-note">
-        Confirmed work is what a Kernel saw, entered per Scout and per slot. Entering 0 takes a confirmation back. Worked
-        minutes decide a split by worked time; they are not approved credit until the event is finalized.
+        Confirmed work is what a Kernel saw, entered per Scout and per slot. Entering 0 takes a confirmation back.
+        Worked minutes decide a split by worked time; they are not approved credit until the event is finalized.
       </Alert>
       {writable ? null : (
         <Alert severity="warning" sx={{ mb: 2 }} data-testid="work-locked-note">
@@ -241,40 +197,21 @@ export const SignupWorkBoard: React.FC<{
   );
 };
 
-/** What the save answered for the event: its pending picture, or null when the batch carried none. */
 function previewOf(result: { data?: GqlConfirmShowAndSellWorkMutation }): WorkPreview | null {
   const preview = result.data?.confirmShowAndSellWork?.preview;
   return (preview as WorkPreview | undefined) ?? null;
 }
 
-/**
- * What the same save answered for the rows it wrote.
- *
- * This is the server's own after-image, not a number this screen summed up, which is
- * why it is kept: the preview under the board is computed from these very rows.
- */
 function writtenRows(result: { data?: GqlConfirmShowAndSellWorkMutation }): readonly Signup[] {
   return result.data?.confirmShowAndSellWork?.work ?? [];
 }
 
-/** The newest answer the server has given for every row this board has saved. */
 function answeredRows(current: ReadonlyMap<string, Signup>, written: readonly Signup[]): Map<string, Signup> {
   const next = new Map(current);
   for (const signup of written) next.set(workRowKey(signup.slotId, signup.profileId), signup);
   return next;
 }
 
-/**
- * The read, with each saved row replaced by what the save answered for it — while the
- * read has not moved past that answer.
- *
- * Which of the two is newer is a fact the rows state rather than a guess the browser
- * makes: a signup carries its own version. The save's answer wins over a read at an
- * older version, and a read at a newer version wins over it — that read is either
- * this board's own re-read catching up, or another Kernel's change arriving. So the
- * row and the preview under it agree the moment a save lands, and keep agreeing when
- * the re-read arrives with the same number.
- */
 function shownRows(rows: readonly Signup[], answered: ReadonlyMap<string, Signup>): Signup[] {
   return rows.map((signup) => {
     const written = answered.get(workRowKey(signup.slotId, signup.profileId));
@@ -282,13 +219,6 @@ function shownRows(rows: readonly Signup[], answered: ReadonlyMap<string, Signup
   });
 }
 
-/**
- * The authorized invite fields for one signup, read fresh.
- *
- * `network-only` because the fields are the ones a calendar file is built from: a
- * cached read of an event whose slot moved would write an invite for a time that no
- * longer exists.
- */
 async function readCalendarData(
   client: ReturnType<typeof useApolloClient>,
   signup: Signup,
@@ -303,18 +233,12 @@ async function readCalendarData(
   return invite;
 }
 
-/** The save, named for what it does to the event's records rather than for a button. */
 const WorkSaveButton: React.FC<{ writable: boolean; loading: boolean; onSave: () => void }> = ({
   writable,
   loading,
   onSave,
 }) => (
-  <Button
-    variant="contained"
-    onClick={onSave}
-    disabled={!writable || loading}
-    data-testid="save-work"
-  >
+  <Button variant="contained" onClick={onSave} disabled={!writable || loading} data-testid="save-work">
     {loading ? 'Saving…' : 'Save worked time'}
   </Button>
 );
@@ -373,12 +297,6 @@ const SignupTable: React.FC<{
   </>
 );
 
-/**
- * One Scout's place in one slot.
- *
- * The minutes box starts at the stored value, not at zero: an admin correcting a
- * wrong number has to see the wrong number to know it is the one they are fixing.
- */
 const SignupRow: React.FC<{
   rowKey: string;
   signup: Signup;
@@ -391,7 +309,9 @@ const SignupRow: React.FC<{
   onDownload: (signup: Signup) => void;
 }> = ({ rowKey, signup, slotName, scoutName, draft, writable, loading, onDraft, onDownload }) => (
   <TableRow data-testid={`signup-row-${rowKey}`}>
-    <TableCell data-testid={`signup-scout-${rowKey}`}>{scoutLabel({ profileId: signup.profileId, scoutName })}</TableCell>
+    <TableCell data-testid={`signup-scout-${rowKey}`}>
+      {scoutLabel({ profileId: signup.profileId, scoutName })}
+    </TableCell>
     <TableCell data-testid={`signup-slot-${rowKey}`}>{slotName}</TableCell>
     <TableCell data-testid={`signup-status-${rowKey}`}>
       {signup.status === 'ACTIVE' ? 'Holding a place' : 'Cancelled'}
@@ -426,14 +346,6 @@ const SignupRow: React.FC<{
   </TableRow>
 );
 
-/**
- * The pending picture the last save answered.
- *
- * It appears only once a batch has been saved, because there is no read that
- * computes it: the number an admin sees here is the number the write staged, and
- * showing a locally summed figure instead would be the browser inventing the
- * server's answer.
- */
 const WorkPreviewCard: React.FC<{ preview: WorkPreview | null; timezone: string }> = ({ preview, timezone }) => {
   if (preview === null) return <WorkPreviewAbsent />;
   return (
@@ -462,8 +374,8 @@ const WorkPreviewAbsent: React.FC = () => (
   <Card variant="outlined" sx={{ mt: 3 }} data-testid="work-preview-empty">
     <CardContent>
       <Typography color="text.secondary">
-        The pending work picture appears after worked time is saved. It is computed, never approved — approving credit is
-        what finalization does.
+        The pending work picture appears after worked time is saved. It is computed, never approved — approving credit
+        is what finalization does.
       </Typography>
     </CardContent>
   </Card>

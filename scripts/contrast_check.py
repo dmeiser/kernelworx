@@ -1,9 +1,3 @@
-"""WCAG contrast checker for KernelWorx brand colors.
-
-Run from repo root:
-    python3 scripts/contrast_check.py
-"""
-
 from __future__ import annotations
 
 import math
@@ -33,7 +27,6 @@ class Color:
     def luminance(self) -> float:
         r, g, b = self.rgb
 
-        # sRGB to linear
         def linear(c: float) -> float:
             return c / 12.92 if c <= 0.03928 else math.pow((c + 0.055) / 1.055, 2.4)
 
@@ -46,7 +39,6 @@ class Color:
         return (lighter + 0.05) / (darker + 0.05)
 
 
-# Brand palette (from frontend/src/lib/theme.ts)
 COLORS = [
     Color("white", "#ffffff"),
     Color("black", "#1a1a1a"),
@@ -86,8 +78,8 @@ COLORS = [
     Color("bg-container", "#ffffff"),
     Color("bg-paper", "#ffffff"),
     Color("info-light", "#c2e9ff"),
-    Color("DevFooter-bg", "#4d4d4d"),  # rgba(0,0,0,0.7) over white
-    Color("DevFooter-text", "#ffffff"),  # opaque white over DevFooter-bg
+    Color("DevFooter-bg", "#4d4d4d"),
+    Color("DevFooter-text", "#ffffff"),
     Color("border-main", "#e0e0e0"),
     Color("border-secondary", "#f3f3f3"),
     Color("grey-50", "#fbfbfb"),
@@ -103,7 +95,6 @@ COLORS = [
 ]
 
 TEXT_USES = [
-    # (text_color, background_color, size_description, location)
     ("text-primary", "bg-container", "normal", "default body text on white cards/pages"),
     ("text-primary", "bg-layout", "normal", "body text on layout background"),
     ("text-secondary", "bg-container", "normal", "body2, subtitle on white"),
@@ -150,7 +141,6 @@ TEXT_USES = [
 
 
 def rgba_to_rgb(rgba_hex_or_name: str, background: Color | None = None) -> Color:
-    """Convert rgba() description to an effective RGB color over a background."""
     rgba_hex_or_name = rgba_hex_or_name.strip()
     if rgba_hex_or_name.startswith("rgba("):
         inner = rgba_hex_or_name[5:-1]

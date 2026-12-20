@@ -1,30 +1,3 @@
-"""Leaf 1.3 — Unit invite and administration resolvers.
-
-Driven through the ``unit_operations`` entrypoint with the Stage 1 fixture event
-builder. Covers the API contract (§3.4) and the e2e descriptions this leaf
-answers to:
-
-- ``createUnitInvite`` — 16-character single-use code, 14-day expiry, the
-  20/21 active-invite boundary, admin-only, idempotent replay, and no marker
-  behind a rejected attempt.
-- ``redeemUnitInvite`` — ``UNIT-M-05-01`` … ``UNIT-M-05-04`` plus the §6.6
-  per-Account UTC-hour counter on the existing throttle table.
-- ``unitInvites`` / ``revokeUnitInvite`` — active-unused listing with codes,
-  revoke-only-unused, ``NOT_FOUND`` for consumed codes except an identical retry.
-- ``myUnits`` / ``unit`` / ``unitAdmins`` — tenant-bound reads, roster join, and
-  the shared opaque cursor bound to the issuing scope (impact map §3.4).
-
-The §6.6 counter lives on ``kernelworx-public-order-throttles-ue1-dev``, which is
-deliberately outside the 10-table fixture set, so this module creates it for
-every test: any failed redemption attempt writes the counter.
-
-Error assertions target ``errorCode`` and, where the client must branch, the
-message text — ``utils.handlers`` forwards only ``errorCode``/``message`` across
-the Lambda boundary today, so the ``AppError.details`` subcodes this module sets
-(``INVITE_LIMIT_REACHED``, ``INVITE_REDEMPTION_THROTTLE``) are asserted at the
-AppSync layer, with the JS resolver that forwards them.
-"""
-
 from __future__ import annotations
 
 import base64
@@ -69,8 +42,6 @@ STRANGER = "0a1b2c3d-0003-4a2b-8d10-000000000003"
 PACK_ID = "unit-pack-3149-aurora"
 CREW_ID = "unit-crew-529-denver"
 
-# Invite codes are cut from the real alphabet so the fixtures cannot drift into
-# an unusable shape (ambiguous characters are excluded by design, §5.3).
 _ALPHABET = unit_models.INVITE_CODE_ALPHABET
 CODE_A = _ALPHABET[0:16]
 CODE_B = _ALPHABET[5:21]
@@ -81,12 +52,6 @@ CODE_NOT_ISSUED = _ALPHABET[-1] * 16
 
 @pytest.fixture(autouse=True)
 def throttles_table(dynamodb_table: Any) -> Any:
-    """The existing throttle table (§6.6), created for every test in this module.
-
-    Every failed redemption attempt writes the counter, so the table has to exist
-    even in tests that only assert ``NOT_FOUND``. TTL is configured by a separate
-    call, exactly as the shared fixture set does it.
-    """
     client = boto3.client("dynamodb", region_name="us-east-1")
     schema = create_public_order_throttles_table_schema()
     ttl = schema.pop("TimeToLiveSpecification")
@@ -97,7 +62,6 @@ def throttles_table(dynamodb_table: Any) -> Any:
 
 @pytest.fixture
 def accounts_table(dynamodb_table: Any) -> Any:
-    """The accounts table, for the roster's email/name join."""
     return boto3.resource("dynamodb", region_name="us-east-1").Table("kernelworx-accounts-ue1-dev")
 
 
@@ -116,13 +80,6 @@ def _seed_invite(
     expired: bool = False,
     order: int = 0,
 ) -> str:
-    """Write an invite relative to the real clock, ordered by ``order``.
-
-    Expiry is judged against ``datetime.now`` in the resolver, so the fixture
-    stays honest without freezing time: active invites expire in the future,
-    expired ones in the past. The ``unitId-createdAt-index`` sort key decides
-    listing order, hence the per-invite ``order`` offset.
-    """
     now = datetime.now(timezone.utc)
     created = now - timedelta(days=1 if not expired else 15, minutes=order)
     expires = now + timedelta(days=13) if not expired else now - timedelta(days=1)
@@ -173,11 +130,7 @@ def _unit_row(units_table: Any, unit_id: str) -> Dict[str, Any]:
     return dict(units_table.get_item(Key={"pk": f"UNIT#{unit_id}", "sk": "METADATA"})["Item"])
 
 
-# --- createUnitInvite (§1.3.1) ---------------------------------------------------
-
-
 def test_created_invite_is_single_use_shaped_and_expires_in_fourteen_days(units_table: Any) -> None:
-    """An admin-issued invite: 16 usable characters, 14-day expiry, creator recorded."""
     _seed_unit(units_table, PACK_ID, admins=[AVERY])
     invite = _invite_call(CREATE_INVITE_FIELD, AVERY)
 
@@ -197,7 +150,6 @@ def test_created_invite_is_single_use_shaped_and_expires_in_fourteen_days(units_
 
 
 def test_only_current_admins_may_create_invites(units_table: Any) -> None:
-    """AUTH-U: a stranger, a revoked admin, and an anonymous caller get nothing."""
     _seed_unit(units_table, PACK_ID, admins=[AVERY, BLAKE])
     units_table.delete_item(Key={"pk": f"UNIT#{PACK_ID}", "sk": f"GRANT#{BLAKE}"})
 
@@ -209,7 +161,6 @@ def test_only_current_admins_may_create_invites(units_table: Any) -> None:
 
 
 def test_twentieth_invite_is_accepted_and_the_twenty_first_conflicts(units_table: Any) -> None:
-    """The ceiling counts active invites, and a rejection writes nothing."""
     _seed_unit(units_table, PACK_ID, admins=[AVERY])
     for index in range(MAX_ACTIVE_UNIT_INVITES):
         _invite_call(CREATE_INVITE_FIELD, AVERY, key=f"invite-{index}")
@@ -219,12 +170,10 @@ def test_twentieth_invite_is_accepted_and_the_twenty_first_conflicts(units_table
     error = assert_is_error(_invite_call(CREATE_INVITE_FIELD, AVERY, key="invite-overflow"), ErrorCode.CONFLICT)
     assert str(MAX_ACTIVE_UNIT_INVITES) in error["message"]
     assert len(_invite_pks(units_table)) == MAX_ACTIVE_UNIT_INVITES
-    # A rejected attempt stages no marker, so the caller's next call is a real attempt.
     assert len(_marker_rows(units_table)) == markers_before
 
 
 def test_expired_and_deleted_invites_do_not_consume_a_slot(units_table: Any) -> None:
-    """Only redeemable invites count against the ceiling."""
     _seed_unit(units_table, PACK_ID, admins=[AVERY])
     _seed_invite(units_table, CODE_A, PACK_ID, expired=True)
     for index in range(MAX_ACTIVE_UNIT_INVITES - 1):
@@ -237,7 +186,6 @@ def test_expired_and_deleted_invites_do_not_consume_a_slot(units_table: Any) -> 
 
 
 def test_identical_invite_retry_replays_the_first_code(units_table: Any) -> None:
-    """IDEM: the retry returns the same code and writes exactly one invite."""
     _seed_unit(units_table, PACK_ID, admins=[AVERY])
     first = _invite_call(CREATE_INVITE_FIELD, AVERY, key="retry-me")
     second = _invite_call(CREATE_INVITE_FIELD, AVERY, key="retry-me")
@@ -247,12 +195,6 @@ def test_identical_invite_retry_replays_the_first_code(units_table: Any) -> None
 
 
 def test_reused_idempotency_key_with_different_content_is_rejected(units_table: Any) -> None:
-    """One key cannot describe two requests: the second is refused, nothing writes.
-
-    The marker key carries the resource scope, so a different Unit is a different
-    request entirely; the reuse the guard catches is the same scope with different
-    content.
-    """
     _seed_unit(units_table, PACK_ID, admins=[AVERY])
     _seed_invite(units_table, CODE_A, PACK_ID)
     _seed_invite(units_table, CODE_B, PACK_ID)
@@ -265,16 +207,11 @@ def test_reused_idempotency_key_with_different_content_is_rejected(units_table: 
 
 
 def test_invite_on_an_unknown_unit_is_not_found(units_table: Any) -> None:
-    """A deleted Unit's address is indistinguishable from a mistyped one."""
     assert_is_error(_invite_call(CREATE_INVITE_FIELD, AVERY), ErrorCode.NOT_FOUND)
     assert _invite_pks(units_table) == []
 
 
-# --- redeemUnitInvite (§1.3.2) ---------------------------------------------------
-
-
 def test_redeem_grants_access_consumes_the_code_and_counts_the_admin(units_table: Any) -> None:
-    """UNIT-M-05-01: Casey becomes a Unit Admin, once."""
     _seed_unit(units_table, PACK_ID, admins=[AVERY])
     _seed_invite(units_table, CODE_A, PACK_ID)
 
@@ -287,14 +224,12 @@ def test_redeem_grants_access_consumes_the_code_and_counts_the_admin(units_table
     assert _invite_pks(units_table) == []
     assert sorted(_grant_accounts(units_table, PACK_ID)) == sorted([AVERY, CASEY])
 
-    # Single use: the spent code is now indistinguishable from a wrong one.
     assert_is_error(_redeem(CASEY, CODE_A, "r-2"), ErrorCode.NOT_FOUND)
     assert _unit_row(units_table, PACK_ID)["adminCount"] == 2
     assert sorted(_grant_accounts(units_table, PACK_ID)) == sorted([AVERY, CASEY])
 
 
 def test_unknown_expired_and_consumed_codes_answer_identically(units_table: Any) -> None:
-    """UNIT-M-05-02: no oracle for which case the caller hit."""
     _seed_unit(units_table, PACK_ID, admins=[AVERY])
     expired_pk = _seed_invite(units_table, CODE_A, PACK_ID, expired=True)
     _seed_invite(units_table, CODE_B, PACK_ID)
@@ -312,14 +247,12 @@ def test_unknown_expired_and_consumed_codes_answer_identically(units_table: Any)
 
 
 def test_orphan_invite_is_not_found_and_grants_nothing(units_table: Any) -> None:
-    """An invite whose Unit row is gone cannot mint a grant."""
     _seed_invite(units_table, CODE_A, PACK_ID)
     assert_is_error(_redeem(CASEY, CODE_A, "o-1"), ErrorCode.NOT_FOUND)
     assert _grant_accounts(units_table, PACK_ID) == []
 
 
 def test_second_valid_invite_for_an_existing_admin_does_not_double_count(units_table: Any) -> None:
-    """UNIT-M-05-03: the existing grant comes back and adminCount stays."""
     _seed_unit(units_table, PACK_ID, admins=[AVERY, CASEY])
     _seed_invite(units_table, CODE_A, PACK_ID)
 
@@ -332,7 +265,6 @@ def test_second_valid_invite_for_an_existing_admin_does_not_double_count(units_t
 
 
 def test_two_redeemers_of_one_code_leave_one_coherent_result(units_table: Any) -> None:
-    """The invite's delete condition is the single-use guard under a race."""
     _seed_unit(units_table, PACK_ID, admins=[AVERY])
     _seed_invite(units_table, CODE_A, PACK_ID)
 
@@ -346,7 +278,6 @@ def test_two_redeemers_of_one_code_leave_one_coherent_result(units_table: Any) -
 
 
 def test_ten_failures_then_the_original_retry_still_returns_the_grant(units_table: Any) -> None:
-    """UNIT-M-05-04: the window punishes guessing, never a completed retry."""
     _seed_unit(units_table, PACK_ID, admins=[AVERY])
     _seed_invite(units_table, CODE_A, PACK_ID)
     redeem = _redeem(CASEY, CODE_A, "keep-1")
@@ -360,7 +291,6 @@ def test_ten_failures_then_the_original_retry_still_returns_the_grant(units_tabl
 
 
 def test_throttle_window_is_per_account_and_stamped_hourly(throttles_table: Any, units_table: Any) -> None:
-    """One Account's guessing never locks another out; buckets are UTC hours."""
     _seed_unit(units_table, PACK_ID, admins=[AVERY])
     _seed_invite(units_table, CODE_A, PACK_ID)
 
@@ -377,14 +307,12 @@ def test_throttle_window_is_per_account_and_stamped_hourly(throttles_table: Any,
     window_start = datetime.strptime(key.split("#WINDOW#")[1], "%Y-%m-%dT%H").replace(tzinfo=timezone.utc)
     assert int(counters[0]["attempts"]) == INVITE_FAILURES_PER_HOUR + 1
     assert counters[0]["accountId"] == CASEY
-    # The TTL outlives the window it counts, so the hour cannot be forgotten early.
     assert int(counters[0]["expiresAt"]) > int(window_start.timestamp()) + 3600
 
 
 def test_an_exhausted_window_refuses_a_valid_invite_without_writing_a_grant(
     throttles_table: Any, units_table: Any
 ) -> None:
-    """SEC-1: a valid code in a spent hour is refused before any grant is written."""
     _seed_unit(units_table, PACK_ID, admins=[AVERY])
     _seed_invite(units_table, CODE_A, PACK_ID)
 
@@ -396,8 +324,6 @@ def test_an_exhausted_window_refuses_a_valid_invite_without_writing_a_grant(
     assert _unit_row(units_table, PACK_ID)["adminCount"] == 1
     assert _grant_accounts(units_table, PACK_ID) == [AVERY]
     assert _invite_pks(units_table) == [f"INVITE#{CODE_A}"]
-    # No marker or grant was written behind the refusal, and the read-only check
-    # leaves the failed-attempt count where the ten failures put it.
     assert _marker_rows(units_table) == []
     counters = throttles_table.scan()["Items"]
     assert len(counters) == 1
@@ -405,7 +331,6 @@ def test_an_exhausted_window_refuses_a_valid_invite_without_writing_a_grant(
 
 
 def test_a_replay_of_a_completed_redemption_still_answers_in_an_exhausted_window(units_table: Any) -> None:
-    """SEC-1: the window binds new attempts only, never a completed request's retry."""
     _seed_unit(units_table, PACK_ID, admins=[AVERY])
     _seed_invite(units_table, CODE_A, PACK_ID)
     redeemed = _redeem(CASEY, CODE_A, "keep-1")
@@ -417,7 +342,6 @@ def test_a_replay_of_a_completed_redemption_still_answers_in_an_exhausted_window
 
 
 def test_the_window_enforcement_reads_the_counter_strongly_consistently(monkeypatch: Any, units_table: Any) -> None:
-    """SEC-1: the enforcing read must see failures that just committed."""
     from src.handlers import unit_operations
 
     _seed_unit(units_table, PACK_ID, admins=[AVERY])
@@ -443,7 +367,6 @@ def test_the_window_enforcement_reads_the_counter_strongly_consistently(monkeypa
 def test_a_window_spent_between_the_pre_check_and_commit_cancels_the_grant(
     throttles_table: Any, units_table: Any, monkeypatch: Any
 ) -> None:
-    """SEC-1: the transaction's ConditionCheck closes the race after the pre-check."""
     from src.handlers import unit_operations
 
     _seed_unit(units_table, PACK_ID, admins=[AVERY])
@@ -482,10 +405,7 @@ def test_a_window_spent_between_the_pre_check_and_commit_cancels_the_grant(
     assert _marker_rows(units_table) == []
 
 
-def test_a_raced_invite_delete_with_an_unspent_window_keeps_its_conflict(
-    units_table: Any, monkeypatch: Any
-) -> None:
-    """A transaction cancelled by another condition is not reported as throttled."""
+def test_a_raced_invite_delete_with_an_unspent_window_keeps_its_conflict(units_table: Any, monkeypatch: Any) -> None:
     from src.handlers import unit_operations
     from src.utils import mutations
 
@@ -519,7 +439,6 @@ def test_a_raced_invite_delete_with_an_unspent_window_keeps_its_conflict(
 
 
 def test_a_busy_redemption_transaction_stays_retryable(units_table: Any, monkeypatch: Any) -> None:
-    """A throttled transaction API is never reclassified as a window refusal."""
     from botocore.exceptions import ClientError
 
     from src.handlers import unit_operations
@@ -548,7 +467,6 @@ def test_a_busy_redemption_transaction_stays_retryable(units_table: Any, monkeyp
 def test_a_race_cancelled_across_the_hour_boundary_refuses_with_its_original_window(
     throttles_table: Any, units_table: Any, monkeypatch: Any
 ) -> None:
-    """SEC-1: the refusal names the bucket the failed ConditionCheck guarded."""
     from src.handlers import unit_operations
     from src.utils import mutations
 
@@ -606,7 +524,6 @@ def test_a_race_cancelled_across_the_hour_boundary_refuses_with_its_original_win
 def test_a_reasonless_cancellation_with_an_unspent_window_keeps_its_conflict(
     units_table: Any, monkeypatch: Any
 ) -> None:
-    """A cancellation that names no failed ConditionCheck is not a throttle verdict."""
     from botocore.exceptions import ClientError
 
     from src.handlers import unit_operations
@@ -633,7 +550,6 @@ def test_a_reasonless_cancellation_with_an_unspent_window_keeps_its_conflict(
 
 
 def test_window_condition_rejection_ignores_non_dynamodb_and_non_cancellation_causes() -> None:
-    """The throttle predicate only matches a DynamoDB TransactionCanceledException."""
     from botocore.exceptions import ClientError
 
     from src.handlers import unit_operations
@@ -649,7 +565,6 @@ def test_window_condition_rejection_ignores_non_dynamodb_and_non_cancellation_ca
 
 
 def test_a_new_attempt_in_a_later_window_is_unaffected(units_table: Any, monkeypatch: Any) -> None:
-    """The counter is a rolling window, not a per-Account ban."""
     from src.handlers import unit_operations
 
     _seed_unit(units_table, PACK_ID, admins=[AVERY])
@@ -663,7 +578,6 @@ def test_a_new_attempt_in_a_later_window_is_unaffected(units_table: Any, monkeyp
 
 
 def test_malformed_codes_answer_as_absent_and_are_counted(units_table: Any) -> None:
-    """Length and alphabet mistakes disclose nothing, and they spend the window."""
     _seed_unit(units_table, PACK_ID, admins=[AVERY])
     for index, code in enumerate(("", "short", "ABCDEFGHIJ234567", "Abcd23456789EFGH", 42)):
         assert_is_error(_redeem(CASEY, code, f"m-{index}"), ErrorCode.NOT_FOUND)
@@ -671,7 +585,6 @@ def test_malformed_codes_answer_as_absent_and_are_counted(units_table: Any) -> N
 
 
 def test_redeem_needs_a_signed_in_account_but_no_admin_role(units_table: Any) -> None:
-    """Redemption is how a non-admin becomes an admin."""
     _seed_unit(units_table, PACK_ID, admins=[AVERY])
     _seed_invite(units_table, CODE_A, PACK_ID)
     assert_is_error(
@@ -682,7 +595,6 @@ def test_redeem_needs_a_signed_in_account_but_no_admin_role(units_table: Any) ->
 
 
 def test_missing_idempotency_key_is_rejected_before_any_write(units_table: Any) -> None:
-    """Every Stage 1 mutation carries IdempotencyInput (SDL contract)."""
     _seed_unit(units_table, PACK_ID, admins=[AVERY])
     _seed_invite(units_table, CODE_A, PACK_ID)
     assert_is_error(_call(REDEEM_INVITE_FIELD, CASEY, input={"inviteCode": CODE_A}), ErrorCode.INVALID_INPUT)
@@ -691,7 +603,6 @@ def test_missing_idempotency_key_is_rejected_before_any_write(units_table: Any) 
 
 
 def test_a_throttled_attempt_counter_stays_retryable(units_table: Any, monkeypatch: Any) -> None:
-    """A busy counter is never reported as a bad invite code."""
     from botocore.exceptions import ClientError
 
     from src.handlers import unit_operations
@@ -712,12 +623,6 @@ def test_a_throttled_attempt_counter_stays_retryable(units_table: Any, monkeypat
 
 
 def test_a_replay_of_a_consumed_invite_returns_the_original_answer(units_table: Any, monkeypatch: Any) -> None:
-    """Redemption deletes the invite, and a grant can be revoked afterwards.
-
-    Neither row is a place a retry can re-derive its answer from, so the marker
-    carries the answer: the caller of a committed request gets the same result
-    again, and nothing is written a second time.
-    """
     from src.utils import unit_auth, unit_models
 
     _seed_unit(units_table, PACK_ID, admins=[AVERY])
@@ -736,7 +641,6 @@ def test_a_replay_of_a_consumed_invite_returns_the_original_answer(units_table: 
 
 
 def test_a_counter_that_cannot_be_read_fails_closed(monkeypatch: Any, units_table: Any) -> None:
-    """An unreadable attempt count is never treated as zero attempts."""
     from src.handlers import unit_operations
 
     class Unreadable:
@@ -749,11 +653,7 @@ def test_a_counter_that_cannot_be_read_fails_closed(monkeypatch: Any, units_tabl
     assert _grant_accounts(units_table, PACK_ID) == [AVERY]
 
 
-# --- unitInvites / revokeUnitInvite (§1.3.3) -------------------------------------
-
-
 def test_listing_shows_active_unused_invites_with_their_codes(units_table: Any) -> None:
-    """Admins can read and hand out their invites; expired rows stay hidden."""
     _seed_unit(units_table, PACK_ID, admins=[AVERY])
     _seed_invite(units_table, CODE_A, PACK_ID, order=0)
     _seed_invite(units_table, CODE_B, PACK_ID, expired=True, order=1)
@@ -768,7 +668,6 @@ def test_listing_shows_active_unused_invites_with_their_codes(units_table: Any) 
 
 
 def test_listing_and_revoking_are_admin_only_and_unit_scoped(units_table: Any) -> None:
-    """Another Unit's admin sees neither the invite nor that one exists."""
     _seed_unit(units_table, PACK_ID, admins=[AVERY])
     _seed_unit(units_table, CREW_ID, admins=[BLAKE], city="Denver")
     _seed_invite(units_table, CODE_A, PACK_ID)
@@ -783,7 +682,6 @@ def test_listing_and_revoking_are_admin_only_and_unit_scoped(units_table: Any) -
 
 
 def test_revoke_removes_the_invite_and_denies_later_redeem(units_table: Any) -> None:
-    """A revoked code is indistinguishable from one that never existed."""
     _seed_unit(units_table, PACK_ID, admins=[AVERY])
     _seed_invite(units_table, CODE_A, PACK_ID)
 
@@ -793,7 +691,6 @@ def test_revoke_removes_the_invite_and_denies_later_redeem(units_table: Any) -> 
 
 
 def test_revoked_invite_retry_is_idempotent_but_a_fresh_attempt_is_not_found(units_table: Any) -> None:
-    """The marker answers the caller's own completed revocation, nothing else."""
     _seed_unit(units_table, PACK_ID, admins=[AVERY])
     _seed_invite(units_table, CODE_A, PACK_ID)
     assert _invite_call(REVOKE_INVITE_FIELD, AVERY, inviteCode=CODE_A, key="idem-revoke") is True
@@ -809,7 +706,6 @@ def test_revoked_invite_retry_is_idempotent_but_a_fresh_attempt_is_not_found(uni
 
 
 def test_invite_listing_pages_forward_and_refuses_foreign_cursors(units_table: Any) -> None:
-    """A cursor is a position inside one scope, not a global offset."""
     _seed_unit(units_table, PACK_ID, admins=[AVERY])
     for order, code in enumerate((CODE_A, CODE_B, CODE_C)):
         _seed_invite(units_table, code, PACK_ID, order=order)
@@ -825,7 +721,6 @@ def test_invite_listing_pages_forward_and_refuses_foreign_cursors(units_table: A
     assert [item["inviteCode"] for item in second["items"]] == [CODE_C]
     assert second["pageInfo"] == {"endCursor": None, "hasNextPage": False}
 
-    # The same token against another Unit is refused, not repositioned inside it.
     _seed_unit(units_table, CREW_ID, admins=[AVERY], city="Denver")
     _seed_invite(units_table, CODE_D, CREW_ID)
     assert_is_error(
@@ -838,11 +733,7 @@ def test_invite_listing_pages_forward_and_refuses_foreign_cursors(units_table: A
     )
 
 
-# --- myUnits / unit / unitAdmins (§1.3.4) ----------------------------------------
-
-
 def test_my_units_returns_only_granted_units(units_table: Any) -> None:
-    """AUTH-U: a Unit the caller was never granted on is invisible."""
     _seed_unit(units_table, PACK_ID, admins=[AVERY])
     _seed_unit(units_table, CREW_ID, admins=[BLAKE], city="Denver")
 
@@ -853,7 +744,6 @@ def test_my_units_returns_only_granted_units(units_table: Any) -> None:
 
 
 def test_my_units_excludes_a_revoked_grant_despite_a_stale_discovery_index(units_table: Any) -> None:
-    """SEC-2: a GSI still listing a just-revoked grant cannot leak the Unit into ``myUnits``."""
     _seed_unit(units_table, PACK_ID, admins=[AVERY, BLAKE])
     _seed_unit(units_table, CREW_ID, admins=[AVERY, BLAKE], city="Denver")
     stale_grant = grant_item(CREW_ID, BLAKE, created_by="Avery")
@@ -891,7 +781,6 @@ def test_my_units_excludes_a_revoked_grant_despite_a_stale_discovery_index(units
 
 
 def test_my_units_pages_with_an_opaque_cursor(units_table: Any) -> None:
-    """Every granted Unit is reachable, with no gap or repeat across pages."""
     seeded = ["unit-a-1", "unit-b-2", "unit-c-3"]
     for unit_id, city in zip(seeded, ("Aurora", "Boulder", "Denver"), strict=True):
         _seed_unit(units_table, unit_id, admins=[AVERY], city=city)
@@ -904,7 +793,6 @@ def test_my_units_pages_with_an_opaque_cursor(units_table: Any) -> None:
 
 
 def test_unit_query_returns_settings_and_authoritative_admin_count(units_table: Any) -> None:
-    """The caller's own Unit, and nothing for anyone else."""
     _seed_unit(units_table, PACK_ID, admins=[AVERY, BLAKE])
     unit = _call(UNIT_FIELD, AVERY, arguments={"unitId": PACK_ID})
     assert unit["unitId"] == PACK_ID and unit["adminCount"] == 2
@@ -914,12 +802,10 @@ def test_unit_query_returns_settings_and_authoritative_admin_count(units_table: 
     assert_is_error(_call(UNIT_FIELD, STRANGER, arguments={"unitId": PACK_ID}), ErrorCode.NOT_FOUND)
     assert_is_error(_call(UNIT_FIELD, AVERY, arguments={}), ErrorCode.INVALID_INPUT)
     assert_is_error(_call(UNIT_FIELD, AVERY, arguments={"unitId": " "}), ErrorCode.INVALID_INPUT)
-    # ``unit`` takes no page argument; a stray one is not a reason to fail.
     assert _call(UNIT_FIELD, AVERY, arguments={"unitId": PACK_ID, "page": "nope"})["unitId"] == PACK_ID
 
 
 def test_roster_joins_contacts_and_drops_a_revoked_admin_immediately(units_table: Any, accounts_table: Any) -> None:
-    """A revoked admin is gone from the next read, not only from the count."""
     _seed_unit(units_table, PACK_ID, admins=[AVERY, BLAKE])
     accounts_table.put_item(
         Item={"accountId": f"ACCOUNT#{AVERY}", "email": "avery@example.com", "givenName": "Ada", "familyName": "Avery"}
@@ -947,7 +833,6 @@ def test_roster_joins_contacts_and_drops_a_revoked_admin_immediately(units_table
 
 
 def test_roster_keeps_a_grant_whose_account_row_is_missing(units_table: Any, accounts_table: Any) -> None:
-    """The grant makes someone an admin; a missing contact row does not."""
     _seed_unit(units_table, PACK_ID, admins=[AVERY])
     roster = _call(UNIT_ADMINS_FIELD, AVERY, arguments={"unitId": PACK_ID})
     assert roster["items"][0]["accountId"] == AVERY
@@ -956,11 +841,7 @@ def test_roster_keeps_a_grant_whose_account_row_is_missing(units_table: Any, acc
 
 
 def test_unsupported_field_names_the_router_fault(units_table: Any) -> None:
-    """A resolver wired to the wrong Lambda is a server fault, not user input."""
     assert_is_error(_call("unitInventory", AVERY, arguments={}), ErrorCode.INTERNAL_ERROR)
-
-
-# --- shared page contract (impact map §3.4) ---------------------------------------
 
 
 def _token(payload: Any) -> str:
@@ -988,7 +869,6 @@ def _token(payload: Any) -> str:
     ],
 )
 def test_page_input_is_validated_before_any_read(units_table: Any, page: Any, code: Optional[str]) -> None:
-    """Limits, cursors, and token integrity fail as input errors, never as data."""
     _seed_unit(units_table, PACK_ID, admins=[AVERY])
     payload = _call(MY_UNITS_FIELD, AVERY, arguments={"page": page})
     if code is None:
@@ -998,7 +878,6 @@ def test_page_input_is_validated_before_any_read(units_table: Any, page: Any, co
 
 
 def test_default_page_limit_is_fifty(units_table: Any) -> None:
-    """A caller who asks for nothing gets the documented default, not everything."""
     seeded = [f"unit-many-{index}" for index in range(51)]
     for index, unit_id in enumerate(seeded):
         _seed_unit(units_table, unit_id, admins=[AVERY], city=f"City {index}")

@@ -1,12 +1,3 @@
-/**
- * CampaignSettingsPage public-orders section tests.
- *
- * The campaign settings page hosts the public-order settings UI
- * (share link, capacity notice, both mandated acknowledgement checkboxes,
- * the payment-method checklist driven by the seller's real methods, and the
- * save/enable/disable/rotate actions) driven by
- * useCampaignPublicOrderSettings against the campaign-keyed API.
- */
 
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { render, screen, waitFor } from '@testing-library/react';
@@ -161,13 +152,10 @@ describe('CampaignSettingsPage public orders section', () => {
     renderPage(baseMocks());
     await settingsVisible();
 
-    // The bare campaign id is used — a raw CAMPAIGN# prefix would break the URL.
     expect(screen.getByTestId('share-url').textContent).not.toContain('CAMPAIGN#');
     expect(screen.getByText(/3 out of 500 maximum orders/)).toBeInTheDocument();
-    // Both mandated acknowledgement texts render.
     expect(screen.getByText(PAYMENT_ACK_TEXT)).toBeInTheDocument();
     expect(screen.getByText(DISCLOSURE_ACK_TEXT)).toBeInTheDocument();
-    // The checklist lists the seller's real methods (Venmo from payment methods).
     expect(screen.getByRole('checkbox', { name: 'Venmo' })).toBeEnabled();
     expect(screen.getByRole('checkbox', { name: 'Check' })).toBeEnabled();
     expect(screen.queryByRole('checkbox', { name: 'Visa' })).not.toBeInTheDocument();
@@ -197,15 +185,11 @@ describe('CampaignSettingsPage public orders section', () => {
     await waitFor(() => {
       expect(screen.getByText('Public Orders')).toBeInTheDocument();
     });
-    // F1 regression: the seller must be able to pick methods and acks BEFORE
-    // enabling — the server rejects an enable with an empty method list.
     await waitFor(() => {
       expect(screen.getByRole('checkbox', { name: 'Venmo' })).toBeEnabled();
     });
     expect(screen.getByRole('checkbox', { name: 'Cash' })).toBeEnabled();
-    // Enable stays gated until both acks are checked and a method is chosen.
     expect(screen.getByRole('button', { name: 'Enable' })).toBeDisabled();
-    // FUNC-3: Save and Rotate are enabled while parked so sellers can save config or rotate leaked token.
     expect(screen.getByRole('button', { name: 'Save' })).toBeEnabled();
     expect(screen.getByRole('button', { name: 'Rotate Share Token' })).toBeEnabled();
   });
@@ -238,8 +222,6 @@ describe('CampaignSettingsPage public orders section', () => {
     await waitFor(() => {
       expect(screen.getByText('Public Orders')).toBeInTheDocument();
     });
-    // The section body renders only once the settings query lands, so the
-    // action and the method list are awaited, not assumed.
     const enableButton = await screen.findByRole('button', { name: 'Enable' });
     expect(enableButton).toBeDisabled();
 
@@ -466,7 +448,7 @@ describe('CampaignSettingsPage public orders section', () => {
     const outdatedSettings = makeSettings({
       enabled: true,
       acknowledgedAt: '2024-01-01T00:00:00.000Z',
-      ackVersion: 0, // Outdated
+      ackVersion: 0,
       allowedPaymentMethods: ['Cash'],
     });
     renderPage(baseMocks(outdatedSettings));
@@ -477,11 +459,9 @@ describe('CampaignSettingsPage public orders section', () => {
     expect(paymentAck).not.toBeChecked();
     expect(disclosureAck).not.toBeChecked();
 
-    // Save must be disabled because acknowledgements are behind
     const saveButton = screen.getByRole('button', { name: 'Save' });
     expect(saveButton).toBeDisabled();
 
-    // After re-acknowledging both terms, Save becomes enabled
     await userEvent.click(paymentAck);
     expect(saveButton).toBeDisabled();
     await userEvent.click(disclosureAck);
@@ -583,12 +563,10 @@ describe('CampaignSettingsPage public orders section', () => {
       </MockedProvider>,
     );
 
-    // Basic Information should still be visible
     await waitFor(() => {
       expect(screen.getByText('Basic Information')).toBeInTheDocument();
     });
 
-    // Public Orders must NOT be in the document
     expect(screen.queryByText('Public Orders')).not.toBeInTheDocument();
   });
 });

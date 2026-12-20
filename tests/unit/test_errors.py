@@ -1,13 +1,8 @@
-"""Tests for error handling utilities."""
-
 from src.utils.errors import AppError, ErrorCode
 
 
 class TestAppError:
-    """Tests for AppError class."""
-
     def test_app_error_with_message(self) -> None:
-        """Test creating AppError with message."""
         error = AppError(ErrorCode.NOT_FOUND, "Profile not found")
 
         assert error.error_code == ErrorCode.NOT_FOUND
@@ -15,7 +10,6 @@ class TestAppError:
         assert error.details == {}
 
     def test_app_error_with_details(self) -> None:
-        """Test creating AppError with details."""
         details = {"profileId": "PROFILE#123"}
         error = AppError(ErrorCode.NOT_FOUND, "Profile not found", details)
 
@@ -24,7 +18,6 @@ class TestAppError:
         assert error.details == details
 
     def test_app_error_to_dict(self) -> None:
-        """Test converting AppError to dict."""
         error = AppError(ErrorCode.FORBIDDEN, "Access denied", {"resource": "profile"})
 
         result = error.to_dict()
@@ -35,10 +28,7 @@ class TestAppError:
 
 
 class TestErrorCode:
-    """Tests for ErrorCode constants."""
-
     def test_error_codes_defined(self) -> None:
-        """Test that all expected error codes are defined."""
         assert ErrorCode.FORBIDDEN == "FORBIDDEN"
         assert ErrorCode.UNAUTHORIZED == "UNAUTHORIZED"
         assert ErrorCode.NOT_FOUND == "NOT_FOUND"

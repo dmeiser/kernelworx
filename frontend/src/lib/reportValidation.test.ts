@@ -1,13 +1,3 @@
-/**
- * Dataset validation tests (checklist §7.1.2).
- *
- * The five named cases are the ones a complete walk can still get wrong: the
- * current-version race, the wrong finalization, the broken chain, the missing
- * child page, and the cross-scope row. Each is asserted as a refusal with a
- * name on it, because a report that cannot be proven whole has to say so rather
- * than print a total nobody can reconcile.
- */
-
 import { describe, it, expect } from 'vitest';
 import {
   ReportValidationError,
@@ -100,9 +90,6 @@ describe('validateReportDataset proves the scope', () => {
   });
 
   it('refuses a row that names no value for a key the report is scoped by', () => {
-    // The scope filter is what makes the answer this report's. A row that answers
-    // nothing for a bound key is not proven inside it, and a report built from such
-    // rows cannot say which of its own rows it is guessing about.
     const rows = [line('o-1', 'camp-devon'), { ...line('o-2', 'camp-devon'), unitCampaignId: null }];
 
     const failure = refusalOf(() =>
@@ -156,7 +143,6 @@ describe('validateReportDataset proves one version picture', () => {
   });
 
   it('refuses the current-version race: one record read at two versions', () => {
-    // Page one arrived before a write, page two after it.
     const rows = [inventory('prod-a', 3), inventory('prod-a', 4)];
 
     const failure = refusalOf(() => validateReportDataset({ rows, pages: 2 }, { versions: inventorySource }));
@@ -257,9 +243,6 @@ describe('the current-state version sources', () => {
   });
 
   it('keys custody by the custody row itself, not by the campaign printed beside it', () => {
-    // One Scout's stock of one product in one Unit Campaign is one record. Two rows
-    // naming it under different Scout Campaigns are one record read twice, and one
-    // row's version cannot vouch for the other's quantity.
     const first = { unitCampaignId: 'uc-1', productId: 'p-1', profileId: 'prof-1', version: 4 };
     const sameRecord = { unitCampaignId: 'uc-1', productId: 'p-1', profileId: 'prof-1', version: 5 };
 
@@ -371,9 +354,6 @@ describe('validateFinalizationDataset proves one historical version', () => {
   });
 
   it('refuses a chain head that disagrees with the detail read about the version number', () => {
-    // The chain walks cleanly on its own; only the detail read answers a different
-    // version number for the same id. The picture would then be published from a
-    // version the chain no longer holds, which no amount of consistent history fixes.
     const detail: FinalizationRecord = { ...finalization, versionNumber: 5 };
     const failure = refusalOf(() =>
       validateFinalizationDataset({
@@ -406,9 +386,6 @@ describe('validateFinalizationDataset proves one historical version', () => {
   });
 
   it('refuses a discovery list that names one version twice at two version numbers', () => {
-    // A map over the chain would keep the last copy, so the walk would follow version 1
-    // while the detail comparison inspected version 2, and the returned picture would say
-    // version 1 for a report assembled from a version 2 detail.
     const duplicate: FinalizationRecord = { ...finalization, versionNumber: 1, previousFinalizationId: null };
 
     const failure = refusalOf(() =>
@@ -447,10 +424,6 @@ describe('validateFinalizationDataset proves one historical version', () => {
   });
 
   it('refuses a summary copy followed by a detail-shaped copy of the same version in another event', () => {
-    // The discovery summary states no event and the detail read does, so the copy that
-    // carries the disagreement can be the one a map-over-id would throw away. The older
-    // version arrives as a bare summary first and as a detail-shaped copy naming ss-2
-    // second: the event evidence of both copies is checked, not only the retained one.
     const summary: FinalizationRecord = { finalizationId: 'fin-2', versionNumber: 2, previousFinalizationId: 'fin-1' };
     const foreignDetail: FinalizationRecord = { ...summary, showAndSellId: 'ss-2' };
 
@@ -491,10 +464,6 @@ describe('validateFinalizationDataset proves one historical version', () => {
   });
 
   it('refuses a summary plus two detail copies of one version naming different events, in either order', () => {
-    // The report names no event here, so nothing above the index can catch this. The bare
-    // summary is indexed first and survives, and each detail copy is compared to that
-    // survivor -- which states no event -- so the two details are never compared to each
-    // other. Both orders have to refuse.
     const summary: FinalizationRecord = { finalizationId: 'fin-2', versionNumber: 2, previousFinalizationId: 'fin-1' };
     const firstDetail: FinalizationRecord = { ...summary, showAndSellId: 'ss-1' };
     const foreignDetail: FinalizationRecord = { ...summary, showAndSellId: 'ss-2' };
@@ -573,8 +542,6 @@ describe('validateFinalizationDataset proves one historical version', () => {
   });
 
   it('refuses a chain that ends at a version that is not the first approval', () => {
-    // A chain that stops somewhere in the middle still walks, still links, and still
-    // leaves the report describing half the event's history.
     const stopped: FinalizationRecord = {
       finalizationId: 'fin-2',
       versionNumber: 2,
@@ -697,9 +664,6 @@ describe('validateFinalizationDataset proves one historical version', () => {
   });
 
   it('refuses a discovery chain whose head contradicts the finalization detail', () => {
-    // The discovery summary names the version and its predecessor without an event; the
-    // detail names the event. A summary that walked version 1 against a detail read at
-    // version 2 proves the chain's history, not this report's.
     const detail: FinalizationRecord = {
       finalizationId: 'fin-3',
       versionNumber: 2,
@@ -726,8 +690,6 @@ describe('validateFinalizationDataset proves one historical version', () => {
   });
 
   it('refuses a detail read that belongs to another event than the report names', () => {
-    // The detail is checked in its own right, whether or not the chain walk ever sees it:
-    // a summary chain carries no event to disagree with.
     const detail: FinalizationRecord = { ...finalization, showAndSellId: 'ss-2' };
 
     const failure = refusalOf(() =>

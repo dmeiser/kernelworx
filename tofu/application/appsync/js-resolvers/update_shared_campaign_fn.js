@@ -5,7 +5,6 @@ export function request(ctx) {
     const input = ctx.args.input;
     const sharedCampaign = ctx.stash.sharedCampaign;
     
-    // Build update expression for allowed fields only
     const expressionNames = {};
     const expressionValues = {};
     const updateParts = [];
@@ -29,7 +28,6 @@ export function request(ctx) {
     }
     
     if (updateParts.length === 0) {
-        // No updates provided, just return existing shared campaign
         return {
             operation: 'GetItem',
             key: util.dynamodb.toMapValues({ sharedCampaignCode: input.sharedCampaignCode })
@@ -51,7 +49,6 @@ export function response(ctx) {
     if (ctx.error) {
         util.error(ctx.error.message, ctx.error.type);
     }
-    // Normalize createdBy: strip ACCOUNT# prefix for GraphQL ID type
     const result = ctx.result;
     if (result && result.createdBy) {
         result.createdBy = stripIdPrefix(result.createdBy, 'ACCOUNT#');

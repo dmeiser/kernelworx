@@ -27,10 +27,8 @@ export const CatalogSection: React.FC<CatalogSectionProps> = ({
   const handleChange = (e: SelectChangeEvent<string>) => onCatalogChange(e.target.value);
   const noCatalogs = !catalogsLoading && filteredPublicCatalogs.length === 0 && myCatalogs.length === 0;
 
-  // Combine for renderValue lookup
   const allCatalogs = [...filteredPublicCatalogs, ...myCatalogs];
 
-  // Force removal of aria-hidden if it gets stuck (extra safety)
   const handleOpen = () => {
     const root = document.getElementById('root');
     if (root && root.getAttribute('aria-hidden') === 'true') {

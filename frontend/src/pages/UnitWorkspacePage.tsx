@@ -1,11 +1,3 @@
-/**
- * One Unit's workspace: settings, access, and campaigns (Show & Sell §1.6.1–1.6.3).
- *
- * `unit` answers NOT_FOUND — not FORBIDDEN — for a Unit the caller has no grant on,
- * so this screen cannot tell an admin that someone else's Unit exists. The copy says
- * that plainly rather than implying a retry would help.
- */
-
 import React from 'react';
 import { useQuery } from '@apollo/client/react';
 import { useNavigate, useParams } from 'react-router-dom';
@@ -47,12 +39,6 @@ export const UnitWorkspacePage: React.FC = () => {
   );
 };
 
-/**
- * A Unit the caller cannot see and a Unit that is gone answer identically, which is
- * the point: confirming existence across tenants is what a per-Unit authorization
- * rule exists to prevent. The failed-load case says the same words on purpose —
- * "not yours" and "no longer here" must not be distinguishable.
- */
 const UnitWorkspaceBody: React.FC<{
   unit: GqlUnit | null;
   tab: WorkspaceTab;
@@ -120,12 +106,6 @@ const UnitWorkspacePanel: React.FC<{
   return panelFor(tab, unit, account?.accountId ?? '', onUnitChanged);
 };
 
-/**
- * Which panel a tab shows, in one branch list rather than four inline ternaries.
- *
- * A section is one line here, and the settings panel is the fall-through because it is
- * the tab the page opens on.
- */
 function panelFor(
   tab: WorkspaceTab,
   unit: GqlUnit,

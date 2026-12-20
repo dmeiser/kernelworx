@@ -1,4 +1,3 @@
-# AppSync Module Variables
 
 variable "environment" {
   description = "Deployment environment (e.g., dev, prod)"
@@ -87,11 +86,8 @@ variable "prevent_destroy" {
 locals {
   api_name   = "${var.name_prefix}-api-${var.region_abbrev}-${var.environment}"
   api_domain = var.api_domain
-  # AppSync function names cannot contain hyphens, so sanitize the environment
-  # identifier while keeping it readable.
   env_suffix = "_${replace(var.environment, "-", "_")}"
 
-  # JS resolver code path
   js_resolvers_dir      = "${path.module}/../../appsync/dist"
   mapping_templates_dir = "${path.module}/../../appsync/mapping-templates"
 }

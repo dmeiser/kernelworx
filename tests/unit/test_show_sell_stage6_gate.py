@@ -1,10 +1,3 @@
-"""Pins the §6.5 gate: every check is proven by breaking one known input.
-
-The failure mode this guards against is a gate whose checks read a container as truthy and pass an
-empty or missing section. Each test below drops or alters exactly one fact and asserts the gate
-stops on it.
-"""
-
 from __future__ import annotations
 
 import copy
@@ -125,7 +118,6 @@ def test_reconcile_balances_catches_a_duplicate_movement_row() -> None:
 
 
 def test_reconcile_balances_enforces_the_version_chain_and_names_unproven() -> None:
-    # Two movement rows in one transaction share a version: legitimate. A version above closing is not.
     ledger = _clean_ledger()
     ledger["movements"].append(
         {"movementId": "m3", "productId": "P1", "movementType": "EVENT_RELEASE", "inventoryVersion": 3}
@@ -536,7 +528,18 @@ def test_gate_green_records_the_amended_verdict(tmp_path: Path, monkeypatch: pyt
         (
             "pending deploy intervened mid-lane",
             lambda rec, ci, dep: rec["limits"]["deployment"].update(
-                {"intervening": [{"runId": "3", "headSha": "sha3", "event": "push", "status": "in_progress", "conclusion": "", "createdAt": "2026-01-01T00:30:00Z"}]}
+                {
+                    "intervening": [
+                        {
+                            "runId": "3",
+                            "headSha": "sha3",
+                            "event": "push",
+                            "status": "in_progress",
+                            "conclusion": "",
+                            "createdAt": "2026-01-01T00:30:00Z",
+                        }
+                    ]
+                }
             ),
             "deployment identity",
         ),
@@ -620,7 +623,6 @@ def test_gate_stops_on_standing_unit_position_disturbance(tmp_path: Path, monkey
 
 
 def test_gate_stops_on_legacy_census_without_unit_ids(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """A snapshot without alexUnitIds gets no churn exemption (the reproduced legacy case)."""
 
     def mutate(rec: dict[str, Any], ci: Any, dep: Any) -> None:
         rec["authp"]["censusBefore"] = {

@@ -1,10 +1,3 @@
-/**
- * UserDataPage tests
- *
- * Uses the repo-standard vi.mock of '@apollo/client/react' (operation-name
- * dispatch) so both queries and mutations can be driven per test, per
- * ScoutManagementPage.interactions.test.tsx.
- */
 import { useCallback, useState } from 'react';
 import { describe, test, expect, vi, beforeEach } from 'vitest';
 import { render, screen, waitFor, fireEvent, within } from '@testing-library/react';
@@ -280,7 +273,6 @@ describe('UserDataPage', () => {
     renderPage();
 
     await screen.findByRole('tab', { name: /Profiles/ });
-    // The loading spinner inside the profiles panel; no settled state yet
     const panel = document.getElementById('user-data-tabpanel-0');
     expect(panel).toContainElement(document.querySelector('.MuiCircularProgress-root'));
     expect(screen.queryByText('No profiles found for this user.')).not.toBeInTheDocument();
@@ -389,11 +381,9 @@ describe('UserDataPage', () => {
     const campaignsTab = await screen.findByRole('tab', { name: 'Campaigns (0)' });
     await user.click(campaignsTab);
 
-    // No profile selected yet: nothing to filter
     expect(await screen.findByText('Total campaigns loaded: 1')).toBeInTheDocument();
     expect(screen.queryByRole('table')).not.toBeInTheDocument();
 
-    // Select the profile: its campaign shows up
     await user.click(screen.getByRole('button', { name: 'Scout Alpha' }));
     expect(await screen.findByText('Alpha 2025')).toBeInTheDocument();
     expect(screen.getByText('2025')).toBeInTheDocument();
@@ -480,7 +470,6 @@ describe('UserDataPage', () => {
     const input = screen.getByPlaceholderText(/Enter code or leave blank to remove/i);
     expect(input).toHaveValue('CODE-ONE');
 
-    // Clear button appears once a value is present; clearing empties the field
     await user.click(screen.getByRole('button', { name: 'Clear' }));
     expect(input).toHaveValue('');
     expect(screen.queryByRole('button', { name: 'Clear' })).not.toBeInTheDocument();
@@ -493,7 +482,6 @@ describe('UserDataPage', () => {
         variables: { campaignId: 'CAMP#one', sharedCampaignCode: 'NEW-CODE' },
       });
     });
-    // onCompleted closes the editor and restores the code cell
     await waitFor(() => {
       expect(screen.queryByPlaceholderText(/Enter code or leave blank to remove/i)).not.toBeInTheDocument();
     });
@@ -646,8 +634,6 @@ describe('UserDataPage', () => {
     const sharesTab = await screen.findByRole('tab', { name: 'Shares' });
     await user.click(sharesTab);
 
-    // The section heading and helper text render whenever the tab is shown,
-    // not only in the no-profiles empty state.
     expect(await screen.findByRole('heading', { name: 'Profile Shares' })).toBeInTheDocument();
     expect(
       screen.getByText('Select a profile to view and manage who has access to it.'),
@@ -717,17 +703,14 @@ describe('UserDataPage', () => {
     const dialog = screen.getByRole('dialog');
     await user.click(within(dialog).getByRole('button', { name: 'Revoke' }));
 
-    // While in flight, the dialog must stay open and display the loading label
     await waitFor(() => {
       expect(within(dialog).getByRole('button', { name: 'Revoking...' })).toBeInTheDocument();
     });
     expect(within(dialog).getByRole('button', { name: 'Revoking...' })).toBeDisabled();
     expect(within(dialog).getByRole('button', { name: 'Cancel' })).toBeDisabled();
 
-    // Now resolve the mutation
     resolveDelete({ data: {} });
 
-    // After resolution, the dialog closes
     await waitFor(() => {
       expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
     });
@@ -772,7 +755,6 @@ describe('UserDataPage', () => {
       });
     });
 
-    // The dialog must NOT close on error; it must stay open and surface the rejection message
     await waitFor(() => {
       expect(screen.getByText('Revoke failed: network error')).toBeInTheDocument();
     });
@@ -839,18 +821,15 @@ describe('UserDataPage', () => {
     await user.click(await screen.findByRole('button', { name: /Transfer/i }));
     expect(await screen.findByText('Transfer Profile Ownership')).toBeInTheDocument();
 
-    // The search button is disabled until the field has a value
     expect(screen.getByRole('button', { name: 'Search new owner' })).toBeDisabled();
 
     await user.type(screen.getByLabelText(/New Owner Email/i), 'new@example.com');
     await user.click(screen.getByRole('button', { name: 'Search new owner' }));
 
-    // Search results render; the user's own account is filtered out
     expect(await screen.findByText('new@example.com')).toBeInTheDocument();
     expect(screen.queryByText('self@example.com')).not.toBeInTheDocument();
     expect(screen.getByText('New Owner')).toBeInTheDocument();
 
-    // Confirm transfer is disabled until a user is selected
     expect(screen.getByRole('button', { name: /Confirm Transfer/i })).toBeDisabled();
 
     await user.click(screen.getByText('new@example.com'));
@@ -864,7 +843,6 @@ describe('UserDataPage', () => {
         variables: { input: { profileId: profileIdA, newOwnerAccountId: 'ACCOUNT#new-owner' } },
       });
     });
-    // onCompleted closes the dialog
     await waitFor(() => {
       expect(screen.queryByText('Transfer Profile Ownership')).not.toBeInTheDocument();
     });
@@ -926,7 +904,6 @@ describe('UserDataPage', () => {
     await waitFor(() => {
       expect(state.transferMock).toHaveBeenCalled();
     });
-    // The mutation failed; the dialog remains open and the failure was logged
     expect(screen.getByText('Transfer Profile Ownership')).toBeInTheDocument();
     expect(consoleSpy).toHaveBeenCalled();
     consoleSpy.mockRestore();
@@ -965,7 +942,6 @@ describe('UserDataPage', () => {
     await waitFor(() => {
       expect(errorSpy).toHaveBeenCalledWith('Update shared code failed:', expect.anything());
     });
-    // Edit mode is preserved so the user can retry
     expect(screen.getByPlaceholderText(/Enter code or leave blank to remove/i)).toBeInTheDocument();
     errorSpy.mockRestore();
   });

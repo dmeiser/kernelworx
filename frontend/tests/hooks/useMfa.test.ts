@@ -1,6 +1,3 @@
-/**
- * Tests for useMfa hook
- */
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { renderHook, act } from '@testing-library/react';
 import * as amplifyAuth from 'aws-amplify/auth';
@@ -18,8 +15,6 @@ vi.mock('aws-amplify/auth', () => ({
   deleteWebAuthnCredential: vi.fn(),
 }));
 
-// Native (password) session shape by default: an idToken payload with no
-// identities claim, so the real checkIsFederatedSession detection runs.
 const nativeSession = {
   tokens: { idToken: { payload: { sub: 'native-user' } } },
 };
@@ -89,7 +84,6 @@ describe('useMfa', () => {
       await result.current.checkMfaStatus();
     });
 
-    // TOTP-only user: the raw read is the gate, Amplify is not consulted.
     expect(getMfaEnabledFromCognito).toHaveBeenCalledTimes(1);
     expect(amplifyAuth.fetchMFAPreference).not.toHaveBeenCalled();
     expect(result.current.mfaEnabled).toBe(true);
@@ -102,9 +96,6 @@ describe('useMfa', () => {
   });
 
   it('treats a passkey-MFA-preferred user as MFA-enabled', async () => {
-    // PreferredMfaSetting WEB_AUTHN_MFA: the pinned aws-amplify
-    // fetchMFAPreference reads this user back as "no MFA", but the raw
-    // GetUser read reports the enabled WEB_AUTHN_MFA setting.
     vi.mocked(getMfaEnabledFromCognito).mockResolvedValue(true);
     vi.mocked(amplifyAuth.fetchMFAPreference).mockResolvedValue({ preferred: undefined } as any);
     const { result } = renderHook(() => useMfa());
@@ -120,7 +111,6 @@ describe('useMfa', () => {
     vi.mocked(getMfaEnabledFromCognito).mockRejectedValue(new Error('network'));
     const { result } = renderHook(() => useMfa());
 
-    // beforeEach default: fetchMFAPreference -> { preferred: 'TOTP' }
     await act(async () => {
       await result.current.checkMfaStatus();
     });
@@ -156,18 +146,13 @@ describe('useMfa', () => {
 
     expect(amplifyAuth.setUpTOTP).toHaveBeenCalledTimes(1);
     expect(QRCode.toDataURL).toHaveBeenCalled();
-    // Crucial two-path MFA assertion: deleteWebAuthnCredential is NEVER called
     expect(amplifyAuth.deleteWebAuthnCredential).not.toHaveBeenCalled();
-    // No confirmation dialog prompting to delete passkeys
     expect(result.current.pendingConfirmation).toBeNull();
     expect(result.current.mfaSetupCode).toBe(mockSharedSecret);
     expect(result.current.qrCodeUrl).toBe(mockQrDataUrl);
   });
 
   it('labels the TOTP setup URI with the KernelWorx issuer (issue #722)', async () => {
-    // The issuer name is the label the authenticator app stores, so the User
-    // Settings enrollment path must match MfaSetupDialog's 'KernelWorx'; it
-    // previously passed the legacy 'PopcornManager' product name.
     const getSetupUri = vi.fn(() => new URL('otpauth://totp/KernelWorx:user?secret=JBSWY3DPEHPK3PXP'));
     vi.mocked(amplifyAuth.setUpTOTP).mockResolvedValue({ sharedSecret: mockSharedSecret, getSetupUri } as any);
 
@@ -240,10 +225,6 @@ describe('useMfa', () => {
   });
 
   it('re-authenticates by re-checking the password before disabling MFA (#512)', async () => {
-    // Cognito's UpdateUserMFAPreference accepts any live session, so the
-    // disable path must first re-authenticate. The house pattern (usePasswordChange)
-    // is to re-check the current password via updatePassword: an unchanged
-    // password is a net no-op that still proves possession of the password.
     vi.mocked(amplifyAuth.updatePassword).mockClear();
     vi.mocked(amplifyAuth.updateMFAPreference).mockClear();
     const { result } = renderHook(() => useMfa());
@@ -265,9 +246,6 @@ describe('useMfa', () => {
   });
 
   it('refuses to disable MFA when the password is not verified (no re-auth, #512)', async () => {
-    // A hijacked/borrowed session that cannot supply the current password must
-    // not be able to turn MFA off: the re-auth fails, so the preference is left
-    // untouched and the account stays MFA-protected.
     vi.mocked(amplifyAuth.updatePassword).mockRejectedValueOnce(new Error('Incorrect username or password.'));
     const { result } = renderHook(() => useMfa());
 
@@ -285,8 +263,6 @@ describe('useMfa', () => {
   });
 
   it('quits with a federated notice instead of a password prompt for a federated session', async () => {
-    // Federated session detected through the real checkIsFederatedSession logic:
-    // only the leaf fetchAuthSession is mocked with an identities claim.
     vi.mocked(amplifyAuth.fetchAuthSession).mockResolvedValue(federatedSession as any);
     const { result } = renderHook(() => useMfa());
 
@@ -369,8 +345,6 @@ describe('useMfa error paths', () => {
   });
 
   it('regenerates the TOTP setup via handleSetupMFA and clears prior errors', async () => {
-    // handleSetupMFA is the only setup entry point, so a retry after a failed
-    // attempt must clear the stale error as part of re-issuing setUpTOTP.
     const { result } = renderHook(() => useMfa());
 
     act(() => {

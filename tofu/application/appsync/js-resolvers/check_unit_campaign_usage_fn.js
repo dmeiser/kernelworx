@@ -1,14 +1,6 @@
 import { util } from '@aws-appsync/utils';
 import { normalizeIdOrPrefix } from './lib/ids.js';
 
-/**
- * Checks whether the catalog is referenced by any Unit Campaign.
- *
- * Queries the Unit Campaigns table's catalogId-index (SHOW_AND_SELL_DATA_MODEL.md
- * §5.5: "catalog-usage delete guard, never authorization"). Unit Campaigns have
- * no delete mutation, so a catalog any Unit Campaign still references cannot be
- * soft-deleted as unused.
- */
 export function request(ctx) {
     const catalogId = ctx.args.catalogId;
     const dbCatalogId = normalizeIdOrPrefix(catalogId, 'CATALOG#');
@@ -22,7 +14,7 @@ export function request(ctx) {
                 ':catalogId': dbCatalogId
             })
         },
-        limit: 5  // Only need a few to confirm usage
+        limit: 5
     };
 }
 
@@ -38,5 +30,5 @@ export function response(ctx) {
         util.error(message, 'CatalogInUse');
     }
 
-    return ctx.prev.result;  // Pass through catalog from previous step
+    return ctx.prev.result;
 }

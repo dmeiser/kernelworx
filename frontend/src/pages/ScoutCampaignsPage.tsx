@@ -1,7 +1,3 @@
-/**
- * ScoutCampaignsPage - List all campaigns for a specific scout profile
- */
-
 import React from 'react';
 import { useParams, useNavigate } from 'react-router-dom';
 import { useQuery } from '@apollo/client/react';
@@ -19,16 +15,12 @@ import type { GqlCampaign, GqlSellerProfile } from '../types';
 
 /* eslint-disable complexity */
 
-// Use SellerProfile with only the fields we need
 type Profile = Pick<GqlSellerProfile, 'profileId' | 'sellerName' | 'isOwner' | 'permissions'>;
-
-// --- Helper Functions ---
 
 function getDecodedProfileId(encodedProfileId: string | undefined): string {
   return encodedProfileId ? decodeURIComponent(encodedProfileId) : '';
 }
 
-// Separate campaigns into active and inactive
 function separateCampaigns(campaigns: GqlCampaign[]): { active: GqlCampaign[]; inactive: GqlCampaign[] } {
   const active: GqlCampaign[] = [];
   const inactive: GqlCampaign[] = [];
@@ -48,8 +40,6 @@ function canEditProfile(profile: Profile | undefined): boolean {
   if (!profile) return false;
   return (profile.isOwner ?? false) || (profile.permissions?.includes('WRITE') ?? false);
 }
-
-// --- Sub-Components ---
 
 const ProfileNotFoundState: React.FC = () => (
   <ErrorAlert message="Profile not found or you don't have access to this profile." />
@@ -98,8 +88,6 @@ const CampaignsGrid: React.FC<CampaignsGridProps> = ({ campaigns, profileId, sec
   );
 };
 
-// --- Custom Hooks for Data Fetching ---
-
 function useProfileData(dbProfileId: string) {
   const { data, loading, error } = useQuery<{ getProfile: Profile }>(GET_PROFILE, {
     variables: { profileId: dbProfileId },
@@ -126,10 +114,6 @@ function useCampaignsData(dbProfileId: string) {
     refetchCampaigns: refetch,
   };
 }
-
-// --- Main Component ---
-
-// --- Page Content Component ---
 
 interface ScoutCampaignsContentProps {
   profile: Profile | undefined;
@@ -196,8 +180,6 @@ const ScoutCampaignsContent: React.FC<ScoutCampaignsContentProps> = ({
   );
 };
 
-// --- Combined Page Data Hook ---
-
 interface ScoutCampaignsPageData {
   profile: Profile | undefined;
   campaigns: GqlCampaign[];
@@ -216,8 +198,6 @@ function useScoutCampaignsPageData(dbProfileId: string): ScoutCampaignsPageData 
     error: profileError || campaignsError,
   };
 }
-
-// --- Early Return Helper ---
 
 function shouldShowLoading(loading: boolean, profile: Profile | undefined): boolean {
   return loading && !profile;

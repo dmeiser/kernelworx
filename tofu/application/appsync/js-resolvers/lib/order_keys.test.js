@@ -1,8 +1,3 @@
-// The ORDER#<campaign without prefix>#<suffix> grammar has one owner (#534):
-// buildOrderKey mints it, parseOrderKey reads it back. Both order minters
-// (create_order_fn, create_public_order_fn) now call buildOrderKey instead of
-// inlining their own concatenation, so this pins the grammar the minters emit
-// and the round trip the readers depend on.
 import { describe, it } from 'node:test';
 import assert from 'node:assert';
 

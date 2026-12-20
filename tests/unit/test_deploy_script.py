@@ -1,5 +1,3 @@
-"""Tests for tofu/application/scripts/deploy.sh."""
-
 from __future__ import annotations
 
 import os
@@ -17,7 +15,6 @@ def repo_root() -> Path:
 
 @pytest.fixture
 def mock_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> dict[str, Path]:
-    """Provide isolated PATH with mock binaries and an execution log file."""
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir(parents=True)
     log_file = tmp_path / "calls.log"
@@ -106,12 +103,6 @@ class TestDeployInit:
 
 
 class TestPlanIsFresh:
-    """Unit tests for deploy.sh's plan_is_fresh freshness check.
-
-    deploy.sh's main block only runs when executed directly, so the script can be
-    sourced and plan_is_fresh driven against an isolated fixture ROOT_DIR.
-    """
-
     PLAN_MTIME = 1_000
 
     def _build_fixture(self, tmp_path: Path, *, dist_mtime: int, source_mtime: int) -> Path:
@@ -158,17 +149,14 @@ class TestPlanIsFresh:
         return result.stdout.strip()
 
     def test_rebuilt_dist_does_not_invalidate_plan(self, repo_root: Path, tmp_path: Path) -> None:
-        """A dist/ bundle rebuilt after the plan must not count as a source change."""
         fixture = self._build_fixture(tmp_path, dist_mtime=self.PLAN_MTIME + 500, source_mtime=self.PLAN_MTIME - 500)
         assert self._run_plan_is_fresh(repo_root, fixture) == "FRESH"
 
     def test_resolver_source_change_invalidates_plan(self, repo_root: Path, tmp_path: Path) -> None:
-        """A real resolver source edit newer than the plan must force a re-plan."""
         fixture = self._build_fixture(tmp_path, dist_mtime=self.PLAN_MTIME - 500, source_mtime=self.PLAN_MTIME + 500)
         assert self._run_plan_is_fresh(repo_root, fixture) == "STALE"
 
     def test_python_source_change_invalidates_plan(self, repo_root: Path, tmp_path: Path) -> None:
-        """A Lambda handler edit newer than the plan must force a re-plan."""
         fixture = self._build_fixture(tmp_path, dist_mtime=self.PLAN_MTIME - 500, source_mtime=self.PLAN_MTIME - 500)
         handler = fixture / "src/handlers/example.py"
         handler.parent.mkdir(parents=True, exist_ok=True)
@@ -181,7 +169,6 @@ class TestPlanIsFresh:
         assert self._run_plan_is_fresh(repo_root, fixture, plan_name="no-such-plan") == "STALE"
 
     def test_newer_env_invalidates_plan(self, repo_root: Path, tmp_path: Path) -> None:
-        """A root .env newer than the plan must force a re-plan."""
         fixture = self._build_fixture(tmp_path, dist_mtime=self.PLAN_MTIME - 500, source_mtime=self.PLAN_MTIME - 500)
         dot_env = fixture / ".env"
         dot_env.write_text("TF_VAR_encryption_passphrase=x")

@@ -1,35 +1,13 @@
-"""Shared account-deletion cascade internals.
-
-The whole-user deletion cascade used to be split between
-``account_operations``, which orchestrated it, and ``admin_operations``,
-which held the per-domain sub-cascades. That split was a circular import:
-``admin_operations`` imported the orchestrator at module scope, so the
-orchestrator had to import the sub-cascades back inside function bodies.
-A consequence was that every sub-cascade re-paginated the whole profiles
-table on its own, so one account deletion paid six full profiles sweeps
-(#554).
-
-The internals now live here, below both handlers in the graph:
-``delete_all_user_data`` sweeps the profiles table once and passes the list
-into each sub-cascade, which only ever iterates it. Only self-service
-``deleteMyAccount`` runs the whole cascade today: admin deletion is
-client-side (#521) and reuses these per-entity sub-cascades directly, then
-calls ``adminPurgeUserAccount`` — see the #521 entry in AGENTS.md.
-"""
-
 from typing import TYPE_CHECKING, Any, Callable, Dict
 
 from botocore.exceptions import ClientError
 
-# Sibling handler modules use a same-package relative import, which resolves both
-# in the Lambda zip (package `handlers`) and in unit tests (package `src.handlers`).
 from .campaign_operations import (
     batch_delete_keys,
     delete_orders_for_campaign,
 )
 from .delete_profile_cascade import _delete_s3_reports
 
-# Handle both Lambda (absolute) and unit test (relative) imports
 try:  # pragma: no cover
     from utils.cognito import is_transient_cognito_error
     from utils.dynamodb import is_transient_client_error, tables
@@ -57,7 +35,6 @@ logger = get_logger(__name__)
 
 
 def get_user_profiles(db_account_id: str) -> list[Dict[str, Any]]:
-    """Get all profiles owned by an account."""
     return query_all_items(
         tables.profiles,
         {
@@ -68,15 +45,6 @@ def get_user_profiles(db_account_id: str) -> list[Dict[str, Any]]:
 
 
 def delete_user_orders(profiles: list[Dict[str, Any]], logger: Any) -> int:
-    """Delete all orders for all campaigns of the given profiles.
-
-    Verifies with strongly consistent reads that each deleted order is gone
-    from the orders table before returning. Raises AppError if a deleted order
-    is still present.
-
-    Returns:
-        Count of orders deleted.
-    """
     deleted_count = 0
 
     for profile in profiles:
@@ -96,16 +64,6 @@ def delete_user_orders(profiles: list[Dict[str, Any]], logger: Any) -> int:
 
 
 def _verify_no_campaigns_remain(profile_id: str, logger: Any) -> None:
-    """Verify the campaigns table holds no campaign row for this profile.
-
-    The check measures the settled table, not the in-memory list the delete
-    keys were filtered from (#765): a strongly consistent Query on the base
-    table reflects every acknowledged delete, so a row the key filter skipped
-    cannot pass verification by never having been deleted, and an empty key
-    list cannot make the check vacuous. The campaignId-index GSI is not used
-    here: it is eventually consistent and can keep showing deleted rows for an
-    unbounded time. Raises AppError if any row persists.
-    """
     remaining = query_all_items(
         tables.campaigns,
         {
@@ -125,17 +83,6 @@ def _verify_no_campaigns_remain(profile_id: str, logger: Any) -> None:
 
 
 def delete_user_campaigns(profiles: list[Dict[str, Any]], logger: Any) -> int:
-    """Delete all campaigns for the given profiles.
-
-    Verifies with a strongly consistent re-query of the campaigns table that no
-    campaign row remains for the profile before returning. The verification
-    runs per profile whether or not any delete key was built, so it cannot be
-    satisfied by the filtered key list it audits (#765). Raises AppError if any
-    campaign is still present.
-
-    Returns:
-        Count of campaigns deleted.
-    """
     deleted_count = 0
 
     for profile in profiles:
@@ -163,7 +110,6 @@ def delete_user_campaigns(profiles: list[Dict[str, Any]], logger: Any) -> int:
 
 
 def delete_user_shares(profiles: list[Dict[str, Any]], logger: Any) -> int:
-    """Delete all outbound shares for the given profiles. Returns count deleted."""
     deleted_count = 0
 
     for profile in profiles:
@@ -190,7 +136,6 @@ def delete_user_shares(profiles: list[Dict[str, Any]], logger: Any) -> int:
 
 
 def delete_user_profiles(account_id: str, profiles: list[Dict[str, Any]], logger: Any) -> int:
-    """Delete the given profiles. Returns count deleted."""
     db_account_id = ensure_account_id(account_id)
 
     profile_keys = [
@@ -209,7 +154,6 @@ def delete_user_profiles(account_id: str, profiles: list[Dict[str, Any]], logger
 
 
 def delete_invites_for_owned_profiles(profiles: list[Dict[str, Any]], logger: Any) -> int:
-    """Delete all invites for the given profiles."""
     deleted_count = 0
 
     for profile in profiles:
@@ -231,7 +175,6 @@ def delete_invites_for_owned_profiles(profiles: list[Dict[str, Any]], logger: An
 
 
 def delete_inbound_shares(account_id: str, logger: Any) -> int:
-    """Delete all inbound shares where the account is the target."""
     db_account_id = ensure_account_id(account_id)
 
     shares = query_all_items(
@@ -258,10 +201,6 @@ def delete_inbound_shares(account_id: str, logger: Any) -> int:
 
 
 def delete_user_s3_reports(profiles: list[Dict[str, Any]], logger: Any) -> int:
-    """Delete all S3 report objects and versions for the given profiles.
-
-    Returns the count of deleted S3 report versions.
-    """
     total_deleted = 0
     for profile in profiles:
         profile_id = profile.get("profileId")
@@ -273,11 +212,6 @@ def delete_user_s3_reports(profiles: list[Dict[str, Any]], logger: Any) -> int:
 
 
 def delete_all_user_data(account_id: str, logger: Any = None) -> None:
-    """Delete all user data from DynamoDB and S3 using shared deletion internals.
-
-    The profiles table is swept once and the resulting list is handed to every
-    sub-cascade, which only iterates it (#554).
-    """
     log = logger or get_logger(__name__)
 
     profiles = get_user_profiles(ensure_account_id(account_id))
@@ -289,8 +223,6 @@ def delete_all_user_data(account_id: str, logger: Any = None) -> None:
     delete_inbound_shares(account_id, log)
     delete_user_s3_reports(profiles, log)
     delete_user_profiles(account_id, profiles, log)
-    # Catalogs are preserved per product design and should never be deleted.
-    # Delete payment method QR codes from S3 per captain decision
     delete_all_user_qr_codes(account_id, log)
 
     account_id_key = ensure_account_id(account_id)
@@ -303,8 +235,6 @@ def delete_all_user_data(account_id: str, logger: Any = None) -> None:
     log.info("Deleted all user data from DynamoDB")
 
 
-# The partial-state narration is identical on both deletion paths, so it is
-# defined once here: exactly one error line per failed Cognito delete.
 PARTIAL_STATE_LOG_MESSAGE = (
     "Account data swept but the Cognito delete did not report success; "
     "the account's Cognito state is unknown and needs a retry or manual completion"
@@ -323,27 +253,9 @@ def run_deletion_steps(
     partial_retry_message: str,
     partial_fatal_message: str,
 ) -> None:
-    """Run the data sweep, then the Cognito delete, with one failure classification each.
-
-    This is the single home of the sweep classification and the partial-state
-    report shared by self-service ``delete_my_account`` and the admin purge:
-    each failure is logged exactly once with ``log_context`` (``account_id`` on
-    the self path, ``account_id`` plus ``actor_sub`` on the admin path) merged
-    into the line, then raised as the typed error whose code matches the retry
-    guidance in the caller-supplied message.
-
-    The sweep runs first and is safe to re-run, so a sweep failure leaves the
-    Cognito user untouched and a retry converges. The Cognito delete runs only
-    after a successful sweep: a failure there logs the partial state
-    (``PARTIAL_STATE_LOG_MESSAGE``), maps a transient Cognito fault to the
-    retryable ``RESOURCE_BUSY`` (#291), and leaves everything else as
-    ``INTERNAL_ERROR`` pointing at manual completion.
-    """
     try:
         sweep()
     except AppError as error:
-        # The caller's typed error (retryable RESOURCE_BUSY included) is
-        # re-raised unchanged after the single attributed log line.
         logger.error(
             sweep_log_message,
             **log_context,
@@ -367,8 +279,6 @@ def run_deletion_steps(
     try:
         delete_cognito()
     except Exception as error:
-        # Non-ClientError faults (BotoCoreError network errors) land here too:
-        # the partial state is just as unknown, so the narration must survive.
         logger.error(
             PARTIAL_STATE_LOG_MESSAGE,
             **log_context,
@@ -376,14 +286,6 @@ def run_deletion_steps(
             aws_error_code=error.response.get("Error", {}).get("Code", "") if isinstance(error, ClientError) else "",
             exc_info=True,
         )
-        # Deliberately narrower than is_transient_cognito_error, which counts a
-        # bare BotoCoreError as retryable. Here the delete request has already
-        # been sent, so a transport fault leaves the Cognito state genuinely
-        # unknown -- the delete may or may not have landed -- and promising a
-        # retry would be a claim the code cannot support. Only a service
-        # verdict that says "throttled, not done" is safe to call retryable.
-        # The pre-delete lookup catches are the opposite case (nothing mutated
-        # yet, so a transport fault there is a plain retryable failure).
         if isinstance(error, ClientError) and is_transient_cognito_error(error):
             raise AppError(ErrorCode.RESOURCE_BUSY, partial_retry_message) from error
         raise AppError(ErrorCode.INTERNAL_ERROR, partial_fatal_message) from error

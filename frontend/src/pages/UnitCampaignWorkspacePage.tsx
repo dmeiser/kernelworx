@@ -1,15 +1,3 @@
-/**
- * One Unit Campaign: join code, settings, roster, and catalog (Show & Sell §1.6.3).
- *
- * The catalog line is the part reviewers look for. It is displayed, never selectable:
- * inventory balances, Order origin, and event product identity all key on the catalog
- * chosen at creation, so re-pointing an existing campaign would silently re-point that
- * history too. Selling something else means another campaign, and the copy says that
- * where the chooser would have been. A `catalogId` smuggled into an update is refused
- * by the server, and the refusal is shown rather than retried (catalog-change
- * rejection).
- */
-
 import React, { useRef, useState } from 'react';
 import { useMutation, useQuery } from '@apollo/client/react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
@@ -54,15 +42,7 @@ import type {
   GqlUnitCampaignAdmin,
 } from '../types/graphql-generated';
 
-const CAMPAIGN_TABS = [
-  'roster',
-  'catalog',
-  'inventory',
-  'custody',
-  'orders',
-  'show-sell',
-  'reports',
-] as const;
+const CAMPAIGN_TABS = ['roster', 'catalog', 'inventory', 'custody', 'orders', 'show-sell', 'reports'] as const;
 type CampaignTab = (typeof CAMPAIGN_TABS)[number];
 type Campaign = GqlUnitCampaignAdmin;
 
@@ -92,10 +72,6 @@ export const UnitCampaignWorkspacePage: React.FC = () => {
   );
 };
 
-/**
- * "Not yours" and "no longer here" answer identically: the query is admin-only, and a
- * difference between the two would let someone confirm that a campaign exists.
- */
 const CampaignWorkspaceBody: React.FC<{
   campaign: Campaign | null;
   unitCampaignId: string;
@@ -154,14 +130,6 @@ const CampaignHeader: React.FC<{ campaign: Campaign }> = ({ campaign }) => {
   );
 };
 
-/**
- * Which surface answers a tab.
- *
- * The stock, custody, and fulfillment surfaces are separate because they answer
- * different questions — what the Unit owns, what a Scout is holding, and what an
- * Order still owes — and each one writes a different pair of rows. A report is a
- * third kind of surface: it reads the whole campaign before it shows a figure.
- */
 const CAMPAIGN_TAB_PANELS: Readonly<Record<CampaignTab, React.FC<{ unitId: string; unitCampaignId: string }>>> = {
   roster: ({ unitCampaignId }) => <UnitRosterPanel unitCampaignId={unitCampaignId} />,
   catalog: ({ unitCampaignId }) => <CampaignCatalogCard unitCampaignId={unitCampaignId} />,
@@ -181,13 +149,6 @@ const CampaignTabPanel: React.FC<{ tab: CampaignTab; unitId: string; unitCampaig
   return <Panel unitId={unitId} unitCampaignId={unitCampaignId} />;
 };
 
-/**
- * The entry point to a campaign's Show &amp; Sell events.
- *
- * Events, their sales and finalization boards, and their event reports live on
- * the event screens rather than in a workspace tab, so this panel hands the
- * admin to the campaign's event list in one click.
- */
 const ShowSellPanel: React.FC<{ unitId: string; unitCampaignId: string }> = ({ unitId, unitCampaignId }) => {
   const eventsPath = `${SHOW_SELL_BASE}/units/${unitId}/campaigns/${unitCampaignId}/show-sell`;
   return (
@@ -198,7 +159,13 @@ const ShowSellPanel: React.FC<{ unitId: string; unitCampaignId: string }> = ({ u
             Schedule and manage this campaign’s events. Open an event for its sales entry, finalization, and event
             report.
           </Typography>
-          <Button component={Link} to={eventsPath} variant="contained" data-testid="open-show-sell-events" sx={{ minHeight: 44 }}>
+          <Button
+            component={Link}
+            to={eventsPath}
+            variant="contained"
+            data-testid="open-show-sell-events"
+            sx={{ minHeight: 44 }}
+          >
             Open Show &amp; Sells
           </Button>
         </Stack>
@@ -207,14 +174,6 @@ const ShowSellPanel: React.FC<{ unitId: string; unitCampaignId: string }> = ({ u
   );
 };
 
-/**
- * Where a campaign's reports live.
- *
- * The panels above answer one question at a time against the current records. A
- * report answers a question across the whole campaign, walks every page to do it,
- * and can be handed to someone as a file — which is why it is its own screen with
- * its own loading and refusal states rather than another panel here.
- */
 const CampaignReportsPanel: React.FC<{ unitId: string; unitCampaignId: string }> = ({ unitId, unitCampaignId }) => {
   const base = `${SHOW_SELL_BASE}/units/${unitId}/campaigns/${unitCampaignId}/reports`;
   return (
@@ -275,11 +234,6 @@ const JoinCodeCard: React.FC<{ campaign: Campaign }> = ({ campaign }) => {
   );
 };
 
-/**
- * The two fields a campaign owns that may change — name and year — plus open/close.
- * The catalog is named as fixed in this same card, because that is where an admin
- * hoping to change it would look for the control.
- */
 const CampaignSettingsCard: React.FC<{ campaign: Campaign; onSaved: () => Promise<unknown> }> = ({
   campaign,
   onSaved,
@@ -288,9 +242,6 @@ const CampaignSettingsCard: React.FC<{ campaign: Campaign; onSaved: () => Promis
   const [year, setYear] = useState(campaign.campaignYear);
   const [error, setError] = useState<string | null>(null);
   const [pendingToggle, setPendingToggle] = useState<PendingToggle | null>(null);
-  // One key per edit intent: the same body sent again replays the original write,
-  // and a different body is a different write. The card outlives its saves, so the
-  // key cannot be one per mount.
   const intent = useRef(createWriteIntent());
   const [updateCampaign, { loading }] = useMutation(UPDATE_UNIT_CAMPAIGN);
 
@@ -433,7 +384,6 @@ const ToggleConfirm: React.FC<{
   );
 };
 
-/** Opening and closing say the same thing about what is *not* touched; stated once, both directions. */
 interface ToggleWording {
   open: boolean;
   title: string;

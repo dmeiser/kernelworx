@@ -1,12 +1,3 @@
-/**
- * The print sheet for an assembled report (checklist §7.4.1, BROWSER §6).
- *
- * Print is the one control that produces no file, so what it must produce is a
- * document the screen cannot be contradicted by: the same rows, the same totals,
- * the same scope, filters, generation instant and record count the screen shows.
- * These checks read that document as text, because its value is not its markup —
- * it is that a figure printed on paper matches the figure on the screen.
- */
 
 import { describe, expect, it } from 'vitest';
 import { reportPrintHtml } from '../src/lib/reportPrint';
@@ -69,7 +60,6 @@ describe('reportPrintHtml', () => {
     expect(html).toContain('<h2 id="section-2">With Scout</h2>');
     expect(html).toContain('<td>PROD#cheese</td>');
     expect(html).toContain('<td>Devon Scout</td>');
-    // Money prints in dollars, quantities as numbers, and a null cell prints empty.
     expect(html).toContain('<td>$45.00</td>');
     expect(html).toContain('<td></td>');
     expect(html).toContain('<tfoot><tr><td>Total</td><td>30</td><td>$45.00</td></tr></tfoot>');
@@ -87,12 +77,9 @@ describe('reportPrintHtml', () => {
 
     expect(html).toContain('&lt;img src=x onerror=alert(1)&gt;');
     expect(html).not.toContain('<img src=x');
-    // A table with no totals prints no totals row at all — an empty tfoot reads as zero.
     expect(html).not.toContain('<tfoot>');
   });
   it('prints which finalization a historical report describes', () => {
-    // A printed sheet leaves the screen, and the version its figures were frozen at is
-    // the one thing a reader cannot recover from the paper.
     const html = reportPrintHtml('Show & Sell', { ...ENVELOPE, header: { ...ENVELOPE.header, finalizationId: 'FINAL#2' } }, [
       { caption: 'Sales', table: ENVELOPE.table },
     ]);
@@ -101,8 +88,6 @@ describe('reportPrintHtml', () => {
   });
 
   it('escapes a value that carries markup', () => {
-    // The sheet is a real HTML document opened in a browser; a product name or buyer
-    // name containing a tag would otherwise be markup the reader's browser executes.
     const table = { ...ENVELOPE.table, rows: [{ ...ENVELOPE.table.rows[0], productId: '<script>' } as never] };
     const html = reportPrintHtml('Sellers', { ...ENVELOPE, table }, [{ caption: 'Sellers', table }]);
 
@@ -111,8 +96,6 @@ describe('reportPrintHtml', () => {
   });
 
   it('prints no heading for a table with no caption', () => {
-    // A one-table report has nothing to name: the page title is the caption. An empty
-    // <h2> is a blank heading on the sheet, and a screen-reader announcement of nothing.
     const html = reportPrintHtml('We Owe', { ...ENVELOPE, table: ENVELOPE.table }, [{ caption: '', table: ENVELOPE.table }]);
 
     expect(html).not.toContain('<h2>');

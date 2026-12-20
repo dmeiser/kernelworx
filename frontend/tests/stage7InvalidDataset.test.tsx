@@ -1,20 +1,3 @@
-/**
- * Stage 7 dataset refusal: an invalid dataset never reaches an artifact writer
- * (delivery checklist §7.5.2).
- *
- * §7.5.2 asks for the proof, not the promise: pagination failure, cancellation,
- * incomplete data, a version that moved, and a walk that stopped short of the end
- * each have to end with no file, no workbook, no print sheet, no calendar. So this
- * suite drives the real composition — `useReportScreen` walking real connections
- * through `walkReportReads`, validating with `validateReportDataset`, assembling
- * with the real assembler, handing `ReportControls` a source — and counts every
- * call into the writers. Each case asserts the count stayed at zero, including
- * after the reader forces a click onto the disabled controls.
- *
- * The last case is what makes the zeroes mean something: with the same harness,
- * the same spies and a dataset that did validate, the writers do get called. A
- * suite whose spies never bite would report silence forever and call it safe.
- */
 
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
@@ -29,9 +12,6 @@ import { custodyBalanceSource, inventoryBalanceSource } from '../src/lib/reportV
 import type { ReportArtifactSource } from '../src/lib/reportArtifacts';
 import { invite } from './reportFixtures/datasets';
 
-// Every writer seam, wrapped so a call is counted and then happens for real. A
-// writer that is invoked anyway lands in `writerCalls`, and the artifact still
-// goes out, so a passing suite cannot be a suite whose spy swallowed the call.
 const writerCalls = vi.hoisted(() => ({ csv: 0, xlsx: 0, ics: 0, print: 0, download: 0 }));
 
 vi.mock('../src/lib/reportCsv', async (importOriginal) => {
@@ -95,15 +75,10 @@ vi.mock('../src/lib/reportExport', async (importOriginal) => {
 
 beforeEach(() => {
   for (const key of Object.keys(writerCalls)) writerCalls[key as keyof typeof writerCalls] = 0;
-  // The download path needs an anchor click that does nothing but exist.
   vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => undefined);
   vi.spyOn(URL, 'createObjectURL').mockImplementation(() => 'blob:kernelworx-stage7-refusal');
   vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => undefined);
 });
-
-// ---------------------------------------------------------------------------
-// The dataset shape and the scripted client.
-// ---------------------------------------------------------------------------
 
 const UNIT_CAMPAIGN = 'UNITCAMP#fall-2026-fixture';
 const PRODUCT = 'PRODUCT#quart-fixture';
@@ -128,13 +103,10 @@ const CONNECTION = gql`
   }
 `;
 
-/** A row of the scripted connection. */
 interface Row {
-  /** The row's own identity within a page, so a rejoin can be told from a repeat. */
   rowKey?: string;
   unitCampaignId: string;
   productId: string;
-  /** Every scripted row names a profile; a balance row names no one with an empty string. */
   profileId: string;
   kernelPhysicalQty?: number;
   councilOnOrderQty?: number;
@@ -142,15 +114,8 @@ interface Row {
   version: number;
 }
 
-/** One scripted answer: a page of rows, or a read that is down. */
 type Answer = { rows: readonly Row[]; cursor?: string | null } | { error: string } | 'pending';
 
-/**
- * A client the test answers, page by page, in walk order.
- *
- * `pending` holds a request open, which is the only way to place a cancellation at
- * an exact point in a walk rather than hoping a mocked response is slow enough.
- */
 class ScriptedClient {
   private index = 0;
 
@@ -178,13 +143,11 @@ class ScriptedClient {
     });
   }
 
-  /** Reject every held request, which is what an aborted fetch looks like. */
   rejectOpen(): void {
     const held = this.open.splice(0, this.open.length);
     for (const request of held) request.reject(new Error('The operation was aborted'));
   }
 
-  /** Settle the oldest held request with an empty final page. */
   settleLast(rows: readonly Row[] = []): void {
     const held = this.open.shift();
     if (held === undefined) throw new Error('no request is held open');
@@ -221,14 +184,6 @@ const BALANCE_READ = reportRead<Row>({
   versions: inventoryBalanceSource,
 });
 
-/**
- * A second read of one balance record.
- *
- * Real reports read the same record through more than one connection (an
- * allocation row and the event's own allocation read both name the allocation
- * source), and `mergeVersionPictures` is what refuses the pair answering at two
- * versions. This is that pair.
- */
 const BALANCE_MIRROR_READ = reportRead<Row>({
   label: 'Stock balances, read again',
   query: CONNECTION,
@@ -245,10 +200,8 @@ const CUSTODY_READ = reportRead<Row>({
   versions: custodyBalanceSource,
 });
 
-/** The two reads this report walks, in the order the walk takes them. */
 const READS: readonly ReportRead[] = [BALANCE_READ, CUSTODY_READ];
 
-/** The screen's assembler, run over whatever the walk returned. */
 function assembleWalk(walk: ReportWalkResult, generatedAt: string): InventoryReportResult {
   const balances = (walk.reads[0]?.rows ?? []) as Row[];
   const custody = (walk.reads[1]?.rows ?? []) as Row[];
@@ -275,7 +228,6 @@ function assembleWalk(walk: ReportWalkResult, generatedAt: string): InventoryRep
   );
 }
 
-/** What a ready screen can write: every format this harness is able to produce. */
 function sourceOf(report: InventoryReportResult): ReportArtifactSource {
   const events = [invite('slot-refusal-fixture', '2026-06-01T13:00:00.000Z', '2026-06-01T14:00:00.000Z')];
   return {
@@ -285,7 +237,6 @@ function sourceOf(report: InventoryReportResult): ReportArtifactSource {
   };
 }
 
-/** The composition every report screen uses, with nothing left out but the page chrome. */
 const Harness: React.FC<{ client: ApolloClient; walkKey?: string; reads?: readonly ReportRead[] }> = ({
   client,
   walkKey = 'fixture',
@@ -310,12 +261,10 @@ const Harness: React.FC<{ client: ApolloClient; walkKey?: string; reads?: readon
   );
 };
 
-/** The four format controls, in display order. */
 function controls(): HTMLElement[] {
   return ['csv', 'xlsx', 'print', 'ics'].map((kind) => screen.getByTestId(`report-${kind}`));
 }
 
-/** Every format control is shut, and a forced click on each still writes nothing. */
 async function expectShutAndSilent(): Promise<void> {
   for (const button of controls()) {
     expect(button, `${String(button.getAttribute('data-testid'))} is disabled`).toBeDisabled();
@@ -325,12 +274,6 @@ async function expectShutAndSilent(): Promise<void> {
   expect(writerCalls, 'no artifact writer was invoked').toEqual({ csv: 0, xlsx: 0, ics: 0, print: 0, download: 0 });
 }
 
-/**
- * Waits until the walk settled, then returns the sentence the screen is showing.
- *
- * Every case below is about a state that is only reached after the loader gave up,
- * so the wait is part of the claim: the transient progress lines are not an answer.
- */
 async function phaseShown(): Promise<string> {
   await waitFor(() => {
     const text = screen.getByTestId('report-status').textContent ?? '';
@@ -339,12 +282,8 @@ async function phaseShown(): Promise<string> {
   return screen.getByTestId('report-status').textContent ?? '';
 }
 
-// ---------------------------------------------------------------------------
-
 describe('a page that failed never writes (§7.5.2)', () => {
   it('a read that is down stops the walk and leaves the controls shut', async () => {
-    // The loader spends its three attempts on a page, then gives up: the answers
-    // below are those attempts, not three separate reads.
     const client = new ScriptedClient([{ rows: [balanceRow(3)] }, { error: 'the read is down' }, { error: 'the read is down' }, { error: 'the read is down' }]);
     render(<Harness client={client as unknown as ApolloClient} />);
     const shown = await phaseShown();
@@ -483,17 +422,10 @@ describe('the spies bite: a valid dataset does write (§7.5.2)', () => {
   });
 });
 
-// ---------------------------------------------------------------------------
-// Two more clients for the truncation shapes, which the loader sees as malformed
-// pages rather than refusals.
-// ---------------------------------------------------------------------------
-
-/** A client whose first page claims more rows exist and names no cursor. */
 function truncatingClient(rows: readonly Row[]): ApolloClient {
   return malformedCursorClient(rows, null, true);
 }
 
-/** A client that answers the same page twice, then stops — the rejoin a report would double-count. */
 function repeatingClient(rows: readonly Row[]): ApolloClient {
   let asked = 0;
   return {
@@ -511,10 +443,6 @@ function malformedCursorClient(rows: readonly Row[], cursor: string | null, hasN
   } as unknown as ApolloClient;
 }
 
-/**
- * A client that answers the custody read with the balance source's identity at a
- * different version, which is the cross-read race `mergeVersionPictures` refuses.
- */
 function crossRacingClient(): ApolloClient {
   let called = 0;
   return {

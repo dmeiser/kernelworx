@@ -1,6 +1,3 @@
-# AWS WAF Module (CloudFront scope)
-# One CLOUDFRONT-scope web ACL attached to the site distribution via web_acl_id.
-# Ephemeral environments pass create = false: zero WAF objects, zero cost.
 
 variable "name_prefix" {
   description = "Prefix for resource names"
@@ -83,17 +80,9 @@ data "http" "github_meta" {
 locals {
   name                 = "${var.name_prefix}-waf-${var.environment}"
   github_meta_response = jsondecode(var.create ? data.http.github_meta[0].response_body : "{}")
-  # The feed mixes IPv4 and IPv6 CIDRs, but the declared IP set holds IPV4 only
-  # (the provider passes the list through unfiltered, and a mixed list makes
-  # CreateIPSet fail). GitHub-hosted runners have no IPv6 egress, so nothing
-  # needed by the CI smoke suite is lost.
   github_actions_cidrs = var.create ? [for c in try(local.github_meta_response["actions"], []) : c if !strcontains(c, ":")] : []
 }
 
-# GitHub Actions IP set (#269) built at deploy time from api.github.com/meta.
-# Scoped into the rate rule below so CI smoke test runs (peaking near 2500
-# req/5min from one shared IP) skip only the per-IP rate limit, without
-# loosening protection for everyone else.
 resource "aws_wafv2_ip_set" "github_actions" {
   count = var.create ? 1 : 0
 
@@ -125,8 +114,6 @@ resource "aws_wafv2_web_acl" "main" {
     allow {}
   }
 
-  # Per-IP rate limiting (#165), scoped down so GitHub Actions CI ranges skip
-  # only the rate limit while remaining subject to every other rule.
   rule {
     name     = "rate-limit"
     priority = 2
@@ -167,7 +154,6 @@ resource "aws_wafv2_web_acl" "main" {
     }
   }
 
-  # AWS managed core rule set, staged in Count before switching to Block.
   dynamic "rule" {
     for_each = var.enable_core_managed_rules ? [1] : []
 
@@ -207,12 +193,6 @@ resource "aws_wafv2_web_acl" "main" {
     sampled_requests_enabled   = true
   }
 }
-
-# #665: WAF access logging is not available on the CloudFront pricing plans
-# Free tier (it is included at Pro+). The web ACL, GitHub Actions IP set,
-# per-IP rate rule, and managed core rules stay; CloudWatch WAF metrics on
-# the visibility configs are the remaining observation signal until a move
-# to Pro reinstates logging.
 
 output "web_acl_id" {
   description = "ID of the CloudFront-scope web ACL (null when create = false)"

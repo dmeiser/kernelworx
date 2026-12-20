@@ -2,10 +2,6 @@ import { describe, it } from 'node:test';
 import assert from 'node:assert';
 import { request, response } from './get_order_fulfillments_for_delete_fn.js';
 
-// ARCH-1: `deleteOrder` takes the Order's fulfillment rows with it. This step is the read
-// half: it supplies the keys of one window of one Order's history, and says whether the
-// history continues past that window. A deleted Order would strand records nobody can
-// reverse or reach, next to inventory movements that already moved stock.
 const ORDER = { campaignId: 'CAMPAIGN#c1', orderId: 'ORDER#c1#o1', fulfillmentVersion: 3 };
 
 function ctxFor(order) {
@@ -17,10 +13,6 @@ describe('get_order_fulfillments_for_delete_fn request', () => {
         const result = request(ctxFor(ORDER));
 
         assert.strictEqual(result.operation, 'Query');
-        // The fulfillment partition is addressed by its own pk. `campaignId-createdAt-index`
-        // is the only index this table declares, so any other index name is a read that
-        // fails at runtime; and an index read is eventually consistent, so a record
-        // written moments ago can be missing from the sweep.
         assert.strictEqual(result.index, null);
         assert.strictEqual(result.consistentRead, true);
         assert.deepStrictEqual(result.query, {
@@ -30,16 +22,10 @@ describe('get_order_fulfillments_for_delete_fn request', () => {
     });
 
     it('carries one transaction window, leaving room for the pin and the Order row', () => {
-        // TransactWriteItems caps at 100 item operations: at most 98 children, the
-        // version pin, and the Order delete.
         assert.strictEqual(request(ctxFor(ORDER)).limit, 98);
     });
 
     it('issues no datastore call at all when the Order is already gone', () => {
-        // `runtime.earlyReturn` is mocked as the identity in tests, so the marker of the
-        // no-read path is the payload it carries plus the stash the next step reads. In
-        // the runtime it skips the datasource call AND this file's response handler, so
-        // the stash has to be set here.
         const ctx = ctxFor(null);
         const result = request(ctx);
 
@@ -78,10 +64,6 @@ describe('get_order_fulfillments_for_delete_fn response', () => {
     });
 
     it('reads continuation from the AppSync nextToken field, not the raw lastEvaluatedKey', () => {
-        // The Query response handler receives `nextToken`; `lastEvaluatedKey` is the raw
-        // DynamoDB name and is never present here. A resolver that checks the wrong one
-        // reports every truncated read as a complete one and then deletes the Order on
-        // top of an unswept history.
         const truncated = resultFor([{ pk: 'ORDER#p', sk: 'FULFILLMENT#a' }], { pk: 'ORDER#p', sk: 'FULFILLMENT#z' });
         response(truncated);
         assert.strictEqual(truncated.stash.fulfillmentSweepIncomplete, true);

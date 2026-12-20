@@ -1,9 +1,3 @@
-/**
- * ConfirmDialog - Reusable confirmation dialog with title, message, and action buttons
- *
- * Use for destructive or irreversible actions like delete, deactivate, or remove.
- */
-
 import React, { useState } from 'react';
 import {
   Dialog,

@@ -1,19 +1,3 @@
-/**
- * The §7.4.1 report screens, end to end (checklist §7.4.1, RPT-01–RPT-08, OWE-06–OWE-08).
- *
- * What these tests hold the screens to:
- *
- * - A report appears only after every page of every read arrived, and the totals on
- *   the screen are the assembler's totals — read here by assembling the same fixtures
- *   through the assembler directly and comparing the figures the screen prints.
- * - A row outside the scope, or a page that failed, is a refusal: no table, and the
- *   download controls stay shut.
- * - The report says what it is: scope, filters, generation instant, and the records
- *   it was assembled from.
- * - Refresh reads the records again instead of re-drawing the ones already held.
- * - The We Owe report reads each obligation's fulfillment history, because the split
- *   between Unit stock and Council-supplied stock is the part an admin settles up.
- */
 
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { configure, render, screen, waitFor, within } from '@testing-library/react';
@@ -45,21 +29,11 @@ const UNIT_ID = 'UNIT-3149';
 const CAMPAIGN_ID = 'UNITCAMP-fall';
 const PAGE = { limit: REPORT_DEFAULT_PAGE_SIZE };
 
-// A report screen walks several connections in sequence, and every mocked response
-// is answered on a timer, so the screens need more of a wait than a single-query
-// component does.
 configure({ asyncUtilTimeout: 15000 });
 
 beforeEach(() => {
   vi.stubGlobal('crypto', { randomUUID: () => 'test-idem' });
 });
-
-// ---------------------------------------------------------------------------
-// Fixtures: the rows the server answers with, and the same rows as the
-// assembler's inputs. They are written twice on purpose — the parity check is
-// only worth anything if the screen's path and the assembler's path are wired
-// independently.
-// ---------------------------------------------------------------------------
 
 const balance = (productId: string, kernel: number, onOrder: number, version = 1) => ({
   __typename: 'InventoryPosition',
@@ -152,7 +126,6 @@ const orderLine = (orderId: string, productId: string, quantity: number, fulfill
   fulfillmentVersion: 1,
 });
 
-/** One connection page, in the shape every read answers with. */
 function connection(field: string, items: readonly unknown[], nextCursor: string | null = null) {
   return {
     [field]: {
@@ -170,7 +143,6 @@ function readError(query: unknown, variables: Record<string, unknown>) {
   return { request: { query, variables }, error: new Error('the network went away') };
 }
 
-/** The reads the report screen walks before it draws, in walk order. */
 function inventoryReadMocks(overrides: { balances?: unknown[]; balancesCursor?: string | null; orderLine?: unknown[] } = {}) {
   const balances = overrides.balances ?? [balance('PROD#cheese', 30, 4, 3)];
   const balancesNext = overrides.balancesCursor === undefined ? null : overrides.balancesCursor;
@@ -183,7 +155,6 @@ function inventoryReadMocks(overrides: { balances?: unknown[]; balancesCursor?: 
   ];
 }
 
-/** The campaign/catalog/roster reads every report screen makes for names and settings. */
 function contextMocks() {
   return [
     read(GET_UNIT_CAMPAIGN, { unitCampaignId: CAMPAIGN_ID }, { unitCampaign: campaignFixture({ unitCampaignId: CAMPAIGN_ID, unitId: UNIT_ID }) }),
@@ -209,7 +180,6 @@ function renderInventory(mocks: unknown[], path = `/units/${UNIT_ID}/campaigns/$
   );
 }
 
-/** The same fixtures the screen was given, handed to the assembler directly. */
 function assemblerInput(rows: { balances?: unknown[]; orderLines?: unknown[] } = {}): InventoryReportInput {
   return {
     unitCampaignId: CAMPAIGN_ID,
@@ -243,8 +213,6 @@ describe('InventoryReportPage', () => {
       expect(within(screen.getByTestId('custody-table')).getByTestId(`custody-total-${total.key}`)).toHaveTextContent(formatCell(total.kind, total.value));
     }
 
-    // The second page's product is on the screen, which is the screen-level proof
-    // that the walk took the cursor rather than stopping at page one.
     expect(within(table).getByTestId(`inventory-cell-productName-${String(expected.table.rows.length - 1)}`)).toHaveTextContent(expected.table.rows[expected.table.rows.length - 1].productName);
     expect(screen.getByTestId('custody-table')).toHaveTextContent('Devon Scout');
 
@@ -268,18 +236,11 @@ describe('InventoryReportPage', () => {
     renderInventory([...contextMocks(), ...inventoryReadMocks({ orderLine: legacy })]);
 
     const table = await screen.findByTestId('inventory-table');
-    // Unfulfilled individual demand is (6 - 2) + (3 - 1) = 6 units.
     expect(within(table).getByTestId('inventory-total-orderDemandQty')).toHaveTextContent('6');
     expect(within(table).getByTestId('inventory-cell-orderDemandQty-0')).toHaveTextContent('6');
   }, 60000);
 
   it('refuses an Order line that names no Unit Campaign, rather than inventing one', async () => {
-    // `unitCampaignOrderLines` filters the Orders it flattens by their captured origin, so
-    // a line written before that capture (API-FIX-05) is never in this read's answer — the
-    // schema keeps the field nullable, the resolver never returns it empty. A row arriving
-    // without one is therefore a resolver or schema regression, and the report's only
-    // honest move is to refuse: attributing the line to whichever campaign happens to be
-    // asked about would count a sale whose tenant cannot be named.
     const unattributed = { ...orderLine('ORD-legacy', 'PROD#caramel', 3, 0), unitCampaignId: null };
     renderInventory([...contextMocks(), ...inventoryReadMocks({ orderLine: [orderLine('ORD-1', 'PROD#cheese', 6, 2), unattributed] })]);
 
@@ -290,10 +251,6 @@ describe('InventoryReportPage', () => {
   }, 60000);
 
   it('refuses to walk a report whose Scout roster could not be read to its end', async () => {
-    // The roster supplies the Scout names in the custody rows and the product filter
-    // options. A roster the loader could not finish means a report with fewer names than
-    // the campaign has, printed as if it were the whole campaign — so the walk does not
-    // start, and the screen says which read is missing.
     renderInventory([
       ...contextMocks().slice(0, 3),
       read(
@@ -316,9 +273,6 @@ describe('InventoryReportPage', () => {
   }, 60000);
 
   it('reads the Scout roster to its end when the names are tried again', async () => {
-    // Apollo answers a refetch with the same `data` object, so the drain that follows the
-    // first page would never re-run on a data identity alone: the hook owns the attempt.
-    // Without it this button re-asks the page it already has and the walk never starts.
     const rosterPage1 = (cursor: string) =>
       read(
         LIST_UNIT_CAMPAIGN_ROSTER,
@@ -341,14 +295,9 @@ describe('InventoryReportPage', () => {
       ...contextMocks().slice(0, 3),
       rosterPage1('roster-2'),
       readError(LIST_UNIT_CAMPAIGN_ROSTER, { unitCampaignId: CAMPAIGN_ID, status: undefined, page: { limit: 100, cursor: 'roster-2' } }),
-      // The retry asks for the catalog and the roster's first page again, then follows the cursor.
       read(GET_UNIT_CAMPAIGN_CATALOG, { unitCampaignId: CAMPAIGN_ID }, { unitCampaignCatalog: catalogViewFixture() }),
       rosterPage1('roster-2'),
-      // The refetch and the retry land as two answers to the drain, so the page two the
-      // second one asks for has to be waiting as well.
       rosterPage2,
-      // The names land after the first page of the walk was already open, so the screen
-      // walks twice over the same reads; both answers have to be waiting.
       ...inventoryReadMocks(),
       ...inventoryReadMocks(),
     ]);
@@ -362,8 +311,6 @@ describe('InventoryReportPage', () => {
   }, 60000);
 
   it('says the same thing when the names are tried again and still cannot finish', async () => {
-    // A retry that fails is not a new failure and not a half-start: the screen keeps one
-    // reason, keeps the report shut, and keeps the way to try again.
     const shortContinuation = { unitCampaignId: CAMPAIGN_ID, status: undefined, page: { limit: 100, cursor: 'roster-2' } };
     renderInventory([
       ...contextMocks().slice(0, 3),
@@ -377,7 +324,6 @@ describe('InventoryReportPage', () => {
         ),
       ),
       readError(LIST_UNIT_CAMPAIGN_ROSTER, shortContinuation),
-      // The retry's answers: the same short first page, and the same failed continuation.
       read(GET_UNIT_CAMPAIGN_CATALOG, { unitCampaignId: CAMPAIGN_ID }, { unitCampaignCatalog: catalogViewFixture() }),
       read(
         LIST_UNIT_CAMPAIGN_ROSTER,
@@ -467,14 +413,10 @@ describe('InventoryReportPage', () => {
     await chooseOptionByName('Product', 'Caramel', userEvent.setup());
 
     const table = await screen.findByTestId('inventory-table');
-    expect(within(table).getAllByTestId(/^inventory-row-\d+/)).toHaveLength(1); // the one caramel line
+    expect(within(table).getAllByTestId(/^inventory-row-\d+/)).toHaveLength(1);
     expect(screen.getByTestId('report-filters')).toHaveTextContent('product PROD#caramel');
   }, 60000);
 });
-
-// ---------------------------------------------------------------------------
-// We Owe
-// ---------------------------------------------------------------------------
 
 const WE_OWE_VARS = { unitCampaignId: CAMPAIGN_ID };
 const OBLIGATION_PAGE_1 = [obligation('OWE-1', 'PROD#cheese', { originalQty: 5, fulfilledQty: 3, cancelledQty: 0, reservedQty: 0 })];
@@ -523,7 +465,6 @@ function renderWeOwe(mocks: unknown[]) {
 }
 
 describe('WeOweReportPage', () => {
-  /** The same fixtures through the assembler, which is the other half of the parity check. */
   const facts = (): { obligations: WeOweObligationFact[]; fulfillments: WeOweFulfillmentFact[] } => ({
     obligations: [...OBLIGATION_PAGE_1, ...OBLIGATION_PAGE_2].map((row) => ({
       weOweId: row.weOweId,
@@ -565,7 +506,6 @@ describe('WeOweReportPage', () => {
       expect(within(screen.getByTestId('weowe-products-table')).getByTestId(`weowe-products-total-${total.key}`)).toHaveTextContent(formatCell(total.kind, total.value));
     }
     expect(screen.getByTestId('report-source-versions')).toHaveTextContent('obligation:OWE-1 v1');
-    // A We Owe report has no calendar meaning, so the control is not offered at all.
     expect(screen.queryByTestId('report-ics')).toBeNull();
   }, 60000);
 
@@ -586,9 +526,6 @@ describe('WeOweReportPage', () => {
       ...contextMocks(),
       read(LIST_WE_OWE_OBLIGATIONS, { ...WE_OWE_VARS, page: PAGE }, connection('weOweObligations', OBLIGATION_PAGE_1, 'owe-2')),
       read(LIST_WE_OWE_OBLIGATIONS, { ...WE_OWE_VARS, page: { ...PAGE, cursor: 'owe-2' } }, connection('weOweObligations', OBLIGATION_PAGE_2)),
-      // The histories are read a few at a time rather than one after another, so the
-      // other obligation's history is answered as well. The refusal is OWE-1's, and a
-      // refusal anywhere still refuses the report.
       read(
         GET_WE_OWE_OBLIGATION,
         { weOweId: 'OWE-2' },

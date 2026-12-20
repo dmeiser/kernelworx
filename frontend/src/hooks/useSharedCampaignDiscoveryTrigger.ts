@@ -1,6 +1,3 @@
-/**
- * Custom hook for shared campaign discovery trigger effect
- */
 import { useEffect, useMemo } from 'react';
 
 export const useSharedCampaignDiscoveryTrigger = (

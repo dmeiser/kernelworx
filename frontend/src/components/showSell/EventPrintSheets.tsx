@@ -1,14 +1,3 @@
-/**
- * The Unit Admin's entry point to the paper fallback (PRINT-01, PRINT-02, PRINT-03;
- * checklist §7.3.3 and §7.3.5).
- *
- * A grocery-store table may have no signal. From the event an admin manages, this
- * dialog loads the current catalog and the Unit's active payment methods, embeds
- * the QR images while the browser is still online, and hands the resulting
- * snapshot to the browser-only sheet builders. Printing goes through the native
- * browser dialog (`printDocument`), so no document ever reaches a server.
- */
-
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useApolloClient, useQuery } from '@apollo/client/react';
 import PrintIcon from '@mui/icons-material/Print';
@@ -23,11 +12,7 @@ import {
   Stack,
   Typography,
 } from '@mui/material';
-import {
-  GET_UNIT_CAMPAIGN,
-  GET_UNIT_CAMPAIGN_CATALOG,
-  LIST_UNIT_PAYMENT_METHODS,
-} from '../../lib/graphql';
+import { GET_UNIT_CAMPAIGN, GET_UNIT_CAMPAIGN_CATALOG, LIST_UNIT_PAYMENT_METHODS } from '../../lib/graphql';
 import {
   buildPaymentHelpHtml,
   buildSalesSheetHtml,
@@ -128,9 +113,7 @@ function buildEventSheet(
 ): string {
   const identity = identityOf(event, unit, campaign, timezone);
   const methods = snapshot?.methods ?? NO_METHODS;
-  return kind === 'sales'
-    ? buildSalesSheetHtml(identity, products, methods)
-    : buildPaymentHelpHtml(identity, methods);
+  return kind === 'sales' ? buildSalesSheetHtml(identity, products, methods) : buildPaymentHelpHtml(identity, methods);
 }
 
 function dismissibleClose(printing: SheetKind | null, onClose: () => void): (() => void) | undefined {
@@ -141,12 +124,15 @@ function hasReadError(...errors: readonly (unknown | undefined)[]): boolean {
   return errors.some((error) => error !== undefined);
 }
 
-function isDialogLoading(open: boolean, snapshot: QrSnapshot | null, ...queries: readonly { loading: boolean }[]): boolean {
+function isDialogLoading(
+  open: boolean,
+  snapshot: QrSnapshot | null,
+  ...queries: readonly { loading: boolean }[]
+): boolean {
   return open && (snapshot === null || queries.some((query) => query.loading));
 }
 
 interface MethodSnapshot extends QrSnapshot {
-  /** The exact method list this snapshot was built from; a newer list makes it stale. */
   source: readonly QrPaymentMethodRef[];
 }
 
@@ -193,16 +179,7 @@ function emptySnapshot(methods: readonly QrPaymentMethodRef[]): QrSnapshot {
   };
 }
 
-/**
- * Embeds the methods' QR images while the dialog is open and the methods read has
- * answered. An unanswered read is never treated as an empty method list.
- */
-function useQrSnapshot(
-  open: boolean,
-  unitId: string,
-  methods: readonly QrPaymentMethodRef[],
-  methodsLoaded: boolean,
-) {
+function useQrSnapshot(open: boolean, unitId: string, methods: readonly QrPaymentMethodRef[], methodsLoaded: boolean) {
   const client = useApolloClient();
   const [snapshot, setSnapshot] = useState<MethodSnapshot | null>(null);
   const [loading, setLoading] = useState(false);
@@ -291,8 +268,8 @@ const PrintSheetReadyBody: React.FC<{
 }> = ({ catalogName = 'Campaign catalog', productCount, methods, snapshot }) => (
   <Stack spacing={2}>
     <Typography variant="body2" color="text.secondary">
-      Paper sheets are generated in this browser from the catalog and payment methods loaded now. Each sheet prints
-      its generation time so a stale price, payment method, or QR code is easy to spot.
+      Paper sheets are generated in this browser from the catalog and payment methods loaded now. Each sheet prints its
+      generation time so a stale price, payment method, or QR code is easy to spot.
     </Typography>
     <Typography variant="body2" data-testid="print-sheets-summary">
       {`${catalogName} · ${String(productCount)} products · ${String(methods.length)} active payment methods`}
@@ -310,8 +287,6 @@ const PrintSheetBody: React.FC<{
   snapshot: QrSnapshot | null;
   onRetry: () => void;
 }> = ({ loading, readFailed, catalog, products, methods, snapshot, onRetry }) => {
-  // A failed read stays on screen with its retry rather than flashing back to a
-  // spinner while the other reads or the QR pass settle.
   if (readFailed) return <PrintSheetReadError onRetry={onRetry} />;
   if (loading) return <LoadingState minHeight="120px" />;
   return (
@@ -388,7 +363,6 @@ function useSheetPrinter(open: boolean) {
       setNotice(null);
       setPrintError(null);
     }
-    // Leaving the route mid-wait must stop the frame before it opens the dialog.
     return stopPrint;
   }, [open, stopPrint]);
 
@@ -475,7 +449,9 @@ export const EventPrintSheetsDialog: React.FC<{
         ready={ready}
         printing={printer.printing}
         onClose={handleClose}
-        onPrint={(kind) => void printer.print(kind, () => buildEventSheet(kind, event, unit, campaign, timezone, products, snapshot))}
+        onPrint={(kind) =>
+          void printer.print(kind, () => buildEventSheet(kind, event, unit, campaign, timezone, products, snapshot))
+        }
       />
     </Dialog>
   );

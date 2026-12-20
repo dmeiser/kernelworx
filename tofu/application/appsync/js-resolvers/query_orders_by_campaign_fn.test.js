@@ -17,8 +17,6 @@ describe('query_orders_by_campaign_fn request', () => {
         assert.strictEqual(result.nextToken, undefined);
     });
 
-    // #717: the orders table PK is the DB form, so an unprefixed campaignId
-    // queried a partition that never exists.
     it('normalizes an unprefixed campaignId to the DB form', () => {
         const ctx = {
             stash: { authorized: true },

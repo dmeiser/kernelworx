@@ -1,15 +1,3 @@
-/**
- * Tests for CampaignSummaryPage component - Payment method totals functionality
- *
- * Tests:
- * - Renders payment method totals (dollar amounts, sorted alphabetically)
- * - Calculates sum correctly across orders
- * - Owner sees totals correctly
- * - WRITE shared user sees owner's totals
- * - READ shared user sees owner's totals
- * - Deleted payment methods show "(inactive)" label
- * - QR codes are never shown (names only)
- */
 
 import '@testing-library/jest-dom';
 import { describe, test, expect } from 'vitest';
@@ -20,13 +8,11 @@ import { MemoryRouter, Routes, Route } from 'react-router-dom';
 import { LIST_ORDERS_BY_CAMPAIGN, GET_PAYMENT_METHODS_FOR_PROFILE } from '../src/lib/graphql';
 import { CampaignSummaryPage } from '../src/pages/CampaignSummaryPage';
 
-// Test constants - use raw IDs (without prefix) since they will be in URL
 const TEST_PROFILE_ID_RAW = 'test-profile-123';
 const TEST_CAMPAIGN_ID_RAW = 'test-campaign-456';
 const TEST_PROFILE_ID = `PROFILE#${TEST_PROFILE_ID_RAW}`;
 const TEST_CAMPAIGN_ID = `CAMPAIGN#${TEST_CAMPAIGN_ID_RAW}`;
 
-// Mock orders with different payment methods and amounts
 const mockOrdersData = {
   listOrdersByCampaign: {
     orders: [
@@ -125,7 +111,7 @@ const mockOrdersData = {
         },
       ],
       totalAmount: 10.0,
-      paymentMethod: 'Zelle', // This will be an inactive payment method
+      paymentMethod: 'Zelle',
       notes: null,
       createdAt: '2024-01-04T00:00:00Z',
       updatedAt: '2024-01-04T00:00:00Z',
@@ -135,7 +121,6 @@ const mockOrdersData = {
   },
 };
 
-// Mock payment methods - note: Zelle is NOT included (simulating a deleted method)
 const mockPaymentMethods = {
   paymentMethodsForProfile: [
     { __typename: 'PaymentMethod', name: 'Cash', qrCodeUrl: null },
@@ -144,7 +129,6 @@ const mockPaymentMethods = {
   ],
 };
 
-// Helper to create standard mocks
 function createMocks(orders = mockOrdersData, paymentMethods = mockPaymentMethods): MockedResponse[] {
   return [
     {
@@ -164,7 +148,6 @@ function createMocks(orders = mockOrdersData, paymentMethods = mockPaymentMethod
   ];
 }
 
-// Wrapper component for rendering with router
 function renderWithRouter(mocks: MockedResponse[]) {
   const path = `/scouts/${encodeURIComponent(TEST_PROFILE_ID_RAW)}/campaigns/${encodeURIComponent(TEST_CAMPAIGN_ID_RAW)}/summary`;
 
@@ -194,17 +177,14 @@ describe('CampaignSummaryPage - Payment Method Totals', () => {
       const mocks = createMocks();
       renderWithRouter(mocks);
 
-      // Wait for page to load
       await waitFor(() => {
         expect(screen.getByText('Payment Methods')).toBeInTheDocument();
       });
 
-      // Cash: $20 + $30 = $50, Venmo: $50, Zelle: $10
-      // Use getAllByText since Cash and Venmo both have $50
       const fiftyElements = screen.getAllByText('$50.00');
-      expect(fiftyElements.length).toBe(2); // Cash and Venmo
+      expect(fiftyElements.length).toBe(2);
 
-      expect(screen.getByText('$10.00')).toBeInTheDocument(); // Zelle
+      expect(screen.getByText('$10.00')).toBeInTheDocument();
     });
 
     test('shows payment methods sorted alphabetically', async () => {
@@ -215,7 +195,6 @@ describe('CampaignSummaryPage - Payment Method Totals', () => {
         expect(screen.getByText('Payment Methods')).toBeInTheDocument();
       });
 
-      // Verify all three payment methods are present
       expect(screen.getByText('Cash')).toBeInTheDocument();
       expect(screen.getByText('Venmo')).toBeInTheDocument();
       expect(screen.getByText('Zelle')).toBeInTheDocument();
@@ -229,10 +208,8 @@ describe('CampaignSummaryPage - Payment Method Totals', () => {
         expect(screen.getByText('Payment Methods')).toBeInTheDocument();
       });
 
-      // Cash has 2 orders
       expect(screen.getByText('2 orders')).toBeInTheDocument();
 
-      // Venmo and Zelle each have 1 order
       const singleOrderElements = screen.getAllByText('1 order');
       expect(singleOrderElements.length).toBe(2);
     });
@@ -247,7 +224,6 @@ describe('CampaignSummaryPage - Payment Method Totals', () => {
         expect(screen.getByText('Payment Methods')).toBeInTheDocument();
       });
 
-      // Cash total: $20 + $30 = $50 - should appear twice (Cash and Venmo both have $50)
       const fiftyElements = screen.getAllByText('$50.00');
       expect(fiftyElements.length).toBeGreaterThanOrEqual(2);
     });
@@ -256,7 +232,6 @@ describe('CampaignSummaryPage - Payment Method Totals', () => {
       const mocks = createMocks();
       renderWithRouter(mocks);
 
-      // Total: $20 + $50 + $30 + $10 = $110
       await waitFor(() => {
         expect(screen.getByText('$110.00')).toBeInTheDocument();
       });
@@ -268,7 +243,6 @@ describe('CampaignSummaryPage - Payment Method Totals', () => {
       const mocks = createMocks();
       renderWithRouter(mocks);
 
-      // Zelle is not in the active payment methods list
       await waitFor(() => {
         expect(screen.getByText('(inactive)')).toBeInTheDocument();
       });
@@ -278,12 +252,10 @@ describe('CampaignSummaryPage - Payment Method Totals', () => {
       const mocks = createMocks();
       renderWithRouter(mocks);
 
-      // Zelle order was $10
       await waitFor(() => {
         expect(screen.getByText('$10.00')).toBeInTheDocument();
       });
 
-      // Zelle should be displayed
       expect(screen.getByText('Zelle')).toBeInTheDocument();
     });
 
@@ -295,7 +267,6 @@ describe('CampaignSummaryPage - Payment Method Totals', () => {
         expect(screen.getByText('Cash')).toBeInTheDocument();
       });
 
-      // Should only have one "(inactive)" label (for Zelle)
       const inactiveLabels = screen.getAllByText('(inactive)');
       expect(inactiveLabels).toHaveLength(1);
     });
@@ -322,7 +293,6 @@ describe('CampaignSummaryPage - Payment Method Totals', () => {
         expect(screen.getByText('Payment Methods')).toBeInTheDocument();
       });
 
-      // Should not have any img elements for QR codes
       const images = document.querySelectorAll('img[src*="qr"]');
       expect(images).toHaveLength(0);
     });
@@ -335,7 +305,6 @@ describe('CampaignSummaryPage - Payment Method Totals', () => {
         expect(screen.getByText('Payment Methods')).toBeInTheDocument();
       });
 
-      // Should not have any QR-related buttons
       expect(screen.queryByLabelText(/qr/i)).not.toBeInTheDocument();
     });
   });
@@ -349,7 +318,6 @@ describe('CampaignSummaryPage - Payment Method Totals', () => {
         expect(screen.getByText('Total Orders')).toBeInTheDocument();
       });
 
-      // 4 orders total - appears twice (Total Orders and Unique Customers both show 4)
       const fourElements = screen.getAllByText('4');
       expect(fourElements.length).toBeGreaterThanOrEqual(1);
     });
@@ -362,7 +330,6 @@ describe('CampaignSummaryPage - Payment Method Totals', () => {
         expect(screen.getByText('Unique Customers')).toBeInTheDocument();
       });
 
-      // 4 unique customers (same as order count since each customer has 1 order)
       const fourElements = screen.getAllByText('4');
       expect(fourElements.length).toBeGreaterThanOrEqual(1);
     });

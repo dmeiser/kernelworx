@@ -1,17 +1,3 @@
-/**
- * The Scout-side join screen (Show & Sell §1.6.3).
- *
- * A join code is the only credential a participant needs, and it buys exactly the
- * preview the server projects: Unit name, campaign name and year, catalog name, and
- * whether the campaign is open. Nothing about the roster, the inventory, or another
- * Scout appears here because nothing about them is answerable to a code.
- *
- * Joining is an act of the Scout, not an appointment by a Unit Admin: the profile is
- * chosen from the caller's own Scout profiles and the server re-checks Owner or WRITE
- * on it. A code that is unknown, expired, or points at a closed campaign answers
- * identically, so this screen cannot be walked to enumerate Units.
- */
-
 import React, { useState } from 'react';
 import { useLazyQuery, useMutation, useQuery } from '@apollo/client/react';
 import { Alert, Box, Button, Card, CardContent, Chip, Stack, TextField, Typography } from '@mui/material';
@@ -21,7 +7,11 @@ import { JoinProfilePicker } from '../components/JoinProfilePicker';
 import { ErrorAlert, ErrorNote } from '../components/ErrorAlert';
 import { PageHeader } from '../components/PageHeader';
 import { joinableProfiles, newIdempotencyKey, refreshQuery } from '../lib/units';
-import type { GqlGetUnitCampaignJoinInfoQuery, GqlListMyProfilesQuery, GqlListMySharesQuery } from '../types/graphql-generated';
+import type {
+  GqlGetUnitCampaignJoinInfoQuery,
+  GqlListMyProfilesQuery,
+  GqlListMySharesQuery,
+} from '../types/graphql-generated';
 
 interface JoinedNotice {
   campaignName: string;
@@ -50,14 +40,8 @@ export const UnitCampaignJoinPage: React.FC = () => {
   const [localMessage, setLocalMessage] = useState<string | null>(null);
   const [joined, setJoined] = useState<JoinedNotice | null>(null);
 
-  // Apollo v4 answers a lazy query through its result object rather than through
-  // completion callbacks, so the preview and the server's refusal are read from that
-  // result. The code that was looked up is held separately: editing the field
-  // afterwards must not re-point the preview at whatever the new text names.
   const [lookupJoinInfo, lookup] = useLazyQuery<GqlGetUnitCampaignJoinInfoQuery>(GET_UNIT_CAMPAIGN_JOIN_INFO);
   const profiles = useQuery<GqlListMyProfilesQuery>(LIST_MY_PROFILES, { variables: { limit: 100 } });
-  // A profile shared with WRITE joins on the holder's behalf, so the picker's list is
-  // both sources; a failed shares read simply leaves the owned profiles.
   const shares = useQuery<GqlListMySharesQuery>(LIST_MY_SHARES);
   const preview = readPreview(lookup.data);
 
@@ -131,11 +115,6 @@ const JoinLookupCard: React.FC<{
   </Card>
 );
 
-/**
- * A message typed by the caller and a refusal from the server are different facts;
- * only one is shown, because "enter the code" above "that code is not known" reads
- * as though both happened.
- */
 const JoinLookupMessages: React.FC<{ localMessage: string | null; serverError: string | null }> = ({
   localMessage,
   serverError,
@@ -162,11 +141,6 @@ const JoinPreviewCard: React.FC<{ preview: JoinPreview | null }> = ({ preview })
   );
 };
 
-/**
- * Joining is a mutation of the Scout's own campaign, so it is issued here rather
- * than in the page: the page keeps the preview, and this card keeps the profile
- * choice and whatever the server said about the attempt.
- */
 const JoinProfileCard: React.FC<{
   preview: JoinPreview | null;
   joined: JoinedNotice | null;
@@ -177,14 +151,9 @@ const JoinProfileCard: React.FC<{
 }> = ({ preview, joined, profiles, joinCode, onJoined, onProfileUsed }) => {
   const [profileId, setProfileId] = useState('');
   const [error, setError] = useState<string | null>(null);
-  // One key for this card's intent: a retry after a dropped connection is the same
-  // join and must replay the original write rather than ask for a second membership.
   const [idempotencyKey] = useState(newIdempotencyKey);
   const [joinCampaign, { loading }] = useMutation(JOIN_UNIT_CAMPAIGN);
 
-  // The card exists only once a code has resolved to an open campaign, and only
-  // until the join lands; both are stated before the write so the write can assume
-  // the campaign it is naming.
   if (!preview || joined) return null;
 
   const join = async () => {
@@ -228,12 +197,7 @@ const JoinSubmit: React.FC<{ loading: boolean; disabled: boolean; onJoin: () => 
   disabled,
   onJoin,
 }) => (
-  <Button
-    variant="contained"
-    onClick={() => void onJoin()}
-    disabled={loading || disabled}
-    data-testid="submit-join"
-  >
+  <Button variant="contained" onClick={() => void onJoin()} disabled={loading || disabled} data-testid="submit-join">
     {loading ? 'Joining…' : 'Join campaign'}
   </Button>
 );
@@ -247,13 +211,11 @@ const JoinedNoticeAlert: React.FC<{ notice: JoinedNotice | null }> = ({ notice }
   );
 };
 
-/** ACTIVE is the state a fresh join lands in; anything else is named as it is. */
 function joinedMessage(notice: JoinedNotice): string {
   if (notice.status === 'ACTIVE') return `Joined ${notice.campaignName}. Your Unit admin can now add you to events.`;
   return `Your membership in ${notice.campaignName} is ${notice.status}.`;
 }
 
-/** A profile without a current campaign has nothing to attach to the Unit Campaign. */
 function campaignIdForProfile(profiles: ScoutProfile[], profileId: string): string | undefined {
   return profiles.find((profile) => profile.profileId === profileId)?.latestCampaign?.campaignId;
 }

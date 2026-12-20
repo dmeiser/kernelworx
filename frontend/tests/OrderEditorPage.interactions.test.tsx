@@ -1,6 +1,3 @@
-/**
- * OrderEditorPage interaction tests - form interactions, validation, order creation/update
- */
 
 import React from 'react';
 import { describe, test, expect, vi, beforeEach } from 'vitest';
@@ -330,7 +327,6 @@ describe('OrderEditorPage - Create Order', () => {
       { timeout: 10000 },
     );
 
-    // Wait for payment methods to load
     await waitFor(
       () => {
         const paymentSelect = screen.getByRole('combobox', { name: /payment method/i });
@@ -339,7 +335,6 @@ describe('OrderEditorPage - Create Order', () => {
       { timeout: 5000 },
     );
 
-    // With no customer name, the Create Order button should be disabled
     const submitButton = screen.getByRole('button', { name: /create order/i });
     expect(submitButton).toBeDisabled();
   }, 15000);
@@ -363,7 +358,6 @@ describe('OrderEditorPage - Create Order', () => {
       { timeout: 5000 },
     );
 
-    // Fill customer name but leave product selection empty
     fireEvent.change(screen.getByLabelText(/Customer Name/i), { target: { value: 'John Doe' } });
 
     await user.click(screen.getByRole('button', { name: /create order/i }));
@@ -392,10 +386,8 @@ describe('OrderEditorPage - Create Order', () => {
       { timeout: 5000 },
     );
 
-    // Fill in customer name so button is enabled, but don't add a product
     fireEvent.change(screen.getByLabelText(/Customer Name/i), { target: { value: 'John Doe' } });
 
-    // Now the button should be enabled — click to trigger product validation error
     await waitFor(
       () => {
         expect(screen.getByRole('button', { name: /create order/i })).not.toBeDisabled();
@@ -403,13 +395,11 @@ describe('OrderEditorPage - Create Order', () => {
       { timeout: 3000 },
     );
 
-    // Trigger validation error by clicking submit without products
     fireEvent.click(screen.getByRole('button', { name: /create order/i }));
     await waitFor(() => {
       expect(screen.getByText('At least one product is required')).toBeInTheDocument();
     });
 
-    // Close the error
     const closeButton = screen.getByRole('button', { name: /close/i });
     await user.click(closeButton);
 
@@ -429,13 +419,11 @@ describe('OrderEditorPage - Create Order', () => {
       { timeout: 10000 },
     );
 
-    // Should start with one line item (one row in the table)
     const addButton = screen.getByRole('button', { name: /add product/i });
     await user.click(addButton);
 
-    // Now there should be 2 rows - check the table has more rows
     const rows = screen.getAllByRole('row');
-    expect(rows.length).toBeGreaterThan(2); // header + 2 data rows
+    expect(rows.length).toBeGreaterThan(2);
   }, 15000);
 
   test('cancel navigates back to orders list', async () => {
@@ -449,7 +437,6 @@ describe('OrderEditorPage - Create Order', () => {
       { timeout: 10000 },
     );
 
-    // Click cancel button (the one in the actions area)
     const cancelButtons = screen.getAllByRole('button', { name: /cancel/i });
     await user.click(cancelButtons[cancelButtons.length - 1]);
 
@@ -498,7 +485,6 @@ describe('OrderEditorPage - Create Order', () => {
       { timeout: 10000 },
     );
 
-    // Wait for payment methods to load (Cash selected by default)
     await waitFor(
       () => {
         const paymentSelect = screen.getByRole('combobox', { name: /payment method/i });
@@ -507,10 +493,8 @@ describe('OrderEditorPage - Create Order', () => {
       { timeout: 5000 },
     );
 
-    // Initially disabled (no customer name)
     expect(screen.getByRole('button', { name: /create order/i })).toBeDisabled();
 
-    // Fill in customer name → button becomes enabled
     fireEvent.change(screen.getByLabelText(/Customer Name/i), { target: { value: 'John Doe' } });
 
     await waitFor(() => {
@@ -519,7 +503,7 @@ describe('OrderEditorPage - Create Order', () => {
   }, 15000);
 
   test('shows mutation error message when create order fails', async () => {
-    renderCreateOrder(baseMocks()); // no CREATE_ORDER mock → mutation will fail
+    renderCreateOrder(baseMocks());
 
     await waitFor(
       () => {
@@ -536,10 +520,8 @@ describe('OrderEditorPage - Create Order', () => {
       { timeout: 5000 },
     );
 
-    // Fill customer name
     fireEvent.change(screen.getByLabelText(/Customer Name/i), { target: { value: 'John Doe' } });
 
-    // Select a product
     const productSelects = screen
       .getAllByRole('combobox')
       .filter((el) => !(el as HTMLSelectElement).getAttribute('aria-label')?.toLowerCase().includes('payment'));
@@ -554,12 +536,10 @@ describe('OrderEditorPage - Create Order', () => {
       { timeout: 5000 },
     );
 
-    // Submit — mutation should fail (no mock) → error alert appears
     fireEvent.click(screen.getByRole('button', { name: /create order/i }));
 
     await waitFor(
       () => {
-        // An error alert should appear when mutation fails
         const alerts = screen.queryAllByRole('alert');
         expect(alerts.length).toBeGreaterThan(0);
       },
@@ -749,7 +729,6 @@ describe('OrderEditorPage - Create Order', () => {
     ];
     renderCreateOrder(neverResolvesMocks);
 
-    // Initially payment methods are loading
     await waitFor(
       () => {
         expect(screen.getByRole('heading', { name: /create order/i })).toBeInTheDocument();
@@ -1116,7 +1095,6 @@ describe('OrderEditorPage - Edit Order', () => {
       { timeout: 10000 },
     );
 
-    // 'Edit Order' appears both as a breadcrumb label and as the page heading
     expect(screen.getAllByText('Edit Order').length).toBeGreaterThanOrEqual(1);
   }, 15000);
 
@@ -1161,7 +1139,6 @@ describe('OrderEditorPage - Edit Order', () => {
     fireEvent.change(screen.getByLabelText(/Customer Name/i), { target: { value: 'Edited Name' } });
     expect(screen.getByDisplayValue('Edited Name')).toBeInTheDocument();
 
-    // Simulate an Apollo cache re-emit with the same order ID but new object identity
     client.cache.writeQuery({
       query: GET_ORDER,
       variables: { orderId: ORDER_DB },
@@ -1388,7 +1365,6 @@ describe('OrderEditorPage - Edit Order', () => {
       { timeout: 5000 },
     );
 
-    // Reload the saved order in a fresh editor (fresh Apollo cache) and save again.
     firstRender.unmount();
     let reloadSaveInput: Record<string, unknown> | undefined;
     const reloadMocks = [
@@ -1472,7 +1448,6 @@ describe('OrderEditorPage - Edit Order', () => {
       defaultOptions: { watchQuery: { fetchPolicy: 'cache-and-network' } },
     });
 
-    // First open: load the fulfilled order with two lines, increase LINE#1 and remove LINE#2.
     const firstRender = renderEditOrderWithClient([], client);
     await waitFor(
       () => {
@@ -1489,8 +1464,6 @@ describe('OrderEditorPage - Edit Order', () => {
     });
     firstRender.unmount();
 
-    // Reopen with the same Apollo client while the network refetch is delayed; the cached
-    // pre-edit order still contains LINE#2 and must not be used to initialize the form.
     renderEditOrderWithClient([], client);
 
     await waitFor(
@@ -1835,13 +1808,11 @@ describe('OrderEditorPage - QR Code', () => {
       { timeout: 5000 },
     );
 
-    // Click QR button to open modal
     await user.click(screen.getByRole('button', { name: /view qr code/i }));
     await waitFor(() => {
       expect(screen.getByText(/Payment QR Code/i)).toBeInTheDocument();
     });
 
-    // Close modal
     await user.click(screen.getByRole('button', { name: /close/i }));
   }, 20000);
 });
@@ -1862,13 +1833,11 @@ describe('OrderEditorPage - Line Items', () => {
       { timeout: 10000 },
     );
 
-    // Add 2 more items
     await user.click(screen.getByRole('button', { name: /add product/i }));
     await user.click(screen.getByRole('button', { name: /add product/i }));
 
-    // Should now have 3 data rows
     const rows = screen.getAllByRole('row');
-    expect(rows.length).toBeGreaterThanOrEqual(4); // header + 3 rows
+    expect(rows.length).toBeGreaterThanOrEqual(4);
   }, 15000);
 
   test('remove item button is disabled with single line item', async () => {
@@ -1881,7 +1850,6 @@ describe('OrderEditorPage - Line Items', () => {
       { timeout: 10000 },
     );
 
-    // With 1 item, the delete button should be disabled
     const deleteButtons = screen
       .getAllByRole('button')
       .filter((btn) => btn.querySelector('svg[data-testid="DeleteIcon"]'));
@@ -1900,7 +1868,6 @@ describe('OrderEditorPage - Line Items', () => {
       { timeout: 10000 },
     );
 
-    // The products section shows Total (the order total heading)
     expect(screen.getAllByText(/total/i).length).toBeGreaterThanOrEqual(1);
   }, 15000);
 
@@ -1915,7 +1882,6 @@ describe('OrderEditorPage - Line Items', () => {
       { timeout: 10000 },
     );
 
-    // Add two more line items so removal is allowed
     await user.click(screen.getByRole('button', { name: /add product/i }));
     await user.click(screen.getByRole('button', { name: /add product/i }));
 

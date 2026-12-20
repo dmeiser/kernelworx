@@ -1,9 +1,3 @@
-/**
- * LoadingState - Consistent centered loading spinner for pages and sections
- *
- * Use for full-page loads (default minHeight) or inline section loads (minHeight="200px" or "auto").
- */
-
 import React from 'react';
 import { Box, CircularProgress, type CircularProgressProps } from '@mui/material';
 

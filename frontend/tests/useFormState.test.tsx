@@ -1,6 +1,3 @@
-/**
- * Tests for useFormState hook
- */
 
 import { describe, it, expect } from 'vitest';
 import { renderHook, act } from '@testing-library/react';
@@ -147,7 +144,6 @@ describe('useFormState', () => {
         }),
       );
 
-      // Trigger validation
       act(() => {
         result.current.setValue('email', 'test@example.com');
       });
@@ -181,7 +177,6 @@ describe('useFormState', () => {
       expect(result.current.values).toEqual(newValues);
       expect(result.current.isDirty).toBe(false);
 
-      // Reset should now reset to newValues
       act(() => {
         result.current.setValue('name', 'Changed Again');
       });
@@ -212,7 +207,6 @@ describe('useFormState', () => {
         result.current.setValue('name', 'Jane');
       });
 
-      // Name is now set, but email is still missing
       expect(result.current.errors.name).toBeUndefined();
       expect(result.current.errors.email).toBe('Email is required');
       expect(result.current.isValid).toBe(false);
@@ -248,7 +242,6 @@ describe('useFormState', () => {
         }),
       );
 
-      // Trigger initial validation
       act(() => {
         result.current.setValue('name', 'Test');
       });

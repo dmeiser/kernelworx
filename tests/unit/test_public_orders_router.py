@@ -1,17 +1,3 @@
-"""Unit tests for the public-orders Lambda dispatcher (PRIN-5).
-
-The dispatcher lives in ``src/handlers/public_orders_router.py`` and is wrapped
-into the deployed entry point by ``public_orders_offer`` (Terraform registers
-``handlers.public_orders_offer.handler``). Three surfaces share one Lambda and
-arrive with different discriminators: the pipeline's email invoke carries an
-``operation`` field and no ``info``, while the two API-key reads arrive through
-``lambda_unit_resolver.js`` with the whole AppSync context, so ``info.fieldName``
-routes them.
-
-The routing itself is exercised here against stubs; the end-to-end behavior of
-each surface stays in that surface's own test module.
-"""
-
 from __future__ import annotations
 
 import ast
@@ -38,7 +24,6 @@ def _event(**overrides: Any) -> Dict[str, Any]:
 
 
 def _module_scope_imports(source: str) -> list[str]:
-    """Module names imported at module scope, including try/except import blocks."""
     names: list[str] = []
     for node in ast.parse(source).body:
         if isinstance(node, ast.ImportFrom):
@@ -63,7 +48,6 @@ class TestRouting:
         mailer.assert_called_once_with(event, None)
 
     def test_the_email_operation_routes_ahead_of_the_field_name(self) -> None:
-        """An Invoke payload has no field name; the discriminator wins regardless."""
         event = _event(operation="send_order_emails")
         with (
             patch.object(router, "handle_send_order_emails", return_value="mailer"),
@@ -87,7 +71,6 @@ class TestRouting:
 
     @pytest.mark.parametrize("info", [{"fieldName": "publicSomethingElse"}, {}, None])
     def test_an_unknown_or_missing_field_is_a_structured_internal_error(self, info: Any) -> None:
-        """``route`` is undecorated, so the caller's decorator maps this payload."""
         with pytest.raises(AppError) as exc:
             router.route({"arguments": {}, "info": info}, None)
         assert exc.value.error_code is ErrorCode.INTERNAL_ERROR
@@ -95,9 +78,8 @@ class TestRouting:
 
 class TestEntryPointWiring:
     def test_the_offer_module_still_exposes_the_deployed_entry_point(self) -> None:
-        """Terraform resolves ``handlers.public_orders_offer.handler``."""
         assert callable(offer.handler)
-        assert offer.handler is not router.route  # the decorator wraps the dispatcher
+        assert offer.handler is not router.route
 
     def test_the_entry_point_maps_an_unsupported_field_to_the_error_payload(self) -> None:
         result = offer.handler({"arguments": {}, "info": {"fieldName": "publicNope"}}, None)
@@ -105,11 +87,5 @@ class TestEntryPointWiring:
         assert result["errorCode"] is ErrorCode.INTERNAL_ERROR
 
     def test_the_router_does_not_import_the_offer_module_at_module_scope(self) -> None:
-        """The pair is cyclic by construction; only a deferred import keeps it loadable.
-
-        ``public_orders_offer`` imports the router to build the entry point, so a
-        module-scope import of the offer module back would fail depending on which
-        module the Lambda runtime loads first.
-        """
         imported = _module_scope_imports(ROUTER_SOURCE.read_text())
         assert not any("public_orders_offer" in name for name in imported), imported

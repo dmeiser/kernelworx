@@ -14,7 +14,6 @@ describe('esbuild dependency pinning (#282)', () => {
     const esbuildVersion = pkg.devDependencies?.esbuild;
     expect(esbuildVersion).toBeDefined();
 
-    // Must be exact semver (e.g. 0.28.2) and not a range like ^0.28.2 or ~0.28.2
     expect(esbuildVersion).toMatch(/^\d+\.\d+\.\d+$/);
     expect(esbuildVersion).not.toMatch(/^[\^~><=]/);
     expect(esbuildVersion).toBe('0.28.2');

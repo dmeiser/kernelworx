@@ -1,21 +1,3 @@
-"""Tests for the resolver-order guard's plan-derived exclusion set.
-
-The guard in scripts/appsync-ensure-resolver-order.sh runs before the deploy's
-main apply. It plans, reads every planned `aws_appsync_function` /
-`aws_appsync_datasource` deletion address out of the plan JSON, and applies
-everything else with `tofu apply -exclude=<addr>` so the reference-releasing
-updates land while the destroys remain for the main apply. AWS refuses
-`DeleteFunction`/`DeleteDataSource` while something still references the object,
-and removing the object from the configuration removes the dependency edge that
-ordered its destroy after the referencing updates — the #750 prod outage (13
-consecutive failed deploys) and the #298-#301 Lambda-to-JS migrations before it.
-
-These tests drive the script with a stubbed `tofu` on PATH and fixture plan JSON,
-asserting the derived `-exclude` set for each plan shape. The `-exclude`
-semantics themselves were verified against a real OpenTofu 1.13.1 engine (see
-the PR description); the mocks here pin only the script's derivation.
-"""
-
 from __future__ import annotations
 
 import json
@@ -26,8 +8,6 @@ from pathlib import Path
 
 import pytest
 
-# Last night's prod plan shape (#750): two NONE data sources deleted while three
-# functions are re-pointed to the shared NoneDataSource in the same change.
 PLAN_FUNCTION_REPOINT_PLUS_DATASOURCE_DELETE = {
     "resource_changes": [
         {
@@ -63,7 +43,6 @@ PLAN_FUNCTION_REPOINT_PLUS_DATASOURCE_DELETE = {
     ]
 }
 
-# A plan with no AppSync changes at all: the guard must stay a silent no-op.
 PLAN_WITHOUT_APPSYNC_CHANGES = {
     "resource_changes": [
         {
@@ -79,8 +58,6 @@ PLAN_WITHOUT_APPSYNC_CHANGES = {
     ]
 }
 
-# A datasource nothing references any more: the guard still defers the delete to
-# the main apply (its exclude-apply is a no-op there) rather than failing.
 PLAN_DATASOURCE_DELETE_WITHOUT_REFERENCES = {
     "resource_changes": [
         {
@@ -96,8 +73,6 @@ PLAN_DATASOURCE_DELETE_WITHOUT_REFERENCES = {
     ]
 }
 
-# A replaced function carries actions ["delete","create"]; the whole replacement
-# is deferred to the main apply, where OpenTofu re-orders create before destroy.
 PLAN_FUNCTION_REPLACEMENT = {
     "resource_changes": [
         {
@@ -154,7 +129,6 @@ def repo_root() -> Path:
 
 @pytest.fixture
 def mock_tofu(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
-    """Install a stubbed `tofu` on PATH; return the mock's state dir."""
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
     (bin_dir / "tofu").write_text(TOFU_MOCK)
@@ -185,7 +159,6 @@ def run_guard(repo_root: Path, cwd: Path, extra_args: list[str]) -> subprocess.C
 
 
 def apply_calls(state_dir: Path) -> list[list[str]]:
-    """Return each recorded `tofu apply` invocation as a list of arguments."""
     log = state_dir / "calls.log"
     if not log.exists():
         return []
@@ -211,7 +184,6 @@ class TestDerivedExclusions:
     def test_function_repoint_plus_datasource_delete_defers_only_the_deletes(
         self, repo_root: Path, mock_tofu: Path, tmp_path: Path
     ) -> None:
-        """The #750 shape: both datasource deletes excluded, function updates applied."""
         write_plan(mock_tofu, PLAN_FUNCTION_REPOINT_PLUS_DATASOURCE_DELETE)
 
         result = run_guard(repo_root, tmp_path, [])
@@ -223,12 +195,10 @@ class TestDerivedExclusions:
             "module.appsync.aws_appsync_datasource.payment_methods_none",
             "module.appsync.aws_appsync_datasource.filter_payment_methods_none",
         }
-        # The re-pointed functions must land in the guard pass, never be excluded.
         for addr in excludes_of(calls[0]):
             assert "aws_appsync_function" not in addr
         assert not [arg for arg in calls[0] if arg.startswith("-target=")], (
-            "the guard must not target: a hand-maintained target list is the failure mode "
-            "this change removes"
+            "the guard must not target: a hand-maintained target list is the failure mode this change removes"
         )
 
     def test_every_planned_deletion_address_is_named_in_the_log(
@@ -260,7 +230,6 @@ class TestDerivedExclusions:
     def test_datasource_delete_without_references_still_defers_the_delete(
         self, repo_root: Path, mock_tofu: Path, tmp_path: Path
     ) -> None:
-        """Nothing references the datasource: the guard is harmless, the main apply deletes."""
         write_plan(mock_tofu, PLAN_DATASOURCE_DELETE_WITHOUT_REFERENCES)
 
         result = run_guard(repo_root, tmp_path, [])
@@ -270,10 +239,7 @@ class TestDerivedExclusions:
         assert len(calls) == 1, f"expected one reference-releasing apply, got: {calls}"
         assert excludes_of(calls[0]) == ["module.appsync.aws_appsync_datasource.retired"]
 
-    def test_replaced_function_is_deferred_whole(
-        self, repo_root: Path, mock_tofu: Path, tmp_path: Path
-    ) -> None:
-        """actions ["delete","create"] is excluded so the main apply orders the replacement."""
+    def test_replaced_function_is_deferred_whole(self, repo_root: Path, mock_tofu: Path, tmp_path: Path) -> None:
         write_plan(mock_tofu, PLAN_FUNCTION_REPLACEMENT)
 
         result = run_guard(repo_root, tmp_path, [])
@@ -325,7 +291,6 @@ class TestGuardFailureAborts:
     def test_apply_failure_exits_nonzero_without_retrying(
         self, repo_root: Path, mock_tofu: Path, tmp_path: Path
     ) -> None:
-        """A guard failure must stop the deploy before the main apply touches anything."""
         write_plan(mock_tofu, PLAN_FUNCTION_REPOINT_PLUS_DATASOURCE_DELETE)
         (mock_tofu / "apply_fail_1.stderr").write_text(
             "Error: updating AppSync Function: BadRequestException: Data source is still in use by functions\n"
@@ -339,7 +304,6 @@ class TestGuardFailureAborts:
         assert len(apply_calls(mock_tofu)) == 1, "the guard must not paper over a real apply failure"
 
     def test_hand_maintained_target_flag_is_rejected(self, repo_root: Path, mock_tofu: Path, tmp_path: Path) -> None:
-        """A stale `-t` call site fails loudly instead of silently restoring the old contract."""
         result = run_guard(
             repo_root,
             tmp_path,

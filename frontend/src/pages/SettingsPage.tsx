@@ -1,7 +1,3 @@
-/**
- * SettingsPage - User account settings and preferences
- */
-
 import React from 'react';
 import { buildInfo } from '../lib/buildInfo';
 import { useNavigate } from 'react-router-dom';
@@ -12,8 +8,6 @@ import { useAuth } from '../contexts/AuthContext';
 
 export const SettingsPage: React.FC = () => {
   const navigate = useNavigate();
-  // Admin status comes from the Cognito JWT cognito:groups claim via AuthContext,
-  // not from GET_MY_ACCOUNT (the Account type has no isAdmin field).
   const { logout, isAdmin } = useAuth();
 
   const handleLogout = () => {
@@ -26,7 +20,6 @@ export const SettingsPage: React.FC = () => {
     <Box>
       <PageHeader title="Account Settings" />
 
-      {/* Quick Actions */}
       <Paper sx={{ p: { xs: 2, sm: 3 }, mb: { xs: 2, sm: 3 } }}>
         <Typography variant="h6" gutterBottom>
           Quick Actions
@@ -78,7 +71,6 @@ export const SettingsPage: React.FC = () => {
         </Stack>
       </Paper>
 
-      {/* Data & Privacy */}
       <Paper sx={{ p: { xs: 2, sm: 3 }, mb: { xs: 2, sm: 3 } }}>
         <Typography variant="h6" gutterBottom>
           Data & Privacy
@@ -103,7 +95,6 @@ export const SettingsPage: React.FC = () => {
         </Stack>
       </Paper>
 
-      {/* About */}
       <Paper sx={{ p: { xs: 2, sm: 3 }, mb: { xs: 2, sm: 3 } }}>
         <Typography variant="h6" gutterBottom>
           About KernelWorx
@@ -128,7 +119,6 @@ export const SettingsPage: React.FC = () => {
         </Stack>
       </Paper>
 
-      {/* Support */}
       <Paper sx={{ p: { xs: 2, sm: 3 }, mb: { xs: 2, sm: 3 } }}>
         <Typography variant="h6" gutterBottom>
           Support KernelWorx
@@ -151,7 +141,6 @@ export const SettingsPage: React.FC = () => {
         </Stack>
       </Paper>
 
-      {/* Logout */}
       <Paper
         sx={{
           p: { xs: 2, sm: 3 },

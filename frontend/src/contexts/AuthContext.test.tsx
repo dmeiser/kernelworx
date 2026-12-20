@@ -1,14 +1,3 @@
-/**
- * AuthContext tests
- *
- * Regression test for the post-MFA login redirect bug (KW-ISSUE-336): a direct
- * sign-in (password + TOTP confirmSignIn, passkey, or first-factor selection)
- * completes by dispatching a `signedIn` auth event. The provider must react to
- * that event by re-checking the session so `isAuthenticated` flips to true.
- * Without the handler, the post-challenge redirect lands on a guarded route that
- * still sees the stale unauthenticated state and bounces the user back to /login.
- */
-
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { render, screen, waitFor, act, renderHook } from '@testing-library/react';
 import { Hub } from 'aws-amplify/utils';
@@ -48,8 +37,6 @@ describe('AuthProvider signedIn auth event', () => {
   beforeEach(() => {
     sessionHasTokens = false;
     vi.mocked(fetchAuthSession).mockImplementation(async (): Promise<AuthSession> => {
-      // Read the flag at call time so the mount-time check sees "no tokens" and
-      // the signedIn-triggered check sees "tokens present".
       if (sessionHasTokens) {
         return { tokens: { idToken: { payload: {} } } } as unknown as AuthSession;
       }
@@ -67,13 +54,9 @@ describe('AuthProvider signedIn auth event', () => {
       </AuthProvider>,
     );
 
-    // Unauthenticated until a direct sign-in completes, and the initial mount
-    // check has settled.
     await waitFor(() => expect(screen.getByTestId('auth')).toHaveTextContent('false'));
     await waitFor(() => expect(screen.getByTestId('loading')).toHaveTextContent('false'));
 
-    // Simulate a completed direct sign-in: tokens now exist and Amplify
-    // dispatches the `signedIn` auth event.
     sessionHasTokens = true;
     Hub.dispatch('auth', { event: 'signedIn' }, 'Auth');
 
@@ -89,8 +72,6 @@ describe('AuthProvider signedIn auth event', () => {
 
     await waitFor(() => expect(screen.getByTestId('loading')).toHaveTextContent('false'));
 
-    // An event with no registered handler must leave the (unauthenticated)
-    // session untouched.
     Hub.dispatch('auth', { event: 'someUnrelatedEvent' }, 'Auth');
 
     await new Promise((resolve) => setTimeout(resolve, 50));

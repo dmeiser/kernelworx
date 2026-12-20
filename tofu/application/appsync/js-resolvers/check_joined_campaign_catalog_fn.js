@@ -1,9 +1,6 @@
 import { util } from '@aws-appsync/utils';
 import { normalizeIdOrPrefix } from './lib/ids.js';
 
-// Whether this update would move the campaign to a different catalog. An
-// omitted (or null, rejected downstream) catalogId leaves the stored catalog
-// alone, and re-sending the current catalog is a no-op.
 function catalogChangeRequested(ctx) {
     const input = (ctx.args && ctx.args.input) || {};
     if (input.catalogId === undefined || input.catalogId === null) {
@@ -23,8 +20,6 @@ export function request(ctx) {
     }
     const campaign = ctx.stash.campaign;
     const campaignId = normalizeIdOrPrefix(campaign.campaignId, 'CAMPAIGN#');
-    // The membership guard (data model §5.6) is the only current record of a
-    // live join: the Campaign row's unitCampaignId link survives removal.
     return {
         operation: 'GetItem',
         key: util.dynamodb.toMapValues({
