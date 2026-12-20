@@ -1420,7 +1420,7 @@ class TestDeleteCampaignOrdersUnitPreflight:
                     campaign_name="Pack Fall",
                     campaign_year=2026,
                     catalog_id="CATALOG#cat-1",
-                    join_code="ABCDEFGHJKMNPQRS",
+                    join_code="JOINCODE2026TEST",
                     created_by_account_id="ACCOUNT#admin-1",
                     now_iso=self._NOW,
                 )
@@ -1668,8 +1668,8 @@ class TestDeleteCampaignOrdersUnitPreflight:
         self._seed_campaign(profiles_table, campaigns_table, orders_table)
         campaigns_table.update_item(
             Key={"profileId": self._PROFILE_ID, "campaignId": self._CAMPAIGN_ID},
-            UpdateExpression="SET unitCampaignId = :ucid",
-            ExpressionAttributeValues={":ucid": self._UNIT_CAMPAIGN_ID},
+            UpdateExpression="SET unitCampaignId = :unit_campaign_id",
+            ExpressionAttributeValues={":unit_campaign_id": self._UNIT_CAMPAIGN_ID},
         )
         self._seed_join(unit_campaigns_table, status=unit_campaign_models.MEMBERSHIP_STATUS_ACTIVE)
         unit_campaigns_table.delete_item(Key=unit_campaign_models.guard_key(self._CAMPAIGN_ID))
@@ -1809,8 +1809,8 @@ class TestDeleteCampaignOrdersUnitPreflight:
         self._seed_campaign(profiles_table, campaigns_table, orders_table)
         campaigns_table.update_item(
             Key={"profileId": self._PROFILE_ID, "campaignId": self._CAMPAIGN_ID},
-            UpdateExpression="SET unitCampaignId = :ucid",
-            ExpressionAttributeValues={":ucid": "unit-campaign-missing"},
+            UpdateExpression="SET unitCampaignId = :unit_campaign_id",
+            ExpressionAttributeValues={":unit_campaign_id": "unit-campaign-missing"},
         )
         self._seed_join(unit_campaigns_table, status=unit_campaign_models.MEMBERSHIP_STATUS_REMOVED)
         # Commitment on a different Unit Campaign should not block.

@@ -443,7 +443,9 @@ def _refuse_campaign_delete(reason: str) -> NoReturn:
     raise AppError(ErrorCode.CONFLICT, f"Cannot delete this Campaign: {reason}")
 
 
-def _verified_memberships_for_campaign(campaign: Dict[str, Any], campaign_id: str, profile_id: str) -> List[Dict[str, Any]]:
+def _verified_memberships_for_campaign(
+    campaign: Dict[str, Any], campaign_id: str, profile_id: str
+) -> List[Dict[str, Any]]:
     """Return the base-table membership rows for this Scout Campaign.
 
     Discovery uses ``campaignId-index`` plus the legacy ``Campaign.unitCampaignId``
@@ -451,9 +453,11 @@ def _verified_memberships_for_campaign(campaign: Dict[str, Any], campaign_id: st
     an ACTIVE membership into an inert one.
     """
     candidates = unit_campaign_models.list_memberships_for_campaign(campaign_id)
-    legacy_ucid = campaign.get("unitCampaignId")
-    if legacy_ucid and all(str(row.get("unitCampaignId")) != str(legacy_ucid) for row in candidates):
-        legacy_row = unit_campaign_models.read_membership(str(legacy_ucid), profile_id)
+    legacy_unit_campaign_id = campaign.get("unitCampaignId")
+    if legacy_unit_campaign_id and all(
+        str(row.get("unitCampaignId")) != str(legacy_unit_campaign_id) for row in candidates
+    ):
+        legacy_row = unit_campaign_models.read_membership(str(legacy_unit_campaign_id), profile_id)
         if legacy_row is not None:
             candidates.append(legacy_row)
 
@@ -493,7 +497,9 @@ def _assert_no_event_work(campaign_id: str, profile_id: str, unit_campaign_id: s
             work_rows = show_and_sell_finalization_models.finalization_work_snapshot_rows(
                 event_id, str(finalization[show_and_sell_finalization_models.FINALIZATION_ID_ATTRIBUTE])
             )
-            if any(row.get(show_and_sell_finalization_models.CAMPAIGN_ID_ATTRIBUTE) == campaign_id for row in work_rows):
+            if any(
+                row.get(show_and_sell_finalization_models.CAMPAIGN_ID_ATTRIBUTE) == campaign_id for row in work_rows
+            ):
                 _refuse_campaign_delete(f"finalized Show & Sell work on event {event_id} still references it.")
 
 
@@ -508,7 +514,9 @@ def _assert_no_custody_or_totals(campaign_id: str, profile_id: str, unit_campaig
         _assert_no_event_work(campaign_id, profile_id, unit_campaign_id)
 
 
-def _inert_cleanup_actions(campaign_id: str, inert_memberships: List[Dict[str, Any]], guard: Optional[Dict[str, Any]]) -> List[Dict[str, Any]]:
+def _inert_cleanup_actions(
+    campaign_id: str, inert_memberships: List[Dict[str, Any]], guard: Optional[Dict[str, Any]]
+) -> List[Dict[str, Any]]:
     """Build the conditional TransactWriteItems deletes for inert membership + guard state."""
     actions: List[Dict[str, Any]] = []
     for membership in inert_memberships:
@@ -553,9 +561,9 @@ def preflight_campaign_unit_dependencies(campaign: Dict[str, Any], campaign_id: 
     concurrent rejoin aborts the cascade before an Order is touched.
     """
     guard = unit_campaign_models.read_membership_guard(campaign_id)
-    active_ucid = unit_campaign_models.guard_active_unit_campaign_id(guard)
-    if active_ucid is not None:
-        _refuse_campaign_delete(f"Scout Campaign is joined to Unit Campaign {active_ucid}.")
+    active_unit_campaign_id = unit_campaign_models.guard_active_unit_campaign_id(guard)
+    if active_unit_campaign_id is not None:
+        _refuse_campaign_delete(f"Scout Campaign is joined to Unit Campaign {active_unit_campaign_id}.")
 
     memberships = _verified_memberships_for_campaign(campaign, campaign_id, profile_id)
     inert_memberships: List[Dict[str, Any]] = []
