@@ -40,7 +40,7 @@ import hashlib
 import json
 from datetime import datetime, timezone
 from decimal import ROUND_HALF_UP, Decimal
-from typing import TYPE_CHECKING, Any, Callable, Dict, List, Mapping, Optional, Sequence, Tuple, cast
+from typing import TYPE_CHECKING, AbstractSet, Any, Callable, Dict, List, Mapping, Optional, Sequence, Tuple, cast
 
 from botocore.exceptions import BotoCoreError, ClientError
 
@@ -8675,6 +8675,7 @@ def _re_finalization_balance_writes(
     product_plans: Sequence[Mapping[str, Any]],
     balances: Mapping[str, Tuple[Optional[Dict[str, Any]], int]],
     releases: Mapping[str, int],
+    reduced_products: AbstractSet[str],
     now_iso: str,
 ) -> Dict[str, int]:
     """Move each product's balance by the net stock difference and the reservation it frees.
@@ -8687,8 +8688,12 @@ def _re_finalization_balance_writes(
     same conditional first-write path a receipt uses, so a positive adjustment reaches
     the ledger AND the balance rather than only one of them. A negative adjustment for
     such a product was already refused upstream: there is nothing on the shelf to take.
-    A product neither moves leaves its balance at the version this request read, pinned
-    as a condition so the answer still describes the stock picture it was computed from.
+    A product whose deltas are both zero still takes a version-only bump when this
+    approval reduced one of its later claims: the reduction's ``inventoryVersion`` then
+    names a version the balance actually holds, and a position reader sees the derived
+    ``assignedOpenQty`` move. Any other product leaves its balance at the version this
+    request read, pinned as a condition so the answer still describes the stock picture
+    it was computed from.
     """
     produced: Dict[str, int] = {}
     for product_id, (balance, _) in balances.items():
@@ -8722,7 +8727,7 @@ def _re_finalization_balance_writes(
             )
             produced[product_id] = 1
             continue
-        if delta or released:
+        if delta or released or product_id in reduced_products:
             plan.add(
                 *inventory_models.inventory_balance_delta_action(
                     unit_campaign_id=campaign_id,
@@ -8752,6 +8757,7 @@ def _stage_re_finalization_products(
     product_plans: Sequence[Mapping[str, Any]],
     balances: Mapping[str, Tuple[Optional[Dict[str, Any]], int]],
     releases: Mapping[str, int],
+    reduced_products: AbstractSet[str],
     now_iso: str,
 ) -> Dict[str, int]:
     """Write the new version's allocation targets, return lines and net stock adjustment.
@@ -8781,7 +8787,9 @@ def _stage_re_finalization_products(
         plan.add(*_put_new_row(tables.show_and_sells.table_name, entry["line"]))
         if entry["movement"] is not None:
             plan.add(*inventory_models.put_inventory_movement_action(entry["movement"]))
-    return _re_finalization_balance_writes(plan, campaign_id, product_plans, balances, releases, now_iso)
+    return _re_finalization_balance_writes(
+        plan, campaign_id, product_plans, balances, releases, reduced_products, now_iso
+    )
 
 
 def _finalization_warnings(reductions: Sequence[Mapping[str, Any]]) -> List[Dict[str, Any]]:
@@ -9224,12 +9232,14 @@ def _stage_finalization_products(
     """
     campaign_id = str(event_row[show_and_sell_models.UNIT_CAMPAIGN_ID_ATTRIBUTE])
     if re_finalizing:
+        reduced_products = {str(reduction["productId"]) for reduction in reductions}
         produced_balances = _stage_re_finalization_products(
             plan,
             campaign_id,
             return_plans,
             balances,
             reservation_releases,
+            reduced_products,
             now_iso,
         )
         _stage_obligation_writes(plan, obligation_updates, new_obligations, now_iso)

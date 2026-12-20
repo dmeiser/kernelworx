@@ -2091,11 +2091,18 @@ def test_a_re_approval_that_moves_no_stock_leaves_a_later_shortage_it_did_not_ca
     overage_before = int(_stored_event(world["show_and_sells"], LAST_EVENT)[ssm.VERSION_ATTRIBUTE])
 
     _ok(_reopen(world))
+    balance_before = _balance_of(world)
     _ok(_finalize(world, returns=[_return(actual=2)], cash=_cash(5000), key="approve-2"))
 
-    assert [(m["productId"], int(m[inv.ASSIGNED_DELTA])) for m in _movements(world, inv.EVENT_AUTO_REDUCE)] == [
-        (PRODUCT, -15)
-    ]
+    reductions = _movements(world, inv.EVENT_AUTO_REDUCE)
+    assert [(m["productId"], int(m[inv.ASSIGNED_DELTA])) for m in reductions] == [(PRODUCT, -15)]
+    balance_after = _balance_of(world)
+    assert int(balance_after[inv.VERSION_ATTRIBUTE]) == int(balance_before[inv.VERSION_ATTRIBUTE]) + 1
+    assert reductions[0][inv.INVENTORY_VERSION_ATTRIBUTE] == int(balance_after[inv.VERSION_ATTRIBUTE])
+    assert (int(balance_after[inv.KERNEL_PHYSICAL_QTY]), int(balance_after[inv.SOLD_IN_POSSESSION_QTY])) == (
+        int(balance_before[inv.KERNEL_PHYSICAL_QTY]),
+        int(balance_before[inv.SOLD_IN_POSSESSION_QTY]),
+    )
     funded = [row for row in _allocation_rows(world, PRODUCT) if row.get("showAndSellId") == LATER_EVENT]
     overage = [row for row in _allocation_rows(world, PRODUCT) if row.get("showAndSellId") == LAST_EVENT]
     assert [int(row[inv.ALLOCATED_QTY]) for row in funded] == [2]
