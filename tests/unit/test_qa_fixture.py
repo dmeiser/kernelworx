@@ -1060,6 +1060,27 @@ def test_sweep_fails_closed_when_the_catalog_claim_cannot_be_released(mod: Modul
     assert len(d.tables["kernelworx-unit-campaigns-ue1-dev"]) == 1
 
 
+def test_catalog_metadata_pks_paginates_consistently(mod: ModuleType) -> None:
+    """The reconciliation read follows LastEvaluatedKey with ConsistentRead=True."""
+    calls: List[Dict[str, Any]] = []
+
+    class PagedDynamo:
+        def scan(self, **kwargs: Any) -> Dict[str, Any]:
+            calls.append(kwargs)
+            if "ExclusiveStartKey" not in kwargs:
+                return {
+                    "Items": [{"pk": {"S": "UNIT_CAMPAIGN#a"}}],
+                    "LastEvaluatedKey": {"pk": {"S": "UNIT_CAMPAIGN#a"}},
+                }
+            return {"Items": [{"pk": {"S": "UNIT_CAMPAIGN#b"}}]}
+
+    pks = mod._catalog_metadata_pks(PagedDynamo(), "CATALOG#lane")
+    assert pks == ["UNIT_CAMPAIGN#a", "UNIT_CAMPAIGN#b"]
+    assert len(calls) == 2
+    assert all(call["ConsistentRead"] is True for call in calls)
+    assert calls[1]["ExclusiveStartKey"] == {"pk": {"S": "UNIT_CAMPAIGN#a"}}
+
+
 def _scoped_total(unit_campaign: str, campaign: str, *, cents: str, sk: str = "SHOW_AND_SELL_TOTAL") -> Dict[str, Any]:
     """One §5.18 Show & Sell credit total, in the key ``total_key`` actually builds.
 

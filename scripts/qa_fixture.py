@@ -1055,11 +1055,12 @@ def apply_down(
             return 1
 
     row_failures = 0
+    catalog_rows: dict[str, list[str]] = {}
     for label, key, key_doc, _reason in rows:
         table = TABLES[label][0]
         try:
             if label == "unit-campaigns" and key_doc.get("sk") == "METADATA":
-                _delete_unit_campaign_metadata(d, key_doc)
+                _delete_unit_campaign_metadata(d, key_doc, catalog_rows)
             else:
                 d.delete_item(TableName=table, Key={k: {"S": v} for k, v in key_doc.items()})
             print(f"  deleted row  {label:<14} {key}", file=out)
@@ -1124,15 +1125,36 @@ def _scan_lane_rows(
         scan_kw["ExclusiveStartKey"] = page["LastEvaluatedKey"]
 
 
-def _delete_unit_campaign_metadata(d: Any, key_doc: dict[str, str]) -> None:
+def _catalog_metadata_pks(d: Any, catalog_id: str) -> list[str]:
+    """Consistent, paginated list of Unit Campaign METADATA keys referencing a catalog."""
+    pks: list[str] = []
+    scan_kw: dict[str, Any] = {
+        "TableName": SWEEP_TABLES["unit-campaigns"][0],
+        "ConsistentRead": True,
+        "FilterExpression": "catalogId = :catalogId AND #sk = :metadata",
+        "ExpressionAttributeNames": {"#sk": "sk"},
+        "ExpressionAttributeValues": {":catalogId": {"S": catalog_id}, ":metadata": {"S": "METADATA"}},
+    }
+    while True:
+        scan_resp = d.scan(**scan_kw)
+        pks.extend(row["pk"]["S"] for row in scan_resp.get("Items", []))
+        if "LastEvaluatedKey" not in scan_resp:
+            return pks
+        scan_kw["ExclusiveStartKey"] = scan_resp["LastEvaluatedKey"]
+
+
+def _delete_unit_campaign_metadata(
+    d: Any, key_doc: dict[str, str], catalog_rows: dict[str, list[str]]
+) -> None:
     """Delete a Unit Campaign metadata row, releasing its catalog claim when it contributed.
 
     ``createUnitCampaign`` increments ``unitCampaignCount`` on the catalog. ``deleteCatalog``
     refuses while that count is positive. This helper reconciles the catalog's count
-    against the remaining rows referencing that catalog: if the count equals remaining
-    + 1, the campaign being swept contributed too, so decrement and delete atomically.
-    Campaigns that never incremented the counter (count == 0) or rows where the count
-    is fully accounted by other campaigns delete directly without decrementing.
+    against the remaining rows referencing that catalog (cached per catalog for the
+    sweep): when count > remaining, the campaign being swept contributed too, so
+    decrement and delete atomically. Campaigns that never incremented the counter
+    (count == 0) or rows where the count is fully accounted by other campaigns
+    delete directly without decrementing.
     """
     table = SWEEP_TABLES["unit-campaigns"][0]
     key = {k: {"S": v} for k, v in key_doc.items()}
@@ -1147,22 +1169,10 @@ def _delete_unit_campaign_metadata(d: Any, key_doc: dict[str, str]) -> None:
     )
     raw_count = (catalog.get("unitCampaignCount") or {}).get("N")
     count = int(raw_count) if raw_count is not None else 0
-    if count == 0:
-        d.delete_item(TableName=table, Key=key)
-        return
-    # Reconcile: count remaining campaign rows referencing this catalog (excluding the one being deleted)
-    remaining = 0
-    scan_resp = d.scan(
-        TableName=table,
-        FilterExpression="catalogId = :catalogId AND #sk = :metadata",
-        ExpressionAttributeNames={"#sk": "sk"},
-        ExpressionAttributeValues={":catalogId": {"S": catalog_id}, ":metadata": {"S": "METADATA"}},
-    )
-    for row in scan_resp.get("Items", []):
-        pk = (row.get("pk") or {}).get("S", "")
-        if pk != key["pk"]["S"]:
-            remaining += 1
-    if count == remaining + 1:
+    if catalog_id not in catalog_rows:
+        catalog_rows[catalog_id] = _catalog_metadata_pks(d, catalog_id)
+    remaining = sum(1 for pk in catalog_rows[catalog_id] if pk != key["pk"]["S"])
+    if count > remaining:
         # This campaign contributed to the count, so decrement and delete atomically
         d.transact_write_items(
             TransactItems=[
@@ -1185,9 +1195,10 @@ def _delete_unit_campaign_metadata(d: Any, key_doc: dict[str, str]) -> None:
                 },
             ]
         )
-        return
-    # Count is fully accounted by other campaigns; this row didn't contribute
-    d.delete_item(TableName=table, Key=key)
+    else:
+        # Count is fully accounted by other campaigns; this row didn't contribute
+        d.delete_item(TableName=table, Key=key)
+    catalog_rows[catalog_id].remove(key["pk"]["S"])
 
 
 def sweep_lane_rows(d: Any, subs: Iterable[str], tokens: dict[str, set[str]], out: TextIO) -> int:
@@ -1276,11 +1287,12 @@ def sweep_lane_rows(d: Any, subs: Iterable[str], tokens: dict[str, set[str]], ou
         print("  row    (no row names these lane tokens in a shape a rule deletes)", file=out)
 
     failures = 0
+    catalog_rows: dict[str, list[str]] = {}
     for label, key, key_doc, _reason in plan:
         table = SWEEP_TABLES[label][0]
         try:
             if label == "unit-campaigns" and key_doc.get("sk") == "METADATA":
-                _delete_unit_campaign_metadata(d, key_doc)
+                _delete_unit_campaign_metadata(d, key_doc, catalog_rows)
             else:
                 d.delete_item(TableName=table, Key={k: {"S": v} for k, v in key_doc.items()})
             print(f"  deleted row  {label:<18} {key}", file=out)
