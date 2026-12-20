@@ -23,7 +23,29 @@ resource "aws_appsync_function" "update_campaign" {
     runtime_version = "1.0.0"
   }
 
-  code = file("${local.js_resolvers_dir}/update_campaign_fn.js")
+  # templatefile() (not file()): ARCH-3 makes a catalogId update a
+  # TransactWriteItems spanning the campaigns row and the unit_campaigns
+  # membership guard, and AppSync takes each transact item's `table` literally.
+  code = templatefile("${local.js_resolvers_dir}/update_campaign_fn.js", {
+    campaigns_table_name      = var.dynamodb_table_names.campaigns
+    unit_campaigns_table_name = var.dynamodb_table_names.unit_campaigns
+  })
+}
+
+# Joined-catalog gate of updateCampaign (ARCH-3): when the update changes the
+# campaign's catalogId, strongly read the membership guard and refuse if the
+# Scout Campaign is currently joined to a Unit Campaign.
+resource "aws_appsync_function" "check_joined_campaign_catalog" {
+  api_id      = aws_appsync_graphql_api.main.id
+  data_source = aws_appsync_datasource.unit_campaigns.name
+  name        = "CheckJoinedCampaignCatalogFn${local.env_suffix}"
+
+  runtime {
+    name            = "APPSYNC_JS"
+    runtime_version = "1.0.0"
+  }
+
+  code = file("${local.js_resolvers_dir}/check_joined_campaign_catalog_fn.js")
 }
 
 resource "aws_appsync_function" "verify_update_catalog_access" {

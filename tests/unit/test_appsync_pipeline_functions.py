@@ -199,6 +199,51 @@ def test_order_write_pipelines_sync_campaign_totals() -> None:
     assert delete_pipeline.index(sync) < delete_pipeline.index(verify)
 
 
+def test_update_campaign_guards_joined_catalog_change() -> None:
+    """ARCH-3: updateCampaign refuses to move a joined Scout Campaign's catalog.
+
+    The refusal lives in the membership-guard read step, so it must run after
+    catalog-access validation and before the campaign write, using the
+    UnitCampaignsDS datasource rather than the CampaignsDS table.
+    """
+    resolvers = _resolver_pipelines("resolvers_mutations.tf")
+    pipeline = resolvers["update_campaign"]
+    catalog_access = "${aws_appsync_function.verify_update_catalog_access.function_id}"
+    joined_guard = "${aws_appsync_function.check_joined_campaign_catalog.function_id}"
+    write = "${aws_appsync_function.update_campaign.function_id}"
+
+    assert pipeline.count(joined_guard) == 1
+    assert pipeline.index(catalog_access) < pipeline.index(joined_guard) < pipeline.index(write)
+    assert len(pipeline) <= 10, f"updateCampaign carries {len(pipeline)} functions"
+
+    doc = load_hcl(APPSYNC_DIR / "functions_campaigns.tf")
+    guard_attrs = next(
+        attrs
+        for resource in doc.get("resource", [])
+        for res_type, instances in resource.items()
+        if res_type == "aws_appsync_function"
+        for name, attrs in instances.items()
+        if name == "check_joined_campaign_catalog"
+    )
+    assert guard_attrs.get("data_source") == "${aws_appsync_datasource.unit_campaigns.name}"
+    assert "check_joined_campaign_catalog_fn.js" in guard_attrs.get("code", "")
+
+    # The write step spans the campaigns row and the unit_campaigns guard in one
+    # transaction, so it must be loaded via templatefile() with both real table names.
+    write_attrs = next(
+        attrs
+        for resource in doc.get("resource", [])
+        for res_type, instances in resource.items()
+        if res_type == "aws_appsync_function"
+        for name, attrs in instances.items()
+        if name == "update_campaign"
+    )
+    write_code = write_attrs.get("code", "")
+    assert "templatefile(" in write_code and "update_campaign_fn.js" in write_code
+    assert "campaigns_table_name = var.dynamodb_table_names.campaigns" in write_code
+    assert "unit_campaigns_table_name = var.dynamodb_table_names.unit_campaigns" in write_code
+
+
 def test_custody_sale_authorization_precedes_payment_validation() -> None:
     """SEC-1: a custody sale's authorization is settled before any payment-method verdict.
 

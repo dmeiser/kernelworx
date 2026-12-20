@@ -1,6 +1,14 @@
 import { util } from '@aws-appsync/utils';
 import { normalizeIdOrPrefix } from './lib/ids.js';
 
+// Loaded via Terraform templatefile() (functions_campaigns.tf): a catalog change
+// runs as a TransactWriteItems spanning the campaigns and unit_campaigns tables,
+// and each transact item's `table` field must be the literal AWS table name.
+// Plain concatenation only below -- no template literals or dollar-brace
+// sequences outside these two placeholders (#570).
+const campaignsTableName = '${campaigns_table_name}';
+const unitCampaignsTableName = '${unit_campaigns_table_name}';
+
 function buildUnitCampaignKey(unitType, unitNumber, city, state, campaignName, campaignYear) {
     const unitNumStr = '' + unitNumber;
     const yearStr = '' + campaignYear;
@@ -96,6 +104,15 @@ export function request(ctx) {
     rejectExplicitNulls(input);
     validateUnitUpdate(input, campaign);
 
+    // Campaign Settings sends catalogId on every save. When it normalizes to
+    // the catalog already on the campaign snapshot, the catalog is unchanged:
+    // the SET expression must leave catalogId untouched and no join check is
+    // needed. Only a real catalog move goes through the joined-catalog gate.
+    const nextCatalogId = input.catalogId !== undefined && input.catalogId !== null
+        ? normalizeCatalogId(input.catalogId)
+        : null;
+    const changesCatalog = nextCatalogId !== null && nextCatalogId !== normalizeCatalogId(campaign.catalogId);
+
     // Build update expression dynamically
     const updates = [];
     const removes = [];
@@ -128,10 +145,10 @@ export function request(ctx) {
         updates.push('endDate = :endDate');
         exprValues[':endDate'] = input.endDate;
     }
-    if (input.catalogId !== undefined && input.catalogId !== null) {
+    if (changesCatalog) {
         updates.push('catalogId = :catalogId');
         // Normalize catalogId to DB format (CATALOG#...)
-        exprValues[':catalogId'] = normalizeCatalogId(input.catalogId);
+        exprValues[':catalogId'] = nextCatalogId;
     }
     if (input.isActive !== undefined && input.isActive !== null) {
         updates.push('isActive = :isActive');
@@ -214,15 +231,77 @@ export function request(ctx) {
     }
 
     // V2: Use composite key (profileId, campaignId) - campaignId is the SK
+    const campaignKey = util.dynamodb.toMapValues({ profileId: campaign.profileId, campaignId: campaign.campaignId });
+    const snapshotCatalogCondition = campaign.catalogId == null
+        ? {
+              expression: 'attribute_exists(#campaignId) AND attribute_not_exists(#catalogId)',
+              expressionNames: { '#campaignId': 'campaignId', '#catalogId': 'catalogId' }
+          }
+        : {
+              expression: 'attribute_exists(#campaignId) AND #catalogId = :expectedCatalogId',
+              expressionNames: { '#campaignId': 'campaignId', '#catalogId': 'catalogId' },
+              expressionValues: util.dynamodb.toMapValues({ ':expectedCatalogId': campaign.catalogId })
+          };
+
+    // Same-catalog settings save: catalogId is absent from the SET expression,
+    // so a stale GSI snapshot cannot overwrite a newer live catalog, and the
+    // snapshot condition turns that race into a retryable CONFLICT. Because no
+    // catalog move is requested, an actively joined campaign may still save.
+    if (nextCatalogId !== null && !changesCatalog) {
+        return {
+            operation: 'UpdateItem',
+            key: campaignKey,
+            update: updateObj,
+            condition: snapshotCatalogCondition
+        };
+    }
+
+    // ARCH-3: a catalog-changing write must verify at commit time that (a) the
+    // live row still carries the catalog this request read and (b) no active
+    // Unit Campaign join exists on the membership guard row. A join or catalog
+    // edit committing in either order cancels this transaction whole.
+    if (changesCatalog) {
+        const campaignId = normalizeIdOrPrefix(campaign.campaignId, 'CAMPAIGN#');
+        return {
+            operation: 'TransactWriteItems',
+            transactItems: [
+                {
+                    operation: 'UpdateItem',
+                    table: campaignsTableName,
+                    key: campaignKey,
+                    update: updateObj,
+                    condition: snapshotCatalogCondition
+                },
+                {
+                    operation: 'ConditionCheck',
+                    table: unitCampaignsTableName,
+                    key: util.dynamodb.toMapValues({
+                        pk: 'SCOUT_CAMPAIGN#' + campaignId,
+                        sk: 'MEMBERSHIP_GUARD'
+                    }),
+                    condition: { expression: 'attribute_not_exists(activeUnitCampaignId)' }
+                }
+            ]
+        };
+    }
+
     return {
         operation: 'UpdateItem',
-        key: util.dynamodb.toMapValues({ profileId: campaign.profileId, campaignId: campaign.campaignId }),
+        key: campaignKey,
         update: updateObj
     };
 }
 
 export function response(ctx) {
     if (ctx.error) {
+        if (
+            ctx.error.type === 'DynamoDB:TransactionCanceledException' ||
+            ctx.error.type === 'DynamoDB:ConditionalCheckFailedException' ||
+            ctx.error.type === 'ConditionalCheckFailedException'
+        ) {
+            util.error('The campaign changed while this update was in flight; re-read and try again', 'CONFLICT');
+            return null;
+        }
         util.error(ctx.error.message, ctx.error.type);
     }
 

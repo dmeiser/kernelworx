@@ -974,13 +974,21 @@ def guard_release_action(
     )
 
 
-def campaign_latest_link_action(*, profile_id: str, campaign_id: str, unit_id: str, unit_campaign_id: str) -> Action:
+def campaign_latest_link_action(
+    *, profile_id: str, campaign_id: str, unit_id: str, unit_campaign_id: str, expected_catalog_id: str
+) -> Action:
     """Point the existing Scout Campaign at the Unit Campaign it just joined.
 
     Written on the legacy ``campaigns`` table inside the same transaction as the
     membership and the guard (§8.2), so a Scout Campaign is never joined in one
     row and unjoined in the other. Removal never writes this pair again: the link
     is history, and only the guard says whether it is current (§5.6, API-FIX-05).
+
+    ``expected_catalog_id`` pins the Scout catalog the join matched against the
+    Unit Campaign's catalog. A concurrent ``updateCampaign`` that changed the
+    catalog after the join's read fails this condition and cancels the whole
+    transaction rather than leaving Orders priced from a catalog the Unit does
+    not stock.
     """
     return (
         "Update",
@@ -992,12 +1000,14 @@ def campaign_latest_link_action(*, profile_id: str, campaign_id: str, unit_id: s
                 "#unitId": "unitId",
                 "#unitCampaignId": "unitCampaignId",
                 "#campaignId": "campaignId",
+                "#catalogId": "catalogId",
             },
             "ExpressionAttributeValues": {
                 ":unitId": wire_value(unit_id),
                 ":unitCampaignId": wire_value(unit_campaign_id),
+                ":expectedCatalogId": wire_value(expected_catalog_id),
             },
-            "ConditionExpression": "attribute_exists(#campaignId)",
+            "ConditionExpression": "attribute_exists(#campaignId) AND #catalogId = :expectedCatalogId",
             "ReturnValuesOnConditionCheckFailure": "ALL_OLD",
         },
     )
