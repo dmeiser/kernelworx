@@ -20,6 +20,11 @@ const STALE_SENTENCE =
   'That was refused because the event, a slot, or a signup has already moved. Reload this screen and try again with what it now shows.';
 
 const ALL_VARIABLES = { unitCampaignId: UC, showAndSellId: SSE, page: { limit: SHOW_AND_SELL_PAGE_SIZE } };
+const ALL_PAGE_2_VARIABLES = {
+  unitCampaignId: UC,
+  showAndSellId: SSE,
+  page: { limit: SHOW_AND_SELL_PAGE_SIZE, cursor: 'cursor-1' },
+};
 const OPEN_VARIABLES = { unitCampaignId: UC, showAndSellId: SSE, status: 'OPEN', page: { limit: SHOW_AND_SELL_PAGE_SIZE } };
 const CLOSED_VARIABLES = { unitCampaignId: UC, showAndSellId: SSE, status: 'CLOSED', page: { limit: SHOW_AND_SELL_PAGE_SIZE } };
 
@@ -87,12 +92,16 @@ function eventFixture(overrides: Partial<GqlShowAndSellAdminFieldsFragment> = {}
   };
 }
 
-function connection(items: readonly GqlWeOweObligationFieldsFragment[]) {
+function connection(
+  items: readonly GqlWeOweObligationFieldsFragment[],
+  endCursor: string | null = null,
+  hasNextPage = false,
+) {
   return {
     weOweObligations: {
       __typename: 'WeOweObligationConnection',
       items,
-      pageInfo: { endCursor: null, hasNextPage: false },
+      pageInfo: { endCursor, hasNextPage },
     },
   };
 }
@@ -776,5 +785,139 @@ describe('§4.5.1: the board on a 390-pixel viewport', () => {
       expect(scrollContainerOf(card)).toBeNull();
       expect(screen.queryByTestId('we-owe-save-reservation-WEOWE#1')).toBeNull();
     });
+  });
+});
+
+describe('FUNC-15: unified connection refresh across writes and conflicts', () => {
+  const page1 = obligationFixture({ weOweId: 'WEOWE#page1', buyerName: 'Blair', reservedQty: 0, uncoveredQty: 4, remainingQty: 4 });
+
+  function renderPaged(page2Initial: GqlWeOweObligationFieldsFragment, page2Refreshed: GqlWeOweObligationFieldsFragment, mutationMock: object) {
+    const onChanged = vi.fn(async () => undefined);
+    render(
+      <MockedProvider
+        mocks={[
+          { request: { query: LIST_WE_OWE_OBLIGATIONS, variables: ALL_VARIABLES }, result: { data: connection([page1], 'cursor-1', true) } },
+          { request: { query: LIST_WE_OWE_OBLIGATIONS, variables: ALL_PAGE_2_VARIABLES }, result: { data: connection([page2Initial]) } },
+          mutationMock,
+          { request: { query: LIST_WE_OWE_OBLIGATIONS, variables: ALL_VARIABLES }, result: { data: connection([page1], 'cursor-1', true) } },
+          { request: { query: LIST_WE_OWE_OBLIGATIONS, variables: ALL_PAGE_2_VARIABLES }, result: { data: connection([page2Refreshed]) } },
+        ] as never}
+      >
+        <WeOwePanel event={eventFixture()} timezone={ZONE} onChanged={onChanged} />
+      </MockedProvider>,
+    );
+    return onChanged;
+  }
+
+  it('refreshes the event and continuation page after a successful reservation', async () => {
+    const user = userEvent.setup();
+    const initial = obligationFixture({ weOweId: 'WEOWE#page2', reservedQty: 0, uncoveredQty: 4, remainingQty: 4, version: 1 });
+    const updated = obligationFixture({ weOweId: 'WEOWE#page2', reservedQty: 3, uncoveredQty: 1, remainingQty: 4, version: 2 });
+    const onChanged = renderPaged(
+      initial,
+      updated,
+      reservationMock(
+        {
+          weOweId: 'WEOWE#page2',
+          targetReservedQty: 3,
+          version: { expectedVersion: 1 },
+          idempotency: { idempotencyKey: 'test-idem-1' },
+        },
+        initial,
+      ),
+    );
+
+    await screen.findByTestId('we-owe-card-WEOWE#page2');
+    await clearAndType('we-owe-reserve-target-WEOWE#page2', '3', user);
+    await user.click(screen.getByTestId('we-owe-save-reservation-WEOWE#page2'));
+
+    await waitFor(() => expect(onChanged).toHaveBeenCalled());
+    await waitFor(() => expect(screen.getByTestId('we-owe-meta-WEOWE#page2')).toHaveTextContent('reserved 3'));
+    expect(screen.getByTestId('we-owe-meta-WEOWE#page2')).toHaveTextContent('uncovered 1');
+  });
+
+  it('refreshes the event and continuation page after a successful fulfillment', async () => {
+    const user = userEvent.setup();
+    const initial = obligationFixture({ weOweId: 'WEOWE#page2', fulfilledQty: 0, reservedQty: 3, uncoveredQty: 1, remainingQty: 4, version: 1 });
+    const updated = obligationFixture({ weOweId: 'WEOWE#page2', fulfilledQty: 2, reservedQty: 1, uncoveredQty: 1, remainingQty: 2, version: 2 });
+    const onChanged = renderPaged(
+      initial,
+      updated,
+      fulfillmentMock(
+        {
+          weOweId: 'WEOWE#page2',
+          quantity: 2,
+          source: 'KERNEL_STOCK',
+          version: { expectedVersion: 1 },
+          idempotency: { idempotencyKey: 'test-idem-1' },
+        },
+        initial,
+      ),
+    );
+
+    await screen.findByTestId('we-owe-card-WEOWE#page2');
+    await typeInto('we-owe-fulfill-qty-WEOWE#page2', '2', user);
+    await user.click(screen.getByTestId('we-owe-fulfill-WEOWE#page2'));
+
+    await waitFor(() => expect(onChanged).toHaveBeenCalled());
+    await waitFor(() => expect(screen.getByTestId('we-owe-meta-WEOWE#page2')).toHaveTextContent('fulfilled 2'));
+    expect(screen.getByTestId('we-owe-meta-WEOWE#page2')).toHaveTextContent('remaining 2');
+  });
+
+  it('refreshes the event and stale continuation-page obligation after a reservation conflict', async () => {
+    const user = userEvent.setup();
+    const stale = obligationFixture({ weOweId: 'WEOWE#page2', reservedQty: 0, uncoveredQty: 4, remainingQty: 4, version: 1 });
+    const current = obligationFixture({ weOweId: 'WEOWE#page2', reservedQty: 2, uncoveredQty: 2, remainingQty: 4, version: 3 });
+    const onChanged = renderPaged(
+      stale,
+      current,
+      reservationMock(
+        {
+          weOweId: 'WEOWE#page2',
+          targetReservedQty: 1,
+          version: { expectedVersion: 1 },
+          idempotency: { idempotencyKey: 'test-idem-1' },
+        },
+        stale,
+        { error: new GraphQLError('expectedVersion 1 does not match 3', { extensions: { code: 'CONFLICT' } }) },
+      ),
+    );
+
+    await screen.findByTestId('we-owe-card-WEOWE#page2');
+    await clearAndType('we-owe-reserve-target-WEOWE#page2', '1', user);
+    await user.click(screen.getByTestId('we-owe-save-reservation-WEOWE#page2'));
+
+    await waitFor(() => expect(onChanged).toHaveBeenCalled());
+    await waitFor(() => expect(screen.getByTestId('we-owe-meta-WEOWE#page2')).toHaveTextContent('reserved 2'));
+    expect(screen.getByTestId('we-owe-meta-WEOWE#page2')).toHaveTextContent('uncovered 2');
+  });
+
+  it('refreshes the event and stale continuation-page obligation after a fulfillment conflict', async () => {
+    const user = userEvent.setup();
+    const stale = obligationFixture({ weOweId: 'WEOWE#page2', fulfilledQty: 0, reservedQty: 3, uncoveredQty: 1, remainingQty: 4, version: 1 });
+    const current = obligationFixture({ weOweId: 'WEOWE#page2', fulfilledQty: 1, reservedQty: 2, uncoveredQty: 1, remainingQty: 3, version: 3 });
+    const onChanged = renderPaged(
+      stale,
+      current,
+      fulfillmentMock(
+        {
+          weOweId: 'WEOWE#page2',
+          quantity: 2,
+          source: 'KERNEL_STOCK',
+          version: { expectedVersion: 1 },
+          idempotency: { idempotencyKey: 'test-idem-1' },
+        },
+        stale,
+        { error: new GraphQLError('expectedVersion 1 does not match 3', { extensions: { code: 'CONFLICT' } }) },
+      ),
+    );
+
+    await screen.findByTestId('we-owe-card-WEOWE#page2');
+    await typeInto('we-owe-fulfill-qty-WEOWE#page2', '2', user);
+    await user.click(screen.getByTestId('we-owe-fulfill-WEOWE#page2'));
+
+    await waitFor(() => expect(onChanged).toHaveBeenCalled());
+    await waitFor(() => expect(screen.getByTestId('we-owe-meta-WEOWE#page2')).toHaveTextContent('fulfilled 1'));
+    expect(screen.getByTestId('we-owe-meta-WEOWE#page2')).toHaveTextContent('remaining 3');
   });
 });
