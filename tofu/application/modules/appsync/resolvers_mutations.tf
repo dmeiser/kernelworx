@@ -405,15 +405,27 @@ resource "aws_appsync_resolver" "create_catalog" {
   response_template = file("${local.mapping_templates_dir}/create_catalog_response.vtl")
 }
 
-# updateCatalog (VTL)
+# updateCatalog Pipeline: strongly consistent catalog read (owner gate + product
+# stash) followed by the conditioned write that rejects unknown/duplicate productIds.
 resource "aws_appsync_resolver" "update_catalog" {
-  api_id      = aws_appsync_graphql_api.main.id
-  type        = "Mutation"
-  field       = "updateCatalog"
-  data_source = aws_appsync_datasource.catalogs.name
+  api_id = aws_appsync_graphql_api.main.id
+  type   = "Mutation"
+  field  = "updateCatalog"
+  kind   = "PIPELINE"
 
-  request_template  = file("${local.mapping_templates_dir}/update_catalog_request.vtl")
-  response_template = file("${local.mapping_templates_dir}/update_catalog_response.vtl")
+  pipeline_config {
+    functions = [
+      aws_appsync_function.get_catalog_for_update.function_id,
+      aws_appsync_function.update_catalog.function_id,
+    ]
+  }
+
+  runtime {
+    name            = "APPSYNC_JS"
+    runtime_version = "1.0.0"
+  }
+
+  code = file("${local.js_resolvers_dir}/update_catalog_pipeline_resolver.js")
 }
 
 # deleteCatalog Pipeline

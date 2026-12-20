@@ -1146,7 +1146,7 @@ describe('AdminPage - Catalog Management', () => {
             input: {
               catalogName: 'Updated Test Catalog',
               isPublic: true,
-              products: [{ productName: 'Caramel Corn', description: undefined, price: 20, sortOrder: 0 }],
+              products: [{ productId: 'PROD~1', productName: 'Caramel Corn', description: undefined, price: 20, sortOrder: 0 }],
             },
           },
         },
@@ -1308,7 +1308,7 @@ describe('AdminPage - Catalog Management', () => {
             input: {
               catalogName: 'Bad Update',
               isPublic: true,
-              products: [{ productName: 'Caramel Corn', description: undefined, price: 20, sortOrder: 0 }],
+              products: [{ productId: 'PROD~1', productName: 'Caramel Corn', description: undefined, price: 20, sortOrder: 0 }],
             },
           },
         },

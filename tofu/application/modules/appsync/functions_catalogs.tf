@@ -13,6 +13,32 @@ resource "aws_appsync_function" "get_catalog_for_delete" {
   code = file("${local.js_resolvers_dir}/get_catalog_for_delete_fn.js")
 }
 
+resource "aws_appsync_function" "get_catalog_for_update" {
+  api_id      = aws_appsync_graphql_api.main.id
+  data_source = aws_appsync_datasource.catalogs.name
+  name        = "GetCatalogForUpdateFn${local.env_suffix}"
+
+  runtime {
+    name            = "APPSYNC_JS"
+    runtime_version = "1.0.0"
+  }
+
+  code = file("${local.js_resolvers_dir}/get_catalog_for_update_fn.js")
+}
+
+resource "aws_appsync_function" "update_catalog" {
+  api_id      = aws_appsync_graphql_api.main.id
+  data_source = aws_appsync_datasource.catalogs.name
+  name        = "UpdateCatalogFn${local.env_suffix}"
+
+  runtime {
+    name            = "APPSYNC_JS"
+    runtime_version = "1.0.0"
+  }
+
+  code = file("${local.js_resolvers_dir}/update_catalog_fn.js")
+}
+
 resource "aws_appsync_function" "check_shared_campaign_usage" {
   api_id      = aws_appsync_graphql_api.main.id
   data_source = aws_appsync_datasource.shared_campaigns.name

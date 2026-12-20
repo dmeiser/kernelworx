@@ -803,6 +803,8 @@ input CreateCatalogInput {
 
 """Input for a product within a catalog."""
 input ProductInput {
+  """The product's stable identifier. Preserved on update when present; generated on create or when omitted."""
+  productId: ID
   """The product's display name."""
   productName: String!
   """A free-text description of the product."""

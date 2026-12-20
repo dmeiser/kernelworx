@@ -2146,6 +2146,8 @@ export type GqlProductInput = {
   description?: InputMaybe<Scalars['String']['input']>;
   /** The product's unit price. */
   price: Scalars['Float']['input'];
+  /** The product's stable identifier. Preserved on update when present; generated on create or when omitted. */
+  productId?: InputMaybe<Scalars['ID']['input']>;
   /** The product's display name. */
   productName: Scalars['String']['input'];
   /** The display order of the product within the catalog. */

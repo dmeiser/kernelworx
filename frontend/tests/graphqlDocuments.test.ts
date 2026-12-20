@@ -15,7 +15,7 @@
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
-import { buildSchema, type DocumentNode, parse, validate } from 'graphql';
+import { buildSchema, coerceInputValue, type DocumentNode, isInputObjectType, parse, validate } from 'graphql';
 import * as documents from '../src/lib/graphql';
 
 const APPSYNC_DIRECTIVES = `
@@ -236,6 +236,19 @@ describe('browser GraphQL documents against the served SDL', () => {
 
   it.each(operations.map((entry) => [entry.name, entry.doc]))('%s validates against the SDL', (_name, doc) => {
     expect(validate(schema, doc)).toEqual([]);
+  });
+
+  it('accepts and preserves productId in ProductInput so catalog edits update products in place', () => {
+    const productInput = schema.getType('ProductInput');
+    if (!isInputObjectType(productInput)) throw new Error('ProductInput missing from schema');
+
+    const product = {
+      productId: 'PRODUCT#stable-id',
+      productName: 'Caramel Corn',
+      price: 20,
+      sortOrder: 0,
+    };
+    expect(coerceInputValue(product, productInput)).toEqual(product);
   });
 
   it('rejects a document that spreads a fragment it did not include', () => {
