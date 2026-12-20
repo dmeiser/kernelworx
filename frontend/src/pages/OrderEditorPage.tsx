@@ -198,7 +198,7 @@ function buildCreateOrderInput(
     customerAddress: buildAddressInput(formState),
     orderDate: new Date().toISOString(),
     paymentMethod: formState.paymentMethod,
-    lineItems: validLineItems,
+    lineItems: validLineItems.map(({ productId, quantity }) => ({ productId, quantity })),
     notes: formState.notes.trim() || null,
   };
 }
@@ -826,6 +826,7 @@ function useOrderData(urlParams: ParsedOrderParams): UseOrderDataResult {
   }>(GET_ORDER, {
     variables: { orderId: urlParams.dbOrderId },
     skip: !urlParams.dbOrderId,
+    fetchPolicy: 'network-only',
   });
 
   const { data: paymentMethodsData, loading: paymentMethodsLoading } = useQuery<{
@@ -906,11 +907,11 @@ export const OrderEditorPage: React.FC = () => {
   const { loadFromOrder, setPaymentMethod } = formState;
   const loadedOrderIdRef = useRef<string | undefined>(undefined);
 
-  // Only load order data into the form when the order ID changes. Apollo can re-emit the same
-  // order with a new object identity (for example, after a cache write), and reloading would
-  // overwrite any in-progress edits the user has made.
+  // Initialize from the completed query result (never a pending cache-and-network emission),
+  // and only once per order ID. Apollo can re-emit the same order with a new object identity
+  // (for example, after a cache write), and reloading would overwrite in-progress edits.
   useEffect(() => {
-    if (!orderData) {
+    if (!orderData || orderLoading) {
       return;
     }
     if (loadedOrderIdRef.current === orderData.orderId) {
@@ -918,7 +919,7 @@ export const OrderEditorPage: React.FC = () => {
     }
     loadedOrderIdRef.current = orderData.orderId;
     loadFromOrder(orderData);
-  }, [orderData, loadFromOrder]);
+  }, [orderData, orderLoading, loadFromOrder]);
 
   // Set default payment method when payment methods load for a new order.
   // Uses a functional update so a stale closure value cannot clobber a payment method
