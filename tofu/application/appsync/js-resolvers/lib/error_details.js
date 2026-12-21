@@ -15,11 +15,11 @@ export function buildErrorInfo(result) {
     if (!details || typeof details !== 'object') {
         return errorInfo;
     }
-    const byCode = Object.prototype.hasOwnProperty.call(AUTHORIZED_ERROR_DETAILS, result.errorCode)
+    const byCode = Object.hasOwn(AUTHORIZED_ERROR_DETAILS, result.errorCode)
         ? AUTHORIZED_ERROR_DETAILS[result.errorCode]
         : null;
     const allowedKeys =
-        byCode && typeof details.subcode === 'string' && Object.prototype.hasOwnProperty.call(byCode, details.subcode)
+        byCode && typeof details.subcode === 'string' && Object.hasOwn(byCode, details.subcode)
             ? byCode[details.subcode]
             : null;
     if (!Array.isArray(allowedKeys)) {
