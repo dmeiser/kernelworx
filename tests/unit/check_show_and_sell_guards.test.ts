@@ -700,9 +700,9 @@ describe("Show & Sell Stage 1 - browser-only reporting (WEB-MIG-04)", () => {
     expect(reportOffenders(SCHEMA).filter((name) => /url$/i.test(name.split(".").pop() ?? ""))).toEqual([]);
   });
 
-  test("the only pre-signed (AWSURL) output is the legacy campaign reportUrl", () => {
+  test("no pre-signed (AWSURL) report output remains after CampaignReport retirement (§8.3.1)", () => {
     const urls = urlFields(SCHEMA).map((e) => `${e.owner}.${e.field.name}`);
-    expect(urls).toEqual(["CampaignReport.reportUrl"]);
+    expect(urls).toEqual([]);
   });
 
   test("reportUrl/reportId are scoped to the CampaignReport owner type (failing fixture)", () => {

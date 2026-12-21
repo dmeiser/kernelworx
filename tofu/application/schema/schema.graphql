@@ -527,72 +527,6 @@ type ProfileInvite {
   createdByAccountId: ID!
 }
 
-"""A unit-level sales report aggregating sellers (profiles) and their orders for a unit and season."""
-type UnitReport {
-  """The scout unit type the report covers."""
-  unitType: String!
-  """The scout unit number the report covers."""
-  unitNumber: Int!
-  """The campaign name the report covers (for example "Fall" or "Spring")."""
-  campaignName: String!
-  """The campaign year the report covers."""
-  campaignYear: Int!
-  """One summary per seller (profile) in the unit, limited to profiles the caller can read."""
-  sellers: [UnitSellerSummary!]!
-  """Total sales across all sellers in the report."""
-  totalSales: Float!
-  """Total orders across all sellers in the report."""
-  totalOrders: Int!
-}
-
-"""A per-seller (profile) summary within a unit report."""
-type UnitSellerSummary {
-  """The seller's profile ID."""
-  profileId: ID!
-  """The seller's display name."""
-  sellerName: String!
-  """The seller's total sales in the report."""
-  totalSales: Float!
-  """The number of orders the seller has in the report."""
-  orderCount: Int!
-  """The seller's individual orders in the report."""
-  orders: [UnitOrderDetail!]!
-}
-
-"""An individual order within a unit report."""
-type UnitOrderDetail {
-  """The order's unique ID."""
-  orderId: ID!
-  """The order's customer name."""
-  customerName: String!
-  """The buyer's email address, present only on orders that carry one (public order-page orders); null on authenticated and pre-feature orders. Unit reports carry it so the enable-time disclosure about buyer contact details appearing in reports and exports is true of the report itself."""
-  customerEmail: String
-  """When the order was placed."""
-  orderDate: AWSDateTime!
-  """The order's total amount."""
-  totalAmount: Float!
-  """The order's product lines."""
-  lineItems: [LineItem!]!
-}
-
-"""A generated report for a campaign (Excel or CSV), stored in S3 with a time-limited pre-signed download URL."""
-type CampaignReport {
-  """The report's unique ID (with the REPORT# prefix)."""
-  reportId: ID!
-  """The ID of the campaign the report covers."""
-  campaignId: ID!
-  """The ID of the profile that owns the campaign."""
-  profileId: ID!
-  """A pre-signed S3 URL to download the report (valid for a few hours)."""
-  reportUrl: AWSURL
-  """The report's generation status (COMPLETED once it has been generated and uploaded)."""
-  status: String!
-  """When the report was requested and generated."""
-  createdAt: AWSDateTime!
-  """When the pre-signed download URL expires."""
-  expiresAt: AWSDateTime
-}
-
 # ============================================================================
 # Public Order Placement Types
 # ============================================================================
@@ -3590,24 +3524,6 @@ type Query {
     """The campaign year to match (for example 2024)."""
     campaignYear: Int!
   ): [SharedCampaign!]!
-
-  """Generate a unit-level sales report for a unit and season, covering only the sellers (profiles) the caller can read. catalogId is required so the report reflects a single catalog."""
-  getUnitReport(
-    """The scout unit type."""
-    unitType: String!,
-    """The scout unit number."""
-    unitNumber: Int!,
-    """The city, to identify the unit."""
-    city: String,
-    """The state, to identify the unit."""
-    state: String,
-    """The campaign name (for example "Fall" or "Spring")."""
-    campaignName: String!,
-    """The campaign year (for example 2024)."""
-    campaignYear: Int!,
-    """The catalog ID to build the report from."""
-    catalogId: ID!
-  ): UnitReport @deprecated(reason: "Deprecated: browser reporting assembles the Unit Summary from authorized listMyProfiles/listMyShares, listCampaignsByProfile, and listOrdersByCampaign reads in the browser. The resolver remains available until parity is verified and the legacy path is retired.")
 
   # Payment method queries
   """The payment methods available to the caller: the caller's stored custom methods plus the built-in "Cash" and "Check" methods, sorted by name."""
