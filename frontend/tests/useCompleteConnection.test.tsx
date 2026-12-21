@@ -3,10 +3,12 @@ import { describe, expect, it } from 'vitest';
 import { act, render, screen, waitFor } from '@testing-library/react';
 import { useMemo } from 'react';
 import { ApolloClient, ApolloLink, InMemoryCache, Observable } from '@apollo/client';
+import { ErrorLink } from '@apollo/client/link/error';
 import { ApolloProvider, useQuery } from '@apollo/client/react';
 import { MockedProvider } from '@apollo/client/testing/react';
 import { GraphQLError } from 'graphql';
 import { useCompleteConnection } from '../src/hooks/useCompleteConnection';
+import { handleApolloError } from '../src/lib/apollo';
 import { LIST_UNIT_CAMPAIGN_ROSTER } from '../src/lib/graphql';
 import { membershipFixture } from './helpers/unitFixtures';
 import type { GqlListUnitCampaignRosterQuery } from '../src/types/graphql-generated';
@@ -321,5 +323,61 @@ describe('useCompleteConnection', () => {
     await Promise.resolve();
     await Promise.resolve();
     expect(requestedCursors).toEqual(['cursor-1']);
+  });
+
+  it('does not dispatch graphql-error through ErrorLink when an in-flight walk is aborted', async () => {
+    const errorEvents: Event[] = [];
+    const onGraphQLError = (event: Event) => errorEvents.push(event);
+    window.addEventListener('graphql-error', onGraphQLError);
+
+    try {
+      const link = new ApolloLink((operation) => {
+        const signal = (operation.getContext().fetchOptions as { signal?: AbortSignal } | undefined)?.signal;
+        return new Observable((observer) => {
+          const onAbort = () => {
+            observer.error(new DOMException('The operation was aborted.', 'AbortError'));
+          };
+          if (signal?.aborted) {
+            onAbort();
+            return;
+          }
+          signal?.addEventListener('abort', onAbort);
+          return () => signal?.removeEventListener('abort', onAbort);
+        });
+      });
+
+      const client = new ApolloClient({
+        link: ApolloLink.from([new ErrorLink(handleApolloError), link]),
+        cache: new InMemoryCache(),
+      });
+
+      function AbortErrorProbe() {
+        const firstPage = useMemo(
+          () => connection([membershipFixture({ profileId: 'PROFILE#one', scoutName: 'One' })], 'cursor-1', true),
+          [],
+        );
+        const read = useMemo(
+          () => ({ query: LIST_UNIT_CAMPAIGN_ROSTER, field: 'unitCampaignRoster', limit: 2, variables: { unitCampaignId: CAMPAIGN_ID } }),
+          [],
+        );
+        useCompleteConnection(firstPage, read);
+        return <div data-testid="abort-error-probe" />;
+      }
+
+      const { unmount } = render(
+        <ApolloProvider client={client}>
+          <AbortErrorProbe />
+        </ApolloProvider>,
+      );
+
+      await Promise.resolve();
+      unmount();
+      await Promise.resolve();
+      await Promise.resolve();
+
+      expect(errorEvents).toEqual([]);
+    } finally {
+      window.removeEventListener('graphql-error', onGraphQLError);
+    }
   });
 });
