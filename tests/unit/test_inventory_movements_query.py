@@ -409,7 +409,7 @@ def test_product_movement_page_uses_bounded_reverse_query_and_cursor(inventory_t
     assert filtered_more is False
 
 
-def test_campaign_movement_page_uses_gsis_and_bounded_heap(inventory_table: Any, monkeypatch: Any) -> None:
+def test_campaign_movement_page_uses_indexes_and_bounded_heap(inventory_table: Any, monkeypatch: Any) -> None:
     same_moment = "2026-11-07T10:00:00+00:00"
     for idx in range(4):
         tables.inventory.put_item(
