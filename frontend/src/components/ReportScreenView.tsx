@@ -62,9 +62,10 @@ function sourcesOf<R>(
 ): ReportArtifactSource | undefined {
   if (report === undefined) return undefined;
   const envelope = envelopeOf(report);
+  const sections = sectionsOf(report);
   return {
-    report: () => datasetOf(envelope, sectionsOf(report)),
-    printHtml: () => reportPrintHtml(title, envelope, printSections(sectionsOf(report))),
+    report: () => datasetOf(envelope, sections),
+    printHtml: () => reportPrintHtml(title, envelope, printSections(sections)),
     ...(calendarEventsOf === undefined ? {} : { calendarEvents: () => calendarEventsOf(report) }),
   };
 }

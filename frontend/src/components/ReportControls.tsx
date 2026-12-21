@@ -13,6 +13,7 @@ import {
   type ReportArtifactSource,
 } from '../lib/reportArtifacts';
 import type { ReportProgress } from '../lib/reportLoader';
+import { REPORT_NARROWING_GUIDANCE } from '../lib/reportModel';
 import type { ReportHeader } from '../lib/reportModel';
 import { useReportArtifacts, type ReportArtifactState } from '../hooks/useReportArtifacts';
 
@@ -113,13 +114,13 @@ const GENERATION_STATUS: Readonly<
     </Typography>
   ),
   failed: (state) => {
-    const showSuffix = !state.oversize;
+    const showSuffix = !state.oversize && !state.message.includes(REPORT_NARROWING_GUIDANCE);
     return (
       <Alert severity="error" role="none" data-testid="report-error">
         <Typography variant="body2">{state.message}</Typography>
         {showSuffix && (
           <Typography variant="body2">
-            {state.retryable ? 'Try the same control again.' : 'Narrow the selection, then try again.'}
+            {state.retryable ? 'Try the same control again.' : REPORT_NARROWING_GUIDANCE}
           </Typography>
         )}
       </Alert>

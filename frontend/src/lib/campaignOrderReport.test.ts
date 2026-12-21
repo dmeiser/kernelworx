@@ -36,6 +36,7 @@ import {
   type LegacyOrderRow,
 } from './legacyReportLoader';
 import { loadReportDataset, ReportLoadError, type ReportPageFetcher } from './reportLoader';
+import { REPORT_NARROWING_GUIDANCE } from './reportModel';
 import { parseWorkbookRows, parseCsvText, everyFieldQuoted } from '../../tests/reportFixtures/artifactReaders';
 import {
   legacyCampaignCsvBlobType,
@@ -293,4 +294,16 @@ function captureDownloads(): { names: string[]; types: string[]; restore: () => 
 
 afterEach(() => {
   vi.unstubAllGlobals();
+});
+
+describe('dataset budget on the legacy serializers', () => {
+  it('refuses CSV and workbook serialization for an oversize order set', async () => {
+    const one = normalizeLegacyOrder(reportsOrders[0]);
+    const oversized = Array.from({ length: 6_000 }, () => one);
+
+    expect(() => campaignOrderCsvText(oversized, reportsCampaignUrlId)).toThrow(REPORT_NARROWING_GUIDANCE);
+    await expect(campaignOrderWorkbookBytes(oversized, reportsCampaignUrlId)).rejects.toThrow(
+      REPORT_NARROWING_GUIDANCE,
+    );
+  });
 });

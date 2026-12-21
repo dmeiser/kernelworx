@@ -1,8 +1,7 @@
 import { buildCalendar, calendarFileName, downloadInvite, IcsBuildError } from './reportIcs';
 import {
-  measureReportDataset,
+  assertReportWithinBudget,
   ReportBudgetError,
-  reportBudgetMessage,
   type ReportDataset,
   type ReportEnvelope,
   type ReportHeader,
@@ -117,10 +116,7 @@ function assertArtifactBudget(
   data: ReportEnvelope | ReportDataset,
   surface: 'csv' | 'print',
 ): ReportEnvelope | ReportDataset {
-  const budget = measureReportDataset(data, surface);
-  if (budget.exceeded) {
-    throw new ReportBudgetError(budget, reportBudgetMessage(budget, surface));
-  }
+  assertReportWithinBudget(data, surface);
   return data;
 }
 

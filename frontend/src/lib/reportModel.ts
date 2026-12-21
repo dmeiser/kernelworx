@@ -29,6 +29,23 @@ export interface ReportHeader {
   finalizationId?: string;
 }
 
+// Single source of truth for serialized header rows, shared by the CSV/XLSX
+// serializers (reportCsv.ts / reportXlsx.ts) and the budget measurement below.
+export const REPORT_HEADER_FIELDS: readonly (readonly [string, (header: ReportHeader) => string])[] = [
+  ['Report', (header) => header.report],
+  ['Finalization', (header) => header.finalizationId ?? ''],
+  ['Generated at', (header) => header.generatedAt],
+  ['Filters', (header) => header.filters.join('; ')],
+];
+
+export const REPORT_SCOPE_FIELDS: readonly (readonly [string, keyof ReportHeader['scope']])[] = [
+  ['Unit', 'unitId'],
+  ['Unit Campaign', 'unitCampaignId'],
+  ['Campaign', 'campaignId'],
+  ['Profile', 'profileId'],
+  ['Show & Sell', 'showAndSellId'],
+];
+
 export interface ReportTable {
   columns: readonly ReportColumn[];
   rows: readonly ReportRowData[];
@@ -288,9 +305,9 @@ function evaluateBudget(
   cells: number,
 ): ReportBudgetResult {
   const reasons: ReportBudgetLimit[] = [];
-  if (cells > REPORT_MAX_CELLS) reasons.push('cells');
   if (rows > REPORT_MAX_ROWS) reasons.push('rows');
   if (columns > REPORT_MAX_COLUMNS) reasons.push('columns');
+  if (cells > REPORT_MAX_CELLS) reasons.push('cells');
   return { tableCount, rows, columns, cells, exceeded: reasons.length > 0, reasons };
 }
 
@@ -301,8 +318,8 @@ export function measureReportTable(table: ReportTable): ReportBudgetResult {
 }
 
 function headerRowCount(header: ReportHeader): number {
-  const scopeRows = Object.values(header.scope).filter((value) => value !== undefined).length;
-  return 4 + scopeRows + Object.keys(header.sourceVersions).length;
+  const scopeRows = REPORT_SCOPE_FIELDS.filter(([, key]) => header.scope[key] !== undefined).length;
+  return REPORT_HEADER_FIELDS.length + scopeRows + Object.keys(header.sourceVersions).length;
 }
 
 function isSerializedSurface(surface: ReportBudgetSurface): boolean {
@@ -321,6 +338,20 @@ function surfaceHeaderRows(
   return 0;
 }
 
+function captionCellCount(section: ReportTableSection, surface: ReportBudgetSurface, tableCount: number): number {
+  if (section.caption === '') return 0;
+  if (surface === 'csv') return tableCount > 1 ? 2 : 0;
+  if (surface === 'workbook') return 1;
+  return 0;
+}
+
+/**
+ * Per-surface row semantics (deliberate): `rows` counts rows the surface actually
+ * emits — data rows everywhere, plus serialized header/total rows for csv/workbook.
+ * Screen/print render no header or total rows beyond the table footer already in
+ * `tableCellCount`, so the same dataset can legitimately report different row
+ * counts per surface; the refusal message names the surface via its verb.
+ */
 export function measureReportDataset(
   subject: ReportEnvelope | ReportDataset,
   surface: ReportBudgetSurface = 'table',
@@ -335,9 +366,20 @@ export function measureReportDataset(
     rows += section.table.rows.length;
     if (serialized) rows += section.table.totals.length;
     columns = Math.max(columns, section.table.columns.length);
-    cells += tableCellCount(section.table, surface);
+    cells += tableCellCount(section.table, surface) + captionCellCount(section, surface, tables.length);
   }
   return evaluateBudget(tables.length, rows, columns, cells);
+}
+
+export function assertReportWithinBudget(
+  subject: ReportEnvelope | ReportDataset,
+  surface: ReportBudgetSurface,
+): ReportBudgetResult {
+  const budget = measureReportDataset(subject, surface);
+  if (budget.exceeded) {
+    throw new ReportBudgetError(budget, reportBudgetMessage(budget, surface));
+  }
+  return budget;
 }
 
 const BUDGET_SURFACE_VERBS: Readonly<Record<ReportBudgetSurface, string>> = {

@@ -1,10 +1,10 @@
 import { downloadBlob, sanitizeReportValue } from './reportExport';
 import {
+  assertReportWithinBudget,
   datasetTables,
   formatCell,
-  measureReportDataset,
-  ReportBudgetError,
-  reportBudgetMessage,
+  REPORT_HEADER_FIELDS,
+  REPORT_SCOPE_FIELDS,
   rowTextCells,
   type ReportCellKind,
   type ReportCellValue,
@@ -28,20 +28,7 @@ const MAX_FILE_NAME_TOTAL = 180;
 
 const FALLBACK_FILE_NAME = 'report';
 
-export const REPORT_HEADER_FIELDS: readonly (readonly [string, (header: ReportHeader) => string])[] = [
-  ['Report', (header) => header.report],
-  ['Finalization', (header) => header.finalizationId ?? ''],
-  ['Generated at', (header) => header.generatedAt],
-  ['Filters', (header) => header.filters.join('; ')],
-];
-
-export const REPORT_SCOPE_FIELDS: readonly (readonly [string, keyof ReportHeader['scope']])[] = [
-  ['Unit', 'unitId'],
-  ['Unit Campaign', 'unitCampaignId'],
-  ['Campaign', 'campaignId'],
-  ['Profile', 'profileId'],
-  ['Show & Sell', 'showAndSellId'],
-];
+export { REPORT_HEADER_FIELDS, REPORT_SCOPE_FIELDS };
 
 export function csvCell(kind: ReportCellKind, value: ReportCellValue): string {
   return sanitizeText(formatCell(kind, value));
@@ -91,10 +78,7 @@ function tableBlock(
 }
 
 export function buildCsv(subject: ReportEnvelope | ReportDataset): string {
-  const budget = measureReportDataset(subject, 'csv');
-  if (budget.exceeded) {
-    throw new ReportBudgetError(budget, reportBudgetMessage(budget, 'csv'));
-  }
+  assertReportWithinBudget(subject, 'csv');
   const tables = datasetTables(subject);
   const nameTables = tables.length > 1;
   const blocks: string[][] = [headerLines(subject.header)];

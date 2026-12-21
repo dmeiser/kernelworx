@@ -1,9 +1,10 @@
 import { csvFileName, REPORT_HEADER_FIELDS, REPORT_SCOPE_FIELDS } from './reportCsv';
 import {
+  assertReportWithinBudget,
   datasetTables,
-  measureReportDataset,
-  reportBudgetMessage,
+  ReportBudgetError,
   rowSheetCells,
+  type ReportBudgetResult,
   sheetCellValue,
   type ReportColumn,
   type ReportEnvelope,
@@ -25,10 +26,12 @@ const MAX_COLUMN_WIDTH = 50;
 
 export class ReportWorkbookError extends Error {
   readonly stage: 'import' | 'write' | 'oversize';
-  constructor(stage: 'import' | 'write' | 'oversize', message: string) {
+  readonly budget?: ReportBudgetResult;
+  constructor(stage: 'import' | 'write' | 'oversize', message: string, budget?: ReportBudgetResult) {
     super(message);
     this.name = 'ReportWorkbookError';
     this.stage = stage;
+    this.budget = budget;
   }
 }
 
@@ -74,9 +77,13 @@ function sheetTotalValue(total: ReportTotal): string | number {
 }
 
 function assertWithinWorkbookBudget(subject: ReportEnvelope | ReportDataset): void {
-  const budget = measureReportDataset(subject, 'workbook');
-  if (budget.exceeded) {
-    throw new ReportWorkbookError('oversize', reportBudgetMessage(budget, 'workbook'));
+  try {
+    assertReportWithinBudget(subject, 'workbook');
+  } catch (error) {
+    if (error instanceof ReportBudgetError) {
+      throw new ReportWorkbookError('oversize', error.message, error.budget);
+    }
+    throw error;
   }
 }
 
