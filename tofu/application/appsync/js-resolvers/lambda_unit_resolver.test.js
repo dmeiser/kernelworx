@@ -72,6 +72,9 @@ describe('lambda_unit_resolver response', () => {
     it('drops unauthorized subcodes and non-object details', () => {
         for (const details of [
             { subcode: 'INTERNAL_REASON', table: 'orders' },
+            { subcode: 'constructor' },
+            { subcode: '__proto__' },
+            { subcode: 'toString' },
             { userId: 'u1' },
             'raw-string',
             { subcode: 123 },

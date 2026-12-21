@@ -1,42 +1,11 @@
 import { util } from '@aws-appsync/utils';
+import { buildErrorInfo } from './lib/error_details.js';
 
 export function request(ctx) {
     return {
         operation: 'Invoke',
         payload: ctx,
     };
-}
-
-const AUTHORIZED_ERROR_DETAILS = {
-    CONFLICT: {
-        OPERATION_TOO_LARGE: ['subcode', 'plannedActions', 'maxActions', 'reduction'],
-        DUPLICATE_PAYMENT_METHOD_NAME: ['subcode'],
-        PAYMENT_METHOD_LIMIT_REACHED: ['subcode'],
-    },
-    INVALID_INPUT: {
-        DUPLICATE_UNIT_METADATA: ['subcode'],
-    },
-};
-
-function buildErrorInfo(result) {
-    const errorInfo = { errorCode: result.errorCode };
-    const details = result.details;
-    if (!details || typeof details !== 'object') {
-        return errorInfo;
-    }
-    const byCode = AUTHORIZED_ERROR_DETAILS[result.errorCode];
-    const allowedKeys = byCode && typeof details.subcode === 'string' ? byCode[details.subcode] : null;
-    if (!allowedKeys) {
-        return errorInfo;
-    }
-    const safeDetails = {};
-    for (const key of allowedKeys) {
-        if (details[key] !== undefined && details[key] !== null) {
-            safeDetails[key] = details[key];
-        }
-    }
-    errorInfo.details = safeDetails;
-    return errorInfo;
 }
 
 export function response(ctx) {

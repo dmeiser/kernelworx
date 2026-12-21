@@ -96,33 +96,75 @@ function asRecord(value: unknown): Record<string, unknown> | undefined {
     : undefined;
 }
 
+function firstNonEmptyString(values: ReadonlyArray<unknown>): string | undefined {
+  for (const value of values) {
+    if (typeof value === 'string' && value !== '') {
+      return value;
+    }
+  }
+  return undefined;
+}
+
+function structuredErrorCode(firstError: StructuredGraphQLError): string | undefined {
+  const extensions = asRecord(firstError.extensions);
+  return firstNonEmptyString([
+    asRecord(firstError.errorInfo)?.errorCode,
+    asRecord(extensions?.errorInfo)?.errorCode,
+    firstError.errorType,
+  ]);
+}
+
 export function getErrorCode(error: ApolloLikeError | unknown): string | undefined {
   const firstError = firstStructuredError(error);
   if (!firstError) {
     return undefined;
   }
-
-  const structured = firstError.errorInfo?.errorCode;
-  if (typeof structured === 'string') {
-    return structured;
-  }
-
-  if (typeof firstError.errorType === 'string') {
-    return firstError.errorType;
-  }
-
-  return extractErrorCode(firstError.extensions as GraphQLErrorExtensions | undefined);
+  return structuredErrorCode(firstError) ?? extractErrorCode(firstError.extensions as GraphQLErrorExtensions | undefined);
 }
 
-export function getErrorDetails(error: ApolloLikeError | unknown): Record<string, unknown> | undefined {
+const AUTHORIZED_DETAIL_KEYS = ['subcode', 'plannedActions', 'maxActions', 'reduction'] as const;
+
+function authorizedDetails(details: Record<string, unknown>): Record<string, unknown> | undefined {
+  const safe: Record<string, unknown> = {};
+  for (const key of AUTHORIZED_DETAIL_KEYS) {
+    if (details[key] !== undefined) {
+      safe[key] = details[key];
+    }
+  }
+  return Object.keys(safe).length > 0 ? safe : undefined;
+}
+
+function firstRecord(values: ReadonlyArray<unknown>): Record<string, unknown> | undefined {
+  for (const value of values) {
+    const record = asRecord(value);
+    if (record) {
+      return record;
+    }
+  }
+  return undefined;
+}
+
+function detailsFrom(info: unknown): Record<string, unknown> | undefined {
+  const record = asRecord(info);
+  return record ? asRecord(record.details) : undefined;
+}
+
+function rawErrorDetails(firstError: StructuredGraphQLError): Record<string, unknown> | undefined {
+  const extensions = asRecord(firstError.extensions);
+  return firstRecord([
+    detailsFrom(firstError.errorInfo),
+    detailsFrom(asRecord(extensions?.errorInfo)),
+    extensions?.details,
+  ]);
+}
+
+function getErrorDetails(error: ApolloLikeError | unknown): Record<string, unknown> | undefined {
   const firstError = firstStructuredError(error);
   if (!firstError) {
     return undefined;
   }
-  return (
-    asRecord(firstError.errorInfo?.details) ??
-    asRecord((firstError.extensions as Record<string, unknown> | undefined)?.details)
-  );
+  const details = rawErrorDetails(firstError);
+  return details ? authorizedDetails(details) : undefined;
 }
 
 export function getErrorSubcode(error: ApolloLikeError | unknown): string | undefined {

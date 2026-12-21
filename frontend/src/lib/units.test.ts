@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { GraphQLError } from 'graphql';
+import { CombinedGraphQLErrors } from '@apollo/client/errors';
 import {
   isDuplicateUnitError,
   isIdentityComplete,
@@ -63,6 +64,30 @@ describe('telling the two CONFLICTs apart', () => {
       ],
     };
     expect(isPaymentMethodTakenError(takenMethod)).toBe(true);
+    expect(isStaleVersionError(takenMethod)).toBe(false);
+  });
+
+  it('reads subcodes from the deployed AppSync wire shape (extensions.errorInfo)', () => {
+    const wire = new CombinedGraphQLErrors({
+      data: null,
+      errors: [
+        {
+          message:
+            '3 allocated product(s) and this event\'s participant set would need 95 actions to finalize, over the 90 a single transaction allows.',
+          locations: [],
+          path: ['finalizeShowAndSell'],
+          extensions: {
+            errorType: 'CONFLICT',
+            errorInfo: {
+              errorCode: 'CONFLICT',
+              details: { subcode: 'OPERATION_TOO_LARGE', plannedActions: 95, internalHint: 'table-name' },
+            },
+          },
+        },
+      ],
+    });
+    expect(isOversizedWriteError(wire)).toBe(true);
+    expect(isStaleVersionError(wire)).toBe(false);
   });
 
   it('falls back to the sentence the deployed resolver sends', () => {

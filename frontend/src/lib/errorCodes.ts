@@ -11,7 +11,7 @@ export const extractErrorCode = (extensions: GraphQLErrorExtensions | undefined)
   }
   for (const key of ['errorCode', 'code', 'errorType'] as const) {
     const value = extensions[key];
-    if (typeof value === 'string') {
+    if (typeof value === 'string' && value !== '') {
       return value;
     }
   }

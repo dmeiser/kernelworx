@@ -33,7 +33,9 @@ export function isDuplicateUnitError(error: unknown): boolean {
 }
 
 export function isStaleVersionError(error: unknown): boolean {
-  return graphQLErrorCode(error) === 'CONFLICT' && !isOversizedWriteError(error);
+  return (
+    graphQLErrorCode(error) === 'CONFLICT' && !isOversizedWriteError(error) && !isPaymentMethodTakenError(error)
+  );
 }
 
 export function isOversizedWriteError(error: unknown): boolean {
