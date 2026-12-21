@@ -301,6 +301,53 @@ describe('loadReportDataset keeps one scope and one copy of each row', () => {
     expect(failure.failure).toBe('duplicate-row');
   });
 
+  it('stops when the same row answers twice within a single page', async () => {
+    const { fetch } = scripted([[row(1, 1), row(1, 2), row(1, 1)]]);
+
+    const failure = await failureOf(() => loadReportDataset(fetch, { identity }));
+
+    expect(failure.failure).toBe('duplicate-row');
+    expect(failure.rows).toHaveLength(0);
+    expect(failure.pages).toBe(0);
+  });
+
+  it('computes each row identity once per page instead of scanning staged rows again', async () => {
+    const pageSize = REPORT_MAX_PAGE_SIZE;
+    const items = Array.from({ length: pageSize }, (_unused, index) => row(1, index + 1));
+    const { fetch } = scripted([items]);
+    const countedIdentity = vi.fn(identity);
+
+    const dataset = await loadReportDataset(fetch, { identity: countedIdentity, limit: pageSize });
+
+    expect(dataset.rows).toHaveLength(pageSize);
+    expect(countedIdentity).toHaveBeenCalledTimes(pageSize);
+  });
+
+  it('does not retain staged keys from a page rejected after staging', async () => {
+    const firstPage: ReportConnection<Row> = {
+      items: [row(1, 1)],
+      pageInfo: { endCursor: 'cursor-1', hasNextPage: true },
+    };
+    const rejectedPage: ReportConnection<Row> = {
+      items: [row(2, 1)],
+      pageInfo: { endCursor: null, hasNextPage: true },
+    };
+    const stopped = await failureOf<Row>(() =>
+      loadReportDataset<Row>(async (cursor) => (cursor === null ? firstPage : rejectedPage), {
+        identity,
+        retry: { attempts: 1 },
+      }),
+    );
+
+    expect(stopped.failure).toBe('no-cursor');
+    expect(stopped.rows.map((r) => r.lineItemId)).toEqual(['line-1-1']);
+
+    const retry = scripted([[row(1, 1)], [row(2, 1)]]);
+    const dataset = await loadReportDataset(retry.fetch, { identity, resume: stopped.retryPoint() });
+
+    expect(dataset.rows.map((r) => r.lineItemId)).toEqual(['line-1-1', 'line-2-1']);
+  });
+
   it('keeps two lines of one Order as two rows', async () => {
     const { fetch } = scripted([[row(1, 1), row(1, 2)]]);
 
