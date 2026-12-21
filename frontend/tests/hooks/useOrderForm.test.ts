@@ -235,4 +235,20 @@ describe('useOrderForm', () => {
       expect(result.current.zipCode).toBe('');
     });
   });
+
+  describe('preserveRawQuantity mode', () => {
+    test('retains raw text and marks invalid quantities as 0 instead of coercing', () => {
+      const { result } = renderHook(() => useOrderForm({ preserveRawQuantity: true }));
+
+      for (const bad of ['2.5', '0', '-3', '', '100000', 'abc']) {
+        act(() => result.current.updateLineItem(0, 'quantity', bad));
+        expect(result.current.lineItems[0].rawQuantity).toBe(bad);
+        expect(result.current.lineItems[0].quantity).toBe(0);
+      }
+
+      act(() => result.current.updateLineItem(0, 'quantity', '7'));
+      expect(result.current.lineItems[0].rawQuantity).toBe('7');
+      expect(result.current.lineItems[0].quantity).toBe(7);
+    });
+  });
 });

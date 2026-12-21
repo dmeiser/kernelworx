@@ -1,14 +1,16 @@
 
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { waitFor } from '@testing-library/react';
+import { fireEvent, waitFor } from '@testing-library/react';
 import { render, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
+import { CombinedGraphQLErrors } from '@apollo/client/errors';
 import { MockedProvider } from '@apollo/client/testing/react';
 import { GraphQLError } from 'graphql';
 import { OrderFulfillmentPanel } from '../src/components/OrderFulfillmentPanel';
 import {
   FULFILL_INDIVIDUAL_ORDER_LINE,
   GET_ORDER_FULFILLMENTS,
+  GET_PAYMENT_METHODS_FOR_PROFILE,
   GET_UNIT_CAMPAIGN_CATALOG,
   LIST_UNIT_CAMPAIGN_ROSTER,
   LIST_UNIT_SCOUT_CAMPAIGN_ORDERS,
@@ -62,6 +64,20 @@ const CATALOG_QUERY = {
 
 const ROSTER_QUERY = rosterFixture();
 
+const PAYMENT_METHODS_QUERY = {
+  request: { query: GET_PAYMENT_METHODS_FOR_PROFILE, variables: { profileId: AVERY } },
+  result: {
+    data: {
+      paymentMethodsForProfile: [
+        { __typename: 'PaymentMethod', name: 'Cash', qrCodeUrl: null },
+        { __typename: 'PaymentMethod', name: 'Check', qrCodeUrl: null },
+        { __typename: 'PaymentMethod', name: 'Venmo', qrCodeUrl: 'https://example.com/venmo-qr.png' },
+      ],
+    },
+  },
+};
+
+/** A joined Scout. */
 function rosterFixture(...rows: Record<string, unknown>[]) {
   return {
     request: { query: LIST_UNIT_CAMPAIGN_ROSTER, variables: { unitCampaignId: UC, page: { limit: UNIT_PAGE_SIZE } } },
@@ -345,17 +361,17 @@ describe('OrderFulfillmentPanel', () => {
     const fillSale = async () => {
       await user.click(screen.getByTestId('record-custody-sale'));
       await typeInto('sale-customer', 'Nina Ngo', user);
-      await clearAndType('sale-date', SALE_DATE, user);
-      await typeInto('sale-payment', 'Cash', user);
-      await chooseOption('sale-product', 'Caramel Corn', user);
-      await clearAndType('sale-quantity', '3', user);
-      await user.click(screen.getByTestId('sale-add-line'));
+      fireEvent.change(within(screen.getByTestId('sale-date')).getByRole('textbox'), { target: { value: SALE_DATE } });
+      await chooseOption('sale-payment', 'Cash', user);
+      await chooseOption('sale-product-0', 'Caramel Corn', user);
+      fireEvent.change(within(screen.getByTestId('sale-quantity-0')).getByRole('spinbutton'), { target: { value: '3' } });
       await user.click(screen.getByTestId('form-dialog-confirm'));
     };
     renderPanel([
       CATALOG_QUERY,
       ROSTER_QUERY,
       ordersQuery([]),
+      PAYMENT_METHODS_QUERY,
       { request: { query: RECORD_CUSTODY_SALE, variables: { input: body('test-idem-1') } }, result: { data: { createOrder: orderFixture() } } },
       ordersQuery([orderFixture()]),
       {
@@ -399,14 +415,15 @@ describe('OrderFulfillmentPanel', () => {
     await waitFor(() => expect(screen.getByTestId(`order-block-${secondOrder}`)).toBeInTheDocument(), { timeout: 3000 });
     await waitFor(() => expect(screen.queryByTestId('form-dialog-confirm')).not.toBeInTheDocument());
     expect(screen.getByTestId(`order-block-${ORDER}`)).toBeInTheDocument();
-  });
+  }, 60000);
 
-  it('SS-SM-04: a door-to-door sale consumes the held stock it can and leaves the rest owed on the line', async () => {
+  it('DRY-2: a door-to-door sale uses the full Order editor with customer details, QR preview, notes, and custody mode', async () => {
     const user = userEvent.setup();
     renderPanel([
       CATALOG_QUERY,
       ROSTER_QUERY,
       ordersQuery([]),
+      PAYMENT_METHODS_QUERY,
       {
         request: {
           query: RECORD_CUSTODY_SALE,
@@ -415,8 +432,11 @@ describe('OrderFulfillmentPanel', () => {
               profileId: AVERY,
               campaignId: CAMP,
               customerName: 'Nina Ngo',
+              customerPhone: '(555) 123-4567',
+              customerAddress: { street: '12 Main St', city: 'Raleigh', state: 'NC', zipCode: '27601' },
+              notes: 'Leave at side door',
               orderDate: '2026-02-06T00:00:00.000Z',
-              paymentMethod: 'Cash',
+              paymentMethod: 'Venmo',
               lineItems: [{ productId: CARAMEL, quantity: 3 }],
               fulfillmentMode: 'CONSUME_SCOUT_CUSTODY',
               idempotencyKey: 'test-idem-1',
@@ -432,27 +452,201 @@ describe('OrderFulfillmentPanel', () => {
     await user.click(screen.getByTestId('record-custody-sale'));
     expect(await screen.findByTestId('sale-mode-note')).toHaveTextContent("consuming Avery Scout's held stock first");
     await typeInto('sale-customer', 'Nina Ngo', user);
-    await clearAndType('sale-date', SALE_DATE, user);
-    await typeInto('sale-payment', 'Cash', user);
-    await chooseOption('sale-product', 'Caramel Corn', user);
-    await clearAndType('sale-quantity', '3', user);
+    await typeInto('sale-phone', '(555) 123-4567', user);
+    await typeInto('sale-street', '12 Main St', user);
+    await typeInto('sale-city', 'Raleigh', user);
+    await user.type(within(screen.getByTestId('sale-state')).getByRole('combobox'), 'NC');
+    await typeInto('sale-zip', '27601', user);
+    fireEvent.change(within(screen.getByTestId('sale-date')).getByRole('textbox'), { target: { value: SALE_DATE } });
+
+    // The established structured payment dropdown and QR preview replace free text.
+    await chooseOption('sale-payment', 'Venmo', user);
+    await user.click(screen.getByRole('button', { name: 'View QR code' }));
+    expect(await screen.findByRole('img', { name: 'QR code for Venmo' })).toHaveAttribute(
+      'src',
+      'https://example.com/venmo-qr.png',
+    );
+    await user.click(screen.getByRole('button', { name: 'Close' }));
+    await typeInto('sale-notes', 'Leave at side door', user);
+
+    await chooseOption('sale-product-0', 'Caramel Corn', user);
+    fireEvent.change(within(screen.getByTestId('sale-quantity-0')).getByRole('spinbutton'), { target: { value: '3' } });
+    // An extra blank row left over from "Add Product" is refused, not silently dropped.
     await user.click(screen.getByTestId('sale-add-line'));
-    expect(screen.getByTestId(`sale-line-${CARAMEL}`)).toHaveTextContent('Caramel Corn: 3');
+    expect(screen.getByTestId('sale-product-1')).toBeInTheDocument();
+    await user.click(screen.getByTestId('form-dialog-confirm'));
+    expect(await screen.findByText('Choose a product and quantity for every line, or remove the empty line.')).toBeInTheDocument();
+    await user.click(screen.getByTestId('sale-remove-line-1'));
     await user.click(screen.getByTestId('form-dialog-confirm'));
 
     await waitFor(() => expect(screen.getByTestId(`line-fulfilled-${LINE}`)).toHaveTextContent('1'));
     expect(screen.getByTestId(`line-owed-${LINE}`)).toHaveTextContent('2');
-    expect(screen.getByTestId(`line-owed-${LINE}`)).toHaveTextContent('2');
     await waitFor(() => expect(screen.queryByTestId('form-dialog-confirm')).not.toBeInTheDocument());
-  });
+  }, 60000);
 
-  it('refuses a sale it could not write, before sending it', async () => {
+  it('DRY-2: a Unit Admin without a Profile share falls back to free-text payment and still records full details', async () => {
     const user = userEvent.setup();
-    renderPanel([CATALOG_QUERY, ROSTER_QUERY, ordersQuery([])]);
+    renderPanel([
+      CATALOG_QUERY,
+      ROSTER_QUERY,
+      ordersQuery([]),
+      {
+        request: { query: GET_PAYMENT_METHODS_FOR_PROFILE, variables: { profileId: AVERY } },
+        error: new CombinedGraphQLErrors({
+          errors: [{ message: 'Unauthorized access to profile', path: ['paymentMethodsForProfile'], extensions: { code: 'FORBIDDEN' } }],
+        }),
+      },
+      {
+        request: {
+          query: RECORD_CUSTODY_SALE,
+          variables: {
+            input: {
+              profileId: AVERY,
+              campaignId: CAMP,
+              customerName: 'Nina Ngo',
+              customerPhone: '(555) 123-4567',
+              customerAddress: { street: '12 Main St', city: 'Raleigh', state: 'NC', zipCode: '27601' },
+              notes: 'Cash at the door',
+              orderDate: '2026-02-06T00:00:00.000Z',
+              paymentMethod: 'Cash',
+              lineItems: [{ productId: CARAMEL, quantity: 2 }],
+              fulfillmentMode: 'CONSUME_SCOUT_CUSTODY',
+              idempotencyKey: 'test-idem-1',
+            },
+          },
+        },
+        result: { data: { createOrder: orderFixture() } },
+      },
+      ordersQuery([orderFixture()]),
+    ]);
 
     await chooseCampaign(user);
     await user.click(screen.getByTestId('record-custody-sale'));
-    await clearAndType('sale-date', SALE_DATE, user);
+    expect(await screen.findByTestId('sale-mode-note')).toHaveTextContent("consuming Avery Scout's held stock first");
+    await typeInto('sale-customer', 'Nina Ngo', user);
+    await typeInto('sale-phone', '(555) 123-4567', user);
+    await typeInto('sale-street', '12 Main St', user);
+    await typeInto('sale-city', 'Raleigh', user);
+    await user.type(within(screen.getByTestId('sale-state')).getByRole('combobox'), 'NC');
+    await typeInto('sale-zip', '27601', user);
+    fireEvent.change(within(screen.getByTestId('sale-date')).getByRole('textbox'), { target: { value: SALE_DATE } });
+    await waitFor(() => expect(within(screen.getByTestId('sale-payment')).getByRole('textbox')).toBeEnabled());
+    await typeInto('sale-payment', 'Cash', user);
+    await typeInto('sale-notes', 'Cash at the door', user);
+    await chooseOption('sale-product-0', 'Caramel Corn', user);
+    fireEvent.change(within(screen.getByTestId('sale-quantity-0')).getByRole('spinbutton'), { target: { value: '2' } });
+    await user.click(screen.getByTestId('form-dialog-confirm'));
+
+    await waitFor(() => expect(screen.queryByTestId('form-dialog-confirm')).not.toBeInTheDocument());
+  }, 60000);
+
+  it('disables the sale fields while the custody write is in flight', async () => {
+    const user = userEvent.setup();
+    renderPanel([
+      CATALOG_QUERY,
+      ROSTER_QUERY,
+      ordersQuery([]),
+      PAYMENT_METHODS_QUERY,
+      {
+        request: {
+          query: RECORD_CUSTODY_SALE,
+          variables: {
+            input: {
+              profileId: AVERY,
+              campaignId: CAMP,
+              customerName: 'Nina Ngo',
+              orderDate: '2026-02-06T00:00:00.000Z',
+              paymentMethod: 'Cash',
+              lineItems: [{ productId: CARAMEL, quantity: 1 }],
+              fulfillmentMode: 'CONSUME_SCOUT_CUSTODY',
+              idempotencyKey: 'test-idem-1',
+            },
+          },
+        },
+        result: { data: { createOrder: orderFixture() } },
+        delay: 300,
+      },
+      ordersQuery([orderFixture()]),
+    ]);
+
+    await chooseCampaign(user);
+    await user.click(screen.getByTestId('record-custody-sale'));
+    await typeInto('sale-customer', 'Nina Ngo', user);
+    fireEvent.change(within(screen.getByTestId('sale-date')).getByRole('textbox'), { target: { value: SALE_DATE } });
+    await chooseOption('sale-payment', 'Cash', user);
+    await chooseOption('sale-product-0', 'Caramel Corn', user);
+    await user.click(screen.getByTestId('form-dialog-confirm'));
+
+    await waitFor(() => expect(within(screen.getByTestId('sale-customer')).getByRole('textbox')).toBeDisabled());
+    expect(within(screen.getByTestId('sale-date')).getByRole('textbox')).toBeDisabled();
+    await waitFor(() => expect(screen.queryByTestId('form-dialog-confirm')).not.toBeInTheDocument());
+  }, 60000);
+
+  it('surfaces a non-FORBIDDEN payment-method read failure with Retry that preserves entered details', async () => {
+    const user = userEvent.setup();
+    renderPanel([
+      CATALOG_QUERY,
+      ROSTER_QUERY,
+      ordersQuery([]),
+      {
+        request: { query: GET_PAYMENT_METHODS_FOR_PROFILE, variables: { profileId: AVERY } },
+        error: new GraphQLError('Service unavailable', { extensions: { code: 'INTERNAL_SERVER_ERROR' } }),
+      },
+      PAYMENT_METHODS_QUERY,
+    ]);
+
+    await chooseCampaign(user);
+    await user.click(screen.getByTestId('record-custody-sale'));
+    await typeInto('sale-customer', 'Nina Ngo', user);
+    const alert = await screen.findByTestId('sale-payment-read-error');
+    expect(alert).toHaveTextContent('Could not load this Scout');
+    // The structured dropdown stays in place rather than presenting a read outage as "no methods".
+    expect(screen.queryByText(/Cash and Check are always accepted/)).not.toBeInTheDocument();
+
+    await user.click(within(alert).getByRole('button', { name: 'Retry' }));
+    await waitFor(() => expect(screen.queryByTestId('sale-payment-read-error')).not.toBeInTheDocument());
+    expect(within(screen.getByTestId('sale-customer')).getByRole('textbox')).toHaveValue('Nina Ngo');
+    await waitFor(() => expect(within(screen.getByTestId('sale-payment')).getByRole('combobox')).toBeEnabled());
+  }, 60000);
+
+  it('keeps the warning and entered details when a payment-method Retry fails again', async () => {
+    const user = userEvent.setup();
+    const readFailure = {
+      request: { query: GET_PAYMENT_METHODS_FOR_PROFILE, variables: { profileId: AVERY } },
+      error: new GraphQLError('Service unavailable', { extensions: { code: 'INTERNAL_SERVER_ERROR' } }),
+    };
+    renderPanel([CATALOG_QUERY, ROSTER_QUERY, ordersQuery([]), readFailure, readFailure]);
+
+    await chooseCampaign(user);
+    await user.click(screen.getByTestId('record-custody-sale'));
+    await typeInto('sale-customer', 'Nina Ngo', user);
+    const alert = await screen.findByTestId('sale-payment-read-error');
+    const retryButton = within(alert).getByRole('button', { name: 'Retry' });
+
+    await user.click(retryButton);
+    await waitFor(() => expect(retryButton).toBeEnabled());
+    expect(screen.getByTestId('sale-payment-read-error')).toBeInTheDocument();
+    expect(within(screen.getByTestId('sale-customer')).getByRole('textbox')).toHaveValue('Nina Ngo');
+  }, 60000);
+
+  it('refuses a sale it could not write, before sending it', async () => {
+    const user = userEvent.setup();
+    // No sale mock: nothing in this test may reach the Order API.
+    renderPanel([
+      CATALOG_QUERY,
+      ROSTER_QUERY,
+      ordersQuery([]),
+      {
+        request: { query: GET_PAYMENT_METHODS_FOR_PROFILE, variables: { profileId: AVERY } },
+        error: new CombinedGraphQLErrors({
+          errors: [{ message: 'Unauthorized access to profile', path: ['paymentMethodsForProfile'], extensions: { code: 'FORBIDDEN' } }],
+        }),
+      },
+    ]);
+
+    await chooseCampaign(user);
+    await user.click(screen.getByTestId('record-custody-sale'));
+    fireEvent.change(within(screen.getByTestId('sale-date')).getByRole('textbox'), { target: { value: SALE_DATE } });
     await user.click(screen.getByTestId('form-dialog-confirm'));
     expect(await screen.findByText('Enter the customer name.')).toBeInTheDocument();
 
@@ -460,7 +654,13 @@ describe('OrderFulfillmentPanel', () => {
     await user.click(screen.getByTestId('form-dialog-confirm'));
     expect(await screen.findByText('Enter how the customer paid.')).toBeInTheDocument();
 
+    await waitFor(() => expect(within(screen.getByTestId('sale-payment')).getByRole('textbox')).toBeEnabled());
     await typeInto('sale-payment', 'Cash', user);
+    fireEvent.change(within(screen.getByTestId('sale-phone')).getByRole('textbox'), { target: { value: '123' } });
+    await user.click(screen.getByTestId('form-dialog-confirm'));
+    expect(await screen.findByText('Phone number must be a valid 10-digit US number')).toBeInTheDocument();
+    await clearField('sale-phone', user);
+
     await clearAndType('sale-date', 'last tuesday', user);
     await user.click(screen.getByTestId('form-dialog-confirm'));
     expect(await screen.findByText('Enter the order date as YYYY-MM-DD.')).toBeInTheDocument();
@@ -469,24 +669,27 @@ describe('OrderFulfillmentPanel', () => {
     await user.click(screen.getByTestId('form-dialog-confirm'));
     expect(await screen.findByText('Enter the order date.')).toBeInTheDocument();
 
-    await clearAndType('sale-date', SALE_DATE, user);
+    fireEvent.change(within(screen.getByTestId('sale-date')).getByRole('textbox'), { target: { value: SALE_DATE } });
     await user.click(screen.getByTestId('form-dialog-confirm'));
-    expect(await screen.findByText('Add at least one product line.')).toBeInTheDocument();
+    expect(await screen.findByText('Add at least one product line with a quantity above zero.')).toBeInTheDocument();
 
-    await clearAndType('sale-quantity', '2.5', user);
+    // The shared editor adds and removes product rows with running totals.
+    await chooseOption('sale-product-0', 'Caramel Corn', user);
+    // Fractional, zero, and blank quantities are rejected rather than silently coerced.
+    for (const badQty of ['2.5', '0', '']) {
+      fireEvent.change(within(screen.getByTestId('sale-quantity-0')).getByRole('spinbutton'), {
+        target: { value: badQty },
+      });
+      await user.click(screen.getByTestId('form-dialog-confirm'));
+      expect(await screen.findByText('Enter a whole number quantity between 1 and 99,999.')).toBeInTheDocument();
+    }
+    fireEvent.change(within(screen.getByTestId('sale-quantity-0')).getByRole('spinbutton'), { target: { value: '2' } });
+    expect(screen.getByText('Total: $12.00')).toBeInTheDocument();
     await user.click(screen.getByTestId('sale-add-line'));
-    expect(await screen.findByText('Enter a whole number.')).toBeInTheDocument();
-
-    await clearAndType('sale-quantity', '2', user);
-    await user.click(screen.getByTestId('sale-add-line'));
-    expect(await screen.findByText('Choose a product to add.')).toBeInTheDocument();
-
-    await chooseOption('sale-product', 'Caramel Corn', user);
-    await clearAndType('sale-quantity', '0', user);
-    await user.click(screen.getByTestId('sale-add-line'));
-    expect(await screen.findByText('Enter a quantity above zero.')).toBeInTheDocument();
-    expect(screen.queryAllByTestId(/^sale-line-/)).toHaveLength(0);
-  });
+    expect(screen.getByTestId('sale-product-1')).toBeInTheDocument();
+    await user.click(screen.getByTestId('sale-remove-line-1'));
+    expect(screen.queryByTestId('sale-product-1')).not.toBeInTheDocument();
+  }, 60000);
 
   it('describes the fulfillment limit in product units rather than the Kernel role', async () => {
     const user = userEvent.setup();

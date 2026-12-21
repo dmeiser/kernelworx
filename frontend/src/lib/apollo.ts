@@ -13,7 +13,8 @@ import { CombinedGraphQLErrors } from '@apollo/client/errors';
 import type { GraphQLFormattedError } from 'graphql';
 import { fetchAuthSession } from 'aws-amplify/auth';
 import { isMfaRequiredError, MFA_REQUIRED_ERROR_CODE } from './mfaErrors';
-import { extractErrorCode, mapErrorCodeToMessage as mapSharedErrorCodeToMessage } from './errorCodes';
+import { mapErrorCodeToMessage as mapSharedErrorCodeToMessage } from './errorCodes';
+import { getErrorCode } from './api-utils';
 import type { GraphQLErrorExtensions } from './errorCodes';
 
 const httpLink = createHttpLink({
@@ -81,10 +82,16 @@ const dispatchGraphQLErrorEvent = (
   }
 };
 
-const processGraphQLError = (err: GraphQLFormattedError, operationName: string | undefined): void => {
+const shouldSuppressErrorToast = (operation: Operation, errorCode: string | undefined): boolean =>
+  operation.getContext?.()?.suppressErrorToast === true && errorCode === 'FORBIDDEN';
+
+const processGraphQLError = (err: GraphQLFormattedError, operation: Operation): void => {
   const typedErr = err as GraphQLErrorWithExtensions;
-  const { message, locations, path, extensions } = typedErr;
-  const errorCode = extractErrorCode(extensions);
+  const { message, locations, path } = typedErr;
+  // Use the same getErrorCode reader as SaleDialog's isForbiddenError so toast
+  // suppression and the free-text fallback agree across AppSync error shapes.
+  const errorCode = getErrorCode({ errors: [typedErr] });
+  const operationName = operation.operationName;
 
   if (import.meta.env.DEV) {
     console.error(`[GraphQL error]: Message: ${message}, Code: ${errorCode}, Location: ${locations}, Path: ${path}`);
@@ -93,6 +100,10 @@ const processGraphQLError = (err: GraphQLFormattedError, operationName: string |
   if (isMfaRequiredError(typedErr)) {
     dispatchMfaRequiredEvent(operationName);
   }
+
+  // Only an expected FORBIDDEN refusal on an opt-out read skips the toast; logging,
+  // MFA handling, and network/5xx errors still run.
+  if (shouldSuppressErrorToast(operation, errorCode)) return;
 
   const userMessage = mapErrorCodeToMessage(errorCode, message);
   dispatchGraphQLErrorEvent(errorCode, userMessage, operationName);
@@ -116,7 +127,7 @@ const processNetworkError = (networkError: ErrorLike, operationName: string | un
 
 export const handleApolloError = ({ operation, error }: ErrorLink.ErrorHandlerOptions) => {
   if (CombinedGraphQLErrors.is(error)) {
-    error.errors.forEach((err) => processGraphQLError(err, operation.operationName));
+    error.errors.forEach((err) => processGraphQLError(err, operation));
   } else {
     processNetworkError(error as ErrorLike, operation.operationName);
   }
