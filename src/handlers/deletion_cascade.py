@@ -187,7 +187,9 @@ def _delete_outbound_shares(profile_ids: list[str], logger: Any) -> int:
 
 def delete_user_shares(profiles: list[Dict[str, Any]], logger: Any, *, already_checked: bool = False) -> int:
     profile_ids = [profile["profileId"] for profile in profiles if profile.get("profileId")]
-    loaded = [(profile_id, _campaigns_for_profile(profile_id)) for profile_id in profile_ids] if not already_checked else []
+    loaded = (
+        [(profile_id, _campaigns_for_profile(profile_id)) for profile_id in profile_ids] if not already_checked else []
+    )
     claimed = _preflight_and_claim_profiles(loaded) if not already_checked else []
     try:
         deleted_count = _delete_outbound_shares(profile_ids, logger)
