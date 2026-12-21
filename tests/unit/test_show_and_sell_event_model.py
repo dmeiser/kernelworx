@@ -231,11 +231,33 @@ def test_cancellation_reason_is_required_and_capped_like_every_other_reason() ->
 
 
 def test_moments_are_canonicalized_to_one_utc_spelling_so_sort_keys_compare_as_instants() -> None:
-    assert ssm.normalize_moment("2026-11-07T01:00:00Z", "startAt") == "2026-11-07T01:00:00+00:00"
-    assert ssm.normalize_moment("2026-11-07T01:00:00-07:00", "startAt") == "2026-11-07T08:00:00+00:00"
-    for rejected in (None, "", "  ", "2026-11-07T08:00:00", "yesterday", 1_700_000_000):
+    assert ssm.normalize_moment is inv.normalize_moment
+    for raw, expected in (
+        ("2026-11-07T01:00:00Z", "2026-11-07T01:00:00+00:00"),
+        ("2026-11-07T01:00:00+00:00", "2026-11-07T01:00:00+00:00"),
+        ("2026-11-07T01:00:00.123456Z", "2026-11-07T01:00:00.123456+00:00"),
+        ("2026-11-07T01:00:00.5+00:00", "2026-11-07T01:00:00.500000+00:00"),
+        ("2026-11-07T01:00:00-07:00", "2026-11-07T08:00:00+00:00"),
+    ):
+        assert ssm.normalize_moment(raw, "startAt") == expected
+        assert inv.normalize_moment(raw, "startAt") == expected
+    for rejected in (
+        None,
+        "",
+        "  ",
+        "2026-11-07T08:00:00",
+        "2026-11-07 08:00:00+00:00",
+        "2026-11-07T08:00:00z",
+        "2026-11-07T08:00+00:00",
+        "2026-11-07T08:00:00+05",
+        "2026-02-30T08:00:00Z",
+        "yesterday",
+        1_700_000_000,
+    ):
         with pytest.raises(AppError):
             ssm.normalize_moment(rejected, "startAt")
+        with pytest.raises(AppError):
+            inv.normalize_moment(rejected, "startAt")
 
 
 def test_the_interval_is_validated_once_and_only_order_is_enforced() -> None:
