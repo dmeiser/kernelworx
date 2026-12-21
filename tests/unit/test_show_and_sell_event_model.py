@@ -879,8 +879,8 @@ def test_query_partition_prefix_rows_uses_consistent_read_and_optional_entity_ty
 def test_event_sale_and_finalization_prefix_queries_preserve_filtering_and_ordering(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from src.utils import show_and_sell_finalization_models as ssfm
-    from src.utils import show_and_sell_sale_models as sssm
+    from src.utils import show_and_sell_finalization_models as finalization_models
+    from src.utils import show_and_sell_sale_models as sale_models
 
     seen: List[tuple[str, str, str | None]] = []
 
@@ -892,9 +892,9 @@ def test_event_sale_and_finalization_prefix_queries_preserve_filtering_and_order
         entity_type: str | None = None,
     ) -> List[Dict[str, Any]]:
         seen.append((pk, sk_prefix, entity_type))
-        if entity_type == sssm.SALE_ENTITY_TYPE:
-            return [{"sk": "SALE#1", "entityType": sssm.SALE_ENTITY_TYPE}]
-        if sk_prefix.startswith(f"{sssm.sale_sk('sale-1')}#"):
+        if entity_type == sale_models.SALE_ENTITY_TYPE:
+            return [{"sk": "SALE#1", "entityType": sale_models.SALE_ENTITY_TYPE}]
+        if sk_prefix.startswith(f"{sale_models.sale_sk('sale-1')}#"):
             return [{"revision": 3}, {"revision": 1}, {"revision": 2}]
         if sk_prefix == f"{ssm.WE_OWE_SK_PREFIX}#":
             return [
@@ -906,20 +906,26 @@ def test_event_sale_and_finalization_prefix_queries_preserve_filtering_and_order
                 {ssm.SHOW_AND_SELL_ID_ATTRIBUTE: EVENT_ID, "id": "keep"},
                 {ssm.SHOW_AND_SELL_ID_ATTRIBUTE: OTHER_EVENT_ID, "id": "drop"},
             ]
-        if entity_type == ssfm.FINALIZATION_ENTITY_TYPE:
-            return [{"sk": f"{ssm.FINALIZATION_SK_PREFIX}#f1", "entityType": ssfm.FINALIZATION_ENTITY_TYPE}]
+        if entity_type == finalization_models.FINALIZATION_ENTITY_TYPE:
+            return [
+                {"sk": f"{ssm.FINALIZATION_SK_PREFIX}#f1", "entityType": finalization_models.FINALIZATION_ENTITY_TYPE}
+            ]
         return []
 
     monkeypatch.setattr(ssm, "query_partition_prefix_rows", fake_helper)
-    monkeypatch.setattr(sssm, "query_partition_prefix_rows", fake_helper)
-    monkeypatch.setattr(ssfm, "query_partition_prefix_rows", fake_helper)
+    monkeypatch.setattr(sale_models, "query_partition_prefix_rows", fake_helper)
+    monkeypatch.setattr(finalization_models, "query_partition_prefix_rows", fake_helper)
 
     assert [row["sk"] for row in ssm.event_we_owe_rows(EVENT_ID)] == [f"{ssm.WE_OWE_SK_PREFIX}#w1"]
     assert [row["id"] for row in ssm.commitment_rows(PROFILE, EVENT_ID)] == ["keep"]
-    assert [row["revision"] for row in sssm.sale_revision_rows(EVENT_ID, "sale-1")] == [1, 2, 3]
-    assert sssm.event_sale_rows(EVENT_ID) == [{"sk": "SALE#1", "entityType": sssm.SALE_ENTITY_TYPE}]
-    assert ssfm.finalization_rows(EVENT_ID) == [
-        {"sk": f"{ssm.FINALIZATION_SK_PREFIX}#f1", "entityType": ssfm.FINALIZATION_ENTITY_TYPE}
+    assert [row["revision"] for row in sale_models.sale_revision_rows(EVENT_ID, "sale-1")] == [1, 2, 3]
+    assert sale_models.event_sale_rows(EVENT_ID) == [{"sk": "SALE#1", "entityType": sale_models.SALE_ENTITY_TYPE}]
+    assert finalization_models.finalization_rows(EVENT_ID) == [
+        {"sk": f"{ssm.FINALIZATION_SK_PREFIX}#f1", "entityType": finalization_models.FINALIZATION_ENTITY_TYPE}
     ]
-    assert (ssm.show_and_sell_pk(EVENT_ID), f"{ssm.FINALIZATION_SK_PREFIX}#", ssfm.FINALIZATION_ENTITY_TYPE) in seen
-    assert (ssm.show_and_sell_pk(EVENT_ID), f"{ssm.SALE_SK_PREFIX}#", sssm.SALE_ENTITY_TYPE) in seen
+    assert (
+        ssm.show_and_sell_pk(EVENT_ID),
+        f"{ssm.FINALIZATION_SK_PREFIX}#",
+        finalization_models.FINALIZATION_ENTITY_TYPE,
+    ) in seen
+    assert (ssm.show_and_sell_pk(EVENT_ID), f"{ssm.SALE_SK_PREFIX}#", sale_models.SALE_ENTITY_TYPE) in seen
