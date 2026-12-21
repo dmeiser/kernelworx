@@ -993,34 +993,63 @@ describe('ScoutReportPage', () => {
     expect(alert.textContent).not.toContain('holds no Scout profile');
   });
 
-  it('withdraws a rendered report and its downloads when a refresh fails a report read', async () => {
+  it('withdraws a rendered report and its downloads when a refresh fails an identity read', async () => {
     renderAt(ALL_SCOPES_URL, [
       ...oneScout({ lines: [line()], credits: [], pending: [] }),
       custodyRead(PROFILE, UC_ONE, [custody()]),
-      ...linesFailures(CAMPAIGN, null),
+      myProfiles([{ profileId: PROFILE, name: 'Ana Scout' }]),
+      { request: { query: LIST_MY_SHARES }, error: new Error('The share list is not answering.') },
     ]);
 
     await screen.findByTestId('scouts-table');
     expect(screen.getByTestId('report-csv')).toBeEnabled();
     await userEvent.click(screen.getByTestId('report-refresh'));
 
-    expect(await screen.findByText(/the network went away/)).toBeInTheDocument();
+    const alert = await screen.findByRole('alert');
+    expect(alert.textContent).toContain('Shared Scout profiles could not be read');
     expectNoReportOrDownloads();
   }, 60000);
 
-  it('withholds exports from the start of refresh and reports the failed re-walk', async () => {
-    renderAt(ALL_SCOPES_URL, [
-      ...oneScout({ lines: [line()], credits: [], pending: [] }),
-      custodyRead(PROFILE, UC_ONE, [custody()]),
-      ...linesFailures(CAMPAIGN, null),
-    ]);
+  it.each([
+    {
+      fastSide: 'shared',
+      retryMocks: [
+        { ...myProfiles([{ profileId: PROFILE, name: 'Ana Scout' }]), delay: 900 },
+        { request: { query: LIST_MY_SHARES }, error: new Error('The share list is not answering.') },
+      ],
+      expected: 'Shared Scout profiles could not be read',
+    },
+    {
+      fastSide: 'owned',
+      retryMocks: [
+        { request: { query: LIST_MY_PROFILES, variables: { limit: 100 } }, error: new Error('The profile list is not answering.') },
+        { ...myShares([]), delay: 900 },
+      ],
+      expected: 'Own Scout profiles could not be read',
+    },
+  ])('withholds exports from the start of refresh and reports a fast $fastSide failure before the slow read settles', async ({ retryMocks, expected }) => {
+    const operations: RecordedOperation[] = [];
+    renderAt(
+      ALL_SCOPES_URL,
+      [
+        ...oneScout({ lines: [line()], credits: [], pending: [] }),
+        custodyRead(PROFILE, UC_ONE, [custody()]),
+        ...retryMocks,
+        profileCampaigns(PROFILE, [{ campaignId: CAMPAIGN, name: 'Camp Shop' }]),
+        ...scopeReads(CAMPAIGN, null, { lines: [line()], credits: [], pending: [] }),
+        custodyRead(PROFILE, UC_ONE, []),
+      ],
+      operations,
+    );
 
     await screen.findByTestId('scouts-table');
     expect(screen.getByTestId('report-csv')).toBeEnabled();
     await userEvent.click(screen.getByTestId('report-refresh'));
 
     expectNoReportOrDownloads();
-    expect(await screen.findByText(/the network went away/)).toBeInTheDocument();
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    const alert = screen.getByRole('alert');
+    expect(alert.textContent).toContain(expected);
     expectNoReportOrDownloads();
   }, 60000);
 
@@ -1105,7 +1134,7 @@ describe('ScoutReportPage', () => {
 
     expect(await screen.findByTestId('scouts-table')).toBeInTheDocument();
     expect(asked(operations, 'query ListScoutCampaignOrderLines')).toBe(5);
-    expect(asked(operations, 'query ListMyShares')).toBe(1);
+    expect(asked(operations, 'query ListMyShares')).toBe(2);
     for (const kind of ['csv', 'xlsx', 'print']) expect(screen.getByTestId(`report-${kind}`)).toBeEnabled();
   }, 60000);
 
@@ -1153,7 +1182,7 @@ describe('ScoutReportPage', () => {
 
     expect(await screen.findByTestId('scouts-table')).toBeInTheDocument();
     await waitFor(() => expect(asked(operations, 'query ListScoutCampaignOrderLines')).toBe(4));
-    expect(asked(operations, 'query ListMyShares')).toBe(1);
+    expect(asked(operations, 'query ListMyShares')).toBe(2);
   }, 60000);
 
   it('walks a refused report again when the rows it answers with are tried a second time', async () => {

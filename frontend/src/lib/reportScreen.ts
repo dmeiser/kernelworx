@@ -7,7 +7,6 @@ import {
   type ReportScopeRule,
 } from './reportLoader';
 import {
-  ReportValidationError,
   assertVersionPictureUnchanged,
   mergeVersionPictures,
   validateReportDataset,
@@ -114,20 +113,16 @@ export async function verifyVersionPicture(
   expectedVersions: Readonly<Record<string, number>>,
   options: Pick<ReportWalkOptions, 'scope' | 'signal' | 'limit' | 'onProgress'>,
 ): Promise<void> {
+  // Missing versions are a wiring/programming invariant, not drift: fail as a plain load error rather than
+  // offering a reload that can never fix absent version sources.
   const unversioned = reads.filter((read) => read.versions === undefined);
   if (unversioned.length > 0) {
-    throw new ReportValidationError(
-      'version-mismatch',
-      'verification',
+    throw new Error(
       `Consistency verification requires versions on every read, missing on: ${unversioned.map((r) => r.label).join(', ')}.`,
     );
   }
   if (reads.length === 0) {
-    throw new ReportValidationError(
-      'version-mismatch',
-      'verification',
-      'Consistency verification was requested, but no read exposes versions to verify.',
-    );
+    throw new Error('Consistency verification was requested, but no read exposes versions to verify.');
   }
   const pictures = await mapBounded(
     reads,

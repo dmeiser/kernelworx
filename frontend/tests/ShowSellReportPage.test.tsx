@@ -574,4 +574,21 @@ describe('ShowSellReportPage', () => {
     expect(await screen.findByText(/is held by UNITCAMP-someone-else/)).toBeInTheDocument();
     expect(screen.queryByTestId('sales-table')).toBeNull();
   }, 60000);
+
+  it('keeps the selected historical finalization active when the report is refreshed', async () => {
+    renderReport([...liveReadMocks(), ...historicalReadMocks(), ...historicalReadMocks()]);
+
+    expect(await screen.findByTestId('sales-table')).toBeInTheDocument();
+    const user = userEvent.setup();
+    await user.click(screen.getByRole('combobox', { name: 'Which report to show' }));
+    await user.click(await screen.findByText('Version 1 — APPROVED, approved 2026-03-08T15:00:00Z'));
+    expect(await screen.findByTestId('sales-table')).toBeInTheDocument();
+    expect(screen.getByRole('combobox', { name: 'Which report to show' })).toHaveTextContent('Version 1');
+
+    await user.click(screen.getByTestId('report-refresh'));
+
+    expect(await screen.findByTestId('sales-table')).toBeInTheDocument();
+    expect(screen.getByRole('combobox', { name: 'Which report to show' })).toHaveTextContent('Version 1');
+    expect(screen.getByTestId('report-mode-note')).toHaveTextContent(/frozen at version 1/i);
+  }, 60000);
 });

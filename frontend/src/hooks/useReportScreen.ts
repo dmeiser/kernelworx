@@ -55,6 +55,7 @@ export function useReportScreen<R>(input: UseReportScreenInput<R>) {
   }, [input]);
 
   const run = useCallback(async () => {
+    if (!mounted.current) return;
     controller.current?.abort();
     const abort = new AbortController();
     controller.current = abort;

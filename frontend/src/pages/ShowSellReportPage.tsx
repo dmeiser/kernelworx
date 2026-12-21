@@ -237,6 +237,29 @@ async function readRecord<T>(
   return ((answer.data as Record<string, unknown> | undefined)?.[field] as T | undefined) ?? null;
 }
 
+function retryShowSellReport(
+  finalizationId: string | null,
+  refetchEvent: () => Promise<{ data?: GqlGetShowAndSellQuery }>,
+  eventVersion: number,
+  reload: () => void,
+): void {
+  if (finalizationId !== null) reload();
+  else void recoverLiveReport(refetchEvent, eventVersion, reload).catch(() => undefined);
+}
+
+function walkKeyOfShowSell(finalizationId: string | null, selection: string, showAndSellId: string, eventVersion: number): string {
+  return finalizationId === null ? `${showAndSellId}:current:${String(eventVersion)}` : `${showAndSellId}:${selection}`;
+}
+
+async function recoverLiveReport(
+  refetchEvent: () => Promise<{ data?: GqlGetShowAndSellQuery }>,
+  eventVersion: number,
+  reload: () => void,
+): Promise<void> {
+  const result = await refetchEvent();
+  if (result.data?.showAndSell?.version === eventVersion) reload();
+}
+
 async function verifyLiveEventUnchanged(
   client: ReturnType<typeof useApolloClient>,
   event: GqlShowAndSellAdmin,
@@ -279,7 +302,7 @@ async function roundingDrafts(
     );
   }
   assertVersionMatch(`event:${showAndSellId}`, expectedEventVersion, preview.eventVersion);
-  return (preview?.baseAllocations ?? []).map((row) => ({
+  return preview.baseAllocations.map((row) => ({
     profileId: row.profileId,
     roundingCreditCents: row.roundingCreditCents,
   }));
@@ -312,6 +335,7 @@ const EventGate: React.FC<{ unitId: string; unitCampaignId: string; showAndSellI
     variables: { showAndSellId },
     fetchPolicy: 'no-cache',
   });
+  const refetchEvent = useCallback(() => refetch(), [refetch]);
   return (
     <EventGateBody
       loading={loading}
@@ -321,7 +345,7 @@ const EventGate: React.FC<{ unitId: string; unitCampaignId: string; showAndSellI
       unitCampaignId={unitCampaignId}
       showAndSellId={showAndSellId}
       campaignName={campaignName}
-      refetchEvent={() => refetch()}
+      refetchEvent={refetchEvent}
     />
   );
 };
@@ -334,7 +358,7 @@ interface EventGateBodyProps {
   unitCampaignId: string;
   showAndSellId: string;
   campaignName: string;
-  refetchEvent: () => Promise<unknown>;
+  refetchEvent: () => Promise<{ data?: GqlGetShowAndSellQuery }>;
 }
 
 const EventGateBody: React.FC<EventGateBodyProps> = ({
@@ -347,19 +371,33 @@ const EventGateBody: React.FC<EventGateBodyProps> = ({
   campaignName,
   refetchEvent,
 }) => {
-  if (loading) return <EventLoading />;
-  const refusal = eventRefusal(error, event, unitCampaignId, showAndSellId);
-  if (event === null || refusal !== null) return <ErrorAlert message={refusal ?? 'This event is not readable.'} />;
+  const gate = gateStateOf(loading, error, event, unitCampaignId, showAndSellId);
+  if (gate.kind === 'loading') return <EventLoading />;
+  if (gate.kind === 'refused') return <ErrorAlert message={gate.message} />;
   return (
     <ShowSellReportBody
-      key={`${event.showAndSellId}:${String(event.version)}`}
+      key={gate.event.showAndSellId}
       unitId={unitId}
       campaignName={campaignName}
-      event={event}
+      event={gate.event}
       refetchEvent={refetchEvent}
     />
   );
 };
+
+function gateStateOf(
+  loading: boolean,
+  error: Error | undefined,
+  event: GqlShowAndSellAdmin | null,
+  unitCampaignId: string,
+  showAndSellId: string,
+): { kind: 'loading' } | { kind: 'refused'; message: string } | { kind: 'ready'; event: GqlShowAndSellAdmin } {
+  if (loading && event === null) return { kind: 'loading' };
+  if (event === null) return { kind: 'refused', message: 'This event is not readable.' };
+  const refusal = eventRefusal(error, event, unitCampaignId, showAndSellId);
+  if (refusal !== null) return { kind: 'refused', message: refusal };
+  return { kind: 'ready', event };
+}
 
 const EventLoading: React.FC = () => (
   <Box sx={{ maxWidth: 480, mx: 'auto' }} data-testid="report-event-loading">
@@ -386,7 +424,7 @@ const ShowSellReportBody: React.FC<{
   unitId: string;
   campaignName: string;
   event: GqlShowAndSellAdmin;
-  refetchEvent: () => Promise<unknown>;
+  refetchEvent: () => Promise<{ data?: GqlGetShowAndSellQuery }>;
 }> = ({ unitId, campaignName, event, refetchEvent }) => {
   const client = useApolloClient();
   const [selection, setSelection] = useState(CURRENT);
@@ -468,19 +506,19 @@ const ShowSellReportBody: React.FC<{
     client,
     scope: walkScopeOf(finalizationId, event.unitCampaignId, showAndSellId),
     reads,
-    walkKey: `${showAndSellId}:${selection}`,
+    walkKey: walkKeyOfShowSell(finalizationId, selection, showAndSellId, event.version),
     assemble,
   });
-  // A version refusal is usually the gate event snapshot going stale: refetch it first so the retry compares
-  // against the current version (the body remounts on a version change, which reloads against the fresh event),
-  // then reload for row-level mismatches where the event version did not move.
+  // A version refusal is usually the gate event snapshot going stale. In live mode, refetch the event first:
+  // if its version moved, the updated `event` prop changes walkKey and the hook re-walks cleanly on its own;
+  // only reload explicitly when the version is unchanged (row-level mismatch). A failed refetch surfaces via
+  // the gate query's error state instead of retrying against the stale snapshot. Historical reports read
+  // frozen rows, so they only need a reload.
   const reloadReport = screen.reload;
-  const retryReport = useCallback(() => {
-    void (async () => {
-      await refetchEvent().catch(() => undefined);
-      reloadReport();
-    })();
-  }, [refetchEvent, reloadReport]);
+  const retryReport = useCallback(
+    () => retryShowSellReport(finalizationId, refetchEvent, event.version, reloadReport),
+    [event.version, finalizationId, refetchEvent, reloadReport],
+  );
 
   const report = screen.state.report;
   return (

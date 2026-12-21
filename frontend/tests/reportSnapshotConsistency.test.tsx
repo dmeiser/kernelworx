@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { configure, render, screen, waitFor } from '@testing-library/react';
+import { configure, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { MockedProvider } from '@apollo/client/testing/react';
 import { MemoryRouter, Route, Routes } from 'react-router-dom';
 import { InventoryReportPage } from '../src/pages/InventoryReportPage';
@@ -690,6 +690,128 @@ describe('cross-connection snapshot consistency refusal (ARCH-1)', () => {
         </MemoryRouter>
       </MockedProvider>,
     );
+
+    expect(await screen.findByTestId('sales-table')).toBeInTheDocument();
+  });
+
+  it('recovers ScoutReportPage when report-retry re-discovers scopes after a version-mismatch refusal', async () => {
+    const creditRow = {
+      __typename: 'ParticipantSalesCredit',
+      showAndSellId: EVENT_ID,
+      unitCampaignId: CAMPAIGN_ID,
+      campaignId: SCOUT_CAMPAIGN_ID,
+      profileId: PROFILE_ID,
+      actualMinutes: 60,
+      amountCents: 1500,
+      creditState: 'APPROVED',
+      eventVersion: 5,
+      updatedAt: '2026-03-07T22:00:00Z',
+    };
+    const profiles = read(LIST_MY_PROFILES, { limit: 100 }, { listMyProfiles: { __typename: 'ProfileConnection', profiles: [{ __typename: 'SellerProfile', profileId: PROFILE_ID, sellerName: 'Devon', ownerAccountId: 'acct-1', isOwner: true, permissions: ['READ', 'WRITE'], latestCampaign: null, createdAt: '2026-01-01T00:00:00Z', updatedAt: '2026-01-01T00:00:00Z' }], nextToken: null } });
+    const shares = read(LIST_MY_SHARES, {}, { listMyShares: [] });
+    const campaigns = read(LIST_CAMPAIGNS_BY_PROFILE, { profileId: PROFILE_ID, limit: 100, nextToken: null }, { listCampaignsByProfile: { __typename: 'CampaignConnection', campaigns: [{ __typename: 'Campaign', campaignId: SCOUT_CAMPAIGN_ID, profileId: PROFILE_ID, campaignName: 'Devon Fall', campaignYear: 2026, startDate: '2026-03-01', endDate: '2026-03-31', catalogId: 'CAT-1', unitType: 'Unit', unitNumber: '12', city: 'X', state: 'OR', sharedCampaignCode: 'CODE-1', isActive: true, unitCampaignId: CAMPAIGN_ID }], nextToken: null } });
+    const emptyPass = () => [
+      read(LIST_SCOUT_CAMPAIGN_ORDER_LINES, { campaignId: SCOUT_CAMPAIGN_ID, unitCampaignId: CAMPAIGN_ID, productId: undefined, fulfilled: undefined, page: PAGE }, connection('scoutCampaignOrderLines', [])),
+      read(LIST_SCOUT_CAMPAIGN_CREDIT_ALLOCATIONS, { campaignId: SCOUT_CAMPAIGN_ID, unitCampaignId: CAMPAIGN_ID, creditState: undefined, page: PAGE }, connection('scoutCampaignCreditAllocations', [])),
+      read(LIST_SCOUT_CAMPAIGN_PENDING_ALLOCATIONS, { campaignId: SCOUT_CAMPAIGN_ID, unitCampaignId: CAMPAIGN_ID, page: PAGE }, connection('scoutCampaignPendingAllocations', [])),
+    ];
+    const mocks = [
+      profiles,
+      shares,
+      campaigns,
+      { ...read(MY_SCOUT_CUSTODY_SCOPES, { profileId: PROFILE_ID }, { myScoutCustodyScopes: [] }), maxUsageCount: Number.POSITIVE_INFINITY },
+      { ...read(MY_SCOUT_CUSTODY, { profileId: PROFILE_ID, unitCampaignId: CAMPAIGN_ID }, { myScoutCustody: [] }), maxUsageCount: Number.POSITIVE_INFINITY },
+      ...emptyPass(),
+      // Verification pass: the finalized credit appeared between the walk and verification -> refused.
+      read(LIST_SCOUT_CAMPAIGN_ORDER_LINES, { campaignId: SCOUT_CAMPAIGN_ID, unitCampaignId: CAMPAIGN_ID, productId: undefined, fulfilled: undefined, page: PAGE }, connection('scoutCampaignOrderLines', [])),
+      read(LIST_SCOUT_CAMPAIGN_CREDIT_ALLOCATIONS, { campaignId: SCOUT_CAMPAIGN_ID, unitCampaignId: CAMPAIGN_ID, creditState: undefined, page: PAGE }, connection('scoutCampaignCreditAllocations', [creditRow])),
+      read(LIST_SCOUT_CAMPAIGN_PENDING_ALLOCATIONS, { campaignId: SCOUT_CAMPAIGN_ID, unitCampaignId: CAMPAIGN_ID, page: PAGE }, connection('scoutCampaignPendingAllocations', [])),
+      // Retry re-reads both identity reads and re-discovers the scopes.
+      profiles,
+      shares,
+      campaigns,
+      ...emptyPass(),
+      ...emptyPass(),
+    ];
+
+    render(
+      <MockedProvider mocks={mocks as never}>
+        <MemoryRouter initialEntries={[`/show-sell/campaigns/${CAMPAIGN_ID}/scout-report/${encodeURIComponent(PROFILE_ID)}`]}>
+          <Routes>
+            <Route path="/show-sell/campaigns/:unitCampaignId/scout-report/:profileId" element={<ScoutReportPage />} />
+          </Routes>
+        </MemoryRouter>
+      </MockedProvider>,
+    );
+
+    await waitFor(() => {
+      expect(screen.getByTestId('report-status').textContent ?? '').toMatch(/appeared at version 5/i);
+    });
+    fireEvent.click(screen.getByTestId('report-retry'));
+
+    expect(await screen.findByTestId('scouts-table')).toBeInTheDocument();
+  });
+
+  it('recovers ShowSellReportPage when report-retry refetches a stale gate event, with exactly one clean walk', async () => {
+    const eventRow = (version: number) => ({
+      __typename: 'ShowAndSellAdmin',
+      showAndSellId: EVENT_ID,
+      unitId: UNIT_ID,
+      unitCampaignId: CAMPAIGN_ID,
+      locationName: 'Firehouse',
+      address: null,
+      startAt: '2026-03-07T18:00:00Z',
+      endAt: '2026-03-07T21:00:00Z',
+      status: 'ENDED',
+      splitMethod: 'TIME_WORKED',
+      weOweEnabled: true,
+      productIds: ['PROD#corn'],
+      allocations: [],
+      slots: [],
+      version,
+      createdAt: '2026-03-01T15:00:00Z',
+      updatedAt: '2026-03-07T18:00:00Z',
+      createdByAccountId: 'acct-1',
+      updatedByAccountId: 'acct-1',
+      cancelledByAccountId: null,
+      cancelledAt: null,
+      cancellationReason: null,
+    });
+    const emptyWalk = () => [
+      read(LIST_SHOW_AND_SELL_SALES, { showAndSellId: EVENT_ID, status: undefined, page: PAGE }, connection('showAndSellSales', [])),
+      read(LIST_SHOW_AND_SELL_SIGNUPS, { showAndSellId: EVENT_ID, status: undefined, page: PAGE }, connection('showAndSellSignups', [])),
+      read(LIST_EVENT_INVENTORY_ALLOCATIONS, { unitCampaignId: CAMPAIGN_ID, showAndSellId: EVENT_ID, page: PAGE }, connection('eventInventoryAllocations', [])),
+    ];
+    const mocks = [
+      read(GET_UNIT_CAMPAIGN, { unitCampaignId: CAMPAIGN_ID }, { unitCampaign: campaignFixture({ unitCampaignId: CAMPAIGN_ID, unitId: UNIT_ID }) }),
+      read(GET_SHOW_AND_SELL, { showAndSellId: EVENT_ID }, { showAndSell: eventRow(4) }),
+      read(LIST_SHOW_AND_SELL_FINALIZATIONS, { showAndSellId: EVENT_ID, page: { limit: 50 } }, connection('showAndSellFinalizations', [])),
+      ...emptyWalk(),
+      // The fresh event read in assemble sees the finalization that landed after the gate read -> refused.
+      read(GET_SHOW_AND_SELL, { showAndSellId: EVENT_ID }, { showAndSell: eventRow(5) }),
+      // Retry refetches the gate event (now v5); the walkKey change re-walks exactly once.
+      read(GET_SHOW_AND_SELL, { showAndSellId: EVENT_ID }, { showAndSell: eventRow(5) }),
+      ...emptyWalk(),
+      read(GET_SHOW_AND_SELL, { showAndSellId: EVENT_ID }, { showAndSell: eventRow(5) }),
+      read(GET_SHOW_AND_SELL_FINALIZATION_PREVIEW, { showAndSellId: EVENT_ID }, { showAndSellFinalizationPreview: { __typename: 'FinalizationPreview', wholePoolCents: 0, unassignedCents: 0, eventVersion: 5, baseAllocations: [], returnLines: [], cashPreview: { __typename: 'FinalizationCashPreview', calculatedExpectedCents: 0 }, issues: [] } }),
+      ...emptyWalk(),
+      read(GET_SHOW_AND_SELL, { showAndSellId: EVENT_ID }, { showAndSell: eventRow(5) }),
+    ];
+
+    render(
+      <MockedProvider mocks={mocks as never}>
+        <MemoryRouter initialEntries={[`/units/${UNIT_ID}/campaigns/${CAMPAIGN_ID}/show-sell/${EVENT_ID}/report`]}>
+          <Routes>
+            <Route path="/units/:unitId/campaigns/:unitCampaignId/show-sell/:showAndSellId/report" element={<ShowSellReportPage />} />
+          </Routes>
+        </MemoryRouter>
+      </MockedProvider>,
+    );
+
+    await waitFor(() => {
+      expect(screen.getByTestId('report-status').textContent ?? '').toMatch(/moved from version 4 to 5/i);
+    });
+    fireEvent.click(screen.getByTestId('report-retry'));
 
     expect(await screen.findByTestId('sales-table')).toBeInTheDocument();
   });

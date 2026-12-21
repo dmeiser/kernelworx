@@ -102,7 +102,12 @@ const ScoutScopeGate: React.FC<{ unitCampaignId: string | null; profileId: strin
       </Stack>
     );
   return (
-    <ScopeDecision scopes={discovery.scopes} profileId={profileId} unitCampaignId={unitCampaignId} />
+    <ScopeDecision
+      scopes={discovery.scopes}
+      profileId={profileId}
+      unitCampaignId={unitCampaignId}
+      retryScopes={retryScopes}
+    />
   );
 };
 
@@ -187,7 +192,8 @@ const ScopeDecision: React.FC<{
   scopes: readonly ScoutScope[];
   profileId: string | null;
   unitCampaignId: string | null;
-}> = ({ scopes, profileId, unitCampaignId }) => {
+  retryScopes: () => void;
+}> = ({ scopes, profileId, unitCampaignId, retryScopes }) => {
   if (scopes.length === 0) {
     return (
       <ErrorAlert message="This account holds no Scout profile and no shared Scout profile, so there is no Scout report to assemble." />
@@ -199,7 +205,7 @@ const ScopeDecision: React.FC<{
   const subject = chosenSubject(scopes, profileId);
   if (subject === null) return <ScoutPicker scopes={scopes} subjects={subjects} unitCampaignId={unitCampaignId} />;
   return (
-    <ScoutReportBody unitCampaignId={unitCampaignId} profileId={subject} scopes={scopes} />
+    <ScoutReportBody unitCampaignId={unitCampaignId} profileId={subject} scopes={scopes} retryScopes={retryScopes} />
   );
 };
 
@@ -270,7 +276,8 @@ const ScoutReportBody: React.FC<{
   unitCampaignId: string | null;
   profileId: string;
   scopes: readonly ScoutScope[];
-}> = ({ unitCampaignId, profileId, scopes }) => {
+  retryScopes: () => void;
+}> = ({ unitCampaignId, profileId, scopes, retryScopes }) => {
   const client = useApolloClient();
   const own = useMemo(() => scopes.filter((scope) => scope.profileId === profileId), [scopes, profileId]);
   const reads = useMemo(() => readsFor(own, unitCampaignId), [own, unitCampaignId]);
@@ -336,7 +343,7 @@ const ScoutReportBody: React.FC<{
       offered={['csv', 'xlsx', 'print']}
       note={report === undefined ? undefined : <ScoutNotes report={report} />}
       load={screen.state}
-      onRetry={screen.reload}
+      onRetry={retryScopes}
       onCancel={screen.cancel}
       report={report}
       versions={report?.header.sourceVersions}
